@@ -1337,6 +1337,25 @@ class BatchLoop(AbstractInstruction):
             for instr in cleared:
                 instr._declare = True
 
+    def _lane_anchor(self) -> bool:
+        """Whether the per-element loop's body spells the lane as a value of
+        the loop (`Options.sycl_lane_anchor`): asked for, under DPC++'s SPMD
+        lowering -- the explicit vector holds every lane in one work-item, and
+        AdaptiveCpp's lowering was not measured -- and not under `sycl_dpas`,
+        whose operator tiles have an anchor of their own
+        (`intel_spmd._Product._anchor`) and whose exchange reads the lane all
+        through the body (the order-6 `neighborFluxExt[0]` spilled 6464 B
+        there and 11456 B anchored)."""
+        context = self._context
+        if not context.get_user_options().sycl_lane_anchor:
+            return False
+        target = context.target
+        if target.explicit_simd or target.backend != 'oneapi':
+            return False
+        from tensorforge.backend.instructions.compute.primitives import \
+            intel_spmd
+        return not intel_spmd.enabled(context)
+
     def _gen_code_inner(self, writer) -> None:
         if self._grouped():
             self._gen_grouped(writer)
@@ -1366,7 +1385,8 @@ class BatchLoop(AbstractInstruction):
                                  stride, hint=self._batch(0),
                                  index_type=SIZE, peel_index=peel,
                                  uniform=self._index_uniformity(),
-                                 flag_word=self._flag_word()) as loop:
+                                 flag_word=self._flag_word(),
+                                 lane_anchor=self._lane_anchor()) as loop:
                     # The induction *value*, not just its name.  Anything
                     # inside that mentions `batchId0` has to say so as an
                     # operand, or the IR sees a computation with no inputs and

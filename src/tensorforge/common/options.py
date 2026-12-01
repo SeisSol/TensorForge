@@ -1533,6 +1533,34 @@ declare('spmd_block_runs',
             'was measured: 0.95x the time over 41 SeisSol kernels on the Max '
             '1550, every result bit-identical (`Preferences.spmd_block_runs`).')
 
+declare('sycl_lane_anchor',
+        default=False,
+        env='TF_SYCL_LANE_ANCHOR',
+        parse=parse_bool,
+        doc='Under DPC++\'s SPMD lowering (`oneapi`), spell the lane inside '
+            'the per-element batch loop as `item.get_local_id(2) + '
+            '(size_t)(batchId >> 63)`: the same value for every element, but '
+            'no longer invariant in the loop -- what '
+            '`intel_spmd._Product._anchor` does for the DPAS tiles, for the '
+            'lane itself.  IGC\'s first '
+            'attempt otherwise computes everything the lane decides -- '
+            'guards, index sums, selects, the 64-bit addresses of the '
+            'batch-constant operators\' reads -- ahead of the batch loop and '
+            'holds it through it, and keeps that attempt where its spill '
+            'stays under about 16 KB; past that its retry computes the same '
+            'in the loop.  The viscoelastic order-6 `neighborFluxExt[0]` '
+            'spills 15424 B so and is kept (IGC 2.41.5, 14.06 ns an element '
+            'on the Max 1550; anchored 0 B and 11.28 ns): the sub-group runs '
+            '(`spmd_block_runs`) took its first attempt from 16768 B, which '
+            'IGC retried to nothing, to just under the threshold.  Whether '
+            'the anchor pays depends on the kernel and on how IGC schedules '
+            'it: 0.61-0.97x the time on most of 30 SeisSol kernels in single '
+            'precision, but up to 1.58x where IGC chains the FMA '
+            'accumulations of the anchored loop.  Applied at the emission, '
+            'to the text the batch loop\'s body is written in, so that the '
+            'passes reading the lane see it as before.  Not for the explicit '
+            'vector, AdaptiveCpp, or under `sycl_dpas`; off by default.')
+
 declare('sycl_dpas',
         default=False,
         env='TF_SYCL_DPAS',

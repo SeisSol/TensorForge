@@ -108,6 +108,8 @@ TILING = PKG / 'tiling.py'
 BUFFERS = Path('src/tensorforge/backend/pir/buffers.py')
 TENSORS = Path('src/tensorforge/backend/pir/tensors.py')
 ENTRIES = Path('src/tensorforge/backend/pir/entries.py')
+WRITER = Path('src/tensorforge/backend/writer.py')
+IGC_LISTING = Path('tools/igc_listing.py')
 
 
 def _run_tests(target):
@@ -8628,6 +8630,54 @@ GROUPS = {
         ("a loop or written-out groups asked taken as auto",
          sub(ME_GROUP, "    asked = groups_asked(context)\n    if asked != 'auto':\n        return asked\n",
              "    asked = groups_asked(context)\n    if asked == 'never':\n        return asked\n", 1)),
+    ]),
+    # The lane as a value of the batch loop (`Options.sycl_lane_anchor`):
+    # where the anchor goes, where it must not, and the listing reader the
+    # rows of a table of choices are measured with.
+    'laneanchor': ('tests/test_lane_anchor.py', [
+        ('the rewrite outlives its loop',
+         sub(WRITER, '      yield\n    finally:\n      self.rewrites.pop()\n',
+             '      yield\n    finally:\n      pass\n', 1)),
+        ('the anchor on a name that is not the loop\'s index',
+         sub(EMIT, "        anchored = f'({lane} + (size_t)({induction} >> 63))'\n",
+             "        anchored = f'({lane} + (size_t)(batchId0 >> 63))'\n", 1)),
+        ('a shift that leaves the index in',
+         sub(EMIT, "        anchored = f'({lane} + (size_t)({induction} >> 63))'\n",
+             "        anchored = f'({lane} + (size_t)({induction} >> 62))'\n", 1)),
+        ('only the lane the IR declares anchored, not its text spellings',
+         sub(EMIT, '            return code.replace(lane, anchored) + comment\n',
+             "            return (code.replace(lane, anchored) if '_lead = ' in code\n"
+             '                    else code) + comment\n', 1)),
+        ('a // inside a literal taken for a comment',
+         sub(EMIT, "        elif c in '\"\\'':\n            quote = c\n",
+             "        elif False:\n            quote = c\n", 1)),
+        ('the anchor in the IR, where the runs no longer find the lane',
+         sub(BUILD, "        self._emit_op(Op.CALL, (v,), (), attrs=(('callee', callee),))\n"
+                    "        self._share(key, v)\n",
+             "        self._emit_op(Op.CALL, (v,), (), attrs=(('callee', callee),))\n"
+             "        if (axis == 'x' and not raw and self.context is not None\n"
+             "                and self.context.get_user_options().sycl_lane_anchor):\n"
+             "            v = self.op('add', INDEX, v,\n"
+             "                        self.op('shr', INDEX, self.thread_id('y'), 63))\n"
+             "        self._share(key, v)\n", 1)),
+        ('anchored under sycl_dpas',
+         sub(BATCHLOOP, '        return not intel_spmd.enabled(context)\n',
+             '        return True\n', 1)),
+        ('anchored under AdaptiveCpp',
+         sub(BATCHLOOP, "        if target.explicit_simd or target.backend != 'oneapi':\n",
+             '        if target.explicit_simd:\n', 1)),
+        ('anchored where nobody asked',
+         sub(BATCHLOOP, '        if not context.get_user_options().sycl_lane_anchor:\n            return False\n',
+             '        if False:\n            return False\n', 1)),
+        ('on by default',
+         sub(OPTIONS, "declare('sycl_lane_anchor',\n        default=False,\n",
+             "declare('sycl_lane_anchor',\n        default=True,\n", 1)),
+        ('every mad after a mad counted as chained',
+         sub(IGC_LISTING, '            if previous is not None and _register(m.group(3)) == previous:\n',
+             '            if previous is not None:\n', 1)),
+        ('a second attempt not told from a first',
+         sub(IGC_LISTING, "           'retry': '_1_' in name}\n",
+             "           'retry': False}\n", 1)),
     ]),
 }
 

@@ -1,0 +1,340 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""The lane as a value of the batch loop (`Options.sycl_lane_anchor`).
+
+Under DPC++'s SPMD lowering the lane is `item.get_local_id(2)`, the same in
+every trip of the batch loop, and IGC's first attempt computes everything it
+decides -- guards, index sums, selects, 64-bit addresses of the
+batch-constant operators -- ahead of the loop and holds it through it.  The
+anchor spells it inside the loop as `item.get_local_id(2) + (size_t)(b >> 63)`
+with `b` the loop's index: zero for every element, invariant no longer.
+
+What a wrong answer would come from:
+
+* the anchor where the index is not in scope, or on the wrong loop's index;
+* a lane left bare inside the loop -- the macro layer writes some of its
+  spellings as text (`_linear_idx`, `Symbol`'s clamped reads), which the IR
+  never sees;
+* the anchor in the IR, where the passes that read the lane would no longer
+  find it (`block_reads._lane_offset`: the sub-group runs);
+* a shift that is not zero for every element;
+* anything at all where it was not asked for: off by default, on DPC++'s SPMD
+  lowering alone, never under `sycl_dpas`.
+
+`tools/igc_listing.py`, which reads what IGC made of a kernel, is checked as
+well.  The fast checks come first, SeisSol's kernels last.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import re
+import warnings
+from pathlib import Path
+
+import pytest
+
+from tensorforge import toolchain
+from tensorforge.backend.writer import Writer
+from tensorforge.common.basic_types import Datatype
+
+ROOT = Path(__file__).resolve().parent.parent
+
+LANE = 'item.get_local_id(2)'
+HEAD = re.compile(r'for \(size_t (v\d+_batchId\d+) = ')
+ANCHORED = re.compile(r'\(item\.get_local_id\(2\) \+ \(size_t\)\(('
+                      r'v\d+_batchId\d+) >> 63\)\)')
+
+
+@pytest.fixture(autouse=True)
+def _no_ocloc(monkeypatch):
+    """No `ocloc` to ask, as in `test_sycl_dpas`: what the generator writes
+    does not depend on the test machine's IGC."""
+    monkeypatch.setattr(toolchain, 'intel_dpas_tf32', lambda *a, **k: None)
+
+
+def _ctx(backend='oneapi', arch='pvc', dtype=Datatype.F32, **options):
+    from tensorforge.common.context import Context, Options
+    return Context(arch=arch, backend=backend, fp_type=dtype,
+                   options=Options(**options))
+
+
+def _kernel(descrs, ctx):
+    from tensorforge.generators.generator import Generator
+    gen = Generator(descrs, ctx)
+    with contextlib.redirect_stdout(io.StringIO()), \
+            warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        gen.generate()
+    return gen.get_kernel()
+
+
+def _case(name):
+    path = ROOT / 'tests' / 'cases' / f'{name}.py'
+    spec = importlib.util.spec_from_file_location(f'anchor_{name}', path)
+    mod = importlib.util.module_from_spec(spec)
+    with contextlib.redirect_stdout(io.StringIO()):
+        spec.loader.exec_module(mod)
+    return mod.descr_list()
+
+
+def _seissol(system, kernel, order=6, precision='s'):
+    import seissol_suite as fx
+    spec = importlib.util.spec_from_file_location(
+        'anchor_corpus_check', ROOT / 'tools' / 'host' / 'corpus_check.py')
+    host = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(host)
+    description = fx.description(system, f'{system}-o{order}-{precision}',
+                                 kernel)
+    dtype = Datatype.F64 if precision == 'd' else Datatype.F32
+    return host.Kernel(description, dtype, 'pvc').descrs()
+
+
+def _neighbor_flux_ext():
+    """The kernel the anchor was measured on first: viscoelastic order 6,
+    `neighborFluxExt[0]`, whose seven sub-group runs moved IGC's first
+    attempt under its retry threshold."""
+    return _seissol('viscoelastic-linearckanelastic', 'gpu_neighborFluxExt[0]')
+
+
+def _plain(text):
+    """The text with the kernel's name and the options line out of it: both
+    say which options a kernel was built with, which is not the question."""
+    text = re.sub(r'kernel_[0-9a-f]{16}', 'kernel_HASH', text)
+    text = re.sub(r'// options:[^\n]*', '// options: X', text)
+    return re.sub(r'tensorforge-meta: [^\n]*', 'tensorforge-meta: X', text)
+
+
+def _lanes(text):
+    """Per spelling of the lane: the batch loop it is inside (None outside
+    every one) and the loop index it is anchored on (None for a bare one),
+    from the text and its braces, outside comments."""
+    found, stack, depth = [], [], 0
+    for line in text.split('\n'):
+        code = line.split('//')[0]
+        inside = stack[-1][0] if stack else None
+        for m in ANCHORED.finditer(code):
+            found.append((inside, m.group(1)))
+        found.extend((inside, None)
+                     for _ in range(ANCHORED.sub('', code).count(LANE)))
+        head = HEAD.search(code)
+        for c in code:
+            if c == '{':
+                depth += 1
+            elif c == '}':
+                depth -= 1
+                while stack and depth < stack[-1][1]:
+                    stack.pop()
+        if head:
+            stack.append((head.group(1), depth))
+    return found
+
+
+# --------------------------------------------------------------------------
+# The writer and the comment split
+# --------------------------------------------------------------------------
+
+def test_the_writer_rewrites_inside_and_only_inside():
+    """Lines and block heads alike: a head waits for the block's first line
+    (`Writer.speculate`) and is rewritten as it is set aside; a block that
+    stays empty is left out, head and all, as without a rewrite."""
+    w = Writer()
+    w('a x;')
+    with w.rewriting(lambda line: line.replace('x', 'y')):
+        with w.If('x'):
+            w('b x;')
+        with w.If('x'):
+            pass
+        w('d x;')
+    w('e x;')
+    assert w.get_src() == 'a x;\nif (y) {\n  b y;\n}\nd y;\ne x;\n'
+
+
+def test_the_writer_without_a_rewrite_writes_what_it_is_given():
+    w = Writer()
+    text = 'float v = item.get_local_id(2); // item.get_local_id(2)'
+    w(text)
+    assert w.get_src() == text + '\n'
+
+
+@pytest.mark.parametrize('line,split', [
+    ('a = b;', ('a = b;', '')),
+    ('a = b; // c', ('a = b; ', '// c')),
+    ('s = "//"; // c', ('s = "//"; ', '// c')),
+    ("c = '/'; // d", ("c = '/'; ", '// d')),
+    ('s = "\\"//"; x', ('s = "\\"//"; x', '')),
+])
+def test_a_comment_is_split_off_outside_literals(line, split):
+    """The anchor leaves comments alone, and a `//` inside a literal is
+    none."""
+    from tensorforge.backend.pir.emit import _split_line_comment
+    assert _split_line_comment(line) == split
+
+
+# --------------------------------------------------------------------------
+# tools/igc_listing.py
+# --------------------------------------------------------------------------
+
+_LISTING = """\
+//.kernel _ZTS32kernel_kernel_0123456789abcdef_k
+//.thread_config numGRF=256, numAcc=8
+//.instCount 9
+//.spill size 512
+//.spill GRF est. ref count 12
+        mov (16|M0)              r10.0<1>:f    0.0:f
+_0_000:
+(W)     mad (16|M0)              r20.0<1>:f    r10.0<1;0>:f      r30.0<1;0>:f      r40.0<1;0>:f
+(W)     mad (16|M0)              r21.0<1>:f    r20.0<1;0>:f      r31.0<1;0>:f      r41.0<1;0>:f
+(W)     mad (16|M0)              r22.0<1>:f    r21.0<1;0>:f      r32.0<1;0>:f      r42.0<1;0>:f
+(W)     mad (16|M0)              r23.0<1>:f    r50.0<1;0>:f      r33.0<1;0>:f      r43.0<1;0>:f
+(W)     send.dc0 (16|M0)         null     r0      r60:4   0x0  0x020F300A // wr:1h+4, rd:0; hword scratch block write x8 //  scratch space spill:  from offset[0x32]; ; $2
+(f0.0)  goto.b (16|M0)                       _0_001            _0_000
+_0_001:
+        mov (16|M0)              r11.0<1>:f    r23.0<1;1,0>:f
+"""
+
+
+def _igc_listing():
+    spec = importlib.util.spec_from_file_location(
+        'anchor_igc_listing', ROOT / 'tools' / 'igc_listing.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_listing_reader():
+    """Four `mad`s in the loop, two of them reading the previous one's
+    result as their accumulator; the header's figures; the loop's one
+    scratch write; a first attempt."""
+    got = _igc_listing().stats(_LISTING, 'OCL_asm0_simd16_entry_0001.asm')
+    assert got['kernel'] == '_ZTS32kernel_kernel_0123456789abcdef_k'
+    assert (got['num_grf'], got['inst_count'], got['spill_size'],
+            got['spill_refs']) == (256, 9, 512, 12)
+    assert got['loop_found'] and got['loop_inst'] == 6
+    assert (got['mad'], got['mad_chained'], got['chain_share']) == (4, 2, 0.5)
+    assert (got['loop_spills'], got['loop_fills']) == (1, 0)
+    assert got['retry'] is False
+
+
+def test_the_listing_reader_tells_a_retry_and_no_chains():
+    text = _LISTING.replace('r20.0<1;0>:f      r31', 'r51.0<1;0>:f      r31')
+    text = text.replace('r21.0<1;0>:f      r32', 'r52.0<1;0>:f      r32')
+    got = _igc_listing().stats(text, 'OCL_asm0_1_simd16_entry_0001.asm')
+    assert got['retry'] is True
+    assert (got['mad_chained'], got['chain_share']) == (0, 0.0)
+
+
+# --------------------------------------------------------------------------
+# The anchor on a small case: off by default, what it writes
+# --------------------------------------------------------------------------
+
+def test_off_by_default(monkeypatch):
+    monkeypatch.delenv('TF_SYCL_LANE_ANCHOR', raising=False)
+    ctx = _ctx()
+    assert ctx.get_user_options().sycl_lane_anchor is False
+    src = _kernel(_case('local_flux'), ctx)
+    assert LANE in src and not ANCHORED.search(src)
+
+
+def test_the_anchor_is_zero_for_every_element():
+    """The index shifted down by 63 bits, as a `size_t`: the batch index is
+    a `size_t` below 2^63, so the term is zero and the lane's value is the
+    lane's."""
+    src = _kernel(_case('local_flux'), _ctx(sycl_lane_anchor=True))
+    terms = re.findall(r'item\.get_local_id\(2\) \+ ([^;\]]*?>> \d+\)\))', src)
+    assert terms and all(
+        re.fullmatch(r'\(size_t\)\(v\d+_batchId\d+ >> 63\)\)', t)
+        for t in terms), terms
+    head = HEAD.search(src)
+    assert head and f'size_t {head.group(1)} = ' in src
+
+
+def test_only_the_lane_changes():
+    """The anchored text is the plain one once the anchor is taken out."""
+    plain = _kernel(_case('local_flux'), _ctx())
+    anchored = _kernel(_case('local_flux'), _ctx(sycl_lane_anchor=True))
+    assert anchored != plain
+    assert _plain(ANCHORED.sub(LANE, anchored)) == _plain(plain)
+
+
+def test_an_anchored_kernel_parses():
+    """With the index in scope wherever it is named."""
+    from harness import syntax
+    if syntax.compiler() is None:
+        pytest.skip('no host C++ compiler')
+    src = _kernel(_case('local_flux'), _ctx(sycl_lane_anchor=True))
+    result = syntax.check_source(src, shim=syntax.SYCL_SHIM)
+    assert result.ok, result.errors()
+
+
+# --------------------------------------------------------------------------
+# Where it does not go
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize('backend,arch', [('cuda', 'sm_86'),
+                                          ('hip', 'gfx90a'),
+                                          ('esimd', 'pvc'),
+                                          ('acpp', 'pvc')])
+def test_other_lowerings_are_not_touched(backend, arch):
+    """The explicit vector holds every lane in one work-item, and
+    AdaptiveCpp's lowering of the same device was not measured."""
+    plain = _kernel(_case('local_flux'), _ctx(backend, arch))
+    asked = _kernel(_case('local_flux'),
+                    _ctx(backend, arch, sycl_lane_anchor=True))
+    assert _plain(asked) == _plain(plain)
+
+
+def test_not_under_dpas():
+    """The DPAS tiles have an anchor of their own, and the exchange reads
+    the lane through the whole body: anchored, the order-6
+    `neighborFluxExt[0]` spilled 11456 B where it spills 6464 B."""
+    from tensorforge.backend.instructions.compute.primitives import \
+        intel_spmd
+    plain = _kernel(_case('local_flux'), _ctx(lanes_per_mult=16,
+                                              sycl_dpas=True))
+    asked = _kernel(_case('local_flux'), _ctx(lanes_per_mult=16,
+                                              sycl_dpas=True,
+                                              sycl_lane_anchor=True))
+    assert f'{intel_spmd.DPAS}(' in plain
+    assert _plain(asked) == _plain(plain)
+
+
+# --------------------------------------------------------------------------
+# SeisSol's kernels: every lane, the text spellings, the runs
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize('descrs', [lambda: _case('local_flux'),
+                                    _neighbor_flux_ext],
+                         ids=['local_flux', 'neighborFluxExt'])
+def test_every_lane_in_a_batch_loop_is_anchored_on_its_index(descrs):
+    lanes = _lanes(_kernel(descrs(), _ctx(sycl_lane_anchor=True)))
+    inside = [(loop, on) for loop, on in lanes if loop is not None]
+    assert inside, 'no lane inside a batch loop to anchor'
+    assert all(on == loop for loop, on in inside), inside
+    assert all(on is None for loop, on in lanes if loop is None), lanes
+
+
+def test_the_lanes_the_macro_layer_wrote_as_text_are_anchored_too():
+    """The order-6 viscoelastic `local` reads a three-element operand at a
+    clamped lane (`Symbol`'s text, which the IR never sees) beside the lane
+    the IR declares: both anchored."""
+    src = _kernel(_seissol('viscoelastic-linearckanelastic', 'gpu_local'),
+                  _ctx(sycl_lane_anchor=True))
+    lanes = _lanes(src)
+    text_lanes = [line for line in src.split('\n')
+                  if ANCHORED.search(line) and '_lead = ' not in line]
+    assert text_lanes, 'no lane written as text in the batch loop'
+    assert all(on == loop for loop, on in lanes if loop is not None), lanes
+
+
+def test_the_runs_are_read_as_before():
+    """At the emission, not in the IR: `block_reads` finds the same lanes
+    and makes the same sub-group runs."""
+    plain = _kernel(_neighbor_flux_ext(), _ctx())
+    anchored = _kernel(_neighbor_flux_ext(), _ctx(sycl_lane_anchor=True))
+    runs = plain.count('tensorforge::subGroupRun<')
+    assert runs > 0
+    assert anchored.count('tensorforge::subGroupRun<') == runs
