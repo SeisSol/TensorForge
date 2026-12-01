@@ -8783,6 +8783,32 @@ GROUPS = {
         ("a scaled copy over its source's stored rows",
          sub(ME_SECTION, "        rows = range(int(p.first.bbox.lower()[0]),\n                     int(p.first.bbox.upper()[0]))\n",
              "        rows = range(int(p.first.bbox.lower()[0]),\n                     int(source.bbox.upper()[0]))\n", 1)),
+    ]),    # merge_variants=auto deferred to the multi-element plan (H10-4):
+    # `element_group.merge_refusal`, `Generator._auto_merge`, its note, and
+    # the tuner's merge knob (`tuning._mergeable`).
+    'mergedefer': ('tests/test_merge_deferral.py -n 6', [
+        ("the deferral dropped",
+         sub(GEN, "    if refused is not None:\n      self._merge_note = refused\n      return False\n",
+             "    if False:\n      self._merge_note = refused\n      return False\n", 1)),
+        ("a merge probe built anyway",
+         sub(GEN, "      self._merge_note = refused\n      return False\n",
+             "      self._merge_note = refused\n", 1)),
+        ("every form the same",
+         sub(ME_GROUP, "    if theirs == mine:\n        return None\n", "    if True:\n        return None\n", 1)),
+        ("deferred for auto alone",
+         sub(ME_GROUP, "    mode = context.get_user_options().multi_element\n"
+                       "    if mode not in ('force', 'auto') and tile_asked(context) != 'high':\n        return None\n"
+                       "    mine = plan_form(plan(given, context))\n",
+             "    mode = context.get_user_options().multi_element\n"
+             "    if mode != 'auto':\n        return None\n"
+             "    mine = plan_form(plan(given, context))\n", 1)),
+        ("the merge's line not written",
+         sub(GEN, "    if self._merge_note is not None:\n      writer(f'// merge_variants=auto: {self._merge_note}')\n",
+             "    if False:\n      writer(f'// merge_variants=auto: {self._merge_note}')\n", 1)),
+        ("the tuner's merge knob deaf to the plan",
+         sub(TUNING, "    return element_group.merge_refusal(_flat(descrs), _flat(rolled),\n"
+                     "                                       context) is None\n",
+             "    return True\n", 1)),
     ]),
 }
 

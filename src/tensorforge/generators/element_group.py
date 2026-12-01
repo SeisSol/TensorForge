@@ -5839,6 +5839,50 @@ def auto_plan(section: GroupSection, context,
     return group, why
 
 
+def plan_form(group: Optional[ElementGroup]) -> str:
+    """The form a plan takes a section in: the high-order tile, the slot
+    form, the lanes form, a group of the warp form or the tilings, or none
+    -- the per-element kernel."""
+    if group is None:
+        return 'element'
+    if group.section.tile is not None:
+        return 'tile'
+    if group.lanes is not None:
+        return 'slots' if group.lanes.mapping is not None else 'lanes'
+    return 'group'
+
+
+def merge_refusal(given: Sequence, merged: Sequence,
+                  context) -> Optional[str]:
+    """Why merging a list's repeated runs (`Options.merge_variants` `auto`,
+    `rolling.roll`) would cost the multi-element plan its form, or None:
+    where the layout is asked for (`Options.multi_element` `force` or
+    `auto`) or the high-order tile is (`Options.matrix_tile` `high`), the
+    plan of the operations `given` and of the `merged` list's do not take
+    the same form (`plan_form`) -- SeisSol's premultiplied localFluxAll,
+    whose faces the tile takes written out, a merged run's stand-ins
+    carrying no numbers for its prepared B.  Where the merged list keeps
+    the form -- L9's localFluxAll at o6 in the slot form -- merging decides
+    as before."""
+    mode = context.get_user_options().multi_element
+    if mode not in ('force', 'auto') and tile_asked(context) != 'high':
+        return None
+    mine = plan_form(plan(given, context))
+    if mine == 'element':
+        return None
+    theirs = plan_form(plan(merged, context))
+    if theirs == mine:
+        return None
+    return (f'the runs kept written out: the plan takes the list in the '
+            f'{FORM_WORDS[mine]}, merged in the {FORM_WORDS[theirs]}')
+
+
+#: How the kernel's comment names a plan's form (`merge_refusal`).
+FORM_WORDS = {'tile': 'high-order tile', 'slots': 'slot form',
+              'lanes': 'lanes form', 'group': 'warp form or a tiling',
+              'element': 'per-element kernel'}
+
+
 def plan(descrs: Sequence, context) -> Optional[ElementGroup]:
     """The section's multi-element plan, or None: where
     `Options.multi_element` is `force`, every product classifies and the
@@ -5939,6 +5983,7 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'slots_plan', 'split_mapping', 'wrapped_mapping', 'AUTO_SLOTS',
            'SLOT_AHEAD_ROWS', 'FORM_CHOICES', 'FORMS', 'SLOT_GH200_RULES',
            'FormChoice', 'TILE_ARCHS', 'accuracy_asked', 'auto_plan',
+           'FORM_WORDS', 'merge_refusal', 'plan_form',
            'form_accuracy', 'form_choice',
            'slot_decline',
            'slot_one_round', 'slot_read', 'slot_signature']

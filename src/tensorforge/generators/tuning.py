@@ -202,6 +202,12 @@ def _roll_values(descrs) -> List[int]:
 
 
 def _mergeable(descrs, context) -> bool:
+    """Whether the list has runs to merge (`rolling.roll`), and merging
+    them would not cost the multi-element plan its form
+    (`element_group.merge_refusal`): the knob the generator's own
+    `merge_variants='auto'` defers to the plan for is not the tuner's to
+    turn either."""
+    from tensorforge.generators import element_group
     from tensorforge.generators.rolling import ForDescr
     from tensorforge.generators.rolling import roll
     options = context.get_user_options()
@@ -210,7 +216,10 @@ def _mergeable(descrs, context) -> bool:
                       max_arity=options.merge_max_arity)
     except Exception:
         return False
-    return any(isinstance(d, ForDescr) for d in rolled)
+    if not any(isinstance(d, ForDescr) for d in rolled):
+        return False
+    return element_group.merge_refusal(_flat(descrs), _flat(rolled),
+                                       context) is None
 
 
 def _geometries(descrs, context) -> List[LaneConfig]:

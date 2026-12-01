@@ -936,6 +936,11 @@ class Generator:
     #: `_auto_merge`, or because this generator is one of its probes or the
     #: rebuild it asked for -- so that neither probes in turn.
     self._merge_decided: bool = merge_within is not None
+    #: Why `merge_variants='auto'` kept the runs written out without a probe,
+    #: where merging would cost the multi-element plan its form
+    #: (`element_group.merge_refusal`), for the kernel's comment; None
+    #: elsewhere.
+    self._merge_note: Optional[str] = None
     #: The runs this generator was asked to merge (`merge_within`), so that a
     #: probe of `fission='auto'` builds the list it builds (`_decide_by_fetch`).
     self._merge_within: Optional[tuple] = merge_within
@@ -1407,6 +1412,14 @@ class Generator:
     everything = roll(list(self._given), min_count=opts.merge_min_count,
                       max_arity=opts.merge_max_arity)
     if not any(isinstance(d, ForDescr) for d in everything):
+      return False
+    # Deferred to the multi-element plan, as `_decide_fission` is, where
+    # merging would cost it its form: the list built written out, no probe.
+    refused = element_group.merge_refusal(
+        [op for d in self._given for op in d.operations()],
+        [op for d in everything for op in d.operations()], self._context)
+    if refused is not None:
+      self._merge_note = refused
       return False
 
     probe = self._sibling(merge_within=Generator.EVERY_RUN)
@@ -5378,6 +5391,8 @@ class Generator:
     writer(f'// options: {self._context.get_user_options().describe()}')
     for note in self._accuracy_notes():
       writer(f'// accuracy: {note}')
+    if self._merge_note is not None:
+      writer(f'// merge_variants=auto: {self._merge_note}')
     if self._tuned is not None:
       writer(f'// tuned: {self._tuned.label()}')
     if self._small is not None:
