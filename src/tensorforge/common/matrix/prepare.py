@@ -131,3 +131,28 @@ def split_bf16(flat, planar: int = 0) -> np.ndarray:
         out = np.stack([t.reshape(-1, planar) for t in terms], axis=1)
         return np.ascontiguousarray(out.ravel())
     return np.ascontiguousarray(np.stack(terms, axis=1).ravel())
+
+
+def bf16_bits(values) -> np.ndarray:
+    """The sixteen bits of each BF16 number of `values` -- float32 numbers
+    that are BF16 exactly, their low sixteen bits zero, as `split_bf16`
+    makes them -- as ``uint16``: the upper half of the float, which a table
+    of 16-bit parts holds (`forms.BF16_PACKED`).  A value with any of its
+    low sixteen bits set is no BF16 number, and refused."""
+    u = np.ascontiguousarray(values, dtype=np.float32).view(np.uint32)
+    if (u & 0xFFFF).any():
+        raise ValueError('a value that is no BF16 number: its low sixteen '
+                         'bits are not zero')
+    return (u >> 16).astype(np.uint16)
+
+
+def bf16_values(bits) -> np.ndarray:
+    """`bf16_bits` undone: the BF16 numbers of 16-bit `bits`, as float32."""
+    u = np.ascontiguousarray(bits, dtype=np.uint16).astype(np.uint32) << 16
+    return u.view(np.float32)
+
+
+def split_bf16_bits(flat, planar: int = 0) -> np.ndarray:
+    """`split_bf16`'s three terms of each scalar as the sixteen-bit numbers
+    they are (`bf16_bits`), adjacent or planar as `split_bf16` lays them."""
+    return bf16_bits(split_bf16(flat, planar))

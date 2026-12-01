@@ -14,7 +14,7 @@ made itself, bit for bit, or merely a valid decomposition as accurate.  The
 per-element side is always split at run time, by each target's routine
 (`device` names it); the form is the statement both sides are held to.
 
-Three forms exist, each the arithmetic one path already had:
+Four forms exist, three of them the arithmetic one path already had:
 
 * `TF32_STORED` -- the pair an operand read prepared is stored as on the
   multilinear path (`Tensor.storage_values`, the offering and
@@ -28,13 +28,19 @@ Three forms exist, each the arithmetic one path already had:
 * `BF16_TRIPLE` -- three BF16 terms, each rounded to nearest even and the
   remainder carried, whose sum is the value exactly (`prepare.split_bf16`,
   `splitFloatBF16` on HIP).
+* `BF16_PACKED` -- the same three terms held as the sixteen-bit numbers
+  they are (`prepare.split_bf16_bits`): what NVIDIA's BF16 engines read
+  through a descriptor, a core matrix's row eight terms of K, and DPAS's
+  BF16 B, a dword two steps of K (`k_pairs`); 6 bytes an entry where the
+  float-held triple, which AMD's stacked scheme reads, is 12.
 
 A table of a form (`lay`) holds each part of a piece in a layout of its
-own, the parts one after the other -- the canonical K-major layout of the
-asynchronous engines (`canonical_k_major`), or planar or adjacent by a
-storage order (`DerivedForm.store`).  Ozaki's slices with their scales and
-its residues are forms of the same kind, with integer parts and side
-tables.
+own, the parts one after the other, in the form's own element (`stored`:
+F32, or BF16's sixteen bits) -- the canonical K-major layout of the
+asynchronous engines (`canonical_k_major`, by the element's size), or
+planar or adjacent by a storage order (`DerivedForm.store`).  Ozaki's
+slices with their scales and its residues are forms of the same kind, with
+integer parts and side tables.
 """
 
 from __future__ import annotations
@@ -47,7 +53,8 @@ import numpy as np
 
 from tensorforge.common.basic_types import Datatype
 
-from .prepare import split_bf16, split_tf32, tf32_halves
+from .prepare import (bf16_bits, bf16_values, split_bf16, split_tf32,
+                      tf32_halves)
 
 
 class Rounding(Enum):
@@ -92,10 +99,22 @@ class DerivedForm:
                              f'values')
         return out
 
+    def encode(self, values) -> np.ndarray:
+        """`derive`'s parts in the element the form holds them in
+        (`stored`): float32 where that is F32, the sixteen bits of each
+        BF16 term (``uint16``) where it is BF16."""
+        parts = self.derive(values)
+        if self.stored == Datatype.BF16:
+            return bf16_bits(parts)
+        return parts
+
     def combine(self, parts) -> np.ndarray:
         """The parts summed, the smallest first, in double precision: the
         value back, where the form is exact (`BF16_TRIPLE`, the TF32 pairs'
-        sums are the float32 value)."""
+        sums are the float32 value).  Parts held as sixteen bits
+        (`encode`) are read as the BF16 numbers they are."""
+        if np.asarray(parts).dtype == np.uint16:
+            parts = bf16_values(parts)
         parts = np.asarray(parts, dtype=np.float64)
         total = np.zeros(parts.shape[1:])
         for row in parts[::-1]:
@@ -107,8 +126,9 @@ class DerivedForm:
         side by side, `[p0 v0, p1 v0, ..., p0 v1, ...]` -- or, `planar`, per
         group of `planar` values every part's run in turn: what
         `Tensor.storage_values` holds where an element is spread over
-        several slots (`Tensor.storage_planar`)."""
-        parts = self.derive(values)
+        several slots (`Tensor.storage_planar`).  In the form's element
+        (`encode`)."""
+        parts = self.encode(values)
         if planar:
             out = np.stack([p.reshape(-1, planar) for p in parts], axis=1)
             return np.ascontiguousarray(out.ravel())
@@ -139,6 +159,14 @@ BF16_TRIPLE = DerivedForm(
     device=(('hip', 'tensorforge::splitFloatx4BF16'),),
     make=_bf16_triple)
 
+#: `BF16_TRIPLE`'s terms held as sixteen bits (`split_bf16_bits`): two
+#: consecutive K a 32-bit word wherever K runs fastest in a part's run --
+#: the canonical layout of 16-bit elements (`canonical_k_major`), DPAS's B
+#: (`k_pairs`).
+BF16_PACKED = DerivedForm(
+    'bf16 triple, packed', 3, Datatype.BF16, Rounding.EVEN, Rounding.EVEN,
+    stored=Datatype.BF16, make=_bf16_triple)
+
 
 def tf32_device(ties: str) -> DerivedForm:
     """The TF32 pair `splitFloatTF32` makes on NVIDIA (`tf32_halves`): the
@@ -166,34 +194,54 @@ def stored(parts: int) -> Optional[DerivedForm]:
             BF16_TRIPLE.parts: BF16_TRIPLE}.get(int(parts))
 
 
-def canonical_k_major(rows: int, width: int) -> np.ndarray:
+def canonical_k_major(rows: int, width: int, size: int = 4) -> np.ndarray:
     """Where cell `(k, n)` of a piece of `rows` rows of K and `width` of N
     lies in the canonical K-major layout the asynchronous engines read
-    through a descriptor: core matrices of eight rows of N by four of K,
-    128 bytes apart along K and `rows` x 32 elements along N -- `(n / 8)
-    rows 8 + (k / 4) 32 + (n % 8) 4 + k % 4` -- as an array over `k * width
-    + n`."""
+    through a descriptor: core matrices of eight rows of N by sixteen bytes
+    of K, 128 bytes apart along K and `rows` x 8 elements along N -- for
+    elements of `size` bytes, `e = 16 / size` of them a row of a core
+    matrix, `(n / 8) rows 8 + (k / e) 8 e + (n % 8) e + k % e` -- as an
+    array over `k * width + n`, in elements.  Four F32 or TF32 a row, eight
+    BF16."""
+    if size not in (2, 4):
+        raise ValueError(f'elements of 2 or 4 bytes, not {size!r}')
+    e = 16 // size
     k, n = np.divmod(np.arange(rows * width), width)
-    return (n // 8) * rows * 8 + (k // 4) * 32 + (n % 8) * 4 + k % 4
+    return (n // 8) * rows * 8 + (k // e) * 8 * e + (n % 8) * e + k % e
 
 
 def lay(form: DerivedForm, block, slots) -> np.ndarray:
     """A piece of a table of `form`: `block`'s cells (any shape, read in
     C order) taken apart, each part laid out by `slots` -- the place of
-    each cell in a part's run -- and the parts' runs one after the
-    other."""
+    each cell in a part's run -- and the parts' runs one after the other,
+    in the form's element (`DerivedForm.encode`): float32, or the sixteen
+    bits of BF16 terms."""
     values = np.asarray(block, dtype=np.float64).ravel()
     slots = np.asarray(slots).ravel()
     if slots.size != values.size:
         raise ValueError(f'{slots.size} slots for {values.size} cells')
-    parts = form.derive(values)
+    parts = form.encode(values)
     size = values.size
-    laid = np.zeros(form.parts * size, dtype=np.float32)
+    laid = np.zeros(form.parts * size, dtype=parts.dtype)
     for p in range(form.parts):
         laid[p * size + slots] = parts[p]
     return laid
 
 
-__all__ = ['BF16_TRIPLE', 'DerivedForm', 'Rounding', 'TF32_STORED',
-           'canonical_k_major', 'lay', 'stored', 'tf32_device',
-           'tf32_device_for']
+def k_pairs(halves) -> np.ndarray:
+    """Sixteen-bit numbers along K -- `halves`, K the first axis, an even
+    count of it -- two consecutive K a 32-bit word, the even one in the low
+    half: what a lane of DPAS holds of a BF16 B, a dword two steps of K of
+    its column (measured on the Max 1550: lane n, dword j = B[2j][n] in the
+    low half, B[2j + 1][n] in the high), and where K runs fastest, as in a
+    core matrix's row, what two neighbouring terms are in memory."""
+    h = np.asarray(halves, dtype=np.uint16)
+    if h.shape[0] % 2:
+        raise ValueError(f'{h.shape[0]} steps of K: pairs want an even '
+                         f'count')
+    return h[0::2].astype(np.uint32) | (h[1::2].astype(np.uint32) << 16)
+
+
+__all__ = ['BF16_PACKED', 'BF16_TRIPLE', 'DerivedForm', 'Rounding',
+           'TF32_STORED', 'canonical_k_major', 'k_pairs', 'lay', 'stored',
+           'tf32_device', 'tf32_device_for']
