@@ -13,6 +13,9 @@ emulated product multiplies, made where the numbers are known.
   prepared B (`element_group.prepared_table`) through the forms are the
   numbers they were; a table of another form -- a BF16 triple through the
   canonical layout -- gives every cell back.
+* The packed triple: the BF16 triple's terms as their sixteen bits, laid
+  out where a BF16 descriptor reads them, two consecutive K a 32-bit word as
+  DPAS's B holds them.
 """
 
 from __future__ import annotations
@@ -23,8 +26,9 @@ import pytest
 from tensorforge.backend.pir import engines
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.matrix import forms
-from tensorforge.common.matrix.prepare import (split_bf16, split_tf32,
-                                               tf32_halves)
+from tensorforge.common.matrix.prepare import (bf16_bits, bf16_values,
+                                               split_bf16, split_bf16_bits,
+                                               split_tf32, tf32_halves)
 
 
 def _values(n=4096, seed=7):
@@ -262,3 +266,98 @@ def test_storage_values_are_the_numbers_they_were():
             old = (split_tf32 if parts == 2 else split_bf16)(
                 flat, planar=flat.size if planar else 0)
             assert t.storage_values() == tuple(float(v) for v in old)
+
+
+# -- the packed triple -------------------------------------------------------- #
+
+def test_the_packed_triple_is_the_triple_in_sixteen_bits():
+    x = _values()
+    packed = forms.BF16_PACKED
+    assert np.array_equal(packed.derive(x), forms.BF16_TRIPLE.derive(x))
+    bits = packed.encode(x)
+    assert bits.dtype == np.uint16
+    assert np.array_equal(bits, split_bf16_bits(x).reshape(-1, 3).T)
+    assert np.array_equal(bf16_values(bits), packed.derive(x))
+    normal = np.abs(x) > 2.0 ** -100
+    assert np.array_equal(packed.combine(bits)[normal],
+                          x.astype(np.float64)[normal])
+    assert forms.BF16_TRIPLE.encode(x).dtype == np.float32
+    assert forms.stored(3) is forms.BF16_TRIPLE
+
+
+def test_sixteen_bits_of_a_number_that_is_no_bf16_are_refused():
+    with pytest.raises(ValueError):
+        bf16_bits(np.array([1.0 + 2.0 ** -10], dtype=np.float32))
+
+
+@pytest.mark.parametrize('planar', [0, 4, 64])
+def test_the_bits_are_laid_as_split_bf16_lays_the_terms(planar):
+    x = _values(n=4096 - 7)
+    assert np.array_equal(bf16_values(split_bf16_bits(x, planar)),
+                          split_bf16(x, planar))
+    assert np.array_equal(forms.BF16_PACKED.store(x, planar=planar),
+                          split_bf16_bits(x, planar))
+
+
+@pytest.mark.parametrize('rows,width', [(16, 8), (32, 16), (64, 120),
+                                        (16, 64)])
+def test_the_canonical_layout_of_sixteen_bits_is_a_bf16_descriptors(rows,
+                                                                    width):
+    """Eight BF16 a row of a core matrix, 128 bytes apart along K, `rows`
+    x 16 bytes along N: where a BF16 descriptor of the piece reads a cell,
+    two bytes a slot."""
+    slots = forms.canonical_k_major(rows, width, size=2)
+    assert sorted(slots) == list(range(rows * width))
+    desc = engines.MatrixDescType(Datatype.BF16, lbo=128, sbo=rows * 16)
+    for k in range(rows):
+        for n in range(width):
+            assert 2 * slots[k * width + n] == engines.descriptor_offset(
+                desc, n, k)
+
+
+def test_a_canonical_layout_of_another_size_is_refused():
+    with pytest.raises(ValueError):
+        forms.canonical_k_major(16, 8, size=8)
+
+
+def test_a_packed_table_gives_every_cell_back():
+    rows, width = 16, 24
+    rng = np.random.default_rng(3)
+    block = rng.uniform(-2, 2, (rows, width)).astype(np.float32)
+    slots = forms.canonical_k_major(rows, width, size=2)
+    laid = forms.lay(forms.BF16_PACKED, block, slots)
+    assert laid.dtype == np.uint16 and laid.size == 3 * rows * width
+    size = rows * width
+    parts = np.stack([laid[p * size + slots] for p in range(3)])
+    assert np.array_equal(parts, forms.BF16_PACKED.encode(block))
+    assert np.array_equal(forms.BF16_PACKED.combine(parts), block.ravel())
+
+
+def test_two_consecutive_k_a_word_the_even_one_low():
+    """DPAS's BF16 B as measured on the Max 1550: lane n's dword j holds
+    B[2j][n] in its low half and B[2j + 1][n] in its high.  In the
+    canonical layout of sixteen bits two neighbouring K of a row are
+    neighbours in memory, the even first: a 32-bit word of the table is
+    such a pair."""
+    rng = np.random.default_rng(6)
+    rows, width = 16, 16
+    block = rng.uniform(-2, 2, (rows, width)).astype(np.float32)
+    lead = forms.BF16_PACKED.encode(block)[0].reshape(rows, width)
+    words = forms.k_pairs(lead)
+    for j in range(rows // 2):
+        for n in range(width):
+            assert words[j, n] == (int(lead[2 * j, n])
+                                   | int(lead[2 * j + 1, n]) << 16)
+    slots = forms.canonical_k_major(rows, width, size=2)
+    run = forms.lay(forms.BF16_PACKED, block, slots)[:rows * width]
+    as_words = run.view('<u4')
+    for k in range(0, rows, 2):
+        for n in range(width):
+            slot = slots[k * width + n]
+            assert slot % 2 == 0 and slots[(k + 1) * width + n] == slot + 1
+            assert as_words[slot // 2] == words[k // 2, n]
+
+
+def test_an_odd_count_of_k_has_no_pairs():
+    with pytest.raises(ValueError):
+        forms.k_pairs(np.zeros((3, 4), dtype=np.uint16))

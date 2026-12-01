@@ -290,6 +290,120 @@ def test_a_product_without_a_plan_is_none_of_its_business():
     assert terms.check_plans(b.finish()) == []
 
 
+# -- the 6xBF16 family ---------------------------------------------------------- #
+
+def test_the_family_with_the_defaults_is_the_stacked_schemes_plan():
+    from tensorforge.backend.instructions.compute.primitives.amd import \
+        stacked
+    assert terms.bf16x6() == stacked.BF16X6
+    assert terms.bf16x6().a == terms.BF16X3 == BF16
+
+
+def test_nvidia_and_intel_issue_their_own_orders():
+    """NVIDIA largest first, as its 3xTF32; Intel smallest first with B's
+    term breaking a tie, as its 3xTF32, and named so."""
+    nv = terms.bf16x6('largest')
+    assert nv.name == 'bf16x6' and nv.count == 1 and not nv.restart
+    assert nv.products == ((0, 0), (0, 1), (1, 0), (0, 2), (1, 1), (2, 0))
+    intel = terms.bf16x6(major='b')
+    assert intel.name == 'bf16x6/b' and intel.count == 1
+    assert intel.products == ((2, 0), (1, 1), (0, 2), (1, 0), (0, 1), (0, 0))
+
+
+def test_two_accumulators_put_the_leading_product_last_into_its_own():
+    """The leading product last, into partial 0, the five others into
+    partial 1, the two summed behind them; the restart partial 0's."""
+    p = terms.bf16x6('largest', accumulators=2, restart=1)
+    assert p.name == 'bf16x6/2'
+    assert p.products == ((0, 1), (1, 0), (0, 2), (1, 1), (2, 0), (0, 0))
+    assert p.partials == (1, 1, 1, 1, 1, 0)
+    assert p.epilogue is terms.Epilogue.SUM
+    assert p.restart == (1, 0) and p.period == 1
+    assert (p.restarted(0), p.restarted(1)) == (1, 0)
+    assert p.sequence(0) == ((0, 0),)
+    b2n = terms.bf16x6(major='b', accumulators=2)
+    assert b2n.name == 'bf16x6/2/b' and b2n.restart == () and b2n.period == 0
+    assert b2n.sequence(1) == ((2, 0), (1, 1), (0, 2), (1, 0), (0, 1))
+    assert b2n.sequence(0) == ((0, 0),)
+
+
+@pytest.mark.parametrize('bad', [
+    dict(accumulators=3), dict(accumulators=0), dict(restart=-1),
+    dict(restart=1.5), dict(restart=True), dict(order='random')])
+def test_a_family_member_that_does_not_exist_is_refused(bad):
+    with pytest.raises(ValueError):
+        terms.bf16x6(**bad)
+
+
+@pytest.mark.parametrize('restart', [(1,), (1, 0, 0), (-1, 0), (1.0, 0),
+                                     (True, 0)])
+def test_a_restart_that_says_something_impossible_is_refused(restart):
+    with pytest.raises(ValueError):
+        terms.TermPlan('bad', BF16, BF16, ((0, 1), (0, 0)), (1, 0),
+                       terms.Epilogue.SUM, Datatype.F32, restart)
+
+
+def test_no_partial_restarted_is_no_restart():
+    """A restart of nothing but zeros is the plan without one: equal, the
+    same hash, the same text."""
+    p = terms.bf16x6('largest', accumulators=2)
+    q = terms.TermPlan(p.name, p.a, p.b, p.products, p.partials, p.epilogue,
+                       p.accumulator, (0, 0))
+    assert q == p and hash(q) == hash(p) and q.restart == ()
+    assert repr(q) == repr(p) and 'restart' not in repr(p)
+    restarted = terms.bf16x6('largest', accumulators=2, restart=2)
+    assert restarted != p and repr(restarted).endswith('; restart 2,0)')
+
+
+def test_each_product_keeps_its_partials_restart():
+    p = terms.bf16x6('largest', accumulators=2, restart=2).each()
+    assert p.name == 'bf16x6/2/each' and p.count == 6
+    assert p.restart == (0, 0, 0, 0, 0, 2) and p.period == 2
+    assert terms.bf16x6('largest', accumulators=2).each().restart == ()
+
+
+def _two_chains(plan, blocks=3, fresh=False, into=None):
+    """MFMA chains of a two-accumulator plan, a block of K at a time:
+    product `index` into the chain `into(index)` (its partial by default);
+    `fresh`, partial 0's chain started anew each block -- a restart, the
+    drain between being no product."""
+    b = IRBuilder(fptype=Datatype.F32)
+    acc = ScalarType(Datatype.F32, 4)
+    terms4 = ScalarType(Datatype.I16, 4)
+    at = [b.declare(terms4, hint='at') for _ in range(3)]
+    bt = [b.declare(terms4, hint='bt') for _ in range(3)]
+    chains = [b.declare(acc, hint='big'), b.declare(acc, hint='small')]
+    for _ in range(blocks):
+        if fresh:
+            chains[0] = b.declare(acc, hint='big')
+        for index, (i, j), partial in plan.steps():
+            to = partial if into is None else into(index)
+            chains[to] = b.matrix_mac(
+                'mfma', (16, 16, 16), (Datatype.BF16, Datatype.BF16,
+                                       Datatype.F32, Datatype.F32),
+                (at[i],), (bt[j],), (chains[to],), result=acc,
+                instruction='mfma_f32_16x16x16bf16_1k', term=(i, j),
+                plan=plan)
+    return b.finish()
+
+
+def test_a_restarted_plans_body_reads_as_its_runs():
+    """Two accumulators, the leading one started anew each block or not:
+    each takes its partial's products whole and in order."""
+    bf2 = terms.bf16x6('largest', accumulators=2, restart=1)
+    assert terms.check_plans(_two_chains(bf2, fresh=True)) == []
+    b2n = terms.bf16x6(major='b', accumulators=2)
+    assert terms.check_plans(_two_chains(b2n)) == []
+
+
+def test_the_leading_product_into_the_other_accumulator_is_a_finding():
+    bf2 = terms.bf16x6('largest', accumulators=2, restart=1)
+    found = terms.check_plans(_two_chains(bf2, fresh=True, into=lambda i: 1))
+    assert found and 'its runs are' in found[0]
+    found = terms.check_plans(_two_chains(bf2, into=lambda i: 0))
+    assert found and 'its runs are' in found[0]
+
+
 # -- the plan on the statement ----------------------------------------------------- #
 
 def test_the_plan_is_a_slot_of_the_matrix_op():
