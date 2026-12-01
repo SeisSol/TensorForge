@@ -6,6 +6,7 @@
 
 import sys
 
+from contextlib import contextmanager
 from io import StringIO
 
 class VarAlloc:
@@ -80,6 +81,25 @@ class Writer:
     self.factor = 2
     self.alloc = VarAlloc()
     self.stack = []
+    #: Functions of a line's text, applied in order to every line written
+    #: while they are on the stack (`rewriting`): how the emitter spells the
+    #: lane inside an anchored batch loop (`Options.sycl_lane_anchor`).
+    self.rewrites = []
+
+  @contextmanager
+  def rewriting(self, rewrite):
+    """Every line written inside, block heads included, passed through
+    `rewrite` first."""
+    self.rewrites.append(rewrite)
+    try:
+      yield
+    finally:
+      self.rewrites.pop()
+
+  def _rewritten(self, line):
+    for rewrite in self.rewrites:
+      line = rewrite(line)
+    return line
 
   def varalloc(self, prefix='v'):
     # TODO: maybe move out?
@@ -104,13 +124,13 @@ class Writer:
         self.stream.write(deferred)
     self.stack = []
     for line in code.splitlines():
-      self.stream.write(white_spaces + line + '\n')
+      self.stream.write(white_spaces + self._rewritten(line) + '\n')
 
   def speculate(self, code):
     white_spaces = (' ' * self.factor) * self.indent
     substack = []
     for line in code.splitlines():
-      substack += [white_spaces + line + '\n']
+      substack += [white_spaces + self._rewritten(line) + '\n']
     self.stack += [substack]
 
   def speculateClear(self, code):

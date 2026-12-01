@@ -521,6 +521,13 @@ def min_depth(ctx) -> int:
     return int(ctx.get_user_options().sycl_dpas_min_depth)
 
 
+def distinct_reads(ctx) -> bool:
+    """`Options.sycl_dpas_distinct_reads`: the readers after a table's first
+    read it at an anchor of their own (`_Product._anchor`)."""
+    return bool(getattr(ctx.get_user_options(), 'sycl_dpas_distinct_reads',
+                        True))
+
+
 def offered(shape, ctx) -> bool:
     """Whether the path can take a product of `shape` (`strategies`).
 
@@ -707,6 +714,11 @@ class _Product:
                        if any(self.live[s, c] for s in range(self.nslots))]
         self.take, self.send = exchange_plan()
         self._anchor_value = None
+        # Where this product stands among the readers of its table
+        # (`MatmulOperands.a_reader`), where its reads are told apart
+        # (`Options.sycl_dpas_distinct_reads`, `_anchor`): 0 reads as ever.
+        self.reader = (int(getattr(ops, 'a_reader', 0) or 0)
+                       if distinct_reads(ctx) else 0)
         # Where the sub-group has a fence of the schedule the compiler holds
         # to (`Lexic.pin_fence`): what `fence_here` writes.
         fence = (ctx.target.lexic.pin_fence()
@@ -860,7 +872,26 @@ class _Product:
         and with the anchor): order 6 derivative 21.2 / 19.9,
         `localFluxAll` 17.9 / 17.6, `neighboringFlux[0]` 8.0 / 7.4, volume
         22.2 / 12.8 (13.9 / 14.6 with every tile read); order 8 125.5 /
-        125.0, 81.9 / 72.0, 15.0 / 15.4, 33.8 / 32.9."""
+        125.0, 81.9 / 72.0, 15.0 / 15.4, 33.8 / 32.9.
+
+        A reader after its table's first (`reader`, `MatmulOperands.a_reader`
+        -- the copies of one operator over one window are one table) takes
+        the anchor times `reader + 1`: zero as well, and to the compiler a
+        value of its own.  With the one anchor every reader of a table reads
+        the same addresses, and the reads of a constant table are invariant:
+        the compiler merged the viscoelastic derivative's later steps' tile
+        reads into the first step's (180 of 450 tile reads left at order 6,
+        681 of 2380 at order 8) and held up to 45 tiles, 720 registers, from
+        step to step.  Measured (Max 1550, IGC 2.41.5, batch 262144, ns an
+        element, the FMA path / DPAS / DPAS with every read in place): order
+        6 310.0 / 560.4 / 221.3, IGC's spill 32.1 / 66.8 / 31.7 kB; order 8
+        1979 / 3955 / 1016.  `(batchId + reader) >> 63` reads the same tiles
+        for 0.15 % more instructions at order 6 and 2.8 % at order 8 (IGC
+        2.41.5's listings).  The kernels whose tables have one reader each
+        -- SeisSol's time step but the viscoelastic derivative -- keep the one
+        anchor and their text (`Options.sycl_dpas_distinct_reads`); the
+        dynamic rupture's `projectToDR` and `fsgKernel`, which read one table
+        several times, take anchors of their own too."""
         if self._anchor_value is None:
             from tensorforge.backend.instructions.batch_loop import BatchLoop
             from tensorforge.common.basic_types import GeneralLexicon
@@ -870,6 +901,9 @@ class _Product:
             batch = (bound.get(name) if bound is not None and name in bound
                      else w.batch_id('0'))
             self._anchor_value = w.op('shr', INDEX, batch, 63, hint='dz')
+            if self.reader:
+                self._anchor_value = w.op('mul', INDEX, self._anchor_value,
+                                          self.reader + 1, hint='dzr')
         return self._anchor_value
 
     def operator(self, s, c):

@@ -1546,6 +1546,34 @@ declare('spmd_block_runs',
             'was measured: 0.95x the time over 41 SeisSol kernels on the Max '
             '1550, every result bit-identical (`Preferences.spmd_block_runs`).')
 
+declare('sycl_lane_anchor',
+        default=False,
+        env='TF_SYCL_LANE_ANCHOR',
+        parse=parse_bool,
+        doc='Under DPC++\'s SPMD lowering (`oneapi`), spell the lane inside '
+            'the per-element batch loop as `item.get_local_id(2) + '
+            '(size_t)(batchId >> 63)`: the same value for every element, but '
+            'no longer invariant in the loop -- what '
+            '`intel_spmd._Product._anchor` does for the DPAS tiles, for the '
+            'lane itself.  IGC\'s first '
+            'attempt otherwise computes everything the lane decides -- '
+            'guards, index sums, selects, the 64-bit addresses of the '
+            'batch-constant operators\' reads -- ahead of the batch loop and '
+            'holds it through it, and keeps that attempt where its spill '
+            'stays under about 16 KB; past that its retry computes the same '
+            'in the loop.  The viscoelastic order-6 `neighborFluxExt[0]` '
+            'spills 15424 B so and is kept (IGC 2.41.5, 14.06 ns an element '
+            'on the Max 1550; anchored 0 B and 11.28 ns): the sub-group runs '
+            '(`spmd_block_runs`) took its first attempt from 16768 B, which '
+            'IGC retried to nothing, to just under the threshold.  Whether '
+            'the anchor pays depends on the kernel and on how IGC schedules '
+            'it: 0.61-0.97x the time on most of 30 SeisSol kernels in single '
+            'precision, but up to 1.58x where IGC chains the FMA '
+            'accumulations of the anchored loop.  Applied at the emission, '
+            'to the text the batch loop\'s body is written in, so that the '
+            'passes reading the lane see it as before.  Not for the explicit '
+            'vector, AdaptiveCpp, or under `sycl_dpas`; off by default.')
+
 declare('sycl_dpas',
         default=False,
         env='TF_SYCL_DPAS',
@@ -1574,10 +1602,13 @@ declare('sycl_dpas',
             'default under it): elastic order 6 derivative 27.2 / 19.9, '
             '`localFluxAll` 25.5 / 17.6, `neighboringFlux[0]` 11.2 / 7.3, '
             '`volume` 16.5 / 12.8; order 8 150.0 / 125.6, 81.3 / 72.0, 20.3 '
-            '/ 15.4, 62.1 / 32.9; viscoelastic order 6 derivative 340.5 / '
-            '556.3, `fluxLocalAll` 90.2 / 59.1, `neighborFluxExt[0]` 11.0 / '
-            '12.3, `volumeExt` 23.2 / 13.2; order 8 1843 / 3896, 335.8 / '
-            '174.0, 38.4 / 31.0, 87.9 / 79.2.  Off by default.  `auto` lets '
+            '/ 15.4, 62.1 / 32.9; viscoelastic order 6 derivative 310.0 / '
+            '221.3 (560.4 with every reader of a table at one anchor, '
+            '`sycl_dpas_distinct_reads`), `fluxLocalAll` 90.2 / 59.1, '
+            '`neighborFluxExt[0]` 11.0 / 12.3, `volumeExt` 23.2 / 13.2; order '
+            '8 1979 / 1016 (3955), 335.8 / 174.0, 38.4 / 31.0, 87.9 / 79.2 '
+            '(the derivatives SNG2 566765, the rest November).  Off by '
+            'default.  `auto` lets '
             '`autotune=lanes` decide per kernel, with the fence '
             '(`tuning._dpas_candidates`); without that rule it builds the '
             'FMA path.')
@@ -1613,6 +1644,29 @@ declare('sycl_dpas_fence',
             '`volumeExt` 13.2 / 13.4; order 8 174.0 / 246.6, 79.2 / 76.5 -- '
             'off, which `sycl_dpas=auto` under `autotune=lanes` answers per '
             'kernel.')
+
+declare('sycl_dpas_distinct_reads',
+        default=True,
+        env='TF_SYCL_DPAS_DISTINCT_READS',
+        parse=parse_bool,
+        doc='Under `sycl_dpas`, read an operator copy\'s table at an anchor of '
+            'its own where an earlier reader reads the same table: the copies '
+            'of one operator over one window are one table, and with the one '
+            'anchor every reader reads the same addresses of it -- constant '
+            'memory, so the compiler merges a later reader\'s reads into the '
+            'first\'s and holds the tiles in between (`intel_spmd._Product.'
+            '_anchor`, `operator_copies`).  SeisSol\'s viscoelastic '
+            'derivative multiplies the same `kDivMT` windows in every step: '
+            'IGC 2.41.5 kept 180 of its 450 tile reads at order 6 and 681 of '
+            '2380 at order 8, and spilled what it held.  Max 1550, batch '
+            '262144, ns an element, the FMA path / DPAS with one anchor / with '
+            'the readers told apart: order 6 310.0 / 560.4 / 221.3, order 8 '
+            '1979 / 3955 / 1016.  A kernel whose tables have one reader each '
+            'is the same text either way: of SeisSol\'s, every kernel of a '
+            'time step but the viscoelastic derivative.  The dynamic '
+            'rupture\'s `projectToDR` and `fsgKernel` read one table several '
+            'times and take anchors of their own too, unmeasured.  On by '
+            'default; off is the one anchor.')
 
 declare('sycl_dpas_block2d',
         default=False,

@@ -135,7 +135,15 @@ def copy_operators(descrs: List, depth: int, prepared: bool = False
     twice is offered no order (`_offer_order`), and read in no order the
     matrix path takes whole tiles of its rows, past the end of a table that
     holds the box.  Two copies of one window come out as one table, as two of
-    the same numbers do (`Generator._settle_module_operands`)."""
+    the same numbers do (`Generator._settle_module_operands`).
+
+    So each copy says where it stands among the copies of its operator over
+    its window (`copy_reader`): 0 for the first, and for the only one.  A
+    path whose reads of such a table would otherwise be the same addresses
+    -- the viscoelastic derivative's later steps read the first step's
+    `kDivMT` tiles exactly -- tells its readers apart by it, so that the
+    compiler does not merge one reader's reads into another's and hold the
+    values between them (`intel_spmd._Product._anchor`)."""
     readers: Dict[int, set] = {}
     for n, descr in enumerate(descrs):
         for view in _views(descr):
@@ -143,6 +151,7 @@ def copy_operators(descrs: List, depth: int, prepared: bool = False
             if tensor is not None:
                 readers.setdefault(id(tensor), set()).add(n)
     copies: Dict[int, object] = {}
+    windows: Dict[tuple, int] = {}
     out = []
     for n, descr in enumerate(descrs):
         ops = getattr(descr, 'ops', None)
@@ -165,6 +174,13 @@ def copy_operators(descrs: List, depth: int, prepared: bool = False
         for field, value in _UNSTORED.items():
             setattr(clone, field, value)
         clone._nonzero_pattern = None
+        # Its place among the copies of this operator over this window, the
+        # window in the operator's coordinates (`SubTensor.storage_box`).
+        box = view.storage_box() if hasattr(view, 'storage_box') else view.bbox
+        window = (id(tensor), tuple(int(x) for x in box.lower()),
+                  tuple(int(x) for x in box.upper()))
+        clone.copy_reader = windows.get(window, 0)
+        windows[window] = clone.copy_reader + 1
         copies[n] = clone
         new_view = copy.copy(view)
         new_view.tensor = clone

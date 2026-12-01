@@ -109,6 +109,8 @@ TILING = PKG / 'tiling.py'
 BUFFERS = Path('src/tensorforge/backend/pir/buffers.py')
 TENSORS = Path('src/tensorforge/backend/pir/tensors.py')
 ENTRIES = Path('src/tensorforge/backend/pir/entries.py')
+WRITER = Path('src/tensorforge/backend/writer.py')
+IGC_LISTING = Path('tools/igc_listing.py')
 
 
 def _run_tests(target):
@@ -4566,6 +4568,43 @@ GROUPS = {
                      '                                  Op.MATRIX_MAC):\n',
              '                                  Op.SET_PRIORITY, Op.REGISTER_BUDGET):\n', 1)),
     ]),
+    # The readers of one operator table told apart under the SPMD DPAS path
+    # (`Options.sycl_dpas_distinct_reads`): each copy's place among the copies
+    # of its operator over its window, and the anchor of its own a later
+    # reader reads the table at.  A mistake here merges the viscoelastic
+    # derivative's tile reads again, or moves a kernel that has nothing to
+    # tell apart, or reads the wrong tiles.
+    'distinctreads': ('tests/test_sycl_dpas_reads.py', [
+        ('every copy the first reader of its table',
+         sub(Path('src/tensorforge/generators/operator_copies.py'),
+             '        clone.copy_reader = windows.get(window, 0)\n',
+             '        clone.copy_reader = 0\n', 1)),
+        ('the first readers at an anchor of their own as well',
+         sub(Path('src/tensorforge/backend/instructions/compute/primitives/intel_spmd.py'),
+             "        self.reader = (int(getattr(ops, 'a_reader', 0) or 0)\n",
+             "        self.reader = (int(getattr(ops, 'a_reader', 0) or 0) + 1\n", 1)),
+        ('the readers of a table numbered modulo two',
+         sub(Path('src/tensorforge/generators/operator_copies.py'),
+             '        clone.copy_reader = windows.get(window, 0)\n',
+             '        clone.copy_reader = windows.get(window, 0) % 2\n', 1)),
+        ('the reader added to the anchor, where it scales it: the wrong tiles',
+         sub(Path('src/tensorforge/backend/instructions/compute/primitives/intel_spmd.py'),
+             "                self._anchor_value = w.op('mul', INDEX, self._anchor_value,\n",
+             "                self._anchor_value = w.op('add', INDEX, self._anchor_value,\n", 1)),
+        ('one count over every window of an operator',
+         sub(Path('src/tensorforge/generators/operator_copies.py'),
+             '        window = (id(tensor), tuple(int(x) for x in box.lower()),\n'
+             '                  tuple(int(x) for x in box.upper()))\n',
+             '        window = (id(tensor),)\n', 1)),
+        ("the 2D-block readers' places left off",
+         sub(Path('src/tensorforge/backend/instructions/compute/multilinear.py'),
+             "                a_reader=(int(getattr(a_obj, 'copy_reader', 0) or 0)\n"
+             "                          if a_obj is not None else 0),\n",
+             "                a_reader=(int(getattr(a_obj, 'copy_reader', 0) or 0)\n"
+             "                          if a_obj is not None\n"
+             "                          and getattr(a_obj, 'storage_surface', None) is None\n"
+             "                          else 0),\n", 1)),
+    ]),
     # wgmma on the matrix op (engines phase 3b, part 1): the asynchronous
     # product of a warpgroup on sm_90a -- its descriptors, the text it is
     # written as inside its guard, the fence, the commit and the wait, what
@@ -8809,6 +8848,54 @@ GROUPS = {
          sub(TUNING, "    return element_group.merge_refusal(_flat(descrs), _flat(rolled),\n"
                      "                                       context) is None\n",
              "    return True\n", 1)),
+    ]),
+    # The lane as a value of the batch loop (`Options.sycl_lane_anchor`):
+    # where the anchor goes, where it must not, and the listing reader the
+    # rows of a table of choices are measured with.
+    'laneanchor': ('tests/test_lane_anchor.py', [
+        ('the rewrite outlives its loop',
+         sub(WRITER, '      yield\n    finally:\n      self.rewrites.pop()\n',
+             '      yield\n    finally:\n      pass\n', 1)),
+        ('the anchor on a name that is not the loop\'s index',
+         sub(EMIT, "        anchored = f'({lane} + (size_t)({induction} >> 63))'\n",
+             "        anchored = f'({lane} + (size_t)(batchId0 >> 63))'\n", 1)),
+        ('a shift that leaves the index in',
+         sub(EMIT, "        anchored = f'({lane} + (size_t)({induction} >> 63))'\n",
+             "        anchored = f'({lane} + (size_t)({induction} >> 62))'\n", 1)),
+        ('only the lane the IR declares anchored, not its text spellings',
+         sub(EMIT, '            return code.replace(lane, anchored) + comment\n',
+             "            return (code.replace(lane, anchored) if '_lead = ' in code\n"
+             '                    else code) + comment\n', 1)),
+        ('a // inside a literal taken for a comment',
+         sub(EMIT, "        elif c in '\"\\'':\n            quote = c\n",
+             "        elif False:\n            quote = c\n", 1)),
+        ('the anchor in the IR, where the runs no longer find the lane',
+         sub(BUILD, "        self._emit_op(Op.CALL, (v,), (), attrs=(('callee', callee),))\n"
+                    "        self._share(key, v)\n",
+             "        self._emit_op(Op.CALL, (v,), (), attrs=(('callee', callee),))\n"
+             "        if (axis == 'x' and not raw and self.context is not None\n"
+             "                and self.context.get_user_options().sycl_lane_anchor):\n"
+             "            v = self.op('add', INDEX, v,\n"
+             "                        self.op('shr', INDEX, self.thread_id('y'), 63))\n"
+             "        self._share(key, v)\n", 1)),
+        ('anchored under sycl_dpas',
+         sub(BATCHLOOP, '        return not intel_spmd.enabled(context)\n',
+             '        return True\n', 1)),
+        ('anchored under AdaptiveCpp',
+         sub(BATCHLOOP, "        if target.explicit_simd or target.backend != 'oneapi':\n",
+             '        if target.explicit_simd:\n', 1)),
+        ('anchored where nobody asked',
+         sub(BATCHLOOP, '        if not context.get_user_options().sycl_lane_anchor:\n            return False\n',
+             '        if False:\n            return False\n', 1)),
+        ('on by default',
+         sub(OPTIONS, "declare('sycl_lane_anchor',\n        default=False,\n",
+             "declare('sycl_lane_anchor',\n        default=True,\n", 1)),
+        ('every mad after a mad counted as chained',
+         sub(IGC_LISTING, '            if previous is not None and _register(m.group(3)) == previous:\n',
+             '            if previous is not None:\n', 1)),
+        ('a second attempt not told from a first',
+         sub(IGC_LISTING, "           'retry': '_1_' in name}\n",
+             "           'retry': False}\n", 1)),
     ]),
 }
 
