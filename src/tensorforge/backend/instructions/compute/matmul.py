@@ -154,6 +154,14 @@ class MatmulOperands:
     #: them rather than once per multiplication.
     a_uniform: bool = False
 
+    #: Where this product stands among the readers of one operator copy's
+    #: table -- the copies of one operator over one window
+    #: (`operator_copies`, a copy's `copy_reader`): 0 for the first reader,
+    #: and for every operand that is no such copy.  A path whose reads of the
+    #: table would be the same addresses for two readers tells them apart by
+    #: it (`intel_spmd._Product._anchor`).
+    a_reader: int = 0
+
     #: Whether `A` is held in registers for the section anyway -- a chain's
     #: intermediate, or an operand loaded into a register image -- so that a
     #: path keeping all of it live costs nothing beyond what is already there.

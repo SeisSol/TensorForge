@@ -55,6 +55,26 @@ def _through_buffer(s: Stmt) -> bool:
     return s.attr('engine') == 'buffer'
 
 
+def _split_line_comment(line: str) -> Tuple[str, str]:
+    """`(code, comment)` of one written line: the comment from its first `//`
+    outside a string or character literal, or empty."""
+    quote = None
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if quote is not None:
+            if c == '\\':
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in '"\'':
+            quote = c
+        elif line.startswith('//', i):
+            return line[:i], line[i:]
+        i += 1
+    return line, ''
+
+
 def _unwrap(expr: str) -> str:
     """Drop one redundant paren level: `Writer.If` adds its own."""
     if not (expr.startswith('(') and expr.endswith(')')):
@@ -2478,12 +2498,39 @@ class Emitter:
         written_scale, self._written_scale = (
             self._written_scale, self._written_scale * (trips if rolled else copies))
         try:
-            with w.For(head, unroll=s.attr('unroll') or False):
+            with w.For(head, unroll=s.attr('unroll') or False), \
+                    self._lane_anchored(s, i):
                 self._emit_body(s.regions[0].body, tuple(targets))
         finally:
             self._work_scale = scale
             self._code_scale = code_scale
             self._written_scale = written_scale
+
+    @contextlib.contextmanager
+    def _lane_anchored(self, s: Stmt, induction: str):
+        """The body of a batch loop that asks for it (`for_(lane_anchor=True)`,
+        `Options.sycl_lane_anchor`), with the lane spelled as a value of the
+        loop: the lexic's hardware spelling of `x` becomes that plus the
+        induction shifted down by 63 bits -- zero for every element, whose
+        index is below 2^63, but no longer invariant in the loop, so that
+        IGC's first attempt computes what the lane decides in the loop and
+        not ahead of it.
+
+        At the emission, in the text: the IR and the passes that read the lane
+        (`block_reads._lane_offset` and the rest) see it as before, and the
+        spellings the macro layer wrote into text (`_linear_idx`, `Symbol`'s
+        guards and clamps) are reached as well.  Comments are left alone."""
+        if not s.attr('lane_anchor'):
+            yield
+            return
+        lane = self._thread_idx('x', raw=True)
+        anchored = f'({lane} + (size_t)({induction} >> 63))'
+
+        def rewrite(line: str) -> str:
+            code, comment = _split_line_comment(line)
+            return code.replace(lane, anchored) + comment
+        with self.writer.rewriting(rewrite):
+            yield
 
     def _emit_while(self, s: Stmt) -> None:
         """`Ty i = init; while (true) { ... i = next; }`.

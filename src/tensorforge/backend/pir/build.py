@@ -3217,7 +3217,8 @@ class IRBuilder:
              next_index=None, peel_index=None,
              uniform=Uniformity.GRID, index_type=None,
              rolled: bool = False,
-             flag_word: Optional[str] = None) -> '_ForHandle':
+             flag_word: Optional[str] = None,
+             lane_anchor: bool = False) -> '_ForHandle':
         """A loop.  ``extern`` is for loops the macro layer owns.
 
         An inner loop is the IR's own and picks its induction variable's name.
@@ -3250,10 +3251,15 @@ class IRBuilder:
         pass that issues work for another element than the body's -- the next
         one, or the first -- reads that element's flag the same way
         (`wrap.wrap_loads`, `prefetch.prefetch_hints`).
+
+        `lane_anchor` asks the emitter to spell the lane inside the loop's
+        body as a value of the loop (`Options.sycl_lane_anchor`): text only,
+        so nothing that reads the IR sees it.
         """
         return _ForHandle(self, lo, hi, step, tuple(inits), tuple(types),
                           unroll, hint, extern, next_index, peel_index,
-                          uniform, index_type, rolled, flag_word)
+                          uniform, index_type, rolled, flag_word,
+                          lane_anchor)
 
     def while_(self, init: Operand, hint: str = 'i', extern: str = None,
                uniform=Uniformity.GRID,
@@ -4067,12 +4073,13 @@ class _ForHandle:
     def __init__(self, builder, lo, hi, step, inits, types, unroll, hint,
                  extern=None, next_index=None, peel_index=None,
                  uniform=Uniformity.GRID, index_type=None, rolled=False,
-                 flag_word=None):
+                 flag_word=None, lane_anchor=False):
         if len(inits) != len(types):
             raise IRError('for_: one result type per init value required')
         self._extern = extern
         self._rolled = rolled
         self._flag_word = flag_word
+        self._lane_anchor = lane_anchor
         # What this loop calls the *next* element.  A clamped successor index
         # is a property of the traversal, which the loop knows and the IR does
         # not, so `wrap.wrap_loads` reads it here rather than deriving it.
@@ -4162,6 +4169,8 @@ class _ForHandle:
             attrs = attrs + (('rolled', True),)
         if self._flag_word is not None:
             attrs = attrs + (('flag_word', self._flag_word),)
+        if self._lane_anchor:
+            attrs = attrs + (('lane_anchor', True),)
         self.builder.emit(Stmt(op=Op.FOR, target=self.results, args=self._args,
                                regions=(region,), pure=False, movable=False,
                                attrs=attrs))
