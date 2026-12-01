@@ -4565,6 +4565,43 @@ GROUPS = {
                      '                                  Op.MATRIX_MAC):\n',
              '                                  Op.SET_PRIORITY, Op.REGISTER_BUDGET):\n', 1)),
     ]),
+    # The readers of one operator table told apart under the SPMD DPAS path
+    # (`Options.sycl_dpas_distinct_reads`): each copy's place among the copies
+    # of its operator over its window, and the anchor of its own a later
+    # reader reads the table at.  A mistake here merges the viscoelastic
+    # derivative's tile reads again, or moves a kernel that has nothing to
+    # tell apart, or reads the wrong tiles.
+    'distinctreads': ('tests/test_sycl_dpas_reads.py', [
+        ('every copy the first reader of its table',
+         sub(Path('src/tensorforge/generators/operator_copies.py'),
+             '        clone.copy_reader = windows.get(window, 0)\n',
+             '        clone.copy_reader = 0\n', 1)),
+        ('the first readers at an anchor of their own as well',
+         sub(Path('src/tensorforge/backend/instructions/compute/primitives/intel_spmd.py'),
+             "        self.reader = (int(getattr(ops, 'a_reader', 0) or 0)\n",
+             "        self.reader = (int(getattr(ops, 'a_reader', 0) or 0) + 1\n", 1)),
+        ('the readers of a table numbered modulo two',
+         sub(Path('src/tensorforge/generators/operator_copies.py'),
+             '        clone.copy_reader = windows.get(window, 0)\n',
+             '        clone.copy_reader = windows.get(window, 0) % 2\n', 1)),
+        ('the reader added to the anchor, where it scales it: the wrong tiles',
+         sub(Path('src/tensorforge/backend/instructions/compute/primitives/intel_spmd.py'),
+             "                self._anchor_value = w.op('mul', INDEX, self._anchor_value,\n",
+             "                self._anchor_value = w.op('add', INDEX, self._anchor_value,\n", 1)),
+        ('one count over every window of an operator',
+         sub(Path('src/tensorforge/generators/operator_copies.py'),
+             '        window = (id(tensor), tuple(int(x) for x in box.lower()),\n'
+             '                  tuple(int(x) for x in box.upper()))\n',
+             '        window = (id(tensor),)\n', 1)),
+        ("the 2D-block readers' places left off",
+         sub(Path('src/tensorforge/backend/instructions/compute/multilinear.py'),
+             "                a_reader=(int(getattr(a_obj, 'copy_reader', 0) or 0)\n"
+             "                          if a_obj is not None else 0),\n",
+             "                a_reader=(int(getattr(a_obj, 'copy_reader', 0) or 0)\n"
+             "                          if a_obj is not None\n"
+             "                          and getattr(a_obj, 'storage_surface', None) is None\n"
+             "                          else 0),\n", 1)),
+    ]),
     # wgmma on the matrix op (engines phase 3b, part 1): the asynchronous
     # product of a warpgroup on sm_90a -- its descriptors, the text it is
     # written as inside its guard, the fence, the commit and the wait, what

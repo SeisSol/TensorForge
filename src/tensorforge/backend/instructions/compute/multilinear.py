@@ -3796,6 +3796,8 @@ class MultilinearInstruction(ComputeInstruction):
                 a_parts=getattr(a_obj, 'storage_parts', 1) if a_obj else 1,
                 B_frag=B_frag, B_direct=B_direct,
                 a_uniform=uniform,
+                a_reader=(int(getattr(a_obj, 'copy_reader', 0) or 0)
+                          if a_obj is not None else 0),
                 A_wave=A_wave if k_stride is not None else None,
                 A_lanes=A_lanes if row_stride is not None else None,
                 lockstep=self.convergence_scope() is not None,
