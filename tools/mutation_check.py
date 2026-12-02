@@ -8973,6 +8973,28 @@ GROUPS = {
          sub(LOAD, "  return revision is not None and revision.split('.')[0] in UNGUARD_REVISIONS\n",
              "  return revision is not None and revision in UNGUARD_REVISIONS\n", 1)),
     ]),
+
+    # The PVC table's columns under IGC 2.42.6: one measured build a path --
+    # the cut alone, a DPAS row's window with DPAS, the variant switch on its
+    # row alone -- and the cut the fission column builds
+    # (`generator.reread_cuts`): before every step where an operator is read
+    # again, over the same window or at all.
+    'pvccols': ('tests/test_pvc_table.py tests/test_fission_rereads.py', [
+        ('the variant switch ignored',
+         sub(PVC_TABLE, '        if self.fission is not None and (CUT_FALLBACKS\n'
+                        '                                         or not self.fission_variant):\n',
+             '        if self.fission is not None:\n', 1)),
+        ('the cut combined with the other FMA columns',
+         sub(PVC_TABLE, "            return {'fission': 2, 'fission_cut': self.fission}\n",
+             "            return {'fission': 2, 'fission_cut': self.fission, **{\n"
+             "                o: getattr(self, f) for f, o in FMA_COLUMNS if getattr(self, f) is not None}}\n", 1)),
+        ("a DPAS row's window dropped",
+         sub(PVC_TABLE, '            if row.dpas_window is not None:\n', '            if False:\n', 1)),
+        ('the window not read by the criterion',
+         sub(GEN, '    for key in reread_keys(descr, window):\n', '    for key in reread_keys(descr, False):\n', 1)),
+        ("the count's cuts where the criterion asks for more",
+         sub(GEN, "          == 'window_rereads') or None\n", "          == 'window_rereads') and None\n", 1)),
+    ]),
 }
 
 

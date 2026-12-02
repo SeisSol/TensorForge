@@ -2806,7 +2806,14 @@ declare('fission_cut',
             'such boundaries, SeisSol\'s local step between its time '
             'derivative, volume and local flux -- and among the cuts that '
             'reach that, the most equal shares of the arithmetic.  An '
-            'experiment (fused local step, 2026-11-20).')
+            'experiment (fused local step, 2026-11-20).  `window_rereads`: '
+            'between every two operations that read one batch-constant '
+            'operator over the same window, and `operator_rereads`: over any '
+            'window, at every point they ask for whatever the count, the '
+            'count\'s own cuts where they ask for none '
+            '(`generator.reread_cuts`) -- SeisSol\'s viscoelastic and elastic '
+            'derivative cut before every step, the PVC table\'s fission '
+            'column (`generators.pvc_table`).')
 
 declare('preload_by_section',
         default=True,

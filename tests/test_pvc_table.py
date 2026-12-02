@@ -16,7 +16,11 @@ where the caller left the choice to it.  What a wrong answer would come from:
   another target;
 * DPAS taken where the IGC computes it wrong (2.40, 2.41) or cannot build it
   (1.x), or where nobody can say which IGC builds it; the FMA path's columns
-  dropped where a DPAS row falls back, or applied to DPAS;
+  dropped where a DPAS row falls back, or applied to DPAS; a DPAS row's window
+  column lost where DPAS is taken;
+* two measured builds combined that nobody timed together: the cut with the
+  other FMA columns; the variant switch (`CUT_FALLBACKS`) reaching a row it
+  does not name, or not reaching the one it does;
 * a form below the accuracy class asked for;
 * an explicit `sycl_dpas` built under IGC 2.41;
 * the caller's headers where the row built with others;
@@ -51,10 +55,15 @@ BENCH = ROOT / 'tools' / 'bench' / 'data'
 LAYOUTS = ROOT / 'tests' / 'fixtures' / 'seissol' / 'layouts'
 
 #: Kernels with a row, in each of its forms (`pvc_table.ROWS`).
-DPAS_ROW = ('bench:elastic-5-s-s1', 'gpu_neighboringFlux[0]')        # dpas, anchor
-LANES_ROW = ('elastic-linearck-o4-s', 'gpu_volume')                  # lanes, anchor
+DPAS_ROW = ('elastic-linearck-o4-s', 'gpu_derivative')               # dpas, anchor
+LANES_ROW = ('elastic-linearck-o4-s', 'gpu_volume')                  # lanes
 FMA_ROW = ('elastic-linearck-o4-d', 'gpu_volume')                    # fma F64, anchor
-RUNS_ROW = ('bench:viscoelastic-6-s-s1', 'gpu_neighborFluxExt[0]')   # dpas, runs off
+RUNS_ROW = ('bench:viscoelastic-6-s-s1', 'gpu_neighborFluxExt[0]')   # dpas, anchor and runs off
+WINDOW_ROW = ('elastic-linearck-o5-s', 'gpu_projectToDR[0]')         # dpas, window loads unguarded
+ANCHOR_ROW = ('elastic-linearck-o5-s', 'gpu_derivative')             # fma, anchor (over DPAS and the cut)
+CUT_ROW = ('viscoelastic-linearckanelastic-o5-s', 'gpu_derivative')  # fma, the cut (window)
+DPAS_CUT_ROW = ('elastic-linearck-o8-s', 'gpu_derivative')           # dpas, its window; the cut (operator)
+VARIANT_ROW = ('viscoelastic-linearckanelastic-o4-s', 'gpu_derivative')  # dpas; the cut, variant 1
 #: And one without.
 NO_ROW = ('elastic-linearck-o4-s', 'gpu_derivativeTaylorExpansion')
 
@@ -69,7 +78,8 @@ NO_OCLOC = (None, None)
 def _quiet_environment(monkeypatch):
     """The options a row sets and the switches it reads, from no variable."""
     for var in ('TF_OPTIONS', 'TF_SYCL_DPAS', 'TF_MULTI_ELEMENT', 'TF_SYCL_LANE_ANCHOR',
-                'TF_SPMD_BLOCK_RUNS', 'TF_AUTOTUNE', 'TF_PVC_TABLE', 'TF_ACCURACY'):
+                'TF_SPMD_BLOCK_RUNS', 'TF_UNGUARD_WINDOW_LOADS', 'TF_FISSION', 'TF_FISSION_CUT',
+                'TF_AUTOTUNE', 'TF_PVC_TABLE', 'TF_ACCURACY'):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -220,7 +230,9 @@ def test_a_test_case_has_no_row(igc):
 
 
 @pytest.mark.parametrize('option, value', [('sycl_dpas', False), ('multi_element', 'off'),
-                                           ('sycl_lane_anchor', False), ('spmd_block_runs', True)])
+                                           ('sycl_lane_anchor', False), ('spmd_block_runs', True),
+                                           ('unguard_window_loads', 'auto'), ('fission', 0),
+                                           ('fission_cut', 'flops')])
 def test_a_caller_who_asked_an_option_a_row_sets_gets_no_row(igc, option, value):
     igc(IGC_242)
     descrs = _descrs(*DPAS_ROW)
@@ -290,7 +302,8 @@ def test_below_242_a_dpas_row_builds_the_fma_path_with_its_columns(igc, probe, w
 def test_a_fallback_takes_the_runs_column(igc):
     igc(IGC_241)
     _, text = _kernel(RUNS_ROW)
-    assert _comment(text, 'options') == ['// options: spmd_block_runs=0']
+    [line] = _comment(text, 'options')
+    assert sorted(line.split(': ', 1)[1].split(',')) == ['spmd_block_runs=0', 'sycl_lane_anchor=1']
 
 
 def test_a_lanes_row_asks_auto(igc):
@@ -393,6 +406,12 @@ def _row(**kw):
     (_row(form='fma', lane_anchor=1), 'not a bool'),
     (_row(key='0123'), 'key'),
     (_row(evidence='569159 dp 0.73'), 'device check'),
+    (_row(form='fma', lane_anchor=True, dpas_window=True), 'DPAS window'),
+    (_row(form='fma', window=1), 'not a bool'),
+    (_row(form='fma', fission='by_flops'), 'fission'),
+    (_row(form='fma', dtype='F64', fission='window_rereads'), 'never timed'),
+    (_row(form='fma', fission='window_rereads', fission_variant=True), 'fallback'),
+    (_row(fission_variant=True), 'fallback'),
 ])
 def test_the_table_refuses_what_it_cannot_mean(row, says):
     with pytest.raises(ValueError, match=says):
@@ -410,14 +429,85 @@ def test_a_dpas_row_beyond_provisional_names_its_device_check():
 
 
 def test_the_rows_as_they_stand():
-    """Every row names the IGC it was measured under; the forms come from IGC
-    2.42.6 (569248), DPAS only from 2.42 on anyway; the FMA columns are 2.41.5's
-    (569154) and provisional until the reference IGC is decided."""
+    """Every row was measured under IGC 2.42.6, the reference IGC, and names
+    its jobs: the forms 569248, the window loads and the cut 569362 or 569248,
+    the anchor and the runs 569417.  Nothing is provisional any more.  A cut
+    only in single precision, and the variant's only on a DPAS row."""
     rows = pvc_table.ROWS
-    assert rows and all('IGC 2.4' in r.evidence for r in rows)
+    assert rows and all('IGC 2.42.6' in r.evidence for r in rows)
+    assert not any('provisional' in r.evidence or 'IGC 2.41.5' in r.evidence for r in rows)
     for r in rows:
         if r.form != 'fma':
-            assert r.dtype == 'F32' and 'IGC 2.42.6' in r.evidence, r.kernel
-        if r.fma_options():
-            assert 'provisional' in r.evidence and 'IGC 2.41.5' in r.evidence, r.kernel
+            assert r.dtype == 'F32' and '569248' in r.evidence, r.kernel
+        if r.lane_anchor is not None or r.block_runs is not None:
+            assert '569417' in r.evidence, r.kernel
+        if r.fission is not None:
+            assert r.dtype == 'F32' and 'cut ' + r.fission in r.evidence, r.kernel
+        if r.dpas_window:
+            assert 'dpu' in r.evidence and 'xlane2 0' in r.evidence, r.kernel
+    assert [r.kernel for r in rows if r.fission_variant] == [' '.join(VARIANT_ROW)]
     assert len({(r.key, r.dtype) for r in rows}) == len(rows)
+
+
+def _row_of(which):
+    source, kernel = which
+    return pvc_table.lookup(pvc_table.key_for(_descrs(source, kernel)), _dtype(source))
+
+
+def _resolved(which, probe, igc):
+    igc(probe)
+    return pvc_table.resolve(_row_of(which), _ctx(_dtype(which[0])))
+
+
+def test_one_measured_build_a_path(igc):
+    """The order-5 elastic derivative: its anchor (569417, 0.321 of today)
+    against DPAS (0.323) and the cut (0.525) -- the anchor alone, on the FMA
+    path, nothing combined."""
+    row = _row_of(ANCHOR_ROW)
+    assert (row.form, row.lane_anchor, row.fission, row.window) == ('fma', True, None, None)
+    options, note = _resolved(ANCHOR_ROW, IGC_242, igc)
+    assert options == {'sycl_lane_anchor': True}
+    assert 'the FMA path, sycl_lane_anchor=1' in note
+
+
+def test_the_cut_is_a_build_of_its_own(igc):
+    options, note = _resolved(CUT_ROW, IGC_242, igc)
+    assert options == {'fission': 2, 'fission_cut': 'window_rereads'}
+    assert 'fission=2, fission_cut=window_rereads' in note
+
+
+@pytest.mark.parametrize('probe, options', [
+    (IGC_242, {'sycl_dpas': True, 'unguard_window_loads': True}),
+    (IGC_241, {'fission': 2, 'fission_cut': 'operator_rereads'}),
+    (NO_OCLOC, {'fission': 2, 'fission_cut': 'operator_rereads'})])
+def test_a_dpas_row_takes_its_window_with_dpas_and_its_cut_without(igc, probe, options):
+    assert _resolved(DPAS_CUT_ROW, probe, igc)[0] == options
+
+
+@pytest.mark.parametrize('probe, options', [
+    (IGC_242, {'sycl_dpas': True}),
+    (NO_OCLOC, {'unguard_window_loads': True})])
+def test_a_dpas_rows_window_column_is_its_fallbacks(igc, probe, options):
+    assert _resolved(WINDOW_ROW, probe, igc)[0] == options
+
+
+@pytest.mark.parametrize('variant, options', [
+    (True, {'fission': 2, 'fission_cut': 'window_rereads'}),
+    (False, {'unguard_window_loads': True})])
+def test_the_variant_switch_decides_the_variant_rows_fallback(igc, monkeypatch, variant, options):
+    monkeypatch.setattr(pvc_table, 'CUT_FALLBACKS', variant)
+    assert _resolved(VARIANT_ROW, NO_OCLOC, igc)[0] == options
+    assert _resolved(VARIANT_ROW, IGC_242, igc)[0] == {'sycl_dpas': True}
+
+
+def test_the_variant_switch_reaches_no_other_row(monkeypatch):
+    on = {(r.key, r.dtype): r.fma_options() for r in pvc_table.ROWS}
+    monkeypatch.setattr(pvc_table, 'CUT_FALLBACKS', False)
+    off = {(r.key, r.dtype): r.fma_options() for r in pvc_table.ROWS}
+    moved = [r.kernel for r in pvc_table.ROWS if on[(r.key, r.dtype)] != off[(r.key, r.dtype)]]
+    assert moved == [' '.join(VARIANT_ROW)]
+
+
+def test_the_variant_line_is_variant_1():
+    """The line the user's choice changes, as the table is frozen."""
+    assert pvc_table.CUT_FALLBACKS is True

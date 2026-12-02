@@ -12,12 +12,18 @@ the layout) and its precision, and says
   `Options.sycl_dpas`; `lanes`, `Options.multi_element` `auto`, whose rule
   takes the lanes form for the kernel;
 * the FMA path's columns (`FMA_COLUMNS`): the lane anchor
-  (`Options.sycl_lane_anchor`) and the sub-group runs
-  (`Options.spmd_block_runs`), unset meaning today's.  They apply wherever the
-  kernel is built on the FMA path: an `fma` row, and a `dpas` row the gate or
-  the accuracy class turns back (`resolve`);
+  (`Options.sycl_lane_anchor`), the sub-group runs (`Options.spmd_block_runs`)
+  and the window loads (`Options.unguard_window_loads`), unset meaning
+  today's; and the fission column, F32 (`FISSION`): the derivative cut before
+  every step, a build of its own whose other FMA columns are not taken with
+  it.  They apply wherever the kernel is built on the FMA path: an `fma` row,
+  and a `dpas` row the gate or the accuracy class turns back (`resolve`);
+* the window loads of its DPAS form (`dpas_window`), where DPAS is taken;
 * where its key was taken (`kernel`) and its evidence: the jobs, the ratios,
   the IGC it was measured under, and whether it is provisional.
+
+Each row is one measured build per path: the fastest single configuration a
+job timed, never two of them combined where nobody timed the combination.
 
 The table is static, measured offline: nothing is compiled at generation to
 choose, the build is reproducible, and a kernel without a row keeps today's
@@ -46,19 +52,26 @@ from tensorforge.common.basic_types import Addressing, Datatype
 FORMS = ('fma', 'dpas', 'lanes')
 
 #: The FMA path's columns: the row's field and the option it sets.  Applied
-#: where the kernel is built on the FMA path alone (`resolve`); a later column
-#: of the same kind (a fission criterion) is one more entry and one more
-#: field of `PvcRow`, defaulted.
+#: where the kernel is built on the FMA path alone (`resolve`).  The window
+#: column is `unguard_window_loads` 1 (True) or as auto writes it (None).
 FMA_COLUMNS: Tuple[Tuple[str, str], ...] = (
     ('lane_anchor', 'sycl_lane_anchor'),
     ('block_runs', 'spmd_block_runs'),
+    ('window', 'unguard_window_loads'),
 )
+
+#: The fission column's values: the cut a row's FMA path is built with,
+#: `Options.fission` 2 cut where the criterion asks (`generator.reread_cuts`)
+#: -- between every two operations reading one batch-constant operator over
+#: the same window (the viscoelastic derivative, SNG2 569248's and 569362's
+#: `cutwin`), or over any window (the elastic derivative, 569362's `cutop`).
+FISSION: Tuple[str, ...] = ('window_rereads', 'operator_rereads')
 
 #: Every option a row may set.  A caller who asked for one of them -- by
 #: keyword or by the environment -- gets no row, nor does one who asked for
 #: `autotune`.
 TABLE_OPTIONS: Tuple[str, ...] = ('sycl_dpas', 'multi_element') + tuple(
-    option for _, option in FMA_COLUMNS)
+    option for _, option in FMA_COLUMNS) + ('fission', 'fission_cut')
 
 #: The class of a form's arithmetic (`pir.terms.ACCURACY_CLASSES`), for the
 #: accuracy check (`Options.accuracy`): DPAS is 3xTF32 in two chains rounded
@@ -87,9 +100,26 @@ class PvcRow:
     lane_anchor: Optional[bool] = None
     #: `Options.spmd_block_runs` on the FMA path; None: today's.
     block_runs: Optional[bool] = None
+    #: `Options.unguard_window_loads` on the FMA path (True: 1); None:
+    #: today's, auto.
+    window: Optional[bool] = None
+    #: `Options.unguard_window_loads` where the row's DPAS is taken; None:
+    #: today's, auto.
+    dpas_window: Optional[bool] = None
+    #: The cut on the FMA path, F32 (`FISSION`); None: uncut.  Where it is
+    #: taken the row's other FMA columns are not: the cut was timed alone.
+    fission: Optional[str] = None
+    #: The cut is variant 1's alone (`CUT_FALLBACKS`): a DPAS row's FMA
+    #: fallback that the cut loses under IGC 2.41.5.  Where the variant is off,
+    #: the row's other FMA columns are its fallback.
+    fission_variant: bool = False
 
-    def fma_options(self) -> Dict[str, bool]:
-        """The FMA path's columns this row sets (`FMA_COLUMNS`)."""
+    def fma_options(self) -> Dict[str, object]:
+        """The FMA path's options this row sets: its cut (`FISSION`) where it
+        has one and the variant takes it, else its `FMA_COLUMNS`."""
+        if self.fission is not None and (CUT_FALLBACKS
+                                         or not self.fission_variant):
+            return {'fission': 2, 'fission_cut': self.fission}
         return {option: getattr(self, field) for field, option in FMA_COLUMNS
                 if getattr(self, field) is not None}
 
@@ -244,15 +274,22 @@ def resolve(row: PvcRow, context) -> Tuple[Dict[str, object], str]:
         model = str(getattr(context.target.hw, 'model', ''))
         taken, why = intel_spmd.dpas_available(model)
         if taken:
-            return {'sycl_dpas': True}, _note(row, 'DPAS', said)
+            options = {'sycl_dpas': True}
+            if row.dpas_window is not None:
+                options['unguard_window_loads'] = row.dpas_window
+            return options, _note(row, 'DPAS' + _said(options, 'sycl_dpas'),
+                                  said)
         said.append(f'DPAS not taken: {why}')
         form = 'fma'
     if form == 'lanes':
         return {'multi_element': 'auto'}, _note(row, 'the lanes form', said)
     options = row.fma_options()
-    what = 'the FMA path' + ''.join(
-        f', {option}={int(value)}' for option, value in options.items())
-    return options, _note(row, what, said)
+    return options, _note(row, 'the FMA path' + _said(options), said)
+
+
+def _said(options: Dict[str, object], *leave: str) -> str:
+    return ''.join(f', {option}={value if isinstance(value, str) else int(value)}'
+                   for option, value in options.items() if option not in leave)
 
 
 def _note(row: PvcRow, what: str, said: List[str]) -> str:
@@ -309,7 +346,9 @@ def check(rows: Sequence[PvcRow]) -> None:
     """Refuse a table that says what it cannot mean: an unknown form or
     precision, DPAS or the lanes form in double precision (no F64 DPAS on the
     part; the lanes form lost F64), a row that says nothing today's text does
-    not, a column that is not a bool, a DPAS row that is neither provisional
+    not, a column that is not a bool, a DPAS window on a row without DPAS, a
+    cut that is not one of `FISSION` or is in F64 (never timed), a variant cut
+    that is not a DPAS row's fallback, a DPAS row that is neither provisional
     nor names its device check (`DEVICE_CHECK`), and two rows for one key."""
     seen = set()
     for row in rows:
@@ -320,10 +359,21 @@ def check(rows: Sequence[PvcRow]) -> None:
             raise ValueError(f'{where}: dtype {row.dtype!r}')
         if row.form != 'fma' and row.dtype != 'F32':
             raise ValueError(f'{where}: {row.form} in {row.dtype}')
-        for field, _ in FMA_COLUMNS:
+        for field in [f for f, _ in FMA_COLUMNS] + ['dpas_window']:
             value = getattr(row, field)
             if value is not None and not isinstance(value, bool):
                 raise ValueError(f'{where}: {field} {value!r} is not a bool')
+        if row.dpas_window is not None and row.form != 'dpas':
+            raise ValueError(f'{where}: a DPAS window on a {row.form} row')
+        if row.fission is not None and row.fission not in FISSION:
+            raise ValueError(f'{where}: fission {row.fission!r} is not one '
+                             f'of {FISSION}')
+        if row.fission is not None and row.dtype != 'F32':
+            raise ValueError(f'{where}: a cut in {row.dtype}, never timed')
+        if row.fission_variant and (row.fission is None
+                                    or row.form != 'dpas'):
+            raise ValueError(f'{where}: a variant cut is a DPAS row\'s '
+                             f'fallback')
         if row.form == 'fma' and not row.fma_options():
             raise ValueError(f'{where}: says nothing today\'s text does not')
         if (row.form == 'dpas' and 'provisional' not in row.evidence
@@ -337,121 +387,118 @@ def check(rows: Sequence[PvcRow]) -> None:
         seen.add((row.key, row.dtype))
 
 
-#: The rows, measured on the Max 1550 (SNG2).  The forms, F32, under IGC
-#: 2.42.6 (569248; DPAS is taken from 2.42 on anyway): a form other than
-#: today's where it wins by 5 % or more, a DPAS form only with its device
-#: check passed (`DEVICE_CHECK`).  The FMA columns, F32 and F64, under IGC
-#: 2.41.5 (569154), provisional until the reference IGC is decided.  Each row
-#: names the kernel its key was taken from and the jobs behind it.
+#: The fission column's variant (wl426-evaluation.txt).  True, variant 1: a
+#: DPAS row's FMA fallback takes the cut where the cut is its fastest measured
+#: build under IGC 2.42.6, though it loses under 2.41.5 -- the viscoelastic
+#: order-4 derivative, 1.37x there.  False, the conservative variant: such a
+#: fallback takes its next fastest build without the cut (`fission_variant`).
+#: The user's choice; this line alone decides it.
+CUT_FALLBACKS = True
+
+#: The rows, measured on the Max 1550 (SNG2) under IGC 2.42.6, the reference
+#: IGC; each row's evidence names its jobs.  Per kernel the fastest single
+#: configuration measured, where it wins by 5 % or more (the bisect's own rule
+#: for the anchor and the runs): the forms, F32 (569248: FMA, DPAS, the lanes
+#: form), DPAS only with its device check passed (`DEVICE_CHECK`); the window
+#: loads unguarded (569362, FMA and DPAS); the cut (569248 and 569362, F32);
+#: the lane anchor and the runs (569417, F32 and F64, its high and medium
+#: confidence rows).  A DPAS row's FMA fallback is the fastest FMA-path build
+#: measured for it.
 ROWS: Tuple[PvcRow, ...] = (
     # ROWS-BEGIN
-    PvcRow('1f0ba8bc79d88846', 'F32', 'fma',
-           'bench:elastic-4-s-s1 gpu_fsgKernel[0]',
-           '569248 dp 1.43 (IGC 2.42.6); '
-           'FMA columns provisional: 569154 0.729x (high), IGC 2.41.5', lane_anchor=True),
-    PvcRow('58423e041db9e194', 'F32', 'dpas',
+    PvcRow('1f0ba8bc79d88846', 'F64', 'fma',
+           'bench:elastic-4-d-s1 gpu_fsgKernel[0]',
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.921 [0.921] (high)', lane_anchor=True),
+    PvcRow('58423e041db9e194', 'F32', 'fma',
            'bench:elastic-4-s-s1 gpu_neighboringFlux[0]',
-           '569248 dp 0.95, me 1.04 (IGC 2.42.6, marginal; '
-           'devcheck 0 of 16 and 1024 off; '
-           'xlane 0); '
-           'FMA columns provisional: 569154 0.863x (high), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.877 [0.875] (high)', lane_anchor=True),
     PvcRow('5417a7c8dfb0b5ea', 'F64', 'fma',
            'bench:elastic-5-d-s1 gpu_neighboringFlux[0]',
-           'FMA columns provisional: 569154 0.943x (high), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.928 [0.909] (high)', lane_anchor=True),
     PvcRow('f28a361762235a31', 'F32', 'fma',
            'bench:elastic-5-s-s1 gpu_fsgKernel[0]',
-           '569248 dp 0.99 (IGC 2.42.6); '
-           'FMA columns provisional: 569154 0.769x (high), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.870 [0.873] (high)', lane_anchor=True),
     PvcRow('5417a7c8dfb0b5ea', 'F32', 'dpas',
            'bench:elastic-5-s-s1 gpu_neighboringFlux[0]',
            '569248 dp 0.92, me 1.05 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
-           'xlane 0); '
-           'FMA columns provisional: 569154 0.887x (high), IGC 2.41.5', lane_anchor=True),
+           'xlane 0)'),
     PvcRow('d417795c4f3be393', 'F64', 'fma',
            'bench:elastic-6-d-s1 gpu_neighboringFlux[0]',
-           'FMA columns provisional: 569154 0.790x (medium), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: ar0 x0.813 [0.787]; '
+           'next a x0.814 (medium)', lane_anchor=True, block_runs=False),
     PvcRow('66efe23244916216', 'F32', 'fma',
            'bench:elastic-6-s-s1 gpu_fsgKernel[0]',
-           '569248 dp 1.36 (IGC 2.42.6); '
-           'FMA columns provisional: 569154 0.398x (medium), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.693 [0.692] (high)', lane_anchor=True),
     PvcRow('d417795c4f3be393', 'F32', 'dpas',
            'bench:elastic-6-s-s1 gpu_neighboringFlux[0]',
            '569248 dp 0.88, me 1.04 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
-           'xlane 0); '
-           'FMA columns provisional: 569154 0.727x (medium), IGC 2.41.5', lane_anchor=True),
+           'xlane 0)'),
     PvcRow('1dca79baec332bd0', 'F64', 'fma',
            'bench:viscoelastic-4-d-s1 gpu_neighborFluxExt[0]',
-           'FMA columns provisional: 569154 0.869x (high), IGC 2.41.5', lane_anchor=True),
-    PvcRow('52bee565d8ff4e96', 'F32', 'fma',
-           'bench:viscoelastic-4-s-s1 gpu_fsgKernel[0]',
-           '569248 dp 0.99 (IGC 2.42.6); '
-           'FMA columns provisional: 569154 0.892x (high), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.880 [0.873] (high)', lane_anchor=True),
     PvcRow('a345643a17d773aa', 'F64', 'fma',
            'bench:viscoelastic-5-d-s1 gpu_neighborFluxExt[0]',
-           'FMA columns provisional: 569154 0.905x (high), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.908 [0.903] (high)', lane_anchor=True),
     PvcRow('a345643a17d773aa', 'F32', 'fma',
            'bench:viscoelastic-5-s-s1 gpu_neighborFluxExt[0]',
-           '569248 dp 0.99 (IGC 2.42.6); '
-           'FMA columns provisional: 569154 0.918x (high), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.943 [0.962] (medium)', lane_anchor=True),
     PvcRow('c07bf86f5aa44c38', 'F64', 'fma',
            'bench:viscoelastic-6-d-s1 gpu_fsgKernel[0]',
-           'FMA columns provisional: 569154 0.551x (high), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.613 [0.607] (high)', lane_anchor=True),
     PvcRow('c07bf86f5aa44c38', 'F32', 'fma',
            'bench:viscoelastic-6-s-s1 gpu_fsgKernel[0]',
-           '569248 dp 1.12 (IGC 2.42.6); '
-           'FMA columns provisional: 569154 0.659x (medium), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.804 [0.805] (high)', lane_anchor=True),
     PvcRow('8f65a027e1b56c46', 'F32', 'dpas',
            'bench:viscoelastic-6-s-s1 gpu_neighborFluxExt[0]',
            '569248 dp 0.88 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
-           'FMA columns provisional: 569154 0.776x (medium), IGC 2.41.5', block_runs=False),
+           'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: ar0 x0.890 [0.850]; '
+           'next a x0.893 (medium)', lane_anchor=True, block_runs=False),
+    PvcRow('936fcb7e5e5966f2', 'F64', 'fma',
+           'elastic-linearck-o4-d gpu_derivative',
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.879 [0.881] (high)', lane_anchor=True),
+    PvcRow('3d1198b9a09fba7a', 'F64', 'fma',
+           'elastic-linearck-o4-d gpu_localFluxAll',
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.410 [0.412] (high)', lane_anchor=True),
     PvcRow('9baa3ef8e3ae242d', 'F64', 'fma',
            'elastic-linearck-o4-d gpu_projectToDR[0]',
-           'FMA columns provisional: 569154 0.781x (medium), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.799 [0.815] (high)', lane_anchor=True),
     PvcRow('82795905e420909d', 'F64', 'fma',
            'elastic-linearck-o4-d gpu_volume',
-           'FMA columns provisional: 569154 0.816x (high), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.839 [0.870] (high)', lane_anchor=True),
     PvcRow('936fcb7e5e5966f2', 'F32', 'dpas',
            'elastic-linearck-o4-s gpu_derivative',
            '569248 dp 0.90 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
-           'FMA columns provisional: 569154 0.914x (high), IGC 2.41.5', lane_anchor=True),
+           'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.948 [0.961] (medium)', lane_anchor=True),
     PvcRow('3d1198b9a09fba7a', 'F32', 'lanes',
            'elastic-linearck-o4-s gpu_localFluxAll',
-           '569248 dp 0.73, me 0.62 (IGC 2.42.6); '
-           'FMA columns provisional: 569154 0.740x (high), IGC 2.41.5', lane_anchor=True),
-    PvcRow('9baa3ef8e3ae242d', 'F32', 'fma',
-           'elastic-linearck-o4-s gpu_projectToDR[0]',
-           '569248 dp 0.97 (IGC 2.42.6); '
-           'FMA columns provisional: 569154 0.869x (high), IGC 2.41.5', lane_anchor=True),
+           '569248 me 0.62, dp 0.73 (IGC 2.42.6)'),
     PvcRow('82795905e420909d', 'F32', 'lanes',
            'elastic-linearck-o4-s gpu_volume',
-           '569248 dp 1.00, me 0.77 (IGC 2.42.6); '
-           'FMA columns provisional: 569154 0.721x (high), IGC 2.41.5', lane_anchor=True),
+           '569248 me 0.77, dp 1.00 (IGC 2.42.6)'),
     PvcRow('e6fa4b45ea1b6f80', 'F64', 'fma',
            'elastic-linearck-o5-d gpu_volume',
-           'FMA columns provisional: 569154 0.650x (high), IGC 2.41.5', lane_anchor=True),
-    PvcRow('2ce1f0c1be3e354c', 'F32', 'dpas',
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.665 [0.685] (high)', lane_anchor=True),
+    PvcRow('2ce1f0c1be3e354c', 'F32', 'fma',
            'elastic-linearck-o5-s gpu_derivative',
-           '569248 dp 0.32 (IGC 2.42.6; '
-           'devcheck 0 of 16 and 1024 off; '
-           'xlane 0)'),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.321 [0.321] (high)', lane_anchor=True),
     PvcRow('8d6ec84c3e71293f', 'F32', 'lanes',
            'elastic-linearck-o5-s gpu_localFluxAll',
-           '569248 dp 1.15, me 0.70 (IGC 2.42.6)'),
+           '569248 me 0.70, dp 1.15 (IGC 2.42.6)'),
     PvcRow('7bc15f525b63bc82', 'F32', 'dpas',
            'elastic-linearck-o5-s gpu_projectToDR[0]',
            '569248 dp 0.47 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
-           'xlane 0)'),
+           'xlane 0); '
+           'FMA fallback: 569362 du 0.775 (IGC 2.42.6, window loads unguarded)', window=True),
     PvcRow('e6fa4b45ea1b6f80', 'F32', 'lanes',
            'elastic-linearck-o5-s gpu_volume',
-           '569248 dp 0.82, me 0.58 (IGC 2.42.6); '
-           'FMA columns provisional: 569154 0.567x (low), IGC 2.41.5', lane_anchor=True),
+           '569248 me 0.58, dp 0.82 (IGC 2.42.6)'),
     PvcRow('432cbbf7e08f4c4b', 'F32', 'dpas',
            'elastic-linearck-o6-s gpu_derivative',
            '569248 dp 0.84 (IGC 2.42.6; '
@@ -462,7 +509,8 @@ ROWS: Tuple[PvcRow, ...] = (
            '569248 dp 0.66, me 0.76 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
-           'FMA columns provisional: 569154 0.959x (medium), IGC 2.41.5', lane_anchor=True),
+           'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.919 [0.920]; '
+           'next ar0 x0.929 (medium)', lane_anchor=True),
     PvcRow('7729a5cc5531735c', 'F32', 'dpas',
            'elastic-linearck-o6-s gpu_projectToDR[0]',
            '569248 dp 0.71 (IGC 2.42.6; '
@@ -470,37 +518,44 @@ ROWS: Tuple[PvcRow, ...] = (
            'xlane 0)'),
     PvcRow('3040eac539919871', 'F32', 'lanes',
            'elastic-linearck-o6-s gpu_volume',
-           '569248 dp 0.93, me 0.59 (IGC 2.42.6); '
-           'FMA columns provisional: 569154 0.844x (medium), IGC 2.41.5', lane_anchor=True),
-    PvcRow('2c6afb99e25b7684', 'F64', 'fma',
-           'elastic-linearck-o7-d gpu_localFluxAll',
-           'FMA columns provisional: 569154 0.964x (medium), IGC 2.41.5', lane_anchor=True),
+           '569248 me 0.59, dp 0.93 (IGC 2.42.6)'),
+    PvcRow('0513ed925bbd14eb', 'F64', 'fma',
+           'elastic-linearck-o7-d gpu_projectToDR[0]',
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: r0 x0.812 [0.813]; '
+           'next ar0 x0.838 (medium)', block_runs=False),
     PvcRow('2c6afb99e25b7684', 'F32', 'dpas',
            'elastic-linearck-o7-s gpu_localFluxAll',
            '569248 dp 0.88, me 1.46 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
-           'FMA columns provisional: 569154 0.937x (low), IGC 2.41.5', lane_anchor=True, block_runs=False),
+           'FMA fallback: 569362 du 0.919 (IGC 2.42.6, window loads unguarded)', window=True),
     PvcRow('05b0b467f73c1f5d', 'F32', 'dpas',
            'elastic-linearck-o7-s gpu_neighboringFlux[0]',
            '569248 dp 0.89 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
-           'xlane 0); '
-           'FMA columns provisional: 569154 0.916x (medium), IGC 2.41.5', lane_anchor=True),
+           'xlane 0)'),
     PvcRow('0513ed925bbd14eb', 'F32', 'fma',
            'elastic-linearck-o7-s gpu_projectToDR[0]',
-           'FMA columns provisional: 569154 0.397x (medium), IGC 2.41.5', block_runs=False),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: r0 x0.503 [0.503]; '
+           'next ar0 x0.543 (high)', block_runs=False),
     PvcRow('5e4c176501752869', 'F32', 'dpas',
            'elastic-linearck-o7-s gpu_volume',
            '569248 dp 0.88, me 1.61 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0)'),
+    PvcRow('e1749196f94c03bf', 'F64', 'fma',
+           'elastic-linearck-o8-d gpu_localFluxAll',
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.949 [0.951]; '
+           'next ar0 x1.012 (medium)', lane_anchor=True),
     PvcRow('7c1e75eb5c1c73dc', 'F32', 'dpas',
            'elastic-linearck-o8-s gpu_derivative',
            '569248 dp 0.73 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
-           'FMA columns provisional: 569154 0.966x (medium), IGC 2.41.5', lane_anchor=True),
+           'DPAS window 1: 569362 dpu 0.926 of dp (IGC 2.42.6; '
+           'xlane2 0; '
+           "devcheck is the guarded DPAS text's); "
+           'FMA fallback: 569362 dS 0.712 (IGC 2.42.6, cut operator_rereads)', dpas_window=True, fission='operator_rereads'),
     PvcRow('e1749196f94c03bf', 'F32', 'dpas',
            'elastic-linearck-o8-s gpu_localFluxAll',
            '569248 dp 0.91 (IGC 2.42.6; '
@@ -511,141 +566,148 @@ ROWS: Tuple[PvcRow, ...] = (
            '569248 dp 0.75 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
-           'FMA columns provisional: 569154 0.920x (low), IGC 2.41.5', lane_anchor=True),
+           'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: ar0 x0.895 [0.900]; '
+           'next a x0.902 (medium)', lane_anchor=True, block_runs=False),
+    PvcRow('0d62ec23ddcb2b9c', 'F32', 'fma',
+           'elastic-linearck-o8-s gpu_projectToDR[0]',
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: r0 x0.953 [0.952]; '
+           'next a x1.084 (medium)', block_runs=False),
+    PvcRow('97ac61ea6456f7ee', 'F64', 'fma',
+           'viscoelastic-linearckanelastic-o4-d gpu_derivativeTaylorExpansionEla',
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.952 [0.955] (medium)', lane_anchor=True),
     PvcRow('b8c1aec09881a3a2', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o4-d gpu_projectToDR[0]',
-           'FMA columns provisional: 569154 0.852x (medium), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.817 [0.860] (high)', lane_anchor=True),
     PvcRow('3cfce49c9fada700', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o4-d gpu_volumeExt',
-           'FMA columns provisional: 569154 0.807x (high), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.804 [0.833] (high)', lane_anchor=True),
     PvcRow('f0df39111c3177d7', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o4-s gpu_derivative',
            '569248 dp 0.36 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
-           'xlane 0)'),
+           'xlane 0); '
+           'FMA fallback, variant 1: 569362 dS 0.511 (IGC 2.42.6, cut window_rereads); '
+           'FMA fallback otherwise: 569362 du 0.612 (IGC 2.42.6, window loads unguarded)', window=True, fission='window_rereads', fission_variant=True),
+    PvcRow('716a420794989f7d', 'F32', 'fma',
+           'viscoelastic-linearckanelastic-o4-s gpu_fluxLocalAll',
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.890 [0.886] (high)', lane_anchor=True),
     PvcRow('3cfce49c9fada700', 'F32', 'fma',
            'viscoelastic-linearckanelastic-o4-s gpu_volumeExt',
-           '569248 dp 1.00 (IGC 2.42.6); '
-           'FMA columns provisional: 569154 0.966x (low), IGC 2.41.5', lane_anchor=True),
-    PvcRow('2376a4d9b1e34d97', 'F32', 'dpas',
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.964 [0.962] (medium)', lane_anchor=True),
+    PvcRow('2376a4d9b1e34d97', 'F32', 'fma',
            'viscoelastic-linearckanelastic-o5-s gpu_derivative',
-           '569248 dp 0.88 (IGC 2.42.6; '
-           'devcheck 0 of 16 and 1024 off; '
-           'xlane 0)'),
+           '569248 dS 0.509 (IGC 2.42.6, cut window_rereads)', fission='window_rereads'),
     PvcRow('33634663646313f4', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o5-s gpu_projectToDR[0]',
            '569248 dp 0.53 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
-           'FMA columns provisional: 569154 0.803x (medium), IGC 2.41.5', lane_anchor=True),
+           'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.906 [0.910] (high)', lane_anchor=True),
     PvcRow('7ec4ff8ed8a55e7b', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o5-s gpu_volumeExt',
            '569248 dp 0.81 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
-           'xlane 0)'),
+           'xlane 0); '
+           'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.817 [0.866] (high)', lane_anchor=True),
     PvcRow('374be57a90da2308', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o6-d gpu_derivative',
-           'FMA columns provisional: 569154 0.829x (medium), IGC 2.41.5', lane_anchor=True, block_runs=False),
-    PvcRow('ce254907492eee45', 'F64', 'fma',
-           'viscoelastic-linearckanelastic-o6-d gpu_fluxLocalAll',
-           'FMA columns provisional: 569154 0.914x (medium), IGC 2.41.5', lane_anchor=True),
-    PvcRow('009cfaa26c2e5687', 'F64', 'fma',
-           'viscoelastic-linearckanelastic-o6-d gpu_projectToDR[0]',
-           'FMA columns provisional: 569154 0.942x (high), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 131072: a x0.877 [0.876]; '
+           'next ar0 x0.904 (medium)', lane_anchor=True),
+    PvcRow('8a8129ca2abda603', 'F64', 'fma',
+           'viscoelastic-linearckanelastic-o6-d gpu_neighbor',
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.970 [0.963] (medium)', lane_anchor=True),
     PvcRow('04c4b2eb7f8623ce', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o6-d gpu_volumeExt',
-           'FMA columns provisional: 569154 0.903x (high), IGC 2.41.5', lane_anchor=True, block_runs=False),
-    PvcRow('374be57a90da2308', 'F32', 'dpas',
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: ar0 x0.855 [0.855]; '
+           'next r0 x0.929 (high)', lane_anchor=True, block_runs=False),
+    PvcRow('374be57a90da2308', 'F32', 'fma',
            'viscoelastic-linearckanelastic-o6-s gpu_derivative',
-           '569248 dp 0.72 (IGC 2.42.6; '
-           'devcheck 0 of 16 and 1024 off; '
-           'xlane 0); '
-           'FMA columns provisional: 569154 0.872x (low), IGC 2.41.5', lane_anchor=True),
-    PvcRow('ce254907492eee45', 'F32', 'dpas',
+           '569248 dS 0.412 (IGC 2.42.6, cut window_rereads)', fission='window_rereads'),
+    PvcRow('ce254907492eee45', 'F32', 'fma',
            'viscoelastic-linearckanelastic-o6-s gpu_fluxLocalAll',
-           '569248 dp 0.32 (IGC 2.42.6; '
-           'devcheck 0 of 16 and 1024 off; '
-           'xlane 0); '
-           'FMA columns provisional: 569154 0.595x (low), IGC 2.41.5', lane_anchor=True),
-    PvcRow('359021be88ba5c9f', 'F32', 'fma',
-           'viscoelastic-linearckanelastic-o6-s gpu_local',
-           'FMA columns provisional: 569154 0.963x (low), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), unguard_window_loads=1, batch 262144: a x0.930 [0.892]; '
+           'next ar0 x1.172 (high)', lane_anchor=True, window=True),
     PvcRow('009cfaa26c2e5687', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o6-s gpu_projectToDR[0]',
            '569248 dp 0.44 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
-           'FMA columns provisional: 569154 0.888x (medium), IGC 2.41.5', lane_anchor=True, block_runs=False),
+           'FMA fallback: 569362 du 0.908 (IGC 2.42.6, window loads unguarded)', window=True),
     PvcRow('04c4b2eb7f8623ce', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o6-s gpu_volumeExt',
            '569248 dp 0.72 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0)'),
+    PvcRow('95326ba4a80c9165', 'F64', 'fma',
+           'viscoelastic-linearckanelastic-o7-d gpu_derivative',
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 65536: r0 x0.893 [0.895]; '
+           'next ar0 x0.901 (medium)', block_runs=False),
+    PvcRow('28d7b045037fe8ae', 'F64', 'fma',
+           'viscoelastic-linearckanelastic-o7-d gpu_fluxLocalAll',
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: ar0 x0.897 [0.894]; '
+           'next r0 x0.968 (high)', lane_anchor=True, block_runs=False),
     PvcRow('e9aaaa38a39a3460', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o7-d gpu_neighborFluxExt[0]',
-           'FMA columns provisional: 569154 0.934x (medium), IGC 2.41.5', lane_anchor=True, block_runs=False),
-    PvcRow('7c44784366a7ec2a', 'F64', 'fma',
-           'viscoelastic-linearckanelastic-o7-d gpu_projectToDR[0]',
-           'FMA columns provisional: 569154 0.951x (medium), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: r0 x0.926 [0.929]; '
+           'next ar0 x1.049 (high)', block_runs=False),
+    PvcRow('65bc8a0b08b86a63', 'F64', 'fma',
+           'viscoelastic-linearckanelastic-o7-d gpu_volumeExt',
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: r0 x0.551 [0.555]; '
+           'next ar0 x0.723 (high)', block_runs=False),
     PvcRow('95326ba4a80c9165', 'F32', 'fma',
            'viscoelastic-linearckanelastic-o7-s gpu_derivative',
-           '569248  (IGC 2.42.6); '
-           'FMA columns provisional: 569154 0.868x (high), IGC 2.41.5', lane_anchor=True, block_runs=False),
-    PvcRow('28d7b045037fe8ae', 'F32', 'dpas',
+           '569248 dS 0.419 (IGC 2.42.6, cut window_rereads)', fission='window_rereads'),
+    PvcRow('28d7b045037fe8ae', 'F32', 'fma',
            'viscoelastic-linearckanelastic-o7-s gpu_fluxLocalAll',
-           '569248 dp 0.58 (IGC 2.42.6; '
-           'devcheck 0 of 16 and 1024 off; '
-           'xlane 0); '
-           'FMA columns provisional: 569154 0.619x (low), IGC 2.41.5', lane_anchor=True, block_runs=False),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), unguard_window_loads=1, batch 262144: ar0 x0.610 [0.617]; '
+           'next a x0.808 (high)', lane_anchor=True, block_runs=False, window=True),
     PvcRow('e9aaaa38a39a3460', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o7-s gpu_neighborFluxExt[0]',
            '569248 dp 0.83 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
-           'FMA columns provisional: 569154 0.495x (high), IGC 2.41.5', block_runs=False),
-    PvcRow('7c44784366a7ec2a', 'F32', 'fma',
-           'viscoelastic-linearckanelastic-o7-s gpu_projectToDR[0]',
-           'FMA columns provisional: 569154 0.960x (medium), IGC 2.41.5', lane_anchor=True, block_runs=False),
+           'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: ar0 x0.941 [0.905]; '
+           'next a x0.941 (medium)', lane_anchor=True, block_runs=False),
     PvcRow('65bc8a0b08b86a63', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o7-s gpu_volumeExt',
            '569248 dp 0.19 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
-           'FMA columns provisional: 569154 0.831x (low), IGC 2.41.5', lane_anchor=True, block_runs=False),
+           'DPAS window 1: 569362 dpu 0.909 of dp (IGC 2.42.6; '
+           'xlane2 0; '
+           "devcheck is the guarded DPAS text's); "
+           'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.608 [0.599]; '
+           'next ar0 x1.042 (high)', lane_anchor=True, dpas_window=True),
     PvcRow('90605168708a5649', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o8-d gpu_neighborFluxExt[0]',
-           'FMA columns provisional: 569154 0.869x (medium), IGC 2.41.5', lane_anchor=True),
-    PvcRow('fff5a94e0cee165b', 'F64', 'fma',
-           'viscoelastic-linearckanelastic-o8-d gpu_projectToDR[0]',
-           'FMA columns provisional: 569154 0.716x (medium), IGC 2.41.5', lane_anchor=True),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.803 [0.803]; '
+           'next r0 x0.862 (high)', lane_anchor=True),
     PvcRow('e0c0321fd3461bcb', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o8-d gpu_volumeExt',
-           'FMA columns provisional: 569154 0.882x (high), IGC 2.41.5', block_runs=False),
+           'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: r0 x0.845 [0.846]; '
+           'next ar0 x0.916 (high)', block_runs=False),
     PvcRow('6401efbf23d5a552', 'F32', 'fma',
            'viscoelastic-linearckanelastic-o8-s gpu_derivative',
-           '569248  (IGC 2.42.6); '
-           'FMA columns provisional: 569154 0.832x (high), IGC 2.41.5', lane_anchor=True, block_runs=False),
+           '569248 dS 0.679 (IGC 2.42.6, cut window_rereads)', fission='window_rereads'),
     PvcRow('a640327f84ab7706', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o8-s gpu_fluxLocalAll',
            '569248 dp 0.25 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
-           'FMA columns provisional: 569154 0.767x (high), IGC 2.41.5', lane_anchor=True, block_runs=False),
-    PvcRow('b088f79a389182f6', 'F32', 'fma',
-           'viscoelastic-linearckanelastic-o8-s gpu_local',
-           'FMA columns provisional: 569154 0.955x (medium), IGC 2.41.5', lane_anchor=True),
+           'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), unguard_window_loads=1, batch 262144: r0 x0.855 [0.872]; '
+           'next ar0 x0.864 (medium)', block_runs=False, window=True),
     PvcRow('90605168708a5649', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o8-s gpu_neighborFluxExt[0]',
            '569248 dp 0.93 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
-           'xlane 0); '
-           'FMA columns provisional: 569154 0.964x (low), IGC 2.41.5', block_runs=False),
+           'xlane 0)'),
     PvcRow('e0c0321fd3461bcb', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o8-s gpu_volumeExt',
            '569248 dp 0.65 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
-           'FMA columns provisional: 569154 0.789x (high), IGC 2.41.5', block_runs=False),
+           'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: ar0 x0.882 [0.883]; '
+           'next r0 x0.936 (high)', lane_anchor=True, block_runs=False),
     # ROWS-END
 )
 
