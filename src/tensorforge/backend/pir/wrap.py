@@ -39,6 +39,21 @@ whatever the pass's -- and its stages, one or two, in place of ``stages``.
 So a section that knows which of its buffers have room for a second stage
 says so on them, and the pass's settings hold for every other.
 
+*An accumulated output* asks for its read (`WRAP_OUTPUT`,
+`Options.wrap_outputs`): the register image of `Q` in `Q += ...`, which the
+multiplication loads behind its product, a few statements ahead of the add.
+In its own element nothing of the element is left to overlap that round
+trip, and a body with few warps an SM waits it out; a trip ahead it has the
+whole next element.  The request is a distance no pipeline reaches, so the
+read goes ahead wherever it stands -- in a batch loop, not in one whose trips
+are counted, and where the pass's own distance takes it anyway, as the
+pass's.  `always` takes it wherever the pass can move it; `auto` only where
+it is exposed -- the element's last transfer -- and where its image, held
+across the back edge through the body's peak, is paid for (`price`, the
+caller's: on NVIDIA a body already at the lowest occupancy step that stays
+within the register file).  The image then holds the next element's output
+from the tail to the add, which is what the price is about.
+
 *What a transfer is* is read off the accesses (`transfers`): statements of
 the per-element body that read global memory and write one register array or
 one shared window, and nothing else -- with the comments and the `mark
@@ -188,6 +203,7 @@ fills is what ``k - 1`` read.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from math import prod
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from .ahead import Clone, ElementLoop, Refusal, behind_defs, counted
@@ -206,7 +222,11 @@ def wrap_loads(body: Tuple[Stmt, ...], scratch: Callable[[], object], *,
                cover: int = 0,
                explicit_simd: bool = False,
                pointer_stage: bool = False,
-               carry: str = 'always') -> Tuple[Stmt, ...]:
+               carry: str = 'always',
+               outputs: str = 'never',
+               price: Optional[Callable[[Tuple[Stmt, ...], int],
+                                        Optional[str]]] = None
+               ) -> Tuple[Stmt, ...]:
     """`body` with the first `distance` transfers of each batch loop issued
     one element ahead, and of each loop whose trips are counted one trip
     ahead.
@@ -225,7 +245,11 @@ def wrap_loads(body: Tuple[Stmt, ...], scratch: Callable[[], object], *,
     where the loop carries the next element's entry of the index list into
     the next iteration (`_Rewrite._carry`): `always` wherever the body still
     reads it, `auto` where holding it keeps clear of the body's pressure
-    peak (`entries`).
+    peak (`entries`).  `outputs` is what becomes of the read of an
+    accumulated output that asks to go ahead (`WRAP_OUTPUT`): `never` leaves
+    it to the pass's distance, `always` takes it, `auto` takes it where it
+    is the element's last transfer and `price`, given the loop's body and the
+    image's bytes a lane, names no reason against it (`_Loop._output`).
 
     A batch loop is a `for` that names its successor index and its first
     element (`next`, `first`); a loop over groups of rows names its first
@@ -264,7 +288,8 @@ def wrap_loads(body: Tuple[Stmt, ...], scratch: Callable[[], object], *,
                             early=early, cover=cover,
                             explicit_simd=explicit_simd,
                             pointer_stage=pointer_stage,
-                            carry=carry).wrap(distance, pipeline)
+                            carry=carry, outputs=outputs,
+                            price=price).wrap(distance, pipeline)
             before, loop, after = rewrite.run()
         except Refusal as why:
             if report is not None:
@@ -485,6 +510,13 @@ def _asked(alloc: Optional[Stmt]) -> Optional[Tuple[int, int]]:
     return None if alloc is None else alloc.attr('ahead')
 
 
+#: What the register image of an accumulated output asks of its read
+#: (`Options.wrap_outputs`, `MultilinearBuilder._output_ahead`): one stage,
+#: and a distance no pipeline reaches, so that the read goes one element
+#: ahead wherever it stands -- the loop deciding by `outputs` (`_Loop.wrap`).
+WRAP_OUTPUT = (1, 1 << 16)
+
+
 def _line(p) -> str:
     """The report's line for a transfer that moves."""
     name = _name(p.transfer.dest, p.alloc)
@@ -536,10 +568,18 @@ class _Loop(ElementLoop):
                  stages: int = 1, around: Sequence[Stmt] = (),
                  kind: Optional[str] = None, early: bool = False,
                  cover: int = 0, explicit_simd: bool = False,
-                 pointer_stage: bool = False, carry: str = 'always'):
+                 pointer_stage: bool = False, carry: str = 'always',
+                 outputs: str = 'never', price=None):
         super().__init__(loop, scratch, report, around)
         self.allocs = allocs
         self.stages = stages
+        #: What becomes of an accumulated output's read that asks to go
+        #: ahead (`WRAP_OUTPUT`): `never`, `auto` or `always`
+        #: (`Options.wrap_outputs`), and what prices it under `auto` --
+        #: given the body and the image's bytes a lane, the reason against
+        #: holding it across the back edge, or None (`_output`).
+        self.outputs = outputs
+        self.price = price
         #: Whether the body is lowered as an explicit vector.
         self.explicit_simd = explicit_simd
         #: Whether the next element's own pointers ride the loop, for a
@@ -584,9 +624,20 @@ class _Loop(ElementLoop):
         # across the back edge in the loop unrolled once -- each at its
         # buffer's own distance where the buffer asks for one (`_asked`).
         picked, count = [], {}
+        # The accumulated outputs' reads taken by their request alone, which
+        # `_output` decides on: not in a loop whose trips are counted, whose
+        # trips are no elements, not under `never`, and not where the pass's
+        # own distance takes them anyway.
+        outputs = set()
         for t in found:
             key = pipeline(t)
             asked = _asked(self.allocs.get(t.dest.id))
+            if asked == WRAP_OUTPUT:
+                if (self.kind is not None or self.outputs == 'never'
+                        or count.get(key, 0) < distance):
+                    asked = None
+                else:
+                    outputs.add(id(t))
             if count.get(key, 0) < (distance if asked is None else asked[1]):
                 picked.append(t)
             count[key] = count.get(key, 0) + 1
@@ -595,7 +646,11 @@ class _Loop(ElementLoop):
         for t in picked:
             alloc = self.allocs.get(t.dest.id)
             try:
-                plans.append(self._plan(t, alloc))
+                plan = self._plan(t, alloc)
+                if id(t) in outputs:
+                    # Asked of a read the pass can move, and only of one.
+                    self._output(t, found)
+                plans.append(plan)
             except Refusal as why:
                 if self.report is not None:
                     self.report.append(f'- {_name(t.dest, alloc)}{where}: '
@@ -605,6 +660,25 @@ class _Loop(ElementLoop):
         if self.report is not None:
             self.report.extend(_line(p) + where for p in plans)
         return _Rewrite(self, plans)
+
+    def _output(self, t: Transfer, found: Sequence[Transfer]) -> None:
+        """Refuses an accumulated output's read its request alone takes
+        ahead where `auto` does not: one the element reads anything behind,
+        which overlaps its round trip with that, and one whose image the
+        caller's price does not pay for -- held from the tail through the
+        next element's peak to its add.  `always` takes every one."""
+        if self.outputs != 'auto':
+            return
+        if t is not found[-1]:
+            raise Refusal('the element reads more behind it, which overlaps '
+                          'its round trip')
+        if self.price is None:
+            raise Refusal('nothing prices its image here')
+        kind = t.dest.type
+        image = kind.elem.size() * prod(kind.shape)
+        why = self.price(tuple(self.region.body), image)
+        if why:
+            raise Refusal(why)
 
     def _plan(self, t: Transfer, alloc: Optional[Stmt]) -> _Plan:
         d = t.dest

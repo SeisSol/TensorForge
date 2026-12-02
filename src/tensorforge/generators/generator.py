@@ -448,6 +448,20 @@ def sections_reading(sections) -> Dict[int, tuple]:
   return out
 
 
+def sections_writing(sections) -> Dict[int, tuple]:
+  """Per tensor, by id: the tensor and the indices of the sections whose
+  operations write it."""
+  out: Dict[int, tuple] = {}
+  for n, section in enumerate(sections):
+    for descr in section:
+      for op in descr.operations():
+        dest = getattr(op, 'dest', None)
+        if dest is not None:
+          tensor = getattr(dest, 'tensor', dest)
+          out.setdefault(id(tensor), (tensor, set()))[1].add(n)
+  return out
+
+
 def fission_cuts(descrs) -> List[int]:
   """The indices `i` of `descrs` before which a list may be cut into two
   runs of the batch without a buffer of its own: no temporary (`is_tmp`)
@@ -1655,6 +1669,7 @@ class Generator:
     # which of them a section built before it read already, as they were
     # stored then (`Tensor.read_before`).
     reading = sections_reading(descrlist)
+    writing = sections_writing(descrlist)
     by_section = (len(descrlist) > 1 and
                   self._context.get_user_options().preload_by_section)
     # The operands' storage before any section stores them, for a build
@@ -1666,6 +1681,11 @@ class Generator:
       for tensor, where in reading.values():
         tensor.read_elsewhere = bool(where - {position})
         tensor.read_before = any(w < position for w in where)
+      # And which of them a section built before it wrote: what an
+      # accumulation reads from one is the kernel's own, not an output the
+      # caller hands in (`MultilinearBuilder._output_ahead`).
+      for tensor, where in writing.values():
+        tensor.written_before = any(w < position for w in where)
       # What the section stages and streams of the batch-constant operands,
       # under `preload_by_section`: what it reads (`_reads_here`).
       self._section_reads = ({id(tensor) for tensor, where in reading.values()
@@ -3095,7 +3115,8 @@ class Generator:
         barriers=self._barriers(section, unfenced),
         metrics=self._metrics, shards=self._shard_spec(section),
         trips=self._trip_spec(), carry=self._carry_spec(section),
-        lanes=self._num_threads)
+        lanes=self._num_threads,
+        block_threads=self._num_threads * (obj.get_mults_per_block() or 1))
     if unfenced:
       # Shared accesses the threads of a multiplication meet at, in a region
       # no barrier may enter: emitted anyway, the kernel races.  A

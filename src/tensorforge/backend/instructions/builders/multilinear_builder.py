@@ -189,7 +189,7 @@ class MultilinearBuilder(OperationBuilder):
     self._bias_loads = []
     if self._add:
       mark = len(self._instructions)
-      self._get_target_symbol()
+      self._get_target_symbol(ahead=self._output_ahead())
       staged = self._instructions[mark:]
       if (any(isinstance(x, GlbToRegLoader) for x in staged)
           and all(isinstance(x, (GlbToRegLoader, RegisterAlloc))
@@ -675,7 +675,8 @@ class MultilinearBuilder(OperationBuilder):
   def _make_loader_and_symbol_reg(self, opview, linearize,
                                   lead_pos: int = 0,
                                   carries_lead: bool = True,
-                                  second: Optional[int] = 1
+                                  second: Optional[int] = 1,
+                                  ahead: Optional[Tuple[int, int]] = None
                                   ) -> Tuple[Symbol, GlbToRegLoader]:
     operand = opview.symbol
 
@@ -730,6 +731,10 @@ class MultilinearBuilder(OperationBuilder):
     # lanes, which hold the zeros the image is declared with.  Not said of a
     # flat copy, which has no rows to be past (`_zero_past`).
     registers.zero_past = not linearize
+    if ahead is not None:
+      # What the image asks of the transfer into it (`pir.wrap`'s `_asked`):
+      # an accumulated output's read, `_output_ahead`.
+      registerAlloc.ahead = ahead
     self._instructions.append(registerAlloc)
 
     load_op = GlbToRegLoader(context=self._context,
@@ -910,7 +915,29 @@ class MultilinearBuilder(OperationBuilder):
     offset[0] = shift
     return SymbolView(dest_symbol, BoundingBox(lower, upper), offset)
 
-  def _get_target_symbol(self, prev=False, next=False):
+  def _output_ahead(self) -> Optional[Tuple[int, int]]:
+    """What the register image of the output an accumulation reads asks of
+    the transfer into it, or None for nothing: under `Options.wrap_outputs`
+    `auto` and `always`, to be read one element ahead wherever it stands
+    (`pir.wrap.WRAP_OUTPUT`), which the wrap pass prices under `auto` --
+    for an output the caller hands in, which no earlier section of the
+    kernel wrote."""
+    from tensorforge.common.options import wrap_outputs_mode
+    mode = wrap_outputs_mode(self._context.get_user_options().wrap_outputs)
+    if mode == 'never':
+      return None
+    # What an earlier section wrote is the kernel's own intermediate, not what
+    # the caller hands in: SeisSol's derivative at order 8, cut into sections,
+    # reads dQ(k) back in the next one (`Tensor.written_before`).  Within a
+    # section, the write ahead of the read keeps it in its element anyway
+    # (`pir.wrap`).
+    tensor = getattr(self._dest_obj, 'tensor', self._dest_obj)
+    if getattr(tensor, 'written_before', False):
+      return None
+    from tensorforge.backend.pir.wrap import WRAP_OUTPUT
+    return WRAP_OUTPUT
+
+  def _get_target_symbol(self, prev=False, next=False, ahead=None):
     dest_symbol = self._scopes.get_symbol(self._dest_obj.tensor)
     if dest_symbol is None:
       return None
@@ -928,7 +955,8 @@ class MultilinearBuilder(OperationBuilder):
     elif (policy.preload_operands_into_registers
           and dest_symbol.stype == SymbolType.Global and not next):
       view = self._dest_preload_view(dest_symbol)
-      symbol, load_op = self._make_loader_and_symbol_reg(view, False)
+      symbol, load_op = self._make_loader_and_symbol_reg(view, False,
+                                                         ahead=ahead)
       self._staged[dest_symbol.name] = StagedCopy(
           symbol.symbol, symbol.symbol.data_view.get_bbox(),
           list(view.offset))

@@ -1863,6 +1863,56 @@ GROUPS = {
              '        return self._curve[j] < self._scarce\n', 1)),
     ]),
 
+    # An accumulated output's read one element ahead (`Options.wrap_outputs`):
+    # the request its image makes -- for an output the caller hands in --, what
+    # the pass does with it under each mode, the exposure, and the price -- the
+    # step, the file, the image, the block -- with the probing build standing
+    # where it does not pay and built again, taking the reads, where it does.
+    'wrapoutputs': ('tests/test_wrap_outputs.py -n 4', [
+        ('the output never asks for its read',
+         sub(MLB, '      registerAlloc.ahead = ahead\n', '      pass\n', 1)),
+        ('the request at the distance the pass has',
+         sub(WRAP, 'WRAP_OUTPUT = (1, 1 << 16)\n', 'WRAP_OUTPUT = (1, 1)\n', 1)),
+        ('never taking the read all the same',
+         sub(WRAP, "                if (self.kind is not None or self.outputs == 'never'\n",
+             '                if (self.kind is not None\n', 1)),
+        ("a read the distance takes priced as an output's",
+         sub(WRAP, '                        or count.get(key, 0) < distance):\n',
+             '                        ):\n', 1)),
+        ('auto taking a read the element reads more behind',
+         sub(WRAP, '        if t is not found[-1]:\n', '        if False:\n', 1)),
+        ('auto taking a read nothing prices',
+         sub(WRAP, "        if self.price is None:\n"
+                   "            raise Refusal('nothing prices its image here')\n",
+             '        if self.price is None:\n            return\n', 1)),
+        ('the step left out of the price',
+         sub(ABSTR, '    if blocks(before) > blocks(ceiling):\n',
+             '    if False:\n', 1)),
+        ('the file left out of the price',
+         sub(ABSTR, '    if after > ceiling:\n', '    if False:\n', 1)),
+        ('the image left out of the price',
+         sub(ABSTR, '    why = (price(out, max(probed.images)) if price is not None\n',
+             '    why = (price(out, 0) if price is not None\n', 1)),
+        ('a body that does not pay built again, taking the reads',
+         sub(ABSTR, '    if why is not None:\n      if metrics is not None',
+             '    if False:\n      if metrics is not None', 1)),
+        ('a body that pays not built again',
+         sub(ABSTR, '    context.outputs_take = True\n',
+             '    return out\n    context.outputs_take = True\n', 1)),
+        ('the probing build taking the reads',
+         sub(ABSTR, '    return None if self.take else self.PROBED\n',
+             '    return None\n', 1)),
+        ('an output an earlier section wrote asking for its read',
+         sub(MLB, "    if getattr(tensor, 'written_before', False):\n"
+                  "      return None\n", '', 1)),
+        ('what an earlier section wrote forgotten',
+         sub(GEN, '        tensor.written_before = any(w < position for w in where)\n',
+             '        tensor.written_before = False\n', 1)),
+        ('the block taken for its lanes',
+         sub(GEN, '        block_threads=self._num_threads * (obj.get_mults_per_block() or 1))',
+             '        block_threads=self._num_threads)', 1)),
+    ]),
+
     # The launch-control traversal reading the next element off the queue
     # at the top: the transfer for it, the peel ahead of the loop, one guard
     # for the size and the mask, the copies it cannot carry left where they

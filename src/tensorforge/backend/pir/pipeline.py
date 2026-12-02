@@ -243,7 +243,9 @@ class WrapLoads(Pass):
     issue a trip ahead.  Not under the explicit vector, whose loads are
     vectors a slot does not hold.  `trip_shards`, where given, is what
     `trips.trip_shards` takes besides the body, which copies such reads into
-    shared memory a shard a trip ahead of that.
+    shared memory a shard a trip ahead of that.  `outputs` and `price` are
+    what becomes of an accumulated output's read that asks to go ahead
+    (`wrap.WRAP_OUTPUT`, `Options.wrap_outputs`).
     """
 
     name = 'wrap'
@@ -255,7 +257,8 @@ class WrapLoads(Pass):
                  report: Optional[List[str]] = None, pipeline=memory_path,
                  early: bool = False, cover: int = 0,
                  pointer_stage: bool = False, trip_reads: bool = False,
-                 trip_shards: Optional[dict] = None, carry: str = 'always'):
+                 trip_shards: Optional[dict] = None, carry: str = 'always',
+                 outputs: str = 'never', price=None):
         self._scratch = scratch
         self._distance = distance
         self._stages = stages
@@ -267,6 +270,8 @@ class WrapLoads(Pass):
         self._trip_reads = trip_reads
         self._trip_shards = trip_shards
         self._carry = carry
+        self._outputs = outputs
+        self._price = price
 
     def run(self, pc: BodyContext) -> None:
         if self._trip_shards is not None and not pc.explicit_simd:
@@ -280,7 +285,8 @@ class WrapLoads(Pass):
                              cover=self._cover,
                              explicit_simd=pc.explicit_simd,
                              pointer_stage=self._pointer_stage,
-                             carry=self._carry)
+                             carry=self._carry, outputs=self._outputs,
+                             price=self._price)
 
 
 class Prefetch(Pass):

@@ -881,6 +881,57 @@ declare('wrap_early',
             'the paths; `enable_multibuffer` moves it to the head instead.  No '
             'earlier than `issue_cover` ahead of its first read.')
 
+#: What `Options.wrap_outputs` takes (`wrap_outputs_mode`).
+WRAP_OUTPUTS = ('never', 'auto', 'always')
+
+
+def wrap_outputs_mode(value) -> str:
+  """`Options.wrap_outputs` as one of `WRAP_OUTPUTS`; a boolean reads as
+  `always` or `never`."""
+  if value is True:
+    return 'always'
+  if value is False:
+    return 'never'
+  mode = str(value).strip().lower()
+  if mode not in WRAP_OUTPUTS:
+    raise ValueError(f'wrap_outputs: expected one of {WRAP_OUTPUTS} or a '
+                     f'boolean, got {value!r}')
+  return mode
+
+
+def parse_wrap_outputs(text: str) -> str:
+  """`never`, `auto` or `always`, or a boolean for the first and the last
+  (`Options.wrap_outputs`)."""
+  low = text.strip().lower()
+  if low in WRAP_OUTPUTS:
+    return low
+  return wrap_outputs_mode(parse_bool(text))
+
+
+declare('wrap_outputs',
+        default='never',
+        env='TF_WRAP_OUTPUTS',
+        parse=parse_wrap_outputs,
+        doc='Read an output the body accumulates into -- `Q` in `Q += ...`, '
+            'loaded into registers behind the product that adds onto it -- '
+            'one element ahead, with the inputs `enable_wrap_loads` moves, '
+            'whatever `move_distance`.  Read in its element, the load stands '
+            'a few statements ahead of the add, and with few warps an SM '
+            'nothing hides its round trip: SeisSol\'s order-8 F32 '
+            '`neighboringFlux[0]` with 16-byte columns ran 2.0x on GH200 and '
+            '1.15x on GB200 against 64-byte ones, and 0.91 and 0.82 with the '
+            'read a trip ahead (`move_distance=2`, which takes it and a second '
+            'transfer of every pipeline besides).  `never`, the default, reads '
+            'it in its element.  `always` takes every such read the wrap pass '
+            'can move.  `auto`, on NVIDIA, one that is exposed -- the '
+            'element\'s last transfer, nothing of the element behind it to '
+            'overlap -- in a body whose registers, as the model estimates them '
+            '(`PTXAS_NEED`), are at the lowest occupancy step already, so that '
+            'its image held across the back edge cannot cost a block, and '
+            'stay within the register file with it.  The pass refuses an '
+            'image the accumulation writes in place and a read behind the '
+            'element\'s own write of the output.  See backend/pir/wrap.py.')
+
 declare('pointer_stage',
         default=True,
         parse=parse_bool,
