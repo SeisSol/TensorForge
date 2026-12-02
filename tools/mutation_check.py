@@ -9362,7 +9362,8 @@ GROUPS = {
              "    FormChoice((False, 3, 3, 364, False), (Datatype.F32,), TILE_ARCHS, 'tile',\n", 1)),
     ]),
     # tools/seissol_export.py: the first captures' defaults, byte for byte,
-    # and a build's own settings passed and recorded.
+    # a build's own settings passed and recorded, and a family's members
+    # named by yateto's index of them, as SeisSol calls them.
     'export': ('tests/test_seissol_export.py', [
         ('another host by default',
          sub(EXPORT, "host = option('--host', 'hsw')\n", "host = option('--host', 'skx')\n", 1)),
@@ -9388,6 +9389,18 @@ GROUPS = {
          sub(EXPORT, "    sys.path.insert(0, os.path.abspath(yateto_dir))\n", "    pass\n", 1)),
         ('a value out of its choices taken',
          sub(EXPORT, "    if choices is not None and value not in choices:\n", "    if False:\n", 1)),
+        ('members numbered as handed over by default',
+         sub(EXPORT, "member_order = option('--member-order', 'seissol', ",
+             "member_order = option('--member-order', 'iteration', ", 1)),
+        ('a member named by its place in the hand-over',
+         sub(EXPORT, "            names = [f'{name}[{g}]' for g in groups]\n",
+             "            names = [f'{name}[{i}]' for i, g in enumerate(groups)]\n", 1)),
+        ('the outline a description came in not remembered',
+         sub(EXPORT, "        outline_of[id(description)] = outline\n", "        pass\n", 1)),
+        ('the new numbering not recorded',
+         sub(EXPORT, "    config['member_order'] = 'seissol'\n", "    pass\n", 1)),
+        ('the numbering recorded for the old order too',
+         sub(EXPORT, "if member_order == 'seissol':\n    # The committed", "if True:\n    # The committed", 1)),
     ]),
 
     # The PVC table (`Options.pvc_table`): the key, who gets a row, the IGC

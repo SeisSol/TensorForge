@@ -8,7 +8,11 @@
 Runs seissol21/codegen/generate.py (its yateto: codegen/yateto -> submodules/yateto) with TensorForge as
 the device code generator, and swaps TensorForge's routine generator for one that records every kernel
 description and generates nothing.  Kernels are named as yateto names them (`namespace::kernel`,
-`family[group]` for a family member).  The CPU half is generated with the gemm tools asked (none unless
+`family[group]` for a family member, the group yateto's index of it, which SeisSol calls it by: over a parameter
+space of shape (n0, n1, ...) the member of parameters p is p0 + n0*p1 + n0*n1*p2 ...).  --member-order iteration
+numbers a family's members in the order yateto hands them over instead -- the parameter space's, its last
+parameter fastest -- as the committed captures were recorded (tools/bench/data, its seissol63 set, the fixture
+store): for a family of more than one parameter that is another numbering.  The CPU half is generated with the gemm tools asked (none unless
 --gemm-tools says otherwise).  The recorder states of itself what TensorForge's does (`DEVICE_LAYOUTS`,
 `device_layout_rule`), so that a yateto which asks gets the layouts TensorForge's kernels read, not the
 host's.  --rule builds under the device layout rule TensorForge states (generate.py's --device_layout_rule;
@@ -61,6 +65,7 @@ yateto_dir = option('--yateto')
 source = option('--source', SOURCE)
 pretty = '--pretty' in sys.argv
 rule = '--rule' in sys.argv
+member_order = option('--member-order', 'seissol', ('seissol', 'iteration'))
 
 sys.path.insert(0, str(TF))
 if yateto_dir is not None:
@@ -95,6 +100,9 @@ def _tolerant_handle_tensor(self, tensor, *args, **kwargs):
 _factory.ExportFactory._handleTensor = _tolerant_handle_tensor
 
 pending, recorded = [], {}
+#: The outline each pending description was handed over in (`generateKernelOutline`): a family member is its
+#: outline's place in the family's list of outlines, yateto's group index of it.
+outline_of = {}
 
 
 class Recorder(ExportGenerator):
@@ -105,11 +113,19 @@ class Recorder(ExportGenerator):
         cpp('// recorded for TensorForge, not generated')
 
 
-def name_pending(name):
-    """Called where yateto names what the outlines just built."""
+def name_pending(name, outlines=None):
+    """Called where yateto names what the outlines just built: a family's members by yateto's group index of
+    each, which SeisSol calls them by (`member_order` seissol), or in the order they were handed over."""
     if not pending:
         return
     names = [name] if len(pending) == 1 else [f'{name}[{i}]' for i in range(len(pending))]
+    if len(pending) > 1 and member_order == 'seissol' and outlines is not None:
+        group = {id(outline): g for g, outline in enumerate(outlines) if outline is not None}
+        groups = [group.get(id(outline_of.get(id(d)))) for d in pending]
+        if None in groups or len(set(groups)) != len(groups):
+            workarounds.add(f'{name}: its members not one an outline, numbered as handed over')
+        else:
+            names = [f'{name}[{g}]' for g in groups]
     for n, d in zip(names, pending):
         key, k = n, 2
         while key in recorded:
@@ -119,13 +135,23 @@ def name_pending(name):
 
 
 original_generate = visitor.OptimizedKernelGenerator.generate
+original_outline = visitor.OptimizedKernelGenerator.generateKernelOutline
+
+
+def recording_outline(self, *args, **kwargs):
+    before = len(pending)
+    outline = original_outline(self, *args, **kwargs)
+    for description in pending[before:]:
+        outline_of[id(description)] = outline
+    return outline
 
 
 def named_generate(self, cpp, header, name, kernelOutlines, *args, **kwargs):
-    name_pending(name)
+    name_pending(name, kernelOutlines)
     return original_generate(self, cpp, header, name, kernelOutlines, *args, **kwargs)
 
 
+visitor.OptimizedKernelGenerator.generateKernelOutline = recording_outline
 visitor.OptimizedKernelGenerator.generate = named_generate
 
 # yateto asks what is registered, before it optimizes a kernel, whether the kernels read the device layouts
@@ -180,6 +206,9 @@ if gemm_tools is not None:
     config['gemm_tools'] = gemm_tools
 if premultiply is not None:
     config['premultiply_flux'] = premultiply == 'on'
+if member_order == 'seissol':
+    # The committed captures (iteration) do not carry it: a capture that does names members as SeisSol does.
+    config['member_order'] = 'seissol'
 config.update(multiple_simulations=simcount, workarounds=sorted(workarounds), **stated)
 blob = {'source': source + ('; the device layout rule on' if rule else ''),
         'config': config,

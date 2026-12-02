@@ -9,6 +9,13 @@ exporter: every equation system, order 2 to 8, single and double.
 in `values.json.xz` and named by `{"ref": hash}`; each equation system's file
 holds its distinct descriptions by hash and, per configuration, which kernel
 is which.  This reads it back into the descriptions yateto sent.
+
+A family of more than one parameter is numbered in the order yateto handed
+its members over, as the exporter recorded them then, the last parameter
+fastest: over a space of shape (n0, n1) the member of parameters p is
+`[p0*n1 + p1]` here, where SeisSol calls it `[p0 + n0*p1]`, the first
+parameter fastest (`tools/bench/README.md`) -- likewise over three, as the
+elastic neighbor fluxes here are.  `[0]` is the same member either way.
 """
 
 from __future__ import annotations
