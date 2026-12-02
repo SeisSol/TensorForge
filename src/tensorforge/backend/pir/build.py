@@ -1095,17 +1095,19 @@ class IRBuilder:
               d: Sequence[Value], *, scale_d: Operand = 1,
               layouts: Optional[Tuple] = None,
               term: Optional[Tuple[int, int]] = None,
-              plan: Optional['TermPlan'] = None) -> Stmt:
-        """One `wgmma.mma_async` of m64nNk8, TF32 into FP32
-        (`engines.wgmma_refusal`): `d`, the N / 2 accumulator registers a
-        lane holds, written in place; `a` one descriptor (`matrix_desc`) or
-        four TF32 registers; `b` one descriptor.  `scale_d` 0 writes D =
-        A * B, 1 adds to D.  Issued, not complete: a `commit_group` closes it
-        into a group and a `matrix_wait` retires it, and the registers are
-        the warpgroup's to touch only behind that wait.  What the lowering
-        would refuse is refused here (`engines.wgmma_refusal`): D's
-        registers are the lanes' own, declared so.  `term` and `plan` as
-        `matrix_mac` takes them: the product of an emulated one it is."""
+              plan: Optional['TermPlan'] = None,
+              element: Datatype = Datatype.TF32) -> Stmt:
+        """One `wgmma.mma_async` of m64nNk8, TF32 into FP32, or of m64nNk16
+        over BF16 (`element`; `engines.wgmma_refusal`): `d`, the N / 2
+        accumulator registers a lane holds, written in place; `a` one
+        descriptor (`matrix_desc`) or four TF32 registers; `b` one
+        descriptor.  `scale_d` 0 writes D = A * B, 1 adds to D.  Issued, not
+        complete: a `commit_group` closes it into a group and a
+        `matrix_wait` retires it, and the registers are the warpgroup's to
+        touch only behind that wait.  What the lowering would refuse is
+        refused here (`engines.wgmma_refusal`): D's registers are the lanes'
+        own, declared so.  `term` and `plan` as `matrix_mac` takes them: the
+        product of an emulated one it is."""
         a = tuple(a)
         shared_a = len(a) == 1 and isinstance(a[0], Value) and isinstance(
             a[0].type, engines.MatrixDescType)
@@ -1113,8 +1115,8 @@ class IRBuilder:
                    else engines.Source.REGISTER,
                    engines.Source.SHARED, engines.Source.REGISTER)
         s = self.matrix_mac(
-            'wgmma', (64, int(n), 8),
-            (Datatype.TF32, Datatype.TF32, Datatype.F32, Datatype.F32),
+            'wgmma', (64, int(n), engines.ASYNC_K.get(element, 8)),
+            engines.async_types(element),
             a, (b,), d, layouts=layouts, sources=sources,
             scalars=(('scale_d', scale_d),), term=term, plan=plan)
         why = engines.wgmma_refusal(s)
@@ -1127,16 +1129,17 @@ class IRBuilder:
                 a_column: Operand = 0, d_column: Operand = 0,
                 term: Optional[Tuple[int, int]] = None,
                 plan: Optional['TermPlan'] = None,
-                widths: Sequence[int] = ()) -> Stmt:
-        """One `tcgen05.mma` of m128nNk8, TF32 into FP32
-        (`engines.tcgen05_refusal`): D the columns `d_column` on of the
-        tensor memory buffer `d`; `a` a descriptor of tcgen05's format
-        (`matrix_desc`) or a tensor memory buffer, its columns `a_column`
-        on; `b` a descriptor.  Issued by the one thread `issue` picks,
-        which commits it too (`commit_group`); `enable_input_d` 0 writes D
-        = A * B, 1 adds to D.  Complete once the mbarrier it is committed to
-        has moved on (`matrix_wait`).  `term` and `plan` as `matrix_mac`
-        takes them.
+                widths: Sequence[int] = (),
+                element: Datatype = Datatype.TF32) -> Stmt:
+        """One `tcgen05.mma` of m128nNk8, TF32 into FP32, or of m128nNk16
+        over BF16 (`element`; `engines.tcgen05_refusal`): D the columns
+        `d_column` on of the tensor memory buffer `d`; `a` a descriptor of
+        tcgen05's format (`matrix_desc`) or a tensor memory buffer, its
+        columns `a_column` on; `b` a descriptor.  Issued by the one thread
+        `issue` picks, which commits it too (`commit_group`);
+        `enable_input_d` 0 writes D = A * B, 1 adds to D.  Complete once the
+        mbarrier it is committed to has moved on (`matrix_wait`).  `term`
+        and `plan` as `matrix_mac` takes them.
 
         N and the columns may be values: the instruction takes its
         descriptor and both addresses in registers.  A value of N is one of
@@ -1168,8 +1171,8 @@ class IRBuilder:
         if isinstance(n, Value):
             extra += (('widths', tuple(sorted({int(w) for w in widths}))),)
         s = self.matrix_mac(
-            'tcgen05', (128, int(widest), 8),
-            (Datatype.TF32, Datatype.TF32, Datatype.F32, Datatype.F32),
+            'tcgen05', (128, int(widest), engines.ASYNC_K.get(element, 8)),
+            engines.async_types(element),
             (a,), (b,), (d,), sources=sources, scalars=tuple(scalars),
             extra=extra, term=term, plan=plan)
         why = engines.tcgen05_refusal(s)

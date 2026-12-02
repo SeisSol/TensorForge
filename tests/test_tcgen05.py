@@ -16,13 +16,17 @@ checked here: the vocabulary, the instruction descriptor, the statements
 and what the verifier holds them to, the text, the host oracle
 (`reference.kernel_eval`) on bodies of every form, the allocation, the
 build for sm_100a with the SASS and the PTX read back, and on an sm_100 GPU
-the bodies run against the products computed here.
+the bodies run against the products computed here.  Each over TF32
+(`kind::tf32`) and over BF16 (`kind::f16`, 6xBF16's products) -- and the
+BF16 operands' split (`splitFloatBF16x3`) against `forms.BF16_TRIPLE`, on
+the oracle and on a local GPU of sm_80 or newer.
 """
 
 from __future__ import annotations
 
 import contextlib
 import dataclasses
+import os
 import re
 import shutil
 import struct
@@ -55,6 +59,10 @@ PLAIN = MatrixDescType(Datatype.TF32, lbo=128, sbo=256, form='tcgen05')
 #: The 128-byte swizzle, rows of 32 TF32 of K, atoms 1024 apart (`volume7`).
 SW128 = MatrixDescType(Datatype.TF32, swizzle=128, lbo=16, sbo=1024,
                        form='tcgen05')
+#: The same bytes over BF16 (`kind::f16`): eight BF16 of K a row of a core
+#: matrix, sixty-four a row of the swizzle's atom.
+PLAIN_BF16 = dataclasses.replace(PLAIN, elem=Datatype.BF16)
+SW128_BF16 = dataclasses.replace(SW128, elem=Datatype.BF16)
 
 
 def _ctx(arch='sm_100a', backend='cuda'):
@@ -104,10 +112,13 @@ class Case:
     shared memory or into tensor memory, multiplies them on tcgen05 into
     tensor memory, and stores D back, each thread its row.
 
-    `products` K steps of 8; `commits` 1 commits them all at once and waits
-    for the one phase, more commits and waits for each product, the
-    mbarrier's phases one after another.  `enable` a value: enable-input-d
-    computed rather than the literal."""
+    `products` K steps of 8 -- of 16 where the descriptor's element is
+    BF16 (`kind::f16`), the same 32 bytes of K a row; `commits` 1 commits
+    them all at once and waits for the one phase, more commits and waits for
+    each product, the mbarrier's phases one after another.  `enable` a
+    value: enable-input-d computed rather than the literal.  Over BF16 the
+    operands staged are BF16 elements, and A in tensor memory is staged as
+    the 32-bit words of two it holds, the lower K in the low half."""
     n: int = 16
     tmem_a: bool = False
     desc: MatrixDescType = PLAIN
@@ -116,50 +127,70 @@ class Case:
     enable: bool = False
 
     @property
+    def element(self):
+        return self.desc.elem
+
+    @property
+    def size(self):
+        """Bytes of an element of the operands."""
+        return self.element.size()
+
+    @property
     def k(self):
-        return 8 * self.products
+        return engines.ASYNC_K[self.element] * self.products
+
+    @property
+    def a_words(self):
+        """32-bit columns of tensor memory a row of A takes."""
+        return self.k * self.size // 4
 
     @property
     def columns(self):
         """Tensor memory the block allocates: D's n columns, then A's."""
-        need = self.n + (self.k if self.tmem_a else 0)
+        need = self.n + (self.a_words if self.tmem_a else 0)
         return max(32, 1 << (need - 1).bit_length())
 
 
 def _stage(b, case, dst, src, rows, lane):
     """Every lane copies its elements of the `rows` x `case.k` operand
     `src` (row-major) to where the descriptor's layout puts them in `dst`:
-    the K steps one block of rows x 8 after the other where not swizzled,
-    the whole K in a row of the 128-byte atoms where it is."""
+    the K steps -- 32 bytes of K each -- one block of rows after the other
+    where not swizzled, the whole K in a row of the 128-byte atoms where it
+    is; `per` elements to 16 bytes, four TF32 or eight BF16."""
     total = rows * case.k
+    size = case.size
+    per = 16 // size
     for i in range((total + 127) // 128):
         g = b.op('add', INDEX, lane, 128 * i) if i else lane
         r, k = b.op('div', INDEX, g, case.k), b.op('rem', INDEX, g, case.k)
         if case.desc.swizzle:
             byte = b.op('add', INDEX, b.op('mul', INDEX,
                                            b.op('rem', INDEX, r, 8), 128),
-                        b.op('mul', INDEX, k, 4))
+                        b.op('mul', INDEX, k, size))
             chunk = b.op('bitxor', INDEX, b.op('div', INDEX, byte, 16),
                          b.op('rem', INDEX, r, 8))
             at = b.op('add', INDEX,
-                      b.op('mul', INDEX, b.op('div', INDEX, r, 8), 256),
+                      b.op('mul', INDEX, b.op('div', INDEX, r, 8),
+                           1024 // size),
                       b.op('div', INDEX, b.op('add', INDEX,
                                               b.op('mul', INDEX, chunk, 16),
                                               b.op('rem', INDEX, byte, 16)),
-                           4), hint='at')
+                           size), hint='at')
         else:
-            step, kk = b.op('div', INDEX, k, 8), b.op('rem', INDEX, k, 8)
-            at = b.op('add', INDEX, b.op('mul', INDEX, step, 8 * rows),
+            step = b.op('div', INDEX, k, 2 * per)
+            kk = b.op('rem', INDEX, k, 2 * per)
+            at = b.op('add', INDEX,
+                      b.op('mul', INDEX, step, 2 * per * rows),
                       b.op('add', INDEX,
                            b.op('add', INDEX,
                                 b.op('mul', INDEX, b.op('div', INDEX, r, 8),
-                                     64),
-                                b.op('mul', INDEX, b.op('div', INDEX, kk, 4),
-                                     32)),
+                                     16 * per),
+                                b.op('mul', INDEX, b.op('div', INDEX, kk, per),
+                                     8 * per)),
                            b.op('add', INDEX,
                                 b.op('mul', INDEX, b.op('rem', INDEX, r, 8),
-                                     4),
-                                b.op('rem', INDEX, kk, 4))), hint='at')
+                                     per),
+                                b.op('rem', INDEX, kk, per))), hint='at')
         if total % 128 and i == total // 128:
             with b.if_(b.op('lt', BOOL, g, total)):
                 b.store(dst, b.load(src, g), at)
@@ -168,8 +199,10 @@ def _stage(b, case, dst, src, rows, lane):
 
 
 def _step(case, rows, step):
-    """Where step `step` of an operand of `rows` rows starts, in elements."""
-    return 8 * step if case.desc.swizzle else step * 8 * rows
+    """Where step `step` of an operand of `rows` rows starts, in elements:
+    32 bytes of K a step."""
+    width = 32 // case.size
+    return width * step if case.desc.swizzle else step * width * rows
 
 
 def _loads(n):
@@ -187,16 +220,20 @@ def _tcgen05_body(case: Case):
     """`case` built and placed: (context, body, the arena in floats)."""
     ctx = _ctx()
     b = IRBuilder(fptype=Datatype.F32, arena='shrMem', context=ctx)
-    align = engines.swizzle_alignment(case.desc.swizzle) // 4
+    # The operands' elements in memory: TF32 held as floats, BF16 as its
+    # two bytes; A in tensor memory as the 32-bit words of its columns.
+    elem = Datatype.F32 if case.element is Datatype.TF32 else case.element
+    align = engines.swizzle_alignment(case.desc.swizzle) // case.size
     place = align if case.desc.swizzle else None
     sa = None if case.tmem_a else b.alloc(
-        Datatype.F32, (128 * case.k,), MemSpace.SHARED, hint='sa',
+        elem, (128 * case.k,), MemSpace.SHARED, hint='sa',
         extern='sa', place_align=place)
-    sb = b.alloc(Datatype.F32, (case.n * case.k,), MemSpace.SHARED,
+    sb = b.alloc(elem, (case.n * case.k,), MemSpace.SHARED,
                  hint='sb', extern='sb', place_align=place)
-    ga = b.alloc(Datatype.F32, (128 * case.k,), MemSpace.GLOBAL, hint='ga',
-                 extern='m1')
-    gb = b.alloc(Datatype.F32, (case.n * case.k,), MemSpace.GLOBAL,
+    ga = b.alloc(Datatype.F32 if case.tmem_a else elem,
+                 (128 * (case.a_words if case.tmem_a else case.k),),
+                 MemSpace.GLOBAL, hint='ga', extern='m1')
+    gb = b.alloc(elem, (case.n * case.k,), MemSpace.GLOBAL,
                  hint='gb', extern='m2')
     out = b.alloc(Datatype.F32, (128 * case.n,), MemSpace.GLOBAL, hint='o',
                   extern='m0')
@@ -213,7 +250,7 @@ def _tcgen05_body(case: Case):
         # visible to the thread that issues.
         for step in range(case.products):
             values = [b.load(ga, b.op('add', INDEX,
-                                      b.op('mul', INDEX, lane, case.k),
+                                      b.op('mul', INDEX, lane, case.a_words),
                                       8 * step + x)) for x in range(8)]
             b.tmem_st(tmem, case.n + 8 * step, values)
         b.fence(FenceKind.THREAD_SYNC, engine='tcgen05', side='before')
@@ -239,7 +276,7 @@ def _tcgen05_body(case: Case):
         else:
             enable = 0 if step == 0 else 1
         b.tcgen05(case.n, a, bd, tmem, issue=issue, enable_input_d=enable,
-                  a_column=a_column)
+                  a_column=a_column, element=case.element)
         if case.commits > 1 or step == case.products - 1:
             b.commit_group('tcgen05', object=cursor, issue=issue)
             b.matrix_wait('tcgen05', object=cursor, reads=reads,
@@ -267,32 +304,97 @@ CASES = {
     'ts16': Case(16, tmem_a=True),
     'ts-k2-commits': Case(48, tmem_a=True, products=2, commits=2),
     'sw128-k4': Case(16, desc=SW128, products=4),
+    'bf16-ss16': Case(16, desc=PLAIN_BF16),
+    'bf16-ss64-k2': Case(64, desc=PLAIN_BF16, products=2),
+    'bf16-k3-enable': Case(32, desc=PLAIN_BF16, products=3, enable=True),
+    'bf16-ts16': Case(16, desc=PLAIN_BF16, tmem_a=True),
+    'bf16-ts-k2-commits': Case(48, desc=PLAIN_BF16, tmem_a=True, products=2,
+                               commits=2),
+    'bf16-sw128-k4': Case(16, desc=SW128_BF16, products=4),
 }
 
 
 def _oracle_source(lines):
-    keep = [line for line in lines if not re.match(r'^float m\d+\[', line)]
+    keep = [line for line in lines
+            if not re.match(r'^(?:float|bfloat16) m\d+\[', line)]
     return ('void k() {\n'
             '  auto* shrMem = reinterpret_cast<float*>(totalShrMemPtr);\n'
             + ''.join(f'  {line}\n' for line in keep) + '}')
 
 
+def _operands(case, a, b):
+    """A (128 x k) and B (n x k) as the instruction reads `a` and `b`, in
+    double: TF32 cut to 19 bits (`kernel_eval._tf32`); BF16 numbers as they
+    are -- refused where one is no BF16 number -- and A in tensor memory
+    the 32-bit words of two, the lower K in the low half, each half read
+    by NumPy (`prepare.bf16_values`)."""
+    import numpy as np
+    from tensorforge.common.matrix.prepare import bf16_bits, bf16_values
+    if case.element is Datatype.TF32:
+        read = kernel_eval._tf32
+        return (np.array([[read(a[r * case.k + x]) for x in range(case.k)]
+                          for r in range(128)]),
+                np.array([[read(b[c * case.k + x]) for x in range(case.k)]
+                          for c in range(case.n)]))
+
+    def numbers(values, rows):
+        x = np.asarray(values, dtype=np.float32)
+        return bf16_values(bf16_bits(x)).astype(np.float64).reshape(rows,
+                                                                    case.k)
+    if case.tmem_a:
+        words = np.asarray(a, dtype=np.uint64).reshape(128, case.a_words)
+        halves = np.stack([words & 0xFFFF, words >> 16], axis=2)
+        A = bf16_values(halves.astype(np.uint16)).astype(np.float64).reshape(
+            128, case.k)
+    else:
+        A = numbers(a, 128)
+    return A, numbers(b, case.n)
+
+
 def _expected(case, a, b):
-    """D = A B^T over the TF32 operands, summed in double."""
-    tf = kernel_eval._tf32
-    return [sum(tf(a[r * case.k + x]) * tf(b[c * case.k + x])
-                for x in range(case.k))
-            for r in range(128) for c in range(case.n)]
+    """D = A B^T over the operands as the instruction reads them
+    (`_operands`), in double by NumPy: row-major, 128 x n."""
+    A, B = _operands(case, a, b)
+    return (A @ B.T).ravel().tolist()
+
+
+def _bf16_inputs(case, seed):
+    """BF16 operands to run a case over: BF16 numbers of either sign and
+    magnitudes 2^-3 to 2^3 -- for A in tensor memory, two to a word as an
+    integer, the lower K in the low half."""
+    import numpy as np
+    from tensorforge.common.matrix.prepare import bf16_bits, bf16_values
+    rng = np.random.default_rng(seed)
+
+    def numbers(count):
+        x = (rng.uniform(-1, 1, count) * 2.0 ** rng.integers(-3, 4, count))
+        return bf16_values(bf16_bits(
+            ((x.astype(np.float32).view(np.uint32) >> 16) << 16).view(
+                np.float32)))
+    if case.tmem_a:
+        bits = bf16_bits(numbers(2 * 128 * case.a_words))
+        a = [int(lo) | int(hi) << 16 for lo, hi in zip(bits[0::2],
+                                                         bits[1::2])]
+    else:
+        a = [float(v) for v in numbers(128 * case.k)]
+    return a, [float(v) for v in numbers(case.n * case.k)]
 
 
 def _run_oracle(case, src=None, seed=3):
     ctx, body, _ = _tcgen05_body(case)
     if src is None:
         src = _oracle_source(_emit(body, ctx))
-    mem = kernel_eval.evaluate_wave(src, 128, seed=seed, globals_only=True)
-    slot = kernel_eval.Slot(seed)
-    a = [slot.read('m1', i) for i in range(128 * case.k)]
-    b = [slot.read('m2', i) for i in range(case.n * case.k)]
+    if case.element is Datatype.TF32:
+        mem = kernel_eval.evaluate_wave(src, 128, seed=seed,
+                                        globals_only=True)
+        slot = kernel_eval.Slot(seed)
+        a = [slot.read('m1', i) for i in range(128 * case.k)]
+        b = [slot.read('m2', i) for i in range(case.n * case.k)]
+    else:
+        a, b = _bf16_inputs(case, seed)
+        mem = kernel_eval.evaluate_wave(src, 128, seed=seed,
+                                        globals_only=True,
+                                        preset={'m1': a, 'm2': b})
     return [mem[('m0', i)] for i in range(128 * case.n)], _expected(case, a, b)
 
 
@@ -334,6 +436,29 @@ def test_the_descriptor_of_tcgen05s_format():
         (1 << 16) | (64 << 32) | (1 << 46) | (2 << 61))
 
 
+def test_the_instruction_descriptor_over_bf16():
+    """`kind::f16` over BF16: A's and B's format 1 (FP16's is 0), the rest
+    as `kind::tf32`'s -- D FP32, K-major, N and M."""
+    assert engines.tcgen05_idesc((128, 64, 16), Datatype.BF16) == (
+        (1 << 4) | (1 << 7) | (1 << 10) | (8 << 17) | (8 << 24))
+    assert engines.tcgen05_idesc((128, 16, 16), Datatype.BF16) == 0x08040490
+    assert engines.TCGEN05_KINDS[Datatype.BF16] == ('kind::f16', 1)
+
+
+def test_a_descriptor_over_bf16_states_the_bytes_tf32s_does():
+    """A step of K is 32 bytes of a row either way -- eight TF32, sixteen
+    BF16 -- so the bits are the same, and the element counts the offsets:
+    BF16 (r, 2k) and (r, 2k + 1) are TF32 (r, k)'s four bytes."""
+    for tf, bf in ((PLAIN, PLAIN_BF16), (SW128, SW128_BF16)):
+        assert engines.matrix_descriptor_bits(bf) == \
+            engines.matrix_descriptor_bits(tf)
+        for r in (0, 5, 9, 17):
+            for k in range(8):
+                at = engines.descriptor_offset(tf, r, k)
+                assert engines.descriptor_offset(bf, r, 2 * k) == at
+                assert engines.descriptor_offset(bf, r, 2 * k + 1) == at + 2
+
+
 # -- the statements ------------------------------------------------------------ #
 
 def _products(case):
@@ -367,6 +492,21 @@ def test_a_from_tensor_memory_is_read_there():
     assert engines.verify_engine(first) == []
 
 
+def test_a_bf16_product_is_k16_into_fp32():
+    """Over BF16 the statement is m128nNk16, BF16 into FP32; A from tensor
+    memory takes eight columns a product as TF32's does, two BF16 a
+    column."""
+    (s,) = _products(CASES['bf16-ss16'])
+    assert s.attr('shape') == (128, 16, 16)
+    assert s.attr('types') == (Datatype.BF16, Datatype.BF16, Datatype.F32,
+                               Datatype.F32)
+    assert engines.verify_engine(s) == []
+    first, second = _products(CASES['bf16-ts-k2-commits'])
+    assert first.attr('shape') == (128, 48, 16)
+    assert (first.attr('a_column'), second.attr('a_column')) == (48, 56)
+    assert engines.verify_engine(second) == []
+
+
 def test_every_body_verifies():
     for case in CASES.values():
         body = _tcgen05_body(case)[1]
@@ -381,6 +521,27 @@ def test_every_body_verifies():
 ])
 def test_a_product_this_lowering_does_not_write_is_refused(change, why):
     (s,) = _products(CASES['ss16'])
+    for k, v in change.items():
+        s = s.with_attr(k, v)
+    with pytest.raises(IRError, match=why):
+        engines.lower(s, _ctx().target, name=str)
+
+
+@pytest.mark.parametrize('change,why', [
+    (dict(shape=(128, 16, 8)), r'm128nNk16 over BF16'),
+    (dict(types=(Datatype.BF16, Datatype.TF32, Datatype.F32, Datatype.F32)),
+     'TF32 operands or BF16 ones'),
+    (dict(types=engines.async_types(Datatype.BF16)[:2] + (Datatype.F16,
+                                                          Datatype.F16)),
+     'into an FP32 accumulator'),
+    (dict(shape=(128, 16, 8), types=engines.async_types(Datatype.TF32)),
+     'A through a descriptor of BF16, where the product multiplies TF32'),
+])
+def test_a_bf16_product_this_lowering_does_not_write_is_refused(change, why):
+    """K 16 over BF16, A and B of one element, D FP32 -- and the
+    descriptors over the product's element: a TF32 product reading BF16's
+    bytes would read two elements as one."""
+    (s,) = _products(CASES['bf16-ss16'])
     for k, v in change.items():
         s = s.with_attr(k, v)
     with pytest.raises(IRError, match=why):
@@ -492,6 +653,47 @@ def test_the_text_of_a_product_from_tensor_memory_with_a_value_enable():
         ': "memory"\n);')
 
 
+def test_the_text_of_a_bf16_product():
+    """`kind::f16` and its instruction descriptor; the rest as TF32's --
+    and A from tensor memory at its column the same."""
+    (s,) = _products(CASES['bf16-ss16'])
+    (a,), (b,), (c,) = engines.fragments(s)
+    issue = s.args[-1]
+    text = engines.lower(s, _ctx().target, name=str).lines[1]
+    assert text == (
+        'asm volatile("{\\n.reg .pred e, p;\\nsetp.ne.b32 e, %4, 0;\\n"\n'
+        '"@e tcgen05.mma.cta_group::1.kind::f16 [%0], %1, %2, %3, 0;\\n}"\n'
+        ': \n'
+        f': "r"({c}), "l"({a}), "l"({b}), "n"(0x08040490u), '
+        f'"r"(static_cast<uint32_t>({issue}))\n'
+        ': "memory"\n);')
+    (s,) = _products(CASES['bf16-ts16'])
+    (a,), _, _ = engines.fragments(s)
+    text = engines.lower(s, _ctx().target, name=str).lines[1]
+    assert 'tcgen05.mma.cta_group::1.kind::f16 [%0], [%1], %2, %3, 0;' in text
+    assert f'"r"({a} + 16u)' in text and '"n"(0x08040490u)' in text
+
+
+def test_a_bf16_product_whose_n_is_a_value():
+    """N a value over BF16: `kind::f16`'s instruction descriptor in a
+    register, N >> 3 put in from bit 17."""
+    ctx = _ctx()
+    b = IRBuilder(fptype=Datatype.F32, arena='shrMem', context=ctx)
+    sb = b.alloc(Datatype.BF16, (256 * 16,), MemSpace.SHARED, hint='sb',
+                 extern='sb')
+    tmem = b.tmem_alloc(512)
+    issue = b.op('eq', BOOL, b.thread_id('x'), 0, hint='issue')
+    n = b.op('add', INDEX, b.thread_id('y'), 16, hint='n')
+    bd = b.matrix_desc(sb, 0, desc=PLAIN_BF16, hint='bd')
+    s = b.tcgen05(n, tmem, bd, tmem, issue=issue, a_column=256,
+                  widths=(48, 16), element=Datatype.BF16)
+    assert s.attr('shape') == (128, 48, 16)
+    text = engines.lower(s, ctx.target, name=str).lines[1]
+    assert 'tcgen05.mma.cta_group::1.kind::f16 [%0], [%1], ' in text
+    assert (f'"r"(0x08000490u | ((static_cast<uint32_t>({n}) >> 3) << 17))'
+            in text)
+
+
 def test_a_product_whose_n_and_columns_are_values():
     """N, D's column and A's as values (the high-order tile's group loop,
     `multi_element._tcgen05_groups`): the instruction descriptor and both
@@ -594,6 +796,191 @@ def test_the_oracle_multiplies_as_the_ptx_lays_the_operands_out(name):
     assert worst < 1e-12, worst
 
 
+@pytest.mark.parametrize('name', ['k3-enable', 'bf16-k3-enable',
+                                  'bf16-ts-k2-commits'])
+def test_the_oracle_adds_as_the_engines_model_where_asked(name, monkeypatch):
+    """`kernel_eval.ACCUMULATION`: with tcgen05's model NVIDIA's (`tz2`), D
+    is what `accumulation.mma` makes of each product -- its K terms onto
+    what D holds, an instruction at a time; without it the exact sums
+    (`_expected`), which tz2 misses where the terms span more bits than
+    FP32 holds."""
+    import numpy as np
+    from tensorforge.reference import accumulation
+    case = CASES[name]
+    monkeypatch.setitem(kernel_eval.ACCUMULATION, 'tcgen05', 'tz2')
+    got, want = _run_oracle(case, seed=5)
+    if case.element is Datatype.TF32:
+        slot = kernel_eval.Slot(5)
+        a = [slot.read('m1', i) for i in range(128 * case.k)]
+        b = [slot.read('m2', i) for i in range(case.n * case.k)]
+    else:
+        a, b = _bf16_inputs(case, 5)
+    A, B = _operands(case, a, b)
+    depth = engines.ASYNC_K[case.element]
+    d = np.zeros(128 * case.n)
+    for step in range(case.products):
+        cut = slice(depth * step, depth * (step + 1))
+        terms = (A[:, None, cut] * B[None, :, cut]).reshape(-1, depth)
+        d = np.asarray(accumulation.mma(d, terms, 'tz2', depth),
+                       dtype=np.float64)
+    assert got == d.tolist()
+    assert got != want
+
+
+# -- the split of the BF16 operands -------------------------------------------- #
+
+def _split_values():
+    """Floats the split meets, each a float32: of either sign over 2^-100
+    to 2^100, near the ties of a term's rounding (the lower half of a value
+    0x8000, either neighbor, either parity of the half kept), near the
+    smallest normal number, the zeros and a subnormal one."""
+    import numpy as np
+    rng = np.random.default_rng(17)
+    count = 1000
+    x = (rng.uniform(1, 2, count) * 2.0 ** rng.integers(-100, 101, count)
+         * rng.choice([-1.0, 1.0], count)).astype(np.float32)
+    words = [upper << 16 | lower
+             for upper in (0x3F80, 0x3F81, 0xC2F7, 0x4B00, 0x0080)
+             for lower in (0x8000, 0x7FFF, 0x8001, 0x0000, 0xFFFF, 0x0080,
+                           0x0180, 0x8080)]
+    special = np.array(words, dtype=np.uint32).view(np.float32)
+    rest = np.array([0.0, -0.0, 1e-40, -3.5e-39], dtype=np.float32)
+    return [float(v) for v in np.concatenate([x, special, rest])]
+
+
+def test_the_split_is_bf16_triples_bit_for_bit():
+    """The oracle's split (`kernel_eval._split_bf16x3`, `splitFloatBF16x3`
+    on the device) makes `forms.BF16_TRIPLE`'s three terms, as
+    `BF16_PACKED` holds them, bit for bit -- each to nearest even, the
+    remainder carried in FP32 -- and they sum to the value from 2^-110 on."""
+    from tensorforge.common.matrix import forms
+    values = _split_values()
+    want = forms.BF16_PACKED.encode(values)
+    got = [kernel_eval._split_bf16x3(v) for v in values]
+    assert got == [tuple(int(t) for t in want[:, i])
+                   for i in range(len(values))]
+    for v, terms in zip(values, got):
+        if abs(v) >= 2.0 ** -110:
+            assert sum(kernel_eval._bf16_bits(t) for t in terms) == v
+
+
+def test_the_oracle_splits_as_the_device_statement_says():
+    """`tensorforge::splitFloatBF16x3(hi, mid, lo, first, second)` on the
+    oracle: three words of two terms, the first value's in the low half --
+    the order a core matrix's row and a column of tensor memory hold K in."""
+    values = _split_values()[:256]
+    src = ('void k() {\n'
+           '  uint32_t hi{};\n  uint32_t mid{};\n  uint32_t lo{};\n'
+           '  tensorforge::splitFloatBF16x3(hi, mid, lo, m1[2 * threadIdx.x], '
+           'm1[2 * threadIdx.x + 1]);\n'
+           '  m0[3 * threadIdx.x] = hi;\n'
+           '  m0[3 * threadIdx.x + 1] = mid;\n'
+           '  m0[3 * threadIdx.x + 2] = lo;\n'
+           '}')
+    mem = kernel_eval.evaluate_wave(src, 128, seed=1, globals_only=True,
+                                    preset={'m1': values})
+    for i in range(128):
+        first, second = (kernel_eval._split_bf16x3(values[2 * i + j])
+                         for j in (0, 1))
+        assert [mem[('m0', 3 * i + j)] for j in range(3)] == [
+            low | high << 16 for low, high in zip(first, second)]
+    with pytest.raises(kernel_eval.Abort, match='of 3 values'):
+        kernel_eval.evaluate_wave(
+            src.replace('m1[2 * threadIdx.x + 1]',
+                        'm1[2 * threadIdx.x + 1], m1[0]'),
+            128, seed=1, globals_only=True, preset={'m1': values})
+
+
+#: The split on the device: two floats a thread, its three words back.
+SPLIT_SOURCE = r'''#include <cstdio>
+#include <vector>
+#include "tensorforge_device/cuda.h"
+
+__global__ void split(const float *x, uint32_t *out, int pairs) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < pairs) {
+    uint32_t hi, mid, lo;
+    tensorforge::splitFloatBF16x3(hi, mid, lo, x[2 * i], x[2 * i + 1]);
+    out[3 * i] = hi;
+    out[3 * i + 1] = mid;
+    out[3 * i + 2] = lo;
+  }
+}
+
+int main(int argc, char **argv) {
+  FILE *in = std::fopen(argv[1], "rb");
+  if (!in) return 2;
+  std::vector<float> h;
+  float v;
+  while (std::fread(&v, 4, 1, in) == 1) h.push_back(v);
+  std::fclose(in);
+  const int pairs = static_cast<int>(h.size() / 2);
+  std::vector<uint32_t> words(3 * pairs);
+  float *x;
+  uint32_t *out;
+  if (cudaMalloc(&x, h.size() * 4) || cudaMalloc(&out, words.size() * 4)) {
+    return 1;
+  }
+  cudaMemcpy(x, h.data(), h.size() * 4, cudaMemcpyHostToDevice);
+  split<<<(pairs + 127) / 128, 128>>>(x, out, pairs);
+  if (cudaDeviceSynchronize() != cudaSuccess) return 1;
+  cudaMemcpy(words.data(), out, words.size() * 4, cudaMemcpyDeviceToHost);
+  FILE *o = std::fopen(argv[2], "wb");
+  if (!o || std::fwrite(words.data(), 4, words.size(), o) != words.size()) {
+    return 3;
+  }
+  std::fclose(o);
+  return 0;
+}
+'''
+
+
+@pytest.mark.parametrize('path', ['cvt', 'integer'])
+def test_gpu_split_is_the_oracles(path, target, tmp_path):
+    """`splitFloatBF16x3` on an NVIDIA GPU of sm_80 or later -- by
+    `cvt.rn.bf16x2.f32` where built for it, by the integer rounding where
+    the driver compiles sm_75's PTX for it -- against the oracle's terms bit
+    for bit; a NaN against a NaN, the instruction's being canonical."""
+    import math
+    if target is None or target.backend != 'cuda' or \
+            int(target.arch.split('_')[1].rstrip('af')) < 80:
+        pytest.skip('no NVIDIA GPU of sm_80 or later')
+    nvcc = toolchain.COMPILERS['cuda']
+    flags = ([f'-arch={target.arch}'] if path == 'cvt'
+             else ['-gencode=arch=compute_75,code=compute_75'])
+    src, exe = tmp_path / 'split.cu', tmp_path / 'split'
+    src.write_text(SPLIT_SOURCE)
+    run = subprocess.run([_nvcc(), *nvcc.language_flags(), *flags, '-I',
+                          str(INCLUDE), '-o', str(exe), str(src)],
+                         capture_output=True, text=True, timeout=600)
+    assert run.returncode == 0, run.stderr[-4000:]
+    values = _split_values() + [math.inf, -math.inf, math.nan, 3.4028235e38,
+                                -3.4028235e38, 1.0]
+    (tmp_path / 'in.bin').write_bytes(struct.pack(f'<{len(values)}f',
+                                                  *values))
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(target.device_index))
+    run = subprocess.run([str(exe), str(tmp_path / 'in.bin'),
+                          str(tmp_path / 'out.bin')], capture_output=True,
+                         text=True, timeout=600, env=env)
+    assert run.returncode == 0, run.stderr[-2000:]
+    words = struct.unpack(f'<{3 * (len(values) // 2)}I',
+                          (tmp_path / 'out.bin').read_bytes())
+
+    def nan(bits):
+        return (bits & 0x7F80) == 0x7F80 and bits & 0x7F
+    bad = []
+    for i in range(len(values) // 2):
+        first, second = (kernel_eval._split_bf16x3(values[2 * i + j])
+                         for j in (0, 1))
+        for t in range(3):
+            for half, want in ((0, first[t]), (1, second[t])):
+                got = words[3 * i + t] >> (16 * half) & 0xFFFF
+                if got != want and not (nan(got) and nan(want)):
+                    bad.append((values[2 * i + half], t, hex(got), hex(want)))
+    assert not bad, f'{len(bad)} terms differ (value, term, got, want): ' \
+        f'{bad[:6]}'
+
+
 def test_d_read_ahead_of_its_phase_is_refused():
     lines = _emit(_tcgen05_body(CASES['ss16'])[1])
     wait = lines.index('tensorforge::bulk_wait(mma_bulk);')
@@ -690,14 +1077,21 @@ def test_sm100a_is_sm100_with_tcgen05():
 
 
 def _cuda_source(case, lines, arena):
-    keep = [line for line in lines if not re.match(r'^float m\d+\[', line)]
+    keep = [line for line in lines
+            if not re.match(r'^(?:float|bfloat16) m\d+\[', line)]
     body = ''.join(f'  {line}\n' for line in keep)
+    bf16 = case.element is Datatype.BF16
+    a_type = 'bfloat16' if bf16 and not case.tmem_a else 'float'
+    b_type = 'bfloat16' if bf16 else 'float'
+    a_bytes = 128 * case.a_words * 4 if case.tmem_a else \
+        128 * case.k * case.size
+    b_bytes = case.n * case.k * case.size
     return f'''#include <cstdio>
 #include <vector>
 #include "tensorforge_device/cuda.h"
 
 __global__ void __launch_bounds__(128) tcgen05_case(float *__restrict__ m0,
-    const float *__restrict__ m1, const float *__restrict__ m2) {{
+    const {a_type} *__restrict__ m1, const {b_type} *__restrict__ m2) {{
   extern __shared__ __align__(1024) unsigned char tfRaw[];
   float *shrMem = reinterpret_cast<float *>(tfRaw + ((1024u -
       (static_cast<unsigned>(__cvta_generic_to_shared(tfRaw)) & 1023u)) & 1023u));
@@ -707,17 +1101,20 @@ __global__ void __launch_bounds__(128) tcgen05_case(float *__restrict__ m0,
   std::fprintf(stderr, "%s: %s\\n", #x, cudaGetErrorString(e_)); return 1; }} }} while (0)
 
 int main(int argc, char **argv) {{
-  const size_t na = {128 * case.k}, nb = {case.n * case.k}, nd = {128 * case.n};
-  std::vector<float> h(na + nb), d(nd);
+  const size_t na = {a_bytes}, nb = {b_bytes}, nd = {128 * case.n};
+  std::vector<unsigned char> h(na + nb);
+  std::vector<float> d(nd);
   FILE *in = std::fopen(argv[1], "rb");
-  if (!in || std::fread(h.data(), 4, na + nb, in) != na + nb) return 2;
+  if (!in || std::fread(h.data(), 1, na + nb, in) != na + nb) return 2;
   std::fclose(in);
-  float *m0, *m1, *m2;
+  float *m0;
+  {a_type} *m1;
+  {b_type} *m2;
   CHECK(cudaMalloc(&m0, nd * 4));
-  CHECK(cudaMalloc(&m1, na * 4));
-  CHECK(cudaMalloc(&m2, nb * 4));
-  CHECK(cudaMemcpy(m1, h.data(), na * 4, cudaMemcpyHostToDevice));
-  CHECK(cudaMemcpy(m2, h.data() + na, nb * 4, cudaMemcpyHostToDevice));
+  CHECK(cudaMalloc(&m1, na));
+  CHECK(cudaMalloc(&m2, nb));
+  CHECK(cudaMemcpy(m1, h.data(), na, cudaMemcpyHostToDevice));
+  CHECK(cudaMemcpy(m2, h.data() + na, nb, cudaMemcpyHostToDevice));
   CHECK(cudaMemset(m0, 0, nd * 4));
   const int smem = {arena * 4} + 1024;
   CHECK(cudaFuncSetAttribute(tcgen05_case,
@@ -857,14 +1254,30 @@ def _gpu():
 
 
 def _inputs(case, kind):
-    out = []
-    for i in range(128 * case.k + case.n * case.k):
+    """The GPU's operands, A's then B's: integers -3 to 3 or reals; over
+    BF16 rounded to it -- A in tensor memory two to a word, as an integer
+    -- and the bytes the device reads them from."""
+    def value(i):
         h = (i * 2654435761) & 0xFFFFFFFF
         if kind == 'int':
-            out.append(float((h >> 7) % 7 - 3))
-        else:
-            out.append(((h >> 8) % 4096 - 2048) / 977.0)
-    return out
+            return float((h >> 7) % 7 - 3)
+        return ((h >> 8) % 4096 - 2048) / 977.0
+    if case.element is Datatype.TF32:
+        out = [value(i) for i in range(128 * case.k + case.n * case.k)]
+        return (out[:128 * case.k], out[128 * case.k:],
+                struct.pack(f'<{len(out)}f', *out))
+    rne = kernel_eval._bf16_rne
+    count = 128 * case.k
+    a_bits = [rne(value(i)) for i in range(count)]
+    b_bits = [rne(value(count + i)) for i in range(case.n * case.k)]
+    b = [kernel_eval._bf16_bits(h) for h in b_bits]
+    if case.tmem_a:
+        a = [lo | hi << 16 for lo, hi in zip(a_bits[0::2], a_bits[1::2])]
+        head = struct.pack(f'<{len(a)}I', *a)
+    else:
+        a = [kernel_eval._bf16_bits(h) for h in a_bits]
+        head = struct.pack(f'<{len(a_bits)}H', *a_bits)
+    return a, b, head + struct.pack(f'<{len(b_bits)}H', *b_bits)
 
 
 @pytest.mark.parametrize('kind', ['int', 'real'])
@@ -879,15 +1292,15 @@ def test_gpu_on_sm100(name, kind, tmp_path):
     exe = _build(case, tmp_path,
                  toolchain.COMPILERS['cuda'].target_flags('sm_100a'),
                  product='binary')
-    values = _inputs(case, kind)
-    (tmp_path / 'in.bin').write_bytes(struct.pack(f'<{len(values)}f', *values))
+    a, b, raw = _inputs(case, kind)
+    (tmp_path / 'in.bin').write_bytes(raw)
     run = subprocess.run([str(exe), str(tmp_path / 'in.bin'),
                           str(tmp_path / 'out.bin')], capture_output=True,
                          text=True, timeout=600)
     assert run.returncode == 0, run.stderr[-2000:]
     got = struct.unpack(f'<{128 * case.n}f',
                         (tmp_path / 'out.bin').read_bytes())
-    want = _expected(case, values[:128 * case.k], values[128 * case.k:])
+    want = _expected(case, a, b)
     scale = max(abs(w) for w in want) or 1.0
     bound = 0.0 if kind == 'int' else 1e-5 * scale
     bad = [(i // case.n, i % case.n, g, w)

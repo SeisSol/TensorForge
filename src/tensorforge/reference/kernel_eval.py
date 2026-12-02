@@ -49,8 +49,10 @@ _DECL = re.compile(
     r'(?:tensorforge::Vector(?:Relaxed)?T\s*<[^>]*>|float[234]|double[234]|'
     r'u?int(?:8|16|32|64)_t|float|double|int|unsigned|size_t|bool|auto|'
     # A TF32 half (`nvidia.TF32_HALF`): held here as the float it stands
-    # for, which is what `mma.sync` multiplies (`Interp._mma`).
-    r'__float128|char|tensorforge::tf32)'
+    # for, which is what `mma.sync` multiplies (`Interp._mma`).  A BF16
+    # element (`cuda.h`'s `bfloat16`): its slot holds what was written, read
+    # as two bytes by the engine that reads it (`_bf16`).
+    r'__float128|char|tensorforge::tf32|bfloat16)'
     r'(?P<ptr>\s*\*(?:\s*const)?(?:\s*__restrict__)?)?\s+'
     r'(?P<name>\w+)\s*(?P<arr>\[\s*(?P<dim>\d+)\s*\])?\s*'
     r'(?:\{\s*\}|=\s*(?P<init>.+))?$')
@@ -253,6 +255,13 @@ _SPLIT_TF32 = re.compile(
     r'^tensorforge::splitFloatTF32\s*\(\s*(?P<upper>\w+)\s*,\s*(?P<lower>\w+)'
     r'\s*,\s*(?P<value>.+)\)$')
 
+#: `tensorforge::splitFloatBF16x3(hi, mid, lo, first, second)` (`cuda.h`):
+#: the three BF16 terms of two neighboring steps of K, each a 32-bit word
+#: of two -- `first`'s low -- written through references.
+_SPLIT_BF16 = re.compile(
+    r'^tensorforge::splitFloatBF16x3\s*\(\s*(?P<hi>\w+)\s*,\s*(?P<mid>\w+)'
+    r'\s*,\s*(?P<lo>\w+)\s*,(?P<values>.+)\)$')
+
 #: `tensorforge::ldmatrixX{n}(r0, ..., base, index)` (`cuda.h`): `n` (1, 2
 #: or 4) 8x8 matrices of a warp's rows in shared memory, written through
 #: references; `tensorforge::stmatrixX{n}(base, index, r0, ...)`, the
@@ -369,6 +378,90 @@ def _round_tf32(value: float) -> float:
     return struct.unpack('<f', struct.pack('<I', bits & 0xffffffff))[0]
 
 
+def _word(value) -> int:
+    """The 32 bits a slot or a register holds: an integer as it is, a float
+    as its bit pattern -- what an engine that reads the slot as raw bits
+    sees, two BF16 in a word say."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value & 0xFFFFFFFF
+    return struct.unpack('<I', struct.pack('<f', _to_float32(value)))[0]
+
+
+def _bf16_bits(bits: int) -> float:
+    """The BF16 number of the 16-bit pattern `bits`."""
+    return struct.unpack('<f', struct.pack('<I', (bits & 0xFFFF) << 16))[0]
+
+
+def _bf16(value) -> float:
+    """A two-byte element of a BF16 operand as the engine reads it: a 16-bit
+    pattern where the slot holds an integer, the upper sixteen bits of the
+    float where it holds one -- a float written there is read as the
+    instruction reads a TF32 register (`_tf32`), its low bits ignored."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return _bf16_bits(value)
+    return _bf16_bits(_word(value) >> 16)
+
+
+def _bf16_half(value, half: int) -> float:
+    """BF16 number `half` -- 0 the low half, the lower K -- of the 32-bit
+    word `value` holds: what a column of tensor memory holds of A over
+    BF16, two steps of K."""
+    return _bf16_bits(_word(value) >> (16 * half))
+
+
+def _bf16_rne(value: float) -> int:
+    """`value` rounded to BF16, to nearest even, as its 16 bits
+    (`cvt.rn.bf16x2.f32`, `prepare.split_bf16`): an infinity stays one and
+    a NaN a NaN, quieted (`packBF16x2`'s integer rounding; the instruction's
+    NaN may be another)."""
+    bits = _word(value)
+    if (bits >> 23) & 0xFF == 0xFF:
+        return (bits >> 16) | (0x40 if bits & 0x7FFFFF else 0)
+    return ((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16) & 0xFFFF
+
+
+def _split_bf16x3(value: float) -> Tuple[int, int, int]:
+    """The three BF16 terms of `value`, each to nearest even and the
+    remainder carried in F32 (`splitFloatBF16x3`, `forms.BF16_TRIPLE`), as
+    16-bit patterns."""
+    x = _to_float32(value)
+    out = []
+    for _ in range(3):
+        h = _bf16_rne(x)
+        out.append(h)
+        x = _to_float32(x - _bf16_bits(h))
+    return tuple(out)
+
+
+#: The accumulation model of an engine's products on the oracle
+#: (`reference.accumulation.mma`): `'tz2'` computes D as NVIDIA's engines
+#: add it up, an instruction at a time.  An engine not named here -- every
+#: one, unless a test asks -- sums its products in double, exactly enough
+#: for the products' layouts, which is what the oracle checks.
+ACCUMULATION: Dict[str, str] = {}
+
+
+def _accumulate(engine: str, current: Optional[Sequence[float]],
+                products: Sequence[Sequence[float]], depth: int
+                ) -> List[float]:
+    """D of one instruction, a row of `products` (in double) an element of
+    D: the products summed in their order, plus what D holds (`current`,
+    None where the instruction writes D fresh) -- or, for an engine
+    `ACCUMULATION` names, as its model adds them, the accumulator first."""
+    model = ACCUMULATION.get(engine)
+    if model is None:
+        sums = [sum(row) for row in products]
+        return sums if current is None else [
+            value + float(held) for value, held in zip(sums, current)]
+    import numpy as np
+    from tensorforge.reference import accumulation
+    start = np.zeros(len(products)) if current is None else np.asarray(
+        [float(held) for held in current], dtype=np.float64)
+    return [float(v) for v in np.asarray(accumulation.mma(
+        start, np.asarray(products, dtype=np.float64), model, depth),
+        dtype=np.float64)]
+
+
 #: `uint64_t d = tensorforge::matrixDescriptor(&buf[i], 0x...ull);` (`cuda.h`):
 #: a shared-memory matrix descriptor, the operand's address and the bits of
 #: every other field (`engines.matrix_descriptor_bits`).
@@ -471,7 +564,10 @@ def _wgmma_statement(stmt: str) -> Optional[_Wgmma]:
     fields = [f.strip() for f in _top_level(
         re.sub(r'\{([^}]*)\}', lambda mo: '{' + mo.group(1).replace(',', ' ')
                + '}', name.group('ops')), ',')]
-    if len(fields) != 6 or fields[4:] != ['1', '1']:
+    # BF16 states the transposes of its operands, which TF32 has none of:
+    # both K-major, 0, modeled.
+    trans = ['0', '0'] if name.group('a') == 'bf16' else []
+    if len(fields) != 6 + len(trans) or fields[4:] != ['1', '1'] + trans:
         raise Abort(f'wgmma operands not modeled: {name.group("ops")!r}')
 
     def group(text):
@@ -529,7 +625,8 @@ _TC_COMMIT_ON = re.compile(
 #: The product and the loads and stores of tensor memory, as the engines'
 #: lowerings write them inside their asm.
 _TC_MMA = re.compile(
-    r'@e\s+tcgen05\.mma\.cta_group::1\.kind::tf32\s+\[%(?P<d>\d+)\]\s*,\s*'
+    r'@e\s+tcgen05\.mma\.cta_group::1\.kind::(?P<kind>tf32|f16)\s+'
+    r'\[%(?P<d>\d+)\]\s*,\s*'
     r'(?P<a>\[%\d+\]|%\d+)\s*,\s*%(?P<b>\d+)\s*,\s*%(?P<i>\d+)\s*,\s*'
     r'(?P<en>[01p])\s*;')
 _TMEM_LDST = re.compile(
@@ -2106,7 +2203,8 @@ class Interp:
 
     @staticmethod
     def _descriptor_operand(lanes, text: str, rows: int, k: int,
-                            what: str, stmt: str, form: str = 'wgmma'):
+                            what: str, stmt: str, form: str = 'wgmma',
+                            element: str = 'tf32'):
         """The `rows` x `k` operand the descriptor `text` names, as the
         warpgroup's lanes hold it -- alike, or the instruction has none to
         read -- from shared memory, by the canonical K-major layout its bits
@@ -2118,10 +2216,15 @@ class Interp:
         rows; swizzled (bits 62 and 63), atoms of eight rows of 32, 64 or
         128 bytes, K along a row and the stride byte offset between atoms,
         each address's 16-byte chunk XORed with its row in the atom.  An
-        element is four bytes, a TF32 operand read as the instruction reads
-        it (`_tf32`), at the address its slot has with the buffer at 0 --
-        the operand is placed on its atom.  Returns the matrix and the
-        slots read, for the check where the product is retired.
+        element of a TF32 operand is four bytes, read as the instruction
+        reads it (`_tf32`); of a BF16 one (`element`) two, a slot each
+        (`_bf16`); at the address its slot has with the buffer at 0 -- the
+        operand is placed on its atom.  (A BF16 slot's address is twice its
+        number, where the arena's slots are four bytes: the same bits of
+        the swizzle where the buffer starts on its atom in BF16 elements,
+        as `IRBuilder.matrix_desc` asks of its placement.)  Returns the
+        matrix and the slots read, for the check where the product is
+        retired.
 
         tcgen05's format (`form`) the same but for its fixed bits -- 0b001
         from bit 46, the leading offset relative (bit 52 clear) -- and its
@@ -2154,7 +2257,7 @@ class Interp:
             raise Abort(f'{form} {what}: a descriptor with a base offset or '
                         f'an address in its layout: {stmt!r}')
         bits = {0: 0, 32: 1, 64: 2, 128: 3}[swizzle]
-        size = 4
+        size, read = {'tf32': (4, _tf32), 'bf16': (2, _bf16)}[element]
         start = first.start.off * size
         matrix = [[0.0] * k for _ in range(rows)]
         reads = []
@@ -2174,7 +2277,7 @@ class Interp:
                 slot = address // size
                 value = first.start.mem.read(first.start.base, slot)
                 reads.append((first.start.base, slot, value))
-                matrix[r][x] = _tf32(value)
+                matrix[r][x] = read(value)
         return matrix, reads
 
     def _wgmma(self, wg: _Wgmma, stmt: str) -> None:
@@ -2212,14 +2315,16 @@ class Interp:
                 raise Abort(f'wgmma with {len(lanes)} lanes of the warpgroup '
                             f'taking part')
             m, n, k = wg.m, wg.n, wg.k
-            if ((m, k) != (64, 8) or n % 8 or not 8 <= n <= 256
-                    or wg.atype != 'tf32' or len(wg.d) != n // 2
-                    or (not wg.a_desc and len(wg.a) != 4)):
+            depth = {'tf32': 8, 'bf16': 16}.get(wg.atype)
+            if ((m, k) != (64, depth) or n % 8 or not 8 <= n <= 256
+                    or len(wg.d) != n // 2
+                    or (not wg.a_desc and (len(wg.a) != 4
+                                           or wg.atype != 'tf32'))):
                 raise Abort(f'wgmma of a shape not modeled: {stmt!r}')
             reads = []
             if wg.a_desc:
                 A, got = self._descriptor_operand(lanes, wg.a[0], m, k, 'A',
-                                                  stmt)
+                                                  stmt, element=wg.atype)
                 reads += got
             else:
                 A = [[0.0] * k for _ in range(m)]
@@ -2228,7 +2333,8 @@ class Interp:
                     for i, text in enumerate(wg.a):
                         A[16 * w + g + 8 * (i % 2)][t + 4 * (i // 2)] = \
                             _tf32(it.ev(text))
-            B, got = self._descriptor_operand(lanes, wg.b, n, k, 'B', stmt)
+            B, got = self._descriptor_operand(lanes, wg.b, n, k, 'B', stmt,
+                                              element=wg.atype)
             reads += got
             scales = {bool(it.ev(wg.scale)) for it in lanes.values()}
             if len(scales) != 1:
@@ -2238,14 +2344,15 @@ class Interp:
             result = {}
             for l, it in lanes.items():
                 w, g, t = l // 32, (l % 32) // 4, l % 4
-                out = []
+                products, held = [], []
                 for i, text in enumerate(wg.d):
                     r = 16 * w + g + 8 * ((i % 4) // 2)
                     c = 8 * (i // 4) + 2 * t + i % 2
-                    value = sum(A[r][x] * B[c][x] for x in range(k))
+                    products.append([A[r][x] * B[c][x] for x in range(k)])
                     if accumulate:
-                        value = it._wgmma_current(text) + value
-                    out.append(value)
+                        held.append(it._wgmma_current(text))
+                out = _accumulate('wgmma', held if accumulate else None,
+                                  products, k)
                 a_regs = () if wg.a_desc else tuple(
                     (text, it.ev(text)) for text in wg.a)
                 result[l] = (out, a_regs)
@@ -2630,18 +2737,21 @@ class Interp:
         raise Abort(f'tcgen05 instruction not modeled: {stmt!r}')
 
     def _tcgen05_mma(self, mm, template: str, ins, stmt: str) -> None:
-        """One `tcgen05.mma.cta_group::1.kind::tf32`, issued by the thread
-        whose predicate `e` holds, for the block.
+        """One `tcgen05.mma.cta_group::1.kind::tf32` -- or `kind::f16` over
+        BF16 --, issued by the thread whose predicate `e` holds, for the
+        block.
 
         The instruction descriptor as PTX states it ("tcgen05 Instruction
         descriptor"): D's format FP32 (bits 4-5: 1), A's and B's TF32 (bits
-        7-9 and 10-12: 2), both K-major (bits 15 and 16 clear), N >> 3
-        from bit 17 and M >> 4 from bit 24 -- M = 128 modeled, row r of D
-        lane r of tensor memory, its column j the column `d + j` ("Data path
-        layout": M = 128, one CTA).  A through its descriptor
+        7-9 and 10-12: 2) under `kind::tf32`, BF16 (1) under `kind::f16`,
+        both K-major (bits 15 and 16 clear), N >> 3 from bit 17 and M >> 4
+        from bit 24 -- M = 128 modeled, row r of D lane r of tensor memory,
+        its column j the column `d + j` ("Data path layout": M = 128, one
+        CTA).  K 8 over TF32, 16 over BF16.  A through its descriptor
         (`_descriptor_operand`, tcgen05's format) or from tensor memory,
-        lane r its row, K along the columns; B through its descriptor, its
-        N rows of K.  `enable-input-d` 0 makes D = A * B.
+        lane r its row, K along the columns -- a TF32 a column, two BF16, the
+        lower K in the low half; B through its descriptor, its N rows of K.
+        `enable-input-d` 0 makes D = A * B.
 
         Nothing is written here: the product is noted as in flight, and its
         cells of tensor memory hold its values from the wait for the phase
@@ -2656,11 +2766,12 @@ class Interp:
         idesc = int(self.ev(ins[int(mm.group('i'))]))
         n = ((idesc >> 17) & 0x3F) << 3
         m = ((idesc >> 24) & 0x1F) << 4
+        element, form, k = {'tf32': ('tf32', 2, 8),
+                            'f16': ('bf16', 1, 16)}[mm.group('kind')]
         if ((idesc >> 4) & 3, (idesc >> 7) & 7, (idesc >> 10) & 7,
-                (idesc >> 15) & 3, m) != (1, 2, 2, 0, 128) or n % 16:
+                (idesc >> 15) & 3, m) != (1, form, form, 0, 128) or n % 16:
             raise Abort(f'tcgen05.mma of an instruction descriptor not '
                         f'modeled ({idesc:#x}): {stmt!r}')
-        k = 8
         d_address = int(self.ev(ins[int(mm.group('d'))]))
         if d_address >> 16:
             raise Abort(f'tcgen05.mma with D from lane {d_address >> 16}, '
@@ -2673,23 +2784,28 @@ class Interp:
         if a_text.startswith('['):
             a_address = int(self.ev(ins[int(a_text[2:-1])]))
             A = [[0.0] * k for _ in range(m)]
+            per = 1 if element == 'tf32' else 2
             for r in range(m):
                 for x in range(k):
                     cell = self._tmem_cell(r + (a_address >> 16),
-                                           (a_address & 0xFFFF) + x, stmt,
-                                           'A')
+                                           (a_address & 0xFFFF) + x // per,
+                                           stmt, 'A')
                     if cell in state['overlay']:
                         raise Abort(f'tcgen05.mma reads A from tensor memory '
                                     f'a product in flight writes: {stmt!r}')
                     value = self.mem.read('tmem', cell)
-                    reads.append(('tmem', cell, value))
-                    A[r][x] = _tf32(value)
+                    if x % per == 0:
+                        reads.append(('tmem', cell, value))
+                    A[r][x] = (_tf32(value) if per == 1
+                               else _bf16_half(value, x % per))
         else:
             A, got = self._descriptor_operand(
-                {0: self}, ins[int(a_text[1:])], m, k, 'A', stmt, 'tcgen05')
+                {0: self}, ins[int(a_text[1:])], m, k, 'A', stmt, 'tcgen05',
+                element)
             reads += got
         B, got = self._descriptor_operand(
-            {0: self}, ins[int(mm.group('b'))], n, k, 'B', stmt, 'tcgen05')
+            {0: self}, ins[int(mm.group('b'))], n, k, 'B', stmt, 'tcgen05',
+            element)
         reads += got
         en = mm.group('en')
         if en == 'p':
@@ -2701,21 +2817,24 @@ class Interp:
             enable = bool(self.ev(ins[int(pset.group(1))]))
         else:
             enable = en == '1'
-        writes = []
+        writes, cells, products, held = [], [], [], []
         for r in range(m):
             for c in range(n):
                 cell = self._tmem_cell(r, d_column + c, stmt, 'D')
-                value = sum(A[r][x] * B[c][x] for x in range(k))
+                cells.append(cell)
+                products.append([A[r][x] * B[c][x] for x in range(k)])
                 if enable:
                     # What D holds: the value of a product in flight that
                     # writes it -- products accumulate in their order --,
                     # tensor memory's otherwise.
-                    value += (state['overlay'][cell]
-                              if cell in state['overlay']
-                              else self.mem.read('tmem', cell))
-                state['overlay'][cell] = value
-                state['writers'][cell] = state['writers'].get(cell, 0) + 1
-                writes.append(cell)
+                    held.append(state['overlay'][cell]
+                                if cell in state['overlay']
+                                else self.mem.read('tmem', cell))
+        values = _accumulate('tcgen05', held if enable else None, products, k)
+        for cell, value in zip(cells, values):
+            state['overlay'][cell] = value
+            state['writers'][cell] = state['writers'].get(cell, 0) + 1
+            writes.append(cell)
         state['open'].append((tuple(writes), tuple(reads), stmt))
 
     def _tc_land(self, cursor: str) -> None:
@@ -3433,6 +3552,18 @@ class Interp:
         sm = _STMATRIX.match(stmt)
         if sm:
             self._stmatrix(sm, stmt)
+            return
+        sb = _SPLIT_BF16.match(stmt)
+        if sb:
+            # Each term of the two values to nearest even, the remainder
+            # carried; the first value's in the low half of each word.
+            values = _top_level(sb.group('values'), ',')
+            if len(values) != 2:
+                raise Abort(f'splitFloatBF16x3 of {len(values)} values: '
+                            f'{stmt!r}')
+            first, second = (_split_bf16x3(self.ev(v)) for v in values)
+            for name, low, high in zip(('hi', 'mid', 'lo'), first, second):
+                self.env[sb.group(name)] = low | high << 16
             return
         sp = _SPLIT_TF32.match(stmt)
         if sp:

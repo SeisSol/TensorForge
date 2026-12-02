@@ -22,6 +22,9 @@ group, behind which D is valid.  What is checked here:
 * the arch-specific targets and the build for them: `sm_90a`, and the SASS
   of a body compiled for it (local `nvcc`);
 * on an sm_90 GPU, the same bodies run, against NumPy.
+
+Each over TF32 (m64nNk8) and, A through its descriptor, over BF16
+(m64nNk16, 6xBF16's products).
 """
 
 from __future__ import annotations
@@ -60,6 +63,10 @@ INCLUDE = Path(__file__).resolve().parents[1] / 'src' / 'tensorforge' / 'include
 PLAIN = MatrixDescType(Datatype.TF32, lbo=128, sbo=256)
 #: The 128-byte swizzle: rows of 128 bytes, 32 TF32 of K, atoms 1024 apart.
 SW128 = MatrixDescType(Datatype.TF32, swizzle=128, lbo=16, sbo=1024)
+#: The same bytes over BF16 (m64nNk16): eight BF16 of K a row of a core
+#: matrix, sixty-four a row of the swizzle's atom.
+PLAIN_BF16 = dataclasses.replace(PLAIN, elem=Datatype.BF16)
+SW128_BF16 = dataclasses.replace(SW128, elem=Datatype.BF16)
 
 
 def _ctx(arch='sm_90a', backend='cuda'):
@@ -127,11 +134,14 @@ class Case:
     them on wgmma and stores D back: the shape, where A is, the layout in
     shared memory, how many products and groups.
 
-    `products` K steps of 8, each one product: A is 64 x 8K and B is n x 8K
-    in global memory, row-major; D = A B^T, 64 x n.  `groups` > 1 commits
-    each product as a group of its own and waits for all but the newest
-    behind each, the last wait for none.  `scale` a value: scale-d is
-    computed from the lane rather than written as a literal."""
+    `products` K steps of 8, each one product -- of 16 where the
+    descriptor's element is BF16 (m64nNk16), the same 32 bytes of K a row:
+    A is 64 x K and B is n x K in global memory, row-major; D = A B^T,
+    64 x n.  `groups` > 1 commits each product as a group of its own and
+    waits for all but the newest behind each, the last wait for none.
+    `scale` a value: scale-d is computed from the lane rather than written
+    as a literal.  Over BF16 the operands staged are BF16 elements, A
+    through its descriptor."""
     n: int = 8
     rs: bool = False
     desc: MatrixDescType = PLAIN
@@ -140,8 +150,17 @@ class Case:
     scale: bool = False
 
     @property
+    def element(self):
+        return self.desc.elem
+
+    @property
+    def size(self):
+        """Bytes of an element of the operands."""
+        return self.element.size()
+
+    @property
     def k(self):
-        return 8 * self.products
+        return engines.ASYNC_K[self.element] * self.products
 
     @property
     def a_elems(self):
@@ -154,47 +173,53 @@ class Case:
     def step_offset(self, rows, step):
         """Where step `step` of an operand of `rows` rows starts, in
         elements: the next 32 bytes of the atom's rows where swizzled, the
-        next block of rows x 8 where not."""
+        next block of rows x 32 bytes where not."""
+        width = 32 // self.size
         if self.desc.swizzle:
-            return 8 * step
-        return step * 8 * rows
+            return width * step
+        return step * width * rows
 
 
 def _stage(b, case, dst, src, rows, lane):
     """Every lane copies its elements of the `rows` x `case.k` operand
-    `src` (row-major) to where the layout puts them in `dst`."""
+    `src` (row-major) to where the layout puts them in `dst`: `per`
+    elements to 16 bytes, four TF32 or eight BF16, a step of K two of
+    those."""
     total = rows * case.k
+    size = case.size
+    per = 16 // size
     for i in range((total + 127) // 128):
         g = b.op('add', INDEX, lane, 128 * i, hint='g') if i else lane
         r = b.op('div', INDEX, g, case.k, hint='r')
         k = b.op('rem', INDEX, g, case.k, hint='k')
         if case.desc.swizzle:
-            # (r / 8) sbo + (r % 8) 128 + 4 k, its chunk XORed with r % 8.
+            # (r / 8) sbo + (r % 8) 128 + size k, its chunk XORed with
+            # r % 8.
             byte = b.op('add', INDEX, b.op('mul', INDEX, b.op('rem', INDEX, r, 8),
                                            case.desc.swizzle),
-                        b.op('mul', INDEX, k, 4))
+                        b.op('mul', INDEX, k, size))
             chunk = b.op('bitxor', INDEX, b.op('div', INDEX, byte, 16),
                          b.op('rem', INDEX, r, 8))
             within = b.op('add', INDEX, b.op('mul', INDEX, chunk, 16),
                           b.op('rem', INDEX, byte, 16))
             at = b.op('add', INDEX,
                       b.op('mul', INDEX, b.op('div', INDEX, r, 8),
-                           case.desc.sbo // 4),
-                      b.op('div', INDEX, within, 4), hint='at')
+                           case.desc.sbo // size),
+                      b.op('div', INDEX, within, size), hint='at')
         else:
-            step = b.op('div', INDEX, k, 8)
-            kk = b.op('rem', INDEX, k, 8)
+            step = b.op('div', INDEX, k, 2 * per)
+            kk = b.op('rem', INDEX, k, 2 * per)
             core = b.op('add', INDEX,
                         b.op('add', INDEX,
                              b.op('mul', INDEX, b.op('div', INDEX, r, 8),
-                                  case.desc.sbo // 4),
-                             b.op('mul', INDEX, b.op('div', INDEX, kk, 4),
-                                  case.desc.lbo // 4)),
+                                  case.desc.sbo // size),
+                             b.op('mul', INDEX, b.op('div', INDEX, kk, per),
+                                  case.desc.lbo // size)),
                         b.op('add', INDEX,
-                             b.op('mul', INDEX, b.op('rem', INDEX, r, 8), 4),
-                             b.op('rem', INDEX, kk, 4)))
-            at = b.op('add', INDEX, b.op('mul', INDEX, step, 8 * rows), core,
-                      hint='at')
+                             b.op('mul', INDEX, b.op('rem', INDEX, r, 8), per),
+                             b.op('rem', INDEX, kk, per)))
+            at = b.op('add', INDEX, b.op('mul', INDEX, step, 2 * per * rows),
+                      core, hint='at')
         if total % 128 and i == total // 128:
             with b.if_(b.op('lt', BOOL, g, total, hint='in')):
                 b.store(dst, b.load(src, g, hint='x'), at)
@@ -203,22 +228,26 @@ def _stage(b, case, dst, src, rows, lane):
 
 
 def _wgmma_body(case: Case):
-    """`case` built: (context, body, the shared arena in floats)."""
+    """`case` built: (context, body, the shared arena in floats).  The
+    operands' elements in memory: TF32 held as floats, BF16 as its two
+    bytes -- a float of the arena an element, which the oracle's slots
+    are, the buffers placed on their atoms counted in their elements."""
     ctx = _ctx()
     b = IRBuilder(fptype=Datatype.F32, context=ctx)
-    align = engines.swizzle_alignment(case.desc.swizzle) // 4
+    elem = Datatype.F32 if case.element is Datatype.TF32 else case.element
+    align = engines.swizzle_alignment(case.desc.swizzle) // case.size
     a_at = 0
     b_at = -(-case.a_elems // align) * align
     arena = b_at + case.b_elems
-    sa = b.alloc(Datatype.F32, (case.a_elems,), MemSpace.SHARED, hint='sa',
+    sa = b.alloc(elem, (case.a_elems,), MemSpace.SHARED, hint='sa',
                  extern='sa', arena='blk', offset=a_at,
                  place_align=align if case.desc.swizzle else None)
-    sb = b.alloc(Datatype.F32, (case.b_elems,), MemSpace.SHARED, hint='sb',
+    sb = b.alloc(elem, (case.b_elems,), MemSpace.SHARED, hint='sb',
                  extern='sb', arena='blk', offset=b_at,
                  place_align=align if case.desc.swizzle else None)
-    ga = b.alloc(Datatype.F32, (case.a_elems,), MemSpace.GLOBAL, hint='ga',
+    ga = b.alloc(elem, (case.a_elems,), MemSpace.GLOBAL, hint='ga',
                  extern='m1')
-    gb = b.alloc(Datatype.F32, (case.b_elems,), MemSpace.GLOBAL, hint='gb',
+    gb = b.alloc(elem, (case.b_elems,), MemSpace.GLOBAL, hint='gb',
                  extern='m2')
     out = b.alloc(Datatype.F32, (64 * case.n,), MemSpace.GLOBAL, hint='o',
                   extern='m0')
@@ -264,7 +293,7 @@ def _wgmma_body(case: Case):
             scale = 0 if step == 0 else 1
         b.wgmma(case.n, a, bd, d, scale_d=scale, layouts=(
             nvidia.wgmma_a_fragment_bits() if case.rs else None, None,
-            nvidia.wgmma_d_fragment_bits(case.n)))
+            nvidia.wgmma_d_fragment_bits(case.n)), element=case.element)
         reads += [bd] + ([] if case.rs else a)
         if case.groups > 1 or step == case.products - 1:
             b.commit_group('wgmma')
@@ -284,22 +313,51 @@ def _wgmma_body(case: Case):
 
 
 def _oracle_source(lines):
-    keep = [line for line in lines if not re.match(r'^float m\d+\[', line)]
+    keep = [line for line in lines
+            if not re.match(r'^(?:float|bfloat16) m\d+\[', line)]
     return ('void k() {\n'
             '  auto* blk = reinterpret_cast<float*>(totalShrMemPtr);\n'
             + ''.join(f'  {line}\n' for line in keep) + '}')
 
 
+def _operands(case, a, b):
+    """A (64 x k) and B (n x k) as the instruction reads `a` and `b`, in
+    double: TF32 cut to 19 bits (`kernel_eval._tf32`), BF16 numbers as they
+    are -- refused where one is no BF16 number (`prepare.bf16_bits`)."""
+    import numpy as np
+    from tensorforge.common.matrix.prepare import bf16_bits, bf16_values
+    if case.element is Datatype.TF32:
+        tf = kernel_eval._tf32
+        return (np.array([[tf(a[r * case.k + x]) for x in range(case.k)]
+                          for r in range(64)]),
+                np.array([[tf(b[c * case.k + x]) for x in range(case.k)]
+                          for c in range(case.n)]))
+    return tuple(bf16_values(bf16_bits(np.asarray(v, dtype=np.float32)))
+                 .astype(np.float64).reshape(rows, case.k)
+                 for v, rows in ((a, 64), (b, case.n)))
+
+
 def _expected(case, a, b):
-    """D = A B^T over the TF32 operands, summed in double: A as `case.k`
-    columns of 64 rows, B as `case.n` rows of `case.k`."""
-    tf = kernel_eval._tf32
-    out = []
-    for r in range(64):
-        for c in range(case.n):
-            out.append(sum(tf(a[r * case.k + x]) * tf(b[c * case.k + x])
-                           for x in range(case.k)))
-    return out
+    """D = A B^T over the operands as the instruction reads them
+    (`_operands`), in double by NumPy: A as `case.k` columns of 64 rows, B
+    as `case.n` rows of `case.k`; D row-major."""
+    A, B = _operands(case, a, b)
+    return (A @ B.T).ravel().tolist()
+
+
+def _bf16_inputs(case, seed):
+    """BF16 operands to run a case over: BF16 numbers of either sign and
+    magnitudes 2^-3 to 2^3."""
+    import numpy as np
+    from tensorforge.common.matrix.prepare import bf16_bits, bf16_values
+    rng = np.random.default_rng(seed)
+
+    def numbers(count):
+        x = (rng.uniform(-1, 1, count) * 2.0 ** rng.integers(-3, 4, count))
+        return [float(v) for v in bf16_values(bf16_bits(
+            ((x.astype(np.float32).view(np.uint32) >> 16) << 16).view(
+                np.float32)))]
+    return numbers(case.a_elems), numbers(case.b_elems)
 
 
 CASES = {
@@ -313,6 +371,11 @@ CASES = {
     'k3-scale': Case(8, products=3, scale=True),
     'rs-k2-groups': Case(8, rs=True, products=2, groups=2),
     'sw128-k4': Case(16, desc=SW128, products=4),
+    'bf16-ss8': Case(8, desc=PLAIN_BF16),
+    'bf16-ss64-k2': Case(64, desc=PLAIN_BF16, products=2),
+    'bf16-k2-groups': Case(16, desc=PLAIN_BF16, products=2, groups=2),
+    'bf16-k3-scale': Case(8, desc=PLAIN_BF16, products=3, scale=True),
+    'bf16-sw128-k4': Case(16, desc=SW128_BF16, products=4),
 }
 
 
@@ -595,6 +658,20 @@ def test_the_effect_follows_the_engine_and_the_sources():
         Effect.NONE
 
 
+def test_a_bf16_product_is_m64nnk16_into_fp32():
+    """Over BF16 the statement is m64nNk16, BF16 into FP32, A and B
+    through descriptors over BF16; its name states the types."""
+    _, (s,) = _product(CASES['bf16-ss8'])
+    assert s.attr('shape') == (64, 8, 16)
+    assert s.attr('types') == (Datatype.BF16, Datatype.BF16, Datatype.F32,
+                               Datatype.F32)
+    a, bb, _ = engines.fragments(s)
+    assert a[0].type.elem is Datatype.BF16 and bb[0].type.elem is Datatype.BF16
+    assert engines.verify_engine(s) == []
+    assert engines.wgmma_name(s.attr('shape'), s.attr('types')) == (
+        'wgmma.mma_async.sync.aligned.m64n8k16.f32.bf16.bf16')
+
+
 def test_the_body_verifies():
     for case in CASES.values():
         body = _wgmma_body(case)[1]
@@ -603,7 +680,8 @@ def test_the_body_verifies():
 
 
 @pytest.mark.parametrize('name', ['ss8', 'rs24', 'k2-groups', 'k3-scale',
-                                  'sw128-k4'])
+                                  'sw128-k4', 'bf16-k2-groups',
+                                  'bf16-sw128-k4'])
 def test_a_body_comes_through_the_pipeline_with_its_products_in_place(name):
     """The standard passes move the address arithmetic and leave the
     products, the fences, the commits and the waits where they stand -- and
@@ -654,6 +732,33 @@ def test_a_product_this_lowering_does_not_write_is_refused(change, why):
     for k, v in change.items():
         s = s.with_attr(k, v)
     with pytest.raises(IRError, match=why):
+        engines.lower(s, _ctx().target, name=str)
+
+
+@pytest.mark.parametrize('change,why', [
+    (dict(shape=(64, 8, 8)), r'm64nNk16 over BF16'),
+    (dict(types=(Datatype.TF32, Datatype.BF16, Datatype.F32, Datatype.F32)),
+     'TF32 operands or BF16 ones'),
+    (dict(shape=(64, 8, 8), types=engines.async_types(Datatype.TF32)),
+     'A through a descriptor of BF16, where the product multiplies TF32'),
+])
+def test_a_bf16_product_this_lowering_does_not_write_is_refused(change, why):
+    """K 16 over BF16, A and B of one element into FP32, the descriptors
+    over the product's element."""
+    _, (s,) = _product(CASES['bf16-ss8'])
+    for k, v in change.items():
+        s = s.with_attr(k, v)
+    with pytest.raises(IRError, match=why):
+        engines.lower(s, _ctx().target, name=str)
+
+
+def test_a_bf16_a_from_registers_is_refused():
+    """BF16's A is read through a descriptor here: from registers it would
+    be four words of two each, a layout no path writes."""
+    _, (s,) = _product(CASES['rs8'])
+    s = s.with_attr('types', engines.async_types(Datatype.BF16)).with_attr(
+        'shape', (64, 8, 16))
+    with pytest.raises(IRError, match='reads A through a descriptor'):
         engines.lower(s, _ctx().target, name=str)
 
 
@@ -763,6 +868,26 @@ def test_the_text_of_a_product_from_registers_with_a_value_scale():
         f'"l"({bb[0]}), "r"(static_cast<uint32_t>({scale}))\n);')
 
 
+def test_the_text_of_a_bf16_product():
+    """m64nNk16 over BF16, and behind the scales the transposes BF16
+    states, 0 for both: K-major, as TF32's are without saying so."""
+    _, (s,) = _product(CASES['bf16-ss8'])
+    a, bb, c = engines.fragments(s)
+    assert engines.lower(s, _ctx().target, name=str).lines == (
+        '#if defined(__CUDA_ARCH_FEAT_SM90_ALL)',
+        'asm volatile("wgmma.mma_async.sync.aligned.m64n8k16.f32.bf16.bf16 "'
+        '\n'
+        '"{%0, %1, %2, %3}, %4, %5, 0, 1, 1, 0, 0;"\n'
+        f': "+f"({c[0]}), "+f"({c[1]}), "+f"({c[2]}), "+f"({c[3]})\n'
+        f': "l"({a[0]}), "l"({bb[0]})\n);',
+        '#endif')
+    body = _wgmma_body(CASES['bf16-k3-scale'])[1]
+    first = _stmts(body, Op.MATRIX_MAC)[0]
+    text = engines.lower(first, _ctx().target, name=str).lines[1]
+    assert '%4, %5, p, 1, 1, 0, 0;\\n}"' in text
+    assert 'setp.ne.b32 p, %6, 0;' in text
+
+
 def test_the_fence_the_commit_and_the_wait():
     """The operand fence keeps the compiler's accesses of the registers on
     their side, then the hardware's fence; the commit; the wait and the
@@ -841,14 +966,24 @@ def test_a_product_counts_as_one_matrix_instruction_of_work():
 
 # -- the host oracle ------------------------------------------------------------ #
 
+def _oracle_inputs(case, seed):
+    """A and B as the oracle runs `case` over them: the slots' own values
+    of `seed` (`kernel_eval.Slot`), BF16 numbers over BF16."""
+    if case.element is not Datatype.TF32:
+        return _bf16_inputs(case, seed)
+    slot = kernel_eval.Slot(seed)
+    return ([slot.read('m1', i) for i in range(case.a_elems)],
+            [slot.read('m2', i) for i in range(case.b_elems)])
+
+
 def _run_oracle(case, src=None, seed=3):
     ctx, body, _ = _wgmma_body(case)
     if src is None:
         src = _oracle_source(_emit(body, ctx))
-    mem = kernel_eval.evaluate_wave(src, 128, seed=seed, globals_only=True)
-    slot = kernel_eval.Slot(seed)
-    a = [slot.read('m1', i) for i in range(case.a_elems)]
-    b = [slot.read('m2', i) for i in range(case.b_elems)]
+    a, b = _oracle_inputs(case, seed)
+    preset = None if case.element is Datatype.TF32 else {'m1': a, 'm2': b}
+    mem = kernel_eval.evaluate_wave(src, 128, seed=seed, globals_only=True,
+                                    preset=preset)
     got = [mem[('m0', i)] for i in range(64 * case.n)]
     return got, _expected(case, a, b)
 
@@ -891,6 +1026,44 @@ def test_a_wait_that_leaves_the_group_in_flight_retires_nothing():
     lax = [line.replace('wgmmaWait<0>', 'wgmmaWait<1>') for line in lines]
     with pytest.raises(kernel_eval.Abort, match='in flight'):
         _run_oracle(case, _oracle_source(lax))
+
+
+@pytest.mark.parametrize('name', ['k3-scale', 'bf16-k3-scale',
+                                  'bf16-k2-groups'])
+def test_the_oracle_adds_as_the_engines_model_where_asked(name, monkeypatch):
+    """`kernel_eval.ACCUMULATION`: with wgmma's model NVIDIA's (`tz2`), D
+    is what `accumulation.mma` makes of each product -- its K terms onto
+    what D holds, an instruction at a time; without it the exact sums
+    (`_expected`), which tz2 misses where the terms span more bits than
+    FP32 holds."""
+    import numpy as np
+    from tensorforge.reference import accumulation
+    case = CASES[name]
+    monkeypatch.setitem(kernel_eval.ACCUMULATION, 'wgmma', 'tz2')
+    got, want = _run_oracle(case, seed=5)
+    A, B = _operands(case, *_oracle_inputs(case, 5))
+    depth = engines.ASYNC_K[case.element]
+    d = np.zeros(64 * case.n)
+    for step in range(case.products):
+        cut = slice(depth * step, depth * (step + 1))
+        terms = (A[:, None, cut] * B[None, :, cut]).reshape(-1, depth)
+        d = np.asarray(accumulation.mma(d, terms, 'tz2', depth),
+                       dtype=np.float64)
+    assert got == d.tolist()
+    assert got != want
+
+
+def test_the_oracle_parses_the_bf16_statement_and_refuses_it_untransposed():
+    """The transposes are part of BF16's statement, 0 the one modeled."""
+    _, (s,) = _product(CASES['bf16-ss8'])
+    text = engines.lower(s, _ctx().target, name=str).lines[1]
+    flat = text.replace('\n', ' ').rstrip(';')
+    wg = kernel_eval._wgmma_statement(flat)
+    assert (wg.m, wg.n, wg.k, wg.atype) == (64, 8, 16, 'bf16') and wg.a_desc
+    for bad in (', 0, 1, 1;', ', 0, 1, 1, 1, 0;'):
+        with pytest.raises(kernel_eval.Abort, match='not modeled'):
+            kernel_eval._wgmma_statement(flat.replace(', 0, 1, 1, 0, 0;',
+                                                      bad))
 
 
 def test_the_oracle_parses_the_statement_it_models():
@@ -943,15 +1116,17 @@ def _cuda_source(case, lines, arena):
     """`lines` as a kernel of one warpgroup and a host driver: the arena on
     1024 bytes (`engines.swizzle_alignment`), the inputs from the file named
     first, D to the second."""
-    keep = [line for line in lines if not re.match(r'^float m\d+\[', line)]
+    keep = [line for line in lines
+            if not re.match(r'^(?:float|bfloat16) m\d+\[', line)]
     body = ''.join(f'  {line}\n' for line in keep)
+    ctype = 'float' if case.element is Datatype.TF32 else 'bfloat16'
     return f'''#include <cstdio>
 #include <cstdlib>
 #include <vector>
 #include "tensorforge_device/cuda.h"
 
 __global__ void __launch_bounds__(128) wgmma_case(float *__restrict__ m0,
-    const float *__restrict__ m1, const float *__restrict__ m2) {{
+    const {ctype} *__restrict__ m1, const {ctype} *__restrict__ m2) {{
   extern __shared__ __align__(1024) unsigned char tfRaw[];
   float *blk = reinterpret_cast<float *>(tfRaw + ((1024u -
       (static_cast<unsigned>(__cvta_generic_to_shared(tfRaw)) & 1023u)) & 1023u));
@@ -962,16 +1137,22 @@ __global__ void __launch_bounds__(128) wgmma_case(float *__restrict__ m0,
 
 int main(int argc, char **argv) {{
   const size_t na = {case.a_elems}, nb = {case.b_elems}, nd = {64 * case.n};
-  std::vector<float> h(na + nb), d(nd);
+  std::vector<{ctype}> h(na + nb);
+  std::vector<float> d(nd);
   FILE *in = std::fopen(argv[1], "rb");
-  if (!in || std::fread(h.data(), 4, na + nb, in) != na + nb) return 2;
+  if (!in || std::fread(h.data(), sizeof({ctype}), na + nb, in) != na + nb) {{
+    return 2;
+  }}
   std::fclose(in);
-  float *m0, *m1, *m2;
+  float *m0;
+  {ctype} *m1, *m2;
   CHECK(cudaMalloc(&m0, nd * 4));
-  CHECK(cudaMalloc(&m1, na * 4));
-  CHECK(cudaMalloc(&m2, nb * 4));
-  CHECK(cudaMemcpy(m1, h.data(), na * 4, cudaMemcpyHostToDevice));
-  CHECK(cudaMemcpy(m2, h.data() + na, nb * 4, cudaMemcpyHostToDevice));
+  CHECK(cudaMalloc(&m1, na * sizeof({ctype})));
+  CHECK(cudaMalloc(&m2, nb * sizeof({ctype})));
+  CHECK(cudaMemcpy(m1, h.data(), na * sizeof({ctype}),
+                   cudaMemcpyHostToDevice));
+  CHECK(cudaMemcpy(m2, h.data() + na, nb * sizeof({ctype}),
+                   cudaMemcpyHostToDevice));
   CHECK(cudaMemset(m0, 0, nd * 4));
   const int smem = {arena * 4} + 1024;
   CHECK(cudaFuncSetAttribute(wgmma_case,
@@ -1050,7 +1231,8 @@ def test_compiled_for_sm90a_each_product_is_one_hgmma(name, tmp_path):
     fence an arrive of the warpgroup, the wait a dependency barrier on its
     group."""
     case = CASES[name]
-    form = f'HGMMA.64x{case.n}x8.F32.TF32'
+    form = (f'HGMMA.64x{case.n}x{case.k // case.products}.F32.'
+            f'{case.element.name}')
     flags = toolchain.COMPILERS['cuda'].target_flags('sm_90a')
     sass = _sass(_build(case, tmp_path, flags))
     hgmma = re.findall(r'HGMMA\.\S+', sass)
@@ -1140,7 +1322,8 @@ def _gpu():
 def _inputs(case, kind):
     """A and B, row-major: small integers, whose products and sums are
     exact in FP32 and so must match to the bit; or values spread over a few
-    binades, for the TF32 reading of an operand."""
+    binades, for the TF32 reading of an operand -- over BF16 rounded to it
+    (`kernel_eval._bf16_rne`); and the bytes the device reads them from."""
     out = []
     for i in range(case.a_elems + case.b_elems):
         h = (i * 2654435761) & 0xFFFFFFFF
@@ -1148,7 +1331,11 @@ def _inputs(case, kind):
             out.append(float((h >> 7) % 7 - 3))
         else:
             out.append(((h >> 8) % 4096 - 2048) / 977.0)
-    return out
+    if case.element is Datatype.TF32:
+        return out, struct.pack(f'<{len(out)}f', *out)
+    bits = [kernel_eval._bf16_rne(v) for v in out]
+    return ([kernel_eval._bf16_bits(h) for h in bits],
+            struct.pack(f'<{len(bits)}H', *bits))
 
 
 @pytest.mark.parametrize('kind', ['int', 'real'])
@@ -1164,8 +1351,8 @@ def test_gpu_on_sm90(name, kind, tmp_path):
     exe = _build(case, tmp_path,
                  toolchain.COMPILERS['cuda'].target_flags('sm_90a'),
                  product='binary')
-    values = _inputs(case, kind)
-    (tmp_path / 'in.bin').write_bytes(struct.pack(f'<{len(values)}f', *values))
+    values, raw = _inputs(case, kind)
+    (tmp_path / 'in.bin').write_bytes(raw)
     run = subprocess.run([str(exe), str(tmp_path / 'in.bin'),
                           str(tmp_path / 'out.bin')], capture_output=True,
                          text=True, timeout=600)
