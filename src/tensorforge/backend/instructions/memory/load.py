@@ -1525,8 +1525,31 @@ class GlbToRegLoader(MemoryInstruction, LoadInstruction):
     box = self._src.obj.get_bbox()
     window = (self._bbox.lower()[i], self._bbox.upper()[i])
     if window == (0, box.upper()[i]) and box.lower()[i] == 0:
-      return True
+      return not self._branch_tail(i, box)
     return self._fresh_window(i, window)
+
+  def _branch_tail(self, i, box) -> bool:
+    """Whether the tail of a transfer that reads the whole box along `i`
+    stays under a branch on the lane after all (`Options.register_tails`),
+    as a window of a padded column is read, instead of a select in every
+    load: under `branch` wherever the select would stand, under `auto` on
+    NVIDIA where the box fits one slot of the lanes -- the image's one round
+    of them (`Symbol.lead_block`).  SeisSol's order-4 `neighboringFlux[0]`
+    took 17 to 30 registers more in the select form with unpadded columns,
+    and a block an SM.  The lanes past the rows keep the zeros the image is
+    declared with (`zero_past`).  The explicit vector keeps the select: a
+    branch is a narrower vector there."""
+    from tensorforge.common.options import register_tails_mode
+    mode = register_tails_mode(
+        getattr(self._context.get_user_options(), 'register_tails', 'select'))
+    if mode == 'select' or getattr(self._context.target, 'explicit_simd',
+                                   False):
+      return False
+    if mode == 'branch':
+      return True
+    hw = self._context.target.hw
+    return (str(hw.vendor).lower() == 'nvidia'
+            and box.upper()[i] - box.lower()[i] <= self._dest.lead_block(i))
 
   def _fresh_window(self, i, window) -> bool:
     """A window into an image of its own, where lane guards are lowered to

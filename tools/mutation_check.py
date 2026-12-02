@@ -1435,6 +1435,34 @@ GROUPS = {
                    '                    return None\n', '', 1)),
     ]),
 
+    # The tail of a transfer into registers that reads the whole box
+    # (`Options.register_tails`): the select by default, the branch where
+    # asked and, under `auto`, for one slot on NVIDIA under SPMD alone.
+    'registertails': ('tests/test_full_lane_tails.py::test_register_tails_selects_by_default '
+                      'tests/test_full_lane_tails.py::test_a_one_slot_transfer_takes_the_branch_on_nvidia '
+                      'tests/test_full_lane_tails.py::test_a_transfer_of_several_slots_keeps_the_select_under_auto '
+                      'tests/test_full_lane_tails.py::test_auto_off_nvidia_keeps_the_select '
+                      'tests/test_full_lane_tails.py::test_the_explicit_vector_keeps_the_select '
+                      'tests/test_full_lane_tails.py::test_a_padded_column_is_read_in_its_branch_whatever_the_mode', [
+        ('the option ignored',
+         sub(LOAD, '      return not self._branch_tail(i, box)\n', '      return True\n', 1)),
+        ('every ragged transfer taken for one slot',
+         sub(LOAD, '            and box.upper()[i] - box.lower()[i] <= self._dest.lead_block(i))\n',
+             '            and True)\n', 1)),
+        ('auto taking the branch off NVIDIA',
+         sub(LOAD, "    return (str(hw.vendor).lower() == 'nvidia'\n", '    return (True\n', 1)),
+        ('the branch under the explicit vector',
+         sub(LOAD, "    if mode == 'select' or getattr(self._context.target, 'explicit_simd',\n"
+                   '                                   False):\n',
+             "    if mode == 'select':\n", 1)),
+        ('branch read as auto',
+         sub(LOAD, "    if mode == 'branch':\n      return True\n",
+             "    if mode == 'branch':\n      pass\n", 1)),
+        ('the branch by default',
+         sub(OPTIONS, "        default='select',\n        env='TF_REGISTER_TAILS',",
+             "        default='auto',\n        env='TF_REGISTER_TAILS',", 1)),
+    ]),
+
     # A window copied by the tensor memory accelerator: only where the target
     # has one and the operand proves the alignment; the cursor armed ahead of
     # everything behind a barrier, its barrier kept apart; no group, no

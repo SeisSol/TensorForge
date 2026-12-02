@@ -3873,6 +3873,44 @@ declare('full_lane_tails',
             'a slice of a larger image (theta) never has its neighboring rows '
             'overwritten.')
 
+#: What `Options.register_tails` takes (`register_tails_mode`).
+REGISTER_TAILS = ('select', 'auto', 'branch')
+
+
+def register_tails_mode(value) -> str:
+  """`Options.register_tails` as one of `REGISTER_TAILS`."""
+  mode = str(value).strip().lower()
+  if mode not in REGISTER_TAILS:
+    raise ValueError(f'register_tails: expected one of {REGISTER_TAILS}, '
+                     f'got {value!r}')
+  return mode
+
+
+def parse_register_tails(text: str) -> str:
+  """`select`, `auto` or `branch` (`Options.register_tails`)."""
+  return register_tails_mode(text)
+
+
+declare('register_tails',
+        default='select',
+        env='TF_REGISTER_TAILS',
+        parse=parse_register_tails,
+        doc='How a transfer into registers that reads its tensor\'s whole box '
+            'along the lead keeps the lanes past the box\'s rows off memory, '
+            'where those lanes are no rows of the tensor at all -- an '
+            'unpadded column, 20 rows on 32 lanes.  `select`, the default, '
+            'folds the lane guard into every load (`lane < 20 ? p[i] : 0`, '
+            '`full_lane_tails`).  `branch` puts the loads under one branch on '
+            'the lane, as a window of a padded column is read: the lanes past '
+            'the rows keep the zeros the image is declared with.  `auto`, on '
+            'NVIDIA under SPMD, the branch where the box fits one slot of the '
+            'lanes and the select elsewhere: SeisSol\'s order-4 '
+            '`neighboringFlux[0]` with 16-byte columns took 17 to 30 more '
+            'registers in the select form and a block an SM -- 1.18x on GB200, '
+            '1.32x in double, 1.075x on GH200 -- where its 64-byte columns '
+            'read the same rows as a window, in the branch.  The explicit '
+            'vector keeps the select, a branch being a narrower vector there.')
+
 declare('lead_straddle',
         default=False,
         env='TF_LEAD_STRADDLE',
