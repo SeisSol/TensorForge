@@ -3324,7 +3324,44 @@ def sources_of(s: Stmt) -> Tuple[Source, Source, Source]:
 
 
 #: The PTX type of a `wgmma` operand, by what it holds.
-_WGMMA_TYPES = {Datatype.TF32: 'tf32', Datatype.F32: 'f32'}
+_WGMMA_TYPES = {Datatype.TF32: 'tf32', Datatype.BF16: 'bf16',
+                Datatype.F32: 'f32'}
+
+#: The operands an asynchronous engine multiplies into an FP32 accumulator,
+#: and the K of one product over them: TF32's eight, BF16's sixteen -- the
+#: same 32 bytes of K a row, one 16-byte core matrix of the canonical layout
+#: next to another (PTX ISA, "wgmma.mma_async" and "tcgen05.mma", the
+#: shapes of `.tf32` and of `.bf16` / `.kind::f16`).
+ASYNC_K = {Datatype.TF32: 8, Datatype.BF16: 16}
+
+
+def async_types(element) -> Tuple[Any, Any, Any, Any]:
+    """A, B, C and D of an asynchronous engine's product over `element`:
+    `element` twice into FP32."""
+    return (element, element, Datatype.F32, Datatype.F32)
+
+
+def _async_element(types) -> Optional[Any]:
+    """The element of `types` where they are an asynchronous engine's --
+    the same TF32 or BF16 for A and B, FP32 for C and D -- or None."""
+    types = tuple(types or ())
+    if len(types) == 4 and types[0] in ASYNC_K \
+            and types == async_types(types[0]):
+        return types[0]
+    return None
+
+
+def _descriptor_element(name: str, frag, element) -> Optional[str]:
+    """Why the descriptors `frag` of operand `name` are no operand of a
+    product over `element`, or None: a descriptor states the element its
+    layout is counted in, which is what the engine reads -- four bytes of
+    TF32 where the product multiplies BF16 would be two elements each."""
+    for v in frag:
+        if v.type.elem != element:
+            held = getattr(v.type.elem, 'name', v.type.elem)
+            return (f'{name} through a descriptor of {held}, where the '
+                    f'product multiplies {element.name}')
+    return None
 
 #: The macro nvcc defines compiling for sm_90a, and only then: not for the
 #: `compute_90` PTX that `-arch=sm_90a` builds besides, where ptxas refuses
@@ -3333,8 +3370,8 @@ _WGMMA_TYPES = {Datatype.TF32: 'tf32', Datatype.F32: 'f32'}
 #: build of either kind compiles and none runs a kernel without them.
 WGMMA_FEATURE = '__CUDA_ARCH_FEAT_SM90_ALL'
 
-#: The N a TF32 `wgmma` takes: 8 to 256 in steps of 8 (PTX ISA,
-#: "wgmma.mma_async", the shapes of `.tf32`).
+#: The N a `wgmma` takes: 8 to 256 in steps of 8 (PTX ISA,
+#: "wgmma.mma_async", the shapes of `.tf32` and of `.bf16`).
 WGMMA_N = tuple(range(8, 257, 8))
 
 
@@ -3353,21 +3390,25 @@ def wgmma_refusal(s: Stmt) -> Optional[str]:
     """Why `s` is no `wgmma` this lowering writes, or None.
 
     TF32 operands into an FP32 accumulator, which is what the F32 paths
-    multiply (3xTF32), at m64nNk8: N a multiple of 8 up to 256.  D is N / 2
-    registers a lane -- the warpgroup's 128 lanes hold the 64 x N tile --
-    and A, where it is in registers, four (64 x 8 over 128 lanes).  A
-    descriptor is one operand.  The one scalar operand is `scale-d`: 0
-    writes D = A * B, 1 adds to what D holds; a value of either, or the
-    literal.  TF32 is K-major in both operands, so there is no transpose to
-    state, and the immediate scales of A and B are 1."""
+    multiply (3xTF32), at m64nNk8, or BF16 ones (6xBF16) at m64nNk16: N a
+    multiple of 8 up to 256.  D is N / 2 registers a lane -- the
+    warpgroup's 128 lanes hold the 64 x N tile -- and A, where it is in
+    registers, four (64 x 8 over 128 lanes); BF16's A is read through a
+    descriptor here.  A descriptor is one operand, over the product's
+    element.  The one scalar operand is `scale-d`: 0 writes D = A * B, 1
+    adds to what D holds; a value of either, or the literal.  Both operands
+    K-major: TF32 has no transpose to state, BF16's is stated not taken;
+    the immediate scales of A and B are 1."""
     shape, types = s.attr('shape'), s.attr('types')
-    if tuple(types or ()) != (Datatype.TF32, Datatype.TF32, Datatype.F32,
-                              Datatype.F32):
-        return (f'a wgmma over {types!r}: TF32 operands into an FP32 '
-                f'accumulator are written here')
+    element = _async_element(types)
+    if element is None:
+        return (f'a wgmma over {types!r}: TF32 operands or BF16 ones into an '
+                f'FP32 accumulator are written here')
+    k = ASYNC_K[element]
     if not (isinstance(shape, tuple) and len(shape) == 3 and shape[0] == 64
-            and shape[1] in WGMMA_N and shape[2] == 8):
-        return f'a wgmma of shape {shape!r}: m64nNk8, N in 8, 16, ..., 256'
+            and shape[1] in WGMMA_N and shape[2] == k):
+        return (f'a wgmma of shape {shape!r}: m64nNk{k} over '
+                f'{element.name}, N in 8, 16, ..., 256')
     a, b, c = fragments(s)
     src_a, src_b, src_c = sources_of(s)
     if src_b is not Source.SHARED or src_c is not Source.REGISTER:
@@ -3375,6 +3416,9 @@ def wgmma_refusal(s: Stmt) -> Optional[str]:
     if len(c) != shape[1] // 2:
         return (f'{len(c)} registers of D for N = {shape[1]}: a lane holds '
                 f'{shape[1] // 2}')
+    if src_a is Source.REGISTER and element is not Datatype.TF32:
+        return (f'a wgmma over {element.name} reads A through a descriptor '
+                f'here')
     if src_a is Source.REGISTER and len(a) != 4:
         return f'{len(a)} registers of A, where a lane holds four'
     for name, frag, src in (('A', a, src_a), ('B', b, src_b)):
@@ -3382,6 +3426,10 @@ def wgmma_refusal(s: Stmt) -> Optional[str]:
                 isinstance(v, Value) and isinstance(v.type, MatrixDescType)
                 and v.type.form == 'wgmma' for v in frag):
             return f"{name} through no descriptor of wgmma's format"
+        if src is Source.SHARED:
+            why = _descriptor_element(name, frag, element)
+            if why:
+                return why
     scalars = s.args[len(a) + len(b) + len(c):]
     if s.attr('scalars') != ('scale_d',) or len(scalars) != 1 or (
             not isinstance(scalars[0], Value) and scalars[0] not in (0, 1)):
@@ -3453,6 +3501,10 @@ def _lower_wgmma(s: Stmt, env: Spelling) -> Lowered:
     b_text = f'%{len(c) + len(a)}'
     name = wgmma_name(s.attr('shape'), s.attr('types'))
     flag = scale if isinstance(scale, Value) else None
+    # BF16 states its operands' transposes, which TF32 has none of: 0, both
+    # K-major (A through its descriptor here: `wgmma_refusal`).
+    trans = ', 0, 0' if _async_element(s.attr('types')) is Datatype.BF16 \
+        else ''
 
     def spell(v):
         # "r" takes 32 bits, and a flag is one byte: widened, the asm
@@ -3466,10 +3518,10 @@ def _lower_wgmma(s: Stmt, env: Spelling) -> Lowered:
         template = (f'"{{\\n.reg .pred p;\\nsetp.ne.b32 p, '
                     f'%{len(operands) - 1}, 0;\\n"\n'
                     f'"{name} "\n'
-                    f'"{d}, {a_text}, {b_text}, p, 1, 1;\\n}}"')
+                    f'"{d}, {a_text}, {b_text}, p, 1, 1{trans};\\n}}"')
     else:
         template = (f'"{name} "\n'
-                    f'"{d}, {a_text}, {b_text}, {int(scale)}, 1, 1;"')
+                    f'"{d}, {a_text}, {b_text}, {int(scale)}, 1, 1{trans};"')
     return Lowered((f'#if defined({WGMMA_FEATURE})',
                     asm_text(template, operands, spell, volatile=True),
                     '#endif'))
@@ -3481,8 +3533,9 @@ def _lower_wgmma(s: Stmt, env: Spelling) -> Lowered:
 #: else -- not for the `compute_100` PTX that `-arch=sm_100a` builds besides.
 TCGEN05_FEATURE = 'TENSORFORGE_TCGEN05'
 
-#: The N a TF32 tcgen05.mma takes at M = 128 on one CTA: 16 to 256 in
-#: steps of 16 (PTX ISA, "tcgen05.mma", the valid shapes of `.kind::tf32`).
+#: The N a tcgen05.mma takes at M = 128 on one CTA: 16 to 256 in steps of
+#: 16 (PTX ISA, "tcgen05.mma", the valid shapes of `.kind::tf32` and of
+#: `.kind::f16`).
 TCGEN05_N = tuple(range(16, 257, 16))
 
 #: The columns of tensor memory a block may allocate: a power of two from
@@ -3493,14 +3546,26 @@ TMEM_COLUMNS = (32, 64, 128, 256, 512)
 TMEM_LANES = 128
 
 
-def tcgen05_idesc(shape: Tuple[int, int, int]) -> int:
-    """The instruction descriptor of a `kind::tf32` tcgen05.mma of `shape`
-    (PTX ISA, "tcgen05 Instruction descriptor"): D in FP32 (bits 4-5: 1), A
-    and B TF32 (bits 7-9 and 10-12: 2), both K-major (bits 15 and 16: 0),
-    N >> 3 from bit 17 and M >> 4 from bit 24.  GB200's reading
-    (`~/tf-probe/tcgen05/gemm56.cu`, `volume8.cu`)."""
+#: The kind of tcgen05.mma, and the format A's and B's fields of its
+#: instruction descriptor state, by the operands' element: TF32 is
+#: `kind::tf32`'s 2, BF16 `kind::f16`'s 1 (PTX ISA, "tcgen05 Instruction
+#: descriptor").
+TCGEN05_KINDS = {Datatype.TF32: ('kind::tf32', 2),
+                 Datatype.BF16: ('kind::f16', 1)}
+
+
+def tcgen05_idesc(shape: Tuple[int, int, int],
+                  element: Any = Datatype.TF32) -> int:
+    """The instruction descriptor of a tcgen05.mma of `shape` over
+    `element` (PTX ISA, "tcgen05 Instruction descriptor"): D in FP32 (bits
+    4-5: 1), A and B in the kind's format of the element (bits 7-9 and
+    10-12: TF32 2 under `kind::tf32`, BF16 1 under `kind::f16`), both
+    K-major (bits 15 and 16: 0), N >> 3 from bit 17 and M >> 4 from bit 24.
+    GB200's reading (`~/tf-probe/tcgen05/gemm56.cu`, `volume8.cu`)."""
     m, n, _ = shape
-    return (1 << 4) | (2 << 7) | (2 << 10) | ((n >> 3) << 17) | ((m >> 4) << 24)
+    form = TCGEN05_KINDS[element][1]
+    return ((1 << 4) | (form << 7) | (form << 10) | ((n >> 3) << 17)
+            | ((m >> 4) << 24))
 
 
 def _is_tmem(v: Any) -> bool:
@@ -3512,23 +3577,26 @@ def tcgen05_refusal(s: Stmt) -> Optional[str]:
     """Why `s` is no tcgen05.mma this lowering writes, or None.
 
     TF32 operands into an FP32 accumulator at M = 128 on one CTA, N a
-    multiple of 16 up to 256, K = 8 (PTX ISA, "tcgen05.mma"): D the columns
-    `d_column` on of a tensor memory buffer, one row a lane; A one
-    descriptor of tcgen05's format, or from tensor memory (`a_column` on,
-    eight columns); B one descriptor.  The scalar operands are
-    `enable_input_d`, 0 writes D = A * B, 1 adds to D -- a value of
-    either, or the literal -- and `issue`, the value that picks the one
-    thread that issues it, which is the thread that commits it too
-    (`commit_group`): a product commits only what its own thread issued."""
+    multiple of 16 up to 256, K = 8, or BF16 ones at K = 16 (PTX ISA,
+    "tcgen05.mma"): D the columns `d_column` on of a tensor memory buffer,
+    one row a lane; A one descriptor of tcgen05's format, or from tensor
+    memory (`a_column` on, eight columns: a TF32 a column, or two BF16, the
+    lower K in the low half); B one descriptor; a descriptor over the
+    product's element.  The scalar operands are `enable_input_d`, 0 writes
+    D = A * B, 1 adds to D -- a value of either, or the literal -- and
+    `issue`, the value that picks the one thread that issues it, which is
+    the thread that commits it too (`commit_group`): a product commits only
+    what its own thread issued."""
     shape, types = s.attr('shape'), s.attr('types')
-    if tuple(types or ()) != (Datatype.TF32, Datatype.TF32, Datatype.F32,
-                              Datatype.F32):
-        return (f'a tcgen05.mma over {types!r}: TF32 operands into an FP32 '
-                f'accumulator are written here')
+    element = _async_element(types)
+    if element is None:
+        return (f'a tcgen05.mma over {types!r}: TF32 operands or BF16 ones '
+                f'into an FP32 accumulator are written here')
+    k = ASYNC_K[element]
     if not (isinstance(shape, tuple) and len(shape) == 3 and shape[0] == 128
-            and shape[1] in TCGEN05_N and shape[2] == 8):
-        return (f'a tcgen05.mma of shape {shape!r}: m128nNk8, N in 16, 32, '
-                f'..., 256')
+            and shape[1] in TCGEN05_N and shape[2] == k):
+        return (f'a tcgen05.mma of shape {shape!r}: m128nNk{k} over '
+                f'{element.name}, N in 16, 32, ..., 256')
     if s.attr('fragments') != (1, 1, 1):
         return 'a tcgen05.mma takes one operand each of A, B and D'
     (a,), (b,), (c,) = fragments(s)
@@ -3541,6 +3609,10 @@ def tcgen05_refusal(s: Stmt) -> Optional[str]:
                 isinstance(v, Value) and isinstance(v.type, MatrixDescType)
                 and v.type.form == 'tcgen05'):
             return f'{name} through {v!r}, no descriptor of tcgen05\'s format'
+        if src is Source.SHARED:
+            why = _descriptor_element(name, (v,), element)
+            if why:
+                return why
     names = tuple(s.attr('scalars') or ())
     scalars = s.args[3:]
     runtime = names[2:]
@@ -3557,7 +3629,8 @@ def tcgen05_refusal(s: Stmt) -> Optional[str]:
                     f'of 16, 32, ..., 256, the widest its shape')
     columns = {'d_column': (c, shape[1])}
     if src_a is Source.TMEM:
-        columns['a_column'] = (a, shape[2])
+        # A's K over 32-bit columns: a TF32 a column, two BF16.
+        columns['a_column'] = (a, shape[2] * element.size() // 4)
     for key, (buffer, width) in columns.items():
         at = s.attr(key)
         if not _is_tmem(buffer):
@@ -3596,13 +3669,13 @@ def _guarded(feature: str, lines: Sequence[str]) -> Tuple[str, ...]:
 
 
 def _lower_tcgen05(s: Stmt, env: Spelling) -> Lowered:
-    """`tcgen05.mma.cta_group::1.kind::tf32` as inline PTX (PTX ISA,
-    "tcgen05.mma", ISA 8.6, sm_100a), issued by the one thread `issue`
-    picks, under a predicate inside the asm: D's address in tensor memory,
-    A through its descriptor (`"l"`) or at its address in tensor memory
-    (`[%1]`), B through its descriptor, the instruction descriptor an
-    immediate (`tcgen05_idesc`), `enable-input-d` the literal or a
-    predicate set from a value.  The flags are widened to the 32 bits "r"
+    """`tcgen05.mma.cta_group::1.kind::tf32`, or `kind::f16` over BF16, as
+    inline PTX (PTX ISA, "tcgen05.mma", ISA 8.6, sm_100a), issued by the
+    one thread `issue` picks, under a predicate inside the asm: D's address
+    in tensor memory, A through its descriptor (`"l"`) or at its address in
+    tensor memory (`[%1]`), B through its descriptor, the instruction
+    descriptor an immediate (`tcgen05_idesc`), `enable-input-d` the literal
+    or a predicate set from a value.  The flags are widened to the 32 bits "r"
     takes.  Volatile and clobbering memory, as every tcgen05 instruction
     here: what it reads and writes, no operand states.  Inside the guard of
     the targets that have it (`TCGEN05_FEATURE`)."""
@@ -3631,14 +3704,17 @@ def _lower_tcgen05(s: Stmt, env: Spelling) -> Lowered:
         return f'static_cast<uint32_t>({env.name(v)})'
 
     shape = s.attr('shape')
+    element = _async_element(s.attr('types'))
+    kind = TCGEN05_KINDS[element][0]
     if 'n' in runtime:
         # N a value: the instruction descriptor in a register, N >> 3 from
         # bit 17 put into the rest of it.
-        idesc = ('r', f'{tcgen05_idesc((shape[0], 0, shape[2])):#010x}u | '
+        fixed = tcgen05_idesc((shape[0], 0, shape[2]), element)
+        idesc = ('r', f'{fixed:#010x}u | '
                       f'((static_cast<uint32_t>({env.name(runtime["n"])}) '
                       f'>> 3) << 17)')
     else:
-        idesc = ('n', f'{tcgen05_idesc(shape):#010x}u')
+        idesc = ('n', f'{tcgen05_idesc(shape, element):#010x}u')
     operands = [('r', at(c, 'd_column')),
                 ('r', at(a, 'a_column')) if tmem_a else ('l', env.name(a)),
                 ('l', env.name(b)), idesc, ('r', flag(issue))]
@@ -3649,7 +3725,7 @@ def _lower_tcgen05(s: Stmt, env: Spelling) -> Lowered:
         head, predicate = '', str(int(enable))
     a_text = '[%1]' if tmem_a else '%1'
     template = (f'"{{\\n.reg .pred e, p;\\nsetp.ne.b32 e, %4, 0;\\n{head}"\n'
-                f'"@e tcgen05.mma.cta_group::1.kind::tf32 [%0], {a_text}, %2, '
+                f'"@e tcgen05.mma.cta_group::1.{kind} [%0], {a_text}, %2, '
                 f'%3, {predicate};\\n}}"')
     return Lowered(_guarded(TCGEN05_FEATURE, (asm_text(
         template, operands, lambda x: x, volatile=True,
@@ -5134,6 +5210,7 @@ __all__ = [
     'commit_group', 'matrix_wait',
     'COMMIT_ENGINES', 'TCGEN05_FEATURE', 'TCGEN05_N', 'TMEM_COLUMNS',
     'TMEM_COUNTS', 'TMEM_LANES', 'tcgen05_idesc', 'tcgen05_refusal',
+    'ASYNC_K', 'async_types', 'TCGEN05_KINDS',
     'tmem_alloc', 'tmem_dealloc', 'tmem_ld', 'tmem_st',
     'TMA_BOX_LIMIT', 'TMA_DIM_LIMIT', 'TMA_FILLS', 'TMA_GLOBAL_ALIGN',
     'TMA_RANKS', 'TMA_SHARED_ALIGN', 'TMA_STRIDE_LIMIT', 'TMA_TYPES',

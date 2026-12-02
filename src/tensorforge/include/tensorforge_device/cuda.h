@@ -191,6 +191,13 @@ static_assert(alignof(tensorforge::VectorRelaxedT<float, 4>) == alignof(float),
               "VectorRelaxedT is over-aligned: it exists to be castable onto "
               "an array that only has element alignment");
 
+/// The element of a buffer of BF16 numbers (`Datatype.BF16`, which a
+/// declaration spells `bfloat16`): its sixteen bits.  Such a buffer holds
+/// the terms an asynchronous engine reads through a descriptor, and no
+/// thread computes with one -- the terms are made two at a time, as words
+/// (`tensorforge::splitFloatBF16x3`) -- so the bits are all it has to be.
+using bfloat16 = uint16_t;
+
 namespace tensorforge {
 
 __device__ __forceinline__ int lane_id() {
@@ -1342,6 +1349,49 @@ __device__ __forceinline__ void splitFloatTF32(tf32 &upper, tf32 &lower,
   asm("cvt.rna.tf32.f32 %0, %1;\n" : "=r"(upper) : "f"(value));
 #endif
   lower = __float_as_uint(value - __uint_as_float(upper));
+}
+
+/// Two floats to nearest even BF16, packed as NVIDIA's BF16 engines read two
+/// neighboring steps of K: `first` in the low half of the word, `second` in
+/// the high -- a row of a core matrix and a column of tensor memory hold K
+/// that way, the lower address the lower K (`forms.k_pairs`).
+///
+/// `cvt.rn.bf16x2.f32` from sm_80 on, which puts its first source in the
+/// high half; before, the same rounding by integer arithmetic, where an
+/// infinity stays one and a NaN stays a NaN, quieted.
+__device__ __forceinline__ uint32_t packBF16x2(float first, float second) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+  uint32_t word;
+  asm("cvt.rn.bf16x2.f32 %0, %1, %2;\n" : "=r"(word) : "f"(second), "f"(first));
+  return word;
+#else
+  const auto half = [](float value) -> uint32_t {
+    const uint32_t bits = __float_as_uint(value);
+    if ((bits & 0x7F800000u) == 0x7F800000u) {
+      return (bits >> 16) | ((bits & 0x007FFFFFu) != 0u ? 0x40u : 0u);
+    }
+    return ((bits + 0x7FFFu + ((bits >> 16) & 1u)) >> 16) & 0xFFFFu;
+  };
+  return half(first) | (half(second) << 16);
+#endif
+}
+
+/// The three BF16 terms 6xBF16 multiplies of two neighboring steps of K,
+/// each a word of two as `packBF16x2` packs them: `hi` the values to nearest
+/// even, `mid` what that left, to nearest even, and `lo` what those two left
+/// -- the remainders carried in F32, so that the three terms of each value
+/// sum to it exactly from 2^-110 in magnitude up to where the first
+/// overflows (`forms.BF16_TRIPLE`, `prepare.split_bf16`).  Three conversions
+/// and four subtractions for two values.
+__device__ __forceinline__ void splitFloatBF16x3(uint32_t &hi, uint32_t &mid,
+                                                 uint32_t &lo, float first,
+                                                 float second) {
+  hi = packBF16x2(first, second);
+  const float r1 = first - __uint_as_float(hi << 16);
+  const float s1 = second - __uint_as_float(hi & 0xFFFF0000u);
+  mid = packBF16x2(r1, s1);
+  lo = packBF16x2(r1 - __uint_as_float(mid << 16),
+                  s1 - __uint_as_float(mid & 0xFFFF0000u));
 }
 
 /// Four 8x8 matrices of 16-bit elements from shared memory, as `ldmatrix

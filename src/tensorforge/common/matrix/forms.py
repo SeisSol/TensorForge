@@ -162,9 +162,11 @@ BF16_TRIPLE = DerivedForm(
 #: `BF16_TRIPLE`'s terms held as sixteen bits (`split_bf16_bits`): two
 #: consecutive K a 32-bit word wherever K runs fastest in a part's run --
 #: the canonical layout of 16-bit elements (`canonical_k_major`), DPAS's B
-#: (`k_pairs`).
+#: (`k_pairs`).  On NVIDIA `splitFloatBF16x3` makes them two values at a
+#: time, a word of each term.
 BF16_PACKED = DerivedForm(
     'bf16 triple, packed', 3, Datatype.BF16, Rounding.EVEN, Rounding.EVEN,
+    device=(('cuda', 'tensorforge::splitFloatBF16x3'),),
     stored=Datatype.BF16, make=_bf16_triple)
 
 
