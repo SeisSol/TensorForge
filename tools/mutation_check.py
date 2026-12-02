@@ -9143,6 +9143,42 @@ GROUPS = {
          sub(ME_GROUP, "    FormChoice((False, 3, 3, 364, True), (Datatype.F32,), TILE_ARCHS, 'tile',\n",
              "    FormChoice((False, 3, 3, 364, False), (Datatype.F32,), TILE_ARCHS, 'tile',\n", 1)),
     ]),
+    # Where a gathered product reads its tables (`Options.ell_tables`): held across the batch loop where a lane's
+    # entries fit its registers, read where used where they do not -- SeisSol's premultiplied neighboringFlux[4] at
+    # order 8, 259 entries a lane, 1344 B of stack held.
+    'elltables': ('tests/test_ell_tables.py -n 4', [
+        ("auto holds every table",
+         sub(MULTILINEAR, "    return budget is None or entries <= budget\n", "    return True\n", 1)),
+        ("auto reads every table where used",
+         sub(MULTILINEAR, "    return budget is None or entries <= budget\n", "    return False\n", 1)),
+        ("a table of exactly the budget read where used",
+         sub(MULTILINEAR, "    return budget is None or entries <= budget\n",
+             "    return budget is None or entries < budget\n", 1)),
+        ("memory taken for registers",
+         sub(MULTILINEAR, "    if asked == 'memory':\n        return False\n",
+             "    if asked == 'memory':\n        return True\n", 1)),
+        ("the budget the whole register file",
+         sub(MULTILINEAR, "    return max(0, int(file) // 4 - int(PTXAS_NEED[0]))\n",
+             "    return max(0, int(file) // 4)\n", 1)),
+        ("a budget off NVIDIA, unmeasured",
+         sub(MULTILINEAR, "    if str(hw.vendor).lower() != 'nvidia':\n        return None\n",
+             "    if str(hw.vendor).lower() != 'nvidia':\n        return 40\n", 1)),
+        ("a lane's entries counted from the columns alone",
+         sub(MULTILINEAR, "        entries = (len(cols) + len(weights)) // block\n",
+             "        entries = len(cols) // block\n", 1)),
+        ("a read movable whatever the plan",
+         sub(MULTILINEAR, "                                  pure=True, movable=plan.held, hint=hint)\n",
+             "                                  pure=True, movable=True, hint=hint)\n", 1)),
+        ("a read pinned whatever the plan",
+         sub(MULTILINEAR, "                                  pure=True, movable=plan.held, hint=hint)\n",
+             "                                  pure=True, movable=False, hint=hint)\n", 1)),
+        ("registers by default",
+         sub(OPTIONS, "declare('ell_tables',\n        default='auto',\n",
+             "declare('ell_tables',\n        default='registers',\n", 1)),
+        ("the option's spelling not checked",
+         sub(OPTIONS, "  if value not in ('auto', 'registers', 'memory'):\n",
+             "  if False:\n", 1)),
+    ]),
 }
 
 
