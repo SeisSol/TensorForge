@@ -327,6 +327,25 @@ def _element_pointer(builder, context, symbol, element, dtype,
                              hint=name, extern=name)
 
 
+def _table_pointer(builder, symbol, table, element, dtype):
+    """Element `element`'s pointer to the input of `symbol` from the trip's
+    table of the group's (`_InputChunks.table`, `TileRows.pointers`
+    `trip`): its word read back as the pointer it is, which
+    `_element_pointer` computes."""
+    bound = _bound(builder, symbol)
+    if not isinstance(getattr(bound, 'type', None), BufferType):
+        raise InternalError(f'{symbol.name}: no pointer bound in the body to '
+                            f'read another element\'s like')
+    word = builder.load(table, element, type_=WORD, hint='p')
+    ctype = dtype.ctype()
+    name = f'{_hint("e", symbol.obj)}_{builder.next_index()}'
+    return builder.decl_expr(f'const {ctype} *const {name}',
+                             f'reinterpret_cast<const {ctype}*>({{0}})',
+                             bound.type, symbol, args=(word,),
+                             kind=Effect.READ, space=MemSpace.GLOBAL,
+                             hint=name, extern=name)
+
+
 def _bound(builder, symbol):
     """The global binding of a symbol in this body, or the symbol, which the
     builder resolves to it."""
@@ -604,8 +623,23 @@ class MultiElementOperators(AbstractInstruction):
         if ring is None:
             raise InternalError('the tile\'s ring of I\'s chunks in a body '
                                 'without an arena for its mbarriers')
+        table = None
+        if tile.pointers == 'trip':
+            # The group's pointers to I, 8 bytes an element, in the arena's
+            # elements (`_produce_chunks`): handed over within the warp that
+            # fills it by the warp's own barriers -- the fill's, and each
+            # round's ahead of its arrival, behind its reads -- where the
+            # placement's, a barrier of the role, would wait on wgmma for
+            # the producer's second warp, which never reaches it.
+            unit = max(1, WORD.base.size() // section.dtype.size())
+            table = builder.alloc(Datatype.I64, (elements,), MemSpace.SHARED,
+                                  arena=GeneralLexicon.TOTAL_SHR_MEM,
+                                  hint=_hint('pi', chunked.tensor),
+                                  place_align=unit if unit > 1 else None,
+                                  lifetime='body', handed=True)
         self.chunks = _InputChunks(chunked, ring, storage, tile.chunk,
-                                   elements, tile_input_rounds(section, step))
+                                   elements, tile_input_rounds(section, step),
+                                   table)
 
     def _ring_windows(self, builder, tid, threads) -> None:
         """The producer's ring's slots' windows of every input, zeroed
@@ -2144,8 +2178,13 @@ class _InputChunks:
     in the order the blocks of K read them, a pass's again (`element_group.
     tile_input_rounds`): round `i` of trip `t` is the ring's `t R + i`."""
 
-    def __init__(self, buffer, ring, storage, rows, elements, order):
+    def __init__(self, buffer, ring, storage, rows, elements, order,
+                 table=None):
         self.buffer, self.ring, self.storage = buffer, ring, storage
+        #: The group's pointers to I a trip, in shared memory, where the
+        #: elected lane's copies take them once a trip (`TileRows.pointers`
+        #: `trip`); or None.
+        self.table = table
         #: Rows of K a chunk; I's columns; a slot's elements.
         self.rows = rows
         self.width = buffer.cols[1] - buffer.cols[0]
@@ -6646,8 +6685,25 @@ class MultiElementSection(AbstractInstruction):
                                   chunks.per_element, mine, issue, elements)
         # Each lane its own element's pointer, loaded once a trip; the
         # elected lane every element's, loaded again each round -- held over
-        # the rounds' waits, the group's pointers spilled (576 B at o8).
+        # the rounds' waits, the group's pointers spilled (576 B at o8) --
+        # or, where the table is (`TileRows.pointers` `trip`), each element's
+        # lane its own into it once a trip, the warp's barrier behind, and
+        # every round reading the group's from it -- the next trip's stores
+        # behind the last round's barrier.
         once = issuers() if issue is None else None
+        if issue is not None and chunks.table is not None:
+            own = _element_pointer(b, self._context, symbol, source,
+                                   section.dtype)
+            word = b.rawexpr('reinterpret_cast<int64_t>({0})', own,
+                             type_=WORD, hint='p', pure=True, movable=True)
+            b.store(chunks.table, word, lane, predicate=mine)
+            b.barrier(Participants.WAVE)
+
+            def issuers():
+                return [(_table_pointer(b, symbol, chunks.table, e,
+                                        section.dtype),
+                         e * chunks.per_element, issue)
+                        for e in range(elements)]
         first = issue if issue is not None else b.op(
             'and', BOOL, first_warp, b.op('eq', BOOL, lane, 0), hint='first')
         cbase = chunks.base(trip)

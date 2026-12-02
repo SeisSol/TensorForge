@@ -455,6 +455,19 @@ def parse_matrix_input_issue(text: str) -> str:
   return value
 
 
+#: What `Options.matrix_input_pointers` takes.
+MATRIX_INPUT_POINTERS = ('round', 'trip')
+
+
+def parse_matrix_input_pointers(text: str) -> str:
+  """`round` or `trip` (`Options.matrix_input_pointers`)."""
+  value = str(text).strip().lower()
+  if value not in MATRIX_INPUT_POINTERS:
+    raise ValueError(f'expected one of {MATRIX_INPUT_POINTERS}, got '
+                     f'{text!r}')
+  return value
+
+
 #: What `Options.matrix_input_ahead` takes.
 MATRIX_INPUT_AHEADS = ('off', 'l2')
 
@@ -3597,6 +3610,22 @@ declare('matrix_input_issue',
             'copies under its predicate, the elements\' pointers loaded by '
             'each lane alike.  On both engines: wgmma\'s producer copies I '
             'the same way.')
+
+declare('matrix_input_pointers',
+        default='round',
+        env='TF_MATRIX_INPUT_POINTERS',
+        parse=parse_matrix_input_pointers,
+        doc='Where the elected lane\'s bulk copies of I\'s chunks take the '
+            'elements\' pointers from (`matrix_input_issue` `elect`, '
+            '`element_group.TileRows.pointers`): `round`, the default, each '
+            'round of chunks loading every element\'s again, every lane '
+            'alike -- its flag, the select of the group\'s first element for '
+            'a masked one, its pointer: two dependent global loads an element '
+            'a round; `trip`, each element\'s lane loading its own once a '
+            'trip, at the trip\'s head, into a table of the group\'s in shared '
+            'memory (8 bytes an element), which every round reads.  Declined '
+            'where each element\'s lane issues its own copies (`lane`), whose '
+            'pointer it holds, and where I is not in chunks.')
 
 declare('matrix_input_ahead',
         default='off',

@@ -8859,6 +8859,36 @@ GROUPS = {
          sub(ME_GROUP, "    if asked not in ('auto', section.tile.issue):\n",
              "    if asked != section.tile.issue:\n", 1)),
     ]),
+    'inputptrs': ('tests/test_input_pointers.py -n 4', [
+        ("every round's pointers derived again",
+         sub(ME_SECTION, "        if issue is not None and chunks.table is not None:\n",
+             "        if False:\n", 1)),
+        ("the table under each element's lane",
+         sub(ME_GROUP, "    if inputs != 'elect' or not chunk:\n        return 'round'\n"
+                       "    return input_pointers_asked(context)\n",
+             "    if not chunk:\n        return 'round'\n"
+             "    return input_pointers_asked(context)\n", 1)),
+        ("the table under I whole",
+         sub(ME_GROUP, "    if inputs != 'elect' or not chunk:\n        return 'round'\n"
+                       "    return input_pointers_asked(context)\n",
+             "    if inputs != 'elect':\n        return 'round'\n"
+             "    return input_pointers_asked(context)\n", 1)),
+        ("the table's bytes not counted",
+         sub(ME_GROUP, "              else int(section.tile.pointers == 'trip'))\n",
+             "              else 0)\n", 1)),
+        ("a masked element's entry its own",
+         sub(ME_SECTION, "            own = _element_pointer(b, self._context, symbol, source,\n"
+                         "                                   section.dtype)\n",
+             "            own = _element_pointer(b, self._context, symbol, element,\n"
+             "                                   section.dtype)\n", 1)),
+        ("a round reading the next element's entry",
+         sub(ME_SECTION, "                return [(_table_pointer(b, symbol, chunks.table, e,\n",
+             "                return [(_table_pointer(b, symbol, chunks.table,\n"
+             "                                        (e + 1) % elements,\n", 1)),
+        ("the table by default",
+         sub(OPTIONS, "declare('matrix_input_pointers',\n        default='round',\n",
+             "declare('matrix_input_pointers',\n        default='trip',\n", 1)),
+    ]),
 }
 
 
