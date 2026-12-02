@@ -87,6 +87,19 @@ def _intersect(a, b):
   return BoundingBox(lower, upper)
 
 
+def _rounds_filled(lo: int, hi: int, threads: int) -> Tuple[int, int]:
+  """The rows `[lo, hi)` of a store shrunk to the whole rounds of `threads`
+  lanes they fill (`StoreRegToShr._clear_rest`): a round the rows start or
+  end inside goes to the clear whole.  Empty where they fill none, and then
+  at a round's start, so that the clear's boxes meet there and no round is
+  split between them either."""
+  start = -(-lo // threads) * threads
+  end = (hi // threads) * threads
+  if start >= end:
+    start = end = (lo // threads) * threads
+  return start, end
+
+
 def _split_axes_of(symbol):
   """`{axis: (block, stride)}` of a register image with a two-level lead
   (`Options.lead_split`), in lane order; None for a one-axis image."""
@@ -290,12 +303,37 @@ class StoreRegToShr(AbstractShrMemWrite):
     data one by the compute's width -- and a cell written twice by two lanes
     has no order between them.  What a later operation reads from here, the
     section's barriers order, as they do for every shared write.
+
+    But whole rounds of the lanes where the store's rows end inside one, under
+    DPC++'s SPMD lowering (`_whole_rounds`): the cells of such a round are
+    then zeroed on every lane first, and the store's lanes write theirs over
+    them.  The complement alone splits the round between two guards that are
+    each other's negation -- `lead >= 1` for the zeros, `lead < 1` for the
+    row -- and IGC 2.40.13 and 2.41.5 merge the two stores into one branch,
+    sink the row's arithmetic into its arm, and give a register the other arm
+    writes to the sub-group broadcasts that arithmetic reads: the elastic
+    order-5 `fsgKernel` under `sycl_dpas` computed 242 of 1024 elements wrong
+    on the Max 1550 (SNG2 569217).  Zeroed first, the round's zeros are one
+    store every lane makes, and nothing pairs with the row's guard.  The same
+    lane writes a cell in both nests here -- a row is lane `row % threads` in
+    each -- so the row's value is what stays.
+
+    Only where the buffer has rows past the store's own on the lane axis: the
+    split comes from those.  Where the store's rows are the buffer's there,
+    the rest lies along the other axes, under the store's own guard, and
+    nothing pairs -- a whole round zeroed first would write the store's cells
+    twice for nothing (`slicing/temp_partial_write`: twelve rows on sixteen
+    lanes, the rest past column 6).
     """
     buf = self._dest.data_view.get_bbox()
     if getattr(self, '_clear_within', None) is not None:
       buf = self._clear_within
     own_lo = [l + o for l, o in zip(src_bbox.lower(), self._dest_offset)]
     own_hi = [u + o for u, o in zip(src_bbox.upper(), self._dest_offset)]
+    if self._whole_rounds(src_bbox) and (buf.lower()[0] < own_lo[0]
+                                         or own_hi[0] < buf.upper()[0]):
+      own_lo[0], own_hi[0] = _rounds_filled(own_lo[0], own_hi[0],
+                                            self._num_threads)
     lo, hi = list(buf.lower()), list(buf.upper())
     boxes = []
     for d in range(buf.rank()):
@@ -316,6 +354,20 @@ class StoreRegToShr(AbstractShrMemWrite):
       loops = [LeadLoop('z0', blo[0], bhi[0], self._num_threads, 1)]
       loops += [Loop(f'z{i}', blo[i], bhi[i], 1) for i in range(1, len(blo))]
       write_loops(self._context, writer, loops, zero)
+
+  def _whole_rounds(self, src_bbox) -> bool:
+    """Whether `_clear_rest` zeroes whole rounds of the lanes, the store's
+    rows in them included: under DPC++'s SPMD lowering (`oneapi`, not the
+    explicit vector), where the two nests give a row the same lane -- the
+    store's rows one a lane (`_lead_width` 1), by its own lead loop rather
+    than split axes, at an offset of whole rounds."""
+    target = self._context.target
+    threads = self._num_threads
+    return (target.backend == 'oneapi' and not target.explicit_simd
+            and bool(threads) and self._lead_width == 1
+            and src_bbox.rank() > 0
+            and _split_axes_of(self._src) is None
+            and self._dest_offset[0] % threads == 0)
 
   def get_dest(self) -> Symbol:
     return self._dest

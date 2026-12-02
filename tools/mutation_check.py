@@ -8932,6 +8932,33 @@ GROUPS = {
          sub(PVC_TABLE, "    return (getattr(target, 'backend', None) == 'oneapi'\n",
              "    return True or (getattr(target, 'backend', None) == 'oneapi'\n", 1)),
     ]),
+
+    # A clearing store into shared memory zeroes whole rounds of the lanes
+    # under DPC++'s SPMD lowering (`StoreRegToShr._whole_rounds`): no round
+    # split between two complementary guards, the other lowerings' text as it
+    # was, only where both nests give a row the same lane, and only where the
+    # buffer has rows past the store's on the lane axis.
+    'wholerounds': ('tests/test_store_clear_rounds.py', [
+        ('the rounds never taken',
+         sub(STORE, '    if self._whole_rounds(src_bbox) and (buf.lower()[0] < own_lo[0]\n',
+             '    if False and (buf.lower()[0] < own_lo[0]\n', 1)),
+        ('the rounds where the lane axis has no rest',
+         sub(STORE, '    if self._whole_rounds(src_bbox) and (buf.lower()[0] < own_lo[0]\n'
+                    '                                         or own_hi[0] < buf.upper()[0]):\n',
+             '    if self._whole_rounds(src_bbox):\n', 1)),
+        ('the rounds on every lowering',
+         sub(STORE, "    return (target.backend == 'oneapi' and not target.explicit_simd\n",
+             "    return (not target.explicit_simd\n", 1)),
+        ('a lead width above one taken',
+         sub(STORE, '            and bool(threads) and self._lead_width == 1\n',
+             '            and bool(threads) and self._lead_width >= 1\n', 1)),
+        ('an offset of part of a round taken',
+         sub(STORE, '            and self._dest_offset[0] % threads == 0)\n', '            and True)\n', 1)),
+        ("the rows' end rounded up",
+         sub(STORE, '  end = (hi // threads) * threads\n', '  end = -(-hi // threads) * threads\n', 1)),
+        ('an empty range inside a round',
+         sub(STORE, '    start = end = (lo // threads) * threads\n', '    start = end = lo\n', 1)),
+    ]),
 }
 
 
