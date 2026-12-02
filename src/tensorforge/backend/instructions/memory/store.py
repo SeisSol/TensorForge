@@ -100,6 +100,21 @@ def _rounds_filled(lo: int, hi: int, threads: int) -> Tuple[int, int]:
   return start, end
 
 
+def _zero_rounds_first(opts) -> bool:
+  """`Options.zero_rounds_first`, `auto` answered by the `ocloc` on PATH: an
+  IGC whose register allocation gives one register to both arms of a lane
+  branch (`load.UNGUARD_REVISIONS`, the window loads' set: 2.41.5 and
+  2.40.13).  2.42 and later, IGC 1.x and no `ocloc` to ask keep the store as
+  it was."""
+  asked = getattr(opts, 'zero_rounds_first', 'auto')
+  if asked != 'auto':
+    return bool(asked)
+  from tensorforge.toolchain import intel_neo_revision
+  from .load import UNGUARD_REVISIONS
+  revision = intel_neo_revision()
+  return revision is not None and revision.split('.')[0] in UNGUARD_REVISIONS
+
+
 def _split_axes_of(symbol):
   """`{axis: (block, stride)}` of a register image with a two-level lead
   (`Options.lead_split`), in lane order; None for a one-axis image."""
@@ -544,15 +559,20 @@ class StoreRegToGlb(AbstractInstruction):
           self._dest.get_fptype())
       found = (element_blocks.active(self._context, self)
                if not hinted else None)
-      if not (found is not None and self.element_surface() is not None
-              and self._block_loops(writer, found, loops, inner, src_bbox)):
+      blocks = found is not None and self.element_surface() is not None
+      # The promised zeros of a round the data starts or ends inside, ahead
+      # of the data and as whole rounds (`_rounds_first`).
+      first = [] if blocks else self._rounds_first(src_bbox, dest_bbox, pad)
+      self._zero_rows(writer, src_bbox, dest_bbox, allow_nontemporal, first)
+      if not (blocks and self._block_loops(writer, found, loops, inner,
+                                           src_bbox)):
         write_loops(self._context, writer, loops, inner)
 
       # The whole tail wrote its padding lanes' zeros already.
       threads = self._num_threads
       filled = (-(-src_bbox.upper()[0] // threads) * threads) if pad else None
       self._fill_lead_remainder(writer, src_bbox, dest_bbox, allow_nontemporal,
-                                upper_from=filled)
+                                upper_from=filled, done=first)
 
   def element_surface(self):
     """The element surface this store writes by 2D blocks where the body
@@ -827,7 +847,8 @@ class StoreRegToGlb(AbstractInstruction):
     return dest_bbox.lower()[0] <= src_bbox.lower()[0] and dest_bbox.upper()[0] >= slot_end
 
   def _fill_lead_remainder(self, writer, src_bbox, dest_bbox,
-                           allow_nontemporal, upper_from=None) -> None:
+                           allow_nontemporal, upper_from=None,
+                           done=()) -> None:
     """Zero what the promise covers beyond the accumulator's lead range.
 
     A tensor padded for alignment --- 20 basis functions stored as 32 --- is
@@ -837,13 +858,22 @@ class StoreRegToGlb(AbstractInstruction):
     further would read past the end.  A separate nest over just the remainder
     can, because it writes a constant and never touches `src`.
 
-    An accumulation never gets here: it does not zero-fill at all.
+    An accumulation never gets here: it does not zero-fill at all.  A gap the
+    ranges `done` cover was zeroed ahead of the data (`_rounds_first`).
     """
     if src_bbox.rank() == 0:
       return
     gaps = [(dest_bbox.lower()[0], src_bbox.lower()[0]),
             (upper_from if upper_from is not None else src_bbox.upper()[0],
              dest_bbox.upper()[0])]
+    self._zero_rows(writer, src_bbox, dest_bbox, allow_nontemporal,
+                    [(lo, hi) for lo, hi in gaps
+                     if not any(a <= lo and hi <= b for a, b in done)])
+
+  def _zero_rows(self, writer, src_bbox, dest_bbox, allow_nontemporal,
+                 gaps) -> None:
+    """Zeros over the lead ranges `gaps`, every other axis over the union of
+    the accumulator's box and the promise's."""
     for lo, hi in gaps:
       if lo >= hi:
         continue
@@ -860,6 +890,57 @@ class StoreRegToGlb(AbstractInstruction):
                          allow_nontemporal)
 
       write_loops(self._context, writer, loops, zero)
+
+  def _rounds_first(self, src_bbox, dest_bbox, pad) -> List[Tuple[int, int]]:
+    """The lead ranges zeroed ahead of the data, as whole rounds of the
+    lanes: under DPC++'s SPMD lowering, where the data starts or ends inside a
+    round of the lanes and the promise has zeros for the rest of that round.
+
+    Zeroed after the data, as `_fill_lead_remainder` does, such a round is
+    split between two guards that are each other's negation -- `lead < 1` for
+    the zeros of row 0, `lead >= 1` for the data from row 1 on (SeisSol's
+    viscoelastic order-5 volumeExt, `Qext` over rows 1..34 of 0..47) -- the
+    shape IGC 2.40.13 and 2.41.5 give one register to across the two arms
+    (`StoreRegToShr._clear_rest`, the shared stores' own).  Zeroed first, the
+    round's zeros are one store every lane makes, and the data rows are
+    written over them on the same lane: a row is lane `row % threads` in both
+    nests with a lead width of one, and the value is what stays.
+
+    Only there: where the data fills its rounds, or the promise has nothing
+    beside it in them, nothing pairs and nothing changes.  Not on the other
+    lowerings, a wider lead, split axes, an accumulation (no zeros to write)
+    or a full tail (`_pad_writable`: its zeros go with the data already).
+
+    And only for the IGCs of that defect (`_zero_rounds_first`).  The
+    volumeExt computed right with the pair under 2.40.13, 2.41.5 and 2.42.6
+    on the Max 1550 (SNG2 569626), so this is a precaution, and it is not
+    free: PIR folds the round's zeros into the first store's data, which then
+    keeps that round of its image live.  Under 2.42.6 the order-5 volumeExt
+    ran 2.5 % slower, the order-6 one 1.5 % with DPAS.  A later change could
+    put the zeros on the last store that writes the round instead, where the
+    image is live anyway.
+    """
+    target = self._context.target
+    threads = self._num_threads
+    if (target.backend != 'oneapi' or getattr(target, 'explicit_simd', False)
+            or not threads or self._lead_width != 1
+            or not getattr(self, '_zero_fill', True) or src_bbox.rank() == 0
+            or _split_axes_of(self._src) is not None):
+      return []
+    lo, hi = src_bbox.lower()[0], src_bbox.upper()[0]
+    dlo, dhi = dest_bbox.lower()[0], dest_bbox.upper()[0]
+    out = []
+    if dlo < lo and lo % threads:
+      out.append((dlo, min(-(-lo // threads) * threads, dhi)))
+    if not pad and hi % threads and dhi > hi:
+      start = max((hi // threads) * threads, dlo)
+      if out and start <= out[-1][1]:
+        out[-1] = (out[-1][0], dhi)
+      else:
+        out.append((start, dhi))
+    if out and not _zero_rounds_first(self._context.get_user_options()):
+      return []
+    return out
 
   def _spread_zero(self, writer, at):
     """The zero a remainder row is written, spread as the row index is.

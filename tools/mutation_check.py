@@ -8997,6 +8997,63 @@ GROUPS = {
         ('the variant line back to variant 1',
          sub(PVC_TABLE, 'CUT_FALLBACKS = False\n', 'CUT_FALLBACKS = True\n', 1)),
     ]),
+
+    # A store into global memory zeroes the rounds its data starts or ends
+    # inside ahead of the data under DPC++'s SPMD lowering
+    # (`StoreRegToGlb._rounds_first`): no round split between two
+    # complementary guards, the zeros never after the data, the other
+    # lowerings' text as it was, one lane a row, zeros only where promised,
+    # and only rounds that have both.
+    'glbrounds': ('tests/test_store_glb_rounds.py', [
+        ('the rounds never taken',
+         sub(STORE, '      first = [] if blocks else self._rounds_first(src_bbox, dest_bbox, pad)\n',
+             '      first = []\n', 1)),
+        ('the zeros after the data',
+         sub(STORE, '      self._zero_rows(writer, src_bbox, dest_bbox, allow_nontemporal, first)\n'
+                    '      if not (blocks and self._block_loops(writer, found, loops, inner,\n'
+                    '                                           src_bbox)):\n'
+                    '        write_loops(self._context, writer, loops, inner)\n',
+             '      if not (blocks and self._block_loops(writer, found, loops, inner,\n'
+             '                                           src_bbox)):\n'
+             '        write_loops(self._context, writer, loops, inner)\n'
+             '      self._zero_rows(writer, src_bbox, dest_bbox, allow_nontemporal, first)\n', 1)),
+        ('the rounds on every lowering',
+         sub(STORE, "    if (target.backend != 'oneapi' or getattr(target, 'explicit_simd', False)\n",
+             "    if (getattr(target, 'explicit_simd', False)\n", 1)),
+        ('a wider lead taken',
+         sub(STORE, '            or not threads or self._lead_width != 1\n'
+                    "            or not getattr(self, '_zero_fill', True) or src_bbox.rank() == 0\n",
+             '            or not threads or self._lead_width < 1\n'
+             "            or not getattr(self, '_zero_fill', True) or src_bbox.rank() == 0\n", 1)),
+        ('zeros over an accumulation',
+         sub(STORE, "            or not getattr(self, '_zero_fill', True) or src_bbox.rank() == 0\n"
+                    '            or _split_axes_of(self._src) is not None):\n      return []\n',
+             '            or src_bbox.rank() == 0\n'
+             '            or _split_axes_of(self._src) is not None):\n      return []\n', 1)),
+        ('a gap before that ends on a round taken',
+         sub(STORE, '    if dlo < lo and lo % threads:\n', '    if dlo < lo:\n', 1)),
+        ('the last round from the data on, not whole',
+         sub(STORE, '      start = max((hi // threads) * threads, dlo)\n', '      start = max(hi, dlo)\n', 1)),
+        # `Options.zero_rounds_first` `auto`: the zeros first under the IGCs
+        # that give one register to both arms of a lane branch, the window
+        # loads' set (`load.UNGUARD_REVISIONS`); the store as it was elsewhere.
+        ('the gate ignored',
+         sub(STORE, '    if out and not _zero_rounds_first(self._context.get_user_options()):\n      return []\n',
+             '', 1)),
+        ('auto taken as on',
+         sub(STORE, "  return revision is not None and revision.split('.')[0] in UNGUARD_REVISIONS\n",
+             '  return True\n', 1)),
+        ('no ocloc taken as an IGC of the defect',
+         sub(STORE, "  return revision is not None and revision.split('.')[0] in UNGUARD_REVISIONS\n",
+             "  return revision is None or revision.split('.')[0] in UNGUARD_REVISIONS\n", 1)),
+        ('a set of its own',
+         sub(STORE, '  from .load import UNGUARD_REVISIONS\n', "  UNGUARD_REVISIONS = ('39758', '39395')\n", 1)),
+        ('an explicit setting overruled',
+         sub(STORE, "  if asked != 'auto':\n    return bool(asked)\n", "  if asked is True:\n    return True\n", 1)),
+        ('2.40.13 left out',
+         sub(STORE, "  return revision is not None and revision.split('.')[0] in UNGUARD_REVISIONS\n",
+             "  return revision is not None and revision.split('.')[0] == '39758'\n", 1)),
+    ]),
 }
 
 

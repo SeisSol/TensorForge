@@ -1196,6 +1196,25 @@ declare('unguard_window_loads',
             'wrong in its DPAS build (SNG2 569382; `load.UNGUARD_REVISIONS`, '
             '`toolchain.intel_neo_revision`).')
 
+declare('zero_rounds_first',
+        default='auto',
+        env='TF_ZERO_ROUNDS_FIRST',
+        parse=parse_bool_or_auto,
+        doc='Under DPC++\'s SPMD lowering, a global store zeroes the rounds of '
+            'the lanes its data starts or ends inside, on every lane and ahead '
+            'of the data (`StoreRegToGlb._rounds_first`).  Otherwise the '
+            'promised zeros come after the data under the negation of its '
+            'guard: two stores split one round between `lead < c` and '
+            '`lead >= c`, a shape whose arms IGC 2.40.13 and 2.41.5 give one '
+            'register in other kernels (SNG2 569217).  A precaution: '
+            'SeisSol\'s viscoelastic volumeExt computed right with the pair '
+            'under 2.40.13, 2.41.5 and 2.42.6 (569626).  Not free: the first '
+            'store then keeps a round of its image live, and under 2.42.6 the '
+            'order-5 volumeExt ran 2.5 % slower, the order-6 one 1.5 % with '
+            'DPAS.  `auto` zeroes first where the `ocloc` on PATH has 2.41.5 '
+            'or 2.40.13 (`load.UNGUARD_REVISIONS`, the window loads\' set); '
+            '2.42 and later, IGC 1.x and no `ocloc` keep the store as it was.')
+
 declare('convert_lane_guards',
         rule=lambda target: target.prefs.convert_lane_guards,
         parse=parse_bool,
