@@ -2712,6 +2712,26 @@ def _star_factor(trip, mixing, product):
     return trip.builder.op('mul', trip.fp, factors[0], factors[1], hint='f')
 
 
+def _star_named(trip) -> bool:
+    """Whether the folded star step's sums are each in a variable of its
+    own (`Options.matrix_star_sums` `named`, `_star_link`)."""
+    return getattr(trip.context.get_user_options(), 'matrix_star_sums',
+                   'inline') == 'named'
+
+
+def _star_link(b, fp, w, x, acc, named: bool):
+    """A link of a folded star step's sum (`_star_block`, `_star_quad`):
+    `w x`, added to the sum so far `acc` where there is one.  The last
+    link `named` is kept in a variable of its own: the select that keeps
+    the sum takes its name, which nvcc compiles as an FSEL -- the sum
+    written into the select, nvcc branches around it, its FMAs one
+    dependent chain."""
+    attrs = (('no_inline', True),) if named else ()
+    if acc is None:
+        return b.op('mul', fp, w, x, hint='y', attrs=attrs)
+    return b.op('fma', fp, w, x, acc, hint='y', attrs=attrs)
+
+
 def _star_block(trip, step, numbers, element, k0, rows, live,
                 chunk=None) -> list:
     """A thread's row of A of every product of `step` over `rows` rows of K
@@ -2720,8 +2740,9 @@ def _star_block(trip, step, numbers, element, k0, rows, live,
     group operand `G` of the thread's element `element` read once for every
     product, 16 bytes of a column at a time where its buffer's pitch and
     the rows allow -- zero past each product's contraction and on a row
-    past the group (`live` false).  By product, `rows` values.  Read from
-    the chunk of I `chunk` names where I streams in chunks
+    past the group (`live` false), each sum in a variable of its own where
+    the options say so (`_star_link`).  By product, `rows` values.  Read
+    from the chunk of I `chunk` names where I streams in chunks
     (`_star_source`), its first row a number."""
     from tensorforge.generators.element_group import star_mixes
     b, section, fp = trip.builder, trip.section, trip.fp
@@ -2734,6 +2755,8 @@ def _star_block(trip, step, numbers, element, k0, rows, live,
     vec = 16 // section.dtype.size()
     vector = ScalarType(section.dtype, vec)
     accs = [[None] * rows for _ in step.products]
+    named = _star_named(trip)
+    last = len(range(*lead.depth)) - 1
     for i, q in enumerate(range(*lead.depth)):
         xs = []
         for r0 in range(0, rows, vec):
@@ -2757,9 +2780,8 @@ def _star_block(trip, step, numbers, element, k0, rows, live,
             for r in range(rows):
                 if xs[r] is None or start + k0 + r >= end[p]:
                     continue
-                accs[p][r] = (b.op('mul', fp, w, xs[r], hint='y')
-                              if accs[p][r] is None else
-                              b.op('fma', fp, w, xs[r], accs[p][r], hint='y'))
+                accs[p][r] = _star_link(b, fp, w, xs[r], accs[p][r],
+                                        named and i == last)
     zero = b.const(0.0, fp)
     out = []
     for p in range(len(step.products)):
@@ -3903,8 +3925,9 @@ def _star_quad(trip, step, numbers, element, first, live,
     folded star step computes of its row of A (`_wgmma_star`) -- the group
     operand's four rows of a column one 16-byte read, from the group's
     first row where they lie past what the star step writes, and zero
-    there -- as `_star_block` does for a block a number gives.  Read from
-    the chunk of I `chunk` names where I streams in chunks
+    there, each sum in a variable of its own where the options say so
+    (`_star_link`) -- as `_star_block` does for a block a number gives.
+    Read from the chunk of I `chunk` names where I streams in chunks
     (`_star_source`): from its first row there."""
     from tensorforge.generators.element_group import star_mixes
     b, section, fp = trip.builder, trip.section, trip.fp
@@ -3924,6 +3947,8 @@ def _star_quad(trip, step, numbers, element, first, live,
     read = b.op('select', INDEX, inside[max(bound)][0], k, top, hint='k')
     vector = ScalarType(section.dtype, 4)
     accs = [[None] * 4 for _ in step.products]
+    named = _star_named(trip)
+    last = len(range(*lead.depth)) - 1
     for i, q in enumerate(range(*lead.depth)):
         at = _index(b, 'add', base, _box_index(
             b, read, q, (top, group.cols[0]), pitch), 'a')
@@ -3932,9 +3957,8 @@ def _star_quad(trip, step, numbers, element, first, live,
         for p in range(len(step.products)):
             w = numbers[p][i]
             for v in range(4):
-                accs[p][v] = (b.op('mul', fp, w, xs[v], hint='y')
-                              if accs[p][v] is None else
-                              b.op('fma', fp, w, xs[v], accs[p][v], hint='y'))
+                accs[p][v] = _star_link(b, fp, w, xs[v], accs[p][v],
+                                        named and i == last)
     zero = b.const(0.0, fp)
     out = []
     for p in range(len(step.products)):

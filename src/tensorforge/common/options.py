@@ -293,6 +293,18 @@ def parse_matrix_star(text: str) -> str:
   return value
 
 
+#: What `Options.matrix_star_sums` takes.
+MATRIX_STAR_SUMS = ('inline', 'named')
+
+
+def parse_matrix_star_sums(text: str) -> str:
+  """`inline` or `named` (`Options.matrix_star_sums`)."""
+  value = str(text).strip().lower()
+  if value not in MATRIX_STAR_SUMS:
+    raise ValueError(f'expected one of {MATRIX_STAR_SUMS}, got {text!r}')
+  return value
+
+
 #: What `Options.matrix_output` takes.
 MATRIX_OUTPUT = ('auto', 'red', 'bulk', 'box')
 
@@ -3296,6 +3308,23 @@ declare('matrix_star',
             'descriptors read -- through a ring of slots, so that A is never '
             'in shared memory as values (`element_group.fuse_refusal` says '
             'where a section cannot, and it takes `halves` there).')
+
+declare('matrix_star_sums',
+        default='inline',
+        env='TF_MATRIX_STAR_SUMS',
+        parse=parse_matrix_star_sums,
+        doc='How the folded star step (`matrix_star` `engine`, the '
+            'high-order tile\'s star bands) writes the sums of a thread\'s '
+            'row of A, each kept by a select -- zero past the products\' '
+            'contraction and on a row past the group.  `inline`, the '
+            'default: the sum written into the select, which nvcc compiles '
+            'as a branch around it, every sum a region of its own and its '
+            'FMAs one dependent chain.  `named`: the sum in a variable of its '
+            'own ahead of the select, which nvcc compiles as an FSEL, the '
+            'sums\' FMAs interleaved -- o8 for sm_100a with `matrix_issue` '
+            '`elect` and `tile_tables` `constant`: the star bands\' block '
+            'loop 357 instructions, 127 registers and no stack against 469, '
+            '128 and 24 bytes.  The same numbers either way.')
 
 declare('matrix_output',
         default='auto',

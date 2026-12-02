@@ -8810,6 +8810,32 @@ GROUPS = {
                      "                                       context) is None\n",
              "    return True\n", 1)),
     ]),
+    'starsums': ('tests/test_star_sums.py -n 6', [
+        ("no sum named",
+         sub(ME_SECTION, "    attrs = (('no_inline', True),) if named else ()\n", "    attrs = ()\n", 1)),
+        ("tcgen05's blocks' sums inline",
+         sub(ME_SECTION, "                accs[p][r] = _star_link(b, fp, w, xs[r], accs[p][r],\n"
+                         "                                        named and i == last)\n",
+             "                accs[p][r] = _star_link(b, fp, w, xs[r], accs[p][r],\n"
+             "                                        False)\n", 1)),
+        ("the quads' sums inline",
+         sub(ME_SECTION, "                accs[p][v] = _star_link(b, fp, w, xs[v], accs[p][v],\n"
+                         "                                        named and i == last)\n",
+             "                accs[p][v] = _star_link(b, fp, w, xs[v], accs[p][v],\n"
+             "                                        False)\n", 1)),
+        ("a quad's first link named, not its last",
+         sub(ME_SECTION, "    accs = [[None] * 4 for _ in step.products]\n    named = _star_named(trip)\n"
+                         "    last = len(range(*lead.depth)) - 1\n",
+             "    accs = [[None] * 4 for _ in step.products]\n    named = _star_named(trip)\n"
+             "    last = 0\n", 1)),
+        ("every sum named",
+         sub(ME_SECTION, "                   'inline') == 'named'\n", "                   'inline') != 'never'\n", 1)),
+        ("named by default",
+         sub(OPTIONS, "declare('matrix_star_sums',\n        default='inline',\n",
+             "declare('matrix_star_sums',\n        default='named',\n", 1)),
+        ("any form parses",
+         sub(OPTIONS, "  if value not in MATRIX_STAR_SUMS:\n", "  if False:\n", 1)),
+    ]),
 }
 
 
