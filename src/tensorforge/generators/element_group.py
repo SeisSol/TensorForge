@@ -5652,6 +5652,19 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'the derivative at o8 in F32 with its stars dense ran slower '
                'in the slot form than per element: 1.25x on GH200 (Vista '
                '1173095), 1.10x on GB200 (Horizon 108215)'),
+    # Its stars sparse, as SeisSol's GPU builds store them: at o8 slower in
+    # the slot form on GH200 too, where at o6 the slot form wins -- and on
+    # GB200 the slot form wins at o8, which keeps it.
+    FormChoice((True, 21, 21, 120, True), (Datatype.F32,), ('sm_90',),
+               'element',
+               'the derivative at o8 in F32 with its stars sparse, as '
+               'SeisSol\'s GPU builds store them, ran slower in the slot form '
+               'than per element on GH200: a SeisSol build\'s ADER step 1.12x '
+               'd\'s time, 61.61 against 55.09 ns a cell -- at o6 0.70x, 9.32 '
+               'against 13.42 (the proxy, Vista 1188011) -- as its dense twin '
+               'ran 1.25x (Vista 1173095); where on GB200 the slot form ran '
+               '0.87x d\'s time, 37.42 against 43.26 ns an element (Horizon '
+               '116133), which keeps it'),
     FormChoice((True, 21, 21, 120, False), (Datatype.F64,), ('sm_100',),
                'element',
                'the derivative at o8 in F64 with its stars dense ran no '
@@ -5720,6 +5733,23 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'time on GH200 and 0.29 on GB200, the slot form 0.73 and 0.53 '
                '(Vista 1173095, Horizon 108215)',
                'slots'),
+    # o10 and o12 with the stars sparse: the tile, the dense twins' plan --
+    # where without a row the slot form's refusal left them the per-element
+    # kernel.
+    FormChoice((False, 3, 3, 220, True), (Datatype.F32,), TILE_ARCHS, 'tile',
+               'the volume at o10 with its stars sparse, as SeisSol\'s GPU '
+               'builds store them: the tile 0.24 of d\'s time on GH200 and '
+               '0.11 on GB200 (Vista 1188269, Horizon 116133), its dense '
+               'twin\'s plan, the stars read sparse; the slot form refuses it, '
+               'kDivM past its literals',
+               'element'),
+    FormChoice((False, 3, 3, 364, True), (Datatype.F32,), TILE_ARCHS, 'tile',
+               'the volume at o12 with its stars sparse, as SeisSol\'s GPU '
+               'builds store them: the tile 0.12 of d\'s time on GH200 and '
+               '0.083 on GB200 (Vista 1188269, Horizon 116133), its dense '
+               'twin\'s plan, the stars read sparse; the slot form refuses it, '
+               'kDivM past its literals',
+               'element'),
     # localFluxAll premultiplied, as SeisSol's GPU builds run it: four faces,
     # a mixing product and an operator product each.
     FormChoice((False, 4, 4, 56, False), (Datatype.F32,), TILE_ARCHS, 'tile',

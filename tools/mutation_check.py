@@ -8938,6 +8938,22 @@ GROUPS = {
          sub(OPTIONS, "declare('matrix_input_stride',\n        default='packed',\n",
              "declare('matrix_input_stride',\n        default='odd',\n", 1)),
     ]),
+    # FORM_CHOICES' sparse twins: the derivative at o8 with its stars sparse per element on GH200, the volume at o10
+    # and o12 with its stars sparse on the tile.
+    'formsparse': ('tests/test_form_choices.py -n 4', [
+        ("the sparse derivative at o8 in the slot form",
+         sub(ME_GROUP, "    FormChoice((True, 21, 21, 120, True), (Datatype.F32,), ('sm_90',),\n               'element',\n",
+             "    FormChoice((True, 21, 21, 120, True), (Datatype.F32,), ('sm_90',),\n               'slots',\n", 1)),
+        ("the sparse derivative's row on every target",
+         sub(ME_GROUP, "    FormChoice((True, 21, 21, 120, True), (Datatype.F32,), ('sm_90',),\n",
+             "    FormChoice((True, 21, 21, 120, True), (Datatype.F32,), None,\n", 1)),
+        ("the sparse volume at o10 in the slot form",
+         sub(ME_GROUP, "    FormChoice((False, 3, 3, 220, True), (Datatype.F32,), TILE_ARCHS, 'tile',\n",
+             "    FormChoice((False, 3, 3, 220, True), (Datatype.F32,), TILE_ARCHS, 'slots',\n", 1)),
+        ("the sparse volume's row at o12 the dense twin's",
+         sub(ME_GROUP, "    FormChoice((False, 3, 3, 364, True), (Datatype.F32,), TILE_ARCHS, 'tile',\n",
+             "    FormChoice((False, 3, 3, 364, False), (Datatype.F32,), TILE_ARCHS, 'tile',\n", 1)),
+    ]),
 }
 
 
