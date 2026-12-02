@@ -75,6 +75,8 @@ SHARDS = Path('src/tensorforge/backend/pir/shards.py')
 LOAD = Path('src/tensorforge/backend/instructions/memory/load.py')
 PASSES = Path('src/tensorforge/backend/pir/passes.py')
 GEN = Path('src/tensorforge/generators/generator.py')
+PVC_TABLE = Path('src/tensorforge/generators/pvc_table.py')
+INTEL_SPMD = Path('src/tensorforge/backend/instructions/compute/primitives/intel_spmd.py')
 KPARAMS = Path('src/tensorforge/generators/kernel_params.py')
 OPTIONS = Path('src/tensorforge/common/options.py')
 PTR = Path('src/tensorforge/backend/instructions/ptr_manip.py')
@@ -8870,6 +8872,65 @@ GROUPS = {
         ('a second attempt not told from a first',
          sub(IGC_LISTING, "           'retry': '_1_' in name}\n",
              "           'retry': False}\n", 1)),
+    ]),
+
+    # The PVC table (`Options.pvc_table`): the key, who gets a row, the IGC
+    # gate DPAS rows and explicit requests go by, the FMA path's columns, the
+    # accuracy class, and the table's own check.
+    'pvctable': ('tests/test_pvc_table.py', [
+        ('a row ignored',
+         sub(PVC_TABLE, '    row = lookup(kernel_key(descrs), context.fp_type)\n',
+             '    row = None\n', 1)),
+        ('the asked options overridden',
+         sub(PVC_TABLE, '    if any(name in asked for name in TABLE_OPTIONS):\n        return context, None\n',
+             '    if False:\n        return context, None\n', 1)),
+        ('autotune given a row',
+         sub(PVC_TABLE, "    if asked.get('autotune', 'off') not in ('off', False, None):\n",
+             "    if False:\n", 1)),
+        ('the environment not counted as asked',
+         sub(PVC_TABLE, '    asked = dict(_from_environment())\n', '    asked = {}\n', 1)),
+        ('a DPAS row taken under IGC 1.x',
+         sub(INTEL_SPMD, '    if resolves is False:\n        return False, (f\'the ocloc on PATH does not resolve \'',
+             '    if False:\n        return False, (f\'the ocloc on PATH does not resolve \'', 1)),
+        ('no ocloc to ask taken as yes',
+         sub(INTEL_SPMD, "    if resolves is None:\n        return False, ('no ocloc to ask",
+             "    if resolves is None:\n        return True, ('no ocloc to ask", 1)),
+        ('IGC 2.41 admitted',
+         sub(INTEL_SPMD, 'GATE_REVISION = 40196\n', 'GATE_REVISION = 39758\n', 1)),
+        ('the gate inverted',
+         sub(INTEL_SPMD, '    if major < GATE_REVISION:\n        return False, (f\'the ocloc on PATH is NEO',
+             '    if major >= GATE_REVISION:\n        return False, (f\'the ocloc on PATH is NEO', 1)),
+        ('an explicit request built under IGC 2.41',
+         sub(INTEL_SPMD, '    if major is not None and major < GATE_REVISION:\n        return (',
+             '    if False:\n        return (', 1)),
+        ('the family index kept in the key',
+         sub(PVC_TABLE, '    return _FAMILY.sub(\'\', name)\n', '    return name\n', 1)),
+        ('the stored box in the key',
+         sub(PVC_TABLE, "        box = reads.get(tensor) if isinstance(reads, dict) else None\n"
+                        "        box = box if box is not None else getattr(view, 'bbox', None)\n",
+             "        box = getattr(view, 'bbox', None)\n", 1)),
+        ('the FMA columns on a DPAS build',
+         sub(PVC_TABLE, "            return {'sycl_dpas': True}, _note(row, 'DPAS', said)\n",
+             "            return {'sycl_dpas': True, **row.fma_options()}, _note(row, 'DPAS', said)\n", 1)),
+        ('the FMA columns dropped where DPAS falls back',
+         sub(PVC_TABLE, '    options = row.fma_options()\n    what = ', '    options = {}\n    what = ', 1)),
+        ('the accuracy class not asked',
+         sub(PVC_TABLE, '        if not terms.admits(asked, level):\n', '        if False:\n', 1)),
+        ('DPAS in double precision allowed',
+         sub(PVC_TABLE, "        if row.form != 'fma' and row.dtype != 'F32':\n", "        if False:\n", 1)),
+        ('a DPAS row without its device check allowed',
+         sub(PVC_TABLE, "        if (row.form == 'dpas' and 'provisional' not in row.evidence\n",
+             "        if (False and 'provisional' not in row.evidence\n", 1)),
+        ('two rows for one key allowed',
+         sub(PVC_TABLE, '        if (row.key, row.dtype) in seen:\n', '        if False:\n', 1)),
+        ('the kernel\'s note left out',
+         sub(GEN, "    if self._pvc_note:\n      writer(f'// pvc table: {self._pvc_note}')\n", '', 1)),
+        ('the generator keeps the caller\'s context',
+         sub(GEN, '    context, self._pvc_note = pvc_table.apply(gemm_list, context)\n',
+             '    self._pvc_note = pvc_table.apply(gemm_list, context)[1]\n', 1)),
+        ('the table on for every target',
+         sub(PVC_TABLE, "    return (getattr(target, 'backend', None) == 'oneapi'\n",
+             "    return True or (getattr(target, 'backend', None) == 'oneapi'\n", 1)),
     ]),
 }
 

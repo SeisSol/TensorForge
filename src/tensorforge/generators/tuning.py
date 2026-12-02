@@ -2169,8 +2169,8 @@ def _dpas_candidates(descrs, first: Build, context: Context,
     after the walk, by IGC's spilling (`lanes_rule`'s `dpas_or`).  None
     where the kernel contracts nothing in single precision, the target is
     not DPC++'s SPMD lowering of a part the path serves, or the `ocloc` on
-    PATH has an IGC that does not resolve the builtin
-    (`intel_spmd.resolved`), which every twin's build would stop at.
+    PATH has an IGC the path refuses (`intel_spmd.igc_refusal`: IGC 1.x, or
+    2.40 and 2.41), which every twin's build would stop at.
 
     The fence changes no instruction, so the count cannot choose it; the
     twin IGC spills less can.  Over the fourteen kernels the path won of the
@@ -2182,7 +2182,6 @@ def _dpas_candidates(descrs, first: Build, context: Context,
     element) -- order-8 `localFluxAll` 72.0 / 106.1."""
     from tensorforge.backend.instructions.compute.primitives import (
         intel_spmd)
-    from tensorforge.toolchain import intel_dpas_tf32
     asked = dict(context.get_asked_options().asked())
     if asked.get('sycl_dpas') != 'auto' or (fixed and 'sycl_dpas' in fixed):
         return []
@@ -2194,7 +2193,7 @@ def _dpas_candidates(descrs, first: Build, context: Context,
     if (Datatype.F32 not in _product_types(descrs, context)
             or not contraction_lengths(_flat(descrs))):
         return []
-    if intel_dpas_tf32(model) is False:
+    if intel_spmd.igc_refusal(model) is not None:
         return []
     twin = origin.set('sycl_dpas', True)
     if 'sycl_dpas_fence' in asked or (fixed and 'sycl_dpas_fence' in fixed):

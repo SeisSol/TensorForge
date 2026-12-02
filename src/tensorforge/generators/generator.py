@@ -28,6 +28,7 @@ from tensorforge.generators.lanes import LaneConfig
 from tensorforge.generators.legalize import legalize
 from tensorforge.generators import stacking
 from tensorforge.generators import element_group
+from tensorforge.generators import pvc_table
 from tensorforge.backend.temporaries import Temporaries
 from tensorforge.backend.symbol import Symbol, SymbolType, passed_by_value
 from tensorforge.backend.instructions.abstract_instruction import AbstractInstruction
@@ -814,6 +815,12 @@ class Generator:
     # operand on other axes, an accumulation, a factor -- is rewritten here,
     # whichever frontend stated it.
     gemm_list = legalize(gemm_list)
+    # The PVC table (`Options.pvc_table`): where a row speaks for this kernel,
+    # it is built with the caller's options and the row's, and its comment
+    # says so (`pvc_table.apply`).  Ahead of everything that reads the
+    # context; a generator built with the derived context asks again and
+    # finds the row's options asked, so it takes no row a second time.
+    context, self._pvc_note = pvc_table.apply(gemm_list, context)
     #: The list before the stack rewrites it: what `Options.autotune` builds
     #: its candidates from, since the stack is one of the knobs it turns.
     self._unstacked: List[OperationDescription] = gemm_list
@@ -5376,6 +5383,8 @@ class Generator:
     # What was asked for, so that a file found on its own says which of several
     # configurations of one workload it is.
     writer(f'// options: {self._context.get_user_options().describe()}')
+    if self._pvc_note:
+      writer(f'// pvc table: {self._pvc_note}')
     for note in self._accuracy_notes():
       writer(f'// accuracy: {note}')
     if self._tuned is not None:
@@ -5727,6 +5736,13 @@ class Generator:
     str_params = ', '.join(self._declare(params, with_defaults=with_defaults,
                                          host=True))
     return f'void launcher_{self._base_kernel_name}({str_params})'
+
+  def get_target_headers(self) -> List[str]:
+    """The target's headers (`Target.headers`) for the context this kernel
+    is built with: the PVC table's where a row chose (`pvc_table.apply`),
+    whose DPAS or lanes form may need a header the caller's context does not
+    name.  A translation unit takes these and `get_helper_headers`."""
+    return self._context.target.headers()
 
   @_of_the_build
   def get_helper_headers(self):

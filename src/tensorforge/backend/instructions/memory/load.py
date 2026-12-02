@@ -1552,7 +1552,9 @@ class GlbToRegLoader(MemoryInstruction, LoadInstruction):
     # 1.069x geomean over SeisSol's elastic kernels with both (job 560278).
     # And only for the IGC that miscompiles it (`Options.unguard_window_loads`):
     # in F32 too the form costs 22 to 29 % of `volume` under 2.41.5 and
-    # 2.42.6 alike, and 2.40.13 and 2.42.6 compute the guarded one right.
+    # 2.42.6 alike, and 2.40.13 and 2.42.6 compute the guarded one right --
+    # this one: 2.40.13 shares a register across a lane branch's arms in
+    # another kernel's DPAS build (SNG2 569217; `intel_spmd.GATE_REVISION`).
     from tensorforge.common.basic_types import Datatype
     if self._context.fp_type is not Datatype.F32:
       return False

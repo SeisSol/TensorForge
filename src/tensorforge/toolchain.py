@@ -723,9 +723,12 @@ def intel_neo_revision(ocloc: Optional[str] = None) -> Optional[str]:
 
     The runtime pins the IGC it ships with, and IGC is what a kernel's
     correctness can depend on: 26.35 pairs with IGC 2.41.5, which miscompiles
-    a lane-guarded register write that 2.40.13 and 2.42.6 get right
-    (`GlbToRegLoader._fresh_window`).  Asked once per `ocloc`, in a directory
-    of its own: `ocloc query` writes its answer into a file there too.
+    a lane-guarded register write that 2.42.6 gets right
+    (`GlbToRegLoader._fresh_window`).  2.40.13 (NEO 39395.13) gets that write
+    right, but shares a register across the arms of a lane branch in another
+    kernel as 2.41.5 does (SNG2 569217): DPAS needs 2.42 or later
+    (`intel_spmd.GATE_REVISION`).  Asked once per `ocloc`, in a directory of
+    its own: `ocloc query` writes its answer into a file there too.
     """
     import subprocess
     import tempfile

@@ -703,7 +703,7 @@ def test_the_probe_reads_the_binary_not_the_word(tmp_path):
 
 def test_an_igc_without_the_builtin_is_named_at_generation(monkeypatch):
     monkeypatch.setattr(toolchain, 'intel_dpas_tf32', lambda *a, **k: False)
-    with pytest.raises(GenerationError, match='IGC 2.x'):
+    with pytest.raises(GenerationError, match='IGC 1.x'):
         _generate(_case('local_flux'), _ctx(lanes_per_mult=16,
                                             sycl_dpas=True))
 
