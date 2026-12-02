@@ -78,6 +78,7 @@ GEN = Path('src/tensorforge/generators/generator.py')
 KPARAMS = Path('src/tensorforge/generators/kernel_params.py')
 OPTIONS = Path('src/tensorforge/common/options.py')
 PTR = Path('src/tensorforge/backend/instructions/ptr_manip.py')
+EXPORT = Path('tools/seissol_export.py')
 ASYNCMEM = Path('src/tensorforge/backend/pir/asyncmem.py')
 MLB = Path('src/tensorforge/backend/instructions/builders/multilinear_builder.py')
 OPB = Path('src/tensorforge/backend/instructions/builders/operation_builder.py')
@@ -9142,6 +9143,34 @@ GROUPS = {
         ("the sparse volume's row at o12 the dense twin's",
          sub(ME_GROUP, "    FormChoice((False, 3, 3, 364, True), (Datatype.F32,), TILE_ARCHS, 'tile',\n",
              "    FormChoice((False, 3, 3, 364, False), (Datatype.F32,), TILE_ARCHS, 'tile',\n", 1)),
+    ]),
+    # tools/seissol_export.py: the first captures' defaults, byte for byte,
+    # and a build's own settings passed and recorded.
+    'export': ('tests/test_seissol_export.py', [
+        ('another host by default',
+         sub(EXPORT, "host = option('--host', 'hsw')\n", "host = option('--host', 'skx')\n", 1)),
+        ('another rule by default',
+         sub(EXPORT, "dr_quad = option('--dr-quad', 'stroud', ", "dr_quad = option('--dr-quad', 'dunavant', ", 1)),
+        ('the premultiplication flags swapped',
+         sub(EXPORT, "sys.argv.append('--enable_premultiply_flux' if premultiply == 'on' "
+                     "else '--disable_premultiply_flux')\n",
+             "sys.argv.append('--disable_premultiply_flux' if premultiply == 'on' "
+             "else '--enable_premultiply_flux')\n", 1)),
+        ('the premultiplication recorded the other way',
+         sub(EXPORT, "    config['premultiply_flux'] = premultiply == 'on'\n",
+             "    config['premultiply_flux'] = premultiply == 'off'\n", 1)),
+        ('the gemm tools recorded where nobody gave them',
+         sub(EXPORT, "if gemm_tools is not None:\n    config['gemm_tools'] = gemm_tools\n",
+             "config['gemm_tools'] = gemm_tools\n", 1)),
+        ('the pretty format without its newline',
+         sub(EXPORT, "json.dumps(blob, indent=2) + '\\n' if pretty", "json.dumps(blob, indent=2) if pretty", 1)),
+        ("the first captures' source changed",
+         sub(EXPORT, "'seissol/yateto 50200d3, interface 7; recorded by tools/seissol_export.py')",
+             "'seissol/yateto 50200d3; recorded by tools/seissol_export.py')", 1)),
+        ('the yateto beside the codegen not imported',
+         sub(EXPORT, "    sys.path.insert(0, os.path.abspath(yateto_dir))\n", "    pass\n", 1)),
+        ('a value out of its choices taken',
+         sub(EXPORT, "    if choices is not None and value not in choices:\n", "    if False:\n", 1)),
     ]),
 }
 

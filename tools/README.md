@@ -136,7 +136,7 @@ staging them in shared memory buys.
 
 | tool | question |
 |---|---|
-| `seissol_export.py` | what does SeisSol's code generator hand a GPU exporter for one configuration? |
+| `seissol_export.py` | what does SeisSol's code generator hand a GPU exporter for one configuration, with a build's own settings (`--arch`, `--host`, `--dr-quad`, `--gemm-tools`, `--premultiply-flux`, ...)? |
 | `seissol_store.py` | packs those exports into the content-addressed store under `tests/fixtures/seissol` |
 
 ## Reference data

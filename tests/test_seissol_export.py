@@ -1,0 +1,197 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""tools/seissol_export.py: what it asks SeisSol's generate.py, and what it records.
+
+Against a stand-in for SeisSol's codegen -- a generate.py that keeps the
+arguments it is given, says which memory layout it read and hands the device
+exporter one kernel, and the three names of yateto the recorder patches -- so
+that no SeisSol is needed.  The defaults have to ask what the first captures
+(tools/bench/data) were recorded with, and record it as they did, byte for
+byte: those captures stay reproducible beside the ones of a build's own
+settings.  With SEISSOL_CODEGEN at seissol21's codegen, one of the first
+captures is re-exported as well, and has to be the committed file.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+EXPORT = ROOT / 'tools' / 'seissol_export.py'
+
+#: What the first captures asked generate.py, after the output directory.
+FIRST = ['--host_arch', 'hsw', '--device_backend', 'cuda', '--device_arch', 'sm_86', '--device_vendor', 'nvidia',
+         '--numMechanisms', '0', '--memLayout', 'auto', '--multipleSimulations', '1', '--PlasticityMethod', 'nb',
+         '--gemm_tools', 'none', '--device_codegen', 'tensorforge', '--drQuadRule', 'stroud']
+
+GENERATE = '''
+import json, os, sys
+import tensorforge
+from yateto.codegen import visitor
+
+
+def main():
+    with open(os.environ['STUB_ARGV'], 'w') as f:
+        json.dump(sys.argv[1:], f)
+    print('Using memory layout stub.xml')
+    exporter = tensorforge.get_routine_generator(None)(None)
+    exporter.add_kernel({'version': 7, 'name': 'one'})
+    visitor.OptimizedKernelGenerator().generate(None, None, 'kernelA', [])
+'''
+
+FACTORY = '''
+class ExportGenerator:
+    def __init__(self, arch, attrs=None):
+        self.arch, self.attrs = arch, attrs
+
+
+class ExportFactory:
+    def _handleTensor(self, tensor, *args, **kwargs):
+        return tensor
+'''
+
+VISITOR = '''
+class OptimizedKernelGenerator:
+    def generate(self, cpp, header, name, kernelOutlines, *args, **kwargs):
+        return None
+'''
+
+
+def _yateto(where: Path) -> Path:
+    for rel, text in (('yateto/__init__.py', ''), ('yateto/codegen/__init__.py', ''),
+                      ('yateto/codegen/factory.py', FACTORY), ('yateto/codegen/visitor.py', VISITOR)):
+        (where / rel).parent.mkdir(parents=True, exist_ok=True)
+        (where / rel).write_text(text)
+    return where
+
+
+@pytest.fixture
+def codegen(tmp_path):
+    """A codegen directory with yateto inside it, as seissol21's links its own."""
+    root = tmp_path / 'codegen'
+    root.mkdir()
+    (root / 'generate.py').write_text(GENERATE)
+    _yateto(root)
+    return root
+
+
+def _export(codegen, tmp_path, *extra, check=True):
+    out = tmp_path / 'out.json'
+    argv_file = tmp_path / 'argv.json'
+    env = dict(os.environ, SEISSOL_CODEGEN=str(codegen), STUB_ARGV=str(argv_file), PYTHONDONTWRITEBYTECODE='1')
+    run = subprocess.run([sys.executable, '-B', str(EXPORT), 'elastic', 'linearck', '4', 's', str(out),
+                          *extra], capture_output=True, text=True, env=env, cwd=tmp_path)
+    if check:
+        assert run.returncode == 0, run.stderr
+    if run.returncode:
+        return run, None, None
+    argv = json.loads(argv_file.read_text())
+    return run, argv, out.read_text()
+
+
+def _after_output(argv):
+    """The arguments past `--outputDir DIR`, the one that changes from run to run."""
+    return argv[argv.index('--outputDir') + 2:]
+
+
+def test_the_defaults_ask_what_the_first_captures_asked(codegen, tmp_path):
+    run, argv, text = _export(codegen, tmp_path)
+    assert argv[:argv.index('--outputDir')] == ['--equations', 'elastic', '--solver', 'linearck', '--order', '4',
+                                                '--precision', 's', '--matricesDir', str(codegen / 'matrices')]
+    assert _after_output(argv) == FIRST
+    assert 'memory layout stub.xml' in run.stdout
+
+
+def test_the_defaults_record_what_the_first_captures_recorded(codegen, tmp_path):
+    """The compact JSON, the first captures' source, and the config's keys
+    in their order -- none of the new ones."""
+    _, _, text = _export(codegen, tmp_path)
+    blob = json.loads(text)
+    assert text == json.dumps(blob, separators=(',', ':'))
+    assert blob['source'] == ('SeisSol codegen (seissol21, master plus the damage and viscoacoustic systems) '
+                              'through seissol/yateto 50200d3, interface 7; recorded by tools/seissol_export.py')
+    assert list(blob['config']) == ['equation', 'solver', 'order', 'precision', 'mechanisms', 'device', 'host',
+                                    'plasticity', 'dr_quad', 'mem_layout', 'multiple_simulations', 'workarounds']
+    assert blob['config'] == dict(equation='elastic', solver='linearck', order=4, precision='s', mechanisms=0,
+                                  device='cuda/sm_86', host='hsw', plasticity='nb', dr_quad='stroud',
+                                  mem_layout='auto', multiple_simulations=1, workarounds=[])
+    assert blob['descriptions'] == {'kernelA': {'version': 7, 'name': 'one'}}
+
+
+@pytest.mark.parametrize('premultiply, flag', [('on', '--enable_premultiply_flux'),
+                                               ('off', '--disable_premultiply_flux')])
+def test_a_builds_settings_reach_generate_py(codegen, tmp_path, premultiply, flag):
+    """seissol63's PVC build, as its CMake passes it (codegen/CMakeLists.txt, GENERATE_ARGS)."""
+    _, argv, text = _export(codegen, tmp_path, '--arch', 'intel:oneapi:pvc', '--host', 'skx', '--plasticity', 'sq',
+                            '--dr-quad', 'dunavant', '--mem-layout', 'tensorforge.xml',
+                            '--gemm-tools', 'Eigen,TensorForge', '--premultiply-flux', premultiply,
+                            '--mechanisms', '3', '--simcount', '2')
+    rest = _after_output(argv)
+    assert rest[-1] == flag and argv.count(flag) == 1
+    asked = dict(zip(rest[:-1:2], rest[1:-1:2]))
+    assert asked == {'--host_arch': 'skx', '--device_backend': 'oneapi', '--device_arch': 'pvc',
+                     '--device_vendor': 'intel', '--numMechanisms': '3', '--memLayout': 'tensorforge.xml',
+                     '--multipleSimulations': '2', '--PlasticityMethod': 'sq', '--gemm_tools': 'Eigen,TensorForge',
+                     '--device_codegen': 'tensorforge', '--drQuadRule': 'dunavant'}
+    config = json.loads(text)['config']
+    assert config == dict(equation='elastic', solver='linearck', order=4, precision='s', mechanisms=3,
+                          device='oneapi/pvc', host='skx', plasticity='sq', dr_quad='dunavant',
+                          mem_layout='tensorforge.xml', gemm_tools='Eigen,TensorForge',
+                          premultiply_flux=premultiply == 'on', multiple_simulations=2, workarounds=[])
+
+
+def test_without_the_flag_generate_py_decides_the_premultiplication(codegen, tmp_path):
+    _, argv, text = _export(codegen, tmp_path, '--gemm-tools', 'Eigen,TensorForge')
+    assert not any('premultiply' in a for a in argv)
+    config = json.loads(text)['config']
+    assert 'premultiply_flux' not in config and config['gemm_tools'] == 'Eigen,TensorForge'
+
+
+def test_pretty_is_the_format_of_the_captures(codegen, tmp_path):
+    _, _, text = _export(codegen, tmp_path, '--pretty', '--source', 'seissol63 e791276e, yateto d490d62')
+    blob = json.loads(text)
+    assert text == json.dumps(blob, indent=2) + '\n'
+    assert blob['source'] == 'seissol63 e791276e, yateto d490d62'
+
+
+@pytest.mark.parametrize('extra', [('--dr-quad', 'gauss'), ('--premultiply-flux', 'yes')])
+def test_a_value_out_of_its_choices_is_refused(codegen, tmp_path, extra):
+    run, _, _ = _export(codegen, tmp_path, *extra, check=False)
+    assert run.returncode != 0 and extra[0] in run.stderr
+
+
+def test_a_yateto_beside_the_codegen(tmp_path):
+    """seissol63's codegen links no yateto of its own: its build puts
+    submodules/yateto on the path, and so does --yateto."""
+    root = tmp_path / 'codegen'
+    root.mkdir()
+    (root / 'generate.py').write_text(GENERATE)
+    yateto = _yateto(tmp_path / 'submodules' / 'yateto')
+    run, _, _ = _export(root, tmp_path, check=False)
+    assert run.returncode != 0 and 'yateto' in run.stderr
+    _, argv, text = _export(root, tmp_path, '--yateto', str(yateto))
+    assert _after_output(argv) == FIRST
+    assert json.loads(text)['descriptions'] == {'kernelA': {'version': 7, 'name': 'one'}}
+
+
+SEISSOL21 = Path(os.environ.get('SEISSOL_CODEGEN', ROOT.parent / 'seissol21' / 'codegen'))
+
+
+@pytest.mark.skipif(not (SEISSOL21 / 'generate.py').exists(), reason='no SeisSol codegen (SEISSOL_CODEGEN)')
+def test_a_first_capture_re_exports_byte_for_byte(tmp_path):
+    """elastic order 3, single precision: the committed capture is the
+    export with --pretty."""
+    out = tmp_path / 'elastic-3-s-s1.json'
+    env = dict(os.environ, SEISSOL_CODEGEN=str(SEISSOL21), PYTHONDONTWRITEBYTECODE='1')
+    run = subprocess.run([sys.executable, '-B', str(EXPORT), 'elastic', 'linearck', '3', 's', str(out),
+                          '--mechanisms', '0', '--simcount', '1', '--pretty'],
+                         capture_output=True, text=True, env=env, cwd=tmp_path, timeout=1800)
+    assert run.returncode == 0, run.stderr
+    assert out.read_bytes() == (ROOT / 'tools' / 'bench' / 'data' / 'elastic-3-s-s1.json').read_bytes()

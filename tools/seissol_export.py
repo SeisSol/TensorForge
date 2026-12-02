@@ -2,27 +2,69 @@
 #
 # SPDX-License-Identifier: MIT
 """Record what SeisSol's code generator hands a GPU exporter (yateto interface 7), for one configuration.
-  seissol_export.py EQUATION SOLVER ORDER PRECISION OUT.json [--mechanisms N] [--rule]
+  seissol_export.py EQUATION SOLVER ORDER PRECISION OUT.json [--mechanisms N] [--simcount N]
+      [--arch VENDOR:BACKEND:ARCH] [--host ARCH] [--plasticity METHOD] [--dr-quad RULE] [--mem-layout LAYOUT]
+      [--gemm-tools LIST] [--premultiply-flux on|off] [--yateto DIR] [--source TEXT] [--pretty] [--rule]
 Runs seissol21/codegen/generate.py (its yateto: codegen/yateto -> submodules/yateto) with TensorForge as
 the device code generator, and swaps TensorForge's routine generator for one that records every kernel
 description and generates nothing.  Kernels are named as yateto names them (`namespace::kernel`,
-`family[group]` for a family member).  The CPU half is generated as SeisSol would (gemm tools: none).
-The recorder states of itself what TensorForge's does (`DEVICE_LAYOUTS`, `device_layout_rule`), so that a
-yateto which asks gets the layouts TensorForge's kernels read, not the host's.  --rule builds under the
-device layout rule TensorForge states (generate.py's --device_layout_rule; a SeisSol that has it)."""
-import contextlib, io, json, os, pathlib, sys, tempfile, time
+`family[group]` for a family member).  The CPU half is generated with the gemm tools asked (none unless
+--gemm-tools says otherwise).  The recorder states of itself what TensorForge's does (`DEVICE_LAYOUTS`,
+`device_layout_rule`), so that a yateto which asks gets the layouts TensorForge's kernels read, not the
+host's.  --rule builds under the device layout rule TensorForge states (generate.py's --device_layout_rule;
+a SeisSol that has it).
+
+What generate.py is asked defaults to the first captures' (tools/bench/data): device cuda/sm_86, host hsw,
+plasticity nb, the stroud rule on the dynamic rupture faces, memory layout auto, gemm tools none, and the
+flux premultiplication as generate.py decides it, so that those re-export byte-identically.  A SeisSol
+build's own settings go in by the parameters, as its CMake passes them (codegen/CMakeLists.txt,
+GENERATE_ARGS): --arch (DEVICE_VENDOR, DEVICE_BACKEND, DEVICE_ARCH), --host (HOST_ARCH), --plasticity
+(PLASTICITY_METHOD), --dr-quad (DR_QUAD_RULE), --mem-layout (MEMORY_LAYOUT), --gemm-tools (GEMM_TOOLS_LIST,
+the device code generator's tool included: it picks the memory layout auto finds) and --premultiply-flux
+(PREMULTIPLY_FLUX: --enable_premultiply_flux or --disable_premultiply_flux).  The config records every one
+of them; gemm_tools and premultiply_flux, which the first captures did not carry, only where they are given.
+SEISSOL_CODEGEN names the codegen directory; --yateto a yateto to import ahead of it, for a SeisSol whose
+codegen does not link its own (seissol63: submodules/yateto).  --source replaces the first captures'
+description of where a recording comes from.  --pretty writes the format of tools/bench/data (indent 2 and
+a newline); without it, the compact JSON the first captures were recorded as."""
+import contextlib, io, json, os, pathlib, re, sys, tempfile, time
 
 CODEGEN = pathlib.Path(os.environ.get("SEISSOL_CODEGEN", pathlib.Path(__file__).resolve().parents[2] / "seissol21" / "codegen"))
 TF = pathlib.Path(__file__).resolve().parents[1] / "src"
+#: Where the first captures came from, which they say.
+SOURCE = ('SeisSol codegen (seissol21, master plus the damage and viscoacoustic systems) through '
+          'seissol/yateto 50200d3, interface 7; recorded by tools/seissol_export.py')
+
+
+def option(name, default=None, choices=None):
+    """The value after NAME on the command line, or DEFAULT."""
+    if name not in sys.argv:
+        return default
+    value = sys.argv[sys.argv.index(name) + 1]
+    if choices is not None and value not in choices:
+        sys.exit(f'{name}: {value!r} is not one of {", ".join(choices)}')
+    return value
+
 
 equation, solver, order, precision, out = sys.argv[1:6]
 out = os.path.abspath(out)          # the generator runs from the codegen directory
-mechanisms = int(sys.argv[sys.argv.index('--mechanisms') + 1]) if '--mechanisms' in sys.argv else 0
-arch = sys.argv[sys.argv.index('--arch') + 1].split(':') if '--arch' in sys.argv else 'nvidia:cuda:sm_86'.split(':')
-simcount = int(sys.argv[sys.argv.index('--simcount') + 1]) if '--simcount' in sys.argv else 1
+mechanisms = int(option('--mechanisms', 0))
+arch = option('--arch', 'nvidia:cuda:sm_86').split(':')
+simcount = int(option('--simcount', 1))
+host = option('--host', 'hsw')
+plasticity = option('--plasticity', 'nb')
+dr_quad = option('--dr-quad', 'stroud', ('stroud', 'dunavant'))
+mem_layout = option('--mem-layout', 'auto')
+gemm_tools = option('--gemm-tools')                                  # None: 'none', and not recorded
+premultiply = option('--premultiply-flux', None, ('on', 'off'))     # None: generate.py's own, not recorded
+yateto_dir = option('--yateto')
+source = option('--source', SOURCE)
+pretty = '--pretty' in sys.argv
 rule = '--rule' in sys.argv
 
 sys.path.insert(0, str(TF))
+if yateto_dir is not None:
+    sys.path.insert(0, os.path.abspath(yateto_dir))
 sys.path.insert(0, str(CODEGEN))
 os.chdir(CODEGEN)
 
@@ -117,24 +159,33 @@ start = time.monotonic()
 with tempfile.TemporaryDirectory() as tmp:
     sys.argv = ['generate.py', '--equations', equation, '--solver', solver, '--order', order,
                 '--precision', precision, '--matricesDir', str(CODEGEN / 'matrices'), '--outputDir', tmp,
-                '--host_arch', 'hsw', '--device_backend', arch[1], '--device_arch', arch[2],
-                '--device_vendor', arch[0], '--numMechanisms', str(mechanisms), '--memLayout', 'auto',
-                '--multipleSimulations', str(simcount), '--PlasticityMethod', 'nb', '--gemm_tools', 'none',
-                '--device_codegen', 'tensorforge', '--drQuadRule', 'stroud'] + (
-                    ['--device_layout_rule'] if rule else [])
+                '--host_arch', host, '--device_backend', arch[1], '--device_arch', arch[2],
+                '--device_vendor', arch[0], '--numMechanisms', str(mechanisms), '--memLayout', mem_layout,
+                '--multipleSimulations', str(simcount), '--PlasticityMethod', plasticity,
+                '--gemm_tools', gemm_tools or 'none', '--device_codegen', 'tensorforge',
+                '--drQuadRule', dr_quad] + (['--device_layout_rule'] if rule else [])
+    if premultiply is not None:
+        sys.argv.append('--enable_premultiply_flux' if premultiply == 'on' else '--disable_premultiply_flux')
     log = io.StringIO()
     with contextlib.redirect_stdout(log):
         generate.main()
 name_pending('<unnamed>')
+# The memory layout generate.py read, where it says ("Using memory layout tensorforge.xml" for auto).
+layouts = re.findall(r'Using memory layout (\S+)', log.getvalue())
 
 config = dict(equation=equation, solver=solver, order=int(order), precision=precision,
-              mechanisms=mechanisms, device=f'{arch[1]}/{arch[2]}', host='hsw', plasticity='nb', dr_quad='stroud',
-              mem_layout='auto', multiple_simulations=simcount, workarounds=sorted(workarounds), **stated)
-pathlib.Path(out).write_text(json.dumps({
-    'source': ('SeisSol codegen (seissol21, master plus the damage and viscoacoustic systems) through '
-               'seissol/yateto 50200d3, interface 7; recorded by tools/seissol_export.py'
-               + ('; the device layout rule on' if rule else '')),
-    'config': config,
-    'descriptions': recorded}, separators=(',', ':')))
+              mechanisms=mechanisms, device=f'{arch[1]}/{arch[2]}', host=host, plasticity=plasticity,
+              dr_quad=dr_quad, mem_layout=mem_layout)
+if gemm_tools is not None:
+    config['gemm_tools'] = gemm_tools
+if premultiply is not None:
+    config['premultiply_flux'] = premultiply == 'on'
+config.update(multiple_simulations=simcount, workarounds=sorted(workarounds), **stated)
+blob = {'source': source + ('; the device layout rule on' if rule else ''),
+        'config': config,
+        'descriptions': recorded}
+pathlib.Path(out).write_text(json.dumps(blob, indent=2) + '\n' if pretty
+                             else json.dumps(blob, separators=(',', ':')))
 print(f'{equation} {solver} O{order} {precision}: {len(recorded)} kernels, '
-      f'{time.monotonic() - start:.0f} s, {pathlib.Path(out).stat().st_size // 1024} kB')
+      f'{time.monotonic() - start:.0f} s, {pathlib.Path(out).stat().st_size // 1024} kB'
+      + (f', memory layout {", ".join(sorted(set(layouts)))}' if layouts else ''))
