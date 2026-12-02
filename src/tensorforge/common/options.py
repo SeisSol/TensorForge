@@ -3625,8 +3625,10 @@ declare('matrix_input_issue',
             'an element\'s lanes each a share of its columns\' rows, its '
             'pointer loaded once a trip, each lane waiting for its own copies '
             'before the warp meets and its first lane hands the chunk over -- '
-            'where I is whole, each element\'s lane\'s bulk copies.  On both '
-            'engines: wgmma\'s producer copies I the same way.')
+            'where I is whole, the engine\'s own issue, as `auto`\'s: the '
+            'elected lane on tcgen05 (each element\'s lane\'s copies ran 1.34x '
+            'its time at o6, J7, Horizon 115998), each element\'s lane on '
+            'wgmma.  On both engines: wgmma\'s producer copies I the same way.')
 
 declare('matrix_input_stride',
         default='packed',

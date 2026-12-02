@@ -2383,13 +2383,17 @@ def tile_input_issue(engine: str, context, chunk: Optional[int] = None
     (J5: o8 5.97 ns an element against each element's lane's 6.53), each
     element's lane on wgmma, which no GH200 has measured.  Every lane's
     16-byte copies (`lanes`) where I streams in chunks (`chunk` rows of K
-    a chunk); each element's lane's bulk copies where I is whole (`chunk`
-    0)."""
+    a chunk); where I is whole (`chunk` 0) the engine's own issue, as
+    `auto`'s."""
     asked = input_issue_asked(context)
+    if asked == 'lanes' and chunk == 0:
+        # `lanes` declined where I is whole: the engine's own issue, as
+        # `auto` takes it -- on tcgen05 the elected lane, where each
+        # element's lane's copies ran 1.34x its time at o6 (J7, Horizon
+        # 115998: 3.08 against 2.30 ns an element).
+        asked = 'auto'
     if asked == 'auto':
         return 'elect' if engine == 'tcgen05' else 'lane'
-    if asked == 'lanes' and chunk == 0:
-        return 'lane'
     return asked
 
 
@@ -3312,8 +3316,10 @@ def _pointers_notes(section: GroupSection, context) -> List[str]:
                          'chunk, its pointer in hand'}[tile.inputs])
         out.append(f'matrix_input_pointers={asked} declined: {why}')
     if input_issue_asked(context) == 'lanes' and tile.inputs != 'lanes':
-        out.append('matrix_input_issue=lanes declined: I is whole, each '
-                   'element\'s lane\'s bulk copies')
+        whose = ('every element\'s bulk copies by the lane elect.sync picks'
+                 if tile.inputs == 'elect' else
+                 'each element\'s lane\'s bulk copies')
+        out.append(f'matrix_input_issue=lanes declined: I is whole, {whose}')
     if input_stride_asked(context) != tile.stride:
         out.append(f'matrix_input_stride={input_stride_asked(context)} '
                    f'declined: I is whole')

@@ -13,8 +13,9 @@ registers.  Each lane waits for its own copies, the warp meets, and its
 first lane hands the chunk over on the slot's full side, no bytes announced.
 
 What is checked here: the option; the plan -- `lanes` on both engines where
-I streams in chunks, each element's lane's bulk copies where I is whole,
-with the kernel's word on why, and no table of pointers beside it; the
+I streams in chunks, the engine's own issue where I is whole (the elected
+lane on tcgen05, each element's lane on wgmma), with the kernel's word on
+why, and no table of pointers beside it; the
 kernel's text; the host oracle over three trips, the last one's elements
 masked past the batch, and over two passes, against NumPy and without a
 race, bit for bit what the elected lane's copies give on tcgen05 and each
@@ -52,17 +53,23 @@ def test_the_option_takes_lanes():
 @pytest.mark.parametrize('arch,options,taken,notes', [
     ('sm_100a', {}, 'lanes', []),
     ('sm_90a', {'matrix_input_chunks': 32}, 'lanes', []),
-    ('sm_100a', {'matrix_input_chunks': 'whole'}, 'lane',
+    ('sm_100a', {'matrix_input_chunks': 'whole'}, 'elect',
+     ['matrix_input_issue=lanes declined: I is whole, every element\'s '
+      'bulk copies by the lane elect.sync picks']),
+    ('sm_90a', {}, 'lane',
      ['matrix_input_issue=lanes declined: I is whole, each element\'s '
       'lane\'s bulk copies']),
     ('sm_100a', {'matrix_input_pointers': 'trip'}, 'lanes',
      ['matrix_input_pointers=trip declined: every lane copies a share of '
       'its own element\'s chunk, its pointer in hand'])],
-    ids=['tcgen05', 'wgmma', 'whole', 'pointers'])
+    ids=['tcgen05', 'wgmma', 'tcgen05-whole', 'wgmma-whole', 'pointers'])
 def test_lanes_where_i_streams_in_chunks(arch, options, taken, notes):
     """`lanes` where I streams in chunks, on both engines; where I is
-    whole, each element's lane's bulk copies, and no table of pointers
-    under it -- the kernel saying why; auto's issue as it was."""
+    whole, the engine's own issue as `auto` takes it -- the elected lane on
+    tcgen05, where each element's lane's copies ran 1.34x its time at o6
+    (J7, Horizon 115998), each element's lane on wgmma (auto's I whole at
+    o8) -- and no table of pointers under it, the kernel saying why; auto's
+    issue as it was."""
     asked = {**options, 'matrix_input_issue': 'lanes'}
     group = hot._group(8, arch, **asked)
     assert group.section.tile.inputs == taken
@@ -72,6 +79,22 @@ def test_lanes_where_i_streams_in_chunks(arch, options, taken, notes):
     assert [n for n in said if n.startswith('matrix_input_')] == notes
     assert hot._group(8, arch, **options).section.tile.inputs == (
         'elect' if arch == 'sm_100a' else 'lane')
+
+
+@pytest.mark.parametrize('arch', ['sm_100a', 'sm_90a'])
+def test_a_declined_lanes_is_auto_s_kernel(arch):
+    """o6, I whole on both engines: `lanes` asked, the kernel `auto`'s but
+    for the options line and the note that says why -- the elected lane's
+    copies on tcgen05, as J7 found them needed (each element's lane's ran
+    1.34x their time, Horizon 115998)."""
+    def text(**options):
+        src = tma._kernel(arch, 'volume', 6, 's', **hot.HIGH,
+                          **options).get_kernel()
+        return [re.sub(r'kernel_[0-9a-f]{16}', 'kernel', line)
+                for line in src.splitlines()
+                if '// options:' not in line
+                and 'matrix_input_issue=lanes declined' not in line]
+    assert text(matrix_input_issue='lanes') == text()
 
 
 @pytest.mark.parametrize('arch,options', [('sm_100a', {}),
