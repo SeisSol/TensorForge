@@ -318,6 +318,18 @@ export's configuration into every row (`capture`, `equation`, `order`,
 `precision`, `simulations`, `mechanisms`; `capture.py`), and the readers key
 a kernel by both.
 
+The exports in `data/` are the first captures: seissol21, recorded with the
+exporter's first settings (`tools/seissol_export.py`'s defaults: the stars
+dense, the fluxes not premultiplied, the stroud rule), and kept as they are
+so that what was measured on them stays reproducible.
+`data/seissol63/<backend>/<tag>.json.xz` holds the same configurations, with
+orders 7 and 8, as SeisSol's GPU builds generate them today: seissol63, each
+backend with its build's settings (`cuda`: the fluxes premultiplied; `oneapi`
+not; both the dunavant rule, plasticity `sq`, and TensorForge among the gemm
+tools, which stores the stars sparse).  They are xz-compressed, which
+`suite.from_dump` reads as it reads the plain ones.  sm_90a and sm_100a
+record the same descriptions, so `cuda` holds one set.
+
 A run that predates those fields is placed by its **directory name** --
 `elastic-6-s-s1` as `evaluate.py` names an export, or `elastic-linearck-o8-s`
 as the recorded suite calls a configuration. A row is believed over its

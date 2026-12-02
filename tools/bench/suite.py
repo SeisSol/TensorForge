@@ -39,6 +39,7 @@ import fnmatch
 import importlib.util
 import io
 import json
+import lzma
 import os
 import sys
 from collections import defaultdict
@@ -653,8 +654,13 @@ def from_dump(path: Path, pattern: str = '*',
     `split` takes each kernel apart into one workload per operation
     (`split_description`), named for the kernel and its place in the chain
     (`capture.Piece`); the export format only.
+
+    A capture ending in `.xz` is read through lzma: the seissol63 set
+    (`tools/bench/data/seissol63/<backend>/<tag>.json.xz`) is stored
+    compressed, as the fixture store is.
     """
-    blob = json.loads(Path(path).read_text())
+    raw = Path(path).read_bytes()
+    blob = json.loads(lzma.decompress(raw) if Path(path).suffix == '.xz' else raw)
     datatype = datatype or dump_datatype(blob) or Datatype.F32
     capture = Capture.from_config(blob.get('config'))
 
