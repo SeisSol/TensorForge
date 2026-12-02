@@ -598,7 +598,8 @@ class MultiElementOperators(AbstractInstruction):
         bytes, and its barriers, between the input ring's producer and its
         consumers.  Not zeroed: the readers read the rows a copy wrote, the
         last chunk's rounded to four floats as the copy moves them."""
-        from tensorforge.generators.element_group import (chunked_input,
+        from tensorforge.generators.element_group import (chunk_floats,
+                                                          chunked_input,
                                                           tile_input_rounds)
         section = self._group.section
         chunked = chunked_input(section)
@@ -609,9 +610,10 @@ class MultiElementOperators(AbstractInstruction):
                    ('wgmma', 'tcgen05')]
         elements = self._group.elements
         width = chunked.cols[1] - chunked.cols[0]
+        per = chunk_floats(tile, width, section.dtype.size())
         storage = builder.alloc(section.dtype,
-                                (tile.cslots * elements * tile.chunk
-                                 * width,), MemSpace.SHARED,
+                                (tile.cslots * elements * per,),
+                                MemSpace.SHARED,
                                 arena=GeneralLexicon.TOTAL_SHR_MEM,
                                 hint=_hint('ik', chunked.tensor),
                                 place_align=4, lifetime='body', handed=True)
@@ -639,7 +641,7 @@ class MultiElementOperators(AbstractInstruction):
                                   lifetime='body', handed=True)
         self.chunks = _InputChunks(chunked, ring, storage, tile.chunk,
                                    elements, tile_input_rounds(section, step),
-                                   table)
+                                   table, per)
 
     def _ring_windows(self, builder, tid, threads) -> None:
         """The producer's ring's slots' windows of every input, zeroed
@@ -2179,16 +2181,17 @@ class _InputChunks:
     tile_input_rounds`): round `i` of trip `t` is the ring's `t R + i`."""
 
     def __init__(self, buffer, ring, storage, rows, elements, order,
-                 table=None):
+                 table=None, per_element=None):
         self.buffer, self.ring, self.storage = buffer, ring, storage
         #: The group's pointers to I a trip, in shared memory, where the
         #: elected lane's copies take them once a trip (`TileRows.pointers`
         #: `trip`); or None.
         self.table = table
-        #: Rows of K a chunk; I's columns; a slot's elements.
+        #: Rows of K a chunk; I's columns; a slot's elements, an element's
+        #: chunk `per_element` from the next (`element_group.chunk_floats`).
         self.rows = rows
         self.width = buffer.cols[1] - buffer.cols[0]
-        self.per_element = rows * self.width
+        self.per_element = per_element or rows * self.width
         self.size = elements * self.per_element
         #: The chunk of each round of a trip.
         self.order = order

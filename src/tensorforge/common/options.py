@@ -455,6 +455,18 @@ def parse_matrix_input_issue(text: str) -> str:
   return value
 
 
+#: What `Options.matrix_input_stride` takes.
+MATRIX_INPUT_STRIDES = ('packed', 'odd')
+
+
+def parse_matrix_input_stride(text: str) -> str:
+  """`packed` or `odd` (`Options.matrix_input_stride`)."""
+  value = str(text).strip().lower()
+  if value not in MATRIX_INPUT_STRIDES:
+    raise ValueError(f'expected one of {MATRIX_INPUT_STRIDES}, got {text!r}')
+  return value
+
+
 #: What `Options.matrix_input_pointers` takes.
 MATRIX_INPUT_POINTERS = ('round', 'trip')
 
@@ -3615,6 +3627,22 @@ declare('matrix_input_issue',
             'before the warp meets and its first lane hands the chunk over -- '
             'where I is whole, each element\'s lane\'s bulk copies.  On both '
             'engines: wgmma\'s producer copies I the same way.')
+
+declare('matrix_input_stride',
+        default='packed',
+        env='TF_MATRIX_INPUT_STRIDE',
+        parse=parse_matrix_input_stride,
+        doc='How far apart the elements\' chunks of I lie in a slot of the '
+            'high-order tile\'s ring of them (`matrix_input_chunks`, '
+            '`element_group.TileRows.stride`): `packed`, the default, an '
+            'element\'s rows of K times I\'s columns from the next -- 1152 '
+            'bytes at o8, 32 rows of nine floats, a multiple of 128, so that '
+            'the star bands\' 16-byte reads of a warp\'s four or five elements '
+            'meet in the same banks (6.6 to 6.9 wavefronts a read on a GB200 '
+            'against one or two, nvgap\'s ncu of Horizon 115107); `odd`, '
+            'rounded up to an odd number of sixteen bytes, as the bulk '
+            'outputs\' stride is -- 1168 bytes at o8, the elements\' reads on '
+            'distinct banks.  Declined where I is whole.')
 
 declare('matrix_input_pointers',
         default='round',

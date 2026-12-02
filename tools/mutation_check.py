@@ -7682,8 +7682,8 @@ GROUPS = {
          sub(ME_GROUP, '    return tuple((lo, min(lo + rows, buffer.rows[1]))\n',
              '    return tuple((lo, lo + rows)\n', 1)),
         ('the chunks not counted in shared memory',
-         sub(ME_GROUP, '        per_element += tile.cslots * tile.chunk * (chunked.cols[1]\n',
-             '        per_element += 0 * tile.cslots * tile.chunk * (chunked.cols[1]\n', 1)),
+         sub(ME_GROUP, '        per_element += tile.cslots * chunk_floats(\n',
+             '        per_element += 0 * tile.cslots * chunk_floats(\n', 1)),
         ("the chunk ring's mbarriers not counted",
          sub(ME_GROUP, '        operators += 2 * tile.cslots * 8 // size\n',
              '        operators += 0\n', 1)),
@@ -8917,6 +8917,26 @@ GROUPS = {
                          "                              else b.if_(b.op('lt', BOOL, run, runs,\n",
              "                    inside = (contextlib.nullcontext() if k + per <= runs\n"
              "                              else b.if_(b.op('lt', BOOL, run, runs - 1,\n", 1)),
+    ]),
+    'inputstride': ('tests/test_input_stride.py -n 4', [
+        ("the stride rounded to any number of sixteen bytes",
+         sub(ME_GROUP, "    return (units + 1 - units % 2) * unit\n", "    return units * unit\n", 1)),
+        ("the slots packed whatever the stride",
+         sub(ME_SECTION, "        per = chunk_floats(tile, width, section.dtype.size())\n",
+             "        per = tile.chunk * width\n", 1)),
+        ("the pad not in the group's shared memory",
+         sub(ME_GROUP, "        per_element += tile.cslots * chunk_floats(\n            tile, chunked.cols[1] - chunked.cols[0], size)\n",
+             "        per_element += tile.cslots * tile.chunk * (chunked.cols[1]\n"
+             "                                                   - chunked.cols[0])\n", 1)),
+        ("the stride where I is whole",
+         sub(ME_GROUP, "    return input_stride_asked(context) if chunk else 'packed'\n",
+             "    return input_stride_asked(context)\n", 1)),
+        ("the comment silent on the stride",
+         sub(ME_GROUP, "             f'bytes from the next' if tile.stride == 'odd' else '')\n",
+             "             f'bytes from the next' if False else '')\n", 1)),
+        ("odd by default",
+         sub(OPTIONS, "declare('matrix_input_stride',\n        default='packed',\n",
+             "declare('matrix_input_stride',\n        default='odd',\n", 1)),
     ]),
 }
 

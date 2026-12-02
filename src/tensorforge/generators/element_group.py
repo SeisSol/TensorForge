@@ -2024,6 +2024,10 @@ class TileRows:
     #: matrices.
     chunk: int = 0
     cslots: int = 0
+    #: How far apart the elements' chunks lie in a slot (`Options.
+    #: matrix_input_stride`, `chunk_floats`): rows of K times I's columns
+    #: (`packed`), or rounded up to an odd number of sixteen bytes (`odd`).
+    stride: str = 'packed'
     #: How the epilogue adds D into the output (`tile_output`,
     #: `Options.matrix_output`): `red`, or on tcgen05 `bulk` or `box`.
     output: str = 'red'
@@ -2180,6 +2184,34 @@ def input_chunk(section: GroupSection, context) -> int:
     if not asked and buffer.height <= TILE_CHUNK:
         return 0
     return asked or TILE_CHUNK
+
+
+def input_stride_asked(context) -> str:
+    """How far apart the options ask the elements' chunks of I to lie in a
+    slot (`Options.matrix_input_stride`): `packed` or `odd`."""
+    return getattr(context.get_user_options(), 'matrix_input_stride',
+                   'packed')
+
+
+def tile_input_stride(chunk: int, context) -> str:
+    """How far apart the tile's elements' chunks of I lie in a slot
+    (`TileRows.stride`): as the options ask where I streams in chunks of
+    `chunk` rows of K; `packed` where it is whole (`chunk` 0)."""
+    return input_stride_asked(context) if chunk else 'packed'
+
+
+def chunk_floats(tile: 'TileRows', width: int, size: int) -> int:
+    """The elements an element's chunk of I takes in a slot of the tile's
+    ring of them (`_InputChunks.per_element`): its rows of K times I's
+    `width` columns -- `odd`, rounded up to an odd number of sixteen bytes
+    of elements of `size` bytes, so that a warp's 16-byte reads of several
+    elements' chunks fall on distinct banks."""
+    floats = tile.chunk * width
+    if tile.stride != 'odd':
+        return floats
+    unit = 16 // size
+    units = -(-floats // unit)
+    return (units + 1 - units % 2) * unit
 
 
 def input_chunks(buffer: Buffer, rows: int) -> Tuple[Tuple[int, int], ...]:
@@ -2983,6 +3015,7 @@ def _wgmma_tile_search(section: GroupSection, context, budget: int,
         tile = TileRows('wgmma', width, max(1, per), tiles,
                         spans_asked(context), groups,
                         passes=passes, chunk=chunk, cslots=cslots,
+                        stride=tile_input_stride(chunk, context),
                         output=tile_output('wgmma', step.rows[1]
                                            - step.rows[0], context),
                         issue=tile_issue('wgmma', context),
@@ -3042,6 +3075,7 @@ def _tcgen05_tile_search(section: GroupSection, context, budget: int,
                         groups, bands, dslots,
                         tile_schedule('tcgen05', context),
                         owned, chunk=chunk, cslots=cslots,
+                        stride=tile_input_stride(chunk, context),
                         output=output, issue=tile_issue('tcgen05', context),
                         tables=tile_tables('tcgen05', groups, context),
                         slots=('trip' if handoffs == 'one'
@@ -3234,9 +3268,13 @@ def _chunks_note(section: GroupSection) -> str:
     rounds = len(tile_input_rounds(section, step))
     count = len(input_chunks(chunked, tile.chunk))
     again = (f', {rounds} a trip over the passes' if rounds != count else '')
+    width = chunked.cols[1] - chunked.cols[0]
+    size = section.dtype.size()
+    apart = (f', an element\'s chunk {chunk_floats(tile, width, size) * size} '
+             f'bytes from the next' if tile.stride == 'odd' else '')
     return (f' -- {chunked.tensor.alias} in {count} chunk'
             f'{"s" if count > 1 else ""} of {tile.chunk} rows of K through a '
-            f'ring of {tile.cslots}{again}')
+            f'ring of {tile.cslots}{again}{apart}')
 
 
 def _inputs_note(tile: TileRows) -> str:
@@ -3261,7 +3299,8 @@ def _pointers_notes(section: GroupSection, context) -> List[str]:
     (`Options.matrix_input_pointers`) -- each element's lane copies its
     own, every lane copies its element's share, or I is whole -- and why
     it declined every lane's copies of I (`Options.matrix_input_issue`
-    `lanes`): I is whole."""
+    `lanes`) and the chunks' odd stride (`Options.matrix_input_stride`):
+    I is whole."""
     asked = input_pointers_asked(context)
     tile = section.tile
     out = []
@@ -3275,6 +3314,9 @@ def _pointers_notes(section: GroupSection, context) -> List[str]:
     if input_issue_asked(context) == 'lanes' and tile.inputs != 'lanes':
         out.append('matrix_input_issue=lanes declined: I is whole, each '
                    'element\'s lane\'s bulk copies')
+    if input_stride_asked(context) != tile.stride:
+        out.append(f'matrix_input_stride={input_stride_asked(context)} '
+                   f'declined: I is whole')
     return out
 
 
@@ -4211,8 +4253,8 @@ def shared_bytes(section: GroupSection, elements: int) -> int:
         # element a slot, and a pair of mbarriers a slot.
         tile = section.tile
         per_element -= chunked.room + (section.ring - 1) * chunked.per_element
-        per_element += tile.cslots * tile.chunk * (chunked.cols[1]
-                                                   - chunked.cols[0])
+        per_element += tile.cslots * chunk_floats(
+            tile, chunked.cols[1] - chunked.cols[0], size)
         operators += 2 * tile.cslots * 8 // size
     # The folded star's A: wgmma's ring in shared memory; tcgen05's in
     # tensor memory, a pair of mbarriers a slot here.
