@@ -931,6 +931,57 @@ declare('wrap_early',
             'the paths; `enable_multibuffer` moves it to the head instead.  No '
             'earlier than `issue_cover` ahead of its first read.')
 
+#: What `Options.wrap_outputs` takes (`wrap_outputs_mode`).
+WRAP_OUTPUTS = ('never', 'auto', 'always')
+
+
+def wrap_outputs_mode(value) -> str:
+  """`Options.wrap_outputs` as one of `WRAP_OUTPUTS`; a boolean reads as
+  `always` or `never`."""
+  if value is True:
+    return 'always'
+  if value is False:
+    return 'never'
+  mode = str(value).strip().lower()
+  if mode not in WRAP_OUTPUTS:
+    raise ValueError(f'wrap_outputs: expected one of {WRAP_OUTPUTS} or a '
+                     f'boolean, got {value!r}')
+  return mode
+
+
+def parse_wrap_outputs(text: str) -> str:
+  """`never`, `auto` or `always`, or a boolean for the first and the last
+  (`Options.wrap_outputs`)."""
+  low = text.strip().lower()
+  if low in WRAP_OUTPUTS:
+    return low
+  return wrap_outputs_mode(parse_bool(text))
+
+
+declare('wrap_outputs',
+        default='never',
+        env='TF_WRAP_OUTPUTS',
+        parse=parse_wrap_outputs,
+        doc='Read an output the body accumulates into -- `Q` in `Q += ...`, '
+            'loaded into registers behind the product that adds onto it -- '
+            'one element ahead, with the inputs `enable_wrap_loads` moves, '
+            'whatever `move_distance`.  Read in its element, the load stands '
+            'a few statements ahead of the add, and with few warps an SM '
+            'nothing hides its round trip: SeisSol\'s order-8 F32 '
+            '`neighboringFlux[0]` with 16-byte columns ran 2.0x on GH200 and '
+            '1.15x on GB200 against 64-byte ones, and 0.91 and 0.82 with the '
+            'read a trip ahead (`move_distance=2`, which takes it and a second '
+            'transfer of every pipeline besides).  `never`, the default, reads '
+            'it in its element.  `always` takes every such read the wrap pass '
+            'can move.  `auto`, on NVIDIA, one that is exposed -- the '
+            'element\'s last transfer, nothing of the element behind it to '
+            'overlap -- in a body whose registers, as the model estimates them '
+            '(`PTXAS_NEED`), are at the lowest occupancy step already, so that '
+            'its image held across the back edge cannot cost a block, and '
+            'stay within the register file with it.  The pass refuses an '
+            'image the accumulation writes in place and a read behind the '
+            'element\'s own write of the output.  See backend/pir/wrap.py.')
+
 declare('pointer_stage',
         default=True,
         parse=parse_bool,
@@ -944,6 +995,61 @@ declare('pointer_stage',
             'pointer, and the head reads the entries of the element after '
             'next.  Elsewhere the read at the head has the body ahead of the '
             'transfer as cover, and nothing changes.  See backend/pir/wrap.py.')
+
+#: What `Options.coherent_pointers` takes (`coherent_pointers_mode`).
+COHERENT_POINTERS = ('never', 'auto', 'always')
+
+
+def coherent_pointers_mode(value) -> str:
+  """`Options.coherent_pointers` as one of `COHERENT_POINTERS`; a boolean
+  reads as `always` or `never`."""
+  if value is True:
+    return 'always'
+  if value is False:
+    return 'never'
+  mode = str(value).strip().lower()
+  if mode not in COHERENT_POINTERS:
+    raise ValueError(f'coherent_pointers: expected one of {COHERENT_POINTERS} '
+                     f'or a boolean, got {value!r}')
+  return mode
+
+
+def parse_coherent_pointers(text: str) -> str:
+  """`never`, `auto` or `always`, or a boolean for the first and the last
+  (`Options.coherent_pointers`)."""
+  low = text.strip().lower()
+  if low in COHERENT_POINTERS:
+    return low
+  return coherent_pointers_mode(parse_bool(text))
+
+
+declare('coherent_pointers',
+        default='never',
+        env='TF_COHERENT_POINTERS',
+        parse=parse_coherent_pointers,
+        doc='On CUDA, read the element\'s pointer of an operand the kernel '
+            'writes -- its entry in a pointer table, `Addressing.PTR_BASED` '
+            'and `INDEXED_POINTER` -- with `ld.global.cg` (`__ldcg`) instead of '
+            'the read-only path a `const` table is read through.  ptxas may '
+            'move a read-only load anywhere, and sm_100a\'s moves the pointers '
+            'of the outputs a body writes last down to their stores, ten '
+            'instructions ahead of them: SeisSol\'s order-4 `derivative` '
+            'with 16-byte columns waited there for I and dQ(2) in single '
+            'precision and for three in double, 1.07x and 1.13x on GB200, '
+            'where its 64-byte columns had every pointer read at the top of '
+            'the trip.  Read so they stay at the top, at the same registers.  '
+            'Pointers of operands only read are read as before.  `never`, '
+            'the default, and `always` (a boolean reads as the two); `auto` '
+            'from compute capability 10 on (sm_100a, sm_120), whose ptxas '
+            'compiles the coherent read to the same loop -- the same '
+            'instructions and registers, the loads at the top -- and not on '
+            'sm_90a, where ptxas keeps the read-only loads at the top anyway '
+            'and the coherent ones cost address arithmetic: SeisSol\'s o5 F32 '
+            '`volume` 2.3 % more instructions in its loop, 1.06x on GH200.  '
+            'And under `auto` the outputs the kernel assigns alone: one it '
+            'only accumulates into (`Q += ...`) is read for the accumulation, '
+            'where ptxas keeps its pointer, and `wrap_outputs` may read it a '
+            'trip ahead, which a coherent pointer makes wait on L2.')
 
 declare('carry_element_index',
         default='auto',
@@ -4132,6 +4238,44 @@ declare('full_lane_tails',
             'accumulator\'s register image exactly the loop\'s window, so that '
             'a slice of a larger image (theta) never has its neighboring rows '
             'overwritten.')
+
+#: What `Options.register_tails` takes (`register_tails_mode`).
+REGISTER_TAILS = ('select', 'auto', 'branch')
+
+
+def register_tails_mode(value) -> str:
+  """`Options.register_tails` as one of `REGISTER_TAILS`."""
+  mode = str(value).strip().lower()
+  if mode not in REGISTER_TAILS:
+    raise ValueError(f'register_tails: expected one of {REGISTER_TAILS}, '
+                     f'got {value!r}')
+  return mode
+
+
+def parse_register_tails(text: str) -> str:
+  """`select`, `auto` or `branch` (`Options.register_tails`)."""
+  return register_tails_mode(text)
+
+
+declare('register_tails',
+        default='select',
+        env='TF_REGISTER_TAILS',
+        parse=parse_register_tails,
+        doc='How a transfer into registers that reads its tensor\'s whole box '
+            'along the lead keeps the lanes past the box\'s rows off memory, '
+            'where those lanes are no rows of the tensor at all -- an '
+            'unpadded column, 20 rows on 32 lanes.  `select`, the default, '
+            'folds the lane guard into every load (`lane < 20 ? p[i] : 0`, '
+            '`full_lane_tails`).  `branch` puts the loads under one branch on '
+            'the lane, as a window of a padded column is read: the lanes past '
+            'the rows keep the zeros the image is declared with.  `auto`, on '
+            'NVIDIA under SPMD, the branch where the box fits one slot of the '
+            'lanes and the select elsewhere: SeisSol\'s order-4 '
+            '`neighboringFlux[0]` with 16-byte columns took 17 to 30 more '
+            'registers in the select form and a block an SM -- 1.18x on GB200, '
+            '1.32x in double, 1.075x on GH200 -- where its 64-byte columns '
+            'read the same rows as a window, in the branch.  The explicit '
+            'vector keeps the select, a branch being a narrower vector there.')
 
 declare('lead_straddle',
         default=False,

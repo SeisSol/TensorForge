@@ -411,6 +411,123 @@ XE_THREADS = {128: 64, 256: 32}
 NVIDIA_WARPS_AT_255 = 8
 
 
+def output_price(context, lanes: Optional[int] = None,
+                 block_threads: Optional[int] = None):
+  """What `Options.wrap_outputs`' `auto` holds the read of an accumulated
+  output to, or None where nothing prices it: given a finished body and the
+  bytes a lane of the image the wrap took ahead, the reason against it, or
+  None (`_paid_outputs`).
+
+  The read goes a trip ahead with its register image, which then lives from
+  the tail through the next element's peak to its add: the body's peak plus
+  the image, a value the model does not count, since it carries no value
+  across the back edge.  The model's registers (`PTXAS_NEED`) are 29 off on
+  average, too far to tell on which side of a step a body lands, so the
+  read stays ahead only where no step is left to lose: the finished body is
+  estimated at the lowest occupancy its blocks of `block_threads` can have
+  (as many blocks an SM as at the 255 registers a thread has), and stays
+  within the register file with the image.  Judged on the finished body,
+  as the figure was fitted, and not on the one the wrap sees: what the
+  passes behind it keep in registers raises the peak (SeisSol's order-8
+  F32 `neighboringFlux[0]`: 162 registers by the estimate there, 198 as
+  emitted).  NVIDIA only: the estimate is ptxas's.  `lanes` is how many
+  lanes a multiplication spans, as the body's pressure is counted
+  (`body_pressure`).
+
+  SeisSol's elastic kernels, as estimated: `neighboringFlux[0]` at order 8
+  in single precision (198 registers, 228 with the image) and at orders 5
+  and 6 in double (200, 230) keep it; orders 4 to 7 in single and 4 in
+  double are three or four blocks of 128 threads an SM by the estimate, and
+  orders 7 and 8 in double past the file with the image (260 -> 305, 320 ->
+  380).
+  """
+  hw = context.target.hw
+  if str(hw.vendor).lower() != 'nvidia' or _explicit_simd(context):
+    return None
+  file = getattr(hw, 'max_reg_per_thread', None)
+  per_block = getattr(hw, 'max_reg_per_block', None)
+  if not (file and per_block and block_threads):
+    return None
+  a, b = PTXAS_NEED
+  ceiling = file // 4
+
+  def blocks(registers: float) -> int:
+    held = min(int(-(-registers // 1)), ceiling)
+    # Registers are allocated a thread in eights.
+    held = -(-held // 8) * 8
+    return per_block // max(1, held * block_threads)
+
+  def price(body, image: int) -> Optional[str]:
+    peak, _ = body_pressure(context, body, False, lanes)
+    before = a + b * peak / 4
+    after = a + b * (peak + image) / 4
+    if blocks(before) > blocks(ceiling):
+      return (f'estimated at {before:.0f} registers the body keeps '
+              f'{blocks(before)} blocks an SM, and {image} B more could '
+              f'cost one')
+    if after > ceiling:
+      return (f'held through the body its {image} B take the estimate to '
+              f'{after:.0f} registers, past the {ceiling} a thread has')
+    return None
+  return price
+
+
+class _OutputImages:
+  """The images of the accumulated outputs' reads the wrap may take ahead
+  under `Options.wrap_outputs`' `auto`, in bytes a lane.  The pass asks it
+  of every exposed one it could move: probing, the read is held back and
+  its image recorded, so that the build is the one without the option; the
+  finished body is then priced with the largest, and only where it pays is
+  the body built again, taking them (`_paid_outputs`)."""
+
+  #: Why a probed read stays in its element, in the probing build's report.
+  PROBED = 'held back while the finished body is priced'
+
+  def __init__(self, take: bool = False):
+    self.take = take
+    self.images: List[int] = []
+
+  def __call__(self, body, image: int) -> Optional[str]:
+    self.images.append(image)
+    return None if self.take else self.PROBED
+
+
+def _paid_outputs(context, attempt, finish, lanes: Optional[int] = None,
+                  block_threads: Optional[int] = None, metrics=None):
+  """`finish`, the build that probes the accumulated outputs' reads
+  `Options.wrap_outputs`' `auto` could take ahead and takes none -- the
+  build without the option, byte for byte -- and where its finished body
+  pays for the largest of their images (`output_price`), the body built
+  once more, taking them: `attempt()` again, finished with the reads
+  ahead.  Where it does not pay, the probing build stands, with the reason
+  in the wrap's report; in `metrics` a report is the kept build's alone."""
+  def run(builder, body):
+    recorded = getattr(metrics, 'wrap_report', None) if metrics else None
+    mark = len(recorded) if recorded is not None else 0
+    out = finish(builder, body)
+    probed = getattr(context, 'output_images', None)
+    context.output_images = None
+    if probed is None or not probed.images:
+      return out
+    price = output_price(context, lanes, block_threads)
+    why = (price(out, max(probed.images)) if price is not None
+           else 'nothing prices its image here')
+    if why is not None:
+      if metrics is not None and metrics.wrap_report is not None:
+        metrics.wrap_report.append(f'- outputs: {why}')
+      return out
+    if metrics is not None and metrics.wrap_report is not None:
+      del metrics.wrap_report[mark:]
+    context.outputs_take = True
+    try:
+      again, rebuilt = attempt()
+      return finish(again, rebuilt)
+    finally:
+      context.outputs_take = False
+      context.output_images = None
+  return run
+
+
 def shared_spill_bytes(context, lanes: Optional[int] = None) -> int:
   """Bytes of shared memory a multiplication may spill values to
   (`budget.spill_shared`) without lowering how many the target keeps
@@ -777,7 +894,7 @@ class AbstractInstruction(ABC):
   @classmethod
   def optimized_body(cls, context, names, fill, arena=None, place=None,
                      barriers=None, metrics=None, shards=None, trips=None,
-                     carry=None, lanes=None):
+                     carry=None, lanes=None, block_threads=None):
     """`fill(builder)` as one body, through the pipeline, ready to emit.
 
     The half of `build_shared_body` that needs no writer: `names` is the
@@ -805,7 +922,8 @@ class AbstractInstruction(ABC):
     `forward`, where a load reads what its own lane stored from where the
     store took it (`Options.forward_memory`).  `lanes` is how many lanes one
     multiplication spans, which the permutation of its windows is decided
-    over (`_deciding_swizzles`).
+    over (`_deciding_swizzles`), and `block_threads` how many threads a block
+    has, which an accumulated output's read is priced by (`output_price`).
     """
     def attempt():
       builder = cls._body_builder(context, names, arena)
@@ -815,13 +933,15 @@ class AbstractInstruction(ABC):
       finally:
         cls._shared_body.pop()
       return builder, builder.finish()
+    attempts = _deciding_swizzles(context, attempt, lanes)
     _, body = _fused_if_over_budget(
-        context, _deciding_swizzles(context, attempt, lanes),
-        lambda builder, body: cls._optimize_shared_body(context, builder, body,
-                                                        place, barriers,
-                                                        metrics, shards,
-                                                        trips, carry,
-                                                        lanes=lanes),
+        context, attempts,
+        _paid_outputs(context, attempts,
+                      lambda builder, body: cls._optimize_shared_body(
+                          context, builder, body, place, barriers, metrics,
+                          shards, trips, carry, lanes=lanes,
+                          block_threads=block_threads),
+                      lanes, block_threads, metrics),
         lanes=lanes, operations=True)
     return body
 
@@ -833,7 +953,7 @@ class AbstractInstruction(ABC):
   @staticmethod
   def _optimize_shared_body(context, builder, body, place=None, barriers=None,
                             metrics=None, shards=None, trips=None, carry=None,
-                            lanes=None):
+                            lanes=None, block_threads=None):
     """A shared body through the pipeline, with the transfers issued ahead
     where that is asked for: within their statement list, and across the
     batch loop's back edge.
@@ -846,6 +966,16 @@ class AbstractInstruction(ABC):
     move = wrap = prefetch = held = rows = None
     from tensorforge.common.options import carry_mode
     entry_carry = carry_mode(options.carry_element_index)
+    from tensorforge.common.options import wrap_outputs_mode
+    # An accumulated output's read under `auto`: probed -- held back where
+    # exposed, its image recorded -- and taken in the build again where the
+    # finished body pays for it (`_paid_outputs`).
+    outputs = wrap_outputs_mode(options.wrap_outputs)
+    price = None
+    if (outputs == 'auto'
+        and output_price(context, lanes, block_threads) is not None):
+      price = _OutputImages(take=getattr(context, 'outputs_take', False))
+    context.output_images = price
     report: list = []
     hints: list = []
     kept: list = []
@@ -861,7 +991,8 @@ class AbstractInstruction(ABC):
                            cover=options.issue_cover,
                            pointer_stage=options.pointer_stage,
                            trip_reads=options.trip_reads,
-                           trip_shards=trips, carry=entry_carry)
+                           trip_shards=trips, carry=entry_carry,
+                           outputs=outputs, price=price)
     if options.enable_prefetch or options.prefetch_data:
       from .memory import element_blocks
       # The next element's operands by 2D block prefetches where the element

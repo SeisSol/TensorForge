@@ -12,6 +12,17 @@ from tensorforge.common.basic_types import Addressing
 
 from typing import List, Optional
 
+
+def _note_write(tensor, add: bool):
+  """An operation writes `tensor`: where it assigns rather than accumulates,
+  the kernel's own value goes there (`Tensor.assigned`).  An output the
+  kernel only accumulates into is one the caller hands in, whose element
+  pointer `Options.coherent_pointers`' `auto` leaves to the read-only path
+  (`ptr_manip`)."""
+  if not add:
+    tensor.assigned = True
+
+
 class GuardLiteral:
   """One term of a guard: a rank-0 condition tensor, taken or negated.
 
@@ -214,6 +225,7 @@ class MultilinearDescr(OperationDescription):
     self.add = bool(add) if not isinstance(add, (list, tuple)) else True
 
     self.dest.tensor.set_data_flow_direction(DataFlowDirection.SINK)
+    _note_write(self.dest.tensor, self.add)
     for op in self.ops:
       op.tensor.set_data_flow_direction(DataFlowDirection.SOURCE)
 
@@ -405,6 +417,7 @@ class ElementwiseDescr(OperationDescription):
       return
 
     dest.tensor.set_data_flow_direction(DataFlowDirection.SINK)
+    _note_write(dest.tensor, self.add)
     for src in self.tensor_srcs():
       src.tensor.set_data_flow_direction(DataFlowDirection.SOURCE)
 
@@ -523,6 +536,7 @@ class ReductionDescr(OperationDescription):
       return
     var.tensor.set_data_flow_direction(DataFlowDirection.SOURCE)
     dest.tensor.set_data_flow_direction(DataFlowDirection.SINK)
+    _note_write(dest.tensor, self.add)
 
   def legal(self) -> bool:
     """Whether the builder takes this as it is: overwriting, unscaled."""

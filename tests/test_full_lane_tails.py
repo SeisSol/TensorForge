@@ -371,3 +371,95 @@ def test_the_lanes_beside_a_window_computed_on_every_lane_are_told():
     assert beside(instruction(False, (0, 64))) == {}
     assert beside(instruction(True, (0, 56))) == {0: (True, False)}
     assert beside(instruction(True, (0, 64))) == {0: (True, True)}
+
+
+# -- `Options.register_tails`: the tail of a transfer into registers ---------------- #
+
+def _rows_into_registers(rows):
+    """`D = I A` with `I` and `D` of `rows` rows and no padding -- their box
+    their whole storage, so a transfer reads the whole box along the lead --
+    and `A` nine by nine: `I` goes into registers, a row a lane."""
+    def tensor(shape, alias):
+        return Tensor(shape, Addressing.PTR_BASED,
+                      BoundingBox([0] * len(shape), list(shape)),
+                      alias=alias, datatype=Datatype.F32)
+    return [MultilinearDescr(dest=SubTensor(tensor([rows, 9], 'D')),
+                             ops=[SubTensor(tensor([rows, 9], 'I')),
+                                  SubTensor(tensor([9, 9], 'A'))],
+                             target=[[0, -1], [-1, 1]],
+                             permute=[[0, 1], [0, 1]])]
+
+
+#: `I`'s tail read under a select on the lane, or in a branch on it (`I` is
+#: `m1`: the operands are named in order, the destination first).
+_SELECT = re.compile(r'v\d+_g \? \((?:__ldcg\(&)?(?:peel_|wrap_)?glb_m1\[')
+
+
+def _tail_form(kernel):
+    selects = bool(_SELECT.search(kernel))
+    branches = any(_guarded_reads(kernel, f'{p}glb_m1')
+                   for p in ('', 'peel_', 'wrap_'))
+    return selects, branches
+
+
+def test_register_tails_selects_by_default():
+    from tensorforge.common.options import registry
+    assert registry()['register_tails'].default == 'select'
+    asked = _kernel(_rows_into_registers(20), backend='cuda', arch='sm_90a',
+                    register_tails='select')
+    default = _kernel(_rows_into_registers(20), backend='cuda', arch='sm_90a')
+    assert asked == default
+    assert _tail_form(default) == (True, False)
+
+
+@pytest.mark.parametrize('mode', ['auto', 'branch'])
+def test_a_one_slot_transfer_takes_the_branch_on_nvidia(mode):
+    """20 unpadded rows on 32 lanes: the tail is the whole slot, read in a
+    branch on the lane as a window of a padded column is, under `auto` and
+    `branch` alike."""
+    kernel = _kernel(_rows_into_registers(20), backend='cuda', arch='sm_90a',
+                     register_tails=mode)
+    assert _tail_form(kernel) == (False, True)
+
+
+def test_a_transfer_of_several_slots_keeps_the_select_under_auto():
+    """56 rows: two slots; `auto` keeps the select, `branch` takes it."""
+    auto = _kernel(_rows_into_registers(56), backend='cuda', arch='sm_90a',
+                   register_tails='auto')
+    assert _tail_form(auto) == (True, False)
+    branch = _kernel(_rows_into_registers(56), backend='cuda', arch='sm_90a',
+                     register_tails='branch')
+    assert _tail_form(branch) == (False, True)
+
+
+def test_auto_off_nvidia_keeps_the_select():
+    auto = _kernel(_rows_into_registers(20), backend='hip', arch='gfx942',
+                   register_tails='auto')
+    select = _kernel(_rows_into_registers(20), backend='hip', arch='gfx942')
+    assert auto == select
+
+
+def test_the_explicit_vector_keeps_the_select():
+    branch = _kernel(_rows_into_registers(20), register_tails='branch')
+    select = _kernel(_rows_into_registers(20))
+    assert branch == select
+
+
+def test_a_padded_column_is_read_in_its_branch_whatever_the_mode():
+    """A window of a larger box -- 20 rows of 32 -- keeps the branch it
+    always had: nothing to decide."""
+    def tensor(shape, box, alias):
+        return Tensor(shape, Addressing.PTR_BASED,
+                      BoundingBox([0] * len(shape), list(box)),
+                      alias=alias, datatype=Datatype.F32)
+    padded = [MultilinearDescr(
+        dest=SubTensor(tensor([32, 9], [32, 9], 'D'),
+                       BoundingBox([0, 0], [20, 9])),
+        ops=[SubTensor(tensor([32, 9], [32, 9], 'I'),
+                       BoundingBox([0, 0], [20, 9])),
+             SubTensor(tensor([9, 9], [9, 9], 'A'))],
+        target=[[0, -1], [-1, 1]], permute=[[0, 1], [0, 1]])]
+    kernels = {mode: _kernel(padded, backend='cuda', arch='sm_90a',
+                             register_tails=mode)
+               for mode in ('select', 'auto', 'branch')}
+    assert kernels['select'] == kernels['auto'] == kernels['branch']

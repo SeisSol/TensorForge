@@ -369,8 +369,44 @@ class GetElementPtr(AbstractInstruction):
       raise InternalError(f'{self._src.name}: no element address for '
                           f'{obj.addressing}')
     source = self._context.target.lexic.batch_source(self.source_name())
+    coherent = self._coherent_entry(f'{source}[{entry}]')
+    if coherent is not None:
+      return self._element_pointer(f'({coherent} + ({sub}{offset}{extra}))')
     return self._element_pointer(
         f'&{source}[{entry}][{sub}{offset}{extra}]')
+
+  def _coherent_entry(self, entry: str):
+    """`entry`, the element's pointer in its table, read through the
+    coherent path, or None to read it as the table is declared
+    (`Options.coherent_pointers`): for an operand the kernel writes, outside
+    a merged run's tables, where the target spells such a read
+    (`Lexic.coherent_entry`).  ptxas may move a read-only load down to the
+    pointer's first use, which for an output is its store.  Under `auto`
+    from compute capability 10 on: there ptxas compiles the coherent read to
+    the loop the read-only one has, and sm_90a's does not move the
+    read-only loads but takes address arithmetic for the coherent ones.  And
+    under `auto` for an output the kernel assigns (`Tensor.assigned`): one it
+    only accumulates into is read for its accumulation, where ptxas keeps
+    its pointer, and `Options.wrap_outputs` may take that read a trip
+    ahead, for which the next element's pointer is read through L2 when
+    coherent (GB200: the o5 / o6 F64 neighboringFlux[0] 0.775 / 0.827 with
+    the read ahead, 0.826 / 0.882 with its pointer coherent too)."""
+    from tensorforge.common.options import coherent_pointers_mode
+    mode = coherent_pointers_mode(getattr(self._context.get_user_options(),
+                                          'coherent_pointers', False))
+    if mode == 'never':
+      return None
+    hw = self._context.target.hw
+    if mode == 'auto' and not (str(hw.vendor).lower() == 'nvidia'
+                               and (hw.sm_level() or 0) >= 100):
+      return None
+    obj = self._src.obj
+    if self._table is not None or obj.direction == DataFlowDirection.SOURCE:
+      return None
+    if mode == 'auto' and not getattr(obj, 'assigned', False):
+      return None
+    datatype = self._fp_as_str if obj.datatype is None else obj.datatype
+    return self._context.target.lexic.coherent_entry(entry, datatype)
 
   def _alias_root(self):
     """What the accesses through this binding are recorded against.

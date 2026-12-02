@@ -21,6 +21,10 @@ class RegisterAlloc(AbstractInstruction):
     self._init_value = init_value
     self._dest = dest
     self._is_ready = True
+    #: What the buffer asks of the transfer into it (`IRBuilder.alloc`'s
+    #: `ahead`), or None: an accumulated output's image read one element
+    #: ahead (`Options.wrap_outputs`).
+    self.ahead = None
     dest.add_user(self)
 
   def gen_ir(self, writer: Writer):
@@ -59,11 +63,12 @@ class RegisterAlloc(AbstractInstruction):
         # address at all.  What the cast needs is to be well-defined C++, and
         # that is what the relaxed vector type is for -- see
         # `Symbol._linear_claim`.
+        asked = {} if self.ahead is None else {'ahead': self.ahead}
         value = writer.alloc(datatype, (self._dest.obj.size,),
                              MemSpace.REGISTER,
                              hint=self._dest.obj.name,
                              extern=self._dest.obj.name,
-                             init=init_values_list)
+                             init=init_values_list, **asked)
         # Publish it, so a consumer built into this same body addresses the
         # buffer as a value rather than by interpolating the name.  Consumers
         # in other bodies see None and keep using the name -- see

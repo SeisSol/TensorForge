@@ -1441,6 +1441,34 @@ GROUPS = {
                    '                    return None\n', '', 1)),
     ]),
 
+    # The tail of a transfer into registers that reads the whole box
+    # (`Options.register_tails`): the select by default, the branch where
+    # asked and, under `auto`, for one slot on NVIDIA under SPMD alone.
+    'registertails': ('tests/test_full_lane_tails.py::test_register_tails_selects_by_default '
+                      'tests/test_full_lane_tails.py::test_a_one_slot_transfer_takes_the_branch_on_nvidia '
+                      'tests/test_full_lane_tails.py::test_a_transfer_of_several_slots_keeps_the_select_under_auto '
+                      'tests/test_full_lane_tails.py::test_auto_off_nvidia_keeps_the_select '
+                      'tests/test_full_lane_tails.py::test_the_explicit_vector_keeps_the_select '
+                      'tests/test_full_lane_tails.py::test_a_padded_column_is_read_in_its_branch_whatever_the_mode', [
+        ('the option ignored',
+         sub(LOAD, '      return not self._branch_tail(i, box)\n', '      return True\n', 1)),
+        ('every ragged transfer taken for one slot',
+         sub(LOAD, '            and box.upper()[i] - box.lower()[i] <= self._dest.lead_block(i))\n',
+             '            and True)\n', 1)),
+        ('auto taking the branch off NVIDIA',
+         sub(LOAD, "    return (str(hw.vendor).lower() == 'nvidia'\n", '    return (True\n', 1)),
+        ('the branch under the explicit vector',
+         sub(LOAD, "    if mode == 'select' or getattr(self._context.target, 'explicit_simd',\n"
+                   '                                   False):\n',
+             "    if mode == 'select':\n", 1)),
+        ('branch read as auto',
+         sub(LOAD, "    if mode == 'branch':\n      return True\n",
+             "    if mode == 'branch':\n      pass\n", 1)),
+        ('the branch by default',
+         sub(OPTIONS, "        default='select',\n        env='TF_REGISTER_TAILS',",
+             "        default='auto',\n        env='TF_REGISTER_TAILS',", 1)),
+    ]),
+
     # A window copied by the tensor memory accelerator: only where the target
     # has one and the operand proves the alignment; the cursor armed ahead of
     # everything behind a barrier, its barrier kept apart; no group, no
@@ -1612,6 +1640,48 @@ GROUPS = {
                      "        return not self.sycl",
              "SYCL, whose lexic has no `sync_grid`.\"\"\"\n"
                      "        return True", 1)),
+    ]),
+
+    # An output's element pointer read with `ld.global.cg` on CUDA
+    # (`Options.coherent_pointers`): off by default, the written operands
+    # alone, CUDA alone, the offset added behind the read, `auto` from
+    # compute capability 10 on.
+    'coherentpointers': ('tests/test_coherent_pointers.py', [
+        ('read-only operands read coherently too',
+         sub(PTR, '    if self._table is not None or obj.direction == DataFlowDirection.SOURCE:\n',
+             '    if self._table is not None:\n', 1)),
+        ('the option read as on',
+         sub(PTR, "    if mode == 'never':\n      return None\n    hw = self._context.target.hw\n",
+             '    hw = self._context.target.hw\n', 1)),
+        ('auto below compute capability 10 reading coherently',
+         sub(PTR, '                               and (hw.sm_level() or 0) >= 100):\n',
+             '                               and (hw.sm_level() or 0) >= 90):\n', 1)),
+        ('auto read as never',
+         sub(PTR, "    if mode == 'auto' and not (str(hw.vendor).lower() == 'nvidia'\n",
+             "    if mode == 'auto' and (str(hw.vendor).lower() == 'nvidia'\n", 1)),
+        ('a boolean read as auto',
+         sub(OPTIONS, "  if value is True:\n    return 'always'\n  if value is False:\n    return 'never'\n"
+                      "  mode = str(value).strip().lower()\n  if mode not in COHERENT_POINTERS:\n",
+             "  if value is True:\n    return 'auto'\n  if value is False:\n    return 'never'\n"
+             "  mode = str(value).strip().lower()\n  if mode not in COHERENT_POINTERS:\n", 1)),
+        ('auto taking an output the kernel only accumulates into',
+         sub(PTR, "    if mode == 'auto' and not getattr(obj, 'assigned', False):\n      return None\n",
+             '', 1)),
+        ('an accumulation taken for an assignment',
+         sub(Path('src/tensorforge/generators/descriptions.py'),
+             '  if not add:\n    tensor.assigned = True\n', '  tensor.assigned = True\n', 1)),
+        ('no write taken for an assignment',
+         sub(Path('src/tensorforge/generators/descriptions.py'),
+             '  if not add:\n    tensor.assigned = True\n', '  pass\n', 1)),
+        ('CUDA without the coherent read',
+         sub(CUDA_LEXIC, "    return (f'reinterpret_cast<{elem} *>(__ldcg(reinterpret_cast<'\n",
+             "    return None\n    return (f'reinterpret_cast<{elem} *>(__ldcg(reinterpret_cast<'\n", 1)),
+        ("HIP taking CUDA's coherent read",
+         sub(HIP_LEXIC, '  def coherent_entry(self, entry, elem):\n    # `__ldcg` is',
+             '  def _coherent_entry(self, entry, elem):\n    # `__ldcg` is', 1)),
+        ('the offset dropped',
+         sub(PTR, "      return self._element_pointer(f'({coherent} + ({sub}{offset}{extra}))')\n",
+             "      return self._element_pointer(f'({coherent})')\n", 1)),
     ]),
 
     # What a descriptor states beyond what the builders take, rewritten.
@@ -1867,6 +1937,56 @@ GROUPS = {
         ('the stretch judged by the pressure at its reader alone',
          sub(ENTRIES, '        return max(self._curve[:j + 1]) < self._scarce\n',
              '        return self._curve[j] < self._scarce\n', 1)),
+    ]),
+
+    # An accumulated output's read one element ahead (`Options.wrap_outputs`):
+    # the request its image makes -- for an output the caller hands in --, what
+    # the pass does with it under each mode, the exposure, and the price -- the
+    # step, the file, the image, the block -- with the probing build standing
+    # where it does not pay and built again, taking the reads, where it does.
+    'wrapoutputs': ('tests/test_wrap_outputs.py -n 4', [
+        ('the output never asks for its read',
+         sub(MLB, '      registerAlloc.ahead = ahead\n', '      pass\n', 1)),
+        ('the request at the distance the pass has',
+         sub(WRAP, 'WRAP_OUTPUT = (1, 1 << 16)\n', 'WRAP_OUTPUT = (1, 1)\n', 1)),
+        ('never taking the read all the same',
+         sub(WRAP, "                if (self.kind is not None or self.outputs == 'never'\n",
+             '                if (self.kind is not None\n', 1)),
+        ("a read the distance takes priced as an output's",
+         sub(WRAP, '                        or count.get(key, 0) < distance):\n',
+             '                        ):\n', 1)),
+        ('auto taking a read the element reads more behind',
+         sub(WRAP, '        if t is not found[-1]:\n', '        if False:\n', 1)),
+        ('auto taking a read nothing prices',
+         sub(WRAP, "        if self.price is None:\n"
+                   "            raise Refusal('nothing prices its image here')\n",
+             '        if self.price is None:\n            return\n', 1)),
+        ('the step left out of the price',
+         sub(ABSTR, '    if blocks(before) > blocks(ceiling):\n',
+             '    if False:\n', 1)),
+        ('the file left out of the price',
+         sub(ABSTR, '    if after > ceiling:\n', '    if False:\n', 1)),
+        ('the image left out of the price',
+         sub(ABSTR, '    why = (price(out, max(probed.images)) if price is not None\n',
+             '    why = (price(out, 0) if price is not None\n', 1)),
+        ('a body that does not pay built again, taking the reads',
+         sub(ABSTR, '    if why is not None:\n      if metrics is not None',
+             '    if False:\n      if metrics is not None', 1)),
+        ('a body that pays not built again',
+         sub(ABSTR, '    context.outputs_take = True\n',
+             '    return out\n    context.outputs_take = True\n', 1)),
+        ('the probing build taking the reads',
+         sub(ABSTR, '    return None if self.take else self.PROBED\n',
+             '    return None\n', 1)),
+        ('an output an earlier section wrote asking for its read',
+         sub(MLB, "    if getattr(tensor, 'written_before', False):\n"
+                  "      return None\n", '', 1)),
+        ('what an earlier section wrote forgotten',
+         sub(GEN, '        tensor.written_before = any(w < position for w in where)\n',
+             '        tensor.written_before = False\n', 1)),
+        ('the block taken for its lanes',
+         sub(GEN, '        block_threads=self._num_threads * (obj.get_mults_per_block() or 1))',
+             '        block_threads=self._num_threads)', 1)),
     ]),
 
     # The launch-control traversal reading the next element off the queue
