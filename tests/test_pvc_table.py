@@ -501,6 +501,7 @@ def test_the_variant_switch_decides_the_variant_rows_fallback(igc, monkeypatch, 
 
 
 def test_the_variant_switch_reaches_no_other_row(monkeypatch):
+    monkeypatch.setattr(pvc_table, 'CUT_FALLBACKS', True)
     on = {(r.key, r.dtype): r.fma_options() for r in pvc_table.ROWS}
     monkeypatch.setattr(pvc_table, 'CUT_FALLBACKS', False)
     off = {(r.key, r.dtype): r.fma_options() for r in pvc_table.ROWS}
@@ -508,6 +509,11 @@ def test_the_variant_switch_reaches_no_other_row(monkeypatch):
     assert moved == [' '.join(VARIANT_ROW)]
 
 
-def test_the_variant_line_is_variant_1():
-    """The line the user's choice changes, as the table is frozen."""
-    assert pvc_table.CUT_FALLBACKS is True
+def test_the_variant_line_is_the_conservative_one(igc):
+    """The user's choice (2026-12-02): a DPAS row's FMA fallback without the
+    cut where the cut loses under IGC 2.41.5 -- the viscoelastic order-4
+    derivative builds its window loads unguarded wherever DPAS is not taken."""
+    assert pvc_table.CUT_FALLBACKS is False
+    for probe in (NO_OCLOC, IGC_1X, IGC_241, IGC_240):
+        assert _resolved(VARIANT_ROW, probe, igc)[0] == {'unguard_window_loads': True}, probe
+    assert _resolved(VARIANT_ROW, IGC_242, igc)[0] == {'sycl_dpas': True}

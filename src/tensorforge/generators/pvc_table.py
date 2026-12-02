@@ -391,9 +391,12 @@ def check(rows: Sequence[PvcRow]) -> None:
 #: DPAS row's FMA fallback takes the cut where the cut is its fastest measured
 #: build under IGC 2.42.6, though it loses under 2.41.5 -- the viscoelastic
 #: order-4 derivative, 1.37x there.  False, the conservative variant: such a
-#: fallback takes its next fastest build without the cut (`fission_variant`).
-#: The user's choice; this line alone decides it.
-CUT_FALLBACKS = True
+#: fallback takes its next fastest build without the cut (`fission_variant`),
+#: there the window loads unguarded (0.612 of today's under 2.42.6).  The user
+#: chose the conservative variant (2026-12-02): the fallback is built where
+#: DPAS is not taken -- no ocloc to ask, IGC 1.x or an IGC below 2.42 -- and
+#: below 2.42 the cut loses.  This line alone decides it.
+CUT_FALLBACKS = False
 
 #: The rows, measured on the Max 1550 (SNG2) under IGC 2.42.6, the reference
 #: IGC; each row's evidence names its jobs.  Per kernel the fastest single

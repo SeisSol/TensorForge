@@ -8994,6 +8994,8 @@ GROUPS = {
          sub(GEN, '    for key in reread_keys(descr, window):\n', '    for key in reread_keys(descr, False):\n', 1)),
         ("the count's cuts where the criterion asks for more",
          sub(GEN, "          == 'window_rereads') or None\n", "          == 'window_rereads') and None\n", 1)),
+        ('the variant line back to variant 1',
+         sub(PVC_TABLE, 'CUT_FALLBACKS = False\n', 'CUT_FALLBACKS = True\n', 1)),
     ]),
 }
 
