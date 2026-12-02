@@ -75,6 +75,8 @@ SHARDS = Path('src/tensorforge/backend/pir/shards.py')
 LOAD = Path('src/tensorforge/backend/instructions/memory/load.py')
 PASSES = Path('src/tensorforge/backend/pir/passes.py')
 GEN = Path('src/tensorforge/generators/generator.py')
+PVC_TABLE = Path('src/tensorforge/generators/pvc_table.py')
+INTEL_SPMD = Path('src/tensorforge/backend/instructions/compute/primitives/intel_spmd.py')
 KPARAMS = Path('src/tensorforge/generators/kernel_params.py')
 OPTIONS = Path('src/tensorforge/common/options.py')
 PTR = Path('src/tensorforge/backend/instructions/ptr_manip.py')
@@ -9171,6 +9173,187 @@ GROUPS = {
          sub(EXPORT, "    sys.path.insert(0, os.path.abspath(yateto_dir))\n", "    pass\n", 1)),
         ('a value out of its choices taken',
          sub(EXPORT, "    if choices is not None and value not in choices:\n", "    if False:\n", 1)),
+    ]),
+
+    # The PVC table (`Options.pvc_table`): the key, who gets a row, the IGC
+    # gate DPAS rows and explicit requests go by, the FMA path's columns, the
+    # accuracy class, and the table's own check.
+    'pvctable': ('tests/test_pvc_table.py', [
+        ('a row ignored',
+         sub(PVC_TABLE, '    row = lookup(kernel_key(descrs), context.fp_type)\n',
+             '    row = None\n', 1)),
+        ('the asked options overridden',
+         sub(PVC_TABLE, '    if any(name in asked for name in TABLE_OPTIONS):\n        return context, None\n',
+             '    if False:\n        return context, None\n', 1)),
+        ('autotune given a row',
+         sub(PVC_TABLE, "    if asked.get('autotune', 'off') not in ('off', False, None):\n",
+             "    if False:\n", 1)),
+        ('the environment not counted as asked',
+         sub(PVC_TABLE, '    asked = dict(_from_environment())\n', '    asked = {}\n', 1)),
+        ('a DPAS row taken under IGC 1.x',
+         sub(INTEL_SPMD, '    if resolves is False:\n        return False, (f\'the ocloc on PATH does not resolve \'',
+             '    if False:\n        return False, (f\'the ocloc on PATH does not resolve \'', 1)),
+        ('no ocloc to ask taken as yes',
+         sub(INTEL_SPMD, "    if resolves is None:\n        return False, ('no ocloc to ask",
+             "    if resolves is None:\n        return True, ('no ocloc to ask", 1)),
+        ('IGC 2.41 admitted',
+         sub(INTEL_SPMD, 'GATE_REVISION = 40196\n', 'GATE_REVISION = 39758\n', 1)),
+        ('the gate inverted',
+         sub(INTEL_SPMD, '    if major < GATE_REVISION:\n        return False, (f\'the ocloc on PATH is NEO',
+             '    if major >= GATE_REVISION:\n        return False, (f\'the ocloc on PATH is NEO', 1)),
+        ('an explicit request built under IGC 2.41',
+         sub(INTEL_SPMD, '    if major is not None and major < GATE_REVISION:\n        return (',
+             '    if False:\n        return (', 1)),
+        ('the family index kept in the key',
+         sub(PVC_TABLE, '    return _FAMILY.sub(\'\', name)\n', '    return name\n', 1)),
+        ('the stored box in the key',
+         sub(PVC_TABLE, "        box = reads.get(tensor) if isinstance(reads, dict) else None\n"
+                        "        box = box if box is not None else getattr(view, 'bbox', None)\n",
+             "        box = getattr(view, 'bbox', None)\n", 1)),
+        ('the FMA columns on a DPAS build',
+         sub(PVC_TABLE, "            return {'sycl_dpas': True}, _note(row, 'DPAS', said)\n",
+             "            return {'sycl_dpas': True, **row.fma_options()}, _note(row, 'DPAS', said)\n", 1)),
+        ('the FMA columns dropped where DPAS falls back',
+         sub(PVC_TABLE, '    options = row.fma_options()\n    what = ', '    options = {}\n    what = ', 1)),
+        ('the accuracy class not asked',
+         sub(PVC_TABLE, '        if not terms.admits(asked, level):\n', '        if False:\n', 1)),
+        ('DPAS in double precision allowed',
+         sub(PVC_TABLE, "        if row.form != 'fma' and row.dtype != 'F32':\n", "        if False:\n", 1)),
+        ('a DPAS row without its device check allowed',
+         sub(PVC_TABLE, "        if (row.form == 'dpas' and 'provisional' not in row.evidence\n",
+             "        if (False and 'provisional' not in row.evidence\n", 1)),
+        ('two rows for one key allowed',
+         sub(PVC_TABLE, '        if (row.key, row.dtype) in seen:\n', '        if False:\n', 1)),
+        ('the kernel\'s note left out',
+         sub(GEN, "    if self._pvc_note:\n      writer(f'// pvc table: {self._pvc_note}')\n", '', 1)),
+        ('the generator keeps the caller\'s context',
+         sub(GEN, '    context, self._pvc_note = pvc_table.apply(gemm_list, context)\n',
+             '    self._pvc_note = pvc_table.apply(gemm_list, context)[1]\n', 1)),
+        ('the table on for every target',
+         sub(PVC_TABLE, "    return (getattr(target, 'backend', None) == 'oneapi'\n",
+             "    return True or (getattr(target, 'backend', None) == 'oneapi'\n", 1)),
+    ]),
+
+    # A clearing store into shared memory zeroes whole rounds of the lanes
+    # under DPC++'s SPMD lowering (`StoreRegToShr._whole_rounds`): no round
+    # split between two complementary guards, the other lowerings' text as it
+    # was, only where both nests give a row the same lane, and only where the
+    # buffer has rows past the store's on the lane axis.
+    'wholerounds': ('tests/test_store_clear_rounds.py', [
+        ('the rounds never taken',
+         sub(STORE, '    if self._whole_rounds(src_bbox) and (buf.lower()[0] < own_lo[0]\n',
+             '    if False and (buf.lower()[0] < own_lo[0]\n', 1)),
+        ('the rounds where the lane axis has no rest',
+         sub(STORE, '    if self._whole_rounds(src_bbox) and (buf.lower()[0] < own_lo[0]\n'
+                    '                                         or own_hi[0] < buf.upper()[0]):\n',
+             '    if self._whole_rounds(src_bbox):\n', 1)),
+        ('the rounds on every lowering',
+         sub(STORE, "    return (target.backend == 'oneapi' and not target.explicit_simd\n",
+             "    return (not target.explicit_simd\n", 1)),
+        ('a lead width above one taken',
+         sub(STORE, '            and bool(threads) and self._lead_width == 1\n',
+             '            and bool(threads) and self._lead_width >= 1\n', 1)),
+        ('an offset of part of a round taken',
+         sub(STORE, '            and self._dest_offset[0] % threads == 0)\n', '            and True)\n', 1)),
+        ("the rows' end rounded up",
+         sub(STORE, '  end = (hi // threads) * threads\n', '  end = -(-hi // threads) * threads\n', 1)),
+        ('an empty range inside a round',
+         sub(STORE, '    start = end = (lo // threads) * threads\n', '    start = end = lo\n', 1)),
+    ]),
+
+    # `Options.unguard_window_loads` `auto`: the window loads unguarded under
+    # the IGCs that miscompile the guarded write (`load.UNGUARD_REVISIONS`),
+    # by the build number of the ocloc's NEO revision, and nowhere else.
+    'unguardrule': ('tests/test_convert_lane_guards.py', [
+        ('the 2.40.13 revision dropped',
+         sub(LOAD, "UNGUARD_REVISIONS = ('39758', '39395')\n", "UNGUARD_REVISIONS = ('39758',)\n", 1)),
+        ('every revision unguarded',
+         sub(LOAD, "  return revision is not None and revision.split('.')[0] in UNGUARD_REVISIONS\n",
+             "  return revision is not None\n", 1)),
+        ('the revision compared whole',
+         sub(LOAD, "  return revision is not None and revision.split('.')[0] in UNGUARD_REVISIONS\n",
+             "  return revision is not None and revision in UNGUARD_REVISIONS\n", 1)),
+    ]),
+
+    # The PVC table's columns under IGC 2.42.6: one measured build a path --
+    # the cut alone, a DPAS row's window with DPAS, the variant switch on its
+    # row alone -- and the cut the fission column builds
+    # (`generator.reread_cuts`): before every step where an operator is read
+    # again, over the same window or at all.
+    'pvccols': ('tests/test_pvc_table.py tests/test_fission_rereads.py', [
+        ('the variant switch ignored',
+         sub(PVC_TABLE, '        if self.fission is not None and (CUT_FALLBACKS\n'
+                        '                                         or not self.fission_variant):\n',
+             '        if self.fission is not None:\n', 1)),
+        ('the cut combined with the other FMA columns',
+         sub(PVC_TABLE, "            return {'fission': 2, 'fission_cut': self.fission}\n",
+             "            return {'fission': 2, 'fission_cut': self.fission, **{\n"
+             "                o: getattr(self, f) for f, o in FMA_COLUMNS if getattr(self, f) is not None}}\n", 1)),
+        ("a DPAS row's window dropped",
+         sub(PVC_TABLE, '            if row.dpas_window is not None:\n', '            if False:\n', 1)),
+        ('the window not read by the criterion',
+         sub(GEN, '    for key in reread_keys(descr, window):\n', '    for key in reread_keys(descr, False):\n', 1)),
+        ("the count's cuts where the criterion asks for more",
+         sub(GEN, "          == 'window_rereads') or None\n", "          == 'window_rereads') and None\n", 1)),
+        ('the variant line back to variant 1',
+         sub(PVC_TABLE, 'CUT_FALLBACKS = False\n', 'CUT_FALLBACKS = True\n', 1)),
+    ]),
+
+    # A store into global memory zeroes the rounds its data starts or ends
+    # inside ahead of the data under DPC++'s SPMD lowering
+    # (`StoreRegToGlb._rounds_first`): no round split between two
+    # complementary guards, the zeros never after the data, the other
+    # lowerings' text as it was, one lane a row, zeros only where promised,
+    # and only rounds that have both.
+    'glbrounds': ('tests/test_store_glb_rounds.py', [
+        ('the rounds never taken',
+         sub(STORE, '      first = [] if blocks else self._rounds_first(src_bbox, dest_bbox, pad)\n',
+             '      first = []\n', 1)),
+        ('the zeros after the data',
+         sub(STORE, '      self._zero_rows(writer, src_bbox, dest_bbox, allow_nontemporal, first)\n'
+                    '      if not (blocks and self._block_loops(writer, found, loops, inner,\n'
+                    '                                           src_bbox)):\n'
+                    '        write_loops(self._context, writer, loops, inner)\n',
+             '      if not (blocks and self._block_loops(writer, found, loops, inner,\n'
+             '                                           src_bbox)):\n'
+             '        write_loops(self._context, writer, loops, inner)\n'
+             '      self._zero_rows(writer, src_bbox, dest_bbox, allow_nontemporal, first)\n', 1)),
+        ('the rounds on every lowering',
+         sub(STORE, "    if (target.backend != 'oneapi' or getattr(target, 'explicit_simd', False)\n",
+             "    if (getattr(target, 'explicit_simd', False)\n", 1)),
+        ('a wider lead taken',
+         sub(STORE, '            or not threads or self._lead_width != 1\n'
+                    "            or not getattr(self, '_zero_fill', True) or src_bbox.rank() == 0\n",
+             '            or not threads or self._lead_width < 1\n'
+             "            or not getattr(self, '_zero_fill', True) or src_bbox.rank() == 0\n", 1)),
+        ('zeros over an accumulation',
+         sub(STORE, "            or not getattr(self, '_zero_fill', True) or src_bbox.rank() == 0\n"
+                    '            or _split_axes_of(self._src) is not None):\n      return []\n',
+             '            or src_bbox.rank() == 0\n'
+             '            or _split_axes_of(self._src) is not None):\n      return []\n', 1)),
+        ('a gap before that ends on a round taken',
+         sub(STORE, '    if dlo < lo and lo % threads:\n', '    if dlo < lo:\n', 1)),
+        ('the last round from the data on, not whole',
+         sub(STORE, '      start = max((hi // threads) * threads, dlo)\n', '      start = max(hi, dlo)\n', 1)),
+        # `Options.zero_rounds_first` `auto`: the zeros first under the IGCs
+        # that give one register to both arms of a lane branch, the window
+        # loads' set (`load.UNGUARD_REVISIONS`); the store as it was elsewhere.
+        ('the gate ignored',
+         sub(STORE, '    if out and not _zero_rounds_first(self._context.get_user_options()):\n      return []\n',
+             '', 1)),
+        ('auto taken as on',
+         sub(STORE, "  return revision is not None and revision.split('.')[0] in UNGUARD_REVISIONS\n",
+             '  return True\n', 1)),
+        ('no ocloc taken as an IGC of the defect',
+         sub(STORE, "  return revision is not None and revision.split('.')[0] in UNGUARD_REVISIONS\n",
+             "  return revision is None or revision.split('.')[0] in UNGUARD_REVISIONS\n", 1)),
+        ('a set of its own',
+         sub(STORE, '  from .load import UNGUARD_REVISIONS\n', "  UNGUARD_REVISIONS = ('39758', '39395')\n", 1)),
+        ('an explicit setting overruled',
+         sub(STORE, "  if asked != 'auto':\n    return bool(asked)\n", "  if asked is True:\n    return True\n", 1)),
+        ('2.40.13 left out',
+         sub(STORE, "  return revision is not None and revision.split('.')[0] in UNGUARD_REVISIONS\n",
+             "  return revision is not None and revision.split('.')[0] == '39758'\n", 1)),
     ]),
 }
 

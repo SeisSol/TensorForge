@@ -83,6 +83,8 @@ contraction stays on the FMA path (`Options.sycl_dpas_min_depth`), as does a
 product of fewer than `MIN_COLUMNS` columns.  F64 has no DPAS on this part.
 """
 
+from typing import Optional, Tuple
+
 from tensorforge.backend.pir import engines, terms
 from tensorforge.backend.pir.core import BOOL, INDEX, ScalarType
 from tensorforge.common.basic_types import Datatype
@@ -492,28 +494,102 @@ def usable(ctx) -> bool:
     return True
 
 
-def resolved(model: str) -> None:
-    """Raise where the `ocloc` on PATH -- which the ahead-of-time build runs
-    -- has an IGC that does not resolve the builtin
-    (`toolchain.intel_dpas_tf32`).
+#: The first compute-runtime build whose IGC computes DPAS kernels right:
+#: 26.40.40196.8, IGC 2.42.6 (`toolchain.intel_neo_revision`).  IGC 2.40.13
+#: (39395) and 2.41.5 (39758) give one register to a value one arm of a
+#: lane-divergent branch writes and to sub-group broadcasts the other arm
+#: reads through a scalar region -- the arms run one after the other, so the
+#: first arm's masked write is what the second arm's broadcast reads -- and
+#: computed the elastic order-5 `fsgKernel` and the order-7 neighbor flux's
+#: element blocks wrong on the Max 1550 (SNG2 569217, pvcport J8/J9).  Which
+#: build meets it is a matter of register allocation: the same text and the
+#: same IGC were wrong with one front end and right with another.
+GATE_REVISION = 40196
 
-    IGC 1.x builds such a kernel without a word and leaves the call an
-    undefined symbol of the binary: the build succeeds and the first launch
-    stops at the runtime's link of the module, far from anything that names
-    the cause.  Here it is named, at generation, which in a build that
-    generates its kernels is build time.  Where there is no `ocloc` to ask --
-    a JIT build, whose IGC is the driver's, or a machine that only
-    generates -- nothing is checked.
+#: What the remedy needs, for the messages.
+GATE_RUNTIME = 'IGC 2.42.6, compute-runtime 26.40'
+
+
+def _revision_major(revision) -> Optional[int]:
+    """The build number of a NEO revision (`39758`, `40196.8`), or None."""
+    head = str(revision or '').split('.')[0]
+    return int(head) if head.isdigit() else None
+
+
+def igc_refusal(model: str) -> Optional[str]:
+    """Why a build that asks for the path stops at generation, or None.
+
+    The `ocloc` on PATH -- the one the ahead-of-time build runs -- is asked
+    whether its IGC resolves the builtin (`toolchain.intel_dpas_tf32`) and
+    which compute-runtime build it is (`toolchain.intel_neo_revision`).  IGC
+    1.x builds the kernel without a word and leaves the call an undefined
+    symbol, so the first launch stops at the runtime's link of the module, far
+    from anything that names the cause; IGC 2.40 and 2.41 compute it wrong
+    (`GATE_REVISION`).  Here either is named, at generation, which in a build
+    that generates its kernels is build time.  Where there is no `ocloc` to
+    ask -- a JIT build, whose IGC is the driver's, or a machine that only
+    generates -- nothing is checked: an explicit request is built as asked.
     """
-    from tensorforge.toolchain import DPAS_TF32_BUILTIN, intel_dpas_tf32
-    if intel_dpas_tf32(model) is False:
-        raise GenerationError(
-            f'Options.sycl_dpas needs IGC 2.x: the IGC behind the `ocloc` on '
-            f'PATH does not resolve `{DPAS_TF32_BUILTIN}` for {model} (IGC '
-            f'1.x leaves it an undefined symbol, and the kernel stops at its '
-            f'first launch).  Put an ocloc with IGC 2.x first on PATH (IGC '
-            f'2.41.5, compute-runtime 26.35, resolves it), or build without '
-            f'sycl_dpas.')
+    from tensorforge.toolchain import (DPAS_TF32_BUILTIN, intel_dpas_tf32,
+                                       intel_neo_revision)
+    resolves = intel_dpas_tf32(model)
+    if resolves is None:
+        return None
+    if resolves is False:
+        return (f'Options.sycl_dpas needs IGC 2.42 or later: the IGC behind '
+                f'the `ocloc` on PATH does not resolve `{DPAS_TF32_BUILTIN}` '
+                f'for {model} (IGC 1.x leaves it an undefined symbol, and the '
+                f'kernel stops at its first launch).  Put the ocloc of '
+                f'{GATE_RUNTIME} first on PATH, or build without sycl_dpas.')
+    revision = intel_neo_revision()
+    major = _revision_major(revision)
+    if major is not None and major < GATE_REVISION:
+        return (f'Options.sycl_dpas needs IGC 2.42 or later: the `ocloc` on '
+                f'PATH is NEO {revision} (IGC 2.40 or 2.41), which gives one '
+                f'register to the two arms of a lane-divergent branch -- a '
+                f'value one arm writes and the sub-group broadcasts the other '
+                f'reads -- and computes DPAS kernels wrong on the Max 1550 '
+                f'(IGC 2.40.13 and 2.41.5: the elastic order-5 fsgKernel, the '
+                f'order-7 neighbor flux\'s element blocks).  {GATE_RUNTIME} '
+                f'(NEO 40196.8) computes them right: put its ocloc first on '
+                f'PATH, or build without sycl_dpas.')
+    return None
+
+
+def dpas_available(model: str) -> Tuple[bool, str]:
+    """Whether a build TensorForge chooses the form of may take the path
+    (`generators.pvc_table`), and why: both probes answer, and the IGC is 2.42
+    or later (`GATE_REVISION`).  No `ocloc` to ask is a no here, unlike for an
+    explicit request (`igc_refusal`): a JIT build's driver may be IGC 1.x or
+    2.41, and a default does not take the chance."""
+    from tensorforge.toolchain import (DPAS_TF32_BUILTIN, intel_dpas_tf32,
+                                       intel_neo_revision)
+    resolves = intel_dpas_tf32(model)
+    if resolves is None:
+        return False, ('no ocloc to ask (a JIT build, or a machine that only '
+                       'generates); the FMA path')
+    if resolves is False:
+        return False, (f'the ocloc on PATH does not resolve '
+                       f'{DPAS_TF32_BUILTIN} (IGC 1.x); the FMA path')
+    revision = intel_neo_revision()
+    major = _revision_major(revision)
+    if major is None:
+        return False, ('the ocloc on PATH does not say its NEO revision; '
+                       'the FMA path')
+    if major < GATE_REVISION:
+        return False, (f'the ocloc on PATH is NEO {revision} (IGC below '
+                       f'2.42), whose register allocation computes DPAS '
+                       f'kernels wrong across lane-divergent branches; the '
+                       f'FMA path')
+    return True, f'the ocloc on PATH is NEO {revision} (IGC 2.42 or later)'
+
+
+def resolved(model: str) -> None:
+    """Raise where a build that asks for the path cannot have it right
+    (`igc_refusal`)."""
+    why = igc_refusal(model)
+    if why is not None:
+        raise GenerationError(why)
 
 
 def min_depth(ctx) -> int:

@@ -335,7 +335,9 @@ def generate(workload: Workload, unit: BuildUnit) -> Tuple[Optional[str],
                       fp_type=unit.datatype, options=options)
         if config.generator == 'tensorforge' and config.partition == 'whole':
             gens = [_tensorforge(workload.descrs(), workload, unit, ctx)]
-            headers = list(ctx.target.headers()) + list(
+            # The generator's: the PVC table may build it with options of its
+            # own (`pvc_table`), whose headers this context does not name.
+            headers = list(gens[0].get_target_headers()) + list(
                 gens[0].get_helper_headers())
             includes = '\n'.join(f'#include "{h}"' for h in headers)
             src = driver_bench.emit_workload_tu(
@@ -347,7 +349,8 @@ def generate(workload: Workload, unit: BuildUnit) -> Tuple[Optional[str],
                     for _, piece in pieces(workload, config)]
             headers = list(ctx.target.headers())
             for gen in gens:
-                headers += [h for h in gen.get_helper_headers()
+                headers += [h for h in (list(gen.get_target_headers())
+                                        + list(gen.get_helper_headers()))
                             if h not in headers]
             includes = '\n'.join(f'#include "{h}"' for h in headers)
             src, record.symbol = driver_bench.emit_sequence_tu(

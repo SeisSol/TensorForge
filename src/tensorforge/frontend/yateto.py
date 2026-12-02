@@ -812,7 +812,10 @@ class KernelEmitter:
     routine_name = tensorforge_generator.get_base_name()
     self.base_name = routine_name
 
-    routineCache.addRoutine(routine_name, TensorForgeWriter(tensorforge_generator, context.target.headers()))
+    # The generator's headers: the PVC table may build it with options of its
+    # own (`pvc_table`), DPAS among them, whose header this context lacks.
+    routineCache.addRoutine(routine_name, TensorForgeWriter(
+        tensorforge_generator, tensorforge_generator.get_target_headers()))
 
   def tensors(self):
     """The operands this kernel was built from, by the name it was given them.

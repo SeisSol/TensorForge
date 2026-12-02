@@ -174,9 +174,11 @@ def test_off_changes_nothing(dpas):
 
 def test_auto_under_fma_changes_nothing():
     """Under FMA the blocks lost localFluxAll (pvcport J6b): `auto` writes
-    the kernel the option off writes."""
-    assert (_norm(_once(sycl_element_blocks='auto'))
-            == _norm(_once(sycl_dpas=False)))
+    the kernel the option off writes.  Both without the PVC table, whose row
+    for the order-6 volume (the lanes form) the second, asking `sycl_dpas`,
+    does not get."""
+    assert (_norm(_once(sycl_element_blocks='auto', pvc_table=False))
+            == _norm(_once(sycl_dpas=False, pvc_table=False)))
 
 
 @pytest.mark.parametrize('name,order', [

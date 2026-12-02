@@ -1222,11 +1222,35 @@ declare('unguard_window_loads',
             'guards are lowered to selects).  For a miscompilation: IGC 2.41.5 '
             '(compute-runtime 26.35) computes SeisSol\'s order-3 and order-5 '
             'F32 `volume` wrong around the guarded writes on the Max 1550, and '
-            '2.40.13 and 2.42.6 compute them right.  Not free: the unguarded '
+            '2.40.13 and 2.42.6 compute them right (2.40.13 shares a register '
+            'across a lane branch\'s arms in another kernel, SNG2 569217: '
+            '`intel_spmd.GATE_REVISION`).  Not free: the unguarded '
             'form costs IGC registers, F32 `volume` 22 to 29 % and '
             '`neighboringFlux` 10 to 15 % on PVC.  `auto` writes it where the '
-            '`ocloc` on PATH is of the 26.35 runtime (`toolchain.'
-            'intel_neo_revision`).')
+            '`ocloc` on PATH has an IGC that miscompiles the guarded form: '
+            'the 26.35 runtime\'s 2.41.5, and 2.40.13 (NEO 39395), which '
+            'computed the elastic order-5 `fsgKernel`\'s guarded windows '
+            'wrong in its DPAS build (SNG2 569382; `load.UNGUARD_REVISIONS`, '
+            '`toolchain.intel_neo_revision`).')
+
+declare('zero_rounds_first',
+        default='auto',
+        env='TF_ZERO_ROUNDS_FIRST',
+        parse=parse_bool_or_auto,
+        doc='Under DPC++\'s SPMD lowering, a global store zeroes the rounds of '
+            'the lanes its data starts or ends inside, on every lane and ahead '
+            'of the data (`StoreRegToGlb._rounds_first`).  Otherwise the '
+            'promised zeros come after the data under the negation of its '
+            'guard: two stores split one round between `lead < c` and '
+            '`lead >= c`, a shape whose arms IGC 2.40.13 and 2.41.5 give one '
+            'register in other kernels (SNG2 569217).  A precaution: '
+            'SeisSol\'s viscoelastic volumeExt computed right with the pair '
+            'under 2.40.13, 2.41.5 and 2.42.6 (569626).  Not free: the first '
+            'store then keeps a round of its image live, and under 2.42.6 the '
+            'order-5 volumeExt ran 2.5 % slower, the order-6 one 1.5 % with '
+            'DPAS.  `auto` zeroes first where the `ocloc` on PATH has 2.41.5 '
+            'or 2.40.13 (`load.UNGUARD_REVISIONS`, the window loads\' set); '
+            '2.42 and later, IGC 1.x and no `ocloc` keep the store as it was.')
 
 declare('convert_lane_guards',
         rule=lambda target: target.prefs.convert_lane_guards,
@@ -1625,12 +1649,18 @@ declare('sycl_dpas',
             'a row, the columns in registers -- so a product handed on to '
             'the next is not laid out again; the element\'s operand is, by '
             'one exchange of the sub-group per pair of columns and lane slot.  '
-            'Needs IGC 2.x: the call is the OpenCL builtin '
+            'Needs IGC 2.42 or later: the call is the OpenCL builtin '
             '`intel_sub_group_tf32_tf32_matrix_mad_k8`, which IGC 1.0.15468 '
             'builds without a word and leaves undefined, so that the kernel '
-            'stops at its first launch; the generator asks the `ocloc` on '
-            'PATH and stops with the reason instead '
-            '(`intel_spmd.resolved`).  A probe on SNG2 (icpx 2025.2.1, IGC '
+            'stops at its first launch, and IGC 2.40.13 and 2.41.5 give one '
+            'register to a value one arm of a lane-divergent branch writes '
+            'and to the sub-group broadcasts the other arm reads, computing '
+            'DPAS kernels wrong (`intel_spmd.GATE_REVISION`); the generator '
+            'asks the `ocloc` on PATH and stops with the reason instead '
+            '(`intel_spmd.igc_refusal`), and where there is no `ocloc` to '
+            'ask builds as asked.  Where nobody asks, the PVC table may take '
+            'the path for a kernel it has a row for (`pvc_table`), with IGC '
+            '2.42 or later alone.  A probe on SNG2 (icpx 2025.2.1, IGC '
             '2.41.5) put a chain of four dense 56 x 56 products on '
             'register-resident data 30 to 38 % ahead of the FMA path, and a '
             'single product, which is bound by memory, even.  On SeisSol\'s '
@@ -1649,6 +1679,36 @@ declare('sycl_dpas',
             '`autotune=lanes` decide per kernel, with the fence '
             '(`tuning._dpas_candidates`); without that rule it builds the '
             'FMA path.')
+
+def _pvc_table_rule(target) -> bool:
+  from tensorforge.generators.pvc_table import serves
+  return serves(target)
+
+
+declare('pvc_table',
+        rule=_pvc_table_rule,
+        env='TF_PVC_TABLE',
+        parse=parse_bool,
+        codegen=False,
+        doc='Build a kernel the PVC table has a row for (`generators.'
+            'pvc_table`) the way the row says, where the caller left the '
+            'choice to TensorForge: DPAS (`sycl_dpas`), the lanes form '
+            '(`multi_element` `auto`), or the FMA path with the lane anchor '
+            '(`sycl_lane_anchor`) and the sub-group runs (`spmd_block_runs`) '
+            'as measured.  A row names a kind of kernel by its operations '
+            'without the layout and its precision, and was measured offline '
+            'on the Max 1550 (SNG2): nothing is compiled at generation to '
+            'choose, and a kernel without a row keeps today\'s text.  A '
+            'caller who asks for any of those four options, or for '
+            '`autotune`, gets no row.  DPAS only with IGC 2.42 or later on '
+            'PATH (`intel_spmd.dpas_available`): below, or with no `ocloc` '
+            'to ask, a DPAS row builds the FMA path with its other columns.  '
+            'A row whose arithmetic is below `accuracy` gives way to the FMA '
+            'path.  The kernel\'s comment names the row and what it took.  On '
+            'DPC++\'s SPMD lowering of the Max 1550 (`oneapi` on `pvc`), '
+            'off elsewhere.  Off, every kernel keeps today\'s text; the '
+            'option itself names nothing, since what a row chose shows as the '
+            'options it set.')
 
 declare('sycl_dpas_min_depth',
         default=16,
@@ -2802,7 +2862,14 @@ declare('fission_cut',
             'such boundaries, SeisSol\'s local step between its time '
             'derivative, volume and local flux -- and among the cuts that '
             'reach that, the most equal shares of the arithmetic.  An '
-            'experiment (fused local step, 2026-11-20).')
+            'experiment (fused local step, 2026-11-20).  `window_rereads`: '
+            'between every two operations that read one batch-constant '
+            'operator over the same window, and `operator_rereads`: over any '
+            'window, at every point they ask for whatever the count, the '
+            'count\'s own cuts where they ask for none '
+            '(`generator.reread_cuts`) -- SeisSol\'s viscoelastic and elastic '
+            'derivative cut before every step, the PVC table\'s fission '
+            'column (`generators.pvc_table`).')
 
 declare('preload_by_section',
         default=True,

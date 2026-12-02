@@ -164,7 +164,9 @@ def run_case(case, target: Target, cache_root: Path,
     driver_src = driver_emit.emit(gen, target.backend, default_batch=batch,
                                   scalars=scalars)
 
-    includes_src = "\n".join(f'#include "{header}"' for header in ctx.target.headers()) + "\n"
+    # The generator's target headers: the PVC table may build it with options
+    # of its own (`pvc_table`), whose headers `ctx` does not name.
+    includes_src = "\n".join(f'#include "{header}"' for header in gen.get_target_headers()) + "\n"
     includes_src += "\n".join(f'#include "{header}"' for header in gen.get_helper_headers())
 
     bi = BuildInputs(

@@ -28,6 +28,7 @@ from tensorforge.generators.lanes import LaneConfig
 from tensorforge.generators.legalize import legalize
 from tensorforge.generators import stacking
 from tensorforge.generators import element_group
+from tensorforge.generators import pvc_table
 from tensorforge.backend.temporaries import Temporaries
 from tensorforge.backend.symbol import Symbol, SymbolType, passed_by_value
 from tensorforge.backend.instructions.abstract_instruction import AbstractInstruction
@@ -483,6 +484,71 @@ def fission_cuts(descrs) -> List[int]:
   return cuts
 
 
+#: The `Options.fission_cut` values that cut between two readers of one
+#: batch-constant operator (`reread_cuts`): over the same window, or at all.
+REREAD_CUTS = ('window_rereads', 'operator_rereads')
+
+
+def reread_keys(descr, window: bool) -> set:
+  """What `descr` reads of the batch-constant operands: the operator's name
+  (an operator copy's alias is `<operator>@<n>`, so every copy counts as the
+  operator it copies), and with `window` the box it reads of it as well -- a
+  member read through its stand-in by the name alone, the stand-in's window
+  being no member's own."""
+  keys = set()
+  for op in descr.operations():
+    for view in list(op.reads()) + list(op.condition_reads()):
+      tensor = getattr(view, 'tensor', view)
+      for t in (tensor,) + tuple(getattr(tensor, 'variant_members', ())):
+        if (getattr(t, 'addressing', None) != Addressing.NONE
+                or getattr(t, 'is_variant', False)):
+          continue
+        name = str(getattr(t, 'alias', None)
+                   or getattr(t, 'name', id(t))).split('@')[0]
+        if not window:
+          keys.add(name)
+          continue
+        box = (view.storage_box() if hasattr(view, 'storage_box')
+               else getattr(view, 'bbox', None))
+        if box is None or t is not tensor:
+          keys.add((name, None))
+        else:
+          keys.add((name, tuple(int(x) for x in box.lower()),
+                    tuple(int(x) for x in box.upper())))
+  return keys
+
+
+def reread_cuts(descrs, cuts, window: bool) -> List[int]:
+  """`Options.fission_cut` `window_rereads` and `operator_rereads`: of the
+  legal points `cuts` (`fission_cuts`), one between every two consecutive
+  operations that read the same batch-constant operator (`reread_keys`) --
+  over the same window, or at all -- the latest legal point before the
+  second, a point already chosen serving every pair it separates.
+
+  The viscoelastic derivative reads the same `kDivMT` windows in every step:
+  with `window`, a cut before every step's first product.  The elastic one
+  reads windows that shrink step by step: no cut with `window`, and without
+  it a cut before every step as well.  Measured on the Max 1550 as the cut
+  derivative of the PVC table's fission column (`generators.pvc_table`;
+  SNG2 569248 and 569362, under the experiment switches `cutwin` and `cutop`
+  this ports).  Empty where no operator is read twice across a legal point:
+  the count's own cuts stand then (`Options.fission`)."""
+  last, pairs = {}, []
+  for i, descr in enumerate(descrs):
+    for key in reread_keys(descr, window):
+      if key in last:
+        pairs.append((last[key], i))
+      last[key] = i
+  chosen = []
+  for a, b in sorted(pairs, key=lambda ab: (ab[1], ab[0])):
+    if any(a < c <= b for c in chosen):
+      continue
+    points = [c for c in cuts if a < c <= b]
+    if points:
+      chosen.append(max(points))
+  return sorted(set(chosen))
+
+
 #: The most cut sets `cuts_by_operators` weighs one against another; past it
 #: the flop-balanced choice stands.
 OPERATOR_CUT_SETS = 200_000
@@ -814,6 +880,12 @@ class Generator:
     # operand on other axes, an accumulation, a factor -- is rewritten here,
     # whichever frontend stated it.
     gemm_list = legalize(gemm_list)
+    # The PVC table (`Options.pvc_table`): where a row speaks for this kernel,
+    # it is built with the caller's options and the row's, and its comment
+    # says so (`pvc_table.apply`).  Ahead of everything that reads the
+    # context; a generator built with the derived context asks again and
+    # finds the row's options asked, so it takes no row a second time.
+    context, self._pvc_note = pvc_table.apply(gemm_list, context)
     #: The list before the stack rewrites it: what `Options.autotune` builds
     #: its candidates from, since the stack is one of the knobs it turns.
     self._unstacked: List[OperationDescription] = gemm_list
@@ -2141,6 +2213,13 @@ class Generator:
             and all(i in cuts for i in self._fission_at)):
       # Where `fission='auto'` chose the points itself (`_decide_by_fetch`).
       chosen = sorted(self._fission_at)
+    elif self._context.get_user_options().fission_cut in REREAD_CUTS:
+      # Every point the reread criterion asks for, whatever the count; where
+      # it asks for none, the count's flop-balanced cuts below.
+      chosen = reread_cuts(
+          descrs, cuts,
+          window=self._context.get_user_options().fission_cut
+          == 'window_rereads') or None
     elif self._context.get_user_options().fission_cut == 'operators':
       # The arithmetic of a merged run is its iterations' (`list_cost` has
       # no cost for the loop itself and counts it as nothing).
@@ -5389,6 +5468,8 @@ class Generator:
     # What was asked for, so that a file found on its own says which of several
     # configurations of one workload it is.
     writer(f'// options: {self._context.get_user_options().describe()}')
+    if self._pvc_note:
+      writer(f'// pvc table: {self._pvc_note}')
     for note in self._accuracy_notes():
       writer(f'// accuracy: {note}')
     if self._merge_note is not None:
@@ -5742,6 +5823,13 @@ class Generator:
     str_params = ', '.join(self._declare(params, with_defaults=with_defaults,
                                          host=True))
     return f'void launcher_{self._base_kernel_name}({str_params})'
+
+  def get_target_headers(self) -> List[str]:
+    """The target's headers (`Target.headers`) for the context this kernel
+    is built with: the PVC table's where a row chose (`pvc_table.apply`),
+    whose DPAS or lanes form may need a header the caller's context does not
+    name.  A translation unit takes these and `get_helper_headers`."""
+    return self._context.target.headers()
 
   @_of_the_build
   def get_helper_headers(self):

@@ -1,0 +1,519 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""The PVC table (`Options.pvc_table`, `generators.pvc_table`).
+
+A row says how TensorForge builds a kind of SeisSol kernel on the Max 1550
+where the caller left the choice to it.  What a wrong answer would come from:
+
+* a key that sees the layout, so that a row measured on the bench's captures
+  (laid out for NVIDIA) misses SeisSol's PVC build, or one that keeps the
+  family index, so that fifteen of sixteen neighbor fluxes miss their row --
+  or one so loose that two kinds of kernel share a row;
+* a row whose key names no kernel it was measured on;
+* a row that reaches a kernel it should not: one without a row, a caller who
+  asked for an option the row sets or for `autotune`, the table switched off,
+  another target;
+* DPAS taken where the IGC computes it wrong (2.40, 2.41) or cannot build it
+  (1.x), or where nobody can say which IGC builds it; the FMA path's columns
+  dropped where a DPAS row falls back, or applied to DPAS; a DPAS row's window
+  column lost where DPAS is taken;
+* two measured builds combined that nobody timed together: the cut with the
+  other FMA columns; the variant switch (`CUT_FALLBACKS`) reaching a row it
+  does not name, or not reaching the one it does;
+* a form below the accuracy class asked for;
+* an explicit `sycl_dpas` built under IGC 2.41;
+* the caller's headers where the row built with others;
+* a table that says what it cannot mean.
+
+The toolchain probes are set by each test (`igc`): what the generator writes
+does not depend on the machine's `ocloc`.  The rows' own check -- every key
+against the kernel it names -- is the slow part.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import lzma
+import warnings
+from collections import defaultdict
+from pathlib import Path
+
+import pytest
+
+from tensorforge import toolchain
+from tensorforge.common.basic_types import Datatype
+from tensorforge.common.context import Context, Options
+from tensorforge.common.exceptions import GenerationError
+from tensorforge.generators import pvc_table
+from tensorforge.generators.pvc_table import PvcRow
+
+ROOT = Path(__file__).resolve().parent.parent
+BENCH = ROOT / 'tools' / 'bench' / 'data'
+LAYOUTS = ROOT / 'tests' / 'fixtures' / 'seissol' / 'layouts'
+
+#: Kernels with a row, in each of its forms (`pvc_table.ROWS`).
+DPAS_ROW = ('elastic-linearck-o4-s', 'gpu_derivative')               # dpas, anchor
+LANES_ROW = ('elastic-linearck-o4-s', 'gpu_volume')                  # lanes
+FMA_ROW = ('elastic-linearck-o4-d', 'gpu_volume')                    # fma F64, anchor
+RUNS_ROW = ('bench:viscoelastic-6-s-s1', 'gpu_neighborFluxExt[0]')   # dpas, anchor and runs off
+WINDOW_ROW = ('elastic-linearck-o5-s', 'gpu_projectToDR[0]')         # dpas, window loads unguarded
+ANCHOR_ROW = ('elastic-linearck-o5-s', 'gpu_derivative')             # fma, anchor (over DPAS and the cut)
+CUT_ROW = ('viscoelastic-linearckanelastic-o5-s', 'gpu_derivative')  # fma, the cut (window)
+DPAS_CUT_ROW = ('elastic-linearck-o8-s', 'gpu_derivative')           # dpas, its window; the cut (operator)
+VARIANT_ROW = ('viscoelastic-linearckanelastic-o4-s', 'gpu_derivative')  # dpas; the cut, variant 1
+#: And one without.
+NO_ROW = ('elastic-linearck-o4-s', 'gpu_derivativeTaylorExpansion')
+
+IGC_242 = (True, '40196.8')
+IGC_241 = (True, '39758')
+IGC_240 = (True, '39395.13')
+IGC_1X = (False, '27642')
+NO_OCLOC = (None, None)
+
+
+@pytest.fixture(autouse=True)
+def _quiet_environment(monkeypatch):
+    """The options a row sets and the switches it reads, from no variable."""
+    for var in ('TF_OPTIONS', 'TF_SYCL_DPAS', 'TF_MULTI_ELEMENT', 'TF_SYCL_LANE_ANCHOR',
+                'TF_SPMD_BLOCK_RUNS', 'TF_UNGUARD_WINDOW_LOADS', 'TF_FISSION', 'TF_FISSION_CUT',
+                'TF_AUTOTUNE', 'TF_PVC_TABLE', 'TF_ACCURACY'):
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture
+def igc(monkeypatch):
+    """`igc((resolves, revision))`: what the two probes answer
+    (`toolchain.intel_dpas_tf32`, `toolchain.intel_neo_revision`).  No `ocloc`
+    until a test says otherwise."""
+    def answer(probe):
+        resolves, revision = probe
+        monkeypatch.setattr(toolchain, 'intel_dpas_tf32', lambda *a, **k: resolves)
+        monkeypatch.setattr(toolchain, 'intel_neo_revision', lambda *a, **k: revision)
+    answer(NO_OCLOC)
+    return answer
+
+
+def _store_descrs(cfg, kernel):
+    import seissol_suite as store
+    from tensorforge.frontend.yateto import DescriptionReader
+    fixture = cfg.rsplit('-o', 1)[0]
+    return DescriptionReader(None, {}).read(store.description(fixture, cfg, kernel))[0]
+
+
+def _capture_descrs(blob, kernel):
+    from tensorforge.frontend.yateto import DescriptionReader
+    return DescriptionReader(None, {}).read(json.loads(json.dumps(blob['descriptions'][kernel])))[0]
+
+
+def _descrs(source, kernel):
+    """A kernel's descriptions: from the fixture store's configuration, or from
+    a capture of `tools/bench/data` (`bench:`)."""
+    if source.startswith('bench:'):
+        blob = json.loads((BENCH / f'{source[len("bench:"):]}.json').read_text())
+        return _capture_descrs(blob, kernel)
+    return _store_descrs(source, kernel)
+
+
+def _dtype(source):
+    return Datatype.F64 if source.endswith(('-d', '-d-s1')) else Datatype.F32
+
+
+def _ctx(dtype=Datatype.F32, backend='oneapi', arch='pvc', **options):
+    return Context(arch=arch, backend=backend, fp_type=dtype, options=Options(**options))
+
+
+def _generate(descrs, ctx):
+    from tensorforge.generators.generator import Generator
+    gen = Generator(descrs, ctx)
+    with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        gen.generate()
+    return gen
+
+
+def _kernel(which, **options):
+    source, kernel = which
+    gen = _generate(_descrs(source, kernel), _ctx(_dtype(source), **options))
+    return gen, gen.get_kernel()
+
+
+def _comment(text, head):
+    """The lines of the kernel's comment block (`_write_kernel_meta_data`,
+    inside the kernel's body) that start with `head`."""
+    return [line.strip() for line in text.splitlines() if line.strip().startswith(f'// {head}: ')]
+
+
+# --------------------------------------------------------------------------- #
+# The key
+# --------------------------------------------------------------------------- #
+
+def test_the_key_does_not_see_the_layout():
+    """pvcport J10's captures of one SeisSol build, laid out for NVIDIA (64-B
+    rows) and for PVC (32 B): every kernel one key."""
+    blobs = [json.loads(lzma.decompress((LAYOUTS / f'elastic-linearck-o5-s-{kind}.json.xz').read_bytes()))
+             for kind in ('bench', 'pvc')]
+    assert blobs[0]['config']['device'] != blobs[1]['config']['device']
+    kernels = sorted(blobs[0]['descriptions'])
+    assert kernels == ['gpu_derivative', 'gpu_localFluxAll', 'gpu_neighboringFlux[0]', 'gpu_volume']
+    for kernel in kernels:
+        keys = {pvc_table.key_for(_capture_descrs(blob, kernel)) for blob in blobs}
+        assert len(keys) == 1, kernel
+
+
+@pytest.mark.parametrize('cfg', ['elastic-linearck-o5-s', 'viscoelastic-linearckanelastic-o6-d'])
+def test_a_family_shares_its_key_and_two_kinds_do_not(cfg):
+    import seissol_suite as store
+    keys = defaultdict(set)
+    for kernel in store.kernels(cfg.rsplit('-o', 1)[0], cfg):
+        if 'Vtk' in kernel:
+            continue
+        keys[pvc_table.key_for(_store_descrs(cfg, kernel))].add(kernel.split('[')[0])
+    for families in keys.values():
+        assert len(families) == 1, families
+    flux = 'gpu_neighboringFlux' if cfg.startswith('elastic') else 'gpu_neighborFluxExt'
+    for family in (flux, 'gpu_projectToDR'):
+        assert sum(1 for f in keys.values() if family in f) == 1, family
+
+
+def test_a_premultiplied_neighbor_flux_is_another_kernel():
+    """The bench's captures premultiply the neighbor flux (three operations),
+    the fixture store does not (four): two keys, rightly."""
+    bench = pvc_table.key_for(_descrs('bench:elastic-5-s-s1', 'gpu_neighboringFlux[0]'))
+    stored = pvc_table.key_for(_descrs('elastic-linearck-o5-s', 'gpu_neighboringFlux[0]'))
+    assert bench != stored
+
+
+@pytest.mark.slow
+def test_every_row_names_a_kernel_with_its_key():
+    for row in pvc_table.ROWS:
+        source, kernel = row.kernel.split(' ', 1)
+        assert pvc_table.key_for(_descrs(source, kernel)) == row.key, row.kernel
+        assert row.dtype == ('F64' if _dtype(source) == Datatype.F64 else 'F32'), row.kernel
+
+
+# --------------------------------------------------------------------------- #
+# Who gets a row
+# --------------------------------------------------------------------------- #
+
+def test_a_kernel_without_a_row_keeps_todays_text(igc):
+    igc(IGC_242)
+    assert pvc_table.lookup(pvc_table.key_for(_descrs(*NO_ROW)), Datatype.F32) is None
+    _, on = _kernel(NO_ROW)
+    _, off = _kernel(NO_ROW, pvc_table=False)
+    assert on == off
+    assert not _comment(on, 'pvc table')
+
+
+def test_a_test_case_has_no_row(igc):
+    """No case of `tests/cases` is a SeisSol kernel: none has a row."""
+    import importlib.util
+    igc(IGC_242)
+    for path in sorted((ROOT / 'tests' / 'cases').glob('*/*.py'))[:40]:
+        spec = importlib.util.spec_from_file_location(f'pvc_case_{path.stem}', path)
+        mod = importlib.util.module_from_spec(spec)
+        with contextlib.redirect_stdout(io.StringIO()):
+            try:
+                spec.loader.exec_module(mod)
+            except Exception:  # noqa: BLE001 -- a case that needs more than its module
+                continue
+        if not hasattr(mod, 'descr_list'):
+            continue
+        try:
+            descrs = mod.descr_list()
+        except Exception:  # noqa: BLE001
+            continue
+        for dtype in (Datatype.F32, Datatype.F64):
+            assert pvc_table.lookup(pvc_table.key_for(descrs), dtype) is None, path
+
+
+@pytest.mark.parametrize('option, value', [('sycl_dpas', False), ('multi_element', 'off'),
+                                           ('sycl_lane_anchor', False), ('spmd_block_runs', True),
+                                           ('unguard_window_loads', 'auto'), ('fission', 0),
+                                           ('fission_cut', 'flops')])
+def test_a_caller_who_asked_an_option_a_row_sets_gets_no_row(igc, option, value):
+    igc(IGC_242)
+    descrs = _descrs(*DPAS_ROW)
+    ctx = _ctx(**{option: value})
+    assert pvc_table.apply(descrs, ctx) == (ctx, None)
+
+
+def test_autotune_gets_no_row(igc):
+    igc(IGC_242)
+    descrs = _descrs(*DPAS_ROW)
+    ctx = _ctx(autotune='lanes')
+    assert pvc_table.apply(descrs, ctx) == (ctx, None)
+    asked_off = _ctx(autotune='off')
+    assert pvc_table.apply(descrs, asked_off)[1] is not None
+
+
+def test_the_environment_asks_too(igc, monkeypatch):
+    igc(IGC_242)
+    descrs = _descrs(*DPAS_ROW)
+    monkeypatch.setenv('TF_SPMD_BLOCK_RUNS', '1')
+    ctx = _ctx()
+    assert pvc_table.apply(descrs, ctx) == (ctx, None)
+
+
+@pytest.mark.parametrize('arch, backend', [('pvc', 'esimd'), ('pvc', 'acpp'), ('sm_86', 'cuda')])
+def test_other_targets_have_no_table(igc, arch, backend):
+    igc(IGC_242)
+    ctx = _ctx(arch=arch, backend=backend)
+    assert ctx.get_user_options().pvc_table is False
+    assert pvc_table.apply(_descrs(*DPAS_ROW), ctx) == (ctx, None)
+
+
+def test_switched_off_the_table_names_nothing(igc):
+    igc(IGC_242)
+    on, off = _ctx(), _ctx(pvc_table=False)
+    assert on.get_user_options().pvc_table is True
+    assert off.get_user_options().describe() == 'default'
+    assert pvc_table.apply(_descrs(*DPAS_ROW), off) == (off, None)
+
+
+# --------------------------------------------------------------------------- #
+# What a row takes
+# --------------------------------------------------------------------------- #
+
+def test_a_dpas_row_takes_dpas_with_igc_242_and_not_its_fma_columns(igc):
+    igc(IGC_242)
+    gen, text = _kernel(DPAS_ROW)
+    assert _comment(text, 'options') == ['// options: sycl_dpas=1']
+    note = _comment(text, 'pvc table')
+    assert len(note) == 1 and ': DPAS (' in note[0] and 'devcheck' in note[0]
+    assert 'dpasTF32(' in text
+
+
+@pytest.mark.parametrize('probe, why', [(IGC_241, 'NEO 39758 (IGC below 2.42)'),
+                                        (IGC_240, 'NEO 39395.13 (IGC below 2.42)'),
+                                        (IGC_1X, '(IGC 1.x)'),
+                                        (NO_OCLOC, 'no ocloc to ask')])
+def test_below_242_a_dpas_row_builds_the_fma_path_with_its_columns(igc, probe, why):
+    igc(probe)
+    _, text = _kernel(DPAS_ROW)
+    assert _comment(text, 'options') == ['// options: sycl_lane_anchor=1']
+    note = _comment(text, 'pvc table')
+    assert len(note) == 1 and 'DPAS not taken' in note[0] and why in note[0]
+    assert 'dpasTF32(' not in text
+
+
+def test_a_fallback_takes_the_runs_column(igc):
+    igc(IGC_241)
+    _, text = _kernel(RUNS_ROW)
+    [line] = _comment(text, 'options')
+    assert sorted(line.split(': ', 1)[1].split(',')) == ['spmd_block_runs=0', 'sycl_lane_anchor=1']
+
+
+def test_a_lanes_row_asks_auto(igc):
+    igc(NO_OCLOC)
+    descrs = _descrs(*LANES_ROW)
+    derived, note = pvc_table.apply(descrs, _ctx())
+    assert derived.get_asked_options().asked() == {'multi_element': 'auto'}
+    assert 'the lanes form' in note
+
+
+def test_an_fma_row_sets_its_columns_in_double(igc):
+    igc(IGC_242)
+    _, text = _kernel(FMA_ROW)
+    assert _comment(text, 'options') == ['// options: sycl_lane_anchor=1']
+    assert 'F64: the FMA path, sycl_lane_anchor=1' in _comment(text, 'pvc table')[0]
+
+
+def test_the_callers_other_options_stay(igc):
+    igc(IGC_242)
+    descrs = _descrs(*DPAS_ROW)
+    derived, _ = pvc_table.apply(descrs, _ctx(sycl_dpas_min_depth=24))
+    assert derived.get_asked_options().asked() == {'sycl_dpas': True, 'sycl_dpas_min_depth': 24}
+
+
+def test_a_form_below_the_accuracy_asked_gives_way(igc, monkeypatch):
+    """Intel's DPAS is FFMA's class (`pir.terms.ACCURACY`); were it not, a
+    caller asking `ffma` would get the FMA path, and the note says why."""
+    from tensorforge.backend.pir import terms
+    igc(IGC_242)
+    descrs = _descrs(*DPAS_ROW)
+    derived, note = pvc_table.apply(descrs, _ctx(accuracy='ffma'))
+    assert derived.get_asked_options().asked() == {'accuracy': 'ffma', 'sycl_dpas': True}
+    monkeypatch.setitem(terms.ACCURACY, ('3xtf32/b', 'intel'), 'relaxed')
+    derived, note = pvc_table.apply(descrs, _ctx(accuracy='ffma'))
+    assert derived.get_asked_options().asked() == {'accuracy': 'ffma', 'sycl_lane_anchor': True}
+    assert 'dpas not taken: its arithmetic is relaxed, below accuracy=ffma' in note
+    derived, _ = pvc_table.apply(descrs, _ctx())
+    assert derived.get_asked_options().asked() == {'sycl_dpas': True}
+
+
+def test_the_generator_builds_with_the_rows_context_and_names_its_headers(igc):
+    """The caller's context is not the one the kernel was built with: a
+    translation unit takes the generator's headers (`get_target_headers`),
+    as the frontend, the bench and the test harness do."""
+    igc(IGC_242)
+    caller = _ctx()
+    gen = _generate(_descrs(*DPAS_ROW), caller)
+    assert gen._context is not caller
+    assert gen._context.get_asked_options().asked() == {'sycl_dpas': True}
+    assert gen.get_target_headers() == gen._context.target.headers()
+
+
+# --------------------------------------------------------------------------- #
+# An explicit request
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize('probe, stops', [(IGC_241, True), (IGC_240, True), (IGC_1X, True),
+                                          (IGC_242, False), (NO_OCLOC, False)])
+def test_an_explicit_request_stops_below_242(igc, probe, stops):
+    from tensorforge.backend.instructions.compute.primitives import intel_spmd
+    igc(probe)
+    why = intel_spmd.igc_refusal('pvc')
+    assert (why is not None) == stops
+    if probe in (IGC_241, IGC_240):
+        assert '2.42' in why and 'lane-divergent branch' in why and str(probe[1]) in why
+    descrs = _descrs(*DPAS_ROW)
+    ctx = _ctx(sycl_dpas=True)
+    if stops:
+        with pytest.raises(GenerationError, match='IGC 2.42'):
+            _generate(descrs, ctx)
+    else:
+        assert 'dpasTF32(' in _generate(descrs, ctx).get_kernel()
+
+
+def test_dpas_is_available_from_242_on(igc):
+    from tensorforge.backend.instructions.compute.primitives import intel_spmd
+    for probe, taken in ((IGC_242, True), ((True, '40196'), True), ((True, '41000.2'), True),
+                         (IGC_241, False), (IGC_240, False), (IGC_1X, False), (NO_OCLOC, False),
+                         ((True, None), False)):
+        igc(probe)
+        assert intel_spmd.dpas_available('pvc')[0] is taken, probe
+
+
+# --------------------------------------------------------------------------- #
+# The table
+# --------------------------------------------------------------------------- #
+
+def _row(**kw):
+    base = dict(key='0123456789abcdef', dtype='F32', form='dpas', kernel='x y', evidence='provisional: z')
+    base.update(kw)
+    return PvcRow(**base)
+
+
+@pytest.mark.parametrize('row, says', [
+    (_row(form='tile'), 'form'),
+    (_row(dtype='F16'), 'dtype'),
+    (_row(dtype='F64'), 'dpas in F64'),
+    (_row(form='lanes', dtype='F64'), 'lanes in F64'),
+    (_row(form='fma'), 'says nothing'),
+    (_row(form='fma', lane_anchor=1), 'not a bool'),
+    (_row(key='0123'), 'key'),
+    (_row(evidence='569159 dp 0.73'), 'device check'),
+    (_row(form='fma', lane_anchor=True, dpas_window=True), 'DPAS window'),
+    (_row(form='fma', window=1), 'not a bool'),
+    (_row(form='fma', fission='by_flops'), 'fission'),
+    (_row(form='fma', dtype='F64', fission='window_rereads'), 'never timed'),
+    (_row(form='fma', fission='window_rereads', fission_variant=True), 'fallback'),
+    (_row(fission_variant=True), 'fallback'),
+])
+def test_the_table_refuses_what_it_cannot_mean(row, says):
+    with pytest.raises(ValueError, match=says):
+        pvc_table.check([row])
+
+
+def test_one_row_a_key_and_precision():
+    with pytest.raises(ValueError, match='a second row'):
+        pvc_table.check([_row(), _row(form='lanes')])
+    pvc_table.check([_row(), _row(dtype='F64', form='fma', lane_anchor=True)])
+
+
+def test_a_dpas_row_beyond_provisional_names_its_device_check():
+    pvc_table.check([_row(evidence='569248 dp 0.70 (IGC 2.42.6); devcheck 0 off; xlane 0')])
+
+
+def test_the_rows_as_they_stand():
+    """Every row was measured under IGC 2.42.6, the reference IGC, and names
+    its jobs: the forms 569248, the window loads and the cut 569362 or 569248,
+    the anchor and the runs 569417.  Nothing is provisional any more.  A cut
+    only in single precision, and the variant's only on a DPAS row."""
+    rows = pvc_table.ROWS
+    assert rows and all('IGC 2.42.6' in r.evidence for r in rows)
+    assert not any('provisional' in r.evidence or 'IGC 2.41.5' in r.evidence for r in rows)
+    for r in rows:
+        if r.form != 'fma':
+            assert r.dtype == 'F32' and '569248' in r.evidence, r.kernel
+        if r.lane_anchor is not None or r.block_runs is not None:
+            assert '569417' in r.evidence, r.kernel
+        if r.fission is not None:
+            assert r.dtype == 'F32' and 'cut ' + r.fission in r.evidence, r.kernel
+        if r.dpas_window:
+            assert 'dpu' in r.evidence and 'xlane2 0' in r.evidence, r.kernel
+    assert [r.kernel for r in rows if r.fission_variant] == [' '.join(VARIANT_ROW)]
+    assert len({(r.key, r.dtype) for r in rows}) == len(rows)
+
+
+def _row_of(which):
+    source, kernel = which
+    return pvc_table.lookup(pvc_table.key_for(_descrs(source, kernel)), _dtype(source))
+
+
+def _resolved(which, probe, igc):
+    igc(probe)
+    return pvc_table.resolve(_row_of(which), _ctx(_dtype(which[0])))
+
+
+def test_one_measured_build_a_path(igc):
+    """The order-5 elastic derivative: its anchor (569417, 0.321 of today)
+    against DPAS (0.323) and the cut (0.525) -- the anchor alone, on the FMA
+    path, nothing combined."""
+    row = _row_of(ANCHOR_ROW)
+    assert (row.form, row.lane_anchor, row.fission, row.window) == ('fma', True, None, None)
+    options, note = _resolved(ANCHOR_ROW, IGC_242, igc)
+    assert options == {'sycl_lane_anchor': True}
+    assert 'the FMA path, sycl_lane_anchor=1' in note
+
+
+def test_the_cut_is_a_build_of_its_own(igc):
+    options, note = _resolved(CUT_ROW, IGC_242, igc)
+    assert options == {'fission': 2, 'fission_cut': 'window_rereads'}
+    assert 'fission=2, fission_cut=window_rereads' in note
+
+
+@pytest.mark.parametrize('probe, options', [
+    (IGC_242, {'sycl_dpas': True, 'unguard_window_loads': True}),
+    (IGC_241, {'fission': 2, 'fission_cut': 'operator_rereads'}),
+    (NO_OCLOC, {'fission': 2, 'fission_cut': 'operator_rereads'})])
+def test_a_dpas_row_takes_its_window_with_dpas_and_its_cut_without(igc, probe, options):
+    assert _resolved(DPAS_CUT_ROW, probe, igc)[0] == options
+
+
+@pytest.mark.parametrize('probe, options', [
+    (IGC_242, {'sycl_dpas': True}),
+    (NO_OCLOC, {'unguard_window_loads': True})])
+def test_a_dpas_rows_window_column_is_its_fallbacks(igc, probe, options):
+    assert _resolved(WINDOW_ROW, probe, igc)[0] == options
+
+
+@pytest.mark.parametrize('variant, options', [
+    (True, {'fission': 2, 'fission_cut': 'window_rereads'}),
+    (False, {'unguard_window_loads': True})])
+def test_the_variant_switch_decides_the_variant_rows_fallback(igc, monkeypatch, variant, options):
+    monkeypatch.setattr(pvc_table, 'CUT_FALLBACKS', variant)
+    assert _resolved(VARIANT_ROW, NO_OCLOC, igc)[0] == options
+    assert _resolved(VARIANT_ROW, IGC_242, igc)[0] == {'sycl_dpas': True}
+
+
+def test_the_variant_switch_reaches_no_other_row(monkeypatch):
+    monkeypatch.setattr(pvc_table, 'CUT_FALLBACKS', True)
+    on = {(r.key, r.dtype): r.fma_options() for r in pvc_table.ROWS}
+    monkeypatch.setattr(pvc_table, 'CUT_FALLBACKS', False)
+    off = {(r.key, r.dtype): r.fma_options() for r in pvc_table.ROWS}
+    moved = [r.kernel for r in pvc_table.ROWS if on[(r.key, r.dtype)] != off[(r.key, r.dtype)]]
+    assert moved == [' '.join(VARIANT_ROW)]
+
+
+def test_the_variant_line_is_the_conservative_one(igc):
+    """The user's choice (2026-12-02): a DPAS row's FMA fallback without the
+    cut where the cut loses under IGC 2.41.5 -- the viscoelastic order-4
+    derivative builds its window loads unguarded wherever DPAS is not taken."""
+    assert pvc_table.CUT_FALLBACKS is False
+    for probe in (NO_OCLOC, IGC_1X, IGC_241, IGC_240):
+        assert _resolved(VARIANT_ROW, probe, igc)[0] == {'unguard_window_loads': True}, probe
+    assert _resolved(VARIANT_ROW, IGC_242, igc)[0] == {'sycl_dpas': True}

@@ -26,11 +26,14 @@ from tensorforge.generators.generator import Generator
 
 
 def _generate(backend, arch='pvc', **options):
+    """The order-4 volume as the per-element kernel: the PVC table's row for
+    it (the lanes form, `pvc_table`) would lay the launch out otherwise."""
     descrs = DescriptionReader(None, {}).read(suite.description(
         'elastic-linearck', 'elastic-linearck-o4-s', 'gpu_volume'))[0]
     gen = Generator(descrs, Context(arch=arch, backend=backend,
                                     fp_type=Datatype.F32,
-                                    options=Options(**options)))
+                                    options=Options(pvc_table=False,
+                                                    **options)))
     with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
         warnings.simplefilter('ignore')
         gen.generate()
