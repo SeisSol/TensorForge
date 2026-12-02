@@ -1190,8 +1190,11 @@ declare('unguard_window_loads',
             '`intel_spmd.GATE_REVISION`).  Not free: the unguarded '
             'form costs IGC registers, F32 `volume` 22 to 29 % and '
             '`neighboringFlux` 10 to 15 % on PVC.  `auto` writes it where the '
-            '`ocloc` on PATH is of the 26.35 runtime (`toolchain.'
-            'intel_neo_revision`).')
+            '`ocloc` on PATH has an IGC that miscompiles the guarded form: '
+            'the 26.35 runtime\'s 2.41.5, and 2.40.13 (NEO 39395), which '
+            'computed the elastic order-5 `fsgKernel`\'s guarded windows '
+            'wrong in its DPAS build (SNG2 569382; `load.UNGUARD_REVISIONS`, '
+            '`toolchain.intel_neo_revision`).')
 
 declare('convert_lane_guards',
         rule=lambda target: target.prefs.convert_lane_guards,

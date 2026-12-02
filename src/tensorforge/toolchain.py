@@ -725,9 +725,11 @@ def intel_neo_revision(ocloc: Optional[str] = None) -> Optional[str]:
     correctness can depend on: 26.35 pairs with IGC 2.41.5, which miscompiles
     a lane-guarded register write that 2.42.6 gets right
     (`GlbToRegLoader._fresh_window`).  2.40.13 (NEO 39395.13) gets that write
-    right, but shares a register across the arms of a lane branch in another
-    kernel as 2.41.5 does (SNG2 569217): DPAS needs 2.42 or later
-    (`intel_spmd.GATE_REVISION`).  Asked once per `ocloc`, in a directory of
+    right in the volume, but not in the elastic order-5 `fsgKernel`'s DPAS
+    build (SNG2 569382), and shares a register across the arms of a lane
+    branch in other shapes as 2.41.5 does (569217): the window loads go
+    unguarded under both (`load.UNGUARD_REVISIONS`), and DPAS needs 2.42 or
+    later (`intel_spmd.GATE_REVISION`).  Asked once per `ocloc`, in a directory of
     its own: `ocloc query` writes its answer into a file there too.
     """
     import subprocess

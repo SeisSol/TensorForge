@@ -8959,6 +8959,20 @@ GROUPS = {
         ('an empty range inside a round',
          sub(STORE, '    start = end = (lo // threads) * threads\n', '    start = end = lo\n', 1)),
     ]),
+
+    # `Options.unguard_window_loads` `auto`: the window loads unguarded under
+    # the IGCs that miscompile the guarded write (`load.UNGUARD_REVISIONS`),
+    # by the build number of the ocloc's NEO revision, and nowhere else.
+    'unguardrule': ('tests/test_convert_lane_guards.py', [
+        ('the 2.40.13 revision dropped',
+         sub(LOAD, "UNGUARD_REVISIONS = ('39758', '39395')\n", "UNGUARD_REVISIONS = ('39758',)\n", 1)),
+        ('every revision unguarded',
+         sub(LOAD, "  return revision is not None and revision.split('.')[0] in UNGUARD_REVISIONS\n",
+             "  return revision is not None\n", 1)),
+        ('the revision compared whole',
+         sub(LOAD, "  return revision is not None and revision.split('.')[0] in UNGUARD_REVISIONS\n",
+             "  return revision is not None and revision in UNGUARD_REVISIONS\n", 1)),
+    ]),
 }
 
 

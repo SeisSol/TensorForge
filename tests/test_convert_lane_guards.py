@@ -119,8 +119,8 @@ def test_a_window_loads_into_its_own_image_without_a_guard():
 
 
 def test_without_the_workaround_a_window_keeps_its_guard():
-    """Asked off -- an IGC other than 2.41.5 -- the guarded write stays, and
-    the unguarded one costs no registers."""
+    """Asked off -- an IGC other than 2.41.5 and 2.40.13 -- the guarded
+    write stays, and the unguarded one costs no registers."""
     import re
     block = _load_block(_volume_source(True, unguard=False), 'glb_m0')
     assert re.search(r'if \(v\d+_g\) \{\s*r\d+\[', block)
@@ -128,7 +128,8 @@ def test_without_the_workaround_a_window_keeps_its_guard():
 
 @pytest.mark.parametrize('revision,expected', [
     ('39758', True), ('39758.10', True), ('40196.8', False),
-    ('39395.13', False), (None, False)])
+    ('39395.13', True), ('39395', True), ('27642', False), ('41000.2', False),
+    (None, False)])
 def test_auto_follows_the_runtime_of_the_ocloc_on_path(monkeypatch, revision,
                                                        expected):
     from tensorforge import toolchain

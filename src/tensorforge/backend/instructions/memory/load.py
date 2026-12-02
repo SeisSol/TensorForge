@@ -1156,15 +1156,25 @@ class GlbToShrLoader(AbstractShrMemWrite, LoadInstruction):
     return f'{self._dest.name} = load{{g>s}}({self._src.name}[{", ".join(str(p) for p in self._permute)}])'
 
 
+#: The NEO revisions whose IGC miscompiles a lane-guarded write of a window
+#: (`GlbToRegLoader._fresh_window`), where `Options.unguard_window_loads`
+#: `auto` writes it unguarded: 39758, compute-runtime 26.35 with IGC 2.41.5
+#: (SeisSol's order-3 and order-5 F32 `volume`, jobs 560225-560239), and
+#: 39395, IGC 2.40.13 (the elastic order-5 `fsgKernel`'s DPAS build, 1024 of
+#: 1024 elements wrong with the window loads guarded and right without, SNG2
+#: 569382).
+UNGUARD_REVISIONS = ('39758', '39395')
+
+
 def _unguard_window_loads(opts) -> bool:
   """`Options.unguard_window_loads`, `auto` answered by the `ocloc` on PATH:
-  the 26.35 runtime, which ships IGC 2.41.5."""
+  an IGC that miscompiles the guarded write (`UNGUARD_REVISIONS`)."""
   asked = getattr(opts, 'unguard_window_loads', 'auto')
   if asked != 'auto':
     return bool(asked)
   from tensorforge.toolchain import intel_neo_revision
   revision = intel_neo_revision()
-  return revision is not None and revision.split('.')[0] == '39758'
+  return revision is not None and revision.split('.')[0] in UNGUARD_REVISIONS
 
 
 class GlbToRegLoader(MemoryInstruction, LoadInstruction):
@@ -1550,11 +1560,13 @@ class GlbToRegLoader(MemoryInstruction, LoadInstruction):
     # and never in F64, where the unguarded form costs IGC registers instead:
     # order-4 F64 `volume` spilled 3328 B against 448 and ran 2.2x slower,
     # 1.069x geomean over SeisSol's elastic kernels with both (job 560278).
-    # And only for the IGC that miscompiles it (`Options.unguard_window_loads`):
-    # in F32 too the form costs 22 to 29 % of `volume` under 2.41.5 and
-    # 2.42.6 alike, and 2.40.13 and 2.42.6 compute the guarded one right --
-    # this one: 2.40.13 shares a register across a lane branch's arms in
-    # another kernel's DPAS build (SNG2 569217; `intel_spmd.GATE_REVISION`).
+    # And only for the IGCs that miscompile it (`Options.unguard_window_loads`,
+    # `UNGUARD_REVISIONS`): in F32 too the form costs 22 to 29 % of `volume`
+    # under 2.41.5 and 2.42.6 alike.  2.42.6 computes the guarded one right;
+    # 2.40.13 computes this volume right but not the elastic order-5
+    # `fsgKernel`'s guarded windows in its DPAS build (SNG2 569382), and
+    # shares a register across a lane branch's arms there in other shapes as
+    # well (569217; `intel_spmd.GATE_REVISION`).
     from tensorforge.common.basic_types import Datatype
     if self._context.fp_type is not Datatype.F32:
       return False
