@@ -2712,11 +2712,11 @@ def _star_factor(trip, mixing, product):
     return trip.builder.op('mul', trip.fp, factors[0], factors[1], hint='f')
 
 
-def _star_named(trip) -> bool:
-    """Whether the folded star step's sums are each in a variable of its
-    own (`Options.matrix_star_sums` `named`, `_star_link`)."""
-    return getattr(trip.context.get_user_options(), 'matrix_star_sums',
-                   'inline') == 'named'
+def _star_named(trip, step) -> bool:
+    """Whether the folded star step `step`'s sums are each in a variable of
+    its own (`element_group.star_sums`, `_star_link`)."""
+    from tensorforge.generators.element_group import star_sums
+    return star_sums(trip.section, step, trip.context) == 'named'
 
 
 def _star_link(b, fp, w, x, acc, named: bool):
@@ -2755,7 +2755,7 @@ def _star_block(trip, step, numbers, element, k0, rows, live,
     vec = 16 // section.dtype.size()
     vector = ScalarType(section.dtype, vec)
     accs = [[None] * rows for _ in step.products]
-    named = _star_named(trip)
+    named = _star_named(trip, step)
     last = len(range(*lead.depth)) - 1
     for i, q in enumerate(range(*lead.depth)):
         xs = []
@@ -3947,7 +3947,7 @@ def _star_quad(trip, step, numbers, element, first, live,
     read = b.op('select', INDEX, inside[max(bound)][0], k, top, hint='k')
     vector = ScalarType(section.dtype, 4)
     accs = [[None] * 4 for _ in step.products]
-    named = _star_named(trip)
+    named = _star_named(trip, step)
     last = len(range(*lead.depth)) - 1
     for i, q in enumerate(range(*lead.depth)):
         at = _index(b, 'add', base, _box_index(

@@ -351,10 +351,14 @@ def test_the_pool_builds(chunks, tmp_path):
     of each of the two regions -- each region's loop over its tickets,
     which draws one, with nothing spilled or reloaded.  The trip's own
     values spill a little more than the bands' (o8 in chunks 40 bytes
-    stored against 32, whole 16 against 12): at most 16 bytes more."""
+    stored against 32, whole 16 against 12): at most 16 bytes more.  The
+    tile as the options left it when this was measured: the first lane's
+    issue, its tables in global memory and the star sums inline."""
     def build(**options):
         sass, report = hi._ptxas('sm_100a', tmp_path,
-                                 matrix_input_chunks=chunks, **options)
+                                 matrix_input_chunks=chunks,
+                                 matrix_issue='thread', tile_tables='device',
+                                 matrix_star_sums='inline', **options)
         assert not set(re.findall(r'\bC75\d\d\b', report)), report[-2000:]
         ops = [m.group(1).strip() for m in re.finditer(
             r'/\*[0-9a-f]{4,}\*/\s+([^;]*);', sass)]

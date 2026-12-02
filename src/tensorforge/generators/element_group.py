@@ -2300,15 +2300,20 @@ def groups_asked(context) -> str:
 
 def issue_asked(context) -> str:
     """Which thread of the mma warp the options ask to issue (`Options.
-    matrix_issue`): `thread` or `elect`."""
-    return getattr(context.get_user_options(), 'matrix_issue', 'thread')
+    matrix_issue`): `auto`, `thread` or `elect`."""
+    return getattr(context.get_user_options(), 'matrix_issue', 'auto')
 
 
 def tile_issue(engine: str, context) -> str:
     """Which thread issues the tile's products on `engine` (`TileRows.
-    issue`): as the options ask on tcgen05, whose products a thread issues;
-    on wgmma the warpgroup's, `thread` as ever."""
-    return issue_asked(context) if engine == 'tcgen05' else 'thread'
+    issue`): as the options ask on tcgen05, whose products a thread issues,
+    and for `auto` the lane elect.sync picks (J6b: with the tables in
+    constant memory 0.95 to 1.02 of the first lane's time on a GB200); on
+    wgmma the warpgroup's, `thread` as ever."""
+    if engine != 'tcgen05':
+        return 'thread'
+    asked = issue_asked(context)
+    return 'elect' if asked == 'auto' else asked
 
 
 def slots_asked(context) -> str:
@@ -2471,17 +2476,20 @@ def tile_depth(section: GroupSection) -> int:
 
 def tables_asked(context) -> str:
     """Where the options ask the tile's group loop to read its tables
-    (`Options.tile_tables`): `device` or `constant`."""
-    return getattr(context.get_user_options(), 'tile_tables', 'device')
+    (`Options.tile_tables`): `auto`, `device` or `constant`."""
+    return getattr(context.get_user_options(), 'tile_tables', 'auto')
 
 
 def tile_tables(engine: str, groups: str, context) -> str:
     """Where the tile's group loop on `engine` reads its tables
-    (`TileRows.tables`): as the options ask on tcgen05's loop; `device`
-    where the blocks are written out, which read none, and on wgmma."""
+    (`TileRows.tables`): as the options ask on tcgen05's loop, and for
+    `auto` constant memory, measured with the elected lane's issue
+    (`tile_issue`); `device` where the blocks are written out, which read
+    none, and on wgmma."""
     if engine != 'tcgen05' or groups != 'loop':
         return 'device'
-    return tables_asked(context)
+    asked = tables_asked(context)
+    return 'constant' if asked == 'auto' else asked
 
 
 #: The rows of D an element up to which `auto` writes wgmma's blocks out
@@ -3152,12 +3160,12 @@ def _issue_notes(section: GroupSection, context) -> List[str]:
     operands."""
     notes = []
     asked = issue_asked(context)
-    if asked != section.tile.issue:
+    if asked not in ('auto', section.tile.issue):
         notes.append(f'matrix_issue={asked} declined: '
                      f'{section.tile.engine}\'s products are the '
                      f'warpgroup\'s')
     tables = tables_asked(context)
-    if tables != 'device':
+    if tables not in ('auto', 'device'):
         notes.append(f'tile_tables={tables} declined: tcgen05\'s group '
                      f'loop\'s alone')
     slots = slots_asked(context)
@@ -3403,12 +3411,69 @@ def streamed(section: GroupSection) -> bool:
 #: ring holds, and a chunk of B's prepared ring.
 STAR_ROWS = 8
 
+#: The share of a folded star step's contraction past which `Options.
+#: matrix_star_sums` `auto` keeps the tile's sums inline (`star_sums`): the
+#: rows of K computed past the contraction, to the end of its last block of
+#: `STAR_ROWS`, more than this share of it.  Inline, a warp's sums of such a
+#: row are branched around, the branch alike in the warp; named computes them
+#: and selects zero.  The volume at o6 contracts 35 rows, five past them in
+#: its five blocks, and named lost there (J6b: a GB200 1.02 to 1.04 of
+#: inline's time, a GH200 1.10); from o8 on -- 4 of 88 rows past, 3 of 168,
+#: 2 of 288 -- and in the fluxes, none past, it won (0.78 to 0.93, a GH200's
+#: o12 even).
+STAR_SUMS_PAST = 0.1
+
 #: The slots of A's ring of the folded star step, by engine: tcgen05's in
 #: tensor memory, a block of K of every product each, both halves -- the
 #: star step a few blocks ahead of the products; wgmma's in shared memory,
 #: a warpgroup's tile of rows of a block each, the next block written while
 #: the engine multiplies this one.
 STAR_SLOTS = {'tcgen05': 4, 'wgmma': 2}
+
+
+def star_sums_asked(context) -> str:
+    """How the options ask the folded star step to write its sums
+    (`Options.matrix_star_sums`): `auto`, `inline` or `named`."""
+    return getattr(context.get_user_options(), 'matrix_star_sums', 'auto')
+
+
+def star_rows(step: Step) -> Tuple[int, int]:
+    """The rows of K a folded star step `step` contracts -- from its first
+    product's start to the last one's end -- and those it computes past
+    them, to the end of its last block of `STAR_ROWS`."""
+    rows = (max(p.depth[1] for p in step.products)
+            - step.products[0].depth[0])
+    return rows, -rows % STAR_ROWS
+
+
+def star_sums(section: GroupSection, step: Step, context) -> str:
+    """How the folded star step `step` writes its sums (`Options.
+    matrix_star_sums`): as the options ask; for `auto` in the high-order
+    tile `named`, unless the rows it computes past its contraction are more
+    than `STAR_SUMS_PAST` of it, `inline` there -- and outside the tile
+    `inline`, which no job has measured against `named`."""
+    asked = star_sums_asked(context)
+    if asked != 'auto':
+        return asked
+    if section.tile is None:
+        return 'inline'
+    rows, past = star_rows(step)
+    return 'inline' if past > STAR_SUMS_PAST * rows else 'named'
+
+
+def _star_sums_note(section: GroupSection, step: Step, context) -> str:
+    """The kernel's word on how the tile's folded star step writes its sums
+    (`star_sums`) and why."""
+    if section.tile is None:
+        return ''
+    form = star_sums(section, step, context)
+    rows, past = star_rows(step)
+    if star_sums_asked(context) != 'auto':
+        return f'; its sums {form}, as asked'
+    share = ('more than a tenth of them' if form == 'inline'
+             else 'a tenth of them or fewer')
+    return (f'; its sums {form}: {past} rows of K past the {rows} it '
+            f'contracts, {share} (`matrix_star_sums` `auto`)')
 
 
 def star_mixes(section: GroupSection, step: Step) -> Optional[List[Step]]:
@@ -3569,7 +3634,8 @@ def star_notes(section: GroupSection, context) -> List[str]:
             notes.append(f'the star step folded into {step.dest.alias}: A\'s '
                          f'halves into {where}, a block of {STAR_ROWS} rows '
                          f'of every product at a time through a ring of '
-                         f'{STAR_SLOTS[step.lowering]} slots')
+                         f'{STAR_SLOTS[step.lowering]} slots'
+                         f'{_star_sums_note(section, step, context)}')
             continue
         unfolded = dataclasses.replace(section, star='', steps=tuple(
             dataclasses.replace(s, lowering='mix') if s.lowering == 'fused'

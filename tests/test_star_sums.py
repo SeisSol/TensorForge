@@ -4,10 +4,11 @@
 """The folded star step's sums (`Options.matrix_star_sums`,
 `compute.multi_element._star_link`): each sum of a thread's row of A is
 kept by a select -- zero past the products' contraction and on a row past
-the group.  `inline`, the default, writes the sum into the select, and
-nvcc compiles that as a branch around the sum: every sum a region of its
-own, its FMAs one dependent chain.  `named` keeps the sum in a variable of
-its own ahead of the select, which nvcc compiles as an FSEL.
+the group.  `inline` writes the sum into the select, and nvcc compiles
+that as a branch around the sum: every sum a region of its own, its FMAs
+one dependent chain.  `named` keeps the sum in a variable of its own ahead
+of the select, which nvcc compiles as an FSEL.  `auto`, the default, picks
+between them by the rows past the contraction (test_tile_defaults.py).
 
 What is checked here: the option; the kernel's text -- no sum in a select,
 as many selects of a name as the sums `inline` writes into theirs -- for
@@ -37,12 +38,11 @@ INLINE = re.compile(r'\? \([^;?]*\* [^;?]*\) : 0\.0f')
 NAMED = re.compile(r'\b\w+_in \? \w+_y : 0\.0f')
 
 
-def test_the_option_defaults_to_the_sums_inline():
-    from tensorforge.common.options import (parse_matrix_star_sums,
-                                            registry)
-    assert registry()['matrix_star_sums'].default == 'inline'
-    assert [parse_matrix_star_sums(t) for t in ('Inline', ' named')] == [
-        'inline', 'named']
+def test_the_option_parses():
+    from tensorforge.common.options import parse_matrix_star_sums
+    assert [parse_matrix_star_sums(t) for t in ('Inline', ' named',
+                                                'AUTO')] == [
+        'inline', 'named', 'auto']
     with pytest.raises(ValueError):
         parse_matrix_star_sums('bare')
 
@@ -61,7 +61,8 @@ def test_named_sums_are_selected_by_name(arch, options, sums):
     eleven blocks' written out, the twelve rows past K of tcgen05's last
     zeros without a select (`_star_block`), wgmma's selected as in the loop
     (`_star_quad`)."""
-    plain = tma._kernel(arch, 'volume', 8, 's', **options).get_kernel()
+    plain = tma._kernel(arch, 'volume', 8, 's', matrix_star_sums='inline',
+                        **options).get_kernel()
     src = tma._kernel(arch, 'volume', 8, 's', matrix_star_sums='named',
                       **options).get_kernel()
     assert len(INLINE.findall(plain)) == sums
@@ -89,7 +90,8 @@ def test_named_sums_on_the_oracle(arch, groups):
     bit what the sums inline give: the same select of the same sum."""
     _, named = hot._on_the_oracle(arch, 4, 17, matrix_groups=groups,
                                   matrix_star_sums='named')
-    _, inline = hot._on_the_oracle(arch, 4, 17, matrix_groups=groups)
+    _, inline = hot._on_the_oracle(arch, 4, 17, matrix_groups=groups,
+                                   matrix_star_sums='inline')
     assert (named == inline).all()
 
 
@@ -121,9 +123,11 @@ def _star_loop(sass: str) -> list:
     raise AssertionError('no backward branch behind the stores')
 
 
-@pytest.mark.parametrize('options', [{}, {'matrix_issue': 'elect',
-                                          'tile_tables': 'constant'}],
-                         ids=['plain', 'elect-constant'])
+@pytest.mark.parametrize('options', [{'matrix_issue': 'thread',
+                                      'tile_tables': 'device'},
+                                     {'matrix_issue': 'elect',
+                                      'tile_tables': 'constant'}],
+                         ids=['thread-device', 'elect-constant'])
 def test_named_sums_build_without_branches(options, tmp_path):
     """o8 built for sm_100a: the star bands' block loop, 24 sums of nine
     terms, an FSEL a sum and none of them in a branch's region (from BSSY

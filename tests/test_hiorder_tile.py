@@ -134,7 +134,8 @@ def test_on_tcgen05_the_tile_s_own_layout_at_fourteen_elements(order):
     inputs through a ring, whatever the table's group or `matrix_roles` --
     I in chunks of 32 rows of K at o8, whole at o4 (ten rows) and o6 (its
     last chunk's 3, `tile_plan`), its copies by the elected lane
-    (`tile_input_issue`)."""
+    (`tile_input_issue`); the mma warp's issue elected and the group loop's
+    tables in constant memory (`tile_issue`, `tile_tables`)."""
     group = _group(order, 'sm_100a')
     section = group.section
     chunk = 32 if order > 6 else 0
@@ -142,6 +143,7 @@ def test_on_tcgen05_the_tile_s_own_layout_at_fourteen_elements(order):
                                        bands=2, dslots=2, aslots=4, chunk=chunk,
                                        cslots=2 if chunk else 0,
                                        output='box' if order == 8 else 'bulk',
+                                       issue='elect', tables='constant',
                                        inputs='elect')
     assert not section.roles and eg.rowless(section) and section.ring >= 1
     assert group.elements == 14 and group.rows == 0
@@ -839,7 +841,8 @@ def test_the_kernel_walks_the_blocks_in_one_loop():
     assert src.count(f'{table[0]}[') == 2 + 1
     # tcgen05: the star role's band loop -- in a loop of I's chunks
     # (`TileRows.chunk`) -- and the mma role's, one block's nine products,
-    # N and D's first column read off two tables.
+    # N and D's first column read off two tables, in constant memory as the
+    # options leave them (`tile_tables` `auto`).
     section, step, chunks = _chunks(8, 'sm_100a')
     src = _kernel(8, 'sm_100a').get_kernel()
     assert src.count('#pragma unroll 1') == 3
@@ -849,7 +852,7 @@ def test_the_kernel_walks_the_blocks_in_one_loop():
     spans = [chunk[0][3:] for chunk in chunks]
     for prefix, numbers in (('tl', [lo for lo, _ in spans]),
                             ('tn', [hi - lo for lo, hi in spans])):
-        (found,) = re.findall(rf'const int32_t tf_{prefix}_\w+\[11\] = '
+        (found,) = re.findall(rf'const int32_t tf_{prefix}c_\w+\[11\] = '
                               rf'\{{([^}}]*)\}}', src)
         assert [int(x) for x in found.split(',')] == numbers
 
@@ -1677,8 +1680,8 @@ def test_the_issue_options_parse():
     from tensorforge.common.options import (parse_matrix_issue,
                                             parse_matrix_slots,
                                             parse_tile_tables, registry)
-    assert registry()['matrix_issue'].default == 'thread'
-    assert registry()['tile_tables'].default == 'device'
+    assert registry()['matrix_issue'].default == 'auto'
+    assert registry()['tile_tables'].default == 'auto'
     assert registry()['matrix_slots'].default == 'round'
     assert [parse_matrix_slots(t) for t in ('round', 'TRIP')] == [
         'round', 'trip']
@@ -1696,10 +1699,10 @@ def test_the_issue_options_parse():
                         (parse_matrix_wait, 'spin')):
         with pytest.raises(ValueError):
             parse(text)
-    assert [parse_matrix_issue(t) for t in ('thread', 'ELECT')] == [
-        'thread', 'elect']
-    assert [parse_tile_tables(t) for t in ('device', 'Constant')] == [
-        'device', 'constant']
+    assert [parse_matrix_issue(t) for t in ('thread', 'ELECT', 'auto')] == [
+        'thread', 'elect', 'auto']
+    assert [parse_tile_tables(t) for t in ('device', 'Constant', 'auto')] == [
+        'device', 'constant', 'auto']
     with pytest.raises(ValueError):
         parse_matrix_issue('warp')
     with pytest.raises(ValueError):
@@ -1708,10 +1711,12 @@ def test_the_issue_options_parse():
 
 @pytest.mark.parametrize('order', [4, 8, 12])
 def test_the_issue_the_options_ask_for(order):
-    """`elect` on tcgen05's tile; on wgmma, whose products are the
-    warpgroup's, declined, as its comment says; `thread` as the options
-    leave it."""
-    assert _group(order, 'sm_100a').section.tile.issue == 'thread'
+    """`elect` on tcgen05's tile, as the options leave it too (`auto`);
+    `thread` where they ask for it; on wgmma, whose products are the
+    warpgroup's, declined, as its comment says."""
+    assert _group(order, 'sm_100a').section.tile.issue == 'elect'
+    assert _group(order, 'sm_100a',
+                  matrix_issue='thread').section.tile.issue == 'thread'
     assert _group(order, 'sm_100a',
                   matrix_issue='elect').section.tile.issue == 'elect'
     wgmma = _group(order, 'sm_90a', matrix_issue='elect')
@@ -1724,10 +1729,13 @@ def test_the_issue_the_options_ask_for(order):
 
 
 def test_the_tables_the_options_ask_for():
-    """`constant` on tcgen05's group loop; where the blocks are written out,
-    which read no table, and on wgmma, `device` -- declined there in its
+    """`constant` on tcgen05's group loop, as the options leave it too
+    (`auto`); `device` where they ask for it, where the blocks are written
+    out, which read no table, and on wgmma -- declined there in its
     comment."""
-    assert _group(8, 'sm_100a').section.tile.tables == 'device'
+    assert _group(8, 'sm_100a').section.tile.tables == 'constant'
+    assert _group(8, 'sm_100a',
+                  tile_tables='device').section.tile.tables == 'device'
     asked = {'tile_tables': 'constant'}
     assert _group(8, 'sm_100a', **asked).section.tile.tables == 'constant'
     assert _group(8, 'sm_100a', matrix_groups='unrolled',
@@ -1745,8 +1753,8 @@ def test_the_loop_s_tables_in_constant_memory():
     """`constant`: the group loop's first columns and widths in constant
     memory under names of their own -- a kernel of the file reading the
     same numbers from global memory names its own tables -- the comment
-    saying so; as the options leave them, in global memory."""
-    plain = _kernel(8, 'sm_100a').get_kernel()
+    saying so; `device`, in global memory."""
+    plain = _kernel(8, 'sm_100a', tile_tables='device').get_kernel()
     src = _kernel(8, 'sm_100a', tile_tables='constant').get_kernel()
     assert re.search(r'^__device__ const int32_t tf_tl_\w+\[11\]', plain,
                      re.M)
@@ -2011,11 +2019,12 @@ def test_the_elect_issue_text(groups):
     """`elect`: the mma warp's lanes elect one at the role's head -- the
     kernel's one elect -- and the trip in one branch on it: D's slot, every
     block's waits, products and commits, B's releases and D's commit, each
-    under that lane's predicate; the comment says so.  As the options leave
-    it, no elect -- the input warp's copies each element's lane's, asked
-    for, where `auto` elects one of its lanes as well
+    under that lane's predicate; the comment says so.  With the first
+    lane's asked for, no elect -- the input warp's copies each element's
+    lane's, asked for, where `auto` elects one of its lanes as well
     (`tile_input_issue`)."""
     assert 'electOne' not in _kernel(8, 'sm_100a', matrix_groups=groups,
+                                     matrix_issue='thread',
                                      matrix_input_issue='lane').get_kernel()
     src = _kernel(8, 'sm_100a', matrix_groups=groups, matrix_issue='elect',
                   matrix_input_issue='lane').get_kernel()
@@ -2180,9 +2189,11 @@ def test_the_input_issue_text(chunks):
     three chunks a trip, where each element's lane issues its own nine
     under its predicate; and the elected lane announces their bytes."""
     lane = _kernel(8, 'sm_100a', matrix_input_chunks=chunks,
-                   matrix_input_issue='lane').get_kernel()
+                   matrix_input_issue='lane',
+                   matrix_issue='thread').get_kernel()
     src = _kernel(8, 'sm_100a', matrix_input_chunks=chunks,
-                  matrix_input_issue='elect').get_kernel()
+                  matrix_input_issue='elect',
+                  matrix_issue='thread').get_kernel()
     picks = re.findall(r'bool (v\d+_ie) = (v\d+_pw) && (v\d+_ie);', src)
     elections = 2 if chunks == 32 else 1
     assert len(picks) == elections
@@ -2380,9 +2391,12 @@ def test_the_elect_issue_builds(groups, products, tables, tmp_path):
     spilled or reloaded between them; in the group loop at most one operand
     moved into a uniform register there (R2UR), where the first lane's
     issue moves 48, and none with its tables in constant memory, which it
-    reads by uniform loads (LDCU)."""
+    reads by uniform loads (LDCU).  The star sums inline, as measured (with
+    them named the group loop's span moves three operands with its tables
+    in global memory, none in constant memory)."""
     sass, report = _ptxas('sm_100a', tmp_path, matrix_groups=groups,
-                          matrix_issue='elect', tile_tables=tables)
+                          matrix_issue='elect', tile_tables=tables,
+                          matrix_star_sums='inline')
     ops = [m.group(1).strip() for m in re.finditer(
         r'/\*[0-9a-f]{4,}\*/\s+([^;]*);', sass)]
     mmas = [i for i, op in enumerate(ops) if 'UTCHMMA' in op]

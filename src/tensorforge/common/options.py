@@ -294,11 +294,11 @@ def parse_matrix_star(text: str) -> str:
 
 
 #: What `Options.matrix_star_sums` takes.
-MATRIX_STAR_SUMS = ('inline', 'named')
+MATRIX_STAR_SUMS = ('auto', 'inline', 'named')
 
 
 def parse_matrix_star_sums(text: str) -> str:
-  """`inline` or `named` (`Options.matrix_star_sums`)."""
+  """`auto`, `inline` or `named` (`Options.matrix_star_sums`)."""
   value = str(text).strip().lower()
   if value not in MATRIX_STAR_SUMS:
     raise ValueError(f'expected one of {MATRIX_STAR_SUMS}, got {text!r}')
@@ -420,11 +420,11 @@ def parse_matrix_groups(text: str) -> str:
 
 
 #: What `Options.matrix_issue` takes.
-MATRIX_ISSUE = ('thread', 'elect')
+MATRIX_ISSUE = ('auto', 'thread', 'elect')
 
 
 def parse_matrix_issue(text: str) -> str:
-  """`thread` or `elect` (`Options.matrix_issue`)."""
+  """`auto`, `thread` or `elect` (`Options.matrix_issue`)."""
   value = str(text).strip().lower()
   if value not in MATRIX_ISSUE:
     raise ValueError(f'expected one of {MATRIX_ISSUE}, got {text!r}')
@@ -504,11 +504,11 @@ def parse_matrix_wait(text: str) -> str:
 
 
 #: What `Options.tile_tables` takes.
-TILE_TABLES = ('device', 'constant')
+TILE_TABLES = ('auto', 'device', 'constant')
 
 
 def parse_tile_tables(text: str) -> str:
-  """`device` or `constant` (`Options.tile_tables`)."""
+  """`auto`, `device` or `constant` (`Options.tile_tables`)."""
   value = str(text).strip().lower()
   if value not in TILE_TABLES:
     raise ValueError(f'expected one of {TILE_TABLES}, got {text!r}')
@@ -3310,14 +3310,29 @@ declare('matrix_star',
             'where a section cannot, and it takes `halves` there).')
 
 declare('matrix_star_sums',
-        default='inline',
+        default='auto',
         env='TF_MATRIX_STAR_SUMS',
         parse=parse_matrix_star_sums,
         doc='How the folded star step (`matrix_star` `engine`, the '
             'high-order tile\'s star bands) writes the sums of a thread\'s '
             'row of A, each kept by a select -- zero past the products\' '
-            'contraction and on a row past the group.  `inline`, the '
-            'default: the sum written into the select, which nvcc compiles '
+            'contraction and on a row past the group.  `auto`, the default: '
+            'in the high-order tile `named`, unless the rows of K past the '
+            'contraction -- to the end of its last block of eight rows '
+            '(`element_group.STAR_ROWS`) -- are more than a tenth of it '
+            '(`element_group.STAR_SUMS_PAST`), `inline` there; outside the '
+            'tile `inline`, not measured.  Inline, a whole warp\'s sums of '
+            'a row past the contraction are branched around, a branch the '
+            'warp takes alike; named computes them and selects zero.  The '
+            'volume at o6 contracts 35 rows, five past them in its five '
+            'blocks, and named lost there -- a GB200 1.02 to 1.04 of '
+            'inline\'s time, a GH200 1.10 -- where it won from o8 on, 4 of '
+            '88 rows past, 3 of 168, 2 of 288: on a GB200 0.87 to 0.93 of '
+            'inline at o8 to o12 (0.78 to 0.92 with `matrix_issue` `elect` '
+            'and `tile_tables` `constant`), the fluxes\' 0.79 to 0.93; on a '
+            'GH200 0.93 at o8, 0.80 at o10, 1.00 at o12, the fluxes\' 0.89 '
+            'to 1.00 (J6b, Horizon 115402, Vista 1186668).  `inline`: the '
+            'sum written into the select, which nvcc compiles '
             'as a branch around it, every sum a region of its own and its '
             'FMAs one dependent chain.  `named`: the sum in a variable of its '
             'own ahead of the select, which nvcc compiles as an FSEL, the '
@@ -3519,12 +3534,16 @@ declare('matrix_groups',
             'each group written out.')
 
 declare('matrix_issue',
-        default='thread',
+        default='auto',
         env='TF_MATRIX_ISSUE',
         parse=parse_matrix_issue,
         doc='Which thread of the high-order tile\'s mma warp on tcgen05 '
             'issues the trip\'s products (`matrix_tile` `high`, '
-            '`element_group.TileRows.issue`): `thread`, the default, the '
+            '`element_group.TileRows.issue`): `auto`, the default, `elect` '
+            '-- a GB200 measured it with `tile_tables` `constant` 0.96, 0.98, '
+            '1.02 and 0.95 of `thread`\'s time at o6 to o12 (J6b, Horizon '
+            '115402, as J-bf0 had), and with the star sums named (`matrix_'
+            'star_sums`) 0.98, 1.00, 0.91 and 0.85; `thread`, the '
             'warp\'s first lane, each wait, product and commit under its own '
             'predicate -- which ptxas cannot tell holds in one lane, so that '
             'it wraps every product in a loop over the lanes that might issue '
@@ -3643,14 +3662,15 @@ declare('matrix_wait',
             'spin, never suspended.  On wgmma declined.')
 
 declare('tile_tables',
-        default='device',
+        default='auto',
         env='TF_TILE_TABLES',
         parse=parse_tile_tables,
         doc='Where the high-order tile\'s group loop on tcgen05 reads its '
             'blocks\' first column of D and N from (`matrix_tile` `high`, '
             '`matrix_groups` `loop`, `element_group.TileRows.tables`): '
-            '`device`, the default, tables of the generated file in global '
-            'memory as every other, a load into a lane\'s registers each; '
+            '`auto`, the default, `constant` -- measured with `matrix_issue` '
+            '`elect`, as that option says; `device`, tables of the generated '
+            'file in global memory as every other, a load into a lane\'s registers each; '
             '`constant`, the tables in constant memory, a uniform load each '
             'that the products\' operands take from uniform registers: o8 '
             'for sm_100a, `matrix_issue` `elect`, a block 93 instructions and '
