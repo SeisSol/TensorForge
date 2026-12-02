@@ -40,14 +40,20 @@ FORCED = {'multi_element': 'force', 'matrix_engine': 'auto',
 def _kernel(kernel, order, precision='s'):
     """SeisSol's kernel at `order` as `auto` sees it: the store's to o8
     (`/sparse`, its stars stored sparse; `test_slot_mapping._seissol`), the
-    fixture's volume at o10 and o12, and the premultiplied fluxes
+    fixture's volume at o10 and o12 (`/sparse` too, its stars as the
+    store's), and the premultiplied fluxes
     (`hiorder_fixture.flux_description`)."""
     if kernel in hf.FLUXES:
         return DescriptionReader(None, {}).read(
             hf.flux_description(kernel, order, precision))[0]
     if order in hf.ORDERS:
-        return DescriptionReader(None, {}).read(
-            hf.description(order, precision))[0]
+        d = hf.description(order, precision)
+        if kernel.endswith('/sparse'):
+            for t in d['tensors']:
+                if t['name'].startswith('star('):
+                    t['storage'] = {'shape': [9, 9], 'type': 'spp',
+                                    'entries': me.STAR_ENTRIES}
+        return DescriptionReader(None, {}).read(d)[0]
     return sm._seissol(kernel, order, precision)
 
 
@@ -89,6 +95,8 @@ MEASURED = ([(k, o) for k in ('gpu_volume', 'gpu_volume/sparse',
                               'gpu_derivative', 'gpu_derivative/sparse')
              for o in (4, 6, 8)]
             + [('gpu_volume', o) for o in hf.ORDERS]
+            # with the stars sparse, the rows their dense twins measured
+            + [('gpu_volume/sparse', o) for o in hf.ORDERS]
             + [(k, o) for k in hf.FLUXES for o in (6, 8, 10, 12)])
 
 
@@ -125,6 +133,11 @@ AUTO_FORMS = [
     ('gpu_derivative', 8, 's', 'sm_90a', 'element'),
     ('gpu_derivative', 8, 'd', 'sm_100a', 'element'),
     ('gpu_derivative', 8, 'd', 'sm_90a', 'slots'),
+    ('gpu_derivative/sparse', 6, 's', 'sm_90a', 'slots'),
+    ('gpu_derivative/sparse', 8, 's', 'sm_90a', 'element'),
+    ('gpu_derivative/sparse', 8, 's', 'sm_100a', 'slots'),
+    ('gpu_volume/sparse', 10, 's', 'sm_90a', 'tile'),
+    ('gpu_volume/sparse', 12, 's', 'sm_100a', 'tile'),
     ('gpu_localFluxAllPre', 6, 's', 'sm_90a', 'tile'),
     ('gpu_localFluxAllPre', 8, 's', 'sm_100a', 'tile'),
     ('gpu_neighboringFluxPre[0]', 6, 's', 'sm_100a', 'element'),

@@ -293,6 +293,18 @@ def parse_matrix_star(text: str) -> str:
   return value
 
 
+#: What `Options.matrix_star_sums` takes.
+MATRIX_STAR_SUMS = ('auto', 'inline', 'named')
+
+
+def parse_matrix_star_sums(text: str) -> str:
+  """`auto`, `inline` or `named` (`Options.matrix_star_sums`)."""
+  value = str(text).strip().lower()
+  if value not in MATRIX_STAR_SUMS:
+    raise ValueError(f'expected one of {MATRIX_STAR_SUMS}, got {text!r}')
+  return value
+
+
 #: What `Options.matrix_output` takes.
 MATRIX_OUTPUT = ('auto', 'red', 'bulk', 'box')
 
@@ -408,11 +420,11 @@ def parse_matrix_groups(text: str) -> str:
 
 
 #: What `Options.matrix_issue` takes.
-MATRIX_ISSUE = ('thread', 'elect')
+MATRIX_ISSUE = ('auto', 'thread', 'elect')
 
 
 def parse_matrix_issue(text: str) -> str:
-  """`thread` or `elect` (`Options.matrix_issue`)."""
+  """`auto`, `thread` or `elect` (`Options.matrix_issue`)."""
   value = str(text).strip().lower()
   if value not in MATRIX_ISSUE:
     raise ValueError(f'expected one of {MATRIX_ISSUE}, got {text!r}')
@@ -432,14 +444,39 @@ def parse_matrix_slots(text: str) -> str:
 
 
 #: What `Options.matrix_input_issue` takes.
-MATRIX_INPUT_ISSUES = ('auto', 'lane', 'elect')
+MATRIX_INPUT_ISSUES = ('auto', 'lane', 'elect', 'lanes')
 
 
 def parse_matrix_input_issue(text: str) -> str:
-  """`auto`, `lane` or `elect` (`Options.matrix_input_issue`)."""
+  """`auto`, `lane`, `elect` or `lanes` (`Options.matrix_input_issue`)."""
   value = str(text).strip().lower()
   if value not in MATRIX_INPUT_ISSUES:
     raise ValueError(f'expected one of {MATRIX_INPUT_ISSUES}, got {text!r}')
+  return value
+
+
+#: What `Options.matrix_input_stride` takes.
+MATRIX_INPUT_STRIDES = ('auto', 'packed', 'odd')
+
+
+def parse_matrix_input_stride(text: str) -> str:
+  """`auto`, `packed` or `odd` (`Options.matrix_input_stride`)."""
+  value = str(text).strip().lower()
+  if value not in MATRIX_INPUT_STRIDES:
+    raise ValueError(f'expected one of {MATRIX_INPUT_STRIDES}, got {text!r}')
+  return value
+
+
+#: What `Options.matrix_input_pointers` takes.
+MATRIX_INPUT_POINTERS = ('round', 'trip')
+
+
+def parse_matrix_input_pointers(text: str) -> str:
+  """`round` or `trip` (`Options.matrix_input_pointers`)."""
+  value = str(text).strip().lower()
+  if value not in MATRIX_INPUT_POINTERS:
+    raise ValueError(f'expected one of {MATRIX_INPUT_POINTERS}, got '
+                     f'{text!r}')
   return value
 
 
@@ -492,11 +529,11 @@ def parse_matrix_wait(text: str) -> str:
 
 
 #: What `Options.tile_tables` takes.
-TILE_TABLES = ('device', 'constant')
+TILE_TABLES = ('auto', 'device', 'constant')
 
 
 def parse_tile_tables(text: str) -> str:
-  """`device` or `constant` (`Options.tile_tables`)."""
+  """`auto`, `device` or `constant` (`Options.tile_tables`)."""
   value = str(text).strip().lower()
   if value not in TILE_TABLES:
     raise ValueError(f'expected one of {TILE_TABLES}, got {text!r}')
@@ -3351,6 +3388,38 @@ declare('matrix_star',
             'in shared memory as values (`element_group.fuse_refusal` says '
             'where a section cannot, and it takes `halves` there).')
 
+declare('matrix_star_sums',
+        default='auto',
+        env='TF_MATRIX_STAR_SUMS',
+        parse=parse_matrix_star_sums,
+        doc='How the folded star step (`matrix_star` `engine`, the '
+            'high-order tile\'s star bands) writes the sums of a thread\'s '
+            'row of A, each kept by a select -- zero past the products\' '
+            'contraction and on a row past the group.  `auto`, the default: '
+            'in the high-order tile `named`, unless the rows of K past the '
+            'contraction -- to the end of its last block of eight rows '
+            '(`element_group.STAR_ROWS`) -- are more than a tenth of it '
+            '(`element_group.STAR_SUMS_PAST`), `inline` there; outside the '
+            'tile `inline`, not measured.  Inline, a whole warp\'s sums of '
+            'a row past the contraction are branched around, a branch the '
+            'warp takes alike; named computes them and selects zero.  The '
+            'volume at o6 contracts 35 rows, five past them in its five '
+            'blocks, and named lost there -- a GB200 1.02 to 1.04 of '
+            'inline\'s time, a GH200 1.10 -- where it won from o8 on, 4 of '
+            '88 rows past, 3 of 168, 2 of 288: on a GB200 0.87 to 0.93 of '
+            'inline at o8 to o12 (0.78 to 0.92 with `matrix_issue` `elect` '
+            'and `tile_tables` `constant`), the fluxes\' 0.79 to 0.93; on a '
+            'GH200 0.93 at o8, 0.80 at o10, 1.00 at o12, the fluxes\' 0.89 '
+            'to 1.00 (J6b, Horizon 115402, Vista 1186668).  `inline`: the '
+            'sum written into the select, which nvcc compiles '
+            'as a branch around it, every sum a region of its own and its '
+            'FMAs one dependent chain.  `named`: the sum in a variable of its '
+            'own ahead of the select, which nvcc compiles as an FSEL, the '
+            'sums\' FMAs interleaved -- o8 for sm_100a with `matrix_issue` '
+            '`elect` and `tile_tables` `constant`: the star bands\' block '
+            'loop 357 instructions, 127 registers and no stack against 469, '
+            '128 and 24 bytes.  The same numbers either way.')
+
 declare('matrix_output',
         default='auto',
         env='TF_MATRIX_OUTPUT',
@@ -3358,16 +3427,18 @@ declare('matrix_output',
         doc='How a matrix step of the multi-element layout adds its D into '
             'the element\'s output (`generators.element_group`).  `auto`, the '
             'default: `red`, but on the high-order tile on tcgen05 '
-            '(`matrix_tile` `high`) bulk reductions -- `box` where an '
-            'element\'s rows of D are 64 to 167, `bulk` where they are fewer '
-            'or more (`element_group.tile_output`), where they keep three '
-            'quarters of the elements a reduction a cell takes -- as a GB200 '
-            'measured the tile with two star bands: at o6 bulk 3.06 ns an '
-            'element, box 3.45 and red 4.67; at o8 box 6.61, bulk 7.00 and red '
-            '7.20; at o10 bulk 13.28 and box 13.33 at twelve elements against '
-            'red 17.11 at fourteen, and bulk ahead of the box in three jobs '
-            'more (13.31, 13.24 and 13.23 against 13.49, 13.49 and 13.52); '
-            'o12, five elements against fourteen, red.  '
+            '(`matrix_tile` `high`) `bulk` where it keeps three quarters of '
+            'the elements a reduction a cell takes (`element_group.'
+            'tile_output`, `tile_plan`) -- as a GB200 measured the tile: at o6 '
+            'bulk 3.06 ns an element, box 3.45 and red 4.67 (JD); at o8 bulk '
+            'ahead of the box since the star sums no longer branch, 4.55 '
+            'against 5.37 with the elected lane\'s copies of I and 3.83 against '
+            '4.43 with every lane\'s and their odd stride (J7, Horizon 115998: '
+            'the box\'s stores meet in the same banks, 7.9 times the ideal '
+            'wavefronts, bulk\'s none), where the box had been ahead with the '
+            'sums branching (6.61 against 7.00); at o10 bulk 13.28 and box '
+            '13.33 at twelve elements against red 17.11 at fourteen; o12, five '
+            'elements against fourteen, red.  '
             '`red`: a '
             'reduction a cell (`red.global.add`) through the pointer of the '
             'row\'s element, from the accumulators -- or, on tcgen05, from a '
@@ -3544,12 +3615,16 @@ declare('matrix_groups',
             'each group written out.')
 
 declare('matrix_issue',
-        default='thread',
+        default='auto',
         env='TF_MATRIX_ISSUE',
         parse=parse_matrix_issue,
         doc='Which thread of the high-order tile\'s mma warp on tcgen05 '
             'issues the trip\'s products (`matrix_tile` `high`, '
-            '`element_group.TileRows.issue`): `thread`, the default, the '
+            '`element_group.TileRows.issue`): `auto`, the default, `elect` '
+            '-- a GB200 measured it with `tile_tables` `constant` 0.96, 0.98, '
+            '1.02 and 0.95 of `thread`\'s time at o6 to o12 (J6b, Horizon '
+            '115402, as J-bf0 had), and with the star sums named (`matrix_'
+            'star_sums`) 0.98, 1.00, 0.91 and 0.85; `thread`, the '
             'warp\'s first lane, each wait, product and commit under its own '
             'predicate -- which ptxas cannot tell holds in one lane, so that '
             'it wraps every product in a loop over the lanes that might issue '
@@ -3585,13 +3660,22 @@ declare('matrix_input_issue',
         parse=parse_matrix_input_issue,
         doc='Which lane of the high-order tile\'s input warp issues the bulk '
             'copies of I (`matrix_tile` `high`, `element_group.TileRows.'
-            'inputs`): `auto`, the default, the elected lane on tcgen05, which '
-            'a GB200 measured faster at every order (J5, Horizon 107520, ns an '
-            'element, I in chunks: o6 3.14 against each element\'s lane\'s '
-            '4.29, o8 5.97 against 6.53, o10 12.15 against 13.49, o12 32.62 '
-            'against 32.95; I whole at o6 2.37 against 3.05), each element\'s '
-            'lane on wgmma, which no GH200 has measured '
-            '(`element_group.tile_input_issue`); `lane`, each element\'s lane '
+            'inputs`): `auto`, the default, on tcgen05 `lanes` where I streams '
+            'in chunks -- which a GB200 measured ahead of the elected lane '
+            'with the chunks at their odd stride (`matrix_input_stride`), '
+            '4.43 ns an element against 5.25 at o8, 8.02 against 8.52 at o10, '
+            '25.50 against 26.37 at o12 (J7, Horizon 115998; the elected '
+            'lane with its pointers once a trip, `matrix_input_pointers` '
+            '`trip`, 24.96 at o12, within what identical kernels moved there) '
+            '-- and the elected lane where I is whole, which it measured '
+            'faster than each element\'s lane (J5, Horizon 107520: I whole at '
+            'o6 2.37 against 3.05; in chunks o6 3.14 against 4.29, o8 5.97 '
+            'against 6.53, o10 12.15 against 13.49, o12 32.62 against 32.95); '
+            'each element\'s lane on wgmma, which a GH200 measured ahead with '
+            'I in chunks of 32 -- the elected lane\'s copies 1.088, 1.198 '
+            'and 1.809 times its time at o8, o10 and o12, every lane\'s '
+            '1.002, 1.005 and 1.038 (J7, Vista 1187910; `element_group.'
+            'tile_input_issue`); `lane`, each element\'s lane '
             'its own, '
             'under its predicate -- the copy\'s addresses that lane\'s, which '
             'UBLKCP takes from uniform registers, so that ptxas wraps every '
@@ -3601,8 +3685,56 @@ declare('matrix_input_issue',
             'the star bands waiting a third of theirs for I\'s chunks, J4a\'s '
             'ncu); `elect`, the lane `elect.sync` picks, every element\'s '
             'copies under its predicate, the elements\' pointers loaded by '
-            'each lane alike.  On both engines: wgmma\'s producer copies I '
-            'the same way.')
+            'each lane alike; `lanes`, I\'s chunks by every lane of the warp, '
+            '16 bytes an asynchronous copy (cp.async, LDGSTS.E.BYPASS.128): '
+            'an element\'s lanes each a share of its columns\' rows, its '
+            'pointer loaded once a trip, each lane waiting for its own copies '
+            'before the warp meets and its first lane hands the chunk over -- '
+            'where I is whole, the engine\'s own issue, as `auto`\'s: the '
+            'elected lane on tcgen05 (each element\'s lane\'s copies ran 1.34x '
+            'its time at o6, J7, Horizon 115998), each element\'s lane on '
+            'wgmma.  On both engines: wgmma\'s producer copies I the same way.')
+
+declare('matrix_input_stride',
+        default='auto',
+        env='TF_MATRIX_INPUT_STRIDE',
+        parse=parse_matrix_input_stride,
+        doc='How far apart the elements\' chunks of I lie in a slot of the '
+            'high-order tile\'s ring of them (`matrix_input_chunks`, '
+            '`element_group.TileRows.stride`): `auto`, the default, `odd` on '
+            'both engines -- which a GB200 measured ahead of `packed` at every '
+            'order, 0.978, 0.906 and 0.985 of its time at o8, o10 and o12 with '
+            'the elected lane\'s copies, 0.926 at o8 with every lane\'s (J7, '
+            'Horizon 115998), the star bands\' reads of the chunks at 1.02 '
+            'times the ideal wavefronts against 1.78, and a GH200 0.987 and '
+            '0.978 at o10 and o12 with I in chunks and 1.012 at o8, its '
+            'consumers\' bank conflicts gone there too (1.23 to 1.01 times '
+            'the ideal wavefronts), where wgmma\'s `auto` keeps I whole '
+            '(Vista 1187910); `packed`, '
+            'an element\'s rows of K times I\'s columns from the next -- 1152 '
+            'bytes at o8, 32 rows of nine floats, a multiple of 128, so that '
+            'the star bands\' 16-byte reads of a warp\'s four or five elements '
+            'meet in the same banks (6.6 to 6.9 wavefronts a read on a GB200 '
+            'against one or two, nvgap\'s ncu of Horizon 115107); `odd`, '
+            'rounded up to an odd number of sixteen bytes, as the bulk '
+            'outputs\' stride is -- 1168 bytes at o8, the elements\' reads on '
+            'distinct banks.  Declined where I is whole.')
+
+declare('matrix_input_pointers',
+        default='round',
+        env='TF_MATRIX_INPUT_POINTERS',
+        parse=parse_matrix_input_pointers,
+        doc='Where the elected lane\'s bulk copies of I\'s chunks take the '
+            'elements\' pointers from (`matrix_input_issue` `elect`, '
+            '`element_group.TileRows.pointers`): `round`, the default, each '
+            'round of chunks loading every element\'s again, every lane '
+            'alike -- its flag, the select of the group\'s first element for '
+            'a masked one, its pointer: two dependent global loads an element '
+            'a round; `trip`, each element\'s lane loading its own once a '
+            'trip, at the trip\'s head, into a table of the group\'s in shared '
+            'memory (8 bytes an element), which every round reads.  Declined '
+            'where each element\'s lane issues its own copies (`lane`), whose '
+            'pointer it holds, and where I is not in chunks.')
 
 declare('matrix_input_ahead',
         default='off',
@@ -3668,14 +3800,15 @@ declare('matrix_wait',
             'spin, never suspended.  On wgmma declined.')
 
 declare('tile_tables',
-        default='device',
+        default='auto',
         env='TF_TILE_TABLES',
         parse=parse_tile_tables,
         doc='Where the high-order tile\'s group loop on tcgen05 reads its '
             'blocks\' first column of D and N from (`matrix_tile` `high`, '
             '`matrix_groups` `loop`, `element_group.TileRows.tables`): '
-            '`device`, the default, tables of the generated file in global '
-            'memory as every other, a load into a lane\'s registers each; '
+            '`auto`, the default, `constant` -- measured with `matrix_issue` '
+            '`elect`, as that option says; `device`, tables of the generated '
+            'file in global memory as every other, a load into a lane\'s registers each; '
             '`constant`, the tables in constant memory, a uniform load each '
             'that the products\' operands take from uniform registers: o8 '
             'for sm_100a, `matrix_issue` `elect`, a block 93 instructions and '

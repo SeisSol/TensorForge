@@ -327,6 +327,25 @@ def _element_pointer(builder, context, symbol, element, dtype,
                              hint=name, extern=name)
 
 
+def _table_pointer(builder, symbol, table, element, dtype):
+    """Element `element`'s pointer to the input of `symbol` from the trip's
+    table of the group's (`_InputChunks.table`, `TileRows.pointers`
+    `trip`): its word read back as the pointer it is, which
+    `_element_pointer` computes."""
+    bound = _bound(builder, symbol)
+    if not isinstance(getattr(bound, 'type', None), BufferType):
+        raise InternalError(f'{symbol.name}: no pointer bound in the body to '
+                            f'read another element\'s like')
+    word = builder.load(table, element, type_=WORD, hint='p')
+    ctype = dtype.ctype()
+    name = f'{_hint("e", symbol.obj)}_{builder.next_index()}'
+    return builder.decl_expr(f'const {ctype} *const {name}',
+                             f'reinterpret_cast<const {ctype}*>({{0}})',
+                             bound.type, symbol, args=(word,),
+                             kind=Effect.READ, space=MemSpace.GLOBAL,
+                             hint=name, extern=name)
+
+
 def _bound(builder, symbol):
     """The global binding of a symbol in this body, or the symbol, which the
     builder resolves to it."""
@@ -579,7 +598,8 @@ class MultiElementOperators(AbstractInstruction):
         bytes, and its barriers, between the input ring's producer and its
         consumers.  Not zeroed: the readers read the rows a copy wrote, the
         last chunk's rounded to four floats as the copy moves them."""
-        from tensorforge.generators.element_group import (chunked_input,
+        from tensorforge.generators.element_group import (chunk_floats,
+                                                          chunked_input,
                                                           tile_input_rounds)
         section = self._group.section
         chunked = chunked_input(section)
@@ -590,9 +610,10 @@ class MultiElementOperators(AbstractInstruction):
                    ('wgmma', 'tcgen05')]
         elements = self._group.elements
         width = chunked.cols[1] - chunked.cols[0]
+        per = chunk_floats(tile, width, section.dtype.size())
         storage = builder.alloc(section.dtype,
-                                (tile.cslots * elements * tile.chunk
-                                 * width,), MemSpace.SHARED,
+                                (tile.cslots * elements * per,),
+                                MemSpace.SHARED,
                                 arena=GeneralLexicon.TOTAL_SHR_MEM,
                                 hint=_hint('ik', chunked.tensor),
                                 place_align=4, lifetime='body', handed=True)
@@ -604,8 +625,23 @@ class MultiElementOperators(AbstractInstruction):
         if ring is None:
             raise InternalError('the tile\'s ring of I\'s chunks in a body '
                                 'without an arena for its mbarriers')
+        table = None
+        if tile.pointers == 'trip':
+            # The group's pointers to I, 8 bytes an element, in the arena's
+            # elements (`_produce_chunks`): handed over within the warp that
+            # fills it by the warp's own barriers -- the fill's, and each
+            # round's ahead of its arrival, behind its reads -- where the
+            # placement's, a barrier of the role, would wait on wgmma for
+            # the producer's second warp, which never reaches it.
+            unit = max(1, WORD.base.size() // section.dtype.size())
+            table = builder.alloc(Datatype.I64, (elements,), MemSpace.SHARED,
+                                  arena=GeneralLexicon.TOTAL_SHR_MEM,
+                                  hint=_hint('pi', chunked.tensor),
+                                  place_align=unit if unit > 1 else None,
+                                  lifetime='body', handed=True)
         self.chunks = _InputChunks(chunked, ring, storage, tile.chunk,
-                                   elements, tile_input_rounds(section, step))
+                                   elements, tile_input_rounds(section, step),
+                                   table, per)
 
     def _ring_windows(self, builder, tid, threads) -> None:
         """The producer's ring's slots' windows of every input, zeroed
@@ -2144,12 +2180,18 @@ class _InputChunks:
     in the order the blocks of K read them, a pass's again (`element_group.
     tile_input_rounds`): round `i` of trip `t` is the ring's `t R + i`."""
 
-    def __init__(self, buffer, ring, storage, rows, elements, order):
+    def __init__(self, buffer, ring, storage, rows, elements, order,
+                 table=None, per_element=None):
         self.buffer, self.ring, self.storage = buffer, ring, storage
-        #: Rows of K a chunk; I's columns; a slot's elements.
+        #: The group's pointers to I a trip, in shared memory, where the
+        #: elected lane's copies take them once a trip (`TileRows.pointers`
+        #: `trip`); or None.
+        self.table = table
+        #: Rows of K a chunk; I's columns; a slot's elements, an element's
+        #: chunk `per_element` from the next (`element_group.chunk_floats`).
         self.rows = rows
         self.width = buffer.cols[1] - buffer.cols[0]
-        self.per_element = rows * self.width
+        self.per_element = per_element or rows * self.width
         self.size = elements * self.per_element
         #: The chunk of each round of a trip.
         self.order = order
@@ -2712,6 +2754,26 @@ def _star_factor(trip, mixing, product):
     return trip.builder.op('mul', trip.fp, factors[0], factors[1], hint='f')
 
 
+def _star_named(trip, step) -> bool:
+    """Whether the folded star step `step`'s sums are each in a variable of
+    its own (`element_group.star_sums`, `_star_link`)."""
+    from tensorforge.generators.element_group import star_sums
+    return star_sums(trip.section, step, trip.context) == 'named'
+
+
+def _star_link(b, fp, w, x, acc, named: bool):
+    """A link of a folded star step's sum (`_star_block`, `_star_quad`):
+    `w x`, added to the sum so far `acc` where there is one.  The last
+    link `named` is kept in a variable of its own: the select that keeps
+    the sum takes its name, which nvcc compiles as an FSEL -- the sum
+    written into the select, nvcc branches around it, its FMAs one
+    dependent chain."""
+    attrs = (('no_inline', True),) if named else ()
+    if acc is None:
+        return b.op('mul', fp, w, x, hint='y', attrs=attrs)
+    return b.op('fma', fp, w, x, acc, hint='y', attrs=attrs)
+
+
 def _star_block(trip, step, numbers, element, k0, rows, live,
                 chunk=None) -> list:
     """A thread's row of A of every product of `step` over `rows` rows of K
@@ -2720,8 +2782,9 @@ def _star_block(trip, step, numbers, element, k0, rows, live,
     group operand `G` of the thread's element `element` read once for every
     product, 16 bytes of a column at a time where its buffer's pitch and
     the rows allow -- zero past each product's contraction and on a row
-    past the group (`live` false).  By product, `rows` values.  Read from
-    the chunk of I `chunk` names where I streams in chunks
+    past the group (`live` false), each sum in a variable of its own where
+    the options say so (`_star_link`).  By product, `rows` values.  Read
+    from the chunk of I `chunk` names where I streams in chunks
     (`_star_source`), its first row a number."""
     from tensorforge.generators.element_group import star_mixes
     b, section, fp = trip.builder, trip.section, trip.fp
@@ -2734,6 +2797,8 @@ def _star_block(trip, step, numbers, element, k0, rows, live,
     vec = 16 // section.dtype.size()
     vector = ScalarType(section.dtype, vec)
     accs = [[None] * rows for _ in step.products]
+    named = _star_named(trip, step)
+    last = len(range(*lead.depth)) - 1
     for i, q in enumerate(range(*lead.depth)):
         xs = []
         for r0 in range(0, rows, vec):
@@ -2757,9 +2822,8 @@ def _star_block(trip, step, numbers, element, k0, rows, live,
             for r in range(rows):
                 if xs[r] is None or start + k0 + r >= end[p]:
                     continue
-                accs[p][r] = (b.op('mul', fp, w, xs[r], hint='y')
-                              if accs[p][r] is None else
-                              b.op('fma', fp, w, xs[r], accs[p][r], hint='y'))
+                accs[p][r] = _star_link(b, fp, w, xs[r], accs[p][r],
+                                        named and i == last)
     zero = b.const(0.0, fp)
     out = []
     for p in range(len(step.products)):
@@ -3903,8 +3967,9 @@ def _star_quad(trip, step, numbers, element, first, live,
     folded star step computes of its row of A (`_wgmma_star`) -- the group
     operand's four rows of a column one 16-byte read, from the group's
     first row where they lie past what the star step writes, and zero
-    there -- as `_star_block` does for a block a number gives.  Read from
-    the chunk of I `chunk` names where I streams in chunks
+    there, each sum in a variable of its own where the options say so
+    (`_star_link`) -- as `_star_block` does for a block a number gives.
+    Read from the chunk of I `chunk` names where I streams in chunks
     (`_star_source`): from its first row there."""
     from tensorforge.generators.element_group import star_mixes
     b, section, fp = trip.builder, trip.section, trip.fp
@@ -3924,6 +3989,8 @@ def _star_quad(trip, step, numbers, element, first, live,
     read = b.op('select', INDEX, inside[max(bound)][0], k, top, hint='k')
     vector = ScalarType(section.dtype, 4)
     accs = [[None] * 4 for _ in step.products]
+    named = _star_named(trip, step)
+    last = len(range(*lead.depth)) - 1
     for i, q in enumerate(range(*lead.depth)):
         at = _index(b, 'add', base, _box_index(
             b, read, q, (top, group.cols[0]), pitch), 'a')
@@ -3932,9 +3999,8 @@ def _star_quad(trip, step, numbers, element, first, live,
         for p in range(len(step.products)):
             w = numbers[p][i]
             for v in range(4):
-                accs[p][v] = (b.op('mul', fp, w, xs[v], hint='y')
-                              if accs[p][v] is None else
-                              b.op('fma', fp, w, xs[v], accs[p][v], hint='y'))
+                accs[p][v] = _star_link(b, fp, w, xs[v], accs[p][v],
+                                        named and i == last)
     zero = b.const(0.0, fp)
     out = []
     for p in range(len(step.products)):
@@ -6609,6 +6675,10 @@ class MultiElementSection(AbstractInstruction):
         (symbol,) = [sym for buf, sym in zip(section.inputs, self._inputs)
                      if buf.tensor is buffer.tensor]
         first_warp = b.op('eq', BOOL, b.thread_id('y'), warp, hint='pw')
+        if section.tile.inputs == 'lanes':
+            self._produce_chunk_lanes(trip, group, active_of, first_warp,
+                                      symbol)
+            return
         issue = _input_issue(b, section, first_warp)
         mine = b.op('and', BOOL, first_warp,
                     b.op('lt', BOOL, lane, elements, hint='mine'),
@@ -6622,8 +6692,25 @@ class MultiElementSection(AbstractInstruction):
                                   chunks.per_element, mine, issue, elements)
         # Each lane its own element's pointer, loaded once a trip; the
         # elected lane every element's, loaded again each round -- held over
-        # the rounds' waits, the group's pointers spilled (576 B at o8).
+        # the rounds' waits, the group's pointers spilled (576 B at o8) --
+        # or, where the table is (`TileRows.pointers` `trip`), each element's
+        # lane its own into it once a trip, the warp's barrier behind, and
+        # every round reading the group's from it -- the next trip's stores
+        # behind the last round's barrier.
         once = issuers() if issue is None else None
+        if issue is not None and chunks.table is not None:
+            own = _element_pointer(b, self._context, symbol, source,
+                                   section.dtype)
+            word = b.rawexpr('reinterpret_cast<int64_t>({0})', own,
+                             type_=WORD, hint='p', pure=True, movable=True)
+            b.store(chunks.table, word, lane, predicate=mine)
+            b.barrier(Participants.WAVE)
+
+            def issuers():
+                return [(_table_pointer(b, symbol, chunks.table, e,
+                                        section.dtype),
+                         e * chunks.per_element, issue)
+                        for e in range(elements)]
         first = issue if issue is not None else b.op(
             'and', BOOL, first_warp, b.op('eq', BOOL, lane, 0), hint='first')
         cbase = chunks.base(trip)
@@ -6651,6 +6738,74 @@ class MultiElementSection(AbstractInstruction):
             b.ring_publish(chunks.ring, slot, first,
                            tx=elements * chunks.width * rows
                            * section.dtype.size(), tokens=tokens)
+
+    def _produce_chunk_lanes(self, trip, group, active_of, first_warp,
+                             symbol) -> None:
+        """`_produce_chunks` by every lane of the warp (`TileRows.inputs`
+        `lanes`): lane `l` takes element `l % E` of the group's `E` -- the
+        group's first where `l % E` is none of the batch, its pointer loaded
+        once a trip -- and with the other `32 // E` lanes of that element
+        every `32 // E`-th run of 16 bytes of each column of the chunk, a
+        run an asynchronous copy (cp.async, LDGSTS.E.BYPASS.128): an
+        element's lanes side by side in a sector, the last chunk's rows
+        rounded to the run as the bulk copies round them.  Each round: the
+        slot back from its last round's consumers; the lanes' copies, each
+        lane waiting for its own; the warp's barrier, and its first lane's
+        arrival on the slot's full side, the chunk landed -- no bytes
+        announced, as `_produce_copies` hands its copies over."""
+        from tensorforge.backend.pir.core import SIZE
+        from tensorforge.generators.element_group import input_chunks
+        b, chunks = trip.builder, trip.chunks
+        section = self._group.section
+        elements = self._group.elements
+        buffer = chunks.buffer
+        lanes = trip.group.threads
+        per = max(1, lanes // elements)
+        vec = 16 // section.dtype.size()
+        lane = trip.lane
+        mine = b.op('rem', INDEX, lane, elements, hint='me')
+        share = b.op('div', INDEX, lane, elements, hint='sh')
+        element = b.op('add', SIZE, group, mine, hint='e')
+        source = b.op('select', SIZE, active_of(b, element), element, group,
+                      hint='e')
+        pointer = _element_pointer(b, self._context, symbol, source,
+                                   section.dtype)
+        base = b.op('mul', INDEX, mine, chunks.per_element, hint='b')
+        first = b.op('and', BOOL, first_warp, b.op('eq', BOOL, lane, 0),
+                     hint='first')
+        busy = b.op('and', BOOL, first_warp, b.op(
+            'lt', BOOL, lane, per * elements, hint='in'), hint='in')
+        cbase = chunks.base(trip)
+        cuts = input_chunks(buffer, chunks.rows)
+        for i, h in enumerate(chunks.order):
+            lo, hi = cuts[h]
+            runs = -(-(hi - lo) // vec)
+            slot, parity, at = chunks.round(trip, i, cbase)
+            b.ring_acquire(chunks.ring, slot, parity,
+                           writes=(chunks.storage,))
+            start = _index(b, 'add', at, base, 'ib')
+            copied = []
+            with b.if_(busy):
+                for k in range(0, runs, per):
+                    run = _index(b, 'add', share, k, 'q')
+                    inside = (contextlib.nullcontext() if k + per <= runs
+                              else b.if_(b.op('lt', BOOL, run, runs,
+                                              hint='in')))
+                    with inside:
+                        row = b.op('mul', INDEX, run, vec, hint='q')
+                        for c in range(chunks.width):
+                            copied.append(b.copy_async(
+                                chunks.storage, pointer,
+                                dst_index=(_index(b, 'add', start, _index(
+                                    b, 'add', row, c * chunks.rows, 'd'),
+                                                  'd'),),
+                                src_index=(_address(b, buffer.tensor, _index(
+                                    b, 'add', row, lo, 'r'),
+                                    buffer.cols[0] + c),),
+                                elems=vec, threads=lanes))
+                b.wait(*copied)
+            b.barrier(Participants.WAVE)
+            b.ring_publish(chunks.ring, slot, first)
 
     def _reach_ahead(self, trip, bound, warp):
         """Where the tile reaches for the next trip's I a trip ahead

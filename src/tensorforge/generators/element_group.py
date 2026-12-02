@@ -2024,6 +2024,10 @@ class TileRows:
     #: matrices.
     chunk: int = 0
     cslots: int = 0
+    #: How far apart the elements' chunks lie in a slot (`Options.
+    #: matrix_input_stride`, `chunk_floats`): rows of K times I's columns
+    #: (`packed`), or rounded up to an odd number of sixteen bytes (`odd`).
+    stride: str = 'packed'
     #: How the epilogue adds D into the output (`tile_output`,
     #: `Options.matrix_output`): `red`, or on tcgen05 `bulk` or `box`.
     output: str = 'red'
@@ -2043,8 +2047,15 @@ class TileRows:
     #: Which lane of the input warp (tcgen05) or the producer's first warp
     #: (wgmma) issues the bulk copies of I (`Options.matrix_input_issue`,
     #: `tile_input_issue`): each element's lane its own (`lane`), or the
-    #: lane `elect.sync` picks, every element's (`elect`).
+    #: lane `elect.sync` picks, every element's (`elect`); or, I in chunks,
+    #: every lane its share of 16-byte asynchronous copies (`lanes`).
     inputs: str = 'lane'
+    #: Where the elected lane's copies of I's chunks take the elements'
+    #: pointers from (`Options.matrix_input_pointers`, `tile_input_pointers`):
+    #: every lane loads them again each round (`round`), or each element's
+    #: lane loads its own once a trip into a table in shared memory that
+    #: every round reads (`trip`).
+    pointers: str = 'round'
     #: Whether the input warp (tcgen05) or the producer (wgmma) asks L2 for
     #: the next trip's I a trip ahead (`Options.matrix_input_ahead`,
     #: `tile_input_ahead`): `off` or `l2`.
@@ -2175,6 +2186,43 @@ def input_chunk(section: GroupSection, context) -> int:
     return asked or TILE_CHUNK
 
 
+def input_stride_asked(context) -> str:
+    """How far apart the options ask the elements' chunks of I to lie in a
+    slot (`Options.matrix_input_stride`): `auto`, `packed` or `odd`."""
+    return getattr(context.get_user_options(), 'matrix_input_stride',
+                   'auto')
+
+
+def tile_input_stride(chunk: int, context) -> str:
+    """How far apart the tile's elements' chunks of I lie in a slot
+    (`TileRows.stride`): as the options ask where I streams in chunks of
+    `chunk` rows of K, `odd` for `auto` -- which a GB200 measured ahead of
+    `packed` at every order, with the elected lane's copies 0.978, 0.906
+    and 0.985 of its time at o8, o10 and o12, with every lane's 0.926 at o8
+    (J7, Horizon 115998), and a GH200 at o10 and o12 with I in chunks,
+    0.987 and 0.978, at o8 1.012, the bank conflicts gone there too, where
+    wgmma's `auto` keeps I whole (Vista 1187910) -- `packed` where I is
+    whole (`chunk` 0)."""
+    if not chunk:
+        return 'packed'
+    asked = input_stride_asked(context)
+    return 'odd' if asked == 'auto' else asked
+
+
+def chunk_floats(tile: 'TileRows', width: int, size: int) -> int:
+    """The elements an element's chunk of I takes in a slot of the tile's
+    ring of them (`_InputChunks.per_element`): its rows of K times I's
+    `width` columns -- `odd`, rounded up to an odd number of sixteen bytes
+    of elements of `size` bytes, so that a warp's 16-byte reads of several
+    elements' chunks fall on distinct banks."""
+    floats = tile.chunk * width
+    if tile.stride != 'odd':
+        return floats
+    unit = 16 // size
+    units = -(-floats // unit)
+    return (units + 1 - units % 2) * unit
+
+
 def input_chunks(buffer: Buffer, rows: int) -> Tuple[Tuple[int, int], ...]:
     """I's chunks of `rows` rows of K (`TileRows.chunk`): `(lo, hi)` rows
     of the box each, the last as many as remain."""
@@ -2300,15 +2348,20 @@ def groups_asked(context) -> str:
 
 def issue_asked(context) -> str:
     """Which thread of the mma warp the options ask to issue (`Options.
-    matrix_issue`): `thread` or `elect`."""
-    return getattr(context.get_user_options(), 'matrix_issue', 'thread')
+    matrix_issue`): `auto`, `thread` or `elect`."""
+    return getattr(context.get_user_options(), 'matrix_issue', 'auto')
 
 
 def tile_issue(engine: str, context) -> str:
     """Which thread issues the tile's products on `engine` (`TileRows.
-    issue`): as the options ask on tcgen05, whose products a thread issues;
-    on wgmma the warpgroup's, `thread` as ever."""
-    return issue_asked(context) if engine == 'tcgen05' else 'thread'
+    issue`): as the options ask on tcgen05, whose products a thread issues,
+    and for `auto` the lane elect.sync picks (J6b: with the tables in
+    constant memory 0.95 to 1.02 of the first lane's time on a GB200); on
+    wgmma the warpgroup's, `thread` as ever."""
+    if engine != 'tcgen05':
+        return 'thread'
+    asked = issue_asked(context)
+    return 'elect' if asked == 'auto' else asked
 
 
 def slots_asked(context) -> str:
@@ -2330,17 +2383,57 @@ def input_issue_asked(context) -> str:
     return getattr(context.get_user_options(), 'matrix_input_issue', 'auto')
 
 
-def tile_input_issue(engine: str, context) -> str:
+def tile_input_issue(engine: str, context, chunk: Optional[int] = None
+                     ) -> str:
     """Which lane issues the tile's bulk copies of I on `engine`
     (`TileRows.inputs`): as the options ask, on both engines -- tcgen05's
-    input warp and wgmma's producer copy I alike -- and for `auto` the
-    elected lane on tcgen05, which a GB200 measured faster at every order
-    (J5: o8 5.97 ns an element against each element's lane's 6.53), each
-    element's lane on wgmma, which no GH200 has measured."""
+    input warp and wgmma's producer copy I alike -- every lane's 16-byte
+    copies (`lanes`) where I streams in chunks (`chunk` rows of K a
+    chunk), and where I is whole (`chunk` 0) the engine's own issue, as
+    `auto`'s.  `auto`: on tcgen05 every lane's copies where I streams in
+    chunks (J7, below) and the elected lane where it is whole, which a
+    GB200 measured faster than each element's lane (J5: o6 2.37 ns an
+    element against 3.05); on wgmma each element's lane, which a GH200
+    measured ahead with I in chunks of 32 (J7, Vista 1187910: the elected
+    lane's copies 1.088 to 1.809 times its time at o8 to o12, every
+    lane's 1.002 to 1.038)."""
     asked = input_issue_asked(context)
+    if asked == 'lanes' and chunk == 0:
+        # `lanes` declined where I is whole: the engine's own issue, as
+        # `auto` takes it -- on tcgen05 the elected lane, where each
+        # element's lane's copies ran 1.34x its time at o6 (J7, Horizon
+        # 115998: 3.08 against 2.30 ns an element).
+        asked = 'auto'
+    if asked == 'auto' and engine == 'tcgen05' and chunk:
+        # `auto` on tcgen05 where I streams in chunks: every lane's copies,
+        # which a GB200 measured ahead of the elected lane's with the odd
+        # stride (`tile_input_stride`), o8 4.43 against 5.25 ns an element,
+        # o10 8.02 against 8.52, o12 25.50 against 26.37 (J7, Horizon
+        # 115998) -- the pointers once a trip with the elected lane 24.96 at
+        # o12, within what identical kernels moved there.
+        return 'lanes'
     if asked == 'auto':
         return 'elect' if engine == 'tcgen05' else 'lane'
     return asked
+
+
+def input_pointers_asked(context) -> str:
+    """Where the options ask the elected lane's copies of I's chunks to take
+    the elements' pointers from (`Options.matrix_input_pointers`): `round`
+    or `trip`."""
+    return getattr(context.get_user_options(), 'matrix_input_pointers',
+                   'round')
+
+
+def tile_input_pointers(inputs: str, chunk: int, context) -> str:
+    """Where the tile's copies of I take the elements' pointers from
+    (`TileRows.pointers`): as the options ask where the elected lane copies
+    I in chunks (`inputs` `elect`, `chunk` rows of K a chunk); `round`
+    where each element's lane copies its own, its pointer in hand, and
+    where I is whole, copied once a trip."""
+    if inputs != 'elect' or not chunk:
+        return 'round'
+    return input_pointers_asked(context)
 
 
 def input_ahead_asked(context) -> str:
@@ -2471,17 +2564,20 @@ def tile_depth(section: GroupSection) -> int:
 
 def tables_asked(context) -> str:
     """Where the options ask the tile's group loop to read its tables
-    (`Options.tile_tables`): `device` or `constant`."""
-    return getattr(context.get_user_options(), 'tile_tables', 'device')
+    (`Options.tile_tables`): `auto`, `device` or `constant`."""
+    return getattr(context.get_user_options(), 'tile_tables', 'auto')
 
 
 def tile_tables(engine: str, groups: str, context) -> str:
     """Where the tile's group loop on `engine` reads its tables
-    (`TileRows.tables`): as the options ask on tcgen05's loop; `device`
-    where the blocks are written out, which read none, and on wgmma."""
+    (`TileRows.tables`): as the options ask on tcgen05's loop, and for
+    `auto` constant memory, measured with the elected lane's issue
+    (`tile_issue`); `device` where the blocks are written out, which read
+    none, and on wgmma."""
     if engine != 'tcgen05' or groups != 'loop':
         return 'device'
-    return tables_asked(context)
+    asked = tables_asked(context)
+    return 'constant' if asked == 'auto' else asked
 
 
 #: The rows of D an element up to which `auto` writes wgmma's blocks out
@@ -2669,19 +2765,6 @@ TILE_TCGEN05 = ('star', 'epilogue', 'input', 'operator', 'mma')
 #: `Options.matrix_bands`): two -- fewer warps of more registers each,
 #: which a GB200 measured faster than three at o6 and o8.
 TILE_BANDS = 2
-
-#: The rows of D an element from which `auto` adds tcgen05's tile's D by
-#: one bulk reduction over the element's box rather than one a column
-#: (`tile_output`): a GB200 measured `bulk` the faster at o6's 56 rows,
-#: `box` at o8's 120.
-TILE_BOX_ROWS = 64
-
-#: The rows of D an element from which `auto`'s bulk reductions are a
-#: column's again (`tile_output`): a GB200 measured `bulk` the faster at
-#: o10's 220 rows in three jobs (ns an element, against the box: J3b 13.31
-#: and 13.49, J4a 13.24 and 13.49, J4b 13.23 and 13.52); between o8's 120
-#: and them.
-TILE_BULK_ROWS = 168
 
 #: The share of the elements a reduction a cell takes that `auto`'s bulk
 #: reductions on tcgen05's tile must keep (`tile_plan`): a GB200 measured
@@ -2943,6 +3026,7 @@ def _wgmma_tile_search(section: GroupSection, context, budget: int,
         tile = TileRows('wgmma', width, max(1, per), tiles,
                         spans_asked(context), groups,
                         passes=passes, chunk=chunk, cslots=cslots,
+                        stride=tile_input_stride(chunk, context),
                         output=tile_output('wgmma', step.rows[1]
                                            - step.rows[0], context),
                         issue=tile_issue('wgmma', context),
@@ -2950,7 +3034,10 @@ def _wgmma_tile_search(section: GroupSection, context, budget: int,
                         slots=tile_slots('wgmma', context),
                         handoffs=tile_handoffs('wgmma', context),
                         wait=tile_wait('wgmma', context),
-                        inputs=tile_input_issue('wgmma', context),
+                        inputs=tile_input_issue('wgmma', context, chunk),
+                        pointers=tile_input_pointers(
+                            tile_input_issue('wgmma', context, chunk),
+                            chunk, context),
                         ahead=tile_input_ahead('static', context))
         for operators in operator_slots_tried(context):
             for slots in PRODUCER_SLOTS + (1,):
@@ -2999,12 +3086,16 @@ def _tcgen05_tile_search(section: GroupSection, context, budget: int,
                         groups, bands, dslots,
                         tile_schedule('tcgen05', context),
                         owned, chunk=chunk, cslots=cslots,
+                        stride=tile_input_stride(chunk, context),
                         output=output, issue=tile_issue('tcgen05', context),
                         tables=tile_tables('tcgen05', groups, context),
                         slots=('trip' if handoffs == 'one'
                                else tile_slots('tcgen05', context)),
                         handoffs=handoffs, wait=tile_wait('tcgen05', context),
-                        inputs=tile_input_issue('tcgen05', context),
+                        inputs=tile_input_issue('tcgen05', context, chunk),
+                        pointers=tile_input_pointers(
+                            tile_input_issue('tcgen05', context, chunk),
+                            chunk, context),
                         ahead=tile_input_ahead(
                             tile_schedule('tcgen05', context), context),
                         pool=pool)
@@ -3070,6 +3161,7 @@ def tile_notes(group: 'ElementGroup', context) -> List[str]:
                 f'B\'s ring', _spans_note(group.section)] + \
             _schedule_notes(group.section, context) + \
             _issue_notes(group.section, context) + \
+            _pointers_notes(group.section, context) + \
             _ahead_notes(group.section, context) + \
             _pool_notes(group.section, context)
     b = WARPGROUP_WARPS * tile.bands
@@ -3087,6 +3179,7 @@ def tile_notes(group: 'ElementGroup', context) -> List[str]:
             f'{_issue_note(tile)}',
             _spans_note(group.section)] + \
         _schedule_notes(group.section, context) + \
+        _pointers_notes(group.section, context) + \
         _ahead_notes(group.section, context) + \
         _pool_notes(group.section, context)
 
@@ -3152,12 +3245,12 @@ def _issue_notes(section: GroupSection, context) -> List[str]:
     operands."""
     notes = []
     asked = issue_asked(context)
-    if asked != section.tile.issue:
+    if asked not in ('auto', section.tile.issue):
         notes.append(f'matrix_issue={asked} declined: '
                      f'{section.tile.engine}\'s products are the '
                      f'warpgroup\'s')
     tables = tables_asked(context)
-    if tables != 'device':
+    if tables not in ('auto', 'device'):
         notes.append(f'tile_tables={tables} declined: tcgen05\'s group '
                      f'loop\'s alone')
     slots = slots_asked(context)
@@ -3186,9 +3279,13 @@ def _chunks_note(section: GroupSection) -> str:
     rounds = len(tile_input_rounds(section, step))
     count = len(input_chunks(chunked, tile.chunk))
     again = (f', {rounds} a trip over the passes' if rounds != count else '')
+    width = chunked.cols[1] - chunked.cols[0]
+    size = section.dtype.size()
+    apart = (f', an element\'s chunk {chunk_floats(tile, width, size) * size} '
+             f'bytes from the next' if tile.stride == 'odd' else '')
     return (f' -- {chunked.tensor.alias} in {count} chunk'
             f'{"s" if count > 1 else ""} of {tile.chunk} rows of K through a '
-            f'ring of {tile.cslots}{again}')
+            f'ring of {tile.cslots}{again}{apart}')
 
 
 def _inputs_note(tile: TileRows) -> str:
@@ -3198,8 +3295,41 @@ def _inputs_note(tile: TileRows) -> str:
     out = ''
     if tile.inputs == 'elect':
         out += ', every element\'s bulk copies by the lane elect.sync picks'
+    if tile.pointers == 'trip':
+        out += (', the elements\' pointers loaded once a trip into a table '
+                'every round reads')
+    if tile.inputs == 'lanes':
+        out += ', I\'s chunks by every lane, 16 bytes a copy'
     if tile.ahead == 'l2':
         out += ', the next trip\'s I asked of L2 a trip ahead'
+    return out
+
+
+def _pointers_notes(section: GroupSection, context) -> List[str]:
+    """Why the tile declined to take I's pointers once a trip
+    (`Options.matrix_input_pointers`) -- each element's lane copies its
+    own, every lane copies its element's share, or I is whole -- and why
+    it declined every lane's copies of I (`Options.matrix_input_issue`
+    `lanes`) and the chunks' odd stride (`Options.matrix_input_stride`):
+    I is whole."""
+    asked = input_pointers_asked(context)
+    tile = section.tile
+    out = []
+    if asked != tile.pointers:
+        why = ('I is whole, copied once a trip' if not tile.chunk else
+               {'lane': 'each element\'s lane issues its own copies, its '
+                        'pointer in hand',
+                'lanes': 'every lane copies a share of its own element\'s '
+                         'chunk, its pointer in hand'}[tile.inputs])
+        out.append(f'matrix_input_pointers={asked} declined: {why}')
+    if input_issue_asked(context) == 'lanes' and tile.inputs != 'lanes':
+        whose = ('every element\'s bulk copies by the lane elect.sync picks'
+                 if tile.inputs == 'elect' else
+                 'each element\'s lane\'s bulk copies')
+        out.append(f'matrix_input_issue=lanes declined: I is whole, {whose}')
+    if input_stride_asked(context) not in ('auto', tile.stride):
+        out.append(f'matrix_input_stride={input_stride_asked(context)} '
+                   f'declined: I is whole')
     return out
 
 
@@ -3403,12 +3533,69 @@ def streamed(section: GroupSection) -> bool:
 #: ring holds, and a chunk of B's prepared ring.
 STAR_ROWS = 8
 
+#: The share of a folded star step's contraction past which `Options.
+#: matrix_star_sums` `auto` keeps the tile's sums inline (`star_sums`): the
+#: rows of K computed past the contraction, to the end of its last block of
+#: `STAR_ROWS`, more than this share of it.  Inline, a warp's sums of such a
+#: row are branched around, the branch alike in the warp; named computes them
+#: and selects zero.  The volume at o6 contracts 35 rows, five past them in
+#: its five blocks, and named lost there (J6b: a GB200 1.02 to 1.04 of
+#: inline's time, a GH200 1.10); from o8 on -- 4 of 88 rows past, 3 of 168,
+#: 2 of 288 -- and in the fluxes, none past, it won (0.78 to 0.93, a GH200's
+#: o12 even).
+STAR_SUMS_PAST = 0.1
+
 #: The slots of A's ring of the folded star step, by engine: tcgen05's in
 #: tensor memory, a block of K of every product each, both halves -- the
 #: star step a few blocks ahead of the products; wgmma's in shared memory,
 #: a warpgroup's tile of rows of a block each, the next block written while
 #: the engine multiplies this one.
 STAR_SLOTS = {'tcgen05': 4, 'wgmma': 2}
+
+
+def star_sums_asked(context) -> str:
+    """How the options ask the folded star step to write its sums
+    (`Options.matrix_star_sums`): `auto`, `inline` or `named`."""
+    return getattr(context.get_user_options(), 'matrix_star_sums', 'auto')
+
+
+def star_rows(step: Step) -> Tuple[int, int]:
+    """The rows of K a folded star step `step` contracts -- from its first
+    product's start to the last one's end -- and those it computes past
+    them, to the end of its last block of `STAR_ROWS`."""
+    rows = (max(p.depth[1] for p in step.products)
+            - step.products[0].depth[0])
+    return rows, -rows % STAR_ROWS
+
+
+def star_sums(section: GroupSection, step: Step, context) -> str:
+    """How the folded star step `step` writes its sums (`Options.
+    matrix_star_sums`): as the options ask; for `auto` in the high-order
+    tile `named`, unless the rows it computes past its contraction are more
+    than `STAR_SUMS_PAST` of it, `inline` there -- and outside the tile
+    `inline`, which no job has measured against `named`."""
+    asked = star_sums_asked(context)
+    if asked != 'auto':
+        return asked
+    if section.tile is None:
+        return 'inline'
+    rows, past = star_rows(step)
+    return 'inline' if past > STAR_SUMS_PAST * rows else 'named'
+
+
+def _star_sums_note(section: GroupSection, step: Step, context) -> str:
+    """The kernel's word on how the tile's folded star step writes its sums
+    (`star_sums`) and why."""
+    if section.tile is None:
+        return ''
+    form = star_sums(section, step, context)
+    rows, past = star_rows(step)
+    if star_sums_asked(context) != 'auto':
+        return f'; its sums {form}, as asked'
+    share = ('more than a tenth of them' if form == 'inline'
+             else 'a tenth of them or fewer')
+    return (f'; its sums {form}: {past} rows of K past the {rows} it '
+            f'contracts, {share} (`matrix_star_sums` `auto`)')
 
 
 def star_mixes(section: GroupSection, step: Step) -> Optional[List[Step]]:
@@ -3569,7 +3756,8 @@ def star_notes(section: GroupSection, context) -> List[str]:
             notes.append(f'the star step folded into {step.dest.alias}: A\'s '
                          f'halves into {where}, a block of {STAR_ROWS} rows '
                          f'of every product at a time through a ring of '
-                         f'{STAR_SLOTS[step.lowering]} slots')
+                         f'{STAR_SLOTS[step.lowering]} slots'
+                         f'{_star_sums_note(section, step, context)}')
             continue
         unfolded = dataclasses.replace(section, star='', steps=tuple(
             dataclasses.replace(s, lowering='mix') if s.lowering == 'fused'
@@ -3595,10 +3783,9 @@ def output_asked(context) -> str:
 def tile_output(engine: str, rows: int, context) -> str:
     """How the high-order tile's epilogue adds D into the output
     (`TileRows.output`): as the options ask (`Options.matrix_output`), and
-    for `auto` on tcgen05 by bulk reductions -- a column's (`bulk`) where
-    an element's `rows` of D are fewer than `TILE_BOX_ROWS`, the element's
-    box's (`box`) from there on, a column's again from `TILE_BULK_ROWS`;
-    wgmma's a row of D a bulk reduction where `bulk` is asked
+    for `auto` on tcgen05 a column's bulk reductions (`bulk`) whatever an
+    element's `rows` of D -- `tile_plan` weighing them against a reduction
+    a cell; wgmma's a row of D a bulk reduction where `bulk` is asked
     (`multi_element._wgmma_bulk`), a cell at a time else."""
     if engine != 'tcgen05':
         # wgmma's a row of D a bulk reduction where asked, its box declined
@@ -3607,7 +3794,14 @@ def tile_output(engine: str, rows: int, context) -> str:
     asked = output_asked(context)
     if asked != 'auto':
         return asked
-    return 'box' if TILE_BOX_ROWS <= rows < TILE_BULK_ROWS else 'bulk'
+    # A column's bulk reductions at every order, as a GB200 measured them
+    # ahead of the element's box at o8 too (J7, Horizon 115998, ns an
+    # element): 4.55 against 5.37 with the elected lane's copies, 3.83
+    # against 4.43 with every lane's and the odd stride -- the box's stores
+    # meeting in the same banks, 7.9 times the ideal wavefronts, bulk's
+    # conflict-free -- where `tile_plan` weighs them against a reduction a
+    # cell (`TILE_OUTPUT_KEEP`).
+    return 'bulk'
 
 
 def output_refusal(section: GroupSection, step: Step, context) -> Optional[str]:
@@ -4078,8 +4272,8 @@ def shared_bytes(section: GroupSection, elements: int) -> int:
         # element a slot, and a pair of mbarriers a slot.
         tile = section.tile
         per_element -= chunked.room + (section.ring - 1) * chunked.per_element
-        per_element += tile.cslots * tile.chunk * (chunked.cols[1]
-                                                   - chunked.cols[0])
+        per_element += tile.cslots * chunk_floats(
+            tile, chunked.cols[1] - chunked.cols[0], size)
         operators += 2 * tile.cslots * 8 // size
     # The folded star's A: wgmma's ring in shared memory; tcgen05's in
     # tensor memory, a pair of mbarriers a slot here.
@@ -4112,8 +4306,11 @@ def shared_bytes(section: GroupSection, elements: int) -> int:
                        default=0)
     operators += output_volume(section, elements)
     # The high-order tile's pointers are computed where its epilogue needs
-    # them (`compute.multi_element._group_pointer`): no table.
-    tables = 0 if section.tile is not None else len(section.pointer_tables)
+    # them (`compute.multi_element._group_pointer`): no table -- but I's,
+    # where its chunks' copies take the elements' pointers once a trip
+    # (`TileRows.pointers`).
+    tables = (len(section.pointer_tables) if section.tile is None
+              else int(section.tile.pointers == 'trip'))
     return (size * (operators + elements * per_element)
             + POINTER_BYTES * elements * tables)
 
@@ -5474,6 +5671,19 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'the derivative at o8 in F32 with its stars dense ran slower '
                'in the slot form than per element: 1.25x on GH200 (Vista '
                '1173095), 1.10x on GB200 (Horizon 108215)'),
+    # Its stars sparse, as SeisSol's GPU builds store them: at o8 slower in
+    # the slot form on GH200 too, where at o6 the slot form wins -- and on
+    # GB200 the slot form wins at o8, which keeps it.
+    FormChoice((True, 21, 21, 120, True), (Datatype.F32,), ('sm_90',),
+               'element',
+               'the derivative at o8 in F32 with its stars sparse, as '
+               'SeisSol\'s GPU builds store them, ran slower in the slot form '
+               'than per element on GH200: a SeisSol build\'s ADER step 1.12x '
+               'd\'s time, 61.61 against 55.09 ns a cell -- at o6 0.70x, 9.32 '
+               'against 13.42 (the proxy, Vista 1188011) -- as its dense twin '
+               'ran 1.25x (Vista 1173095); where on GB200 the slot form ran '
+               '0.87x d\'s time, 37.42 against 43.26 ns an element (Horizon '
+               '116133), which keeps it'),
     FormChoice((True, 21, 21, 120, False), (Datatype.F64,), ('sm_100',),
                'element',
                'the derivative at o8 in F64 with its stars dense ran no '
@@ -5542,6 +5752,23 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'time on GH200 and 0.29 on GB200, the slot form 0.73 and 0.53 '
                '(Vista 1173095, Horizon 108215)',
                'slots'),
+    # o10 and o12 with the stars sparse: the tile, the dense twins' plan --
+    # where without a row the slot form's refusal left them the per-element
+    # kernel.
+    FormChoice((False, 3, 3, 220, True), (Datatype.F32,), TILE_ARCHS, 'tile',
+               'the volume at o10 with its stars sparse, as SeisSol\'s GPU '
+               'builds store them: the tile 0.24 of d\'s time on GH200 and '
+               '0.11 on GB200 (Vista 1188269, Horizon 116133), its dense '
+               'twin\'s plan, the stars read sparse; the slot form refuses it, '
+               'kDivM past its literals',
+               'element'),
+    FormChoice((False, 3, 3, 364, True), (Datatype.F32,), TILE_ARCHS, 'tile',
+               'the volume at o12 with its stars sparse, as SeisSol\'s GPU '
+               'builds store them: the tile 0.12 of d\'s time on GH200 and '
+               '0.083 on GB200 (Vista 1188269, Horizon 116133), its dense '
+               'twin\'s plan, the stars read sparse; the slot form refuses it, '
+               'kDivM past its literals',
+               'element'),
     # localFluxAll premultiplied, as SeisSol's GPU builds run it: four faces,
     # a mixing product and an operator product each.
     FormChoice((False, 4, 4, 56, False), (Datatype.F32,), TILE_ARCHS, 'tile',
@@ -5942,7 +6169,7 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'tile_input_issue', 'input_ahead_asked', 'tile_input_ahead',
            'pool_asked', 'pool_mixers', 'pool_refusal', 'tile_pool',
            'POOL_REFUSED', 'POOL_P3',
-           'TILE_BANDS', 'TILE_BOX_ROWS', 'TILE_BULK_ROWS', 'TILE_TCGEN05',
+           'TILE_BANDS', 'TILE_TCGEN05',
            'TMEM_BUDGET',
            'tile_dslots', 'tile_groups', 'tile_output', 'TILE_UNROLLED_ROWS',
            'TILE_OUTPUT_KEEP',
