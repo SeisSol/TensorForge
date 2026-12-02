@@ -5,12 +5,16 @@
 
 Against a stand-in for SeisSol's codegen -- a generate.py that keeps the
 arguments it is given, says which memory layout it read and hands the device
-exporter one kernel, and the three names of yateto the recorder patches -- so
-that no SeisSol is needed.  The defaults have to ask what the first captures
-(tools/bench/data) were recorded with, and record it as they did, byte for
-byte: those captures stay reproducible beside the ones of a build's own
-settings.  With SEISSOL_CODEGEN at seissol21's codegen, one of the first
-captures is re-exported as well, and has to be the committed file.
+exporter one kernel (or a family over a space of two parameters), and the
+names of yateto the recorder patches -- so that no SeisSol is needed.  The
+defaults have to ask what the first captures (tools/bench/data) were recorded
+with; with --member-order iteration, their numbering of a family's members,
+they record it as those did, byte for byte: those captures stay reproducible
+beside the ones of a build's own settings.  A family's members are named by
+yateto's index of them by default, which SeisSol calls them by.  With
+SEISSOL_CODEGEN at seissol21's codegen, one of the first captures is
+re-exported as well, and has to be the committed file; and a family of two
+parameters is recorded under SeisSol's numbering.
 """
 
 from __future__ import annotations
@@ -59,8 +63,33 @@ class ExportFactory:
 
 VISITOR = '''
 class OptimizedKernelGenerator:
+    def generateKernelOutline(self, nonZeroFlops, cfg, gemm_cfg, target, attrs=None):
+        cfg()              # the stand-in's kernel: it hands its description over, as a routine generator would
+        return object()
+
     def generate(self, cpp, header, name, kernelOutlines, *args, **kwargs):
         return None
+'''
+
+#: A family over simpleParameterSpace(4, 2), as yateto's addFamily builds one: each member numbered
+#: linear(stride, p) with stride (1, 4) -- the first parameter fastest -- and its outline generated in the
+#: parameter space's order, the last parameter fastest (`Generator.generate`: `family.items()`).
+FAMILY = '''
+import itertools, json, os, sys
+import tensorforge
+from yateto.codegen import visitor
+
+
+def main():
+    with open(os.environ['STUB_ARGV'], 'w') as f:
+        json.dump(sys.argv[1:], f)
+    exporter = tensorforge.get_routine_generator(None)(None)
+    gen = visitor.OptimizedKernelGenerator()
+    outlines = [None] * 8
+    for p in itertools.product(range(4), range(2)):
+        outlines[p[0] + 4 * p[1]] = gen.generateKernelOutline(
+            0, lambda p=p: exporter.add_kernel({'version': 7, 'p': list(p)}), None, 'gpu')
+    gen.generate(None, None, 'family', outlines, (1, 4))
 '''
 
 
@@ -111,8 +140,9 @@ def test_the_defaults_ask_what_the_first_captures_asked(codegen, tmp_path):
 
 def test_the_defaults_record_what_the_first_captures_recorded(codegen, tmp_path):
     """The compact JSON, the first captures' source, and the config's keys
-    in their order -- none of the new ones."""
-    _, _, text = _export(codegen, tmp_path)
+    in their order -- none of the new ones -- under the first captures'
+    numbering of a family's members."""
+    _, _, text = _export(codegen, tmp_path, '--member-order', 'iteration')
     blob = json.loads(text)
     assert text == json.dumps(blob, separators=(',', ':'))
     assert blob['source'] == ('SeisSol codegen (seissol21, master plus the damage and viscoacoustic systems) '
@@ -144,7 +174,46 @@ def test_a_builds_settings_reach_generate_py(codegen, tmp_path, premultiply, fla
     assert config == dict(equation='elastic', solver='linearck', order=4, precision='s', mechanisms=3,
                           device='oneapi/pvc', host='skx', plasticity='sq', dr_quad='dunavant',
                           mem_layout='tensorforge.xml', gemm_tools='Eigen,TensorForge',
-                          premultiply_flux=premultiply == 'on', multiple_simulations=2, workarounds=[])
+                          premultiply_flux=premultiply == 'on', member_order='seissol', multiple_simulations=2,
+                          workarounds=[])
+
+
+def test_the_default_member_order_is_recorded(codegen, tmp_path):
+    """Named as SeisSol names a family's members, a capture says so; under
+    the first captures' numbering it says nothing, as they do not."""
+    _, _, text = _export(codegen, tmp_path)
+    assert json.loads(text)['config']['member_order'] == 'seissol'
+    _, _, text = _export(codegen, tmp_path, '--member-order', 'iteration')
+    assert 'member_order' not in json.loads(text)['config']
+
+
+@pytest.fixture
+def family_codegen(tmp_path):
+    root = tmp_path / 'family'
+    root.mkdir()
+    (root / 'generate.py').write_text(FAMILY)
+    _yateto(root)
+    return root
+
+
+def test_a_familys_members_are_named_as_seissol_names_them(family_codegen, tmp_path):
+    """yateto's index of a member, k = p0 + 4*p1 over (4, 2): the family's
+    member [1] has the parameters (1, 0), though it was handed over third."""
+    _, _, text = _export(family_codegen, tmp_path)
+    recorded = json.loads(text)['descriptions']
+    assert sorted(recorded) == sorted(f'family[{k}]' for k in range(8))
+    for k in range(8):
+        assert recorded[f'family[{k}]']['p'] == [k % 4, k // 4], k
+    assert json.loads(text)['config']['workarounds'] == []
+
+
+def test_the_iteration_order_numbers_them_as_handed_over(family_codegen, tmp_path):
+    """The committed captures' numbering: the member handed over k-th is
+    [k], the parameters (k // 2, k % 2) over (4, 2)."""
+    _, _, text = _export(family_codegen, tmp_path, '--member-order', 'iteration')
+    recorded = json.loads(text)['descriptions']
+    for k in range(8):
+        assert recorded[f'family[{k}]']['p'] == [k // 2, k % 2], k
 
 
 def test_without_the_flag_generate_py_decides_the_premultiplication(codegen, tmp_path):
@@ -184,14 +253,39 @@ def test_a_yateto_beside_the_codegen(tmp_path):
 SEISSOL21 = Path(os.environ.get('SEISSOL_CODEGEN', ROOT.parent / 'seissol21' / 'codegen'))
 
 
-@pytest.mark.skipif(not (SEISSOL21 / 'generate.py').exists(), reason='no SeisSol codegen (SEISSOL_CODEGEN)')
-def test_a_first_capture_re_exports_byte_for_byte(tmp_path):
-    """elastic order 3, single precision: the committed capture is the
-    export with --pretty."""
+def _first_capture(tmp_path, *extra):
     out = tmp_path / 'elastic-3-s-s1.json'
     env = dict(os.environ, SEISSOL_CODEGEN=str(SEISSOL21), PYTHONDONTWRITEBYTECODE='1')
     run = subprocess.run([sys.executable, '-B', str(EXPORT), 'elastic', 'linearck', '3', 's', str(out),
-                          '--mechanisms', '0', '--simcount', '1', '--pretty'],
+                          '--mechanisms', '0', '--simcount', '1', '--pretty', *extra],
                          capture_output=True, text=True, env=env, cwd=tmp_path, timeout=1800)
     assert run.returncode == 0, run.stderr
+    return out
+
+
+@pytest.mark.skipif(not (SEISSOL21 / 'generate.py').exists(), reason='no SeisSol codegen (SEISSOL_CODEGEN)')
+def test_a_first_capture_re_exports_byte_for_byte(tmp_path):
+    """elastic order 3, single precision: the committed capture is the
+    export with --pretty, under its numbering of a family's members."""
+    out = _first_capture(tmp_path, '--member-order', 'iteration')
     assert out.read_bytes() == (ROOT / 'tools' / 'bench' / 'data' / 'elastic-3-s-s1.json').read_bytes()
+
+
+@pytest.mark.skipif(not (SEISSOL21 / 'generate.py').exists(), reason='no SeisSol codegen (SEISSOL_CODEGEN)')
+def test_seissols_neighbor_flux_is_named_as_seissol_names_it(tmp_path):
+    """seissol21's neighboringFlux, a family over simpleParameterSpace(4, 4)
+    of `lambda j, i: rDivM[i] * fPrT[j]`: SeisSol's member k = j + 4*i reads
+    fPrT(k % 4) and rDivM(k // 4).  The committed capture's member k, numbered
+    as handed over, reads fPrT(k // 4) and rDivM(k % 4) -- the same
+    descriptions, under another name."""
+    def reads(blob, k):
+        return sorted(t['name'] for t in blob['descriptions'][f'gpu_neighboringFlux[{k}]']['tensors']
+                      if t['name'].startswith(('fPrT(', 'rDivM(')))
+    ours = json.loads(_first_capture(tmp_path).read_text())
+    first = json.loads((ROOT / 'tools' / 'bench' / 'data' / 'elastic-3-s-s1.json').read_text())
+    for k in range(16):
+        assert reads(ours, k) == [f'fPrT({k % 4})', f'rDivM({k // 4})'], k
+        assert reads(first, k) == [f'fPrT({k // 4})', f'rDivM({k % 4})'], k
+        assert (ours['descriptions'][f'gpu_neighboringFlux[{k}]']
+                == first['descriptions'][f'gpu_neighboringFlux[{4 * (k % 4) + k // 4}]']), k
+    assert ours['config']['member_order'] == 'seissol'

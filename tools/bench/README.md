@@ -320,7 +320,8 @@ a kernel by both.
 
 The exports in `data/` are the first captures: seissol21, recorded with the
 exporter's first settings (`tools/seissol_export.py`'s defaults: the stars
-dense, the fluxes not premultiplied, the stroud rule), and kept as they are
+dense, the fluxes not premultiplied, the stroud rule; and a family's members
+numbered as handed over, `--member-order iteration`), and kept as they are
 so that what was measured on them stays reproducible.
 `data/seissol63/<backend>/<tag>.json.xz` holds the same configurations, with
 orders 7 and 8, as SeisSol's GPU builds generate them today: seissol63, each
@@ -329,6 +330,23 @@ not; both the dunavant rule, plasticity `sq`, and TensorForge among the gemm
 tools, which stores the stars sparse).  They are xz-compressed, which
 `suite.from_dump` reads as it reads the plain ones.  sm_90a and sm_100a
 record the same descriptions, so `cuda` holds one set.
+
+A family of more than one parameter is numbered otherwise in these sets
+than SeisSol numbers it.  yateto, and SeisSol with it, calls the member of
+parameters p over a space of shape (n0, n1, ...) by its index with the
+first parameter fastest, k = p0 + n0*p1 + n0*n1*p2 ...; the first captures,
+the seissol63 set and the fixture store (`tests/seissol_suite.py`) number
+the members in the order yateto hands them over, the last parameter
+fastest: over (n0, n1), k' = p0*n1 + p1.  So the seissol63 set's
+`gpu_neighboringFlux[1]` (a family over (4, 4)) is SeisSol's `[4]`; `[0]`
+and the diagonal agree.  The same holds for `neighborFluxExt`,
+`projectToDR`, `nodalFlux`, `evaluateAndRotateQAtInterpolationPoints`, the
+Vtk projections, and the fixture store's three-parameter neighbor fluxes; a
+family of one parameter is numbered alike.  Nothing measured or keyed on
+these sets reads another member of such a family than `[0]`.
+`tools/seissol_export.py` names members as SeisSol does, and says so in the
+config (`member_order`); `--member-order iteration` records the sets'
+numbering, byte for byte.
 
 A run that predates those fields is placed by its **directory name** --
 `elastic-6-s-s1` as `evaluate.py` names an export, or `elastic-linearck-o8-s`

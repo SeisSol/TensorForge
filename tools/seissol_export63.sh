@@ -8,6 +8,8 @@
 # CMake passes them to generate.py (cmake/process_users_input.cmake: PREMULTIPLY_FLUX on for NVIDIA and AMD
 # devices, DR_QUAD_RULE dunavant, PLASTICITY_METHOD sq, MEMORY_LAYOUT auto; TensorForge appended to the gemm
 # tools, so tensorforge.xml).  SEISSOL63 names the checkout (or a copy of its codegen and submodules/yateto).
+# --member-order iteration: the set numbers a family's members as they were recorded, in the order yateto hands
+# them over (tools/bench/README.md), not as SeisSol does.
 
 SEISSOL63=${SEISSOL63:?set SEISSOL63 to a seissol63 checkout}
 OUTDIR=bench/data/seissol63
@@ -24,7 +26,8 @@ export_one() {   # backend equation solver order precision mechanisms simcount
   SEISSOL_CODEGEN=$SEISSOL63/codegen python seissol_export.py $eq $solver $order $precision $out \
     --mechanisms $mechanisms --simcount $simcount "${device[@]}" --plasticity sq --dr-quad dunavant \
     --mem-layout auto --gemm-tools Eigen,TensorForge --yateto $SEISSOL63/submodules/yateto \
-    --source "$SOURCE_BASE with the $backend build's settings" --pretty && xz -T1 -9 -f $out
+    --source "$SOURCE_BASE with the $backend build's settings" --member-order iteration --pretty &&
+    xz -T1 -9 -f $out
 }
 
 for backend in cuda oneapi; do
