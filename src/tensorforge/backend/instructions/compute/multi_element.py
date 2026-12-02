@@ -6672,6 +6672,10 @@ class MultiElementSection(AbstractInstruction):
         (symbol,) = [sym for buf, sym in zip(section.inputs, self._inputs)
                      if buf.tensor is buffer.tensor]
         first_warp = b.op('eq', BOOL, b.thread_id('y'), warp, hint='pw')
+        if section.tile.inputs == 'lanes':
+            self._produce_chunk_lanes(trip, group, active_of, first_warp,
+                                      symbol)
+            return
         issue = _input_issue(b, section, first_warp)
         mine = b.op('and', BOOL, first_warp,
                     b.op('lt', BOOL, lane, elements, hint='mine'),
@@ -6731,6 +6735,74 @@ class MultiElementSection(AbstractInstruction):
             b.ring_publish(chunks.ring, slot, first,
                            tx=elements * chunks.width * rows
                            * section.dtype.size(), tokens=tokens)
+
+    def _produce_chunk_lanes(self, trip, group, active_of, first_warp,
+                             symbol) -> None:
+        """`_produce_chunks` by every lane of the warp (`TileRows.inputs`
+        `lanes`): lane `l` takes element `l % E` of the group's `E` -- the
+        group's first where `l % E` is none of the batch, its pointer loaded
+        once a trip -- and with the other `32 // E` lanes of that element
+        every `32 // E`-th run of 16 bytes of each column of the chunk, a
+        run an asynchronous copy (cp.async, LDGSTS.E.BYPASS.128): an
+        element's lanes side by side in a sector, the last chunk's rows
+        rounded to the run as the bulk copies round them.  Each round: the
+        slot back from its last round's consumers; the lanes' copies, each
+        lane waiting for its own; the warp's barrier, and its first lane's
+        arrival on the slot's full side, the chunk landed -- no bytes
+        announced, as `_produce_copies` hands its copies over."""
+        from tensorforge.backend.pir.core import SIZE
+        from tensorforge.generators.element_group import input_chunks
+        b, chunks = trip.builder, trip.chunks
+        section = self._group.section
+        elements = self._group.elements
+        buffer = chunks.buffer
+        lanes = trip.group.threads
+        per = max(1, lanes // elements)
+        vec = 16 // section.dtype.size()
+        lane = trip.lane
+        mine = b.op('rem', INDEX, lane, elements, hint='me')
+        share = b.op('div', INDEX, lane, elements, hint='sh')
+        element = b.op('add', SIZE, group, mine, hint='e')
+        source = b.op('select', SIZE, active_of(b, element), element, group,
+                      hint='e')
+        pointer = _element_pointer(b, self._context, symbol, source,
+                                   section.dtype)
+        base = b.op('mul', INDEX, mine, chunks.per_element, hint='b')
+        first = b.op('and', BOOL, first_warp, b.op('eq', BOOL, lane, 0),
+                     hint='first')
+        busy = b.op('and', BOOL, first_warp, b.op(
+            'lt', BOOL, lane, per * elements, hint='in'), hint='in')
+        cbase = chunks.base(trip)
+        cuts = input_chunks(buffer, chunks.rows)
+        for i, h in enumerate(chunks.order):
+            lo, hi = cuts[h]
+            runs = -(-(hi - lo) // vec)
+            slot, parity, at = chunks.round(trip, i, cbase)
+            b.ring_acquire(chunks.ring, slot, parity,
+                           writes=(chunks.storage,))
+            start = _index(b, 'add', at, base, 'ib')
+            copied = []
+            with b.if_(busy):
+                for k in range(0, runs, per):
+                    run = _index(b, 'add', share, k, 'q')
+                    inside = (contextlib.nullcontext() if k + per <= runs
+                              else b.if_(b.op('lt', BOOL, run, runs,
+                                              hint='in')))
+                    with inside:
+                        row = b.op('mul', INDEX, run, vec, hint='q')
+                        for c in range(chunks.width):
+                            copied.append(b.copy_async(
+                                chunks.storage, pointer,
+                                dst_index=(_index(b, 'add', start, _index(
+                                    b, 'add', row, c * chunks.rows, 'd'),
+                                                  'd'),),
+                                src_index=(_address(b, buffer.tensor, _index(
+                                    b, 'add', row, lo, 'r'),
+                                    buffer.cols[0] + c),),
+                                elems=vec, threads=lanes))
+                b.wait(*copied)
+            b.barrier(Participants.WAVE)
+            b.ring_publish(chunks.ring, slot, first)
 
     def _reach_ahead(self, trip, bound, warp):
         """Where the tile reaches for the next trip's I a trip ahead

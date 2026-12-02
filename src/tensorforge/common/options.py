@@ -444,11 +444,11 @@ def parse_matrix_slots(text: str) -> str:
 
 
 #: What `Options.matrix_input_issue` takes.
-MATRIX_INPUT_ISSUES = ('auto', 'lane', 'elect')
+MATRIX_INPUT_ISSUES = ('auto', 'lane', 'elect', 'lanes')
 
 
 def parse_matrix_input_issue(text: str) -> str:
-  """`auto`, `lane` or `elect` (`Options.matrix_input_issue`)."""
+  """`auto`, `lane`, `elect` or `lanes` (`Options.matrix_input_issue`)."""
   value = str(text).strip().lower()
   if value not in MATRIX_INPUT_ISSUES:
     raise ValueError(f'expected one of {MATRIX_INPUT_ISSUES}, got {text!r}')
@@ -3608,8 +3608,13 @@ declare('matrix_input_issue',
             'the star bands waiting a third of theirs for I\'s chunks, J4a\'s '
             'ncu); `elect`, the lane `elect.sync` picks, every element\'s '
             'copies under its predicate, the elements\' pointers loaded by '
-            'each lane alike.  On both engines: wgmma\'s producer copies I '
-            'the same way.')
+            'each lane alike; `lanes`, I\'s chunks by every lane of the warp, '
+            '16 bytes an asynchronous copy (cp.async, LDGSTS.E.BYPASS.128): '
+            'an element\'s lanes each a share of its columns\' rows, its '
+            'pointer loaded once a trip, each lane waiting for its own copies '
+            'before the warp meets and its first lane hands the chunk over -- '
+            'where I is whole, each element\'s lane\'s bulk copies.  On both '
+            'engines: wgmma\'s producer copies I the same way.')
 
 declare('matrix_input_pointers',
         default='round',

@@ -8191,13 +8191,13 @@ GROUPS = {
          sub(OPTIONS, '  if value not in MATRIX_INPUT_ISSUES:\n',
              '  if False:\n', 1)),
         ("the elected lane's copies declined",
-         sub(ME_GROUP, "        return 'elect' if engine == 'tcgen05' else 'lane'\n    return asked\n",
-             "        return 'elect' if engine == 'tcgen05' else 'lane'\n    return 'lane'\n", 1)),
+         sub(ME_GROUP, "    if asked == 'lanes' and chunk == 0:\n        return 'lane'\n    return asked\n",
+             "    if asked == 'lanes' and chunk == 0:\n        return 'lane'\n    return 'lane'\n", 1)),
         ("wgmma's producer not taking the elected lane",
-         sub(ME_GROUP, "                        inputs=tile_input_issue('wgmma', context),\n",
+         sub(ME_GROUP, "                        inputs=tile_input_issue('wgmma', context, chunk),\n",
              "                        inputs='lane',\n", 1)),
         ("tcgen05's input warp not taking the elected lane",
-         sub(ME_GROUP, "                        inputs=tile_input_issue('tcgen05', context),\n",
+         sub(ME_GROUP, "                        inputs=tile_input_issue('tcgen05', context, chunk),\n",
              "                        inputs='lane',\n", 1)),
         ("the comment silent on the elected lane's copies",
          sub(ME_GROUP, "    if tile.inputs == 'elect':\n        out += ",
@@ -8888,6 +8888,35 @@ GROUPS = {
         ("the table by default",
          sub(OPTIONS, "declare('matrix_input_pointers',\n        default='round',\n",
              "declare('matrix_input_pointers',\n        default='trip',\n", 1)),
+    ]),
+    'inputlanes': ('tests/test_input_lanes.py -n 4', [
+        ("lanes copied as before",
+         sub(ME_SECTION, "        if section.tile.inputs == 'lanes':\n            self._produce_chunk_lanes(",
+             "        if False:\n            self._produce_chunk_lanes(", 1)),
+        ("no lane waiting for its copies",
+         sub(ME_SECTION, "                                elems=vec, threads=lanes))\n                b.wait(*copied)\n",
+             "                                elems=vec, threads=lanes))\n", 1)),
+        ("an element's lanes on one run",
+         sub(ME_SECTION, "                    run = _index(b, 'add', share, k, 'q')\n",
+             "                    run = _index(b, 'add', 0, k, 'q')\n", 1)),
+        ("a masked element's copies its own",
+         sub(ME_SECTION, "        pointer = _element_pointer(b, self._context, symbol, source,\n"
+                         "                                   section.dtype)\n"
+                         "        base = b.op('mul', INDEX, mine, chunks.per_element, hint='b')\n",
+             "        pointer = _element_pointer(b, self._context, symbol, element,\n"
+             "                                   section.dtype)\n"
+             "        base = b.op('mul', INDEX, mine, chunks.per_element, hint='b')\n", 1)),
+        ("a column a run short",
+         sub(ME_SECTION, "                                    b, 'add', row, c * chunks.rows, 'd'),\n",
+             "                                    b, 'add', row, c * (chunks.rows - vec), 'd'),\n", 1)),
+        ("lanes where I is whole",
+         sub(ME_GROUP, "    if asked == 'lanes' and chunk == 0:\n        return 'lane'\n",
+             "", 1)),
+        ("the last chunk's last run left out",
+         sub(ME_SECTION, "                    inside = (contextlib.nullcontext() if k + per <= runs\n"
+                         "                              else b.if_(b.op('lt', BOOL, run, runs,\n",
+             "                    inside = (contextlib.nullcontext() if k + per <= runs\n"
+             "                              else b.if_(b.op('lt', BOOL, run, runs - 1,\n", 1)),
     ]),
 }
 

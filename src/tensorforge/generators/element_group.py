@@ -2043,7 +2043,8 @@ class TileRows:
     #: Which lane of the input warp (tcgen05) or the producer's first warp
     #: (wgmma) issues the bulk copies of I (`Options.matrix_input_issue`,
     #: `tile_input_issue`): each element's lane its own (`lane`), or the
-    #: lane `elect.sync` picks, every element's (`elect`).
+    #: lane `elect.sync` picks, every element's (`elect`); or, I in chunks,
+    #: every lane its share of 16-byte asynchronous copies (`lanes`).
     inputs: str = 'lane'
     #: Where the elected lane's copies of I's chunks take the elements'
     #: pointers from (`Options.matrix_input_pointers`, `tile_input_pointers`):
@@ -2341,16 +2342,22 @@ def input_issue_asked(context) -> str:
     return getattr(context.get_user_options(), 'matrix_input_issue', 'auto')
 
 
-def tile_input_issue(engine: str, context) -> str:
+def tile_input_issue(engine: str, context, chunk: Optional[int] = None
+                     ) -> str:
     """Which lane issues the tile's bulk copies of I on `engine`
     (`TileRows.inputs`): as the options ask, on both engines -- tcgen05's
     input warp and wgmma's producer copy I alike -- and for `auto` the
     elected lane on tcgen05, which a GB200 measured faster at every order
     (J5: o8 5.97 ns an element against each element's lane's 6.53), each
-    element's lane on wgmma, which no GH200 has measured."""
+    element's lane on wgmma, which no GH200 has measured.  Every lane's
+    16-byte copies (`lanes`) where I streams in chunks (`chunk` rows of K
+    a chunk); each element's lane's bulk copies where I is whole (`chunk`
+    0)."""
     asked = input_issue_asked(context)
     if asked == 'auto':
         return 'elect' if engine == 'tcgen05' else 'lane'
+    if asked == 'lanes' and chunk == 0:
+        return 'lane'
     return asked
 
 
@@ -2983,10 +2990,10 @@ def _wgmma_tile_search(section: GroupSection, context, budget: int,
                         slots=tile_slots('wgmma', context),
                         handoffs=tile_handoffs('wgmma', context),
                         wait=tile_wait('wgmma', context),
-                        inputs=tile_input_issue('wgmma', context),
+                        inputs=tile_input_issue('wgmma', context, chunk),
                         pointers=tile_input_pointers(
-                            tile_input_issue('wgmma', context), chunk,
-                            context),
+                            tile_input_issue('wgmma', context, chunk),
+                            chunk, context),
                         ahead=tile_input_ahead('static', context))
         for operators in operator_slots_tried(context):
             for slots in PRODUCER_SLOTS + (1,):
@@ -3040,10 +3047,10 @@ def _tcgen05_tile_search(section: GroupSection, context, budget: int,
                         slots=('trip' if handoffs == 'one'
                                else tile_slots('tcgen05', context)),
                         handoffs=handoffs, wait=tile_wait('tcgen05', context),
-                        inputs=tile_input_issue('tcgen05', context),
+                        inputs=tile_input_issue('tcgen05', context, chunk),
                         pointers=tile_input_pointers(
-                            tile_input_issue('tcgen05', context), chunk,
-                            context),
+                            tile_input_issue('tcgen05', context, chunk),
+                            chunk, context),
                         ahead=tile_input_ahead(
                             tile_schedule('tcgen05', context), context),
                         pool=pool)
@@ -3242,6 +3249,8 @@ def _inputs_note(tile: TileRows) -> str:
     if tile.pointers == 'trip':
         out += (', the elements\' pointers loaded once a trip into a table '
                 'every round reads')
+    if tile.inputs == 'lanes':
+        out += ', I\'s chunks by every lane, 16 bytes a copy'
     if tile.ahead == 'l2':
         out += ', the next trip\'s I asked of L2 a trip ahead'
     return out
@@ -3249,15 +3258,24 @@ def _inputs_note(tile: TileRows) -> str:
 
 def _pointers_notes(section: GroupSection, context) -> List[str]:
     """Why the tile declined to take I's pointers once a trip
-    (`Options.matrix_input_pointers`): each element's lane copies its own,
-    or I is whole."""
+    (`Options.matrix_input_pointers`) -- each element's lane copies its
+    own, every lane copies its element's share, or I is whole -- and why
+    it declined every lane's copies of I (`Options.matrix_input_issue`
+    `lanes`): I is whole."""
     asked = input_pointers_asked(context)
     tile = section.tile
-    if asked == tile.pointers:
-        return []
-    why = ('each element\'s lane issues its own copies, its pointer in hand'
-           if tile.inputs != 'elect' else 'I is whole, copied once a trip')
-    return [f'matrix_input_pointers={asked} declined: {why}']
+    out = []
+    if asked != tile.pointers:
+        why = ('I is whole, copied once a trip' if not tile.chunk else
+               {'lane': 'each element\'s lane issues its own copies, its '
+                        'pointer in hand',
+                'lanes': 'every lane copies a share of its own element\'s '
+                         'chunk, its pointer in hand'}[tile.inputs])
+        out.append(f'matrix_input_pointers={asked} declined: {why}')
+    if input_issue_asked(context) == 'lanes' and tile.inputs != 'lanes':
+        out.append('matrix_input_issue=lanes declined: I is whole, each '
+                   'element\'s lane\'s bulk copies')
+    return out
 
 
 def _ahead_notes(section: GroupSection, context) -> List[str]:
