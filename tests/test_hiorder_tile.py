@@ -129,22 +129,24 @@ def test_on_tcgen05_the_tile_s_own_layout_at_fourteen_elements(order):
     """sm_100a: fourteen elements on 126 of tensor memory's 128 lanes, the
     tile's own layout -- two star bands (`TILE_BANDS`), the epilogue
     warpgroup and the input, operator and mma warps, 15, no warp an
-    element's -- D in two slots of tensor memory, added by bulk reductions
-    (`tile_output`: a column's at o4 and o6, the element's box at o8), the
-    inputs through a ring, whatever the table's group or `matrix_roles` --
-    I in chunks of 32 rows of K at o8, whole at o4 (ten rows) and o6 (its
-    last chunk's 3, `tile_plan`), its copies by the elected lane
-    (`tile_input_issue`); the mma warp's issue elected and the group loop's
-    tables in constant memory (`tile_issue`, `tile_tables`)."""
+    element's -- D in two slots of tensor memory, added by a column's bulk
+    reductions (`tile_output`), the inputs through a ring, whatever the
+    table's group or `matrix_roles` -- I in chunks of 32 rows of K at o8, by
+    every lane and an odd number of 16 bytes apart, whole at o4 (ten rows)
+    and o6 (its last chunk's 3, `tile_plan`), its copies by the elected
+    lane (`tile_input_issue`, `tile_input_stride`); the mma warp's issue
+    elected and the group loop's tables in constant memory (`tile_issue`,
+    `tile_tables`)."""
     group = _group(order, 'sm_100a')
     section = group.section
     chunk = 32 if order > 6 else 0
     assert section.tile == eg.TileRows('tcgen05', 9, 14, 1, groups='loop',
                                        bands=2, dslots=2, aslots=4, chunk=chunk,
                                        cslots=2 if chunk else 0,
-                                       output='box' if order == 8 else 'bulk',
+                                       stride='odd' if chunk else 'packed',
+                                       output='bulk',
                                        issue='elect', tables='constant',
-                                       inputs='elect')
+                                       inputs='lanes' if chunk else 'elect')
     assert not section.roles and eg.rowless(section) and section.ring >= 1
     assert group.elements == 14 and group.rows == 0
     assert group.warps == 4 * 2 + 4 + 3 == eg.tile_warps(section.tile)
@@ -274,31 +276,29 @@ def test_the_tile_s_defaults_on_tcgen05():
     7.20 ns an element against three's 11.39, o6 4.67 against 4.86 -- and
     D added by bulk reductions -- o6 a column's 3.06 against the box's 3.45
     and a reduction a cell's 4.67, o8 the box's 6.61 against 7.00 and 7.20
-    -- so `matrix_bands` 2 and `matrix_output` `auto`: bulk where an
-    element's rows of D are fewer than `TILE_BOX_ROWS`, box from there on,
-    bulk again from `TILE_BULK_ROWS` -- o10's bulk 13.31, 13.24 and 13.23
-    against the box's 13.49, 13.49 and 13.52 (J3b, J4a, J4b) -- a
-    reduction a cell where the bulk reductions' staged D would take the
-    group more than a quarter of its elements (o12) and on wgmma -- o10's
-    box at twelve elements 13.33 against red's 17.11 at fourteen.  `auto`
-    is `red` everywhere else: a kernel without the tile is the kernel it
-    was."""
+    -- so `matrix_bands` 2 and `matrix_output` `auto`: a column's bulk
+    reductions at every order, as J7 measured them ahead of the box at o8
+    too once the star sums no longer branch (4.55 ns an element against
+    5.37, Horizon 115998) -- a reduction a cell where the bulk reductions'
+    staged D would take the group more than a quarter of its elements
+    (o12) and on wgmma -- o10's bulk at twelve elements 13.28 against red's
+    17.11 at fourteen.  `auto` is `red` everywhere else: a kernel without
+    the tile is the kernel it was."""
     from tensorforge.common.options import parse_matrix_output, registry
     assert registry()['matrix_bands'].default == eg.TILE_BANDS == 2
     assert registry()['matrix_output'].default == 'auto'
     assert parse_matrix_output('Auto') == 'auto'
     context = me._context('sm_100a', 's', multi_element='force', **HIGH)
-    assert (eg.TILE_BOX_ROWS, eg.TILE_BULK_ROWS) == (64, 168)
     assert [eg.tile_output('tcgen05', rows, context)
             for rows in (20, 56, 63, 64, 120, 167, 168, 220, 364)] == [
-        'bulk', 'bulk', 'bulk', 'box', 'box', 'box', 'bulk', 'bulk', 'bulk']
+        'bulk'] * 9
     assert eg.tile_output('wgmma', 120, context) == 'red'
     for asked in ('red', 'bulk', 'box'):
         asked_context = me._context('sm_100a', 's', multi_element='force',
                                     **{**HIGH, 'matrix_output': asked})
         assert eg.tile_output('tcgen05', 120, asked_context) == asked
     assert [_group(o, 'sm_100a').section.tile.output
-            for o in (4, 6, 8, 10, 12)] == ['bulk', 'bulk', 'box', 'bulk',
+            for o in (4, 6, 8, 10, 12)] == ['bulk', 'bulk', 'bulk', 'bulk',
                                              'red']
     # Where they keep three quarters of a reduction a cell's elements:
     # o10's twelve of fourteen, which a GB200 measured faster; not o12's
@@ -358,7 +358,7 @@ def test_the_kernel_says_what_the_tile_took():
                  if line.strip().startswith('// tile:')]
     assert 'warps 0 to 7 its star bands' in note
     assert '(2 slots of D)' in note and 'warp 14 issues' in note
-    assert 'staged in shared memory, a bulk reduction an element' in note
+    assert 'staged in shared memory, a bulk reduction a column' in note
 
 
 # -- the kernel ------------------------------------------------------------------ #
@@ -1144,8 +1144,9 @@ def test_wgmma_takes_i_whole_where_the_tile_fits_it(monkeypatch):
     on two warpgroups, o10 and o12 seven on one; where whole fits no group
     of the tile, I in chunks: o12 with 175000 B of the block's shared
     memory, one warpgroup's whole taking 175668 B at the least (B's ring of
-    two slots), in chunks two warpgroups 165752.  (tcgen05's rule is its
-    own: `test_tcgen05_takes_i_whole_where_its_last_chunk_is_short`.)"""
+    two slots), in chunks two warpgroups 166200, the chunks an odd number of
+    16 bytes apart.  (tcgen05's rule is its own:
+    `test_tcgen05_takes_i_whole_where_its_last_chunk_is_short`.)"""
     plans = {o: _group(o, 'sm_90a').section.tile for o in (4, 6, 8, 10, 12)}
     assert {o: (t.chunk, t.tiles) for o, t in plans.items()} == {
         4: (0, 2), 6: (0, 2), 8: (0, 2), 10: (0, 1), 12: (0, 1)}
@@ -1155,7 +1156,7 @@ def test_wgmma_takes_i_whole_where_the_tile_fits_it(monkeypatch):
                         hw.max_local_mem_size_per_block - 175000)
     group = _group(12, 'sm_90a')
     assert (group.section.tile.chunk, group.section.tile.tiles) == (32, 2)
-    assert group.shared_bytes == 165752
+    assert group.shared_bytes == 166200
 
 
 def test_tcgen05_takes_i_whole_where_its_last_chunk_is_short(monkeypatch):
@@ -1164,18 +1165,19 @@ def test_tcgen05_takes_i_whole_where_its_last_chunk_is_short(monkeypatch):
     the epilogue's form -- o6, 35 rows, its last chunk's 3: fourteen
     elements, bulk reductions either way -- as a GB200 measured o6 29 %
     faster and o8 alike (J4b); in chunks at o7 and o8, their last 24 and
-    20 rows, at o10, its last 5 but whole a reduction a cell (the staged D
-    no room), and at o12, its last 30; o4's I is one chunk; chunks asked for
-    taken as asked.  With reductions a cell asked, o10's I whole, as a
-    GB200 measured it faster there (J3b: 16.10 ns an element against the
-    chunks' 17.04).  With chunks of 40 rows, o8's last 4 taken whole, o12's
-    last 6 not: whole takes half the elements."""
+    20 rows, bulk reductions there too, at o10, its last 5 but whole a
+    reduction a cell (the staged D no room), and at o12, its last 30; o4's
+    I is one chunk; chunks asked for taken as asked.  With reductions a cell
+    asked, o10's I whole, as a GB200 measured it faster there (J3b: 16.10
+    ns an element against the chunks' 17.04).  With chunks of 40 rows, o8's
+    last 4 taken whole, o12's last 6 not: whole takes half the
+    elements."""
     def plans(*orders):
         return {o: (g.section.tile.chunk, g.elements, g.section.tile.output)
                 for o, g in ((o, _group(o, 'sm_100a')) for o in orders)}
     assert plans(4, 6, 7, 8, 10, 12) == {
-        4: (0, 14, 'bulk'), 6: (0, 14, 'bulk'), 7: (32, 14, 'box'),
-        8: (32, 14, 'box'), 10: (32, 12, 'bulk'), 12: (32, 14, 'red')}
+        4: (0, 14, 'bulk'), 6: (0, 14, 'bulk'), 7: (32, 14, 'bulk'),
+        8: (32, 14, 'bulk'), 10: (32, 12, 'bulk'), 12: (32, 14, 'red')}
     whole = _group(10, 'sm_100a', matrix_input_chunks='whole')
     assert (whole.elements, whole.section.tile.output) == (14, 'red')
     red = _group(10, 'sm_100a', matrix_output='red')
@@ -1183,7 +1185,7 @@ def test_tcgen05_takes_i_whole_where_its_last_chunk_is_short(monkeypatch):
     assert _group(6, 'sm_100a', matrix_input_chunks=32).section.tile.chunk \
         == 32
     monkeypatch.setattr(eg, 'TILE_CHUNK', 40)
-    assert plans(8, 12) == {8: (0, 14, 'box'), 12: (40, 14, 'red')}
+    assert plans(8, 12) == {8: (0, 14, 'bulk'), 12: (40, 14, 'red')}
 
 
 @pytest.mark.parametrize('order,chunks,tiles,slots', [
@@ -1425,15 +1427,18 @@ def test_a_pass_reads_its_own_chunks_again():
 def test_the_chunks_in_the_plan_s_shared_memory(arch):
     """I's ring of chunks counted in the block's shared memory in place of
     I in every slot of the input ring: two slots of the fourteen elements'
-    32 rows of its nine columns, and a pair of mbarriers a slot."""
+    32 rows of its nine columns, an element's chunk an odd number of 16
+    bytes from the next (292 floats, `auto`'s), and a pair of mbarriers a
+    slot."""
     section = _group(8, arch, **({'matrix_input_chunks': 32}
                                  if arch == 'sm_90a' else {})).section
     whole = dataclasses.replace(section, tile=dataclasses.replace(
         section.tile, chunk=0, cslots=0))
     assert eg.chunked_input(whole) is None
     i = eg.chunked_input(section)
+    assert eg.chunk_floats(section.tile, 9, 4) == 292
     assert eg.shared_bytes(section, 14) - eg.shared_bytes(whole, 14) == (
-        4 * 14 * (2 * 32 * 9 - section.ring * i.per_element) + 2 * 2 * 8)
+        4 * 14 * (2 * 292 - section.ring * i.per_element) + 2 * 2 * 8)
 
 
 @pytest.mark.parametrize('arch,consumers', [('sm_90a', 8), ('sm_100a', 8)])
@@ -2161,12 +2166,13 @@ def test_the_input_issue_option_parses():
 def test_the_input_issue_the_options_ask_for(arch):
     """`elect` on both engines' tiles -- tcgen05's input warp and wgmma's
     producer copy I alike -- the comment saying so; `lane` as asked; and
-    `auto`, as the options leave it, the elected lane on tcgen05, which a
-    GB200 measured faster at every order (J5), each element's lane on
-    wgmma, which no GH200 has measured -- at o6 and o8 alike."""
-    default = 'elect' if arch == 'sm_100a' else 'lane'
-    assert [_group(o, arch).section.tile.inputs for o in (6, 8)] == [
-        default, default]
+    `auto`, as the options leave it, on tcgen05 the elected lane where I
+    is whole (o6), which a GB200 measured faster than each element's lane
+    (J5), and every lane where I streams in chunks (o8; J7), each element's
+    lane on wgmma, which a GH200 measured ahead of both with I in chunks
+    (J7)."""
+    assert [_group(o, arch).section.tile.inputs for o in (6, 8)] == (
+        ['elect', 'lanes'] if arch == 'sm_100a' else ['lane', 'lane'])
     assert _group(8, arch, matrix_input_issue='lane').section.tile.inputs \
         == 'lane'
     group = _group(8, arch, matrix_input_issue='elect')
@@ -2248,10 +2254,12 @@ def test_the_input_ahead_text(chunks):
     its element of the next trip's group -- the loop's stride on, clamped
     past the batch's end -- its pointer to I, and at the trip's end asks L2
     for its element's nine columns of I a line at a time, three lines of
-    84 rows each, under its predicate, behind the trip's last copies; none
-    as the options leave it."""
-    off = _kernel(8, 'sm_100a', matrix_input_chunks=chunks).get_kernel()
+    84 rows each, under its predicate, behind the trip's last bulk copies
+    (the elected lane's, asked); none as the options leave it."""
+    off = _kernel(8, 'sm_100a', matrix_input_chunks=chunks,
+                  matrix_input_issue='elect').get_kernel()
     src = _kernel(8, 'sm_100a', matrix_input_chunks=chunks,
+                  matrix_input_issue='elect',
                   matrix_input_ahead='l2').get_kernel()
     assert 'prefetchL2' not in off
     ahead = re.search(r'size_t (v\d+_gn) = (v\d+_batchIdGroup0) \+ '
@@ -2359,12 +2367,12 @@ def test_the_build_reads_back(arch, engine, products, options, tmp_path):
     serialized by ptxas: no C7510 (a wgmma serialized for a register's
     use), C7511, C7514, C7517 or C7519 (for an arrive in a divergent path:
     the group loop's dispatch on a width ptxas cannot tell is the warp's
-    alike) in its report.  tcgen05's o8 as the options leave it adds D by
-    one bulk reduction an element (`tile_output`), o10 by a column's (past
-    `TILE_BULK_ROWS`), as where asked; wgmma's a round of a warp's rows a
-    reduction where asked; no reduction a cell."""
+    alike) in its report.  tcgen05's o8 and o10 as the options leave them
+    add D by a column's bulk reductions (`tile_output`), as where asked;
+    wgmma's a round of a warp's rows a reduction where asked; no reduction
+    a cell."""
     sass, report = _ptxas(arch, tmp_path, **options)
-    auto = ({8: 'box', 10: 'bulk'}.get(options.get('order', 8), 'red')
+    auto = ({8: 'bulk', 10: 'bulk'}.get(options.get('order', 8), 'red')
             if arch == 'sm_100a' else 'red')
     output = options.get('matrix_output', auto)
     if output in ('bulk', 'box'):
@@ -2442,7 +2450,8 @@ def test_the_input_issue_builds(chunks, tmp_path):
     every element's written out -- fourteen elements' nine columns a round
     -- with none of that loop's ELECT or R2UR.BROADCAST, and no more than a
     few bytes more spilled; as the options leave it (`auto`), the elected
-    lane's."""
+    lane's where I is whole, every lane's 16-byte copies where it streams
+    in chunks (`test_tile_defaults_j7.py`)."""
     def build(**more):
         sass, report = _ptxas('sm_100a', tmp_path, matrix_issue='elect',
                               tile_tables='constant',
@@ -2461,8 +2470,10 @@ def test_the_input_issue_builds(chunks, tmp_path):
     assert elect[2] >= 14 * 9 * rounds > lane[2]
     assert elect[0] < lane[0] and elect[1] < lane[1]
     assert elect[3] <= lane[3] + 16
-    # `auto` on tcgen05: the elected lane's.
-    assert build() == elect
+    # `auto` on tcgen05: the elected lane's where I is whole; every lane's
+    # where it streams in chunks, no bulk copy of I left to elect.
+    auto = build()
+    assert auto == elect if chunks == 'whole' else auto[2] < lane[2]
 
 
 #: The one ring's builds besides it (`test_one_ring_build`): the elected

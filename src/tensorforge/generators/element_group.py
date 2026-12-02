@@ -2188,16 +2188,25 @@ def input_chunk(section: GroupSection, context) -> int:
 
 def input_stride_asked(context) -> str:
     """How far apart the options ask the elements' chunks of I to lie in a
-    slot (`Options.matrix_input_stride`): `packed` or `odd`."""
+    slot (`Options.matrix_input_stride`): `auto`, `packed` or `odd`."""
     return getattr(context.get_user_options(), 'matrix_input_stride',
-                   'packed')
+                   'auto')
 
 
 def tile_input_stride(chunk: int, context) -> str:
     """How far apart the tile's elements' chunks of I lie in a slot
     (`TileRows.stride`): as the options ask where I streams in chunks of
-    `chunk` rows of K; `packed` where it is whole (`chunk` 0)."""
-    return input_stride_asked(context) if chunk else 'packed'
+    `chunk` rows of K, `odd` for `auto` -- which a GB200 measured ahead of
+    `packed` at every order, with the elected lane's copies 0.978, 0.906
+    and 0.985 of its time at o8, o10 and o12, with every lane's 0.926 at o8
+    (J7, Horizon 115998), and a GH200 at o10 and o12 with I in chunks,
+    0.987 and 0.978, at o8 1.012, the bank conflicts gone there too, where
+    wgmma's `auto` keeps I whole (Vista 1187910) -- `packed` where I is
+    whole (`chunk` 0)."""
+    if not chunk:
+        return 'packed'
+    asked = input_stride_asked(context)
+    return 'odd' if asked == 'auto' else asked
 
 
 def chunk_floats(tile: 'TileRows', width: int, size: int) -> int:
@@ -2378,13 +2387,16 @@ def tile_input_issue(engine: str, context, chunk: Optional[int] = None
                      ) -> str:
     """Which lane issues the tile's bulk copies of I on `engine`
     (`TileRows.inputs`): as the options ask, on both engines -- tcgen05's
-    input warp and wgmma's producer copy I alike -- and for `auto` the
-    elected lane on tcgen05, which a GB200 measured faster at every order
-    (J5: o8 5.97 ns an element against each element's lane's 6.53), each
-    element's lane on wgmma, which no GH200 has measured.  Every lane's
-    16-byte copies (`lanes`) where I streams in chunks (`chunk` rows of K
-    a chunk); where I is whole (`chunk` 0) the engine's own issue, as
-    `auto`'s."""
+    input warp and wgmma's producer copy I alike -- every lane's 16-byte
+    copies (`lanes`) where I streams in chunks (`chunk` rows of K a
+    chunk), and where I is whole (`chunk` 0) the engine's own issue, as
+    `auto`'s.  `auto`: on tcgen05 every lane's copies where I streams in
+    chunks (J7, below) and the elected lane where it is whole, which a
+    GB200 measured faster than each element's lane (J5: o6 2.37 ns an
+    element against 3.05); on wgmma each element's lane, which a GH200
+    measured ahead with I in chunks of 32 (J7, Vista 1187910: the elected
+    lane's copies 1.088 to 1.809 times its time at o8 to o12, every
+    lane's 1.002 to 1.038)."""
     asked = input_issue_asked(context)
     if asked == 'lanes' and chunk == 0:
         # `lanes` declined where I is whole: the engine's own issue, as
@@ -2392,6 +2404,14 @@ def tile_input_issue(engine: str, context, chunk: Optional[int] = None
         # element's lane's copies ran 1.34x its time at o6 (J7, Horizon
         # 115998: 3.08 against 2.30 ns an element).
         asked = 'auto'
+    if asked == 'auto' and engine == 'tcgen05' and chunk:
+        # `auto` on tcgen05 where I streams in chunks: every lane's copies,
+        # which a GB200 measured ahead of the elected lane's with the odd
+        # stride (`tile_input_stride`), o8 4.43 against 5.25 ns an element,
+        # o10 8.02 against 8.52, o12 25.50 against 26.37 (J7, Horizon
+        # 115998) -- the pointers once a trip with the elected lane 24.96 at
+        # o12, within what identical kernels moved there.
+        return 'lanes'
     if asked == 'auto':
         return 'elect' if engine == 'tcgen05' else 'lane'
     return asked
@@ -2745,19 +2765,6 @@ TILE_TCGEN05 = ('star', 'epilogue', 'input', 'operator', 'mma')
 #: `Options.matrix_bands`): two -- fewer warps of more registers each,
 #: which a GB200 measured faster than three at o6 and o8.
 TILE_BANDS = 2
-
-#: The rows of D an element from which `auto` adds tcgen05's tile's D by
-#: one bulk reduction over the element's box rather than one a column
-#: (`tile_output`): a GB200 measured `bulk` the faster at o6's 56 rows,
-#: `box` at o8's 120.
-TILE_BOX_ROWS = 64
-
-#: The rows of D an element from which `auto`'s bulk reductions are a
-#: column's again (`tile_output`): a GB200 measured `bulk` the faster at
-#: o10's 220 rows in three jobs (ns an element, against the box: J3b 13.31
-#: and 13.49, J4a 13.24 and 13.49, J4b 13.23 and 13.52); between o8's 120
-#: and them.
-TILE_BULK_ROWS = 168
 
 #: The share of the elements a reduction a cell takes that `auto`'s bulk
 #: reductions on tcgen05's tile must keep (`tile_plan`): a GB200 measured
@@ -3320,7 +3327,7 @@ def _pointers_notes(section: GroupSection, context) -> List[str]:
                  if tile.inputs == 'elect' else
                  'each element\'s lane\'s bulk copies')
         out.append(f'matrix_input_issue=lanes declined: I is whole, {whose}')
-    if input_stride_asked(context) != tile.stride:
+    if input_stride_asked(context) not in ('auto', tile.stride):
         out.append(f'matrix_input_stride={input_stride_asked(context)} '
                    f'declined: I is whole')
     return out
@@ -3776,10 +3783,9 @@ def output_asked(context) -> str:
 def tile_output(engine: str, rows: int, context) -> str:
     """How the high-order tile's epilogue adds D into the output
     (`TileRows.output`): as the options ask (`Options.matrix_output`), and
-    for `auto` on tcgen05 by bulk reductions -- a column's (`bulk`) where
-    an element's `rows` of D are fewer than `TILE_BOX_ROWS`, the element's
-    box's (`box`) from there on, a column's again from `TILE_BULK_ROWS`;
-    wgmma's a row of D a bulk reduction where `bulk` is asked
+    for `auto` on tcgen05 a column's bulk reductions (`bulk`) whatever an
+    element's `rows` of D -- `tile_plan` weighing them against a reduction
+    a cell; wgmma's a row of D a bulk reduction where `bulk` is asked
     (`multi_element._wgmma_bulk`), a cell at a time else."""
     if engine != 'tcgen05':
         # wgmma's a row of D a bulk reduction where asked, its box declined
@@ -3788,7 +3794,14 @@ def tile_output(engine: str, rows: int, context) -> str:
     asked = output_asked(context)
     if asked != 'auto':
         return asked
-    return 'box' if TILE_BOX_ROWS <= rows < TILE_BULK_ROWS else 'bulk'
+    # A column's bulk reductions at every order, as a GB200 measured them
+    # ahead of the element's box at o8 too (J7, Horizon 115998, ns an
+    # element): 4.55 against 5.37 with the elected lane's copies, 3.83
+    # against 4.43 with every lane's and the odd stride -- the box's stores
+    # meeting in the same banks, 7.9 times the ideal wavefronts, bulk's
+    # conflict-free -- where `tile_plan` weighs them against a reduction a
+    # cell (`TILE_OUTPUT_KEEP`).
+    return 'bulk'
 
 
 def output_refusal(section: GroupSection, step: Step, context) -> Optional[str]:
@@ -6156,7 +6169,7 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'tile_input_issue', 'input_ahead_asked', 'tile_input_ahead',
            'pool_asked', 'pool_mixers', 'pool_refusal', 'tile_pool',
            'POOL_REFUSED', 'POOL_P3',
-           'TILE_BANDS', 'TILE_BOX_ROWS', 'TILE_BULK_ROWS', 'TILE_TCGEN05',
+           'TILE_BANDS', 'TILE_TCGEN05',
            'TMEM_BUDGET',
            'tile_dslots', 'tile_groups', 'tile_output', 'TILE_UNROLLED_ROWS',
            'TILE_OUTPUT_KEEP',

@@ -456,11 +456,11 @@ def parse_matrix_input_issue(text: str) -> str:
 
 
 #: What `Options.matrix_input_stride` takes.
-MATRIX_INPUT_STRIDES = ('packed', 'odd')
+MATRIX_INPUT_STRIDES = ('auto', 'packed', 'odd')
 
 
 def parse_matrix_input_stride(text: str) -> str:
-  """`packed` or `odd` (`Options.matrix_input_stride`)."""
+  """`auto`, `packed` or `odd` (`Options.matrix_input_stride`)."""
   value = str(text).strip().lower()
   if value not in MATRIX_INPUT_STRIDES:
     raise ValueError(f'expected one of {MATRIX_INPUT_STRIDES}, got {text!r}')
@@ -3373,16 +3373,18 @@ declare('matrix_output',
         doc='How a matrix step of the multi-element layout adds its D into '
             'the element\'s output (`generators.element_group`).  `auto`, the '
             'default: `red`, but on the high-order tile on tcgen05 '
-            '(`matrix_tile` `high`) bulk reductions -- `box` where an '
-            'element\'s rows of D are 64 to 167, `bulk` where they are fewer '
-            'or more (`element_group.tile_output`), where they keep three '
-            'quarters of the elements a reduction a cell takes -- as a GB200 '
-            'measured the tile with two star bands: at o6 bulk 3.06 ns an '
-            'element, box 3.45 and red 4.67; at o8 box 6.61, bulk 7.00 and red '
-            '7.20; at o10 bulk 13.28 and box 13.33 at twelve elements against '
-            'red 17.11 at fourteen, and bulk ahead of the box in three jobs '
-            'more (13.31, 13.24 and 13.23 against 13.49, 13.49 and 13.52); '
-            'o12, five elements against fourteen, red.  '
+            '(`matrix_tile` `high`) `bulk` where it keeps three quarters of '
+            'the elements a reduction a cell takes (`element_group.'
+            'tile_output`, `tile_plan`) -- as a GB200 measured the tile: at o6 '
+            'bulk 3.06 ns an element, box 3.45 and red 4.67 (JD); at o8 bulk '
+            'ahead of the box since the star sums no longer branch, 4.55 '
+            'against 5.37 with the elected lane\'s copies of I and 3.83 against '
+            '4.43 with every lane\'s and their odd stride (J7, Horizon 115998: '
+            'the box\'s stores meet in the same banks, 7.9 times the ideal '
+            'wavefronts, bulk\'s none), where the box had been ahead with the '
+            'sums branching (6.61 against 7.00); at o10 bulk 13.28 and box '
+            '13.33 at twelve elements against red 17.11 at fourteen; o12, five '
+            'elements against fourteen, red.  '
             '`red`: a '
             'reduction a cell (`red.global.add`) through the pointer of the '
             'row\'s element, from the accumulators -- or, on tcgen05, from a '
@@ -3604,13 +3606,22 @@ declare('matrix_input_issue',
         parse=parse_matrix_input_issue,
         doc='Which lane of the high-order tile\'s input warp issues the bulk '
             'copies of I (`matrix_tile` `high`, `element_group.TileRows.'
-            'inputs`): `auto`, the default, the elected lane on tcgen05, which '
-            'a GB200 measured faster at every order (J5, Horizon 107520, ns an '
-            'element, I in chunks: o6 3.14 against each element\'s lane\'s '
-            '4.29, o8 5.97 against 6.53, o10 12.15 against 13.49, o12 32.62 '
-            'against 32.95; I whole at o6 2.37 against 3.05), each element\'s '
-            'lane on wgmma, which no GH200 has measured '
-            '(`element_group.tile_input_issue`); `lane`, each element\'s lane '
+            'inputs`): `auto`, the default, on tcgen05 `lanes` where I streams '
+            'in chunks -- which a GB200 measured ahead of the elected lane '
+            'with the chunks at their odd stride (`matrix_input_stride`), '
+            '4.43 ns an element against 5.25 at o8, 8.02 against 8.52 at o10, '
+            '25.50 against 26.37 at o12 (J7, Horizon 115998; the elected '
+            'lane with its pointers once a trip, `matrix_input_pointers` '
+            '`trip`, 24.96 at o12, within what identical kernels moved there) '
+            '-- and the elected lane where I is whole, which it measured '
+            'faster than each element\'s lane (J5, Horizon 107520: I whole at '
+            'o6 2.37 against 3.05; in chunks o6 3.14 against 4.29, o8 5.97 '
+            'against 6.53, o10 12.15 against 13.49, o12 32.62 against 32.95); '
+            'each element\'s lane on wgmma, which a GH200 measured ahead with '
+            'I in chunks of 32 -- the elected lane\'s copies 1.088, 1.198 '
+            'and 1.809 times its time at o8, o10 and o12, every lane\'s '
+            '1.002, 1.005 and 1.038 (J7, Vista 1187910; `element_group.'
+            'tile_input_issue`); `lane`, each element\'s lane '
             'its own, '
             'under its predicate -- the copy\'s addresses that lane\'s, which '
             'UBLKCP takes from uniform registers, so that ptxas wraps every '
@@ -3631,13 +3642,22 @@ declare('matrix_input_issue',
             'wgmma.  On both engines: wgmma\'s producer copies I the same way.')
 
 declare('matrix_input_stride',
-        default='packed',
+        default='auto',
         env='TF_MATRIX_INPUT_STRIDE',
         parse=parse_matrix_input_stride,
         doc='How far apart the elements\' chunks of I lie in a slot of the '
             'high-order tile\'s ring of them (`matrix_input_chunks`, '
-            '`element_group.TileRows.stride`): `packed`, the default, an '
-            'element\'s rows of K times I\'s columns from the next -- 1152 '
+            '`element_group.TileRows.stride`): `auto`, the default, `odd` on '
+            'both engines -- which a GB200 measured ahead of `packed` at every '
+            'order, 0.978, 0.906 and 0.985 of its time at o8, o10 and o12 with '
+            'the elected lane\'s copies, 0.926 at o8 with every lane\'s (J7, '
+            'Horizon 115998), the star bands\' reads of the chunks at 1.02 '
+            'times the ideal wavefronts against 1.78, and a GH200 0.987 and '
+            '0.978 at o10 and o12 with I in chunks and 1.012 at o8, its '
+            'consumers\' bank conflicts gone there too (1.23 to 1.01 times '
+            'the ideal wavefronts), where wgmma\'s `auto` keeps I whole '
+            '(Vista 1187910); `packed`, '
+            'an element\'s rows of K times I\'s columns from the next -- 1152 '
             'bytes at o8, 32 rows of nine floats, a multiple of 128, so that '
             'the star bands\' 16-byte reads of a warp\'s four or five elements '
             'meet in the same banks (6.6 to 6.9 wavefronts a read on a GB200 '

@@ -36,12 +36,14 @@ from tensorforge.generators import element_group as eg
 WGMMA = {'matrix_input_chunks': 32}
 
 
-def test_the_option_defaults_to_packed():
+def test_the_option_defaults_to_auto():
+    """`auto`, the default since J7 (`test_tile_defaults_j7.py`): `odd`
+    where I streams in chunks."""
     from tensorforge.common.options import (parse_matrix_input_stride,
                                             registry)
-    assert registry()['matrix_input_stride'].default == 'packed'
-    assert [parse_matrix_input_stride(t) for t in ('Packed', ' odd')] == [
-        'packed', 'odd']
+    assert registry()['matrix_input_stride'].default == 'auto'
+    assert [parse_matrix_input_stride(t) for t in ('Packed', ' odd', 'AUTO')
+            ] == ['packed', 'odd', 'auto']
     with pytest.raises(ValueError):
         parse_matrix_input_stride('padded')
 
@@ -78,7 +80,7 @@ def test_the_stride_where_i_streams_in_chunks(arch, options, taken):
     notes = eg.tile_notes(group, me._context(
         arch, 's', multi_element='force', **{**hot.HIGH, **asked}))
     declined = [n for n in notes if n.startswith('matrix_input_stride=')]
-    plain = hot._group(8, arch, **options)
+    plain = hot._group(8, arch, **options, matrix_input_stride='packed')
     more = (eg.shared_bytes(group.section, group.elements)
             - eg.shared_bytes(plain.section, plain.elements))
     if taken == 'odd':
@@ -99,7 +101,7 @@ def test_the_kernel_lays_the_chunks_at_the_stride(arch, options):
     288 -- in the slots, the copies and the bands' reads alike, none at 288
     left -- and the comment saying so."""
     plain = tma._kernel(arch, 'volume', 8, 's', **hot.HIGH,
-                        **options).get_kernel()
+                        matrix_input_stride='packed', **options).get_kernel()
     src = tma._kernel(arch, 'volume', 8, 's', **hot.HIGH,
                       matrix_input_stride='odd', **options).get_kernel()
     assert len(re.findall(r'\* 288\b', plain)) == len(
@@ -121,7 +123,8 @@ def test_the_stride_on_the_oracle(arch, options):
     path: against NumPy and without a race, bit for bit what `packed`
     gives."""
     common = dict(matrix_input_chunks=8, **options)
-    _, plain = hot._on_the_oracle(arch, 4, 31, **common)
+    _, plain = hot._on_the_oracle(arch, 4, 31, matrix_input_stride='packed',
+                                  **common)
     gen, got = hot._on_the_oracle(arch, 4, 31, matrix_input_stride='odd',
                                   **common)
     assert gen.built._element_group.section.tile.stride == 'odd'

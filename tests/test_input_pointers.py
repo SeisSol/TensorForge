@@ -37,6 +37,10 @@ from tensorforge.generators import element_group as eg
 #: element's lane's and I whole at o8.
 WGMMA = {'matrix_input_issue': 'elect', 'matrix_input_chunks': 32}
 
+#: The elected lane's copies of I's chunks on tcgen05, where auto takes every
+#: lane's since J7 (`test_tile_defaults_j7.py`).
+TCGEN05 = {'matrix_input_issue': 'elect'}
+
 
 def _kernel(arch, order=8, **options):
     return tma._kernel(arch, 'volume', order, 's', **hot.HIGH, **options)
@@ -53,7 +57,7 @@ def test_the_option_defaults_to_each_round():
 
 
 @pytest.mark.parametrize('arch,options,taken,why', [
-    ('sm_100a', {}, 'trip', None),
+    ('sm_100a', TCGEN05, 'trip', None),
     ('sm_100a', {'matrix_input_issue': 'lane'}, 'round',
      'each element\'s lane issues its own copies, its pointer in hand'),
     ('sm_100a', {'matrix_input_chunks': 'whole'}, 'round',
@@ -65,10 +69,10 @@ def test_the_option_defaults_to_each_round():
          'wgmma-lane'])
 def test_the_table_where_the_elected_lane_copies_chunks(arch, options, taken,
                                                        why):
-    """`trip` taken where the elected lane copies I in chunks -- tcgen05's
-    as auto leaves it, wgmma's asked for -- and declined with the kernel's
-    word on why elsewhere; the table's 8 bytes an element in the group's
-    shared memory."""
+    """`trip` taken where the elected lane copies I in chunks -- asked for
+    on both engines -- and declined with the kernel's word on why
+    elsewhere; the table's 8 bytes an element in the group's shared
+    memory."""
     asked = {**options, 'matrix_input_pointers': 'trip'}
     group = hot._group(8, arch, **asked)
     assert group.section.tile.pointers == taken
@@ -86,7 +90,7 @@ def test_the_table_where_the_elected_lane_copies_chunks(arch, options, taken,
         assert declined == [f'matrix_input_pointers=trip declined: {why}']
 
 
-@pytest.mark.parametrize('arch,options', [('sm_100a', {}),
+@pytest.mark.parametrize('arch,options', [('sm_100a', TCGEN05),
                                           ('sm_90a', WGMMA)],
                          ids=['tcgen05', 'wgmma'])
 def test_each_pointer_derived_once_a_trip(arch, options):
@@ -135,7 +139,7 @@ def test_the_table_builds(tmp_path):
         sass, report = hot._ptxas('sm_100a', tmp_path / pointers,
                                   matrix_input_pointers=pointers,
                                   matrix_issue='elect',
-                                  tile_tables='constant')
+                                  tile_tables='constant', **TCGEN05)
         loads[pointers] = len(re.findall(r'\bLDG\.E\.64\b', sass))
         for code in ('C7510', 'C7511', 'C7514', 'C7517', 'C7519'):
             assert code not in report, report[-2000:]
@@ -145,8 +149,8 @@ def test_the_table_builds(tmp_path):
 @pytest.mark.parametrize('order', [8, 12])
 def test_the_table_on_the_gpu(order, target, cache_root,
                               tensorforge_include):
-    """On a GB200 (tcgen05, the elected lane's copies as auto leaves them)
-    or a GH200 (wgmma, asked for, I in chunks): the tile with its pointers
+    """On a GB200 (tcgen05, the elected lane's copies asked for) or a GH200
+    (wgmma, asked for, I in chunks): the tile with its pointers
     once a trip, bit for bit what `round` gives over the same elements, a
     batch ending in a partial group."""
     if target.backend != 'cuda' or target.arch not in ('sm_90', 'sm_100'):
@@ -156,7 +160,7 @@ def test_the_table_on_the_gpu(order, target, cache_root,
     from harness.runner import execute
     special = dataclasses.replace(target, arch=target.arch + 'a')
     tma._nvcc_builds(special.arch)
-    options = WGMMA if special.arch == 'sm_90a' else {}
+    options = WGMMA if special.arch == 'sm_90a' else TCGEN05
     builds = [me._generate(me._descrs('volume', order, 's'), me._context(
         special.arch, 's', multi_element='force', **hot.HIGH, **options,
         matrix_input_pointers=pointers)) for pointers in ('trip', 'round')]

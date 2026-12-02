@@ -68,8 +68,9 @@ def test_lanes_where_i_streams_in_chunks(arch, options, taken, notes):
     whole, the engine's own issue as `auto` takes it -- the elected lane on
     tcgen05, where each element's lane's copies ran 1.34x its time at o6
     (J7, Horizon 115998), each element's lane on wgmma (auto's I whole at
-    o8) -- and no table of pointers under it, the kernel saying why; auto's
-    issue as it was."""
+    o8) -- and no table of pointers under it, the kernel saying why; and
+    what `auto` takes there: every lane's copies on tcgen05 where I streams
+    in chunks (`test_tile_defaults_j7.py`), the engine's own issue else."""
     asked = {**options, 'matrix_input_issue': 'lanes'}
     group = hot._group(8, arch, **asked)
     assert group.section.tile.inputs == taken
@@ -77,8 +78,9 @@ def test_lanes_where_i_streams_in_chunks(arch, options, taken, notes):
     said = eg.tile_notes(group, me._context(
         arch, 's', multi_element='force', **{**hot.HIGH, **asked}))
     assert [n for n in said if n.startswith('matrix_input_')] == notes
-    assert hot._group(8, arch, **options).section.tile.inputs == (
-        'elect' if arch == 'sm_100a' else 'lane')
+    auto = hot._group(8, arch, **options).section.tile
+    assert auto.inputs == ('lanes' if arch == 'sm_100a' and auto.chunk else
+                           'elect' if arch == 'sm_100a' else 'lane')
 
 
 @pytest.mark.parametrize('arch', ['sm_100a', 'sm_90a'])
