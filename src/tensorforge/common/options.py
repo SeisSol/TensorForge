@@ -129,6 +129,14 @@ def parse_emulate_tile(text: str):
   raise ValueError(f'expected auto or one of {EMULATE_TILES}, got {text!r}')
 
 
+def parse_ell_tables(text: str) -> str:
+  """`auto`, `registers` or `memory` (`Options.ell_tables`)."""
+  value = text.strip().lower()
+  if value not in ('auto', 'registers', 'memory'):
+    raise ValueError(f'expected auto, registers or memory, got {text!r}')
+  return value
+
+
 def parse_register_spill(text: str) -> str:
   """`off`, `remat` or `shared` (`Options.register_spill`)."""
   value = text.strip().lower()
@@ -3079,6 +3087,46 @@ declare('ell_gather',
             'at 8 or 32 the same kernels were 3 to 5 % faster at order 4 and 6 '
             'to 10 % slower at order 8 on gfx1150; Intel is unmeasured.  '
             'Needs `skip_known_zeros`.')
+
+declare('ell_tables',
+        default='auto',
+        parse=parse_ell_tables,
+        env='TF_ELL_TABLES',
+        doc='Where a gathered product (`ell_gather`) reads the columns and '
+            'weights its lanes do not share: `registers`, once ahead of the '
+            'batch loop, each entry a register held across it; `memory`, in '
+            'the loop where each step uses it, from the table in the '
+            'generated file -- global memory, through the read-only path '
+            '(`LDG.E.CONSTANT` on NVIDIA); `auto`, held where the entries a '
+            'lane reads fit the registers it has for them '
+            '(`multilinear._table_registers`: on NVIDIA 189, what ptxas leaves '
+            'a thread over the 66 it needs whatever the body), read where used '
+            'otherwise -- and held where nothing was measured, which is '
+            'everywhere else.\n'
+            'Held is what the gather always did, and it is free where the table '
+            'is small.  It is not where a lane holds hundreds: SeisSol\'s '
+            'premultiplied neighbor flux at order 8, `neighboringFlux[4]` '
+            '(`minusFluxMatrices(0,1)`, 120 x 120 and 17 % nonzero), reads 137 '
+            'weights and 122 columns a lane, more than the 255 registers a '
+            'thread has, and spilled 1344 B a thread on sm_90a -- 342 stores '
+            'and 498 loads of the spill area in its loop, which at 256 threads '
+            'an SM is more than L1 holds: on GH200 it took 2.9 times as long '
+            'as variants 0, 8 and 12.  Read where used it spills 16 B, and on '
+            'sm_120 it took 52.9 ns an element where held took 103 (the dense '
+            'variants 50.8).  The hoisting is TensorForge\'s own, its '
+            'loop-invariant motion taking a movable read ahead of the loop '
+            '(`pir.passes.licm`); nvcc does not take a read pinned to its step '
+            'out again.  Constant memory was measured and is worse: the lanes '
+            'read different entries, which the constant cache serializes, and '
+            'nvcc hoists those reads (504 B of stack).\n'
+            'At order 8 `auto` reads three of SeisSol\'s products where used: '
+            'that one, the volume\'s (265 entries a lane; 856 B of stack held, '
+            '32 read where used, on sm_90a; on sm_120 151 ns an element against '
+            '115) and one of the derivative\'s two (198 entries; 384 B against '
+            '40; 321 ns against 305), the other\'s 107 held.  '
+            '`neighboringFlux[0]`, 160 entries, is held -- though it spills '
+            '408 B on sm_90a and was 12 % faster read where used on sm_120.  '
+            'Below order 7 no table of SeisSol\'s is that wide.')
 
 declare('k_segments',
         default=4,

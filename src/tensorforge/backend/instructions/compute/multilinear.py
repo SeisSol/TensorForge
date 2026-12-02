@@ -13,7 +13,8 @@ from typing import Union, List, Tuple
 from tensorforge.common.basic_types import (Addressing, Datatype, Residence,
                                             is_floating)
 from tensorforge.backend.pir.core import INDEX, MemSpace, base_elem
-from tensorforge.backend.instructions.abstract_instruction import _explicit_simd
+from tensorforge.backend.instructions.abstract_instruction import (
+    PTXAS_NEED, _explicit_simd)
 
 from tensorforge.common.matrix.tensor import Tensor
 from tensorforge.common.matrix import packing as packing_mod
@@ -68,12 +69,59 @@ class _EllPlan:
     every lane reads, `('table', at)` one per lane, at `at` in the table
     `cols` -- a reduction index in memory, a source lane in a register image
     -- and `('one', None)`, `('k', w)` or `('table', at)` in `weights`
-    alike.  `tables` is what `module_tables` hands out."""
+    alike.  `tables` is what `module_tables` hands out.  `entries` is how
+    many of the tables' entries a lane reads, and `held` whether it holds
+    them across the batch loop or reads each where it is used
+    (`Options.ell_tables`)."""
     source: _EllSource
     steps: dict
     cols: str = None
     weights: str = None
     tables: dict = None
+    entries: int = 0
+    held: bool = True
+
+
+#: What `Options.ell_tables` takes.
+ELL_TABLES = ('auto', 'registers', 'memory')
+
+
+def ell_tables_held(asked: str, entries: int, budget) -> bool:
+    """Whether a gathered product holds its table entries in registers
+    (`Options.ell_tables`): asked, or under `auto` where the `entries` a lane
+    reads fit the `budget` of registers it has for them
+    (`_table_registers`) -- and where no budget is known, as ever."""
+    if asked == 'registers':
+        return True
+    if asked == 'memory':
+        return False
+    if asked != 'auto':
+        raise ValueError(f'ell_tables: expected one of {ELL_TABLES}, '
+                         f'got {asked!r}')
+    return budget is None or entries <= budget
+
+
+def _table_registers(context):
+    """The 32-bit registers a lane may give a gathered product's table
+    entries before they no longer fit (`Options.ell_tables`'s `auto`), or
+    None where that is not known -- and then they are held, as ever.
+
+    Held, each entry is a register live across the whole batch loop, beside
+    everything the kernel itself holds.  On NVIDIA that is what ptxas leaves
+    a thread over the registers it needs whatever the body
+    (`PTXAS_NEED`'s intercept, 66 of 255): 189.  `neighboringFlux[0]` of
+    SeisSol's premultiplied flux at order 8 reads 160 entries a lane and
+    keeps them; `neighboringFlux[4]` reads 259, more than the file has.
+    Elsewhere nothing was measured, and a gather takes three nonzeros a row
+    at most there (`ell_gather`): sixteen-lane sub-groups on PVC at order 8
+    would still read 48 a lane, which no measurement says to move."""
+    hw = context.target.hw
+    if str(hw.vendor).lower() != 'nvidia':
+        return None
+    file = getattr(hw, 'max_reg_per_thread', None)
+    if file is None:
+        return None
+    return max(0, int(file) // 4 - int(PTXAS_NEED[0]))
 
 
 def _copies(obj) -> bool:
@@ -788,6 +836,10 @@ class MultilinearInstruction(ComputeInstruction):
         under `inline_constants`, and the kernel is still handed the
         operand.
 
+        A lane's entries are read once, ahead of the batch loop, and held
+        in registers across it -- or, where they would not fit
+        (`Options.ell_tables`), read in the loop where each step uses them.
+
         Taken where it halves the steps at least, and no row has more than
         `ell_gather` nonzeros.  A step of the gather reads two numbers more
         than the nest's, and an address of its own: on sm_120 `volume`'s
@@ -889,8 +941,14 @@ class MultilinearInstruction(ComputeInstruction):
                 name = _module_table_name(f'ell{key[0]}', datatype, values)
                 tables[name] = (datatype, tuple(values))
                 names[key] = name
+        # A table holds one entry per lane of a slot for each of its steps,
+        # and a lane takes every slot's steps in turn.
+        entries = (len(cols) + len(weights)) // block
+        held = ell_tables_held(options.ell_tables, entries,
+                               _table_registers(self._context))
         return _EllPlan(source, steps, names.get('cols'),
-                        names.get('weights'), tables)
+                        names.get('weights'), tables, entries=entries,
+                        held=held)
 
     def _ell_source(self, klo, khi):
         """Where a gathered step reads the second operand, or None.
@@ -956,8 +1014,12 @@ class MultilinearInstruction(ComputeInstruction):
                                                hint='lane'))
             index = (writer.op('add', INDEX, lane[0], at, hint='ell')
                      if at else lane[0])
+            # Held, the read is free to move, and the loop-invariant motion
+            # takes it ahead of the batch loop (`pir.passes.licm`): one
+            # register a lane for the whole loop.  Read where used, it is
+            # pinned to its step; nvcc leaves it there (`Options.ell_tables`).
             return writer.rawexpr(f'{table}[{{0}}]', index, type_=type_,
-                                  pure=True, movable=True, hint=hint)
+                                  pure=True, movable=plan.held, hint=hint)
 
         symbol = self._ops[1].symbol
         nks = self._opdim_to_nks[1]
