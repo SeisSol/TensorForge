@@ -146,6 +146,11 @@ class HipLexic(CudaLexic):
 """
     return f"hipLaunchKernelGGL({func_name}, {grid}, {block}, {shmem}, {stream}, {func_params})"
 
+  def coherent_entry(self, entry, elem):
+    # `__ldcg` is CUDA's read past the read-only path, and nothing moved the
+    # pointers on AMD (`Options.coherent_pointers`).
+    return None
+
   def sync_simd(self):
     return None
 

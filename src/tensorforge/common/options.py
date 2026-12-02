@@ -946,6 +946,61 @@ declare('pointer_stage',
             'next.  Elsewhere the read at the head has the body ahead of the '
             'transfer as cover, and nothing changes.  See backend/pir/wrap.py.')
 
+#: What `Options.coherent_pointers` takes (`coherent_pointers_mode`).
+COHERENT_POINTERS = ('never', 'auto', 'always')
+
+
+def coherent_pointers_mode(value) -> str:
+  """`Options.coherent_pointers` as one of `COHERENT_POINTERS`; a boolean
+  reads as `always` or `never`."""
+  if value is True:
+    return 'always'
+  if value is False:
+    return 'never'
+  mode = str(value).strip().lower()
+  if mode not in COHERENT_POINTERS:
+    raise ValueError(f'coherent_pointers: expected one of {COHERENT_POINTERS} '
+                     f'or a boolean, got {value!r}')
+  return mode
+
+
+def parse_coherent_pointers(text: str) -> str:
+  """`never`, `auto` or `always`, or a boolean for the first and the last
+  (`Options.coherent_pointers`)."""
+  low = text.strip().lower()
+  if low in COHERENT_POINTERS:
+    return low
+  return coherent_pointers_mode(parse_bool(text))
+
+
+declare('coherent_pointers',
+        default='never',
+        env='TF_COHERENT_POINTERS',
+        parse=parse_coherent_pointers,
+        doc='On CUDA, read the element\'s pointer of an operand the kernel '
+            'writes -- its entry in a pointer table, `Addressing.PTR_BASED` '
+            'and `INDEXED_POINTER` -- with `ld.global.cg` (`__ldcg`) instead of '
+            'the read-only path a `const` table is read through.  ptxas may '
+            'move a read-only load anywhere, and sm_100a\'s moves the pointers '
+            'of the outputs a body writes last down to their stores, ten '
+            'instructions ahead of them: SeisSol\'s order-4 `derivative` '
+            'with 16-byte columns waited there for I and dQ(2) in single '
+            'precision and for three in double, 1.07x and 1.13x on GB200, '
+            'where its 64-byte columns had every pointer read at the top of '
+            'the trip.  Read so they stay at the top, at the same registers.  '
+            'Pointers of operands only read are read as before.  `never`, '
+            'the default, and `always` (a boolean reads as the two); `auto` '
+            'from compute capability 10 on (sm_100a, sm_120), whose ptxas '
+            'compiles the coherent read to the same loop -- the same '
+            'instructions and registers, the loads at the top -- and not on '
+            'sm_90a, where ptxas keeps the read-only loads at the top anyway '
+            'and the coherent ones cost address arithmetic: SeisSol\'s o5 F32 '
+            '`volume` 2.3 % more instructions in its loop, 1.06x on GH200.  '
+            'And under `auto` the outputs the kernel assigns alone: one it '
+            'only accumulates into (`Q += ...`) is read for the accumulation, '
+            'where ptxas keeps its pointer, and `wrap_outputs` may read it a '
+            'trip ahead, which a coherent pointer makes wait on L2.')
+
 declare('carry_element_index',
         default='auto',
         parse=parse_carry,

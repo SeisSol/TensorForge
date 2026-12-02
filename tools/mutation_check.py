@@ -1636,6 +1636,48 @@ GROUPS = {
                      "        return True", 1)),
     ]),
 
+    # An output's element pointer read with `ld.global.cg` on CUDA
+    # (`Options.coherent_pointers`): off by default, the written operands
+    # alone, CUDA alone, the offset added behind the read, `auto` from
+    # compute capability 10 on.
+    'coherentpointers': ('tests/test_coherent_pointers.py', [
+        ('read-only operands read coherently too',
+         sub(PTR, '    if self._table is not None or obj.direction == DataFlowDirection.SOURCE:\n',
+             '    if self._table is not None:\n', 1)),
+        ('the option read as on',
+         sub(PTR, "    if mode == 'never':\n      return None\n    hw = self._context.target.hw\n",
+             '    hw = self._context.target.hw\n', 1)),
+        ('auto below compute capability 10 reading coherently',
+         sub(PTR, '                               and (hw.sm_level() or 0) >= 100):\n',
+             '                               and (hw.sm_level() or 0) >= 90):\n', 1)),
+        ('auto read as never',
+         sub(PTR, "    if mode == 'auto' and not (str(hw.vendor).lower() == 'nvidia'\n",
+             "    if mode == 'auto' and (str(hw.vendor).lower() == 'nvidia'\n", 1)),
+        ('a boolean read as auto',
+         sub(OPTIONS, "  if value is True:\n    return 'always'\n  if value is False:\n    return 'never'\n"
+                      "  mode = str(value).strip().lower()\n  if mode not in COHERENT_POINTERS:\n",
+             "  if value is True:\n    return 'auto'\n  if value is False:\n    return 'never'\n"
+             "  mode = str(value).strip().lower()\n  if mode not in COHERENT_POINTERS:\n", 1)),
+        ('auto taking an output the kernel only accumulates into',
+         sub(PTR, "    if mode == 'auto' and not getattr(obj, 'assigned', False):\n      return None\n",
+             '', 1)),
+        ('an accumulation taken for an assignment',
+         sub(Path('src/tensorforge/generators/descriptions.py'),
+             '  if not add:\n    tensor.assigned = True\n', '  tensor.assigned = True\n', 1)),
+        ('no write taken for an assignment',
+         sub(Path('src/tensorforge/generators/descriptions.py'),
+             '  if not add:\n    tensor.assigned = True\n', '  pass\n', 1)),
+        ('CUDA without the coherent read',
+         sub(CUDA_LEXIC, "    return (f'reinterpret_cast<{elem} *>(__ldcg(reinterpret_cast<'\n",
+             "    return None\n    return (f'reinterpret_cast<{elem} *>(__ldcg(reinterpret_cast<'\n", 1)),
+        ("HIP taking CUDA's coherent read",
+         sub(HIP_LEXIC, '  def coherent_entry(self, entry, elem):\n    # `__ldcg` is',
+             '  def _coherent_entry(self, entry, elem):\n    # `__ldcg` is', 1)),
+        ('the offset dropped',
+         sub(PTR, "      return self._element_pointer(f'({coherent} + ({sub}{offset}{extra}))')\n",
+             "      return self._element_pointer(f'({coherent})')\n", 1)),
+    ]),
+
     # What a descriptor states beyond what the builders take, rewritten.
     'legalize': ('tests/test_legalize.py', [
         ('an accumulation written in place',

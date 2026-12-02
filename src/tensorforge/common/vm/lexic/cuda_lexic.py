@@ -132,6 +132,13 @@ class CudaLexic(Lexic):
   def sync_simd(self):
     return "__syncwarp();"
 
+  def coherent_entry(self, entry, elem):
+    # `ld.global.cg`, which ptxas keeps where it stands among the body's
+    # memory accesses, where the read-only path's `ld.global.nc` is a load it
+    # may move down to the pointer's first use (`Options.coherent_pointers`).
+    return (f'reinterpret_cast<{elem} *>(__ldcg(reinterpret_cast<'
+            f'const unsigned long long *>(&{entry})))')
+
   def pin_fence(self):
     # No instruction in converged code, and one ptxas moves no memory access
     # across (`Emitter._pin_load`); a full mask waits for every lane.
