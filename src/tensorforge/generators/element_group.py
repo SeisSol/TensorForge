@@ -2122,8 +2122,8 @@ TILE_PRODUCER_WARPS = 2
 
 #: The rows of K a chunk of I takes where the options leave it to the tile
 #: (`Options.matrix_input_chunks` `auto`): four blocks of K, as the
-#: hand-written kernels stream it -- on tcgen05, and on wgmma where the
-#: tile does not fit I whole (`tile_plan`).
+#: hand-written kernels stream it -- on tcgen05, and on wgmma where I whole
+#: keeps fewer elements a trip (`tile_plan`).
 TILE_CHUNK = 32
 
 #: The slots of the ring I's chunks stream through (`TileRows.cslots`): two,
@@ -2167,8 +2167,8 @@ def input_chunk(section: GroupSection, context) -> int:
     than that -- 0, I whole, where the options say so, where a bulk copy
     cannot take a column of it (`_bulk_source`), or where its rows do not
     start where the products' contraction does, which the blocks of K count
-    from.  On wgmma `auto` takes them only where the tile does not fit I
-    whole (`tile_plan`)."""
+    from.  On wgmma `auto` takes them only where I whole keeps fewer
+    elements a trip (`tile_plan`)."""
     from tensorforge.common.options import (INPUT_CHUNKS_WHOLE,
                                             parse_matrix_input_chunks)
     asked = parse_matrix_input_chunks(getattr(
@@ -2940,13 +2940,34 @@ def tile_plan(section: GroupSection, context, budget: int) -> Tuple[
     cslots = TILE_CHUNK_SLOTS if chunk else 0
     if engine == 'wgmma':
         if chunk and chunks_asked(context) == 0:
-            # `auto` on wgmma: I whole wherever the tile fits it, which a
-            # GH200 measured faster at every order (`Options.
-            # matrix_input_chunks`); in chunks where it does not.
+            # `auto` on wgmma: I whole where it keeps as many elements a trip
+            # as I in chunks -- every consumer warpgroup the options give,
+            # or no fewer than the chunks' -- which a GH200 measured faster
+            # there, o8 10.72 ns an element against the chunks' 11.92 at
+            # their odd stride, 11.78 packed and 10.97 packed in the group
+            # loop (J7, J7c: Vista 1187910, 1188323); in chunks where whole
+            # keeps fewer.  At o10 and o12 whole fits seven elements on one
+            # warpgroup, the chunks fourteen on two: a second warpgroup
+            # issuing while the first waits on its products (the volume's
+            # IPC 0.63 against 1.07 at o10) and B's bytes an element halved,
+            # against spills at 168 registers -- the chunks at their odd
+            # stride (`tile_input_stride`) 0.78 to 0.87 of whole's time
+            # written out, the volume's and localFluxAll's (J7, J7g), packed
+            # 0.78 to 0.88, and packed 0.90 to 0.98 of whole's time in the
+            # group loop (J7c; `Options.matrix_input_chunks`).
             whole = _wgmma_tile_search(section, context, budget, step, width,
                                        per, (0, 0))
-            if whole[0] is not None:
+            most = max(1, per) * int(getattr(context.get_user_options(),
+                                             'matrix_consumers', 2))
+            if whole[0] is not None and whole[0].elements >= most:
                 return whole
+            chosen = _wgmma_tile_search(section, context, budget, step,
+                                        width, per, (chunk, cslots))
+            if whole[0] is not None and (
+                    chosen[0] is None
+                    or whole[0].elements >= chosen[0].elements):
+                return whole
+            return chosen
         return _wgmma_tile_search(section, context, budget, step, width, per,
                                   (chunk, cslots))
     if per < MIN_ELEMENTS:
@@ -5772,14 +5793,18 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
     # localFluxAll premultiplied, as SeisSol's GPU builds run it: four faces,
     # a mixing product and an operator product each.
     FormChoice((False, 4, 4, 56, False), (Datatype.F32,), TILE_ARCHS, 'tile',
-               'localFluxAll premultiplied at o6: the tile 0.60 of d\'s time '
-               'on GH200 and 0.50 on GB200, its faces written out; the slot '
-               'form 1.54x and 1.29x (Vista 1173095, Horizon 108215)',
+               'localFluxAll premultiplied at o6, SeisSol\'s own kernel: the '
+               'tile 0.33 of d\'s time on GB200 and 0.56 on GH200, the slot '
+               'form 1.26x and 1.50x (Horizon 117336, Vista 1189236); on the '
+               'twins the tile 0.50 and 0.60, its faces written out, the slot '
+               'form 1.29x and 1.54x (Horizon 108215, Vista 1173095)',
                'element'),
     FormChoice((False, 4, 4, 120, False), (Datatype.F32,), TILE_ARCHS, 'tile',
-               'localFluxAll premultiplied at o8: the tile 0.57 of d\'s time '
-               'on GH200 and 0.45 on GB200, its faces written out; the slot '
-               'form declines (Vista 1173095, Horizon 108215)',
+               'localFluxAll premultiplied at o8, SeisSol\'s own kernel: the '
+               'tile 0.22 of d\'s time on GB200 and 0.57 on GH200; the slot '
+               'form declines (Horizon 117336, Vista 1189236); on the twins '
+               '0.45 and 0.57, its faces written out (Horizon 108215, Vista '
+               '1173095)',
                'element'),
     FormChoice((False, 4, 4, 220, False), (Datatype.F32,), TILE_ARCHS, 'tile',
                'localFluxAll premultiplied at o10: the tile 0.34 of d\'s time '
@@ -5794,18 +5819,30 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
     # neighboringFlux premultiplied, a face: one mixing product, one
     # operator product -- too little work a trip for the tile on GH200.
     FormChoice((False, 1, 1, 56, False), (Datatype.F32,), None, 'element',
-               'neighboringFlux premultiplied at o6 ran no faster in the slot '
-               'form than per element, 1.06x on GH200 and 1.02x on GB200, the '
-               'tile 1.61x and 1.33x (Vista 1173095, Horizon 108215)'),
+               'neighboringFlux premultiplied at o6, SeisSol\'s own kernel: the '
+               'slot form 1.01x d\'s time on GB200 and 1.06x on GH200, the '
+               'tile 1.045x and 1.68x (Horizon 117336, Vista 1189236); on the '
+               'twins the slot form 1.02x and 1.06x, the tile 1.33x and 1.61x '
+               '(Horizon 108215, Vista 1173095).  The viscoelastic '
+               'neighborFluxExt at o6, the same signature: the slot form '
+               'refuses it, the tile 3.16x and 2.27x'),
     FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_90',),
                'element',
-               'neighboringFlux premultiplied at o8 on GH200: the slot form '
-               '1.04x d\'s time, the tile 1.20x (Vista 1173095) -- where the '
-               'slot form ran 0.93x on GB200 (Horizon 108215)'),
+               'neighboringFlux premultiplied at o8 on GH200, SeisSol\'s own '
+               'kernel: the slot form 1.02x d\'s time, the tile 1.16x (Vista '
+               '1189236) -- where the tile ran 0.706 of d\'s on GB200 (Horizon '
+               '117336); on the twin the slot form 1.04x, the tile 1.20x '
+               '(Vista 1173095)'),
     FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),
-               'slots',
-               'neighboringFlux premultiplied at o8 on GB200: the slot form '
-               '0.93 of d\'s time, the tile 1.18x (Horizon 108215)'),
+               'tile',
+               'neighboringFlux premultiplied at o8 on GB200, SeisSol\'s own '
+               'kernel (the seissol63 set): the tile 0.706 of d\'s time, the '
+               'slot form 0.910 (Horizon 117336) -- on the synthetic twin the '
+               'tile ran 1.18x (Horizon 108215).  The viscoelastic '
+               'neighborFluxExt at o8 has the same signature: the tile '
+               'declines it and the slot form refuses it (an intermediate '
+               'mixed), so it stays per element through the fallback',
+               'slots'),
     FormChoice((False, 1, 1, 220, False), (Datatype.F32,), ('sm_100',),
                'tile',
                'neighboringFlux premultiplied at o10 on GB200: the tile 0.68 '
@@ -5824,6 +5861,63 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'element',
                'neighboringFlux premultiplied at o12 on GH200: the tile 1.09x '
                'd\'s time (Vista 1173095); the slot form refuses'),
+    # SeisSol's own kernels (the seissol63 set, captures-seissol63 55142eb3,
+    # 262144 elements; Horizon 117336, Vista 1189236): the fluxes in F64,
+    # which `auto`'s rule took in the slot form, slower there.
+    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'element',
+               'localFluxAll premultiplied at o6 in F64 ran slower in the slot '
+               'form than per element: 1.11x on GB200 and 2.16x on GH200 '
+               '(Horizon 117336, Vista 1189236)'),
+    FormChoice((False, 1, 1, 120, False), (Datatype.F64,), None, 'element',
+               'neighboringFlux premultiplied at o8 in F64 ran slower in the '
+               'slot form than per element: 1.73x on GB200 and 1.98x on GH200 '
+               '(Horizon 117336, Vista 1189236)'),
+    # The slot form's wins beyond both GPUs' noise on SeisSol's own kernels,
+    # which `auto`'s rule takes already: rows that record the measurement
+    # and change no kernel.  In F64 the slot form sums in its own order,
+    # its checksums within 5.8e-13 of d's (localFluxAll at o4).
+    FormChoice((False, 4, 4, 20, False), (Datatype.F32,), TILE_ARCHS, 'slots',
+               'localFluxAll premultiplied at o4, SeisSol\'s own kernel: the '
+               'slot form 0.411 of d\'s time on GB200 and 0.357 on GH200, the '
+               'tile 0.80x and 1.14x (Horizon 117336, Vista 1189236)'),
+    FormChoice((False, 1, 1, 20, False), (Datatype.F32,), TILE_ARCHS, 'slots',
+               'neighboringFlux premultiplied at o4, SeisSol\'s own kernel: '
+               'the slot form 0.79 of d\'s time on GB200 and 0.92 on GH200, '
+               'the tile 1.63x and 2.55x (Horizon 117336, Vista 1189236)'),
+    FormChoice((False, 4, 4, 20, False), (Datatype.F64,), TILE_ARCHS, 'slots',
+               'localFluxAll premultiplied at o4 in F64: the slot form 0.470 '
+               'of d\'s time on GB200 and 0.583 on GH200, its checksum within '
+               '5.8e-13 of d\'s (Horizon 117336, Vista 1189236)'),
+    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), TILE_ARCHS, 'slots',
+               'neighboringFlux premultiplied at o4 in F64: the slot form '
+               '0.877 of d\'s time on GB200 and 0.866 on GH200 (Horizon '
+               '117336, Vista 1189236)'),
+    FormChoice((False, 1, 1, 56, False), (Datatype.F64,), TILE_ARCHS, 'slots',
+               'neighboringFlux premultiplied at o6 in F64: the slot form '
+               '0.604 of d\'s time on GB200 and 0.422 on GH200 (Horizon '
+               '117336, Vista 1189236)'),
+    FormChoice((False, 3, 3, 20, True), (Datatype.F64,), TILE_ARCHS, 'slots',
+               'the volume at o4 in F64 with its stars sparse: the slot form '
+               '0.31 of d\'s time on GB200 and 0.47 on GH200 (Horizon 117336, '
+               'Vista 1189236)'),
+    FormChoice((False, 3, 3, 56, True), (Datatype.F64,), TILE_ARCHS, 'slots',
+               'the volume at o6 in F64 with its stars sparse: the slot form '
+               '0.51 of d\'s time on GB200 and 0.61 on GH200 (Horizon 117336, '
+               'Vista 1189236)'),
+    FormChoice((True, 9, 9, 20, True), (Datatype.F64,), TILE_ARCHS, 'slots',
+               'the derivative at o4 in F64 with its stars sparse: the slot '
+               'form 0.48 of d\'s time on GB200 and 0.89 on GH200 (Horizon '
+               '117336, Vista 1189236)'),
+    FormChoice((True, 15, 15, 56, True), (Datatype.F64,), TILE_ARCHS,
+               'slots',
+               'the derivative at o6 in F64 with its stars sparse: the slot '
+               'form 0.65 of d\'s time on GB200 and 0.83 on GH200 (Horizon '
+               '117336, Vista 1189236)'),
+    FormChoice((True, 21, 21, 120, True), (Datatype.F64,), TILE_ARCHS,
+               'slots',
+               'the derivative at o8 in F64 with its stars sparse: the slot '
+               'form 0.75 of d\'s time on GB200 and 0.87 on GH200 (Horizon '
+               '117336, Vista 1189236)'),
 )
 
 #: The output's rows past which a section counts as long for the slot form's

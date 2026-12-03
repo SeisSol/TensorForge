@@ -8177,7 +8177,7 @@ GROUPS = {
     # (`Options.matrix_input_chunks` `auto`, `element_group.tile_plan`); the
     # tests of the plan's I alone.
     'hiwhole': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
-        'test_wgmma_takes_i_whole_where_the_tile_fits_it',
+        'test_wgmma_takes_i_whole_where_it_keeps_the_elements',
         'test_wgmma_at_high_orders',
         'test_on_wgmma_two_consumer_warpgroups_of_seven_elements',
         'test_one_consumer_warpgroup_where_the_options_say_so',
@@ -8189,8 +8189,9 @@ GROUPS = {
         ("wgmma's auto in chunks",
          sub(ME_GROUP, '        if chunk and chunks_asked(context) == 0:\n', '        if False:\n', 1)),
         ("wgmma's auto whole where whole fits no group",
-         sub(ME_GROUP, '            if whole[0] is not None:\n                return whole\n',
-             '            return whole\n', 1)),
+         sub(ME_GROUP, '            if whole[0] is not None and (\n                    chosen[0] is None\n'
+             '                    or whole[0].elements >= chosen[0].elements):\n                return whole\n',
+             '            if True:\n                return whole\n', 1)),
         ("wgmma's chunks asked taken whole first",
          sub(ME_GROUP, '        if chunk and chunks_asked(context) == 0:\n',
              '        if chunk and chunks_asked(context) >= 0:\n', 1)),
@@ -8940,7 +8941,7 @@ GROUPS = {
     # in chunks (`element_group.tile_plan`, J4b).
     'hitcwhole': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
         'test_tcgen05_takes_i_whole_where_its_last_chunk_is_short',
-        'test_wgmma_takes_i_whole_where_the_tile_fits_it',
+        'test_wgmma_takes_i_whole_where_it_keeps_the_elements',
         )) + ' -n 2', [
         ("tcgen05's auto in chunks",
          sub(ME_GROUP, '    if (chunk and chunks_asked(context) == 0 and chosen[0] is not None\n',
@@ -9086,9 +9087,9 @@ GROUPS = {
              "    FormChoice((False, 3, 3, 120, False), (Datatype.F32,), TILE_ARCHS,\n"
                        "               'slots',\n", 1)),
         ("the premultiplied localFluxAll's o6 fallback the slot form",
-         sub(ME_GROUP, "               'form 1.54x and 1.29x (Vista 1173095, Horizon 108215)',\n"
+         sub(ME_GROUP, "               'form 1.29x and 1.54x (Horizon 108215, Vista 1173095)',\n"
                        "               'element'),\n",
-             "               'form 1.54x and 1.29x (Vista 1173095, Horizon 108215)',\n"
+             "               'form 1.29x and 1.54x (Horizon 108215, Vista 1173095)',\n"
              "               'slots'),\n", 1)),
         ("the tile's rows on sm_120 too",
          sub(ME_GROUP, "TILE_ARCHS = ('sm_90', 'sm_100')\n", "TILE_ARCHS = ('sm_90', 'sm_100', 'sm_120')\n", 1)),
@@ -9626,6 +9627,41 @@ GROUPS = {
         ("the option's spelling not checked",
          sub(OPTIONS, "  if value not in ('auto', 'registers', 'memory'):\n",
              "  if False:\n", 1)),
+    ]),
+    # wgmma's `auto` I whole only where it keeps the elements a trip (H9b).
+    'wgchunks': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
+        'test_wgmma_takes_i_whole_where_it_keeps_the_elements', 'test_wgmma_at_high_orders')) + ' -n 4', [
+        ("I whole wherever it fits, as before",
+         sub(ME_GROUP, "            if whole[0] is not None and whole[0].elements >= most:\n",
+             "            if whole[0] is not None:\n", 1)),
+        ("auto's chunks without their ring's slots",
+         sub(ME_GROUP, "                                        width, per, (chunk, cslots))\n",
+             "                                        width, per, (chunk, 0))\n", 1)),
+        ("the elements a trip counted for one warpgroup",
+         sub(ME_GROUP, "            most = max(1, per) * int(getattr(context.get_user_options(),\n",
+             "            most = max(1, per) or int(getattr(context.get_user_options(),\n", 1)),
+    ]),
+    # FORM_CHOICES from SeisSol's own kernels (the seissol63 set): neighboringFlux at o8 on GB200 on the tile, the
+    # fluxes in F64 per element where the slot form lost, the slot form's wins recorded.
+    'formseissol63': ('tests/test_form_choices.py -n 4', [
+        ("neighboringFlux at o8 on GB200 in the slot form again",
+         sub(ME_GROUP, "    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),\n               'tile',\n",
+             "    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),\n               'slots',\n", 1)),
+        ("its fallback the per-element kernel",
+         sub(ME_GROUP, "               'mixed), so it stays per element through the fallback',\n               'slots'),\n",
+             "               'mixed), so it stays per element through the fallback',\n               'element'),\n", 1)),
+        ("localFluxAll at o6 in F64 in the slot form",
+         sub(ME_GROUP, "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'element',\n",
+             "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'slots',\n", 1)),
+        ("neighboringFlux at o8 in F64 in the slot form",
+         sub(ME_GROUP, "    FormChoice((False, 1, 1, 120, False), (Datatype.F64,), None, 'element',\n",
+             "    FormChoice((False, 1, 1, 120, False), (Datatype.F64,), None, 'slots',\n", 1)),
+        ("the F64 rows on GH200 and GB200 alone",
+         sub(ME_GROUP, "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'element',\n",
+             "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), TILE_ARCHS, 'element',\n", 1)),
+        ("localFluxAll at o4 per element",
+         sub(ME_GROUP, "    FormChoice((False, 4, 4, 20, False), (Datatype.F32,), TILE_ARCHS, 'slots',\n",
+             "    FormChoice((False, 4, 4, 20, False), (Datatype.F32,), TILE_ARCHS, 'element',\n", 1)),
     ]),
 }
 

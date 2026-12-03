@@ -25,7 +25,7 @@ import seissol_suite as fx
 PATTERNS = fx.STORE / 'hiorder-kdivm.npz'
 FLUX_PATTERNS = fx.STORE / 'premultiplied-flux.npz'
 ORDERS = (10, 12)
-FLUX_ORDERS = (6, 8, 10, 12)
+FLUX_ORDERS = (4, 6, 8, 10, 12)
 SYSTEM = 'elastic-linearck'
 
 
@@ -125,7 +125,7 @@ def volume_description(order: int, precision: str = 's') -> dict:
 
 
 def flux_description(kernel: str, order: int, precision: str = 's') -> dict:
-    """The premultiplied flux kernel `kernel` (`FLUXES`) at `order` (6 to
+    """The premultiplied flux kernel `kernel` (`FLUXES`) at `order` (4 to
     12): gpu_localFluxAllPre, Q += sum_{i<4} plusFluxMatrices(i) (I
     AplusTAll(i)), and gpu_neighboringFluxPre[0], Q += minusFluxMatrices(0)
     (I AminusT).  The volume's description at the order made a sum of such

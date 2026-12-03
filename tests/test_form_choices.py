@@ -97,7 +97,7 @@ MEASURED = ([(k, o) for k in ('gpu_volume', 'gpu_volume/sparse',
             + [('gpu_volume', o) for o in hf.ORDERS]
             # with the stars sparse, the rows their dense twins measured
             + [('gpu_volume/sparse', o) for o in hf.ORDERS]
-            + [(k, o) for k in hf.FLUXES for o in (6, 8, 10, 12)])
+            + [(k, o) for k in hf.FLUXES for o in (4, 6, 8, 10, 12)])
 
 
 def test_every_row_names_a_seissol_kernel_and_its_jobs():
@@ -142,9 +142,18 @@ AUTO_FORMS = [
     ('gpu_localFluxAllPre', 8, 's', 'sm_100a', 'tile'),
     ('gpu_neighboringFluxPre[0]', 6, 's', 'sm_100a', 'element'),
     ('gpu_neighboringFluxPre[0]', 8, 's', 'sm_90a', 'element'),
-    ('gpu_neighboringFluxPre[0]', 8, 's', 'sm_100a', 'slots'),
+    ('gpu_neighboringFluxPre[0]', 8, 's', 'sm_100a', 'tile'),
     ('gpu_neighboringFluxPre[0]', 10, 's', 'sm_90a', 'element'),
-    ('gpu_neighboringFluxPre[0]', 10, 's', 'sm_100a', 'tile')]
+    ('gpu_neighboringFluxPre[0]', 10, 's', 'sm_100a', 'tile'),
+    # SeisSol's own kernels (the seissol63 set): the fluxes in F64 per
+    # element on every NVIDIA target, where the slot form lost; the rows of
+    # the slot form's wins, `auto`'s rule's form.
+    ('gpu_localFluxAllPre', 6, 'd', 'sm_90a', 'element'),
+    ('gpu_localFluxAllPre', 6, 'd', 'sm_80', 'element'),
+    ('gpu_neighboringFluxPre[0]', 8, 'd', 'sm_100a', 'element'),
+    ('gpu_localFluxAllPre', 4, 's', 'sm_100a', 'slots'),
+    ('gpu_neighboringFluxPre[0]', 4, 'd', 'sm_90a', 'slots'),
+    ('gpu_derivative/sparse', 8, 'd', 'sm_100a', 'slots')]
 
 
 @pytest.mark.parametrize('kernel,order,precision,arch,form', AUTO_FORMS,
@@ -178,6 +187,7 @@ FALLBACKS = [('gpu_volume', 8, 'sm_100a', 'slots'),
              ('gpu_volume/sparse', 8, 'sm_90a', 'slots'),
              ('gpu_volume', 10, 'sm_100a', 'element'),
              ('gpu_localFluxAllPre', 6, 'sm_90a', 'element'),
+             ('gpu_neighboringFluxPre[0]', 8, 'sm_100a', 'slots'),
              ('gpu_neighboringFluxPre[0]', 10, 'sm_100a', 'element')]
 
 

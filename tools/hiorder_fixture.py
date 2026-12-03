@@ -6,7 +6,7 @@ volume operators kDivM(0..2) at orders 10 and 12, packed as bits into
 tests/fixtures/seissol/hiorder-kdivm.npz, which tests/hiorder_fixture.py
 builds the volume's descriptions from -- and with `--fluxes` those of the
 premultiplied flux operators SeisSol's GPU builds run (PREMULTIPLY_FLUX) at
-orders 6 to 12, plusFluxMatrices(i) = rDivM(i) fMrT(i) and
+orders 4 to 12, plusFluxMatrices(i) = rDivM(i) fMrT(i) and
 minusFluxMatrices(0) = rDivM(0) fP(0) rT(0), into
 tests/fixtures/seissol/premultiplied-flux.npz (`hiorder_fixture.
 flux_description`).
@@ -29,7 +29,7 @@ import numpy as np
 
 ORDERS = (10, 12)
 OPERATORS = ('kDivM(0)', 'kDivM(1)', 'kDivM(2)')
-FLUX_ORDERS = (6, 8, 10, 12)
+FLUX_ORDERS = (4, 6, 8, 10, 12)
 
 
 def flux_operators(found) -> dict:
