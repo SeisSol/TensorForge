@@ -292,11 +292,11 @@ GROUPS = {
              "else finding")),
         ('a body finished again to be measured',
          sub(ABSTR,
-             '  used = pir.pressure(body, in_bytes=True, explicit_simd=simd)\n'
-             '  if used <= FIT_FRACTION * budget:',
-             '  used = pir.pressure(finish(builder, body), in_bytes=True,\n'
-             '                      explicit_simd=simd)\n'
-             '  if used <= FIT_FRACTION * budget:')),
+             '    used = pir.pressure(body, in_bytes=True, explicit_simd=simd)\n'
+             '    if used <= FIT_FRACTION * budget:',
+             '    used = pir.pressure(finish(builder, body), in_bytes=True,\n'
+             '                        explicit_simd=simd)\n'
+             '    if used <= FIT_FRACTION * budget:')),
     ]),
 
     'dryrun': ('tests/test_tools.py::test_every_mutation_still_applies', [
@@ -839,7 +839,8 @@ GROUPS = {
     # their share of what the block copies, and an integer quotient is one.
     'oracleblock': ('tests/test_oracle_block.py', [
         ('every multiplication run as the first',
-         sub(ORACLE, '                            mult=mult)', '                            mult=0)', 1)),
+         sub(ORACLE, '                                    mult=mult, block=cta, grid=grid)',
+             '                                    mult=0, block=cta, grid=grid)', 1)),
         ('an integer quotient left a fraction',
          sub(ORACLE, '        q = abs(a) // abs(b)\n        return q if (a >= 0) == (b >= 0) else -q\n',
              '        return a / b\n', 1)),
@@ -934,7 +935,7 @@ GROUPS = {
     'sectionbody': ('tests/test_section_body.py', [
         ('the traversal indices left unpublished',
          sub(Path('src/tensorforge/generators/generator.py'),
-             '      bound.update(self._traversal_indices(body, index))',
+             '      bound.update(self._traversal_indices(body, index, loop))',
              '      pass')),
     ]),
 
@@ -1166,8 +1167,8 @@ GROUPS = {
          sub(ALLOC, '                uses |= self.everything\n',
              '                pass\n', 1)),
         ('the stages of a rotating buffer not reserved',
-         sub(ALLOC, '        b.size = max(b.size, v.type.volume * stages)',
-             '        b.size = max(b.size, v.type.volume)', 1)),
+         sub(ALLOC, '        b.size = max(b.size, _units(v.type, unit) * stages)',
+             '        b.size = max(b.size, _units(v.type, unit))', 1)),
         ('alignment ignored',
          sub(ALLOC, '            at = max(at, _aligned(hi, b.align))',
              '            at = max(at, hi)', 1)),
@@ -1378,9 +1379,11 @@ GROUPS = {
          sub(BUILD, "        if self._in_transfer:\n"
                     "            raise IRError('a transfer opened inside a transfer')\n",
              '', 1)),
+        # The tag is one of the attributes cse leaves out of a key
+        # (`_NO_KEY`); it alone is taken back in.
         ('the tag part of what cse compares',
-         sub(PASSES, "    attrs = tuple(a for a in s.attrs if a[0] != 'transfer')\n",
-             '    attrs = s.attrs\n', 1)),
+         sub(PASSES, "_NO_KEY = frozenset(('transfer', 'unstored') + engines.DERIVED)\n",
+             "_NO_KEY = frozenset(('unstored',) + engines.DERIVED)\n", 1)),
         ('a scope a transfer opened kept by flatten',
          sub(PASSES, "                and all(k == 'transfer' for k, _ in s.attrs)\n",
              '                and not s.attrs\n', 1)),
@@ -1412,13 +1415,16 @@ GROUPS = {
                 'tests/test_full_lane_tails.py::test_a_lead_origin_shift_keeps_the_tail_narrow '
                 'tests/test_wrap_loads.py::test_the_next_elements_pointer_is_followed_where_its_flag_holds', [
         ('the tail of a transfer into registers in a branch',
-         sub(LOAD, '                             full_lane=self._full_lane_tail(i))]',
+         sub(LOAD, '                             full_lane=(self._full_lane_tail(i)\n'
+                   '                                        if i == lead_pos else False))]',
              '                             full_lane=False)]', 1)),
         ('the loader reading its tail on every lane whatever the option',
          sub(LOAD, "    if not getattr(opts, 'full_lane_tails', False) or self._lead_width != 1:\n",
              '    if self._lead_width != 1:\n', 1)),
+        # The whole box keeps its own answer (`_branch_tail`); every window
+        # of it, an image of its own or not, is read on every lane.
         ('a window of the box read on every lane',
-         sub(LOAD, '    return window == (0, box.upper()[i]) and box.lower()[i] == 0\n',
+         sub(LOAD, '    return self._fresh_window(i, window)\n',
              '    return True\n', 1)),
         ('the flag in a block around a transfer into registers',
          sub(WRAP, '            predicated = (None if self.l.explicit_simd\n'
@@ -1536,7 +1542,7 @@ GROUPS = {
                     '        self._prologue += list(b.finish())',
              '        self._prologue += list(b.finish())', 1)),
         ('the barrier sharing bytes with what the body holds after',
-         sub(ALLOC, "        if b.arena == MULT and any(w.attr('lifetime') == 'body'",
+         sub(ALLOC, "        if b.arena in tracked and any(w.attr('lifetime') == 'body'",
              "        if False and any(w.attr('lifetime') == 'body'", 1)),
         ('a bulk copy in a group',
          sub(Path('src/tensorforge/backend/pir/asyncmem.py'),
@@ -1614,7 +1620,7 @@ GROUPS = {
              'return datatype in CUDA_CACHE_HINT_TYPES', 1)),
         ('a HIP rendezvous across waves',
          sub(TARGET, '                return wave % num_threads == 0\n'
-                     '            return False\n',
+                     '            return bool(self.hw.named_barriers) and num_threads % wave == 0\n',
              '                return wave % num_threads == 0\n'
                      '            return True\n', 1)),
         ('the sub-group stated where the device picks it',
@@ -1840,8 +1846,8 @@ GROUPS = {
          sub(WRAP, "        if counted(s) and (kind == 'run' or transfers(s.regions[0].body)):",
              "        if counted(s):", 1)),
         ('the loop itself taken for what stands around it',
-         sub(WRAP, '        around = tuple(x for x in body if x is not s)\n        regions = []',
-             '        around = tuple(body)\n        regions = []', 1)),
+         sub(WRAP, '            around = tuple(x for x in body if x is not held)\n',
+             '            around = tuple(body)\n', 1)),
     ]),
 
     # A loop over groups of rows, one group ahead: from the group's index
@@ -2229,8 +2235,8 @@ GROUPS = {
          sub(GEN, "    stacks = stacking.count(head, self._stack)\n",
              "    stacks = stacking.count(head, 1)\n", 1)),
         ('the first stack clamped by the element count',
-         sub(GEN, "    count = body.extern_value(stacking.count(index, self._stack), SIZE,",
-             "    count = body.extern_value(stacking.count(index, 1), SIZE,", 1)),
+         sub(GEN, "        stacking.count(self._count_index(index), self._stack), SIZE,",
+             "        stacking.count(self._count_index(index), 1), SIZE,", 1)),
         ('an operand the batch shares read by a pointwise stack as if stacked',
          sub(STACKING, "        target.append(list(range(rank)))\n        broadcast = True",
              "        target.append(list(range(rank + 1)))\n        broadcast = True", 1)),
@@ -2786,10 +2792,12 @@ GROUPS = {
         ('a presplit order asks for one part',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
              '        return SplitOrder(order, parts=2)', '        return SplitOrder(order, parts=1)', 1)),
+        # The decline holds a wider multiplication with its own A as well;
+        # only the narrow one is let through.
         ('a narrow multiplication with its own A offered the matrix path again',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
-             '    if shape.threads < WAVE and not shape.a_uniform:\n        return frozenset()\n',
-             '', 1)),
+             '    if shape.threads != WAVE and not shape.a_uniform:\n',
+             '    if shape.threads > WAVE and not shape.a_uniform:\n', 1)),
         ('the depth floor read from the module whatever the build asks',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
              '                         shape.depth, min_depth(ctx))',
@@ -2848,7 +2856,7 @@ GROUPS = {
              "                                               accesses=())", 1)),
         ('the wave width no longer checked',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
-             '    return (threads <= WAVE and WAVE % threads == 0\n'
+             '    return ((narrow or wide)\n'
              '            and dtype in (Datatype.F32, Datatype.F64)',
              '    return (dtype in (Datatype.F32, Datatype.F64)', 1)),
         ('the operand type no longer checked',
@@ -2943,9 +2951,11 @@ GROUPS = {
         ('a clearing store after a store not met',
          sub(BARRIERS, "        if s.attr('mark') == 'clears':",
              "        if False:", 1)),
+        # A write is handed off as a one-lane store or as a level's rows;
+        # only the first is dropped.
         ('a one-lane store not handed off',
-         sub(BARRIERS, '            out.writes[key] = (key in self.handoff, root)',
-             '            out.writes[key] = (False, root)', 1)),
+         sub(BARRIERS, '            out.writes[key] = (key in self.handoff or ext is _LEVEL, root)',
+             '            out.writes[key] = (ext is _LEVEL, root)', 1)),
         ('a one-lane store into global memory not recognized',
          sub(Path('src/tensorforge/generators/generator.py'),
              '  return tuple(roots.get(id(sym), sym) for sym in out)',
@@ -3357,10 +3367,7 @@ GROUPS = {
     'memsem': ('tests/test_memory_semantics.py tests/test_memory_ordering.py '
                'tests/test_canonical_lanes.py::test_the_shape_computes_what_numpy_does', [
         ('a product\'s result stored nowhere',
-         sub(MLB, '      elif dest_symbol.stype == SymbolType.Global:\n'
-                  '        self._instructions.append(StoreRegToGlb(',
-             '      elif dest_symbol.stype == SymbolType.Global:\n'
-             '        (StoreRegToGlb(', 1)),
+         sub(MLB, '        self._instructions.append(store)\n', '', 1)),
         ('a product\'s temporary stored nowhere',
          sub(MLB, '\n      self._instructions.append(self._store_whole(dest_symbol))\n',
              '\n      pass\n', 1)),
@@ -3385,14 +3392,15 @@ GROUPS = {
          sub(MLB, "      if (any(isinstance(x, GlbToRegLoader) for x in staged)\n",
              "      if (False and any(isinstance(x, GlbToRegLoader) for x in staged)\n", 1)),
         ('the bias staged and never loaded',
-         sub(MLB, "    self._instructions.extend(getattr(self, '_bias_loads', ()))\n"
+         sub(MLB, "    self._instructions.extend(bias)\n"
                   "    self._bias_loads = []\n", "", 1)),
         ('no forward of memory ahead of the cover without atomics',
          sub(ABSTR, '      early = pir.Forward(builder.scratch, report=carries,\n'
-                    '                          registers=False, fetches=True, **carry)\n',
+                    '                          registers=False, fetches=True,\n'
+                    '                          sub_group=sub_group, **carry)\n',
              '      early = pir.Forward(builder.scratch, report=carries,\n'
              '                          registers=False, fetches=True,\n'
-             '                          **carry) if added else None\n', 1)),
+             '                          sub_group=sub_group, **carry) if added else None\n', 1)),
         ('an accumulation says its destination holds nothing ahead of it',
          sub(GEN, '                  and id(sym) not in read\n', '', 1)),
     ]),
@@ -3409,11 +3417,11 @@ GROUPS = {
          sub(DEMAND, '            wanted = self.lanes(u.target[0], env, depth + 1)\n',
              '            wanted = 0\n', 1)),
         ('a call it does not know taken to read no lane',
-         sub(DEMAND, '        if known is None:\n            return full\n',
+         sub(DEMAND, '        if known is None:\n            return self.flow.full\n',
              '        if known is None:\n            return 0\n', 1)),
         ('a text it does not know taken to read no lane',
-         sub(DEMAND, '                if m is None:\n                    return full\n',
-             '                if m is None:\n                    continue\n', 1)),
+         sub(DEMAND, '                    if known is None:\n                        return full\n',
+             '                    if known is None:\n                        continue\n', 1)),
         ('a value stored to memory taken for one stored to registers',
          sub(DEMAND, '                or u.accesses[0].space is not MemSpace.REGISTER\n'
                      '                or len(u.args) < 2', '                or len(u.args) < 2', 1)),
@@ -3446,8 +3454,8 @@ GROUPS = {
     # nothing reads dropped, and the masks taken to hold for it.
     'forward': ('tests/test_forward.py', [
         ('an operand every product loads, loaded again behind the wrap',
-         sub(ABSTR, '                          registers=False, fetches=True, **carry)\n',
-             '                          registers=False, fetches=False, **carry)\n', 1)),
+         sub(ABSTR, '                          registers=False, fetches=True,\n',
+             '                          registers=False, fetches=False,\n', 1)),
         ('a select over the lanes told apart under the explicit vector alone',
          sub(FLOW, "        if (d is not None and d.op == 'select'\n",
              "        if (self.simd and d is not None and d.op == 'select'\n", 1)),
@@ -7061,8 +7069,8 @@ GROUPS = {
     # such a GPU none is caught.
     'bfsplit': ('tests/test_tcgen05.py -k split', [
         ("cvt's sources in the order the halves are",
-         sub(CUDA_H, '  asm("cvt.rn.bf16x2.f32 %0, %1, %2;\\n" : "=r"(word) : "f"(second),\n      "f"(first));\n',
-             '  asm("cvt.rn.bf16x2.f32 %0, %1, %2;\\n" : "=r"(word) : "f"(first),\n      "f"(second));\n', 1)),
+         sub(CUDA_H, '  asm("cvt.rn.bf16x2.f32 %0, %1, %2;\\n" : "=r"(word) : "f"(second), "f"(first));\n',
+             '  asm("cvt.rn.bf16x2.f32 %0, %1, %2;\\n" : "=r"(word) : "f"(first), "f"(second));\n', 1)),
         ("the integer rounding's halves swapped",
          sub(CUDA_H, '  return half(first) | (half(second) << 16);\n', '  return half(second) | (half(first) << 16);\n', 1)),
         ("the integer rounding's ties away",
