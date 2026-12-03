@@ -8737,9 +8737,9 @@ GROUPS = {
              "    FormChoice((False, 3, 3, 120, False), (Datatype.F32,), TILE_ARCHS,\n"
                        "               'slots',\n", 1)),
         ("the premultiplied localFluxAll's o6 fallback the slot form",
-         sub(ME_GROUP, "               'form 1.54x and 1.29x (Vista 1173095, Horizon 108215)',\n"
+         sub(ME_GROUP, "               'form 1.29x and 1.54x (Horizon 108215, Vista 1173095)',\n"
                        "               'element'),\n",
-             "               'form 1.54x and 1.29x (Vista 1173095, Horizon 108215)',\n"
+             "               'form 1.29x and 1.54x (Horizon 108215, Vista 1173095)',\n"
              "               'slots'),\n", 1)),
         ("the tile's rows on sm_120 too",
          sub(ME_GROUP, "TILE_ARCHS = ('sm_90', 'sm_100')\n", "TILE_ARCHS = ('sm_90', 'sm_100', 'sm_120')\n", 1)),
@@ -8984,6 +8984,28 @@ GROUPS = {
         ("the elements a trip counted for one warpgroup",
          sub(ME_GROUP, "            most = max(1, per) * int(getattr(context.get_user_options(),\n",
              "            most = max(1, per) or int(getattr(context.get_user_options(),\n", 1)),
+    ]),
+    # FORM_CHOICES from SeisSol's own kernels (the seissol63 set): neighboringFlux at o8 on GB200 on the tile, the
+    # fluxes in F64 per element where the slot form lost, the slot form's wins recorded.
+    'formseissol63': ('tests/test_form_choices.py -n 4', [
+        ("neighboringFlux at o8 on GB200 in the slot form again",
+         sub(ME_GROUP, "    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),\n               'tile',\n",
+             "    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),\n               'slots',\n", 1)),
+        ("its fallback the per-element kernel",
+         sub(ME_GROUP, "               'mixed), so it stays per element through the fallback',\n               'slots'),\n",
+             "               'mixed), so it stays per element through the fallback',\n               'element'),\n", 1)),
+        ("localFluxAll at o6 in F64 in the slot form",
+         sub(ME_GROUP, "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'element',\n",
+             "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'slots',\n", 1)),
+        ("neighboringFlux at o8 in F64 in the slot form",
+         sub(ME_GROUP, "    FormChoice((False, 1, 1, 120, False), (Datatype.F64,), None, 'element',\n",
+             "    FormChoice((False, 1, 1, 120, False), (Datatype.F64,), None, 'slots',\n", 1)),
+        ("the F64 rows on GH200 and GB200 alone",
+         sub(ME_GROUP, "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'element',\n",
+             "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), TILE_ARCHS, 'element',\n", 1)),
+        ("localFluxAll at o4 per element",
+         sub(ME_GROUP, "    FormChoice((False, 4, 4, 20, False), (Datatype.F32,), TILE_ARCHS, 'slots',\n",
+             "    FormChoice((False, 4, 4, 20, False), (Datatype.F32,), TILE_ARCHS, 'element',\n", 1)),
     ]),
 }
 

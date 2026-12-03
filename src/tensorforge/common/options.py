@@ -3084,7 +3084,7 @@ declare('multi_element',
             'for the kind of section, at its order, element type and '
             'architecture -- the high-order tile, measured on GH200 and '
             'GB200 at F32: the volume from o8, SeisSol\'s premultiplied '
-            'localFluxAll from o6 and neighboringFlux on GB200 from o10; '
+            'localFluxAll from o6 and neighboringFlux on GB200 from o8; '
             'the per-element kernel where the slot form lost; the tile not '
             'under `accuracy` `ffma`, its 3xTF32 below FFMA\'s class, but the '
             'row\'s fallback -- and the slot '
