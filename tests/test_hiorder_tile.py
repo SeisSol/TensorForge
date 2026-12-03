@@ -798,9 +798,9 @@ def test_the_groups_option_defaults_to_what_each_engine_measured():
         'unrolled', 'unrolled', 'loop', 'unrolled']
     assert [_group(o, 'sm_90a', matrix_input_chunks=32).section.tile.groups
             for o in (10, 12)] == ['loop', 'loop']
-    # As the options leave them, I whole: one warpgroup, written out.
+    # As the options leave them, I in chunks: two warpgroups, the loop.
     assert [_group(o, 'sm_90a').section.tile.groups for o in (10, 12)] == [
-        'unrolled', 'unrolled']
+        'loop', 'loop']
     assert _group(10, 'sm_90a', matrix_consumers=1).section.tile.groups == (
         'unrolled')
 
@@ -1138,19 +1138,30 @@ def test_the_tile_on_tcgen05_at_high_orders(order, chunks, elements, slots):
     assert tile.bands == 2 and tile.output == 'red'
 
 
-def test_wgmma_takes_i_whole_where_the_tile_fits_it(monkeypatch):
-    """`auto` on wgmma: I whole wherever the tile fits it (`tile_plan`), as
-    a GH200 measured it faster at every order -- o4 to o8 fourteen elements
-    on two warpgroups, o10 and o12 seven on one; where whole fits no group
-    of the tile, I in chunks: o12 with 175000 B of the block's shared
-    memory, one warpgroup's whole taking 175668 B at the least (B's ring of
-    two slots), in chunks two warpgroups 166200, the chunks an odd number of
-    16 bytes apart.  (tcgen05's rule is its own:
+def test_wgmma_takes_i_whole_where_it_keeps_the_elements(monkeypatch):
+    """`auto` on wgmma: I whole where it keeps as many elements a trip as I
+    in chunks (`tile_plan`) -- o4 to o8, fourteen on two warpgroups either
+    way, as a GH200 measured whole faster at o8 (J7: 10.72 ns an element
+    against the chunks' 11.92 at the odd stride, 11.78 packed) -- and in
+    chunks where whole keeps fewer:
+    o10 and o12, whole's seven on one warpgroup against the chunks'
+    fourteen on two, an odd number of 16 bytes apart (J7: the chunks 0.86
+    and 0.80 of whole's time at the odd stride, 0.87 and 0.82 packed).  One
+    warpgroup asked for, whole keeps the chunks' seven and is taken; where
+    whole fits no group of the tile, I in chunks: o12 with 175000 B of the
+    block's shared memory, one warpgroup's whole taking 175668 B at the
+    least (B's ring of two slots), in chunks two warpgroups 166200.
+    (tcgen05's rule is its own:
     `test_tcgen05_takes_i_whole_where_its_last_chunk_is_short`.)"""
     plans = {o: _group(o, 'sm_90a').section.tile for o in (4, 6, 8, 10, 12)}
     assert {o: (t.chunk, t.tiles) for o, t in plans.items()} == {
-        4: (0, 2), 6: (0, 2), 8: (0, 2), 10: (0, 1), 12: (0, 1)}
-    assert _group(12, 'sm_90a').shared_bytes == 211012
+        4: (0, 2), 6: (0, 2), 8: (0, 2), 10: (32, 2), 12: (32, 2)}
+    assert _group(12, 'sm_90a').shared_bytes == 228792
+    assert _group(12, 'sm_90a',
+                  matrix_input_chunks='whole').shared_bytes == 211012
+    for order in (10, 12):
+        one = _group(order, 'sm_90a', matrix_consumers=1).section.tile
+        assert (one.chunk, one.tiles) == (0, 1)
     hw = me._context('sm_90a', 's').target.hw
     monkeypatch.setattr(eg, 'SHARED_RESERVE',
                         hw.max_local_mem_size_per_block - 175000)
@@ -1190,12 +1201,12 @@ def test_tcgen05_takes_i_whole_where_its_last_chunk_is_short(monkeypatch):
 
 @pytest.mark.parametrize('order,chunks,tiles,slots', [
     (10, 32, 2, 3), (12, 32, 2, 3), (10, 'whole', 1, 3),
-    (12, 'whole', 1, 3), (10, 'auto', 1, 3), (12, 'auto', 1, 3)])
+    (12, 'whole', 1, 3), (10, 'auto', 2, 3), (12, 'auto', 2, 3)])
 def test_wgmma_at_high_orders(order, chunks, tiles, slots):
     """o10 and o12 on wgmma: with I in chunks two consumer warpgroups,
-    fourteen elements, B's ring at three slots; with I whole one of seven
-    -- two warpgroups' I whole does not fit -- which `auto` takes there, as
-    the tile fits it (`tile_plan`)."""
+    fourteen elements, B's ring at three slots, which `auto` takes there;
+    with I whole one of seven -- two warpgroups' I whole does not fit, and
+    whole keeping fewer elements, `auto` takes the chunks (`tile_plan`)."""
     group = _group(order, 'sm_90a', matrix_input_chunks=chunks)
     assert group.section.tile.tiles == tiles
     assert group.elements == 7 * tiles

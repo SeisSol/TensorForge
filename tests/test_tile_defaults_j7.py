@@ -6,16 +6,17 @@ chunks copied by every lane (`Options.matrix_input_issue` `auto`,
 `element_group.tile_input_issue`), an odd number of 16 bytes apart
 (`Options.matrix_input_stride` `auto`, `tile_input_stride`), and D added by
 a column's bulk reductions at every order (`Options.matrix_output` `auto`,
-`tile_output`) -- wgmma's tile as it was.
+`tile_output`) -- wgmma's issue and output as they were.
 
 What is checked here: the options' defaults; what each engine takes at o6
 to o12 as the options leave it -- tcgen05 the elected lane where I is whole
 (o6), every lane where I streams in chunks, the odd stride wherever it does,
 bulk where it keeps the elements and a reduction a cell where it does not
-(o12); wgmma each element's lane, I whole and packed, a reduction a cell --
-and the stride's `auto` on wgmma's chunks where asked; the rules
-themselves; the kernel's word -- no note for `auto` declined where I is
-whole, the notes of an `odd` asked there as before; and o8's kernel text.
+(o12); wgmma each element's lane, I whole and packed at o6 and o8, in
+chunks at the odd stride from o10 on (`auto`'s there), a reduction a cell;
+the rules themselves; the kernel's word -- no note for `auto` declined
+where I is whole, the notes of an `odd` asked there as before; and o8's
+kernel text.
 """
 
 from __future__ import annotations
@@ -57,12 +58,12 @@ def test_tcgen05_s_tile_as_auto_leaves_it(order, taken):
     (6, ('lane', 'packed', 'red')), (8, ('lane', 'packed', 'red')),
     (10, ('lane', 'odd', 'red')), (12, ('lane', 'odd', 'red'))])
 def test_wgmma_s_tile_with_its_chunks(order, taken):
-    """wgmma: each element's lane's copies and a reduction a cell as
-    before; the stride `auto` odd where its chunks are asked (from o10 on
-    in chunks of 32), packed where I is whole (its `auto`'s at o6 and o8:
-    J7's I-cache account)."""
-    options = {'matrix_input_chunks': 32} if order >= 10 else {}
-    tile = hot._group(order, 'sm_90a', **options).section.tile
+    """wgmma as the options leave it: each element's lane's copies and a
+    reduction a cell as before; the stride `auto` odd where I streams in
+    chunks -- from o10 on, as `auto` takes them there (`tile_plan`: whole's
+    seven elements against the chunks' fourteen) -- packed where I is
+    whole, at o6 and o8 (J7's I-cache account)."""
+    tile = hot._group(order, 'sm_90a').section.tile
     assert (tile.inputs, tile.stride, tile.output) == taken
 
 

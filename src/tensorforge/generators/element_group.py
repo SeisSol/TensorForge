@@ -2122,8 +2122,8 @@ TILE_PRODUCER_WARPS = 2
 
 #: The rows of K a chunk of I takes where the options leave it to the tile
 #: (`Options.matrix_input_chunks` `auto`): four blocks of K, as the
-#: hand-written kernels stream it -- on tcgen05, and on wgmma where the
-#: tile does not fit I whole (`tile_plan`).
+#: hand-written kernels stream it -- on tcgen05, and on wgmma where I whole
+#: keeps fewer elements a trip (`tile_plan`).
 TILE_CHUNK = 32
 
 #: The slots of the ring I's chunks stream through (`TileRows.cslots`): two,
@@ -2167,8 +2167,8 @@ def input_chunk(section: GroupSection, context) -> int:
     than that -- 0, I whole, where the options say so, where a bulk copy
     cannot take a column of it (`_bulk_source`), or where its rows do not
     start where the products' contraction does, which the blocks of K count
-    from.  On wgmma `auto` takes them only where the tile does not fit I
-    whole (`tile_plan`)."""
+    from.  On wgmma `auto` takes them only where I whole keeps fewer
+    elements a trip (`tile_plan`)."""
     from tensorforge.common.options import (INPUT_CHUNKS_WHOLE,
                                             parse_matrix_input_chunks)
     asked = parse_matrix_input_chunks(getattr(
@@ -2940,13 +2940,34 @@ def tile_plan(section: GroupSection, context, budget: int) -> Tuple[
     cslots = TILE_CHUNK_SLOTS if chunk else 0
     if engine == 'wgmma':
         if chunk and chunks_asked(context) == 0:
-            # `auto` on wgmma: I whole wherever the tile fits it, which a
-            # GH200 measured faster at every order (`Options.
-            # matrix_input_chunks`); in chunks where it does not.
+            # `auto` on wgmma: I whole where it keeps as many elements a trip
+            # as I in chunks -- every consumer warpgroup the options give,
+            # or no fewer than the chunks' -- which a GH200 measured faster
+            # there, o8 10.72 ns an element against the chunks' 11.92 at
+            # their odd stride, 11.78 packed and 10.97 packed in the group
+            # loop (J7, J7c: Vista 1187910, 1188323); in chunks where whole
+            # keeps fewer.  At o10 and o12 whole fits seven elements on one
+            # warpgroup, the chunks fourteen on two: a second warpgroup
+            # issuing while the first waits on its products (the volume's
+            # IPC 0.63 against 1.07 at o10) and B's bytes an element halved,
+            # against spills at 168 registers -- the chunks at their odd
+            # stride (`tile_input_stride`) 0.78 to 0.87 of whole's time
+            # written out, the volume's and localFluxAll's (J7, J7g), packed
+            # 0.78 to 0.88, and packed 0.90 to 0.98 of whole's time in the
+            # group loop (J7c; `Options.matrix_input_chunks`).
             whole = _wgmma_tile_search(section, context, budget, step, width,
                                        per, (0, 0))
-            if whole[0] is not None:
+            most = max(1, per) * int(getattr(context.get_user_options(),
+                                             'matrix_consumers', 2))
+            if whole[0] is not None and whole[0].elements >= most:
                 return whole
+            chosen = _wgmma_tile_search(section, context, budget, step,
+                                        width, per, (chunk, cslots))
+            if whole[0] is not None and (
+                    chosen[0] is None
+                    or whole[0].elements >= chosen[0].elements):
+                return whole
+            return chosen
         return _wgmma_tile_search(section, context, budget, step, width, per,
                                   (chunk, cslots))
     if per < MIN_ELEMENTS:

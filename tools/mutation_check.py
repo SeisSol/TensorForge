@@ -7827,7 +7827,7 @@ GROUPS = {
     # (`Options.matrix_input_chunks` `auto`, `element_group.tile_plan`); the
     # tests of the plan's I alone.
     'hiwhole': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
-        'test_wgmma_takes_i_whole_where_the_tile_fits_it',
+        'test_wgmma_takes_i_whole_where_it_keeps_the_elements',
         'test_wgmma_at_high_orders',
         'test_on_wgmma_two_consumer_warpgroups_of_seven_elements',
         'test_one_consumer_warpgroup_where_the_options_say_so',
@@ -7839,8 +7839,9 @@ GROUPS = {
         ("wgmma's auto in chunks",
          sub(ME_GROUP, '        if chunk and chunks_asked(context) == 0:\n', '        if False:\n', 1)),
         ("wgmma's auto whole where whole fits no group",
-         sub(ME_GROUP, '            if whole[0] is not None:\n                return whole\n',
-             '            return whole\n', 1)),
+         sub(ME_GROUP, '            if whole[0] is not None and (\n                    chosen[0] is None\n'
+             '                    or whole[0].elements >= chosen[0].elements):\n                return whole\n',
+             '            if True:\n                return whole\n', 1)),
         ("wgmma's chunks asked taken whole first",
          sub(ME_GROUP, '        if chunk and chunks_asked(context) == 0:\n',
              '        if chunk and chunks_asked(context) >= 0:\n', 1)),
@@ -8590,7 +8591,7 @@ GROUPS = {
     # in chunks (`element_group.tile_plan`, J4b).
     'hitcwhole': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
         'test_tcgen05_takes_i_whole_where_its_last_chunk_is_short',
-        'test_wgmma_takes_i_whole_where_the_tile_fits_it',
+        'test_wgmma_takes_i_whole_where_it_keeps_the_elements',
         )) + ' -n 2', [
         ("tcgen05's auto in chunks",
          sub(ME_GROUP, '    if (chunk and chunks_asked(context) == 0 and chosen[0] is not None\n',
@@ -8970,6 +8971,19 @@ GROUPS = {
         ("the sparse volume's row at o12 the dense twin's",
          sub(ME_GROUP, "    FormChoice((False, 3, 3, 364, True), (Datatype.F32,), TILE_ARCHS, 'tile',\n",
              "    FormChoice((False, 3, 3, 364, False), (Datatype.F32,), TILE_ARCHS, 'tile',\n", 1)),
+    ]),
+    # wgmma's `auto` I whole only where it keeps the elements a trip (H9b).
+    'wgchunks': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
+        'test_wgmma_takes_i_whole_where_it_keeps_the_elements', 'test_wgmma_at_high_orders')) + ' -n 4', [
+        ("I whole wherever it fits, as before",
+         sub(ME_GROUP, "            if whole[0] is not None and whole[0].elements >= most:\n",
+             "            if whole[0] is not None:\n", 1)),
+        ("auto's chunks without their ring's slots",
+         sub(ME_GROUP, "                                        width, per, (chunk, cslots))\n",
+             "                                        width, per, (chunk, 0))\n", 1)),
+        ("the elements a trip counted for one warpgroup",
+         sub(ME_GROUP, "            most = max(1, per) * int(getattr(context.get_user_options(),\n",
+             "            most = max(1, per) or int(getattr(context.get_user_options(),\n", 1)),
     ]),
 }
 
