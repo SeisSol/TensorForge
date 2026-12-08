@@ -1518,10 +1518,12 @@ RELAYOUT_STRATEGIES: Dict[str, RelayoutStrategy] = {r.name: r for r in (
             "product's A, its K relabeled; written as copies the compiler "
             'folds, no instruction'),
     RelayoutStrategy(
-        'shfl', ('cuda',), 'value', 'tensorforge::gather<32>',
+        'shfl', ('cuda', 'hip'), 'value', 'tensorforge::gather<{width}>',
         pipe=_xlane_wide,
-        doc="NVIDIA's warp shuffle (`SHFL.IDX`, `cuda.h`'s gather): each "
-            'lane the register of the lane its second operand names'),
+        doc="A warp's shuffle over its `width` lanes -- NVIDIA's `SHFL.IDX` "
+            "(`cuda.h`'s gather), AMD's `ds_bpermute` (`hip.h`'s, over the "
+            'whole wave on CDNA, a word a value): each lane the register of '
+            'the lane its second operand names'),
 )}
 
 

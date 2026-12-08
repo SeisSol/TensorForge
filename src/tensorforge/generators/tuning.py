@@ -293,7 +293,12 @@ def space(descrs, context: Context) -> List[Knob]:
         knobs.append(Knob('matrix_columns',
                           lambda c: (0,) + widths(c) if widths(c) else ()))
     if _slot_form(descrs, context):
-        knobs.append(Knob('min_blocks_per_sm', lambda c: SLOT_MIN_BLOCKS))
+        # The register cap as the target's launch bounds name it: blocks an
+        # SM on CUDA, waves a SIMD on HIP.
+        if context.target.waves_per_eu_bound():
+            knobs.append(Knob('amd_waves_per_eu', lambda c: SLOT_WAVES_PER_EU))
+        else:
+            knobs.append(Knob('min_blocks_per_sm', lambda c: SLOT_MIN_BLOCKS))
         knobs.append(Knob('slot_output_read', lambda c: SLOT_OUTPUT_READS))
         knobs.append(Knob('one_round_grid', lambda c: (False, True)))
     return knobs
@@ -307,6 +312,13 @@ def space(descrs, context: Context) -> List[Knob]:
 #: capped at 168 (12 warps an SM against 8), where at o4 the cap does not
 #: bind and at o6 in F64 it would spill.
 SLOT_MIN_BLOCKS = (1, 2, 3)
+
+#: The slot form's register caps on HIP (`Options.amd_waves_per_eu`, the
+#: second argument of its `__launch_bounds__`): none -- its block of four
+#: waves takes the whole file at one wave a SIMD on CDNA, 512 VGPRs and
+#: AGPRs -- and two and three waves a SIMD, 256 and 168 of them.  What the
+#: CUDA caps are there; unmeasured.
+SLOT_WAVES_PER_EU = (0, 2, 3)
 
 #: Where the slot form's kernel is tried reading its output
 #: (`Options.slot_output_read`), and its grid (`Options.one_round_grid`).

@@ -71,10 +71,11 @@ only the operators' nonzeros are multiplied by -- literals of the code, or
 read from the operator's memory at addresses every lane shares
 (`lane_literals`).  Every step's lowering is `lane`.  Its *slot form*
 (`slots`, `SlotMapping`, `slots_plan`) lays a warp's lanes out by a lead
-over (element, quantity) instead: on CUDA a lane one column of its
-element, nine lanes an element, three elements a warp, each warp its own,
-and a mixing product's other columns brought by shuffles planned at
-generation (`plan_exchange`).
+over (element, quantity) instead: a lane one column of its element, nine
+lanes an element -- three elements a warp of 32 on CUDA, on RDNA and on
+gfx125x, seven a wave of 64 on CDNA -- each warp its own, and a mixing
+product's other columns brought by shuffles planned at generation
+(`plan_exchange`).
 
 The layout is written for CUDA on NVIDIA, HIP on AMD and DPC++ under SPMD
 on Intel (`TARGETS`), and the forms say "warp" for what the target has:
@@ -4938,9 +4939,21 @@ def _lanes_plan(section: GroupSection, context,
 # -- the slot form ----------------------------------------------------------- #
 
 #: The targets the slot form (`Options.multi_element_fma` `slots`) is written
-#: for: CUDA on NVIDIA, whose warp shuffle takes its source lane a lane
-#: (`SHFL.IDX`, the `shfl` relayout of `pir.engines`).
-SLOT_TARGETS = (('cuda', 'nvidia'),)
+#: for, whose shuffle takes its source lane a lane (the `shfl` relayout of
+#: `pir.engines`, `tensorforge::gather`): CUDA on NVIDIA (`SHFL.IDX`) and
+#: HIP on AMD (`ds_bpermute`, over the whole wave on CDNA's 64 lanes and in
+#: a wave of 32).  The lead wraps over the target's wave (`slot_width`).
+SLOT_TARGETS = (('cuda', 'nvidia'), ('hip', 'amd'))
+
+#: The most output rows the slot form takes by vendor, where
+#: `Options.slot_rows` leaves it to the rule (`slot_rows`): on AMD o6's 56,
+#: until a measurement says more.  Its code is a column's walk over every
+#: nonzero of the operators, each FMA a dword of literal: SeisSol's o6
+#: volume in F32 compiles to 24.3 kB for gfx90a, whose instruction cache is
+#: 32 kB a pair of CUs, where o8's operators have 4.7 times the nonzeros
+#: (8112 against 1708) -- past the cache of every AMD part, and unmeasured
+#: (`~/tf-probe/slotamd/design.md`).  Elsewhere none.
+SLOT_ROWS: Dict[str, int] = {'amd': 56}
 
 #: The warps of a block of the slot form, each a group of its own elements:
 #: the lanes prototype's four (`~/tf-probe/lanes/gen_lanes.py`), 128 threads
@@ -5008,6 +5021,22 @@ class SlotMapping:
         seen: Dict[int, int] = {}
         return all(seen.setdefault(lane, e) == e
                    for lane, _, e, _ in self.items)
+
+
+def slot_width(context) -> int:
+    """The lanes the slot form's lead wraps over on the context's target:
+    its warp or wave (`lane_elements`) -- 32 on CUDA, 64 on CDNA, 32 on RDNA
+    and gfx125x."""
+    return lane_elements(context)
+
+
+def slot_rows(context) -> Optional[int]:
+    """The most output rows the slot form takes on the context's target,
+    None for no bound (`Options.slot_rows`, `SLOT_ROWS`)."""
+    asked = context.get_user_options().slot_rows
+    if asked != 'auto':
+        return int(asked) or None
+    return SLOT_ROWS.get(getattr(context.target.hw, 'vendor', None))
 
 
 def split_mapping(lanes: int, quantities: int, width: int) -> SlotMapping:
@@ -5245,9 +5274,11 @@ def slots_plan(section: GroupSection,
     of the operands its products mix -- and a mixing product's other
     columns come by shuffles, planned here (`plan_exchange`) from the small
     operands' cells that may be nonzero (`slot_needs`).  One slot a lane on
-    CUDA's warp: as many lanes an element as the output has columns, `32 //
-    that` elements a warp (`split_mapping`) -- SeisSol's L9, 27 of 32 lanes
-    -- and `SLOT_WARPS` warps a block, each its own elements.
+    the target's warp (`slot_width`): as many lanes an element as the output
+    has columns, `width // that` elements a warp (`split_mapping`) --
+    SeisSol's L9, 27 of 32 lanes on CUDA, on RDNA and on gfx125x, 63 of 64
+    on CDNA -- and `SLOT_WARPS` warps a block, each its own elements.  An
+    output of more rows than the target's bound is refused (`slot_rows`).
 
     It takes what the lanes form takes: one output, or a chained section
     a phase at a time (`_chained_slots`); mixing products of the element's
@@ -5257,9 +5288,9 @@ def slots_plan(section: GroupSection,
     target = context.target
     vendor = getattr(target.hw, 'vendor', None)
     if (target.backend, vendor) not in SLOT_TARGETS:
-        return None, (f'the slot form is written for CUDA on NVIDIA, whose '
-                      f'shuffle takes a source lane a lane, not '
-                      f'{target.backend} on {vendor}')
+        return None, (f'the slot form is written for CUDA on NVIDIA and HIP '
+                      f'on AMD, whose shuffles take a source lane a lane, '
+                      f'not {target.backend} on {vendor}')
     if lane_values(context) == 'table':
         return None, ('the slot form reads no table of numbers a warp\'s '
                       'width at a time (`multi_element_values`)')
@@ -5306,9 +5337,16 @@ def _slots_plan(section: GroupSection,
     cones = Cones(section)
     first, last = cones.cols
     quantities = last - first
-    if quantities > WARP_LANES:
+    width = slot_width(context)
+    if quantities > width:
         return None, (f'an element\'s {quantities} columns are more than '
-                      f'the {WARP_LANES} lanes of a warp')
+                      f'the {width} lanes of a warp')
+    bound = slot_rows(context)
+    if bound is not None and cones.rows[1] > bound:
+        return None, (f'an output of {cones.rows[1]} rows, more than the '
+                      f'{bound} the slot form takes on '
+                      f'{getattr(context.target.hw, "vendor", None)} '
+                      f'(`slot_rows`): its code past the instruction cache')
     most = lane_literal_cap(context) if lane_literals(context) else None
     for step in section.steps:
         for p in step.products:
@@ -5334,7 +5372,7 @@ def _slots_plan(section: GroupSection,
                 return None, (f'{operator.alias}: more nonzeros than the '
                               f'{most} literals an operator may take '
                               f'(`inline_constants`)')
-    mapping = split_mapping(quantities, quantities, WARP_LANES)
+    mapping = split_mapping(quantities, quantities, width)
     exchange = plan_exchange(mapping, slot_needs(section, mapping, first))
     plan = Lanes(1, (cones.rows,), 0, 1, (), mapping, exchange, SLOT_WARPS)
     return dataclasses.replace(
@@ -5621,6 +5659,12 @@ AUTO_LANES: Dict[str, Tuple[Datatype, ...]] = {'intel': (Datatype.F32,)}
 AUTO_SLOTS: Dict[str, Tuple[Datatype, ...]] = {
     'nvidia': (Datatype.F32, Datatype.F64)}
 
+#: The targets `Options.multi_element` `auto` takes the slot form on, by its
+#: measured table (`AUTO_SLOTS`, `FORM_CHOICES`): CUDA on NVIDIA.  The form
+#: is written for HIP on AMD as well (`SLOT_TARGETS`), where `auto` keeps the
+#: vendor's own rule (`AUTO_LANES`) until it is measured there.
+AUTO_SLOT_TARGETS = (('cuda', 'nvidia'),)
+
 
 @dataclass(frozen=True)
 class FormChoice:
@@ -5655,7 +5699,7 @@ FORMS = ('tile', 'slots', 'element')
 #: wgmma's sm_90a and tcgen05's sm_100a (`_async_engine`).
 TILE_ARCHS = ('sm_90', 'sm_100')
 
-#: What `auto` takes a kind of section in on NVIDIA (`SLOT_TARGETS`),
+#: What `auto` takes a kind of section in on NVIDIA (`AUTO_SLOT_TARGETS`),
 #: measured against the per-element kernel (d) and each form against its
 #: own job's d, ns an element at 262144: the first row that matches
 #: (`form_choice`).  Where the slot form lost on GH200 and on GB200, the
@@ -6032,10 +6076,10 @@ def form_choice(section: GroupSection, context) -> Optional[FormChoice]:
     """The first row of `FORM_CHOICES` that names the form of `section` on
     the context's target -- its signature, its element type, the target's
     architecture among the row's -- or None.  The table is NVIDIA's
-    (`SLOT_TARGETS`): elsewhere `auto`'s rule is the vendor's own
+    (`AUTO_SLOT_TARGETS`): elsewhere `auto`'s rule is the vendor's own
     (`AUTO_LANES`)."""
     vendor = getattr(context.target.hw, 'vendor', None)
-    if (context.target.backend, vendor) not in SLOT_TARGETS:
+    if (context.target.backend, vendor) not in AUTO_SLOT_TARGETS:
         return None
     arch = str(getattr(context.target.hw, 'model', ''))
     signature = slot_signature(section)
@@ -6071,7 +6115,7 @@ def auto_takes(section: GroupSection,
     range -- where it cuts more, each range computes again the rows of a
     value the others need too, which nothing has measured to pay yet."""
     vendor = getattr(context.target.hw, 'vendor', None)
-    if (context.target.backend, vendor) in SLOT_TARGETS:
+    if (context.target.backend, vendor) in AUTO_SLOT_TARGETS:
         if section.dtype not in AUTO_SLOTS.get(vendor, ()):
             return None, (f'`auto` takes no {section.dtype.name} section on '
                           f'{vendor} (`AUTO_SLOTS`)')
@@ -6311,6 +6355,7 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'SlotMapping',
            'plan_exchange', 'slot_needs', 'slot_registers', 'slot_terms',
            'slots_plan', 'split_mapping', 'wrapped_mapping', 'AUTO_SLOTS',
+           'SLOT_ROWS', 'slot_rows', 'slot_width', 'AUTO_SLOT_TARGETS',
            'SLOT_AHEAD_ROWS', 'FORM_CHOICES', 'FORMS', 'SLOT_GH200_RULES',
            'FormChoice', 'TILE_ARCHS', 'accuracy_asked', 'auto_plan',
            'FORM_WORDS', 'merge_refusal', 'plan_form',

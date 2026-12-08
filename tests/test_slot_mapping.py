@@ -4,10 +4,11 @@
 """The multi-element layout's slot form (`Options.multi_element_fma`
 `slots`, `element_group.SlotMapping`, `compute.multi_element._SlotTrip`):
 the lanes form with its lanes laid out by a lead -- a warp's elements and
-their columns flattened, `lane = i mod 32`, `slot = i div 32` -- one slot a
-lane on CUDA: nine lanes an element, three elements a warp (L9), each lane
-one column of its element, and the mixing's other columns brought by
-shuffles planned at generation.
+their columns flattened, `lane = i mod W`, `slot = i div W` -- one slot a
+lane: nine lanes an element, three elements a warp of 32 on CUDA, on RDNA
+and on gfx125x (L9), seven a wave of 64 on CDNA, each lane one column of
+its element, and the mixing's other columns brought by shuffles planned at
+generation.
 
 What is checked here: the mappings and the exchange plan, the fill rule
 and each reason it refuses, the kernel's shape -- the lanes' binding and
@@ -261,13 +262,100 @@ def test_an_operator_section_takes_as_many_lanes_as_columns():
     assert group.lanes.exchange.count == 0 and group.elements == 20
 
 
-@pytest.mark.parametrize('arch,backend', [('gfx942', 'hip'),
-                                          ('pvc', 'oneapi')])
-def test_the_slot_form_is_cudas(arch, backend):
+@pytest.mark.parametrize('arch,backend,taken', [
+    ('gfx942', 'hip', True), ('gfx1150', 'hip', True),
+    ('pvc', 'oneapi', False)])
+def test_the_slot_form_is_written_for_cuda_and_hip(arch, backend, taken):
     context = me._context(arch, 's', backend=backend, **SLOTS)
     section, _ = eg.classify(me._descrs('volume', 4, 's'))
     plan, why = eg.slots_plan(section, context)
-    assert plan is None and 'written for CUDA on NVIDIA' in why
+    if taken:
+        assert plan is not None, why
+        return
+    assert plan is None
+    assert 'written for CUDA on NVIDIA and HIP on AMD' in why
+
+
+#: The targets of HIP the slot form is written for, by the lanes of their
+#: wave: CDNA's 64, RDNA's and gfx125x's 32.
+HIP_WAVES = [('gfx90a', 64), ('gfx942', 64), ('gfx950', 64), ('gfx1150', 32),
+             ('gfx1201', 32), ('gfx1250', 32), ('gfx1251', 32)]
+
+
+@pytest.mark.parametrize('arch,wave', HIP_WAVES)
+def test_on_hip_the_lead_wraps_over_the_wave(arch, wave):
+    """L9 over the target's wave (`slot_width`): seven elements on 63 of
+    its 64 lanes on CDNA, three on 27 of 32 on RDNA and gfx125x -- four
+    warps a block, each its own elements."""
+    (group, why), _, _ = _plan('volume', 4, 's', arch=arch, backend='hip')
+    assert group is not None, why
+    mapping = group.lanes.mapping
+    assert mapping == eg.split_mapping(9, 9, wave)
+    assert (mapping.elements, mapping.busy) == (wave // 9, wave // 9 * 9)
+    assert eg.slot_width(me._context(arch, 's', backend='hip')) == wave
+    assert group.threads == wave and group.warps == eg.SLOT_WARPS
+    assert group.elements == wave // 9 * eg.SLOT_WARPS
+
+
+@pytest.mark.parametrize('arch,wave', [('gfx942', 64), ('gfx1150', 32)])
+def test_on_hip_a_row_is_its_shuffles_over_the_wave(arch, wave):
+    """The kernel on HIP: the lane's element `7 ty + tx / 9` on a wave of 64
+    (`3 ty + tx / 9` on one of 32), the lanes past the wave's elements
+    masked first, the block a wave by four warps, no shared memory -- and a
+    row of `I` the dense star's nine broadcasts, `tensorforge::gather` over
+    the wave (`ds_bpermute`), shared by the three directions."""
+    gen = me._generate(me._descrs('volume', 4, 's'),
+                       me._context(arch, 's', backend='hip', **SLOTS))
+    kernel, launcher = gen.get_kernel(), gen.get_launcher()
+    elements = wave // 9
+    assert (f'batchIdLane0 = {elements} * threadIdx.y + threadIdx.x / 9;'
+            in kernel)
+    assert f'threadIdx.x < {9 * elements} && ' in kernel
+    assert f'dim3 block ({wave}, 4, 1);' in launcher
+    assert kernel.count(f'tensorforge::gather<{wave}>(') == 9 * 10
+    assert len(re.findall(r'tensorforge::gather<\d+>\(', kernel)) == 90
+    assert '__shared__ ' not in kernel.replace(
+        'extern __shared__ char totalShrMemPtr[];', '')
+
+
+def test_on_amd_the_slot_form_takes_no_more_than_o6s_rows():
+    """`slot_rows` `auto` on AMD: o6's 56 rows (`SLOT_ROWS`) -- o8's walk
+    would run its code past the instruction cache, unmeasured -- so the
+    volume at o8 falls back as any section the form refuses, where CUDA
+    takes it in the slot form.  Asked for, the bound is the option's: 0 for
+    none, a number for that one on any target."""
+    o8, _ = eg.classify(_descrs('volume', 8, 's'))
+    o6, _ = eg.classify(_descrs('volume', 6, 's'))
+    amd = me._context('gfx942', 's', backend='hip', **SLOTS)
+    plan, why = eg.slots_plan(o8, amd)
+    assert plan is None
+    assert 'an output of 120 rows, more than the 56' in why
+    assert '`slot_rows`' in why
+    assert eg.slots_plan(o6, amd)[0] is not None
+    assert eg.slots_plan(o8, me._context('sm_90', 's', **SLOTS))[0] \
+        is not None
+    lifted = me._context('gfx942', 's', backend='hip', slot_rows=0, **SLOTS)
+    assert eg.slots_plan(o8, lifted)[0] is not None
+    bounded = me._context('sm_90', 's', slot_rows=20, **SLOTS)
+    assert eg.slots_plan(o6, bounded)[0] is None
+    assert eg.plan(_descrs('volume', 8, 's'), amd) is None or \
+        eg.plan(_descrs('volume', 8, 's'), amd).lanes is None
+
+
+def test_auto_keeps_amds_own_rule_on_hip():
+    """`multi_element` `auto` reads its measured table on NVIDIA alone
+    (`AUTO_SLOT_TARGETS`): on HIP the slot form is written, not measured,
+    and `auto` keeps AMD's own rule (`AUTO_LANES`), which takes nothing
+    there yet -- no row of `FORM_CHOICES` applies."""
+    descrs = _descrs('volume', 6, 's')
+    section, _ = eg.classify(descrs)
+    amd = me._context('gfx942', 's', backend='hip', multi_element='auto')
+    assert eg.form_choice(section, amd) is None
+    taken, why = eg.auto_takes(section, amd)
+    assert taken is None and '`AUTO_LANES`' in why
+    assert eg.plan(descrs, amd) is None
+    nvidia = me._context('sm_90a', 's', multi_element='auto')
+    assert eg.form_choice(section, nvidia) is not None
 
 
 @pytest.mark.parametrize('shape,options,why', [
@@ -326,6 +414,26 @@ def test_the_tuner_tries_the_slot_forms_caps_reads_and_grids():
                             multi_element_fma='lanes'))}
     assert not lanes & {'min_blocks_per_sm', 'slot_output_read',
                         'one_round_grid'}
+
+
+def test_the_tuner_caps_the_slot_forms_waves_on_hip():
+    """On HIP the slot form's register cap is the waves a SIMD its launch
+    bounds name (`amd_waves_per_eu` 0, 2 and 3 -- 512, 256 and 168 VGPRs
+    and AGPRs a lane on CDNA), not CUDA's blocks an SM; the cap reaches the
+    kernel's `__launch_bounds__`."""
+    from tensorforge.generators import tuning
+    descrs = me._descrs('volume', 4, 's')
+    knobs = {k.name: k for k in tuning.space(
+        descrs, me._context('gfx942', 's', backend='hip', **SLOTS))}
+    origin = tuning.Candidate()
+    assert list(knobs['amd_waves_per_eu'].values(origin)) == [0, 2, 3]
+    assert 'min_blocks_per_sm' not in knobs
+    assert list(knobs['slot_output_read'].values(origin)) == ['ahead',
+                                                              'masked']
+    kernel = me._generate(descrs, me._context(
+        'gfx942', 's', backend='hip', amd_waves_per_eu=2,
+        **SLOTS)).get_kernel()
+    assert '__launch_bounds__(256, 2)' in kernel
 
 
 def test_autotunes_walk_turns_neither_the_placement_nor_the_grid():
@@ -717,10 +825,15 @@ def test_every_element_of_two_trips_on_the_oracle(shape, order, precision,
     held columns, windows of the output's columns and rows, assigned
     outputs, a section of operators alone; the output read ahead of the
     walk and in its masked block."""
+    _two_trips_on_the_oracle(shape, order, precision, me._context(
+        'sm_90', precision, **SLOTS, slot_output_read=read))
+
+
+def _two_trips_on_the_oracle(shape, order, precision, context):
+    """`test_every_element_of_two_trips_on_the_oracle`'s check on the
+    context's target."""
     import numpy as np
-    gen = me._generate(_descrs(shape, order, precision),
-                       me._context('sm_90', precision, **SLOTS,
-                                   slot_output_read=read))
+    gen = me._generate(_descrs(shape, order, precision), context)
     built = gen.built._element_group
     assert built.lanes is not None and built.lanes.mapping is not None
     count = built.elements + 7
@@ -740,6 +853,35 @@ def test_every_element_of_two_trips_on_the_oracle(shape, order, precision,
         assert error <= tolerance, (e, error)
 
 
+#: The slot form on HIP on the host oracle: a wave of 64 on CDNA, seven
+#: elements on 63 lanes, and one of 32 on RDNA and gfx125x -- the dense and
+#: the sparse star, the fluxes, F32 and F64, the output read where AMD's
+#: rule says (`slot_read`) and both ways once.
+HIP_ORACLE = [('volume', 4, 's', 'gfx942', 'auto'),
+              ('volume', 4, 'd', 'gfx942', 'auto'),
+              ('volume', 6, 'd', 'gfx942', 'auto'),
+              ('sparse-star', 6, 's', 'gfx942', 'auto'),
+              ('localFlux', 4, 'd', 'gfx90a', 'auto'),
+              ('localFluxAll', 4, 's', 'gfx942', 'auto'),
+              ('volume', 4, 's', 'gfx950', 'ahead'),
+              ('volume', 6, 's', 'gfx1150', 'auto'),
+              ('sparse-star', 4, 'd', 'gfx1250', 'masked')]
+
+
+@pytest.mark.parametrize('shape,order,precision,arch,read', HIP_ORACLE,
+                         ids=[f'{s}-o{o}{p}-{a}-{r}'
+                              for s, o, p, a, r in HIP_ORACLE])
+def test_every_element_of_two_trips_on_the_oracle_on_hip(shape, order,
+                                                         precision, arch,
+                                                         read):
+    """The CUDA case's check on HIP, the oracle's lanes the kernel's own
+    (`launch_geometry`): on a wave of 64 the group's 28 elements and seven
+    more -- the second trip's first wave whole and the rest masked --, on
+    one of 32 its twelve and seven more."""
+    _two_trips_on_the_oracle(shape, order, precision, me._context(
+        arch, precision, backend='hip', **SLOTS, slot_output_read=read))
+
+
 CHAINED = [('derivative', 4, 's'), ('derivative', 4, 'd'),
            ('derivative', 6, 's'), ('plConvertToNodal', 4, 's'),
            ('copied', 4, 's'), ('copied', 4, 'd')]
@@ -753,9 +895,28 @@ def test_a_chained_section_on_the_oracle(shape, order, precision):
     derivative, each order's mixing reading back the order before -- a copy
     added to a product's output after it, and an output that accumulated
     copied from the column the lane holds; every output against NumPy."""
+    _chained_on_the_oracle(shape, order, precision,
+                           me._context('sm_90', precision, **SLOTS))
+
+
+@pytest.mark.parametrize('shape,order,precision,arch', [
+    ('derivative', 4, 'd', 'gfx942'), ('derivative', 4, 's', 'gfx1150'),
+    ('copied', 4, 's', 'gfx90a')],
+    ids=['derivative-o4d-gfx942', 'derivative-o4s-gfx1150',
+         'copied-o4s-gfx90a'])
+def test_a_chained_section_on_the_oracle_on_hip(shape, order, precision,
+                                                arch):
+    """The CUDA case's check on HIP, at a wave of 64 and of 32."""
+    _chained_on_the_oracle(shape, order, precision, me._context(
+        arch, precision, backend='hip', **SLOTS))
+
+
+def _chained_on_the_oracle(shape, order, precision, context):
+    """`test_a_chained_section_on_the_oracle`'s check on the context's
+    target."""
     import numpy as np
     descrs = _descrs(shape, order, precision)
-    gen = me._generate(descrs, me._context('sm_90', precision, **SLOTS))
+    gen = me._generate(descrs, context)
     group = gen.built._element_group
     assert group.lanes is not None and group.lanes.mapping is not None
     assert group.lanes.phases

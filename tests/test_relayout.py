@@ -10,10 +10,11 @@ counted as the same figures, merged and inlined as before, and their lanes
 read off as before (`pir.demand`).  NVIDIA's: a renaming of registers that
 writes no instruction (`relabel`), which is how mma.sync's D is the next
 product's A once B's K rows are relabeled (`engines.relabeling`,
-`nvidia.d_to_a`), and the warp shuffle (`shfl`).  What is checked here: the
-registry, the AMD forms against the calls they replaced, the relabel's
-solver on mma.sync's three shapes, a chain of two FP64 products through a
-relabel on the host oracle and on the local GPU, and the shuffle.
+`nvidia.d_to_a`).  And the shuffle of a source lane a lane (`shfl`), over
+CUDA's warp and HIP's wave.  What is checked here: the registry, the AMD
+forms against the calls they replaced, the relabel's solver on mma.sync's
+three shapes, a chain of two FP64 products through a relabel on the host
+oracle and on the local GPU, and the shuffle.
 """
 
 from __future__ import annotations
@@ -82,7 +83,8 @@ def test_the_strategies_and_their_forms():
         'transpose16x16': 'in_place', 'relabel': 'relabel', 'shfl': 'value'}
     assert all(r.families == engines.AMD_FAMILIES == ('hip', 'sycl')
                for n, r in s.items() if n not in ('relabel', 'shfl'))
-    assert s['shfl'].families == ('cuda',) and 'cuda' in s['relabel'].families
+    assert s['shfl'].families == ('cuda', 'hip') and 'cuda' in s['relabel'].families
+    assert s['shfl'].fields == ('width',)
     assert s['relabel'].units == 0 and s['broadcast'].units == 1
     assert s['broadcast'].fields == ('threads', 'step', 'lane')
     assert s['movdpp16'].fields == ('row',)
@@ -485,38 +487,51 @@ def test_gpu_multiplies_through_the_relabel(tmp_path):
 
 # -- the shuffle -------------------------------------------------------------- #
 
-def _shfl_body(arch='sm_86'):
-    """Each lane the value of the lane after it, by a shuffle."""
-    ctx = Context(arch=arch, backend='cuda', fp_type=F32)
+def _shfl_body(arch='sm_86', backend='cuda', width=32):
+    """Each lane the value of the lane after it, by a shuffle over the
+    `width` lanes of the warp or the wave."""
+    ctx = Context(arch=arch, backend=backend, fp_type=F32)
     b = IRBuilder(fptype=F32, context=ctx)
-    src = b.alloc(F32, (32,), MemSpace.GLOBAL, hint='g', extern='m1')
-    out = b.alloc(F32, (32,), MemSpace.GLOBAL, hint='o', extern='m0')
+    src = b.alloc(F32, (width,), MemSpace.GLOBAL, hint='g', extern='m1')
+    out = b.alloc(F32, (width,), MemSpace.GLOBAL, hint='o', extern='m0')
     lane = b.thread_id('x')
     x = b.load(src, lane, hint='x')
-    nxt = b.op('rem', INDEX, b.op('add', INDEX, lane, 1), 32, hint='n')
-    y = b.relayout('shfl', {}, x, nxt, type_=ScalarType(F32), hint='y')
+    nxt = b.op('rem', INDEX, b.op('add', INDEX, lane, 1), width, hint='n')
+    y = b.relayout('shfl', {'width': width}, x, nxt, type_=ScalarType(F32),
+                   hint='y')
     b.store(out, y, lane)
     return ctx, b.finish()
 
 
-def test_the_shuffle_is_the_gather_of_cuda_h_on_the_oracle():
-    ctx, body = _shfl_body()
+@pytest.mark.parametrize('arch,backend,width', [
+    ('sm_86', 'cuda', 32), ('gfx942', 'hip', 64), ('gfx1150', 'hip', 32)])
+def test_the_shuffle_is_the_gather_of_cuda_h_on_the_oracle(arch, backend,
+                                                           width):
+    """The shuffle is `tensorforge::gather` over the lanes it names: a
+    warp of 32 on CUDA, the whole wave on HIP (`ds_bpermute`) -- 64 lanes
+    on CDNA, 32 on RDNA."""
+    ctx, body = _shfl_body(arch, backend, width)
     lines = _emit(body, ctx)
-    assert any('tensorforge::gather<32>(' in line for line in lines)
+    assert any(f'tensorforge::gather<{width}>(' in line for line in lines)
     src = ('void k() {\n' + ''.join(
         f'  {line}\n' for line in lines
         if not re.match(r'^float m\d+\[', line)) + '}')
-    mem = kernel_eval.evaluate_wave(src, 32, seed=2, globals_only=True)
+    mem = kernel_eval.evaluate_wave(src, width, seed=2, globals_only=True)
     slot = kernel_eval.Slot(2)
-    assert [mem[('m0', i)] for i in range(32)] == [
-        slot.read('m1', (i + 1) % 32) for i in range(32)]
+    assert [mem[('m0', i)] for i in range(width)] == [
+        slot.read('m1', (i + 1) % width) for i in range(width)]
 
 
-def test_the_shuffle_is_cuda_s():
+def test_the_shuffle_is_cuda_s_and_hip_s():
+    """Written for CUDA and HIP, whose shuffles take a source lane a lane;
+    SYCL has no spelling of it."""
     ctx, body = _shfl_body()
     s = next(s for s, _ in walk(body) if s.op == Op.RELAYOUT)
-    with pytest.raises(IRError, match='no spelling on hip'):
-        engines.lower(s, _hip().target, name=str)
+    assert 'tensorforge::gather<32>' in str(
+        engines.lower(s, _hip().target, name=str))
+    with pytest.raises(IRError, match='no spelling on sycl'):
+        engines.lower(s, Context(arch='pvc', backend='oneapi',
+                                 fp_type=F32).target, name=str)
     metrics = _Metrics()
     _emit(body, ctx, metrics)
     assert metrics.mix.get('xlane.wide') == 1

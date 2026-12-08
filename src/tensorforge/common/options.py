@@ -213,6 +213,18 @@ def parse_slot_output_read(text: str) -> str:
 MULTI_ELEMENT_VALUES = ('auto', 'literal', 'memory', 'table')
 
 
+def parse_slot_rows(text: str):
+  """`auto`, or the most output rows the slot form takes, 0 for no bound
+  (`Options.slot_rows`)."""
+  value = str(text).strip().lower()
+  if value == 'auto':
+    return 'auto'
+  rows = int(value)
+  if rows < 0:
+    raise ValueError(f'expected auto or a number of rows >= 0, got {text!r}')
+  return rows
+
+
 def parse_multi_element_values(text: str) -> str:
   """`auto`, `literal`, `memory` or `table`
   (`Options.multi_element_values`)."""
@@ -3386,8 +3398,9 @@ declare('multi_element_fma',
             'ahead of the matrix tiling, wherever the section fits it, and '
             '`warp` where it does not.  `slots`: the lanes form with a lane a '
             'column of its element (`element_group.SlotMapping`) -- on CUDA '
-            'as many lanes an element as the output has columns, three '
-            'elements a warp for SeisSol\'s nine (L9), each warp its own -- '
+            'and HIP as many lanes an element as the output has columns, '
+            'three elements a warp of 32 for SeisSol\'s nine (L9), seven a '
+            'wave of 64 on CDNA, each warp its own -- '
             'and the mixing\'s other columns brought by shuffles planned at '
             'generation (`element_group.plan_exchange`), each lane reading '
             'its coefficients from its element\'s small operand where it is '
@@ -3414,6 +3427,19 @@ declare('slot_output_read',
             'cost the section (`element_group.slot_read`).  A chained '
             'section\'s phase whose scaled copies read the column as written '
             'reads ahead.')
+
+declare('slot_rows',
+        default='auto',
+        env='TF_SLOT_ROWS',
+        parse=parse_slot_rows,
+        doc='The most output rows the slot form (`multi_element_fma` `slots`) '
+            'takes; a section of more falls back as any other the form '
+            'refuses.  `auto`: the vendor\'s bound '
+            '(`element_group.SLOT_ROWS`) -- on AMD o6\'s 56 rows, whose '
+            'volume\'s code in F32 is 24.3 kB, where o8\'s walk has 4.7 times '
+            'the operators\' nonzeros and would run past the instruction '
+            'cache of every AMD part, unmeasured; none elsewhere.  A number: '
+            'that bound, 0 for none.')
 
 declare('element_producer',
         default=False,

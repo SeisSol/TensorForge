@@ -5691,7 +5691,8 @@ class _SlotTrip(_LaneTrip):
     element -- the output's, and the same quantity of the operands its
     products mix -- and a mixing product's other columns come from the
     lanes holding them, by the shuffles planned at generation
-    (`element_group.Exchange`, the `shfl` relayout): at each row of the
+    (`element_group.Exchange`, the `shfl` relayout over the lead's warp,
+    `SlotMapping.width`): at each row of the
     mixed operand, the lane's own entry, read from its element's memory,
     and each shuffle of it from the lane the plan's table names.
 
@@ -5761,8 +5762,9 @@ class _SlotTrip(_LaneTrip):
                 self.here[key] = self.own(tensor, row, self.column)
             else:
                 self.here[key] = self.builder.relayout(
-                    'shfl', {}, self.brought(tensor, row, -1),
-                    self.source(term), type_=self.fp, hint='r')
+                    'shfl', {'width': self.mapping.width},
+                    self.brought(tensor, row, -1), self.source(term),
+                    type_=self.fp, hint='r')
         return self.here[key]
 
     def coefficient(self, product, term: int):
