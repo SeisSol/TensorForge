@@ -4421,13 +4421,29 @@ LANE_VALUES: Dict[str, Dict[Datatype, str]] = {
 #: literal on AMD is a dword of its FMA.  Elsewhere the option caps them.
 LANE_LITERALS = ('amd',)
 
-#: Target features the lanes form's kernel turns off, by vendor
-#: (`lane_features`).  AMD at F32, where the target has packed FP32
-#: arithmetic (`packed-fp32-ops`, CDNA2 and later): LLVM's SLP vectorizer
-#: pairs the column's FMAs into `v_pk_fma_f32`, whose numbers are registers
-#: -- pairs of SGPRs, gathered ahead of the pairs -- and on gfx942 the o6
-#: volume's literals then took 852 SGPRs of spill; none without the pairs.
-LANE_FEATURES = {'amd': 'no-packed-fp32-ops'}
+#: The vendors whose lanes form hands every value it writes through an
+#: empty `asm volatile` where it writes it (`lane_holds`,
+#: `Lexic.opaque_value`): AMD at F32, where one instruction does two of its
+#: FMAs (`v_pk_fma_f32`, `Target.packed_fma_width`: CDNA2 and later, gfx1250
+#: and gfx1251).  LLVM's SLP vectorizer starts at what a column writes --
+#: four rows packed into one store, a row's sum with the output read -- and
+#: pairs the FMA chains behind it into `v_pk_fma_f32`, whose numbers are
+#: registers: pairs of SGPRs, gathered ahead of the pairs.  On gfx942 the o6
+#: volume's literals took 852 SGPRs of spill so; on gfx1250 and gfx1251, 865
+#: pairs at 1024 VGPRs and six spilled.  A held value ends the
+#: vectorizer's tree, and costs what turning it off costs: the o4 volume
+#: compiles for gfx942 to 428 `v_fmac_f32`, no pair, no spill and 168 VGPRs,
+#: 165 with the vectorizer off; the o6 volume to 2507 at 256 VGPRs and 176
+#: AGPRs, 178 off; for gfx1250 the o4 volume takes 176 VGPRs (268 paired)
+#: and the o6 one 429, no spill (ROCm 10.1, clang 24;
+#: `~/tf-probe/slotamd/p1/check`).  The kernel was compiled without the
+#: packed FP32 on CDNA before, by a target attribute of its own, which clang
+#: 24 takes to forbid inlining any function of the default features into
+#: it: HIP's `threadIdx`, `blockIdx` and `gridDim`, `fma` and every function
+#: of `hip.h` became calls -- 448 in the o4 volume, 2554 in the o6 one.
+#: gfx125x, whose packed FP32 LLVM gates on the target rather than on
+#: `packed-fp32-ops`, had neither.
+LANE_HOLDS = ('amd',)
 
 #: The vendors whose lanes form anchors what it reads to the column it reads
 #: it for (`lane_anchors`): an address that does not change from column to
@@ -4464,21 +4480,14 @@ def lane_literal_cap(context) -> Optional[int]:
     return context.get_user_options().inline_constants
 
 
-def lane_features(context) -> Optional[str]:
-    """The target features the lanes form's kernel turns off on the
-    context's target, as the compiler spells them, or None
-    (`LANE_FEATURES`): AMD's packed FP32 at F32, where the target has it."""
-    hw = context.target.hw
-    vendor = getattr(hw, 'vendor', None)
-    if (vendor not in LANE_FEATURES or context.fp_type is not Datatype.F32
-            or context.target.packed_fma_width(Datatype.F32) < 2):
-        return None
-    from tensorforge.backend.instructions.compute.primitives.amd.features \
-        import carries
-    level = hw.gfx_level()
-    return (LANE_FEATURES[vendor]
-            if level is not None and carries(level, 'packed-fp32-ops')
-            else None)
+def lane_holds(context) -> bool:
+    """Whether the lanes form hands each value it writes through the
+    target's hold where it is written, on the context's target
+    (`LANE_HOLDS`): AMD at F32, where one instruction does two FMAs
+    (`Target.packed_fma_width`)."""
+    return (getattr(context.target.hw, 'vendor', None) in LANE_HOLDS
+            and context.fp_type is Datatype.F32
+            and context.target.packed_fma_width(Datatype.F32) >= 2)
 
 
 def lane_literals(context) -> bool:
@@ -6250,7 +6259,7 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'DEFAULT_ELEMENTS', 'ELEMENTS', 'ElementGroup', 'FMA_FORMS',
            'GroupSection', 'HALVES', 'Kind', 'LANE_ANCHORS',
            'LANE_CLASSES',
-           'LANE_COLUMNS', 'LANE_FEATURES', 'LANE_LITERALS', 'LANE_RANGES',
+           'LANE_COLUMNS', 'LANE_HOLDS', 'LANE_LITERALS', 'LANE_RANGES',
            'LANE_REGISTERS', 'LANE_VALUES', 'LANE_WARPS', 'LOWERING', 'Lanes',
            'MATRIX', 'MATRIX_LOWERINGS', 'MIN_ELEMENTS', 'POINTER_BYTES',
            'HALF_READERS', 'Product', 'RING_CHUNK', 'RING_SLOTS', 'Role',
@@ -6288,7 +6297,7 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'async_staging', 'asynchronous', 'auto_takes', 'classify',
            'engine_elements', 'fill', 'fma_form', 'halvable', 'halves',
            'kept_tiles',
-           'lane_anchors', 'lane_columns', 'lane_elements', 'lane_features',
+           'lane_anchors', 'lane_columns', 'lane_elements', 'lane_holds',
            'lane_grf', 'lane_literal_cap', 'lane_literals', 'lane_registers',
            'lane_values', 'lanes_plan', 'lower', 'matrix_enabled',
            'matrix_shape', 'nonzero_terms', 'operator_nonzeros', 'plan',

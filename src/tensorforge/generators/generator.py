@@ -5813,13 +5813,10 @@ class Generator:
       launch_bounds += (waves,)
 
     grf = self._context.get_user_options().sycl_grf
-    features = None
     if self._element_group is not None and self._element_group.lanes:
       # The lanes form is sized for the large register file on Intel
-      # (`element_group.lane_grf`), and on AMD compiled without the packed
-      # FP32 its column's FMAs would be paired into (`lane_features`).
+      # (`element_group.lane_grf`).
       grf = element_group.lane_grf(self._context) or grf
-      features = element_group.lane_features(self._context)
     # Where the multi-element layout's producer gives registers to the
     # element warps, the kernel's entry is fixed (`element_group.
     # register_budgets`, `__maxnreg__`).
@@ -5832,7 +5829,7 @@ class Generator:
                                    str_params, self._context.fp_as_str(),
                                          shr_total_size, global_symbols,
                                          lanes=self._num_threads,
-                                         grf=grf, features=features, **extra)
+                                         grf=grf, **extra)
 
   def _generate_launcher_proto(self, with_defaults=True):
     global_symbols = self._scopes.get_global_scope().values()

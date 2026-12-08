@@ -5435,11 +5435,15 @@ def _column(trip) -> None:
     # are, 256 and 176 held.  Numbers read from memory are scalar loads,
     # which the backend then gathers ahead of the held arithmetic: the o4 F64
     # localFluxAll on gfx942 traded 3.7 kB of VGPR spill for 1228 SGPRs.
+    # Where `_write` holds every value on its own (`_holds`), the tile it
+    # packs is not held again: each of its values is held where it is
+    # computed already.
     held_columns = any(trip.materialized(p) for step in trip.section.steps
                        for p in step.products)
     spelled = (trip.context.target.lexic.opaque_value('{0}')
                if (trip.mask is not None and held_columns
-                   and trip.values == 'literal') else None)
+                   and trip.values == 'literal'
+                   and _holds(trip) is None) else None)
 
     def held(value, type_):
         if spelled is None:
@@ -5450,17 +5454,42 @@ def _column(trip) -> None:
     _write(trip, tensor, write, trip.acc, held)
 
 
+def _holds(trip) -> Optional[str]:
+    """How the target holds a value where it is computed
+    (`Lexic.opaque_value`, a template over `{0}`), where `_write` hands
+    every value it writes through it (`element_group.lane_holds`): AMD at
+    F32 with packed FP32 arithmetic, whose vectorizer pairs the walk's FMA
+    chains behind a written tile otherwise.  None elsewhere."""
+    from tensorforge.generators.element_group import lane_holds
+    if not lane_holds(trip.context):
+        return None
+    return trip.context.target.lexic.opaque_value('{0}')
+
+
 def _write(trip, tensor, write, values, held=None, masked=True) -> None:
     """`values` -- `(row, slot)` -> a value, None for zero -- at rows
     `write` of the pass's columns of `tensor`, through the lane's pointers
     under its mask -- not `masked` where the caller writes under it: a whole
     tile one access where it is one (`claim`).  `held` hands a value
-    through what keeps it where it is computed."""
+    through what keeps it where it is computed.  Where the target's
+    vectorizer would pair the FMA chains behind what is written (`_holds`),
+    every value is handed through the target's hold on its own, ahead of
+    the tile it is packed into: the vectorizer's tree ends there."""
     b, fp = trip.builder, trip.fp
     target = _bound(b, trip.symbols[id(tensor)])
     width = trip.width
     lower = int(tensor.bbox.lower()[0])
     held = held or (lambda value, type_: value)
+    spelled = _holds(trip)
+
+    def each(value):
+        if value is None:
+            return b.const(0.0, fp)
+        if spelled is None:
+            return value
+        return b.rawexpr(spelled, value, type_=fp, hint='w', pure=False,
+                         movable=False)
+
     predicate = trip.mask if masked else None
     for j in range(len(trip.cols)):
         col = trip.cols[j]
@@ -5473,8 +5502,7 @@ def _write(trip, tensor, write, values, held=None, masked=True) -> None:
             claim = trip.claim(tensor, first)
             if claim is not None and all((r, j) in values for r in tile):
                 # A whole tile written: one access.
-                parts = [values[(r, j)] if values[(r, j)] is not None
-                         else b.const(0.0, fp) for r in tile]
+                parts = [each(values[(r, j)]) for r in tile]
                 vector = ScalarType(trip.section.dtype, width)
                 b.store(target, held(b.pack(vector, *parts, hint='q'),
                                      vector),
@@ -5482,10 +5510,8 @@ def _write(trip, tensor, write, values, held=None, masked=True) -> None:
                         predicate=predicate, align=claim)
                 done.update(tile)
                 continue
-            value = (values[(i, j)] if values[(i, j)] is not None
-                     else b.const(0.0, fp))
-            b.store(target, held(value, fp), _address(b, tensor, i, col),
-                    predicate=predicate)
+            b.store(target, held(each(values[(i, j)]), fp),
+                    _address(b, tensor, i, col), predicate=predicate)
             done.add(i)
 
 

@@ -1079,33 +1079,52 @@ def test_a_range_costs_its_cone_and_ends_where_a_lane_no_longer_holds_it():
 
 
 @pytest.mark.parametrize('shape,arch,backend,precision,held', [
-    ('localFlux', 'gfx942', 'hip', 's', True),
-    ('localFluxAll', 'gfx1150', 'hip', 's', True),
-    ('volume', 'gfx942', 'hip', 's', False),
-    ('localFlux', 'gfx942', 'hip', 'd', False),
-    ('localFlux', 'sm_90', 'cuda', 's', False),
-    ('localFlux', 'pvc', 'oneapi', 's', False)])
+    ('localFlux', 'gfx942', 'hip', 's', 'each'),
+    ('volume', 'gfx942', 'hip', 's', 'each'),
+    ('volume', 'gfx1250', 'hip', 's', 'each'),
+    ('localFluxAll', 'gfx1150', 'hip', 's', 'tile'),
+    ('volume', 'gfx1150', 'hip', 's', None),
+    ('localFlux', 'gfx942', 'hip', 'd', None),
+    ('localFlux', 'sm_90', 'cuda', 's', None),
+    ('localFlux', 'pvc', 'oneapi', 's', None)])
 def test_the_lanes_form_holds_what_it_writes_on_amd(shape, arch, backend,
                                                    precision, held):
-    """On AMD every value the lanes form writes under the lane's mask is
-    handed through an empty `asm` ahead of its guard (`opaque_value`), where
-    a walk holds a column an operator step computes -- the flux kernels'
-    faces -- and the numbers are literals: the compiler otherwise sinks the
-    value, and every FMA it takes, behind the guard and every load ahead of
-    it.  Not the volume, whose sums read what is held anyway; not with
-    numbers read from memory, whose loads the backend then gathers; not
-    off AMD."""
+    """On AMD the lanes form hands what it writes through an empty `asm`
+    (`opaque_value`), the tile it stores (`tile`) where a walk holds a
+    column an operator step computes -- the flux kernels' faces -- and the
+    numbers are literals: the compiler otherwise sinks the value, and every
+    FMA it takes, behind the guard and every load ahead of it; not the
+    volume, whose sums read what is held anyway; not with numbers read from
+    memory, whose loads the backend then gathers.  At F32 on a target with
+    packed FP32 arithmetic every value instead, on its own, ahead of the
+    tile it is packed into (`each`, `element_group.lane_holds`): the SLP
+    vectorizer pairs the FMA chains behind a written tile otherwise -- the
+    volume's too.  Not off AMD."""
     kernel = _generate(_descrs(shape, 4, precision), _context(
         arch, precision, backend=backend, **LANES)).get_kernel()
     stores = re.findall(r'if \(batchIdActive\d*\) \{\s*\n\s*\*?\(?[^=;]*'
                         r'glb_m\d+\[[^\]]*\] = (v\d+_\w+);', kernel)
     assert stores
-    passed = re.findall(r'(v\d+_w) = tensorforge::opaque\((v\d+_\w+)\);',
-                        kernel)
-    if not held:
+    passed = dict(re.findall(r'(v\d+_w) = tensorforge::opaque\((v\d+_\w+)\);',
+                             kernel))
+    if held is None:
         assert not passed and 'tensorforge::opaque(' not in kernel
         return
-    assert {name for name, _ in passed} == set(stores)
+    if held == 'tile':
+        assert set(passed) == set(stores)
+        return
+    # Every stored tile packs held values, and nothing else is held.
+    packs = dict(re.findall(r'VectorT<float, 4> (v\d+_q) = \{([^}]*)\};',
+                            kernel))
+    parts = []
+    for name in stores:
+        if name in packs:
+            parts += [p.strip() for p in packs[name].split(',')]
+        else:
+            parts.append(name)
+    assert parts and all(p in passed for p in parts)
+    assert set(passed) == set(parts)
+    assert not any(v.endswith('_q') for v in passed.values())
 
 
 @pytest.mark.parametrize('shape,arch,backend,precision,chained', [
@@ -1143,26 +1162,87 @@ def test_the_lanes_form_reads_a_tile_after_the_one_before_on_amd(
                              for line in reads)
 
 
-@pytest.mark.parametrize('arch,backend,precision,form,off', [
+@pytest.mark.parametrize('arch,backend,precision,form,holds', [
     ('gfx942', 'hip', 's', LANES, True),
     ('gfx90a', 'hip', 's', LANES, True),
+    ('gfx950', 'hip', 's', LANES, True),
     ('gfx942', 'hip', 'd', LANES, False),
     ('gfx1150', 'hip', 's', LANES, False),
+    ('gfx1250', 'hip', 's', LANES, True),
+    ('gfx1251', 'hip', 's', LANES, True),
     ('gfx942', 'hip', 's', {'multi_element': 'force'}, False),
     ('gfx942', 'hip', 's', {}, False),
     ('sm_90', 'cuda', 's', LANES, False)])
-def test_the_lanes_form_is_compiled_without_packed_fp32_on_cdna(
-        arch, backend, precision, form, off):
+def test_the_lanes_form_holds_each_value_where_packed_fp32_pairs_them(
+        arch, backend, precision, form, holds):
     """The lanes form's kernel at F32 on a target with packed FP32
-    arithmetic (CDNA2 and later) is compiled without it
-    (`lane_features`): the SLP vectorizer pairs its FMAs otherwise, and
-    their numbers become registers gathered ahead of the pairs.  Not at
-    F64, not on RDNA, not the warp form or the default kernel, not CUDA."""
+    arithmetic (CDNA2 and later, gfx1250 and gfx1251) hands each value it
+    writes through the target's hold on its own (`lane_holds`): the SLP
+    vectorizer pairs the FMA chains behind a written tile otherwise, and
+    their numbers become registers gathered ahead of the pairs.  No kernel
+    carries target features of its own -- compiled without the packed
+    FP32, as it was on CDNA, clang 24 inlines nothing of the default
+    features into it.  Not at F64, not on RDNA, not the warp form or the
+    default kernel, not CUDA."""
     kernel = _generate(_volume(4, precision), _context(
         arch, precision, backend=backend, **form)).get_kernel()
-    spelled = '__global__ void __attribute__((target("no-packed-fp32-ops")))'
-    assert (spelled in kernel) is off
-    assert kernel.count('__attribute__((target(') == int(off)
+    assert '__attribute__((target(' not in kernel
+    held = re.findall(r'float v\d+_w = tensorforge::opaque\(v\d+_\w+\);',
+                      kernel)
+    assert bool(held) is holds
+
+
+@pytest.mark.parametrize('arch,backend,precision,holds', [
+    ('gfx90a', 'hip', 's', True), ('gfx942', 'hip', 's', True),
+    ('gfx950', 'hip', 's', True), ('gfx942', 'hip', 'd', False),
+    ('gfx908', 'hip', 's', False), ('gfx1150', 'hip', 's', False),
+    ('gfx1201', 'hip', 's', False), ('gfx1250', 'hip', 's', True),
+    ('gfx1251', 'hip', 's', True), ('gfx1251', 'hip', 'd', False),
+    ('sm_90', 'cuda', 's', False), ('pvc', 'oneapi', 's', False)])
+def test_the_lanes_form_holds_where_the_target_pairs_fp32(arch, backend,
+                                                         precision, holds):
+    """The rule (`lane_holds`): AMD at F32 where one instruction does two
+    FMAs (`Target.packed_fma_width`) -- gfx90a, gfx942, gfx950, and gfx1250
+    and gfx1251, whose packed FP32 LLVM gates on the target
+    (`packed-fp32-single-sgpr-ops` in `amd.features`, not
+    `packed-fp32-ops`) -- and nowhere else: gfx908 and RDNA have none, and
+    gfx1251's packed FP64 is not held: the vectorizer pairs next to none of
+    the F64 FMAs (`v_pk_fma_f64`), and held they spill more SGPRs."""
+    assert eg.lane_holds(_context(arch, precision, backend=backend)) is holds
+
+
+@pytest.mark.parametrize('arch', ['gfx90a', 'gfx942', 'gfx1250'])
+def test_the_lanes_form_compiles_to_fmas_and_no_calls_where_fp32_pairs(
+        arch, tmp_path):
+    """What the held values are for, as hipcc compiles the lanes form's o4
+    volume in F32 on CDNA and on gfx1250: every FMA a `v_fmac_f32` with its
+    number a literal, none paired into `v_pk_fma_f32` -- and no call: every
+    function of HIP and of `hip.h` inlined.  Skipped where hipcc is absent
+    or does not know the target."""
+    import subprocess
+    from harness import syntax
+    hipcc = syntax.device_compiler('hip')
+    if hipcc is None:
+        pytest.skip('hipcc not found')
+    from tensorforge import toolchain
+    gen = _generate(_volume(4, 's'), _context(arch, 's', backend='hip',
+                                              **LANES))
+    heads = list(gen.get_target_headers()) + list(gen.get_helper_headers())
+    src = tmp_path / 'lanes.hip'
+    src.write_text(''.join(f'#include "{h}"\n' for h in heads)
+                   + gen.get_kernel() + '\n')
+    run = subprocess.run([hipcc, '-O3', '-std=c++17', f'--offload-arch={arch}',
+                          '-I', toolchain.include_dir(), '--cuda-device-only',
+                          '-S', '-o', '-', str(src)],
+                         capture_output=True, text=True, timeout=900)
+    if run.returncode and 'offload-arch' in run.stderr:
+        pytest.skip(f'hipcc does not know {arch}')
+    assert run.returncode == 0, run.stderr[-2000:]
+    body = [line.strip() for line in run.stdout.splitlines()
+            if line.startswith('\t') and not line.strip().startswith(';')]
+    assert not any(ins.startswith('s_swappc') for ins in body)
+    assert not any(ins.startswith('v_pk_fma_f32') for ins in body)
+    assert sum(ins.startswith('v_fmac_f32') for ins in body) > 100
 
 
 # -- a chained section: the derivative --------------------------------------- #
