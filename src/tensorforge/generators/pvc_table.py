@@ -5,8 +5,8 @@
 kernel on the Data Center GPU Max, under DPC++'s SPMD lowering (`oneapi` on
 `pvc`), where the caller left the choice to it.
 
-A row names a kind of kernel by its key (`kernel_key`: the operations, without
-the layout) and its precision, and says
+A row names a kind of kernel by its key (`kernel_key`: the operations, and how
+every operand is stored and laid out) and its precision, and says
 
 * the form: `fma`, the per-element kernel on the FMA path, today's; `dpas`,
   `Options.sycl_dpas`; `lanes`, `Options.multi_element` `auto`, whose rule
@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from tensorforge.common.basic_types import Addressing, Datatype
+from tensorforge.common.matrix.spp import FullSPP, ListSPP
 
 #: The forms a row may name.
 FORMS = ('fma', 'dpas', 'lanes')
@@ -157,12 +158,12 @@ def _box(box) -> str:
 
 
 def _line(op) -> str:
-    """One operation, without the layout: its kind; its destination and every
-    operand by role, name without the family index, and the box the operation
-    covers of it after range narrowing (`effective_boxes`); a contraction's
-    axes and whether it accumulates; an elementwise operation's or a
-    reduction's operator; the tensors a guard reads.  Not `summary`, whose
-    slices show a view's box as stored."""
+    """One operation: its kind; its destination and every operand by role,
+    name without the family index, and the box the operation covers of it
+    after range narrowing (`effective_boxes`); a contraction's axes and
+    whether it accumulates; an elementwise operation's or a reduction's
+    operator; the tensors a guard reads.  Not `summary`, whose slices show a
+    view's box as stored; how an operand is stored is `_layout`'s."""
     kind = type(op).__name__
     try:
         boxes = op.effective_boxes()
@@ -195,23 +196,89 @@ def _line(op) -> str:
     return ' | '.join(parts)
 
 
-def canonical(descrs: Sequence) -> str:
+def _pattern(spp) -> str:
+    """Which entries an operand stores: every one of its shape (`full`), or
+    the list it was described with -- the nonzeros in storage order -- by
+    count and digest (`list`); a mask's cells likewise (`mask`)."""
+    if spp is None or isinstance(spp, FullSPP):
+        return 'full'
+    if isinstance(spp, ListSPP):
+        entries = ';'.join(','.join(str(int(i)) for i in entry)
+                           for entry in spp.list)
+        return (f'list {len(spp.list)} '
+                f'{hashlib.sha256(entries.encode()).hexdigest()[:12]}')
+    mask = getattr(spp, 'mask', None)
+    if mask is not None:
+        import numpy as np
+        bits = np.asarray(mask, dtype=bool)
+        digest = hashlib.sha256(bits.tobytes() + str(bits.shape).encode())
+        return f'mask {int(bits.sum())} {digest.hexdigest()[:12]}'
+    return type(spp).__name__
+
+
+def _layout(tensor) -> str:
+    """How an operand is stored, as the description states it: its storage
+    shape (the leading dimensions, padding included), the box it stores, its
+    alignment, where it resides, and its pattern (`_pattern`).  Not its
+    values."""
+    shape = 'x'.join(str(int(d)) for d in getattr(tensor, 'shape', ()))
+    residence = getattr(getattr(tensor, 'residence', None), 'name', '')
+    return (f'{shape} {_box(getattr(tensor, "bbox", None))} '
+            f'a{int(getattr(tensor, "alignment", 0) or 0)} {residence} '
+            f'{_pattern(getattr(tensor, "spp", None))}')
+
+
+def _operands(descrs: Sequence) -> List:
+    """Every tensor the operations write, read or guard by, once each, in the
+    order they first appear."""
+    seen, out = set(), []
+    for descr in descrs:
+        for op in descr.operations():
+            dest = op.writes()
+            views = ([dest] if dest is not None else []) + list(op.reads())
+            if hasattr(op, 'condition_reads'):
+                views += list(op.condition_reads())
+            for view in views:
+                tensor = getattr(view, 'tensor', view)
+                if tensor is not None and id(tensor) not in seen:
+                    seen.add(id(tensor))
+                    out.append(tensor)
+    return out
+
+
+def operations(descrs: Sequence) -> str:
     """The operations of a description list, one a line (`_line`), loops
-    written out (`operations`): nothing of strides, padding, alignment,
-    values or options."""
+    written out (each description's `operations()`)."""
     return '\n'.join(_line(op) for descr in descrs
                      for op in descr.operations())
+
+
+def layouts(descrs: Sequence) -> str:
+    """Every operand of a description list, one a line, in the order the
+    operations first name it: its role, its name without the family index
+    and its layout (`_layout`)."""
+    return '\n'.join(f'{_role(t)} {_name(t)} {_layout(t)}'
+                     for t in _operands(descrs))
+
+
+def canonical(descrs: Sequence) -> str:
+    """The operations (`operations`) and the operands' layouts (`layouts`):
+    nothing of values or options."""
+    return operations(descrs) + '\n--\n' + layouts(descrs)
 
 
 def kernel_key(descrs: Sequence) -> str:
     """The key a row names a kind of kernel by: a digest of `canonical`.
 
-    Without the layout, because the captures the rows are measured on are
-    laid out for NVIDIA and SeisSol's PVC builds pad to 32 bytes; without the
-    family index, so that the sixteen neighbor fluxes, the eight projections
-    to the fault and the four free-surface kernels of one configuration share
-    their row.  A kernel built otherwise -- the neighbor flux premultiplied,
-    three operations for four -- is a different kernel and has another key.
+    With the layout and the storage: a row stands for the kernel it was
+    measured on, and the same operations stored otherwise -- a star stored
+    sparse where it was measured dense, a tensor padded to 32 bytes where it
+    was measured at NVIDIA's 64 -- are another kernel, which IGC builds into
+    other code.  Without the values, which change the numbers and not the
+    code; without the family index, so that the sixteen neighbor fluxes, the
+    eight projections to the fault and the four free-surface kernels of one
+    configuration share their row.  A kernel built otherwise -- the neighbor
+    flux premultiplied, three operations for four -- has another key too.
     """
     return hashlib.sha256(canonical(descrs).encode()).hexdigest()[:16]
 
@@ -409,148 +476,148 @@ CUT_FALLBACKS = False
 #: measured for it.
 ROWS: Tuple[PvcRow, ...] = (
     # ROWS-BEGIN
-    PvcRow('1f0ba8bc79d88846', 'F64', 'fma',
+    PvcRow('fc945005962c4e7f', 'F64', 'fma',
            'bench:elastic-4-d-s1 gpu_fsgKernel[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.921 [0.921] (high)', lane_anchor=True),
-    PvcRow('58423e041db9e194', 'F32', 'fma',
+    PvcRow('57fde3c1e47f4241', 'F32', 'fma',
            'bench:elastic-4-s-s1 gpu_neighboringFlux[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.877 [0.875] (high)', lane_anchor=True),
-    PvcRow('5417a7c8dfb0b5ea', 'F64', 'fma',
+    PvcRow('9cc2b255b6cd38f8', 'F64', 'fma',
            'bench:elastic-5-d-s1 gpu_neighboringFlux[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.928 [0.909] (high)', lane_anchor=True),
-    PvcRow('f28a361762235a31', 'F32', 'fma',
+    PvcRow('da1d420c2fb69d72', 'F32', 'fma',
            'bench:elastic-5-s-s1 gpu_fsgKernel[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.870 [0.873] (high)', lane_anchor=True),
-    PvcRow('5417a7c8dfb0b5ea', 'F32', 'dpas',
+    PvcRow('c4fcbf79a7e1fb26', 'F32', 'dpas',
            'bench:elastic-5-s-s1 gpu_neighboringFlux[0]',
            '569248 dp 0.92, me 1.05 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0)'),
-    PvcRow('d417795c4f3be393', 'F64', 'fma',
+    PvcRow('59af11ea61ffcaa8', 'F64', 'fma',
            'bench:elastic-6-d-s1 gpu_neighboringFlux[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: ar0 x0.813 [0.787]; '
            'next a x0.814 (medium)', lane_anchor=True, block_runs=False),
-    PvcRow('66efe23244916216', 'F32', 'fma',
+    PvcRow('171baf3e5ccdcdc5', 'F32', 'fma',
            'bench:elastic-6-s-s1 gpu_fsgKernel[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.693 [0.692] (high)', lane_anchor=True),
-    PvcRow('d417795c4f3be393', 'F32', 'dpas',
+    PvcRow('06ec9e60b00bf547', 'F32', 'dpas',
            'bench:elastic-6-s-s1 gpu_neighboringFlux[0]',
            '569248 dp 0.88, me 1.04 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0)'),
-    PvcRow('1dca79baec332bd0', 'F64', 'fma',
+    PvcRow('0405895633646b0a', 'F64', 'fma',
            'bench:viscoelastic-4-d-s1 gpu_neighborFluxExt[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.880 [0.873] (high)', lane_anchor=True),
-    PvcRow('a345643a17d773aa', 'F64', 'fma',
+    PvcRow('fcc7e5f741ef23d9', 'F64', 'fma',
            'bench:viscoelastic-5-d-s1 gpu_neighborFluxExt[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.908 [0.903] (high)', lane_anchor=True),
-    PvcRow('a345643a17d773aa', 'F32', 'fma',
+    PvcRow('8a8b75a5d5d8f471', 'F32', 'fma',
            'bench:viscoelastic-5-s-s1 gpu_neighborFluxExt[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.943 [0.962] (medium)', lane_anchor=True),
-    PvcRow('c07bf86f5aa44c38', 'F64', 'fma',
+    PvcRow('7690d628ec953bf3', 'F64', 'fma',
            'bench:viscoelastic-6-d-s1 gpu_fsgKernel[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.613 [0.607] (high)', lane_anchor=True),
-    PvcRow('c07bf86f5aa44c38', 'F32', 'fma',
+    PvcRow('5096386e332ec0fe', 'F32', 'fma',
            'bench:viscoelastic-6-s-s1 gpu_fsgKernel[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.804 [0.805] (high)', lane_anchor=True),
-    PvcRow('8f65a027e1b56c46', 'F32', 'dpas',
+    PvcRow('126f58fae3456ab1', 'F32', 'dpas',
            'bench:viscoelastic-6-s-s1 gpu_neighborFluxExt[0]',
            '569248 dp 0.88 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
            'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: ar0 x0.890 [0.850]; '
            'next a x0.893 (medium)', lane_anchor=True, block_runs=False),
-    PvcRow('936fcb7e5e5966f2', 'F64', 'fma',
+    PvcRow('476e61c33220556b', 'F64', 'fma',
            'elastic-linearck-o4-d gpu_derivative',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.879 [0.881] (high)', lane_anchor=True),
-    PvcRow('3d1198b9a09fba7a', 'F64', 'fma',
+    PvcRow('f3704e9b12af1505', 'F64', 'fma',
            'elastic-linearck-o4-d gpu_localFluxAll',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.410 [0.412] (high)', lane_anchor=True),
-    PvcRow('9baa3ef8e3ae242d', 'F64', 'fma',
+    PvcRow('3883f30050e5fcee', 'F64', 'fma',
            'elastic-linearck-o4-d gpu_projectToDR[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.799 [0.815] (high)', lane_anchor=True),
-    PvcRow('82795905e420909d', 'F64', 'fma',
+    PvcRow('7678fde97b94128b', 'F64', 'fma',
            'elastic-linearck-o4-d gpu_volume',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.839 [0.870] (high)', lane_anchor=True),
-    PvcRow('936fcb7e5e5966f2', 'F32', 'dpas',
+    PvcRow('04b932b3ef6191e8', 'F32', 'dpas',
            'elastic-linearck-o4-s gpu_derivative',
            '569248 dp 0.90 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
            'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.948 [0.961] (medium)', lane_anchor=True),
-    PvcRow('3d1198b9a09fba7a', 'F32', 'lanes',
+    PvcRow('49e89e31a1017080', 'F32', 'lanes',
            'elastic-linearck-o4-s gpu_localFluxAll',
            '569248 me 0.62, dp 0.73 (IGC 2.42.6)'),
-    PvcRow('82795905e420909d', 'F32', 'lanes',
+    PvcRow('e605fc33ee58c1ce', 'F32', 'lanes',
            'elastic-linearck-o4-s gpu_volume',
            '569248 me 0.77, dp 1.00 (IGC 2.42.6)'),
-    PvcRow('e6fa4b45ea1b6f80', 'F64', 'fma',
+    PvcRow('dff973b05fa70099', 'F64', 'fma',
            'elastic-linearck-o5-d gpu_volume',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.665 [0.685] (high)', lane_anchor=True),
-    PvcRow('2ce1f0c1be3e354c', 'F32', 'fma',
+    PvcRow('5fd3c56c70958a1b', 'F32', 'fma',
            'elastic-linearck-o5-s gpu_derivative',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.321 [0.321] (high)', lane_anchor=True),
-    PvcRow('8d6ec84c3e71293f', 'F32', 'lanes',
+    PvcRow('c38e30a3bc51c9e1', 'F32', 'lanes',
            'elastic-linearck-o5-s gpu_localFluxAll',
            '569248 me 0.70, dp 1.15 (IGC 2.42.6)'),
-    PvcRow('7bc15f525b63bc82', 'F32', 'dpas',
+    PvcRow('01fec704f5278787', 'F32', 'dpas',
            'elastic-linearck-o5-s gpu_projectToDR[0]',
            '569248 dp 0.47 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
            'FMA fallback: 569362 du 0.775 (IGC 2.42.6, window loads unguarded)', window=True),
-    PvcRow('e6fa4b45ea1b6f80', 'F32', 'lanes',
+    PvcRow('42eb79c38e24ad08', 'F32', 'lanes',
            'elastic-linearck-o5-s gpu_volume',
            '569248 me 0.58, dp 0.82 (IGC 2.42.6)'),
-    PvcRow('432cbbf7e08f4c4b', 'F32', 'dpas',
+    PvcRow('77425f8aa13f0766', 'F32', 'dpas',
            'elastic-linearck-o6-s gpu_derivative',
            '569248 dp 0.84 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0)'),
-    PvcRow('0423af4082c2573d', 'F32', 'dpas',
+    PvcRow('b34235927886d7eb', 'F32', 'dpas',
            'elastic-linearck-o6-s gpu_localFluxAll',
            '569248 dp 0.66, me 0.76 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
            'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.919 [0.920]; '
            'next ar0 x0.929 (medium)', lane_anchor=True),
-    PvcRow('7729a5cc5531735c', 'F32', 'dpas',
+    PvcRow('4341da838eeb2e69', 'F32', 'dpas',
            'elastic-linearck-o6-s gpu_projectToDR[0]',
            '569248 dp 0.71 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0)'),
-    PvcRow('3040eac539919871', 'F32', 'lanes',
+    PvcRow('be24ccd615622276', 'F32', 'lanes',
            'elastic-linearck-o6-s gpu_volume',
            '569248 me 0.59, dp 0.93 (IGC 2.42.6)'),
-    PvcRow('0513ed925bbd14eb', 'F64', 'fma',
+    PvcRow('f5dbcdb5a70c12ae', 'F64', 'fma',
            'elastic-linearck-o7-d gpu_projectToDR[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: r0 x0.812 [0.813]; '
            'next ar0 x0.838 (medium)', block_runs=False),
-    PvcRow('2c6afb99e25b7684', 'F32', 'dpas',
+    PvcRow('026a509ff0c735a9', 'F32', 'dpas',
            'elastic-linearck-o7-s gpu_localFluxAll',
            '569248 dp 0.88, me 1.46 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
            'FMA fallback: 569362 du 0.919 (IGC 2.42.6, window loads unguarded)', window=True),
-    PvcRow('05b0b467f73c1f5d', 'F32', 'dpas',
+    PvcRow('4c480f4594df9c54', 'F32', 'dpas',
            'elastic-linearck-o7-s gpu_neighboringFlux[0]',
            '569248 dp 0.89 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0)'),
-    PvcRow('0513ed925bbd14eb', 'F32', 'fma',
+    PvcRow('e17b315e603abb7b', 'F32', 'fma',
            'elastic-linearck-o7-s gpu_projectToDR[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: r0 x0.503 [0.503]; '
            'next ar0 x0.543 (high)', block_runs=False),
-    PvcRow('5e4c176501752869', 'F32', 'dpas',
+    PvcRow('2abbae1e92b8fd31', 'F32', 'dpas',
            'elastic-linearck-o7-s gpu_volume',
            '569248 dp 0.88, me 1.61 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0)'),
-    PvcRow('e1749196f94c03bf', 'F64', 'fma',
+    PvcRow('0d45b1f1d9c92b88', 'F64', 'fma',
            'elastic-linearck-o8-d gpu_localFluxAll',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.949 [0.951]; '
            'next ar0 x1.012 (medium)', lane_anchor=True),
-    PvcRow('7c1e75eb5c1c73dc', 'F32', 'dpas',
+    PvcRow('d299689e80c5dd4e', 'F32', 'dpas',
            'elastic-linearck-o8-s gpu_derivative',
            '569248 dp 0.73 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
@@ -559,119 +626,119 @@ ROWS: Tuple[PvcRow, ...] = (
            'xlane2 0; '
            "devcheck is the guarded DPAS text's); "
            'FMA fallback: 569362 dS 0.712 (IGC 2.42.6, cut operator_rereads)', dpas_window=True, fission='operator_rereads'),
-    PvcRow('e1749196f94c03bf', 'F32', 'dpas',
+    PvcRow('dc52731aac8bf5dc', 'F32', 'dpas',
            'elastic-linearck-o8-s gpu_localFluxAll',
            '569248 dp 0.91 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0)'),
-    PvcRow('ba1544ea7978d0af', 'F32', 'dpas',
+    PvcRow('36e02d29afd5caf4', 'F32', 'dpas',
            'elastic-linearck-o8-s gpu_neighboringFlux[0]',
            '569248 dp 0.75 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
            'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: ar0 x0.895 [0.900]; '
            'next a x0.902 (medium)', lane_anchor=True, block_runs=False),
-    PvcRow('0d62ec23ddcb2b9c', 'F32', 'fma',
+    PvcRow('4b3dac412daee536', 'F32', 'fma',
            'elastic-linearck-o8-s gpu_projectToDR[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: r0 x0.953 [0.952]; '
            'next a x1.084 (medium)', block_runs=False),
-    PvcRow('97ac61ea6456f7ee', 'F64', 'fma',
+    PvcRow('2755320ca83879f7', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o4-d gpu_derivativeTaylorExpansionEla',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.952 [0.955] (medium)', lane_anchor=True),
-    PvcRow('b8c1aec09881a3a2', 'F64', 'fma',
+    PvcRow('1c1e6f834eac8e0c', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o4-d gpu_projectToDR[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.817 [0.860] (high)', lane_anchor=True),
-    PvcRow('3cfce49c9fada700', 'F64', 'fma',
+    PvcRow('21da45ff90c870fe', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o4-d gpu_volumeExt',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.804 [0.833] (high)', lane_anchor=True),
-    PvcRow('f0df39111c3177d7', 'F32', 'dpas',
+    PvcRow('136706b5aba84ab9', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o4-s gpu_derivative',
            '569248 dp 0.36 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
            'FMA fallback, variant 1: 569362 dS 0.511 (IGC 2.42.6, cut window_rereads); '
            'FMA fallback otherwise: 569362 du 0.612 (IGC 2.42.6, window loads unguarded)', window=True, fission='window_rereads', fission_variant=True),
-    PvcRow('716a420794989f7d', 'F32', 'fma',
+    PvcRow('0600d7ea3d8f82e6', 'F32', 'fma',
            'viscoelastic-linearckanelastic-o4-s gpu_fluxLocalAll',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.890 [0.886] (high)', lane_anchor=True),
-    PvcRow('3cfce49c9fada700', 'F32', 'fma',
+    PvcRow('1f58940583397728', 'F32', 'fma',
            'viscoelastic-linearckanelastic-o4-s gpu_volumeExt',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.964 [0.962] (medium)', lane_anchor=True),
-    PvcRow('2376a4d9b1e34d97', 'F32', 'fma',
+    PvcRow('0ef9362683968570', 'F32', 'fma',
            'viscoelastic-linearckanelastic-o5-s gpu_derivative',
            '569248 dS 0.509 (IGC 2.42.6, cut window_rereads)', fission='window_rereads'),
-    PvcRow('33634663646313f4', 'F32', 'dpas',
+    PvcRow('1f9196317f5553eb', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o5-s gpu_projectToDR[0]',
            '569248 dp 0.53 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
            'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.906 [0.910] (high)', lane_anchor=True),
-    PvcRow('7ec4ff8ed8a55e7b', 'F32', 'dpas',
+    PvcRow('65706f0b5587ef1e', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o5-s gpu_volumeExt',
            '569248 dp 0.81 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
            'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.817 [0.866] (high)', lane_anchor=True),
-    PvcRow('374be57a90da2308', 'F64', 'fma',
+    PvcRow('b190cc6a3b7ad183', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o6-d gpu_derivative',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 131072: a x0.877 [0.876]; '
            'next ar0 x0.904 (medium)', lane_anchor=True),
-    PvcRow('8a8129ca2abda603', 'F64', 'fma',
+    PvcRow('7cfc7d316e192435', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o6-d gpu_neighbor',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.970 [0.963] (medium)', lane_anchor=True),
-    PvcRow('04c4b2eb7f8623ce', 'F64', 'fma',
+    PvcRow('ef26c9f02b9e7ba5', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o6-d gpu_volumeExt',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: ar0 x0.855 [0.855]; '
            'next r0 x0.929 (high)', lane_anchor=True, block_runs=False),
-    PvcRow('374be57a90da2308', 'F32', 'fma',
+    PvcRow('8b36f49d52298c88', 'F32', 'fma',
            'viscoelastic-linearckanelastic-o6-s gpu_derivative',
            '569248 dS 0.412 (IGC 2.42.6, cut window_rereads)', fission='window_rereads'),
-    PvcRow('ce254907492eee45', 'F32', 'fma',
+    PvcRow('261902979e8e2c1c', 'F32', 'fma',
            'viscoelastic-linearckanelastic-o6-s gpu_fluxLocalAll',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), unguard_window_loads=1, batch 262144: a x0.930 [0.892]; '
            'next ar0 x1.172 (high)', lane_anchor=True, window=True),
-    PvcRow('009cfaa26c2e5687', 'F32', 'dpas',
+    PvcRow('021cce1c1f1f8b2e', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o6-s gpu_projectToDR[0]',
            '569248 dp 0.44 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
            'FMA fallback: 569362 du 0.908 (IGC 2.42.6, window loads unguarded)', window=True),
-    PvcRow('04c4b2eb7f8623ce', 'F32', 'dpas',
+    PvcRow('f324a70e285379df', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o6-s gpu_volumeExt',
            '569248 dp 0.72 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0)'),
-    PvcRow('95326ba4a80c9165', 'F64', 'fma',
+    PvcRow('b445194b23e8785c', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o7-d gpu_derivative',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 65536: r0 x0.893 [0.895]; '
            'next ar0 x0.901 (medium)', block_runs=False),
-    PvcRow('28d7b045037fe8ae', 'F64', 'fma',
+    PvcRow('5783e5cbe161c6eb', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o7-d gpu_fluxLocalAll',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: ar0 x0.897 [0.894]; '
            'next r0 x0.968 (high)', lane_anchor=True, block_runs=False),
-    PvcRow('e9aaaa38a39a3460', 'F64', 'fma',
+    PvcRow('1541645c60fabc97', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o7-d gpu_neighborFluxExt[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: r0 x0.926 [0.929]; '
            'next ar0 x1.049 (high)', block_runs=False),
-    PvcRow('65bc8a0b08b86a63', 'F64', 'fma',
+    PvcRow('dcf800c6f1972c00', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o7-d gpu_volumeExt',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: r0 x0.551 [0.555]; '
            'next ar0 x0.723 (high)', block_runs=False),
-    PvcRow('95326ba4a80c9165', 'F32', 'fma',
+    PvcRow('36f8a50de6fd383a', 'F32', 'fma',
            'viscoelastic-linearckanelastic-o7-s gpu_derivative',
            '569248 dS 0.419 (IGC 2.42.6, cut window_rereads)', fission='window_rereads'),
-    PvcRow('28d7b045037fe8ae', 'F32', 'fma',
+    PvcRow('66010a3f5d27a03a', 'F32', 'fma',
            'viscoelastic-linearckanelastic-o7-s gpu_fluxLocalAll',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), unguard_window_loads=1, batch 262144: ar0 x0.610 [0.617]; '
            'next a x0.808 (high)', lane_anchor=True, block_runs=False, window=True),
-    PvcRow('e9aaaa38a39a3460', 'F32', 'dpas',
+    PvcRow('26dd1762bfb34454', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o7-s gpu_neighborFluxExt[0]',
            '569248 dp 0.83 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
            'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: ar0 x0.941 [0.905]; '
            'next a x0.941 (medium)', lane_anchor=True, block_runs=False),
-    PvcRow('65bc8a0b08b86a63', 'F32', 'dpas',
+    PvcRow('b7161ad831df672d', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o7-s gpu_volumeExt',
            '569248 dp 0.19 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
@@ -681,30 +748,30 @@ ROWS: Tuple[PvcRow, ...] = (
            "devcheck is the guarded DPAS text's); "
            'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), window loads guarded (auto), batch 262144: a x0.608 [0.599]; '
            'next ar0 x1.042 (high)', lane_anchor=True, dpas_window=True),
-    PvcRow('90605168708a5649', 'F64', 'fma',
+    PvcRow('0a7cc44af4191169', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o8-d gpu_neighborFluxExt[0]',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: a x0.803 [0.803]; '
            'next r0 x0.862 (high)', lane_anchor=True),
-    PvcRow('e0c0321fd3461bcb', 'F64', 'fma',
+    PvcRow('3bb7d2302676fc87', 'F64', 'fma',
            'viscoelastic-linearckanelastic-o8-d gpu_volumeExt',
            'SNG2 569417, IGC 2.42.6 (NEO 40196.8), F64, no window option, batch 262144: r0 x0.845 [0.846]; '
            'next ar0 x0.916 (high)', block_runs=False),
-    PvcRow('6401efbf23d5a552', 'F32', 'fma',
+    PvcRow('fd94e24cb80b529f', 'F32', 'fma',
            'viscoelastic-linearckanelastic-o8-s gpu_derivative',
            '569248 dS 0.679 (IGC 2.42.6, cut window_rereads)', fission='window_rereads'),
-    PvcRow('a640327f84ab7706', 'F32', 'dpas',
+    PvcRow('a1d08964b51f5d24', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o8-s gpu_fluxLocalAll',
            '569248 dp 0.25 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0); '
            'FMA fallback: SNG2 569417, IGC 2.42.6 (NEO 40196.8), unguard_window_loads=1, batch 262144: r0 x0.855 [0.872]; '
            'next ar0 x0.864 (medium)', block_runs=False, window=True),
-    PvcRow('90605168708a5649', 'F32', 'dpas',
+    PvcRow('c25938886022721f', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o8-s gpu_neighborFluxExt[0]',
            '569248 dp 0.93 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
            'xlane 0)'),
-    PvcRow('e0c0321fd3461bcb', 'F32', 'dpas',
+    PvcRow('b701b02ca0235c7d', 'F32', 'dpas',
            'viscoelastic-linearckanelastic-o8-s gpu_volumeExt',
            '569248 dp 0.65 (IGC 2.42.6; '
            'devcheck 0 of 16 and 1024 off; '
@@ -718,5 +785,5 @@ check(ROWS)
 _INDEX: Dict[Tuple[str, str], PvcRow] = {(r.key, r.dtype): r for r in ROWS}
 
 __all__ = ['DEVICE_CHECK', 'FMA_COLUMNS', 'FORMS', 'PvcRow', 'ROWS', 'TABLE_OPTIONS', 'apply',
-           'canonical', 'check', 'kernel_key', 'key_for', 'lookup', 'resolve',
-           'serves']
+           'canonical', 'check', 'kernel_key', 'key_for', 'layouts', 'lookup',
+           'operations', 'resolve', 'serves']

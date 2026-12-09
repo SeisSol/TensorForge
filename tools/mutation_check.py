@@ -9412,9 +9412,10 @@ GROUPS = {
          sub(EXPORT, "if member_order == 'seissol':\n    # The committed", "if True:\n    # The committed", 1)),
     ]),
 
-    # The PVC table (`Options.pvc_table`): the key, who gets a row, the IGC
-    # gate DPAS rows and explicit requests go by, the FMA path's columns, the
-    # accuracy class, and the table's own check.
+    # The PVC table (`Options.pvc_table`): the key -- the operations and how
+    # every operand is stored and laid out, not its values -- who gets a row,
+    # the IGC gate DPAS rows and explicit requests go by, the FMA path's
+    # columns, the accuracy class, and the table's own check.
     'pvctable': ('tests/test_pvc_table.py', [
         ('a row ignored',
          sub(PVC_TABLE, '    row = lookup(kernel_key(descrs), context.fp_type)\n',
@@ -9443,15 +9444,34 @@ GROUPS = {
              '    if False:\n        return (', 1)),
         ('the family index kept in the key',
          sub(PVC_TABLE, '    return _FAMILY.sub(\'\', name)\n', '    return name\n', 1)),
+        ('the layouts left out of the key',
+         sub(PVC_TABLE, "    return operations(descrs) + '\\n--\\n' + layouts(descrs)\n",
+             "    return operations(descrs)\n", 1)),
+        ('the padding left out of a layout',
+         sub(PVC_TABLE, "    return (f'{shape} {_box(getattr(tensor, \"bbox\", None))} '\n",
+             "    return (f'{_box(getattr(tensor, \"bbox\", None))} '\n", 1)),
+        ('the stored box left out of a layout',
+         sub(PVC_TABLE, "    return (f'{shape} {_box(getattr(tensor, \"bbox\", None))} '\n",
+             "    return (f'{shape} '\n", 1)),
+        ('the alignment left out of a layout',
+         sub(PVC_TABLE, "            f'a{int(getattr(tensor, \"alignment\", 0) or 0)} {residence} '\n",
+             "            f'{residence} '\n", 1)),
+        ('a sparse pattern read as dense',
+         sub(PVC_TABLE, "    if spp is None or isinstance(spp, FullSPP):\n        return 'full'\n",
+             "    if True:\n        return 'full'\n", 1)),
+        ('the values in the key',
+         sub(PVC_TABLE, "            f'{_pattern(getattr(tensor, \"spp\", None))}')\n",
+             "            f'{_pattern(getattr(tensor, \"spp\", None))} {getattr(tensor, \"data\", None)!r}')\n", 1)),
         ('the stored box in the key',
          sub(PVC_TABLE, "        box = reads.get(tensor) if isinstance(reads, dict) else None\n"
                         "        box = box if box is not None else getattr(view, 'bbox', None)\n",
              "        box = getattr(view, 'bbox', None)\n", 1)),
         ('the FMA columns on a DPAS build',
-         sub(PVC_TABLE, "            return {'sycl_dpas': True}, _note(row, 'DPAS', said)\n",
-             "            return {'sycl_dpas': True, **row.fma_options()}, _note(row, 'DPAS', said)\n", 1)),
+         sub(PVC_TABLE, "            options = {'sycl_dpas': True}\n",
+             "            options = {'sycl_dpas': True, **row.fma_options()}\n", 1)),
         ('the FMA columns dropped where DPAS falls back',
-         sub(PVC_TABLE, '    options = row.fma_options()\n    what = ', '    options = {}\n    what = ', 1)),
+         sub(PVC_TABLE, "    options = row.fma_options()\n    return options, _note(row, 'the FMA path'",
+             "    options = {}\n    return options, _note(row, 'the FMA path'", 1)),
         ('the accuracy class not asked',
          sub(PVC_TABLE, '        if not terms.admits(asked, level):\n', '        if False:\n', 1)),
         ('DPAS in double precision allowed',

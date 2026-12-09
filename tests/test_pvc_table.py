@@ -6,10 +6,12 @@
 A row says how TensorForge builds a kind of SeisSol kernel on the Max 1550
 where the caller left the choice to it.  What a wrong answer would come from:
 
-* a key that sees the layout, so that a row measured on the bench's captures
-  (laid out for NVIDIA) misses SeisSol's PVC build, or one that keeps the
-  family index, so that fifteen of sixteen neighbor fluxes miss their row --
-  or one so loose that two kinds of kernel share a row;
+* a key blind to how an operand is stored, so that a row measured on one
+  layout or storage reaches the same operations stored otherwise -- a star
+  measured dense on a sparse one, NVIDIA's 64-byte padding on SeisSol's
+  32-byte PVC build -- or one that sees the values, or keeps the family
+  index, so that fifteen of sixteen neighbor fluxes miss their row; or one so
+  loose that two kinds of kernel share a row;
 * a row whose key names no kernel it was measured on;
 * a row that reaches a kernel it should not: one without a row, a caller who
   asked for an option the row sets or for `autotune`, the table switched off,
@@ -52,6 +54,8 @@ from tensorforge.generators.pvc_table import PvcRow
 
 ROOT = Path(__file__).resolve().parent.parent
 BENCH = ROOT / 'tools' / 'bench' / 'data'
+#: The seissol63 captures, each backend's build (`tools/seissol_export63.sh`).
+SEISSOL63 = BENCH / 'seissol63'
 LAYOUTS = ROOT / 'tests' / 'fixtures' / 'seissol' / 'layouts'
 
 #: Kernels with a row, in each of its forms (`pvc_table.ROWS`).
@@ -117,6 +121,20 @@ def _descrs(source, kernel):
     return _store_descrs(source, kernel)
 
 
+def _seissol63(backend, tag, kernel):
+    """A kernel's descriptions as seissol63's `backend` build generates it."""
+    blob = json.loads(lzma.decompress((SEISSOL63 / backend / f'{tag}.json.xz').read_bytes()))
+    return _capture_descrs(blob, kernel)
+
+
+def _parts(descrs):
+    """What the key is made of: the operations and the operands' layouts, of
+    the list as `key_for` legalizes it."""
+    from tensorforge.generators.legalize import legalize
+    legal = legalize(list(descrs))
+    return pvc_table.operations(legal), pvc_table.layouts(legal)
+
+
 def _dtype(source):
     return Datatype.F64 if source.endswith(('-d', '-d-s1')) else Datatype.F32
 
@@ -150,17 +168,90 @@ def _comment(text, head):
 # The key
 # --------------------------------------------------------------------------- #
 
-def test_the_key_does_not_see_the_layout():
+def test_the_key_sees_the_layout():
     """pvcport J10's captures of one SeisSol build, laid out for NVIDIA (64-B
-    rows) and for PVC (32 B): every kernel one key."""
+    rows) and for PVC (32 B): the same operations, every kernel two keys."""
     blobs = [json.loads(lzma.decompress((LAYOUTS / f'elastic-linearck-o5-s-{kind}.json.xz').read_bytes()))
              for kind in ('bench', 'pvc')]
     assert blobs[0]['config']['device'] != blobs[1]['config']['device']
     kernels = sorted(blobs[0]['descriptions'])
     assert kernels == ['gpu_derivative', 'gpu_localFluxAll', 'gpu_neighboringFlux[0]', 'gpu_volume']
     for kernel in kernels:
+        (ops_a, lay_a), (ops_b, lay_b) = (_parts(_capture_descrs(blob, kernel)) for blob in blobs)
+        assert ops_a == ops_b and lay_a != lay_b, kernel
         keys = {pvc_table.key_for(_capture_descrs(blob, kernel)) for blob in blobs}
-        assert len(keys) == 1, kernel
+        assert len(keys) == 2, kernel
+
+
+def _only_row_for(monkeypatch, descrs, dtype=Datatype.F32):
+    """A table of one row, measured on `descrs` (whatever the table holds)."""
+    row = _row(key=pvc_table.key_for(descrs), dtype=dtype.name)
+    monkeypatch.setattr(pvc_table, '_INDEX', {(row.key, row.dtype): row})
+    return row
+
+
+def test_a_row_measured_on_nvidias_padding_does_not_reach_the_32_byte_kernel(monkeypatch):
+    """A row measured on the bench's capture (cuda/sm_86, 64-B rows), and the
+    kernel seissol63's PVC build generates of it: the same operations and
+    storage, padded to 32 bytes -- the row does not reach it."""
+    kernel = 'gpu_neighborFluxExt[0]'
+    (ops_old, lay_old) = _parts(_descrs('bench:viscoelastic-6-s-s1', kernel))
+    (ops_new, lay_new) = _parts(_seissol63('oneapi', 'viscoelastic-6-s-s1', kernel))
+    assert ops_old == ops_new
+    changed = [(a, b) for a, b in zip(lay_old.splitlines(), lay_new.splitlines()) if a != b]
+    assert changed and all(a.split()[-1] == b.split()[-1] == 'full' for a, b in changed)
+    row = _only_row_for(monkeypatch, _descrs('bench:viscoelastic-6-s-s1', kernel))
+    assert pvc_table.lookup(pvc_table.key_for(_descrs('bench:viscoelastic-6-s-s1', kernel)), Datatype.F32) is row
+    assert pvc_table.lookup(pvc_table.key_for(_seissol63('oneapi', 'viscoelastic-6-s-s1', kernel)),
+                            Datatype.F32) is None
+
+
+def test_a_row_measured_dense_does_not_reach_the_sparse_kernel(monkeypatch):
+    """A row measured on the fixture store's volume (its stars stored dense),
+    and the kernel seissol63's GPU build generates of it (NVIDIA's padding,
+    as the store's): the same operations and layout but the stars, stored
+    sparse -- the row does not reach it."""
+    old_kernel = ('elastic-linearck-o4-s', 'gpu_volume')
+    (ops_old, lay_old) = _parts(_descrs(*old_kernel))
+    (ops_new, lay_new) = _parts(_seissol63('cuda', 'elastic-4-s-s1', 'gpu_volume'))
+    assert ops_old == ops_new
+    changed = [(a, b) for a, b in zip(lay_old.splitlines(), lay_new.splitlines()) if a != b]
+    assert len(changed) == 3
+    assert all(a.split()[1] == 'star' and a.endswith('full') and ' list 24 ' in b for a, b in changed)
+    row = _only_row_for(monkeypatch, _descrs(*old_kernel))
+    assert pvc_table.lookup(pvc_table.key_for(_descrs(*old_kernel)), Datatype.F32) is row
+    assert pvc_table.lookup(pvc_table.key_for(_seissol63('cuda', 'elastic-4-s-s1', 'gpu_volume')),
+                            Datatype.F32) is None
+
+
+def _edited(edit):
+    """seissol63's elastic o4 volume (cuda) with one thing about one operand
+    changed."""
+    import copy
+    blob = json.loads(lzma.decompress((SEISSOL63 / 'cuda' / 'elastic-4-s-s1.json.xz').read_bytes()))
+    d = copy.deepcopy(blob['descriptions']['gpu_volume'])
+    tensors = {t['name']: t for t in d['tensors']}
+    if edit == 'values':
+        tensors['kDivM(0)']['values']['data'][0][1] += 1.0
+    elif edit == 'padding':
+        tensors['I']['storage']['shape'][0] += 8
+    elif edit == 'box':
+        tensors['kDivM(0)']['storage']['sizes'][1] += 2
+    elif edit == 'alignment':
+        tensors['I']['alignment'] = 32
+    elif edit == 'pattern':
+        tensors['star(0)']['storage']['entries'].pop()
+    from tensorforge.frontend.yateto import DescriptionReader
+    return DescriptionReader(None, {}).read(d)[0]
+
+
+@pytest.mark.parametrize('edit, same', [('values', True), ('padding', False), ('box', False),
+                                        ('alignment', False), ('pattern', False)])
+def test_what_the_key_sees_of_an_operand(edit, same):
+    """An operand's values change the numbers and not the code; its padding,
+    its stored box, its alignment and its sparsity pattern change the code."""
+    base = pvc_table.key_for(_edited(None))
+    assert (pvc_table.key_for(_edited(edit)) == base) is same
 
 
 @pytest.mark.parametrize('cfg', ['elastic-linearck-o5-s', 'viscoelastic-linearckanelastic-o6-d'])
