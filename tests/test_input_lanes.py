@@ -56,9 +56,9 @@ def test_the_option_takes_lanes():
     ('sm_100a', {'matrix_input_chunks': 'whole'}, 'elect',
      ['matrix_input_issue=lanes declined: I is whole, every element\'s '
       'bulk copies by the lane elect.sync picks']),
-    ('sm_90a', {}, 'lane',
-     ['matrix_input_issue=lanes declined: I is whole, each element\'s '
-      'lane\'s bulk copies']),
+    ('sm_90a', {}, 'elect',
+     ['matrix_input_issue=lanes declined: I is whole, every element\'s '
+      'bulk copies by the lane elect.sync picks']),
     ('sm_100a', {'matrix_input_pointers': 'trip'}, 'lanes',
      ['matrix_input_pointers=trip declined: every lane copies a share of '
       'its own element\'s chunk, its pointer in hand'])],
@@ -66,11 +66,12 @@ def test_the_option_takes_lanes():
 def test_lanes_where_i_streams_in_chunks(arch, options, taken, notes):
     """`lanes` where I streams in chunks, on both engines; where I is
     whole, the engine's own issue as `auto` takes it -- the elected lane on
-    tcgen05, where each element's lane's copies ran 1.34x its time at o6
-    (J7, Horizon 115998), each element's lane on wgmma (auto's I whole at
-    o8) -- and no table of pointers under it, the kernel saying why; and
-    what `auto` takes there: every lane's copies on tcgen05 where I streams
-    in chunks (`test_tile_defaults_j7.py`), the engine's own issue else."""
+    both, where on tcgen05 each element's lane's copies ran 1.34x its time
+    at o6 (J7, Horizon 115998), on wgmma auto's I whole at o8 -- and no
+    table of pointers under it, the kernel saying why; and what `auto`
+    takes there: where I streams in chunks every lane's copies on tcgen05
+    (`test_tile_defaults_j7.py`) and each element's lane on wgmma, the
+    elected lane where it is whole."""
     asked = {**options, 'matrix_input_issue': 'lanes'}
     group = hot._group(8, arch, **asked)
     assert group.section.tile.inputs == taken
@@ -79,8 +80,8 @@ def test_lanes_where_i_streams_in_chunks(arch, options, taken, notes):
         arch, 's', multi_element='force', **{**hot.HIGH, **asked}))
     assert [n for n in said if n.startswith('matrix_input_')] == notes
     auto = hot._group(8, arch, **options).section.tile
-    assert auto.inputs == ('lanes' if arch == 'sm_100a' and auto.chunk else
-                           'elect' if arch == 'sm_100a' else 'lane')
+    assert auto.inputs == (('lanes' if arch == 'sm_100a' else 'lane')
+                           if auto.chunk else 'elect')
 
 
 @pytest.mark.parametrize('arch', ['sm_100a', 'sm_90a'])

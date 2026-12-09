@@ -6,14 +6,16 @@ chunks copied by every lane (`Options.matrix_input_issue` `auto`,
 `element_group.tile_input_issue`), an odd number of 16 bytes apart
 (`Options.matrix_input_stride` `auto`, `tile_input_stride`), and D added by
 a column's bulk reductions at every order (`Options.matrix_output` `auto`,
-`tile_output`) -- wgmma's issue and output as they were.
+`tile_output`) -- wgmma's output as it was, its issue the elected lane where
+I is whole since SeisSol's own fluxes measured it (Vista 1189236).
 
 What is checked here: the options' defaults; what each engine takes at o6
 to o12 as the options leave it -- tcgen05 the elected lane where I is whole
 (o6), every lane where I streams in chunks, the odd stride wherever it does,
 bulk where it keeps the elements and a reduction a cell where it does not
-(o12); wgmma each element's lane, I whole and packed at o6 and o8, in
-chunks at the odd stride from o10 on (`auto`'s there), a reduction a cell;
+(o12); wgmma the elected lane with I whole and packed at o6 and o8, each
+element's lane with I in chunks at the odd stride from o10 on (`auto`'s
+there), a reduction a cell;
 the rules themselves; the kernel's word -- no note for `auto` declined
 where I is whole, the notes of an `odd` asked there as before; and o8's
 kernel text.
@@ -55,27 +57,28 @@ def test_tcgen05_s_tile_as_auto_leaves_it(order, taken):
 
 
 @pytest.mark.parametrize('order,taken', [
-    (6, ('lane', 'packed', 'red')), (8, ('lane', 'packed', 'red')),
+    (6, ('elect', 'packed', 'red')), (8, ('elect', 'packed', 'red')),
     (10, ('lane', 'odd', 'red')), (12, ('lane', 'odd', 'red'))])
 def test_wgmma_s_tile_with_its_chunks(order, taken):
-    """wgmma as the options leave it: each element's lane's copies and a
-    reduction a cell as before; the stride `auto` odd where I streams in
-    chunks -- from o10 on, as `auto` takes them there (`tile_plan`: whole's
-    seven elements against the chunks' fourteen) -- packed where I is
-    whole, at o6 and o8 (J7's I-cache account)."""
+    """wgmma as the options leave it: a reduction a cell as before; where
+    I is whole, at o6 and o8 (J7's I-cache account), the elected lane's
+    copies (Vista 1189236) and packed; where I streams in chunks -- from o10
+    on, as `auto` takes them there (`tile_plan`: whole's seven elements
+    against the chunks' fourteen) -- each element's lane's copies (J7) and
+    the stride `auto` odd."""
     tile = hot._group(order, 'sm_90a').section.tile
     assert (tile.inputs, tile.stride, tile.output) == taken
 
 
 def test_the_rules():
     """The rules as functions of the engine, the chunk and the options:
-    `auto` every lane on tcgen05 where I streams in chunks, the elected lane
-    where it is whole, each element's lane on wgmma; the stride odd where I
-    streams in chunks; bulk on tcgen05 whatever the rows; what the options
-    ask, as asked."""
+    `auto` the elected lane where I is whole, where it streams in chunks
+    every lane on tcgen05 and each element's lane on wgmma; the stride odd
+    where I streams in chunks; bulk on tcgen05 whatever the rows; what the
+    options ask, as asked."""
     auto = me._context('sm_100a', 's', multi_element='force', **hot.HIGH)
     assert [eg.tile_input_issue(e, auto, c) for e in ('tcgen05', 'wgmma')
-            for c in (0, 32)] == ['elect', 'lanes', 'lane', 'lane']
+            for c in (0, 32)] == ['elect', 'lanes', 'elect', 'lane']
     assert [eg.tile_input_stride(c, auto) for c in (0, 8, 32)] == [
         'packed', 'odd', 'odd']
     assert [eg.tile_output('tcgen05', rows, auto)
