@@ -6,11 +6,15 @@
 A row says how TensorForge builds a kind of SeisSol kernel on the Max 1550
 where the caller left the choice to it.  What a wrong answer would come from:
 
-* a key that sees the layout, so that a row measured on the bench's captures
-  (laid out for NVIDIA) misses SeisSol's PVC build, or one that keeps the
-  family index, so that fifteen of sixteen neighbor fluxes miss their row --
-  or one so loose that two kinds of kernel share a row;
+* a key blind to how an operand is stored, so that a row measured on one
+  layout or storage reaches the same operations stored otherwise -- a star
+  measured dense on a sparse one, NVIDIA's 64-byte padding on SeisSol's
+  32-byte PVC build -- or one that sees the values, or keeps the family
+  index, so that fifteen of sixteen neighbor fluxes miss their row; or one so
+  loose that two kinds of kernel share a row;
 * a row whose key names no kernel it was measured on;
+* a rule (`choose`) that takes the fastest configuration by floors where it
+  loses by medians, or a build that does not win both ways;
 * a row that reaches a kernel it should not: one without a row, a caller who
   asked for an option the row sets or for `autotune`, the table switched off,
   another target;
@@ -37,6 +41,7 @@ import contextlib
 import io
 import json
 import lzma
+import re
 import warnings
 from collections import defaultdict
 from pathlib import Path
@@ -52,19 +57,20 @@ from tensorforge.generators.pvc_table import PvcRow
 
 ROOT = Path(__file__).resolve().parent.parent
 BENCH = ROOT / 'tools' / 'bench' / 'data'
+#: The seissol63 captures, each backend's build (`tools/seissol_export63.sh`).
+SEISSOL63 = BENCH / 'seissol63'
 LAYOUTS = ROOT / 'tests' / 'fixtures' / 'seissol' / 'layouts'
 
-#: Kernels with a row, in each of its forms (`pvc_table.ROWS`).
-DPAS_ROW = ('elastic-linearck-o4-s', 'gpu_derivative')               # dpas, anchor
-LANES_ROW = ('elastic-linearck-o4-s', 'gpu_volume')                  # lanes
-FMA_ROW = ('elastic-linearck-o4-d', 'gpu_volume')                    # fma F64, anchor
-RUNS_ROW = ('bench:viscoelastic-6-s-s1', 'gpu_neighborFluxExt[0]')   # dpas, anchor and runs off
-WINDOW_ROW = ('elastic-linearck-o5-s', 'gpu_projectToDR[0]')         # dpas, window loads unguarded
-ANCHOR_ROW = ('elastic-linearck-o5-s', 'gpu_derivative')             # fma, anchor (over DPAS and the cut)
-CUT_ROW = ('viscoelastic-linearckanelastic-o5-s', 'gpu_derivative')  # fma, the cut (window)
-DPAS_CUT_ROW = ('elastic-linearck-o8-s', 'gpu_derivative')           # dpas, its window; the cut (operator)
-VARIANT_ROW = ('viscoelastic-linearckanelastic-o4-s', 'gpu_derivative')  # dpas; the cut, variant 1
-#: And one without.
+#: Kernels with a row, in each of its forms (`pvc_table.ROWS`): seissol63's PVC build, its oneapi captures.
+S63 = 'bench:seissol63/oneapi/'
+DPAS_ROW = (S63 + 'elastic-5-s-s1', 'gpu_derivative')               # dpas, anchor
+LANES_ROW = (S63 + 'elastic-5-s-s1', 'gpu_volume')                  # lanes
+FMA_ROW = (S63 + 'elastic-4-d-s1', 'gpu_localFluxAll')              # fma F64, anchor
+RUNS_ROW = (S63 + 'elastic-7-s-s1', 'gpu_neighboringFlux[0]')       # dpas, anchor and runs off
+WINDOW_ROW = (S63 + 'elastic-7-s-s1', 'gpu_localFluxAll')           # dpas, window loads unguarded
+ANCHOR_ROW = (S63 + 'viscoelastic-4-s-s1', 'gpu_derivative')        # fma, anchor (over DPAS)
+DPAS_WINDOW_ROW = (S63 + 'viscoelastic-7-s-s1', 'gpu_volumeExt')    # dpas, its window; window unguarded
+#: And one without: the fixture store's, laid out for NVIDIA.
 NO_ROW = ('elastic-linearck-o4-s', 'gpu_derivativeTaylorExpansion')
 
 IGC_242 = (True, '40196.8')
@@ -110,11 +116,30 @@ def _capture_descrs(blob, kernel):
 
 def _descrs(source, kernel):
     """A kernel's descriptions: from the fixture store's configuration, or from
-    a capture of `tools/bench/data` (`bench:`)."""
+    a capture of `tools/bench/data` (`bench:`), the seissol63 set's compressed
+    (`bench:seissol63/<backend>/<tag>`)."""
     if source.startswith('bench:'):
-        blob = json.loads((BENCH / f'{source[len("bench:"):]}.json').read_text())
+        path = BENCH / f'{source[len("bench:"):]}.json'
+        if path.exists():
+            blob = json.loads(path.read_text())
+        else:
+            blob = json.loads(lzma.decompress(path.with_name(path.name + '.xz').read_bytes()))
         return _capture_descrs(blob, kernel)
     return _store_descrs(source, kernel)
+
+
+def _seissol63(backend, tag, kernel):
+    """A kernel's descriptions as seissol63's `backend` build generates it."""
+    blob = json.loads(lzma.decompress((SEISSOL63 / backend / f'{tag}.json.xz').read_bytes()))
+    return _capture_descrs(blob, kernel)
+
+
+def _parts(descrs):
+    """What the key is made of: the operations and the operands' layouts, of
+    the list as `key_for` legalizes it."""
+    from tensorforge.generators.legalize import legalize
+    legal = legalize(list(descrs))
+    return pvc_table.operations(legal), pvc_table.layouts(legal)
 
 
 def _dtype(source):
@@ -150,17 +175,90 @@ def _comment(text, head):
 # The key
 # --------------------------------------------------------------------------- #
 
-def test_the_key_does_not_see_the_layout():
+def test_the_key_sees_the_layout():
     """pvcport J10's captures of one SeisSol build, laid out for NVIDIA (64-B
-    rows) and for PVC (32 B): every kernel one key."""
+    rows) and for PVC (32 B): the same operations, every kernel two keys."""
     blobs = [json.loads(lzma.decompress((LAYOUTS / f'elastic-linearck-o5-s-{kind}.json.xz').read_bytes()))
              for kind in ('bench', 'pvc')]
     assert blobs[0]['config']['device'] != blobs[1]['config']['device']
     kernels = sorted(blobs[0]['descriptions'])
     assert kernels == ['gpu_derivative', 'gpu_localFluxAll', 'gpu_neighboringFlux[0]', 'gpu_volume']
     for kernel in kernels:
+        (ops_a, lay_a), (ops_b, lay_b) = (_parts(_capture_descrs(blob, kernel)) for blob in blobs)
+        assert ops_a == ops_b and lay_a != lay_b, kernel
         keys = {pvc_table.key_for(_capture_descrs(blob, kernel)) for blob in blobs}
-        assert len(keys) == 1, kernel
+        assert len(keys) == 2, kernel
+
+
+def _only_row_for(monkeypatch, descrs, dtype=Datatype.F32):
+    """A table of one row, measured on `descrs` (whatever the table holds)."""
+    row = _row(key=pvc_table.key_for(descrs), dtype=dtype.name)
+    monkeypatch.setattr(pvc_table, '_INDEX', {(row.key, row.dtype): row})
+    return row
+
+
+def test_a_row_measured_on_nvidias_padding_does_not_reach_the_32_byte_kernel(monkeypatch):
+    """A row measured on the bench's capture (cuda/sm_86, 64-B rows), and the
+    kernel seissol63's PVC build generates of it: the same operations and
+    storage, padded to 32 bytes -- the row does not reach it."""
+    kernel = 'gpu_neighborFluxExt[0]'
+    (ops_old, lay_old) = _parts(_descrs('bench:viscoelastic-6-s-s1', kernel))
+    (ops_new, lay_new) = _parts(_seissol63('oneapi', 'viscoelastic-6-s-s1', kernel))
+    assert ops_old == ops_new
+    changed = [(a, b) for a, b in zip(lay_old.splitlines(), lay_new.splitlines()) if a != b]
+    assert changed and all(a.split()[-1] == b.split()[-1] == 'full' for a, b in changed)
+    row = _only_row_for(monkeypatch, _descrs('bench:viscoelastic-6-s-s1', kernel))
+    assert pvc_table.lookup(pvc_table.key_for(_descrs('bench:viscoelastic-6-s-s1', kernel)), Datatype.F32) is row
+    assert pvc_table.lookup(pvc_table.key_for(_seissol63('oneapi', 'viscoelastic-6-s-s1', kernel)),
+                            Datatype.F32) is None
+
+
+def test_a_row_measured_dense_does_not_reach_the_sparse_kernel(monkeypatch):
+    """A row measured on the fixture store's volume (its stars stored dense),
+    and the kernel seissol63's GPU build generates of it (NVIDIA's padding,
+    as the store's): the same operations and layout but the stars, stored
+    sparse -- the row does not reach it."""
+    old_kernel = ('elastic-linearck-o4-s', 'gpu_volume')
+    (ops_old, lay_old) = _parts(_descrs(*old_kernel))
+    (ops_new, lay_new) = _parts(_seissol63('cuda', 'elastic-4-s-s1', 'gpu_volume'))
+    assert ops_old == ops_new
+    changed = [(a, b) for a, b in zip(lay_old.splitlines(), lay_new.splitlines()) if a != b]
+    assert len(changed) == 3
+    assert all(a.split()[1] == 'star' and a.endswith('full') and ' list 24 ' in b for a, b in changed)
+    row = _only_row_for(monkeypatch, _descrs(*old_kernel))
+    assert pvc_table.lookup(pvc_table.key_for(_descrs(*old_kernel)), Datatype.F32) is row
+    assert pvc_table.lookup(pvc_table.key_for(_seissol63('cuda', 'elastic-4-s-s1', 'gpu_volume')),
+                            Datatype.F32) is None
+
+
+def _edited(edit):
+    """seissol63's elastic o4 volume (cuda) with one thing about one operand
+    changed."""
+    import copy
+    blob = json.loads(lzma.decompress((SEISSOL63 / 'cuda' / 'elastic-4-s-s1.json.xz').read_bytes()))
+    d = copy.deepcopy(blob['descriptions']['gpu_volume'])
+    tensors = {t['name']: t for t in d['tensors']}
+    if edit == 'values':
+        tensors['kDivM(0)']['values']['data'][0][1] += 1.0
+    elif edit == 'padding':
+        tensors['I']['storage']['shape'][0] += 8
+    elif edit == 'box':
+        tensors['kDivM(0)']['storage']['sizes'][1] += 2
+    elif edit == 'alignment':
+        tensors['I']['alignment'] = 32
+    elif edit == 'pattern':
+        tensors['star(0)']['storage']['entries'].pop()
+    from tensorforge.frontend.yateto import DescriptionReader
+    return DescriptionReader(None, {}).read(d)[0]
+
+
+@pytest.mark.parametrize('edit, same', [('values', True), ('padding', False), ('box', False),
+                                        ('alignment', False), ('pattern', False)])
+def test_what_the_key_sees_of_an_operand(edit, same):
+    """An operand's values change the numbers and not the code; its padding,
+    its stored box, its alignment and its sparsity pattern change the code."""
+    base = pvc_table.key_for(_edited(None))
+    assert (pvc_table.key_for(_edited(edit)) == base) is same
 
 
 @pytest.mark.parametrize('cfg', ['elastic-linearck-o5-s', 'viscoelastic-linearckanelastic-o6-d'])
@@ -428,24 +526,61 @@ def test_a_dpas_row_beyond_provisional_names_its_device_check():
     pvc_table.check([_row(evidence='569248 dp 0.70 (IGC 2.42.6); devcheck 0 off; xlane 0')])
 
 
+def test_the_rule_takes_the_fastest_configuration_that_wins_both_ways():
+    """`choose`: of the configurations timed, the fastest by floors of those
+    5 % or more faster than today's text by floors and by medians.  Two
+    configurations, the fastest by floors losing by medians and the second
+    winning both ways: the second.  Neither winning both ways: none."""
+    floors = {'d': 10.0, 'first': 8.9, 'second': 9.2}
+    medians = {'d': 10.0, 'first': 9.7, 'second': 9.3}
+    assert pvc_table.choose(floors, medians) == 'second'
+    assert pvc_table.choose(floors, dict(medians, first=9.4)) == 'first'
+    assert pvc_table.choose(floors, dict(medians, second=9.6)) is None
+    assert pvc_table.choose(dict(floors, second=9.6), medians) is None
+    assert pvc_table.choose({'d': 10.0}, {'d': 10.0}) is None
+
+
+def test_the_order_5_elastic_neighbor_flux_is_the_rules_case():
+    """SNG2 570315: DPAS with its window loads unguarded is the fastest by
+    floors (0.895 of today's) but loses by medians (0.957); DPAS wins both
+    ways (0.908, 0.916).  The row is DPAS, its window guarded."""
+    assert pvc_table.choose({'d': 1.0, 'dpu': 0.895, 'dp': 0.908},
+                            {'d': 1.0, 'dpu': 0.957, 'dp': 0.916}) == 'dp'
+    row = _row_of((S63 + 'elastic-5-s-s1', 'gpu_neighboringFlux[0]'))
+    assert (row.form, row.dpas_window) == ('dpas', None)
+    assert ': dp x0.908 [0.916]' in row.evidence
+
+
 def test_the_rows_as_they_stand():
-    """Every row was measured under IGC 2.42.6, the reference IGC, and names
-    its jobs: the forms 569248, the window loads and the cut 569362 or 569248,
-    the anchor and the runs 569417.  Nothing is provisional any more.  A cut
-    only in single precision, and the variant's only on a DPAS row."""
+    """Every row was measured on a kernel of seissol63's PVC build (its oneapi
+    captures, `tools/bench/data/seissol63/oneapi`) under IGC 2.42.6, the
+    reference IGC, by the cap63 jobs (SNG2 570314: the kernels whose key or
+    storage changed; 570315: those padded otherwise alone), every
+    configuration of a kernel in one job.  Nothing is provisional.  Each
+    row's build wins by its own evidence both ways the rule asks (`choose`).
+    DPAS and the lanes form only in single precision; a DPAS row names its
+    device check, and its fallback takes no cut; a cut only in single
+    precision, on the elastic derivative, the cut the job timed; and no row
+    takes the variant's cut."""
     rows = pvc_table.ROWS
-    assert rows and all('IGC 2.42.6' in r.evidence for r in rows)
+    assert rows and all('IGC 2.42.6' in r.evidence and 'seissol63 oneapi' in r.evidence for r in rows)
+    assert all(r.kernel.startswith('bench:seissol63/oneapi/') for r in rows)
+    assert all(('SNG2 570314' in r.evidence) != ('SNG2 570315' in r.evidence) for r in rows)
     assert not any('provisional' in r.evidence or 'IGC 2.41.5' in r.evidence for r in rows)
     for r in rows:
+        x, xm = (float(v) for v in re.search(r'batch \d+: \w+ x([\d.]+) \[([\d.]+)\]', r.evidence).groups())
+        assert x <= pvc_table.WIN and xm <= pvc_table.WIN, r.kernel
         if r.form != 'fma':
-            assert r.dtype == 'F32' and '569248' in r.evidence, r.kernel
-        if r.lane_anchor is not None or r.block_runs is not None:
-            assert '569417' in r.evidence, r.kernel
-        if r.fission is not None:
-            assert r.dtype == 'F32' and 'cut ' + r.fission in r.evidence, r.kernel
+            assert r.dtype == 'F32', r.kernel
+        if r.form == 'dpas':
+            assert 'devcheck' in r.evidence and 'xlane2 0' in r.evidence, r.kernel
+            assert r.fission is None, r.kernel
         if r.dpas_window:
-            assert 'dpu' in r.evidence and 'xlane2 0' in r.evidence, r.kernel
-    assert [r.kernel for r in rows if r.fission_variant] == [' '.join(VARIANT_ROW)]
+            assert ': dpu x' in r.evidence, r.kernel
+        if r.fission is not None:
+            assert (r.dtype, r.fission) == ('F32', 'operator_rereads') and r.kernel.endswith(' gpu_derivative')
+            assert 'bench:seissol63/oneapi/elastic-' in r.kernel and 'cut operator_rereads' in r.evidence
+    assert not any(r.fission_variant for r in rows)
     assert len({(r.key, r.dtype) for r in rows}) == len(rows)
 
 
@@ -460,9 +595,9 @@ def _resolved(which, probe, igc):
 
 
 def test_one_measured_build_a_path(igc):
-    """The order-5 elastic derivative: its anchor (569417, 0.321 of today)
-    against DPAS (0.323) and the cut (0.525) -- the anchor alone, on the FMA
-    path, nothing combined."""
+    """The order-4 viscoelastic derivative: its anchor (570314, 0.673 of
+    today) against DPAS (0.811) and the window loads unguarded (0.882) -- the
+    anchor alone, on the FMA path, nothing combined."""
     row = _row_of(ANCHOR_ROW)
     assert (row.form, row.lane_anchor, row.fission, row.window) == ('fma', True, None, None)
     options, note = _resolved(ANCHOR_ROW, IGC_242, igc)
@@ -470,18 +605,28 @@ def test_one_measured_build_a_path(igc):
     assert 'the FMA path, sycl_lane_anchor=1' in note
 
 
+#: The fission column's row, for its tests alone: no row of the table takes the cut now -- the elastic derivative's
+#: cut lost to today's text at every order (570314: 1.14x to 2.95x), the viscoelastic one has no legal cut, and a
+#: DPAS row's fallback takes none -- so the column is tested on a row of the shape it was made for.
+CUT = PvcRow(key='0fedcba987654321', dtype='F32', form='fma', kernel='synthetic cut',
+             evidence='provisional: the fission column\'s test row', fission='operator_rereads')
+
+
 def test_the_cut_is_a_build_of_its_own(igc):
-    options, note = _resolved(CUT_ROW, IGC_242, igc)
-    assert options == {'fission': 2, 'fission_cut': 'window_rereads'}
-    assert 'fission=2, fission_cut=window_rereads' in note
+    pvc_table.check([CUT])
+    igc(IGC_242)
+    options, note = pvc_table.resolve(CUT, _ctx())
+    assert options == {'fission': 2, 'fission_cut': 'operator_rereads'}
+    assert 'fission=2, fission_cut=operator_rereads' in note
+    assert not any(r.fission for r in pvc_table.ROWS)
 
 
 @pytest.mark.parametrize('probe, options', [
     (IGC_242, {'sycl_dpas': True, 'unguard_window_loads': True}),
-    (IGC_241, {'fission': 2, 'fission_cut': 'operator_rereads'}),
-    (NO_OCLOC, {'fission': 2, 'fission_cut': 'operator_rereads'})])
-def test_a_dpas_row_takes_its_window_with_dpas_and_its_cut_without(igc, probe, options):
-    assert _resolved(DPAS_CUT_ROW, probe, igc)[0] == options
+    (IGC_241, {'unguard_window_loads': True}),
+    (NO_OCLOC, {'unguard_window_loads': True})])
+def test_a_dpas_row_takes_its_window_with_dpas_and_its_fma_columns_without(igc, probe, options):
+    assert _resolved(DPAS_WINDOW_ROW, probe, igc)[0] == options
 
 
 @pytest.mark.parametrize('probe, options', [
@@ -491,29 +636,45 @@ def test_a_dpas_rows_window_column_is_its_fallbacks(igc, probe, options):
     assert _resolved(WINDOW_ROW, probe, igc)[0] == options
 
 
+#: The variant mechanism's row, for its tests alone: no row of the table takes the variant's cut now (seissol63's
+#: viscoelastic derivative has no legal cut), so the mechanism is tested on a row of the shape it was made for --
+#: DPAS where it is taken, the cut on the FMA path where variant 1 is chosen, the window loads unguarded otherwise.
+VARIANT = PvcRow(key='fedcba9876543210', dtype='F32', form='dpas', kernel='synthetic variant',
+                 evidence='provisional: the variant mechanism\'s test row', window=True, fission='window_rereads',
+                 fission_variant=True)
+
+
+def _resolved_variant(probe, igc):
+    igc(probe)
+    return pvc_table.resolve(VARIANT, _ctx())
+
+
 @pytest.mark.parametrize('variant, options', [
     (True, {'fission': 2, 'fission_cut': 'window_rereads'}),
     (False, {'unguard_window_loads': True})])
 def test_the_variant_switch_decides_the_variant_rows_fallback(igc, monkeypatch, variant, options):
     monkeypatch.setattr(pvc_table, 'CUT_FALLBACKS', variant)
-    assert _resolved(VARIANT_ROW, NO_OCLOC, igc)[0] == options
-    assert _resolved(VARIANT_ROW, IGC_242, igc)[0] == {'sycl_dpas': True}
+    pvc_table.check([VARIANT])
+    assert _resolved_variant(NO_OCLOC, igc)[0] == options
+    assert _resolved_variant(IGC_242, igc)[0] == {'sycl_dpas': True}
 
 
 def test_the_variant_switch_reaches_no_other_row(monkeypatch):
+    """No row of the table takes the variant; beside them, the switch moves
+    the variant's row alone."""
+    rows = list(pvc_table.ROWS) + [VARIANT]
     monkeypatch.setattr(pvc_table, 'CUT_FALLBACKS', True)
-    on = {(r.key, r.dtype): r.fma_options() for r in pvc_table.ROWS}
+    on = [r.fma_options() for r in rows]
     monkeypatch.setattr(pvc_table, 'CUT_FALLBACKS', False)
-    off = {(r.key, r.dtype): r.fma_options() for r in pvc_table.ROWS}
-    moved = [r.kernel for r in pvc_table.ROWS if on[(r.key, r.dtype)] != off[(r.key, r.dtype)]]
-    assert moved == [' '.join(VARIANT_ROW)]
+    off = [r.fma_options() for r in rows]
+    assert [r.kernel for r, a, b in zip(rows, on, off) if a != b] == ['synthetic variant']
 
 
 def test_the_variant_line_is_the_conservative_one(igc):
     """The user's choice (2026-12-02): a DPAS row's FMA fallback without the
-    cut where the cut loses under IGC 2.41.5 -- the viscoelastic order-4
-    derivative builds its window loads unguarded wherever DPAS is not taken."""
+    cut where the cut loses under IGC 2.41.5 -- the variant's row builds its
+    window loads unguarded wherever DPAS is not taken."""
     assert pvc_table.CUT_FALLBACKS is False
     for probe in (NO_OCLOC, IGC_1X, IGC_241, IGC_240):
-        assert _resolved(VARIANT_ROW, probe, igc)[0] == {'unguard_window_loads': True}, probe
-    assert _resolved(VARIANT_ROW, IGC_242, igc)[0] == {'sycl_dpas': True}
+        assert _resolved_variant(probe, igc)[0] == {'unguard_window_loads': True}, probe
+    assert _resolved_variant(IGC_242, igc)[0] == {'sycl_dpas': True}
