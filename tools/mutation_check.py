@@ -9415,7 +9415,9 @@ GROUPS = {
     # The PVC table (`Options.pvc_table`): the key -- the operations and how
     # every operand is stored and laid out, not its values -- who gets a row,
     # the IGC gate DPAS rows and explicit requests go by, the FMA path's
-    # columns, the accuracy class, and the table's own check.
+    # columns, the accuracy class, the table's own check, and the rows' rule
+    # (`choose`): the fastest by floors of the configurations 5 % ahead of
+    # today's text both ways.
     'pvctable': ('tests/test_pvc_table.py', [
         ('a row ignored',
          sub(PVC_TABLE, '    row = lookup(kernel_key(descrs), context.fp_type)\n',
@@ -9481,6 +9483,17 @@ GROUPS = {
              "        if (False and 'provisional' not in row.evidence\n", 1)),
         ('two rows for one key allowed',
          sub(PVC_TABLE, '        if (row.key, row.dtype) in seen:\n', '        if False:\n', 1)),
+        ("the rule's medians ignored",
+         sub(PVC_TABLE, '            and medians[name] / medians[today] <= WIN]\n', '            and True]\n', 1)),
+        ("the rule's floors ignored",
+         sub(PVC_TABLE, '            and floors[name] / floors[today] <= WIN\n', '            and True\n', 1)),
+        ('the fastest taken whether it wins or not',
+         sub(PVC_TABLE, '    return min(wins, key=lambda name: floors[name], default=None)\n',
+             '    return min((name for name in floors if name != today), key=lambda name: floors[name],\n'
+             '               default=None) if wins else None\n', 1)),
+        ('the slowest winner taken',
+         sub(PVC_TABLE, '    return min(wins, key=lambda name: floors[name], default=None)\n',
+             '    return max(wins, key=lambda name: floors[name], default=None)\n', 1)),
         ('the kernel\'s note left out',
          sub(GEN, "    if self._pvc_note:\n      writer(f'// pvc table: {self._pvc_note}')\n", '', 1)),
         ('the generator keeps the caller\'s context',
