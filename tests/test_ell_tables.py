@@ -14,7 +14,10 @@ product whose lane reads 259 entries, more than a thread has registers --
 times as long as its siblings on GH200.  Read where each step uses it,
 nothing of it spills.  `auto` holds a table where its entries fit the
 registers a lane has for them (`_table_registers`), and reads it where used
-otherwise.
+otherwise -- and reads every table of a body where used where the body held
+spills by the estimate (`abstract_instruction._ell_tables_if_over_budget`).
+A read where used indexes its table by a value of the loop
+(`multilinear._ell_anchor`), which keeps the compiler from hoisting it too.
 
 The kernels here take no batch flags, as SeisSol's do: a flag mask puts the
 product under a guard, which the motion does not take anything out of, so a
@@ -28,7 +31,12 @@ import re
 import numpy as np
 import pytest
 
+from types import SimpleNamespace
+
+from tensorforge.backend.instructions import abstract_instruction
 from tensorforge.backend.instructions.compute import multilinear
+from tensorforge.backend.instructions.abstract_instruction import (
+    ell_tables_spill)
 from tensorforge.backend.instructions.compute.multilinear import (
     _table_registers, ell_tables_held)
 from tensorforge.common.basic_types import Addressing, Datatype
@@ -60,7 +68,7 @@ def premultiplied(per_row, seed=2, k=120, m=36):
     return r @ f
 
 
-def product(values, arch='sm_90a', backend='cuda', **options):
+def product(values, arch='sm_90a', backend='cuda', context=None, **options):
     k = values.shape[0]
     s = Tensor([k, k], Addressing.NONE, BoundingBox([0, 0], [k, k]),
                alias='S', datatype=Datatype.F32, data=values)
@@ -71,8 +79,8 @@ def product(values, arch='sm_90a', backend='cuda', **options):
     generator = Generator(
         [GemmDescr(False, False, SubTensor(s), SubTensor(x), SubTensor(c),
                    alpha=1.0, beta=0.0)],
-        Context(arch=arch, backend=backend, fp_type=Datatype.F32,
-                options=Options(**options)),
+        context or Context(arch=arch, backend=backend, fp_type=Datatype.F32,
+                           options=Options(**options)),
         attrs={})
     generator.generate()
     return generator, (s, x, c)
@@ -151,6 +159,48 @@ def test_memory_reads_even_one_that_fits_where_used():
     assert total and inside == total
 
 
+def anchored_reads(generator):
+    """`(anchored, all)`: how many of the table reads in the batch loop index
+    their table by a value defined in the loop -- the lane plus the loop's
+    zero (`multilinear._ell_anchor`), not the lane alone, which is a value
+    of the kernel and leaves the read loop-invariant."""
+    body = generator.get_kernel().split('__global__', 1)[1]
+    loop = re.search(r'for \(size_t \w*[bB]atch\w* = [^\n]*\{', body)
+    inner = body[loop.end():]
+    defined = set(re.findall(r'\b(v\d+_\w+) = ', inner))
+    reads = re.findall(r'\btf_ell[cw]_[0-9a-f]+\[\(?(v\d+_\w+)', inner)
+    return sum(1 for v in reads if v in defined), len(reads)
+
+
+def test_a_read_where_used_indexes_its_table_by_the_loop():
+    """ptxas takes a read whose address is the lane and a constant out of
+    the loop again, pinned to its step or not: SeisSol's viscoelastic flux
+    at order 7 (`localFluxExt[0]`, single) spilled 80 B so on sm_90a, 32
+    held, and none with every read indexed by the lane and `batchId0 >>
+    63`."""
+    generator, _ = product(premultiplied(4), ell_tables='memory')
+    anchored, total = anchored_reads(generator)
+    assert total and anchored == total
+    assert '>> 63' in generator.get_kernel()
+
+
+def test_a_held_read_is_not():
+    generator, _ = product(premultiplied(4), ell_tables='registers')
+    assert '>> 63' not in generator.get_kernel()
+    assert anchored_reads(generator) == (0, 0)
+
+
+def test_without_the_anchor_the_pin_keeps_it_in_the_loop(monkeypatch):
+    """A body that names no batch index has no anchor (`_ell_anchor`), and
+    then the pin is what keeps a read where used at its step: TensorForge's
+    own motion takes a movable one ahead of the loop."""
+    monkeypatch.setattr(multilinear, '_ell_anchor', lambda writer: None)
+    generator, _ = product(premultiplied(4), ell_tables='memory')
+    inside, total = table_reads(generator)
+    assert total and inside == total
+    assert '>> 63' not in generator.get_kernel()
+
+
 @pytest.mark.parametrize('held', [True, False])
 def test_auto_decides_at_exactly_the_entries_a_lane_reads(monkeypatch, held):
     """A budget of exactly the lane's entries holds them, one less does
@@ -205,8 +255,114 @@ def test_the_decision():
     assert ell_tables_held('auto', 10_000, None)
     assert ell_tables_held('registers', 10_000, 1)
     assert not ell_tables_held('memory', 1, 189)
+    # Built again because holding took the body over the budget: read where
+    # used, whatever the entries -- and only where there is a budget.
+    assert not ell_tables_held('auto', 1, 189, where_used=True)
+    assert ell_tables_held('auto', 1, None, where_used=True)
+    assert ell_tables_held('registers', 1, 189, where_used=True)
     with pytest.raises(ValueError):
         ell_tables_held('shared', 1, 189)
+
+
+def budget_of(capacity):
+    """A register budget of `capacity` bytes a lane, in place of the
+    target's (`abstract_instruction.register_budget`)."""
+    return lambda context, lanes=None: SimpleNamespace(capacity=capacity)
+
+
+def test_a_body_spills_past_the_estimates_error():
+    """By the estimate, ptxas's need past the file by more than the 29
+    registers it is off on average: 140 B of the model's over the 910 B a
+    lane has on NVIDIA.  SeisSol's, as measured: `neighboringFlux[0]` of the
+    premultiplied flux at order 8 (1262 B) and its derivative with one table
+    held (1089 B) spilled; elastic order 6 `localFlux[0]` in double (914 B)
+    and the neighbor flux not premultiplied at order 8 (899 B) did not."""
+    assert not ell_tables_spill(1049, 910)
+    assert ell_tables_spill(1050, 910)
+    assert ell_tables_spill(1262, 910) and ell_tables_spill(1089, 910)
+    assert not ell_tables_spill(914, 910) and not ell_tables_spill(899, 910)
+
+
+@pytest.mark.parametrize('capacity, inside', [(64, 'all'), (1 << 20, 'none')])
+def test_a_held_table_that_takes_the_body_over_the_budget_is_read_where_used(
+        monkeypatch, capacity, inside):
+    """`neighboringFlux[0]`'s shape, held under `auto` by its entries:
+    built again with its table read where used where the finished body
+    spills by the estimate, and left held where it does not."""
+    monkeypatch.setattr(abstract_instruction, 'register_budget',
+                        budget_of(capacity))
+    # Without the build that reads the operands again, which would build it
+    # a second time too, flag and all (`_reread_if_over_budget`).
+    generator, _ = product(premultiplied(4), reread_over_budget=False)
+    reads_inside, total = table_reads(generator)
+    assert total and reads_inside == (total if inside == 'all' else 0)
+
+
+def comparable(text):
+    """A kernel without its comments and its name, its values numbered in
+    the order they appear: what two builds alike but for their options line
+    have alike -- a body built a second time names its values on from where
+    the first one stopped."""
+    order = {}
+
+    def renumber(m):
+        return f'v{order.setdefault(m.group(1), len(order))}_{m.group(2)}'
+    text = re.sub(r'kernel_[0-9a-f]{16}', 'KERNEL', text)
+    return [re.sub(r'\bv(\d+)_(\w+)', renumber, line)
+            for line in text.splitlines()
+            if not line.strip().startswith('//')]
+
+
+def test_the_second_build_is_the_one_memory_makes(monkeypatch):
+    monkeypatch.setattr(abstract_instruction, 'register_budget',
+                        budget_of(64))
+    rebuilt, _ = product(premultiplied(4), reread_over_budget=False)
+    asked, _ = product(premultiplied(4), ell_tables='memory',
+                       reread_over_budget=False)
+    assert comparable(rebuilt.get_kernel()) == comparable(asked.get_kernel())
+
+
+def test_a_second_build_that_peaks_no_lower_is_dropped(monkeypatch):
+    """Where the tables are not live at the body's peak, reading them where
+    used takes nothing off it -- SeisSol's viscoelastic derivative at order
+    7 peaks alike either way -- and the body keeps them held."""
+    monkeypatch.setattr(abstract_instruction, 'body_pressure',
+                        lambda context, body, simd, lanes=None: (4096, [4096]))
+    generator, _ = product(premultiplied(4), reread_over_budget=False)
+    inside, total = table_reads(generator)
+    assert total and inside == 0
+
+
+def test_registers_is_never_built_again(monkeypatch):
+    monkeypatch.setattr(abstract_instruction, 'register_budget',
+                        budget_of(64))
+    generator, _ = product(premultiplied(4), ell_tables='registers')
+    inside, total = table_reads(generator)
+    assert total and inside == 0
+
+
+def test_and_off_nvidia_nothing_is_built_again(monkeypatch):
+    monkeypatch.setattr(abstract_instruction, 'register_budget',
+                        budget_of(64))
+    generator, _ = product(premultiplied(6), arch='gfx942', backend='hip',
+                           ell_gather=64)
+    inside, total = table_reads(generator)
+    assert total and inside == 0
+
+
+def test_the_second_build_does_not_outlast_its_body(monkeypatch):
+    """The flag that builds a body again is the body's: a kernel built
+    after it on the same context holds what fits."""
+    context = Context(arch='sm_90a', backend='cuda', fp_type=Datatype.F32,
+                      options=Options())
+    monkeypatch.setattr(abstract_instruction, 'register_budget',
+                        budget_of(64))
+    first, _ = product(premultiplied(4), context=context)
+    assert table_reads(first)[0] == table_reads(first)[1]
+    monkeypatch.setattr(abstract_instruction, 'register_budget',
+                        budget_of(1 << 20))
+    second, _ = product(premultiplied(4), context=context)
+    assert table_reads(second)[0] == 0
 
 
 def test_the_option():

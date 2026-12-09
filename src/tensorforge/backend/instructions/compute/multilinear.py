@@ -86,11 +86,15 @@ class _EllPlan:
 ELL_TABLES = ('auto', 'registers', 'memory')
 
 
-def ell_tables_held(asked: str, entries: int, budget) -> bool:
+def ell_tables_held(asked: str, entries: int, budget,
+                    where_used: bool = False) -> bool:
     """Whether a gathered product holds its table entries in registers
     (`Options.ell_tables`): asked, or under `auto` where the `entries` a lane
     reads fit the `budget` of registers it has for them
-    (`_table_registers`) -- and where no budget is known, as ever."""
+    (`_table_registers`) -- and where no budget is known, as ever -- unless
+    the kernel's body spills with them held, and it is built again with
+    every table read where used (`where_used`,
+    `abstract_instruction._ell_tables_if_over_budget`)."""
     if asked == 'registers':
         return True
     if asked == 'memory':
@@ -98,7 +102,34 @@ def ell_tables_held(asked: str, entries: int, budget) -> bool:
     if asked != 'auto':
         raise ValueError(f'ell_tables: expected one of {ELL_TABLES}, '
                          f'got {asked!r}')
+    if where_used and budget is not None:
+        return False
     return budget is None or entries <= budget
+
+
+def _ell_anchor(writer):
+    """Zero, as a value of the batch loop -- `batchId0 >> 63` -- for a
+    gathered product's table reads where used (`Options.ell_tables`), or
+    None where the body names no batch index.
+
+    A table is constant and a lane reads it at its lane and a constant, so a
+    read where used is loop-invariant all the same, and pinning it to its
+    step keeps it there from TensorForge's own motion only: ptxas took the
+    reads of SeisSol's viscoelastic flux at order 7 (`localFluxExt[0]`, 92
+    entries a lane, single precision) out of the batch loop again on sm_90a,
+    where they spilled 80 B against the 32 B held -- with the anchor added to
+    the lane they stay in the loop and spill nothing.  The same anchor keeps
+    IGC from hoisting the DPAS path's tile reads (`intel_spmd`); here it costs
+    one shift an element, and an add the reads share."""
+    if not hasattr(writer, 'batch_id'):
+        return None
+    from tensorforge.backend.instructions.batch_loop import BatchLoop
+    from tensorforge.common.basic_types import GeneralLexicon
+    name = f'{GeneralLexicon.BATCH_ID_NAME}0'
+    bound = BatchLoop.indices_in(writer)
+    batch = (bound.get(name) if bound is not None and name in bound
+             else writer.batch_id('0'))
+    return writer.op('shr', INDEX, batch, 63, hint='ellz')
 
 
 def _table_registers(context):
@@ -109,9 +140,11 @@ def _table_registers(context):
     Held, each entry is a register live across the whole batch loop, beside
     everything the kernel itself holds.  On NVIDIA that is what ptxas leaves
     a thread over the registers it needs whatever the body
-    (`PTXAS_NEED`'s intercept, 66 of 255): 189.  `neighboringFlux[0]` of
-    SeisSol's premultiplied flux at order 8 reads 160 entries a lane and
-    keeps them; `neighboringFlux[4]` reads 259, more than the file has.
+    (`PTXAS_NEED`'s intercept, 66 of 255): 189.  `neighboringFlux[4]` of
+    SeisSol's premultiplied flux at order 8 reads 259 entries a lane, more
+    than the file has; `neighboringFlux[0]` reads 160, which fit, and its
+    kernel spills with them all the same -- which is the finished body's
+    question (`abstract_instruction._ell_tables_if_over_budget`).
     Elsewhere nothing was measured, and a gather takes three nonzeros a row
     at most there (`ell_gather`): sixteen-lane sub-groups on PVC at order 8
     would still read 48 a lane, which no measurement says to move."""
@@ -837,8 +870,9 @@ class MultilinearInstruction(ComputeInstruction):
         operand.
 
         A lane's entries are read once, ahead of the batch loop, and held
-        in registers across it -- or, where they would not fit
-        (`Options.ell_tables`), read in the loop where each step uses them.
+        in registers across it -- or, where they would not fit, or the
+        kernel would spill with them (`Options.ell_tables`), read in the
+        loop where each step uses them.
 
         Taken where it halves the steps at least, and no row has more than
         `ell_gather` nonzeros.  A step of the gather reads two numbers more
@@ -944,8 +978,14 @@ class MultilinearInstruction(ComputeInstruction):
         # A table holds one entry per lane of a slot for each of its steps,
         # and a lane takes every slot's steps in turn.
         entries = (len(cols) + len(weights)) // block
-        held = ell_tables_held(options.ell_tables, entries,
-                               _table_registers(self._context))
+        budget = _table_registers(self._context)
+        held = ell_tables_held(
+            options.ell_tables, entries, budget,
+            getattr(self._context, 'ell_tables_where_used', False))
+        if held and options.ell_tables == 'auto' and budget is not None:
+            # Whether the kernel still fits with them held is the finished
+            # body's question (`_ell_tables_if_over_budget`).
+            self._context.held_ell_tables = True
         return _EllPlan(source, steps, names.get('cols'),
                         names.get('weights'), tables, entries=entries,
                         held=held)
@@ -1012,12 +1052,18 @@ class MultilinearInstruction(ComputeInstruction):
             if not lane:
                 lane.append(writer.lane_offset(lead._block, lead._stride,
                                                hint='lane'))
+                if not plan.held:
+                    anchor = _ell_anchor(writer)
+                    if anchor is not None:
+                        lane[0] = writer.op('add', INDEX, lane[0], anchor,
+                                            hint='ella')
             index = (writer.op('add', INDEX, lane[0], at, hint='ell')
                      if at else lane[0])
             # Held, the read is free to move, and the loop-invariant motion
             # takes it ahead of the batch loop (`pir.passes.licm`): one
             # register a lane for the whole loop.  Read where used, it is
-            # pinned to its step; nvcc leaves it there (`Options.ell_tables`).
+            # pinned to its step, and its index is a value of the loop
+            # (`_ell_anchor`), which ptxas does not take out of it either.
             return writer.rawexpr(f'{table}[{{0}}]', index, type_=type_,
                                   pure=True, movable=plan.held, hint=hint)
 
