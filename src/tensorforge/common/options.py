@@ -988,7 +988,16 @@ declare('wrap_outputs',
             'its image held across the back edge cannot cost a block, and '
             'stay within the register file with it.  The pass refuses an '
             'image the accumulation writes in place and a read behind the '
-            'element\'s own write of the output.  See backend/pir/wrap.py.')
+            'element\'s own write of the output.  The default stays `never` '
+            'at least until `auto` is timed (J-wrap16) on SeisSol\'s neighbor '
+            'and dynamic-rupture fluxes, the 16 `neighboringFlux` and 8 '
+            '`nodalFlux` variants of its CUDA build at orders 5 and 6 in F64 '
+            'and 8 in F32, with 64-byte columns and with the device layout '
+            'rule\'s 16-byte ones, on GH200 and GB200: of the kernels timed so '
+            'far it lost on two, an older export\'s `neighboringFlux[13]` at '
+            'order 6 in F64, 1.019x on GB200, and `nodalFlux[0]` at order 4 in '
+            'F64 with `tensor_cores`, 1.013x on GH200.  See '
+            'backend/pir/wrap.py.')
 
 declare('pointer_stage',
         default=True,
@@ -1057,7 +1066,18 @@ declare('coherent_pointers',
             'And under `auto` the outputs the kernel assigns alone: one it '
             'only accumulates into (`Q += ...`) is read for the accumulation, '
             'where ptxas keeps its pointer, and `wrap_outputs` may read it a '
-            'trip ahead, which a coherent pointer makes wait on L2.')
+            'trip ahead, which a coherent pointer makes wait on L2.  The '
+            'default stays `never` until the caller lays its data out by the '
+            'device layout rule -- 16-byte columns on a 64-byte element base '
+            '-- and asks for `auto` with it: under the rule sm_100a\'s ptxas '
+            'sinks the derivative\'s output pointers and `auto` gains up to '
+            '12 % there on GB200; with 64-byte columns it gains 1 % at most '
+            'and cost the order-6 F32 derivative 6 %.  The rule is the '
+            'caller\'s and is not told from the tensors\' padding: with '
+            '64-byte columns SeisSol\'s derivative already leaves its outputs '
+            'dQ(1) on unpadded, 80 bytes a column at order 4 as under the '
+            'rule, and where a column\'s bytes are a multiple of 64 (F64 at '
+            'orders 6 and 8) the two layouts coincide.')
 
 declare('carry_element_index',
         default='auto',
@@ -4321,24 +4341,26 @@ def parse_register_tails(text: str) -> str:
 
 
 declare('register_tails',
-        default='select',
+        default='auto',
         env='TF_REGISTER_TAILS',
         parse=parse_register_tails,
         doc='How a transfer into registers that reads its tensor\'s whole box '
             'along the lead keeps the lanes past the box\'s rows off memory, '
             'where those lanes are no rows of the tensor at all -- an '
-            'unpadded column, 20 rows on 32 lanes.  `select`, the default, '
-            'folds the lane guard into every load (`lane < 20 ? p[i] : 0`, '
+            'unpadded column, 20 rows on 32 lanes.  `select` folds the lane '
+            'guard into every load (`lane < 20 ? p[i] : 0`, '
             '`full_lane_tails`).  `branch` puts the loads under one branch on '
             'the lane, as a window of a padded column is read: the lanes past '
-            'the rows keep the zeros the image is declared with.  `auto`, on '
-            'NVIDIA under SPMD, the branch where the box fits one slot of the '
-            'lanes and the select elsewhere: SeisSol\'s order-4 '
+            'the rows keep the zeros the image is declared with.  `auto`, the '
+            'default, on NVIDIA under SPMD, the branch where the box fits one '
+            'slot of the lanes and the select elsewhere: SeisSol\'s order-4 '
             '`neighboringFlux[0]` with 16-byte columns took 17 to 30 more '
             'registers in the select form and a block an SM -- 1.18x on GB200, '
             '1.32x in double, 1.075x on GH200 -- where its 64-byte columns '
-            'read the same rows as a window, in the branch.  The explicit '
-            'vector keeps the select, a branch being a narrower vector there.')
+            'read the same rows as a window, in the branch; with it, 0.83 and '
+            '0.75 of the select\'s time on GB200, 0.84 and 1.02 on GH200.  '
+            'The explicit vector keeps the select, a branch being a narrower '
+            'vector there.')
 
 declare('lead_straddle',
         default=False,

@@ -402,14 +402,19 @@ def _tail_form(kernel):
     return selects, branches
 
 
-def test_register_tails_selects_by_default():
+def test_register_tails_is_auto_by_default():
+    """auto by default: 20 unpadded rows on 32 lanes in the branch on
+    NVIDIA, as asked for; `select` keeps the select."""
     from tensorforge.common.options import registry
-    assert registry()['register_tails'].default == 'select'
+    assert registry()['register_tails'].default == 'auto'
     asked = _kernel(_rows_into_registers(20), backend='cuda', arch='sm_90a',
-                    register_tails='select')
+                    register_tails='auto')
     default = _kernel(_rows_into_registers(20), backend='cuda', arch='sm_90a')
     assert asked == default
-    assert _tail_form(default) == (True, False)
+    assert _tail_form(default) == (False, True)
+    select = _kernel(_rows_into_registers(20), backend='cuda', arch='sm_90a',
+                     register_tails='select')
+    assert _tail_form(select) == (True, False)
 
 
 @pytest.mark.parametrize('mode', ['auto', 'branch'])
@@ -435,13 +440,14 @@ def test_a_transfer_of_several_slots_keeps_the_select_under_auto():
 def test_auto_off_nvidia_keeps_the_select():
     auto = _kernel(_rows_into_registers(20), backend='hip', arch='gfx942',
                    register_tails='auto')
-    select = _kernel(_rows_into_registers(20), backend='hip', arch='gfx942')
+    select = _kernel(_rows_into_registers(20), backend='hip', arch='gfx942',
+                     register_tails='select')
     assert auto == select
 
 
 def test_the_explicit_vector_keeps_the_select():
     branch = _kernel(_rows_into_registers(20), register_tails='branch')
-    select = _kernel(_rows_into_registers(20))
+    select = _kernel(_rows_into_registers(20), register_tails='select')
     assert branch == select
 
 

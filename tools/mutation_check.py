@@ -1448,9 +1448,10 @@ GROUPS = {
     ]),
 
     # The tail of a transfer into registers that reads the whole box
-    # (`Options.register_tails`): the select by default, the branch where
-    # asked and, under `auto`, for one slot on NVIDIA under SPMD alone.
-    'registertails': ('tests/test_full_lane_tails.py::test_register_tails_selects_by_default '
+    # (`Options.register_tails`): `auto` by default -- the branch for one
+    # slot on NVIDIA under SPMD alone -- the select and the branch where
+    # asked.
+    'registertails': ('tests/test_full_lane_tails.py::test_register_tails_is_auto_by_default '
                       'tests/test_full_lane_tails.py::test_a_one_slot_transfer_takes_the_branch_on_nvidia '
                       'tests/test_full_lane_tails.py::test_a_transfer_of_several_slots_keeps_the_select_under_auto '
                       'tests/test_full_lane_tails.py::test_auto_off_nvidia_keeps_the_select '
@@ -1470,9 +1471,12 @@ GROUPS = {
         ('branch read as auto',
          sub(LOAD, "    if mode == 'branch':\n      return True\n",
              "    if mode == 'branch':\n      pass\n", 1)),
-        ('the branch by default',
-         sub(OPTIONS, "        default='select',\n        env='TF_REGISTER_TAILS',",
-             "        default='auto',\n        env='TF_REGISTER_TAILS',", 1)),
+        ('the select by default',
+         sub(OPTIONS, "        default='auto',\n        env='TF_REGISTER_TAILS',",
+             "        default='select',\n        env='TF_REGISTER_TAILS',", 1)),
+        ('the branch for everything by default',
+         sub(OPTIONS, "        default='auto',\n        env='TF_REGISTER_TAILS',",
+             "        default='branch',\n        env='TF_REGISTER_TAILS',", 1)),
     ]),
 
     # A window copied by the tensor memory accelerator: only where the target
