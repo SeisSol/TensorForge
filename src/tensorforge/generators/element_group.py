@@ -2391,17 +2391,18 @@ def tile_input_issue(engine: str, context, chunk: Optional[int] = None
     input warp and wgmma's producer copy I alike -- every lane's 16-byte
     copies (`lanes`) where I streams in chunks (`chunk` rows of K a
     chunk), and where I is whole (`chunk` 0) the engine's own issue, as
-    `auto`'s.  `auto`: on tcgen05 every lane's copies where I streams in
-    chunks (J7, below) and the elected lane where it is whole, which a
-    GB200 measured faster than each element's lane (J5: o6 2.37 ns an
-    element against 3.05); on wgmma each element's lane, which a GH200
-    measured ahead with I in chunks of 32 (J7, Vista 1187910: the elected
-    lane's copies 1.088 to 1.809 times its time at o8 to o12, every
-    lane's 1.002 to 1.038)."""
+    `auto`'s.  `auto`, on both engines the elected lane where I is
+    whole: on tcgen05, which a GB200 measured faster than each element's
+    lane (J5: o6 2.37 ns an element against 3.05), and on wgmma, which a
+    GH200 measured ahead on SeisSol's premultiplied fluxes (below); where
+    I streams in chunks on tcgen05 every lane's copies (J7, below), on
+    wgmma each element's lane, which a GH200 measured ahead with I in
+    chunks of 32 (J7, Vista 1187910: the elected lane's copies 1.088 to
+    1.809 times its time at o8 to o12, every lane's 1.002 to 1.038)."""
     asked = input_issue_asked(context)
     if asked == 'lanes' and chunk == 0:
         # `lanes` declined where I is whole: the engine's own issue, as
-        # `auto` takes it -- on tcgen05 the elected lane, where each
+        # `auto` takes it -- the elected lane, where on tcgen05 each
         # element's lane's copies ran 1.34x its time at o6 (J7, Horizon
         # 115998: 3.08 against 2.30 ns an element).
         asked = 'auto'
@@ -2413,8 +2414,20 @@ def tile_input_issue(engine: str, context, chunk: Optional[int] = None
         # 115998) -- the pointers once a trip with the elected lane 24.96 at
         # o12, within what identical kernels moved there.
         return 'lanes'
+    if asked == 'auto' and engine == 'wgmma' and chunk:
+        # `auto` on wgmma where I streams in chunks: each element's lane,
+        # as a GH200 measured it (J7, above).
+        return 'lane'
     if asked == 'auto':
-        return 'elect' if engine == 'tcgen05' else 'lane'
+        # The elected lane where I is whole, on wgmma too: a GH200 measured
+        # it ahead of each element's lane's copies on SeisSol's premultiplied
+        # fluxes, I staged whole at o4 to o8 -- localFluxAll 4.8 % at o6 and
+        # 2.1 % at o8, neighboringFlux 9.3, 20.7 and 2.7 % at o4, o6 and o8
+        # (Vista 1189236) -- and behind on localFluxAll at o4 alone, 2.5 %,
+        # where its written-out copies took 24 B of stack a thread and each
+        # element's lane's none; there `auto` takes the slot form
+        # (`FORM_CHOICES`).
+        return 'elect'
     return asked
 
 

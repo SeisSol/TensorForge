@@ -104,10 +104,11 @@ def test_on_wgmma_two_consumer_warpgroups_of_seven_elements(order):
     batch loop's rows all a producer's; the star folded, B streamed
     prepared through its ring, the inputs through the producer's -- I whole,
     which the tile fits on wgmma at o4 to o8 (`tile_plan`, `TileRows.
-    chunk`)."""
+    chunk`), copied by the lane elect.sync picks (`tile_input_issue`)."""
     group = _group(order)
     section = group.section
-    assert section.tile == eg.TileRows('wgmma', 9, 7, 2, groups='unrolled')
+    assert section.tile == eg.TileRows('wgmma', 9, 7, 2, groups='unrolled',
+                                       inputs='elect')
     assert group.elements == 14 and group.warps == 10
     assert group.rows == 0 and group.producers == 10
     assert eg.rowless(section) and not section.roles
@@ -120,7 +121,7 @@ def test_on_wgmma_two_consumer_warpgroups_of_seven_elements(order):
 def test_one_consumer_warpgroup_where_the_options_say_so():
     group = _group(8, matrix_consumers=1)
     assert group.section.tile == eg.TileRows('wgmma', 9, 7, 1,
-                                             groups='unrolled')
+                                             groups='unrolled', inputs='elect')
     assert group.elements == 7 and group.warps == 6
 
 
@@ -2177,13 +2178,14 @@ def test_the_input_issue_option_parses():
 def test_the_input_issue_the_options_ask_for(arch):
     """`elect` on both engines' tiles -- tcgen05's input warp and wgmma's
     producer copy I alike -- the comment saying so; `lane` as asked; and
-    `auto`, as the options leave it, on tcgen05 the elected lane where I
-    is whole (o6), which a GB200 measured faster than each element's lane
-    (J5), and every lane where I streams in chunks (o8; J7), each element's
-    lane on wgmma, which a GH200 measured ahead of both with I in chunks
-    (J7)."""
+    `auto`, as the options leave it, the elected lane where I is whole --
+    on tcgen05 at o6, which a GB200 measured faster than each element's
+    lane (J5), on wgmma at o6 and o8, which a GH200 measured faster on
+    SeisSol's premultiplied fluxes (Vista 1189236) -- and where I streams in
+    chunks every lane on tcgen05 (o8; J7), each element's lane on wgmma,
+    which a GH200 measured ahead of both with I in chunks (J7)."""
     assert [_group(o, arch).section.tile.inputs for o in (6, 8)] == (
-        ['elect', 'lanes'] if arch == 'sm_100a' else ['lane', 'lane'])
+        ['elect', 'lanes'] if arch == 'sm_100a' else ['elect', 'elect'])
     assert _group(8, arch, matrix_input_issue='lane').section.tile.inputs \
         == 'lane'
     group = _group(8, arch, matrix_input_issue='elect')

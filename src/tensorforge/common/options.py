@@ -3981,11 +3981,17 @@ declare('matrix_input_issue',
             'faster than each element\'s lane (J5, Horizon 107520: I whole at '
             'o6 2.37 against 3.05; in chunks o6 3.14 against 4.29, o8 5.97 '
             'against 6.53, o10 12.15 against 13.49, o12 32.62 against 32.95); '
-            'each element\'s lane on wgmma, which a GH200 measured ahead with '
-            'I in chunks of 32 -- the elected lane\'s copies 1.088, 1.198 '
-            'and 1.809 times its time at o8, o10 and o12, every lane\'s '
-            '1.002, 1.005 and 1.038 (J7, Vista 1187910; `element_group.'
-            'tile_input_issue`); `lane`, each element\'s lane '
+            'on wgmma the elected lane where I is whole, which a GH200 '
+            'measured ahead of each element\'s lane on SeisSol\'s '
+            'premultiplied fluxes, localFluxAll 4.8 % at o6 and 2.1 % at o8, '
+            'neighboringFlux 9.3, 20.7 and 2.7 % at o4, o6 and o8, behind '
+            'on localFluxAll at o4 alone, 2.5 %, where `auto` takes the '
+            'slot form (Vista 1189236), and each element\'s lane where I '
+            'streams in chunks, which it measured ahead with I in chunks of '
+            '32 -- the elected lane\'s copies 1.088, 1.198 and 1.809 times '
+            'its time at o8, o10 and o12, every lane\'s 1.002, 1.005 and '
+            '1.038 (J7, Vista 1187910; `element_group.tile_input_issue`); '
+            '`lane`, each element\'s lane '
             'its own, '
             'under its predicate -- the copy\'s addresses that lane\'s, which '
             'UBLKCP takes from uniform registers, so that ptxas wraps every '
@@ -4001,9 +4007,9 @@ declare('matrix_input_issue',
             'pointer loaded once a trip, each lane waiting for its own copies '
             'before the warp meets and its first lane hands the chunk over -- '
             'where I is whole, the engine\'s own issue, as `auto`\'s: the '
-            'elected lane on tcgen05 (each element\'s lane\'s copies ran 1.34x '
-            'its time at o6, J7, Horizon 115998), each element\'s lane on '
-            'wgmma.  On both engines: wgmma\'s producer copies I the same way.')
+            'elected lane on both (on tcgen05 each element\'s lane\'s copies '
+            'ran 1.34x its time at o6, J7, Horizon 115998).  On both '
+            'engines: wgmma\'s producer copies I the same way.')
 
 declare('matrix_input_stride',
         default='auto',
