@@ -259,6 +259,72 @@ def _reread_if_over_budget(context, attempt, finish, builder, body,
   return builder, body
 
 
+#: How far past the register file the estimate of ptxas's need may go, in
+#: registers, before `Options.ell_tables`' `auto` reads a body's held tables
+#: where used (`ell_tables_spill`): the estimate's mean error (`PTXAS_NEED`).
+#: Within it the estimate does not tell a body ptxas holds from one it
+#: spills -- of SeisSol's kernels that hold a table, elastic order 6
+#: `localFlux[0]` in double precision and order 7 `derivative` in single
+#: both come to 914 B, 4 over the 910 of the file, and ptxas holds the one
+#: in 252 registers and spills 56 B of the other (sm_90a) -- and a table read
+#: where used that ptxas would have held costs its reads: the neighbor flux
+#: not premultiplied at order 8, 891 and 899 B, ran 4.8 and 4.5 % slower so
+#: on GH200 (on GB200 7.9 % slower and 9.5 % faster).
+ELL_SPILL_MARGIN = 29
+
+
+def ell_tables_spill(peak: float, capacity: float) -> bool:
+  """Whether a body that peaks at `peak` bytes a lane with its gathered
+  products' tables held spills by the estimate: past the `capacity` of its
+  register budget (`register_budget`) by more than the estimate's error
+  (`ELL_SPILL_MARGIN`, through `PTXAS_NEED`'s registers a byte)."""
+  return peak > capacity + ELL_SPILL_MARGIN * 4 / PTXAS_NEED[1]
+
+
+def _ell_tables_if_over_budget(context, attempt, finish, builder, body,
+                               lanes: Optional[int] = None):
+  """`body`, or a build of it that reads its gathered products' tables where
+  each step uses them, where holding them spills.
+
+  A gathered product (`MultilinearInstruction._ell_plan`) holds its table
+  entries -- the columns and weights its lanes do not share -- across the
+  batch loop, one register each, where `Options.ell_tables` is `auto` and they
+  fit the registers a lane has for a table (`_table_registers`).  Whether the
+  kernel still fits with them is the finished body's question, not the
+  product's: where it spills by the estimate (`ell_tables_spill`), the body
+  is built once more with every table read where used
+  (`ell_tables_where_used`), and that build is kept where it peaks lower --
+  not where the tables are not live at the peak.  The flag stays set where
+  the second build is kept, for the builds after it; the caller clears it.
+
+  Measured on GH200 (sm_90a), SeisSol's premultiplied flux at order 8 in
+  single precision: `neighboringFlux[0]` holds 160 entries a lane, under the
+  189 a table may take, and its body comes to 1262 B: held it spilled 408 B
+  and took 9.20 ns an element, read where used it spills none and takes
+  5.89.  The derivative held 107 entries beside the 198 read where used
+  (1089 B) and spilled 40 B (52.7 ns), all read where used none (48.7).  On
+  GB200 (sm_100a) `neighboringFlux[0]` spilled 200 B held, 5.42 ns against
+  4.89, and the derivative spilled nothing either way and still took 45.4
+  ns against 42.4.
+  """
+  if not getattr(context, 'held_ell_tables', False):
+    return builder, body
+  budget = register_budget(context, lanes)
+  if budget is None or _explicit_simd(context):
+    return builder, body
+  peak, _ = body_pressure(context, body, False, lanes)
+  if not ell_tables_spill(peak, budget.capacity):
+    return builder, body
+  context.ell_tables_where_used = True
+  context.held_ell_tables = False
+  again, rebuilt = attempt()
+  rebuilt = finish(again, rebuilt)
+  if body_pressure(context, rebuilt, False, lanes)[0] < peak:
+    return again, rebuilt
+  context.ell_tables_where_used = False
+  return builder, body
+
+
 #: What ptxas needs against what `pir.pressure` counts, in registers: the
 #: fewest at which it spills nothing (`.maxnreg` bisected), over 48 of SeisSol's
 #: kernels on sm_90 -- elastic and viscoelastic, orders 3 to 6, single and
@@ -626,13 +692,19 @@ def _fused_if_over_budget(context, attempt, finish,
   Where the body is a section's, whose operations join it one by one
   (`operations`), a build that reads their operands again comes first
   (`_reread_if_over_budget`); `lanes` is how many lanes a multiplication
-  spans.
+  spans.  Ahead of both, a build that reads the gathered products' tables
+  where used, where the body spills with them held
+  (`_ell_tables_if_over_budget`).
   """
   context.materialized_broadcast = False
   reread = getattr(context, 'reread_per_operation', False)
+  where_used = getattr(context, 'ell_tables_where_used', False)
+  context.held_ell_tables = False
   try:
     builder, body = attempt()
     body = finish(builder, body)
+    builder, body = _ell_tables_if_over_budget(context, attempt, finish,
+                                               builder, body, lanes)
     if operations:
       builder, body = _reread_if_over_budget(context, attempt, finish,
                                              builder, body, lanes)
@@ -663,6 +735,8 @@ def _fused_if_over_budget(context, attempt, finish,
     context.force_fused_broadcast = False
     context.materialized_broadcast = False
     context.reread_per_operation = reread
+    context.ell_tables_where_used = where_used
+    context.held_ell_tables = False
 
 
 class RegisterBudgetWarning(UserWarning):

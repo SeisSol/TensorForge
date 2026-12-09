@@ -9656,8 +9656,10 @@ GROUPS = {
              "  return revision is not None and revision.split('.')[0] == '39758'\n", 1)),
     ]),
     # Where a gathered product reads its tables (`Options.ell_tables`): held across the batch loop where a lane's
-    # entries fit its registers, read where used where they do not -- SeisSol's premultiplied neighboringFlux[4] at
-    # order 8, 259 entries a lane, 1344 B of stack held.
+    # entries fit its registers and the body holds them by the estimate, read where used where they do not --
+    # SeisSol's premultiplied neighboringFlux[4] at order 8, 259 entries a lane, 1344 B of stack held;
+    # neighboringFlux[0], 160 entries, whose body held came to 1262 B against the 910 of the file -- and indexed by a
+    # value of the loop there, which ptxas does not hoist.
     'elltables': ('tests/test_ell_tables.py -n 4', [
         ("auto holds every table",
          sub(MULTILINEAR, "    return budget is None or entries <= budget\n", "    return True\n", 1)),
@@ -9690,6 +9692,38 @@ GROUPS = {
         ("the option's spelling not checked",
          sub(OPTIONS, "  if value not in ('auto', 'registers', 'memory'):\n",
              "  if False:\n", 1)),
+        ("a body over the budget never asked",
+         sub(ABSTR, "  if not getattr(context, 'held_ell_tables', False):\n    return builder, body\n",
+             "  if True:\n    return builder, body\n", 1)),
+        ("the budget read the wrong way round",
+         sub(ABSTR, "  if not ell_tables_spill(peak, budget.capacity):\n    return builder, body\n",
+             "  if ell_tables_spill(peak, budget.capacity):\n    return builder, body\n", 1)),
+        ("the estimate's error left out",
+         sub(ABSTR, "  return peak > capacity + ELL_SPILL_MARGIN * 4 / PTXAS_NEED[1]\n",
+             "  return peak > capacity\n", 1)),
+        ("the second build thrown away",
+         sub(ABSTR, "  if body_pressure(context, rebuilt, False, lanes)[0] < peak:\n    return again, rebuilt\n",
+             "  if False:\n    return again, rebuilt\n", 1)),
+        ("the second build kept however it peaks",
+         sub(ABSTR, "  if body_pressure(context, rebuilt, False, lanes)[0] < peak:\n",
+             "  if True:\n", 1)),
+        ("a held table that says nothing of it",
+         sub(MULTILINEAR, "            self._context.held_ell_tables = True\n", "            pass\n", 1)),
+        ("the second build holding what it was built again for",
+         sub(MULTILINEAR, "    if where_used and budget is not None:\n        return False\n",
+             "    if False:\n        return False\n", 1)),
+        ("the second build's flag outliving its body",
+         sub(ABSTR, "    context.ell_tables_where_used = where_used\n",
+             "    context.ell_tables_where_used = context.ell_tables_where_used\n", 1)),
+        ("a read where used indexed by the lane alone",
+         sub(MULTILINEAR, "                if not plan.held:\n                    anchor = _ell_anchor(writer)\n",
+             "                if False:\n                    anchor = _ell_anchor(writer)\n", 1)),
+        ("a held read indexed by the loop too",
+         sub(MULTILINEAR, "                if not plan.held:\n                    anchor = _ell_anchor(writer)\n",
+             "                if True:\n                    anchor = _ell_anchor(writer)\n", 1)),
+        ("the loop's zero not a zero",
+         sub(MULTILINEAR, "    return writer.op('shr', INDEX, batch, 63, hint='ellz')\n",
+             "    return writer.op('shr', INDEX, batch, 0, hint='ellz')\n", 1)),
     ]),
     # wgmma's `auto` I whole only where it keeps the elements a trip (H9b).
     'wgchunks': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
