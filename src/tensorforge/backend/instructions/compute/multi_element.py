@@ -4381,6 +4381,19 @@ def _star_quad(trip, step, numbers, element, first, live,
 #: a thread, a few of its columns live at a time.
 TMEM_CHUNK = 32
 
+#: The sixteen bytes of the box `bf16x6/2`'s drains of D big read and
+#: write back a group at a time (`_tile_drain`), and the meeting of the
+#: partials (`_tile_output`): every read of a group ahead of its writes, so
+#: that the role's barriers `pir.barriers` places -- it cannot tell a
+#: lane's row of the box from another's -- fence a group, two of them,
+#: rather than every sixteen bytes.  A drain's group a chunk of tensor
+#: memory's eight, beside the chunk's row of D big; the meeting's four,
+#: beside its rows of D and D big.  A vector at a time, J-bf2b (Horizon
+#: 133872) at o8: 60 barriers a drain, 41 % of the drains' samples waiting
+#: on them, bf16x6/2 drained every block at 1.84 times 3xTF32's time.
+DRAIN_GROUP = 8
+MEET_GROUP = 4
+
 
 def _wgmma_retire(b, flight, keep: int, accs) -> list:
     """The wait that leaves the `keep` latest groups of `flight` in flight
@@ -4835,7 +4848,8 @@ def _tile_output(trip, step, M, base, release, fold=None) -> None:
     beside D's and zeroed behind them, and the row staged is the meeting of
     the partials -- the total of the trip's drains in the box (`_tile_drain`;
     none where the trip has one period) and D big, F32 rounded to nearest,
-    plus D (`pir.terms.TermPlan.close`)."""
+    plus D (`pir.terms.TermPlan.close`), a group of `MEET_GROUP` of the
+    total read before any of it is written."""
     from tensorforge.backend.pir.engines import FenceKind
     from tensorforge.generators.element_group import output_geometry
     big = fold.big if fold is not None else None
@@ -4867,36 +4881,41 @@ def _tile_output(trip, step, M, base, release, fold=None) -> None:
         # those of D's columns below `loaded` -- or are none of D's: so that
         # a chunk's cells leave the registers before the next is loaded.
         nonlocal stored
-        while stored < hi - lo:
-            if any(loaded <= stored + i - shift < height
-                   for i in range(unit)):
-                return
-            if big is not None:
-                # The partials met: (total + D big) + D, zero past D's rows.
-                where = _index(b, 'add', at, stored, 'd')
-                total = (b.load(box, where, type_=vector, align=16,
-                                predicate=live, hint='tt')
-                         if drained else None)
+        ready = []
+        while stored < hi - lo and not any(
+                loaded <= stored + i - shift < height for i in range(unit)):
+            ready.append(stored)
+            stored += unit
+        if big is None:
+            for cell in ready:
+                b.store(box, b.pack(vector, *(staged.get(cell + i, zero)
+                                              for i in range(unit)),
+                                    hint='y'),
+                        _index(b, 'add', at, cell, 'd'), predicate=live,
+                        align=16)
+            return
+        # The partials met: (total + D big) + D, zero past D's rows -- a
+        # group's totals read ahead of its sums written (`MEET_GROUP`).
+        for g in range(0, len(ready), MEET_GROUP):
+            group = ready[g:g + MEET_GROUP]
+            wheres = [_index(b, 'add', at, cell, 'd') for cell in group]
+            totals = ([b.load(box, where, type_=vector, align=16,
+                              predicate=live, hint='tt') for where in wheres]
+                      if drained else [None] * len(group))
+            for cell, where, total in zip(group, wheres, totals):
                 values = []
                 for i in range(unit):
-                    if stored + i not in staged:
+                    if cell + i not in staged:
                         values.append(zero)
                         continue
-                    lead = bigs[stored + i]
+                    lead = bigs[cell + i]
                     if total is not None:
                         lead = b.op('add', trip.fp, b.extract(
                             total, i, hint='tt'), lead, hint='tt')
                     values.append(b.op('add', trip.fp, lead,
-                                       staged[stored + i], hint='tt'))
+                                       staged[cell + i], hint='tt'))
                 b.store(box, b.pack(vector, *values, hint='y'), where,
                         predicate=live, align=16)
-                stored += unit
-                continue
-            b.store(box, b.pack(vector, *(staged.get(stored + i, zero)
-                                          for i in range(unit)), hint='y'),
-                    _index(b, 'add', at, stored, 'd'), predicate=live,
-                    align=16)
-            stored += unit
     c0, end = 0, _round_up(height, 8)
     while c0 < end:
         count = 1 << (min(TMEM_CHUNK, end - c0).bit_length() - 1)
@@ -4952,9 +4971,10 @@ def _tile_drain(trip, step, M, fold, trips, k: int, lane0) -> None:
     zeroed behind the load, added into the trip's total -- F32 rounded to
     nearest, the first drain of a trip the row itself -- staged where the
     epilogue stages D (`_output_box`, `output_geometry`): sixteen bytes a
-    store, zeros past D's rows; the slot back to the mma warp behind every
-    warp's loads and stores of tensor memory.  The box is free: the trip's
-    reductions before read it before the role's barrier ended that trip."""
+    store, zeros past D's rows, a group of `DRAIN_GROUP` read before any of
+    it is written; the slot back to the mma warp behind every warp's loads
+    and stores of tensor memory.  The box is free: the trip's reductions
+    before read it before the role's barrier ended that trip."""
     from tensorforge.backend.pir.engines import FenceKind
     from tensorforge.generators.element_group import output_geometry
     b = trip.builder
@@ -4978,22 +4998,30 @@ def _tile_drain(trip, step, M, fold, trips, k: int, lane0) -> None:
     stored = 0
 
     def drain(upto):
-        # Every sixteen bytes of the row whose cells of D big are loaded.
+        # Every sixteen bytes of the row whose cells of D big are loaded, a
+        # group's totals read ahead of its sums written (`DRAIN_GROUP`).
         nonlocal stored
-        while stored < hi - lo:
-            if any(upto <= stored + i - shift < height for i in range(unit)):
-                return
-            where = _index(b, 'add', at, stored, 'd')
-            values = [loaded.get(stored + i, zero) for i in range(unit)]
-            if k:
-                total = b.load(box, where, type_=vector, align=16,
-                               predicate=live, hint='tt')
-                values = [values[i] if stored + i not in loaded else b.op(
-                    'add', trip.fp, b.extract(total, i, hint='tt'),
-                    values[i], hint='tt') for i in range(unit)]
-            b.store(box, b.pack(vector, *values, hint='y'), where,
-                    predicate=live, align=16)
+        ready = []
+        while stored < hi - lo and not any(
+                upto <= stored + i - shift < height for i in range(unit)):
+            ready.append(stored)
             stored += unit
+        for g in range(0, len(ready), DRAIN_GROUP):
+            group = ready[g:g + DRAIN_GROUP]
+            wheres = [_index(b, 'add', at, cell, 'd') for cell in group]
+            totals = [None] * len(group)
+            if k:
+                totals = [b.load(box, where, type_=vector, align=16,
+                                 predicate=live, hint='tt')
+                          for where in wheres]
+            for cell, where, total in zip(group, wheres, totals):
+                values = [loaded.get(cell + i, zero) for i in range(unit)]
+                if total is not None:
+                    values = [values[i] if cell + i not in loaded else b.op(
+                        'add', trip.fp, b.extract(total, i, hint='tt'),
+                        values[i], hint='tt') for i in range(unit)]
+                b.store(box, b.pack(vector, *values, hint='y'), where,
+                        predicate=live, align=16)
     c0, end = 0, _round_up(height, 8)
     while c0 < end:
         count = 1 << (min(TMEM_CHUNK, end - c0).bit_length() - 1)

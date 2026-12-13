@@ -7255,6 +7255,18 @@ GROUPS = {
          sub(ME_SECTION, "                        lead = b.op('add', trip.fp, b.extract(\n"
                          "                            total, i, hint='tt'), lead, hint='tt')\n",
              "                        lead = lead\n", 1)),
+        ("a drain's total read and written back a vector at a time",
+         sub(ME_SECTION, 'DRAIN_GROUP = 8\n', 'DRAIN_GROUP = 1\n', 1)),
+        ("the meeting's total read and written back a vector at a time",
+         sub(ME_SECTION, 'MEET_GROUP = 4\n', 'MEET_GROUP = 1\n', 1)),
+        ("a drain's group of totals read where its first vector is",
+         sub(ME_SECTION, "                totals = [b.load(box, where, type_=vector, align=16,\n",
+             "                totals = [b.load(box, wheres[0], type_=vector, align=16,\n", 1)),
+        ("the meeting's group of sums written where the group's last ones go",
+         sub(ME_SECTION, '            for cell, where, total in zip(group, wheres, totals):\n'
+                         '                values = []\n',
+             '            for cell, where, total in zip(group, wheres[::-1], totals):\n'
+             '                values = []\n', 1)),
         ("wgmma's D big drained over its total",
          sub(ME_SECTION, '            b.accumulate(total, acc)\n',
              '            b.assign(total, acc)\n', 1)),

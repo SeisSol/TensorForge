@@ -2808,10 +2808,11 @@ def test_6xbf16_of_two_accumulators_on_the_oracle(arch, restart):
     drained after each (restart 1), after the second (2), or never (0) --
     against NumPy and without a race: on tcgen05 the mma warp and the
     epilogue meeting on D big's ring, every drain and zeroing behind the
-    products that wrote it and ahead of the next period's; on wgmma the
-    drains in a lane's registers behind the wait that retired the block
-    before.  The group loop bit for bit what the blocks written out
-    give."""
+    products that wrote it and ahead of the next period's, the drains and
+    the meeting reading the staged total a group at a time ahead of
+    writing it back (`DRAIN_GROUP`, `MEET_GROUP`); on wgmma the drains in a
+    lane's registers behind the wait that retired the block before.  The
+    group loop bit for bit what the blocks written out give."""
     gen, loop = _on_the_oracle(arch, 6, 17, matrix_groups='loop',
                                matrix_split_restart=restart, **BF2)
     tile = gen.built._element_group.section.tile
@@ -2819,6 +2820,39 @@ def test_6xbf16_of_two_accumulators_on_the_oracle(arch, restart):
     _, unrolled = _on_the_oracle(arch, 6, 17, matrix_groups='unrolled',
                                  matrix_split_restart=restart, **BF2)
     assert (loop == unrolled).all()
+
+
+def test_bf16x6_2_drains_at_o8_on_the_oracle():
+    """o8 under `bf16x6/2` on tcgen05, D big drained after every block of
+    K: six periods a trip, the four drains behind the first reading the
+    staged total in five groups each and the meeting in eight, against
+    NumPy and without a race over two trips.  Named apart from the
+    two-accumulator tests, whose mutants (`bf2tile`) its minutes would
+    multiply; the o6 oracle's restarts and the barrier count guard those."""
+    gen, _ = _on_the_oracle('sm_100a', 8, 17, matrix_split_restart=1, **BF2)
+    tile = gen.built._element_group.section.tile
+    assert (tile.engine, tile.split, tile.restart) == (
+        'tcgen05', 'bf16x6/2', 1)
+
+
+@pytest.mark.parametrize('order,restart,barriers', [
+    (8, 1, 58), (8, 2, 28), (8, 0, 2), (6, 1, 16), (6, 2, 10)])
+def test_6xbf16_of_two_accumulators_drains_a_group_at_a_time(order, restart,
+                                                             barriers):
+    """tcgen05's drains of D big and the meeting read the staged total a
+    group at a time ahead of writing it back (`DRAIN_GROUP`, `MEET_GROUP`):
+    the role's barriers `pir.barriers` places around them two a group,
+    where a vector at a time it placed two a vector -- 302 at o8 drained
+    every block, 122 every two (J-bf2b, Horizon 133872).  The epilogue's own
+    two; at o8 -- D big's 120 columns in chunks of 32, 32, 32, 16 and 8 --
+    a drain's five groups and the meeting's eight, at o6 -- 56 columns, 32,
+    16 and 8 -- three and four.  A trip's first drain writes its row and
+    reads nothing, and never drained the meeting reads no total."""
+    src = _kernel(order, 'sm_100a', matrix_split_restart=restart,
+                  **BF2).get_kernel()
+    body = src[src.find('__global__'):]
+    assert len(re.findall(r'\bbar\.sync\b|\bbarrier\.sync\b', body)) == \
+        barriers
 
 
 @pytest.mark.parametrize('groups', ['unrolled', 'loop'])
