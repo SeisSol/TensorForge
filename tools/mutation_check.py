@@ -7199,6 +7199,10 @@ GROUPS = {
         ('the split not named for what asked for the class',
          sub(GEN, "'tensor_cores', 'matrix_tf32_operands', 'matrix_split',\n",
              "'tensor_cores', 'matrix_tf32_operands',\n", 1)),
+        ("the kernel's word on tcgen05's named 6xBF16 sums the rows past's",
+         sub(ME_GROUP, "    if sums_spill_inline(section):\n"
+                       "        return (f'; its sums named: a block of {block_rows(section)} rows '\n"
+                       "                f'of K, which inline spills (`matrix_star_sums` `auto`)')\n", "", 1)),
     ]),
     # The high-order tile in 6xBF16 of two accumulators (`bf16x6/2`, step 8):
     # its restart, plan, tensor memory and registers; tcgen05's D big beside
@@ -7270,6 +7274,14 @@ GROUPS = {
                          '            b.accumulate(acc, total)\n',
              "            b.assign(acc, b.op('add', fp, b.op('add', fp, total, lead, hint='ct'),\n"
              "                                acc, hint='c'))\n", 1)),
+        # The oracle refuses a read of a register a wgmma in flight writes
+        # (`kernel_eval._InFlight`); CUDA 12.4's ptxas builds the kernel and
+        # says nothing, so the build test cannot see it.
+        ("wgmma's written-out pass's last products left in flight ahead of D's read",
+         sub(ME_SECTION, "            # The pass's every product retired: its D whole.\n"
+                         "            flight = _wgmma_retire(b, flight, 0, accs)\n",
+             "            # The pass's every product retired: its D whole.\n"
+             "            flight = _wgmma_retire(b, flight, 1, accs)\n", 1)),
     ]),
     # The stacked emulated table (`stacked.EMULATED_TILES`): the 32-wide
     # tiles' own M order of D, gfx950's two quads a lane, their `__bf16`
@@ -9460,8 +9472,21 @@ GROUPS = {
         ("the rows past counted to the block's start",
          sub(ME_GROUP, "    return rows, -rows % block\n", "    return rows, rows % block\n", 1)),
         ("named outside the tile",
-         sub(ME_GROUP, "    if section.tile is None:\n        return 'inline'\n    rows, past = star_rows(step, block_rows(section))\n",
-             "    rows, past = star_rows(step, block_rows(section))\n", 1)),
+         sub(ME_GROUP, "    if section.tile is None:\n        return 'inline'\n    if sums_spill_inline(section):\n",
+             "    if sums_spill_inline(section):\n", 1)),
+        ("tcgen05's 6xBF16 sums by the rows past",
+         sub(ME_GROUP, "    if sums_spill_inline(section):\n        return 'named'\n", "", 1)),
+        ("wgmma's 6xBF16 sums named whatever the rows past",
+         sub(ME_GROUP, "            and tile.engine == 'tcgen05')\n",
+             "            and tile.engine in ('tcgen05', 'wgmma'))\n", 1)),
+        ("3xTF32's blocks of eight named on tcgen05 whatever the rows past",
+         sub(ME_GROUP, "    return (tile is not None and block_rows(section) > STAR_ROWS\n",
+             "    return (tile is not None and block_rows(section) >= STAR_ROWS\n", 1)),
+        ("the asked inline overridden on tcgen05's 6xBF16",
+         sub(ME_GROUP, "    asked = star_sums_asked(context)\n    if asked != 'auto':\n        return asked\n"
+                       "    if section.tile is None:\n        return 'inline'\n",
+             "    asked = star_sums_asked(context)\n    if sums_spill_inline(section):\n        return 'named'\n"
+             "    if asked != 'auto':\n        return asked\n    if section.tile is None:\n        return 'inline'\n", 1)),
         ("the kernel silent on the sums",
          sub(ME_GROUP, "                         f'{_star_sums_note(section, step, context)}')\n",
              "                         f'')\n", 1)),

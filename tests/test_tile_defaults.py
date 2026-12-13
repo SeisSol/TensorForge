@@ -3,16 +3,19 @@
 # SPDX-License-Identifier: MIT
 """The high-order tile's defaults after J6b (Horizon 115402, Vista 1186668):
 the folded star's sums named where few rows of K lie past the contraction
-(`Options.matrix_star_sums` `auto`, `element_group.star_sums`), and on
-tcgen05 the mma warp's issue by the lane elect.sync picks with the group
-loop's tables in constant memory (`Options.matrix_issue` and
-`Options.tile_tables` `auto`) -- wgmma's tile as it was.
+(`Options.matrix_star_sums` `auto`, `element_group.star_sums`) -- and on
+tcgen05's tile in 6xBF16 whatever the rows past, its blocks of 16 rows
+spilling inline (J-bf2, Horizon 133806) --, and on tcgen05 the mma warp's
+issue by the lane elect.sync picks with the group loop's tables in constant
+memory (`Options.matrix_issue` and `Options.tile_tables` `auto`) -- wgmma's
+tile as it was.
 
 What is checked here: the options' defaults; the star sums' rule at its
 threshold, a contraction just under and just over a tenth of it past it,
-and at the orders' own; the kernel's word on the choice and its reason,
-and none outside the tile, which keeps its sums inline; the issue and the
-tables each engine takes, and no note on wgmma for `auto`.
+and at the orders' own, and tcgen05's 6xBF16 named at each; the kernel's
+word on the choice and its reason, and none outside the tile, which keeps
+its sums inline; the issue and the tables each engine takes, and no note
+on wgmma for `auto`.
 """
 
 from __future__ import annotations
@@ -62,6 +65,36 @@ def test_the_star_sums_rule_at_its_threshold(rows, past, form):
     assert eg.star_sums(tile, step, AUTO) == form
     assert eg.star_sums(types.SimpleNamespace(tile=None), step,
                         AUTO) == 'inline'
+
+
+#: A context whose options ask `inline` of the star sums.
+INLINE = types.SimpleNamespace(get_user_options=lambda: types.SimpleNamespace(
+    matrix_star_sums='inline'))
+
+
+@pytest.mark.parametrize('split', ['bf16x6', 'bf16x6/2'])
+@pytest.mark.parametrize('rows,past', [
+    (35, 13), (84, 12), (165, 11), (286, 2), (56, 8), (120, 8)])
+def test_tcgen05_s_6xbf16_sums_are_named(split, rows, past):
+    """`auto` on tcgen05's tile in 6xBF16: named whatever the rows past --
+    inline, a thread's block of 16 rows spills (`sums_spill_inline`,
+    J-bf2) -- where the rows past its blocks of 16 say inline at o6 and o8
+    (13 of 35, 12 of 84); inline where the options ask.  wgmma's tile in
+    6xBF16 as the rows past its blocks of 16 say, o6 and o8 inline, and
+    3xTF32 on tcgen05 as its blocks of eight say (above)."""
+    step = _step(rows, start=3)
+    assert eg.star_rows(step, 16) == (rows, past)
+    on = {engine: types.SimpleNamespace(tile=types.SimpleNamespace(
+        split=split, engine=engine)) for engine in ('tcgen05', 'wgmma')}
+    assert eg.sums_spill_inline(on['tcgen05'])
+    assert not eg.sums_spill_inline(on['wgmma'])
+    assert eg.star_sums(on['tcgen05'], step, AUTO) == 'named'
+    assert eg.star_sums(on['tcgen05'], step, INLINE) == 'inline'
+    assert eg.star_sums(on['wgmma'], step, AUTO) == (
+        'inline' if past > eg.STAR_SUMS_PAST * rows else 'named')
+    assert not eg.sums_spill_inline(types.SimpleNamespace(
+        tile=types.SimpleNamespace(split='3xtf32', engine='tcgen05')))
+    assert not eg.sums_spill_inline(types.SimpleNamespace(tile=None))
 
 
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])

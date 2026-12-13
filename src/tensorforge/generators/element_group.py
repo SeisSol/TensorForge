@@ -3813,19 +3813,42 @@ def star_rows(step: Step, block: int = STAR_ROWS) -> Tuple[int, int]:
     return rows, -rows % block
 
 
+def sums_spill_inline(section: GroupSection) -> bool:
+    """Whether the folded star step's sums written inline spill
+    (`star_sums`): on tcgen05's tile in blocks of more than `STAR_ROWS` rows
+    of K -- 6xBF16's 16 (`block_rows`), a thread computing its row of the
+    whole block (`_star_block`), 48 sums of the volume's three products.
+    Inline, every sum is a branch region of its own, and ptxas passes their
+    values through the stack: J-bf2 (Horizon 133806) at o6 and o8 a stack
+    of 424 to 432 bytes and 1.1 to 1.4 KB of spill stores; at o8 3.3e8
+    requests to local memory a launch, three quarters of the star bands'
+    samples on the long scoreboard and two fifths of all samples in
+    mbarrier waits, a quarter the epilogue warps' -- 3.2 and 5.9 times
+    3xTF32's time at o6 and o8; named at o10 and o12 no stack, 0.95 and
+    1.08 of it.  3xTF32's blocks of eight spill 16 and 24 bytes inline at
+    o6 and o8.  wgmma's star quads hold four rows (`_star_quad`)."""
+    tile = getattr(section, 'tile', None)
+    return (tile is not None and block_rows(section) > STAR_ROWS
+            and tile.engine == 'tcgen05')
+
+
 def star_sums(section: GroupSection, step: Step, context) -> str:
     """How the folded star step `step` writes its sums (`Options.
     matrix_star_sums`): as the options ask; for `auto` in the high-order
-    tile `named`, unless the rows it computes past its contraction are more
-    than `STAR_SUMS_PAST` of it, `inline` there -- and outside the tile
-    `inline`, which no job has measured against `named`.  The rows past it
-    to the end of the split's last block (`block_rows`): 6xBF16's of 16
-    leave o6's 35 rows 13 past, inline."""
+    tile `named` -- whatever the rows past where its sums would spill
+    inline (`sums_spill_inline`: tcgen05's 6xBF16), elsewhere unless the
+    rows it computes past its contraction are more than `STAR_SUMS_PAST` of
+    it, `inline` there -- and outside the tile `inline`, which no job has
+    measured against `named`.  The rows past it to the end of the split's
+    last block (`block_rows`): wgmma's 6xBF16 of 16 leave o6's 35 rows 13
+    past, inline."""
     asked = star_sums_asked(context)
     if asked != 'auto':
         return asked
     if section.tile is None:
         return 'inline'
+    if sums_spill_inline(section):
+        return 'named'
     rows, past = star_rows(step, block_rows(section))
     return 'inline' if past > STAR_SUMS_PAST * rows else 'named'
 
@@ -3839,6 +3862,9 @@ def _star_sums_note(section: GroupSection, step: Step, context) -> str:
     rows, past = star_rows(step, block_rows(section))
     if star_sums_asked(context) != 'auto':
         return f'; its sums {form}, as asked'
+    if sums_spill_inline(section):
+        return (f'; its sums named: a block of {block_rows(section)} rows '
+                f'of K, which inline spills (`matrix_star_sums` `auto`)')
     share = ('more than a tenth of them' if form == 'inline'
              else 'a tenth of them or fewer')
     return (f'; its sums {form}: {past} rows of K past the {rows} it '

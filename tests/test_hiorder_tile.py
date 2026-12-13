@@ -2532,8 +2532,10 @@ def test_the_kernel_says_how_the_tile_splits_in_6xbf16():
     (`split_notes`): the tile's products, in their order, the block, and
     the class `pir.terms.ACCURACY` gives NVIDIA's 6xBF16 -- 3xTF32's,
     `relaxed`; the star step's A in three BF16 terms a block of 16 rows,
-    o6's sums inline, 13 rows past its 35; and without the tile, that the
-    products split in 3xTF32 there, only the tile taking another split."""
+    o6's sums on tcgen05 named, a block of 16 rows spilling inline
+    (`sums_spill_inline`), on wgmma inline, 13 rows past its 35; and
+    without the tile, that the products split in 3xTF32 there, only the
+    tile taking another split."""
     src = _kernel(6, 'sm_100a', **BF16).get_kernel()
     lines = [line.strip() for line in src.splitlines()]
     products = ' '.join(f'({i},{j})' for i, j in eg.BF16X6_PLAN.products)
@@ -2543,6 +2545,11 @@ def test_the_kernel_says_how_the_tile_splits_in_6xbf16():
     (note,) = [line for line in lines if line.startswith('// star step:')]
     assert 'A\'s three BF16 terms into tensor memory, a block of 16 rows' \
         in note
+    assert note.endswith('; its sums named: a block of 16 rows of K, which '
+                         'inline spills (`matrix_star_sums` `auto`)')
+    (note,) = [line.strip() for line in _kernel(
+        6, 'sm_90a', **BF16).get_kernel().splitlines()
+        if line.strip().startswith('// star step:')]
     assert note.endswith('; its sums inline: 13 rows of K past the 35 it '
                          'contracts, more than a tenth of them '
                          '(`matrix_star_sums` `auto`)')
@@ -2943,8 +2950,17 @@ def test_the_build_reads_back(arch, engine, products, options, tmp_path):
 #: GH200 times decide whether a register-lighter form -- the total in
 #: shared memory, more passes, the loop's drain outside the stage -- is
 #: worth building.  Another toolchain may serialize otherwise: the case
-#: then fails with what it reports.
+#: then fails with what it reports, but for what `BF2_BESIDE` allows.
 BF2_SERIALIZED = {(): {'C7511'}, (('matrix_groups', 'loop'),): {'C7515'}}
+
+#: What a later ptxas reports beside a code of `BF2_SERIALIZED`, by that
+#: code: beside C7511, C7517 -- the wgmma.wait_group it injects ahead of a
+#: use of the registers a GMMA defines -- which CUDA 13.3 reports with the
+#: same shortage of registers written out (J-bf2, Horizon 133806: 168
+#: registers, 648 bytes of stack, 1892 bytes of spill stores and 2852 of
+#: loads), and CUDA 12.4 does not.  Beside C7511 alone: a C7517 in a case
+#: without it -- the loop's, one accumulator's, tcgen05's -- still fails.
+BF2_BESIDE = {'C7511': {'C7517'}}
 
 #: The serializations ptxas reports for a wgmma (`BF2_SERIALIZED`).
 SERIALIZATIONS = ('C7510', 'C7511', 'C7514', 'C7515', 'C7517', 'C7519')
@@ -2964,13 +2980,17 @@ def test_the_tile_in_6xbf16_builds(arch, engine, options, tmp_path):
     """The tile in 6xBF16 built: every product an instruction of the
     engine's over BF16 -- wgmma's HGMMA.64xNx16 into F32, tcgen05's
     UTCHMMA -- as many as the text has, none over TF32, none serialized by
-    ptxas but `bf16x6/2`'s on wgmma, as `BF2_SERIALIZED` says (o8, and
+    ptxas but `bf16x6/2`'s on wgmma, as `BF2_SERIALIZED` says, every code
+    of it and beside them no more than `BF2_BESIDE` allows (o8, and
     tcgen05's o12, its products cut at 256 columns).  Behind the group
     loop's dispatch on the block's width ptxas commits the group with an
     HGMMA of its own into RZ -- HGMMA.64x8x16.F16 from zero descriptors,
     scale-d off, one a commit behind a dispatch (`bf16x6/2`'s loop body has
     two), in 3xTF32's loop alike (CUDA 12.4, x-wing0) -- which is no
-    product: every HGMMA not into F32 is that one."""
+    product: every HGMMA not into F32 is that one.  tcgen05's tile in its
+    group loop no stack: its star sums named (`sums_spill_inline`), where
+    inline spilled 424 to 432 bytes at o6 and o8 (J-bf2, Horizon
+    133806)."""
     asked = {**BF16, **options}
     order = asked.pop('order', 8)
     sass, report = _ptxas(arch, tmp_path, order, **asked)
@@ -2985,11 +3005,16 @@ def test_the_tile_in_6xbf16_builds(arch, engine, options, tmp_path):
     else:
         assert tma._count(sass, engine) == \
             src.count('tcgen05.mma.cta_group::1.kind::f16') > 0
+        if options.get('matrix_groups') != 'unrolled':
+            stacks = re.findall(r'(\d+) bytes stack frame', report)
+            assert stacks and set(stacks) == {'0'}, report[-2000:]
     if engine == 'HGMMA' and asked['matrix_split'] == 'bf16x6/2':
         expected = BF2_SERIALIZED[tuple(sorted(
             (k, v) for k, v in options.items() if k != 'matrix_split'))]
-        assert {c for c in SERIALIZATIONS if c in report} == expected, \
-            report[-2000:]
+        found = {c for c in SERIALIZATIONS if c in report}
+        allowed = expected.union(*(BF2_BESIDE.get(c, set())
+                                   for c in expected))
+        assert expected <= found <= allowed, report[-2000:]
         return
     for code in ('C7510', 'C7511', 'C7514', 'C7517', 'C7519'):
         assert code not in report, report[-2000:]
