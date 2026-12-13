@@ -25,7 +25,8 @@ where the caller left the choice to it.  What a wrong answer would come from:
 * two measured builds combined that nobody timed together: the cut with the
   other FMA columns; the variant switch (`CUT_FALLBACKS`) reaching a row it
   does not name, or not reaching the one it does;
-* a form below the accuracy class asked for;
+* a form below the accuracy class asked for; DPAS's split under
+  `ffma-strict`;
 * an explicit `sycl_dpas` built under IGC 2.41;
 * the caller's headers where the row built with others;
 * a table that says what it cannot mean.
@@ -440,6 +441,20 @@ def test_a_form_below_the_accuracy_asked_gives_way(igc, monkeypatch):
     assert 'dpas not taken: its arithmetic is relaxed, below accuracy=ffma' in note
     derived, _ = pvc_table.apply(descrs, _ctx())
     assert derived.get_asked_options().asked() == {'sycl_dpas': True}
+
+
+def test_no_dpas_under_ffma_strict(igc):
+    """DPAS splits F32 (3xTF32 in two chains), of FFMA's class: `better`
+    takes it -- PVC builds nothing better yet -- and `ffma-strict`, which
+    takes no split, gives the row the FMA path, the note saying why."""
+    igc(IGC_242)
+    descrs = _descrs(*DPAS_ROW)
+    derived, _ = pvc_table.apply(descrs, _ctx(accuracy='better'))
+    assert derived.get_asked_options().asked() == {'accuracy': 'better', 'sycl_dpas': True}
+    derived, note = pvc_table.apply(descrs, _ctx(accuracy='ffma-strict'))
+    assert derived.get_asked_options().asked() == {'accuracy': 'ffma-strict',
+                                                   'sycl_lane_anchor': True}
+    assert 'dpas not taken: its arithmetic splits F32, and accuracy=ffma-strict takes no split' in note
 
 
 def test_the_generator_builds_with_the_rows_context_and_names_its_headers(igc):

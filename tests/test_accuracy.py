@@ -2,17 +2,22 @@
 #
 # SPDX-License-Identifier: MIT
 """How accurate the arithmetic TensorForge chooses has to be
-(`Options.accuracy`).
+(`Options.accuracy`: `relaxed`, `ffma`, `better`, `ffma-strict`).
 
 What is checked here: each term plan's class by the vendor whose engine adds
 its products up (`pir.terms.ACCURACY`, `product_accuracy`), a kernel's from
 its bodies (`body_accuracy`), a form's before it is lowered
-(`element_group.form_accuracy`); `multi_element=auto` under `ffma`, which
-takes the fallbacks of the table's tile rows and builds nothing of 3xTF32's
-class on NVIDIA; the tuner's matrix path at F32 kept to the class
-(`tuning._relaxed_refused`); what the options ask for themselves built as
-asked, with the kernel's comment saying where it is below the class asked
-for; and the default, `relaxed`, changing nothing.  CPU only.
+(`element_group.form_accuracy`), what each value admits (`admits`);
+`multi_element=auto` under `ffma`, which takes the fallbacks of the table's
+tile rows and builds nothing of 3xTF32's class on NVIDIA -- but the tile in
+bf16x6/2 where it was measured the fastest of the class (`FFMA_SPLITS`);
+the tile's split as the class chooses it where the options do not
+(`accuracy_split`); `better`, the tile in bf16x6/2 wherever it holds the
+section, elsewhere FFMA's forms and the kernel's comment saying so;
+`ffma-strict`, no split arithmetic; the tuner's matrix path at F32 kept to
+the class (`tuning._relaxed_refused`); what the options ask for themselves
+built as asked, with the kernel's comment saying where it is below the
+class asked for; and the default, `relaxed`, changing nothing.  CPU only.
 """
 
 from __future__ import annotations
@@ -38,13 +43,16 @@ FFMA = {'accuracy': 'ffma'}
 
 
 def test_the_option_is_relaxed_by_default():
-    """`relaxed` by default, from `TF_ACCURACY` in the environment, `ffma`
-    the other value; asked for as the default, no option at all."""
+    """`relaxed` by default, from `TF_ACCURACY` in the environment, `ffma`,
+    `better` and `ffma-strict` the other values; asked for as the default,
+    no option at all."""
     entry = registry()['accuracy']
     assert entry.default == 'relaxed' and entry.env == 'TF_ACCURACY'
     assert entry.parse(' FFMA ') == 'ffma'
+    assert entry.parse('Better') == 'better'
+    assert entry.parse('ffma-strict') == 'ffma-strict'
     with pytest.raises(ValueError):
-        entry.parse('better')
+        entry.parse('strict')
     context = me._context('sm_90a', 's', accuracy='relaxed')
     assert context.get_user_options().describe() == 'default'
     assert eg.accuracy_asked(me._context('sm_90a', 's')) == 'relaxed'
@@ -85,9 +93,10 @@ def test_a_forms_class_before_it_is_lowered():
 
 
 #: (kernel, order, arch, form): under `ffma` the fallback of each tile row
-#: the jobs measured.
+#: the jobs measured -- but where `FFMA_SPLITS` names the section, the
+#: dense volume at o8 on GB200 (`test_under_ffma_auto_takes_the_tile_in_
+#: bf16x6_2_where_it_was_the_fastest`).
 FFMA_FORMS = [('gpu_volume', 8, 'sm_90a', 'slots'),
-              ('gpu_volume', 8, 'sm_100a', 'slots'),
               ('gpu_volume/sparse', 8, 'sm_100a', 'slots'),
               ('gpu_volume', 10, 'sm_90a', 'element'),
               ('gpu_localFluxAllPre', 6, 'sm_100a', 'element'),
@@ -121,9 +130,10 @@ def test_under_ffma_auto_takes_the_tile_rows_fallbacks(kernel, order, arch,
 
 
 def test_under_ffma_auto_builds_nothing_below_its_class():
-    """Built under `auto` and `ffma`, the o8 volume is the slot form's FMA
-    kernel: no product of 3xTF32's class, and no line on accuracy."""
-    descrs = fc._kernel('gpu_volume', 8)
+    """Built under `auto` and `ffma`, the o8 volume with its stars sparse
+    on GB200 is the slot form's FMA kernel: no product of 3xTF32's class,
+    and no line on accuracy."""
+    descrs = fc._kernel('gpu_volume/sparse', 8)
     gen = me._generate(descrs, me._context('sm_100a', 's', **fc.AUTO,
                                            **FFMA))
     built = gen.built if getattr(gen, 'built', None) is not None else gen
@@ -176,7 +186,7 @@ def _notes(descrs, arch, backend, dtype, **opts):
 #: What asks for a matrix path of 3xTF32's class itself: the description,
 #: the target and the options.
 REQUESTS = [
-    ('matrix_tile', lambda: fc._kernel('gpu_volume', 8), 'sm_100a',
+    ('matrix_tile', lambda: fc._kernel('gpu_volume', 6), 'sm_100a',
      {'matrix_tile': 'high'}, 'matrix_tile=high'),
     ('tensor_cores', lambda: _local_flux()(), 'sm_90a',
      {'tensor_cores': True}, 'tensor_cores=1'),
@@ -237,3 +247,242 @@ def test_a_matrix_path_of_ffmas_class_is_not_said(arch, backend, dtype, opts):
     level, notes = _notes(_local_flux(datatype=dtype)(), arch, backend, dtype,
                           **opts, **FFMA)
     assert level == 'ffma' and notes == []
+
+
+#: The classes each value of `Options.accuracy` admits (`pir.terms.admits`).
+ADMITTED = {'relaxed': {'better', 'ffma', 'relaxed'},
+            'ffma': {'better', 'ffma'}, 'better': {'better', 'ffma'},
+            'ffma-strict': {'better', 'ffma'}}
+
+
+@pytest.mark.parametrize('asked', sorted(ADMITTED))
+def test_what_each_value_admits(asked):
+    """`relaxed` every class; `ffma` and `better` FFMA's and better --
+    `better` takes the better class where the target builds it, FFMA's
+    elsewhere; `ffma-strict` those classes too, but no split at all."""
+    for level in terms.ACCURACY_CLASSES:
+        assert terms.admits(asked, level) == (level in ADMITTED[asked])
+        assert terms.admits(asked, level, split=True) == (
+            level in ADMITTED[asked] and asked != 'ffma-strict')
+
+
+def _volume(order, kernel='gpu_volume'):
+    """The section of SeisSol's volume at `order` (`test_form_choices`)."""
+    return eg.classify(fc._kernel(kernel, order))[0]
+
+
+@pytest.mark.parametrize('accuracy,arch,order,split', [
+    ('relaxed', 'sm_100a', 8, '3xtf32'), ('relaxed', 'sm_90a', 8, '3xtf32'),
+    ('ffma', 'sm_100a', 8, 'bf16x6/2'), ('ffma', 'sm_100a', 6, '3xtf32'),
+    ('ffma', 'sm_90a', 8, '3xtf32'), ('better', 'sm_100a', 6, 'bf16x6/2'),
+    ('better', 'sm_90a', 10, 'bf16x6/2'),
+    ('ffma-strict', 'sm_100a', 8, '3xtf32')])
+def test_the_class_chooses_the_tiles_split(accuracy, arch, order, split):
+    """Where `matrix_split` is not asked for, the class chooses the tile's
+    split (`accuracy_split`): 3xTF32 under `relaxed`; bf16x6/2 under
+    `better`, and under `ffma` where `FFMA_SPLITS` names the section on the
+    target -- the dense volume at o8 on GB200 -- 3xTF32 elsewhere, which
+    its `auto` declines; 3xTF32 under `ffma-strict`, whose `auto` takes no
+    tile.  A split asked for wins, the default asked for too; `auto` is the
+    class's."""
+    section = _volume(order)
+    context = me._context(arch, 's', accuracy=accuracy)
+    assert not eg.split_chosen(context)
+    assert eg.tile_split(context, section) == split
+    for asked in ('3xtf32', 'bf16x6'):
+        context = me._context(arch, 's', accuracy=accuracy,
+                              matrix_split=asked)
+        assert eg.split_chosen(context)
+        assert eg.tile_split(context, section) == asked
+    context = me._context(arch, 's', accuracy=accuracy, matrix_split='auto')
+    assert not eg.split_chosen(context)
+    assert eg.tile_split(context, section) == split
+
+
+def _lines(descrs, arch, **opts):
+    """A build's comment lines and its kernel's class."""
+    context = me._context(arch, 's', **opts)
+    gen = me._generate(descrs, context)
+    built = gen.built if getattr(gen, 'built', None) is not None else gen
+    level, _ = terms.body_accuracy([s.body for s in built._sections],
+                                   context.target.hw.vendor)
+    return level, [line.strip() for line in gen.get_kernel().splitlines()
+                   if line.strip().startswith('//')]
+
+
+def test_under_ffma_auto_takes_the_tile_in_bf16x6_2_where_it_was_the_fastest():
+    """`auto` with `accuracy=ffma` where `FFMA_SPLITS` names the section --
+    the dense volume at o8 on GB200 -- the tile in bf16x6/2 drained every
+    block, the better class; the comment says why and how it splits, and
+    nothing on accuracy.  On GH200 the row's fallback still: its rows wait
+    for J-bf2."""
+    descrs = fc._kernel('gpu_volume', 8)
+    section = eg.classify(descrs)[0]
+    context = me._context('sm_100a', 's', **fc.AUTO, **FFMA)
+    group, _ = eg.auto_plan(section, context)
+    assert (group.section.tile.split, group.section.tile.restart) == (
+        'bf16x6/2', 1)
+    row, entry = eg.form_choice(section, context), eg.ffma_split(section,
+                                                                 context)
+    assert group.form_note == (
+        f'the high-order tile (6xBF16 of two accumulators, accuracy=ffma; '
+        f'FORM_CHOICES: {row.why}; FFMA_SPLITS: {entry.why})')
+    level, lines = _lines(fc._kernel('gpu_volume', 8), 'sm_100a', **fc.AUTO,
+                          **FFMA)
+    assert level == 'ffma'
+    assert not [line for line in lines if line.startswith('// accuracy:')]
+    assert [line for line in lines if line.startswith(
+        '// matrix engine: matrix_split=bf16x6/2 for accuracy=ffma: the '
+        'tile\'s products in 6xBF16')]
+    assert fc._form(eg.auto_plan(section, me._context(
+        'sm_90a', 's', **fc.AUTO, **FFMA))[0]) == 'slots'
+
+
+#: The note a kernel carries under `better` where nothing of it is of the
+#: better class (`Generator._accuracy_notes`).
+NOT_BETTER = ('// accuracy: FFMA\'s class here, not better: no product of '
+              'this kernel is of the better class, the high-order tile\'s in '
+              'bf16x6/2 drained every block or two of K, which tcgen05 builds '
+              'at o4 to o8 and wgmma at every order (multi_element=auto, '
+              'matrix_tile=high)')
+
+
+@pytest.mark.parametrize('arch,order', [('sm_100a', 6), ('sm_100a', 8),
+                                        ('sm_90a', 6), ('sm_90a', 12)])
+def test_under_better_auto_takes_the_tile_in_bf16x6_2(arch, order):
+    """`auto` with `accuracy=better`: the tile in bf16x6/2 drained every
+    block wherever it holds the section -- at o6 ahead of the slot form the
+    table names -- and the comment says so."""
+    section = _volume(order)
+    context = me._context(arch, 's', **fc.AUTO, accuracy='better')
+    group, _ = eg.auto_plan(section, context)
+    assert (group.section.tile.split, group.section.tile.restart) == (
+        'bf16x6/2', 1)
+    assert 'accuracy=better' in group.form_note
+
+
+def test_under_better_the_tile_s_o8_says_nothing_on_accuracy():
+    """Built under `auto` and `better` on GB200 at o8: the tile in
+    bf16x6/2, of the better class -- no line on accuracy."""
+    level, lines = _lines(fc._kernel('gpu_volume', 8), 'sm_100a', **fc.AUTO,
+                          accuracy='better')
+    assert level == 'ffma'
+    assert not [line for line in lines if line.startswith('// accuracy:')]
+
+
+def test_under_better_ffmas_forms_stand_in_and_say_so():
+    """`better` where the tile cannot take bf16x6/2 -- tcgen05 at o10,
+    tensor memory -- the row's fallback, the per-element kernel, about ten
+    times the 3xTF32 tile's time there; the plan names tensor memory, and
+    the kernel's comment says FFMA's class stands in for the better one.
+    So too where the tile holds nothing, a flux on GH200; not in F64, whose
+    arithmetic no value changes."""
+    descrs = fc._kernel('gpu_volume', 10)
+    section = eg.classify(descrs)[0]
+    group, why = eg.auto_plan(section, me._context('sm_100a', 's', **fc.AUTO,
+                                                   accuracy='better'))
+    assert group is None and 'tensor memory' in why
+    assert why.endswith('the per-element kernel, the row\'s fallback')
+    level, notes = _notes(fc._kernel('gpu_volume', 10), 'sm_100a', 'cuda',
+                          Datatype.F32, **fc.AUTO, accuracy='better')
+    assert level == 'ffma' and notes == [NOT_BETTER]
+    level, notes = _notes(_local_flux()(), 'sm_90a', 'cuda', Datatype.F32,
+                          accuracy='better')
+    assert level == 'ffma' and notes == [NOT_BETTER]
+    level, notes = _notes(_local_flux(datatype=Datatype.F64)(), 'sm_90a',
+                          'cuda', Datatype.F64, accuracy='better')
+    assert level == 'ffma' and notes == []
+
+
+def test_under_ffma_strict_nothing_splits():
+    """`ffma-strict`: `auto` takes no tile, whose products split F32, but
+    the row's fallback; the tuner keeps mma.sync off at F32 and DMMA on at
+    F64; the tile asked for is built as asked, and the comment says its
+    split is below the value -- bf16x6/2's, of the better class, too."""
+    section = _volume(8)
+    context = me._context('sm_100a', 's', **fc.AUTO, accuracy='ffma-strict')
+    group, _ = eg.auto_plan(section, context)
+    assert fc._form(group) == 'slots'
+    assert group.form_note.startswith(
+        'the high-order tile declined: its 3xTF32 on the asynchronous engine '
+        'splits F32, and accuracy=ffma-strict takes no split arithmetic; the '
+        'slot form, the row\'s fallback')
+
+    def paths(dtype):
+        descrs = _local_flux(datatype=dtype)()
+        context = Context(arch='sm_90', backend='cuda', fp_type=dtype,
+                          options=Options(accuracy='ffma-strict'))
+        origin = tuning.start(descrs, context)
+        knob = {k.name: k for k in tuning.space(descrs, context)}
+        return tuple(knob['tensor_cores'].values(origin))
+    assert paths(Datatype.F32) == (False,)
+    assert paths(Datatype.F64) == (False, True)
+    asked = {'matrix_tile': 'high', 'matrix_split': 'bf16x6/2'}
+    level, notes = _notes(fc._kernel('gpu_volume', 6), 'sm_100a', 'cuda',
+                          Datatype.F32, **asked, accuracy='ffma-strict')
+    assert level == 'ffma'
+    assert notes == ['// accuracy: 6xBF16 into two accumulators on '
+                     'NVIDIA\'s matrix engines (matrix_split=bf16x6/2, '
+                     'matrix_tile=high), split arithmetic, below '
+                     'accuracy=ffma-strict: its terms\' splits turn an '
+                     'infinity into a NaN and are exact from 2^-110 on alone']
+
+
+#: Split arithmetic the options ask for themselves on Intel and AMD, and
+#: what the kernel's comment calls it under `ffma-strict`
+#: (`test_term_plan.PATHS`).
+SPLITS_ASKED = {
+    'dpas': ('pvc', 'oneapi', {'sycl_dpas': True},
+             '3xTF32 in two chains rounded to nearest on Intel\'s matrix '
+             'engines (sycl_dpas=1)'),
+    'bf16x6': ('gfx942', 'hip', {'amd_matrix_k4': True,
+                                 'amd_matrix_k4_emulate': True,
+                                 'mma_d_layout': True, 'lanes_per_mult': 16},
+               '6xBF16 into one accumulator on AMD\'s matrix engines '
+               '(amd_matrix_k4=1, amd_matrix_k4_emulate=1)'),
+}
+
+
+@pytest.mark.parametrize('path', sorted(SPLITS_ASKED))
+def test_a_split_of_ffmas_class_asked_for_under_each_value(path,
+                                                           monkeypatch):
+    """Intel's DPAS and AMD's stacked scheme asked for themselves, of
+    FFMA's class: nothing said under `ffma`; under `better` that FFMA's
+    class stands in; under `ffma-strict` built as asked, and the kernel's
+    comment names the split and the options that asked for it.  The
+    toolchain an IGC that builds DPAS."""
+    from tensorforge import toolchain
+    from test_term_plan import _seissol
+    monkeypatch.setattr(toolchain, 'intel_dpas_tf32', lambda *a, **k: True)
+    monkeypatch.setattr(toolchain, 'intel_neo_revision',
+                        lambda *a, **k: '40196.8')
+    arch, backend, opts, what = SPLITS_ASKED[path]
+    level, notes = _notes(_seissol('gpu_volume')[0], arch, backend,
+                          Datatype.F32, **opts, **FFMA)
+    assert level == 'ffma' and notes == []
+    level, notes = _notes(_seissol('gpu_volume')[0], arch, backend,
+                          Datatype.F32, **opts, accuracy='better')
+    assert level == 'ffma' and notes == [NOT_BETTER]
+    level, notes = _notes(_seissol('gpu_volume')[0], arch, backend,
+                          Datatype.F32, **opts, accuracy='ffma-strict')
+    assert level == 'ffma'
+    assert notes == [f'// accuracy: {what}, split arithmetic, below '
+                     f'accuracy=ffma-strict: its terms\' splits turn an '
+                     f'infinity into a NaN and are exact from 2^-110 on '
+                     f'alone']
+
+
+@pytest.mark.parametrize('split', ['3xtf32', 'bf16x6'])
+def test_under_better_a_split_asked_below_it_takes_no_tile(split):
+    """`better` with a split asked for that is not of the better class:
+    no tile ahead of the slot form the table names at o6, and the tile the
+    table names at o8 declined -- `auto` keeps to the class."""
+    context = me._context('sm_100a', 's', **fc.AUTO, accuracy='better',
+                          matrix_split=split)
+    group, _ = eg.auto_plan(_volume(6), context)
+    assert fc._form(group) == 'slots'
+    group, _ = eg.auto_plan(_volume(8), context)
+    assert fc._form(group) == 'slots'
+    assert group.form_note.startswith(
+        f'the high-order tile declined: its {eg.SPLIT_NAMES[split]} on the '
+        f'asynchronous engine is relaxed, below accuracy=better')

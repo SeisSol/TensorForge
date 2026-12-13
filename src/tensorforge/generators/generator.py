@@ -5440,12 +5440,16 @@ class Generator:
           f'#ifndef {guard}\n#define {guard}\n{table}\n#endif')
     return definitions
 
-  #: How a plan below the class asked for computes, for the kernel's comment
-  #: (`_accuracy_notes`), by its name (`pir.terms.ACCURACY`).
+  #: How a plan below the class asked for computes -- or one that splits,
+  #: under `ffma-strict` -- for the kernel's comment (`_accuracy_notes`), by
+  #: its name (`pir.terms.ACCURACY`).
   ACCURACY_WORDS = {
       '3xtf32': ('3xTF32', 'they accumulate with RZ, 4x to 9x FFMA\'s '
                  'normwise error on SeisSol\'s volume from o4 to o14, '
                  'growing with the contraction'),
+      '3xtf32/b': ('3xTF32 in two chains rounded to nearest',
+                   '0.87x to 1.44x FFMA\'s normwise error, 3.45e-7 and '
+                   '5.13e-7 measured at o6 and o8'),
       '2xtf32': ('A\'s TF32 halves by B whole in TF32',
                  'B rounded to TF32\'s ten bits of mantissa, about 2^-11 '
                  'relative a product, past 3xTF32\'s error'),
@@ -5461,32 +5465,51 @@ class Generator:
                    '1.32x never (matrix_split_restart)')}
 
   #: The options that ask for a matrix path themselves, which the kernel's
-  #: comment names where it is below the class asked for (`_accuracy_notes`).
+  #: comment names where it is below the class asked for, or splits under
+  #: `ffma-strict` (`_accuracy_notes`).
   ACCURACY_REQUESTS = ('matrix_tile', 'multi_element', 'matrix_engine',
                        'tensor_cores', 'matrix_tf32_operands', 'matrix_split',
-                       'matrix_split_restart')
+                       'matrix_split_restart', 'sycl_dpas', 'amd_matrix_k4',
+                       'amd_matrix_k4_emulate')
 
   def _accuracy_notes(self) -> List[str]:
     """What the kernel's comment says of its arithmetic where it is below
-    the class `Options.accuracy` asks for (`pir.terms.body_accuracy`): only
-    what the options ask for themselves is -- `auto`'s table and the tuner
-    keep to the class (`element_group.auto_plan`, `tuning._relaxed_refused`)
-    -- and it is built as asked.  The plan that sets the class, the options
-    that asked for it, and its error."""
+    what `Options.accuracy` asks for (`pir.terms.body_accuracy`,
+    `pir.terms.admits`): only what the options ask for themselves is --
+    `auto`'s table and the tuner keep to the class (`element_group.
+    auto_plan`, `tuning._relaxed_refused`) -- and it is built as asked.  The
+    plan that sets the class, the options that asked for it, and its error;
+    under `ffma-strict` a split plan of any class too.  Under `better`,
+    where no product of an F32 kernel is of the better class, that FFMA's
+    class stands in for it (`element_group.accuracy_split`); F64's
+    arithmetic is the same under every value."""
     from tensorforge.backend.pir import terms
     options = self._context.get_user_options()
     asked = getattr(options, 'accuracy', 'relaxed')
     if terms.admits(asked, 'relaxed'):
       return []
     vendor = getattr(self._context.target.hw, 'vendor', None)
-    level, plan = terms.body_accuracy(
-        [s.body for s in self._sections if s.body is not None], vendor)
-    if terms.admits(asked, level):
+    bodies = [s.body for s in self._sections if s.body is not None]
+    level, plan = terms.body_accuracy(bodies, vendor)
+    split = terms.body_split(bodies) if asked == 'ffma-strict' else None
+    if terms.admits(asked, level) and split is None:
+      if asked == 'better' and self._context.fp_type == Datatype.F32 \
+          and not terms.body_better(bodies, vendor):
+        return ['FFMA\'s class here, not better: no product of this kernel '
+                'is of the better class, the high-order tile\'s in bf16x6/2 '
+                'drained every block or two of K, which tcgen05 builds at o4 '
+                'to o8 and wgmma at every order (multi_element=auto, '
+                'matrix_tile=high)']
       return []
+    if split is not None and terms.admits(asked, level):
+      plan, level = split, 'split arithmetic'
     name = plan.name[:-len('/each')] if plan.name.endswith('/each') \
         else plan.name
     what, error = Generator.ACCURACY_WORDS.get(
         name, (f'the {name} split', 'its rounding unmeasured'))
+    if level == 'split arithmetic':
+      error = ('its terms\' splits turn an infinity into a NaN and are exact '
+               'from 2^-110 on alone')
     by = [kv for kv in options.label().split(',')
           if kv.split('=')[0] in Generator.ACCURACY_REQUESTS]
     by = ', '.join(by) or 'the matrix path\'s deployment switch'

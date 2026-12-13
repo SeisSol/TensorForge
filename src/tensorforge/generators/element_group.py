@@ -2406,12 +2406,58 @@ def split_asked(context) -> str:
     return getattr(context.get_user_options(), 'matrix_split', '3xtf32')
 
 
-def tile_split(context) -> str:
-    """The split the high-order tile takes (`TileRows.split`, `SPLITS`):
-    as the options ask, and 3xTF32 for `auto` until measured rows choose
-    (FORM_CHOICES)."""
+def split_chosen(context) -> bool:
+    """Whether the options choose the tile's split themselves
+    (`Options.matrix_split` asked for, or set apart from its default
+    `3xtf32`), and not `auto` -- where they do not, the accuracy class
+    asked for chooses it (`accuracy_split`)."""
     asked = split_asked(context)
-    return '3xtf32' if asked == 'auto' else asked
+    if asked == 'auto':
+        return False
+    getter = getattr(context, 'get_asked_options', None)
+    return asked != '3xtf32' or (getter is not None
+                                 and 'matrix_split' in getter().asked())
+
+
+def ffma_split(section: GroupSection, context) -> Optional['SplitChoice']:
+    """The first row of `FFMA_SPLITS` that names `section` on the context's
+    target -- its signature, its element type, the target's architecture
+    among the row's -- or None."""
+    arch = str(getattr(context.target.hw, 'model', ''))
+    signature = slot_signature(section)
+    for entry in FFMA_SPLITS:
+        if (entry.signature == signature and section.dtype in entry.dtypes
+                and any(arch.startswith(a) for a in entry.archs)):
+            return entry
+    return None
+
+
+def accuracy_split(context, section: Optional[GroupSection] = None) -> str:
+    """The tile's split as the accuracy class asked for (`Options.accuracy`)
+    chooses it where the options do not (`split_chosen`): `bf16x6/2` under
+    `better`, the class below FFMA's error restarted every block or two
+    (`pir.terms.ACCURACY`), and under `ffma` where `FFMA_SPLITS` names the
+    section on the target; 3xTF32 elsewhere -- `relaxed`'s, the default,
+    and the split `ffma`'s `auto` declines (`auto_plan`), `ffma-strict`'s
+    taking no split at all."""
+    asked = accuracy_asked(context)
+    if asked == 'better':
+        return BF16X6_2
+    if asked == 'ffma' and section is not None:
+        entry = ffma_split(section, context)
+        if entry is not None:
+            return entry.split
+    return '3xtf32'
+
+
+def tile_split(context, section: Optional[GroupSection] = None) -> str:
+    """The split the high-order tile takes (`TileRows.split`, `SPLITS`):
+    as the options ask (`split_chosen`), else as the accuracy class asked
+    for chooses (`accuracy_split`) -- 3xTF32 under `relaxed`, the default,
+    and for `auto`."""
+    if split_chosen(context):
+        return split_asked(context)
+    return accuracy_split(context, section)
 
 
 #: `Options.matrix_split_restart`'s `auto`: D big drained every block, the
@@ -3022,7 +3068,7 @@ def tile_refusal(section: GroupSection, context) -> Optional[str]:
     cell at a time, not by bulk reductions (yet); on wgmma a tile holding
     a whole element, its columns at most 64."""
     if section.dtype is not Datatype.F32:
-        split = ('3xTF32' if tile_split(context) == '3xtf32' else
+        split = ('3xTF32' if tile_split(context, section) == '3xtf32' else
                  '6xBF16')
         return (f'{section.dtype.name} sections have no asynchronous engine '
                 f'(the tile is {split})')
@@ -3120,8 +3166,9 @@ def tile_plan(section: GroupSection, context, budget: int) -> Tuple[
     deepest first (`PRODUCER_SLOTS`, then one); on tcgen05 as many elements
     as tensor memory's 128 lanes hold, `128 // w`, and one fewer at a time
     down to `MIN_ELEMENTS`.  The first that fits the block's shared memory
-    and threads.  The products split as the options ask (`tile_split`)."""
-    split = tile_split(context)
+    and threads.  The products split as the options ask, else as the
+    accuracy class asked for chooses (`tile_split`)."""
+    split = tile_split(context, section)
     probe = tile_lowered(section, context, None, split=split)
     steps = [s for s in probe.steps if s.lowering in ASYNC_LOWERINGS]
     if len(steps) != 1:
@@ -4016,19 +4063,26 @@ def precision_notes(section: GroupSection, context) -> List[str]:
 
 def split_notes(section: GroupSection, context) -> List[str]:
     """The kernel's word on how its asynchronous products split F32 where
-    the options ask for another split than 3xTF32 (`Options.matrix_split`):
-    the high-order tile's in 6xBF16 -- its products, their order and their
+    the options ask for another split than 3xTF32 (`Options.matrix_split`),
+    or the accuracy class asked for chooses one (`accuracy_split`): the
+    high-order tile's in 6xBF16 -- its products, their order and their
     accuracy class (`pir.terms.ACCURACY`) -- or, where the tile does not
-    hold the section, that the products here split in 3xTF32: only the tile
-    takes another split."""
+    hold the section and the options asked for the split, that the products
+    here split in 3xTF32: only the tile takes another split."""
     asked = split_asked(context)
-    if section.dtype is not Datatype.F32 or asked in ('3xtf32', 'auto'):
+    if section.dtype is not Datatype.F32:
+        return []
+    chosen = split_chosen(context)
+    want = asked if chosen else accuracy_split(context, section)
+    if want in ('3xtf32', 'auto'):
         return []
     steps = [s for s in section.steps if s.lowering in MATRIX_LOWERINGS]
     if not steps:
         return []
     split = split_of(section)
-    if split == asked:
+    by = (f'matrix_split={asked}' if chosen else
+          f'matrix_split={want} for accuracy={accuracy_asked(context)}')
+    if split == want:
         stage = _step_stages(section, steps[0])[0]
         plan = async_plan(stage)
         vendor = getattr(context.target.hw, 'vendor', None)
@@ -4046,10 +4100,12 @@ def split_notes(section: GroupSection, context) -> List[str]:
                     + (f'drained into its total {every} of K' if period
                        else 'never drained')
                     + ', D the total and D big plus D')
-        return [f'matrix_split={asked}: the tile\'s products in 6xBF16, A and '
+        return [f'{by}: the tile\'s products in 6xBF16, A and '
                 f'B in three BF16 terms each, {into}, a block of '
                 f'{block_rows(section)} rows of K -- the accuracy class '
                 f'{accuracy}']
+    if not chosen:
+        return []
     return [f'matrix_split={asked} asked: only the high-order tile splits so; '
             f'{", ".join(sorted({s.lowering for s in steps}))} here in 3xTF32']
 
@@ -6304,6 +6360,40 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                '117336, Vista 1189236)'),
 )
 
+
+@dataclass(frozen=True)
+class SplitChoice:
+    """Where `Options.accuracy` `ffma`'s `auto` takes the high-order tile in
+    a split of FFMA's class or better over the tile row's fallback
+    (`FORM_CHOICES`, `auto_plan`, `ffma_split`): the section
+    (`slot_signature`), its element types, the architectures by prefix,
+    the split (`SPLITS`), and the measurement -- the tile in the split and
+    the fallback, each against its job's per-element kernel."""
+    signature: Tuple[bool, int, int, int, bool]
+    dtypes: Tuple[Datatype, ...]
+    archs: Tuple[str, ...]
+    split: str
+    why: str
+
+
+#: The tile rows (`FORM_CHOICES`) whose tile `accuracy=ffma` takes in a
+#: split of its class, measured the fastest form of the class there: the
+#: first row that matches.  Elsewhere `ffma` takes the row's fallback, the
+#: 3xTF32 tile being below it.  GH200's rows wait for J-bf2 (Vista 1217362),
+#: the tile in bf16x6/2 at o6 to o12 on wgmma; GB200 has no bf16x6/2 at o10
+#: and o12 (tensor memory, `tile_tmem`), and at o6 the slot form, the row's
+#: form, is the faster.
+FFMA_SPLITS: Tuple[SplitChoice, ...] = (
+    SplitChoice((False, 3, 3, 120, False), (Datatype.F32,), ('sm_100',),
+                BF16X6_2,
+                'the volume at o8 with its stars dense on GB200: the tile in '
+                'bf16x6/2 drained every block 4.99 ns an element against the '
+                'per-element kernel\'s 20.76 (Horizon 133918) and the slot '
+                'form\'s 12.25 (Horizon 108215), at 0.38 of the FFMA '
+                'kernel\'s normwise error at physical magnitudes (Horizon '
+                '133806), where the slot form computes in FFMA'),
+)
+
 #: The output's rows past which a section counts as long for the slot form's
 #: defaults (`slot_read`, `slot_one_round`): o6's 56 and not o4's 20.
 SLOT_AHEAD_ROWS = 32
@@ -6482,16 +6572,33 @@ def accuracy_asked(context) -> str:
     return getattr(context.get_user_options(), 'accuracy', 'relaxed')
 
 
+#: The splits' names in the kernel's words (`auto_plan`).
+SPLIT_NAMES = {'3xtf32': '3xTF32', 'bf16x6': '6xBF16',
+               BF16X6_2: '6xBF16 of two accumulators'}
+
+
+def split_plan(split: str, restart: int):
+    """The plan of the tile's products in `split` (`pir.terms.TermPlan`),
+    as `async_plan` takes it from a stage: 3xTF32's, 6xBF16's, or 6xBF16's
+    of two accumulators with D big drained every `restart` blocks of K."""
+    from tensorforge.backend.instructions.compute.primitives import nvidia
+    if split == BF16X6_2:
+        return bf16x6_2_plan(restart)
+    return BF16X6_PLAN if split == 'bf16x6' else nvidia.TF32_PLAN
+
+
 def form_accuracy(form: str, section: GroupSection, context) -> str:
     """The class of a form's arithmetic on the context's target before it is
-    lowered (`pir.terms.product_accuracy`): the high-order tile's, 3xTF32 on
-    the asynchronous engine (`async_plan`, B prepared in its halves); the
-    FMA forms' and the per-element kernel's, FFMA's."""
-    from tensorforge.backend.instructions.compute.primitives import nvidia
+    lowered (`pir.terms.product_accuracy`): the high-order tile's, its split
+    on the asynchronous engine (`tile_split`, `split_plan`) -- 3xTF32 but
+    where the options or the accuracy class choose another; the FMA forms'
+    and the per-element kernel's, FFMA's."""
     from tensorforge.backend.pir import terms
     if form != 'tile':
         return 'ffma'
-    return terms.product_accuracy(nvidia.TF32_PLAN,
+    split = tile_split(context, section)
+    return terms.product_accuracy(split_plan(split, tile_restart(context,
+                                                                 split)),
                                   getattr(context.target.hw, 'vendor', None))
 
 
@@ -6506,24 +6613,53 @@ def auto_plan(section: GroupSection, context,
     or the row's form or its fallback is the slot form: the slot form on
     NVIDIA, the lanes form elsewhere.  The tile's row's fallback too where
     its arithmetic is below the class the options ask for
-    (`Options.accuracy`, `form_accuracy`); `auto`'s rule takes FFMA's
-    class alone.  `declined`: why the tile declined the section where the
-    options asked for it already (`plan`), so that it is not planned
-    twice."""
+    (`Options.accuracy`, `form_accuracy`) -- its split the class's where
+    the options choose none (`accuracy_split`) -- or splits F32 at all
+    under `ffma-strict`; `auto`'s rule takes FFMA's class alone.  Under
+    `better` the tile in bf16x6/2 ahead of every form the table names, on
+    the architectures it runs on, where its split is of the better class --
+    the options choosing none, or one of it.  `declined`: why the tile
+    declined the section where the options asked for it already (`plan`),
+    so that it is not planned twice."""
     from tensorforge.backend.pir import terms
+    asked = accuracy_asked(context)
     choice = form_choice(section, context)
     form = None if choice is None else choice.form
+    arch = str(getattr(context.target.hw, 'model', ''))
+    if (asked == 'better' and form != 'tile' and declined is None
+            and section.dtype is Datatype.F32
+            and any(arch.startswith(a) for a in TILE_ARCHS)
+            and form_accuracy('tile', section, context) == 'better'):
+        group, _ = fill(section, context, form='tile')
+        if group is not None:
+            named = ('' if choice is None else
+                     f'; FORM_CHOICES names the {FORM_WORDS[form]}: '
+                     f'{choice.why}')
+            return dataclasses.replace(group, form_note=(
+                f'the high-order tile in '
+                f'{SPLIT_NAMES[split_of(group.section)]}, accuracy=better'
+                f'{named}')), ''
     if form == 'tile':
+        split = tile_split(context, section)
         level = form_accuracy('tile', section, context)
-        if declined is None and not terms.admits(accuracy_asked(context),
-                                                 level):
-            declined = (f'its 3xTF32 on the asynchronous engine is {level}, '
-                        f'below accuracy={accuracy_asked(context)}')
+        if declined is None and asked == 'ffma-strict':
+            declined = (f'its {SPLIT_NAMES[split]} on the asynchronous engine '
+                        f'splits F32, and accuracy=ffma-strict takes no split '
+                        f'arithmetic')
+        elif declined is None and not terms.admits(asked, level, split=True):
+            declined = (f'its {SPLIT_NAMES[split]} on the asynchronous engine '
+                        f'is {level}, below accuracy={asked}')
         if declined is None:
             group, declined = fill(section, context, form='tile')
             if group is not None:
+                by = f'FORM_CHOICES: {choice.why}'
+                if split != '3xtf32' and not split_chosen(context):
+                    entry = ffma_split(section, context)
+                    by = (f'{SPLIT_NAMES[split]}, accuracy={asked}; {by}'
+                          + ('' if asked != 'ffma' or entry is None
+                             else f'; FFMA_SPLITS: {entry.why}'))
                 return dataclasses.replace(group, form_note=(
-                    f'the high-order tile (FORM_CHOICES: {choice.why})')), ''
+                    f'the high-order tile ({by})')), ''
         declined = f'the high-order tile declined: {declined}'
         form = choice.fallback
     else:
@@ -6694,6 +6830,8 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'SLOT_AHEAD_ROWS', 'FORM_CHOICES', 'FORMS', 'SLOT_GH200_RULES',
            'FormChoice', 'TILE_ARCHS', 'accuracy_asked', 'auto_plan',
            'FORM_WORDS', 'merge_refusal', 'plan_form',
-           'form_accuracy', 'form_choice',
+           'form_accuracy', 'form_choice', 'FFMA_SPLITS', 'SplitChoice',
+           'SPLIT_NAMES', 'accuracy_split', 'ffma_split', 'split_chosen',
+           'split_plan',
            'slot_decline',
            'slot_one_round', 'slot_read', 'slot_signature']

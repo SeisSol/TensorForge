@@ -2090,9 +2090,9 @@ MATRIX_SPILL_FLOOR = 1024
 def _relaxed_refused(descrs, context: Context) -> bool:
     """Whether the matrix path is one the tuner may not choose for the list:
     where a product is F32, which NVIDIA's engines compute as 3xTF32 --
-    3xTF32's class (`pir.terms.ACCURACY`) -- and the options admit FFMA's
-    class or better only (`Options.accuracy` `ffma`).  F64's DMMA products
-    are FFMA's."""
+    3xTF32's class (`pir.terms.ACCURACY`), a split besides -- and the
+    options admit FFMA's class or better only (`Options.accuracy` `ffma`,
+    `better`, `ffma-strict`).  F64's DMMA products are FFMA's, whole."""
     from tensorforge.backend.pir import terms
     asked = getattr(context.get_user_options(), 'accuracy', 'relaxed')
     if terms.admits(asked, 'relaxed'):

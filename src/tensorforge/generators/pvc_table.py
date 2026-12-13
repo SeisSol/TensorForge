@@ -323,11 +323,11 @@ def resolve(row: PvcRow, context) -> Tuple[Dict[str, object], str]:
     """The options `row` sets for `context`'s target and toolchain, and the
     kernel's note.
 
-    A `dpas` row takes DPAS where the accuracy class asked for admits it and
-    the `ocloc` on PATH has IGC 2.42 or later (`intel_spmd.dpas_available`);
-    otherwise the FMA path with the row's FMA columns, and the note says why.
-    A `lanes` row asks `multi_element` `auto`.  An `fma` row sets its FMA
-    columns."""
+    A `dpas` row takes DPAS where the accuracy class asked for admits it --
+    a split, which `ffma-strict` admits in no class -- and the `ocloc` on
+    PATH has IGC 2.42 or later (`intel_spmd.dpas_available`); otherwise the
+    FMA path with the row's FMA columns, and the note says why.  A `lanes`
+    row asks `multi_element` `auto`.  An `fma` row sets its FMA columns."""
     from tensorforge.backend.instructions.compute.primitives import intel_spmd
     from tensorforge.backend.pir import terms
     form = row.form
@@ -336,7 +336,11 @@ def resolve(row: PvcRow, context) -> Tuple[Dict[str, object], str]:
     if plan is not None:
         level = terms.ACCURACY.get(plan, 'relaxed')
         asked = getattr(context.get_user_options(), 'accuracy', 'relaxed')
-        if not terms.admits(asked, level):
+        if asked == 'ffma-strict':
+            said.append(f'{form} not taken: its arithmetic splits F32, and '
+                        f'accuracy=ffma-strict takes no split')
+            form = 'fma'
+        elif not terms.admits(asked, level, split=True):
             said.append(f'{form} not taken: its arithmetic is {level}, below '
                         f'accuracy={asked}')
             form = 'fma'

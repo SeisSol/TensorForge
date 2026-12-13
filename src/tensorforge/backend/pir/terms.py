@@ -437,10 +437,12 @@ def check_plans(body: Sequence[Stmt]) -> List[str]:
 # --------------------------------------------------------------------------- #
 
 #: The classes of a kernel's arithmetic, the most accurate first
-#: (`Options.accuracy`): below FFMA's error (`better`: the 6xBF16 work's,
-#: none yet), FFMA's (`ffma`), 3xTF32's on NVIDIA (`relaxed`).  Against the
-#: F64 reference, normwise, on SeisSol's volume; the bar is TensorForge's own
-#: FFMA kernel at the order, 1.2e-7 at o4 to 7.4e-7 at o16.
+#: (`Options.accuracy`, which asks for them and for `ffma-strict`:
+#: `admits`): below FFMA's error (`better`: the 6xBF16 tile of two
+#: accumulators restarted every block or two), FFMA's (`ffma`), 3xTF32's on
+#: NVIDIA (`relaxed`).  Against the F64 reference, normwise, on SeisSol's
+#: volume; the bar is TensorForge's own FFMA kernel at the order, 1.2e-7 at
+#: o4 to 7.4e-7 at o16.
 ACCURACY_CLASSES = ('better', 'ffma', 'relaxed')
 
 #: A plan's class by its name and the vendor whose engine adds its products
@@ -509,9 +511,19 @@ def _restarted_accuracy(plan: TermPlan, vendor: Optional[str]) -> str:
     return ACCURACY.get((name, vendor, plan.period), 'relaxed')
 
 
-def admits(asked: str, level: str) -> bool:
-    """Whether the class `asked` for (`Options.accuracy`) admits `level`:
-    `level` as accurate or more."""
+def admits(asked: str, level: str, split: bool = False) -> bool:
+    """Whether what `Options.accuracy` asks for admits arithmetic of class
+    `level`, a split plan's where `split`: `relaxed` every class; `ffma`
+    FFMA's and better; `better` the same -- it takes the better class where
+    the target builds it (`element_group.accuracy_split`), FFMA's elsewhere;
+    `ffma-strict` FFMA's and better but no split arithmetic, the products in
+    the data's own precision."""
+    if asked == 'ffma-strict':
+        if split:
+            return False
+        asked = 'ffma'
+    elif asked == 'better':
+        asked = 'ffma'
     return ACCURACY_CLASSES.index(level) <= ACCURACY_CLASSES.index(asked)
 
 
@@ -534,6 +546,31 @@ def body_accuracy(bodies: Sequence[Sequence[Stmt]], vendor: Optional[str]
     return worst, by
 
 
+def body_split(bodies: Sequence[Sequence[Stmt]]) -> Optional[TermPlan]:
+    """The plan of the first matrix product of `bodies` that splits its
+    operands into terms -- a `MATRIX_MAC` with a plan -- or None where every
+    one multiplies whole: what `Options.accuracy` `ffma-strict` refuses."""
+    from .core import walk_stmts
+    for body in bodies:
+        for s in walk_stmts(tuple(body)):
+            if s.op == Op.MATRIX_MAC and s.attr('plan') is not None:
+                return s.attr('plan')
+    return None
+
+
+def body_better(bodies: Sequence[Sequence[Stmt]],
+                vendor: Optional[str]) -> bool:
+    """Whether a matrix product of `bodies` is of the better class
+    (`product_accuracy`) -- the 6xBF16 tile of two accumulators restarted
+    every block or two: what `Options.accuracy` `better` takes where the
+    target builds it."""
+    from .core import walk_stmts
+    return any(product_accuracy(s.attr('plan'), vendor) == 'better'
+               for body in bodies for s in walk_stmts(tuple(body))
+               if s.op == Op.MATRIX_MAC)
+
+
 __all__ = ['ACCURACY', 'ACCURACY_CLASSES', 'BF16X3', 'Epilogue', 'Form',
            'Kind', 'TermPlan', 'admits', 'bf16x6', 'body_accuracy',
-           'check_plans', 'plan', 'product_accuracy']
+           'body_better', 'body_split', 'check_plans', 'plan',
+           'product_accuracy']

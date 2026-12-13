@@ -354,12 +354,15 @@ MATRIX_TILE = ('off', 'high')
 
 #: What `Options.accuracy` takes: the classes TensorForge may choose from,
 #: the least accurate one each admits -- `relaxed` admits 3xTF32's on
-#: NVIDIA, `ffma` FFMA's and better (`pir.terms.ACCURACY_CLASSES`).
-ACCURACY = ('relaxed', 'ffma')
+#: NVIDIA, `ffma` FFMA's and better, `better` FFMA's and better too but
+#: takes the better class where the target builds it, `ffma-strict` FFMA's
+#: and better without split arithmetic (`pir.terms.ACCURACY_CLASSES`,
+#: `pir.terms.admits`).
+ACCURACY = ('relaxed', 'ffma', 'better', 'ffma-strict')
 
 
 def parse_accuracy(text: str) -> str:
-  """`relaxed` or `ffma` (`Options.accuracy`)."""
+  """`relaxed`, `ffma`, `better` or `ffma-strict` (`Options.accuracy`)."""
   value = str(text).strip().lower()
   if value not in ACCURACY:
     raise ValueError(f'expected one of {ACCURACY}, got {text!r}')
@@ -3671,10 +3674,31 @@ declare('accuracy',
             'names it.  `ffma`: FFMA\'s class or better -- the FMA forms and '
             'the per-element kernel, Intel\'s DPAS (3xTF32 in two chains '
             'rounded to nearest), AMD\'s stacked BF16X6 -- and on NVIDIA the '
-            'table\'s fallbacks for the tile.  What the options ask for '
-            'themselves (`matrix_tile`, `tensor_cores`, `multi_element` '
-            '`force`, `matrix_tf32_operands`) is built as asked, and where it '
-            'is below the class asked for the kernel\'s comment says so.')
+            'table\'s fallbacks for the tile, but the tile in `bf16x6/2` '
+            'where it was measured the fastest of the class '
+            '(`element_group.FFMA_SPLITS`: the volume at o8 on GB200).  '
+            '`better`: the tile in `bf16x6/2` -- below FFMA\'s error drained '
+            'every block or every two -- wherever the tile holds the section '
+            'on the target: tcgen05 at o4 to o8, wgmma at every order; '
+            'elsewhere FFMA\'s forms, and the kernel\'s comment says so.  On '
+            'GB200 at o10 and o12 that is the per-element kernel, about ten '
+            'times the 3xTF32 tile\'s time: 88 against 8.0 ns an element at '
+            'o10, 329 against 25.6 at o12 (Horizon 133806).  `ffma-strict`: '
+            'FFMA\'s class without split arithmetic -- no tile, no '
+            'mma.sync in F32, no DPAS 3xTF32, no stacked BF16X6 -- the '
+            'products in the data\'s own precision: the splits turn an '
+            'infinity into a NaN, and cuda.h\'s `splitFloatTF32` and '
+            '`splitFloatBF16x3` are exact from 2^-110 on alone.  F64 is the '
+            'same under every value, DMMA multiplying whole.  `bf16x6/2` '
+            'restarted every block or every two counts as better, every '
+            'three as FFMA\'s, past that and never as relaxed.  Where '
+            '`matrix_split` is not asked for, the class chooses the tile\'s '
+            'split (`element_group.accuracy_split`).  What the options ask '
+            'for themselves (`matrix_tile`, `tensor_cores`, `multi_element` '
+            '`force`, `matrix_tf32_operands`, `matrix_split`, `sycl_dpas`, '
+            '`amd_matrix_k4_emulate`) is built as asked, and where it is '
+            'below the class asked for, or splits under `ffma-strict`, the '
+            'kernel\'s comment says so.')
 
 declare('matrix_tf32_operands',
         default=False,
