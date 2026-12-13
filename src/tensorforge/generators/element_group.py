@@ -619,8 +619,9 @@ class GroupSection:
     @property
     def chained(self) -> bool:
         """Whether the section reads back an output it wrote, or copies one
-        scaled: phases one after another (`phases`), each reading what the
-        ones before it wrote -- SeisSol's derivative, an order a phase."""
+        scaled -- or reads a tensor of the element it then adds into: phases
+        one after another (`phases`), each reading what the ones before it
+        wrote -- SeisSol's derivative, an order a phase."""
         written = {id(s.dest) for s in self.steps if not s.dest.is_tmp}
         return any(s.kind is Kind.SCALE for s in self.steps) or any(
             id(t) in written for s in self.steps for t in s.reads())
@@ -634,7 +635,10 @@ class GroupSection:
         to what it, or a copy after it, wrote: SeisSol's Taylor sum of an
         order, a kernel's `Q += P` after the product into `Q`.  An output is
         whole when its phase ends: a later phase reads it from where it was
-        written."""
+        written.  An element's tensor read and then added into (`classify`)
+        is read by phases ahead of the first that adds into it: the nodal
+        branch's fused predictor reads `Q` in the copies' phase and the first
+        order's, and adds each order's term into it in that order's phase."""
         first: List['Step'] = []
         runs: List[List] = []
         run: List['Step'] = []
@@ -1006,7 +1010,12 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
     # An element's own tensor the section writes and reads: every write
     # ahead of every read, and read only where written -- an output read back
     # whole by a later phase (`GroupSection.phases`), the order before as
-    # SeisSol's derivative reads it.
+    # SeisSol's derivative reads it.  Or every read ahead of every write,
+    # and every write an accumulation (`updated`): the element's tensor read
+    # as it is stored, then added into -- the nodal branch's fused predictor
+    # reads `Q` as the derivative's order 0 and adds the volume's sum of the
+    # orders into it last.  Its phases read it before the first of them adds
+    # into it, each lane the columns of its own element.
     writes: Dict[int, List[int]] = {}
     spans_of: Dict[int, List[Tuple[Range, Range]]] = {}
     for n, p in enumerate(products):
@@ -1014,11 +1023,18 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
             writes.setdefault(id(p.dest.tensor), []).append(n)
             spans_of.setdefault(id(p.dest.tensor), []).append(
                 (_range(p.dest, 0), _range(p.dest, 1)))
+    updated = {key for key, ns in writes.items()
+               if all(products[m].add for m in ns)
+               and not any(id(sub.tensor) == key for q in products[ns[0]:]
+                           for sub in q.operands)}
     rereads = False
     for n, p in enumerate(products):
         for sub in p.operands:
             t = sub.tensor
             if t.is_tmp or id(t) not in writes:
+                continue
+            if id(t) in updated:
+                # Read before anything adds into it: as stored.
                 continue
             if max(writes[id(t)]) > n:
                 return None, (f'{t.alias} is written and read in the '
@@ -6065,7 +6081,10 @@ class FormChoice:
     form's slot form as `auto`'s rule takes it (`auto_takes`); `element`,
     no plan -- the per-element kernel.  `fallback`: the form where `form`
     is the tile and the section does not take it (`tile_refusal`), measured
-    in the same job; None for `auto`'s rule."""
+    in the same job; None for `auto`'s rule.  `work`: the operator work an
+    element of the kernel the row measured (`operator_work`), where the row
+    holds for sections of about that size alone -- within `WORK_SPAN` of it
+    either way; None for every size."""
     #: Chained or not, its mixing products, its operator products, the
     #: rows of its output, and an operand of its mixing stored sparse or
     #: not (`slot_signature`).
@@ -6077,6 +6096,7 @@ class FormChoice:
     form: str
     why: str
     fallback: Optional[str] = None
+    work: Optional[int] = None
 
 
 #: The forms of the table (`FormChoice.form`, `FormChoice.fallback`).
@@ -6085,6 +6105,20 @@ FORMS = ('tile', 'slots', 'element')
 #: The architectures the high-order tile has an engine on, by prefix:
 #: wgmma's sm_90a and tcgen05's sm_100a (`_async_engine`).
 TILE_ARCHS = ('sm_90', 'sm_100')
+
+#: How far a row of `FORM_CHOICES` that states the operator work it measured
+#: (`FormChoice.work`) holds from that, either way: a section of its
+#: signature whose own work (`operator_work`) lies within the factor takes
+#: the row, any other one the rows after it and then `auto`'s rule.  The
+#: signature counts products, not their size: SeisSol's DR fluxes, nodalFlux
+#: and localFluxNodal, have neighboringFlux's signature, their operator 61
+#: and 36 face points or modes deep at o8 where neighboringFlux's is the
+#: basis' 120 (7320 and 4320 an element against 14400), and at o6 they mix
+#: the 33 and 21 rows of a face where neighboringFlux mixes the element's 56
+#: (1848 and 1176 against 3136) -- and they ran fastest in other forms than
+#: its rows name, either way (Horizon 133292, Vista 1216364).  1.5 keeps
+#: those rows apart: nodalFlux's 1848 at o6 is 1.57 times localFluxNodal's.
+WORK_SPAN = 1.5
 
 #: What `auto` takes a kind of section in on NVIDIA (`AUTO_SLOT_TARGETS`),
 #: measured against the per-element kernel (d) and each form against its
@@ -6258,6 +6292,11 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'element'),
     # neighboringFlux premultiplied, a face: one mixing product, one
     # operator product -- too little work a trip for the tile on GH200.
+    # Measured at an operator work of 3136 an element (56 x 56), and held
+    # within WORK_SPAN of it: not SeisSol's DR fluxes at o6.  nodalFlux
+    # (1848) takes `auto`'s rule, the slot form, 0.892 of d's time on GB200
+    # and 1.003 on GH200 (Horizon 133292, Vista 1216364); localFluxNodal
+    # (1176) has the row after this one.
     FormChoice((False, 1, 1, 56, False), (Datatype.F32,), None, 'element',
                'neighboringFlux premultiplied at o6, SeisSol\'s own kernel: the '
                'slot form 1.01x d\'s time on GB200 and 1.06x on GH200, the '
@@ -6265,7 +6304,31 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'twins the slot form 1.02x and 1.06x, the tile 1.33x and 1.61x '
                '(Horizon 108215, Vista 1173095).  The viscoelastic '
                'neighborFluxExt at o6, the same signature: the slot form '
-               'refuses it, the tile 3.16x and 2.27x'),
+               'refuses it, the tile 3.16x and 2.27x', work=3136),
+    # SeisSol's DR fluxes on the nodal branch at o6, of neighboringFlux's
+    # signature (the nodal study's M2 and M3; Horizon 133292, Vista 1216364):
+    # localFluxNodal (56 x 21 = 1176) per element in F32 and F64, nodalFlux
+    # (56 x 33 = 1848) in F64 -- in F32 `auto`'s rule, the slot form.
+    FormChoice((False, 1, 1, 56, False), (Datatype.F32, Datatype.F64), None,
+               'element',
+               'localFluxNodal at o6, SeisSol\'s DR flux on the nodal branch: '
+               'the slot form 1.053x d\'s time on GB200 and 1.051x on GH200 in '
+               'F32, 1.201x and 1.461x in F64 (Horizon 133292, Vista 1216364)',
+               work=1176),
+    FormChoice((False, 1, 1, 56, False), (Datatype.F64,), None, 'element',
+               'nodalFlux at o6 in F64, SeisSol\'s DR flux on the nodal branch: '
+               'the slot form 1.227x d\'s time on GB200 and 1.516x on GH200 '
+               '(Horizon 133292, Vista 1216364)', work=1848),
+    # nodalFlux at o8 on GH200 (120 x 61 = 7320): its per-element kernel
+    # spills there, 255 registers and 376 bytes, and the tile ran 0.749 of its
+    # time (Vista 1216364, the nodal study's M1).  localFluxNodal (4320) and
+    # the Bernstein basis' nodalFlux (2280) ran slower on the tile, 1.567x and
+    # 1.775x, and take the row after this one.
+    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_90',), 'tile',
+               'nodalFlux at o8 on GH200, SeisSol\'s DR flux on the nodal '
+               'branch: the tile 0.749 of d\'s time, the slot form at 8192 '
+               'literals 0.957 (Vista 1216364)',
+               'element', work=7320),
     FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_90',),
                'element',
                'neighboringFlux premultiplied at o8 on GH200, SeisSol\'s own '
@@ -6273,6 +6336,11 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                '1189236) -- where the tile ran 0.706 of d\'s on GB200 (Horizon '
                '117336); on the twin the slot form 1.04x, the tile 1.20x '
                '(Vista 1173095)'),
+    # For every size of its signature: SeisSol's DR fluxes on the nodal
+    # branch at o8, a half to a sixth of this row's work, ran fastest on the
+    # tile too -- nodalFlux 0.445 of d's time, localFluxNodal[0] and [1]
+    # 0.429, the Bernstein basis' nodalFlux 0.865, where the slot form ran
+    # 0.838, 0.838, 0.813 and 1.245 (Horizon 133292, the nodal study's M1).
     FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),
                'tile',
                'neighboringFlux premultiplied at o8 on GB200, SeisSol\'s own '
@@ -6312,6 +6380,28 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'neighboringFlux premultiplied at o8 in F64 ran slower in the '
                'slot form than per element: 1.73x on GB200 and 1.98x on GH200 '
                '(Horizon 117336, Vista 1189236)'),
+    # SeisSol's kernels on the nodal branch that `auto`'s rule took in the
+    # slot form, slower there on GB200 and GH200 (the nodal study's M3;
+    # Horizon 133292, Vista 1216364), each at its own operator work: the
+    # plasticity's conversions and the DR's addVelocity.
+    FormChoice((False, 0, 1, 56, False), (Datatype.F64,), None, 'element',
+               'plConvertToModal at o6 in F64 (56 x 79): the slot form 1.791x '
+               'd\'s time on GB200 and 3.061x on GH200, where in F32 it ran '
+               '0.789 and 0.825 (Horizon 133292, Vista 1216364)', work=4424),
+    FormChoice((True, 0, 1, 79, False), (Datatype.F32,), None, 'element',
+               'plConvertToNodal at o6 in F32 (79 x 56): the slot form 1.246x '
+               'd\'s time on GB200 and 1.773x on GH200 (Horizon 133292, Vista '
+               '1216364)', work=4424),
+    FormChoice((True, 0, 1, 24, False), (Datatype.F32,), ('sm_90',),
+               'element',
+               'plConvertToNodal at o4 in F32 (24 x 20) on GH200: the slot form '
+               '1.292x d\'s time (Vista 1216364), where it ran 0.840 of d\'s on '
+               'GB200 (Horizon 133292)', work=480),
+    FormChoice((False, 0, 1, 36, False), (Datatype.F64,), None, 'element',
+               'addVelocity at o8 in F64 (36 x 120), SeisSol\'s DR on the nodal '
+               'branch: the slot form 1.037x d\'s time on GB200 and 1.993x on '
+               'GH200, its build spilling 128 and 136 bytes (Horizon 133292, '
+               'Vista 1216364)', work=4320),
     # The slot form's wins beyond both GPUs' noise on SeisSol's own kernels,
     # which `auto`'s rule takes already: rows that record the measurement
     # and change no kernel.  In F64 the slot form sums in its own order,
@@ -6508,10 +6598,24 @@ def slot_signature(section: GroupSection
             kinds.count(Kind.OPERATOR), Cones(section).rows[1], bool(sparse))
 
 
+def operator_work(section: GroupSection) -> int:
+    """The operator work an element of `section`: its operator products'
+    boxes, the rows they write times the depth they contract, summed -- the
+    multiply-adds a column the dense operators take, and the high-order
+    tile's MMA work a trip.  What a row of `FORM_CHOICES` that states the
+    work it measured is keyed by besides the signature (`FormChoice.work`,
+    `WORK_SPAN`): neighboringFlux at o8 120 x 120 = 14400, SeisSol's DR
+    nodalFlux of the same signature 120 x 61 = 7320."""
+    return sum((p.rows[1] - p.rows[0]) * (p.depth[1] - p.depth[0])
+               for p in section.products if p.kind is Kind.OPERATOR)
+
+
 def form_choice(section: GroupSection, context) -> Optional[FormChoice]:
     """The first row of `FORM_CHOICES` that names the form of `section` on
     the context's target -- its signature, its element type, the target's
-    architecture among the row's -- or None.  The table is NVIDIA's
+    architecture among the row's, and, where the row states the operator
+    work it measured, the section's own within `WORK_SPAN` of that
+    (`operator_work`) -- or None.  The table is NVIDIA's
     (`AUTO_SLOT_TARGETS`): elsewhere `auto`'s rule is the vendor's own
     (`AUTO_LANES`)."""
     vendor = getattr(context.target.hw, 'vendor', None)
@@ -6519,10 +6623,16 @@ def form_choice(section: GroupSection, context) -> Optional[FormChoice]:
         return None
     arch = str(getattr(context.target.hw, 'model', ''))
     signature = slot_signature(section)
+    work = None
     for entry in FORM_CHOICES:
         if (entry.signature == signature and section.dtype in entry.dtypes
                 and (entry.archs is None
                      or any(arch.startswith(a) for a in entry.archs))):
+            if entry.work is not None:
+                work = operator_work(section) if work is None else work
+                if not (entry.work / WORK_SPAN <= work
+                        <= entry.work * WORK_SPAN):
+                    continue
             return entry
     return None
 
@@ -6617,6 +6727,24 @@ def form_accuracy(form: str, section: GroupSection, context) -> str:
                                   getattr(context.target.hw, 'vendor', None))
 
 
+def read_then_added(section: GroupSection):
+    """The first of the element's tensors `section` reads and then adds into
+    (`classify`'s `updated`): a step writes it that an earlier step read
+    before anything wrote it -- the nodal branch's fused predictor's `Q`.
+    None where there is none."""
+    read: Set[int] = set()
+    written: Set[int] = set()
+    for step in section.steps:
+        dest = step.dest
+        if not dest.is_tmp and id(dest) in read and id(dest) not in written:
+            return dest
+        read |= {id(t) for t in step.reads()
+                 if not t.is_tmp and id(t) not in written}
+        if not dest.is_tmp:
+            written.add(id(dest))
+    return None
+
+
 def auto_plan(section: GroupSection, context,
               declined: Optional[str] = None
               ) -> Tuple[Optional[ElementGroup], str]:
@@ -6635,8 +6763,20 @@ def auto_plan(section: GroupSection, context,
     the architectures it runs on, where its split is of the better class --
     the options choosing none, or one of it.  `declined`: why the tile
     declined the section where the options asked for it already (`plan`),
-    so that it is not planned twice."""
+    so that it is not planned twice.
+
+    None for a section that reads a tensor and then adds into it
+    (`read_then_added`), which the lanes forms build where they are asked
+    for: no job has measured one -- under every accuracy class.  The
+    derivative's rows, of its signature, are no measurement of it --
+    SeisSol's DR fluxes, of neighboringFlux's signature, ran fastest in
+    other forms than its rows name, both ways (Horizon 133292, Vista
+    1216364)."""
     from tensorforge.backend.pir import terms
+    added = read_then_added(section)
+    if added is not None:
+        return None, (f'`auto` takes no section that reads {added.alias} and '
+                      f'then adds into it: no job has measured one')
     asked = accuracy_asked(context)
     choice = form_choice(section, context)
     form = None if choice is None else choice.form
@@ -6849,4 +6989,5 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'SPLIT_NAMES', 'accuracy_split', 'ffma_split', 'split_chosen',
            'split_plan',
            'slot_decline',
-           'slot_one_round', 'slot_read', 'slot_signature']
+           'slot_one_round', 'slot_read', 'slot_signature',
+           'WORK_SPAN', 'operator_work', 'read_then_added']
