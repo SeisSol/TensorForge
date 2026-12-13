@@ -5653,35 +5653,53 @@ def _lanes(trip) -> None:
             range_body(rows)
 
 
+def _copies(group, scales):
+    """`group` cut to the scaled copies `scales` alone: a pass of its own
+    over their columns, each read from the element's memory (`_chained`)."""
+    from tensorforge.generators import element_group
+    outputs = []
+    for step in scales:
+        if not any(o is step.dest for o in outputs):
+            outputs.append(step.dest)
+    copies = dataclasses.replace(group.section, steps=tuple(scales),
+                                 outputs=tuple(outputs))
+    rows = element_group.Cones(copies).rows
+    return dataclasses.replace(group, section=copies,
+                               lanes=element_group.Lanes(1, (rows,), 0))
+
+
 def _chained(builder, context, group, symbols) -> list:
     """A trip of a chained section in the lanes form
     (`element_group.Lanes.phases`): its phases one after another, each over
     all its output's columns in the one warp -- a lane reads back what it
     wrote in the phases before -- the scaled copies of a phase's output in
     its column pass, from the registers that hold it, and a phase of copies
-    alone a pass of its own.  The phases' trips, for their tables."""
-    from tensorforge.generators import element_group
+    alone a pass of its own.  A scaled copy into what the phase's own steps
+    read (`late`) is a pass of its own after the phase's: a column pass
+    mixes every column of what it reads, so a column added into ahead of
+    the next pass would be read back by it changed -- the nodal branch's
+    fused predictor, whose first order reads `Q` and adds into it
+    (`element_group.read_then_added`).  The phases' trips, for their
+    tables."""
     section = group.section
     trips = []
     for phase, plan in zip(section.phases(), group.lanes.phases):
+        read = {id(t) for s in phase.main for t in s.reads()}
+        late = tuple(s for s in phase.scales if id(s.dest) in read)
+        fused = tuple(s for s in phase.scales if all(s is not x for x in late))
         if phase.main:
             sub = dataclasses.replace(
                 group, section=section.phase_section(phase), lanes=plan)
         else:
-            outputs = []
-            for step in phase.scales:
-                if not any(o is step.dest for o in outputs):
-                    outputs.append(step.dest)
-            copies = dataclasses.replace(section, steps=phase.scales,
-                                         outputs=tuple(outputs))
-            rows = element_group.Cones(copies).rows
-            sub = dataclasses.replace(
-                group, section=copies,
-                lanes=element_group.Lanes(1, (rows,), 0))
-        trip = _LaneTrip(builder, context, sub, symbols)
-        trip.fused = phase.scales
-        _lanes(trip)
-        trips.append(trip)
+            sub = _copies(group, fused)
+        passes = [(sub, fused)]
+        if late:
+            passes.append((_copies(group, late), late))
+        for sub, scales in passes:
+            trip = _LaneTrip(builder, context, sub, symbols)
+            trip.fused = scales
+            _lanes(trip)
+            trips.append(trip)
     return trips
 
 

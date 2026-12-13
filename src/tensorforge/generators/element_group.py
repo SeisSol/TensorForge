@@ -593,8 +593,9 @@ class GroupSection:
     @property
     def chained(self) -> bool:
         """Whether the section reads back an output it wrote, or copies one
-        scaled: phases one after another (`phases`), each reading what the
-        ones before it wrote -- SeisSol's derivative, an order a phase."""
+        scaled -- or reads a tensor of the element it then adds into: phases
+        one after another (`phases`), each reading what the ones before it
+        wrote -- SeisSol's derivative, an order a phase."""
         written = {id(s.dest) for s in self.steps if not s.dest.is_tmp}
         return any(s.kind is Kind.SCALE for s in self.steps) or any(
             id(t) in written for s in self.steps for t in s.reads())
@@ -608,7 +609,10 @@ class GroupSection:
         to what it, or a copy after it, wrote: SeisSol's Taylor sum of an
         order, a kernel's `Q += P` after the product into `Q`.  An output is
         whole when its phase ends: a later phase reads it from where it was
-        written."""
+        written.  An element's tensor read and then added into (`classify`)
+        is read by phases ahead of the first that adds into it: the nodal
+        branch's fused predictor reads `Q` in the copies' phase and the first
+        order's, and adds each order's term into it in that order's phase."""
         first: List['Step'] = []
         runs: List[List] = []
         run: List['Step'] = []
@@ -980,7 +984,12 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
     # An element's own tensor the section writes and reads: every write
     # ahead of every read, and read only where written -- an output read back
     # whole by a later phase (`GroupSection.phases`), the order before as
-    # SeisSol's derivative reads it.
+    # SeisSol's derivative reads it.  Or every read ahead of every write,
+    # and every write an accumulation (`updated`): the element's tensor read
+    # as it is stored, then added into -- the nodal branch's fused predictor
+    # reads `Q` as the derivative's order 0 and adds the volume's sum of the
+    # orders into it last.  Its phases read it before the first of them adds
+    # into it, each lane the columns of its own element.
     writes: Dict[int, List[int]] = {}
     spans_of: Dict[int, List[Tuple[Range, Range]]] = {}
     for n, p in enumerate(products):
@@ -988,11 +997,18 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
             writes.setdefault(id(p.dest.tensor), []).append(n)
             spans_of.setdefault(id(p.dest.tensor), []).append(
                 (_range(p.dest, 0), _range(p.dest, 1)))
+    updated = {key for key, ns in writes.items()
+               if all(products[m].add for m in ns)
+               and not any(id(sub.tensor) == key for q in products[ns[0]:]
+                           for sub in q.operands)}
     rereads = False
     for n, p in enumerate(products):
         for sub in p.operands:
             t = sub.tensor
             if t.is_tmp or id(t) not in writes:
+                continue
+            if id(t) in updated:
+                # Read before anything adds into it: as stored.
                 continue
             if max(writes[id(t)]) > n:
                 return None, (f'{t.alias} is written and read in the '
@@ -6223,6 +6239,24 @@ def form_accuracy(form: str, section: GroupSection, context) -> str:
                                   getattr(context.target.hw, 'vendor', None))
 
 
+def read_then_added(section: GroupSection):
+    """The first of the element's tensors `section` reads and then adds into
+    (`classify`'s `updated`): a step writes it that an earlier step read
+    before anything wrote it -- the nodal branch's fused predictor's `Q`.
+    None where there is none."""
+    read: Set[int] = set()
+    written: Set[int] = set()
+    for step in section.steps:
+        dest = step.dest
+        if not dest.is_tmp and id(dest) in read and id(dest) not in written:
+            return dest
+        read |= {id(t) for t in step.reads()
+                 if not t.is_tmp and id(t) not in written}
+        if not dest.is_tmp:
+            written.add(id(dest))
+    return None
+
+
 def auto_plan(section: GroupSection, context,
               declined: Optional[str] = None
               ) -> Tuple[Optional[ElementGroup], str]:
@@ -6237,8 +6271,19 @@ def auto_plan(section: GroupSection, context,
     (`Options.accuracy`, `form_accuracy`); `auto`'s rule takes FFMA's
     class alone.  `declined`: why the tile declined the section where the
     options asked for it already (`plan`), so that it is not planned
-    twice."""
+    twice.
+
+    None for a section that reads a tensor and then adds into it
+    (`read_then_added`), which the lanes forms build where they are asked
+    for: no job has measured one.  The derivative's rows, of its signature,
+    are no measurement of it -- SeisSol's DR fluxes, of neighboringFlux's
+    signature, ran fastest in other forms than its rows name, both ways
+    (Horizon 133292, Vista 1216364)."""
     from tensorforge.backend.pir import terms
+    added = read_then_added(section)
+    if added is not None:
+        return None, (f'`auto` takes no section that reads {added.alias} and '
+                      f'then adds into it: no job has measured one')
     choice = form_choice(section, context)
     form = None if choice is None else choice.form
     if form == 'tile':
@@ -6421,4 +6466,4 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'form_accuracy', 'form_choice',
            'slot_decline',
            'slot_one_round', 'slot_read', 'slot_signature',
-           'WORK_SPAN', 'operator_work']
+           'WORK_SPAN', 'operator_work', 'read_then_added']
