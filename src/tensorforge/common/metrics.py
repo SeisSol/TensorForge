@@ -111,6 +111,13 @@ class BuildMetrics:
         #: (`record_wrap`), or None where the pass did not run.
         self.wrap_report: Optional[List[str]] = None
 
+        #: Bodies whose accumulated outputs' reads `Options.wrap_outputs`'
+        #: `auto` took ahead, the static price letting them through
+        #: (`record_outputs_taken`); None where it took none.  What decides
+        #: whether the compiler is asked to confirm them
+        #: (`Generator._check_outputs`).
+        self.outputs_taken: Optional[int] = None
+
     def record_pressure(self, value: int, lane: Optional[int] = None,
                         uniform: Optional[int] = None) -> None:
         if self.peak_pressure is None or value > self.peak_pressure:
@@ -221,3 +228,8 @@ class BuildMetrics:
         if self.wrap_report is None:
             self.wrap_report = []
         self.wrap_report.extend(lines)
+
+    def record_outputs_taken(self) -> None:
+        """One body built again taking its accumulated outputs' reads ahead
+        (`abstract_instruction._paid_outputs`)."""
+        self.outputs_taken = (self.outputs_taken or 0) + 1

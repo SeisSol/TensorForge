@@ -44,6 +44,16 @@ F32 = Datatype.F32
 SYSTEM = 'elastic-linearck'
 
 
+@pytest.fixture(autouse=True)
+def _no_compiler(monkeypatch):
+    """The static price alone, as where no compiler for the target is found:
+    what these tests hold is the estimate's rule, whatever compiler the host
+    has.  The compiler's check of it is held by test_wrap_outputs_check.py."""
+    from tensorforge.generators import tuning
+    monkeypatch.setattr(tuning.CompiledScore, 'available',
+                        lambda self, context: False)
+
+
 # -- the option ---------------------------------------------------------------- #
 
 def test_never_by_default():

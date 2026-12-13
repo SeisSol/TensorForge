@@ -480,6 +480,35 @@ def ptxas_fields(log: str) -> Dict[str, int]:
     return fields
 
 
+#: The heading `nvcc -Xptxas=-v` gives each entry function it reports on,
+#: under its linkage name; that entry's lines follow, up to the next one.
+_PTXAS_ENTRY = re.compile(r"Compiling entry function '(?P<name>[^']+)'")
+
+
+def _source_name(linkage: str) -> str:
+    """A function's own name from its linkage name: C's as it stands, a
+    mangled global one's -- `_Z<length><name><parameters>` -- the name."""
+    m = re.match(r'_Z(\d+)', linkage)
+    if m is None:
+        return linkage
+    return linkage[m.end():m.end() + int(m.group(1))]
+
+
+def ptxas_entries(log: str, names: Tuple[str, ...]) -> str:
+    """What `nvcc -Xptxas=-v` said about the entry functions `names` alone:
+    each one's heading and the lines after it, up to the next heading; empty
+    where it names none of them.  For a translation unit that holds other
+    kernels besides -- the small batches' (`Options.batch_dispatch`) --
+    whose figures `ptxas_fields` would otherwise take the largest of."""
+    heads = list(_PTXAS_ENTRY.finditer(log))
+    parts = []
+    for i, m in enumerate(heads):
+        if _source_name(m.group('name')) in names:
+            end = heads[i + 1].start() if i + 1 < len(heads) else len(log)
+            parts.append(log[m.start():end])
+    return ''.join(parts)
+
+
 def igc_fields(log: str) -> Dict[str, int]:
     """What an Intel build says, which is whether it spilled.
 
@@ -529,6 +558,10 @@ class Resources:
     register_blocks: Optional[int] = None
     #: Bytes of machine code, where the build's file says (`code_bytes`).
     code_bytes: Optional[int] = None
+    #: Bytes of spill stores alone, where the report tells them from the
+    #: loads (ptxas); None elsewhere.  What `Options.wrap_outputs`' check
+    #: weighs, as its slack was measured (`Generator._check_outputs`).
+    spill_stores: Optional[int] = None
 
 
 def elf_section_sizes(path: str) -> Dict[str, int]:
@@ -565,17 +598,19 @@ def elf_section_sizes(path: str) -> Dict[str, int]:
 def resources(backend: str, log: str) -> Optional[Resources]:
     """The report as a ranking reads it, or None where it states nothing.
 
-    On NVIDIA the spilling is the traffic, stores and loads together.  On AMD
-    the registers are both files and the spilling is the scratch size; the
-    occupancy it reports, waves per SIMD, stands in for the blocks.  An Intel
-    build is always a report -- see `igc_fields` -- and never has registers.
+    On NVIDIA the spilling is the traffic, stores and loads together, and
+    the stores are kept apart besides.  On AMD the registers are both files
+    and the spilling is the scratch size; the occupancy it reports, waves per
+    SIMD, stands in for the blocks.  An Intel build is always a report -- see
+    `igc_fields` -- and never has registers.
     """
     fields = report_fields(backend, log)
     if backend == 'cuda':
         if 'vgprs' not in fields:
             return None
         return Resources(fields['vgprs'], fields.get('spillstores', 0)
-                         + fields.get('spillloads', 0))
+                         + fields.get('spillloads', 0),
+                         spill_stores=fields.get('spillstores', 0))
     if backend == 'hip':
         if 'vgprs' not in fields:
             return None

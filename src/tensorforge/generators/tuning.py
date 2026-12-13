@@ -1139,7 +1139,15 @@ class CompiledScore:
     def available(self, context: Context) -> bool:
         return self.toolchain.compiler(context.target.hw.vendor) is not None
 
-    def resources(self, result: Build) -> Optional[Resources]:
+    def resources(self, result: Build,
+                  entries: Optional[Tuple[str, ...]] = None
+                  ) -> Optional[Resources]:
+        """What the compiler reports for `result`'s kernel, or None where the
+        build fails.  `entries`, where given, the entry functions to read
+        the report of, by name (`toolchain.ptxas_entries`, ptxas's report):
+        a translation unit may hold other kernels besides, whose figures
+        would otherwise count where they are the largest; such a report
+        states no code size."""
         hw = result.context.target.hw
         compiler = self.toolchain.compiler(hw.vendor)
         if compiler is None:
@@ -1157,7 +1165,11 @@ class CompiledScore:
                                  text=True, timeout=self.timeout)
             spilled = entry.reported_spill(product)
             code = entry.code_bytes(product)
-        report = toolchain.resources(entry.backend, run.stdout + run.stderr)
+        log = run.stdout + run.stderr
+        if entries is not None:
+            log = toolchain.ptxas_entries(log, tuple(entries))
+            code = None
+        report = toolchain.resources(entry.backend, log)
         if report is None or run.returncode:
             return None
         if code is not None:

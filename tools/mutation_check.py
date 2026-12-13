@@ -1999,6 +1999,88 @@ GROUPS = {
              '        block_threads=self._num_threads)', 1)),
     ]),
 
+    # `wrap_outputs='auto'` confirmed by the target's compiler: the twin
+    # without the reads built and both compiled, each read by its kernel's
+    # own entry, the reads kept within the spill stores' slack and the
+    # blocks, the static price where no compiler is found or it fails --
+    # with the compiler stood in for.
+    'outputscheck': ('tests/test_wrap_outputs_check.py '
+                     'tests/test_toolchain.py::test_ptxas_output_is_read '
+                     'tests/test_toolchain.py::test_ptxas_entries_are_read_apart -n 4', [
+        ('the spill left out of the verdict',
+         sub(GEN, '    if spill > ai.OUTPUT_SPILL_SLACK or lost:\n',
+             '    if lost:\n', 1)),
+        ('the blocks left out of the verdict',
+         sub(GEN, '    if spill > ai.OUTPUT_SPILL_SLACK or lost:\n',
+             '    if spill > ai.OUTPUT_SPILL_SLACK:\n', 1)),
+        ("the slack's edge refused",
+         sub(GEN, '    if spill > ai.OUTPUT_SPILL_SLACK or lost:\n',
+             '    if spill >= ai.OUTPUT_SPILL_SLACK or lost:\n', 1)),
+        ('the blocks not kept',
+         sub(ABSTR, 'OUTPUT_KEEP_BLOCKS = True\n', 'OUTPUT_KEEP_BLOCKS = False\n', 1)),
+        ('the check switched off',
+         sub(ABSTR, 'OUTPUT_COMPILE_CHECK = True\n', 'OUTPUT_COMPILE_CHECK = False\n', 1)),
+        ('the spill traffic weighed, not the stores',
+         sub(GEN, '      return (said.spill_stores if said.spill_stores is not None\n'
+                  '              else said.spill_bytes or 0)\n',
+             '      return said.spill_bytes or 0\n', 1)),
+        ("ptxas's stores not kept apart",
+         sub(Path('src/tensorforge/toolchain.py'),
+             "                         spill_stores=fields.get('spillstores', 0))",
+             '                         spill_stores=None)', 1)),
+        ('the twin never taken over',
+         sub(GEN, '      self._take_over(twin)\n      return True\n',
+             '      return True\n', 1)),
+        ('the compiler asked where nothing was taken',
+         sub(GEN, '    if (not self._checks_outputs or not ai.OUTPUT_COMPILE_CHECK\n'
+                  '            or not final._metrics.outputs_taken):\n',
+             '    if (not self._checks_outputs or not ai.OUTPUT_COMPILE_CHECK):\n', 1)),
+        ('the compiler asked without one found',
+         sub(GEN, '    if not found:\n      # As before the check, the report too.\n'
+                  '      return False\n',
+             '    if False:\n      return False\n', 1)),
+        ('a failed compilation read as figures',
+         sub(GEN, '      why = (None if taken is not None and held is not None\n',
+             '      why = (None if taken is not None or held is not None\n', 1)),
+        ('an error in the check raised',
+         sub(GEN, "    except Exception as error:                # noqa: BLE001\n"
+                  "      why = f'failed",
+             "    except ValueError as error:\n      why = f'failed", 1)),
+        ('a take not counted',
+         sub(ABSTR, '      metrics.record_outputs_taken()\n', '      pass\n', 1)),
+        ('the twin built with the reads',
+         sub(GEN, "  asked['wrap_outputs'] = 'never'\n",
+             "  asked['wrap_outputs'] = 'auto'\n", 1)),
+        ('the probes asking the compiler too',
+         sub(GEN, '    other._checks_outputs = False\n', '', 1)),
+        ('the name announced before the check',
+         sub(GEN, '    if self._announce_identity and not self._defer_announce:\n'
+                  '      registry().register(self._base_kernel_name,',
+             '    if self._announce_identity:\n'
+             '      registry().register(self._base_kernel_name,', 1)),
+        ('a build taken over announced before the check',
+         sub(GEN, '    if self._announce_identity and not self._defer_announce:\n'
+                  '      registry().register(self.get_base_name(),',
+             '    if self._announce_identity:\n'
+             '      registry().register(self.get_base_name(),', 1)),
+        ('a given name dropped by the twin',
+         sub(GEN, '      twin._base_kernel_name = (final._base_kernel_name\n'
+                  '                                if final._name_pinned else None)\n',
+             '      twin._base_kernel_name = None\n', 1)),
+        ('the twin named as the build beside it',
+         sub(GEN, '      twin._base_kernel_name = (final._base_kernel_name\n'
+                  '                                if final._name_pinned else None)\n',
+             '      twin._base_kernel_name = final._base_kernel_name\n', 1)),
+        ('the check reading every entry of the file',
+         sub(GEN, '      return tuple(name + gen._launch_suffix(launch)\n'
+                  '                   for launch in range(len(gen._launch_groups())))\n',
+             '      return None\n', 1)),
+        ('an entry read by a name it holds',
+         sub(Path('src/tensorforge/toolchain.py'),
+             "        if _source_name(m.group('name')) in names:\n",
+             "        if any(n in m.group('name') for n in names):\n", 1)),
+    ]),
+
     # The launch-control traversal reading the next element off the queue
     # at the top: the transfer for it, the peel ahead of the loop, one guard
     # for the size and the mask, the copies it cannot carry left where they
