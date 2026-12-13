@@ -6379,10 +6379,11 @@ class SplitChoice:
 #: The tile rows (`FORM_CHOICES`) whose tile `accuracy=ffma` takes in a
 #: split of its class, measured the fastest form of the class there: the
 #: first row that matches.  Elsewhere `ffma` takes the row's fallback, the
-#: 3xTF32 tile being below it.  GH200's rows wait for J-bf2 (Vista 1217362),
-#: the tile in bf16x6/2 at o6 to o12 on wgmma; GB200 has no bf16x6/2 at o10
-#: and o12 (tensor memory, `tile_tmem`), and at o6 the slot form, the row's
-#: form, is the faster.
+#: 3xTF32 tile being below it.  On GH200 at o6 and o8 the slot form is the
+#: faster, 0.43 and 0.83 of d's time against the tile in bf16x6/2's 1.07
+#: and 0.95 (Vista 1217362, 1173095); GB200 has no bf16x6/2 at o10 and o12
+#: (tensor memory, `tile_tmem`), and at o6 the slot form, the row's form, is
+#: the faster.  With the stars sparse no job has timed the tile in bf16x6/2.
 FFMA_SPLITS: Tuple[SplitChoice, ...] = (
     SplitChoice((False, 3, 3, 120, False), (Datatype.F32,), ('sm_100',),
                 BF16X6_2,
@@ -6392,6 +6393,20 @@ FFMA_SPLITS: Tuple[SplitChoice, ...] = (
                 'form\'s 12.25 (Horizon 108215), at 0.38 of the FFMA '
                 'kernel\'s normwise error at physical magnitudes (Horizon '
                 '133806), where the slot form computes in FFMA'),
+    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_90',),
+                BF16X6_2,
+                'the volume at o10 with its stars dense on GH200: the tile in '
+                'bf16x6/2 drained every block 56.17 ns an element against the '
+                'per-element kernel\'s 119.53, the slot form refusing the '
+                'section, at 0.33 of the FFMA kernel\'s normwise error at '
+                'physical magnitudes (Vista 1217362)'),
+    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_90',),
+                BF16X6_2,
+                'the volume at o12 with its stars dense on GH200: the tile in '
+                'bf16x6/2 drained every block 140.82 ns an element against '
+                'the per-element kernel\'s 596.36, the slot form refusing the '
+                'section, at 0.26 of the FFMA kernel\'s normwise error at '
+                'physical magnitudes (Vista 1217362)'),
 )
 
 #: The output's rows past which a section counts as long for the slot form's

@@ -94,11 +94,12 @@ def test_a_forms_class_before_it_is_lowered():
 
 #: (kernel, order, arch, form): under `ffma` the fallback of each tile row
 #: the jobs measured -- but where `FFMA_SPLITS` names the section, the
-#: dense volume at o8 on GB200 (`test_under_ffma_auto_takes_the_tile_in_
-#: bf16x6_2_where_it_was_the_fastest`).
+#: dense volume at o8 on GB200 and at o10 and o12 on GH200
+#: (`test_under_ffma_auto_takes_the_tile_in_bf16x6_2_where_it_was_the_
+#: fastest`).
 FFMA_FORMS = [('gpu_volume', 8, 'sm_90a', 'slots'),
               ('gpu_volume/sparse', 8, 'sm_100a', 'slots'),
-              ('gpu_volume', 10, 'sm_90a', 'element'),
+              ('gpu_volume/sparse', 10, 'sm_90a', 'element'),
               ('gpu_localFluxAllPre', 6, 'sm_100a', 'element'),
               ('gpu_neighboringFluxPre[0]', 10, 'sm_100a', 'element')]
 
@@ -274,17 +275,19 @@ def _volume(order, kernel='gpu_volume'):
 @pytest.mark.parametrize('accuracy,arch,order,split', [
     ('relaxed', 'sm_100a', 8, '3xtf32'), ('relaxed', 'sm_90a', 8, '3xtf32'),
     ('ffma', 'sm_100a', 8, 'bf16x6/2'), ('ffma', 'sm_100a', 6, '3xtf32'),
-    ('ffma', 'sm_90a', 8, '3xtf32'), ('better', 'sm_100a', 6, 'bf16x6/2'),
+    ('ffma', 'sm_90a', 8, '3xtf32'), ('ffma', 'sm_90a', 10, 'bf16x6/2'),
+    ('ffma', 'sm_90a', 12, 'bf16x6/2'), ('ffma', 'sm_100a', 10, '3xtf32'),
+    ('better', 'sm_100a', 6, 'bf16x6/2'),
     ('better', 'sm_90a', 10, 'bf16x6/2'),
     ('ffma-strict', 'sm_100a', 8, '3xtf32')])
 def test_the_class_chooses_the_tiles_split(accuracy, arch, order, split):
     """Where `matrix_split` is not asked for, the class chooses the tile's
     split (`accuracy_split`): 3xTF32 under `relaxed`; bf16x6/2 under
     `better`, and under `ffma` where `FFMA_SPLITS` names the section on the
-    target -- the dense volume at o8 on GB200 -- 3xTF32 elsewhere, which
-    its `auto` declines; 3xTF32 under `ffma-strict`, whose `auto` takes no
-    tile.  A split asked for wins, the default asked for too; `auto` is the
-    class's."""
+    target -- the dense volume at o8 on GB200, at o10 and o12 on GH200 --
+    3xTF32 elsewhere, which its `auto` declines; 3xTF32 under
+    `ffma-strict`, whose `auto` takes no tile.  A split asked for wins, the
+    default asked for too; `auto` is the class's."""
     section = _volume(order)
     context = me._context(arch, 's', accuracy=accuracy)
     assert not eg.split_chosen(context)
@@ -314,8 +317,9 @@ def test_under_ffma_auto_takes_the_tile_in_bf16x6_2_where_it_was_the_fastest():
     """`auto` with `accuracy=ffma` where `FFMA_SPLITS` names the section --
     the dense volume at o8 on GB200 -- the tile in bf16x6/2 drained every
     block, the better class; the comment says why and how it splits, and
-    nothing on accuracy.  On GH200 the row's fallback still: its rows wait
-    for J-bf2."""
+    nothing on accuracy.  On GH200 at o8 the row's fallback, the slot form
+    the faster there; at o10 and o12 the tile in bf16x6/2, its passes over
+    N the three accumulators' (`tile_passes`)."""
     descrs = fc._kernel('gpu_volume', 8)
     section = eg.classify(descrs)[0]
     context = me._context('sm_100a', 's', **fc.AUTO, **FFMA)
@@ -336,6 +340,15 @@ def test_under_ffma_auto_takes_the_tile_in_bf16x6_2_where_it_was_the_fastest():
         'tile\'s products in 6xBF16')]
     assert fc._form(eg.auto_plan(section, me._context(
         'sm_90a', 's', **fc.AUTO, **FFMA))[0]) == 'slots'
+    for order, passes in ((10, 3), (12, 5)):
+        section = _volume(order)
+        context = me._context('sm_90a', 's', **fc.AUTO, **FFMA)
+        group, _ = eg.auto_plan(section, context)
+        tile = group.section.tile
+        assert (tile.engine, tile.split, tile.restart, tile.passes) == (
+            'wgmma', 'bf16x6/2', 1, passes)
+        assert group.form_note.endswith(
+            f'; FFMA_SPLITS: {eg.ffma_split(section, context).why})')
 
 
 #: The note a kernel carries under `better` where nothing of it is of the
