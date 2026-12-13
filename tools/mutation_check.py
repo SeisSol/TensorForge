@@ -2002,8 +2002,8 @@ GROUPS = {
     # `wrap_outputs='auto'` confirmed by the target's compiler: the twin
     # without the reads built and both compiled, each read by its kernel's
     # own entry, the reads kept within the spill stores' slack and the
-    # blocks, the static price where no compiler is found or it fails --
-    # with the compiler stood in for.
+    # blocks under the warps' floor, the static price where no compiler is
+    # found or it fails -- with the compiler stood in for.
     'outputscheck': ('tests/test_wrap_outputs_check.py '
                      'tests/test_toolchain.py::test_ptxas_output_is_read '
                      'tests/test_toolchain.py::test_ptxas_entries_are_read_apart -n 4', [
@@ -2079,6 +2079,12 @@ GROUPS = {
          sub(Path('src/tensorforge/toolchain.py'),
              "        if _source_name(m.group('name')) in names:\n",
              "        if any(n in m.group('name') for n in names):\n", 1)),
+        ('every block refused, the warps a build keeps aside',
+         sub(GEN, '            and warps < ai.OUTPUT_WARPS_FLOOR)\n',
+             '            )\n', 1)),
+        ("the warps' floor itself refused",
+         sub(GEN, '            and warps < ai.OUTPUT_WARPS_FLOOR)\n',
+             '            and warps <= ai.OUTPUT_WARPS_FLOOR)\n', 1)),
     ]),
 
     # The launch-control traversal reading the next element off the queue

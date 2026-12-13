@@ -493,14 +493,23 @@ OUTPUT_COMPILE_CHECK = True
 OUTPUT_SPILL_SLACK = 64
 
 #: Whether the build taking the reads ahead has to keep the blocks an SM the
-#: build without them has (`Generator._check_outputs`): the static price's
+#: build without them has (`Generator._check_outputs`), where it would hold
+#: fewer than `OUTPUT_WARPS_FLOOR` warps an SM with them: the static price's
 #: own premise -- the read is free only where no block is left to lose --
 #: where its estimate put the body at the lowest step and ptxas did not
 #: (SeisSol's `dirichletFlux`, estimated at two blocks of 128 threads,
-#: compiles to three to five).  J-wrap16b (Vista 1207080): of the takes it
-#: refused for a block, 17 ran 1.03x to 1.15x (4 -> 3 and 3 -> 2 blocks), 4
-#: as fast, and 8 up to 1 % faster (`dirichletFlux` at order 8 in F32, 5 -> 4).
+#: compiles to three to five).
 OUTPUT_KEEP_BLOCKS = True
+
+#: Warps an SM at which a block the reads ahead cost is no loss any more
+#: (`OUTPUT_KEEP_BLOCKS`): 16, four blocks of 128 threads.  J-wrap16b timed
+#: every take of SeisSol's CUDA builds the check without a floor refused for a
+#: block (Vista 1207080, Horizon 133129): at 4 -> 3 and 3 -> 2 blocks they ran
+#: 1.03x to 1.15x on GH200 (17 of 21; 4 as fast) and 1.04x on GB200 where
+#: they lost (the rest within the spread); at 5 -> 4 -- `dirichletFlux` at
+#: order 8 in F32, 16 warps left -- 0.990x to 0.998x on GH200 and 0.925x to
+#: 0.933x on GB200.
+OUTPUT_WARPS_FLOOR = 16
 
 
 def output_price(context, lanes: Optional[int] = None,

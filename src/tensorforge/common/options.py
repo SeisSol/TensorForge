@@ -1006,6 +1006,7 @@ declare('wrap_outputs',
             'that took such a read is compiled beside its twin without it, '
             'and the read stays only where the build taking it stores at most '
             '`OUTPUT_SPILL_SLACK` bytes more spill and keeps the blocks an SM '
+            'where it would hold fewer than `OUTPUT_WARPS_FLOOR` warps an SM '
             '(`Generator._check_outputs`); where none is found, or a '
             'compilation fails, the estimate alone decides.  Unchecked, every '
             'loss J-wrap16 timed on GH200 was a read ptxas spilled: SeisSol\'s '
@@ -1018,11 +1019,14 @@ declare('wrap_outputs',
             '8 and two of its four at 6, viscoelastic at 7), the viscoelastic '
             '`dirichletFlux`, `local` and `fluxLocalAll` at orders 3 and 4 in '
             'F64 and its `fluxLocalAll` at order 5 in F32 -- with no spill and '
-            'no block lost to tell them by.  Its 39 refusals were right where '
-            'they lost: all 10 for spill (1.61x to 2.34x) and 17 of 29 for a '
-            'block (1.03x to 1.15x); 8 gained up to 1 % (`dirichletFlux` at '
-            'order 8 in F32, 5 -> 4 blocks).  So the default stays `never`.  '
-            'See backend/pir/wrap.py.')
+            'no block lost to tell them by; on GB200 (Horizon 133129) 17 of '
+            'its 106 ran 1.02x to 1.08x.  Its refusals were right where they '
+            'lost: all for spill (1.61x to 2.34x on GH200, 1.36x to 1.37x on '
+            'GB200) and those for a block that left fewer than 16 warps an SM '
+            '(1.03x to 1.15x, and 1.04x); the 8 that left 16 (`dirichletFlux` '
+            'at order 8 in F32, 5 -> 4 blocks) ran 0.990x to 0.998x on GH200 '
+            'and 0.925x to 0.933x on GB200, and the floor keeps them now.  So '
+            'the default stays `never`.  See backend/pir/wrap.py.')
 
 declare('pointer_stage',
         default=True,

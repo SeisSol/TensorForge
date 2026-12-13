@@ -8,17 +8,17 @@ Where the static price takes an accumulated output's read ahead and a
 compiler for the target is found, the kernel's twin without the read is
 built and both are compiled: the read stays where the build taking it stores
 at most `OUTPUT_SPILL_SLACK` bytes more spill and keeps the blocks an SM
-(`OUTPUT_KEEP_BLOCKS`), and the twin is the kernel otherwise.  Without a
-compiler the static price decides as before; where a compilation fails, its
-build stands.
+(`OUTPUT_KEEP_BLOCKS`) where it would hold fewer than `OUTPUT_WARPS_FLOOR`
+warps an SM, and the twin is the kernel otherwise.  Without a compiler the
+static price decides as before; where a compilation fails, its build stands.
 
 Held here with the compiler stood in for (`tuning.CompiledScore`): each
 branch -- kept, refused for spill, refused for a block, the slack's edge and
-what it weighs, no compiler, a failed compilation, an error -- with the
-kernel built by its generator or by a probe taken over; that each build is
-read by its kernel's own entry in ptxas's report, where the file holds
-another kernel besides (the compiler stood in for at its command line); that
-nothing is compiled where the static price took nothing, and that the
+what it weighs, the warps' floor, no compiler, a failed compilation, an error
+-- with the kernel built by its generator or by a probe taken over; that each
+build is read by its kernel's own entry in ptxas's report, where the file
+holds another kernel besides (the compiler stood in for at its command line);
+that nothing is compiled where the static price took nothing, and that the
 kernel's name is its own or the one the caller gave.  And with the host's
 nvcc, where it has one, that the verdict follows ptxas's figures.
 """
@@ -177,6 +177,24 @@ def test_the_slack_is_the_spill_a_read_may_add(monkeypatch, more, kept):
     assert _ahead(_seissol('o8-s', FLUX, wrap_outputs='auto')) == kept
 
 
+@pytest.mark.parametrize('held,taken,kept', [(5, 4, True), (4, 3, False),
+                                             (3, 2, False)],
+                         ids=['5-4', '4-3', '3-2'])
+def test_a_block_may_go_above_the_warps_floor(monkeypatch, held, taken, kept):
+    """A block the read costs is no loss where the build taking it keeps
+    `OUTPUT_WARPS_FLOOR` warps an SM: SeisSol's order-8 F32 `dirichletFlux`,
+    5 -> 4 blocks of 128 threads, ran 0.990x to 0.998x on GH200 and 0.925x
+    to 0.933x on GB200 with the read, where 4 -> 3 and 3 -> 2 ran up to 1.15x
+    (J-wrap16b)."""
+    _compiler(monkeypatch, Resources(140, 0, taken), Resources(110, 0, held))
+    gen = _seissol('o8-s', FLUX, wrap_outputs='auto')
+    block = gen.lanes.num_threads * gen.launch_config().mults_per_block
+    assert block == 128, 'the blocks stood in for are of 128 threads'
+    assert _ahead(gen) == kept
+    assert f'blocks an SM {held} -> {taken} ({4 * taken} warps)' in \
+        _checked(gen)[-1]
+
+
 def test_the_slack_weighs_the_spill_stores(monkeypatch):
     """ptxas's stores, as the slack was measured, not stores and loads:
     SeisSol's order-5 F64 `neighboringFlux[8]` stores 12 -> 44 bytes with
@@ -297,11 +315,12 @@ def test_the_host_compiler_decides_by_its_figures(config, kernel):
         pytest.skip(f'the host compiler could not build it: {said[-1]}')
     print(f'{config} {kernel}: {said[-1]}')
     m = re.search(r'spill stores (\d+) -> (\d+) B, blocks an SM (\w+) -> '
-                  r'(\w+)', said[-1])
+                  r'(\w+) \((\w+) warps\)', said[-1])
     assert m, said[-1]
     spill = int(m.group(2)) - int(m.group(1))
     lost = (m.group(3) != 'None' and m.group(4) != 'None'
-            and int(m.group(4)) < int(m.group(3)))
+            and int(m.group(4)) < int(m.group(3))
+            and int(m.group(5)) < ai.OUTPUT_WARPS_FLOOR)
     refused = spill > ai.OUTPUT_SPILL_SLACK or lost
     assert said[-1].startswith('- outputs: compiler check: '
                                + ('refused' if refused else 'kept'))

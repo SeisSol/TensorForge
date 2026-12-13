@@ -1387,7 +1387,8 @@ class Generator:
     functions in ptxas's report and not by a kernel the file holds besides
     (`toolchain.ptxas_entries`), and the reads stay where the build
     taking them stores at most `OUTPUT_SPILL_SLACK` bytes more spill than
-    the twin (`Resources.spill_stores`) and keeps its blocks an SM
+    the twin (`Resources.spill_stores`) and keeps its blocks an SM where it
+    would hold fewer than `OUTPUT_WARPS_FLOOR` warps an SM with them
     (`OUTPUT_KEEP_BLOCKS`); otherwise the twin is the kernel (`_take_over`).
     The verdict and the compiler's figures go into the wrap's report.
 
@@ -1451,6 +1452,10 @@ class Generator:
       held = score.resources(
           tuning.Build(_OUTPUTS_HELD, twin.built, twin.built._context),
           entries=entries(twin.built))
+      # Warps a block of the kernel holds (`OUTPUT_WARPS_FLOOR`).
+      block_warps = (final.lanes.num_threads
+                     * final.launch_config().mults_per_block
+                     // final._context.target.hw.vec_unit_length)
       why = (None if taken is not None and held is not None
              else 'the compiler failed on a build')
     except Exception as error:                # noqa: BLE001
@@ -1470,13 +1475,18 @@ class Generator:
               else said.spill_bytes or 0)
 
     spill = stored(taken) - stored(held)
+    # A block the reads cost, where the build taking them is left with too
+    # few warps an SM to cover what it waits on.
+    warps = (None if taken.register_blocks is None
+             else taken.register_blocks * block_warps)
     lost = (ai.OUTPUT_KEEP_BLOCKS and taken.register_blocks is not None
             and held.register_blocks is not None
-            and taken.register_blocks < held.register_blocks)
+            and taken.register_blocks < held.register_blocks
+            and warps < ai.OUTPUT_WARPS_FLOOR)
     figures = (f'registers {held.registers} -> {taken.registers}, spill '
                f'stores {stored(held)} -> {stored(taken)} B, blocks an SM '
-               f'{held.register_blocks} -> {taken.register_blocks}, without '
-               f'the reads and with them')
+               f'{held.register_blocks} -> {taken.register_blocks} ({warps} '
+               f'warps), without the reads and with them')
     if spill > ai.OUTPUT_SPILL_SLACK or lost:
       note(twin.built, f'refused, {figures}')
       self._take_over(twin)
