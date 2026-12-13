@@ -202,6 +202,29 @@ def test_what_the_options_ask_for_is_built_as_asked_and_said(name, descrs,
     assert level == 'relaxed' and notes == []
 
 
+@pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
+def test_the_tile_in_6xbf16_is_built_as_asked_and_said(arch):
+    """The high-order tile in 6xBF16 asked for (`matrix_split`): of
+    3xTF32's class on NVIDIA's engines, which accumulate with RZ
+    (`pir.terms.ACCURACY`) -- built as asked under `ffma` too, the kernel's
+    comment naming the split and what asked for it; under `relaxed`
+    nothing said."""
+    asked = {'matrix_tile': 'high', 'matrix_split': 'bf16x6'}
+    assert terms.product_accuracy(eg.BF16X6_PLAN, 'nvidia') == 'relaxed'
+    level, notes = _notes(fc._kernel('gpu_volume', 8), arch, 'cuda',
+                          Datatype.F32, **asked, **FFMA)
+    assert level == 'relaxed'
+    assert notes == ['// accuracy: 6xBF16 into one accumulator on NVIDIA\'s '
+                     'matrix engines (matrix_split=bf16x6, matrix_tile=high), '
+                     'relaxed, below accuracy=ffma: they accumulate with RZ, '
+                     '4.4x to 7.2x FFMA\'s normwise error on SeisSol\'s volume '
+                     'from o6 to o14 by the tz2 model, 0.76x to 0.93x '
+                     '3xTF32\'s']
+    level, notes = _notes(fc._kernel('gpu_volume', 8), arch, 'cuda',
+                          Datatype.F32, **asked)
+    assert level == 'relaxed' and notes == []
+
+
 @pytest.mark.parametrize('arch,backend,dtype,opts', [
     ('sm_90a', 'cuda', Datatype.F64, {'tensor_cores': True}),
     ('pvc', 'oneapi', Datatype.F32, {'sycl_dpas': True}),

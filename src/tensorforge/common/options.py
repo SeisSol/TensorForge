@@ -374,6 +374,19 @@ def parse_matrix_tile(text: str) -> str:
   return value
 
 
+#: What `Options.matrix_split` takes: the split of an F32 product on the
+#: high-order tile's asynchronous engine (`element_group.TileRows.split`).
+MATRIX_SPLIT = ('auto', '3xtf32', 'bf16x6')
+
+
+def parse_matrix_split(text: str) -> str:
+  """`auto`, `3xtf32` or `bf16x6` (`Options.matrix_split`)."""
+  value = str(text).strip().lower()
+  if value not in MATRIX_SPLIT:
+    raise ValueError(f'expected one of {MATRIX_SPLIT}, got {text!r}')
+  return value
+
+
 def parse_matrix_passes(text: str) -> int:
   """0 (`auto`) or 1 to 8 (`Options.matrix_passes`)."""
   value = str(text).strip().lower()
@@ -3800,6 +3813,28 @@ declare('matrix_tile',
             'per-element kernel: the volume 0.79 and 0.42 of its time at o6, '
             '0.48 and 0.29 at o8, 0.29 and 0.14 at o10, 0.12 and 0.10 at '
             'o12 (Vista 1169572 and 1173095, Horizon 107520 and 108215).')
+
+declare('matrix_split',
+        default='3xtf32',
+        env='TF_MATRIX_SPLIT',
+        parse=parse_matrix_split,
+        doc='How the high-order tile (`matrix_tile` `high`, or a row of '
+            '`element_group.FORM_CHOICES`) splits an F32 product for its '
+            'asynchronous engine (`element_group.TileRows.split`).  '
+            '`3xtf32`, the default: both operands in two TF32 halves, three '
+            'products into one accumulator (`nvidia.TF32_PLAN`), a block of '
+            'eight rows of K -- tcgen05 `kind::tf32`, wgmma m64nNk8.  '
+            '`bf16x6`: both operands in three BF16 terms, each rounded to '
+            'nearest even and the remainder carried, the six products above '
+            'F32\'s rounding into one accumulator, largest first '
+            '(`element_group.BF16X6_PLAN`), a block of sixteen rows of K -- '
+            'tcgen05 `kind::f16`, wgmma m64nNk16 -- the terms held two to a '
+            '32-bit word: 3xTF32\'s accuracy class (0.76 to 0.93 of its '
+            'error from o6 by the tz2 model), not FFMA\'s (`pir.terms.'
+            'ACCURACY`).  `auto`: `3xtf32` until measured rows choose.  The '
+            'other matrix paths -- the tilings without the tile, mma_sync -- '
+            'keep 3xTF32, and the kernel\'s comment says so where this asks '
+            'otherwise.')
 
 declare('matrix_spans',
         default='kept',

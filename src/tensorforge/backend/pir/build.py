@@ -1057,14 +1057,17 @@ class IRBuilder:
         takes it from a uniform register.  A swizzled operand starts on its
         atom (`engines.swizzle_alignment`), which the buffer has to be
         placed on (`alloc`'s `place_align`): the descriptor states no base
-        offset.
+        offset.  The buffer holds the descriptor's element, or for BF16
+        32-bit words of two terms (the high-order tile's 6xBF16 operands),
+        `index` then counting words.
         """
         if not (isinstance(buffer, Value) and isinstance(buffer.type, BufferType)
                 and buffer.type.space == MemSpace.SHARED):
             raise IRError(f'a matrix descriptor of {buffer!r}, which is no '
                           f'buffer of shared memory')
         elem = getattr(buffer.type.elem, 'base', buffer.type.elem)
-        if elem.size() != desc.elem.size():
+        words = desc.elem is Datatype.BF16 and elem.size() == 4
+        if elem.size() != desc.elem.size() and not words:
             raise IRError(f'a descriptor of {desc.elem} over a buffer of '
                           f'{elem}')
         form = buffer.type.swizzle

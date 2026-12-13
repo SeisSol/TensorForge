@@ -118,13 +118,27 @@ class Case:
     each product, the mbarrier's phases one after another.  `enable` a
     value: enable-input-d computed rather than the literal.  Over BF16 the
     operands staged are BF16 elements, and A in tensor memory is staged as
-    the 32-bit words of two it holds, the lower K in the low half."""
+    the 32-bit words of two it holds, the lower K in the low half.  `words`:
+    BF16's operands in shared memory as such words too, in buffers of
+    four-byte elements -- the high-order tile's 6xBF16 -- the descriptors of
+    BF16 over them."""
     n: int = 16
     tmem_a: bool = False
     desc: MatrixDescType = PLAIN
     products: int = 1
     commits: int = 1
     enable: bool = False
+    words: bool = False
+
+    @property
+    def held(self):
+        """The case as memory holds its operands: itself, or with `words`
+        its TF32 twin -- the same 32 bytes of K a step, a word of two BF16
+        terms where TF32 has an element."""
+        if not self.words:
+            return self
+        return dataclasses.replace(self, desc=dataclasses.replace(
+            self.desc, elem=Datatype.TF32), words=False)
 
     @property
     def element(self):
@@ -221,26 +235,28 @@ def _tcgen05_body(case: Case):
     ctx = _ctx()
     b = IRBuilder(fptype=Datatype.F32, arena='shrMem', context=ctx)
     # The operands' elements in memory: TF32 held as floats, BF16 as its
-    # two bytes; A in tensor memory as the 32-bit words of its columns.
-    elem = Datatype.F32 if case.element is Datatype.TF32 else case.element
-    align = engines.swizzle_alignment(case.desc.swizzle) // case.size
+    # two bytes -- or two to a word (`words`), staged as the TF32 twin's
+    # elements -- A in tensor memory as the 32-bit words of its columns.
+    held = case.held
+    elem = Datatype.F32 if held.element is Datatype.TF32 else held.element
+    align = engines.swizzle_alignment(case.desc.swizzle) // held.size
     place = align if case.desc.swizzle else None
     sa = None if case.tmem_a else b.alloc(
-        elem, (128 * case.k,), MemSpace.SHARED, hint='sa',
+        elem, (128 * held.k,), MemSpace.SHARED, hint='sa',
         extern='sa', place_align=place)
-    sb = b.alloc(elem, (case.n * case.k,), MemSpace.SHARED,
+    sb = b.alloc(elem, (case.n * held.k,), MemSpace.SHARED,
                  hint='sb', extern='sb', place_align=place)
     ga = b.alloc(Datatype.F32 if case.tmem_a else elem,
-                 (128 * (case.a_words if case.tmem_a else case.k),),
+                 (128 * (case.a_words if case.tmem_a else held.k),),
                  MemSpace.GLOBAL, hint='ga', extern='m1')
-    gb = b.alloc(elem, (case.n * case.k,), MemSpace.GLOBAL,
+    gb = b.alloc(elem, (case.n * held.k,), MemSpace.GLOBAL,
                  hint='gb', extern='m2')
     out = b.alloc(Datatype.F32, (128 * case.n,), MemSpace.GLOBAL, hint='o',
                   extern='m0')
     lane = b.thread_id('x')
     if sa is not None:
-        _stage(b, case, sa, ga, 128, lane)
-    _stage(b, case, sb, gb, case.n, lane)
+        _stage(b, held, sa, ga, 128, lane)
+    _stage(b, held, sb, gb, case.n, lane)
     tmem = b.tmem_alloc(case.columns)
     cursor = b.bulk_channel('mma', 'threadIdx.x == 0',
                             participants=Participants.BLOCK)
@@ -261,12 +277,12 @@ def _tcgen05_body(case: Case):
     issue = b.op('eq', BOOL, lane, 0, hint='issue')
     reads = []
     for step in range(case.products):
-        bd = b.matrix_desc(sb, _step(case, case.n, step), desc=case.desc,
+        bd = b.matrix_desc(sb, _step(held, case.n, step), desc=case.desc,
                            hint='bd')
         if case.tmem_a:
             a, a_column = tmem, case.n + 8 * step
         else:
-            a = b.matrix_desc(sa, _step(case, 128, step), desc=case.desc,
+            a = b.matrix_desc(sa, _step(held, 128, step), desc=case.desc,
                               hint='ad')
             a_column = 0
             reads.append(a)
@@ -327,7 +343,7 @@ def _operands(case, a, b):
     double: TF32 cut to 19 bits (`kernel_eval._tf32`); BF16 numbers as they
     are -- refused where one is no BF16 number -- and A in tensor memory
     the 32-bit words of two, the lower K in the low half, each half read
-    by NumPy (`prepare.bf16_values`)."""
+    by NumPy (`prepare.bf16_values`); with `words` both operands so."""
     import numpy as np
     from tensorforge.common.matrix.prepare import bf16_bits, bf16_values
     if case.element is Datatype.TF32:
@@ -341,6 +357,15 @@ def _operands(case, a, b):
         x = np.asarray(values, dtype=np.float32)
         return bf16_values(bf16_bits(x)).astype(np.float64).reshape(rows,
                                                                     case.k)
+
+    def unpaired(values, rows):
+        words = np.asarray(values, dtype=np.uint64).reshape(rows,
+                                                            case.k // 2)
+        halves = np.stack([words & 0xFFFF, words >> 16], axis=2)
+        return bf16_values(halves.astype(np.uint16)).astype(
+            np.float64).reshape(rows, case.k)
+    if case.words:
+        return unpaired(a, 128), unpaired(b, case.n)
     if case.tmem_a:
         words = np.asarray(a, dtype=np.uint64).reshape(128, case.a_words)
         halves = np.stack([words & 0xFFFF, words >> 16], axis=2)
@@ -361,7 +386,8 @@ def _expected(case, a, b):
 def _bf16_inputs(case, seed):
     """BF16 operands to run a case over: BF16 numbers of either sign and
     magnitudes 2^-3 to 2^3 -- for A in tensor memory, two to a word as an
-    integer, the lower K in the low half."""
+    integer, the lower K in the low half; with `words` both operands so,
+    the same numbers as the case over BF16 elements draws."""
     import numpy as np
     from tensorforge.common.matrix.prepare import bf16_bits, bf16_values
     rng = np.random.default_rng(seed)
@@ -371,6 +397,14 @@ def _bf16_inputs(case, seed):
         return bf16_values(bf16_bits(
             ((x.astype(np.float32).view(np.uint32) >> 16) << 16).view(
                 np.float32)))
+
+    def paired(count):
+        bits = bf16_bits(numbers(count))
+        return [int(lo) | int(hi) << 16 for lo, hi in zip(bits[0::2],
+                                                         bits[1::2])]
+    if case.words:
+        a = paired(128 * case.k)
+        return a, paired(case.n * case.k)
     if case.tmem_a:
         bits = bf16_bits(numbers(2 * 128 * case.a_words))
         a = [int(lo) | int(hi) << 16 for lo, hi in zip(bits[0::2],
@@ -825,6 +859,51 @@ def test_the_oracle_adds_as_the_engines_model_where_asked(name, monkeypatch):
                        dtype=np.float64)
     assert got == d.tolist()
     assert got != want
+
+
+#: BF16 products over the 32-bit words of two terms in buffers of four-byte
+#: elements (`Case.words`): the high-order tile's 6xBF16 operands.
+WORD_CASES = {
+    'bf16w-ss16': Case(16, desc=PLAIN_BF16, words=True),
+    'bf16w-ss64-k2': Case(64, desc=PLAIN_BF16, products=2, words=True),
+    'bf16w-sw128-k4': Case(16, desc=SW128_BF16, products=4, words=True),
+}
+
+
+@pytest.mark.parametrize('name', sorted(WORD_CASES))
+def test_the_oracle_reads_6xbf16_s_words_two_terms_a_slot(name):
+    """A descriptor of BF16 over a buffer of four-byte words, the operands
+    two terms a word, the lower K in the low half (`IRBuilder.matrix_desc`,
+    the tile's B ring and wgmma's slots of A): the oracle reads two terms a
+    slot as the buffer's declared width says (`kernel_eval._MatrixDesc`
+    `unit`) -- D what NumPy makes of the terms, and bit for bit what the
+    case over BF16 elements gives over the same numbers."""
+    case = WORD_CASES[name]
+    got, want = _run_oracle(case)
+    worst = max(abs(g - w) / max(1.0, abs(w)) for g, w in zip(got, want))
+    assert worst < 1e-12, worst
+    twin, _ = _run_oracle(dataclasses.replace(case, words=False))
+    assert got == twin
+
+
+def test_a_descriptor_of_6xbf16_over_words():
+    """`IRBuilder.matrix_desc` of BF16 over a buffer of four-byte elements
+    -- the 32-bit words of two terms the high-order tile's 6xBF16 holds its
+    operands in, the index counting words -- and of no other size apart:
+    TF32 over BF16 elements and BF16 over doubles refused."""
+    b = IRBuilder(fptype=Datatype.F32, arena='shrMem', context=_ctx())
+    words = b.alloc(Datatype.F32, (256,), MemSpace.SHARED, hint='w',
+                    extern='w')
+    halves = b.alloc(Datatype.BF16, (512,), MemSpace.SHARED, hint='h',
+                     extern='h')
+    doubles = b.alloc(Datatype.F64, (128,), MemSpace.SHARED, hint='d',
+                      extern='d')
+    assert b.matrix_desc(words, 64, desc=PLAIN_BF16, hint='a') is not None
+    assert b.matrix_desc(halves, 128, desc=PLAIN_BF16, hint='a') is not None
+    with pytest.raises(IRError, match='a descriptor of'):
+        b.matrix_desc(halves, 0, desc=PLAIN, hint='b')
+    with pytest.raises(IRError, match='a descriptor of'):
+        b.matrix_desc(doubles, 0, desc=PLAIN_BF16, hint='c')
 
 
 # -- the split of the BF16 operands -------------------------------------------- #

@@ -58,7 +58,7 @@ def test_the_star_sums_rule_at_its_threshold(rows, past, form):
     too; 84, 165 and 286 from o8 on named, and the fluxes' whole blocks."""
     step = _step(rows, start=3)
     assert eg.star_rows(step) == (rows, past)
-    tile = types.SimpleNamespace(tile=object())
+    tile = types.SimpleNamespace(tile=types.SimpleNamespace(split='3xtf32'))
     assert eg.star_sums(tile, step, AUTO) == form
     assert eg.star_sums(types.SimpleNamespace(tile=None), step,
                         AUTO) == 'inline'

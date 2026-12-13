@@ -485,9 +485,13 @@ _WGMMA_NAME = re.compile(
 
 class _MatrixDesc(NamedTuple):
     """A shared-memory matrix descriptor as a lane holds it: where its
-    operand starts, and the bits of its other fields."""
+    operand starts, and the bits of its other fields -- and the bytes a
+    slot of its buffer stands for, as the buffer's variable was declared
+    (`Interp.widths`; 0 where it says none): a BF16 operand in a buffer of
+    four-byte words holds two terms a slot (`_descriptor_operand`)."""
     start: 'Ptr'
     layout: int
+    unit: int = 0
 
 
 class _Wgmma(NamedTuple):
@@ -2222,7 +2226,10 @@ class Interp:
         operand is placed on its atom.  (A BF16 slot's address is twice its
         number, where the arena's slots are four bytes: the same bits of
         the swizzle where the buffer starts on its atom in BF16 elements,
-        as `IRBuilder.matrix_desc` asks of its placement.)  Returns the
+        as `IRBuilder.matrix_desc` asks of its placement.)  A BF16 operand
+        in a buffer of four-byte words (`_MatrixDesc.unit`: the high-order
+        tile's 6xBF16 operands) holds two terms a slot, the lower address in
+        the low half (`_bf16_half`).  Returns the
         matrix and the slots read, for the check where the product is
         retired.
 
@@ -2258,7 +2265,9 @@ class Interp:
                         f'an address in its layout: {stmt!r}')
         bits = {0: 0, 32: 1, 64: 2, 128: 3}[swizzle]
         size, read = {'tf32': (4, _tf32), 'bf16': (2, _bf16)}[element]
-        start = first.start.off * size
+        # A slot's bytes: an element's, or a word of two BF16 terms.
+        unit = 4 if element == 'bf16' and first.unit == 4 else size
+        start = first.start.off * unit
         matrix = [[0.0] * k for _ in range(rows)]
         reads = []
         for r in range(rows):
@@ -2274,10 +2283,11 @@ class Interp:
                         + kb % 16
                 address = start + off
                 address ^= ((address >> 7) & ((1 << bits) - 1)) << 4
-                slot = address // size
+                slot = address // unit
                 value = first.start.mem.read(first.start.base, slot)
                 reads.append((first.start.base, slot, value))
-                matrix[r][x] = read(value)
+                matrix[r][x] = (read(value) if unit == size else
+                                _bf16_half(value, (address // size) % 2))
         return matrix, reads
 
     def _wgmma(self, wg: _Wgmma, stmt: str) -> None:
@@ -3529,7 +3539,8 @@ class Interp:
                 raise Abort(f'a matrix descriptor of no buffer: {stmt!r}')
             self.env[md.group('name')] = _MatrixDesc(
                 start + int(self.ev(md.group('idx'))),
-                int(md.group('layout'), 16))
+                int(md.group('layout'), 16),
+                self.widths.get(md.group('buf')) or 0)
             return
         if _WGMMA_FENCE.match(stmt) or _PROXY_FENCE.match(stmt) or \
                 _OPERAND_FENCE.match(stmt):
@@ -3969,10 +3980,11 @@ def _table_reach(src, at: int, count: int, stmt: str) -> None:
 
 
 def _number(text: str):
-    """A literal of such a table: an integer, or a float with its suffix."""
+    """A literal of such a table: an integer -- unsigned, a word of two BF16
+    terms say, with its suffix -- or a float with its suffix."""
     text = text.strip()
     try:
-        return int(text)
+        return int(text.rstrip('uU'))
     except ValueError:
         return float(text.rstrip('fF'))
 

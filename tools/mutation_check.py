@@ -5249,10 +5249,10 @@ GROUPS = {
          sub(Path('src/tensorforge/generators/element_group.py'), '            elements = min(elements,\n                           TCGEN05_ROWS // (step.cols[1] - step.cols[0]))\n',
              '            elements = min(elements, elements)\n', 1)),
         ('the core matrices along K a row apart',
-         sub(Path('src/tensorforge/generators/element_group.py'), '        return (n // 8) * self.depth * 8 + (k // 4) * 32 + (n % 8) * 4 + k % 4\n',
-             '        return (n // 8) * self.depth * 8 + (k // 4) * 4 + (n % 8) * 4 + k % 4\n', 1)),
+         sub(Path('src/tensorforge/generators/element_group.py'), '        return ((n // 8) * self.depth * 8 + (k // e) * 8 * e + (n % 8) * e\n',
+             '        return ((n // 8) * self.depth * 8 + (k // e) * e + (n % 8) * e\n', 1)),
         ('the stride byte offset one core matrix',
-         sub(Path('src/tensorforge/generators/element_group.py'), '        return self.depth * 32\n',
+         sub(Path('src/tensorforge/generators/element_group.py'), '        return self.depth * 8 * self.size\n',
              '        return 128\n', 1)),
         ('B in fragments for an asynchronous engine',
          sub(Path('src/tensorforge/generators/element_group.py'), "                      'canonical' if asynchronous else 'fragments',\n",
@@ -5381,7 +5381,7 @@ GROUPS = {
          sub(Path('src/tensorforge/backend/instructions/compute/multi_element.py'), "        col = _index(b, 'add', k, d0 + k0, 'c')\n",
              "        col = _index(b, 'add', k, d0, 'c')\n", 1)),
         ("a chunk's core matrices the depth apart",
-         sub(Path('src/tensorforge/backend/instructions/compute/multi_element.py'), '                              sbo=self.rows * 32, form=form)\n',
+         sub(Path('src/tensorforge/backend/instructions/compute/multi_element.py'), '                              sbo=self.rows * 8 * size, form=form)\n',
              '                              sbo=self.stage.stride, form=form)\n', 1)),
         ('every chunk in the first slot',
          sub(Path('src/tensorforge/backend/instructions/compute/multi_element.py'), '            at = (len(pieces) % RING_SLOTS) * slot\n',
@@ -6726,11 +6726,12 @@ GROUPS = {
          sub(ME_SECTION, '        self.tmem = trip.tmem\n',
              '        self.tmem = b.tmem_alloc(256, arena=GeneralLexicon.TOTAL_SHR_MEM)\n', 1)),
         ("a block's lower halves over its upper ones",
-         sub(ME_SECTION, '                b.tmem_st(tmem, at + 2 * STAR_ROWS * p + STAR_ROWS,\n',
-             '                b.tmem_st(tmem, at + 2 * STAR_ROWS * p,\n', 1)),
+         sub(ME_SECTION, '            b.tmem_st(tmem, self.column(at, p, 1),\n',
+             '            b.tmem_st(tmem, self.column(at, p, 0),\n', 1)),
         ("every block's products reading the first slot's A",
-         sub(ME_SECTION, '                              a_column=at + 2 * STAR_ROWS * p\n',
-             '                              a_column=columns[0] + 2 * STAR_ROWS * p\n', 1)),
+         sub(ME_SECTION, '                              a_column=self.column(at, p, ia) + shift,\n',
+             '                              a_column=self.column(self.columns[0], p, ia)\n'
+             '                              + shift,\n', 1)),
         ("wgmma's slot of A written while its products are in flight",
          sub(ME_SECTION, '            flight = _wgmma_retire(b, flight, hold - 1, accs)\n'
                          '            if ring is not None:\n'
@@ -6852,8 +6853,9 @@ GROUPS = {
     # (`element_group.tf32_refusal`, `prefer_mma_sync`, `async_terms`).
     'opprec': ('tests/test_precision_first.py', [
         ('the check passing every plan',
-         sub(ME_GROUP, '    full = set(nvidia.TF32_TERMS)\n    for step in section.steps:\n',
-             '    return None\n    full = set(nvidia.TF32_TERMS)\n    for step in section.steps:\n', 1)),
+         sub(ME_GROUP, "            full = set(BF16X6_PLAN.products if stage.form != '3xtf32'\n",
+             "            return None\n"
+             "            full = set(BF16X6_PLAN.products if stage.form != '3xtf32'\n", 1)),
         ("a whole B's two terms taken for 3xTF32's three",
          sub(ME_GROUP, '    return nvidia.TF32_PLAN if stage.split else TF32_HALVES_BY_WHOLE\n',
              '    return nvidia.TF32_PLAN\n', 1)),
@@ -7095,6 +7097,108 @@ GROUPS = {
              '  const float s1 = second - __uint_as_float(hi << 16);\n', 1)),
         ('the last term with the middle one left in',
          sub(CUDA_H, '  lo = packBF16x2(r1 - __uint_as_float(mid << 16),\n', '  lo = packBF16x2(r1,\n', 1)),
+    ]),
+    # The high-order tile in 6xBF16 (`Options.matrix_split`, step 7): the
+    # split's constants and option, the plan -- its stages, products, tensor
+    # memory, rings and chunks of I -- the prepared table of words, A's split
+    # and stores on both engines, the descriptors over words, the oracle's
+    # reading of them and of the table, the kernel's notes.
+    'bftile': ('tests/test_hiorder_tile.py tests/test_tcgen05.py '
+               'tests/test_accuracy.py -k 6xbf16 -n 8', [
+        ("6xBF16's block of K 3xTF32's eight rows",
+         sub(ME_GROUP, "SPLIT_ROWS = {'3xtf32': 8, 'bf16x6': 16}\n",
+             "SPLIT_ROWS = {'3xtf32': 8, 'bf16x6': 8}\n", 1)),
+        ('a BF16 term four bytes',
+         sub(ME_GROUP, '        return SPLIT_BYTES[self.form] if self.split else 4\n',
+             '        return 4\n', 1)),
+        ('the split 6xBF16 by default',
+         sub(OPTIONS, "declare('matrix_split',\n        default='3xtf32',\n",
+             "declare('matrix_split',\n        default='bf16x6',\n", 1)),
+        ("auto taken for a split of its own",
+         sub(ME_GROUP, "    return '3xtf32' if asked == 'auto' else asked\n",
+             '    return asked\n', 1)),
+        ("6xBF16's B multiplied by 3xTF32's plan",
+         sub(ME_GROUP, "    if stage.split and stage.form != '3xtf32':\n        return BF16X6_PLAN\n",
+             '', 1)),
+        ('one slot of D before two of A in 6xBF16',
+         sub(ME_GROUP, "        tries = ((2, STAR_SLOTS['tcgen05']), (2, 2),\n"
+                       "                 (1, STAR_SLOTS['tcgen05']), (1, 2))\n",
+             "        tries = ((2, STAR_SLOTS['tcgen05']), (1, STAR_SLOTS['tcgen05']),\n"
+             "                 (1, 2))\n", 1)),
+        ("tensor memory's slots of A 3xTF32's two parts",
+         sub(ME_SECTION, '        slot = parts * PART_UNITS * len(step.products)\n',
+             '        slot = 2 * PART_UNITS * len(step.products)\n', 1)),
+        ("B's ring in 6xBF16 on tcgen05 down to two slots",
+         sub(ME_GROUP, "    last = 0 if split != '3xtf32' and engine == 'tcgen05' else 1\n",
+             '    last = 1\n', 1)),
+        ("I's chunks of eight rows in 6xBF16",
+         sub(ME_GROUP, '    chunk = _round(input_chunk(probe, context), SPLIT_ROWS[split])\n',
+             '    chunk = input_chunk(probe, context)\n', 1)),
+        ("B's chunks of eight rows in 6xBF16",
+         sub(ME_GROUP, '        block = SPLIT_ROWS[stages[0].form]\n',
+             '        block = STAR_ROWS\n', 1)),
+        ("a chunk counted in BF16 terms, not words",
+         sub(ME_GROUP, '                  else stages[piece[0]].width) * stages[piece[0]].size // 4\n',
+             '                  else stages[piece[0]].width)\n', 1)),
+        ("wgmma's slots of A counted as 3xTF32's",
+         sub(ME_GROUP, '        parts = _step_stages(section, step)[0].parts\n'
+                       '        total += (groups',
+             '        parts = 2\n'
+             '        total += (groups', 1)),
+        ("B's table laid out as TF32's",
+         sub(ME_GROUP, '                         forms.canonical_k_major(rows, hi - lo, stage.size))\n',
+             '                         forms.canonical_k_major(rows, hi - lo))\n', 1)),
+        ("B's terms paired the higher K in the low half",
+         sub(ME_GROUP, '            laid = (laid[0::2].astype(np.uint32)\n'
+                       '                    | (laid[1::2].astype(np.uint32) << 16))\n',
+             '            laid = (laid[1::2].astype(np.uint32)\n'
+             '                    | (laid[0::2].astype(np.uint32) << 16))\n', 1)),
+        ("6xBF16's table of floats",
+         sub(ME_GROUP, "    if _step_stages(section, step)[0].form != '3xtf32':\n        return Datatype.U32\n",
+             '', 1)),
+        ("A's pairs the higher K first",
+         sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
+             '            for first, second in zip(variables[0::2], variables[1::2])]\n',
+             '            for first, second in zip(variables[1::2], variables[0::2])]\n', 1)),
+        ("the fold's blocks 3xTF32's eight rows",
+         sub(ME_SECTION, "        _, _, self.k = matrix_shape('tcgen05', 100, self.form)\n",
+             "        _, _, self.k = matrix_shape('tcgen05', 100)\n", 1)),
+        ("every BF16 term of A into the first part's columns",
+         sub(ME_SECTION, '            b.tmem_st(tmem, self.column(at, p, part),\n',
+             '            b.tmem_st(tmem, self.column(at, p, 0),\n', 1)),
+        ("a product's A in tensor memory two parts behind the one before",
+         sub(ME_SECTION, '        offset = self.parts * self.part_columns * p + self.part_columns * part\n',
+             '        offset = 2 * self.part_columns * p + self.part_columns * part\n', 1)),
+        ("the group loop's products' A two parts apart",
+         sub(ME_SECTION, '            a_offset = stage.parts * PART_UNITS * p + PART_UNITS * ia\n'
+                         '            b.tcgen05(n, tmem, bs[ib], tmem, issue=issue,\n',
+             '            a_offset = 2 * PART_UNITS * p + PART_UNITS * ia\n'
+             '            b.tcgen05(n, tmem, bs[ib], tmem, issue=issue,\n', 1)),
+        ("a piece's parts a float a cell apart",
+         sub(ME_SECTION, '        half = self.rows * self.width * size // 4\n',
+             '        half = self.rows * self.width\n', 1)),
+        ("wgmma's thread's second quad of K its first",
+         sub(ME_SECTION, "                    'k'), live, chunk) for r0 in (0, 4)]\n",
+             "                    'k'), live, chunk) for r0 in (0, 0)]\n", 1)),
+        ("wgmma's products' parts of A two apart",
+         sub(ME_SECTION, "                                       at + (parts * p + part) * half, 'as'),\n",
+             "                                       at + (2 * p + part) * half, 'as'),\n", 1)),
+        ("the group loop's thread's first quad of K its second",
+         sub(ME_SECTION, '                     for r0 in (0, 4)]\n',
+             '                     for r0 in (4, 4)]\n', 1)),
+        ("BF16's descriptors over words refused",
+         sub(BUILD, '        words = desc.elem is Datatype.BF16 and elem.size() == 4\n',
+             '        words = False\n', 1)),
+        ('the oracle reading words as BF16 elements',
+         sub(ORACLE, "        unit = 4 if element == 'bf16' and first.unit == 4 else size\n",
+             '        unit = size\n', 1)),
+        ("a table's unsigned words not read",
+         sub(ORACLE, "        return int(text.rstrip('uU'))\n", '        return int(text)\n', 1)),
+        ('the kernel silent on the split',
+         sub(ME_GROUP, '    return notes + split_notes(section, context)\n', '    return notes\n', 1)),
+        ('the split not named for what asked for the class',
+         sub(GEN, "'tensor_cores', 'matrix_tf32_operands', 'matrix_split')\n",
+             "'tensor_cores', 'matrix_tf32_operands')\n", 1)),
     ]),
     # The stacked emulated table (`stacked.EMULATED_TILES`): the 32-wide
     # tiles' own M order of D, gfx950's two quads a lane, their `__bf16`
@@ -7727,14 +7831,14 @@ GROUPS = {
         ("the table's span read from the stage's first row",
          sub(ME_GROUP, '            for n in range(lo, hi):\n', '            for n in range(0, hi - lo):\n', 1)),
         ("a chunk counted at its stages' widths",
-         sub(ME_GROUP, '    return sum(piece[2] * ((piece[4] - piece[3]) if len(piece) > 3\n',
-             '    return sum(piece[2] * ((piece[4] - piece[3]) if False\n', 1)),
+         sub(ME_GROUP, '               * ((piece[4] - piece[3]) if len(piece) > 3\n',
+             '               * ((piece[4] - piece[3]) if False\n', 1)),
         ("a piece's lower halves past the stage's width, not its span's",
-         sub(ME_SECTION, '        half = self.rows * self.width\n',
-             '        half = self.rows * self.stage.width\n', 1)),
+         sub(ME_SECTION, '        half = self.rows * self.width * size // 4\n',
+             '        half = self.rows * self.stage.width * size // 4\n', 1)),
         ("a chunk's pieces the stage's width apart in its slot",
-         sub(ME_SECTION, '            offset += 2 * rows * (hi - lo)\n',
-             '            offset += 2 * rows * stage.width\n', 1)),
+         sub(ME_SECTION, '            offset += stage.parts * rows * (hi - lo) * stage.size // 4\n',
+             '            offset += stage.parts * rows * stage.width * stage.size // 4\n', 1)),
         ("a wgmma span's products into D's registers of its columns, not from the first",
          sub(ME_SECTION, '                span = accs[:piece.width // 2]\n',
              '                span = accs[piece.lo // 2:(piece.lo + piece.width) // 2]\n', 1)),
@@ -7768,8 +7872,8 @@ GROUPS = {
          sub(ME_SECTION, "        at = b.op('mul', INDEX, b.op('rem', INDEX, j, slots, hint='gs'),\n",
              "        at = b.op('mul', INDEX, b.op('rem', INDEX, j, 1, hint='gs'),\n", 1)),
         ("every block mixing the first rows of K",
-         sub(ME_SECTION, "                'mul', INDEX, block, STAR_ROWS, hint='k'), hint='k'), live,\n",
-             "                'mul', INDEX, block, 0, hint='k'), hint='k'), live,\n", 1)),
+         sub(ME_SECTION, "                    'mul', INDEX, block, rows_k, hint='k'), hint='k'), live,\n",
+             "                    'mul', INDEX, block, 0, hint='k'), hint='k'), live,\n", 1)),
         ("every block dispatched at the first block's width",
          sub(ME_SECTION, "            f'{table}[{{0}}]', j, type_=INDEX, pure=True, movable=True,\n",
              "            f'{table}[{{0}}]', 0, type_=INDEX, pure=True, movable=True,\n", 1)),
@@ -7781,9 +7885,9 @@ GROUPS = {
              "            f'{table}[{{0}}]', j, type_=INDEX, pure=True, movable=True,\n"
              "            hint='gw')\n", 1)),
         ("a product's lower halves of B read where its upper ones are",
-         sub(ME_SECTION, "                'mul', INDEX, part, 2 * p + k, hint='gb'), hint='gb'),\n"
+         sub(ME_SECTION, "                'mul', INDEX, part, parts * p + k, hint='gb'), hint='gb'),\n"
                          "                                desc=bdesc, hint='b')\n",
-             "                'mul', INDEX, part, 2 * p, hint='gb'), hint='gb'),\n"
+             "                'mul', INDEX, part, parts * p, hint='gb'), hint='gb'),\n"
              "                                desc=bdesc, hint='b')\n", 1)),
         ("the loop's wait leaving every block in flight",
          sub(ME_SECTION, "        b.matrix_wait('wgmma', hold - 1, reads=[\n",
@@ -7819,21 +7923,17 @@ GROUPS = {
          sub(ME_SECTION, '                      enable_input_d=fresh if first else 1,\n',
              '                      enable_input_d=0 if first else 1,\n', 1)),
         ("tcgen05's lower halves of A read where the upper ones are",
-         sub(ME_SECTION, '                      a_column=(at + 2 * STAR_ROWS * p + STAR_ROWS * ia\n'
-                         '                                if isinstance(at, int) else b.op(\n'
-                         "                                    'add', INDEX, at,\n"
-                         '                                    2 * STAR_ROWS * p + STAR_ROWS * ia,\n',
-             '                      a_column=(at + 2 * STAR_ROWS * p\n'
-             '                                if isinstance(at, int) else b.op(\n'
-             "                                    'add', INDEX, at,\n"
-             '                                    2 * STAR_ROWS * p,\n', 1)),
+         sub(ME_SECTION, '            a_offset = stage.parts * PART_UNITS * p + PART_UNITS * ia\n'
+                         '            b.tcgen05(n, tmem, bs[ib], tmem, issue=issue,\n',
+             '            a_offset = stage.parts * PART_UNITS * p\n'
+             '            b.tcgen05(n, tmem, bs[ib], tmem, issue=issue,\n', 1)),
         ("tcgen05's lower halves of B read where the upper ones are",
-         sub(ME_SECTION, "            'mul', INDEX, part, 2 * p + k, hint='gb'), hint='gb'),\n"
+         sub(ME_SECTION, "            'mul', INDEX, part, stage.parts * p + k, hint='gb'), hint='gb'),\n"
                          "                            desc=desc, hint='b')\n",
-             "            'mul', INDEX, part, 2 * p, hint='gb'), hint='gb'),\n"
+             "            'mul', INDEX, part, stage.parts * p, hint='gb'), hint='gb'),\n"
              "                            desc=desc, hint='b')\n", 1)),
         ("the star role's loop mixing the first rows of K",
-         sub(ME_SECTION, "        k0 = b.op('mul', INDEX, j, STAR_ROWS, hint='k')\n",
+         sub(ME_SECTION, "        k0 = b.op('mul', INDEX, j, self.rows_k, hint='k')\n",
              "        k0 = b.op('mul', INDEX, j, 0, hint='k')\n", 1)),
         ("a slot of A's ring used once a trip in the loop's parity",
          sub(ME_SECTION, "            'mul', INDEX, trips, uses, hint='ta'), b.op(\n",
@@ -8051,12 +8151,10 @@ GROUPS = {
          sub(ME_SECTION, "                        cut = piece.descriptors(b, k0 + kt, 'tcgen05', c0)\n",
              "                        cut = piece.descriptors(b, k0 + kt, 'tcgen05', 0)\n", 1)),
         ("A's two slots where four do not fit beside D",
-         sub(ME_GROUP, "    for dslots, aslots in ((2, STAR_SLOTS['tcgen05']),\n"
-                       "                           (1, STAR_SLOTS['tcgen05']), (1, 2)):\n",
-             "    for dslots, aslots in ((2, STAR_SLOTS['tcgen05']),\n"
-             "                           (1, STAR_SLOTS['tcgen05'])):\n", 1)),
+         sub(ME_GROUP, "    tries = ((2, STAR_SLOTS['tcgen05']), (1, STAR_SLOTS['tcgen05']), (1, 2))\n",
+             "    tries = ((2, STAR_SLOTS['tcgen05']), (1, STAR_SLOTS['tcgen05']))\n", 1)),
         ("B's ring's slots the options' alone",
-         sub(ME_GROUP, '    return tuple(range(asked, 1, -1)) or (asked,)\n', '    return (asked,)\n', 1)),
+         sub(ME_GROUP, '    return tuple(range(asked, last, -1)) or (asked,)\n', '    return (asked,)\n', 1)),
     ]),
     'hichunks': ('tests/test_hiorder_tile.py -n 6', [
         ('I whole where it has more rows than a chunk',
@@ -8084,7 +8182,7 @@ GROUPS = {
          sub(ME_GROUP, '                        i + 1 == len(hs) or hs[i + 1] != h))\n',
              '                        True))\n', 1)),
         ("a block's chunk counted in blocks",
-         sub(ME_GROUP, '    per = section.tile.chunk // STAR_ROWS\n    chunks = tile_chunks(section, step)\n    out: List[Tuple[int, int, bool, bool]] = []\n',
+         sub(ME_GROUP, '    per = section.tile.chunk // rows\n    chunks = tile_chunks(section, step)\n    out: List[Tuple[int, int, bool, bool]] = []\n',
              '    per = 1\n    chunks = tile_chunks(section, step)\n    out: List[Tuple[int, int, bool, bool]] = []\n', 1)),
         ('no input streamed in chunks',
          sub(ME_GROUP, '    if section.tile is None or not section.tile.chunk:\n        return None\n    return star_operand(section)\n',
@@ -8230,8 +8328,8 @@ GROUPS = {
          sub(ME_GROUP, '        if chunk and chunks_asked(context) == 0:\n',
              '        if chunk and chunks_asked(context) >= 0:\n', 1)),
         ("wgmma's chunks without their ring's slots",
-         sub(ME_GROUP, '                                  (chunk, cslots))\n',
-             '                                  (chunk, 0))\n', 1)),
+         sub(ME_GROUP, '                                  (chunk, cslots), split)\n',
+             '                                  (chunk, 0), split)\n', 1)),
     ]),
     # The high-order tile's mma warp on tcgen05 issuing by the lane
     # elect.sync picks, the trip in one branch of its own (`Options.
@@ -8987,7 +9085,7 @@ GROUPS = {
          sub(ME_GROUP, '    if (chunk and chunks_asked(context) == 0 and chosen[0] is not None\n',
              '    if (chunk and chosen[0] is not None\n', 1)),
         ("tcgen05's whole taken whatever its last chunk takes",
-         sub(ME_GROUP, '            and last[1] - last[0] < STAR_ROWS):\n',
+         sub(ME_GROUP, '            and last[1] - last[0] < SPLIT_ROWS[split]):\n',
              '            and True):\n', 1)),
         ("tcgen05's first chunk weighed for its last",
          sub(ME_GROUP, '    last = input_chunks(star_operand(probe), chunk)[-1] if chunk else None\n',
@@ -9289,10 +9387,10 @@ GROUPS = {
         ("the threshold a share wider",
          sub(ME_GROUP, "STAR_SUMS_PAST = 0.1\n", "STAR_SUMS_PAST = 0.12\n", 1)),
         ("the rows past counted to the block's start",
-         sub(ME_GROUP, "    return rows, -rows % STAR_ROWS\n", "    return rows, rows % STAR_ROWS\n", 1)),
+         sub(ME_GROUP, "    return rows, -rows % block\n", "    return rows, rows % block\n", 1)),
         ("named outside the tile",
-         sub(ME_GROUP, "    if section.tile is None:\n        return 'inline'\n    rows, past = star_rows(step)\n",
-             "    rows, past = star_rows(step)\n", 1)),
+         sub(ME_GROUP, "    if section.tile is None:\n        return 'inline'\n    rows, past = star_rows(step, block_rows(section))\n",
+             "    rows, past = star_rows(step, block_rows(section))\n", 1)),
         ("the kernel silent on the sums",
          sub(ME_GROUP, "                         f'{_star_sums_note(section, step, context)}')\n",
              "                         f'')\n", 1)),
@@ -9739,8 +9837,8 @@ GROUPS = {
          sub(ME_GROUP, "            if whole[0] is not None and whole[0].elements >= most:\n",
              "            if whole[0] is not None:\n", 1)),
         ("auto's chunks without their ring's slots",
-         sub(ME_GROUP, "                                        width, per, (chunk, cslots))\n",
-             "                                        width, per, (chunk, 0))\n", 1)),
+         sub(ME_GROUP, "                                        width, per, (chunk, cslots), split)\n",
+             "                                        width, per, (chunk, 0), split)\n", 1)),
         ("the elements a trip counted for one warpgroup",
          sub(ME_GROUP, "            most = max(1, per) * int(getattr(context.get_user_options(),\n",
              "            most = max(1, per) or int(getattr(context.get_user_options(),\n", 1)),

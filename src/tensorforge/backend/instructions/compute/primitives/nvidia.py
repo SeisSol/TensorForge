@@ -61,6 +61,28 @@ def tfconvert(writer: Writer, variables):
                                    hints=('u', 'l')))
     return out
 
+
+#: A 32-bit word of two BF16 terms (`bf16x3`): what a column of tensor
+#: memory and four bytes of a core matrix's row hold of a 6xBF16 operand,
+#: the lower step of K in the low half.
+BF16_WORD = ScalarType(Datatype.U32)
+
+
+def bf16x3(writer: Writer, variables):
+    """Split each pair of `variables` -- an even count, consecutive steps
+    of K -- into the three BF16 terms 6xBF16 multiplies, each to nearest
+    even and the remainder carried in F32: `(hi, mid, lo)` a pair, each a
+    32-bit word of the pair's terms, the first value's in the low half
+    (`tensorforge::splitFloatBF16x3`, `forms.BF16_PACKED`).  Pure, as
+    `tfconvert`'s split is: CSE hash-conses it."""
+    if len(variables) % 2:
+        raise InternalError(f'{len(variables)} values to split two to a '
+                            f'word')
+    return [writer.split_op('tensorforge::splitFloatBF16x3',
+                            (BF16_WORD, BF16_WORD, BF16_WORD), first, second,
+                            hints=('bh', 'bm', 'bl'))
+            for first, second in zip(variables[0::2], variables[1::2])]
+
 class MMAMode:
     DIRECT = 0
     TF32 = 1

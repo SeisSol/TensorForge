@@ -471,6 +471,7 @@ def test_the_paths_state_their_products_as_plans():
     class _Stage:
         def __init__(self, split):
             self.split = split
+            self.form = '3xtf32'
     assert element_group.async_plan(_Stage(True)) is nvidia.TF32_PLAN
     assert element_group.async_plan(_Stage(False)) is \
         element_group.TF32_HALVES_BY_WHOLE

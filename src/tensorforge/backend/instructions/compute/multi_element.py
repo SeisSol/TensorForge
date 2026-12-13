@@ -428,21 +428,26 @@ def _tcgen05_columns(section, step):
     Apart is this decision, not columns that differ: a step of one product
     has its own columns either way, and with B streamed its pieces are the
     ring's chunks, each its own round."""
-    from tensorforge.generators.element_group import (STAR_ROWS, STAR_SLOTS,
+    from tensorforge.generators.element_group import (PART_UNITS, STAR_SLOTS,
                                                       folded, matrix_shape)
     _, n_, _ = matrix_shape('tcgen05', 100)
     n = -(-(step.rows[1] - step.rows[0]) // n_) * n_
     if folded(section, step):
         # D, then the folded star's ring of A (`_tcgen05_star`): a slot a
-        # block of K of every product, both halves.  The high-order tile's
-        # D in its slots (`TileRows.dslots`), A's ring behind them.
-        slot = 2 * STAR_ROWS * len(step.products)
+        # block of K of every product, every part -- both halves, or the
+        # three BF16 terms -- `PART_UNITS` columns each.  The high-order
+        # tile's D in its slots (`TileRows.dslots`), A's ring behind them.
+        parts = section.stage(step.products[0].first.tensor,
+                              (step.products[0].rows,
+                               step.products[0].depth)).parts
+        slot = parts * PART_UNITS * len(step.products)
         slots = STAR_SLOTS['tcgen05']
         if section.tile is not None:
             n *= section.tile.dslots
             slots = section.tile.aslots
         return (n + slots * slot,
-                tuple(n + 2 * STAR_ROWS * p for p in range(len(step.products))),
+                tuple(n + parts * PART_UNITS * p
+                      for p in range(len(step.products))),
                 False)
     depths = [section.stage(p.first.tensor, (p.rows, p.depth)).depth
               for p in step.products]
@@ -767,7 +772,7 @@ class MultiElementOperators(AbstractInstruction):
             nvidia
         from tensorforge.generators.element_group import (
             ASYNC_LOWERINGS, WARPGROUP_WARPS, chunk_volume, prepared_table,
-            ring_chunks, ring_hold, tile_chunks)
+            ring_chunks, ring_hold, table_type, tile_chunks)
         section = self._group.section
         sm = nvidia.sm_of(self._context)
         for n, step in enumerate(section.steps):
@@ -778,11 +783,13 @@ class MultiElementOperators(AbstractInstruction):
             if not stages[0].prepared:
                 continue
             name, numbers, offsets = prepared_table(section, step, sm)
-            self._module_tables[name] = (Datatype.F32, numbers, 128)
+            # Floats, or 32-bit words of two BF16 terms (`table_type`).
+            dtype = table_type(section, step)
+            self._module_tables[name] = (dtype, numbers, 128)
             if not stages[0].streamed:
                 from tensorforge.backend.pir.core import BufferType
                 table = builder.extern_value(
-                    name, BufferType(Datatype.F32, (len(numbers),),
+                    name, BufferType(dtype, (len(numbers),),
                                      MemSpace.GLOBAL, readonly=True),
                     uniform=Uniformity.GRID, hint='bk')
                 for p, stage in enumerate(stages):
@@ -2077,18 +2084,23 @@ class _Piece:
 
     def descriptors(self, b, kt, form, column: int = 0):
         """The descriptors of the step of K at `kt` of the piece: the upper
-        halves', and the lower halves' where the stage is split -- from its
-        `column` of N on, a multiple of eight, each eight a core matrix's
-        SBO on.  `at` is a number, or a value where the piece's slot of a
-        ring is one (`_OperatorRing`)."""
+        halves', and the lower halves' where the stage is split -- or each
+        of its three BF16 terms' (`Stage.form`) -- from its `column` of N
+        on, a multiple of eight, each eight a core matrix's SBO on.  `at` is
+        a number, or a value where the piece's slot of a ring is one
+        (`_OperatorRing`).  In four-byte words: BF16's terms two to a word,
+        the descriptors of BF16 over them."""
         from tensorforge.backend.pir.engines import MatrixDescType
-        desc = MatrixDescType(Datatype.TF32, lbo=self.stage.leading,
-                              sbo=self.rows * 32, form=form)
-        half = self.rows * self.width
+        size = self.stage.size
+        elem = Datatype.TF32 if size == 4 else Datatype.BF16
+        desc = MatrixDescType(elem, lbo=self.stage.leading,
+                              sbo=self.rows * 8 * size, form=form)
+        half = self.rows * self.width * size // 4
         return [b.matrix_desc(self.buffer, _index(
-                    b, 'add', self.at, h * half + kt * 8 + column * self.rows,
-                    'b'), desc=desc, hint='b')
-                for h in range(1 + self.stage.split)]
+                    b, 'add', self.at, h * half + kt * 2 * size
+                    + column * self.rows * size // 4, 'b'), desc=desc,
+                    hint='b')
+                for h in range(self.stage.parts)]
 
 
 def _pieces(trip, step):
@@ -2358,10 +2370,13 @@ class _OperatorRing:
 
     def table_value(self, trip):
         """The table as a buffer of global memory: what the bulk copies
-        read, by its name in the generated file."""
+        read, by its name in the generated file -- floats, or words of two
+        BF16 terms (`element_group.table_type`)."""
         from tensorforge.backend.pir.core import BufferType
+        dtype = (Datatype.F32 if self.stages[0].form == '3xtf32'
+                 else Datatype.U32)
         return trip.builder.extern_value(
-            self.table, BufferType(Datatype.F32, (self.length,),
+            self.table, BufferType(dtype, (self.length,),
                                    MemSpace.GLOBAL, readonly=True),
             uniform=Uniformity.GRID, hint='bk')
 
@@ -2434,7 +2449,8 @@ class _OperatorRing:
                                  self.storage,
                                  _index(b, 'add', at, offset, 'b'), lo,
                                  hi - lo))
-            offset += 2 * rows * (hi - lo)
+            # Every part of it, in four-byte words.
+            offset += stage.parts * rows * (hi - lo) * stage.size // 4
         return pieces
 
     def release(self, trip, i, base, issue=None, offset=None) -> None:
@@ -2919,14 +2935,13 @@ class _Fold:
     ring's roles where it hands A from one to another."""
 
     def __init__(self, trip, step, M, **named):
-        from tensorforge.generators.element_group import (STAR_ROWS,
+        from tensorforge.generators.element_group import (PART_UNITS,
                                                           STAR_SLOTS,
                                                           matrix_shape,
                                                           ring_chunks)
         b, section = trip.builder, trip.section
         self.step, self.builder = step, b
         self.tmem = trip.tmem
-        _, _, self.k = matrix_shape('tcgen05', 100)
         self.width = step.cols[1] - step.cols[0]
         count = len(step.products)
         self.slots = STAR_SLOTS['tcgen05']
@@ -2935,15 +2950,25 @@ class _Fold:
             self.slots = section.tile.aslots
         stages = [section.stage(p.first.tensor, (p.rows, p.depth))
                   for p in step.products]
+        #: The split (`element_group.Stage.form`): its parts, the rows of K
+        #: a block -- the engine's K -- and the bytes of a part's element.
+        self.form = stages[0].form
+        self.parts = stages[0].parts
+        self.size = stages[0].size
+        _, _, self.k = matrix_shape('tcgen05', 100, self.form)
+        self.rows_k = self.k
         depth = max(st.depth for st in stages)
-        self.blocks = -(-depth // STAR_ROWS)
+        self.blocks = -(-depth // self.rows_k)
         self.ring = trip.rings.get(id(step))
         if self.ring is not None and \
                 len(ring_chunks(section, step)) != self.blocks:
             raise InternalError(f'{step.dest.alias}: B\'s ring is not cut '
                                 f'into the folded star\'s blocks of K')
         _, self.columns, _ = _tcgen05_columns(section, step)
-        self.slot_columns = 2 * STAR_ROWS * count
+        #: A product's part of a block: `PART_UNITS` columns, 32 bytes of K
+        #: a row whatever the split.
+        self.part_columns = PART_UNITS
+        self.slot_columns = self.parts * PART_UNITS * count
         if named:
             # Between roles, each slot one band's (`_fold_bands`): a slot's
             # rounds filled by one band in turn.  Rounds of one slot from
@@ -2970,6 +2995,43 @@ class _Fold:
             self.areas = self.ring.ring
         else:
             self.areas = _fold_ring(trip, step, self.slots, named)
+
+    @property
+    def element(self):
+        """What the products multiply (`IRBuilder.tcgen05`'s `element`):
+        TF32 halves, or BF16 terms."""
+        return Datatype.TF32 if self.parts == 2 else Datatype.BF16
+
+    def column(self, at, p: int, part: int):
+        """The first column of tensor memory of part `part` of product
+        `p`'s A in the slot whose first column is `at` -- a number, or a
+        value: `PART_UNITS` columns a part, the parts of a product in turn,
+        the products in turn."""
+        offset = self.parts * self.part_columns * p + self.part_columns * part
+        if isinstance(at, int):
+            return at + offset
+        return self.builder.op('add', INDEX, at, offset, hint='tc')
+
+    def store(self, at, p: int, xs) -> None:
+        """A thread's row of product `p`'s A over a block, `xs` its rows of
+        K, into the slot whose first column is `at`: both TF32 halves
+        (`nvidia.tfconvert`), the upper then the lower -- or the three BF16
+        terms of each pair of rows (`nvidia.bf16x3`), two to a column, the
+        lower K in the low half -- a tcgen05.st of eight columns a part."""
+        from tensorforge.backend.instructions.compute.primitives import \
+            nvidia
+        b, tmem = self.builder, self.tmem
+        if self.parts == 2:
+            split = nvidia.tfconvert(b, xs)
+            b.tmem_st(tmem, self.column(at, p, 0),
+                      [_as_float(b, u) for u, _ in split])
+            b.tmem_st(tmem, self.column(at, p, 1),
+                      [_as_float(b, lo) for _, lo in split])
+            return
+        words = nvidia.bf16x3(b, xs)
+        for part in range(self.parts):
+            b.tmem_st(tmem, self.column(at, p, part),
+                      [_as_float(b, w[part]) for w in words])
 
     def rows(self, trip, M):
         """What a thread of the bands holds for its row of A: its band,
@@ -3051,7 +3113,6 @@ class _Fold:
         it: every band takes each chunk's slot as it lands, its blocks of
         the chunk, and gives the slot back behind them -- a band with none
         in the chunk too, so that each round's arrivals are every band's."""
-        from tensorforge.generators.element_group import STAR_ROWS
         b = self.builder
         bands, band, live, element, inband, numbers = rows
         chunks = trip.chunks
@@ -3061,7 +3122,7 @@ class _Fold:
                             uniform=Uniformity.MULT) as loop:
                     self._fill_one(trip, rows, trips, every, loop.induction)
                 return
-            per = chunks.rows // STAR_ROWS
+            per = chunks.rows // self.rows_k
             cbase = chunks.base(trip)
             with b.for_(0, -(-self.blocks // per), unroll=1, hint='h',
                         uniform=Uniformity.MULT) as outer:
@@ -3086,57 +3147,42 @@ class _Fold:
     def _fill_one(self, trip, rows, trips, every, j, chunk=None) -> None:
         """`fill_loop`'s body: block `j`'s A, a value -- the slot back from
         the products of its last round, the band's rows of every product
-        into it, both TF32 halves, behind the engine's fence its arrival."""
-        from tensorforge.backend.instructions.compute.primitives import \
-            nvidia
+        into it, every part (`store`), behind the engine's fence its
+        arrival."""
         from tensorforge.backend.pir.engines import FenceKind
-        from tensorforge.generators.element_group import STAR_ROWS
-        b, step, tmem = self.builder, self.step, self.tmem
+        b, step = self.builder, self.step
         bands, band, live, element, inband, numbers = rows
         slot, parity, at = self.round_of(trips, j)
         # The slot back from the products of its last round.
         b.ring_acquire(self.areas, slot, parity=parity)
-        k0 = b.op('mul', INDEX, j, STAR_ROWS, hint='k')
+        k0 = b.op('mul', INDEX, j, self.rows_k, hint='k')
         halves = [_star_quad(trip, step, numbers, element, b.op(
             'add', INDEX, k0, r0, hint='k'), live, chunk)
-                  for r0 in range(0, STAR_ROWS, 4)]
+                  for r0 in range(0, self.rows_k, 4)]
         for p in range(len(step.products)):
             xs = [x for quad in halves for x in quad[p]]
-            split = nvidia.tfconvert(b, xs)
-            b.tmem_st(tmem, b.op('add', INDEX, at, 2 * STAR_ROWS * p,
-                                 hint='tc'),
-                      [_as_float(b, u) for u, _ in split])
-            b.tmem_st(tmem, b.op('add', INDEX, at,
-                                 2 * STAR_ROWS * p + STAR_ROWS, hint='tc'),
-                      [_as_float(b, lo) for _, lo in split])
+            self.store(at, p, xs)
         b.fence(FenceKind.THREAD_SYNC, engine='tcgen05', side='before')
         b.ring_publish(self.areas, slot, every)
 
     def fill(self, trip, rows, j, slot, parity, at, every,
              chunk=None) -> None:
         """Block `j`'s A, by its band: the slot back from the products of
-        its last round, the band's rows of every product into it, both
-        TF32 halves, behind the engine's fence its arrival -- every thread
-        of the band (`every`).  I from the chunk `chunk` names where it
-        streams in chunks (`_star_source`)."""
-        from tensorforge.backend.instructions.compute.primitives import \
-            nvidia
+        its last round, the band's rows of every product into it, every
+        part (`store`), behind the engine's fence its arrival -- every
+        thread of the band (`every`).  I from the chunk `chunk` names where
+        it streams in chunks (`_star_source`)."""
         from tensorforge.backend.pir.engines import FenceKind
-        from tensorforge.generators.element_group import STAR_ROWS
-        b, step, tmem = self.builder, self.step, self.tmem
+        b, step = self.builder, self.step
         bands, band, live, element, inband, numbers = rows
         mine = b.op('and', BOOL, inband, b.op('eq', BOOL, band, j % bands,
                                               hint='mine'), hint='mine')
         with b.if_(mine):
             b.ring_acquire(self.areas, slot, parity)
-            values = _star_block(trip, step, numbers, element, j * STAR_ROWS,
-                                 STAR_ROWS, live, chunk)
+            values = _star_block(trip, step, numbers, element,
+                                 j * self.rows_k, self.rows_k, live, chunk)
             for p, xs in enumerate(values):
-                split = nvidia.tfconvert(b, xs)
-                b.tmem_st(tmem, at + 2 * STAR_ROWS * p,
-                          [_as_float(b, u) for u, _ in split])
-                b.tmem_st(tmem, at + 2 * STAR_ROWS * p + STAR_ROWS,
-                          [_as_float(b, lo) for _, lo in split])
+                self.store(at, p, xs)
             b.fence(FenceKind.THREAD_SYNC, engine='tcgen05', side='before')
             b.ring_publish(self.areas, slot, every)
 
@@ -3147,9 +3193,10 @@ class _Fold:
         products, D written fresh by the first of them (`start`); their
         commit onto A's slot -- and onto B's, where `release`: the three
         roles commit B's slots as the ring's hold says (`_tcgen05_roles`).
-        Whether the next block's first product starts D still."""
+        Whether the next block's first product starts D still.  A's term
+        `ia` of product `p` at `column(at, p, ia)` -- its K a column a TF32
+        half, two BF16 terms a column -- B's its descriptor `ib`."""
         from tensorforge.backend.pir.engines import FenceKind
-        from tensorforge.generators.element_group import STAR_ROWS
         b, step, tmem, ring = self.builder, self.step, self.tmem, self.ring
         form = _wait_form(trip)
         with b.if_(issue):
@@ -3161,10 +3208,12 @@ class _Fold:
         for piece, k0 in _star_pieces(trip, step, ring, j, base, issue,
                                       wait=not self.shared, form=form):
             p = step.products.index(piece.product)
-            rows = min(STAR_ROWS, piece.stage.depth - j * STAR_ROWS)
+            rows = min(self.rows_k, piece.stage.depth - j * self.rows_k)
             plan = _plan(piece.stage)
             for kt in range(0, rows, self.k):
                 bs = piece.descriptors(b, k0 + kt, 'tcgen05')
+                # A's columns of the step of K at `kt` within the block.
+                shift = kt * self.size // 4
                 wide = (n if piece.width == piece.stage.width
                         and not piece.lo else piece.width)
                 if wide > TCGEN05_N_MAX:
@@ -3182,12 +3231,13 @@ class _Fold:
                             b.tcgen05(min(TCGEN05_N_MAX, wide - c0), tmem,
                                       cut[ib], tmem, issue=issue,
                                       enable_input_d=0 if fresh else 1,
-                                      a_column=(at + 2 * STAR_ROWS * p
-                                                + STAR_ROWS * ia + kt),
+                                      a_column=(self.column(at, p, ia)
+                                                + shift),
                                       d_column=column if d_base is None
                                       else b.op('add', INDEX, d_base, column,
                                                 hint='dc'),
-                                      term=(ia, ib), plan=plan)
+                                      term=(ia, ib), plan=plan,
+                                      element=self.element)
                             fresh = False
                     start = False
                     continue
@@ -3199,11 +3249,12 @@ class _Fold:
                               and not piece.lo else piece.width, tmem,
                               bs[ib], tmem, issue=issue,
                               enable_input_d=0 if start else 1,
-                              a_column=at + 2 * STAR_ROWS * p
-                              + STAR_ROWS * ia + kt, d_column=piece.lo
+                              a_column=self.column(at, p, ia) + shift,
+                              d_column=piece.lo
                               if d_base is None else b.op(
                                   'add', INDEX, d_base, piece.lo, hint='dc'),
-                              term=(ia, ib), plan=plan)
+                              term=(ia, ib), plan=plan,
+                              element=self.element)
                     start = False
         b.ring_release(self.areas, slot, issue, engine='tcgen05')
         if ring is not None and release:
@@ -3511,10 +3562,17 @@ def _wgmma_tile(trip, step, t, area, done) -> None:
     before and giving their chunks back -- the next block's A computed
     while this block's products run, into the other slot.  `done` gives
     the trip's input slot back, behind the last block of A.  Then D, every
-    cell added through its row's element's pointer (`_d_writer`)."""
+    cell added through its row's element's pointer (`_d_writer`).
+
+    Split in 6xBF16 (`TileRows.split`): a block of 16 rows of K, each of
+    the two threads of a row eight of them -- two star quads -- split into
+    three BF16 terms a pair (`nvidia.bf16x3`), each term's four words one
+    16-byte store into its part's slot; the products m64nNk16 over the
+    parts' descriptors, BF16 over the words.  A part of a block is 32 bytes
+    of K a row either way, so every offset in four-byte words is 3xTF32's."""
     from tensorforge.backend.instructions.compute.primitives import nvidia
     from tensorforge.backend.pir.engines import FenceKind, MatrixDescType
-    from tensorforge.generators.element_group import (STAR_ROWS, STAR_SLOTS,
+    from tensorforge.generators.element_group import (PART_UNITS, STAR_SLOTS,
                                                       WARPGROUP_WARPS,
                                                       matrix_shape)
     b, section = trip.builder, trip.section
@@ -3533,9 +3591,14 @@ def _wgmma_tile(trip, step, t, area, done) -> None:
         # D's columns are B's stages' rows of N, laid last first.
         raise InternalError(f'{step.dest.alias}: a stage of B narrower or '
                             f'wider than D\'s {n} columns')
-    blocks = -(-max(st.depth for st in stages) // STAR_ROWS)
-    half = 64 * STAR_ROWS
-    slot_size = 2 * count * half
+    # The split: its parts, the bytes of a part's element, the engine's K
+    # -- a block's rows of K.
+    parts, size = stages[0].parts, stages[0].size
+    _, _, rows_k = matrix_shape('wgmma', 90, stages[0].form)
+    element_ = Datatype.TF32 if size == 4 else Datatype.BF16
+    blocks = -(-max(st.depth for st in stages) // rows_k)
+    half = 64 * PART_UNITS
+    slot_size = parts * count * half
     ring = trip.rings[id(step)]
     lane = trip.lane
     w = b.op('rem', INDEX, b.thread_id('y'), WARPGROUP_WARPS, hint='w')
@@ -3557,13 +3620,13 @@ def _wgmma_tile(trip, step, t, area, done) -> None:
         done()
         done = _nothing
     # The thread's sixteen bytes of a core matrix's row: row `r` of the
-    # tile, the block's rows of K `4 h` on.
+    # tile, the block's rows of K `4 h` on -- 6xBF16's `8 h` on.
     mine = b.op('add', INDEX, b.op('add', INDEX, b.op(
-        'mul', INDEX, b.op('div', INDEX, r, 8, hint='c'), STAR_ROWS * 8,
+        'mul', INDEX, b.op('div', INDEX, r, 8, hint='c'), PART_UNITS * 8,
         hint='c'), b.op('mul', INDEX, h, 32, hint='c'), hint='c'), b.op(
         'mul', INDEX, b.op('rem', INDEX, r, 8, hint='c'), 4, hint='c'),
         hint='c')
-    desc = MatrixDescType(Datatype.TF32, lbo=128, sbo=STAR_ROWS * 32,
+    desc = MatrixDescType(element_, lbo=128, sbo=rows_k * 8 * size,
                           form='wgmma')
     vector = ScalarType(section.dtype, 4)
     layouts = (nvidia.wgmma_a_fragment_bits(), None,
@@ -3612,17 +3675,34 @@ def _wgmma_tile(trip, step, t, area, done) -> None:
                 if take:
                     chunks.take(trip, cslot, cparity)
                 chunk = (cat, chunks.row(b, hh))
-            values = _star_quad(trip, step, numbers, element, _index(
-                b, 'add', b.op('mul', INDEX, h, 4, hint='k'), k0, 'k'),
-                live, chunk)
-            for p, xs in enumerate(values):
-                split = nvidia.tfconvert(b, xs)
-                for part, picked in ((0, [_as_float(b, u) for u, _ in split]),
-                                     (1, [_as_float(b, lo)
-                                          for _, lo in split])):
-                    b.store(area, b.pack(vector, *picked, hint='y'), _index(
-                        b, 'add', mine, at + (2 * p + part) * half, 'as'),
-                        align=16)
+            if parts == 2:
+                values = _star_quad(trip, step, numbers, element, _index(
+                    b, 'add', b.op('mul', INDEX, h, 4, hint='k'), k0, 'k'),
+                    live, chunk)
+                for p, xs in enumerate(values):
+                    split = nvidia.tfconvert(b, xs)
+                    for part, picked in ((0, [_as_float(b, u)
+                                              for u, _ in split]),
+                                         (1, [_as_float(b, lo)
+                                              for _, lo in split])):
+                        b.store(area, b.pack(vector, *picked, hint='y'),
+                                _index(b, 'add', mine,
+                                       at + (2 * p + part) * half, 'as'),
+                                align=16)
+            else:
+                # The thread's eight rows of K `8 h` on: two quads, their
+                # pairs' three terms a word each.
+                quads = [_star_quad(trip, step, numbers, element, _index(
+                    b, 'add', b.op('mul', INDEX, h, 8, hint='k'), k0 + r0,
+                    'k'), live, chunk) for r0 in (0, 4)]
+                for p in range(len(step.products)):
+                    words = nvidia.bf16x3(b, quads[0][p] + quads[1][p])
+                    for part in range(parts):
+                        picked = [_as_float(b, w[part]) for w in words]
+                        b.store(area, b.pack(vector, *picked, hint='y'),
+                                _index(b, 'add', mine,
+                                       at + (parts * p + part) * half, 'as'),
+                                align=16)
             b.fence(FenceKind.PROXY)
             # The warpgroup's: its role's.
             b.barrier(Participants.ROLE)
@@ -3635,14 +3715,15 @@ def _wgmma_tile(trip, step, t, area, done) -> None:
             reads = []
             for piece, k1 in _star_pieces(trip, step, ring, j, base, None):
                 p = step.products.index(piece.product)
-                rows = min(STAR_ROWS, piece.stage.depth - k0)
-                for kt in range(0, rows, 8):
+                rows = min(rows_k, piece.stage.depth - k0)
+                for kt in range(0, rows, rows_k):
                     bs = piece.descriptors(b, k1 + kt, 'wgmma')
-                    upper = b.matrix_desc(area, at + (2 * p) * half + kt * 8,
-                                          desc=desc, hint='a')
-                    lower = b.matrix_desc(area,
-                                          at + (2 * p + 1) * half + kt * 8,
-                                          desc=desc, hint='a')
+                    # A's parts: the upper halves and the lower, or the
+                    # three BF16 terms.
+                    a_parts = [b.matrix_desc(area, at + (parts * p + q) * half
+                                             + kt * 2 * size, desc=desc,
+                                             hint='a')
+                               for q in range(parts)]
                     b.fence(FenceKind.REGISTERS, engine='wgmma',
                             registers=accs)
                     plan = _plan(piece.stage)
@@ -3654,11 +3735,12 @@ def _wgmma_tile(trip, step, t, area, done) -> None:
                     shapes = (layouts[0], None,
                               nvidia.wgmma_d_fragment_bits(piece.width))
                     for ia, ib in plan.products:
-                        b.wgmma(piece.width, [(upper, lower)[ia]], bs[ib],
+                        b.wgmma(piece.width, [a_parts[ia]], bs[ib],
                                 span, scale_d=0 if start else 1,
-                                layouts=shapes, term=(ia, ib), plan=plan)
+                                layouts=shapes, term=(ia, ib), plan=plan,
+                                element=element_)
                         start = False
-                    reads += bs + [upper, lower]
+                    reads += bs + a_parts
             b.commit_group('wgmma')
             flight.append(([], reads))
             if len(flight) >= hold:
@@ -3810,18 +3892,26 @@ def _wgmma_groups(trip, step, ring, base, area, done, accs, rows,
     back, behind the wait that retires every product.  With passes over N
     (`TileRows.passes`), the loop is a pass's: its `taken` chunks from
     `first` on, each block's rows of K read off a table, its blocks with
-    no piece in the pass none of the loop's."""
+    no piece in the pass none of the loop's.  Split in 6xBF16 as
+    `_wgmma_tile` writes it: a block of 16 rows of K, each thread's eight
+    of them two star quads into three parts' stores."""
     from tensorforge.backend.instructions.compute.primitives import nvidia
     from tensorforge.backend.pir.engines import FenceKind, MatrixDescType
-    from tensorforge.generators.element_group import STAR_ROWS, STAR_SLOTS
+    from tensorforge.generators.element_group import (PART_UNITS, STAR_SLOTS,
+                                                      matrix_shape)
     b, section = trip.builder, trip.section
     numbers, element, live, h, mine = rows
     count = len(step.products)
     slots = STAR_SLOTS['wgmma']
-    half = 64 * STAR_ROWS
-    slot_size = 2 * count * half
     stages = ring.stages
-    desc = MatrixDescType(Datatype.TF32, lbo=128, sbo=STAR_ROWS * 32,
+    # The split: its parts, the bytes of a part's element, the engine's K
+    # -- a block's rows of K -- and what the products multiply.
+    parts, size = stages[0].parts, stages[0].size
+    _, _, rows_k = matrix_shape('wgmma', 90, stages[0].form)
+    element_ = Datatype.TF32 if size == 4 else Datatype.BF16
+    half = 64 * PART_UNITS
+    slot_size = parts * count * half
+    desc = MatrixDescType(element_, lbo=128, sbo=rows_k * 8 * size,
                           form='wgmma')
     vector = ScalarType(section.dtype, 4)
     chunks = ring.chunks
@@ -3829,16 +3919,16 @@ def _wgmma_groups(trip, step, ring, base, area, done, accs, rows,
     for chunk in chunks:
         spans = {piece[3:] for piece in chunk}
         if len(spans) != 1 or len(chunk) != count or any(
-                piece[2] != STAR_ROWS for piece in chunk):
+                piece[2] != rows_k for piece in chunk):
             raise InternalError(f'{step.dest.alias}: a block of the group '
                                 f'loop whose pieces are not every product\'s '
-                                f'{STAR_ROWS} rows of one width')
+                                f'{rows_k} rows of one width')
         (lo, hi), = spans
         widths.append(hi - lo)
     table = trip.table('tw', [w // 8 for w in widths])
     hold = ring.hold
     taken = len(chunks) if taken is None else taken
-    blocks = [chunk[0][1] // STAR_ROWS for chunk in chunks]
+    blocks = [chunk[0][1] // rows_k for chunk in chunks]
     stride = blocks != list(range(len(chunks)))
     # The blocks a pass reads, where they are no longer the chunks in turn.
     kts = trip.table('tk', blocks) if stride else None
@@ -3851,7 +3941,7 @@ def _wgmma_groups(trip, step, ring, base, area, done, accs, rows,
         rounds = trip.table('tq', [r[1] for r in reads_of])
         gives = trip.table('tr', [int(r[3]) for r in reads_of])
         cbase = ichunks.base(trip)
-        per = ichunks.rows // STAR_ROWS
+        per = ichunks.rows // rows_k
     with b.for_(first, first + taken, unroll=1, hint='g') as loop:
         j = loop.induction
         at = b.op('mul', INDEX, b.op('rem', INDEX, j, slots, hint='gs'),
@@ -3868,17 +3958,34 @@ def _wgmma_groups(trip, step, ring, base, area, done, accs, rows,
             ichunks.take(trip, cslot, cparity)
             chunk = (cat, ichunks.row(b, b.op('div', INDEX, block, per,
                                               hint='gh')))
-        values = _star_quad(trip, step, numbers, element, b.op(
-            'add', INDEX, b.op('mul', INDEX, h, 4, hint='k'), b.op(
-                'mul', INDEX, block, STAR_ROWS, hint='k'), hint='k'), live,
-            chunk)
-        for p, xs in enumerate(values):
-            split = nvidia.tfconvert(b, xs)
-            for part, picked in ((0, [_as_float(b, u) for u, _ in split]),
-                                 (1, [_as_float(b, lo) for _, lo in split])):
-                b.store(area, b.pack(vector, *picked, hint='y'), b.op(
-                    'add', INDEX, b.op('add', INDEX, mine, at, hint='as'),
-                    (2 * p + part) * half, hint='as'), align=16)
+        if parts == 2:
+            values = _star_quad(trip, step, numbers, element, b.op(
+                'add', INDEX, b.op('mul', INDEX, h, 4, hint='k'), b.op(
+                    'mul', INDEX, block, rows_k, hint='k'), hint='k'), live,
+                chunk)
+            for p, xs in enumerate(values):
+                split = nvidia.tfconvert(b, xs)
+                for part, picked in ((0, [_as_float(b, u) for u, _ in split]),
+                                     (1, [_as_float(b, lo)
+                                          for _, lo in split])):
+                    b.store(area, b.pack(vector, *picked, hint='y'), b.op(
+                        'add', INDEX, b.op('add', INDEX, mine, at, hint='as'),
+                        (2 * p + part) * half, hint='as'), align=16)
+        else:
+            # The thread's eight rows of K `8 h` on: two quads, their
+            # pairs' three terms a word each, a part a 16-byte store.
+            k0 = b.op('add', INDEX, b.op('mul', INDEX, h, 8, hint='k'),
+                      b.op('mul', INDEX, block, rows_k, hint='k'), hint='k')
+            quads = [_star_quad(trip, step, numbers, element,
+                                _index(b, 'add', k0, r0, 'k'), live, chunk)
+                     for r0 in (0, 4)]
+            for p in range(count):
+                words = nvidia.bf16x3(b, quads[0][p] + quads[1][p])
+                for part in range(parts):
+                    picked = [_as_float(b, w[part]) for w in words]
+                    b.store(area, b.pack(vector, *picked, hint='y'), b.op(
+                        'add', INDEX, b.op('add', INDEX, mine, at, hint='as'),
+                        (parts * p + part) * half, hint='as'), align=16)
         b.fence(FenceKind.PROXY)
         # The warpgroup's: its role's.
         b.barrier(Participants.ROLE)
@@ -3895,23 +4002,25 @@ def _wgmma_groups(trip, step, ring, base, area, done, accs, rows,
             hint='gw'), 0, 32, hint='gw')
         slot, parity, start = ring.round(trip, j, base)
         b.ring_take(ring.ring, slot, parity, writes=[ring.storage])
-        # A product's pieces in the chunk: both halves of its rows of K by
-        # the block's width, the lower ones that far behind the upper.
-        part = b.op('mul', INDEX, eighths, 8 * STAR_ROWS, hint='gp')
+        # A product's pieces in the chunk: every part of its rows of K by
+        # the block's width -- both halves, or the three BF16 terms, a part
+        # 32 bytes of K a row (`PART_UNITS` words) -- each that far behind
+        # the one before.
+        part = b.op('mul', INDEX, eighths, 8 * PART_UNITS, hint='gp')
         operands = []
         for p, stage in enumerate(stages):
-            bdesc = MatrixDescType(Datatype.TF32, lbo=stage.leading,
-                                   sbo=STAR_ROWS * 32, form='wgmma')
+            bdesc = MatrixDescType(element_, lbo=stage.leading,
+                                   sbo=rows_k * 8 * size, form='wgmma')
             bs = [b.matrix_desc(ring.storage, b.op('add', INDEX, start, b.op(
-                'mul', INDEX, part, 2 * p + k, hint='gb'), hint='gb'),
+                'mul', INDEX, part, parts * p + k, hint='gb'), hint='gb'),
                                 desc=bdesc, hint='b')
-                  for k in range(1 + stage.split)]
-            upper = b.matrix_desc(area, b.op('add', INDEX, at, 2 * p * half,
-                                             hint='ga'), desc=desc, hint='a')
-            lower = b.matrix_desc(area, b.op('add', INDEX, at,
-                                             (2 * p + 1) * half, hint='ga'),
-                                  desc=desc, hint='a')
-            operands.append(((upper, lower), bs, _plan(stage)))
+                  for k in range(stage.parts)]
+            a_parts = tuple(
+                b.matrix_desc(area, b.op('add', INDEX, at,
+                                         (parts * p + q) * half, hint='ga'),
+                              desc=desc, hint='a')
+                for q in range(parts))
+            operands.append((a_parts, bs, _plan(stage)))
         b.fence(FenceKind.REGISTERS, engine='wgmma', registers=accs)
         for width in sorted(set(widths)):
             with b.if_(b.op('eq', BOOL, eighths, width // 8, hint='gk')):
@@ -3921,7 +4030,7 @@ def _wgmma_groups(trip, step, ring, base, area, done, accs, rows,
                     for ia, ib in plan.products:
                         b.wgmma(width, [a[ia]], bs[ib], accs[:width // 2],
                                 scale_d=1, layouts=shapes, term=(ia, ib),
-                                plan=plan)
+                                plan=plan, element=element_)
         b.commit_group('wgmma')
         b.matrix_wait('wgmma', hold - 1, reads=[
             x for a, bs, _ in operands for x in list(a) + bs])
@@ -3937,7 +4046,7 @@ def _wgmma_groups(trip, step, ring, base, area, done, accs, rows,
     # The descriptors' buffers, for the wait that retires every product.
     reads = [b.matrix_desc(area, 0, desc=desc, hint='a')] + [
         b.matrix_desc(ring.storage, 0, desc=MatrixDescType(
-            Datatype.TF32, lbo=stages[0].leading, sbo=STAR_ROWS * 32,
+            element_, lbo=stages[0].leading, sbo=rows_k * 8 * size,
             form='wgmma'), hint='b')]
     b.matrix_wait('wgmma', 0, registers=list(accs), reads=reads)
 
@@ -4231,17 +4340,17 @@ def _tcgen05_groups(trip, step, fold, ring, base, trips, issue,
     to.  D written fresh by the first product of the trip's first block,
     whose span is whole.  The last `hold - 1` chunks are the caller's to
     give back."""
-    from tensorforge.generators.element_group import STAR_ROWS, tile_depth
+    from tensorforge.generators.element_group import tile_depth
     b = trip.builder
     chunks = ring.chunks
     spans = []
     for chunk in chunks:
         found = {piece[3:] for piece in chunk}
         if len(found) != 1 or len(chunk) != len(step.products) or any(
-                piece[2] != STAR_ROWS for piece in chunk):
+                piece[2] != fold.rows_k for piece in chunk):
             raise InternalError(f'{step.dest.alias}: a block of the group '
                                 f'loop whose pieces are not every product\'s '
-                                f'{STAR_ROWS} rows of one span')
+                                f'{fold.rows_k} rows of one span')
         (span,) = found
         spans.append(span)
     widths = sorted({hi - lo for lo, hi in spans})
@@ -4274,7 +4383,7 @@ def _tcgen05_group(trip, step, fold, ring, base, trips, issue, d_base, los,
     `j0 + offset` where the loop is written out a slot at a time -- its
     slots of A's ring and of B's then numbers."""
     from tensorforge.backend.pir.engines import FenceKind, MatrixDescType
-    from tensorforge.generators.element_group import STAR_ROWS
+    from tensorforge.generators.element_group import PART_UNITS
     b = trip.builder
     tmem = trip.tmem
     hold = ring.hold
@@ -4303,18 +4412,21 @@ def _tcgen05_group(trip, step, fold, ring, base, trips, issue, d_base, los,
         lo = b.op('add', INDEX, lo, d_base, hint='gl')
     n = b.rawexpr(f'{ns}[{{0}}]', j, type_=INDEX, pure=True,
                   movable=True, hint='gn')
-    # A product's piece in the chunk: both halves of its rows of K by
-    # the block's width, the lower ones that far behind the upper.
-    part = b.op('mul', INDEX, n, STAR_ROWS, hint='gp')
+    # A product's piece in the chunk: every part of its rows of K by the
+    # block's width -- both halves, or the three BF16 terms, a part 32
+    # bytes of K a row (`PART_UNITS` words) -- each that far behind the
+    # one before.
+    part = b.op('mul', INDEX, n, PART_UNITS, hint='gp')
     fresh = b.op('ne', BOOL, j, 0, hint='gf')
     first = True
     for p, stage in enumerate(ring.stages):
-        desc = MatrixDescType(Datatype.TF32, lbo=stage.leading,
-                              sbo=STAR_ROWS * 32, form='tcgen05')
+        desc = MatrixDescType(fold.element, lbo=stage.leading,
+                              sbo=fold.rows_k * 8 * stage.size,
+                              form='tcgen05')
         bs = [b.matrix_desc(ring.storage, b.op('add', INDEX, start, b.op(
-            'mul', INDEX, part, 2 * p + k, hint='gb'), hint='gb'),
+            'mul', INDEX, part, stage.parts * p + k, hint='gb'), hint='gb'),
                             desc=desc, hint='b')
-              for k in range(1 + stage.split)]
+              for k in range(stage.parts)]
         plan = _plan(stage)
         if widths[-1] > TCGEN05_N_MAX:
             # D wider than an instruction's N (o12, `element_group.
@@ -4337,15 +4449,16 @@ def _tcgen05_group(trip, step, fold, ring, base, trips, issue, d_base, los,
             first = False
             continue
         for ia, ib in plan.products:
+            # A's part `ia` of product `p` (`_Fold.column`); not `offset`,
+            # the block's own, which gives B's slot back below.
+            a_offset = stage.parts * PART_UNITS * p + PART_UNITS * ia
             b.tcgen05(n, tmem, bs[ib], tmem, issue=issue,
                       enable_input_d=fresh if first else 1,
-                      a_column=(at + 2 * STAR_ROWS * p + STAR_ROWS * ia
+                      a_column=(at + a_offset
                                 if isinstance(at, int) else b.op(
-                                    'add', INDEX, at,
-                                    2 * STAR_ROWS * p + STAR_ROWS * ia,
-                                    hint='gc')),
+                                    'add', INDEX, at, a_offset, hint='gc')),
                       d_column=lo, term=(ia, ib), plan=plan,
-                      widths=widths)
+                      widths=widths, element=fold.element)
             first = False
     b.ring_release(fold.areas, slot, issue, engine='tcgen05')
     if fold.shared:
@@ -4369,26 +4482,30 @@ def _tcgen05_cut(b, tmem, ring, start, part, p, stage, plan, at, lo, issue,
     """Product `p`'s terms of a block of tcgen05's group loop over its N
     `n` columns from `column` on (`_tcgen05_groups`, where D is wider than
     an instruction's N): B's descriptors that many core matrices of N on --
-    eight columns an SBO, `STAR_ROWS * 8` elements -- D's columns from the
+    eight columns an SBO, `PART_UNITS * 8` words -- D's columns from the
     block's first plus `column`, the first term `enable`, every term of the
     cut before the next cut's, a run of the plan each."""
     from tensorforge.backend.pir.engines import MatrixDescType
-    from tensorforge.generators.element_group import STAR_ROWS
-    desc = MatrixDescType(Datatype.TF32, lbo=stage.leading,
-                          sbo=STAR_ROWS * 32, form='tcgen05')
+    from tensorforge.generators.element_group import PART_UNITS, SPLIT_ROWS
+    element = Datatype.TF32 if stage.size == 4 else Datatype.BF16
+    desc = MatrixDescType(element, lbo=stage.leading,
+                          sbo=SPLIT_ROWS[stage.form] * 8 * stage.size,
+                          form='tcgen05')
     bs = [b.matrix_desc(ring.storage, b.op('add', INDEX, b.op(
-        'add', INDEX, start, b.op('mul', INDEX, part, 2 * p + k, hint='gb'),
-        hint='gb'), column * STAR_ROWS, hint='gb'), desc=desc, hint='b')
-          for k in range(1 + stage.split)]
+        'add', INDEX, start, b.op('mul', INDEX, part, stage.parts * p + k,
+                                  hint='gb'),
+        hint='gb'), column * PART_UNITS, hint='gb'), desc=desc, hint='b')
+          for k in range(stage.parts)]
     d = b.op('add', INDEX, lo, column, hint='gl') if column else lo
     for ia, ib in plan.products:
+        # A's part `ia` of product `p` (`_Fold.column`).
+        offset = stage.parts * PART_UNITS * p + PART_UNITS * ia
         b.tcgen05(n, tmem, bs[ib], tmem, issue=issue, enable_input_d=enable,
-                  a_column=(at + 2 * STAR_ROWS * p + STAR_ROWS * ia
+                  a_column=(at + offset
                             if isinstance(at, int) else b.op(
-                                'add', INDEX, at,
-                                2 * STAR_ROWS * p + STAR_ROWS * ia,
-                                hint='gc')),
-                  d_column=d, term=(ia, ib), plan=plan, widths=widths)
+                                'add', INDEX, at, offset, hint='gc')),
+                  d_column=d, term=(ia, ib), plan=plan, widths=widths,
+                  element=element)
         enable = 1
 
 
@@ -6280,7 +6397,7 @@ class MultiElementSection(AbstractInstruction):
         roles."""
         from tensorforge.backend.instructions.batch_loop import (
             BatchLoop, GROUP_KEY, MASK_KEY)
-        from tensorforge.generators.element_group import (STAR_ROWS,
+        from tensorforge.generators.element_group import (PART_UNITS,
                                                           STAR_SLOTS,
                                                           WARPGROUP_WARPS)
         b = trip.builder
@@ -6309,8 +6426,12 @@ class MultiElementSection(AbstractInstruction):
         windows = self._tile_windows(trip, slot)
         # A's slots, a buffer each warpgroup's -- no role's accesses meet
         # another's -- in the canonical layout its products read
-        # (`_wgmma_tile`).
-        slot_size = 2 * len(step.products) * 64 * STAR_ROWS
+        # (`_wgmma_tile`): every part of every product, `PART_UNITS` words
+        # a row of the tile's 64.
+        parts = section.stage(step.products[0].first.tensor,
+                              (step.products[0].rows,
+                               step.products[0].depth)).parts
+        slot_size = parts * len(step.products) * 64 * PART_UNITS
         areas = [b.alloc(section.dtype, (STAR_SLOTS['wgmma'] * slot_size,),
                          MemSpace.SHARED, arena=GeneralLexicon.TOTAL_SHR_MEM,
                          hint=f'astar{t}', place_align=32)
@@ -6377,8 +6498,7 @@ class MultiElementSection(AbstractInstruction):
         from tensorforge.backend.instructions.batch_loop import (
             BatchLoop, GROUP_KEY, MASK_KEY, SCHEDULE_KEY)
         from tensorforge.backend.pir.engines import FenceKind
-        from tensorforge.generators.element_group import (STAR_ROWS,
-                                                          TILE_TCGEN05,
+        from tensorforge.generators.element_group import (TILE_TCGEN05,
                                                           WARPGROUP_WARPS,
                                                           matrix_shape)
         b = trip.builder
@@ -6459,7 +6579,7 @@ class MultiElementSection(AbstractInstruction):
                     # chunk's slot at its first block and gives it back
                     # behind its last.
                     chunks = trip.chunks
-                    per = (chunks.rows // STAR_ROWS if chunks is not None
+                    per = (chunks.rows // fold.rows_k if chunks is not None
                            else 0)
                     cbase = (chunks.base(trip) if chunks is not None
                              else None)

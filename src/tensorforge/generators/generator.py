@@ -5448,12 +5448,16 @@ class Generator:
                  'growing with the contraction'),
       '2xtf32': ('A\'s TF32 halves by B whole in TF32',
                  'B rounded to TF32\'s ten bits of mantissa, about 2^-11 '
-                 'relative a product, past 3xTF32\'s error')}
+                 'relative a product, past 3xTF32\'s error'),
+      'bf16x6': ('6xBF16 into one accumulator',
+                 'they accumulate with RZ, 4.4x to 7.2x FFMA\'s normwise '
+                 'error on SeisSol\'s volume from o6 to o14 by the tz2 '
+                 'model, 0.76x to 0.93x 3xTF32\'s')}
 
   #: The options that ask for a matrix path themselves, which the kernel's
   #: comment names where it is below the class asked for (`_accuracy_notes`).
   ACCURACY_REQUESTS = ('matrix_tile', 'multi_element', 'matrix_engine',
-                       'tensor_cores', 'matrix_tf32_operands')
+                       'tensor_cores', 'matrix_tf32_operands', 'matrix_split')
 
   def _accuracy_notes(self) -> List[str]:
     """What the kernel's comment says of its arithmetic where it is below
