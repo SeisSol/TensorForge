@@ -9752,8 +9752,10 @@ GROUPS = {
          sub(ME_GROUP, "    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),\n               'tile',\n",
              "    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),\n               'slots',\n", 1)),
         ("its fallback the per-element kernel",
-         sub(ME_GROUP, "               'mixed), so it stays per element through the fallback',\n               'slots'),\n",
-             "               'mixed), so it stays per element through the fallback',\n               'element'),\n", 1)),
+         sub(ME_GROUP, "               'mixed), so it stays per element through the fallback',\n"
+             "               'slots', work=14400),\n",
+             "               'mixed), so it stays per element through the fallback',\n"
+             "               'element', work=14400),\n", 1)),
         ("localFluxAll at o6 in F64 in the slot form",
          sub(ME_GROUP, "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'element',\n",
              "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'slots',\n", 1)),
@@ -9766,6 +9768,43 @@ GROUPS = {
         ("localFluxAll at o4 per element",
          sub(ME_GROUP, "    FormChoice((False, 4, 4, 20, False), (Datatype.F32,), TILE_ARCHS, 'slots',\n",
              "    FormChoice((False, 4, 4, 20, False), (Datatype.F32,), TILE_ARCHS, 'element',\n", 1)),
+    ]),
+    # The rows keyed by the operator work they measured (`FormChoice.work`, `WORK_SPAN`, `operator_work`): SeisSol's
+    # DR fluxes past neighboringFlux's rows 23 and 25 (the nodal study, N1).
+    'formwork': ('tests/test_form_work.py -n 4', [
+        ("no key: a row for every size",
+         sub(ME_GROUP, "            if entry.work is not None:\n", "            if False:\n", 1)),
+        ("the span's ends outside it",
+         sub(ME_GROUP, "                if not (entry.work / WORK_SPAN <= work\n"
+             "                        <= entry.work * WORK_SPAN):\n",
+             "                if not (entry.work / WORK_SPAN < work\n"
+             "                        < entry.work * WORK_SPAN):\n", 1)),
+        ("a section past a keyed row takes no later row",
+         sub(ME_GROUP, "                    continue\n            return entry\n",
+             "                    return None\n            return entry\n", 1)),
+        ("a span of 3: row 25 takes nodalFlux at o8",
+         sub(ME_GROUP, "WORK_SPAN = 1.5\n", "WORK_SPAN = 3.0\n", 1)),
+        ("a span of 1: the measured work alone",
+         sub(ME_GROUP, "WORK_SPAN = 1.5\n", "WORK_SPAN = 1.0\n", 1)),
+        ("the work over the rows alone",
+         sub(ME_GROUP, "    return sum((p.rows[1] - p.rows[0]) * (p.depth[1] - p.depth[0])\n",
+             "    return sum((p.rows[1] - p.rows[0])\n", 1)),
+        ("the work over the depth alone",
+         sub(ME_GROUP, "    return sum((p.rows[1] - p.rows[0]) * (p.depth[1] - p.depth[0])\n",
+             "    return sum((p.depth[1] - p.depth[0])\n", 1)),
+        ("the mixing products counted too",
+         sub(ME_GROUP, "               for p in section.products if p.kind is Kind.OPERATOR)\n",
+             "               for p in section.products)\n", 1)),
+        ("row 23 unkeyed: the DR fluxes at o6 per element again",
+         sub(ME_GROUP, "               'refuses it, the tile 3.16x and 2.27x', work=3136),\n",
+             "               'refuses it, the tile 3.16x and 2.27x'),\n", 1)),
+        ("row 25 unkeyed: the DR fluxes at o8 on GB200 the tile again",
+         sub(ME_GROUP, "               'slots', work=14400),\n", "               'slots'),\n", 1)),
+        ("row 25 keyed at nodalFlux's work",
+         sub(ME_GROUP, "               'slots', work=14400),\n", "               'slots', work=7320),\n", 1)),
+        ("row 23 keyed at twice its work",
+         sub(ME_GROUP, "               'refuses it, the tile 3.16x and 2.27x', work=3136),\n",
+             "               'refuses it, the tile 3.16x and 2.27x', work=6272),\n", 1)),
     ]),
 }
 

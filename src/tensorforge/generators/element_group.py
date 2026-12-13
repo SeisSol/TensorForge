@@ -5691,7 +5691,10 @@ class FormChoice:
     form's slot form as `auto`'s rule takes it (`auto_takes`); `element`,
     no plan -- the per-element kernel.  `fallback`: the form where `form`
     is the tile and the section does not take it (`tile_refusal`), measured
-    in the same job; None for `auto`'s rule."""
+    in the same job; None for `auto`'s rule.  `work`: the operator work an
+    element of the kernel the row measured (`operator_work`), where the row
+    holds for sections of about that size alone -- within `WORK_SPAN` of it
+    either way; None for every size."""
     #: Chained or not, its mixing products, its operator products, the
     #: rows of its output, and an operand of its mixing stored sparse or
     #: not (`slot_signature`).
@@ -5703,6 +5706,7 @@ class FormChoice:
     form: str
     why: str
     fallback: Optional[str] = None
+    work: Optional[int] = None
 
 
 #: The forms of the table (`FormChoice.form`, `FormChoice.fallback`).
@@ -5711,6 +5715,21 @@ FORMS = ('tile', 'slots', 'element')
 #: The architectures the high-order tile has an engine on, by prefix:
 #: wgmma's sm_90a and tcgen05's sm_100a (`_async_engine`).
 TILE_ARCHS = ('sm_90', 'sm_100')
+
+#: How far a row of `FORM_CHOICES` that states the operator work it measured
+#: (`FormChoice.work`) holds from that, either way: a section of its
+#: signature whose own work (`operator_work`) lies within the factor takes
+#: the row, any other one the rows after it and then `auto`'s rule.  The
+#: signature counts products, not their size: SeisSol's DR fluxes, nodalFlux
+#: and localFluxNodal, have neighboringFlux's signature, their operator 61
+#: and 36 face points or modes deep at o8 where neighboringFlux's is the
+#: basis' 120 -- a tile trip of half and a third of the work row 25 measured
+#: (7320 and 4320 an element against 14400) -- and at o6 they mix the 33 and
+#: 21 rows of a face where neighboringFlux mixes the element's 56 (1848 and
+#: 1176 against 3136).  1.5 keeps row 25 to 9600 and more, above where the
+#: rows put the tile's cut: between the volume at o6 (5670, the slot form)
+#: and localFluxAll at o6 (12544, the tile; `~/tf-probe/nodal/note.txt`).
+WORK_SPAN = 1.5
 
 #: What `auto` takes a kind of section in on NVIDIA (`AUTO_SLOT_TARGETS`),
 #: measured against the per-element kernel (d) and each form against its
@@ -5884,6 +5903,9 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'element'),
     # neighboringFlux premultiplied, a face: one mixing product, one
     # operator product -- too little work a trip for the tile on GH200.
+    # Measured at an operator work of 3136 an element (56 x 56), and held
+    # within WORK_SPAN of it: not SeisSol's DR fluxes at o6, nodalFlux (1848)
+    # and localFluxNodal (1176), which mix a face's rows and no job measured.
     FormChoice((False, 1, 1, 56, False), (Datatype.F32,), None, 'element',
                'neighboringFlux premultiplied at o6, SeisSol\'s own kernel: the '
                'slot form 1.01x d\'s time on GB200 and 1.06x on GH200, the '
@@ -5891,7 +5913,7 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'twins the slot form 1.02x and 1.06x, the tile 1.33x and 1.61x '
                '(Horizon 108215, Vista 1173095).  The viscoelastic '
                'neighborFluxExt at o6, the same signature: the slot form '
-               'refuses it, the tile 3.16x and 2.27x'),
+               'refuses it, the tile 3.16x and 2.27x', work=3136),
     FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_90',),
                'element',
                'neighboringFlux premultiplied at o8 on GH200, SeisSol\'s own '
@@ -5899,6 +5921,10 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                '1189236) -- where the tile ran 0.706 of d\'s on GB200 (Horizon '
                '117336); on the twin the slot form 1.04x, the tile 1.20x '
                '(Vista 1173095)'),
+    # Measured at an operator work of 14400 an element (120 x 120), and held
+    # within WORK_SPAN of it: not SeisSol's DR fluxes at o8, nodalFlux (7320)
+    # and localFluxNodal (4320), a tile trip of half and a third of this
+    # one's, until a job measures them (the nodal study's M1).
     FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),
                'tile',
                'neighboringFlux premultiplied at o8 on GB200, SeisSol\'s own '
@@ -5908,7 +5934,7 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'neighborFluxExt at o8 has the same signature: the tile '
                'declines it and the slot form refuses it (an intermediate '
                'mixed), so it stays per element through the fallback',
-               'slots'),
+               'slots', work=14400),
     FormChoice((False, 1, 1, 220, False), (Datatype.F32,), ('sm_100',),
                'tile',
                'neighboringFlux premultiplied at o10 on GB200: the tile 0.68 '
@@ -6085,10 +6111,24 @@ def slot_signature(section: GroupSection
             kinds.count(Kind.OPERATOR), Cones(section).rows[1], bool(sparse))
 
 
+def operator_work(section: GroupSection) -> int:
+    """The operator work an element of `section`: its operator products'
+    boxes, the rows they write times the depth they contract, summed -- the
+    multiply-adds a column the dense operators take, and the high-order
+    tile's MMA work a trip.  What a row of `FORM_CHOICES` that states the
+    work it measured is keyed by besides the signature (`FormChoice.work`,
+    `WORK_SPAN`): neighboringFlux at o8 120 x 120 = 14400, SeisSol's DR
+    nodalFlux of the same signature 120 x 61 = 7320."""
+    return sum((p.rows[1] - p.rows[0]) * (p.depth[1] - p.depth[0])
+               for p in section.products if p.kind is Kind.OPERATOR)
+
+
 def form_choice(section: GroupSection, context) -> Optional[FormChoice]:
     """The first row of `FORM_CHOICES` that names the form of `section` on
     the context's target -- its signature, its element type, the target's
-    architecture among the row's -- or None.  The table is NVIDIA's
+    architecture among the row's, and, where the row states the operator
+    work it measured, the section's own within `WORK_SPAN` of that
+    (`operator_work`) -- or None.  The table is NVIDIA's
     (`AUTO_SLOT_TARGETS`): elsewhere `auto`'s rule is the vendor's own
     (`AUTO_LANES`)."""
     vendor = getattr(context.target.hw, 'vendor', None)
@@ -6096,10 +6136,16 @@ def form_choice(section: GroupSection, context) -> Optional[FormChoice]:
         return None
     arch = str(getattr(context.target.hw, 'model', ''))
     signature = slot_signature(section)
+    work = None
     for entry in FORM_CHOICES:
         if (entry.signature == signature and section.dtype in entry.dtypes
                 and (entry.archs is None
                      or any(arch.startswith(a) for a in entry.archs))):
+            if entry.work is not None:
+                work = operator_work(section) if work is None else work
+                if not (entry.work / WORK_SPAN <= work
+                        <= entry.work * WORK_SPAN):
+                    continue
             return entry
     return None
 
@@ -6374,4 +6420,5 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'FORM_WORDS', 'merge_refusal', 'plan_form',
            'form_accuracy', 'form_choice',
            'slot_decline',
-           'slot_one_round', 'slot_read', 'slot_signature']
+           'slot_one_round', 'slot_read', 'slot_signature',
+           'WORK_SPAN', 'operator_work']
