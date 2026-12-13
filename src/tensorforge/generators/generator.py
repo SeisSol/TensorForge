@@ -5452,12 +5452,19 @@ class Generator:
       'bf16x6': ('6xBF16 into one accumulator',
                  'they accumulate with RZ, 4.4x to 7.2x FFMA\'s normwise '
                  'error on SeisSol\'s volume from o6 to o14 by the tz2 '
-                 'model, 0.76x to 0.93x 3xTF32\'s')}
+                 'model, 0.76x to 0.93x 3xTF32\'s'),
+      'bf16x6/2': ('6xBF16 into two accumulators',
+                   'they accumulate with RZ: by the tz2 model on SeisSol\'s '
+                   'volume at o6 and o8 0.49x and 0.37x FFMA\'s normwise '
+                   'error with D big drained every block of K, 0.74x and '
+                   '0.53x every two, 0.92x and 0.76x every three, 0.92x and '
+                   '1.32x never (matrix_split_restart)')}
 
   #: The options that ask for a matrix path themselves, which the kernel's
   #: comment names where it is below the class asked for (`_accuracy_notes`).
   ACCURACY_REQUESTS = ('matrix_tile', 'multi_element', 'matrix_engine',
-                       'tensor_cores', 'matrix_tf32_operands', 'matrix_split')
+                       'tensor_cores', 'matrix_tf32_operands', 'matrix_split',
+                       'matrix_split_restart')
 
   def _accuracy_notes(self) -> List[str]:
     """What the kernel's comment says of its arithmetic where it is below

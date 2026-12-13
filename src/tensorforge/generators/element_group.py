@@ -99,6 +99,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import functools
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
@@ -484,6 +485,9 @@ class Stage:
     #: The split, where `split` holds the stage in parts (`SPLITS`): the
     #: high-order tile's for an asynchronous step, 3xTF32 otherwise.
     form: str = '3xtf32'
+    #: The blocks of K the leading accumulator of `bf16x6/2` lives between
+    #: two drains (`TileRows.restart`, `async_plan`); 0 otherwise.
+    restart: int = 0
 
     @property
     def parts(self) -> int:
@@ -1171,16 +1175,21 @@ RING_CHUNK = 32
 #: The splits of an F32 product the high-order tile takes (`Options.
 #: matrix_split`, `TileRows.split`): 3xTF32 -- both operands in two TF32
 #: halves, `nvidia.TF32_PLAN` -- and 6xBF16 -- in three BF16 terms,
-#: `BF16X6_PLAN`.  Every other matrix path splits in 3xTF32.
-SPLITS = ('3xtf32', 'bf16x6')
+#: `BF16X6_PLAN` into one accumulator, `bf16x6_2_plan` into two (`bf16x6/2`,
+#: `BF16X6_2`).  Every other matrix path splits in 3xTF32.
+SPLITS = ('3xtf32', 'bf16x6', 'bf16x6/2')
+
+#: The split of two accumulators, the leading one restarted (`TileRows.
+#: restart`): D big beside D (tcgen05's tensor memory, wgmma's registers).
+BF16X6_2 = 'bf16x6/2'
 
 #: By split (`SPLITS`): the parts an operand is held in, the bytes of a
 #: part's element, and the rows of K one step of the engine's K takes --
 #: a block of the folded star step (`block_rows`).  Either way a block is
 #: 32 bytes of K a row.
-SPLIT_PARTS = {'3xtf32': 2, 'bf16x6': 3}
-SPLIT_BYTES = {'3xtf32': 4, 'bf16x6': 2}
-SPLIT_ROWS = {'3xtf32': 8, 'bf16x6': 16}
+SPLIT_PARTS = {'3xtf32': 2, 'bf16x6': 3, BF16X6_2: 3}
+SPLIT_BYTES = {'3xtf32': 4, 'bf16x6': 2, BF16X6_2: 2}
+SPLIT_ROWS = {'3xtf32': 8, 'bf16x6': 16, BF16X6_2: 16}
 
 #: What a part of a block of K takes a row whatever the split: 32 bytes --
 #: eight TF32 or sixteen BF16, the BF16 terms two to a 32-bit word, the
@@ -1229,11 +1238,12 @@ def _round(value: int, step: int) -> int:
 def _staged(section: GroupSection, sm: int, split: bool = False,
             sparse: bool = True, aligned: bool = False,
             streamed: bool = False, prepared: bool = False,
-            form: str = '3xtf32') -> GroupSection:
+            form: str = '3xtf32', restart: int = 0) -> GroupSection:
     """The section with its operators' stages, for the steps' lowerings:
     an operator as stored where an FMA form reads it, a B a window where a
     matrix step does -- in TF32 halves where `split` asks, an asynchronous
-    step's in the split `form` (`Stage.form`), its tiles of
+    step's in the split `form` (`Stage.form`, `bf16x6/2`'s with its
+    `restart`), its tiles of
     zeros left out where `sparse` lets the operator's pattern say which
     (`kept_tiles`), its N grid from the step's first row or, `aligned`,
     from that rounded down to a tile; an asynchronous step's halves
@@ -1286,7 +1296,8 @@ def _staged(section: GroupSection, sm: int, split: bool = False,
                           p, n0, k, depth, width,
                           sparse and not asynchronous))),
                       'canonical' if asynchronous else 'fragments',
-                      streamed and asynchronous, ready, shape))
+                      streamed and asynchronous, ready, shape,
+                      restart if shape == BF16X6_2 else 0))
     return dataclasses.replace(section, stages=tuple(stages))
 
 
@@ -1627,16 +1638,32 @@ TF32_HALVES_BY_WHOLE = terms.plan('2xtf32', terms.Form(Datatype.TF32, 2),
 BF16X6_PLAN = terms.bf16x6('largest')
 
 
+@functools.lru_cache(maxsize=None)
+def bf16x6_2_plan(restart: int):
+    """6xBF16 into two accumulators on NVIDIA's asynchronous engines
+    (`TileRows.split` `bf16x6/2`): the five products below the leading one
+    into partial 1 -- D -- over all of K, the leading (0,0) issued last into
+    partial 0 -- D big -- drained into a total of its own every `restart`
+    blocks of K (`TileRows.restart`, 0 never); D the total and D big, plus
+    D (`terms.Epilogue.SUM`).  Its class by the restart
+    (`terms.ACCURACY`): better at 1 and 2, FFMA's at 3, 3xTF32's never."""
+    return terms.bf16x6('largest', accumulators=2, restart=restart)
+
+
 def async_plan(stage):
     """The emulated product a step of K of an asynchronous engine (wgmma,
     tcgen05) issues for an F32 product (`terms.TermPlan`): 3xTF32
     (`nvidia.TF32_PLAN`) where B is staged in its halves -- 6xBF16
-    (`BF16X6_PLAN`) where in its BF16 terms (`Stage.form`); A's two halves
+    (`BF16X6_PLAN`) where in its BF16 terms (`Stage.form`), into two
+    accumulators where the split says so (`bf16x6_2_plan`, its restart the
+    stage's); A's two halves
     by B's one where B is staged whole (`TF32_HALVES_BY_WHOLE`) -- B read in
     TF32 alone, which only `Options.matrix_tf32_operands` lets a plan do
     (`tf32_refusal`).  A is always in every part: split where it is read,
-    or written so.  One accumulator, D."""
+    or written so.  One accumulator, D, or D and D big."""
     from tensorforge.backend.instructions.compute.primitives import nvidia
+    if stage.split and stage.form == BF16X6_2:
+        return bf16x6_2_plan(stage.restart)
     if stage.split and stage.form != '3xtf32':
         return BF16X6_PLAN
     return nvidia.TF32_PLAN if stage.split else TF32_HALVES_BY_WHOLE
@@ -1837,12 +1864,14 @@ def lower(section: GroupSection, context, matrix: bool = True,
           prepared: bool = False, star: str = '',
           output: str = 'red', roles: str = '',
           tile: Optional['TileRows'] = None,
-          wide: bool = False, form: str = '3xtf32') -> GroupSection:
+          wide: bool = False, form: str = '3xtf32',
+          restart: int = 0) -> GroupSection:
     """The section with each step's lowering for the context's target --
     the FMA forms only, where `matrix` is off; the lanes form's `lane` for
     every step, where `lanes` is on -- and the stages those lowerings read,
     B in TF32 halves where `split` asks -- an asynchronous step's in the
-    split `form`, the high-order tile's (`TileRows.split`) -- B streamed
+    split `form`, the high-order tile's (`TileRows.split`, and `bf16x6/2`'s
+    `restart`) -- B streamed
     through a ring where `streamed` does, the inputs a trip ahead in a
     second stage where the options take them there (`second_stages`) and
     `double` does not decline it, and A in TF32 halves in as many as
@@ -1885,7 +1914,7 @@ def lower(section: GroupSection, context, matrix: bool = True,
                  if _mixes(s, section) else s for s in steps]
     staged = _staged(dataclasses.replace(section, steps=tuple(steps)), sm,
                      split, sparse, streamed=streamed, prepared=prepared,
-                     form=form)
+                     form=form, restart=restart)
     if star == 'engine':
         staged = fuse(staged, wide)
     if output in ('bulk', 'box'):
@@ -2156,8 +2185,13 @@ class TileRows:
     #: How the products split F32 (`Options.matrix_split`, `tile_split`,
     #: `SPLITS`): `3xtf32`, or `bf16x6` -- A's three BF16 terms a block of
     #: 16 rows of K into tensor memory or shared memory, B's prepared so,
-    #: the six products into D (`BF16X6_PLAN`).
+    #: the six products into D (`BF16X6_PLAN`) -- or `bf16x6/2`, the
+    #: leading (0,0) into D big apart (`bf16x6_2_plan`).
     split: str = '3xtf32'
+    #: `bf16x6/2`'s: the blocks of K D big lives between two drains
+    #: (`Options.matrix_split_restart`, `tile_restart`), 0 for all of K;
+    #: 0 for the other splits.
+    restart: int = 0
 
     @property
     def granule(self) -> int:
@@ -2368,7 +2402,7 @@ def tile_asked(context) -> str:
 
 def split_asked(context) -> str:
     """How the options ask the tile to split F32 (`Options.matrix_split`):
-    `auto`, `3xtf32` or `bf16x6`."""
+    `auto`, `3xtf32`, `bf16x6` or `bf16x6/2`."""
     return getattr(context.get_user_options(), 'matrix_split', '3xtf32')
 
 
@@ -2378,6 +2412,24 @@ def tile_split(context) -> str:
     (FORM_CHOICES)."""
     asked = split_asked(context)
     return '3xtf32' if asked == 'auto' else asked
+
+
+#: `Options.matrix_split_restart`'s `auto`: D big drained every block, the
+#: class the tz2 model puts furthest below FFMA's error (0.49 and 0.37 of
+#: it at o6 and o8; every two blocks 0.74 and 0.53).
+SPLIT_RESTART = 1
+
+
+def tile_restart(context, split: str) -> int:
+    """The blocks of K `bf16x6/2`'s D big lives between two drains
+    (`TileRows.restart`): as the options ask (`Options.
+    matrix_split_restart`), `SPLIT_RESTART` for `auto`; 0 for the other
+    splits, which have no D big."""
+    if split != BF16X6_2:
+        return 0
+    asked = getattr(context.get_user_options(), 'matrix_split_restart',
+                    'auto')
+    return SPLIT_RESTART if asked == 'auto' else int(asked)
 
 
 def spans_asked(context) -> str:
@@ -2413,18 +2465,20 @@ def tile_schedule(engine: str, context) -> str:
 TILE_ACCUMULATORS = 128
 
 
-def tile_passes(engine: str, rows: int, context) -> int:
+def tile_passes(engine: str, rows: int, context, sets: int = 1) -> int:
     """The tile's passes over a step's `rows` rows of N: the options'
     (`Options.matrix_passes`), or the fewest whose D a wgmma consumer
-    thread holds in `TILE_ACCUMULATORS` registers -- each pass at most an
-    instruction's 256 rows; one on tcgen05, whose D is tensor memory's."""
+    thread holds in `TILE_ACCUMULATORS` registers -- `sets` sets of them,
+    `bf16x6/2`'s three: D, D big and D big's total (o6 one pass, o8 two,
+    o10 three, o12 five) -- each pass at most an instruction's 256 rows;
+    one on tcgen05, whose D is tensor memory's."""
     asked = int(getattr(context.get_user_options(), 'matrix_passes', 0) or 0)
     if engine != 'wgmma':
         return 1
     if asked:
         return asked
     n = -(-rows // 8) * 8
-    return max(-(-n // (2 * TILE_ACCUMULATORS)), -(-n // ASYNC_N))
+    return max(-(-sets * n // (2 * TILE_ACCUMULATORS)), -(-n // ASYNC_N))
 
 
 def tile_pass_bounds(section: GroupSection, step: Step) -> Tuple[
@@ -2916,7 +2970,7 @@ def tile_dslots(tile_n: int, products: int, budget: int = TMEM_BUDGET,
 
 
 def tile_tmem(tile_n: int, products: int, budget: int = TMEM_BUDGET,
-              parts: int = 2) -> Optional[Tuple[int, int]]:
+              parts: int = 2, big: bool = False) -> Optional[Tuple[int, int]]:
     """`(D's slots, A's slots)` in tensor memory for a step of N `tile_n`
     (rounded to 16), the most of D's first: two of D where they fit beside
     A's four (`tile_dslots`), else one; A's four, else two -- o12: 368 + 4 x
@@ -2925,9 +2979,17 @@ def tile_tmem(tile_n: int, products: int, budget: int = TMEM_BUDGET,
     of every product's block (`parts`): 3xTF32's 48 columns at the volume,
     6xBF16's 72, whose two slots of 16 rows of K hold the 32 rows of 3xTF32's
     four -- so two of D and two of A before one of D and four (o8: 2 x 128 +
-    2 x 72 = 400)."""
+    2 x 72 = 400).  With D big beside D (`big`, `bf16x6/2`: one slot of
+    `tile_n` columns), two of D and four of A, one and four, or one and
+    two: o4 2 x 32 + 32 + 4 x 72 = 384, o6 2 x 64 + 64 + 4 x 72 = 480, o8
+    128 + 128 + 2 x 72 = 400, o10 none (224 + 224 + 144 = 592)."""
     slot = parts * PART_UNITS * products
     tries = ((2, STAR_SLOTS['tcgen05']), (1, STAR_SLOTS['tcgen05']), (1, 2))
+    if big:
+        for dslots, aslots in tries:
+            if (dslots + 1) * tile_n + aslots * slot <= budget:
+                return dslots, aslots
+        return None
     if parts != SPLIT_PARTS['3xtf32']:
         tries = ((2, STAR_SLOTS['tcgen05']), (2, 2),
                  (1, STAR_SLOTS['tcgen05']), (1, 2))
@@ -3024,7 +3086,9 @@ def tile_lowered(section: GroupSection, context, tile, ring: int = 0,
     lowered = lower(section, context, split=True, engine='auto',
                     streamed=True, prepared=True, star='engine',
                     output=output, tile=tile, ring=ring, wide=True,
-                    form=split if tile is None else tile.split)
+                    form=split if tile is None else tile.split,
+                    restart=(tile_restart(context, split) if tile is None
+                             else tile.restart))
     if operator_slots and lowered.ring_slots:
         lowered = _held(dataclasses.replace(lowered,
                                             ring_slots=operator_slots),
@@ -3111,12 +3175,27 @@ def tile_plan(section: GroupSection, context, budget: int) -> Tuple[
                       f'elements of {width} rows, fewer than {MIN_ELEMENTS}')
     _, n16, _ = matrix_shape('tcgen05', 100)
     tile_n = -(-(step.rows[1] - step.rows[0]) // n16) * n16
-    found = tile_tmem(tile_n, len(step.products), parts=SPLIT_PARTS[split])
+    big = split == BF16X6_2
+    found = tile_tmem(tile_n, len(step.products), parts=SPLIT_PARTS[split],
+                      big=big)
     if found is None:
+        if big:
+            return None, (f'D\'s {tile_n} columns, D big\'s (bf16x6/2) and '
+                          f'A\'s two slots past tensor memory\'s '
+                          f'{TMEM_BUDGET}: passes over N are not built on '
+                          f'tcgen05')
         return None, (f'D\'s {tile_n} columns and A\'s two slots past tensor '
                       f'memory\'s {TMEM_BUDGET}: the passes are not built')
     dslots, aslots = found
     output = tile_output('tcgen05', step.rows[1] - step.rows[0], context)
+    if big and output == 'red':
+        # D big's drains go into the staged D of the bulk epilogue
+        # (`multi_element._tile_drain`): a reduction a cell stages none.
+        if output_asked(context) == 'red':
+            return None, ('bf16x6/2 drains D big into the staged D of the '
+                          'bulk epilogue, which matrix_output=red stages '
+                          'none of')
+        output = 'bulk'
     chosen = _tcgen05_tile_choice(section, context, budget, width, per,
                                   (dslots, aslots), (chunk, cslots), output,
                                   split)
@@ -3152,10 +3231,11 @@ def _tcgen05_tile_choice(section: GroupSection, context, budget: int,
     staged D takes shared memory), the reduction a cell's."""
     chosen = _tcgen05_tile_search(section, context, budget, width, per,
                                   slots, chunks, output, split)
-    if output != 'red' and output_asked(context) == 'auto':
+    if (output != 'red' and output_asked(context) == 'auto'
+            and split != BF16X6_2):
         # `auto`'s bulk reductions where they keep `TILE_OUTPUT_KEEP` of the
         # elements a reduction a cell takes: their staged D takes shared
-        # memory.
+        # memory.  Not for `bf16x6/2`, whose D big drains into it.
         red = _tcgen05_tile_search(section, context, budget, width, per,
                                    slots, chunks, 'red', split)
         if red[0] is not None and (
@@ -3178,7 +3258,8 @@ def _wgmma_tile_search(section: GroupSection, context, budget: int,
     hw = context.target.hw
     consumers = int(getattr(context.get_user_options(),
                             'matrix_consumers', 2))
-    passes = tile_passes('wgmma', step.rows[1] - step.rows[0], context)
+    passes = tile_passes('wgmma', step.rows[1] - step.rows[0], context,
+                         3 if split == BF16X6_2 else 1)
     lowered = tile = None
     for tiles in range(consumers, 0, -1):
         groups = tile_groups('wgmma', context, tiles,
@@ -3199,7 +3280,7 @@ def _wgmma_tile_search(section: GroupSection, context, budget: int,
                             tile_input_issue('wgmma', context, chunk),
                             chunk, context),
                         ahead=tile_input_ahead('static', context),
-                        split=split)
+                        split=split, restart=tile_restart(context, split))
         for operators in operator_slots_tried(context, split, 'wgmma'):
             for slots in PRODUCER_SLOTS + (1,):
                 lowered = tile_lowered(section, context, tile, slots,
@@ -3260,7 +3341,8 @@ def _tcgen05_tile_search(section: GroupSection, context, budget: int,
                             chunk, context),
                         ahead=tile_input_ahead(
                             tile_schedule('tcgen05', context), context),
-                        pool=pool, split=split)
+                        pool=pool, split=split,
+                        restart=tile_restart(context, split))
         # One ring for A and B (`TileRows.handoffs` `one`): B's of A's
         # slots, a block's slot of each alike.
         for operators in ((owned,) if handoffs == 'one'
@@ -3926,8 +4008,20 @@ def split_notes(section: GroupSection, context) -> List[str]:
         vendor = getattr(context.target.hw, 'vendor', None)
         accuracy = terms.product_accuracy(plan, vendor)
         products = ' '.join(f'({i},{j})' for i, j in plan.products)
+        if plan.count == 1:
+            into = f'{products} into D'
+        else:
+            small = ' '.join(f'({i},{j})' for i, j in plan.sequence(1))
+            lead = ' '.join(f'({i},{j})' for i, j in plan.sequence(0))
+            period = plan.restarted(0)
+            every = ('every block' if period == 1 else
+                     f'every {period} blocks')
+            into = (f'{small} into D, {lead} last into D big, '
+                    + (f'drained into its total {every} of K' if period
+                       else 'never drained')
+                    + ', D the total and D big plus D')
         return [f'matrix_split={asked}: the tile\'s products in 6xBF16, A and '
-                f'B in three BF16 terms each, {products} into D, a block of '
+                f'B in three BF16 terms each, {into}, a block of '
                 f'{block_rows(section)} rows of K -- the accuracy class '
                 f'{accuracy}']
     return [f'matrix_split={asked} asked: only the high-order tile splits so; '
@@ -4515,8 +4609,10 @@ def shared_bytes(section: GroupSection, elements: int) -> int:
                      if s.lowering == 'tcgen05' and folded(section, s))
     if section.tile is not None and section.tile.engine == 'tcgen05':
         # The tile's D in its slots of tensor memory: a pair of mbarriers a
-        # slot (`compute.multi_element._tile_tcgen05`).
-        operators += 2 * section.tile.dslots * 8 // size
+        # slot (`compute.multi_element._tile_tcgen05`) -- and D big's one
+        # slot under `bf16x6/2`, its pair the drains' (`_tile_drain`).
+        operators += 2 * (section.tile.dslots
+                          + (section.tile.split == BF16X6_2)) * 8 // size
     if section.tile is not None and section.tile.schedule != 'static':
         # The tiles' ring -- its ids and a pair of mbarriers a slot -- and the
         # claim's response with its mbarrier (`batch_loop.TileSchedule`).
@@ -6540,6 +6636,7 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'BF16X6_PLAN', 'SPLITS', 'SPLIT_PARTS', 'SPLIT_BYTES',
            'SPLIT_ROWS', 'PART_UNITS', 'block_rows', 'split_of',
            'split_asked', 'tile_split', 'split_notes', 'table_type',
+           'BF16X6_2', 'bf16x6_2_plan', 'SPLIT_RESTART', 'tile_restart',
            'precision_notes',
            'prefer_mma_sync',
            'tf32_operands', 'tf32_refusal',

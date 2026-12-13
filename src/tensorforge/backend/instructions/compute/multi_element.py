@@ -443,7 +443,10 @@ def _tcgen05_columns(section, step):
         slot = parts * PART_UNITS * len(step.products)
         slots = STAR_SLOTS['tcgen05']
         if section.tile is not None:
-            n *= section.tile.dslots
+            # D big behind D's slots where the tile splits in `bf16x6/2`
+            # (`_big_column`), A's ring behind it.
+            big = n if _big_column(section, step) is not None else 0
+            n = n * section.tile.dslots + big
             slots = section.tile.aslots
         return (n + slots * slot,
                 tuple(n + parts * PART_UNITS * p
@@ -461,6 +464,20 @@ def _tcgen05_columns(section, step):
             column += 2 * depth
         return columns, tuple(at), True
     return n + 2 * max(depths), tuple(n for _ in depths), False
+
+
+def _big_column(section, step) -> Optional[int]:
+    """The first column of D big in tensor memory, where the high-order
+    tile on tcgen05 splits in `bf16x6/2` (`element_group.bf16x6_2_plan`):
+    one slot of D's columns behind D's slots (`TileRows.dslots`), the
+    leading products' accumulator, which the epilogue warpgroup drains
+    (`_tile_drain`); None otherwise."""
+    from tensorforge.generators.element_group import BF16X6_2, matrix_shape
+    tile = section.tile
+    if tile is None or tile.split != BF16X6_2 or step.lowering != 'tcgen05':
+        return None
+    _, n_, _ = matrix_shape('tcgen05', 100)
+    return -(-(step.rows[1] - step.rows[0]) // n_) * n_ * tile.dslots
 
 
 def tmem_columns(section) -> int:
@@ -544,6 +561,33 @@ class MultiElementOperators(AbstractInstruction):
         self._is_ready = True
         for symbol in self.symbols:
             symbol.add_user(self)
+
+    def _zero_big(self, builder) -> None:
+        """D big zeroed once, ahead of the loop, where the tile on tcgen05
+        splits in `bf16x6/2` (`_big_column`): every period's leading
+        products add into it, and the epilogue zeroes it again behind each
+        of its reads (`_tile_drain`) -- the block's first four warps each
+        their quarter of the lanes, then the engine's fence and the block's
+        barrier, ahead of the mma warp's first product."""
+        from tensorforge.backend.pir.engines import FenceKind
+        section = self._group.section
+        steps = [s for s in section.steps if s.lowering == 'tcgen05']
+        big = _big_column(section, steps[0]) if steps else None
+        if big is None or self.tmem is None:
+            return
+        step = steps[0]
+        height = step.rows[1] - step.rows[0]
+        zero = builder.const(0.0, ScalarType(section.dtype))
+        with builder.if_(builder.op('lt', BOOL, builder.thread_id('y'), 4,
+                                    hint='zb')):
+            c0, end = 0, _round_up(height, 8)
+            while c0 < end:
+                count = 1 << (min(TMEM_CHUNK, end - c0).bit_length() - 1)
+                builder.tmem_st(self.tmem, big + c0, [zero] * count)
+                c0 += count
+            builder.fence(FenceKind.THREAD_SYNC, engine='tcgen05',
+                          side='before')
+        builder.barrier(Participants.BLOCK)
 
     def _budgets(self, builder) -> None:
         """The registers the producer's warpgroup gives the element warps
@@ -753,6 +797,7 @@ class MultiElementOperators(AbstractInstruction):
             from tensorforge.backend.pir.engines import FenceKind
             builder.fence(FenceKind.PROXY)
         builder.barrier(Participants.BLOCK)
+        self._zero_big(builder)
         self._budgets(builder)
         self.buffers = buffers
         self.tables = tables
@@ -2969,6 +3014,15 @@ class _Fold:
         #: a row whatever the split.
         self.part_columns = PART_UNITS
         self.slot_columns = self.parts * PART_UNITS * count
+        #: `bf16x6/2`'s D big (`_big_column`): its first column, else None;
+        #: the blocks a period of it lives (`Stage.restart`, 0 the trip's
+        #: whole K), the periods a trip, and its ring of one slot between the
+        #: mma warp and the epilogue (`tb`, `_tile_tcgen05`).
+        self.big = _big_column(section, step)
+        self.restart = stages[0].restart
+        self.periods = (-(-self.blocks // self.restart) if self.restart
+                        else 1)
+        self.tb = None
         if named:
             # Between roles, each slot one band's (`_fold_bands`): a slot's
             # rounds filled by one band in turn.  Rounds of one slot from
@@ -3011,6 +3065,30 @@ class _Fold:
         if isinstance(at, int):
             return at + offset
         return self.builder.op('add', INDEX, at, offset, hint='tc')
+
+    @staticmethod
+    def terms_of(plan, partial: int):
+        """The plan's products into accumulator `partial`, in its order --
+        `bf16x6/2`'s five of D (1) or its leading one of D big (0) -- or all
+        of them where the plan has one accumulator."""
+        return plan.products if plan.count == 1 else plan.sequence(partial)
+
+    def period(self, j):
+        """The period of D big block `j` is in (`restart`): a number for a
+        number, a value for a value."""
+        if not self.restart:
+            return 0
+        if isinstance(j, int):
+            return j // self.restart
+        return self.builder.op('div', INDEX, j, self.restart, hint='tk')
+
+    def tb_parity(self, trips, k):
+        """The phase of D big's ring (`tb`, one slot) in period `k` of the
+        trip: its round `trips * periods + k`, which the mma warp's take and
+        commit and the epilogue's drain and release each count."""
+        b = self.builder
+        return b.op('rem', INDEX, _index(b, 'add', _index(
+            b, 'mul', trips, self.periods, 'tb'), k, 'tb'), 2, hint='tbp')
 
     def store(self, at, p: int, xs) -> None:
         """A thread's row of product `p`'s A over a block, `xs` its rows of
@@ -3187,7 +3265,7 @@ class _Fold:
             b.ring_publish(self.areas, slot, every)
 
     def issue(self, trip, j, slot, parity, at, issue, base, n, start,
-              release=True, d_base=None):
+              release=True, d_base=None, trips=None):
         """Block `j`'s products, by the thread `issue` picks: its A's slot
         as it lands, behind the engine's fence; its B (`_star_pieces`); the
         products, D written fresh by the first of them (`start`); their
@@ -3195,7 +3273,9 @@ class _Fold:
         roles commit B's slots as the ring's hold says (`_tcgen05_roles`).
         Whether the next block's first product starts D still.  A's term
         `ia` of product `p` at `column(at, p, ia)` -- its K a column a TF32
-        half, two BF16 terms a column -- B's its descriptor `ib`."""
+        half, two BF16 terms a column -- B's its descriptor `ib`.  Under
+        `bf16x6/2` (`big`) the pieces' products of D first, then their
+        leading ones into D big (`issue_big`)."""
         from tensorforge.backend.pir.engines import FenceKind
         b, step, tmem, ring = self.builder, self.step, self.tmem, self.ring
         form = _wait_form(trip)
@@ -3205,8 +3285,12 @@ class _Fold:
                         writes=[ring.storage] if self.shared else (),
                         form=form)
             b.fence(FenceKind.THREAD_SYNC, engine='tcgen05', side='after')
-        for piece, k0 in _star_pieces(trip, step, ring, j, base, issue,
-                                      wait=not self.shared, form=form):
+        pieces = _star_pieces(trip, step, ring, j, base, issue,
+                              wait=not self.shared, form=form)
+        if self.big is not None:
+            # Walked twice: D's products, then D big's.
+            pieces = list(pieces)
+        for piece, k0 in pieces:
             p = step.products.index(piece.product)
             rows = min(self.rows_k, piece.stage.depth - j * self.rows_k)
             plan = _plan(piece.stage)
@@ -3227,7 +3311,7 @@ class _Fold:
                         # Each cut's columns written fresh by its first
                         # term where the block's first product starts D.
                         fresh = start
-                        for ia, ib in plan.products:
+                        for ia, ib in self.terms_of(plan, 1):
                             b.tcgen05(min(TCGEN05_N_MAX, wide - c0), tmem,
                                       cut[ib], tmem, issue=issue,
                                       enable_input_d=0 if fresh else 1,
@@ -3241,7 +3325,7 @@ class _Fold:
                             fresh = False
                     start = False
                     continue
-                for ia, ib in plan.products:
+                for ia, ib in self.terms_of(plan, 1):
                     # The piece's N and D's columns: the high-order tile's
                     # span of them (`element_group.tile_chunks`), else
                     # the step's.
@@ -3256,10 +3340,51 @@ class _Fold:
                               term=(ia, ib), plan=plan,
                               element=self.element)
                     start = False
+        if self.big is not None:
+            self.issue_big(trip, j, at, issue, pieces, n, trips)
         b.ring_release(self.areas, slot, issue, engine='tcgen05')
         if ring is not None and release:
             ring.release(trip, j, base, issue)
         return start
+
+    def issue_big(self, trip, j, at, issue, pieces, n, trips) -> None:
+        """Block `j`'s leading products into D big (`bf16x6/2`, `big`), the
+        block's `pieces` walked again: where the block starts a period of D
+        big, its slot taken back from the epilogue (`tb`, `tb_parity`), which
+        drained and zeroed it; every piece's (0,0) adding into it at the
+        piece's columns, none fresh -- a piece's span is its own, and D big
+        is all of them; where the block ends the period, their commit onto
+        D big's full side.  `j` a number."""
+        from tensorforge.backend.pir.engines import FenceKind
+        b, step, tmem = self.builder, self.step, self.tmem
+        if (self.restart and j % self.restart == 0) or j == 0:
+            with b.if_(issue):
+                b.ring_acquire(self.tb, 0, self.tb_parity(trips,
+                                                          self.period(j)),
+                               form=_wait_form(trip))
+                b.fence(FenceKind.THREAD_SYNC, engine='tcgen05', side='after')
+        for piece, k0 in pieces:
+            p = step.products.index(piece.product)
+            rows = min(self.rows_k, piece.stage.depth - j * self.rows_k)
+            plan = _plan(piece.stage)
+            for kt in range(0, rows, self.k):
+                bs = piece.descriptors(b, k0 + kt, 'tcgen05')
+                shift = kt * self.size // 4
+                wide = (n if piece.width == piece.stage.width
+                        and not piece.lo else piece.width)
+                if wide > TCGEN05_N_MAX:
+                    raise InternalError(f'{step.dest.alias}: D big wider than '
+                                        f'an instruction\'s N')
+                for ia, ib in self.terms_of(plan, 0):
+                    b.tcgen05(wide, tmem, bs[ib], tmem, issue=issue,
+                              enable_input_d=1,
+                              a_column=self.column(at, p, ia) + shift,
+                              d_column=self.big + piece.lo,
+                              term=(ia, ib), plan=plan, element=self.element)
+        if (self.restart and (j + 1) % self.restart == 0) \
+                or j + 1 == self.blocks:
+            b.commit_group('tcgen05', object=self.tb, issue=issue, slot=0,
+                           side='full')
 
 
 #: The widest N one tcgen05.mma takes (PTX ISA, "tcgen05.mma": N to 256).
@@ -3545,6 +3670,77 @@ def _nothing() -> None:
     """A `done` with nothing left to do."""
 
 
+class _WgmmaBig:
+    """`bf16x6/2` on wgmma's tile (`element_group.bf16x6_2_plan`): D big and
+    its total, register sets of a lane beside the accumulators of D -- the
+    passes over N count all three (`element_group.tile_passes`).  A block's
+    leading products go into D big as their own group behind its products
+    of D (`issue`); where a period of D big ends between two blocks of K
+    (`period`, `Stage.restart`), the lane adds D big into its total and
+    zeroes it (`drain`), behind the wait that retired the block before; at a
+    pass's end the partials meet (`meet`)."""
+
+    def __init__(self, b, fp, count: int, restart: int):
+        self.bigs = [b.declare(fp, hint='cb', uniform=Uniformity.LANE)
+                     for _ in range(count)]
+        self.totals = [b.declare(fp, hint='ct', uniform=Uniformity.LANE)
+                       for _ in range(count)]
+        self.restart = restart
+
+    def period(self, block):
+        """The period of D big block of K `block` (a number, or a value) is
+        in; 0 throughout where it is never drained."""
+        if not self.restart:
+            return 0
+        return block // self.restart
+
+    def drain(self, b, fp) -> None:
+        """D big added into its total, F32 rounded to nearest, and zeroed --
+        in place (`IRBuilder.accumulate`), each register as it is then: a
+        sum of the two registers as values (`IRBuilder.op`) would be one
+        value for every drain, the first's, the builder sharing a result
+        over the same operands."""
+        for total, acc in zip(self.totals, self.bigs):
+            b.accumulate(total, acc)
+            b.assign(acc, b.const(0.0, fp))
+
+    def issue(self, b, issued, element) -> list:
+        """The block's leading products -- `issued`, its pieces' widths,
+        A's and B's descriptors, plans and fragment shapes -- into D big's
+        first registers at each piece's width, adding; their commit.  The
+        descriptors they read."""
+        from tensorforge.backend.pir.engines import FenceKind
+        b.fence(FenceKind.REGISTERS, engine='wgmma', registers=self.bigs)
+        reads = []
+        for width, a_parts, bs, plan, shapes in issued:
+            for ia, ib in _Fold.terms_of(plan, 0):
+                b.wgmma(width, [a_parts[ia]], bs[ib], self.bigs[:width // 2],
+                        scale_d=1, layouts=shapes, term=(ia, ib), plan=plan,
+                        element=element)
+            reads += bs + a_parts
+        b.commit_group('wgmma')
+        return reads
+
+    def meet(self, b, fp, accs) -> None:
+        """D out of the partials (`pir.terms.TermPlan.close`): the total and
+        D big, then D, F32 rounded to nearest, into D's accumulators -- in
+        place, as `drain`, so that every pass meets its own partials (D plus
+        the sum is the sum plus D: an F32 sum is its operands' either
+        way)."""
+        for acc, total, lead in zip(accs, self.totals, self.bigs):
+            b.accumulate(total, lead)
+            b.accumulate(acc, total)
+
+
+def _wgmma_big(b, fp, stage, count: int) -> Optional[_WgmmaBig]:
+    """`_WgmmaBig` of `count` registers a set where the step's stages split
+    in `bf16x6/2`, else None."""
+    from tensorforge.generators.element_group import BF16X6_2
+    if not stage.split or stage.form != BF16X6_2:
+        return None
+    return _WgmmaBig(b, fp, count, stage.restart)
+
+
 def _wgmma_tile(trip, step, t, area, done) -> None:
     """Tile `t` of the high-order tile on wgmma (`element_group.TileRows`,
     `MultiElementSection._tile`), by its consumer warpgroup: the group's
@@ -3639,6 +3835,8 @@ def _wgmma_tile(trip, step, t, area, done) -> None:
     widest = _round_up(max(hi - lo for lo, hi in bounds), n_)
     accs = [b.declare(fp, hint='c', uniform=Uniformity.LANE)
             for _ in range(widest // 2)]
+    # `bf16x6/2` (`_wgmma_big`): D big and its total, each as many.
+    big = _wgmma_big(b, fp, stages[0], len(accs))
     base = ring.base(trip, 0)
     hold = ring.hold
     passes = tile_pass_chunks(section, step)
@@ -3657,13 +3855,18 @@ def _wgmma_tile(trip, step, t, area, done) -> None:
             # The pass's D from zeros, every product adding into it.
             for acc in accs:
                 b.assign(acc, b.const(0.0, fp))
+        if pass_ and big is not None:
+            # The pass's D big and total from zeros.
+            for acc in big.bigs + big.totals:
+                b.assign(acc, b.const(0.0, fp))
         flight, start = [], True
         if tile.groups == 'loop':
             # The pass's blocks as one loop (`_wgmma_groups`), its last
             # `hold - 1` chunks given back below.
             _wgmma_groups(trip, step, ring, base, area,
                           done if last else None, accs,
-                          (numbers, element, live, h, mine), first, count)
+                          (numbers, element, live, h, mine), first, count,
+                          big=big)
         for j in range(end if tile.groups == 'loop' else first, end):
             at = (j % slots) * slot_size
             # The chunk's block of K: the block `j` without passes.
@@ -3713,6 +3916,7 @@ def _wgmma_tile(trip, step, t, area, done) -> None:
                 # Every read of the trip's inputs is behind: the slot back.
                 done()
             reads = []
+            issued = []
             for piece, k1 in _star_pieces(trip, step, ring, j, base, None):
                 p = step.products.index(piece.product)
                 rows = min(rows_k, piece.stage.depth - k0)
@@ -3734,23 +3938,36 @@ def _wgmma_tile(trip, step, t, area, done) -> None:
                     span = accs[:piece.width // 2]
                     shapes = (layouts[0], None,
                               nvidia.wgmma_d_fragment_bits(piece.width))
-                    for ia, ib in plan.products:
+                    for ia, ib in _Fold.terms_of(plan, 1):
                         b.wgmma(piece.width, [a_parts[ia]], bs[ib],
                                 span, scale_d=0 if start else 1,
                                 layouts=shapes, term=(ia, ib), plan=plan,
                                 element=element_)
                         start = False
                     reads += bs + a_parts
+                    issued.append((piece.width, a_parts, bs, plan, shapes))
             b.commit_group('wgmma')
             flight.append(([], reads))
             if len(flight) >= hold:
                 flight = _wgmma_retire(b, flight, hold - 1, accs)
                 ring.release(trip, j - hold + 1, base)
+            if big is not None:
+                # The block before's D big retired with it: drained where a
+                # period of D big ends between the two blocks; then the
+                # block's leading products into D big, their own group.
+                if j > first and big.period(k0 // rows_k) != big.period(
+                        ring.chunks[j - 1][0][1] // rows_k):
+                    big.drain(b, fp)
+                flight.append((list(big.bigs),
+                               big.issue(b, issued, element_)))
         if flight:
             # The pass's every product retired: its D whole.
             flight = _wgmma_retire(b, flight, 0, accs)
         for j in range(max(first, end - hold + 1), end):
             ring.release(trip, j, base)
+        if big is not None:
+            # The partials met: D = (total + D big) + D.
+            big.meet(b, fp, accs)
         # D: register `i` of the lane is the tile's row `16 w + g + 8 ((i %
         # 4) / 2)`, column `8 (i / 4) + 2 t + i % 2` of the descending
         # order (PTX's D of m64nN): the step's column `phi - 8 (i / 4 + 1)
@@ -3872,7 +4089,8 @@ def _wgmma_bulk(trip, step, t, area, accs, w, plo, phi) -> None:
 
 
 def _wgmma_groups(trip, step, ring, base, area, done, accs, rows,
-                  first: int = 0, taken: Optional[int] = None) -> None:
+                  first: int = 0, taken: Optional[int] = None,
+                  big: Optional[_WgmmaBig] = None) -> None:
     """The high-order tile's blocks of K on wgmma as one loop -- the group
     engine (`TileRows.groups` `loop`, `Options.matrix_groups`): its body
     written once, as `_wgmma_tile` writes a block out.  Block `j`'s A, two
@@ -3894,7 +4112,11 @@ def _wgmma_groups(trip, step, ring, base, area, done, accs, rows,
     `first` on, each block's rows of K read off a table, its blocks with
     no piece in the pass none of the loop's.  Split in 6xBF16 as
     `_wgmma_tile` writes it: a block of 16 rows of K, each thread's eight
-    of them two star quads into three parts' stores."""
+    of them two star quads into three parts' stores.  Under `bf16x6/2`
+    (`big`) the dispatch's products are D's, and behind the wait, D big
+    drained where a table says a period of it ended before the block, a
+    second dispatch puts the block's leading products into D big, their
+    own commit."""
     from tensorforge.backend.instructions.compute.primitives import nvidia
     from tensorforge.backend.pir.engines import FenceKind, MatrixDescType
     from tensorforge.generators.element_group import (PART_UNITS, STAR_SLOTS,
@@ -3942,6 +4164,15 @@ def _wgmma_groups(trip, step, ring, base, area, done, accs, rows,
         gives = trip.table('tr', [int(r[3]) for r in reads_of])
         cbase = ichunks.base(trip)
         per = ichunks.rows // rows_k
+    if big is not None:
+        # Whether a period of D big ends before a block: a block of K of
+        # another period than the one before it in its pass.
+        from tensorforge.generators.element_group import tile_pass_chunks
+        firsts = {f for f, _ in tile_pass_chunks(section, step)}
+        drains = trip.table('tbd', [
+            int(c not in firsts
+                and big.period(blocks[c]) != big.period(blocks[c - 1]))
+            for c in range(len(chunks))])
     with b.for_(first, first + taken, unroll=1, hint='g') as loop:
         j = loop.induction
         at = b.op('mul', INDEX, b.op('rem', INDEX, j, slots, hint='gs'),
@@ -4027,19 +4258,40 @@ def _wgmma_groups(trip, step, ring, base, area, done, accs, rows,
                 shapes = (nvidia.wgmma_a_fragment_bits(), None,
                           nvidia.wgmma_d_fragment_bits(width))
                 for (a, bs, plan) in operands:
-                    for ia, ib in plan.products:
+                    for ia, ib in _Fold.terms_of(plan, 1):
                         b.wgmma(width, [a[ia]], bs[ib], accs[:width // 2],
                                 scale_d=1, layouts=shapes, term=(ia, ib),
                                 plan=plan, element=element_)
         b.commit_group('wgmma')
         b.matrix_wait('wgmma', hold - 1, reads=[
-            x for a, bs, _ in operands for x in list(a) + bs])
+            x for a, bs, _ in operands for x in list(a) + bs],
+            **({} if big is None else {'registers': list(big.bigs)}))
         if hold > 1:
             with b.if_(b.op('ge', BOOL, j, first + hold - 1, hint='gr')):
                 ring.release(trip, b.op('sub', INDEX, j, hold - 1,
                                         hint='gr'), base)
         else:
             ring.release(trip, j, base)
+        if big is not None:
+            # The block before's D big retired by the wait: drained where a
+            # period of it ended before this block, then the block's
+            # leading products into it at its width, their own commit.
+            with b.if_(b.op('ne', BOOL, b.rawexpr(
+                    f'{drains}[{{0}}]', j, type_=INDEX, pure=True,
+                    movable=True, hint='gd'), 0, hint='gd')):
+                big.drain(b, trip.fp)
+            b.fence(FenceKind.REGISTERS, engine='wgmma', registers=big.bigs)
+            for width in sorted(set(widths)):
+                with b.if_(b.op('eq', BOOL, eighths, width // 8, hint='gk')):
+                    shapes = (nvidia.wgmma_a_fragment_bits(), None,
+                              nvidia.wgmma_d_fragment_bits(width))
+                    for (a, bs, plan) in operands:
+                        for ia, ib in _Fold.terms_of(plan, 0):
+                            b.wgmma(width, [a[ia]], bs[ib],
+                                    big.bigs[:width // 2], scale_d=1,
+                                    layouts=shapes, term=(ia, ib), plan=plan,
+                                    element=element_)
+            b.commit_group('wgmma')
     if done is not None:
         # Every block of A computed: the trip's input slot back.
         done()
@@ -4048,7 +4300,8 @@ def _wgmma_groups(trip, step, ring, base, area, done, accs, rows,
         b.matrix_desc(ring.storage, 0, desc=MatrixDescType(
             element_, lbo=stages[0].leading, sbo=rows_k * 8 * size,
             form='wgmma'), hint='b')]
-    b.matrix_wait('wgmma', 0, registers=list(accs), reads=reads)
+    b.matrix_wait('wgmma', 0, registers=list(accs) + (
+        [] if big is None else list(big.bigs)), reads=reads)
 
 
 def _star_source(trip, group, element, chunk):
@@ -4407,6 +4660,8 @@ def _tcgen05_group(trip, step, fold, ring, base, trips, issue, d_base, los,
                         form=form)
     lo = b.rawexpr(f'{los}[{{0}}]', j, type_=INDEX, pure=True,
                    movable=True, hint='gl')
+    # The block's span in D big's columns (`bf16x6/2`): from its own first.
+    span = lo
     if d_base is not None:
         # D's slot in tensor memory (`TileRows.dslots`).
         lo = b.op('add', INDEX, lo, d_base, hint='gl')
@@ -4419,6 +4674,7 @@ def _tcgen05_group(trip, step, fold, ring, base, trips, issue, d_base, los,
     part = b.op('mul', INDEX, n, PART_UNITS, hint='gp')
     fresh = b.op('ne', BOOL, j, 0, hint='gf')
     first = True
+    operands = []
     for p, stage in enumerate(ring.stages):
         desc = MatrixDescType(fold.element, lbo=stage.leading,
                               sbo=fold.rows_k * 8 * stage.size,
@@ -4428,6 +4684,7 @@ def _tcgen05_group(trip, step, fold, ring, base, trips, issue, d_base, los,
                             desc=desc, hint='b')
               for k in range(stage.parts)]
         plan = _plan(stage)
+        operands.append((p, stage, bs, plan))
         if widths[-1] > TCGEN05_N_MAX:
             # D wider than an instruction's N (o12, `element_group.
             # tile_tmem`): a block's products in two, its first 256
@@ -4448,7 +4705,7 @@ def _tcgen05_group(trip, step, fold, ring, base, trips, issue, d_base, los,
                                            if w > TCGEN05_N_MAX}))
             first = False
             continue
-        for ia, ib in plan.products:
+        for ia, ib in fold.terms_of(plan, 1):
             # A's part `ia` of product `p` (`_Fold.column`); not `offset`,
             # the block's own, which gives B's slot back below.
             a_offset = stage.parts * PART_UNITS * p + PART_UNITS * ia
@@ -4460,6 +4717,9 @@ def _tcgen05_group(trip, step, fold, ring, base, trips, issue, d_base, los,
                       d_column=lo, term=(ia, ib), plan=plan,
                       widths=widths, element=fold.element)
             first = False
+    if fold.big is not None:
+        _tcgen05_group_big(trip, fold, operands, at, span, n, widths, issue,
+                           j, trips)
     b.ring_release(fold.areas, slot, issue, engine='tcgen05')
     if fold.shared:
         # The one commit gives B's slot back with A's.
@@ -4475,6 +4735,53 @@ def _tcgen05_group(trip, step, fold, ring, base, trips, issue, d_base, los,
         ring.release(trip, j, base, issue)
     else:
         ring.release(trip, j0, base, issue, offset)
+
+
+def _tcgen05_group_big(trip, fold, operands, at, span, n, widths, issue, j,
+                       trips) -> None:
+    """A block of tcgen05's group loop into D big (`bf16x6/2`, `_Fold.big`):
+    where block `j` starts a period of D big, its slot taken back from the
+    epilogue (`_Fold.tb`), which drained and zeroed it; every product's
+    leading term adding into D big at the block's span, `span` its first
+    column; where the block ends the period -- every `restart` blocks, and
+    the trip's last -- their commit onto D big's full side.  `operands` the
+    block's products' B descriptors and plans, by product."""
+    from tensorforge.backend.pir.engines import FenceKind
+    from tensorforge.generators.element_group import PART_UNITS
+    b = trip.builder
+    tmem = trip.tmem
+    if widths[-1] > TCGEN05_N_MAX:
+        raise InternalError('D big wider than an instruction\'s N')
+    period = fold.period(j)
+    if fold.restart == 1:
+        starts = ends = None
+    else:
+        starts = b.op('eq', BOOL, j if not fold.restart else b.op(
+            'rem', INDEX, j, fold.restart, hint='tk'), 0, hint='tk')
+        ends = b.op('eq', BOOL, j, fold.blocks - 1, hint='tk')
+        if fold.restart:
+            ends = b.op('or', BOOL, ends, b.op('eq', BOOL, b.op(
+                'rem', INDEX, j, fold.restart, hint='tk'),
+                fold.restart - 1, hint='tk'), hint='tk')
+    take = issue if starts is None else b.op('and', BOOL, issue, starts,
+                                             hint='tk')
+    with b.if_(take):
+        b.ring_acquire(fold.tb, 0, fold.tb_parity(trips, period),
+                       form=_wait_form(trip))
+        b.fence(FenceKind.THREAD_SYNC, engine='tcgen05', side='after')
+    column = b.op('add', INDEX, span, fold.big, hint='gl')
+    for p, stage, bs, plan in operands:
+        for ia, ib in fold.terms_of(plan, 0):
+            # A's part `ia` of product `p` (`_Fold.column`).
+            offset = PART_UNITS * (stage.parts * p + ia)
+            b.tcgen05(n, tmem, bs[ib], tmem, issue=issue, enable_input_d=1,
+                      a_column=(at + offset if isinstance(at, int) else
+                                b.op('add', INDEX, at, offset, hint='gc')),
+                      d_column=column, term=(ia, ib), plan=plan,
+                      widths=widths, element=fold.element)
+    b.commit_group('tcgen05', object=fold.tb, issue=issue if ends is None
+                   else b.op('and', BOOL, issue, ends, hint='tk'), slot=0,
+                   side='full')
 
 
 def _tcgen05_cut(b, tmem, ring, start, part, p, stage, plan, at, lo, issue,
@@ -4509,7 +4816,7 @@ def _tcgen05_cut(b, tmem, ring, start, part, p, stage, plan, at, lo, issue,
         enable = 1
 
 
-def _tile_output(trip, step, M, base, release) -> None:
+def _tile_output(trip, step, M, base, release, fold=None) -> None:
     """The tcgen05 tile's epilogue by bulk reductions (`element_group.Step.
     output`, `TILE_TCGEN05`): each thread of the epilogue warpgroup its row
     `m` of D's slot at column `base` -- 32 (w % 4) + its lane, the element
@@ -4522,9 +4829,18 @@ def _tile_output(trip, step, M, base, release) -> None:
     first column the element's whole box -- nothing for a row past the
     group, nor for a masked element -- and waits for its reductions to have
     read the box, which the next trip's epilogue writes again behind the
-    role's barrier."""
+    role's barrier.
+
+    Under `bf16x6/2` (`fold`'s D big, `_Fold.big`): D big's row loaded
+    beside D's and zeroed behind them, and the row staged is the meeting of
+    the partials -- the total of the trip's drains in the box (`_tile_drain`;
+    none where the trip has one period) and D big, F32 rounded to nearest,
+    plus D (`pir.terms.TermPlan.close`)."""
     from tensorforge.backend.pir.engines import FenceKind
     from tensorforge.generators.element_group import output_geometry
+    big = fold.big if fold is not None else None
+    drained = big is not None and fold.periods > 1
+    bigs = {}
     b = trip.builder
     tensor = step.dest
     box = _output_box(trip, step)
@@ -4555,6 +4871,27 @@ def _tile_output(trip, step, M, base, release) -> None:
             if any(loaded <= stored + i - shift < height
                    for i in range(unit)):
                 return
+            if big is not None:
+                # The partials met: (total + D big) + D, zero past D's rows.
+                where = _index(b, 'add', at, stored, 'd')
+                total = (b.load(box, where, type_=vector, align=16,
+                                predicate=live, hint='tt')
+                         if drained else None)
+                values = []
+                for i in range(unit):
+                    if stored + i not in staged:
+                        values.append(zero)
+                        continue
+                    lead = bigs[stored + i]
+                    if total is not None:
+                        lead = b.op('add', trip.fp, b.extract(
+                            total, i, hint='tt'), lead, hint='tt')
+                    values.append(b.op('add', trip.fp, lead,
+                                       staged[stored + i], hint='tt'))
+                b.store(box, b.pack(vector, *values, hint='y'), where,
+                        predicate=live, align=16)
+                stored += unit
+                continue
             b.store(box, b.pack(vector, *(staged.get(stored + i, zero)
                                           for i in range(unit)), hint='y'),
                     _index(b, 'add', at, stored, 'd'), predicate=live,
@@ -4567,6 +4904,14 @@ def _tile_output(trip, step, M, base, release) -> None:
         for j, value in enumerate(b.tmem_ld(trip.tmem, column, count)):
             if c0 + j < height:
                 staged[shift + c0 + j] = value
+        if big is not None:
+            # D big's columns beside D's, zeroed behind their load for the
+            # next trip's first period.
+            for j, value in enumerate(b.tmem_ld(trip.tmem, big + c0,
+                                                count)):
+                if c0 + j < height:
+                    bigs[shift + c0 + j] = value
+            b.tmem_st(trip.tmem, big + c0, [zero] * count)
         c0 += count
         if c0 >= end:
             # The row of D in registers: the slot back to the mma warp.
@@ -4597,6 +4942,71 @@ def _tile_output(trip, step, M, base, release) -> None:
     # of it: an element's box is read by one thread and written by all of
     # its columns'.
     b.barrier(Participants.ROLE)
+
+
+def _tile_drain(trip, step, M, fold, trips, k: int, lane0) -> None:
+    """Period `k`'s drain of D big (`bf16x6/2`, `_Fold.big`) by the tile's
+    epilogue warpgroup on tcgen05 -- every period of the trip's but its last,
+    which meets D in `_tile_output`: D big's slot as the period's leading
+    products complete (`_Fold.tb`); each thread its row of D big, loaded and
+    zeroed behind the load, added into the trip's total -- F32 rounded to
+    nearest, the first drain of a trip the row itself -- staged where the
+    epilogue stages D (`_output_box`, `output_geometry`): sixteen bytes a
+    store, zeros past D's rows; the slot back to the mma warp behind every
+    warp's loads and stores of tensor memory.  The box is free: the trip's
+    reductions before read it before the role's barrier ended that trip."""
+    from tensorforge.backend.pir.engines import FenceKind
+    from tensorforge.generators.element_group import output_geometry
+    b = trip.builder
+    tensor = step.dest
+    box = _output_box(trip, step)
+    lo, hi, stride = output_geometry(trip.section, step)
+    shift = step.rows[0] - int(tensor.bbox.lower()[0]) - lo
+    height = step.rows[1] - step.rows[0]
+    unit = 16 // trip.section.dtype.size()
+    vector = ScalarType(trip.section.dtype, unit)
+    quarter = b.op('rem', INDEX, b.thread_id('y'), 4, hint='q')
+    m = b.op('add', INDEX, b.op('mul', INDEX, quarter, 32, hint='m'),
+             trip.lane, hint='m')
+    live = b.op('lt', BOOL, m, M, hint='in')
+    zero = b.const(0.0, trip.fp)
+    at = b.op('mul', INDEX, b.op('select', INDEX, live, m, 0, hint='m'),
+              stride, hint='d')
+    b.ring_take(fold.tb, 0, fold.tb_parity(trips, k))
+    b.fence(FenceKind.THREAD_SYNC, engine='tcgen05', side='after')
+    loaded = {}
+    stored = 0
+
+    def drain(upto):
+        # Every sixteen bytes of the row whose cells of D big are loaded.
+        nonlocal stored
+        while stored < hi - lo:
+            if any(upto <= stored + i - shift < height for i in range(unit)):
+                return
+            where = _index(b, 'add', at, stored, 'd')
+            values = [loaded.get(stored + i, zero) for i in range(unit)]
+            if k:
+                total = b.load(box, where, type_=vector, align=16,
+                               predicate=live, hint='tt')
+                values = [values[i] if stored + i not in loaded else b.op(
+                    'add', trip.fp, b.extract(total, i, hint='tt'),
+                    values[i], hint='tt') for i in range(unit)]
+            b.store(box, b.pack(vector, *values, hint='y'), where,
+                    predicate=live, align=16)
+            stored += unit
+    c0, end = 0, _round_up(height, 8)
+    while c0 < end:
+        count = 1 << (min(TMEM_CHUNK, end - c0).bit_length() - 1)
+        for j, value in enumerate(b.tmem_ld(trip.tmem, fold.big + c0,
+                                            count)):
+            if c0 + j < height:
+                loaded[shift + c0 + j] = value
+        b.tmem_st(trip.tmem, fold.big + c0, [zero] * count)
+        c0 += count
+        drain(c0)
+    b.fence(FenceKind.THREAD_SYNC, engine='tcgen05', side='before')
+    b.barrier(Participants.WAVE)
+    b.ring_release(fold.tb, 0, lane0)
 
 
 def _tcgen05_role_epilogue(trip, step, M, base=None) -> None:
@@ -6546,6 +6956,15 @@ class MultiElementSection(AbstractInstruction):
                                 'its mbarriers')
         dslot, dparity = b.ring_round(dring, trips, hint='td')
         dbase = b.op('mul', INDEX, dslot, n, hint='db')
+        if fold.big is not None:
+            # D big's ring (`bf16x6/2`): one slot, a round a period of D big,
+            # full where the period's leading products complete, empty where
+            # every epilogue warp drained and zeroed it (`_tile_drain`).
+            fold.tb = b.mbarrier_ring(
+                'tb', 1, full=1, empty=WARPGROUP_WARPS,
+                leader='threadIdx.x == 0 && threadIdx.y == 0',
+                arena=GeneralLexicon.TOTAL_SHR_MEM, producer='mma',
+                consumers=('epilogue',))
         base = operator.base(trip, 0)
         warps = {}
         first = 0
@@ -6607,18 +7026,31 @@ class MultiElementSection(AbstractInstruction):
                 # trip's D behind the mixers' barrier, as without the pool.
                 mixing.mix(ring, slot, parity, windows, trips, lane0,
                            resets=False)
+            if fold.big is not None:
+                # D big drained into the staged D every period but the
+                # trip's last, which meets D below (`_tile_drain`).
+                if not step.output:
+                    raise InternalError(f'{step.dest.alias}: bf16x6/2 on '
+                                        f'tcgen05 without the staged D of '
+                                        f'the bulk epilogue')
+                for k in range(fold.periods - 1):
+                    _tile_drain(trip, step, M, fold, trips, k, lane0)
+                b.ring_take(fold.tb, 0, fold.tb_parity(trips,
+                                                       fold.periods - 1))
             b.ring_take(dring, dslot, dparity)
             b.fence(FenceKind.THREAD_SYNC, engine='tcgen05', side='after')
 
             def release():
                 # Behind every warp's loads of D: the slot back to the mma
-                # warp.
+                # warp -- and D big's, zeroed, under `bf16x6/2`.
                 b.fence(FenceKind.THREAD_SYNC, engine='tcgen05',
                         side='before')
                 b.barrier(Participants.WAVE)
                 b.ring_release(dring, dslot, lane0)
+                if fold.big is not None:
+                    b.ring_release(fold.tb, 0, lane0)
             if step.output:
-                _tile_output(trip, step, M, dbase, release)
+                _tile_output(trip, step, M, dbase, release, fold)
             else:
                 _tcgen05_role_epilogue(trip, step, M, base=dbase)
                 release()
@@ -6672,7 +7104,7 @@ class MultiElementSection(AbstractInstruction):
                         jslot, jparity, at = fold.round(trips, j)
                         start = fold.issue(trip, j, jslot, jparity, at, issue,
                                            base, n, start, release=False,
-                                           d_base=dbase)
+                                           d_base=dbase, trips=trips)
                         if j >= hold - 1 and not fold.shared:
                             operator.release(trip, j - hold + 1, base, issue)
                 # One ring for A and B: the products' one commit a block

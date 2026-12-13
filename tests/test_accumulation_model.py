@@ -24,6 +24,7 @@ import functools
 import numpy as np
 import pytest
 
+import physical_fixture as pf
 from tensorforge.backend.instructions.compute.primitives import nvidia
 from tensorforge.backend.pir import terms
 from tensorforge.common.matrix import forms
@@ -221,78 +222,11 @@ def test_a_chain_of_unlike_members_is_refused():
 
 # -- SeisSol's volume with physical inputs ---------------------------------- #
 #
-# The design runs: the element data as SeisSol's elastic volume has it --
-# material, an element of 50 to 2000 m, its Jacobian's star matrices, I of a
-# stress's and a velocity's amplitude decaying with the mode's degree -- mixed
-# into X_d = I star_d in F32 as the kernels do, and Q = sum_d kDivM_d X_d
-# computed under each scheme against a long-double reference from the
-# double-precision operators.  Four elements, seed 11.
-
-def _basis(order):
-    return order * (order + 1) * (order + 2) // 6
-
-
-def _degree(i):
-    p = 0
-    while _basis(p + 1) <= i:
-        p += 1
-    return p
-
-
-def _element(rng, order, nb):
-    rho = 2700 * (0.9 + 0.2 * rng.random())
-    vp = 6000 * (0.9 + 0.2 * rng.random())
-    vs = 3464 * (0.9 + 0.2 * rng.random())
-    mu = rho * vs * vs
-    lam = rho * vp * vp - 2 * mu
-    h = 50 + 1950 * rng.random() ** 2
-    base = np.array([[0, 0, 0], [1, 0, 0], [0.5, 0.8660254037844386, 0],
-                     [0.5, 0.28867513459481287, 0.816496580927726]])
-    v = h * (base + 0.15 * (2 * rng.random((4, 3)) - 1))
-    ji = np.linalg.inv((v[1:] - v[0]).T)
-    at = np.zeros((3, 9, 9))
-    l2m, ri = lam + 2 * mu, 1 / rho
-    for d, (row, cols, mus, ris) in enumerate((
-            (6, (0, 1, 2), ((7, 3), (8, 5)), ((0, 6), (3, 7), (5, 8))),
-            (7, (0, 1, 2), ((6, 3), (8, 4)), ((3, 6), (1, 7), (4, 8))),
-            (8, (0, 1, 2), ((7, 4), (6, 5)), ((5, 6), (4, 7), (2, 8))))):
-        for c in cols:
-            at[d][row, c] = -(l2m if c == d else lam)
-        for r, c in mus:
-            at[d][r, c] = -mu
-        for r, c in ris:
-            at[d][r, c] = -ri
-    star = np.einsum('dj,jqp->dqp', ji, at)
-    dt = 0.5 * h / (vp * (2 * order - 1))
-    decay = np.array([0.4 ** _degree(i) for i in range(nb)])
-    amp = np.array([rho * vp] * 6 + [1.0] * 3)
-    i_ = amp[:, None] * dt * decay[None, :] * rng.standard_normal((9, nb))
-    return i_.astype(np.float32), star.astype(np.float32)
-
-
-def _operator(order, precision):
-    """SeisSol's kDivM(0..2) at `order`, rows the basis, columns the basis
-    a degree lower."""
-    import seissol_suite as fx
-    nb, lk = _basis(order), _basis(order - 1)
-    desc = fx.description('elastic-linearck',
-                          f'elastic-linearck-o{order}-{precision}',
-                          'gpu_volume')
-    out = []
-    for d in range(3):
-        t = next(t for t in desc['tensors'] if t['name'] == f'kDivM({d})')
-        m = np.zeros(t['storage']['shape'])
-        for (i, j), value in t['values']['data']:
-            m[i, j] = value
-        out.append(m[:nb, :lk])
-    return np.stack(out)
-
-
-def _tf32_rn(x):
-    u = np.asarray(x, np.float32).view(np.uint32).astype(np.uint64)
-    return ((u + 0xFFF + ((u >> 13) & 1)) & 0xFFFFE000).astype(
-        np.uint32).view(np.float32)
-
+# The design runs: the element data as SeisSol's elastic volume has it,
+# mixed into X_d = I star_d in F32 as the kernels do, and Q = sum_d kDivM_d
+# X_d computed under each scheme against a long-double reference from the
+# double-precision operators (`physical_fixture`, shared with
+# test_split_accuracy.py).  Four elements, seed 11.
 
 #: The schemes: the plan, the model, the instruction's K.  The design runs
 #: issued NVIDIA's order on both engines; Intel issues its own.
@@ -339,47 +273,10 @@ DESIGN_RUNS = {
 def _volume(order, elements=4, seed=11):
     """Every scheme's normwise error on the volume at `order`, and FFMA's
     (`'f32'`: the kernel's sequential FMAs over the directions and K)."""
-    nb, lk = _basis(order), _basis(order - 1)
-    k32 = _operator(order, 's').astype(np.float32)
-    kex = _operator(order, 'd')
-    rng = np.random.default_rng(seed)
-    xs, refs, ffma = [], [], []
-    for _ in range(elements):
-        i_, star = _element(rng, order, nb)
-        x = np.zeros((3, lk, 9))
-        for d in range(3):
-            mixed = np.zeros((lk, 9))
-            for q in range(9):
-                mixed = acc.f32(mixed + i_[q, :lk, None].astype(np.float64)
-                                * star[d, q, None, :].astype(np.float64))
-            x[d] = mixed
-        x = x.astype(np.float32)
-        xl = np.einsum('dqp,ql->dlp', star.astype(L), i_[:, :lk].astype(L))
-        refs.append(np.einsum('dkl,dlp->kp', kex.astype(L), xl))
-        f = np.zeros((nb, 9))
-        for d in range(3):
-            for k in range(lk):
-                f = acc.f32(f + k32[d, :, k, None].astype(np.float64)
-                            * x[d, k, None, :].astype(np.float64))
-        ffma.append(f)
-        xs.append(x)
-    ref = np.concatenate([r.T for r in refs])           # elements' rows
-    errors = {'f32': acc.normwise(np.concatenate([f.T for f in ffma]), ref)}
+    fixture = pf.volume(order, elements, seed)
+    errors = {'f32': fixture.ffma_error}
     for name, (plan, model, depth) in SCHEMES.items():
-        chain = []
-        for d in range(3):
-            a = np.concatenate([x[d].T for x in xs])      # [elements 9, lk]
-            b = k32[d].T                                  # [lk, nb]
-            if plan.a.element.name == 'TF32':
-                ah, bh = _tf32_rn(a), _tf32_rn(b)
-                chain.append(([ah, _tf32_rn(a - ah)], [bh, _tf32_rn(b - bh)]))
-            else:
-                chain.append(([p.reshape(a.shape) for p in
-                               forms.BF16_TRIPLE.derive(a)],
-                              [p.reshape(b.shape) for p in
-                               forms.BF16_TRIPLE.derive(b)]))
-        errors[name] = acc.normwise(acc.evaluate(plan, chain, model, depth),
-                                    ref)
+        errors[name] = pf.error(fixture, plan, model, depth)
     return errors
 
 

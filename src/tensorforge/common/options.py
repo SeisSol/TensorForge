@@ -376,15 +376,32 @@ def parse_matrix_tile(text: str) -> str:
 
 #: What `Options.matrix_split` takes: the split of an F32 product on the
 #: high-order tile's asynchronous engine (`element_group.TileRows.split`).
-MATRIX_SPLIT = ('auto', '3xtf32', 'bf16x6')
+MATRIX_SPLIT = ('auto', '3xtf32', 'bf16x6', 'bf16x6/2')
 
 
 def parse_matrix_split(text: str) -> str:
-  """`auto`, `3xtf32` or `bf16x6` (`Options.matrix_split`)."""
+  """`auto`, `3xtf32`, `bf16x6` or `bf16x6/2` (`Options.matrix_split`)."""
   value = str(text).strip().lower()
   if value not in MATRIX_SPLIT:
     raise ValueError(f'expected one of {MATRIX_SPLIT}, got {text!r}')
   return value
+
+
+#: The longest restart `Options.matrix_split_restart` takes, in blocks of K.
+MATRIX_SPLIT_RESTART_MAX = 8
+
+
+def parse_matrix_split_restart(text: str):
+  """`auto`, or 0 to `MATRIX_SPLIT_RESTART_MAX` blocks of K
+  (`Options.matrix_split_restart`)."""
+  value = str(text).strip().lower()
+  if value == 'auto':
+    return 'auto'
+  blocks = int(value)
+  if not 0 <= blocks <= MATRIX_SPLIT_RESTART_MAX:
+    raise ValueError(f'matrix_split_restart is auto or 0 to '
+                     f'{MATRIX_SPLIT_RESTART_MAX}, not {blocks}')
+  return blocks
 
 
 def parse_matrix_passes(text: str) -> int:
@@ -3831,10 +3848,33 @@ declare('matrix_split',
             'tcgen05 `kind::f16`, wgmma m64nNk16 -- the terms held two to a '
             '32-bit word: 3xTF32\'s accuracy class (0.76 to 0.93 of its '
             'error from o6 by the tz2 model), not FFMA\'s (`pir.terms.'
-            'ACCURACY`).  `auto`: `3xtf32` until measured rows choose.  The '
+            'ACCURACY`).  `bf16x6/2`: the same six products into two '
+            'accumulators -- the five below the leading one over all of K, '
+            'the leading (0,0) issued last into the other, which is drained '
+            'into a total of its own (F32 rounded to nearest) every '
+            '`matrix_split_restart` blocks of K and starts again: FFMA\'s '
+            'better class restarted every block or every two (the tz2 '
+            'model: 0.49 and 0.37 of FFMA\'s error at o6 and o8 every '
+            'block), FFMA\'s every three, 3xTF32\'s never.  On tcgen05 the '
+            'leading accumulator beside D in tensor memory, drained by the '
+            'epilogue warpgroup into the output\'s staging: o4 to o8 (past '
+            'them D and it do not fit beside A, and the tile declines); on '
+            'wgmma three sets of accumulators, the passes over N counting '
+            'them.  `auto`: `3xtf32` until measured rows choose.  The '
             'other matrix paths -- the tilings without the tile, mma_sync -- '
             'keep 3xTF32, and the kernel\'s comment says so where this asks '
             'otherwise.')
+
+declare('matrix_split_restart',
+        default='auto',
+        env='TF_MATRIX_SPLIT_RESTART',
+        parse=parse_matrix_split_restart,
+        doc='The blocks of K `matrix_split=bf16x6/2`\'s leading accumulator '
+            'lives before it is drained and starts again '
+            '(`pir.terms.TermPlan.restart`): `auto` -- 1 -- or 0 (never, '
+            'one accumulator over all of K, 3xTF32\'s class on NVIDIA) to 8.  '
+            'The class of each the `pir.terms.ACCURACY` table states: '
+            'better at 1 and 2, FFMA\'s at 3, 3xTF32\'s elsewhere.')
 
 declare('matrix_spans',
         default='kept',
