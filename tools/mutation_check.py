@@ -9753,9 +9753,9 @@ GROUPS = {
              "    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),\n               'slots',\n", 1)),
         ("its fallback the per-element kernel",
          sub(ME_GROUP, "               'mixed), so it stays per element through the fallback',\n"
-             "               'slots', work=14400),\n",
+             "               'slots'),\n",
              "               'mixed), so it stays per element through the fallback',\n"
-             "               'element', work=14400),\n", 1)),
+             "               'element'),\n", 1)),
         ("localFluxAll at o6 in F64 in the slot form",
          sub(ME_GROUP, "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'element',\n",
              "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'slots',\n", 1)),
@@ -9770,7 +9770,8 @@ GROUPS = {
              "    FormChoice((False, 4, 4, 20, False), (Datatype.F32,), TILE_ARCHS, 'element',\n", 1)),
     ]),
     # The rows keyed by the operator work they measured (`FormChoice.work`, `WORK_SPAN`, `operator_work`): SeisSol's
-    # DR fluxes past neighboringFlux's rows 23 and 25 (the nodal study, N1).
+    # DR fluxes on the nodal branch past neighboringFlux's row at o6, and the rows of their own (the nodal study, N1,
+    # N1b).
     'formwork': ('tests/test_form_work.py -n 4', [
         ("no key: a row for every size",
          sub(ME_GROUP, "            if entry.work is not None:\n", "            if False:\n", 1)),
@@ -9782,7 +9783,7 @@ GROUPS = {
         ("a section past a keyed row takes no later row",
          sub(ME_GROUP, "                    continue\n            return entry\n",
              "                    return None\n            return entry\n", 1)),
-        ("a span of 3: row 25 takes nodalFlux at o8",
+        ("a span of 3: neighboringFlux's row at o6 takes nodalFlux",
          sub(ME_GROUP, "WORK_SPAN = 1.5\n", "WORK_SPAN = 3.0\n", 1)),
         ("a span of 1: the measured work alone",
          sub(ME_GROUP, "WORK_SPAN = 1.5\n", "WORK_SPAN = 1.0\n", 1)),
@@ -9798,13 +9799,43 @@ GROUPS = {
         ("row 23 unkeyed: the DR fluxes at o6 per element again",
          sub(ME_GROUP, "               'refuses it, the tile 3.16x and 2.27x', work=3136),\n",
              "               'refuses it, the tile 3.16x and 2.27x'),\n", 1)),
-        ("row 25 unkeyed: the DR fluxes at o8 on GB200 the tile again",
-         sub(ME_GROUP, "               'slots', work=14400),\n", "               'slots'),\n", 1)),
-        ("row 25 keyed at nodalFlux's work",
-         sub(ME_GROUP, "               'slots', work=14400),\n", "               'slots', work=7320),\n", 1)),
+        ("neighboringFlux's tile row at o8 on GB200 keyed again: the DR fluxes off the tile",
+         sub(ME_GROUP, "               'mixed), so it stays per element through the fallback',\n"
+             "               'slots'),\n",
+             "               'mixed), so it stays per element through the fallback',\n"
+             "               'slots', work=14400),\n", 1)),
         ("row 23 keyed at twice its work",
          sub(ME_GROUP, "               'refuses it, the tile 3.16x and 2.27x', work=3136),\n",
              "               'refuses it, the tile 3.16x and 2.27x', work=6272),\n", 1)),
+    ]),
+    # The rows of SeisSol's kernels on the nodal branch, each keyed by its operator work: its DR fluxes, the
+    # plasticity's conversions and the DR's addVelocity (the nodal study's M1-M3, Horizon 133292, Vista 1216364; N1b).
+    'formnodal': ('tests/test_form_work.py tests/test_form_choices.py -n 4', [
+        ("localFluxNodal at o6 in the slot form",
+         sub(ME_GROUP, "    FormChoice((False, 1, 1, 56, False), (Datatype.F32, Datatype.F64), None,\n"
+             "               'element',\n",
+             "    FormChoice((False, 1, 1, 56, False), (Datatype.F32, Datatype.F64), None,\n"
+             "               'slots',\n", 1)),
+        ("localFluxNodal's row at nodalFlux's work",
+         sub(ME_GROUP, "               work=1176),\n", "               work=1848),\n", 1)),
+        ("nodalFlux at o6 in F64 in the slot form",
+         sub(ME_GROUP, "    FormChoice((False, 1, 1, 56, False), (Datatype.F64,), None, 'element',\n",
+             "    FormChoice((False, 1, 1, 56, False), (Datatype.F64,), None, 'slots',\n", 1)),
+        ("nodalFlux at o8 on GH200 per element",
+         sub(ME_GROUP, "    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_90',), 'tile',\n",
+             "    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_90',), 'element',\n", 1)),
+        ("GH200's tile row at localFluxNodal's work",
+         sub(ME_GROUP, "               'element', work=7320),\n", "               'element', work=4320),\n", 1)),
+        ("plConvertToModal at o6 in F64 in the slot form",
+         sub(ME_GROUP, "    FormChoice((False, 0, 1, 56, False), (Datatype.F64,), None, 'element',\n",
+             "    FormChoice((False, 0, 1, 56, False), (Datatype.F64,), None, 'slots',\n", 1)),
+        ("plConvertToNodal's row at o6 for every size",
+         sub(ME_GROUP, "               '1216364)', work=4424),\n", "               '1216364)'),\n", 1)),
+        ("plConvertToNodal at o4 per element on GB200 too",
+         sub(ME_GROUP, "    FormChoice((True, 0, 1, 24, False), (Datatype.F32,), ('sm_90',),\n",
+             "    FormChoice((True, 0, 1, 24, False), (Datatype.F32,), None,\n", 1)),
+        ("addVelocity's row in F64 for every size",
+         sub(ME_GROUP, "               'Vista 1216364)', work=4320),\n", "               'Vista 1216364)'),\n", 1)),
     ]),
     # An element's tensor read, then added into (`classify`'s `updated`): the nodal branch's fused predictor, SeisSol's
     # derivative with the volume's sum of the orders added into `Q`, which the lanes forms build -- the lanes form its

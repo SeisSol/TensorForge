@@ -18,7 +18,10 @@ text of a few builds.
 from __future__ import annotations
 
 import dataclasses
+import json
+import lzma
 import re
+from pathlib import Path
 
 import pytest
 
@@ -73,7 +76,10 @@ def test_every_row_is_a_form_on_its_targets():
     """Each row names one of the forms, a fallback only behind the tile --
     the slot form or the per-element kernel -- the tile at F32 alone, on
     the architectures it runs on, and no row hides behind an earlier one it
-    shares a kind of section, an element type and an architecture with."""
+    shares a kind of section, an element type and an architecture with:
+    where two share them, the earlier states the operator work it measured
+    (`FormChoice.work`), and a later one that states its own does so outside
+    the earlier's span (`WORK_SPAN`) -- each takes the sections of its size."""
     for i, row in enumerate(eg.FORM_CHOICES):
         assert row.form in eg.FORMS
         assert row.fallback in (None, 'slots', 'element')
@@ -82,11 +88,15 @@ def test_every_row_is_a_form_on_its_targets():
             assert row.dtypes == (Datatype.F32,)
             assert row.archs and set(row.archs) <= set(eg.TILE_ARCHS)
         for earlier in eg.FORM_CHOICES[:i]:
-            assert not (earlier.signature == row.signature
-                        and set(earlier.dtypes) & set(row.dtypes)
-                        and (earlier.archs is None or row.archs is None
-                             or set(earlier.archs) & set(row.archs))), \
-                (earlier.why, row.why)
+            if not (earlier.signature == row.signature
+                    and set(earlier.dtypes) & set(row.dtypes)
+                    and (earlier.archs is None or row.archs is None
+                         or set(earlier.archs) & set(row.archs))):
+                continue
+            assert earlier.work is not None, (earlier.why, row.why)
+            assert row.work is None or not (
+                earlier.work / eg.WORK_SPAN <= row.work
+                <= earlier.work * eg.WORK_SPAN), (earlier.why, row.why)
 
 
 #: The kernels the jobs measured, at the orders they measured them.
@@ -99,6 +109,32 @@ MEASURED = ([(k, o) for k in ('gpu_volume', 'gpu_volume/sparse',
             + [('gpu_volume/sparse', o) for o in hf.ORDERS]
             + [(k, o) for k in hf.FLUXES for o in (4, 6, 8, 10, 12)])
 
+SEISSOL63 = (Path(__file__).resolve().parents[1] / 'tools' / 'bench' / 'data'
+             / 'seissol63' / 'cuda')
+
+
+def _seissol63(tag, kernel):
+    """A kernel of the seissol63 set (`tools/bench/data/seissol63/cuda`) as
+    SeisSol's CUDA build hands it over."""
+    blob = json.loads(lzma.decompress((SEISSOL63 / f'{tag}.json.xz')
+                                      .read_bytes()))
+    return DescriptionReader(None, {}).read(blob['descriptions'][kernel])[0]
+
+
+#: SeisSol's kernels the nodal branch's jobs measured (Horizon 133292, Vista
+#: 1216364) -- its DR fluxes, the plasticity's conversions and the DR's
+#: addVelocity -- as the seissol63 set holds them, of the same operators:
+#: (capture, kernel).
+MEASURED_NODAL = [
+    ('elastic-6-s-s1', 'gpu_nodalFlux[0]'),
+    ('elastic-6-s-s1', 'gpu_localFluxNodal[0]'),
+    ('elastic-8-s-s1', 'gpu_nodalFlux[0]'),
+    ('elastic-8-s-s1', 'gpu_localFluxNodal[0]'),
+    ('elastic-6-d-s1', 'gpu_plConvertToModal'),
+    ('elastic-6-s-s1', 'gpu_plConvertToNodal'),
+    ('elastic-4-s-s1', 'gpu_plConvertToNodal'),
+    ('elastic-8-d-s1', 'gpu_addVelocity[0]')]
+
 
 def test_every_row_names_a_seissol_kernel_and_its_jobs():
     """Each row of the table is the signature of a SeisSol kernel at an
@@ -106,6 +142,8 @@ def test_every_row_names_a_seissol_kernel_and_its_jobs():
     number, or the local run's date."""
     signatures = {eg.slot_signature(eg.classify(_kernel(k, o))[0])
                   for k, o in MEASURED}
+    signatures |= {eg.slot_signature(eg.classify(_seissol63(tag, k))[0])
+                   for tag, k in MEASURED_NODAL}
     for row in eg.FORM_CHOICES:
         assert row.signature in signatures, row.why
         assert re.search(r'(Vista|Horizon) \d+|local run, \d{4}-\d\d-\d\d',

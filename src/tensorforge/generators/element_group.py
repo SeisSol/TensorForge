@@ -5739,12 +5739,11 @@ TILE_ARCHS = ('sm_90', 'sm_100')
 #: signature counts products, not their size: SeisSol's DR fluxes, nodalFlux
 #: and localFluxNodal, have neighboringFlux's signature, their operator 61
 #: and 36 face points or modes deep at o8 where neighboringFlux's is the
-#: basis' 120 -- a tile trip of half and a third of the work row 25 measured
-#: (7320 and 4320 an element against 14400) -- and at o6 they mix the 33 and
-#: 21 rows of a face where neighboringFlux mixes the element's 56 (1848 and
-#: 1176 against 3136).  1.5 keeps row 25 to 9600 and more, above where the
-#: rows put the tile's cut: between the volume at o6 (5670, the slot form)
-#: and localFluxAll at o6 (12544, the tile; `~/tf-probe/nodal/note.txt`).
+#: basis' 120 (7320 and 4320 an element against 14400), and at o6 they mix
+#: the 33 and 21 rows of a face where neighboringFlux mixes the element's 56
+#: (1848 and 1176 against 3136) -- and they ran fastest in other forms than
+#: its rows name, either way (Horizon 133292, Vista 1216364).  1.5 keeps
+#: those rows apart: nodalFlux's 1848 at o6 is 1.57 times localFluxNodal's.
 WORK_SPAN = 1.5
 
 #: What `auto` takes a kind of section in on NVIDIA (`AUTO_SLOT_TARGETS`),
@@ -5920,8 +5919,10 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
     # neighboringFlux premultiplied, a face: one mixing product, one
     # operator product -- too little work a trip for the tile on GH200.
     # Measured at an operator work of 3136 an element (56 x 56), and held
-    # within WORK_SPAN of it: not SeisSol's DR fluxes at o6, nodalFlux (1848)
-    # and localFluxNodal (1176), which mix a face's rows and no job measured.
+    # within WORK_SPAN of it: not SeisSol's DR fluxes at o6.  nodalFlux
+    # (1848) takes `auto`'s rule, the slot form, 0.892 of d's time on GB200
+    # and 1.003 on GH200 (Horizon 133292, Vista 1216364); localFluxNodal
+    # (1176) has the row after this one.
     FormChoice((False, 1, 1, 56, False), (Datatype.F32,), None, 'element',
                'neighboringFlux premultiplied at o6, SeisSol\'s own kernel: the '
                'slot form 1.01x d\'s time on GB200 and 1.06x on GH200, the '
@@ -5930,6 +5931,30 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                '(Horizon 108215, Vista 1173095).  The viscoelastic '
                'neighborFluxExt at o6, the same signature: the slot form '
                'refuses it, the tile 3.16x and 2.27x', work=3136),
+    # SeisSol's DR fluxes on the nodal branch at o6, of neighboringFlux's
+    # signature (the nodal study's M2 and M3; Horizon 133292, Vista 1216364):
+    # localFluxNodal (56 x 21 = 1176) per element in F32 and F64, nodalFlux
+    # (56 x 33 = 1848) in F64 -- in F32 `auto`'s rule, the slot form.
+    FormChoice((False, 1, 1, 56, False), (Datatype.F32, Datatype.F64), None,
+               'element',
+               'localFluxNodal at o6, SeisSol\'s DR flux on the nodal branch: '
+               'the slot form 1.053x d\'s time on GB200 and 1.051x on GH200 in '
+               'F32, 1.201x and 1.461x in F64 (Horizon 133292, Vista 1216364)',
+               work=1176),
+    FormChoice((False, 1, 1, 56, False), (Datatype.F64,), None, 'element',
+               'nodalFlux at o6 in F64, SeisSol\'s DR flux on the nodal branch: '
+               'the slot form 1.227x d\'s time on GB200 and 1.516x on GH200 '
+               '(Horizon 133292, Vista 1216364)', work=1848),
+    # nodalFlux at o8 on GH200 (120 x 61 = 7320): its per-element kernel
+    # spills there, 255 registers and 376 bytes, and the tile ran 0.749 of its
+    # time (Vista 1216364, the nodal study's M1).  localFluxNodal (4320) and
+    # the Bernstein basis' nodalFlux (2280) ran slower on the tile, 1.567x and
+    # 1.775x, and take the row after this one.
+    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_90',), 'tile',
+               'nodalFlux at o8 on GH200, SeisSol\'s DR flux on the nodal '
+               'branch: the tile 0.749 of d\'s time, the slot form at 8192 '
+               'literals 0.957 (Vista 1216364)',
+               'element', work=7320),
     FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_90',),
                'element',
                'neighboringFlux premultiplied at o8 on GH200, SeisSol\'s own '
@@ -5937,10 +5962,11 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                '1189236) -- where the tile ran 0.706 of d\'s on GB200 (Horizon '
                '117336); on the twin the slot form 1.04x, the tile 1.20x '
                '(Vista 1173095)'),
-    # Measured at an operator work of 14400 an element (120 x 120), and held
-    # within WORK_SPAN of it: not SeisSol's DR fluxes at o8, nodalFlux (7320)
-    # and localFluxNodal (4320), a tile trip of half and a third of this
-    # one's, until a job measures them (the nodal study's M1).
+    # For every size of its signature: SeisSol's DR fluxes on the nodal
+    # branch at o8, a half to a sixth of this row's work, ran fastest on the
+    # tile too -- nodalFlux 0.445 of d's time, localFluxNodal[0] and [1]
+    # 0.429, the Bernstein basis' nodalFlux 0.865, where the slot form ran
+    # 0.838, 0.838, 0.813 and 1.245 (Horizon 133292, the nodal study's M1).
     FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),
                'tile',
                'neighboringFlux premultiplied at o8 on GB200, SeisSol\'s own '
@@ -5950,7 +5976,7 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'neighborFluxExt at o8 has the same signature: the tile '
                'declines it and the slot form refuses it (an intermediate '
                'mixed), so it stays per element through the fallback',
-               'slots', work=14400),
+               'slots'),
     FormChoice((False, 1, 1, 220, False), (Datatype.F32,), ('sm_100',),
                'tile',
                'neighboringFlux premultiplied at o10 on GB200: the tile 0.68 '
@@ -5980,6 +6006,28 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'neighboringFlux premultiplied at o8 in F64 ran slower in the '
                'slot form than per element: 1.73x on GB200 and 1.98x on GH200 '
                '(Horizon 117336, Vista 1189236)'),
+    # SeisSol's kernels on the nodal branch that `auto`'s rule took in the
+    # slot form, slower there on GB200 and GH200 (the nodal study's M3;
+    # Horizon 133292, Vista 1216364), each at its own operator work: the
+    # plasticity's conversions and the DR's addVelocity.
+    FormChoice((False, 0, 1, 56, False), (Datatype.F64,), None, 'element',
+               'plConvertToModal at o6 in F64 (56 x 79): the slot form 1.791x '
+               'd\'s time on GB200 and 3.061x on GH200, where in F32 it ran '
+               '0.789 and 0.825 (Horizon 133292, Vista 1216364)', work=4424),
+    FormChoice((True, 0, 1, 79, False), (Datatype.F32,), None, 'element',
+               'plConvertToNodal at o6 in F32 (79 x 56): the slot form 1.246x '
+               'd\'s time on GB200 and 1.773x on GH200 (Horizon 133292, Vista '
+               '1216364)', work=4424),
+    FormChoice((True, 0, 1, 24, False), (Datatype.F32,), ('sm_90',),
+               'element',
+               'plConvertToNodal at o4 in F32 (24 x 20) on GH200: the slot form '
+               '1.292x d\'s time (Vista 1216364), where it ran 0.840 of d\'s on '
+               'GB200 (Horizon 133292)', work=480),
+    FormChoice((False, 0, 1, 36, False), (Datatype.F64,), None, 'element',
+               'addVelocity at o8 in F64 (36 x 120), SeisSol\'s DR on the nodal '
+               'branch: the slot form 1.037x d\'s time on GB200 and 1.993x on '
+               'GH200, its build spilling 128 and 136 bytes (Horizon 133292, '
+               'Vista 1216364)', work=4320),
     # The slot form's wins beyond both GPUs' noise on SeisSol's own kernels,
     # which `auto`'s rule takes already: rows that record the measurement
     # and change no kernel.  In F64 the slot form sums in its own order,
