@@ -601,6 +601,13 @@ PATHS = {
                               'matrix_engine': 'auto',
                               'matrix_ring': 'prepared',
                               'matrix_star': 'engine'}, '3xtf32'),
+    # The high-order tile in 6xBF16 of one accumulator a block, term by term
+    # over the members (`TermPlan.across`), D in two halves.
+    'tcgen05, one accumulator a block': (
+        lambda: _me('volume', 8), 'sm_100a', 'cuda',
+        {'multi_element': 'force', 'matrix_engine': 'auto',
+         'matrix_tile': 'high', 'matrix_split': 'bf16x6/block'},
+        'bf16x6/block'),
     'wgmma, B whole': (lambda: _me('volume'), 'sm_90a', 'cuda',
                        {'multi_element': 'force', 'matrix_engine': 'auto',
                         'matrix_tf32_operands': True}, None),

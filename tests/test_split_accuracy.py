@@ -26,6 +26,7 @@ tile exists (`ORACLE`), Intel's to come unchanged.  CPU only.
 
 from __future__ import annotations
 
+import dataclasses
 import warnings
 
 import numpy as np
@@ -177,3 +178,40 @@ def test_each_split_and_two_accumulators_on_the_oracle(engine, order,
         if split == 'bf16x6/2' and order >= 6:
             assert got < 0.75 * fixture.ffma_error, (got,
                                                      fixture.ffma_error)
+
+
+@pytest.mark.parametrize('order', [6, 8])
+def test_6xbf16_of_one_accumulator_a_block_is_r1_s_class(order):
+    """6xBF16 of one accumulator a block (`bf16x6/block`) on NVIDIA's model:
+    below 0.75 of FFMA's error -- `better` -- and within 1.15 of two
+    accumulators drained every block, issued term by term over the
+    members as the plan says (`TermPlan.across`); member by member the same
+    products are past the class, a member's small products truncated at
+    the scale of the leading one before them."""
+    fixture = pf.volume(order)
+    block = pf.error(fixture, eg.BF16X6_BLOCK_PLAN, 'tz2', 16)
+    two = pf.error(fixture, eg.bf16x6_2_plan(1), 'tz2', 16)
+    assert block / fixture.ffma_error < 0.75
+    assert block / two < 1.15
+    assert terms.product_accuracy(eg.BF16X6_BLOCK_PLAN, 'nvidia') == 'better'
+    members = dataclasses.replace(eg.BF16X6_BLOCK_PLAN, across='member')
+    assert pf.error(fixture, members, 'tz2', 16) / fixture.ffma_error > 0.75
+    restarted = dataclasses.replace(eg.BF16X6_BLOCK_PLAN, restart=(2,))
+    assert terms.product_accuracy(restarted, 'nvidia') == 'relaxed'
+
+
+@pytest.mark.parametrize('order', [8, 10, 12])
+def test_one_accumulator_a_block_on_the_oracle(order, monkeypatch):
+    """tcgen05's tile in `bf16x6/block` on the oracle with NVIDIA's model
+    (tz2), D drained every block in two halves of N: its error within 0.5
+    to 2 of the host model's over the operands the oracle reads (A rounded
+    once) and below 0.75 of the FFMA bar -- at o8 on SeisSol's operators,
+    at o10 and o12 on the tile fixture's seeded ones of their magnitudes
+    (`physical_fixture.operator`)."""
+    from tensorforge.reference import kernel_eval
+    monkeypatch.setitem(kernel_eval.ACCUMULATION, 'tcgen05', 'tz2')
+    fixture = pf.volume(order)
+    host = pf.error(pf.rounded_once(fixture), eg.BF16X6_BLOCK_PLAN, 'tz2', 16)
+    got = _oracle_error('tcgen05', order, 'bf16x6/block')
+    assert 0.5 <= got / host <= 2.0, (got, host)
+    assert got < 0.75 * fixture.ffma_error, (got, fixture.ffma_error)

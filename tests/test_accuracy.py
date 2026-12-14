@@ -278,13 +278,19 @@ def _volume(order, kernel='gpu_volume'):
     ('ffma', 'sm_90a', 8, '3xtf32'), ('ffma', 'sm_90a', 10, 'bf16x6/2'),
     ('ffma', 'sm_90a', 12, 'bf16x6/2'), ('ffma', 'sm_100a', 10, '3xtf32'),
     ('better', 'sm_100a', 6, 'bf16x6/2'),
+    ('better', 'sm_100a', 8, 'bf16x6/block'),
+    ('better', 'sm_90a', 8, 'bf16x6/2'),
+    ('better', 'sm_100a', 10, 'bf16x6/block'),
+    ('better', 'sm_100a', 12, 'bf16x6/block'),
     ('better', 'sm_90a', 10, 'bf16x6/2'),
     ('ffma-strict', 'sm_100a', 8, '3xtf32')])
 def test_the_class_chooses_the_tiles_split(accuracy, arch, order, split):
     """Where `matrix_split` is not asked for, the class chooses the tile's
     split (`accuracy_split`): 3xTF32 under `relaxed`; bf16x6/2 under
-    `better`, and under `ffma` where `FFMA_SPLITS` names the section on the
-    target -- the dense volume at o8 on GB200, at o10 and o12 on GH200 --
+    `better` -- bf16x6/block on GB200 from o8 on, the faster at o8 and
+    where bf16x6/2 does not fit tensor memory at o10 and o12 -- and under
+    `ffma` where `FFMA_SPLITS` names the section on the target -- the
+    dense volume at o8 on GB200, at o10 and o12 on GH200 --
     3xTF32 elsewhere, which its `auto` declines; 3xTF32 under
     `ffma-strict`, whose `auto` takes no tile.  A split asked for wins, the
     default asked for too; `auto` is the class's."""
@@ -356,49 +362,65 @@ def test_under_ffma_auto_takes_the_tile_in_bf16x6_2_where_it_was_the_fastest():
 NOT_BETTER = ('// accuracy: FFMA\'s class here, not better: no product of '
               'this kernel is of the better class, the high-order tile\'s in '
               'bf16x6/2 drained every block or two of K, which tcgen05 builds '
-              'at o4 to o8 and wgmma at every order (multi_element=auto, '
+              'at o4 to o8 and wgmma at every order, or in bf16x6/block, '
+              'tcgen05\'s from o8 on (multi_element=auto, '
               'matrix_tile=high)')
 
 
-@pytest.mark.parametrize('arch,order', [('sm_100a', 6), ('sm_100a', 8),
-                                        ('sm_90a', 6), ('sm_90a', 12)])
-def test_under_better_auto_takes_the_tile_in_bf16x6_2(arch, order):
+@pytest.mark.parametrize('arch,order,split', [
+    ('sm_100a', 6, 'bf16x6/2'), ('sm_100a', 8, 'bf16x6/block'),
+    ('sm_90a', 6, 'bf16x6/2'), ('sm_90a', 8, 'bf16x6/2'),
+    ('sm_90a', 12, 'bf16x6/2')])
+def test_under_better_auto_takes_the_tile_in_bf16x6_2(arch, order, split):
     """`auto` with `accuracy=better`: the tile in bf16x6/2 drained every
     block wherever it holds the section -- at o6 ahead of the slot form the
-    table names -- and the comment says so."""
+    table names -- but on GB200 from o8 on in bf16x6/block, at o8 the
+    faster (`BETTER_BLOCK_ROWS`); the comment says so."""
     section = _volume(order)
     context = me._context(arch, 's', **fc.AUTO, accuracy='better')
+    assert eg.bf16x6_2_fits(section) or arch != 'sm_100a'
     group, _ = eg.auto_plan(section, context)
     assert (group.section.tile.split, group.section.tile.restart) == (
-        'bf16x6/2', 1)
+        split, 1)
     assert 'accuracy=better' in group.form_note
 
 
 def test_under_better_the_tile_s_o8_says_nothing_on_accuracy():
     """Built under `auto` and `better` on GB200 at o8: the tile in
-    bf16x6/2, of the better class -- no line on accuracy."""
+    bf16x6/block, of the better class -- no line on accuracy."""
     level, lines = _lines(fc._kernel('gpu_volume', 8), 'sm_100a', **fc.AUTO,
                           accuracy='better')
     assert level == 'ffma'
     assert not [line for line in lines if line.startswith('// accuracy:')]
 
 
-def test_under_better_ffmas_forms_stand_in_and_say_so():
-    """`better` where the tile cannot take bf16x6/2 -- tcgen05 at o10,
-    tensor memory -- the row's fallback, the per-element kernel, about ten
-    times the 3xTF32 tile's time there; the plan names tensor memory, and
-    the kernel's comment says FFMA's class stands in for the better one.
-    So too where the tile holds nothing, a flux on GH200; not in F64, whose
-    arithmetic no value changes."""
-    descrs = fc._kernel('gpu_volume', 10)
-    section = eg.classify(descrs)[0]
-    group, why = eg.auto_plan(section, me._context('sm_100a', 's', **fc.AUTO,
-                                                   accuracy='better'))
-    assert group is None and 'tensor memory' in why
-    assert why.endswith('the per-element kernel, the row\'s fallback')
-    level, notes = _notes(fc._kernel('gpu_volume', 10), 'sm_100a', 'cuda',
+@pytest.mark.parametrize('order', [10, 12])
+def test_under_better_the_tile_takes_one_accumulator_a_block_past_o8(order):
+    """`better` where the tile cannot take bf16x6/2 -- tcgen05 at o10 and
+    o12, tensor memory (`bf16x6_2_fits`) -- the tile in bf16x6/block, of the
+    better class, D drained every block in two halves of N: the plan says
+    so, and the kernel's comment says nothing on accuracy.  Without it the
+    row's fallback took them, the per-element kernel, about ten times the
+    3xTF32 tile's time at o10."""
+    section = _volume(order)
+    context = me._context('sm_100a', 's', **fc.AUTO, accuracy='better')
+    assert not eg.bf16x6_2_fits(section)
+    group, why = eg.auto_plan(section, context)
+    assert group is not None, why
+    tile = group.section.tile
+    assert (tile.engine, tile.split, tile.restart, tile.drain) == (
+        'tcgen05', 'bf16x6/block', 1, 'halves')
+    assert ('6xBF16 of one accumulator a block, accuracy=better'
+            in group.form_note), group.form_note
+    level, notes = _notes(fc._kernel('gpu_volume', order), 'sm_100a', 'cuda',
                           Datatype.F32, **fc.AUTO, accuracy='better')
-    assert level == 'ffma' and notes == [NOT_BETTER]
+    assert level == 'ffma' and notes == []
+
+
+def test_under_better_ffmas_forms_stand_in_and_say_so():
+    """`better` where the tile holds nothing -- a flux on GH200 -- FFMA's
+    class stands in for the better one, and the kernel's comment says so;
+    not in F64, whose arithmetic no value changes."""
     level, notes = _notes(_local_flux()(), 'sm_90a', 'cuda', Datatype.F32,
                           accuracy='better')
     assert level == 'ffma' and notes == [NOT_BETTER]

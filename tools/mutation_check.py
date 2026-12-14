@@ -6942,8 +6942,8 @@ GROUPS = {
         ("a restart's length not held to the partials",
          sub(TERMS, '            if len(self.restart) != self.count:\n', '            if False:\n', 1)),
         ('each product without its partial\'s restart',
-         sub(TERMS, '                        tuple(self.restarted(p) for p in self.partials))\n',
-             '                        ())\n', 1)),
+         sub(TERMS, '                        tuple(self.restarted(p) for p in self.partials),\n',
+             '                        (),\n', 1)),
         ('a restarted plan classed as if it were not',
          sub(TERMS, '    if plan.period:\n        return _restarted_accuracy(plan, vendor)\n',
              '    if False:\n        return _restarted_accuracy(plan, vendor)\n', 1)),
@@ -6986,8 +6986,8 @@ GROUPS = {
          sub(Path('src/tensorforge/reference/accumulation.py'), '        return f32(np.asarray(x).astype(np.longdouble) + y)\n',
              '        return np.asarray(x).astype(np.longdouble) + y\n', 1)),
         ('every product into the leading partial',
-         sub(Path('src/tensorforge/reference/accumulation.py'), '                accs[partial] = mma(accs[partial], products, model, depth)\n',
-             '                accs[0] = mma(accs[0], products, model, depth)\n', 1)),
+         sub(Path('src/tensorforge/reference/accumulation.py'), '            accs[partial] = mma(accs[partial], products, model, depth)\n',
+             '            accs[0] = mma(accs[0], products, model, depth)\n', 1)),
         ('the packed triple held as floats',
          sub(Path('src/tensorforge/common/matrix/forms.py'), '    stored=Datatype.BF16, make=_bf16_triple)\n', '    stored=Datatype.F32, make=_bf16_triple)\n', 1)),
         ('sixteen-bit elements four a row of a core matrix',
@@ -7106,8 +7106,8 @@ GROUPS = {
     'bftile': ('tests/test_hiorder_tile.py tests/test_tcgen05.py '
                'tests/test_accuracy.py -k 6xbf16 -n 8', [
         ("6xBF16's block of K 3xTF32's eight rows",
-         sub(ME_GROUP, "SPLIT_ROWS = {'3xtf32': 8, 'bf16x6': 16, BF16X6_2: 16}\n",
-             "SPLIT_ROWS = {'3xtf32': 8, 'bf16x6': 8, BF16X6_2: 16}\n", 1)),
+         sub(ME_GROUP, "SPLIT_ROWS = {'3xtf32': 8, 'bf16x6': 16, BF16X6_2: 16, BF16X6_BLOCK: 16}\n",
+             "SPLIT_ROWS = {'3xtf32': 8, 'bf16x6': 8, BF16X6_2: 16, BF16X6_BLOCK: 16}\n", 1)),
         ('a BF16 term four bytes',
          sub(ME_GROUP, '        return SPLIT_BYTES[self.form] if self.split else 4\n',
              '        return 4\n', 1)),
@@ -7225,8 +7225,8 @@ GROUPS = {
          sub(ME_GROUP, '    return max(-(-sets * n // (2 * TILE_ACCUMULATORS)), -(-n // ASYNC_N))\n',
              '    return max(-(-n // (2 * TILE_ACCUMULATORS)), -(-n // ASYNC_N))\n', 1)),
         ("D big's ring without its mbarriers in shared memory",
-         sub(ME_GROUP, '                          + (section.tile.split == BF16X6_2)) * 8 // size\n',
-             '                          ) * 8 // size\n', 1)),
+         sub(ME_GROUP, '        operators += 2 * (section.tile.dslots + drained) * 8 // size\n',
+             '        operators += 2 * section.tile.dslots * 8 // size\n', 1)),
         ("a reduction a cell asked for taken under bf16x6/2",
          sub(ME_GROUP, "        if output_asked(context) == 'red':\n", '        if False:\n', 1)),
         ("D big over D's first slot",
@@ -7294,6 +7294,65 @@ GROUPS = {
                          "            flight = _wgmma_retire(b, flight, 0, accs)\n",
              "            # The pass's every product retired: its D whole.\n"
              "            flight = _wgmma_retire(b, flight, 1, accs)\n", 1)),
+    ]),
+    # The high-order tile in 6xBF16 of one accumulator a block
+    # (`bf16x6/block`, step 11a): its plan and class, issued term by term over
+    # the members; tcgen05's D in two halves of N, a slot of the drains' ring
+    # each, a part's first product writing it from nothing, the drains of
+    # each block's span and the meeting the last drain; `better` taking it
+    # where bf16x6/2 does not fit tensor memory.
+    'bfblock': ('tests/test_hiorder_tile.py tests/test_split_accuracy.py '
+                'tests/test_accuracy.py -k accumulator_a_block -n 8', [
+        ("the products member by member",
+         sub(ME_SECTION, '                fresh = True\n'
+                         '                for ia, ib in plan.products:\n'
+                         '                    for p, stage in enumerate(ring.stages):\n',
+             '                fresh = True\n'
+             '                for p, stage in enumerate(ring.stages):\n'
+             '                    for ia, ib in plan.products:\n', 1)),
+        # The line alone is `_Fold.issue`'s first, the blocks written out,
+        # which no block split takes: the call's line before makes it ours.
+        ("a block's first product into a part adding to the block before's",
+         sub(ME_SECTION, '                        b.tcgen05(width, tmem, bs[p][ib], tmem, issue=issue,\n'
+                         '                                  enable_input_d=0 if fresh else 1,\n',
+             '                        b.tcgen05(width, tmem, bs[p][ib], tmem, issue=issue,\n'
+             '                                  enable_input_d=1,\n', 1)),
+        ("the first block's drain dropped from the total",
+         sub(ME_SECTION, '    held = {shift + c for c0, c1 in fold.spans[:k]\n',
+             '    held = {shift + c for c0, c1 in fold.spans[1:k]\n', 1)),
+        ("a half's products waiting on the other half's slot",
+         sub(ME_SECTION, '            b.ring_acquire(fold.tb, slot, parity, form=_wait_form(trip))\n',
+             '            b.ring_acquire(fold.tb, 0, parity, form=_wait_form(trip))\n', 1)),
+        ("a drain's slot given back ahead of its loads",
+         subs(ME_SECTION,
+              ('        loaded = {}\n        for r, (c0, c1) in enumerate(spans):\n',
+               '        loaded = {}\n        if spans:\n            give_back(half)\n'
+               '        for r, (c0, c1) in enumerate(spans):\n'),
+              ('                if c >= c1 and r == len(spans) - 1:\n'
+               '                    give_back(half)\n', ''))),
+        ("a drain reading all of D, the columns other blocks wrote too",
+         sub(ME_SECTION, '    first, last = fold.spans[k]\n', '    first, last = 0, end\n', 1)),
+        ("the drains' total left out of a cell",
+         sub(ME_SECTION, "                    old = (b.extract(total, i, hint='tt')\n"
+                         "                           if cell + i in held else None)\n",
+             '                    old = None\n', 1)),
+        ("the tile's restart 2",
+         sub(ME_GROUP, '    if split == BF16X6_BLOCK:\n        return 1\n',
+             '    if split == BF16X6_BLOCK:\n        return 2\n', 1)),
+        ("the plan restarted every two blocks",
+         sub(TERMS, "                    (0,) * len(products), Epilogue.NONE, Datatype.F32, (1,),\n",
+             "                    (0,) * len(products), Epilogue.NONE, Datatype.F32, (2,),\n", 1)),
+        ("the class better at a restart of 2",
+         sub(TERMS, "    ('bf16x6/block', 'nvidia', 1): 'better',\n",
+             "    ('bf16x6/block', 'nvidia', 1): 'better',\n"
+             "    ('bf16x6/block', 'nvidia', 2): 'better',\n", 1)),
+        ("better's tile at o10 and o12 bf16x6/2's",
+         sub(ME_GROUP, '                     or slot_signature(section)[3] >= BETTER_BLOCK_ROWS)):\n'
+                       '            return BF16X6_BLOCK\n',
+             '                     or slot_signature(section)[3] >= BETTER_BLOCK_ROWS)):\n'
+             '            return BF16X6_2\n', 1)),
+        ("a half of N past the instruction's sixteen columns",
+         sub(ME_GROUP, '        half = -(-tile_n // 32) * 16\n', '        half = tile_n // 2\n', 1)),
     ]),
     # The stacked emulated table (`stacked.EMULATED_TILES`): the 32-wide
     # tiles' own M order of D, gfx950's two quads a lane, their `__bf16`
@@ -9391,8 +9450,8 @@ GROUPS = {
         ("the class never choosing the tile's split",
          sub(ME_GROUP, "    return accuracy_split(context, section)\n", "    return '3xtf32'\n", 1)),
         ("better's split 3xTF32",
-         sub(ME_GROUP, "    if asked == 'better':\n        return BF16X6_2\n",
-             "    if False:\n        return BF16X6_2\n", 1)),
+         sub(ME_GROUP, "    if asked == 'better':\n        arch = str(getattr(context.target.hw, 'model', ''))\n",
+             "    if False:\n        arch = str(getattr(context.target.hw, 'model', ''))\n", 1)),
         ("ffma's rows on every architecture",
          sub(ME_GROUP, "                and any(arch.startswith(a) for a in entry.archs)):\n",
              "                and True):\n", 1)),
@@ -9417,6 +9476,8 @@ GROUPS = {
         ("better's tile ahead of the row's form whatever its split",
          sub(ME_GROUP, "            and form_accuracy('tile', section, context) == 'better'):\n",
              "            and True):\n", 1)),
+        ("better's tile at o8 on tcgen05 bf16x6/2's",
+         sub(ME_GROUP, 'BETTER_BLOCK_ROWS = 120\n', 'BETTER_BLOCK_ROWS = 121\n', 1)),
         ("the class's split not said",
          sub(ME_GROUP, "    want = asked if chosen else accuracy_split(context, section)\n",
              "    want = asked\n", 1)),

@@ -78,12 +78,18 @@ def element(rng, order, nb):
 def operator(order, precision):
     """SeisSol's kDivM(0..2) at `order` (`[3, nb, lk]`), rows the basis,
     columns the basis a degree lower: the recordings' numbers, in F32 for
-    `s` and F64 for `d`."""
+    `s` and F64 for `d` -- at o10 and o12, past the recordings, the
+    high-order tile's fixture's: SeisSol's patterns, seeded values of its
+    magnitudes (`hiorder_fixture`), the numbers the kernels there read."""
+    import hiorder_fixture
     import seissol_suite as fx
     nb, lk = basis(order), basis(order - 1)
-    desc = fx.description('elastic-linearck',
-                          f'elastic-linearck-o{order}-{precision}',
-                          'gpu_volume')
+    if order in hiorder_fixture.ORDERS:
+        desc = hiorder_fixture.description(order, precision)
+    else:
+        desc = fx.description('elastic-linearck',
+                              f'elastic-linearck-o{order}-{precision}',
+                              'gpu_volume')
     out = []
     for d in range(3):
         t = next(t for t in desc['tensors'] if t['name'] == f'kDivM({d})')

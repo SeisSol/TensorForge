@@ -379,11 +379,12 @@ def parse_matrix_tile(text: str) -> str:
 
 #: What `Options.matrix_split` takes: the split of an F32 product on the
 #: high-order tile's asynchronous engine (`element_group.TileRows.split`).
-MATRIX_SPLIT = ('auto', '3xtf32', 'bf16x6', 'bf16x6/2')
+MATRIX_SPLIT = ('auto', '3xtf32', 'bf16x6', 'bf16x6/2', 'bf16x6/block')
 
 
 def parse_matrix_split(text: str) -> str:
-  """`auto`, `3xtf32`, `bf16x6` or `bf16x6/2` (`Options.matrix_split`)."""
+  """`auto`, `3xtf32`, `bf16x6`, `bf16x6/2` or `bf16x6/block`
+  (`Options.matrix_split`)."""
   value = str(text).strip().lower()
   if value not in MATRIX_SPLIT:
     raise ValueError(f'expected one of {MATRIX_SPLIT}, got {text!r}')
@@ -405,6 +406,18 @@ def parse_matrix_split_restart(text: str):
     raise ValueError(f'matrix_split_restart is auto or 0 to '
                      f'{MATRIX_SPLIT_RESTART_MAX}, not {blocks}')
   return blocks
+
+
+#: What `Options.matrix_drain` takes.
+MATRIX_DRAIN = ('auto', 'halves', 'whole')
+
+
+def parse_matrix_drain(text: str) -> str:
+  """`auto`, `halves` or `whole` (`Options.matrix_drain`)."""
+  value = str(text).strip().lower()
+  if value not in MATRIX_DRAIN:
+    raise ValueError(f'expected one of {MATRIX_DRAIN}, got {text!r}')
+  return value
 
 
 def parse_matrix_passes(text: str) -> int:
@@ -3680,11 +3693,16 @@ declare('accuracy',
             'and o12 on GH200).  '
             '`better`: the tile in `bf16x6/2` -- below FFMA\'s error drained '
             'every block or every two -- wherever the tile holds the section '
-            'on the target: tcgen05 at o4 to o8, wgmma at every order; '
-            'elsewhere FFMA\'s forms, and the kernel\'s comment says so.  On '
-            'GB200 at o10 and o12 that is the per-element kernel, about ten '
-            'times the 3xTF32 tile\'s time: 88 against 8.0 ns an element at '
-            'o10, 329 against 25.6 at o12 (Horizon 133806).  `ffma-strict`: '
+            'on the target: tcgen05 at o4 and o6, wgmma at every order; on '
+            'tcgen05 from o8 on in `bf16x6/block`, the same class in '
+            '6xBF16\'s columns -- at o8 the faster (4.34 against 4.97 ns an '
+            'element, J-bk1, Horizon 135161), at o10 and o12 the one that '
+            'fits tensor memory; elsewhere FFMA\'s forms, and the kernel\'s '
+            'comment says so.  Without it, GB200\'s o10 and o12 took the '
+            'per-element kernel, about ten times the 3xTF32 tile\'s time: 88 '
+            'against 8.0 ns an element at o10, 329 against 25.6 at o12 '
+            '(Horizon 133806).  '
+            '`ffma-strict`: '
             'FFMA\'s class without split arithmetic -- no tile, no '
             'mma.sync in F32, no DPAS 3xTF32, no stacked BF16X6 -- the '
             'products in the data\'s own precision: the splits turn an '
@@ -3893,7 +3911,21 @@ declare('matrix_split',
             'epilogue warpgroup into the output\'s staging: o4 to o8 (past '
             'them D and it do not fit beside A, and the tile declines); on '
             'wgmma three sets of accumulators, the passes over N counting '
-            'them.  `auto`: `3xtf32` until measured rows choose.  The '
+            'them.  `bf16x6/block`: the same six products into one '
+            'accumulator that starts from nothing every block of K and is '
+            'drained into its total every block, each product over every '
+            'member of the chain before the next -- the five below the '
+            'leading one first -- so that a block\'s small products add up '
+            'at their own magnitude: better as `bf16x6/2` drained every '
+            'block (1.03x to 1.12x its error by the tz2 model, o6 to o12), '
+            'in 6xBF16\'s one accumulator\'s tensor memory, so that tcgen05 '
+            'takes it at o10 and o12 too; its restart is its own, 1 -- '
+            '`matrix_split_restart` does not apply.  On tcgen05 a block\'s '
+            'first product into a part of D writes it from nothing, and the '
+            'epilogue warpgroup drains the columns the block wrote into the '
+            'output\'s staging, D in two halves of N (`matrix_drain`).  '
+            'tcgen05 alone, in its group loop: on wgmma the tile declines '
+            'it.  `auto`: `3xtf32` until measured rows choose.  The '
             'other matrix paths -- the tilings without the tile, mma_sync -- '
             'keep 3xTF32, and the kernel\'s comment says so where this asks '
             'otherwise.')
@@ -3912,7 +3944,24 @@ declare('matrix_split_restart',
             'the tile drained every block ran at 1.31x the 3xTF32 tile\'s '
             'time and every two blocks at 1.02x (J-bf2c, Horizon 133918), '
             'at 0.38 and 0.61 of the FFMA bar at physical magnitudes '
-            '(J-bf2, Horizon 133806) -- both `better`.')
+            '(J-bf2, Horizon 133806) -- both `better`.  `bf16x6/2` alone: '
+            '`matrix_split=bf16x6/block` drains every block whatever this '
+            'asks.')
+
+declare('matrix_drain',
+        default='auto',
+        env='TF_MATRIX_DRAIN',
+        parse=parse_matrix_drain,
+        doc='How `matrix_split=bf16x6/block` on tcgen05 hands D to the '
+            'epilogue warpgroup that drains it every block of K '
+            '(`element_group.tile_drain`): `halves`, D\'s columns in two '
+            'halves of N, each with an mbarrier pair of its own -- the '
+            'epilogue drains a block\'s first half while the mma warp\'s '
+            'products fill its second, and the next block\'s products fill '
+            'the first half again while the epilogue drains the second; '
+            '`whole`, one pair, D drained behind the block\'s last product.  '
+            'Either takes the same columns.  `auto`: `halves`, until a GB200 '
+            'measures them against each other.  No other split drains D.')
 
 declare('matrix_spans',
         default='kept',

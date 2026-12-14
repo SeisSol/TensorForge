@@ -5462,7 +5462,13 @@ class Generator:
                    'volume at o6 and o8 0.49x and 0.37x FFMA\'s normwise '
                    'error with D big drained every block of K, 0.74x and '
                    '0.53x every two, 0.92x and 0.76x every three, 0.92x and '
-                   '1.32x never (matrix_split_restart)')}
+                   '1.32x never (matrix_split_restart)'),
+      'bf16x6/block': ('6xBF16 of one accumulator a block',
+                       'they accumulate with RZ: by the tz2 model on '
+                       'SeisSol\'s volume at o6, o8, o10 and o12 0.51x, '
+                       '0.41x, 0.34x and 0.27x FFMA\'s normwise error, D '
+                       'drained every block of K and its products issued '
+                       'term by term over the chain')}
 
   #: The options that ask for a matrix path themselves, which the kernel's
   #: comment names where it is below the class asked for, or splits under
@@ -5498,7 +5504,8 @@ class Generator:
         return ['FFMA\'s class here, not better: no product of this kernel '
                 'is of the better class, the high-order tile\'s in bf16x6/2 '
                 'drained every block or two of K, which tcgen05 builds at o4 '
-                'to o8 and wgmma at every order (multi_element=auto, '
+                'to o8 and wgmma at every order, or in bf16x6/block, '
+                'tcgen05\'s from o8 on (multi_element=auto, '
                 'matrix_tile=high)']
       return []
     if split is not None and terms.admits(asked, level):

@@ -108,6 +108,11 @@ class Epilogue(Enum):
     SUM = 'sum'
 
 
+#: How a path issues a block's products over a chain's members
+#: (`TermPlan.across`): member by member, or term by term.
+ACROSS = ('member', 'term')
+
+
 @dataclass(frozen=True)
 class TermPlan:
     """An emulated product: D = A B as the products of A's and B's terms.
@@ -126,6 +131,13 @@ class TermPlan:
     drain is no product, and no part of a body `check_plans` reads: it is
     the path's (`reference.accumulation.evaluate` states it).
 
+    `across`, how a path issues a block's products over a chain's members --
+    the products one D adds up, a direction each in SeisSol's volume:
+    `member`, member by member, each member's in the plan's order (every
+    plan but one); `term`, term by term, each product over every member
+    before the next (`bf16x6_block`, whose one partial must take every
+    member's small products before any member's leading one).
+
     Frozen and hashable: a `MATRIX_MAC` carries it as an attribute
     (`IRBuilder.matrix_mac`'s `plan`), and the attributes of a statement are
     part of its identity to the passes."""
@@ -138,8 +150,12 @@ class TermPlan:
     epilogue: Epilogue = Epilogue.NONE
     accumulator: Datatype = Datatype.F32
     restart: Tuple[int, ...] = ()
+    across: str = 'member'
 
     def __post_init__(self):
+        if self.across not in ACROSS:
+            raise ValueError(f'{self.name}: products issued across a chain '
+                             f'{ACROSS}, not {self.across!r}')
         self._check()
         if self.restart:
             if len(self.restart) != self.count:
@@ -223,7 +239,8 @@ class TermPlan:
         return TermPlan(f'{self.name}/each', self.a, self.b, self.products,
                         tuple(range(len(self.products))), Epilogue.SUM,
                         self.accumulator,
-                        tuple(self.restarted(p) for p in self.partials))
+                        tuple(self.restarted(p) for p in self.partials),
+                        self.across)
 
     def issue(self, mac: Callable, a_terms: Sequence, b_terms: Sequence,
               accs: Sequence) -> List:
@@ -266,6 +283,8 @@ class TermPlan:
                      f'{self.epilogue.value}')
         if self.restart:
             where += '; restart ' + ','.join(str(r) for r in self.restart)
+        if self.across != 'member':
+            where += f'; across the members by {self.across}'
         return (f'TermPlan({self.name}: {self.a!r} by {self.b!r} into '
                 f'{self.accumulator.name}: {terms}; {where})')
 
@@ -330,6 +349,27 @@ def bf16x6(order: str = 'smallest', major: str = 'a', accumulators: int = 1,
                     tuple(0 if t == lead else 1 for t in products),
                     Epilogue.SUM, Datatype.F32,
                     (restart, 0) if restart else ())
+
+
+def bf16x6_block() -> TermPlan:
+    """6xBF16 of one accumulator a block of K (`bf16x6/block`): the six
+    products above F32's rounding into one partial that starts from
+    nothing every block and is drained into its total -- F32 rounded to
+    nearest -- every block (restart 1), issued term by term over a chain's
+    members (`TermPlan.across`): the five below the leading one first, in
+    `bf16x6/2`'s order, every member's, then every member's leading (0,0).
+    A block's small products so add up at their own magnitude, and the
+    leading ones then truncate their partial once (`reference.accumulation`'s
+    tz2): on SeisSol's volume 1.03 to 1.12 of `bf16x6/2` drained every block
+    from o6 to o12, its class.  Member by member, a member's small products
+    would add into a partial holding the member before's leading one, at its
+    scale: 1.1 to 2x the FFMA bar, which is why the order is the plan's."""
+    pairs = plan('bf16x6/block', BF16X3, BF16X3, order='largest').products
+    lead = (0, 0)
+    products = tuple(t for t in pairs if t != lead) + (lead,)
+    return TermPlan('bf16x6/block', BF16X3, BF16X3, products,
+                    (0,) * len(products), Epilogue.NONE, Datatype.F32, (1,),
+                    'term')
 
 
 # --------------------------------------------------------------------------- #
@@ -422,6 +462,18 @@ def check_plans(body: Sequence[Stmt]) -> List[str]:
             plan_, terms = chains[key]
             partial = plan_.partial(plan_.products.index(terms[0]))
             want = plan_.sequence(partial)
+            if plan_.across == 'term':
+                # Term by term over the members (`TermPlan.across`): each
+                # term a run of every member's product -- as many a run --
+                # the runs in the plan's order.
+                runs = []
+                for term in terms:
+                    if runs and runs[-1][0] == term:
+                        runs[-1][1] += 1
+                    else:
+                        runs.append([term, 1])
+                if len({count for _, count in runs}) == 1:
+                    terms = [term for term, _ in runs]
             whole = len(terms) // len(want)
             if (len(terms) % len(want) or tuple(terms) != want * whole):
                 got = ' '.join(f'({i},{j})' for i, j in terms)
@@ -467,7 +519,10 @@ ACCURACY_CLASSES = ('better', 'ffma', 'relaxed')
 #: two 0.20x to 0.52x.  On the hardware: two accumulators restarted every
 #: block 1.14e-7 at o8 on GH200, as modeled; on PVC 0.97e-7 and 1.03e-7 at
 #: o6 and o8, and without the restart 1.4e-7 against 3xTF32's 6.4e-7 on a
-#: dense 56 x 56 chain of eight.
+#: dense 56 x 56 chain of eight.  One accumulator a block issued term by
+#: term (`bf16x6_block`) on tz2 at physical magnitudes: 0.51, 0.40, 0.34
+#: and 0.27 of the FFMA bar at o6, o8, o10 and o12 -- 1.03x to 1.12x two
+#: accumulators drained every block; better at its period, 1, alone.
 ACCURACY: Dict[tuple, str] = {
     ('3xtf32', 'nvidia'): 'relaxed',
     ('2xtf32', 'nvidia'): 'relaxed',
@@ -478,6 +533,8 @@ ACCURACY: Dict[tuple, str] = {
     ('bf16x6/2', 'nvidia', 1): 'better',
     ('bf16x6/2', 'nvidia', 2): 'better',
     ('bf16x6/2', 'nvidia', 3): 'ffma',
+    ('bf16x6/block', 'nvidia'): 'relaxed',
+    ('bf16x6/block', 'nvidia', 1): 'better',
     ('bf16x6/b', 'intel'): 'ffma',
     ('bf16x6/2/b', 'intel'): 'better',
     ('bf16x6/2/b', 'intel', 1): 'better',
@@ -570,7 +627,8 @@ def body_better(bodies: Sequence[Sequence[Stmt]],
                if s.op == Op.MATRIX_MAC)
 
 
-__all__ = ['ACCURACY', 'ACCURACY_CLASSES', 'BF16X3', 'Epilogue', 'Form',
-           'Kind', 'TermPlan', 'admits', 'bf16x6', 'body_accuracy',
+__all__ = ['ACCURACY', 'ACCURACY_CLASSES', 'ACROSS', 'BF16X3', 'Epilogue',
+           'Form', 'Kind', 'TermPlan', 'admits', 'bf16x6', 'bf16x6_block',
+           'body_accuracy',
            'body_better', 'body_split', 'check_plans', 'plan',
            'product_accuracy']
