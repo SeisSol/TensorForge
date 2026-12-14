@@ -206,6 +206,30 @@ def test_ptxas_output_is_read():
            "    328 bytes stack frame, 328 bytes spill stores, 196 bytes spill loads\n")
     r = toolchain.resources('cuda', log)
     assert (r.registers, r.spill_bytes) == (168, 524)
+    assert r.spill_stores == 328, 'the stores apart, for wrap_outputs\' check'
+
+
+def _ptxas_entry(linkage, registers, spill):
+    return (f"ptxas info    : Compiling entry function '{linkage}' for 'sm_90a'\n"
+            f"ptxas info    : Function properties for {linkage}\n"
+            f"    0 bytes stack frame, {spill} bytes spill stores, {spill} bytes spill loads\n"
+            f"ptxas info    : Used {registers} registers, used 1 barriers, 384 bytes cmem[0]\n")
+
+
+def test_ptxas_entries_are_read_apart():
+    """The entry functions asked for alone, by name under either linkage --
+    and not a kernel's whose name begins with theirs, the small batches'
+    (`_small`), whose figures the file's would otherwise be."""
+    log = ('ptxas info    : 0 bytes gmem\n'
+           + _ptxas_entry('_Z14kernel_k_smallPfi', 255, 900)
+           + _ptxas_entry('_Z8kernel_kPfi', 96, 0)
+           + _ptxas_entry('kernel_k_launch1', 128, 8))
+    whole = toolchain.resources('cuda', log)
+    assert (whole.registers, whole.spill_stores) == (255, 900)
+    mine = toolchain.resources(
+        'cuda', toolchain.ptxas_entries(log, ('kernel_k', 'kernel_k_launch1')))
+    assert (mine.registers, mine.spill_stores) == (128, 8)
+    assert toolchain.ptxas_entries(log, ('kernel_x',)) == ''
 
 
 def test_amdgpu_resource_remarks_are_read():

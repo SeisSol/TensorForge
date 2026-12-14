@@ -476,6 +476,41 @@ XE_THREADS = {128: 64, 256: 32}
 #: registers the budget is calibrated at (`PTXAS_NEED`): 65536 / (255 x 32).
 NVIDIA_WARPS_AT_255 = 8
 
+#: Whether the target's compiler confirms the reads `Options.wrap_outputs`'
+#: `auto` takes ahead, where one is found (`Generator._check_outputs`).
+OUTPUT_COMPILE_CHECK = True
+
+#: Bytes of spill stores the build taking the reads ahead may have beyond the
+#: build without them, by the compiler's account, for the reads to stay
+#: (`Generator._check_outputs`).  From J-wrap16 on GH200 (Vista 1205720, CUDA
+#: 13.3): every take that added at most 32 bytes ran faster -- SeisSol's o5
+#: F64 `neighboringFlux[8]` and `[12]` 12 -> 44 bytes 0.97 to 0.99, o6 F64
+#: `nodalFlux` 0 -> 12 bytes 0.97 -- and every one that added 392 or more ran
+#: 1.23x to 1.90x (o5 F64 `neighboringFlux[3]` and `[4]`, o8 F32
+#: `nodalFlux`); CUDA 12.4's builds of the same kernels and of the census's
+#: add at most 32 bytes, or 420 to 920.  J-wrap16b (Vista 1207080): every
+#: take it refused for spill ran 1.61x to 2.34x.
+OUTPUT_SPILL_SLACK = 64
+
+#: Whether the build taking the reads ahead has to keep the blocks an SM the
+#: build without them has (`Generator._check_outputs`), where it would hold
+#: fewer than `OUTPUT_WARPS_FLOOR` warps an SM with them: the static price's
+#: own premise -- the read is free only where no block is left to lose --
+#: where its estimate put the body at the lowest step and ptxas did not
+#: (SeisSol's `dirichletFlux`, estimated at two blocks of 128 threads,
+#: compiles to three to five).
+OUTPUT_KEEP_BLOCKS = True
+
+#: Warps an SM at which a block the reads ahead cost is no loss any more
+#: (`OUTPUT_KEEP_BLOCKS`): 16, four blocks of 128 threads.  J-wrap16b timed
+#: every take of SeisSol's CUDA builds the check without a floor refused for a
+#: block (Vista 1207080, Horizon 133129): at 4 -> 3 and 3 -> 2 blocks they ran
+#: 1.03x to 1.15x on GH200 (17 of 21; 4 as fast) and 1.04x on GB200 where
+#: they lost (the rest within the spread); at 5 -> 4 -- `dirichletFlux` at
+#: order 8 in F32, 16 warps left -- 0.990x to 0.998x on GH200 and 0.925x to
+#: 0.933x on GB200.
+OUTPUT_WARPS_FLOOR = 16
+
 
 def output_price(context, lanes: Optional[int] = None,
                  block_threads: Optional[int] = None):
@@ -566,7 +601,9 @@ def _paid_outputs(context, attempt, finish, lanes: Optional[int] = None,
   pays for the largest of their images (`output_price`), the body built
   once more, taking them: `attempt()` again, finished with the reads
   ahead.  Where it does not pay, the probing build stands, with the reason
-  in the wrap's report; in `metrics` a report is the kept build's alone."""
+  in the wrap's report; in `metrics` a report is the kept build's alone, and
+  a body that took its reads is counted (`BuildMetrics.outputs_taken`), for
+  the target's compiler to confirm them (`Generator._check_outputs`)."""
   def run(builder, body):
     recorded = getattr(metrics, 'wrap_report', None) if metrics else None
     mark = len(recorded) if recorded is not None else 0
@@ -587,10 +624,15 @@ def _paid_outputs(context, attempt, finish, lanes: Optional[int] = None,
     context.outputs_take = True
     try:
       again, rebuilt = attempt()
-      return finish(again, rebuilt)
+      taken = finish(again, rebuilt)
     finally:
       context.outputs_take = False
       context.output_images = None
+    if metrics is not None:
+      # For the compiler to confirm, where one is found
+      # (`Generator._check_outputs`).
+      metrics.record_outputs_taken()
+    return taken
   return run
 
 

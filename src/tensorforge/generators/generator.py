@@ -151,6 +151,25 @@ def _store_as(stored: Dict[int, tuple]) -> None:
     for field, value in zip(_STORAGE_FIELDS, state):
       setattr(tensor, field, value)
 
+
+def _outputs_never(context: Context) -> Context:
+  """`context` with `Options.wrap_outputs` at `never` and everything else as
+  it was asked: the twin `Generator._check_outputs` compiles beside the
+  build that took the reads ahead -- what `tuning.Candidate.context` makes
+  of a candidate's options."""
+  from tensorforge.common.context import Options
+  hw = context.target.hw
+  asked = dict(context.get_asked_options().asked())
+  asked['wrap_outputs'] = 'never'
+  return Context(arch=hw.model, backend=context.target.backend,
+                 fp_type=context.fp_type, options=Options(**asked))
+
+
+#: The two builds `Generator._check_outputs` has compiled, as the tuner's
+#: compiled score keys a build (`tuning.CompiledScore.resources`).
+_OUTPUTS_TAKEN = tuning.Candidate(options=(('wrap_outputs', 'auto'),))
+_OUTPUTS_HELD = tuning.Candidate(options=(('wrap_outputs', 'never'),))
+
 #: Work-items a block holds under the explicit-vector lowering when it
 #: preloads operators into shared memory.  Measured, not a hardware
 #: constant: see `RegmaxBlockPolicy.get_num_mults_per_block`.
@@ -1012,6 +1031,24 @@ class Generator:
     #: would open a walk inside every probe, and a probe inside every build
     #: of every walk.
     self._may_tune: bool = True
+    #: Whether the target's compiler is asked to confirm the reads
+    #: `Options.wrap_outputs`' `auto` took ahead in the kernel this generator
+    #: settles on (`_check_outputs`).  False on the ones built here to ask a
+    #: question -- the probes and twins (`_sibling`), the tuner's trials --
+    #: whose builds are not the kernel: the generator that keeps one asks.
+    self._checks_outputs: bool = True
+    #: While `generate` has yet to settle which build is the kernel, its name
+    #: is announced once, at the end (`_announce`, `_resolve_identity`).
+    self._defer_announce: bool = False
+    #: Whether the caller gave the kernel its name (`set_kernel_name`), as the
+    #: build found it (`_generate_bound`): a twin built after the name was
+    #: resolved keeps a given one and resolves its own otherwise.
+    self._name_pinned: bool = False
+    #: The operands stored as the caller handed them to `generate`, where
+    #: the compiler may be asked to confirm reads ahead: the twin
+    #: `_check_outputs` builds starts from there, as the build it stands
+    #: beside did (`_decide_by_fetch`).  None elsewhere.
+    self._storage_asked: Optional[Dict[int, tuple]] = None
     #: The geometry this build settled on (`lanes`).
     self._lane_config: Optional[LaneConfig] = None
 
@@ -1260,22 +1297,27 @@ class Generator:
 
   def _sibling(self, descrs=None,
                merge_within: Optional[tuple] = None,
-               emit_loops: Optional[bool] = None) -> 'Generator':
+               emit_loops: Optional[bool] = None,
+               context: Optional[Context] = None) -> 'Generator':
     """A generator for this kernel, built to answer a question or to be taken
     over (`_take_over`).
 
     Same context, policy, lanes and attributes, and what was settled after
     construction -- a pinned name, the configuration the tuner picked -- so
     that it builds what this generator would.  It settles nothing again: it
-    does not tune or merge, and announces no name.
+    does not tune or merge, asks no compiler (`_check_outputs`), and
+    announces no name.  `context`, where given, in place of this one's: the
+    twin `_check_outputs` builds without the reads ahead.
     """
     other = Generator(self._given if descrs is None else descrs,
-                      self._context, self._thread_block_policy_type,
+                      self._context if context is None else context,
+                      self._thread_block_policy_type,
                       lanes=self._lanes, attrs=self._attrs,
                       merge_within=merge_within,
                       measure_pressure=self._measure_pressure)
     other._may_tune = False
     other._merge_decided = True
+    other._checks_outputs = False
     other._announce_identity = False
     other._base_kernel_name = self._base_kernel_name
     other._tuned = self._tuned
@@ -1291,24 +1333,177 @@ class Generator:
     rowpack.check(self._context)
     tuned = self._autotune()
     if tuned is not None:
-      # built, by the configuration the tuner picked
+      # built, by the configuration the tuner picked -- which checks its own
+      # reads ahead and announces its own name
       self._hand_over(tuned)
       return tuned.generate()
-    if self._auto_merge():
-      # built, by the generator this one has taken over
-      return None
-    if self._decide_fission():
-      # built whole, by the probe `fission='auto'` decided by
-      return None
+    # The name is announced once, for the build that is the kernel: after
+    # the compiler confirmed or refused the reads ahead (`_check_outputs`).
+    deferred, self._defer_announce = self._defer_announce, self._checks_outputs
+    # Where the twin `_check_outputs` may build starts from.
+    if self._checks_outputs and self._may_check_outputs():
+      self._storage_asked = self._operand_storage(self._given, self._descr_list)
+    try:
+      if self._auto_merge():
+        # built, by the generator this one has taken over
+        built = None
+      elif self._decide_fission():
+        # built whole, by the probe `fission='auto'` decided by
+        built = None
+      else:
+        self.register()
 
-    self.register()
+        self._deduce_num_threads()
 
-    self._deduce_num_threads()
-
-    with self._lane_mapping():
-      built = self._generate_bound()
-    self._storage = self._stored_operands()
+        with self._lane_mapping():
+          built = self._generate_bound()
+        self._storage = self._stored_operands()
+      if self._check_outputs():
+        # built, by the twin without the reads ahead
+        built = None
+    finally:
+      self._defer_announce = deferred
+    if self._checks_outputs:
+      self._announce()
     return built
+
+  def _check_outputs(self) -> bool:
+    """`Options.wrap_outputs`' `auto` confirmed by the target's compiler.
+    True where the kernel became the build without the reads ahead.
+
+    The static price (`abstract_instruction.output_price`) estimates the
+    finished body's registers, and the estimate does not see what tells a
+    read ptxas holds from one it spills: SeisSol's order-5 F64 neighbor
+    fluxes all estimate alike (200 -> 230 registers with the image), and two
+    of the sixteen store 548 and 392 bytes of spill with the read ahead and
+    run 1.23x to 1.31x on GH200 where the others run 0.82x to 0.99x
+    (J-wrap16, Vista 1205720).  So where the kernel this generator settled on took a read
+    (`BuildMetrics.outputs_taken`) and a compiler for the target is found,
+    its twin without the option is built -- this kernel with
+    `wrap_outputs='never'`, built as the merge and fission probes are
+    (`_sibling`), with this build's runs and cuts and from the operands as
+    the caller stored them -- both are compiled as the tuner compiles its
+    candidates (`tuning.CompiledScore`), each read by its kernel's own entry
+    functions in ptxas's report and not by a kernel the file holds besides
+    (`toolchain.ptxas_entries`), and the reads stay where the build
+    taking them stores at most `OUTPUT_SPILL_SLACK` bytes more spill than
+    the twin (`Resources.spill_stores`) and keeps its blocks an SM where it
+    would hold fewer than `OUTPUT_WARPS_FLOOR` warps an SM with them
+    (`OUTPUT_KEEP_BLOCKS`); otherwise the twin is the kernel (`_take_over`).
+    The verdict and the compiler's figures go into the wrap's report.
+
+    The compiler is the one `toolchain.Nvcc.find` names -- `TF_NVCC`, else
+    `NVCC`, else `nvcc` on `PATH` -- and has to be the one the kernel will be
+    compiled with: ptxas versions part at the edge (SeisSol's order-8 F32
+    `nodalFlux` under the device layout rule: 250 registers and no spill
+    under CUDA 12.4, 255 and 728 bytes under 13.3).  Where none is found,
+    the static price decides as before, the report as before too; where a
+    build of the twin or a compilation fails, or anything here does, the
+    static price's build stands, the reason in the wrap's report -- nothing
+    is raised.
+    """
+    from tensorforge.backend.instructions import abstract_instruction as ai
+    final = self.built
+    if (not self._checks_outputs or not ai.OUTPUT_COMPILE_CHECK
+            or not final._metrics.outputs_taken):
+      return False
+
+    def note(gen, said):
+      gen._metrics.record_wrap([f'- outputs: compiler check: {said}'])
+
+    if final._param_tables:
+      # Tables registered by the caller name symbols of this build's own,
+      # which a twin would not have.
+      note(final, 'not asked, the build reads operand tables; the static '
+                  'price stands')
+      return False
+    score = tuning.CompiledScore()
+    try:
+      found = score.available(final._context)
+    except Exception:                         # noqa: BLE001
+      found = False
+    if not found:
+      # As before the check, the report too.
+      return False
+
+    def entries(gen):
+      # The kernel's own entry functions, a launch each
+      # (`_generate_kernel_proto`), and not the small batches' kernel the
+      # file holds besides (`_append_small_kernel`), the same in both.
+      name = f'kernel_{gen.get_base_name()}'
+      return tuple(name + gen._launch_suffix(launch)
+                   for launch in range(len(gen._launch_groups())))
+
+    try:
+      twin = final._sibling(merge_within=final._merge_within,
+                            emit_loops=final._emit_loops,
+                            context=_outputs_never(final._context))
+      twin._base_kernel_name = (final._base_kernel_name
+                                if final._name_pinned else None)
+      twin._fission_pieces = final._fission_pieces
+      twin._fission_at = final._fission_at
+      if self._storage_asked is not None:
+        # Not as the build beside it stored them: from where it started.
+        _store_as(self._storage_asked)
+      twin.generate()
+      taken = score.resources(
+          tuning.Build(_OUTPUTS_TAKEN, final, final._context),
+          entries=entries(final))
+      held = score.resources(
+          tuning.Build(_OUTPUTS_HELD, twin.built, twin.built._context),
+          entries=entries(twin.built))
+      # Warps a block of the kernel holds (`OUTPUT_WARPS_FLOOR`).
+      block_warps = (final.lanes.num_threads
+                     * final.launch_config().mults_per_block
+                     // final._context.target.hw.vec_unit_length)
+      why = (None if taken is not None and held is not None
+             else 'the compiler failed on a build')
+    except Exception as error:                # noqa: BLE001
+      why = f'failed ({type(error).__name__}: {str(error)[:160]})'
+    if why is not None:
+      # The twin shares the caller's tensors and stored its own build on
+      # them; this build's goes back (`_keep_written_out`, `_take_over`).
+      final._name_operands(final._descr_list)
+      final._restore_storage()
+      note(final, f'{why}; the static price stands')
+      return False
+
+    def stored(said):
+      # The spill stores, as the slack was measured, where the compiler
+      # tells them from the loads; all it spilled otherwise.
+      return (said.spill_stores if said.spill_stores is not None
+              else said.spill_bytes or 0)
+
+    spill = stored(taken) - stored(held)
+    # A block the reads cost, where the build taking them is left with too
+    # few warps an SM to cover what it waits on.
+    warps = (None if taken.register_blocks is None
+             else taken.register_blocks * block_warps)
+    lost = (ai.OUTPUT_KEEP_BLOCKS and taken.register_blocks is not None
+            and held.register_blocks is not None
+            and taken.register_blocks < held.register_blocks
+            and warps < ai.OUTPUT_WARPS_FLOOR)
+    figures = (f'registers {held.registers} -> {taken.registers}, spill '
+               f'stores {stored(held)} -> {stored(taken)} B, blocks an SM '
+               f'{held.register_blocks} -> {taken.register_blocks} ({warps} '
+               f'warps), without the reads and with them')
+    if spill > ai.OUTPUT_SPILL_SLACK or lost:
+      note(twin.built, f'refused, {figures}')
+      self._take_over(twin)
+      return True
+    final._name_operands(final._descr_list)
+    final._restore_storage()
+    note(final, f'kept, {figures}')
+    return False
+
+  def _may_check_outputs(self) -> bool:
+    """Whether this generator's build may take reads ahead the compiler is
+    then asked about (`_check_outputs`): `Options.wrap_outputs` at `auto`,
+    and the check on (`OUTPUT_COMPILE_CHECK`)."""
+    from tensorforge.backend.instructions import abstract_instruction as ai
+    from tensorforge.common.options import wrap_outputs_mode
+    return bool(ai.OUTPUT_COMPILE_CHECK and wrap_outputs_mode(
+        self._context.get_user_options().wrap_outputs) == 'auto')
 
   def _check_addressing(self) -> None:
     """Refuse, by name, an addressing the target's lowering cannot build.
@@ -1360,11 +1555,13 @@ class Generator:
             lanes: Optional[LaneConfig] = None) -> 'Generator':
     """`descrs` built at `lanes` to be asked about rather than emitted: with
     the register footprint of every body measured, and without announcing
-    its name, since nothing it builds reaches a file.  What a search over
-    configurations builds a candidate with (`tuning.build`,
-    `lanes.search`)."""
+    its name, since nothing it builds reaches a file -- nor asking the
+    compiler about its reads ahead (`_check_outputs`), which the build the
+    search settles on does.  What a search over configurations builds a
+    candidate with (`tuning.build`, `lanes.search`)."""
     gen = Generator(descrs, context, lanes=lanes, measure_pressure=True)
     gen._announce_identity = False
+    gen._checks_outputs = False
     gen.generate()
     return gen
 
@@ -1711,8 +1908,9 @@ class Generator:
 
   def _announce(self) -> None:
     """Register the name of a build taken over from a sibling, which did
-    not announce it."""
-    if self._announce_identity:
+    not announce it -- once `generate` has settled which build is the
+    kernel (`_defer_announce`)."""
+    if self._announce_identity and not self._defer_announce:
       registry().register(self.get_base_name(), self.unnamed_source(),
                           self.descr_list)
 
@@ -1931,6 +2129,7 @@ class Generator:
     # would spell as the name spells the placeholder instead, and
     # `_resolve_identity` puts the real one in afterwards.
     pinned = self._base_kernel_name is not None
+    self._name_pinned = pinned
     if not pinned:
       self._base_kernel_name = Generator.NAME_PLACEHOLDER
 
@@ -5351,7 +5550,9 @@ class Generator:
           setattr(self, attr, text.replace(Generator.NAME_PLACEHOLDER, name))
       self._base_kernel_name = name
 
-    if self._announce_identity:
+    # Not yet where `generate` has to settle which build is the kernel: it
+    # announces the one it keeps (`_check_outputs`, `_announce`).
+    if self._announce_identity and not self._defer_announce:
       registry().register(self._base_kernel_name,
                           self.unnamed_source(),
                           self._descr_list)

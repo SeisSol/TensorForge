@@ -31,13 +31,23 @@ is a large diff, which there would be anyway.  So the mutated paths are also
 written to a lock file, checked on startup and restored from git before
 anything else runs.
 
+A mutation can hang its tests instead of failing them -- the configuration
+the tuner picked tuned again, a loop that no longer ends.  With
+`TF_MUTANT_TIMEOUT` set, each mutation's tests run at most that many seconds
+and are then stopped, their whole session with them (pytest-xdist's workers,
+whatever a test started); such a run counts as caught, since it would hang CI
+as well, but is reported as `caught (timed out)` and named apart in the
+closing line.  Unset, the tests run as long as they take.
+
     python3 tools/mutation_check.py            # all groups
     python3 tools/mutation_check.py layout     # one group
+    TF_MUTANT_TIMEOUT=900 python3 tools/mutation_check.py delegation
 """
 
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -115,6 +125,40 @@ ENTRIES = Path('src/tensorforge/backend/pir/entries.py')
 WRITER = Path('src/tensorforge/backend/writer.py')
 IGC_LISTING = Path('tools/igc_listing.py')
 
+#: Seconds the tests of one mutation may run, from `TF_MUTANT_TIMEOUT`; as
+#: long as they take where it is unset.  A mutation that hangs them -- the
+#: configuration the tuner picked tuned again, a loop that no longer ends --
+#: would hang CI as well: noticed, and counted as caught (`TIMED_OUT`), but
+#: named apart (`TIMED_OUT_MUTANTS`).
+MUTANT_TIMEOUT = (float(os.environ['TF_MUTANT_TIMEOUT'])
+                  if os.environ.get('TF_MUTANT_TIMEOUT') else None)
+
+#: What `_run_tests` reports for tests it stopped at `MUTANT_TIMEOUT`: the
+#: status `timeout(1)` gives, which pytest never does.
+TIMED_OUT = 124
+
+#: The mutations whose tests `MUTANT_TIMEOUT` stopped, as `group: name`, in
+#: the order `run` met them, for the closing line (`main`).
+TIMED_OUT_MUTANTS = []
+
+
+def _stop_session(proc):
+    """Kill the session `proc` leads -- pytest, pytest-xdist's workers and
+    whatever a test started in it -- and collect what was written."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        return proc.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        # Something outside the session still holds the pipes: let them go.
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+        proc.stderr.close()
+        return '', ''
+
 
 def _run_tests(target):
     """Run pytest on a mutated tree, with the bytecode cache out of the way.
@@ -126,6 +170,10 @@ def _run_tests(target):
     which reports the guard as working when it was never exercised.  This
     harness exists to catch exactly that class of false confidence, so it had
     better not produce it.
+
+    Where `MUTANT_TIMEOUT` is set, pytest leads a session of its own, and tests
+    that outlast it are stopped, the session with them (`_stop_session`), and
+    reported as `TIMED_OUT`.
     """
     for cache in Path('src/tensorforge').rglob('__pycache__'):
         shutil.rmtree(cache, ignore_errors=True)
@@ -139,10 +187,22 @@ def _run_tests(target):
     # `TF_MUTATION_RUN`.
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1',
                PYTHONPATH=os.pathsep.join(path), TF_MUTATION_RUN='1')
-    return subprocess.run(
-        [sys.executable, '-B', '-m', 'pytest', *target.split(), '-q', '-x',
-         '--no-header'],
-        capture_output=True, text=True, env=env)
+    cmd = [sys.executable, '-B', '-m', 'pytest', *target.split(), '-q', '-x',
+           '--no-header']
+    if MUTANT_TIMEOUT is None:
+        return subprocess.run(cmd, capture_output=True, text=True, env=env)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=env,
+                            start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=MUTANT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        out, err = _stop_session(proc)
+        return subprocess.CompletedProcess(cmd, TIMED_OUT, out, err)
+    except BaseException:
+        _stop_session(proc)
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 #: What pytest's exit status says about a mutation: tests ran and one failed
@@ -150,11 +210,15 @@ def _run_tests(target):
 #: notices.  Everything else ran no test that could: a usage error (4), no
 #: test collected (5), an internal error (3).  Those are reported, and not
 #: counted as caught: a refusal exits nonzero exactly as a failure does.
+#: Tests `MUTANT_TIMEOUT` stopped (`TIMED_OUT`) are caught as well, and say so.
 CAUGHT = (1, 2)
 
 
 def verdict(returncode: int) -> str:
-    """`caught`, `missed` (the tests passed), or what kept them from running."""
+    """`caught`, `caught (timed out)`, `missed` (the tests passed), or what
+    kept them from running."""
+    if returncode == TIMED_OUT:
+        return 'caught (timed out)'
     if returncode in CAUGHT:
         return 'caught'
     if returncode == 0:
@@ -1997,6 +2061,94 @@ GROUPS = {
         ('the block taken for its lanes',
          sub(GEN, '        block_threads=self._num_threads * (obj.get_mults_per_block() or 1))',
              '        block_threads=self._num_threads)', 1)),
+    ]),
+
+    # `wrap_outputs='auto'` confirmed by the target's compiler: the twin
+    # without the reads built and both compiled, each read by its kernel's
+    # own entry, the reads kept within the spill stores' slack and the
+    # blocks under the warps' floor, the static price where no compiler is
+    # found or it fails -- with the compiler stood in for.
+    'outputscheck': ('tests/test_wrap_outputs_check.py '
+                     'tests/test_toolchain.py::test_ptxas_output_is_read '
+                     'tests/test_toolchain.py::test_ptxas_entries_are_read_apart -n 4', [
+        ('the spill left out of the verdict',
+         sub(GEN, '    if spill > ai.OUTPUT_SPILL_SLACK or lost:\n',
+             '    if lost:\n', 1)),
+        ('the blocks left out of the verdict',
+         sub(GEN, '    if spill > ai.OUTPUT_SPILL_SLACK or lost:\n',
+             '    if spill > ai.OUTPUT_SPILL_SLACK:\n', 1)),
+        ("the slack's edge refused",
+         sub(GEN, '    if spill > ai.OUTPUT_SPILL_SLACK or lost:\n',
+             '    if spill >= ai.OUTPUT_SPILL_SLACK or lost:\n', 1)),
+        ('the blocks not kept',
+         sub(ABSTR, 'OUTPUT_KEEP_BLOCKS = True\n', 'OUTPUT_KEEP_BLOCKS = False\n', 1)),
+        ('the check switched off',
+         sub(ABSTR, 'OUTPUT_COMPILE_CHECK = True\n', 'OUTPUT_COMPILE_CHECK = False\n', 1)),
+        ('the spill traffic weighed, not the stores',
+         sub(GEN, '      return (said.spill_stores if said.spill_stores is not None\n'
+                  '              else said.spill_bytes or 0)\n',
+             '      return said.spill_bytes or 0\n', 1)),
+        ("ptxas's stores not kept apart",
+         sub(Path('src/tensorforge/toolchain.py'),
+             "                         spill_stores=fields.get('spillstores', 0))",
+             '                         spill_stores=None)', 1)),
+        ('the twin never taken over',
+         sub(GEN, '      self._take_over(twin)\n      return True\n',
+             '      return True\n', 1)),
+        ('the compiler asked where nothing was taken',
+         sub(GEN, '    if (not self._checks_outputs or not ai.OUTPUT_COMPILE_CHECK\n'
+                  '            or not final._metrics.outputs_taken):\n',
+             '    if (not self._checks_outputs or not ai.OUTPUT_COMPILE_CHECK):\n', 1)),
+        ('the compiler asked without one found',
+         sub(GEN, '    if not found:\n      # As before the check, the report too.\n'
+                  '      return False\n',
+             '    if False:\n      return False\n', 1)),
+        ('a failed compilation read as figures',
+         sub(GEN, '      why = (None if taken is not None and held is not None\n',
+             '      why = (None if taken is not None or held is not None\n', 1)),
+        ('an error in the check raised',
+         sub(GEN, "    except Exception as error:                # noqa: BLE001\n"
+                  "      why = f'failed",
+             "    except ValueError as error:\n      why = f'failed", 1)),
+        ('a take not counted',
+         sub(ABSTR, '      metrics.record_outputs_taken()\n', '      pass\n', 1)),
+        ('the twin built with the reads',
+         sub(GEN, "  asked['wrap_outputs'] = 'never'\n",
+             "  asked['wrap_outputs'] = 'auto'\n", 1)),
+        ('the probes asking the compiler too',
+         sub(GEN, '    other._checks_outputs = False\n', '', 1)),
+        ('the name announced before the check',
+         sub(GEN, '    if self._announce_identity and not self._defer_announce:\n'
+                  '      registry().register(self._base_kernel_name,',
+             '    if self._announce_identity:\n'
+             '      registry().register(self._base_kernel_name,', 1)),
+        ('a build taken over announced before the check',
+         sub(GEN, '    if self._announce_identity and not self._defer_announce:\n'
+                  '      registry().register(self.get_base_name(),',
+             '    if self._announce_identity:\n'
+             '      registry().register(self.get_base_name(),', 1)),
+        ('a given name dropped by the twin',
+         sub(GEN, '      twin._base_kernel_name = (final._base_kernel_name\n'
+                  '                                if final._name_pinned else None)\n',
+             '      twin._base_kernel_name = None\n', 1)),
+        ('the twin named as the build beside it',
+         sub(GEN, '      twin._base_kernel_name = (final._base_kernel_name\n'
+                  '                                if final._name_pinned else None)\n',
+             '      twin._base_kernel_name = final._base_kernel_name\n', 1)),
+        ('the check reading every entry of the file',
+         sub(GEN, '      return tuple(name + gen._launch_suffix(launch)\n'
+                  '                   for launch in range(len(gen._launch_groups())))\n',
+             '      return None\n', 1)),
+        ('an entry read by a name it holds',
+         sub(Path('src/tensorforge/toolchain.py'),
+             "        if _source_name(m.group('name')) in names:\n",
+             "        if any(n in m.group('name') for n in names):\n", 1)),
+        ('every block refused, the warps a build keeps aside',
+         sub(GEN, '            and warps < ai.OUTPUT_WARPS_FLOOR)\n',
+             '            )\n', 1)),
+        ("the warps' floor itself refused",
+         sub(GEN, '            and warps < ai.OUTPUT_WARPS_FLOOR)\n',
+             '            and warps <= ai.OUTPUT_WARPS_FLOOR)\n', 1)),
     ]),
 
     # The launch-control traversal reading the next element off the queue
@@ -10162,6 +10314,27 @@ GROUPS = {
 
 LOCK = Path('.mutation-in-progress')
 
+#: The harness's own timeout (`MUTANT_TIMEOUT`): a hung run counted as caught
+#: and named apart, its session stopped.  Beside the runner it mutates rather
+#: than in the table.  `tests/test_mutation_harness.py` hangs a synthetic
+#: group on purpose; run this with `TF_MUTANT_TIMEOUT` set, or the mutation
+#: that drops the timeout waits out that group's ten minutes.
+GROUPS['mutanttimeout'] = ('tests/test_mutation_harness.py', [
+    ('a hung run counted as missed',
+     sub(Path('tools/mutation_check.py'),
+         "        return 'caught (timed out)'\n", "        return 'missed'\n", 1)),
+    ('a hung run not named apart',
+     sub(Path('tools/mutation_check.py'),
+         "                TIMED_OUT_MUTANTS.append(f'{group}: {name}')\n", '', 1)),
+    ('the hung session left running',
+     sub(Path('tools/mutation_check.py'),
+         '        os.killpg(proc.pid, signal.SIGKILL)\n', '        proc.kill()\n', 1)),
+    ('the timeout never applied',
+     sub(Path('tools/mutation_check.py'),
+         '    if MUTANT_TIMEOUT is None:\n        return subprocess.run(',
+         '    if True:\n        return subprocess.run(', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.
@@ -10188,6 +10361,7 @@ def run(group, target, mutations):
     print(f'\n=== {group}  ({target})')
     originals = {}
     caught = 0
+    timed = []
     try:
         for name, make in mutations:
             try:
@@ -10200,8 +10374,11 @@ def run(group, target, mutations):
             path.write_text(text)
             r = _run_tests(target)
             said = verdict(r.returncode)
-            caught += said == 'caught'
-            print(f'  {name:56s} {said if said == "caught" else "*** " + said.upper() + " ***"}')
+            caught += said.startswith('caught')
+            if r.returncode == TIMED_OUT:
+                timed.append(name)
+                TIMED_OUT_MUTANTS.append(f'{group}: {name}')
+            print(f'  {name:56s} {said if said.startswith("caught") else "*** " + said.upper() + " ***"}')
             for p, t in originals.items():
                 p.write_text(t)
             originals.clear()
@@ -10210,6 +10387,10 @@ def run(group, target, mutations):
         for p, t in originals.items():
             p.write_text(t)
         LOCK.unlink(missing_ok=True)
+    if timed:
+        limit = f' after {MUTANT_TIMEOUT:g} s' if MUTANT_TIMEOUT else ''
+        print(f'  {len(timed)} timed out{limit}, counted as caught: '
+              f'{", ".join(timed)}')
     return caught, len(mutations)
 
 
@@ -10255,7 +10436,9 @@ def main():
         c, n = run(group, target, mutations)
         hit += c
         total += n
-    print(f'\n{hit}/{total} mutations caught')
+    timed = (f', {len(TIMED_OUT_MUTANTS)} of them timed out: '
+             f'{"; ".join(TIMED_OUT_MUTANTS)}' if TIMED_OUT_MUTANTS else '')
+    print(f'\n{hit}/{total} mutations caught{timed}')
     return 0 if hit == total else 1
 
 
