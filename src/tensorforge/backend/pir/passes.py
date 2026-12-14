@@ -983,31 +983,88 @@ def cse(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
 
     The loop terminates because a sweep that maps anything deletes at least
     one statement, and a body is finite.
+
+    A value written in place (`IRBuilder.assign`, `accumulate`, a call or
+    an asm statement writing it) keeps its id across the write, so the key
+    of a statement reading it carries its writes so far along the walk
+    (`_cse_body`): a read behind a write is not the read ahead of it, and a
+    loop's body reads what the loop writes as written.  A result the
+    builder's writers write in place is never merged itself: a writer pins
+    its producer (`IRBuilder.pin`, `escapes`), which takes it out of this
+    pass.
     """
     while True:
-        body, mapping = _cse_body(body, {})
+        body, mapping = _cse_body(body, {}, {})
         if not mapping:
             return body
         body = substitute(body, mapping)
 
 
-def _cse_body(body: Tuple[Stmt, ...], available: Dict[Any, Tuple[Value, ...]]):
+def _written(accesses: Sequence[Access]) -> List[int]:
+    """The values `accesses` write in place, by id: a write of a register
+    whose base is a value (`IRBuilder._wrote` counts the same).  Raw text
+    says what it writes as an access of no base in `MemSpace.UNKNOWN`, which
+    names no value: it stays outside the guard."""
+    return [a.base.id for a in accesses
+            if a.space is MemSpace.REGISTER and a.writes
+            and isinstance(a.base, Value)]
+
+
+def _repeats(s: Stmt) -> bool:
+    """Whether `s` may run what its regions hold more than once: a counted
+    or queried loop, or a raw block whose head iterates (`allocate._loops`
+    asks the same)."""
+    if s.op in (Op.FOR, Op.WHILE):
+        return True
+    return s.op == Op.RAWBLOCK and re.match(
+        r'(?:#pragma[^\n]*\n\s*)?(?:for|while)\b',
+        (s.text or '').lstrip()) is not None
+
+
+def _bump(versions: Dict[int, int], written: Sequence[int]) -> None:
+    for vid in written:
+        versions[vid] = versions.get(vid, 0) + 1
+
+
+def _cse_body(body: Tuple[Stmt, ...], available: Dict[Any, Tuple[Value, ...]],
+              versions: Dict[int, int]):
+    """One sweep of `cse` over `body`, `available` what the scopes around it
+    computed, `versions` the writes so far of each value written in place
+    (`_written`).  A statement's key carries the writes so far of the
+    operands it reads that are written, and nothing for the others -- the
+    key of a statement over values never written is what it always was.
+
+    A statement counts its own writes behind it; one with regions every
+    write in them.  A loop's body counts the writes anywhere in it ahead of
+    its first statement as well, since it runs again behind them: a result
+    from ahead of the loop is then not taken for a read of what the loop
+    writes, a write behind the read included.  A branch's body does not --
+    a write behind a read in it cannot reach the read."""
     available = dict(available)
+    versions = dict(versions)
     mapping: Dict[int, Value] = {}
     out: List[Stmt] = []
 
     for s in body:
         if s.regions:
+            written = _written(collect_accesses((s,)))
+            inside = versions
+            if written and _repeats(s):
+                inside = dict(versions)
+                _bump(inside, written)
             regions = []
             for r in s.regions:
-                inner, inner_map = _cse_body(r.body, available)
+                inner, inner_map = _cse_body(r.body, available, inside)
                 regions.append(replace(r, body=substitute(inner, inner_map)))
             out.append(replace(s, regions=tuple(regions)))
+            _bump(versions, written)
             continue
 
         if (s.pure and not s.has_side_effects and s.target
                 and s.effect == Effect.NONE and not s.attr('escapes')):
-            key = _cse_key(s)
+            stamp = (tuple((v.id, versions[v.id]) for v in s.operands()
+                           if v.id in versions) if versions else ())
+            key = _cse_key(s) + (stamp,)
             prev = available.get(key)
             if prev is not None and len(prev) == len(s.target):
                 for old, new in zip(s.target, prev):
@@ -1016,6 +1073,8 @@ def _cse_body(body: Tuple[Stmt, ...], available: Dict[Any, Tuple[Value, ...]]):
             available[key] = s.target
 
         out.append(s)
+        if s.accesses:
+            _bump(versions, _written(s.accesses))
 
     return tuple(out), mapping
 
@@ -1637,7 +1696,11 @@ def _fold_body(body: Tuple[Stmt, ...], consts: Dict[int, Any]):
 # --------------------------------------------------------------------------- #
 
 def licm(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
-    """Hoist loop-invariant statements out of ``for`` loops, innermost first."""
+    """Hoist loop-invariant statements out of ``for`` loops, innermost first.
+
+    A value the loop writes in place (`_written`) is not invariant, though
+    no statement of the loop defines it: a read of it stays in the loop, and
+    so does a statement whose result the loop writes."""
     out: List[Stmt] = []
     for s in body:
         s = _map_regions(s, lambda __b: licm(__b))
@@ -1663,10 +1726,13 @@ def _split_invariant(loop: Stmt) -> Tuple[List[Stmt], Tuple[Stmt, ...]]:
     # everything the loop body may write to
     body_writes = tuple(a for a in collect_accesses(inner) if a.writes)
     body_effect = collect_effect(inner)
+    # The values the body writes in place: defined by no statement in it,
+    # and still different from one trip to the next.
+    written = set(_written(body_writes))
 
     hoisted: List[Stmt] = []
     kept: List[Stmt] = []
-    defined_inside = set(bound)
+    defined_inside = set(bound) | written
 
     for s in inner:
         movable = (s.movable
@@ -1676,6 +1742,11 @@ def _split_invariant(loop: Stmt) -> Tuple[List[Stmt], Tuple[Stmt, ...]]:
                    and not s.regions
                    and s.target)
         invariant = movable and all(v.id not in defined_inside for v in s.operands())
+        if invariant and any(t.id in written for t in s.target):
+            # Its result is written in place behind it in the loop: computed
+            # once ahead, every trip after the first would start from the
+            # last trip's write.
+            invariant = False
 
         if invariant and s.accesses:
             # a read may only leave the loop if nothing in it writes the same
@@ -1731,7 +1802,9 @@ def converge_crosslane(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
     registers that nothing earlier in the guard writes.  A read of memory
     stays, since the guard may be what keeps it in bounds -- and so does the
     broadcast that needs it.  Inner guards first, so a read taken out of one
-    lands in the next and leaves that one too.
+    lands in the next and leaves that one too.  And a read of a value
+    something earlier in the guard writes in place (`_written`) stays: ahead
+    of the guard it would read the value as it was before the write.
     """
     out: List[Stmt] = []
     for s in body:
@@ -1765,6 +1838,7 @@ def _crosslane_chain(region: Region) -> Tuple[List[Stmt], Tuple[Stmt, ...]]:
     free: Set[int] = set()           # statements that could run on every lane
     defined_free: Set[int] = set()   # the values those define
     writes: List[Access] = []
+    written: Set[int] = set()        # values written in place so far
     opaque = False
     for i, s in enumerate(body):
         own_register_read = (
@@ -1780,10 +1854,12 @@ def _crosslane_chain(region: Region) -> Tuple[List[Stmt], Tuple[Stmt, ...]]:
                      or (s.pure and s.effect == Effect.NONE
                          and not s.accesses))
                 and all(v.id not in inside or v.id in defined_free
-                        for v in s.operands())):
+                        for v in s.operands())
+                and not any(v.id in written for v in s.operands())):
             free.add(i)
             defined_free.update(t.id for t in s.target)
         writes.extend(a for a in s.accesses if a.writes)
+        written.update(_written(collect_accesses((s,))))
         opaque = opaque or bool(s.effect & Effect.UNKNOWN)
 
     producer = {t.id: i for i, s in enumerate(body) for t in s.target}

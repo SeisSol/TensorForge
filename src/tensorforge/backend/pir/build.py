@@ -31,7 +31,8 @@ from .core import (BOOL, INDEX, SCALAR_LAYOUT, Access, BufferType,
                    Participants, Effect, IRError, LaneAxis, MemSpace, Op,
                    Operand, Region, RegisterLayout, ScalarType, Stmt,
                    TokenType, Value, XorSwizzle, dump, walk_stmts, join_layout,
-                   base_elem, base_space, Uniformity, SIZE, StackedAddress)
+                   base_elem, base_space, Uniformity, SIZE, StackedAddress,
+                   collect_accesses)
 from . import engines
 from .roles import Role, RoleSplit, SplitHandle
 from .transfers import tagged
@@ -100,12 +101,20 @@ def _unroll_pragma(unroll) -> str:
     return ''
 
 
+#: The head of a raw block that iterates, as `For` and `While` write it --
+#: `for` or `while`, behind the line `_unroll_pragma` may put ahead of it --
+#: and as the passes read one (`allocate._loops`, `passes._repeats`).
+_LOOP_HEAD = re.compile(r'(?:#pragma[^\n]*\n\s*)?(?:for|while)\b')
+
+
 def _cons_key(name: str, type_, args: Tuple[Operand, ...], extra=None):
     """A name for the value ``name(args)`` produces, or None if it has none.
 
     An operand that is a `Value` is named by its id; a literal is named by its
     type and its `repr`, so that `0.0` and `-0.0` -- equal, differently spelled
     -- stay apart.  Anything that will not hash has no name and is not shared.
+    A value written in place keeps its id across the write, so the builder
+    adds its writes so far where it looks the key up (`IRBuilder._versioned`).
     """
     parts = []
     for a in args:
@@ -124,9 +133,10 @@ def _cons_key(name: str, type_, args: Tuple[Operand, ...], extra=None):
 class _Scope:
     """One entry of the builder's block stack."""
 
-    __slots__ = ('body', 'args', 'kind', 'avail')
+    __slots__ = ('body', 'args', 'kind', 'avail', 'loop', 'carried')
 
-    def __init__(self, args: Tuple[Value, ...] = (), kind: str = 'root'):
+    def __init__(self, args: Tuple[Value, ...] = (), kind: str = 'root',
+                 loop: bool = False):
         self.body: List[Stmt] = []
         self.args = args
         self.kind = kind
@@ -134,6 +144,15 @@ class _Scope:
         #: `_cons_key`, with the body index they were emitted at so that a
         #: discarded speculation can drop them again.
         self.avail: Dict[Any, Tuple[Value, int]] = {}
+        #: Whether this is the body of a loop, which runs again behind its own
+        #: statements: a `for_`, a `while_`, or a raw block whose head
+        #: iterates (`For`, `While`; `_LOOP_HEAD`).
+        self.loop = loop
+        #: The reads in this loop's body of results shared from ahead of it
+        #: (`IRBuilder._carry`): `(number, value id, its writes then, key,
+        #: result)` for the key's operands and the result, which `pop` holds
+        #: the loop to not have written behind the read.
+        self.carried: List[Tuple[int, int, int, Any, Value]] = []
 
 
 _BARRIER_ALIASES = {'wave': Participants.WAVE, 'warp': Participants.WAVE,
@@ -316,6 +335,12 @@ class IRBuilder:
         #: The objects' numbers (`next_object_index`), apart from the values'.
         self._objects = 0
         self._stack: List[_Scope] = [_Scope(kind='root')]
+        #: How often each value written in place has been written so far, by
+        #: its id (`_wrote`): what a key reads the value at (`_versioned`).
+        #: A value never written has no entry.
+        self._version: Dict[int, int] = {}
+        #: The number of the latest read a loop's body recorded (`_carry`).
+        self._carry_seq = 0
         self._fptype = fptype
         self.context = context
         # token id -> the accesses its copy performs, so that `wait` can carry
@@ -496,9 +521,42 @@ class IRBuilder:
 
     def emit(self, stmt: Stmt) -> Stmt:
         self._stack[-1].body.append(stmt)
+        self._wrote(stmt)
         return stmt
 
+    def _wrote(self, stmt: Stmt) -> None:
+        """Count the writes in place `stmt` declares: an access that writes
+        a register whose base is a value -- `assign`, `accumulate`,
+        `call_stmt`'s `writes`, `asm_stmt`'s outputs, a matrix op or a
+        relayout in place, a register fence or wait, a store into a register
+        array.  And those of the statements in its regions: built here, they
+        were counted as they were emitted, and counted again a version only
+        moves on.
+
+        Raw text says what it writes as an access of no base in
+        `MemSpace.UNKNOWN`, which names no value: what it writes in place
+        stays outside the guard, as the rest of what it does stays outside
+        every pass's reasoning.  A raw statement is never shared itself; a
+        read around one is the caller's."""
+        accesses = collect_accesses((stmt,)) if stmt.regions else stmt.accesses
+        for a in accesses:
+            if (a.space is MemSpace.REGISTER and a.writes
+                    and isinstance(a.base, Value)):
+                self._version[a.base.id] = self._version.get(a.base.id, 0) + 1
+
     # -- sharing of pure results ------------------------------------------- #
+    #
+    # A value written in place -- `declare`, then `assign`, `accumulate`, a
+    # call or an asm statement writing it -- keeps its id across the write,
+    # so a key by ids alone takes a read behind the write for the read ahead
+    # of it.  Three guards keep the sharing to what is the same value: the
+    # key names a written value with its writes so far (`_versioned`), so a
+    # read behind a write is another read; a shared result written in place
+    # since is not found (`_shared`); and a read shared from ahead of a loop
+    # whose body writes an operand behind the read -- which no key ahead of
+    # the write can see -- is refused where the loop closes (`_carry`,
+    # `pop`).  `passes.cse` and `passes.licm` hold their keys and hoists to
+    # the same writes.
 
     def _shared(self, key) -> Optional[Value]:
         """The value some enclosing scope already computed for ``key``.
@@ -508,12 +566,21 @@ class IRBuilder:
         already in its body runs before this one, and so does every earlier
         statement of this scope.  A sibling region is not on the stack, so it
         cannot be reached from here.
+
+        Not a result written in place since it was shared: what it holds is
+        no longer what ``key`` computes.  A result found ahead of a loop
+        that is open here is recorded in that loop (`_carry`).
         """
         if key is None:
             return None
-        for scope in reversed(self._stack):
-            hit = scope.avail.get(key)
+        key = self._versioned(key)
+        stack = self._stack
+        for i in range(len(stack) - 1, -1, -1):
+            hit = stack[i].avail.get(key)
             if hit is not None:
+                if hit[0].id in self._version:
+                    return None
+                self._carry(key, hit[0], i)
                 return hit[0]
         return None
 
@@ -521,7 +588,45 @@ class IRBuilder:
         if key is None:
             return
         scope = self._stack[-1]
-        scope.avail.setdefault(key, (value, len(scope.body)))
+        scope.avail.setdefault(self._versioned(key), (value, len(scope.body)))
+
+    def _versioned(self, key):
+        """`key` (`_cons_key`) with each value written in place named by its
+        id and its writes so far (`_wrote`): a read behind a write is another
+        read than the one ahead of it.  A key over values never written is
+        the key itself, so every share there was before stays."""
+        if key is None or not self._version:
+            return key
+        version = self._version
+        parts = key[2]
+        if not any(isinstance(p, int) and p in version for p in parts):
+            return key
+        return (key[0], key[1],
+                tuple((p, version[p]) if isinstance(p, int) and p in version
+                      else p for p in parts), key[3])
+
+    def _carry(self, key, value: Value, found: int) -> None:
+        """A read of `value`, the result `key` names, found in the scope at
+        stack index `found`, recorded in every loop opened since: the key's
+        operands and the result, each with its writes so far.
+
+        A loop's body runs again behind its own statements, so a result
+        shared from ahead of the loop is read on every trip -- and where the
+        body writes an operand behind the read, every trip after the first
+        reads the first trip's operands.  The key cannot see that write, which
+        comes later; the loop's close can (`pop`)."""
+        stack = self._stack
+        loops = [s for s in stack[found + 1:] if s.loop]
+        if not loops:
+            return
+        ids = [p if isinstance(p, int) else p[0] for p in key[2]
+               if isinstance(p, int) or isinstance(p[0], int)]
+        ids.append(value.id)
+        for scope in loops:
+            for vid in ids:
+                self._carry_seq += 1
+                scope.carried.append((self._carry_seq, vid,
+                                      self._version.get(vid, 0), key, value))
 
     def _emit_op(self, op: str, results, args=(), **kw) -> Stmt:
         args = tuple(args)
@@ -3206,13 +3311,34 @@ class IRBuilder:
 
     # -- scopes ------------------------------------------------------------ #
 
-    def push(self, args: Tuple[Value, ...] = (), kind: str = 'region') -> None:
-        self._stack.append(_Scope(args, kind))
+    def push(self, args: Tuple[Value, ...] = (), kind: str = 'region',
+             loop: bool = False) -> None:
+        """Open a region; `loop` where its body runs again behind its own
+        statements (`_Scope.loop`)."""
+        self._stack.append(_Scope(args, kind, loop))
 
-    def pop(self) -> Region:
+    def pop(self, check: bool = True) -> Region:
+        """Close the innermost region.  A loop's is refused where its body
+        wrote a value behind a read of a result shared from ahead of the loop
+        that reads it (`_carry`): every trip after the first would take the
+        first trip's result.  Correct text or none -- the read cannot be
+        taken back once the caller holds the value.  `check` False where an
+        exception is already on its way out, which this must not replace."""
         scope = self._stack.pop()
         if not self._stack:
             raise IRError('popped the root scope')
+        if check:
+            for _, vid, then, key, value in scope.carried:
+                if self._version.get(vid, 0) != then:
+                    raise IRError(
+                        f'a read of v{vid} shared from ahead of a loop '
+                        f'that writes it: {value} ({key[0]}) was computed '
+                        f'ahead of the loop and is read in its body, which '
+                        f'writes v{vid} in place behind the read -- every '
+                        f'trip after the first would read the first '
+                        f'trip\'s result.  Compute it behind the write, or '
+                        f'write the result in place (`accumulate`, '
+                        f'`assign`)')
         return Region(args=scope.args, body=tuple(scope.body))
 
     # -- structured control flow ------------------------------------------- #
@@ -3349,21 +3475,22 @@ class IRBuilder:
         objects = (self._objects, getattr(self._alloc, 'objects', None))
         depth = len(self._stack)
         undo_mark = len(self._undo)
+        writes = (dict(self._version), self._carry_seq)
         spec = _Speculation()
         try:
             yield spec
         except Exception:
             self._rollback(scope, mark, counter, names, depth, undo_mark,
-                           objects)
+                           objects, writes)
             raise
         if spec.discarded:
             self._rollback(scope, mark, counter, names, depth, undo_mark,
-                           objects)
+                           objects, writes)
         elif len(self._stack) != depth:
             raise IRError('speculative block left the scope stack unbalanced')
 
     def _rollback(self, scope, mark, counter, names, depth, undo_mark=0,
-                  objects=(0, None)):
+                  objects=(0, None), writes=None):
         del scope.body[mark:]
         # Whatever the attempt shared points into the part of the body that
         # just went away, so it may not be handed to the next caller.
@@ -3377,6 +3504,18 @@ class IRBuilder:
         if objects[1] is not None:
             self._alloc.objects = objects[1]
         del self._stack[depth:]
+        if writes is not None:
+            # ... nor writes in place (`_wrote`), which would move the keys
+            # of every later read of what the attempt wrote -- and with them
+            # what is shared, the text, which
+            # `test_generation_is_deterministic` checks -- nor the reads it
+            # recorded in the loops around it (`_carry`), for a loop to
+            # refuse a share the body never made.
+            self._version, seq = writes
+            self._carry_seq = seq
+            for open_ in self._stack:
+                if open_.carried:
+                    open_.carried = [r for r in open_.carried if r[0] <= seq]
         # State the attempt wrote *outside* the body, newest first.
         #
         # Everything above is bookkeeping this builder owns; this is not.  A
@@ -4052,11 +4191,13 @@ class _RawBlock:
         self.batch = batch
 
     def __enter__(self):
-        self.builder.push(kind='rawblock')
+        # A head that iterates makes the region a loop's body (`_Scope.loop`).
+        self.builder.push(kind='rawblock', loop=_LOOP_HEAD.match(
+            self.text.lstrip()) is not None)
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        region = self.builder.pop()
+        region = self.builder.pop(check=exc_type is None)
         if exc_type is not None:
             return False
         attrs = (('pragma', self.pragma),) if self.pragma else ()
@@ -4135,11 +4276,12 @@ class _ForHandle:
                 builder._token_uniform[arg.id] = builder._token_uniform.get(init.id, True)
 
     def __enter__(self) -> '_ForHandle':
-        self.builder.push((self.induction,) + self.iter_args, kind='for')
+        self.builder.push((self.induction,) + self.iter_args, kind='for',
+                          loop=True)
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        region = self.builder.pop()
+        region = self.builder.pop(check=exc_type is None)
         if exc_type is not None:
             return False
         # Same argument on the way out: a result is the last value the body
@@ -4243,11 +4385,11 @@ class _WhileHandle:
         self._flag_word = None
 
     def __enter__(self) -> '_WhileHandle':
-        self.builder.push((self.induction,), kind='while')
+        self.builder.push((self.induction,), kind='while', loop=True)
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        region = self.builder.pop()
+        region = self.builder.pop(check=exc_type is None)
         if exc_type is not None:
             return False
         attrs = ()
