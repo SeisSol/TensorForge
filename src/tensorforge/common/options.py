@@ -3691,8 +3691,9 @@ declare('accuracy',
             'infinity into a NaN, and cuda.h\'s `splitFloatTF32` and '
             '`splitFloatBF16x3` are exact from 2^-110 on alone.  F64 is the '
             'same under every value, DMMA multiplying whole.  `bf16x6/2` '
-            'restarted every block or every two counts as better, every '
-            'three as FFMA\'s, past that and never as relaxed.  Where '
+            'restarted every block or every two counts as better (every '
+            'two the faster at o8 on GB200: `matrix_split_restart`), '
+            'every three as FFMA\'s, past that and never as relaxed.  Where '
             '`matrix_split` is not asked for, the class chooses the tile\'s '
             'split (`element_group.accuracy_split`).  What the options ask '
             'for themselves (`matrix_tile`, `tensor_cores`, `multi_element` '
@@ -3886,7 +3887,8 @@ declare('matrix_split',
             '`matrix_split_restart` blocks of K and starts again: FFMA\'s '
             'better class restarted every block or every two (the tz2 '
             'model: 0.49 and 0.37 of FFMA\'s error at o6 and o8 every '
-            'block), FFMA\'s every three, 3xTF32\'s never.  On tcgen05 the '
+            'block), FFMA\'s every three, 3xTF32\'s never -- every two the '
+            'faster at o8 on GB200 (`matrix_split_restart`).  On tcgen05 the '
             'leading accumulator beside D in tensor memory, drained by the '
             'epilogue warpgroup into the output\'s staging: o4 to o8 (past '
             'them D and it do not fit beside A, and the tile declines); on '
@@ -3905,7 +3907,12 @@ declare('matrix_split_restart',
             '(`pir.terms.TermPlan.restart`): `auto` -- 1 -- or 0 (never, '
             'one accumulator over all of K, 3xTF32\'s class on NVIDIA) to 8.  '
             'The class of each the `pir.terms.ACCURACY` table states: '
-            'better at 1 and 2, FFMA\'s at 3, 3xTF32\'s elsewhere.')
+            'better at 1 and 2, FFMA\'s at 3, 3xTF32\'s elsewhere.  `auto` '
+            'keeps 1, the more accurate; 2 is the faster at o8 on GB200: '
+            'the tile drained every block ran at 1.31x the 3xTF32 tile\'s '
+            'time and every two blocks at 1.02x (J-bf2c, Horizon 133918), '
+            'at 0.38 and 0.61 of the FFMA bar at physical magnitudes '
+            '(J-bf2, Horizon 133806) -- both `better`.')
 
 declare('matrix_spans',
         default='kept',

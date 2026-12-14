@@ -2478,7 +2478,11 @@ def tile_split(context, section: Optional[GroupSection] = None) -> str:
 
 #: `Options.matrix_split_restart`'s `auto`: D big drained every block, the
 #: class the tz2 model puts furthest below FFMA's error (0.49 and 0.37 of
-#: it at o6 and o8; every two blocks 0.74 and 0.53).
+#: it at o6 and o8; every two blocks 0.74 and 0.53).  Every two blocks is
+#: the faster at o8 on GB200: the tile at 1.02x the 3xTF32 tile's time
+#: against 1.31x drained every block (J-bf2c, Horizon 133918), at 0.61 of
+#: the FFMA bar against 0.38 at physical magnitudes (J-bf2, Horizon
+#: 133806) -- both `better`; `auto` keeps the more accurate.
 SPLIT_RESTART = 1
 
 
