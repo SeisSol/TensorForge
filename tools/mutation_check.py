@@ -10157,6 +10157,58 @@ GROUPS = {
          sub(ME_SECTION, "        fused = tuple(s for s in phase.scales if all(s is not x for x in late))\n",
              "        fused = tuple(phase.scales)\n", 1)),
     ]),
+    # Reads of a register written in place are never shared, merged or hoisted across the write: the builder's keys
+    # carry a written value's writes so far, a read shared from ahead of a loop that writes it is refused where the
+    # loop closes, a discarded attempt leaves both as they were; `cse` keys by the same writes, `licm` and
+    # `converge_crosslane` leave a read of what their region writes where it stands.
+    'cseguard': ('tests/test_pir_cse_guard.py -n 4', [
+        ("a written value keyed by its id alone",
+         sub(BUILD, "        if key is None or not self._version:\n            return key\n",
+             "        if True:\n            return key\n", 1)),
+        ("a write in place not counted where it is emitted",
+         sub(BUILD, "        self._stack[-1].body.append(stmt)\n        self._wrote(stmt)\n",
+             "        self._stack[-1].body.append(stmt)\n", 1)),
+        ("a shared result written in place since shared again",
+         sub(BUILD, "                if hit[0].id in self._version:\n                    return None\n", "", 1)),
+        ("a loop that writes behind a read shared from ahead of it closed",
+         sub(BUILD, "                if self._version.get(vid, 0) != then:\n", "                if False:\n", 1)),
+        ("a raw block's loop taken for a block that runs once",
+         sub(BUILD, "        self.builder.push(kind='rawblock', loop=_LOOP_HEAD.match(\n"
+                    "            self.text.lstrip()) is not None)\n",
+             "        self.builder.push(kind='rawblock')\n", 1)),
+        ("a discarded attempt's writes kept",
+         sub(BUILD, "            self._version, seq = writes\n", "            _, seq = writes\n", 1)),
+        ("a discarded attempt's reads held against the loop around it",
+         sub(BUILD, "                    open_.carried = [r for r in open_.carried if r[0] <= seq]\n",
+             "                    pass\n", 1)),
+        ("a loop's close checked while an exception is on its way out",
+         sub(BUILD, "        region = self.builder.pop(check=exc_type is None)\n        if exc_type is not None:\n"
+                    "            return False\n        # Same argument on the way out",
+             "        region = self.builder.pop()\n        if exc_type is not None:\n"
+             "            return False\n        # Same argument on the way out", 1)),
+        ("cse keying by ids alone",
+         sub(PASSES, "            stamp = (tuple((v.id, versions[v.id]) for v in s.operands()\n"
+                     "                           if v.id in versions) if versions else ())\n",
+             "            stamp = ()\n", 1)),
+        ("cse not counting a statement's own writes",
+         sub(PASSES, "        out.append(s)\n        if s.accesses:\n            _bump(versions, _written(s.accesses))\n",
+             "        out.append(s)\n", 1)),
+        ("cse not counting the writes of a region behind it",
+         sub(PASSES, "            out.append(replace(s, regions=tuple(regions)))\n            _bump(versions, written)\n",
+             "            out.append(replace(s, regions=tuple(regions)))\n", 1)),
+        ("cse reading a loop's body as written only behind its writes",
+         sub(PASSES, "            if written and _repeats(s):\n                inside = dict(versions)\n"
+                     "                _bump(inside, written)\n", "", 1)),
+        ("cse taking a raw loop for a block that runs once",
+         sub(PASSES, "    return s.op == Op.RAWBLOCK and re.match(\n", "    return False and re.match(\n", 1)),
+        ("licm hoisting a read of what the loop writes",
+         sub(PASSES, "    defined_inside = set(bound) | written\n", "    defined_inside = set(bound)\n", 1)),
+        ("licm hoisting a result the loop writes in place",
+         sub(PASSES, "        if invariant and any(t.id in written for t in s.target):\n", "        if False:\n", 1)),
+        ("a cross-lane read of what its guard wrote taken out of the guard",
+         sub(PASSES, "                and not any(v.id in written for v in s.operands())):\n",
+             "                and True):\n", 1)),
+    ]),
 }
 
 
