@@ -68,6 +68,7 @@ has a matching mutation, a defect the code can actually have:
 python3 tools/mutation_check.py            # every group
 python3 tools/mutation_check.py layout     # one group
 python3 tools/mutation_check.py --dry-run  # do the anchors still match?
+TF_MUTANT_TIMEOUT=900 python3 tools/mutation_check.py  # stop hung runs
 ```
 
 Source files are edited in place and restored in a `finally`, and the paths
@@ -78,6 +79,13 @@ the code has moved, and that check has stopped testing anything. The tests
 run with this tree's `src` first and without bytecode caches, since CPython
 compares source mtimes at one-second resolution and a stale `.pyc` would let
 the run import the unmutated module.
+
+A mutation can also hang its tests rather than fail them. `TF_MUTANT_TIMEOUT`
+(seconds; unset, the tests run as long as they take) stops each mutation's
+tests after that long, together with their whole session -- pytest-xdist's
+workers and whatever a test started -- and counts the mutation as caught,
+since it would hang CI as well. Such a mutation is reported as
+`caught (timed out)` and named apart in the closing line.
 
 ## What the passes can see
 

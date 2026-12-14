@@ -31,13 +31,23 @@ is a large diff, which there would be anyway.  So the mutated paths are also
 written to a lock file, checked on startup and restored from git before
 anything else runs.
 
+A mutation can hang its tests instead of failing them -- the configuration
+the tuner picked tuned again, a loop that no longer ends.  With
+`TF_MUTANT_TIMEOUT` set, each mutation's tests run at most that many seconds
+and are then stopped, their whole session with them (pytest-xdist's workers,
+whatever a test started); such a run counts as caught, since it would hang CI
+as well, but is reported as `caught (timed out)` and named apart in the
+closing line.  Unset, the tests run as long as they take.
+
     python3 tools/mutation_check.py            # all groups
     python3 tools/mutation_check.py layout     # one group
+    TF_MUTANT_TIMEOUT=900 python3 tools/mutation_check.py delegation
 """
 
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -115,6 +125,40 @@ ENTRIES = Path('src/tensorforge/backend/pir/entries.py')
 WRITER = Path('src/tensorforge/backend/writer.py')
 IGC_LISTING = Path('tools/igc_listing.py')
 
+#: Seconds the tests of one mutation may run, from `TF_MUTANT_TIMEOUT`; as
+#: long as they take where it is unset.  A mutation that hangs them -- the
+#: configuration the tuner picked tuned again, a loop that no longer ends --
+#: would hang CI as well: noticed, and counted as caught (`TIMED_OUT`), but
+#: named apart (`TIMED_OUT_MUTANTS`).
+MUTANT_TIMEOUT = (float(os.environ['TF_MUTANT_TIMEOUT'])
+                  if os.environ.get('TF_MUTANT_TIMEOUT') else None)
+
+#: What `_run_tests` reports for tests it stopped at `MUTANT_TIMEOUT`: the
+#: status `timeout(1)` gives, which pytest never does.
+TIMED_OUT = 124
+
+#: The mutations whose tests `MUTANT_TIMEOUT` stopped, as `group: name`, in
+#: the order `run` met them, for the closing line (`main`).
+TIMED_OUT_MUTANTS = []
+
+
+def _stop_session(proc):
+    """Kill the session `proc` leads -- pytest, pytest-xdist's workers and
+    whatever a test started in it -- and collect what was written."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        return proc.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        # Something outside the session still holds the pipes: let them go.
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+        proc.stderr.close()
+        return '', ''
+
 
 def _run_tests(target):
     """Run pytest on a mutated tree, with the bytecode cache out of the way.
@@ -126,6 +170,10 @@ def _run_tests(target):
     which reports the guard as working when it was never exercised.  This
     harness exists to catch exactly that class of false confidence, so it had
     better not produce it.
+
+    Where `MUTANT_TIMEOUT` is set, pytest leads a session of its own, and tests
+    that outlast it are stopped, the session with them (`_stop_session`), and
+    reported as `TIMED_OUT`.
     """
     for cache in Path('src/tensorforge').rglob('__pycache__'):
         shutil.rmtree(cache, ignore_errors=True)
@@ -139,10 +187,22 @@ def _run_tests(target):
     # `TF_MUTATION_RUN`.
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1',
                PYTHONPATH=os.pathsep.join(path), TF_MUTATION_RUN='1')
-    return subprocess.run(
-        [sys.executable, '-B', '-m', 'pytest', *target.split(), '-q', '-x',
-         '--no-header'],
-        capture_output=True, text=True, env=env)
+    cmd = [sys.executable, '-B', '-m', 'pytest', *target.split(), '-q', '-x',
+           '--no-header']
+    if MUTANT_TIMEOUT is None:
+        return subprocess.run(cmd, capture_output=True, text=True, env=env)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=env,
+                            start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=MUTANT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        out, err = _stop_session(proc)
+        return subprocess.CompletedProcess(cmd, TIMED_OUT, out, err)
+    except BaseException:
+        _stop_session(proc)
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 #: What pytest's exit status says about a mutation: tests ran and one failed
@@ -150,11 +210,15 @@ def _run_tests(target):
 #: notices.  Everything else ran no test that could: a usage error (4), no
 #: test collected (5), an internal error (3).  Those are reported, and not
 #: counted as caught: a refusal exits nonzero exactly as a failure does.
+#: Tests `MUTANT_TIMEOUT` stopped (`TIMED_OUT`) are caught as well, and say so.
 CAUGHT = (1, 2)
 
 
 def verdict(returncode: int) -> str:
-    """`caught`, `missed` (the tests passed), or what kept them from running."""
+    """`caught`, `caught (timed out)`, `missed` (the tests passed), or what
+    kept them from running."""
+    if returncode == TIMED_OUT:
+        return 'caught (timed out)'
     if returncode in CAUGHT:
         return 'caught'
     if returncode == 0:
@@ -9860,6 +9924,27 @@ GROUPS = {
 
 LOCK = Path('.mutation-in-progress')
 
+#: The harness's own timeout (`MUTANT_TIMEOUT`): a hung run counted as caught
+#: and named apart, its session stopped.  Beside the runner it mutates rather
+#: than in the table.  `tests/test_mutation_harness.py` hangs a synthetic
+#: group on purpose; run this with `TF_MUTANT_TIMEOUT` set, or the mutation
+#: that drops the timeout waits out that group's ten minutes.
+GROUPS['mutanttimeout'] = ('tests/test_mutation_harness.py', [
+    ('a hung run counted as missed',
+     sub(Path('tools/mutation_check.py'),
+         "        return 'caught (timed out)'\n", "        return 'missed'\n", 1)),
+    ('a hung run not named apart',
+     sub(Path('tools/mutation_check.py'),
+         "                TIMED_OUT_MUTANTS.append(f'{group}: {name}')\n", '', 1)),
+    ('the hung session left running',
+     sub(Path('tools/mutation_check.py'),
+         '        os.killpg(proc.pid, signal.SIGKILL)\n', '        proc.kill()\n', 1)),
+    ('the timeout never applied',
+     sub(Path('tools/mutation_check.py'),
+         '    if MUTANT_TIMEOUT is None:\n        return subprocess.run(',
+         '    if True:\n        return subprocess.run(', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.
@@ -9886,6 +9971,7 @@ def run(group, target, mutations):
     print(f'\n=== {group}  ({target})')
     originals = {}
     caught = 0
+    timed = []
     try:
         for name, make in mutations:
             try:
@@ -9898,8 +9984,11 @@ def run(group, target, mutations):
             path.write_text(text)
             r = _run_tests(target)
             said = verdict(r.returncode)
-            caught += said == 'caught'
-            print(f'  {name:56s} {said if said == "caught" else "*** " + said.upper() + " ***"}')
+            caught += said.startswith('caught')
+            if r.returncode == TIMED_OUT:
+                timed.append(name)
+                TIMED_OUT_MUTANTS.append(f'{group}: {name}')
+            print(f'  {name:56s} {said if said.startswith("caught") else "*** " + said.upper() + " ***"}')
             for p, t in originals.items():
                 p.write_text(t)
             originals.clear()
@@ -9908,6 +9997,10 @@ def run(group, target, mutations):
         for p, t in originals.items():
             p.write_text(t)
         LOCK.unlink(missing_ok=True)
+    if timed:
+        limit = f' after {MUTANT_TIMEOUT:g} s' if MUTANT_TIMEOUT else ''
+        print(f'  {len(timed)} timed out{limit}, counted as caught: '
+              f'{", ".join(timed)}')
     return caught, len(mutations)
 
 
@@ -9953,7 +10046,9 @@ def main():
         c, n = run(group, target, mutations)
         hit += c
         total += n
-    print(f'\n{hit}/{total} mutations caught')
+    timed = (f', {len(TIMED_OUT_MUTANTS)} of them timed out: '
+             f'{"; ".join(TIMED_OUT_MUTANTS)}' if TIMED_OUT_MUTANTS else '')
+    print(f'\n{hit}/{total} mutations caught{timed}')
     return 0 if hit == total else 1
 
 
