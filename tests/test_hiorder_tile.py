@@ -2552,7 +2552,7 @@ def test_the_kernel_says_how_the_tile_splits_in_6xbf16():
         6, 'sm_90a', **BF16).get_kernel().splitlines()
         if line.strip().startswith('// star step:')]
     assert note.endswith('; its sums inline: 13 rows of K past the 35 it '
-                         'contracts, more than a tenth of them '
+                         'contracts, more than a fifth of them '
                          '(`matrix_star_sums` `auto`)')
     plain = tma._kernel('sm_90a', 'volume', 6, 's', matrix_engine='auto',
                         **BF16).get_kernel()
@@ -2721,6 +2721,46 @@ def test_tensor_memory_and_registers_of_6xbf16_of_two_accumulators():
         1, 2, 3, 5]
     assert [eg.tile_passes('wgmma', r, context) for r in rows] == [
         1, 1, 1, 2]
+
+
+def test_wgmma_s_tile_in_6xbf16_past_o8_takes_two_passes():
+    """wgmma's tile in `bf16x6` past `BF16X6_TWO_PASS_ROWS` rows of N two
+    passes at least -- o10's 220 rows two, as a GH200 measured them faster
+    than one warpgroup's one pass (J-bf2d), o12 two already, o8 one -- the
+    options' passes asked as asked; 3xTF32's and bf16x6/2's as before."""
+    assert [_group(o, 'sm_90a', **BF16).section.tile.passes
+            for o in (8, 10, 12)] == [1, 2, 2]
+    assert _group(10, 'sm_90a', matrix_passes=1,
+                  **BF16).section.tile.passes == 1
+    assert [_group(o, 'sm_90a').section.tile.passes
+            for o in (8, 10, 12)] == [1, 1, 2]
+    context = me._context('sm_90a', 's')
+    assert [eg.tile_passes('wgmma', r, context, 1, 2)
+            for r in (56, 120, 220, 364)] == [2, 2, 2, 2]
+
+
+@pytest.mark.parametrize('arch,split,order,sums', [
+    ('sm_90a', 'bf16x6', 6, 'inline'), ('sm_90a', 'bf16x6', 8, 'named'),
+    ('sm_90a', 'bf16x6', 10, 'named'), ('sm_90a', 'bf16x6/2', 6, 'named'),
+    ('sm_90a', 'bf16x6/2', 8, 'named'), ('sm_90a', '3xtf32', 6, 'inline'),
+    ('sm_90a', '3xtf32', 8, 'named'), ('sm_100a', 'bf16x6', 6, 'named')])
+def test_the_star_sums_auto_writes_by_split(arch, split, order, sums):
+    """`matrix_star_sums` `auto` in the tile (`star_sums`): wgmma's
+    bf16x6/2 named at every order, its three register sets spilling the
+    sums inline (`sums_spill_inline`: o6 280 bytes of stack against 40,
+    1.49x named's time, J-bf2d); wgmma's bf16x6 named from o8, more than a
+    fifth of o6's rows past (`STAR_SUMS_PAST_BF16X6`: o8 named 0.965 of
+    inline, o6 1.015); 3xTF32 by a tenth as before; tcgen05's 6xBF16
+    named."""
+    group = _group(order, arch, matrix_split=split)
+    section = group.section
+    # The asynchronous step whose products read the star step's A
+    # (`multi_element._star_named`).
+    (step,) = [s for s in section.steps if s.lowering in eg.ASYNC_LOWERINGS]
+    context = me._context(arch, 's', multi_element='force',
+                          **{**HIGH, 'matrix_split': split})
+    assert section.tile.split == split
+    assert eg.star_sums(section, step, context) == sums
 
 
 @pytest.mark.parametrize('order', [10, 12])
@@ -2985,7 +3025,10 @@ def test_the_build_reads_back(arch, engine, products, options, tmp_path):
 #: GH200 times decide whether a register-lighter form -- the total in
 #: shared memory, more passes, the loop's drain outside the stage -- is
 #: worth building.  Another toolchain may serialize otherwise: the case
-#: then fails with what it reports, but for what `BF2_BESIDE` allows.
+#: then fails with what it reports, but for what `BF2_BESIDE` allows.  The
+#: star sums of bf16x6/2 on wgmma are named (`sums_spill_inline`): at o8
+#: ptxas builds them as it built them inline, the same stack and spill
+#: (CUDA 12.4, x-wing0: the dry run of J-bf2d).
 BF2_SERIALIZED = {(): {'C7511'}, (('matrix_groups', 'loop'),): {'C7515'}}
 
 #: What a later ptxas reports beside a code of `BF2_SERIALIZED`, by that
@@ -3026,14 +3069,17 @@ STACK_ALLOWED = {('bf16x6/block', 12): (16, 32)}
     ('sm_100a', 'UTCHMMA', {'matrix_split': 'bf16x6/block'}),
     ('sm_100a', 'UTCHMMA', {'matrix_split': 'bf16x6/block',
                             'matrix_drain': 'whole'}),
-    ('sm_100a', 'UTCHMMA', {'matrix_split': 'bf16x6/block', 'order': 12})])
+    ('sm_100a', 'UTCHMMA', {'matrix_split': 'bf16x6/block', 'order': 12}),
+    ('sm_90a', 'HGMMA', {'order': 10})])
 def test_the_tile_in_6xbf16_builds(arch, engine, options, tmp_path):
     """The tile in 6xBF16 built: every product an instruction of the
     engine's over BF16 -- wgmma's HGMMA.64xNx16 into F32, tcgen05's
     UTCHMMA -- as many as the text has, none over TF32, none serialized by
     ptxas but `bf16x6/2`'s on wgmma, as `BF2_SERIALIZED` says, every code
     of it and beside them no more than `BF2_BESIDE` allows (o8, and
-    tcgen05's o12, its products cut at 256 columns).  Behind the group
+    tcgen05's o12, its products cut at 256 columns; wgmma's o10 in its two
+    passes, `BF16X6_TWO_PASS_ROWS`, none serialized under CUDA 13.3 in
+    J-bf2d, Vista 1219569).  Behind the group
     loop's dispatch on the block's width ptxas commits the group with an
     HGMMA of its own into RZ -- HGMMA.64x8x16.F16 from zero descriptors,
     scale-d off, one a commit behind a dispatch (`bf16x6/2`'s loop body has

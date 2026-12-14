@@ -8,7 +8,8 @@ tcgen05's tile in 6xBF16 whatever the rows past, its blocks of 16 rows
 spilling inline (J-bf2, Horizon 133806) --, and on tcgen05 the mma warp's
 issue by the lane elect.sync picks with the group loop's tables in constant
 memory (`Options.matrix_issue` and `Options.tile_tables` `auto`) -- wgmma's
-tile as it was.
+tile as it was, but its sums named in bf16x6/2, and in bf16x6 by a fifth of
+the rows past (J-bf2d, Vista 1219569).
 
 What is checked here: the options' defaults; the star sums' rule at its
 threshold, a contraction just under and just over a tenth of it past it,
@@ -80,18 +81,24 @@ def test_tcgen05_s_6xbf16_sums_are_named(split, rows, past):
     inline, a thread's block of 16 rows spills (`sums_spill_inline`,
     J-bf2) -- where the rows past its blocks of 16 say inline at o6 and o8
     (13 of 35, 12 of 84); inline where the options ask.  wgmma's tile in
-    6xBF16 as the rows past its blocks of 16 say, o6 and o8 inline, and
-    3xTF32 on tcgen05 as its blocks of eight say (above)."""
+    bf16x6/2 named as well, its three sets of accumulators spilling the sums
+    inline (J-bf2d), and in bf16x6 as the rows past its blocks of 16 say by
+    a fifth (`STAR_SUMS_PAST_BF16X6`): o6 inline, o8 named, where a tenth
+    would keep it inline; 3xTF32 on tcgen05 as its blocks of eight say
+    (above)."""
     step = _step(rows, start=3)
     assert eg.star_rows(step, 16) == (rows, past)
     on = {engine: types.SimpleNamespace(tile=types.SimpleNamespace(
         split=split, engine=engine)) for engine in ('tcgen05', 'wgmma')}
     assert eg.sums_spill_inline(on['tcgen05'])
-    assert not eg.sums_spill_inline(on['wgmma'])
+    assert eg.sums_spill_inline(on['wgmma']) == (split == 'bf16x6/2')
     assert eg.star_sums(on['tcgen05'], step, AUTO) == 'named'
     assert eg.star_sums(on['tcgen05'], step, INLINE) == 'inline'
+    assert eg.star_sums(on['wgmma'], step, INLINE) == 'inline'
+    # bf16x6 inline only at o6's 13 of 35 past; o8's 12 of 84 and 8 of 56,
+    # past a tenth, named by the fifth.
     assert eg.star_sums(on['wgmma'], step, AUTO) == (
-        'inline' if past > eg.STAR_SUMS_PAST * rows else 'named')
+        'inline' if split == 'bf16x6' and rows == 35 else 'named')
     assert not eg.sums_spill_inline(types.SimpleNamespace(
         tile=types.SimpleNamespace(split='3xtf32', engine='tcgen05')))
     assert not eg.sums_spill_inline(types.SimpleNamespace(tile=None))

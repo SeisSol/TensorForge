@@ -7222,8 +7222,8 @@ GROUPS = {
          sub(ME_GROUP, '            if (dslots + 1) * tile_n + aslots * slot <= budget:\n',
              '            if dslots * tile_n + aslots * slot <= budget:\n', 1)),
         ("the passes over N counting one set of registers",
-         sub(ME_GROUP, '    return max(-(-sets * n // (2 * TILE_ACCUMULATORS)), -(-n // ASYNC_N))\n',
-             '    return max(-(-n // (2 * TILE_ACCUMULATORS)), -(-n // ASYNC_N))\n', 1)),
+         sub(ME_GROUP, '    return max(-(-sets * n // (2 * TILE_ACCUMULATORS)), -(-n // ASYNC_N),\n',
+             '    return max(-(-n // (2 * TILE_ACCUMULATORS)), -(-n // ASYNC_N),\n', 1)),
         ("D big's ring without its mbarriers in shared memory",
          sub(ME_GROUP, '        operators += 2 * (section.tile.dslots + drained) * 8 // size\n',
              '        operators += 2 * section.tile.dslots * 8 // size\n', 1)),
@@ -8271,7 +8271,8 @@ GROUPS = {
          sub(ME_GROUP, '            if tile.descending:\n                span = (span[0], phi)\n',
              '            if tile.descending:\n                span = (span[0], span[1])\n', 1)),
         ("one pass where D does not fit the registers",
-         sub(ME_GROUP, '    return max(-(-sets * n // (2 * TILE_ACCUMULATORS)), -(-n // ASYNC_N))\n',
+         sub(ME_GROUP, '    return max(-(-sets * n // (2 * TILE_ACCUMULATORS)), -(-n // ASYNC_N),\n'
+                       '               least)\n',
              '    return 1\n', 1)),
         ("the passes the options force ignored",
          sub(ME_GROUP, '    if asked:\n        return asked\n', '', 1)),
@@ -8309,6 +8310,20 @@ GROUPS = {
              "    tries = ((2, STAR_SLOTS['tcgen05']), (1, STAR_SLOTS['tcgen05']))\n", 1)),
         ("B's ring's slots the options' alone",
          sub(ME_GROUP, '    return tuple(range(asked, last, -1)) or (asked,)\n', '    return (asked,)\n', 1)),
+    ]),
+    # wgmma's tile in bf16x6 in two passes past BF16X6_TWO_PASS_ROWS rows of
+    # N (step 11c): o10 two, o8 one, 3xTF32 as before.
+    'twopass': ('tests/test_hiorder_tile.py::test_wgmma_s_tile_in_6xbf16_past_o8_takes_two_passes '
+                'tests/test_hiorder_tile.py::test_tensor_memory_and_registers_of_6xbf16_of_two_accumulators -n 4', [
+        ("the passes asked at least ignored",
+         sub(ME_GROUP, '-(-n // ASYNC_N),\n               least)\n', '-(-n // ASYNC_N))\n', 1)),
+        ("bf16x6 at o10 in one pass",
+         sub(ME_GROUP, 'BF16X6_TWO_PASS_ROWS = 128\n', 'BF16X6_TWO_PASS_ROWS = 256\n', 1)),
+        ("bf16x6 at o8 in two passes",
+         sub(ME_GROUP, 'BF16X6_TWO_PASS_ROWS = 128\n', 'BF16X6_TWO_PASS_ROWS = 112\n', 1)),
+        ("3xTF32 at o10 in two passes",
+         sub(ME_GROUP, "                         2 if split == 'bf16x6' and rows > BF16X6_TWO_PASS_ROWS\n",
+             "                         2 if rows > BF16X6_TWO_PASS_ROWS\n", 1)),
     ]),
     'hichunks': ('tests/test_hiorder_tile.py -n 6', [
         ('I whole where it has more rows than a chunk',
@@ -9461,6 +9476,38 @@ GROUPS = {
                "    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_9x',),\n"),
               ("    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_90',),\n",
                "    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_9x',),\n"))),
+        ("ffma's sparse GH200 rows on no architecture",
+         subs(ME_GROUP,
+              ("    SplitChoice((False, 3, 3, 220, True), (Datatype.F32,), ('sm_90',),\n",
+               "    SplitChoice((False, 3, 3, 220, True), (Datatype.F32,), ('sm_9x',),\n"),
+              ("    SplitChoice((False, 3, 3, 364, True), (Datatype.F32,), ('sm_90',),\n",
+               "    SplitChoice((False, 3, 3, 364, True), (Datatype.F32,), ('sm_9x',),\n"))),
+        ("ffma's GB200 o8 row bf16x6/2's",
+         sub(ME_GROUP, "    SplitChoice((False, 3, 3, 120, False), (Datatype.F32,), ('sm_100',),\n"
+                       "                BF16X6_BLOCK,\n",
+             "    SplitChoice((False, 3, 3, 120, False), (Datatype.F32,), ('sm_100',),\n"
+             "                BF16X6_2,\n", 1)),
+        ("ffma's GB200 o10 and o12 rows on no architecture",
+         subs(ME_GROUP,
+              ("    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_100',),\n",
+               "    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_10x',),\n"),
+              ("    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_100',),\n",
+               "    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_10x',),\n"))),
+        ("ffma's GB200 o10 and o12 rows bf16x6/2's",
+         subs(ME_GROUP,
+              ("    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_100',),\n"
+               "                BF16X6_BLOCK,\n",
+               "    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_100',),\n"
+               "                BF16X6_2,\n"),
+              ("    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_100',),\n"
+               "                BF16X6_BLOCK,\n",
+               "    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_100',),\n"
+               "                BF16X6_2,\n"))),
+        ("ffma's rows blind to how the stars are stored",
+         sub(ME_GROUP, "    for entry in FFMA_SPLITS:\n"
+                       "        if (entry.signature == signature and section.dtype in entry.dtypes\n",
+             "    for entry in FFMA_SPLITS:\n"
+             "        if (entry.signature[:4] == signature[:4] and section.dtype in entry.dtypes\n", 1)),
         ("the split asked for overridden by the class",
          sub(ME_GROUP, "    if split_chosen(context):\n        return split_asked(context)\n",
              "    if False:\n        return split_asked(context)\n", 1)),
@@ -9609,7 +9656,9 @@ GROUPS = {
         ("any form parses",
          sub(OPTIONS, "  if value not in MATRIX_STAR_SUMS:\n", "  if False:\n", 1)),
     ]),
-    'tiledefaults': ('tests/test_tile_defaults.py -n 4', [
+    'tiledefaults': ('tests/test_tile_defaults.py '
+                     'tests/test_hiorder_tile.py::test_the_kernel_says_how_the_tile_splits_in_6xbf16 '
+                     'tests/test_hiorder_tile.py::test_the_star_sums_auto_writes_by_split -n 4', [
         ("the sums inline by default",
          sub(OPTIONS, "declare('matrix_star_sums',\n        default='auto',\n",
              "declare('matrix_star_sums',\n        default='inline',\n", 1)),
@@ -9623,8 +9672,19 @@ GROUPS = {
         ("tcgen05's 6xBF16 sums by the rows past",
          sub(ME_GROUP, "    if sums_spill_inline(section):\n        return 'named'\n", "", 1)),
         ("wgmma's 6xBF16 sums named whatever the rows past",
-         sub(ME_GROUP, "            and tile.engine == 'tcgen05')\n",
+         sub(ME_GROUP, "            and (tile.engine == 'tcgen05' or tile.split == BF16X6_2))\n",
              "            and tile.engine in ('tcgen05', 'wgmma'))\n", 1)),
+        ("wgmma's bf16x6/2 sums by the rows past",
+         sub(ME_GROUP, "            and (tile.engine == 'tcgen05' or tile.split == BF16X6_2))\n",
+             "            and tile.engine == 'tcgen05')\n", 1)),
+        ("wgmma's bf16x6 sums by a tenth",
+         sub(ME_GROUP, 'STAR_SUMS_PAST_BF16X6 = 0.2\n', 'STAR_SUMS_PAST_BF16X6 = 0.1\n', 1)),
+        ("every split's sums by a fifth",
+         sub(ME_GROUP, "    return (STAR_SUMS_PAST_BF16X6 if split_of(section) == 'bf16x6'\n",
+             "    return (STAR_SUMS_PAST_BF16X6 if True\n", 1)),
+        ("the sums' share in the note a tenth in bf16x6",
+         sub(ME_GROUP, "    part = 'a fifth' if split_of(section) == 'bf16x6' else 'a tenth'\n",
+             "    part = 'a tenth'\n", 1)),
         ("3xTF32's blocks of eight named on tcgen05 whatever the rows past",
          sub(ME_GROUP, "    return (tile is not None and block_rows(section) > STAR_ROWS\n",
              "    return (tile is not None and block_rows(section) >= STAR_ROWS\n", 1)),

@@ -2627,20 +2627,33 @@ def tile_schedule(engine: str, context) -> str:
 TILE_ACCUMULATORS = 128
 
 
-def tile_passes(engine: str, rows: int, context, sets: int = 1) -> int:
+def tile_passes(engine: str, rows: int, context, sets: int = 1,
+                least: int = 1) -> int:
     """The tile's passes over a step's `rows` rows of N: the options'
     (`Options.matrix_passes`), or the fewest whose D a wgmma consumer
     thread holds in `TILE_ACCUMULATORS` registers -- `sets` sets of them,
     `bf16x6/2`'s three: D, D big and D big's total (o6 one pass, o8 two,
-    o10 three, o12 five) -- each pass at most an instruction's 256 rows;
-    one on tcgen05, whose D is tensor memory's."""
+    o10 three, o12 five) -- each pass at most an instruction's 256 rows,
+    and `least` of them (`BF16X6_TWO_PASS_ROWS`); one on tcgen05, whose D
+    is tensor memory's."""
     asked = int(getattr(context.get_user_options(), 'matrix_passes', 0) or 0)
     if engine != 'wgmma':
         return 1
     if asked:
         return asked
     n = -(-rows // 8) * 8
-    return max(-(-sets * n // (2 * TILE_ACCUMULATORS)), -(-n // ASYNC_N))
+    return max(-(-sets * n // (2 * TILE_ACCUMULATORS)), -(-n // ASYNC_N),
+               least)
+
+
+#: The rows of N past which wgmma's tile in `bf16x6` takes two passes at
+#: least (`tile_passes`): a pass's D half the registers, room for a second
+#: consumer warpgroup.  A GH200 ran the volume at o10 -- 220 rows -- in two
+#: passes at 29.50 ns an element against one pass's 36.21, one warpgroup of
+#: seven elements at 255 registers: 1.254 and 1.540 of the 3xTF32 tile's
+#: time (J-bf2d, Vista 1219569).  o8's 120 rows keep one pass, unmeasured;
+#: o12 takes two already.
+BF16X6_TWO_PASS_ROWS = 128
 
 
 def tile_pass_bounds(section: GroupSection, step: Step) -> Tuple[
@@ -3442,8 +3455,11 @@ def _wgmma_tile_search(section: GroupSection, context, budget: int,
     hw = context.target.hw
     consumers = int(getattr(context.get_user_options(),
                             'matrix_consumers', 2))
-    passes = tile_passes('wgmma', step.rows[1] - step.rows[0], context,
-                         3 if split == BF16X6_2 else 1)
+    rows = step.rows[1] - step.rows[0]
+    passes = tile_passes('wgmma', rows, context,
+                         3 if split == BF16X6_2 else 1,
+                         2 if split == 'bf16x6' and rows > BF16X6_TWO_PASS_ROWS
+                         else 1)
     lowered = tile = None
     for tiles in range(consumers, 0, -1):
         groups = tile_groups('wgmma', context, tiles,
@@ -3975,6 +3991,13 @@ STAR_ROWS = 8
 #: o12 even).
 STAR_SUMS_PAST = 0.1
 
+#: `STAR_SUMS_PAST` for `bf16x6` on wgmma, its blocks of 16 rows: a GH200
+#: ran the volume's sums named at o8 -- 12 rows of 84 past -- at 0.965 of
+#: inline's time, the spill's requests to local memory down from 22.3M to
+#: 22K a launch, and at o6 -- 13 of 35 past -- at 1.015 (J-bf2d, Vista
+#: 1219569): a fifth, where 3xTF32's tenth keeps o8's 6xBF16 inline.
+STAR_SUMS_PAST_BF16X6 = 0.2
+
 #: The slots of A's ring of the folded star step, by engine: tcgen05's in
 #: tensor memory, a block of K of every product each, both halves -- the
 #: star step a few blocks ahead of the products; wgmma's in shared memory,
@@ -4011,22 +4034,26 @@ def sums_spill_inline(section: GroupSection) -> bool:
     mbarrier waits, a quarter the epilogue warps' -- 3.2 and 5.9 times
     3xTF32's time at o6 and o8; named at o10 and o12 no stack, 0.95 and
     1.08 of it.  3xTF32's blocks of eight spill 16 and 24 bytes inline at
-    o6 and o8.  wgmma's star quads hold four rows (`_star_quad`)."""
+    o6 and o8.  wgmma's star quads hold four rows (`_star_quad`), but
+    beside `bf16x6/2`'s three sets of accumulators a pass its sums inline
+    spill too: at o6 280 bytes of stack against named's 40, and 6.68 ns an
+    element against 4.48 (J-bf2d, Vista 1219569)."""
     tile = getattr(section, 'tile', None)
     return (tile is not None and block_rows(section) > STAR_ROWS
-            and tile.engine == 'tcgen05')
+            and (tile.engine == 'tcgen05' or tile.split == BF16X6_2))
 
 
 def star_sums(section: GroupSection, step: Step, context) -> str:
     """How the folded star step `step` writes its sums (`Options.
     matrix_star_sums`): as the options ask; for `auto` in the high-order
     tile `named` -- whatever the rows past where its sums would spill
-    inline (`sums_spill_inline`: tcgen05's 6xBF16), elsewhere unless the
-    rows it computes past its contraction are more than `STAR_SUMS_PAST` of
-    it, `inline` there -- and outside the tile `inline`, which no job has
+    inline (`sums_spill_inline`: tcgen05's 6xBF16, wgmma's bf16x6/2),
+    elsewhere unless the rows it computes past its contraction are more
+    than `STAR_SUMS_PAST` of it -- `STAR_SUMS_PAST_BF16X6` in `bf16x6` --
+    `inline` there -- and outside the tile `inline`, which no job has
     measured against `named`.  The rows past it to the end of the split's
     last block (`block_rows`): wgmma's 6xBF16 of 16 leave o6's 35 rows 13
-    past, inline."""
+    past, inline, and o8's 84 rows 12, named."""
     asked = star_sums_asked(context)
     if asked != 'auto':
         return asked
@@ -4035,7 +4062,15 @@ def star_sums(section: GroupSection, step: Step, context) -> str:
     if sums_spill_inline(section):
         return 'named'
     rows, past = star_rows(step, block_rows(section))
-    return 'inline' if past > STAR_SUMS_PAST * rows else 'named'
+    return 'inline' if past > _sums_share(section) * rows else 'named'
+
+
+def _sums_share(section: GroupSection) -> float:
+    """The share of the contraction past which `star_sums`' `auto` keeps
+    the sums inline: `STAR_SUMS_PAST_BF16X6` in `bf16x6`, `STAR_SUMS_PAST`
+    else."""
+    return (STAR_SUMS_PAST_BF16X6 if split_of(section) == 'bf16x6'
+            else STAR_SUMS_PAST)
 
 
 def _star_sums_note(section: GroupSection, step: Step, context) -> str:
@@ -4050,8 +4085,9 @@ def _star_sums_note(section: GroupSection, step: Step, context) -> str:
     if sums_spill_inline(section):
         return (f'; its sums named: a block of {block_rows(section)} rows '
                 f'of K, which inline spills (`matrix_star_sums` `auto`)')
-    share = ('more than a tenth of them' if form == 'inline'
-             else 'a tenth of them or fewer')
+    part = 'a fifth' if split_of(section) == 'bf16x6' else 'a tenth'
+    share = (f'more than {part} of them' if form == 'inline'
+             else f'{part} of them or fewer')
     return (f'; its sums {form}: {past} rows of K past the {rows} it '
             f'contracts, {share} (`matrix_star_sums` `auto`)')
 
@@ -6609,17 +6645,34 @@ class SplitChoice:
 #: 3xTF32 tile being below it.  On GH200 at o6 and o8 the slot form is the
 #: faster, 0.43 and 0.83 of d's time against the tile in bf16x6/2's 1.07
 #: and 0.95 (Vista 1217362, 1173095); GB200 has no bf16x6/2 at o10 and o12
-#: (tensor memory, `tile_tmem`), and at o6 the slot form, the row's form, is
-#: the faster.  With the stars sparse no job has timed the tile in bf16x6/2.
+#: (tensor memory, `tile_tmem`) but bf16x6/block, and at o6 the slot form,
+#: the row's form, is the faster.  The sparse twins at o10 and o12 on GH200
+#: as the dense ones (Vista 1219569); at o8 untimed, and on GB200 untimed in
+#: bf16x6/block.
 FFMA_SPLITS: Tuple[SplitChoice, ...] = (
     SplitChoice((False, 3, 3, 120, False), (Datatype.F32,), ('sm_100',),
-                BF16X6_2,
+                BF16X6_BLOCK,
                 'the volume at o8 with its stars dense on GB200: the tile in '
-                'bf16x6/2 drained every block 4.99 ns an element against the '
-                'per-element kernel\'s 20.76 (Horizon 133918) and the slot '
-                'form\'s 12.25 (Horizon 108215), at 0.38 of the FFMA '
-                'kernel\'s normwise error at physical magnitudes (Horizon '
-                '133806), where the slot form computes in FFMA'),
+                'bf16x6/block 4.34 ns an element against bf16x6/2 drained '
+                'every block\'s 4.97 and the per-element kernel\'s 20.82 '
+                '(Horizon 135161) and the slot form\'s 12.25 (Horizon '
+                '108215), at 0.406 of the FFMA kernel\'s normwise error at '
+                'physical magnitudes (Horizon 135161), where the slot form '
+                'computes in FFMA'),
+    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_100',),
+                BF16X6_BLOCK,
+                'the volume at o10 with its stars dense on GB200: the tile in '
+                'bf16x6/block 9.77 ns an element against the per-element '
+                'kernel\'s 88.12, 0.11 of its time, the slot form refusing '
+                'the section, at 0.342 of the FFMA kernel\'s normwise error '
+                'at physical magnitudes (Horizon 135161)'),
+    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_100',),
+                BF16X6_BLOCK,
+                'the volume at o12 with its stars dense on GB200: the tile in '
+                'bf16x6/block 38.29 ns an element against the per-element '
+                'kernel\'s 334.53, 0.11 of its time, the slot form refusing '
+                'the section, at 0.275 of the FFMA kernel\'s normwise error '
+                'at physical magnitudes (Horizon 135161)'),
     SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_90',),
                 BF16X6_2,
                 'the volume at o10 with its stars dense on GH200: the tile in '
@@ -6634,6 +6687,20 @@ FFMA_SPLITS: Tuple[SplitChoice, ...] = (
                 'the per-element kernel\'s 596.36, the slot form refusing the '
                 'section, at 0.26 of the FFMA kernel\'s normwise error at '
                 'physical magnitudes (Vista 1217362)'),
+    SplitChoice((False, 3, 3, 220, True), (Datatype.F32,), ('sm_90',),
+                BF16X6_2,
+                'the volume at o10 with its stars stored sparse on GH200: the '
+                'tile in bf16x6/2 drained every block 54.69 ns an element '
+                'against the per-element kernel\'s 113.37, the slot form '
+                'refusing the section, at 0.33 of the FFMA kernel\'s '
+                'normwise error at physical magnitudes (Vista 1219569)'),
+    SplitChoice((False, 3, 3, 364, True), (Datatype.F32,), ('sm_90',),
+                BF16X6_2,
+                'the volume at o12 with its stars stored sparse on GH200: the '
+                'tile in bf16x6/2 drained every block 141.23 ns an element '
+                'against the per-element kernel\'s 595.64, the slot form '
+                'refusing the section (Vista 1219569), its accuracy the '
+                'dense twin\'s, 0.26 of the FFMA bar (Vista 1217362)'),
 )
 
 #: The output's rows past which a section counts as long for the slot form's
@@ -7097,7 +7164,8 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'BF16X6_2', 'bf16x6_2_plan', 'SPLIT_RESTART', 'tile_restart',
            'BF16X6_BLOCK', 'BF16X6_BLOCK_PLAN', 'DRAINED_SPLITS',
            'bf16x6_2_fits', 'tile_drain', 'drain_halves',
-           'BETTER_BLOCK_ROWS',
+           'BETTER_BLOCK_ROWS', 'STAR_SUMS_PAST_BF16X6',
+           'BF16X6_TWO_PASS_ROWS',
            'precision_notes',
            'prefer_mma_sync',
            'tf32_operands', 'tf32_refusal',

@@ -10,10 +10,11 @@ its bodies (`body_accuracy`), a form's before it is lowered
 (`element_group.form_accuracy`), what each value admits (`admits`);
 `multi_element=auto` under `ffma`, which takes the fallbacks of the table's
 tile rows and builds nothing of 3xTF32's class on NVIDIA -- but the tile in
-bf16x6/2 where it was measured the fastest of the class (`FFMA_SPLITS`);
-the tile's split as the class chooses it where the options do not
-(`accuracy_split`); `better`, the tile in bf16x6/2 wherever it holds the
-section, elsewhere FFMA's forms and the kernel's comment saying so;
+a 6xBF16 split where it was measured the fastest of the class
+(`FFMA_SPLITS`); the tile's split as the class chooses it where the options
+do not (`accuracy_split`); `better`, the tile in bf16x6/2 wherever it holds
+the section -- on tcgen05 in bf16x6/block from o8 on -- elsewhere FFMA's
+forms and the kernel's comment saying so;
 `ffma-strict`, no split arithmetic; the tuner's matrix path at F32 kept to
 the class (`tuning._relaxed_refused`); what the options ask for themselves
 built as asked, with the kernel's comment saying where it is below the
@@ -94,12 +95,14 @@ def test_a_forms_class_before_it_is_lowered():
 
 #: (kernel, order, arch, form): under `ffma` the fallback of each tile row
 #: the jobs measured -- but where `FFMA_SPLITS` names the section, the
-#: dense volume at o8 on GB200 and at o10 and o12 on GH200
-#: (`test_under_ffma_auto_takes_the_tile_in_bf16x6_2_where_it_was_the_
-#: fastest`).
+#: volume with its stars dense at o8, o10 and o12 on GB200 and at o10 and
+#: o12 on GH200 dense or sparse (`test_under_ffma_auto_takes_the_tile_in_
+#: 6xbf16_where_it_was_the_fastest`); GB200's sparse twins, untimed in a
+#: 6xBF16 split, the per-element kernel.
 FFMA_FORMS = [('gpu_volume', 8, 'sm_90a', 'slots'),
               ('gpu_volume/sparse', 8, 'sm_100a', 'slots'),
-              ('gpu_volume/sparse', 10, 'sm_90a', 'element'),
+              ('gpu_volume/sparse', 10, 'sm_100a', 'element'),
+              ('gpu_volume/sparse', 12, 'sm_100a', 'element'),
               ('gpu_localFluxAllPre', 6, 'sm_100a', 'element'),
               ('gpu_neighboringFluxPre[0]', 10, 'sm_100a', 'element')]
 
@@ -274,9 +277,11 @@ def _volume(order, kernel='gpu_volume'):
 
 @pytest.mark.parametrize('accuracy,arch,order,split', [
     ('relaxed', 'sm_100a', 8, '3xtf32'), ('relaxed', 'sm_90a', 8, '3xtf32'),
-    ('ffma', 'sm_100a', 8, 'bf16x6/2'), ('ffma', 'sm_100a', 6, '3xtf32'),
+    ('ffma', 'sm_100a', 8, 'bf16x6/block'), ('ffma', 'sm_100a', 6, '3xtf32'),
     ('ffma', 'sm_90a', 8, '3xtf32'), ('ffma', 'sm_90a', 10, 'bf16x6/2'),
-    ('ffma', 'sm_90a', 12, 'bf16x6/2'), ('ffma', 'sm_100a', 10, '3xtf32'),
+    ('ffma', 'sm_90a', 12, 'bf16x6/2'),
+    ('ffma', 'sm_100a', 10, 'bf16x6/block'),
+    ('ffma', 'sm_100a', 12, 'bf16x6/block'),
     ('better', 'sm_100a', 6, 'bf16x6/2'),
     ('better', 'sm_100a', 8, 'bf16x6/block'),
     ('better', 'sm_90a', 8, 'bf16x6/2'),
@@ -290,10 +295,11 @@ def test_the_class_chooses_the_tiles_split(accuracy, arch, order, split):
     `better` -- bf16x6/block on GB200 from o8 on, the faster at o8 and
     where bf16x6/2 does not fit tensor memory at o10 and o12 -- and under
     `ffma` where `FFMA_SPLITS` names the section on the target -- the
-    dense volume at o8 on GB200, at o10 and o12 on GH200 --
-    3xTF32 elsewhere, which its `auto` declines; 3xTF32 under
-    `ffma-strict`, whose `auto` takes no tile.  A split asked for wins, the
-    default asked for too; `auto` is the class's."""
+    dense volume at o8, o10 and o12 on GB200 in bf16x6/block, at o10 and
+    o12 on GH200 in bf16x6/2 -- 3xTF32 elsewhere, which its `auto`
+    declines; 3xTF32 under `ffma-strict`, whose `auto` takes no tile.  A
+    split asked for wins, the default asked for too; `auto` is the
+    class's."""
     section = _volume(order)
     context = me._context(arch, 's', accuracy=accuracy)
     assert not eg.split_chosen(context)
@@ -319,42 +325,58 @@ def _lines(descrs, arch, **opts):
                    if line.strip().startswith('//')]
 
 
-def test_under_ffma_auto_takes_the_tile_in_bf16x6_2_where_it_was_the_fastest():
-    """`auto` with `accuracy=ffma` where `FFMA_SPLITS` names the section --
-    the dense volume at o8 on GB200 -- the tile in bf16x6/2 drained every
-    block, the better class; the comment says why and how it splits, and
-    nothing on accuracy.  On GH200 at o8 the row's fallback, the slot form
-    the faster there; at o10 and o12 the tile in bf16x6/2, its passes over
-    N the three accumulators' (`tile_passes`)."""
+def test_under_ffma_auto_takes_the_tile_in_6xbf16_where_it_was_the_fastest():
+    """`auto` with `accuracy=ffma` where `FFMA_SPLITS` names the section: on
+    GB200 the dense volume at o8, o10 and o12 in bf16x6/block, D drained
+    every block in halves, the better class, the fastest of FFMA's class or
+    better there (J-bk1: at o10 and o12 0.11 of the per-element kernel's
+    time, which `ffma` took before); the comment says why and how it
+    splits, and nothing on accuracy.  On GH200 at o8 the row's fallback,
+    the slot form the faster there; at o10 and o12 the tile in bf16x6/2,
+    its passes over N the three accumulators' (`tile_passes`), the stars
+    dense or sparse."""
     descrs = fc._kernel('gpu_volume', 8)
     section = eg.classify(descrs)[0]
     context = me._context('sm_100a', 's', **fc.AUTO, **FFMA)
     group, _ = eg.auto_plan(section, context)
     assert (group.section.tile.split, group.section.tile.restart) == (
-        'bf16x6/2', 1)
+        'bf16x6/block', 1)
     row, entry = eg.form_choice(section, context), eg.ffma_split(section,
                                                                  context)
     assert group.form_note == (
-        f'the high-order tile (6xBF16 of two accumulators, accuracy=ffma; '
-        f'FORM_CHOICES: {row.why}; FFMA_SPLITS: {entry.why})')
+        f'the high-order tile (6xBF16 of one accumulator a block, '
+        f'accuracy=ffma; FORM_CHOICES: {row.why}; FFMA_SPLITS: {entry.why})')
     level, lines = _lines(fc._kernel('gpu_volume', 8), 'sm_100a', **fc.AUTO,
                           **FFMA)
     assert level == 'ffma'
     assert not [line for line in lines if line.startswith('// accuracy:')]
     assert [line for line in lines if line.startswith(
-        '// matrix engine: matrix_split=bf16x6/2 for accuracy=ffma: the '
+        '// matrix engine: matrix_split=bf16x6/block for accuracy=ffma: the '
         'tile\'s products in 6xBF16')]
     assert fc._form(eg.auto_plan(section, me._context(
         'sm_90a', 's', **fc.AUTO, **FFMA))[0]) == 'slots'
-    for order, passes in ((10, 3), (12, 5)):
+    for order in (10, 12):
         section = _volume(order)
-        context = me._context('sm_90a', 's', **fc.AUTO, **FFMA)
+        context = me._context('sm_100a', 's', **fc.AUTO, **FFMA)
         group, _ = eg.auto_plan(section, context)
         tile = group.section.tile
-        assert (tile.engine, tile.split, tile.restart, tile.passes) == (
-            'wgmma', 'bf16x6/2', 1, passes)
-        assert group.form_note.endswith(
-            f'; FFMA_SPLITS: {eg.ffma_split(section, context).why})')
+        assert (tile.engine, tile.split, tile.restart, tile.drain) == (
+            'tcgen05', 'bf16x6/block', 1, 'halves')
+        entry = eg.ffma_split(section, context)
+        assert entry.archs == ('sm_100',) and 'on GB200' in entry.why
+        assert group.form_note.endswith(f'; FFMA_SPLITS: {entry.why})')
+    for kernel in ('gpu_volume', 'gpu_volume/sparse'):
+        for order, passes in ((10, 3), (12, 5)):
+            section = eg.classify(fc._kernel(kernel, order))[0]
+            assert eg.slot_signature(section)[4] == kernel.endswith('sparse')
+            context = me._context('sm_90a', 's', **fc.AUTO, **FFMA)
+            group, _ = eg.auto_plan(section, context)
+            tile = group.section.tile
+            assert (tile.engine, tile.split, tile.restart, tile.passes) == (
+                'wgmma', 'bf16x6/2', 1, passes)
+            entry = eg.ffma_split(section, context)
+            assert group.form_note.endswith(f'; FFMA_SPLITS: {entry.why})')
+            assert ('stored sparse' in entry.why) == kernel.endswith('sparse')
 
 
 #: The note a kernel carries under `better` where nothing of it is of the
