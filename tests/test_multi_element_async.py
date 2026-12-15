@@ -212,13 +212,16 @@ def _kernel(arch, shape='volume', order=6, precision='s', **options):
 
 def test_held_to_mma_sync_the_kernel_is_the_plain_targets():
     """sm_90a with the engine held to mma_sync writes sm_90's kernel, its
-    name and the option's note apart."""
+    name and the option's note apart -- in F32, 3xTF32 on the engines,
+    under `accuracy=relaxed`, its class (under the default each kernel's
+    line on accuracy names the options that asked for the engines)."""
     def body(gen):
         text = gen.get_kernel()
         text = re.sub(r'kernel_kernel_[0-9a-f]+', 'kernel', text)
         return re.sub(r'// options: .*', '', text)
-    assert body(_kernel('sm_90a', matrix_engine='mma_sync')) == \
-        body(_kernel('sm_90'))
+    assert body(_kernel('sm_90a', matrix_engine='mma_sync',
+                        accuracy='relaxed')) == \
+        body(_kernel('sm_90', accuracy='relaxed'))
 
 
 def test_the_wgmma_kernel():

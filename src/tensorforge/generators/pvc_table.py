@@ -335,7 +335,7 @@ def resolve(row: PvcRow, context) -> Tuple[Dict[str, object], str]:
     plan = FORM_PLANS.get(form)
     if plan is not None:
         level = terms.ACCURACY.get(plan, 'relaxed')
-        asked = getattr(context.get_user_options(), 'accuracy', 'relaxed')
+        asked = getattr(context.get_user_options(), 'accuracy', 'ffma')
         if asked == 'ffma-strict':
             said.append(f'{form} not taken: its arithmetic splits F32, and '
                         f'accuracy=ffma-strict takes no split')

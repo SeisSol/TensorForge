@@ -166,9 +166,15 @@ FORMS = [('elastic-6-s-s1', 'gpu_nodalFlux[0]', 's', 'sm_90a', 'slots'),
                          ids=[f'{t}-{k}-{a}' for t, k, _, a, _ in FORMS])
 def test_auto_takes_the_nodal_kernels_in_their_forms(tag, kernel, precision,
                                                      arch, form):
+    """Under `accuracy=relaxed`, which takes the tile's 3xTF32
+    (`test_form_choices.RELAXED`); under the default a tile row's tile
+    declines, every other row's form the same."""
     descrs = tfc._seissol63(tag, kernel)
-    assert tfc._form(eg.plan(descrs, me._context(arch, precision,
-                                                 **AUTO))) == form
+    assert tfc._form(eg.plan(descrs, me._context(
+        arch, precision, **AUTO, **tfc.RELAXED))) == form
+    default = tfc._form(eg.plan(descrs, me._context(arch, precision,
+                                                    **AUTO)))
+    assert default != 'tile' if form == 'tile' else default == form
 
 
 def test_the_span_holds_its_ends_and_past_it_a_later_row(monkeypatch):

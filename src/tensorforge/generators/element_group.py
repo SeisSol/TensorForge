@@ -485,7 +485,7 @@ class Stage:
     #: The split, where `split` holds the stage in parts (`SPLITS`): the
     #: high-order tile's for an asynchronous step, 3xTF32 otherwise.
     form: str = '3xtf32'
-    #: The blocks of K the leading accumulator of `bf16x6/2` lives between
+    #: The blocks of K the leading accumulator of `6xbf16/2` lives between
     #: two drains (`TileRows.restart`, `async_plan`); 0 otherwise.
     restart: int = 0
 
@@ -1191,21 +1191,33 @@ RING_CHUNK = 32
 #: The splits of an F32 product the high-order tile takes (`Options.
 #: matrix_split`, `TileRows.split`): 3xTF32 -- both operands in two TF32
 #: halves, `nvidia.TF32_PLAN` -- and 6xBF16 -- in three BF16 terms,
-#: `BF16X6_PLAN` into one accumulator, `bf16x6_2_plan` into two (`bf16x6/2`,
-#: `BF16X6_2`).  Every other matrix path splits in 3xTF32.
-SPLITS = ('3xtf32', 'bf16x6', 'bf16x6/2')
+#: `BF16X6_PLAN` into one accumulator, `bf16x6_2_plan` into two (`6xbf16/2`,
+#: `BF16X6_2`), `BF16X6_BLOCK_PLAN` into one a block (`6xbf16/block`,
+#: `BF16X6_BLOCK`).  Every other matrix path splits in 3xTF32.
+SPLITS = ('3xtf32', '6xbf16', '6xbf16/2', '6xbf16/block')
 
 #: The split of two accumulators, the leading one restarted (`TileRows.
 #: restart`): D big beside D (tcgen05's tensor memory, wgmma's registers).
-BF16X6_2 = 'bf16x6/2'
+BF16X6_2 = '6xbf16/2'
+
+#: The split of one accumulator a block of K, drained every block into the
+#: total of the bulk epilogue's staged D (`terms.bf16x6_block`): D the
+#: block's partial, no D big -- 6xBF16's tensor memory, where 6xbf16/2's
+#: does not fit (o10, o12).  tcgen05's alone so far.
+BF16X6_BLOCK = '6xbf16/block'
+
+#: The splits whose partial the epilogue drains into the staged D's total
+#: (`multi_element._tile_drain`): D big under `6xbf16/2`, D under
+#: `6xbf16/block`.
+DRAINED_SPLITS = (BF16X6_2, BF16X6_BLOCK)
 
 #: By split (`SPLITS`): the parts an operand is held in, the bytes of a
 #: part's element, and the rows of K one step of the engine's K takes --
 #: a block of the folded star step (`block_rows`).  Either way a block is
 #: 32 bytes of K a row.
-SPLIT_PARTS = {'3xtf32': 2, 'bf16x6': 3, BF16X6_2: 3}
-SPLIT_BYTES = {'3xtf32': 4, 'bf16x6': 2, BF16X6_2: 2}
-SPLIT_ROWS = {'3xtf32': 8, 'bf16x6': 16, BF16X6_2: 16}
+SPLIT_PARTS = {'3xtf32': 2, '6xbf16': 3, BF16X6_2: 3, BF16X6_BLOCK: 3}
+SPLIT_BYTES = {'3xtf32': 4, '6xbf16': 2, BF16X6_2: 2, BF16X6_BLOCK: 2}
+SPLIT_ROWS = {'3xtf32': 8, '6xbf16': 16, BF16X6_2: 16, BF16X6_BLOCK: 16}
 
 #: What a part of a block of K takes a row whatever the split: 32 bytes --
 #: eight TF32 or sixteen BF16, the BF16 terms two to a 32-bit word, the
@@ -1258,7 +1270,7 @@ def _staged(section: GroupSection, sm: int, split: bool = False,
     """The section with its operators' stages, for the steps' lowerings:
     an operator as stored where an FMA form reads it, a B a window where a
     matrix step does -- in TF32 halves where `split` asks, an asynchronous
-    step's in the split `form` (`Stage.form`, `bf16x6/2`'s with its
+    step's in the split `form` (`Stage.form`, `6xbf16/2`'s with its
     `restart`), its tiles of
     zeros left out where `sparse` lets the operator's pattern say which
     (`kept_tiles`), its N grid from the step's first row or, `aligned`,
@@ -1313,7 +1325,8 @@ def _staged(section: GroupSection, sm: int, split: bool = False,
                           sparse and not asynchronous))),
                       'canonical' if asynchronous else 'fragments',
                       streamed and asynchronous, ready, shape,
-                      restart if shape == BF16X6_2 else 0))
+                      restart if shape == BF16X6_2 else
+                      1 if shape == BF16X6_BLOCK else 0))
     return dataclasses.replace(section, stages=tuple(stages))
 
 
@@ -1647,7 +1660,7 @@ TF32_HALVES_BY_WHOLE = terms.plan('2xtf32', terms.Form(Datatype.TF32, 2),
                                   terms.Form(Datatype.TF32, 1),
                                   order='largest')
 
-#: 6xBF16 on NVIDIA's asynchronous engines (`TileRows.split` `bf16x6`): A's
+#: 6xBF16 on NVIDIA's asynchronous engines (`TileRows.split` `6xbf16`): A's
 #: three BF16 terms by B's, the six products above F32's rounding, largest
 #: first as 3xTF32's, one accumulator -- 3xTF32's accuracy class there
 #: (`terms.ACCURACY`: 0.76 to 0.93 of its error from o6 by the tz2 model).
@@ -1657,7 +1670,7 @@ BF16X6_PLAN = terms.bf16x6('largest')
 @functools.lru_cache(maxsize=None)
 def bf16x6_2_plan(restart: int):
     """6xBF16 into two accumulators on NVIDIA's asynchronous engines
-    (`TileRows.split` `bf16x6/2`): the five products below the leading one
+    (`TileRows.split` `6xbf16/2`): the five products below the leading one
     into partial 1 -- D -- over all of K, the leading (0,0) issued last into
     partial 0 -- D big -- drained into a total of its own every `restart`
     blocks of K (`TileRows.restart`, 0 never); D the total and D big, plus
@@ -1666,13 +1679,24 @@ def bf16x6_2_plan(restart: int):
     return terms.bf16x6('largest', accumulators=2, restart=restart)
 
 
+#: 6xBF16 of one accumulator a block (`TileRows.split` `6xbf16/block`,
+#: `terms.bf16x6_block`): the six products term by term over the members,
+#: the five below the leading one first, into D, which starts from nothing
+#: every block and is drained into the staged D's total every block --
+#: restart 1, fixed (`Options.matrix_split_restart` is 6xbf16/2's alone).
+#: better (`terms.ACCURACY`): 1.03x to 1.12x 6xbf16/2 drained every block
+#: by the tz2 model on SeisSol's volume, o6 to o12.
+BF16X6_BLOCK_PLAN = terms.bf16x6_block()
+
+
 def async_plan(stage):
     """The emulated product a step of K of an asynchronous engine (wgmma,
     tcgen05) issues for an F32 product (`terms.TermPlan`): 3xTF32
     (`nvidia.TF32_PLAN`) where B is staged in its halves -- 6xBF16
     (`BF16X6_PLAN`) where in its BF16 terms (`Stage.form`), into two
     accumulators where the split says so (`bf16x6_2_plan`, its restart the
-    stage's); A's two halves
+    stage's), into one a block under `6xbf16/block` (`BF16X6_BLOCK_PLAN`);
+    A's two halves
     by B's one where B is staged whole (`TF32_HALVES_BY_WHOLE`) -- B read in
     TF32 alone, which only `Options.matrix_tf32_operands` lets a plan do
     (`tf32_refusal`).  A is always in every part: split where it is read,
@@ -1680,6 +1704,8 @@ def async_plan(stage):
     from tensorforge.backend.instructions.compute.primitives import nvidia
     if stage.split and stage.form == BF16X6_2:
         return bf16x6_2_plan(stage.restart)
+    if stage.split and stage.form == BF16X6_BLOCK:
+        return BF16X6_BLOCK_PLAN
     if stage.split and stage.form != '3xtf32':
         return BF16X6_PLAN
     return nvidia.TF32_PLAN if stage.split else TF32_HALVES_BY_WHOLE
@@ -1886,7 +1912,7 @@ def lower(section: GroupSection, context, matrix: bool = True,
     the FMA forms only, where `matrix` is off; the lanes form's `lane` for
     every step, where `lanes` is on -- and the stages those lowerings read,
     B in TF32 halves where `split` asks -- an asynchronous step's in the
-    split `form`, the high-order tile's (`TileRows.split`, and `bf16x6/2`'s
+    split `form`, the high-order tile's (`TileRows.split`, and `6xbf16/2`'s
     `restart`) -- B streamed
     through a ring where `streamed` does, the inputs a trip ahead in a
     second stage where the options take them there (`second_stages`) and
@@ -2199,15 +2225,20 @@ class TileRows:
     #: their quarter of the lanes, meeting when the trip's run out (`on`).
     pool: str = 'off'
     #: How the products split F32 (`Options.matrix_split`, `tile_split`,
-    #: `SPLITS`): `3xtf32`, or `bf16x6` -- A's three BF16 terms a block of
+    #: `SPLITS`): `3xtf32`, or `6xbf16` -- A's three BF16 terms a block of
     #: 16 rows of K into tensor memory or shared memory, B's prepared so,
-    #: the six products into D (`BF16X6_PLAN`) -- or `bf16x6/2`, the
+    #: the six products into D (`BF16X6_PLAN`) -- or `6xbf16/2`, the
     #: leading (0,0) into D big apart (`bf16x6_2_plan`).
     split: str = '3xtf32'
-    #: `bf16x6/2`'s: the blocks of K D big lives between two drains
+    #: `6xbf16/2`'s: the blocks of K D big lives between two drains
     #: (`Options.matrix_split_restart`, `tile_restart`), 0 for all of K;
-    #: 0 for the other splits.
+    #: 1 for `6xbf16/block`, 0 for the other splits.
     restart: int = 0
+    #: `6xbf16/block`'s: how D goes to the epilogue that drains it every
+    #: block (`Options.matrix_drain`, `tile_drain`): `halves` -- two halves
+    #: of N, an mbarrier pair each -- or `whole`; empty for the other
+    #: splits.
+    drain: str = ''
 
     @property
     def granule(self) -> int:
@@ -2418,8 +2449,13 @@ def tile_asked(context) -> str:
 
 def split_asked(context) -> str:
     """How the options ask the tile to split F32 (`Options.matrix_split`):
-    `auto`, `3xtf32`, `bf16x6` or `bf16x6/2`."""
-    return getattr(context.get_user_options(), 'matrix_split', '3xtf32')
+    `auto`, `3xtf32`, `6xbf16`, `6xbf16/2` or `6xbf16/block` -- an old
+    spelling the options were given as such, not parsed, refused as the
+    parser refuses it (`options.refuse_renamed_split`)."""
+    from tensorforge.common.options import refuse_renamed_split
+    asked = getattr(context.get_user_options(), 'matrix_split', '3xtf32')
+    refuse_renamed_split(asked)
+    return asked
 
 
 def split_chosen(context) -> bool:
@@ -2448,14 +2484,29 @@ def ffma_split(section: GroupSection, context) -> Optional['SplitChoice']:
     return None
 
 
+def bf16x6_2_fits(section: GroupSection) -> bool:
+    """Whether `6xbf16/2`'s D, D big and A's two slots fit tcgen05's tensor
+    memory for `section` (`tile_tmem`): o4 to o8 at the volume, not o10 or
+    o12 -- its N and its products by `slot_signature`."""
+    _, _, operators, rows, _ = slot_signature(section)
+    return tile_tmem(-(-rows // 16) * 16, operators,
+                     parts=SPLIT_PARTS[BF16X6_2], big=True) is not None
+
+
 def accuracy_split(context, section: Optional[GroupSection] = None) -> str:
     """The tile's split as the accuracy class asked for (`Options.accuracy`)
-    chooses it where the options do not (`split_chosen`): `bf16x6/2` under
-    `better`, the class below FFMA's error restarted every block or two
-    (`pir.terms.ACCURACY`), and under `ffma` where `FFMA_SPLITS` names the
-    section on the target; 3xTF32 elsewhere -- `relaxed`'s, the default,
-    and the split `ffma`'s `auto` declines (`auto_plan`), `ffma-strict`'s
-    taking no split at all."""
+    chooses it where the options do not (`split_chosen`): under `better`
+    `6xbf16/2`, drained every block (`SPLIT_RESTART`) the better class
+    (`pir.terms.ACCURACY`), on every target -- where it does not fit (GB200's
+    tensor memory at o10 and o12, `bf16x6_2_fits`) the tile declines and
+    FFMA's forms take the section; under `ffma` where `FFMA_SPLITS` names
+    the section on the target, which none does; 3xTF32 elsewhere --
+    `relaxed`'s, and the split `ffma`'s `auto` declines (`auto_plan`),
+    `ffma-strict`'s taking no split at all.  `6xbf16/block` and the other
+    restarts are the options' to ask for (`matrix_split`,
+    `matrix_split_restart`): their error, as small, has a larger sign (the
+    tz2 model's beta at o8: -4.8e-8 and, every two blocks, -6.4e-8, against
+    -2.6e-8 drained every block)."""
     asked = accuracy_asked(context)
     if asked == 'better':
         return BF16X6_2
@@ -2469,33 +2520,70 @@ def accuracy_split(context, section: Optional[GroupSection] = None) -> str:
 def tile_split(context, section: Optional[GroupSection] = None) -> str:
     """The split the high-order tile takes (`TileRows.split`, `SPLITS`):
     as the options ask (`split_chosen`), else as the accuracy class asked
-    for chooses (`accuracy_split`) -- 3xTF32 under `relaxed`, the default,
-    and for `auto`."""
+    for chooses (`accuracy_split`) -- 3xTF32 under `relaxed` and for
+    `auto`."""
     if split_chosen(context):
         return split_asked(context)
     return accuracy_split(context, section)
 
 
 #: `Options.matrix_split_restart`'s `auto`: D big drained every block, the
-#: class the tz2 model puts furthest below FFMA's error (0.49 and 0.37 of
-#: it at o6 and o8; every two blocks 0.74 and 0.53).  Every two blocks is
-#: the faster at o8 on GB200: the tile at 1.02x the 3xTF32 tile's time
-#: against 1.31x drained every block (J-bf2c, Horizon 133918), at 0.61 of
-#: the FFMA bar against 0.38 at physical magnitudes (J-bf2, Horizon
-#: 133806) -- both `better`; `auto` keeps the more accurate.
+#: one restart of the better class (`pir.terms.ACCURACY`).  The tz2 model
+#: puts its error furthest below FFMA's (0.49 and 0.37 of it at o6 and o8;
+#: every two blocks 0.74 and 0.53) and its sign least: the error along the
+#: result, beta, -2.6e-8 at o8 on SeisSol's bulk kernels, every two blocks
+#: -6.4e-8, every three -1e-7, never -2.2e-7.  Every two blocks is the
+#: faster at o8 on GB200 -- the tile at 1.02x the 3xTF32 tile's time
+#: against 1.31x drained every block (J-bf2c, Horizon 133918) -- and
+#: relaxed's class.
 SPLIT_RESTART = 1
 
 
 def tile_restart(context, split: str) -> int:
-    """The blocks of K `bf16x6/2`'s D big lives between two drains
+    """The blocks of K `6xbf16/2`'s D big lives between two drains
     (`TileRows.restart`): as the options ask (`Options.
-    matrix_split_restart`), `SPLIT_RESTART` for `auto`; 0 for the other
-    splits, which have no D big."""
+    matrix_split_restart`), `SPLIT_RESTART` for `auto`; 1 for
+    `6xbf16/block`, whose D is drained every block whatever the option
+    asks -- the restart is the split's (`BF16X6_BLOCK_PLAN`); 0 for the
+    other splits, which have no D big."""
+    if split == BF16X6_BLOCK:
+        return 1
     if split != BF16X6_2:
         return 0
     asked = getattr(context.get_user_options(), 'matrix_split_restart',
                     'auto')
     return SPLIT_RESTART if asked == 'auto' else int(asked)
+
+
+def tile_drain(context, split: str) -> str:
+    """How `6xbf16/block` hands D to the epilogue that drains it every
+    block (`TileRows.drain`): as the options ask (`Options.matrix_drain`),
+    `halves` for `auto` -- the epilogue draining one half of N while the
+    mma warp's products fill the other; empty for the other splits."""
+    if split != BF16X6_BLOCK:
+        return ''
+    asked = getattr(context.get_user_options(), 'matrix_drain', 'auto')
+    return 'halves' if asked == 'auto' else asked
+
+
+def drain_halves(tile_n: int, drain: str) -> Tuple[Tuple[int, int, int],
+                                                   ...]:
+    """`6xbf16/block`'s parts of D's `tile_n` columns on tcgen05
+    (`TileRows.drain`), each `(first, end, slot)` -- `slot` the drains'
+    ring's (`multi_element._tile_tcgen05`): `halves` two, the first half of
+    N rounded up to 16 columns, a slot each; `whole` one slot, D in parts
+    of at most an instruction's N (256: o12's 368 columns in 256 and 112).
+    A block's products go into each part apart, the first of them in a
+    part writing it from nothing."""
+    widest = 256   # tcgen05's N at most (`multi_element.TCGEN05_N_MAX`)
+    if drain == 'halves':
+        half = -(-tile_n // 32) * 16
+        if half > widest:
+            raise ValueError(f'a half of {half} columns, past an '
+                             f'instruction\'s N')
+        return ((0, half, 0), (half, tile_n, 1))
+    return tuple((c, min(tile_n, c + widest), 0)
+                 for c in range(0, tile_n, widest))
 
 
 def spans_asked(context) -> str:
@@ -2531,20 +2619,33 @@ def tile_schedule(engine: str, context) -> str:
 TILE_ACCUMULATORS = 128
 
 
-def tile_passes(engine: str, rows: int, context, sets: int = 1) -> int:
+def tile_passes(engine: str, rows: int, context, sets: int = 1,
+                least: int = 1) -> int:
     """The tile's passes over a step's `rows` rows of N: the options'
     (`Options.matrix_passes`), or the fewest whose D a wgmma consumer
     thread holds in `TILE_ACCUMULATORS` registers -- `sets` sets of them,
-    `bf16x6/2`'s three: D, D big and D big's total (o6 one pass, o8 two,
-    o10 three, o12 five) -- each pass at most an instruction's 256 rows;
-    one on tcgen05, whose D is tensor memory's."""
+    `6xbf16/2`'s three: D, D big and D big's total (o6 one pass, o8 two,
+    o10 three, o12 five) -- each pass at most an instruction's 256 rows,
+    and `least` of them (`BF16X6_TWO_PASS_ROWS`); one on tcgen05, whose D
+    is tensor memory's."""
     asked = int(getattr(context.get_user_options(), 'matrix_passes', 0) or 0)
     if engine != 'wgmma':
         return 1
     if asked:
         return asked
     n = -(-rows // 8) * 8
-    return max(-(-sets * n // (2 * TILE_ACCUMULATORS)), -(-n // ASYNC_N))
+    return max(-(-sets * n // (2 * TILE_ACCUMULATORS)), -(-n // ASYNC_N),
+               least)
+
+
+#: The rows of N past which wgmma's tile in `6xbf16` takes two passes at
+#: least (`tile_passes`): a pass's D half the registers, room for a second
+#: consumer warpgroup.  A GH200 ran the volume at o10 -- 220 rows -- in two
+#: passes at 29.50 ns an element against one pass's 36.21, one warpgroup of
+#: seven elements at 255 registers: 1.254 and 1.540 of the 3xTF32 tile's
+#: time (J-bf2d, Vista 1219569).  o8's 120 rows keep one pass, unmeasured;
+#: o12 takes two already.
+BF16X6_TWO_PASS_ROWS = 128
 
 
 def tile_pass_bounds(section: GroupSection, step: Step) -> Tuple[
@@ -3036,7 +3137,8 @@ def tile_dslots(tile_n: int, products: int, budget: int = TMEM_BUDGET,
 
 
 def tile_tmem(tile_n: int, products: int, budget: int = TMEM_BUDGET,
-              parts: int = 2, big: bool = False) -> Optional[Tuple[int, int]]:
+              parts: int = 2, big: bool = False,
+              block: bool = False) -> Optional[Tuple[int, int]]:
     """`(D's slots, A's slots)` in tensor memory for a step of N `tile_n`
     (rounded to 16), the most of D's first: two of D where they fit beside
     A's four (`tile_dslots`), else one; A's four, else two -- o12: 368 + 4 x
@@ -3045,12 +3147,20 @@ def tile_tmem(tile_n: int, products: int, budget: int = TMEM_BUDGET,
     of every product's block (`parts`): 3xTF32's 48 columns at the volume,
     6xBF16's 72, whose two slots of 16 rows of K hold the 32 rows of 3xTF32's
     four -- so two of D and two of A before one of D and four (o8: 2 x 128 +
-    2 x 72 = 400).  With D big beside D (`big`, `bf16x6/2`: one slot of
+    2 x 72 = 400).  With D big beside D (`big`, `6xbf16/2`: one slot of
     `tile_n` columns), two of D and four of A, one and four, or one and
     two: o4 2 x 32 + 32 + 4 x 72 = 384, o6 2 x 64 + 64 + 4 x 72 = 480, o8
-    128 + 128 + 2 x 72 = 400, o10 none (224 + 224 + 144 = 592)."""
+    128 + 128 + 2 x 72 = 400, o10 none (224 + 224 + 144 = 592).
+    `6xbf16/block` (`block`): one slot of D -- drained every block, its
+    trips do not overlap in a second -- and four slots of A, else two: o8
+    128 + 288 = 416, o10 224 + 288 = 512, o12 368 + 144 = 512."""
     slot = parts * PART_UNITS * products
     tries = ((2, STAR_SLOTS['tcgen05']), (1, STAR_SLOTS['tcgen05']), (1, 2))
+    if block:
+        for dslots, aslots in tries[1:]:
+            if dslots * tile_n + aslots * slot <= budget:
+                return dslots, aslots
+        return None
     if big:
         for dslots, aslots in tries:
             if (dslots + 1) * tile_n + aslots * slot <= budget:
@@ -3205,6 +3315,15 @@ def tile_plan(section: GroupSection, context, budget: int) -> Tuple[
     # 8 or 24 rounded up to 16 or 32 there.
     chunk = _round(input_chunk(probe, context), SPLIT_ROWS[split])
     cslots = TILE_CHUNK_SLOTS if chunk else 0
+    if engine == 'wgmma' and split == BF16X6_BLOCK:
+        # wgmma's two register sets -- D and its total -- are step 11b's.
+        return None, ('6xbf16/block is tcgen05\'s alone: on wgmma D and its '
+                      'total in registers are not built')
+    if split == BF16X6_BLOCK and tile_groups('tcgen05', context) != 'loop':
+        # The term-by-term issue and the drain every block are the group
+        # loop's (`multi_element._tcgen05_group_block`).
+        return None, ('6xbf16/block is built in the group loop alone '
+                      '(matrix_groups=loop)')
     if engine == 'wgmma':
         if chunk and chunks_asked(context) == 0:
             # `auto` on wgmma: I whole where it keeps as many elements a trip
@@ -3244,10 +3363,10 @@ def tile_plan(section: GroupSection, context, budget: int) -> Tuple[
     tile_n = -(-(step.rows[1] - step.rows[0]) // n16) * n16
     big = split == BF16X6_2
     found = tile_tmem(tile_n, len(step.products), parts=SPLIT_PARTS[split],
-                      big=big)
+                      big=big, block=split == BF16X6_BLOCK)
     if found is None:
         if big:
-            return None, (f'D\'s {tile_n} columns, D big\'s (bf16x6/2) and '
+            return None, (f'D\'s {tile_n} columns, D big\'s (6xbf16/2) and '
                           f'A\'s two slots past tensor memory\'s '
                           f'{TMEM_BUDGET}: passes over N are not built on '
                           f'tcgen05')
@@ -3255,13 +3374,15 @@ def tile_plan(section: GroupSection, context, budget: int) -> Tuple[
                       f'memory\'s {TMEM_BUDGET}: the passes are not built')
     dslots, aslots = found
     output = tile_output('tcgen05', step.rows[1] - step.rows[0], context)
-    if big and output == 'red':
-        # D big's drains go into the staged D of the bulk epilogue
-        # (`multi_element._tile_drain`): a reduction a cell stages none.
+    if split in DRAINED_SPLITS and output == 'red':
+        # D big's drains -- D's under 6xbf16/block -- go into the staged D of
+        # the bulk epilogue (`multi_element._tile_drain`): a reduction a cell
+        # stages none.
         if output_asked(context) == 'red':
-            return None, ('bf16x6/2 drains D big into the staged D of the '
-                          'bulk epilogue, which matrix_output=red stages '
-                          'none of')
+            return None, (f'{split} drains '
+                          f'{"D big" if big else "D every block"} into the '
+                          f'staged D of the bulk epilogue, which '
+                          f'matrix_output=red stages none of')
         output = 'bulk'
     chosen = _tcgen05_tile_choice(section, context, budget, width, per,
                                   (dslots, aslots), (chunk, cslots), output,
@@ -3299,10 +3420,11 @@ def _tcgen05_tile_choice(section: GroupSection, context, budget: int,
     chosen = _tcgen05_tile_search(section, context, budget, width, per,
                                   slots, chunks, output, split)
     if (output != 'red' and output_asked(context) == 'auto'
-            and split != BF16X6_2):
+            and split not in DRAINED_SPLITS):
         # `auto`'s bulk reductions where they keep `TILE_OUTPUT_KEEP` of the
         # elements a reduction a cell takes: their staged D takes shared
-        # memory.  Not for `bf16x6/2`, whose D big drains into it.
+        # memory.  Not for `6xbf16/2`, whose D big drains into it, nor for
+        # `6xbf16/block`, whose D does.
         red = _tcgen05_tile_search(section, context, budget, width, per,
                                    slots, chunks, 'red', split)
         if red[0] is not None and (
@@ -3325,8 +3447,11 @@ def _wgmma_tile_search(section: GroupSection, context, budget: int,
     hw = context.target.hw
     consumers = int(getattr(context.get_user_options(),
                             'matrix_consumers', 2))
-    passes = tile_passes('wgmma', step.rows[1] - step.rows[0], context,
-                         3 if split == BF16X6_2 else 1)
+    rows = step.rows[1] - step.rows[0]
+    passes = tile_passes('wgmma', rows, context,
+                         3 if split == BF16X6_2 else 1,
+                         2 if split == '6xbf16' and rows > BF16X6_TWO_PASS_ROWS
+                         else 1)
     lowered = tile = None
     for tiles in range(consumers, 0, -1):
         groups = tile_groups('wgmma', context, tiles,
@@ -3409,7 +3534,8 @@ def _tcgen05_tile_search(section: GroupSection, context, budget: int,
                         ahead=tile_input_ahead(
                             tile_schedule('tcgen05', context), context),
                         pool=pool, split=split,
-                        restart=tile_restart(context, split))
+                        restart=tile_restart(context, split),
+                        drain=tile_drain(context, split))
         # One ring for A and B (`TileRows.handoffs` `one`): B's of A's
         # slots, a block's slot of each alike.
         for operators in ((owned,) if handoffs == 'one'
@@ -3857,6 +3983,13 @@ STAR_ROWS = 8
 #: o12 even).
 STAR_SUMS_PAST = 0.1
 
+#: `STAR_SUMS_PAST` for `6xbf16` on wgmma, its blocks of 16 rows: a GH200
+#: ran the volume's sums named at o8 -- 12 rows of 84 past -- at 0.965 of
+#: inline's time, the spill's requests to local memory down from 22.3M to
+#: 22K a launch, and at o6 -- 13 of 35 past -- at 1.015 (J-bf2d, Vista
+#: 1219569): a fifth, where 3xTF32's tenth keeps o8's 6xBF16 inline.
+STAR_SUMS_PAST_BF16X6 = 0.2
+
 #: The slots of A's ring of the folded star step, by engine: tcgen05's in
 #: tensor memory, a block of K of every product each, both halves -- the
 #: star step a few blocks ahead of the products; wgmma's in shared memory,
@@ -3893,22 +4026,26 @@ def sums_spill_inline(section: GroupSection) -> bool:
     mbarrier waits, a quarter the epilogue warps' -- 3.2 and 5.9 times
     3xTF32's time at o6 and o8; named at o10 and o12 no stack, 0.95 and
     1.08 of it.  3xTF32's blocks of eight spill 16 and 24 bytes inline at
-    o6 and o8.  wgmma's star quads hold four rows (`_star_quad`)."""
+    o6 and o8.  wgmma's star quads hold four rows (`_star_quad`), but
+    beside `6xbf16/2`'s three sets of accumulators a pass its sums inline
+    spill too: at o6 280 bytes of stack against named's 40, and 6.68 ns an
+    element against 4.48 (J-bf2d, Vista 1219569)."""
     tile = getattr(section, 'tile', None)
     return (tile is not None and block_rows(section) > STAR_ROWS
-            and tile.engine == 'tcgen05')
+            and (tile.engine == 'tcgen05' or tile.split == BF16X6_2))
 
 
 def star_sums(section: GroupSection, step: Step, context) -> str:
     """How the folded star step `step` writes its sums (`Options.
     matrix_star_sums`): as the options ask; for `auto` in the high-order
     tile `named` -- whatever the rows past where its sums would spill
-    inline (`sums_spill_inline`: tcgen05's 6xBF16), elsewhere unless the
-    rows it computes past its contraction are more than `STAR_SUMS_PAST` of
-    it, `inline` there -- and outside the tile `inline`, which no job has
+    inline (`sums_spill_inline`: tcgen05's 6xBF16, wgmma's 6xbf16/2),
+    elsewhere unless the rows it computes past its contraction are more
+    than `STAR_SUMS_PAST` of it -- `STAR_SUMS_PAST_BF16X6` in `6xbf16` --
+    `inline` there -- and outside the tile `inline`, which no job has
     measured against `named`.  The rows past it to the end of the split's
     last block (`block_rows`): wgmma's 6xBF16 of 16 leave o6's 35 rows 13
-    past, inline."""
+    past, inline, and o8's 84 rows 12, named."""
     asked = star_sums_asked(context)
     if asked != 'auto':
         return asked
@@ -3917,7 +4054,15 @@ def star_sums(section: GroupSection, step: Step, context) -> str:
     if sums_spill_inline(section):
         return 'named'
     rows, past = star_rows(step, block_rows(section))
-    return 'inline' if past > STAR_SUMS_PAST * rows else 'named'
+    return 'inline' if past > _sums_share(section) * rows else 'named'
+
+
+def _sums_share(section: GroupSection) -> float:
+    """The share of the contraction past which `star_sums`' `auto` keeps
+    the sums inline: `STAR_SUMS_PAST_BF16X6` in `6xbf16`, `STAR_SUMS_PAST`
+    else."""
+    return (STAR_SUMS_PAST_BF16X6 if split_of(section) == '6xbf16'
+            else STAR_SUMS_PAST)
 
 
 def _star_sums_note(section: GroupSection, step: Step, context) -> str:
@@ -3932,8 +4077,9 @@ def _star_sums_note(section: GroupSection, step: Step, context) -> str:
     if sums_spill_inline(section):
         return (f'; its sums named: a block of {block_rows(section)} rows '
                 f'of K, which inline spills (`matrix_star_sums` `auto`)')
-    share = ('more than a tenth of them' if form == 'inline'
-             else 'a tenth of them or fewer')
+    part = 'a fifth' if split_of(section) == '6xbf16' else 'a tenth'
+    share = (f'more than {part} of them' if form == 'inline'
+             else f'{part} of them or fewer')
     return (f'; its sums {form}: {past} rows of K past the {rows} it '
             f'contracts, {share} (`matrix_star_sums` `auto`)')
 
@@ -4108,7 +4254,19 @@ def split_notes(section: GroupSection, context) -> List[str]:
         vendor = getattr(context.target.hw, 'vendor', None)
         accuracy = terms.product_accuracy(plan, vendor)
         products = ' '.join(f'({i},{j})' for i, j in plan.products)
-        if plan.count == 1:
+        if plan.count == 1 and plan.restart:
+            # `6xbf16/block`: the restart is the split's, the option's no
+            # concern of it; D handed to the drains as `TileRows.drain`
+            # says.
+            tile = section.tile
+            parts = ('in two halves of N, an mbarrier pair each'
+                     if tile is not None and tile.drain == 'halves'
+                     else 'whole')
+            into = (f'{products} into D, each over every member before the '
+                    f'next, D from nothing every block and drained into its '
+                    f'total every block {parts}, the total D '
+                    f'(matrix_split_restart is 6xbf16/2\'s)')
+        elif plan.count == 1:
             into = f'{products} into D'
         else:
             small = ' '.join(f'({i},{j})' for i, j in plan.sequence(1))
@@ -4712,9 +4870,12 @@ def shared_bytes(section: GroupSection, elements: int) -> int:
     if section.tile is not None and section.tile.engine == 'tcgen05':
         # The tile's D in its slots of tensor memory: a pair of mbarriers a
         # slot (`compute.multi_element._tile_tcgen05`) -- and D big's one
-        # slot under `bf16x6/2`, its pair the drains' (`_tile_drain`).
-        operators += 2 * (section.tile.dslots
-                          + (section.tile.split == BF16X6_2)) * 8 // size
+        # slot under `6xbf16/2`, its pair the drains' (`_tile_drain`); under
+        # `6xbf16/block` a pair for each of D's parts drained
+        # (`TileRows.drain`: two halves, or D whole).
+        drained = (0 if section.tile.split not in DRAINED_SPLITS
+                   else 2 if section.tile.drain == 'halves' else 1)
+        operators += 2 * (section.tile.dslots + drained) * 8 // size
     if section.tile is not None and section.tile.schedule != 'static':
         # The tiles' ring -- its ids and a pair of mbarriers a slot -- and the
         # claim's response with its mbarrier (`batch_loop.TileSchedule`).
@@ -6470,38 +6631,22 @@ class SplitChoice:
     why: str
 
 
-#: The tile rows (`FORM_CHOICES`) whose tile `accuracy=ffma` takes in a
-#: split of its class, measured the fastest form of the class there: the
-#: first row that matches.  Elsewhere `ffma` takes the row's fallback, the
-#: 3xTF32 tile being below it.  On GH200 at o6 and o8 the slot form is the
-#: faster, 0.43 and 0.83 of d's time against the tile in bf16x6/2's 1.07
-#: and 0.95 (Vista 1217362, 1173095); GB200 has no bf16x6/2 at o10 and o12
-#: (tensor memory, `tile_tmem`), and at o6 the slot form, the row's form, is
-#: the faster.  With the stars sparse no job has timed the tile in bf16x6/2.
-FFMA_SPLITS: Tuple[SplitChoice, ...] = (
-    SplitChoice((False, 3, 3, 120, False), (Datatype.F32,), ('sm_100',),
-                BF16X6_2,
-                'the volume at o8 with its stars dense on GB200: the tile in '
-                'bf16x6/2 drained every block 4.99 ns an element against the '
-                'per-element kernel\'s 20.76 (Horizon 133918) and the slot '
-                'form\'s 12.25 (Horizon 108215), at 0.38 of the FFMA '
-                'kernel\'s normwise error at physical magnitudes (Horizon '
-                '133806), where the slot form computes in FFMA'),
-    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_90',),
-                BF16X6_2,
-                'the volume at o10 with its stars dense on GH200: the tile in '
-                'bf16x6/2 drained every block 56.17 ns an element against the '
-                'per-element kernel\'s 119.53, the slot form refusing the '
-                'section, at 0.33 of the FFMA kernel\'s normwise error at '
-                'physical magnitudes (Vista 1217362)'),
-    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_90',),
-                BF16X6_2,
-                'the volume at o12 with its stars dense on GH200: the tile in '
-                'bf16x6/2 drained every block 140.82 ns an element against '
-                'the per-element kernel\'s 596.36, the slot form refusing the '
-                'section, at 0.26 of the FFMA kernel\'s normwise error at '
-                'physical magnitudes (Vista 1217362)'),
-)
+#: The tile rows (`FORM_CHOICES`) whose tile `accuracy=ffma` would take in a
+#: split, over the row's fallback: the first row that matches.  Empty: on
+#: NVIDIA no split is of FFMA's class.  The engines truncate every sum
+#: toward zero, so a split's error has a sign -- the tz2 model's beta, the
+#: error along the result, -2.6e-8 for the least of the tile's plans at o8
+#: -- and adds up over a run's time steps where FFMA's rounding to nearest
+#: does not: `better`'s tile, 0.4 to 0.8 of FFMA's error a kernel, landed
+#: near ffma's distance from F64 over whole SeisSol runs at o8 but 40 times
+#: it in the fault's Vr at o6 (Horizon 135230, 135913).  The rows it held
+#: (the volume at o8 to o12 on GB200 in 6xbf16/block, at o10 and o12 on
+#: GH200 in 6xbf16/2) did not fire on SeisSol's builds besides, whose stars
+#: are stored sparse.  A row comes back with a split whose sums do not
+#: truncate -- slices on a common exponent, whose K-sums the accumulator
+#: holds exactly -- or with whole runs against F64 that put the split at
+#: FFMA's distance, at the orders and on the targets it names.
+FFMA_SPLITS: Tuple[SplitChoice, ...] = ()
 
 #: The output's rows past which a section counts as long for the slot form's
 #: defaults (`slot_read`, `slot_one_round`): o6's 56 and not o4's 20.
@@ -6697,23 +6842,28 @@ def auto_takes(section: GroupSection,
 
 def accuracy_asked(context) -> str:
     """The least accurate class the options let TensorForge choose
-    (`Options.accuracy`, `pir.terms.ACCURACY_CLASSES`)."""
-    return getattr(context.get_user_options(), 'accuracy', 'relaxed')
+    (`Options.accuracy`, `pir.terms.ACCURACY_CLASSES`): `ffma` unless
+    asked."""
+    return getattr(context.get_user_options(), 'accuracy', 'ffma')
 
 
 #: The splits' names in the kernel's words (`auto_plan`).
-SPLIT_NAMES = {'3xtf32': '3xTF32', 'bf16x6': '6xBF16',
-               BF16X6_2: '6xBF16 of two accumulators'}
+SPLIT_NAMES = {'3xtf32': '3xTF32', '6xbf16': '6xBF16',
+               BF16X6_2: '6xBF16 of two accumulators',
+               BF16X6_BLOCK: '6xBF16 of one accumulator a block'}
 
 
 def split_plan(split: str, restart: int):
     """The plan of the tile's products in `split` (`pir.terms.TermPlan`),
-    as `async_plan` takes it from a stage: 3xTF32's, 6xBF16's, or 6xBF16's
-    of two accumulators with D big drained every `restart` blocks of K."""
+    as `async_plan` takes it from a stage: 3xTF32's, 6xBF16's, 6xBF16's of
+    two accumulators with D big drained every `restart` blocks of K, or of
+    one accumulator a block (`restart` its own, 1)."""
     from tensorforge.backend.instructions.compute.primitives import nvidia
     if split == BF16X6_2:
         return bf16x6_2_plan(restart)
-    return BF16X6_PLAN if split == 'bf16x6' else nvidia.TF32_PLAN
+    if split == BF16X6_BLOCK:
+        return BF16X6_BLOCK_PLAN
+    return BF16X6_PLAN if split == '6xbf16' else nvidia.TF32_PLAN
 
 
 def form_accuracy(form: str, section: GroupSection, context) -> str:
@@ -6763,7 +6913,7 @@ def auto_plan(section: GroupSection, context,
     (`Options.accuracy`, `form_accuracy`) -- its split the class's where
     the options choose none (`accuracy_split`) -- or splits F32 at all
     under `ffma-strict`; `auto`'s rule takes FFMA's class alone.  Under
-    `better` the tile in bf16x6/2 ahead of every form the table names, on
+    `better` the tile in 6xbf16/2 ahead of every form the table names, on
     the architectures it runs on, where its split is of the better class --
     the options choosing none, or one of it.  `declined`: why the tile
     declined the section where the options asked for it already (`plan`),
@@ -6958,6 +7108,10 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'SPLIT_ROWS', 'PART_UNITS', 'block_rows', 'split_of',
            'split_asked', 'tile_split', 'split_notes', 'table_type',
            'BF16X6_2', 'bf16x6_2_plan', 'SPLIT_RESTART', 'tile_restart',
+           'BF16X6_BLOCK', 'BF16X6_BLOCK_PLAN', 'DRAINED_SPLITS',
+           'bf16x6_2_fits', 'tile_drain', 'drain_halves',
+           'STAR_SUMS_PAST_BF16X6',
+           'BF16X6_TWO_PASS_ROWS',
            'precision_notes',
            'prefer_mma_sync',
            'tf32_operands', 'tf32_refusal',

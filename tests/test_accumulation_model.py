@@ -287,15 +287,19 @@ def test_the_volume_as_the_design_runs_measured_it():
             assert got[name] == pytest.approx(want, rel=1e-6), (order, name)
 
 
-def _class(vendor, ratios):
-    """A plan's class by its error against FFMA's at o6 and o8: below 0.75x
-    at both, `better`.  NVIDIA's engines truncate, and their error grows
-    with K: past FFMA's at o8, `relaxed`.  DPAS rounds to nearest: within
-    1.6x of FFMA's, `ffma` (Intel's 3xTF32, 1.0x to 1.2x here)."""
+def _class(vendor, ratios, name):
+    """A plan's class by its error against FFMA's at o6 and o8.  NVIDIA's
+    engines truncate every sum, and the error has a sign that adds up over a
+    run's time steps however small its norm (`pir.terms.ACCURACY`): `better`
+    the plan of the least sign alone, two accumulators drained every block
+    (`b2`), below 0.75x at both orders; every other `relaxed`, none FFMA's.
+    DPAS rounds to nearest: below 0.75x at both, `better`; within 1.6x of
+    FFMA's, `ffma` (Intel's 3xTF32, 1.0x to 1.2x here)."""
+    if vendor == 'nvidia':
+        return 'better' if name == 'b2/tz2' and max(ratios) <= 0.75 \
+            else 'relaxed'
     if max(ratios) <= 0.75:
         return 'better'
-    if vendor == 'nvidia':
-        return 'relaxed' if ratios[-1] > 1.0 else 'ffma'
     return 'relaxed' if max(ratios) > 1.6 else 'ffma'
 
 
@@ -311,7 +315,7 @@ def test_each_6xbf16_plans_class_is_what_its_error_says():
         ratios = [_volume(order)[name] / _volume(order)['f32']
                   for order in (6, 8)]
         plan = SCHEMES[name][0]
-        want = _class(vendor, ratios)
+        want = _class(vendor, ratios, name)
         assert terms.product_accuracy(plan, vendor) == want, (name, ratios)
         assert terms.product_accuracy(plan.each(), vendor) == want, name
 

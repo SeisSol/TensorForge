@@ -148,9 +148,11 @@ def evaluate(plan, chain: Sequence[Tuple[Sequence, Sequence]], model: str,
     `plan.a.count` arrays `[M, K]` and `plan.b.count` arrays `[K, N]`, the
     terms as the engine reads them, every member's K alike.  Block by block
     of `depth` along K, member by member, the plan's products in its order
-    (`TermPlan.steps`), each instruction into its partial.  After every
-    `TermPlan.restarted` blocks a restarted partial is added into its total
-    and starts from nothing; at the end it is that total plus what it holds.
+    (`TermPlan.steps`) -- or term by term over the members where the plan is
+    issued so (`TermPlan.across`) -- each instruction into its partial.
+    After every `TermPlan.restarted` blocks a restarted partial is added
+    into its total and starts from nothing; at the end it is that total
+    plus what it holds.
     The partials meet as the plan's epilogue says (`TermPlan.close`).  The
     drains and the meeting are F32 additions rounded to nearest.  D `[M,
     N]`, F32 numbers in double."""
@@ -179,13 +181,20 @@ def evaluate(plan, chain: Sequence[Tuple[Sequence, Sequence]], model: str,
     accs = [np.zeros(n) for _ in range(plan.count)]
     totals = [np.zeros(n) if plan.restarted(p) else None
               for p in range(plan.count)]
+    # Member by member, each member's products in the plan's order; or term
+    # by term, each product over every member (`TermPlan.across`).
+    if plan.across == 'term':
+        order = [(step, member) for step in plan.steps()
+                 for member in members]
+    else:
+        order = [(step, member) for member in members
+                 for step in plan.steps()]
     for block in range(-(-steps // depth)):
         k0, k1 = block * depth, min(steps, (block + 1) * depth)
-        for a, b in members:
-            for _, (i, j), partial in plan.steps():
-                products = (a[i][:, None, k0:k1]
-                            * b[j][k0:k1, :].T[None, :, :]).reshape(n, -1)
-                accs[partial] = mma(accs[partial], products, model, depth)
+        for (_, (i, j), partial), (a, b) in order:
+            products = (a[i][:, None, k0:k1]
+                        * b[j][k0:k1, :].T[None, :, :]).reshape(n, -1)
+            accs[partial] = mma(accs[partial], products, model, depth)
         for partial in range(plan.count):
             period = plan.restarted(partial)
             if period and (block + 1) % period == 0:

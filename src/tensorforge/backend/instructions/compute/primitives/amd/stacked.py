@@ -120,11 +120,11 @@ EMULATED_TILES = {Datatype.F32: {
 #: The BF16 terms an F32 operand is split into, which cover its significand.
 BF16_TERMS = 3
 
-#: BF16x6 (`terms.TermPlan`): both operands in three BF16 terms, the six
+#: 6xBF16 (`terms.TermPlan`): both operands in three BF16 terms, the six
 #: products whose contribution reaches F32's, smallest first
 #: (`split.products`), into the F32 accumulator -- what the emulated tile
 #: issues a step (`_emit_emulated`).
-BF16X6 = terms.plan('bf16x6', terms.Form(Datatype.BF16, BF16_TERMS),
+BF16X6 = terms.plan('6xbf16', terms.Form(Datatype.BF16, BF16_TERMS),
                     terms.Form(Datatype.BF16, BF16_TERMS))
 
 #: The two orders in which an instruction lays M out over the quarters of the

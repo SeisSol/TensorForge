@@ -11,8 +11,12 @@ row's fallback where its form refuses the section, `auto`'s rule where no
 row names it, the table on NVIDIA alone; the tile asked for under `off`,
 `auto` and `force` alike, on its engine whatever `matrix_engine` says, and
 what each builds where the tile declines; the generator's gates for the
-request; and what the kernel's comment says.  CPU only: the plans, and the
-text of a few builds.
+request; and what the kernel's comment says.  The table's tile, 3xTF32 on
+the asynchronous engine, is of the relaxed class (`pir.terms.ACCURACY`):
+where `auto` is to take it, the tests ask for `accuracy=relaxed` -- under
+the default, `ffma`, the tile rows' fallbacks take the sections
+(`test_accuracy_defaults`).  CPU only: the plans, and the text of a few
+builds.
 """
 
 from __future__ import annotations
@@ -38,6 +42,14 @@ TILE = {'matrix_tile': 'high'}
 #: the kernels the jobs measured (`hi`).
 FORCED = {'multi_element': 'force', 'matrix_engine': 'auto',
           'matrix_ring': 'prepared', 'matrix_star': 'engine', **TILE}
+#: The class of the tile's 3xTF32 (`pir.terms.ACCURACY`), under which `auto`
+#: takes the tile its table names; the default, `ffma`, declines it
+#: (`element_group.auto_plan`, `FFMA_DECLINES`).
+RELAXED = {'accuracy': 'relaxed'}
+#: How the comment of `auto`'s group under the default begins where a row
+#: names the tile: the tile declined for its class, the row's fallback.
+FFMA_DECLINES = ('the high-order tile declined: its 3xTF32 on the '
+                 'asynchronous engine is relaxed, below accuracy=ffma; ')
 
 
 def _kernel(kernel, order, precision='s'):
@@ -202,20 +214,28 @@ def test_auto_takes_the_form_its_table_names(kernel, order, precision, arch,
     """`multi_element=auto` on CUDA: the tile where a row names it and the
     section takes it, the group `force` takes with the tile asked for, its
     row in the kernel's comment; the per-element kernel where a row says
-    so; the slot form where a row names it or none names the section."""
+    so; the slot form where a row names it or none names the section --
+    under `accuracy=relaxed`, which takes the tile's 3xTF32.  Under the
+    default a tile row's tile declines for its class, and the comment says
+    so; every other row's form is the same."""
     descrs = _kernel(kernel, order, precision)
-    group = eg.plan(descrs, me._context(arch, precision, **AUTO))
+    group = eg.plan(descrs, me._context(arch, precision, **AUTO, **RELAXED))
     assert _form(group) == form
+    default = eg.plan(descrs, me._context(arch, precision, **AUTO))
     if form == 'tile':
         row = eg.form_choice(eg.classify(descrs)[0],
                              me._context(arch, precision))
         assert group.form_note == f'the high-order tile (FORM_CHOICES: ' \
                                   f'{row.why})'
-        forced = eg.plan(descrs, me._context(arch, precision, **FORCED))
+        forced = eg.plan(descrs, me._context(arch, precision, **FORCED,
+                                             **RELAXED))
         assert (group.elements, group.section.tile) == (
             forced.elements, forced.section.tile)
-    elif group is not None:
-        assert group.form_note == ''
+        assert _form(default) != 'tile'
+        assert default is None or default.form_note.startswith(FFMA_DECLINES)
+    else:
+        assert _form(default) == form
+        assert all(g is None or g.form_note == '' for g in (group, default))
 
 
 #: (kernel, order, arch, form): where the tile refuses the section, the
@@ -236,11 +256,12 @@ def test_where_the_tile_refuses_auto_takes_the_rows_fallback(
         monkeypatch, kernel, order, arch, form):
     """A row's tile that refuses the section by its own rule
     (`tile_refusal`, here made to) leaves it to the row's fallback, and the
-    kernel's comment, or the plan's reason, says so."""
+    kernel's comment, or the plan's reason, says so -- under
+    `accuracy=relaxed`, which takes the tile's 3xTF32."""
     monkeypatch.setattr(eg, 'tile_plan',
                         lambda *args, **kwargs: (None, 'refused here'))
     descrs = _kernel(kernel, order)
-    context = me._context(arch, 's', **AUTO)
+    context = me._context(arch, 's', **AUTO, **RELAXED)
     section = eg.classify(descrs)[0]
     row = eg.form_choice(section, context)
     assert row.form == 'tile' and row.fallback == form
@@ -260,9 +281,9 @@ def test_a_row_without_a_fallback_leaves_the_section_to_autos_rule(
         monkeypatch):
     """A tile's row with no fallback, its tile refused: `auto`'s rule -- the
     slot form where its plan takes the section, and the comment says whose
-    form it is."""
+    form it is.  Under `accuracy=relaxed`, which takes the tile's 3xTF32."""
     descrs = _kernel('gpu_volume', 8)
-    context = me._context('sm_100a', 's', **AUTO)
+    context = me._context('sm_100a', 's', **AUTO, **RELAXED)
     row = eg.form_choice(eg.classify(descrs)[0], context)
     monkeypatch.setattr(eg, 'FORM_CHOICES',
                         (dataclasses.replace(row, fallback=None),))
@@ -279,11 +300,12 @@ def test_the_merged_faces_fall_back_to_the_per_element_kernel():
     `merge_variants=auto` merges them (`rolling.roll`): a section the tile
     refuses -- four steps on the asynchronous engines -- so `auto` builds
     it per element, the row's fallback, where its rule took the slot form
-    (1.29x and 1.54x d's time on GB200 and GH200).  Written out, the tile."""
+    (1.29x and 1.54x d's time on GB200 and GH200).  Written out, the tile.
+    Under `accuracy=relaxed`, which takes the tile's 3xTF32."""
     from tensorforge.generators.rolling import ForDescr, roll
     descrs = _kernel('gpu_localFluxAllPre', 6)
     for arch in ('sm_90a', 'sm_100a'):
-        context = me._context(arch, 's', **AUTO)
+        context = me._context(arch, 's', **AUTO, **RELAXED)
         options = context.get_user_options()
         merged = roll(list(descrs), min_count=options.merge_min_count,
                       max_arity=options.merge_max_arity)
@@ -367,15 +389,17 @@ def test_the_tile_without_force_is_the_kernel_force_builds(arch):
     """Built, the tile asked for under `off` and the tile `auto`'s table
     names are the kernel `force` builds with the tile and every option it
     implies asked for -- the folded star and B prepared in the comment as
-    there -- but for the name, the options line and `auto`'s line on why."""
+    there -- but for the name, the options line and `auto`'s line on why.
+    All three under `accuracy=relaxed`, which `auto`'s tile is taken under
+    (its 3xTF32's class)."""
     descrs = _kernel('gpu_volume', 8)
-    forced = _text(descrs, me._context(arch, 's', **FORCED))
+    forced = _text(descrs, me._context(arch, 's', **FORCED, **RELAXED))
     assert any(line.strip().startswith('// star step: the star step folded')
                for line in forced)
     assert any(line.strip().startswith('// operator ring: B of kDivM(0)')
                for line in forced)
-    assert _text(descrs, me._context(arch, 's', **TILE)) == forced
-    auto = _text(descrs, me._context(arch, 's', **AUTO))
+    assert _text(descrs, me._context(arch, 's', **TILE, **RELAXED)) == forced
+    auto = _text(descrs, me._context(arch, 's', **AUTO, **RELAXED))
     note = [line for line in auto
             if line.strip().startswith('// multi_element=auto: ')]
     assert len(note) == 1 and 'the high-order tile (FORM_CHOICES: the ' \

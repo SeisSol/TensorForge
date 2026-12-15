@@ -37,9 +37,11 @@ def _built(descrs, context):
     return gen, gen.built if getattr(gen, 'built', None) is not None else gen
 
 
-#: What asks for the tile of the premultiplied localFluxAll: auto's table,
-#: the request, and force with it.
-REQUESTS = {'auto': fc.AUTO, 'request': fc.TILE, 'force': fc.FORCED}
+#: What asks for the tile of the premultiplied localFluxAll: auto's table --
+#: under `accuracy=relaxed`, its 3xTF32's class, which the default declines
+#: (`test_form_choices.RELAXED`) -- the request, and force with it.
+REQUESTS = {'auto': {**fc.AUTO, **fc.RELAXED}, 'request': fc.TILE,
+            'force': fc.FORCED}
 
 
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])

@@ -379,11 +379,30 @@ def parse_matrix_tile(text: str) -> str:
 
 #: What `Options.matrix_split` takes: the split of an F32 product on the
 #: high-order tile's asynchronous engine (`element_group.TileRows.split`).
-MATRIX_SPLIT = ('auto', '3xtf32', 'bf16x6', 'bf16x6/2')
+MATRIX_SPLIT = ('auto', '3xtf32', '6xbf16', '6xbf16/2', '6xbf16/block')
+
+#: The 6xBF16 splits' old spellings, each with the value that replaced it:
+#: the count of products first, as in 3xTF32.  No alias -- the parser and
+#: the tile's split (`element_group.split_asked`) refuse an old spelling,
+#: naming the new one (`refuse_renamed_split`).
+MATRIX_SPLIT_RENAMED = {'bf16x6': '6xbf16', 'bf16x6/2': '6xbf16/2',
+                        'bf16x6/block': '6xbf16/block'}
+
+
+def refuse_renamed_split(value) -> None:
+  """Raise where `value` is an old spelling of a split
+  (`MATRIX_SPLIT_RENAMED`), naming the value that replaced it."""
+  key = str(value).strip().lower()
+  if key in MATRIX_SPLIT_RENAMED:
+    raise ValueError(f'matrix_split={key} is spelled '
+                     f'{MATRIX_SPLIT_RENAMED[key]} now')
 
 
 def parse_matrix_split(text: str) -> str:
-  """`auto`, `3xtf32`, `bf16x6` or `bf16x6/2` (`Options.matrix_split`)."""
+  """`auto`, `3xtf32`, `6xbf16`, `6xbf16/2` or `6xbf16/block`
+  (`Options.matrix_split`); an old spelling refused, naming its new one
+  (`refuse_renamed_split`)."""
+  refuse_renamed_split(text)
   value = str(text).strip().lower()
   if value not in MATRIX_SPLIT:
     raise ValueError(f'expected one of {MATRIX_SPLIT}, got {text!r}')
@@ -405,6 +424,18 @@ def parse_matrix_split_restart(text: str):
     raise ValueError(f'matrix_split_restart is auto or 0 to '
                      f'{MATRIX_SPLIT_RESTART_MAX}, not {blocks}')
   return blocks
+
+
+#: What `Options.matrix_drain` takes.
+MATRIX_DRAIN = ('auto', 'halves', 'whole')
+
+
+def parse_matrix_drain(text: str) -> str:
+  """`auto`, `halves` or `whole` (`Options.matrix_drain`)."""
+  value = str(text).strip().lower()
+  if value not in MATRIX_DRAIN:
+    raise ValueError(f'expected one of {MATRIX_DRAIN}, got {text!r}')
+  return value
 
 
 def parse_matrix_passes(text: str) -> int:
@@ -3675,7 +3706,7 @@ declare('matrix_ring_hold',
             '(`element_group.hold_refusal`).')
 
 declare('accuracy',
-        default='relaxed',
+        default='ffma',
         env='TF_ACCURACY',
         parse=parse_accuracy,
         doc='The least accurate arithmetic TensorForge may choose where the '
@@ -3683,41 +3714,52 @@ declare('accuracy',
             '(`element_group.FORM_CHOICES`) and the tuner\'s matrix path '
             '(`tuning._matrix_candidates`, its `tensor_cores` knob) -- by how '
             'a product\'s terms add up on the target\'s engine '
-            '(`pir.terms.ACCURACY`), against the F64 reference on SeisSol\'s '
-            'volume.  `relaxed`, the default: 3xTF32\'s class on NVIDIA\'s '
-            'matrix engines, which accumulate with RZ -- about 1.9e-6 '
-            'normwise at o8 against FFMA\'s 3.1e-7, 4.1x to 9.4x FFMA\'s '
-            'error from o4 to o14 -- so the high-order tile where the table '
-            'names it.  `ffma`: FFMA\'s class or better -- the FMA forms and '
-            'the per-element kernel, Intel\'s DPAS (3xTF32 in two chains '
-            'rounded to nearest), AMD\'s stacked BF16X6 -- and on NVIDIA the '
-            'table\'s fallbacks for the tile, but the tile in `bf16x6/2` '
-            'where it was measured the fastest of the class '
-            '(`element_group.FFMA_SPLITS`: the volume at o8 on GB200, at o10 '
-            'and o12 on GH200).  '
-            '`better`: the tile in `bf16x6/2` -- below FFMA\'s error drained '
-            'every block or every two -- wherever the tile holds the section '
-            'on the target: tcgen05 at o4 to o8, wgmma at every order; '
-            'elsewhere FFMA\'s forms, and the kernel\'s comment says so.  On '
-            'GB200 at o10 and o12 that is the per-element kernel, about ten '
-            'times the 3xTF32 tile\'s time: 88 against 8.0 ns an element at '
-            'o10, 329 against 25.6 at o12 (Horizon 133806).  `ffma-strict`: '
-            'FFMA\'s class without split arithmetic -- no tile, no '
-            'mma.sync in F32, no DPAS 3xTF32, no stacked BF16X6 -- the '
-            'products in the data\'s own precision: the splits turn an '
+            '(`pir.terms.ACCURACY`), against the F64 reference.  '
+            '`ffma`, the default: FFMA\'s class -- the FMA forms and the '
+            'per-element kernel; Intel\'s DPAS (3xTF32 in two chains, each '
+            'step rounded to nearest) and AMD\'s stacked 6xBF16, whose '
+            'models round to nearest; on NVIDIA no split on the tensor '
+            'cores at all, the table\'s fallbacks for the tile '
+            '(`element_group.FFMA_SPLITS` is empty).  NVIDIA\'s engines '
+            'truncate every sum toward zero, so a split\'s error there has a '
+            'sign and adds up over a run\'s time steps: SeisSol\'s '
+            'verification on GB200 failed with 3xTF32 on the tensor cores -- '
+            'tpv16 and ttpv1 0 of 2 at o6, at o8 the receivers 30x to 170x '
+            'ffma\'s distance from F64 -- and one 3xTF32 tile kernel was '
+            'enough (Horizon 136015).  '
+            '`better`: the tile in `6xbf16/2` drained every block wherever '
+            'the tile holds the section on the target -- tcgen05 at o4 to '
+            'o8, wgmma at every order -- and FFMA\'s forms elsewhere, the '
+            'kernel\'s comment saying so: on GB200 at o10 and o12 6xbf16/2 '
+            'does not fit tensor memory, and the per-element kernel takes '
+            'them, about ten times the 3xTF32 tile\'s time (88 against 8.0 '
+            'ns an element at o10, 329 against 25.6 at o12, Horizon '
+            '133806).  A kernel\'s error is 0.4 to 0.8 of FFMA\'s normwise, '
+            'but it has a sign -- the tz2 model\'s beta, the error along the '
+            'result, -2.6e-8 at o8, the least of the tile\'s plans -- and it '
+            'adds up over a run: at o8 whole runs land near ffma\'s (tpv16 '
+            'Vr twice ffma\'s distance from F64), at o6 they are clearly '
+            'worse in the fault\'s quantities (tpv16 Vr 40 times, Horizon '
+            '135230 against the F64 run of 135913).  '
+            '`relaxed`: 3xTF32\'s class on NVIDIA, the tile where the table '
+            'names it -- 4.1x (o4) to 9.4x (o14) FFMA\'s normwise error, '
+            'with a sign as better\'s and far larger -- for a caller that '
+            'asks for it, knowing what it costs above.  '
+            '`ffma-strict`: FFMA\'s class without split arithmetic -- no '
+            'tile, no mma.sync in F32, no DPAS 3xTF32, no stacked 6xBF16 -- '
+            'the products in the data\'s own precision: the splits turn an '
             'infinity into a NaN, and cuda.h\'s `splitFloatTF32` and '
             '`splitFloatBF16x3` are exact from 2^-110 on alone.  F64 is the '
-            'same under every value, DMMA multiplying whole.  `bf16x6/2` '
-            'restarted every block or every two counts as better (every '
-            'two the faster at o8 on GB200: `matrix_split_restart`), '
-            'every three as FFMA\'s, past that and never as relaxed.  Where '
+            'same under every value, DMMA multiplying whole.  `6xbf16/2` '
+            'drained every block counts as better; drained less often or '
+            'never, `6xbf16/block` and `6xbf16` as relaxed.  Where '
             '`matrix_split` is not asked for, the class chooses the tile\'s '
             'split (`element_group.accuracy_split`).  What the options ask '
             'for themselves (`matrix_tile`, `tensor_cores`, `multi_element` '
-            '`force`, `matrix_tf32_operands`, `matrix_split`, `sycl_dpas`, '
-            '`amd_matrix_k4_emulate`) is built as asked, and where it is '
-            'below the class asked for, or splits under `ffma-strict`, the '
-            'kernel\'s comment says so.')
+            '`force`, `matrix_tf32_operands`, `matrix_split`, '
+            '`matrix_split_restart`, `sycl_dpas`, `amd_matrix_k4_emulate`) '
+            'is built as asked, and where it is below the class asked for, '
+            'or splits under `ffma-strict`, the kernel\'s comment says so.')
 
 declare('matrix_tf32_operands',
         default=False,
@@ -3768,12 +3810,16 @@ declare('matrix_star_sums',
             'contraction -- to the end of its last block, eight rows '
             '(`element_group.STAR_ROWS`) in 3xTF32 and 16 in 6xBF16 '
             '(`element_group.block_rows`) -- are more than a tenth of it '
-            '(`element_group.STAR_SUMS_PAST`), `inline` there; but on '
-            'tcgen05\'s tile in 6xBF16 `named` whatever the rows past, a '
-            'thread\'s block of 16 rows of every product spilling inline '
-            '(`element_group.sums_spill_inline`: J-bf2, Horizon 133806, a '
-            'stack of 432 bytes and 3.2 and 5.9 times 3xTF32\'s time at o6 '
-            'and o8, where the rows past say inline); outside the '
+            '(`element_group.STAR_SUMS_PAST`; a fifth in `6xbf16` on wgmma, '
+            '`STAR_SUMS_PAST_BF16X6`: named 0.965 of inline\'s time at o8, '
+            'J-bf2d, Vista 1219569), `inline` there; but on tcgen05\'s tile '
+            'in 6xBF16 and wgmma\'s in `6xbf16/2` `named` whatever the rows '
+            'past, a thread\'s block of 16 rows of every product spilling '
+            'inline (`element_group.sums_spill_inline`: J-bf2, Horizon '
+            '133806, a stack of 432 bytes and 3.2 and 5.9 times 3xTF32\'s '
+            'time at o6 and o8 on tcgen05; on wgmma at o6 280 bytes and '
+            '1.49x named\'s time, J-bf2d), where the rows past say '
+            'inline); outside the '
             'tile `inline`, not measured.  Inline, a whole warp\'s sums of '
             'a row past the contraction are branched around, a branch the '
             'warp takes alike; named computes them and selects zero.  The '
@@ -3890,46 +3936,82 @@ declare('matrix_split',
             '`3xtf32`, the default: both operands in two TF32 halves, three '
             'products into one accumulator (`nvidia.TF32_PLAN`), a block of '
             'eight rows of K -- tcgen05 `kind::tf32`, wgmma m64nNk8.  '
-            '`bf16x6`: both operands in three BF16 terms, each rounded to '
+            '`6xbf16`: both operands in three BF16 terms, each rounded to '
             'nearest even and the remainder carried, the six products above '
             'F32\'s rounding into one accumulator, largest first '
             '(`element_group.BF16X6_PLAN`), a block of sixteen rows of K -- '
             'tcgen05 `kind::f16`, wgmma m64nNk16 -- the terms held two to a '
             '32-bit word: 3xTF32\'s accuracy class (0.76 to 0.93 of its '
             'error from o6 by the tz2 model), not FFMA\'s (`pir.terms.'
-            'ACCURACY`).  `bf16x6/2`: the same six products into two '
+            'ACCURACY`).  `6xbf16/2`: the same six products into two '
             'accumulators -- the five below the leading one over all of K, '
             'the leading (0,0) issued last into the other, which is drained '
             'into a total of its own (F32 rounded to nearest) every '
-            '`matrix_split_restart` blocks of K and starts again: FFMA\'s '
-            'better class restarted every block or every two (the tz2 '
-            'model: 0.49 and 0.37 of FFMA\'s error at o6 and o8 every '
-            'block), FFMA\'s every three, 3xTF32\'s never -- every two the '
-            'faster at o8 on GB200 (`matrix_split_restart`).  On tcgen05 the '
+            '`matrix_split_restart` blocks of K and starts again: the '
+            'better class restarted every block (the tz2 model: 0.49 and '
+            '0.37 of FFMA\'s error at o6 and o8, and the least sign of the '
+            'tile\'s plans), 3xTF32\'s restarted less often or never -- '
+            'every two the faster at o8 on GB200 (`matrix_split_restart`).  '
+            'On tcgen05 the '
             'leading accumulator beside D in tensor memory, drained by the '
             'epilogue warpgroup into the output\'s staging: o4 to o8 (past '
             'them D and it do not fit beside A, and the tile declines); on '
             'wgmma three sets of accumulators, the passes over N counting '
-            'them.  `auto`: `3xtf32` until measured rows choose.  The '
+            'them.  `6xbf16/block`: the same six products into one '
+            'accumulator that starts from nothing every block of K and is '
+            'drained into its total every block, each product over every '
+            'member of the chain before the next -- the five below the '
+            'leading one first -- so that a block\'s small products add up '
+            'at their own magnitude: 1.03x to 1.12x the error of `6xbf16/2` '
+            'drained every block by the tz2 model, o6 to o12, but with more '
+            'of a sign (`pir.terms.ACCURACY`), 3xTF32\'s class -- in '
+            '6xBF16\'s one accumulator\'s tensor memory, so that tcgen05 '
+            'takes it at o10 and o12 too; its restart is its own, 1 -- '
+            '`matrix_split_restart` does not apply.  On tcgen05 a block\'s '
+            'first product into a part of D writes it from nothing, and the '
+            'epilogue warpgroup drains the columns the block wrote into the '
+            'output\'s staging, D in two halves of N (`matrix_drain`).  '
+            'tcgen05 alone, in its group loop: on wgmma the tile declines '
+            'it.  `auto`: `3xtf32` until measured rows choose.  The '
             'other matrix paths -- the tilings without the tile, mma_sync -- '
             'keep 3xTF32, and the kernel\'s comment says so where this asks '
-            'otherwise.')
+            'otherwise.  The old spellings `bf16x6`, `bf16x6/2` and '
+            '`bf16x6/block` are refused, the error naming the new one '
+            '(`MATRIX_SPLIT_RENAMED`).')
 
 declare('matrix_split_restart',
         default='auto',
         env='TF_MATRIX_SPLIT_RESTART',
         parse=parse_matrix_split_restart,
-        doc='The blocks of K `matrix_split=bf16x6/2`\'s leading accumulator '
+        doc='The blocks of K `matrix_split=6xbf16/2`\'s leading accumulator '
             'lives before it is drained and starts again '
             '(`pir.terms.TermPlan.restart`): `auto` -- 1 -- or 0 (never, '
             'one accumulator over all of K, 3xTF32\'s class on NVIDIA) to 8.  '
             'The class of each the `pir.terms.ACCURACY` table states: '
-            'better at 1 and 2, FFMA\'s at 3, 3xTF32\'s elsewhere.  `auto` '
-            'keeps 1, the more accurate; 2 is the faster at o8 on GB200: '
+            'better at 1, 3xTF32\'s elsewhere.  `auto` keeps 1, the more '
+            'accurate and the least sign; 2 is the faster at o8 on GB200: '
             'the tile drained every block ran at 1.31x the 3xTF32 tile\'s '
             'time and every two blocks at 1.02x (J-bf2c, Horizon 133918), '
             'at 0.38 and 0.61 of the FFMA bar at physical magnitudes '
-            '(J-bf2, Horizon 133806) -- both `better`.')
+            '(J-bf2, Horizon 133806), its error\'s sign by the tz2 model at '
+            'o8 -6.4e-8 against -2.6e-8 -- relaxed\'s.  `6xbf16/2` alone: '
+            '`matrix_split=6xbf16/block` drains every block whatever this '
+            'asks.')
+
+declare('matrix_drain',
+        default='auto',
+        env='TF_MATRIX_DRAIN',
+        parse=parse_matrix_drain,
+        doc='How `matrix_split=6xbf16/block` on tcgen05 hands D to the '
+            'epilogue warpgroup that drains it every block of K '
+            '(`element_group.tile_drain`): `halves`, D\'s columns in two '
+            'halves of N, each with an mbarrier pair of its own -- the '
+            'epilogue drains a block\'s first half while the mma warp\'s '
+            'products fill its second, and the next block\'s products fill '
+            'the first half again while the epilogue drains the second; '
+            '`whole`, one pair, D drained behind the block\'s last product.  '
+            'Either takes the same columns.  `auto`: `halves`, until a GB200 '
+            'measures them against each other.  No other split drains D.')
 
 declare('matrix_spans',
         default='kept',
@@ -3953,9 +4035,12 @@ declare('matrix_passes',
             'again a pass and its products of the pass\'s rows -- the order '
             'D outer, where D whole does not fit the registers.  `auto`, the '
             'default: the fewest whose D a consumer thread holds in '
-            '`TILE_ACCUMULATORS` registers (o12: two); 1 to 8 forced, for '
-            'tests and sweeps.  tcgen05 keeps D whole in tensor memory, its '
-            'products cut at an instruction\'s 256 columns.')
+            '`TILE_ACCUMULATORS` registers (o12: two), and in `6xbf16` two at '
+            'least past `BF16X6_TWO_PASS_ROWS` rows (o10: 29.50 ns an '
+            'element against one pass\'s 36.21, J-bf2d, Vista 1219569); 1 to '
+            '8 forced, for tests and sweeps.  tcgen05 keeps D whole in '
+            'tensor memory, its products cut at an instruction\'s 256 '
+            'columns.')
 
 declare('tile_schedule',
         default='static',

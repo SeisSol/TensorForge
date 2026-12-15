@@ -5,7 +5,10 @@
 (`tuning._matrix_candidates`): offered where the path measured faster than
 the SIMT nest on the part in the kernel's precision (`tuning.MATRIX_TWIN`),
 and taken where the rule's count says it is faster, as every other twin
-is."""
+is.  At F32 the path is 3xTF32, of the relaxed class, which the tuner
+offers under `accuracy=relaxed` alone (`tuning._relaxed_refused`;
+`test_accuracy` has the default's refusal): the tests of the rule at F32
+ask for it."""
 from __future__ import annotations
 
 import pytest
@@ -39,12 +42,18 @@ def _offered(arch, dtype, **opts):
                                    None)
 
 
+def _relaxed(dtype):
+  """What a test of the twin's rule asks for in `dtype`: at F32
+  `accuracy=relaxed`, the class of the path's 3xTF32."""
+  return {'accuracy': 'relaxed'} if dtype is Datatype.F32 else {}
+
+
 @pytest.mark.parametrize('arch, dtype, wide', [
     ('sm_80', Datatype.F64, True),
     ('sm_90', Datatype.F64, True), ('sm_90', Datatype.F32, None),
     ('sm_100', Datatype.F64, True), ('sm_100', Datatype.F32, None)])
 def test_offered_where_the_path_is_faster(arch, dtype, wide):
-  twins = _offered(arch, dtype)
+  twins = _offered(arch, dtype, **_relaxed(dtype))
   assert twins and all(t.get('tensor_cores') is True for t in twins)
   assert all(t.get('mma_operator_copies') is True for t in twins)
   # The double-precision layouts: A in 16-byte chunks, B's temporaries
@@ -77,7 +86,7 @@ def test_an_unroll_the_caller_asked_for_stands():
     ('sm_120', Datatype.F32), ('sm_120', Datatype.F64),
     ('sm_86', Datatype.F64), ('sm_89', Datatype.F32)])
 def test_not_offered_where_they_are_not(arch, dtype):
-  assert _offered(arch, dtype) == []
+  assert _offered(arch, dtype, **_relaxed(dtype)) == []
 
 
 def test_a_path_the_caller_asked_for_stands():
@@ -95,12 +104,14 @@ class _Clean:
                                                  (3000.0, False)])
 def test_taken_where_the_count_says_it_is_faster(monkeypatch, matrix_count,
                                                  taken):
+  """The products F32 (`_local_flux`'s), the twin under `accuracy=relaxed`
+  (`_relaxed`)."""
   monkeypatch.setattr(tuning, '_settled', lambda result: None)
   monkeypatch.setattr(tuning, 'executed_instructions', lambda result: (
       matrix_count if result.candidate.get('tensor_cores') else 2000.0))
   descr_factory = _local_flux()
   context = Context(arch='sm_90', backend='cuda', fp_type=Datatype.F64,
-                    options=Options())
+                    options=Options(**_relaxed(Datatype.F32)))
   origin = tuning.start(descr_factory(), context)
   first = tuning.build(descr_factory, context, origin, Generator.trial)
   pick = tuning.lanes_rule(descr_factory, context, _Clean(), origin, first,
@@ -124,14 +135,15 @@ def test_a_twin_may_spill_a_little_where_the_default_does_not(
     monkeypatch, spill, taken):
   """`MATRIX_SPILL_FLOOR`: the guard every other candidate meets would leave a
   twin spilling anything where the default spills nothing; within the floor
-  the price decides, past it the twin stays out."""
+  the price decides, past it the twin stays out.  The products F32, the twin
+  under `accuracy=relaxed` (`_relaxed`)."""
   assert 40 < tuning.MATRIX_SPILL_FLOOR < 2048
   monkeypatch.setattr(tuning, '_settled', lambda result: None)
   monkeypatch.setattr(tuning, 'executed_instructions', lambda result: (
       1000.0 if result.candidate.get('tensor_cores') else 2000.0))
   descr_factory = _local_flux()
   context = Context(arch='sm_90', backend='cuda', fp_type=Datatype.F64,
-                    options=Options())
+                    options=Options(**_relaxed(Datatype.F32)))
   origin = tuning.start(descr_factory(), context)
   first = tuning.build(descr_factory, context, origin, Generator.trial)
   pick = tuning.lanes_rule(descr_factory, context, _TwinSpills(spill), origin,
