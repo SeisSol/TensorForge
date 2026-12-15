@@ -128,10 +128,16 @@ def _lead_alignment(descr: MultilinearDescr) -> int:
     this function's question: an odd lead keeps the wide path and has its
     remainder peeled and guarded (`test_store_exactness`), so it is not a
     reason to narrow the width.
+
+    A matrix stored in blocks of rows proves nothing: two rows of a vector
+    may lie in two blocks (`Tensor.row_blocks`), and its stores take one
+    element at a time (`Symbol._row_blocks`).
     """
     out = []
     for m in _lead_matrices(descr):
         tensor = m.tensor
+        if getattr(tensor, 'row_blocks', None) is not None:
+            return 0
         out.append(max(getattr(tensor, 'alignment', 0) or 0, SHARED_ALIGN_BYTES)
                    if getattr(tensor, 'is_tmp', False)
                    else (getattr(tensor, 'alignment', 0) or 0))

@@ -142,6 +142,21 @@ class Tensor:
         #: numbers, read the same way, out of the module rather than the
         #: argument space.
         self.packing_table_param = True
+        #: `(rows, columns)` where the matrix is stored in blocks of `rows`
+        #: of its rows, each block column-major on its own and the blocks
+        #: one after another: row `r` of column `q` at `r mod rows + rows q
+        #: + rows columns (r div rows)`, or `None` for one column-major
+        #: matrix.
+        #:
+        #: The face traces of a stacked product (`legalize._stacked_rows`):
+        #: four faces' rows computed as one matrix, each face's block of it
+        #: stored where the caller keeps that face -- the matrix is the
+        #: caller's tensor of one more axis, read as a stack of its blocks.
+        #: An order the kernel writes, not one the host prepares: the
+        #: addresses are `Symbol.build_address`'s and
+        #: `multi_element._address`'s, and `storage_map` says which cell a
+        #: slot holds for whoever reads the buffer back.
+        self.row_blocks = None
         self.direction: Union[DataFlowDirection, None] = None
         self.data = data
         #: `nonzero_pattern`'s answer once derived; the derivation walks
@@ -334,6 +349,36 @@ class Tensor:
                     f'where the operand\'s own numbers say it is zero')
         self._storage_order = order
 
+    @property
+    def row_blocks(self):
+        return self._row_blocks
+
+    @row_blocks.setter
+    def row_blocks(self, value):
+        if value is None:
+            self._row_blocks = None
+            return
+        rows, columns = (int(v) for v in value)
+        box = [int(extent) for extent in self.get_actual_shape()]
+        # Checked here rather than at the address: a block that does not
+        # divide the box, or a column count other than the box's, addresses
+        # past the buffer or leaves holes in it, and neither fails where it
+        # is computed.
+        if (len(box) != 2 or rows < 1 or box[0] % rows
+                or columns != box[1]):
+            raise GenerationError(
+                f'Tensor {self.alias}: blocks of {rows} rows and {columns} '
+                f'columns do not tile its box {box}')
+        if not self.is_dense():
+            raise GenerationError(
+                f'Tensor {self.alias}: stored sparse, it has no rows to '
+                f'store in blocks')
+        if self._storage_order is not None:
+            raise GenerationError(
+                f'Tensor {self.alias}: a storage order and row blocks both '
+                f'claim to say which cell a slot holds')
+        self._row_blocks = (rows, columns)
+
     def _box_cell_is_zero(self, cell: int) -> bool:
         """Is the bounding box's `cell`-th slot, in F-order, a known zero?
 
@@ -413,10 +458,12 @@ class Tensor:
     def storage_map(self):
         """Which cell of the bounding box each storage slot holds.
 
-        ``None`` when the tensor is stored dense, because then the two orders
-        are the same thing and a map would only be a way to disagree with
-        itself.  Otherwise a tuple of length ``storage_elements``, indexed by
-        slot and giving the F-order position within the bounding box.
+        ``None`` when the tensor is stored dense in F-order, because then the
+        two orders are the same thing and a map would only be a way to
+        disagree with itself.  Otherwise a tuple of length
+        ``storage_elements``, indexed by slot and giving the F-order position
+        within the bounding box -- for a storage order, a packing, a sparse
+        pattern, and row blocks (`row_blocks`).
 
         Read off ``linear_index``, so everything that has to agree about the
         order -- the kernel, the test harness, the host oracle -- agrees by
@@ -428,6 +475,14 @@ class Tensor:
             # source cell is this method's contract too: `storage_runs` and
             # the host packer both read it here.
             return self._storage_order
+        if self._row_blocks is not None:
+            # Slot `m + rows q + rows columns f` holds row `f rows + m` of
+            # column `q`: the box's F-order cell `f rows + m + height q`.
+            rows, columns = self._row_blocks
+            height = int(self.get_actual_shape()[0])
+            return tuple(slot // (rows * columns) * rows + slot % rows
+                         + height * (slot // rows % columns)
+                         for slot in range(height * columns))
         if self.is_dense():
             return None
         # `linear_index` speaks full-tensor coordinates; the dense view a
@@ -565,6 +620,7 @@ class Tensor:
         twin.packing = self.packing
         twin.packing_table = self.packing_table
         twin.packing_table_param = self.packing_table_param
+        twin.row_blocks = self.row_blocks
         return twin
 
     def get_actual_shape(self):
@@ -598,6 +654,7 @@ class Tensor:
         is_similar &= self.storage_order == other.storage_order
         is_similar &= self.storage_surface == other.storage_surface
         is_similar &= self.packing == other.packing
+        is_similar &= self.row_blocks == getattr(other, 'row_blocks', None)
         return is_similar
 
     def is_same(self, other):
@@ -613,6 +670,8 @@ class Tensor:
         parts += ' ordered' if self.storage_order is not None else ''
         parts += ' surface' if self.storage_surface is not None else ''
         parts += f' {self.packing.kind}-packed' if self.packing is not None else ''
+        parts += (' blocks of {}x{}'.format(*self.row_blocks)
+                  if self.row_blocks is not None else '')
         return f'{self.name} {"×".join(str(d) for d in self.shape)}({"×".join(str(d) for d in self.bbox.sizes())}) {self.bbox} {self.addressing}{parts}'
 
     @property

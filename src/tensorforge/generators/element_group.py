@@ -3085,13 +3085,17 @@ def tile_refusal(section: GroupSection, context) -> Optional[str]:
     asynchronous step -- wgmma or tcgen05 -- with its star step folded in
     (`folded`), the only other steps that fold, and B streamed prepared
     (`Stage.prepared`, the operators carrying their numbers); D added a
-    cell at a time, not by bulk reductions (yet); on wgmma a tile holding
+    cell at a time, into no output in blocks of rows (`blocked_output`),
+    not by bulk reductions (yet); on wgmma a tile holding
     a whole element, its columns at most 64."""
     if section.dtype is not Datatype.F32:
         split = ('3xTF32' if tile_split(context, section) == '3xtf32' else
                  '6xBF16')
         return (f'{section.dtype.name} sections have no asynchronous engine '
                 f'(the tile is {split})')
+    blocked = blocked_output(section)
+    if blocked is not None:
+        return blocked
     steps = [s for s in section.steps if s.lowering in ASYNC_LOWERINGS]
     if len(steps) != 1:
         return (f'{len(steps)} steps on the asynchronous engines; the tile '
@@ -4210,12 +4214,16 @@ def output_refusal(section: GroupSection, step: Step, context) -> Optional[str]:
     on a target with the bulk copy (sm_90 on), its columns on sixteen bytes
     -- the operand promising them (`alignment`) and its column's rows a
     multiple of sixteen bytes -- and the step's columns at most a warp's
-    lanes, a lane issuing each."""
+    lanes, a lane issuing each.  Not stored in blocks of rows
+    (`blocked_output`)."""
     if step.lowering not in MATRIX_LOWERINGS:
         return f'{step.lowering} writes no D'
     tensor = step.dest
     if tensor.is_tmp:
         return f'D goes to the intermediate {tensor.alias}'
+    blocked = _blocks_refusal(tensor)
+    if blocked is not None:
+        return blocked
     if step.assigns:
         return f'the step assigns {tensor.alias}'
     writers = sum(1 for s in section.steps if s.dest is tensor)
@@ -5229,11 +5237,35 @@ class Cones:
         return tuple(zip(cuts, cuts[1:]))
 
 
+def blocked_output(section: GroupSection) -> Optional[str]:
+    """Why `section` takes neither the lanes forms, nor the high-order
+    tile, nor bulk reductions: an output stored in blocks of rows
+    (`Tensor.row_blocks`) -- or None.  Its cells are written one at a time,
+    each through `multi_element._address`, which addresses the blocks; the
+    lanes forms write a tile of a column's rows as one access, a bulk
+    reduction adds a span of a column, and the tile writes its D by its own
+    epilogue -- each of them across the end of a block."""
+    return next((why for why in map(_blocks_refusal, section.outputs)
+                 if why is not None), None)
+
+
+def _blocks_refusal(tensor) -> Optional[str]:
+    """`blocked_output`'s reason for one output, or None."""
+    if getattr(tensor, 'row_blocks', None) is None:
+        return None
+    return (f'{tensor.alias} is stored in blocks of rows, written a cell '
+            f'at a time')
+
+
 def lanes_plan(section: GroupSection,
                context) -> Tuple[Optional[Lanes], str]:
     """The lanes form's plan for `section` (`Lanes`), or None and why not:
     a chained section's a phase at a time (`_chained_plan`), any other's
-    whole (`_lanes_plan`)."""
+    whole (`_lanes_plan`) -- not of an output in blocks of rows
+    (`blocked_output`)."""
+    blocked = blocked_output(section)
+    if blocked is not None:
+        return None, blocked
     if section.chained:
         return _chained_plan(section, context)
     return _lanes_plan(section, context)
@@ -5691,7 +5723,11 @@ def slots_plan(section: GroupSection,
     a phase at a time (`_chained_slots`); mixing products of the element's
     own operands, whose columns are the output's; operators that carry
     their numbers, as literals or read from memory (`lane_values`; not the
-    `table`, read a warp's width at a time as a lane's element)."""
+    `table`, read a warp's width at a time as a lane's element).  Not an
+    output in blocks of rows (`blocked_output`)."""
+    blocked = blocked_output(section)
+    if blocked is not None:
+        return None, blocked
     target = context.target
     vendor = getattr(target.hw, 'vendor', None)
     if (target.backend, vendor) not in SLOT_TARGETS:
@@ -6968,7 +7004,8 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'SMALL_EXTENT', 'Stage', 'Step', 'TARGETS', 'TCGEN05_ROWS',
            'TILE_COSTS', 'TILE_LATENCY', 'TILE_REGISTERS', 'TILE_SLOTS',
            'TILE_SPLIT', 'TILE_UNIT', 'Terms', 'TileUnits', 'WARPGROUP_WARPS',
-           'async_staging', 'asynchronous', 'auto_takes', 'classify',
+           'async_staging', 'asynchronous', 'auto_takes', 'blocked_output',
+           'classify',
            'engine_elements', 'fill', 'fma_form', 'halvable', 'halves',
            'kept_tiles',
            'lane_anchors', 'lane_columns', 'lane_elements', 'lane_holds',

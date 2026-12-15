@@ -27,6 +27,9 @@ Per descriptor, in list order:
   operand is read in a piece it covers and is 0 in one it does not
   (`_cells`);
 * a factor is a multilinear over what was written (`_scale`);
+* a product over blocks of an operand's rows, `C[m,q,f] = A[m,f,k] B[k,q]`,
+  is one matrix product, `A`'s blocks stacked into its rows and the
+  destination stored in blocks of them (`_stacked_rows`);
 
 and an operation with a number for an operand drops it where an identity
 makes it the same function of the others (`_simplify`).
@@ -88,16 +91,21 @@ class _Legalizer:
     self._hoisted = 0
 
   def run(self, descr_list):
+    uses = _uses(descr_list)
     out = []
     for descr in descr_list:
       if isinstance(descr, ElementwiseDescr):
         descr = _simplify(descr)
+      stack = (_row_stack(descr, uses)
+               if isinstance(descr, MultilinearDescr) else None)
       if isinstance(descr, ElementwiseDescr) and self._hoistable(descr):
         out += self._hoist(descr)
       elif isinstance(descr, ElementwiseDescr) and not descr.legal():
         out += self._under(descr, self._elementwise(descr))
       elif isinstance(descr, ReductionDescr) and not descr.legal():
         out += self._under(descr, self._reduction(descr))
+      elif stack is not None:
+        out.append(_stacked_rows(descr, *stack))
       else:
         out.append(descr)
     return out
@@ -372,6 +380,133 @@ def _cells(dest, args):
         cell_args.append(0)
     cells.append((cell, cell_args))
   return cells
+
+
+# --------------------------------------------------------------------------- #
+# A product over blocks of rows
+# --------------------------------------------------------------------------- #
+
+def _uses(descr_list) -> dict:
+  """How many descriptors of the list name each tensor, by its `id`: read,
+  written, or as a guard's condition."""
+  uses = {}
+  for descr in descr_list:
+    named = set()
+    for op in descr.operations():
+      views = list(op.matrix_list()) + list(op.condition_reads())
+      named.update(id(view.tensor) for view in views
+                   if getattr(view, 'tensor', None) is not None)
+    for key in named:
+      uses[key] = uses.get(key, 0) + 1
+  return uses
+
+
+def _whole(view, rank: int) -> bool:
+  """Whether `view` is the whole of a tensor of `rank` axes, dense over a
+  box from the origin, in no order a build gave it: one whose storage
+  `_stacked_rows` may read in another shape."""
+  tensor = getattr(view, 'tensor', None)
+  if not isinstance(tensor, Tensor) or len(tensor.shape) != rank:
+    return False
+  origin, shape = [0] * rank, [int(extent) for extent in tensor.shape]
+  box = tensor.get_bbox()
+  return (list(map(int, box.lower())) == origin
+          and list(map(int, box.upper())) == shape
+          and list(map(int, view.bbox.lower())) == origin
+          and list(map(int, view.bbox.upper())) == shape
+          and not any(int(o) for o in view.offset) and not view.sliced
+          and tensor.is_dense() and not tensor.is_tmp
+          and not tensor.is_variant
+          and int(getattr(tensor, 'stack', 1) or 1) == 1
+          and tensor.storage_order is None and tensor.storage_parts == 1
+          and tensor.row_blocks is None)
+
+
+def _row_stack(d, uses):
+  """`(A, C)` where `d` assigns `C[m,q,f] = A[m,f,k] B[k,q]`, a factor over
+  no axis besides, `A` and `C` whole tensors (`_whole`) with as many rows
+  and blocks each, named by no other descriptor of the list nor by `d`
+  otherwise; else None.
+
+  Named once: the rows `_stacked_rows` puts into blocks are this product's,
+  and a tensor another descriptor reads or writes as it is would be two
+  tensors over one buffer, in two shapes.  Assigned: an accumulation reads
+  the destination back, and nothing reads a matrix in blocks yet."""
+  if d.add:
+    return None
+  target = [list(t) for t in d.target]
+  permute = [list(p) for p in d.permute]
+  if (len(d.ops) < 2 or len(target) != len(d.ops)
+      or len(permute) != len(d.ops)
+      or target[:2] != [[0, 2, -1], [-1, 1]]
+      or permute[:2] != [[0, 1, 2], [0, 1]]):
+    return None
+  if any(axes or order or getattr(factor, 'bbox', None) is None
+         or factor.bbox.rank()
+         for factor, axes, order in zip(d.ops[2:], target[2:], permute[2:])):
+    return None
+  a, c = d.ops[0], d.dest
+  if not (_whole(a, 3) and _whole(c, 3)) or a.tensor is c.tensor:
+    return None
+  mine = (a.tensor, c.tensor)
+  if any(uses.get(id(t)) != 1 for t in mine):
+    return None
+  if any(getattr(view, 'tensor', None) is t for t in mine
+         for view in list(d.ops[1:]) + list(d.condition_reads())):
+    return None
+  rows, blocks, _ = (int(x) for x in a.tensor.shape)
+  if ((int(c.tensor.shape[0]), int(c.tensor.shape[2])) != (rows, blocks)
+          or c.tensor.has_values()):
+    return None
+  return a.tensor, c.tensor
+
+
+def _restated(tensor, shape, data) -> Tensor:
+  """`tensor`'s storage read in `shape`: its alias, addressing and
+  residence, so the same parameter and the same buffer -- `restates` says
+  which tensor it stands for, to whoever keeps them by alias
+  (`frontend.yateto.DescriptionReader.read`)."""
+  twin = Tensor(shape=list(shape), addressing=tensor.addressing,
+                alias=tensor.alias, is_tmp=tensor.is_tmp, data=data,
+                datatype=tensor.datatype, alignment=tensor.alignment,
+                residence=tensor.residence, attrs=tensor.attrs)
+  twin.name = tensor.name
+  twin.restates = tensor
+  return twin
+
+
+def _stacked_rows(d, a, c):
+  """`d`, `C[m,q,f] = A[m,f,k] B[k,q]` (`_row_stack`), as the one matrix
+  product `C'[r,q] = A'[r,k] B[k,q]` over the rows `r = m + rows f`.
+
+  SeisSol's nodal face traces: the four faces' operators stacked along `f`
+  times the element's degrees of freedom, each face's trace a block of
+  rows of the result.  As one product the builders take it at its best --
+  four products of a face each ran 1.1 to 1.55 times as long as the
+  stacked one on GB200 and GH200 -- and the caller keeps each face's trace
+  where it wants it, a block of its own.
+
+  Neither tensor moves.  `A[m,f,k]` is at `m + rows f + rows blocks k`, row
+  `m + rows f` of column `k` of `A'`, column-major: `A'` is `A`'s storage,
+  its numbers reshaped in that order.  `C[m,q,f]` is at `m + rows q + rows
+  columns f`, row `m + rows f` of column `q` of `C'` stored in blocks of
+  `rows` rows (`Tensor.row_blocks`), which the kernel's stores address.
+  Each keeps the tensor's alias and addressing: one parameter each, passed
+  as before."""
+  rows, blocks, depth = (int(x) for x in a.shape)
+  columns = int(c.shape[1])
+  data = (None if a.data is None else
+          np.reshape(np.asarray(a.data), (rows * blocks, depth), order='F'))
+  stacked = _restated(a, (rows * blocks, depth), data)
+  blocked = _restated(c, (rows * blocks, columns), None)
+  blocked.row_blocks = (rows, columns)
+  out = MultilinearDescr(SubTensor(blocked),
+                         [SubTensor(stacked)] + list(d.ops[1:]),
+                         [[0, -1], [-1, 1]] + [list(t) for t in d.target[2:]],
+                         [[0, 1], [0, 1]] + [list(p) for p in d.permute[2:]],
+                         add=False, strict_match=False, prefer_align=False)
+  out.condition = d.condition
+  return out
 
 
 # --------------------------------------------------------------------------- #

@@ -1506,6 +1506,30 @@ class Symbol:
       return 1
     return int(getattr(self.obj, 'stack', 1) or 1)
 
+  def _row_blocks(self, index, writer=None):
+    """`(rows, columns)` where this is the binding of a tensor stored in
+    blocks of rows (`Tensor.row_blocks`) and `index` an access to it, or
+    None.  An access is one element: a vector of rows may reach into the
+    next block, and a stack's elements are no blocks of one matrix -- the
+    lead width (`lanes._lead_alignment`) and the stack (`stacking`) say
+    so ahead, and this is where an access that came anyway stops.  So does
+    one of the lanes' rows under an explicit vector, which is one access
+    of the whole vector (`IRBuilder.lane_offset`): its rows are not one run
+    where a block ends among them."""
+    if self.stype not in (SymbolType.Global, SymbolType.Batch):
+      return None
+    blocks = getattr(self.obj, 'row_blocks', None)
+    if blocks is None:
+      return None
+    if (self.stack() > 1 or len(index) != 2 or lead_width_of(index) != 1
+            or vec_width_of(index) != 1
+            or (_explicit_simd_writer(writer)
+                and any(_spreads(i) for i in index))):
+      raise GenerationError(
+          f'{self.name}: stored in blocks of rows, it is accessed one '
+          f'element of one lane at a time, not as {index}')
+    return blocks
+
   def set_pir_stack(self, builder, values, pointer_type: str,
                     names) -> None:
     self._pir_stack = (self._builder_uid(builder), tuple(values), pointer_type)
@@ -2481,7 +2505,25 @@ class Symbol:
         # the address in its memory (`StackedAddress`).
         var, off, _ = triples.pop()
         element = term(var, off, 1)
-      parts = [term(var, off, st) for var, off, st in triples]
+      blocks = self._row_blocks(index, writer)
+      if blocks is None:
+        parts = [term(var, off, st) for var, off, st in triples]
+      else:
+        # Row `r` of column `c` in its block of rows (`Tensor.row_blocks`):
+        # `r mod rows + rows c + rows columns (r div rows)`, the three terms
+        # of `r + height c`, the first and the last both of `r` -- the
+        # remainder as `r - rows (r div rows)`, of the one quotient.  As
+        # `r % rows` beside it, ptxas (CUDA 12.4, sm_90a) held SeisSol's
+        # face traces at 185 registers where this form takes 144 (o6, F32),
+        # and spilled 388 bytes where this one spills none (o6, F64).
+        rows, columns = blocks
+        (r, r_off, _), (c, c_off, _) = triples
+        r, c = term(r, r_off, 1), term(c, c_off, 1)
+        block = arith('div', r, rows, lambda x, y: x // y)
+        parts = [arith('sub', r, arith('mul', block, rows, lambda x, y: x * y),
+                       lambda x, y: x - y),
+                 arith('mul', c, rows, lambda x, y: x * y),
+                 arith('mul', block, rows * columns, lambda x, y: x * y)]
     elif self.stype in (SymbolType.Register, SymbolType.Scratch):
       parts = []
       stride = 1
@@ -2585,6 +2627,14 @@ class Symbol:
       # TODO: really ref self.obj.bbox.lower() here?
       # self.obj.bbox.lower()
       writeOffset = lambda i,var,offset,stride: f"({writevar(var)} - {offset}) * {stride}"
+      blocks = self._row_blocks(index)
+      if blocks is not None:
+        # `build_address`'s three terms (`Tensor.row_blocks`).
+        rows, columns = blocks
+        r, c = (f'({writevar(var)} - {offset})' for var, offset in
+                zip(index, self.data_view.get_dim_offsets()))
+        return (f'{r} - {r} / {rows} * {rows} + {c} * {rows} + '
+                f'{r} / {rows} * {rows * columns}')
       dimstr = " + ".join(writeOffset(i,var,offset,stride) for i, (var, offset, stride) in enumerate(zip(index, self.data_view.get_dim_offsets(), self.data_view.get_dim_strides())))
       return dimstr if len(dimstr) > 0 else "0"
     if self.stype == SymbolType.Register or self.stype == SymbolType.Scratch:
