@@ -2493,37 +2493,22 @@ def bf16x6_2_fits(section: GroupSection) -> bool:
                      parts=SPLIT_PARTS[BF16X6_2], big=True) is not None
 
 
-#: The rows of N from which `accuracy=better` takes `6xbf16/block` on
-#: tcgen05 where `6xbf16/2` fits as well (`accuracy_split`): the volume at
-#: o8, 120.  A GB200 ran the tile there in 6xbf16/block at 4.34 ns an
-#: element against 6xbf16/2 drained every block's 4.97 -- 1.05x and 1.20x
-#: the 3xTF32 tile's 4.14 (J-bk1, Horizon 135161) -- at 0.406 of the FFMA
-#: bar at physical magnitudes against 0.381 (J-bf2, Horizon 133806): both
-#: better, 13 % faster for the error's 7 % more.  Drained every two blocks
-#: 6xbf16/2 ran at 1.02x the 3xTF32 tile, at 0.61 of the bar (J-bf2c,
-#: Horizon 133918).  Below o8 6xbf16/block is unmeasured, and 6xbf16/2
-#: stays.
-BETTER_BLOCK_ROWS = 120
-
-
 def accuracy_split(context, section: Optional[GroupSection] = None) -> str:
     """The tile's split as the accuracy class asked for (`Options.accuracy`)
     chooses it where the options do not (`split_chosen`): under `better`
-    `6xbf16/2`, the class below FFMA's error restarted every block or two
-    (`pir.terms.ACCURACY`) -- on tcgen05 `6xbf16/block`, the same class in
-    6xBF16's columns, where `6xbf16/2` does not fit tensor memory
-    (`bf16x6_2_fits`: o10, o12) and from `BETTER_BLOCK_ROWS` on (o8), where
-    a GB200 measured it the faster; under `ffma` where `FFMA_SPLITS` names
-    the section on the target; 3xTF32 elsewhere -- `relaxed`'s, the
-    default, and the split `ffma`'s `auto` declines (`auto_plan`),
-    `ffma-strict`'s taking no split at all."""
+    `6xbf16/2`, drained every block (`SPLIT_RESTART`) the better class
+    (`pir.terms.ACCURACY`), on every target -- where it does not fit (GB200's
+    tensor memory at o10 and o12, `bf16x6_2_fits`) the tile declines and
+    FFMA's forms take the section; under `ffma` where `FFMA_SPLITS` names
+    the section on the target, which none does; 3xTF32 elsewhere --
+    `relaxed`'s, and the split `ffma`'s `auto` declines (`auto_plan`),
+    `ffma-strict`'s taking no split at all.  `6xbf16/block` and the other
+    restarts are the options' to ask for (`matrix_split`,
+    `matrix_split_restart`): their error, as small, has a larger sign (the
+    tz2 model's beta at o8: -4.8e-8 and, every two blocks, -6.4e-8, against
+    -2.6e-8 drained every block)."""
     asked = accuracy_asked(context)
     if asked == 'better':
-        arch = str(getattr(context.target.hw, 'model', ''))
-        if (section is not None and arch.startswith('sm_100')
-                and (not bf16x6_2_fits(section)
-                     or slot_signature(section)[3] >= BETTER_BLOCK_ROWS)):
-            return BF16X6_BLOCK
         return BF16X6_2
     if asked == 'ffma' and section is not None:
         entry = ffma_split(section, context)
@@ -2535,20 +2520,22 @@ def accuracy_split(context, section: Optional[GroupSection] = None) -> str:
 def tile_split(context, section: Optional[GroupSection] = None) -> str:
     """The split the high-order tile takes (`TileRows.split`, `SPLITS`):
     as the options ask (`split_chosen`), else as the accuracy class asked
-    for chooses (`accuracy_split`) -- 3xTF32 under `relaxed`, the default,
-    and for `auto`."""
+    for chooses (`accuracy_split`) -- 3xTF32 under `relaxed` and for
+    `auto`."""
     if split_chosen(context):
         return split_asked(context)
     return accuracy_split(context, section)
 
 
 #: `Options.matrix_split_restart`'s `auto`: D big drained every block, the
-#: class the tz2 model puts furthest below FFMA's error (0.49 and 0.37 of
-#: it at o6 and o8; every two blocks 0.74 and 0.53).  Every two blocks is
-#: the faster at o8 on GB200: the tile at 1.02x the 3xTF32 tile's time
-#: against 1.31x drained every block (J-bf2c, Horizon 133918), at 0.61 of
-#: the FFMA bar against 0.38 at physical magnitudes (J-bf2, Horizon
-#: 133806) -- both `better`; `auto` keeps the more accurate.
+#: one restart of the better class (`pir.terms.ACCURACY`).  The tz2 model
+#: puts its error furthest below FFMA's (0.49 and 0.37 of it at o6 and o8;
+#: every two blocks 0.74 and 0.53) and its sign least: the error along the
+#: result, beta, -2.6e-8 at o8 on SeisSol's bulk kernels, every two blocks
+#: -6.4e-8, every three -1e-7, never -2.2e-7.  Every two blocks is the
+#: faster at o8 on GB200 -- the tile at 1.02x the 3xTF32 tile's time
+#: against 1.31x drained every block (J-bf2c, Horizon 133918) -- and
+#: relaxed's class.
 SPLIT_RESTART = 1
 
 
@@ -6644,69 +6631,22 @@ class SplitChoice:
     why: str
 
 
-#: The tile rows (`FORM_CHOICES`) whose tile `accuracy=ffma` takes in a
-#: split of its class, measured the fastest form of the class there: the
-#: first row that matches.  Elsewhere `ffma` takes the row's fallback, the
-#: 3xTF32 tile being below it.  On GH200 at o6 and o8 the slot form is the
-#: faster, 0.43 and 0.83 of d's time against the tile in 6xbf16/2's 1.07
-#: and 0.95 (Vista 1217362, 1173095); GB200 has no 6xbf16/2 at o10 and o12
-#: (tensor memory, `tile_tmem`) but 6xbf16/block, and at o6 the slot form,
-#: the row's form, is the faster.  The sparse twins at o10 and o12 on GH200
-#: as the dense ones (Vista 1219569); at o8 untimed, and on GB200 untimed in
-#: 6xbf16/block.
-FFMA_SPLITS: Tuple[SplitChoice, ...] = (
-    SplitChoice((False, 3, 3, 120, False), (Datatype.F32,), ('sm_100',),
-                BF16X6_BLOCK,
-                'the volume at o8 with its stars dense on GB200: the tile in '
-                '6xbf16/block 4.34 ns an element against 6xbf16/2 drained '
-                'every block\'s 4.97 and the per-element kernel\'s 20.82 '
-                '(Horizon 135161) and the slot form\'s 12.25 (Horizon '
-                '108215), at 0.406 of the FFMA kernel\'s normwise error at '
-                'physical magnitudes (Horizon 135161), where the slot form '
-                'computes in FFMA'),
-    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_100',),
-                BF16X6_BLOCK,
-                'the volume at o10 with its stars dense on GB200: the tile in '
-                '6xbf16/block 9.77 ns an element against the per-element '
-                'kernel\'s 88.12, 0.11 of its time, the slot form refusing '
-                'the section, at 0.342 of the FFMA kernel\'s normwise error '
-                'at physical magnitudes (Horizon 135161)'),
-    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_100',),
-                BF16X6_BLOCK,
-                'the volume at o12 with its stars dense on GB200: the tile in '
-                '6xbf16/block 38.29 ns an element against the per-element '
-                'kernel\'s 334.53, 0.11 of its time, the slot form refusing '
-                'the section, at 0.275 of the FFMA kernel\'s normwise error '
-                'at physical magnitudes (Horizon 135161)'),
-    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_90',),
-                BF16X6_2,
-                'the volume at o10 with its stars dense on GH200: the tile in '
-                '6xbf16/2 drained every block 56.17 ns an element against the '
-                'per-element kernel\'s 119.53, the slot form refusing the '
-                'section, at 0.33 of the FFMA kernel\'s normwise error at '
-                'physical magnitudes (Vista 1217362)'),
-    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_90',),
-                BF16X6_2,
-                'the volume at o12 with its stars dense on GH200: the tile in '
-                '6xbf16/2 drained every block 140.82 ns an element against '
-                'the per-element kernel\'s 596.36, the slot form refusing the '
-                'section, at 0.26 of the FFMA kernel\'s normwise error at '
-                'physical magnitudes (Vista 1217362)'),
-    SplitChoice((False, 3, 3, 220, True), (Datatype.F32,), ('sm_90',),
-                BF16X6_2,
-                'the volume at o10 with its stars stored sparse on GH200: the '
-                'tile in 6xbf16/2 drained every block 54.69 ns an element '
-                'against the per-element kernel\'s 113.37, the slot form '
-                'refusing the section, at 0.33 of the FFMA kernel\'s '
-                'normwise error at physical magnitudes (Vista 1219569)'),
-    SplitChoice((False, 3, 3, 364, True), (Datatype.F32,), ('sm_90',),
-                BF16X6_2,
-                'the volume at o12 with its stars stored sparse on GH200: the '
-                'tile in 6xbf16/2 drained every block 141.23 ns an element '
-                'against the per-element kernel\'s 595.64, the slot form '
-                'refusing the section (Vista 1219569), its accuracy the '
-                'dense twin\'s, 0.26 of the FFMA bar (Vista 1217362)'),
-)
+#: The tile rows (`FORM_CHOICES`) whose tile `accuracy=ffma` would take in a
+#: split, over the row's fallback: the first row that matches.  Empty: on
+#: NVIDIA no split is of FFMA's class.  The engines truncate every sum
+#: toward zero, so a split's error has a sign -- the tz2 model's beta, the
+#: error along the result, -2.6e-8 for the least of the tile's plans at o8
+#: -- and adds up over a run's time steps where FFMA's rounding to nearest
+#: does not: `better`'s tile, 0.4 to 0.8 of FFMA's error a kernel, landed
+#: near ffma's distance from F64 over whole SeisSol runs at o8 but 40 times
+#: it in the fault's Vr at o6 (Horizon 135230, 135913).  The rows it held
+#: (the volume at o8 to o12 on GB200 in 6xbf16/block, at o10 and o12 on
+#: GH200 in 6xbf16/2) did not fire on SeisSol's builds besides, whose stars
+#: are stored sparse.  A row comes back with a split whose sums do not
+#: truncate -- slices on a common exponent, whose K-sums the accumulator
+#: holds exactly -- or with whole runs against F64 that put the split at
+#: FFMA's distance, at the orders and on the targets it names.
+FFMA_SPLITS: Tuple[SplitChoice, ...] = ()
 
 #: The output's rows past which a section counts as long for the slot form's
 #: defaults (`slot_read`, `slot_one_round`): o6's 56 and not o4's 20.
@@ -6902,8 +6842,9 @@ def auto_takes(section: GroupSection,
 
 def accuracy_asked(context) -> str:
     """The least accurate class the options let TensorForge choose
-    (`Options.accuracy`, `pir.terms.ACCURACY_CLASSES`)."""
-    return getattr(context.get_user_options(), 'accuracy', 'relaxed')
+    (`Options.accuracy`, `pir.terms.ACCURACY_CLASSES`): `ffma` unless
+    asked."""
+    return getattr(context.get_user_options(), 'accuracy', 'ffma')
 
 
 #: The splits' names in the kernel's words (`auto_plan`).
@@ -7169,7 +7110,7 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'BF16X6_2', 'bf16x6_2_plan', 'SPLIT_RESTART', 'tile_restart',
            'BF16X6_BLOCK', 'BF16X6_BLOCK_PLAN', 'DRAINED_SPLITS',
            'bf16x6_2_fits', 'tile_drain', 'drain_halves',
-           'BETTER_BLOCK_ROWS', 'STAR_SUMS_PAST_BF16X6',
+           'STAR_SUMS_PAST_BF16X6',
            'BF16X6_TWO_PASS_ROWS',
            'precision_notes',
            'prefer_mma_sync',

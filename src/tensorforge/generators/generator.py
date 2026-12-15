@@ -5491,7 +5491,7 @@ class Generator:
     arithmetic is the same under every value."""
     from tensorforge.backend.pir import terms
     options = self._context.get_user_options()
-    asked = getattr(options, 'accuracy', 'relaxed')
+    asked = getattr(options, 'accuracy', 'ffma')
     if terms.admits(asked, 'relaxed'):
       return []
     vendor = getattr(self._context.target.hw, 'vendor', None)
@@ -5503,9 +5503,8 @@ class Generator:
           and not terms.body_better(bodies, vendor):
         return ['FFMA\'s class here, not better: no product of this kernel '
                 'is of the better class, the high-order tile\'s in 6xbf16/2 '
-                'drained every block or two of K, which tcgen05 builds at o4 '
-                'to o8 and wgmma at every order, or in 6xbf16/block, '
-                'tcgen05\'s from o8 on (multi_element=auto, '
+                'drained every block of K, which tcgen05 builds at o4 to o8 '
+                'and wgmma at every order (multi_element=auto, '
                 'matrix_tile=high)']
       return []
     if split is not None and terms.admits(asked, level):

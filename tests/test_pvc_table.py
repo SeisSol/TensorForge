@@ -429,7 +429,9 @@ def test_the_callers_other_options_stay(igc):
 
 def test_a_form_below_the_accuracy_asked_gives_way(igc, monkeypatch):
     """Intel's DPAS is FFMA's class (`pir.terms.ACCURACY`); were it not, a
-    caller asking `ffma` would get the FMA path, and the note says why."""
+    caller asking `ffma`, or asking nothing -- `ffma` is the default -- would
+    get the FMA path, and the note says why; a caller asking `relaxed`
+    would get DPAS."""
     from tensorforge.backend.pir import terms
     igc(IGC_242)
     descrs = _descrs(*DPAS_ROW)
@@ -439,8 +441,11 @@ def test_a_form_below_the_accuracy_asked_gives_way(igc, monkeypatch):
     derived, note = pvc_table.apply(descrs, _ctx(accuracy='ffma'))
     assert derived.get_asked_options().asked() == {'accuracy': 'ffma', 'sycl_lane_anchor': True}
     assert 'dpas not taken: its arithmetic is relaxed, below accuracy=ffma' in note
-    derived, _ = pvc_table.apply(descrs, _ctx())
-    assert derived.get_asked_options().asked() == {'sycl_dpas': True}
+    derived, note = pvc_table.apply(descrs, _ctx())
+    assert derived.get_asked_options().asked() == {'sycl_lane_anchor': True}
+    assert 'dpas not taken: its arithmetic is relaxed, below accuracy=ffma' in note
+    derived, _ = pvc_table.apply(descrs, _ctx(accuracy='relaxed'))
+    assert derived.get_asked_options().asked() == {'accuracy': 'relaxed', 'sycl_dpas': True}
 
 
 def test_no_dpas_under_ffma_strict(igc):

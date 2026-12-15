@@ -6953,8 +6953,8 @@ GROUPS = {
         ('every restart period read as one block',
          sub(TERMS, "    return ACCURACY.get((name, vendor, plan.period), 'relaxed')\n",
              "    return ACCURACY.get((name, vendor, 1), 'relaxed')\n", 1)),
-        ('a restart every three blocks counted better than FFMA',
-         sub(TERMS, "    ('6xbf16/2', 'nvidia', 3): 'ffma',\n", "    ('6xbf16/2', 'nvidia', 3): 'better',\n", 1)),
+        ('a restart every three blocks counted better',
+         sub(TERMS, "    ('6xbf16/2', 'nvidia', 3): 'relaxed',\n", "    ('6xbf16/2', 'nvidia', 3): 'better',\n", 1)),
         ("NVIDIA's two accumulators without the restart counted FFMA's",
          sub(TERMS, "    ('6xbf16/2', 'nvidia'): 'relaxed',\n", "    ('6xbf16/2', 'nvidia'): 'ffma',\n", 1)),
         ("Intel's one accumulator counted NVIDIA's 3xTF32's",
@@ -7299,8 +7299,7 @@ GROUPS = {
     # (`6xbf16/block`, step 11a): its plan and class, issued term by term over
     # the members; tcgen05's D in two halves of N, a slot of the drains' ring
     # each, a part's first product writing it from nothing, the drains of
-    # each block's span and the meeting the last drain; `better` taking it
-    # where 6xbf16/2 does not fit tensor memory.
+    # each block's span and the meeting the last drain.
     'bfblock': ('tests/test_hiorder_tile.py tests/test_split_accuracy.py '
                 'tests/test_accuracy.py -k accumulator_a_block -n 8', [
         ("the products member by member",
@@ -7342,15 +7341,6 @@ GROUPS = {
         ("the plan restarted every two blocks",
          sub(TERMS, "                    (0,) * len(products), Epilogue.NONE, Datatype.F32, (1,),\n",
              "                    (0,) * len(products), Epilogue.NONE, Datatype.F32, (2,),\n", 1)),
-        ("the class better at a restart of 2",
-         sub(TERMS, "    ('6xbf16/block', 'nvidia', 1): 'better',\n",
-             "    ('6xbf16/block', 'nvidia', 1): 'better',\n"
-             "    ('6xbf16/block', 'nvidia', 2): 'better',\n", 1)),
-        ("better's tile at o10 and o12 6xbf16/2's",
-         sub(ME_GROUP, '                     or slot_signature(section)[3] >= BETTER_BLOCK_ROWS)):\n'
-                       '            return BF16X6_BLOCK\n',
-             '                     or slot_signature(section)[3] >= BETTER_BLOCK_ROWS)):\n'
-             '            return BF16X6_2\n', 1)),
         ("a half of N past the instruction's sixteen columns",
          sub(ME_GROUP, '        half = -(-tile_n // 32) * 16\n', '        half = tile_n // 2\n', 1)),
     ]),
@@ -9462,8 +9452,8 @@ GROUPS = {
         ("the request for the tile not named",
          sub(GEN, "  ACCURACY_REQUESTS = ('matrix_tile', 'multi_element', 'matrix_engine',\n",
              "  ACCURACY_REQUESTS = ('multi_element', 'matrix_engine',\n", 1)),
-        ("ffma by default",
-         sub(OPTIONS, "declare('accuracy',\n        default='relaxed',\n", "declare('accuracy',\n        default='ffma',\n", 1)),
+        ("relaxed by default",
+         sub(OPTIONS, "declare('accuracy',\n        default='ffma',\n", "declare('accuracy',\n        default='relaxed',\n", 1)),
     ]),
     # The accuracy option's other values (step 8a): `better`, 6xbf16/2's tile
     # wherever it holds the section and FFMA's forms said elsewhere;
@@ -9489,49 +9479,8 @@ GROUPS = {
         ("the class never choosing the tile's split",
          sub(ME_GROUP, "    return accuracy_split(context, section)\n", "    return '3xtf32'\n", 1)),
         ("better's split 3xTF32",
-         sub(ME_GROUP, "    if asked == 'better':\n        arch = str(getattr(context.target.hw, 'model', ''))\n",
-             "    if False:\n        arch = str(getattr(context.target.hw, 'model', ''))\n", 1)),
-        ("ffma's rows on every architecture",
-         sub(ME_GROUP, "                and any(arch.startswith(a) for a in entry.archs)):\n",
-             "                and True):\n", 1)),
-        ("ffma's GH200 rows on no architecture",
-         subs(ME_GROUP,
-              ("    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_90',),\n",
-               "    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_9x',),\n"),
-              ("    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_90',),\n",
-               "    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_9x',),\n"))),
-        ("ffma's sparse GH200 rows on no architecture",
-         subs(ME_GROUP,
-              ("    SplitChoice((False, 3, 3, 220, True), (Datatype.F32,), ('sm_90',),\n",
-               "    SplitChoice((False, 3, 3, 220, True), (Datatype.F32,), ('sm_9x',),\n"),
-              ("    SplitChoice((False, 3, 3, 364, True), (Datatype.F32,), ('sm_90',),\n",
-               "    SplitChoice((False, 3, 3, 364, True), (Datatype.F32,), ('sm_9x',),\n"))),
-        ("ffma's GB200 o8 row 6xbf16/2's",
-         sub(ME_GROUP, "    SplitChoice((False, 3, 3, 120, False), (Datatype.F32,), ('sm_100',),\n"
-                       "                BF16X6_BLOCK,\n",
-             "    SplitChoice((False, 3, 3, 120, False), (Datatype.F32,), ('sm_100',),\n"
-             "                BF16X6_2,\n", 1)),
-        ("ffma's GB200 o10 and o12 rows on no architecture",
-         subs(ME_GROUP,
-              ("    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_100',),\n",
-               "    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_10x',),\n"),
-              ("    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_100',),\n",
-               "    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_10x',),\n"))),
-        ("ffma's GB200 o10 and o12 rows 6xbf16/2's",
-         subs(ME_GROUP,
-              ("    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_100',),\n"
-               "                BF16X6_BLOCK,\n",
-               "    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_100',),\n"
-               "                BF16X6_2,\n"),
-              ("    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_100',),\n"
-               "                BF16X6_BLOCK,\n",
-               "    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_100',),\n"
-               "                BF16X6_2,\n"))),
-        ("ffma's rows blind to how the stars are stored",
-         sub(ME_GROUP, "    for entry in FFMA_SPLITS:\n"
-                       "        if (entry.signature == signature and section.dtype in entry.dtypes\n",
-             "    for entry in FFMA_SPLITS:\n"
-             "        if (entry.signature[:4] == signature[:4] and section.dtype in entry.dtypes\n", 1)),
+         sub(ME_GROUP, "    if asked == 'better':\n        return BF16X6_2\n",
+             "    if False:\n        return BF16X6_2\n", 1)),
         ("the split asked for overridden by the class",
          sub(ME_GROUP, "    if split_chosen(context):\n        return split_asked(context)\n",
              "    if False:\n        return split_asked(context)\n", 1)),
@@ -9547,8 +9496,6 @@ GROUPS = {
         ("better's tile ahead of the row's form whatever its split",
          sub(ME_GROUP, "            and form_accuracy('tile', section, context) == 'better'):\n",
              "            and True):\n", 1)),
-        ("better's tile at o8 on tcgen05 6xbf16/2's",
-         sub(ME_GROUP, 'BETTER_BLOCK_ROWS = 120\n', 'BETTER_BLOCK_ROWS = 121\n', 1)),
         ("the class's split not said",
          sub(ME_GROUP, "    want = asked if chosen else accuracy_split(context, section)\n",
              "    want = asked\n", 1)),
@@ -9570,6 +9517,34 @@ GROUPS = {
              "      '3xtf32/x': ('3xTF32 in two chains rounded to nearest',\n", 1)),
         ("DPAS's reason under ffma-strict a class's",
          sub(PVC_TABLE, "        if asked == 'ffma-strict':\n", "        if False:\n", 1)),
+    ]),
+    # The accuracy defaults (step A): `ffma` by default; on NVIDIA no split
+    # of FFMA's class, `FFMA_SPLITS` empty; `better` 6xbf16/2 drained every
+    # block alone, everywhere -- periods 2 and 3 and 6xbf16/block relaxed.
+    'accdefaults': ('tests/test_accuracy_defaults.py -n 4', [
+        ("relaxed by default again",
+         sub(OPTIONS, "declare('accuracy',\n        default='ffma',\n",
+             "declare('accuracy',\n        default='relaxed',\n", 1)),
+        ("an FFMA_SPLITS row back",
+         sub(ME_GROUP, "FFMA_SPLITS: Tuple[SplitChoice, ...] = ()\n",
+             "FFMA_SPLITS: Tuple[SplitChoice, ...] = (\n"
+             "    SplitChoice((False, 3, 3, 120, False), (Datatype.F32,), ('sm_100',),\n"
+             "                BF16X6_2, 'a row back'),)\n", 1)),
+        ("better drained every two blocks",
+         sub(ME_GROUP, "SPLIT_RESTART = 1\n", "SPLIT_RESTART = 2\n", 1)),
+        ("every two blocks counted better",
+         sub(TERMS, "    ('6xbf16/2', 'nvidia', 2): 'relaxed',\n", "    ('6xbf16/2', 'nvidia', 2): 'better',\n", 1)),
+        ("an NVIDIA split in FFMA's class",
+         sub(TERMS, "    ('6xbf16/2', 'nvidia', 3): 'relaxed',\n", "    ('6xbf16/2', 'nvidia', 3): 'ffma',\n", 1)),
+        ("one accumulator a block counted better",
+         sub(TERMS, "    ('6xbf16/block', 'nvidia', 1): 'relaxed',\n",
+             "    ('6xbf16/block', 'nvidia', 1): 'better',\n", 1)),
+        ("better's split one accumulator a block from o8 on",
+         sub(ME_GROUP, "    if asked == 'better':\n        return BF16X6_2\n",
+             "    if asked == 'better':\n"
+             "        if section is not None and slot_signature(section)[3] >= 120:\n"
+             "            return BF16X6_BLOCK\n"
+             "        return BF16X6_2\n", 1)),
     ]),
     # SeisSol's padding poisoned on the oracle (tests/test_poisoned_padding.py):
     # the slot form's write-back of a tile it straddles, and its scaled

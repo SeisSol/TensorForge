@@ -361,7 +361,8 @@ def bf16x6_block() -> TermPlan:
     A block's small products so add up at their own magnitude, and the
     leading ones then truncate their partial once (`reference.accumulation`'s
     tz2): on SeisSol's volume 1.03 to 1.12 of `6xbf16/2` drained every block
-    from o6 to o12, its class.  Member by member, a member's small products
+    from o6 to o12 -- but with more of a sign, relaxed's class (`ACCURACY`).
+    Member by member, a member's small products
     would add into a partial holding the member before's leading one, at its
     scale: 1.1 to 2x the FFMA bar, which is why the order is the plan's."""
     pairs = plan('6xbf16/block', BF16X3, BF16X3, order='largest').products
@@ -491,10 +492,11 @@ def check_plans(body: Sequence[Stmt]) -> List[str]:
 #: The classes of a kernel's arithmetic, the most accurate first
 #: (`Options.accuracy`, which asks for them and for `ffma-strict`:
 #: `admits`): below FFMA's error (`better`: the 6xBF16 tile of two
-#: accumulators restarted every block or two), FFMA's (`ffma`), 3xTF32's on
-#: NVIDIA (`relaxed`).  Against the F64 reference, normwise, on SeisSol's
-#: volume; the bar is TensorForge's own FFMA kernel at the order, 1.2e-7 at
-#: o4 to 7.4e-7 at o16.
+#: accumulators restarted every block), FFMA's (`ffma`), 3xTF32's on NVIDIA
+#: (`relaxed`).  Against the F64 reference, normwise, on SeisSol's volume;
+#: the bar is TensorForge's own FFMA kernel at the order, 1.2e-7 at o4 to
+#: 7.4e-7 at o16.  A kernel's normwise error is not the whole of it: on
+#: NVIDIA it has a sign (`ACCURACY`).
 ACCURACY_CLASSES = ('better', 'ffma', 'relaxed')
 
 #: A plan's class by its name and the vendor whose engine adds its products
@@ -522,7 +524,25 @@ ACCURACY_CLASSES = ('better', 'ffma', 'relaxed')
 #: dense 56 x 56 chain of eight.  One accumulator a block issued term by
 #: term (`bf16x6_block`) on tz2 at physical magnitudes: 0.51, 0.40, 0.34
 #: and 0.27 of the FFMA bar at o6, o8, o10 and o12 -- 1.03x to 1.12x two
-#: accumulators drained every block; better at its period, 1, alone.
+#: accumulators drained every block.
+#:
+#: The norm is not the whole of NVIDIA's error.  Truncating toward zero,
+#: the engines leave it a sign: along the result (beta, the error's part
+#: along it) the tz2 model puts SeisSol's o8 bulk kernels at -2.6e-8 with
+#: two accumulators drained every block, -6.4e-8 every two, -1e-7 every
+#: three, -2.2e-7 never, -4.8e-8 one accumulator a block, and 3xTF32 far
+#: past them -- where FFMA's rounding to nearest, and the same plans
+#: rounded so, are at 0.  A sign adds up over a run's time steps: on
+#: GB200 3xTF32 on the tensor cores failed SeisSol's verification (tpv16
+#: and ttpv1 at o6, the receivers 30x to 170x ffma's distance from F64 at
+#: o8; Horizon 136015), and two accumulators drained every block, a
+#: kernel at 0.4 to 0.8 of FFMA's error, ran near ffma's distance at o8
+#: but 40 times it in tpv16's rupture velocity at o6 (Horizon 135230,
+#: 135913).  So better is that one plan alone, the least of the sign; the
+#: rest of NVIDIA's are relaxed, and none is FFMA's (`Options.accuracy`).
+#: Intel's DPAS and AMD's stacked scheme add rounding to nearest, as their
+#: models (`reference.accumulation`'s pvc) and every measurement have it:
+#: their classes stand.
 ACCURACY: Dict[tuple, str] = {
     ('3xtf32', 'nvidia'): 'relaxed',
     ('2xtf32', 'nvidia'): 'relaxed',
@@ -531,10 +551,10 @@ ACCURACY: Dict[tuple, str] = {
     ('6xbf16', 'nvidia'): 'relaxed',
     ('6xbf16/2', 'nvidia'): 'relaxed',
     ('6xbf16/2', 'nvidia', 1): 'better',
-    ('6xbf16/2', 'nvidia', 2): 'better',
-    ('6xbf16/2', 'nvidia', 3): 'ffma',
+    ('6xbf16/2', 'nvidia', 2): 'relaxed',
+    ('6xbf16/2', 'nvidia', 3): 'relaxed',
     ('6xbf16/block', 'nvidia'): 'relaxed',
-    ('6xbf16/block', 'nvidia', 1): 'better',
+    ('6xbf16/block', 'nvidia', 1): 'relaxed',
     ('6xbf16/b', 'intel'): 'ffma',
     ('6xbf16/2/b', 'intel'): 'better',
     ('6xbf16/2/b', 'intel', 1): 'better',
@@ -619,8 +639,8 @@ def body_better(bodies: Sequence[Sequence[Stmt]],
                 vendor: Optional[str]) -> bool:
     """Whether a matrix product of `bodies` is of the better class
     (`product_accuracy`) -- the 6xBF16 tile of two accumulators restarted
-    every block or two: what `Options.accuracy` `better` takes where the
-    target builds it."""
+    every block: what `Options.accuracy` `better` takes where the target
+    builds it."""
     from .core import walk_stmts
     return any(product_accuracy(s.attr('plan'), vendor) == 'better'
                for body in bodies for s in walk_stmts(tuple(body))

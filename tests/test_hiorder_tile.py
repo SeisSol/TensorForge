@@ -2849,7 +2849,7 @@ def test_the_kernel_says_how_6xbf16_of_two_accumulators_meets():
     for restart, every, cls in ((None, 'drained into its total every block '
                                  'of K', 'better'),
                                 (2, 'drained into its total every 2 blocks '
-                                 'of K', 'better'),
+                                 'of K', 'relaxed'),
                                 (0, 'never drained', 'relaxed')):
         asked = ({} if restart is None
                  else {'matrix_split_restart': restart})

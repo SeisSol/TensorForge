@@ -2092,9 +2092,10 @@ def _relaxed_refused(descrs, context: Context) -> bool:
     where a product is F32, which NVIDIA's engines compute as 3xTF32 --
     3xTF32's class (`pir.terms.ACCURACY`), a split besides -- and the
     options admit FFMA's class or better only (`Options.accuracy` `ffma`,
-    `better`, `ffma-strict`).  F64's DMMA products are FFMA's, whole."""
+    the default, `better`, `ffma-strict`).  F64's DMMA products are FFMA's,
+    whole."""
     from tensorforge.backend.pir import terms
-    asked = getattr(context.get_user_options(), 'accuracy', 'relaxed')
+    asked = getattr(context.get_user_options(), 'accuracy', 'ffma')
     if terms.admits(asked, 'relaxed'):
         return False
     return Datatype.F32 in _product_types(descrs, context)

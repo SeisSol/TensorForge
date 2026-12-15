@@ -183,17 +183,18 @@ def test_each_split_and_two_accumulators_on_the_oracle(engine, order,
 @pytest.mark.parametrize('order', [6, 8])
 def test_6xbf16_of_one_accumulator_a_block_is_r1_s_class(order):
     """6xBF16 of one accumulator a block (`6xbf16/block`) on NVIDIA's model:
-    below 0.75 of FFMA's error -- `better` -- and within 1.15 of two
-    accumulators drained every block, issued term by term over the
-    members as the plan says (`TermPlan.across`); member by member the same
-    products are past the class, a member's small products truncated at
-    the scale of the leading one before them."""
+    below 0.75 of FFMA's error and within 1.15 of two accumulators drained
+    every block, issued term by term over the members as the plan says
+    (`TermPlan.across`) -- yet relaxed's class, its error's sign larger than
+    theirs (`pir.terms.ACCURACY`); member by member the same products are
+    past 0.75, a member's small products truncated at the scale of the
+    leading one before them."""
     fixture = pf.volume(order)
     block = pf.error(fixture, eg.BF16X6_BLOCK_PLAN, 'tz2', 16)
     two = pf.error(fixture, eg.bf16x6_2_plan(1), 'tz2', 16)
     assert block / fixture.ffma_error < 0.75
     assert block / two < 1.15
-    assert terms.product_accuracy(eg.BF16X6_BLOCK_PLAN, 'nvidia') == 'better'
+    assert terms.product_accuracy(eg.BF16X6_BLOCK_PLAN, 'nvidia') == 'relaxed'
     members = dataclasses.replace(eg.BF16X6_BLOCK_PLAN, across='member')
     assert pf.error(fixture, members, 'tz2', 16) / fixture.ffma_error > 0.75
     restarted = dataclasses.replace(eg.BF16X6_BLOCK_PLAN, restart=(2,))
