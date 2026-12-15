@@ -39,6 +39,16 @@ whatever a test started); such a run counts as caught, since it would hang CI
 as well, but is reported as `caught (timed out)` and named apart in the
 closing line.  Unset, the tests run as long as they take.
 
+Before a group's mutations, its target runs once unmutated.  A target that
+fails already -- a test red on this tree, a run that times out -- fails with
+every mutation as well, and every one would be reported caught: nothing was
+tested, and it reads exactly like a strong result.  Such a group is VOID:
+none of its mutations is made or run, none counts as caught, the closing line
+names it, and the run exits nonzero, as for a mutation missed.  The baseline
+costs one full run of each target -- unmutated, `-x` stops at nothing -- and
+there is no switch to skip it: a skipped baseline is where that false
+confidence comes back.
+
     python3 tools/mutation_check.py            # all groups
     python3 tools/mutation_check.py layout     # one group
     TF_MUTANT_TIMEOUT=900 python3 tools/mutation_check.py delegation
@@ -141,6 +151,11 @@ TIMED_OUT = 124
 #: the order `run` met them, for the closing line (`main`).
 TIMED_OUT_MUTANTS = []
 
+#: The groups whose target failed unmutated -- VOID, none of their mutations
+#: made or run (`run`) -- as `group (count mutants)`, in the order `run` met
+#: them, for the closing line (`main`).
+VOID_GROUPS = []
+
 
 def _stop_session(proc):
     """Kill the session `proc` leads -- pytest, pytest-xdist's workers and
@@ -224,6 +239,17 @@ def verdict(returncode: int) -> str:
     if returncode == 0:
         return 'missed'
     return f'not run (pytest exit {returncode})'
+
+
+def _failures(result, last=10):
+    """What a run's output says failed: pytest's short summary, its `FAILED`
+    and `ERROR` lines -- or, where it printed none (a timeout, a crash, a
+    collection that broke), the output's last `last` lines."""
+    lines = '\n'.join(t for t in (getattr(result, 'stdout', ''),
+                                  getattr(result, 'stderr', '')) if t
+                      ).splitlines()
+    named = [ln for ln in lines if ln.startswith(('FAILED ', 'ERROR '))]
+    return named or lines[-last:] or ['(no output)']
 
 
 def sub(path, old, new, count=0):
@@ -10387,6 +10413,36 @@ GROUPS['mutanttimeout'] = ('tests/test_mutation_harness.py', [
          '    if True:\n        return subprocess.run(', 1)),
 ])
 
+#: The harness's baseline (`run`): each group's target run unmutated before
+#: its mutations, a target that fails making the group VOID.  Beside the
+#: runner it mutates, as the timeout's group is; each mutation is caught by a
+#: test of its own in `tests/test_mutation_harness.py`.
+GROUPS['mutantbaseline'] = ('tests/test_mutation_harness.py', [
+    ('the baseline skipped',
+     sub(Path('tools/mutation_check.py'),
+         '    base = _run_tests(target)\n',
+         "    base = subprocess.CompletedProcess(target, 0, '', '')\n", 1)),
+    ('the baseline run and its result ignored',
+     sub(Path('tools/mutation_check.py'),
+         '    if base.returncode != 0:\n', '    if False:\n', 1)),
+    ('a target timing out unmutated taken as passing',
+     sub(Path('tools/mutation_check.py'),
+         '    if base.returncode != 0:\n',
+         '    if base.returncode not in (0, TIMED_OUT):\n', 1)),
+    ('a void group counted as caught',
+     sub(Path('tools/mutation_check.py'),
+         '        return 0, len(mutations)\n',
+         '        return len(mutations), len(mutations)\n', 1)),
+    ('a void group not named',
+     sub(Path('tools/mutation_check.py'),
+         "        VOID_GROUPS.append(f'{group} ({len(mutations)} mutants)')\n",
+         '', 1)),
+    ('exit 0 despite a void group',
+     sub(Path('tools/mutation_check.py'),
+         '    return 0 if hit == total and not VOID_GROUPS else 1\n',
+         '    return 0 if hit == total else 1\n', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.
@@ -10410,7 +10466,26 @@ def _recover():
 
 
 def run(group, target, mutations):
+    """Each of `mutations` made in turn and `target` run on it, the file
+    restored after each: (caught, count).  First the target unmutated, the
+    baseline: where it fails -- a timeout included -- every mutation would
+    fail it too and be reported caught, so the group is VOID instead: no
+    mutation of it made or run, (0, count), the group in `VOID_GROUPS`."""
     print(f'\n=== {group}  ({target})')
+    base = _run_tests(target)
+    if base.returncode != 0:
+        if base.returncode == TIMED_OUT:
+            why = 'timed out' + (f' after {MUTANT_TIMEOUT:g} s'
+                                 if MUTANT_TIMEOUT else '')
+        else:
+            why = f'pytest exit {base.returncode}'
+        print(f'  *** VOID ***: the target fails unmutated ({why}); none of '
+              f'the {len(mutations)} mutations made or run, none caught:')
+        for line in _failures(base):
+            print(f'    {line}')
+        VOID_GROUPS.append(f'{group} ({len(mutations)} mutants)')
+        return 0, len(mutations)
+    print('  the target passes unmutated')
     originals = {}
     caught = 0
     timed = []
@@ -10490,8 +10565,10 @@ def main():
         total += n
     timed = (f', {len(TIMED_OUT_MUTANTS)} of them timed out: '
              f'{"; ".join(TIMED_OUT_MUTANTS)}' if TIMED_OUT_MUTANTS else '')
-    print(f'\n{hit}/{total} mutations caught{timed}')
-    return 0 if hit == total else 1
+    void = (f'; VOID, their target failing unmutated: '
+            f'{"; ".join(VOID_GROUPS)}' if VOID_GROUPS else '')
+    print(f'\n{hit}/{total} mutations caught{timed}{void}')
+    return 0 if hit == total and not VOID_GROUPS else 1
 
 
 if __name__ == '__main__':
