@@ -12,7 +12,11 @@ harness marks the runs it makes, and a run that tested nothing is not a
 catch.  And the timeout (`TF_MUTANT_TIMEOUT`): a run that hangs is counted as
 caught and named apart, and a synthetic group whose mutation hangs its test --
 which starts a process of its own besides, as pytest-xdist's workers are --
-is stopped at a short timeout with nothing of it left running.
+is stopped at a short timeout with nothing of it left running.  And the
+baseline: each group's target runs once unmutated before its mutations; a
+target that fails there -- a timeout included -- makes the group VOID, none of
+its mutations made or run or counted, the group named in the closing line and
+the run failed, where every mutation would have read as caught.
 """
 
 from __future__ import annotations
@@ -79,7 +83,7 @@ def test_a_run_that_tested_nothing_is_no_catch(tmp_path, monkeypatch):
     victim = tmp_path / 'victim.py'
     victim.write_text('x = 1\n')
     monkeypatch.chdir(tmp_path)                   # where the lock is written
-    statuses = iter([4, 1, 0])
+    statuses = iter([0, 4, 1, 0])                 # the baseline's first
     monkeypatch.setattr(harness, '_run_tests',
                         lambda target: SimpleNamespace(returncode=next(statuses)))
     mutations = [(f'mutation {i}', lambda: (victim, 'x = 2\n'))
@@ -98,7 +102,7 @@ def test_a_hung_run_is_caught_and_named_apart(tmp_path, monkeypatch, capsys):
     victim = tmp_path / 'victim.py'
     victim.write_text('x = 1\n')
     monkeypatch.chdir(tmp_path)
-    statuses = iter([1, harness.TIMED_OUT])
+    statuses = iter([0, 1, harness.TIMED_OUT])    # the baseline's first
     monkeypatch.setattr(harness, '_run_tests',
                         lambda target: SimpleNamespace(returncode=next(statuses)))
     mutations = [('fails a test', lambda: (victim, 'x = 2\n')),
@@ -151,8 +155,9 @@ def _alive(pid: int) -> bool:
 def test_a_hung_group_is_stopped_and_leaves_nothing_running(tmp_path,
                                                             monkeypatch):
     """A synthetic group whose one mutation hangs its test, with a timeout of
-    ten seconds: caught and named as timed out, the file restored, and
-    neither pytest nor the process its test started left running."""
+    ten seconds, its test green unmutated (the baseline): caught and named as
+    timed out, the file restored, and neither pytest nor the process its test
+    started left running."""
     harness = _harness()
     victim = tmp_path / 'victim.py'
     victim.write_text('HANG = False\n')
@@ -180,3 +185,117 @@ def test_a_hung_group_is_stopped_and_leaves_nothing_running(tmp_path,
                 os.kill(p, signal.SIGKILL)
             except OSError:
                 pass
+
+
+def _victim(tmp_path, monkeypatch):
+    """A file to mutate, in `tmp_path`, made the working directory: where the
+    harness writes its lock."""
+    victim = tmp_path / 'victim.py'
+    victim.write_text('x = 1\n')
+    monkeypatch.chdir(tmp_path)
+    return victim
+
+
+def test_a_green_target_runs_its_mutants_after_the_baseline(tmp_path,
+                                                            monkeypatch):
+    """The target runs once unmutated before any mutation is made; green, its
+    mutations are made and run, and counted, as before."""
+    harness = _harness()
+    victim = _victim(tmp_path, monkeypatch)
+    seen = []
+
+    def tests(target):
+        seen.append(victim.read_text())
+        return SimpleNamespace(returncode=[0, 1, 0][len(seen) - 1])
+    monkeypatch.setattr(harness, '_run_tests', tests)
+    mutations = [(f'mutation {i}', lambda i=i: (victim, f'x = {i + 2}\n'))
+                 for i in range(2)]
+    assert harness.run('group', 'tests', mutations) == (1, 2)
+    assert seen == ['x = 1\n', 'x = 2\n', 'x = 3\n']
+    assert harness.VOID_GROUPS == []
+    assert victim.read_text() == 'x = 1\n'
+
+
+#: What pytest prints for a target red unmutated, `-x` stopping at it.
+RED = ('F\n=== short test summary info ===\n'
+       'FAILED tests/test_x.py::test_y - AssertionError: no\n'
+       '!!!!! stopping after 1 failures !!!!!\n1 failed in 0.01s\n')
+
+
+def test_a_red_target_voids_its_group(tmp_path, monkeypatch, capsys):
+    """A target that fails unmutated fails with every mutation as well, and
+    every one would read as caught: the group is VOID -- no mutation made or
+    run, no file written, none counted -- and says which tests failed."""
+    harness = _harness()
+    victim = _victim(tmp_path, monkeypatch)
+    runs, made = [], []
+
+    def tests(target):
+        runs.append(target)
+        return SimpleNamespace(returncode=1, stdout=RED, stderr='')
+    monkeypatch.setattr(harness, '_run_tests', tests)
+
+    def make():
+        made.append(victim.read_text())
+        return victim, 'x = 2\n'
+    mutations = [('mutation 0', make), ('mutation 1', make)]
+    assert harness.run('red', 'tests/test_x.py', mutations) == (0, 2)
+    assert runs == ['tests/test_x.py'] and made == []
+    assert harness.VOID_GROUPS == ['red (2 mutants)']
+    assert victim.read_text() == 'x = 1\n'
+    assert not (tmp_path / '.mutation-in-progress').exists()
+    out = capsys.readouterr().out
+    assert 'VOID' in out and '(pytest exit 1)' in out
+    assert '    FAILED tests/test_x.py::test_y - AssertionError: no\n' in out
+
+
+def test_a_target_that_times_out_unmutated_is_void_too(tmp_path, monkeypatch,
+                                                       capsys):
+    """A target that times out unmutated would time out with every mutation,
+    each counted as caught: VOID as well, the output's last lines told where
+    pytest printed no summary."""
+    harness = _harness()
+    victim = _victim(tmp_path, monkeypatch)
+    monkeypatch.setattr(harness, 'MUTANT_TIMEOUT', 5.0)
+    partial = ''.join(f'line {i}\n' for i in range(30))
+    monkeypatch.setattr(harness, '_run_tests', lambda target: SimpleNamespace(
+        returncode=harness.TIMED_OUT, stdout=partial, stderr=''))
+    mutations = [('mutation', lambda: (victim, 'x = 2\n'))]
+    assert harness.run('slow', 'tests', mutations) == (0, 1)
+    assert harness.VOID_GROUPS == ['slow (1 mutants)']
+    assert harness.TIMED_OUT_MUTANTS == []
+    out = capsys.readouterr().out
+    assert '(timed out after 5 s)' in out
+    assert '    line 29\n' in out and '    line 19\n' not in out
+
+
+def test_main_names_a_void_group_and_exits_nonzero(tmp_path, monkeypatch,
+                                                   capsys):
+    """The closing line names each void group and its mutations beside the
+    count, and the run exits nonzero, as for a mutation missed."""
+    harness = _harness()
+    victim = _victim(tmp_path, monkeypatch)
+    monkeypatch.setattr(harness, 'GROUPS', {'red': (
+        'tests/test_x.py', [('mutation', lambda: (victim, 'x = 2\n'))])})
+    monkeypatch.setattr(harness, '_run_tests', lambda target: SimpleNamespace(
+        returncode=1, stdout=RED, stderr=''))
+    monkeypatch.setattr(harness.sys, 'argv', ['mutation_check.py', 'red'])
+    assert harness.main() == 1
+    last = capsys.readouterr().out.rstrip('\n').splitlines()[-1]
+    assert last.startswith('0/1 mutations caught'), last
+    assert last.endswith('; VOID, their target failing unmutated: '
+                         'red (1 mutants)'), last
+
+
+def test_a_void_group_fails_the_run_with_no_mutation_to_count(tmp_path,
+                                                              monkeypatch):
+    """A void group fails the run even with no mutation to count, where the
+    count alone would read 0/0, all caught: its target fails, and nothing of
+    it was tested."""
+    harness = _harness()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(harness, 'GROUPS', {'empty': ('tests/test_x.py', [])})
+    monkeypatch.setattr(harness, '_run_tests',
+                        lambda target: SimpleNamespace(returncode=1))
+    monkeypatch.setattr(harness.sys, 'argv', ['mutation_check.py', 'empty'])
+    assert harness.main() == 1
