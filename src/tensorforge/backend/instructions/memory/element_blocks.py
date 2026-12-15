@@ -253,7 +253,7 @@ def surface_refusal(symbol) -> Optional[str]:
   if symbol.get_fptype() is not Datatype.F32:
     return 'not F32'
   for field in ('storage_order', 'simt_interleave', 'slot_major',
-                'storage_surface', 'packing'):
+                'storage_surface', 'packing', 'row_blocks'):
     if getattr(tensor, field, None) is not None:
       return f'stored in another order ({field})'
   if getattr(tensor, 'storage_planar', False):

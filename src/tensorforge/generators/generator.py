@@ -137,7 +137,8 @@ def _explicit_simd_lowering(context) -> bool:
 #: (`Generator._restore_storage`).
 _STORAGE_FIELDS = ('storage_parts', 'storage_planar', 'storage_order',
                    'simt_interleave', 'slot_major', 'storage_surface',
-                   'packing', 'packing_table', 'packing_table_param')
+                   'packing', 'packing_table', 'packing_table_param',
+                   'row_blocks')
 
 
 def _store_as(stored: Dict[int, tuple]) -> None:
@@ -5826,6 +5827,11 @@ class Generator:
       # of the shape without that axis.
       if stacking.factor(obj) > 1:
         row['stack'] = stacking.factor(obj)
+      # Its rows in blocks, one after another (`Tensor.row_blocks`): the
+      # caller's tensor of one more axis, which the kernel writes as a
+      # matrix.
+      if getattr(obj, 'row_blocks', None) is not None:
+        row['row_blocks'] = [int(v) for v in obj.row_blocks]
       # The kernel takes the description's numbers for it, and the pointer
       # the caller still passes is not read (`argument_constants`).
       if getattr(symbol, 'embedded', None) is not None:

@@ -38,9 +38,9 @@ their images (`_Stacker.elementwise`, `_Stacker.reduction`).
 What is not stacked is refused here, by name, rather than built wrong: an
 operation other than a contraction, a pointwise operation or a reduction, a
 guard (a condition an element owns would have to hold per element of the
-stack), an operand an element owns without axes, sparse or in a storage
-order of its own, a destination the batch shares, and a full reduction into
-a buffer of one.
+stack), an operand an element owns without axes, sparse, in a storage order
+of its own or in blocks of rows, a destination the batch shares, and a full
+reduction into a buffer of one.
 """
 
 from typing import Dict, List
@@ -163,6 +163,10 @@ class _Stacker:
       raise self.refuse(f'{name} is sparse, and an element owns it')
     if t.storage_order is not None or t.storage_parts != 1:
       raise self.refuse(f'{name} is stored in an order of its own')
+    if t.row_blocks is not None:
+      # Its twin would be column-major, and each element's blocks a matrix
+      # of one more axis that nothing addresses in blocks.
+      raise self.refuse(f'{name} is stored in blocks of rows')
     if getattr(t, 'passed_by_value', False):
       raise self.refuse(f'{name} is passed by value, and an element owns it')
     lower, upper = list(t.bbox.lower()), list(t.bbox.upper())

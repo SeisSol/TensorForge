@@ -99,7 +99,7 @@ def _hint(prefix: str, tensor) -> str:
 
 
 _FOLD = {'add': lambda x, y: x + y, 'sub': lambda x, y: x - y,
-         'mul': lambda x, y: x * y}
+         'mul': lambda x, y: x * y, 'div': lambda x, y: x // y}
 
 
 def _index(builder, op: str, x, y, hint: str):
@@ -125,9 +125,56 @@ def _box_index(builder, row, col, lower, height):
 def _address(builder, tensor, row, col):
     """The storage index of `(row, col)` of a dense tensor stored column by
     column over its bounding box -- what `Tensor.linear_index` reads --
-    `row` and `col` values or numbers."""
+    `row` and `col` values or numbers; or in its blocks of rows, where it
+    is stored so (`Tensor.row_blocks`): `r mod rows + rows c + rows columns
+    (r div rows)`, as `Symbol.build_address` addresses them."""
     lower = tuple(int(x) for x in tensor.bbox.lower())
-    return _box_index(builder, row, col, lower, int(tensor.bbox.sizes()[0]))
+    blocks = getattr(tensor, 'row_blocks', None)
+    if blocks is None:
+        return _box_index(builder, row, col, lower,
+                          int(tensor.bbox.sizes()[0]))
+    rows, columns = blocks
+    r = _index(builder, 'sub', row, lower[0], 'r')
+    c = _index(builder, 'sub', col, lower[1], 'c')
+    block = _index(builder, 'div', r, rows, 'r')
+    inside = _index(builder, 'add', _index(
+        builder, 'sub', r, _index(builder, 'mul', block, rows, 'r'), 'r'),
+        _index(builder, 'mul', c, rows, 'c'), 'a')
+    return _index(builder, 'add', inside, _index(
+        builder, 'mul', block, rows * columns, 'r'), 'a')
+
+
+def _split_address(builder, tensor, base, offset: int, bound: int, col):
+    """`_address` of row `base + offset`, `base` a value below `bound` and
+    `offset` a number.
+
+    In blocks of more than `bound` rows (`Tensor.row_blocks`), the row is
+    the offset's block and place in it, moved on by `base` -- into the next
+    block where `base` reaches past the offset's: `base`, a number, and a
+    select of `base` against a number, which the compiler keeps beside
+    `base` where the quotient and the remainder of every row would each be
+    a value of their own.  wgmma's D is the case (`_wgmma`): a lane's rows
+    are `2 (lane % 4)` and a register's number, and the quotients and
+    remainders, held across the batch loop, spilled.  Otherwise `_address`
+    of the sum."""
+    blocks = getattr(tensor, 'row_blocks', None)
+    lower = tuple(int(x) for x in tensor.bbox.lower())
+    first = offset - lower[0]
+    if blocks is None or bound > blocks[0] or first < 0:
+        return _address(builder, tensor, _index(builder, 'add', base, offset,
+                                                'i'), col)
+    rows, columns = blocks
+    block, inside = divmod(first, rows)
+    at = _index(builder, 'add', base, inside + rows * columns * block, 'r')
+    edge = rows - inside
+    if edge < bound:
+        # `base` at `edge` or past it: the next block's first rows.
+        at = _index(builder, 'add', at, builder.op(
+            'select', INDEX, builder.op('ge', BOOL, base, edge, hint='r'),
+            rows * columns - rows, 0, hint='r'), 'r')
+    c = _index(builder, 'sub', col, lower[1], 'c')
+    return _index(builder, 'add', at, _index(builder, 'mul', c, rows, 'c'),
+                  'a')
 
 
 def _as_float(builder, half):
@@ -1947,7 +1994,9 @@ def _d_writer(trip, step):
     one reduction a cell where the step accumulates and a store where it
     assigns, nothing where the element is masked -- and nothing for a row
     past the group or a column past the step's rows.  `key` names a row
-    whose pointer is read once for all its cells."""
+    whose pointer is read once for all its cells.  `split` is `n` as
+    `(base, offset, bound)`, `base + offset` with `base` below `bound`, for
+    an output in blocks of rows (`_split_address`)."""
     b = trip.builder
     section = trip.section
     fp = trip.fp
@@ -1959,7 +2008,7 @@ def _d_writer(trip, step):
     dest = section.buffer(step.dest) if step.dest.is_tmp else None
     pointers = {}
 
-    def write(m, n, value, key, padded: bool) -> None:
+    def write(m, n, value, key, padded: bool, split=None) -> None:
         live = None
         if not isinstance(n, int):
             live = b.op('lt', BOOL, n, height, hint='in')
@@ -1983,7 +2032,10 @@ def _d_writer(trip, step):
             keep = held if live is None else b.op('and', BOOL, live, held,
                                                   hint='in')
             b.store(pointer, value, _address(
-                b, step.dest, _index(b, 'add', n, rows[0], 'i'), col),
+                b, step.dest, _index(b, 'add', n, rows[0], 'i'), col)
+                if split is None else _split_address(
+                    b, step.dest, split[0], split[1] + rows[0], split[2],
+                    col),
                 predicate=keep, atomic=not step.assigns)
             return
         at = _group_index(b, m, width, dest, cols[0],
@@ -2686,7 +2738,13 @@ def _wgmma(trip, step) -> None:
                     'select', INDEX, live, m, 0, hint='m'), col, accs[i],
                     live)
                 continue
-            write(m, col, accs[i], ('w', r), padded)
+            # An output in blocks of rows: the column as the lane's part and
+            # the register's (`_split_address`), `2 t` below seven.
+            split = ((b.op('mul', INDEX, inquad, 2, hint='n'),
+                      8 * (i // 4) + i % 2, 7)
+                     if getattr(step.dest, 'row_blocks', None) is not None
+                     else None)
+            write(m, col, accs[i], ('w', r), padded, split=split)
     if box is not None:
         _bulk_output(trip, step, box)
 

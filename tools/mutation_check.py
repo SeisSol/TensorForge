@@ -134,6 +134,9 @@ TENSORS = Path('src/tensorforge/backend/pir/tensors.py')
 ENTRIES = Path('src/tensorforge/backend/pir/entries.py')
 WRITER = Path('src/tensorforge/backend/writer.py')
 IGC_LISTING = Path('tools/igc_listing.py')
+TENSOR = Path('src/tensorforge/common/matrix/tensor.py')
+LANES = Path('src/tensorforge/generators/lanes.py')
+YATETO = Path('src/tensorforge/frontend/yateto.py')
 
 #: Seconds the tests of one mutation may run, from `TF_MUTANT_TIMEOUT`; as
 #: long as they take where it is unset.  A mutation that hangs them -- the
@@ -1819,6 +1822,103 @@ GROUPS = {
         ('an identity that drops the accumulation',
          sub(LEGALIZE, '                         add=d.add_mask(), alpha=d.alpha)',
              '                         alpha=d.alpha)', 1)),
+    ]),
+
+    # A product over blocks of rows, stored in its blocks (`legalize.
+    # _stacked_rows`, `Tensor.row_blocks`): which products the rule restates,
+    # what it makes of them, where each address path puts a cell, and what
+    # refuses an output in blocks.  Each mutation has a test of its own, in the
+    # quick half of the tests (the oracle's are test_row_blocks_oracle.py).
+    'rowblocks': ('tests/test_row_blocks.py', [
+        ('an accumulation restated',
+         sub(LEGALIZE, '  if d.add:\n    return None\n  target = [list(t)',
+             '  if False:\n    return None\n  target = [list(t)', 1)),
+        ('a tensor another descriptor names restated',
+         sub(LEGALIZE, '  if any(uses.get(id(t)) != 1 for t in mine):',
+             '  if False:', 1)),
+        ('a window restated as the whole',
+         sub(LEGALIZE, '          and list(map(int, view.bbox.upper())) == shape\n',
+             '', 1)),
+        ('a slice restated as the whole',
+         sub(LEGALIZE, '          and not any(int(o) for o in view.offset) and not view.sliced\n',
+             '', 1)),
+        ('the faces on another axis restated',
+         sub(LEGALIZE, '      or target[:2] != [[0, 2, -1], [-1, 1]]\n', '', 1)),
+        ('a permuted operand restated',
+         sub(LEGALIZE, '      or permute[:2] != [[0, 1, 2], [0, 1]]):',
+             '      ):', 1)),
+        ('rows or blocks of another count restated',
+         sub(LEGALIZE, '  if ((int(c.tensor.shape[0]), int(c.tensor.shape[2])) != (rows, blocks)\n',
+             '  if (False\n', 1)),
+        ('the operator\'s numbers reshaped in C order',
+         sub(LEGALIZE, '(rows * blocks, depth), order=\'F\'))',
+             '(rows * blocks, depth), order=\'C\'))', 1)),
+        ('the destination left column-major',
+         sub(LEGALIZE, '  blocked.row_blocks = (rows, columns)\n', '', 1)),
+        ('the reader keeping the tensors legalizing restated',
+         sub(YATETO, 'if held is None or held is getattr(tensor, \'restates\', None):',
+             'if held is None:', 1)),
+        ('the blocks mapped as one column-major matrix',
+         sub(TENSOR, '            return tuple(slot // (rows * columns) * rows + slot % rows\n'
+                     '                         + height * (slot // rows % columns)\n',
+             '            return tuple(slot\n', 1)),
+        ('blocks that do not tile the box taken',
+         sub(TENSOR, '                or columns != box[1]):', '                or False):', 1)),
+        ('an ordered tensor given blocks',
+         sub(TENSOR, '        if self._storage_order is not None:\n'
+                     '            raise GenerationError(\n'
+                     '                f\'Tensor {self.alias}: a storage order and row blocks',
+             '        if False:\n'
+             '            raise GenerationError(\n'
+             '                f\'Tensor {self.alias}: a storage order and row blocks', 1)),
+        ('two tensors in other blocks taken as one',
+         sub(TENSOR, '        is_similar &= self.row_blocks == getattr(other, \'row_blocks\', None)\n',
+             '', 1)),
+        ('the blocks not stated again behind a build',
+         sub(GEN, "'packing', 'packing_table', 'packing_table_param',\n"
+                  "                   'row_blocks')",
+             "'packing', 'packing_table', 'packing_table_param')", 1)),
+        ('the per-element kernel addressing the blocks column-major',
+         sub(SYM, '      blocks = self._row_blocks(index, writer)\n      if blocks is None:\n',
+             '      blocks = self._row_blocks(index, writer)\n      if True:\n', 1)),
+        ('the text address of the blocks column-major',
+         sub(SYM, '      blocks = self._row_blocks(index)\n      if blocks is not None:\n',
+             '      blocks = self._row_blocks(index)\n      if False:\n', 1)),
+        ('a vector of rows stored into the blocks',
+         sub(SYM, ' or len(index) != 2 or lead_width_of(index) != 1\n',
+             ' or len(index) != 2\n', 1)),
+        ('an explicit vector stored into the blocks',
+         sub(SYM, '            or (_explicit_simd_writer(writer)\n'
+                  '                and any(_spreads(i) for i in index))):',
+             '            ):', 1)),
+        ('the group\'s stores addressing the blocks column-major',
+         sub(ME_SECTION, '    blocks = getattr(tensor, \'row_blocks\', None)\n'
+                         '    if blocks is None:\n',
+             '    blocks = None\n    if blocks is None:\n', 1)),
+        ('wgmma\'s rows past a block\'s end kept in it',
+         sub(ME_SECTION, '    if edge < bound:\n', '    if False:\n', 1)),
+        ('a wide lead over the blocks',
+         sub(LANES, '        if getattr(tensor, \'row_blocks\', None) is not None:\n'
+                    '            return 0\n', '', 1)),
+        ('an element surface over the blocks',
+         sub(EBLOCKS, "'storage_surface', 'packing', 'row_blocks'):",
+             "'storage_surface', 'packing'):", 1)),
+        ('a stack of elements over the blocks',
+         sub(STACKING, '    if t.row_blocks is not None:\n', '    if False:\n', 1)),
+        ('the lanes form over the blocks',
+         sub(ME_GROUP, '        return None, blocked\n    if section.chained:\n'
+                       '        return _chained_plan(section, context)',
+             '        pass\n    if section.chained:\n'
+             '        return _chained_plan(section, context)', 1)),
+        ('the slot form over the blocks',
+         sub(ME_GROUP, '        return None, blocked\n    target = context.target\n',
+             '        pass\n    target = context.target\n', 1)),
+        ('the high-order tile over the blocks',
+         sub(ME_GROUP, '        return blocked\n    steps = [s for s in section.steps if s.lowering',
+             '        pass\n    steps = [s for s in section.steps if s.lowering', 1)),
+        ('bulk reductions over the blocks',
+         sub(ME_GROUP, '        return blocked\n    if step.assigns:',
+             '        pass\n    if step.assigns:', 1)),
     ]),
 
     # An elementwise operation as one typed statement, spelled per target.

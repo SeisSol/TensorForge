@@ -46,7 +46,8 @@ from tensorforge.common.basic_types import Addressing, Residence
 _UNSTORED = {'storage_order': None, 'packing': None, 'storage_parts': 1,
              'storage_planar': False, 'simt_interleave': None,
              'slot_major': None, 'storage_surface': None,
-             'packing_table': None, 'packing_table_param': True}
+             'packing_table': None, 'packing_table_param': True,
+             'row_blocks': None}
 
 
 def _views(descr):

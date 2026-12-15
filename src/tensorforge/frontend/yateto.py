@@ -558,10 +558,16 @@ class DescriptionReader(Reader):
     descrs, cache = self.result()
     descrs = legalize(descrs)
     # and the scratch tensors legalizing introduced, which the descriptors
-    # name as well
+    # name as well -- and a tensor it read in another shape in place of the
+    # one it stands for (`legalize._stacked_rows`): the same parameter, whose
+    # storage a build decides on the tensor the descriptors name, which is
+    # what `YatetoFrontend.layout_offerings` has to find under the name
     for descr in descrs:
       for view in descr.matrix_list():
-        cache.setdefault(view.tensor.alias, view.tensor)
+        tensor = view.tensor
+        held = cache.get(tensor.alias)
+        if held is None or held is getattr(tensor, 'restates', None):
+          cache[tensor.alias] = tensor
     return descrs, cache
 
 
