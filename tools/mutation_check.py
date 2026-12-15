@@ -6780,6 +6780,48 @@ GROUPS = {
          sub(GEN, '      if section.launch_cut and i + 1 < len(self._sections):\n        groups.append([])\n',
              '', 1)),
     ]),
+    # A kernel's dynamic shared memory allowed before the occupancy query that
+    # sizes its grid (`cuda_lexic.get_launch_size`) and before its launch
+    # (`_generate_launcher`): past 48 KB CUDA answers 0 blocks for a kernel
+    # not yet allowed it, and the static grid fell back to one block per SM.
+    # Each mutant breaks one half, for the first kernel or the cut's next.
+    'sharedorder': ('tests/test_launch_shared_order.py', [
+        ('the occupancy asked with the shared memory not allowed',
+         sub(CUDA_LEXIC, '      cudaFuncSetAttribute({func_name}, cudaFuncAttributeMaxDynamicSharedMemorySize, {shmem});\n'
+                         '      CHECK_ERR;\n'
+                         '      cudaOccupancyMaxActiveBlocksPerMultiprocessor(',
+             '      cudaOccupancyMaxActiveBlocksPerMultiprocessor(', 1)),
+        ('the shared memory allowed only after the occupancy is asked',
+         sub(CUDA_LEXIC, '      cudaFuncSetAttribute({func_name}, cudaFuncAttributeMaxDynamicSharedMemorySize, {shmem});\n'
+                         '      CHECK_ERR;\n'
+                         '      cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocksPerSM, {func_name}, {block}.x * {block}.y * {block}.z, {shmem});\n'
+                         '      CHECK_ERR;\n',
+             '      cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocksPerSM, {func_name}, {block}.x * {block}.y * {block}.z, {shmem});\n'
+             '      CHECK_ERR;\n'
+             '      cudaFuncSetAttribute({func_name}, cudaFuncAttributeMaxDynamicSharedMemorySize, {shmem});\n'
+             '      CHECK_ERR;\n', 1)),
+        ('the default 48 KB allowed before the query, not the size asked about',
+         sub(CUDA_LEXIC, 'cudaFuncAttributeMaxDynamicSharedMemorySize, {shmem});\n'
+                         '      CHECK_ERR;\n'
+                         '      cudaOccupancyMaxActiveBlocksPerMultiprocessor(',
+             'cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);\n'
+             '      CHECK_ERR;\n'
+             '      cudaOccupancyMaxActiveBlocksPerMultiprocessor(', 1)),
+        ('the first kernel launched with no shared memory allowed by the launcher',
+         sub(GEN, "      writer(lexic.set_shmem_size(kernel_name, 'config.sharedMemBytes'))\n",
+             '', 1)),
+        ('the launch after the cut launched with no shared memory allowed by the launcher',
+         sub(GEN, "          writer(lexic.set_shmem_size(kernel_name + suffix,\n"
+                  "                                      f'{config}.sharedMemBytes'))\n",
+             '', 1)),
+        ('the launch after the cut allowed its shared memory only after it is launched',
+         sub(GEN, "          writer(lexic.set_shmem_size(kernel_name + suffix,\n"
+                  "                                      f'{config}.sharedMemBytes'))\n"
+                  "          writer(f'{call(kernel_name + suffix, f\"grid{launch}\", f\"block{launch}\", f\"{config}.sharedMemBytes\")};')\n",
+             "          writer(f'{call(kernel_name + suffix, f\"grid{launch}\", f\"block{launch}\", f\"{config}.sharedMemBytes\")};')\n"
+             "          writer(lexic.set_shmem_size(kernel_name + suffix,\n"
+             "                                      f'{config}.sharedMemBytes'))\n", 1)),
+    ]),
     # The multi-element layout's producer (`Options.element_producer`): the
     # ring's protocol as the section writes it, the roles, the producer's
     # copies and the traversal it shares with the element warps.  The host
