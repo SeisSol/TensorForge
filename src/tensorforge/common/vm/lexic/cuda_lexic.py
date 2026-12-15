@@ -25,12 +25,21 @@ class CudaLexic(Lexic):
     # is copied per thread, which is the behavior without it anyway.
 
   def get_launch_size(self, func_name, block, shmem, resident=False):
+    # The kernel's dynamic shared memory allowed first, as `set_shmem_size`
+    # allows it before the launch: until then CUDA answers 0 blocks for more
+    # than the default 48 KB, and the grid -- kept in a static, so for good --
+    # fell back to one block per SM.  SeisSol's viscoelastic time derivatives
+    # (51 to 97 KB) ran at half the occupancy they had room for.  Here and
+    # not in the launcher alone, so that whoever asks `launch_config_*` is
+    # answered for the launch that follows.
     return f"""static std::size_t gridsize = 0;
     if (gridsize == 0) {{
       int device, smCount, blocksPerSM;
       cudaGetDevice(&device);
       CHECK_ERR;
       cudaDeviceGetAttribute(&smCount, cudaDevAttrMultiProcessorCount, device);
+      CHECK_ERR;
+      cudaFuncSetAttribute({func_name}, cudaFuncAttributeMaxDynamicSharedMemorySize, {shmem});
       CHECK_ERR;
       cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocksPerSM, {func_name}, {block}.x * {block}.y * {block}.z, {shmem});
       CHECK_ERR;

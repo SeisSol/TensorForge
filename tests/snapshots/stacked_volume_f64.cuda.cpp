@@ -1,5 +1,5 @@
 // === base name ===
-kernel_59c099b0aa2e688d
+kernel_fc441c29142b6869
 
 // === header ===
 #ifndef TENSORFORGE_LAUNCH_TYPES
@@ -27,9 +27,9 @@ struct LaunchConfig {
 };
 } // namespace tensorforge
 #endif
-inline constexpr tensorforge::LaunchInfo launch_info_kernel_59c099b0aa2e688d = {{16, 8, 1}, 16, 55, 1, 8, 21504, false, true, 1};
-tensorforge::LaunchConfig launch_config_kernel_59c099b0aa2e688d(size_t numElements0, void* streamPtr = nullptr);
-void launcher_kernel_59c099b0aa2e688d(const double ** m0, size_t m0_extraOffset, const double ** m1, size_t m1_extraOffset, double ** m2, size_t m2_extraOffset, const double * m3, const double ** m4, size_t m4_extraOffset, const double * m5, const double ** m6, size_t m6_extraOffset, const double * m7, size_t numElements0, unsigned * flags0 = nullptr, void* streamPtr = nullptr);
+inline constexpr tensorforge::LaunchInfo launch_info_kernel_fc441c29142b6869 = {{16, 8, 1}, 16, 55, 1, 8, 21504, false, true, 1};
+tensorforge::LaunchConfig launch_config_kernel_fc441c29142b6869(size_t numElements0, void* streamPtr = nullptr);
+void launcher_kernel_fc441c29142b6869(const double ** m0, size_t m0_extraOffset, const double ** m1, size_t m1_extraOffset, double ** m2, size_t m2_extraOffset, const double * m3, const double ** m4, size_t m4_extraOffset, const double * m5, const double ** m6, size_t m6_extraOffset, const double * m7, size_t numElements0, unsigned * flags0 = nullptr, void* streamPtr = nullptr);
 
 
 // === launcher ===
@@ -58,7 +58,7 @@ struct LaunchConfig {
 };
 } // namespace tensorforge
 #endif
-tensorforge::LaunchConfig launch_config_kernel_59c099b0aa2e688d(size_t numElements0, void* streamPtr) {
+tensorforge::LaunchConfig launch_config_kernel_fc441c29142b6869(size_t numElements0, void* streamPtr) {
   (void)numElements0;
   (void)streamPtr;
   dim3 block (16, 8, 1);
@@ -69,7 +69,9 @@ tensorforge::LaunchConfig launch_config_kernel_59c099b0aa2e688d(size_t numElemen
         CHECK_ERR;
         cudaDeviceGetAttribute(&smCount, cudaDevAttrMultiProcessorCount, device);
         CHECK_ERR;
-        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocksPerSM, kernel_kernel_59c099b0aa2e688d, block.x * block.y * block.z, 2688 * sizeof(double));
+        cudaFuncSetAttribute(kernel_kernel_fc441c29142b6869, cudaFuncAttributeMaxDynamicSharedMemorySize, 2688 * sizeof(double));
+        CHECK_ERR;
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocksPerSM, kernel_kernel_fc441c29142b6869, block.x * block.y * block.z, 2688 * sizeof(double));
         CHECK_ERR;
         if (blocksPerSM > 0) {
           gridsize = smCount * blocksPerSM;
@@ -90,13 +92,13 @@ tensorforge::LaunchConfig launch_config_kernel_59c099b0aa2e688d(size_t numElemen
   config.cooperative = false;
   return config;
 }
-void launcher_kernel_59c099b0aa2e688d(const double ** m0, size_t m0_extraOffset, const double ** m1, size_t m1_extraOffset, double ** m2, size_t m2_extraOffset, const double * m3, const double ** m4, size_t m4_extraOffset, const double * m5, const double ** m6, size_t m6_extraOffset, const double * m7, size_t numElements0, unsigned * flags0, void* streamPtr) {
-  const tensorforge::LaunchConfig config = launch_config_kernel_59c099b0aa2e688d(numElements0, streamPtr);
+void launcher_kernel_fc441c29142b6869(const double ** m0, size_t m0_extraOffset, const double ** m1, size_t m1_extraOffset, double ** m2, size_t m2_extraOffset, const double * m3, const double ** m4, size_t m4_extraOffset, const double * m5, const double ** m6, size_t m6_extraOffset, const double * m7, size_t numElements0, unsigned * flags0, void* streamPtr) {
+  const tensorforge::LaunchConfig config = launch_config_kernel_fc441c29142b6869(numElements0, streamPtr);
   dim3 block (config.block[0], config.block[1], config.block[2]);
   dim3 grid (config.grid[0], config.grid[1], config.grid[2]);
   static bool shmemsizeset = false;
       if (!shmemsizeset) {
-        cudaFuncSetAttribute(kernel_kernel_59c099b0aa2e688d, cudaFuncAttributeMaxDynamicSharedMemorySize, config.sharedMemBytes);
+        cudaFuncSetAttribute(kernel_kernel_fc441c29142b6869, cudaFuncAttributeMaxDynamicSharedMemorySize, config.sharedMemBytes);
         CHECK_ERR;
         shmemsizeset = true;
       }
@@ -108,7 +110,7 @@ void launcher_kernel_59c099b0aa2e688d(const double ** m0, size_t m0_extraOffset,
   const double *const * m4Arg = (const double *const *)m4;
   const double *const * m6Arg = (const double *const *)m6;
   const unsigned * flags0Arg = (const unsigned *)flags0;
-  kernel_kernel_59c099b0aa2e688d<<<grid,block,config.sharedMemBytes,stream>>>(m0Arg, m0_extraOffset, m1Arg, m1_extraOffset, m2Arg, m2_extraOffset, m3, m4Arg, m4_extraOffset, m5, m6Arg, m6_extraOffset, m7, numElements0, flags0Arg);
+  kernel_kernel_fc441c29142b6869<<<grid,block,config.sharedMemBytes,stream>>>(m0Arg, m0_extraOffset, m1Arg, m1_extraOffset, m2Arg, m2_extraOffset, m3, m4Arg, m4_extraOffset, m5, m6Arg, m6_extraOffset, m7, numElements0, flags0Arg);
   CHECK_ERR;
 }
 
@@ -116,7 +118,7 @@ void launcher_kernel_59c099b0aa2e688d(const double ** m0, size_t m0_extraOffset,
 // === kernel ===
 __global__ void 
 __launch_bounds__(128, 1)
- kernel_kernel_59c099b0aa2e688d(const double *const * __restrict__ m0, size_t m0_extraOffset, const double *const * __restrict__ m1, size_t m1_extraOffset, double *const * __restrict__ m2, size_t m2_extraOffset, const double * m3, const double *const * __restrict__ m4, size_t m4_extraOffset, const double * m5, const double *const * __restrict__ m6, size_t m6_extraOffset, const double * m7, size_t numElements0, const unsigned * __restrict__ flags0) {
+ kernel_kernel_fc441c29142b6869(const double *const * __restrict__ m0, size_t m0_extraOffset, const double *const * __restrict__ m1, size_t m1_extraOffset, double *const * __restrict__ m2, size_t m2_extraOffset, const double * m3, const double *const * __restrict__ m4, size_t m4_extraOffset, const double * m5, const double *const * __restrict__ m6, size_t m6_extraOffset, const double * m7, size_t numElements0, const unsigned * __restrict__ flags0) {
   extern __shared__ char totalShrMemPtr[];
    {
     using namespace tensorforge::literals;
