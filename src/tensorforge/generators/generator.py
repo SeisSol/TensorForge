@@ -5453,17 +5453,17 @@ class Generator:
       '2xtf32': ('A\'s TF32 halves by B whole in TF32',
                  'B rounded to TF32\'s ten bits of mantissa, about 2^-11 '
                  'relative a product, past 3xTF32\'s error'),
-      'bf16x6': ('6xBF16 into one accumulator',
+      '6xbf16': ('6xBF16 into one accumulator',
                  'they accumulate with RZ, 4.4x to 7.2x FFMA\'s normwise '
                  'error on SeisSol\'s volume from o6 to o14 by the tz2 '
                  'model, 0.76x to 0.93x 3xTF32\'s'),
-      'bf16x6/2': ('6xBF16 into two accumulators',
+      '6xbf16/2': ('6xBF16 into two accumulators',
                    'they accumulate with RZ: by the tz2 model on SeisSol\'s '
                    'volume at o6 and o8 0.49x and 0.37x FFMA\'s normwise '
                    'error with D big drained every block of K, 0.74x and '
                    '0.53x every two, 0.92x and 0.76x every three, 0.92x and '
                    '1.32x never (matrix_split_restart)'),
-      'bf16x6/block': ('6xBF16 of one accumulator a block',
+      '6xbf16/block': ('6xBF16 of one accumulator a block',
                        'they accumulate with RZ: by the tz2 model on '
                        'SeisSol\'s volume at o6, o8, o10 and o12 0.51x, '
                        '0.41x, 0.34x and 0.27x FFMA\'s normwise error, D '
@@ -5502,9 +5502,9 @@ class Generator:
       if asked == 'better' and self._context.fp_type == Datatype.F32 \
           and not terms.body_better(bodies, vendor):
         return ['FFMA\'s class here, not better: no product of this kernel '
-                'is of the better class, the high-order tile\'s in bf16x6/2 '
+                'is of the better class, the high-order tile\'s in 6xbf16/2 '
                 'drained every block or two of K, which tcgen05 builds at o4 '
-                'to o8 and wgmma at every order, or in bf16x6/block, '
+                'to o8 and wgmma at every order, or in 6xbf16/block, '
                 'tcgen05\'s from o8 on (multi_element=auto, '
                 'matrix_tile=high)']
       return []

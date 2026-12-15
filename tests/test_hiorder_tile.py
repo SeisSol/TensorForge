@@ -2321,16 +2321,16 @@ def test_the_input_issue_on_the_oracle(arch, order, options):
 # -- 6xBF16 (`Options.matrix_split`) -------------------------------------------- #
 
 #: The tile in 6xBF16 asked for.
-BF16 = {'matrix_split': 'bf16x6'}
+BF16 = {'matrix_split': '6xbf16'}
 
 
 def test_the_split_option_parses_for_6xbf16():
-    """`matrix_split`: `3xtf32` by default -- the tile as before -- `bf16x6`,
+    """`matrix_split`: `3xtf32` by default -- the tile as before -- `6xbf16`,
     and `auto`, 3xTF32 until measured rows choose (`tile_split`)."""
     from tensorforge.common.options import parse_matrix_split, registry
     assert registry()['matrix_split'].default == '3xtf32'
-    assert [parse_matrix_split(t) for t in ('3xTF32', ' bf16x6', 'AUTO')] == [
-        '3xtf32', 'bf16x6', 'auto']
+    assert [parse_matrix_split(t) for t in ('3xTF32', ' 6xbf16', 'AUTO')] == [
+        '3xtf32', '6xbf16', 'auto']
     with pytest.raises(ValueError):
         parse_matrix_split('bf16x3')
     assert _group(6).section.tile.split == '3xtf32'
@@ -2339,30 +2339,50 @@ def test_the_split_option_parses_for_6xbf16():
             '3xtf32'
 
 
+@pytest.mark.parametrize('old,new', [
+    ('bf16x6', '6xbf16'), ('bf16x6/2', '6xbf16/2'),
+    ('bf16x6/block', '6xbf16/block'), (' BF16x6/Block', '6xbf16/block')])
+def test_the_old_split_spellings_are_refused_naming_the_new(old, new):
+    """The 6xBF16 splits' old spellings (`options.MATRIX_SPLIT_RENAMED`),
+    whatever their case: refused by the parser and as the options were
+    given, the error naming the value that replaced each -- no alias; the
+    new spelling taken."""
+    from tensorforge.common.options import (MATRIX_SPLIT, MATRIX_SPLIT_RENAMED,
+                                            parse_matrix_split)
+    assert MATRIX_SPLIT_RENAMED[old.strip().lower()] == new
+    assert not set(MATRIX_SPLIT_RENAMED) & set(MATRIX_SPLIT)
+    assert set(MATRIX_SPLIT_RENAMED.values()) <= set(MATRIX_SPLIT)
+    with pytest.raises(ValueError, match=f'is spelled {new} now'):
+        parse_matrix_split(old)
+    with pytest.raises(ValueError, match=f'is spelled {new} now'):
+        eg.split_asked(me._context('sm_100a', 's', matrix_split=old))
+    assert parse_matrix_split(new) == new
+
+
 def test_a_block_of_6xbf16_is_32_bytes_of_k_a_row():
     """Either split's block of K is 32 bytes a row -- eight TF32 halves,
     sixteen BF16 terms (`SPLIT_ROWS`, `SPLIT_BYTES`) -- `PART_UNITS`
     four-byte words, of shared memory a row of N and of tensor memory's
     columns a row of A; the instruction's K the block's, m64nNk16 and
     m128nNk16 over BF16; mma_sync's whatever the split."""
-    assert eg.SPLITS == ('3xtf32', 'bf16x6', 'bf16x6/2', 'bf16x6/block')
+    assert eg.SPLITS == ('3xtf32', '6xbf16', '6xbf16/2', '6xbf16/block')
     for split in eg.SPLITS:
         assert eg.SPLIT_ROWS[split] * eg.SPLIT_BYTES[split] == 32
     assert 4 * eg.PART_UNITS == 32
-    assert eg.SPLIT_PARTS == {'3xtf32': 2, 'bf16x6': 3, 'bf16x6/2': 3,
-                              'bf16x6/block': 3}
+    assert eg.SPLIT_PARTS == {'3xtf32': 2, '6xbf16': 3, '6xbf16/2': 3,
+                              '6xbf16/block': 3}
     assert eg.SPLIT_ROWS['3xtf32'] == eg.STAR_ROWS
-    assert eg.matrix_shape('wgmma', 90, 'bf16x6') == (64, 8, 16)
-    assert eg.matrix_shape('tcgen05', 100, 'bf16x6') == (128, 16, 16)
+    assert eg.matrix_shape('wgmma', 90, '6xbf16') == (64, 8, 16)
+    assert eg.matrix_shape('tcgen05', 100, '6xbf16') == (128, 16, 16)
     assert eg.matrix_shape('wgmma', 90) == (64, 8, 8)
     assert eg.matrix_shape('tcgen05', 100) == (128, 16, 8)
-    assert eg.matrix_shape('mma_sync', 90, 'bf16x6') == (16, 8, 8)
+    assert eg.matrix_shape('mma_sync', 90, '6xbf16') == (16, 8, 8)
 
 
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 @pytest.mark.parametrize('order', [4, 6, 8])
 def test_the_tile_in_6xbf16(arch, order):
-    """`matrix_split=bf16x6`: the tile's split (`TileRows.split`); its
+    """`matrix_split=6xbf16`: the tile's split (`TileRows.split`); its
     asynchronous step's B in three parts of BF16 terms (`Stage.form`) --
     two bytes a term, the stage's depth whole blocks of 16 rows of K, its
     core matrices along N 16 bytes a row of K apart, the six products of
@@ -2373,18 +2393,18 @@ def test_the_tile_in_6xbf16(arch, order):
     group = _group(order, arch, **BF16)
     section = group.section
     tile = section.tile
-    assert tile is not None and tile.split == 'bf16x6'
-    assert eg.split_of(section) == 'bf16x6' and eg.block_rows(section) == 16
+    assert tile is not None and tile.split == '6xbf16'
+    assert eg.split_of(section) == '6xbf16' and eg.block_rows(section) == 16
     (step,) = [s for s in section.steps if s.lowering in eg.ASYNC_LOWERINGS]
     assert step.lowering == ('tcgen05' if arch == 'sm_100a' else 'wgmma')
     for stage in eg._step_stages(section, step):
         assert (stage.form, stage.parts, stage.size, stage.k) == (
-            'bf16x6', 3, 2, 16)
+            '6xbf16', 3, 2, 16)
         assert stage.split and stage.prepared and stage.streamed
         assert stage.depth % 16 == 0 and stage.stride == stage.depth * 16
         assert eg.async_plan(stage) is eg.BF16X6_PLAN
     plan = eg.BF16X6_PLAN
-    assert plan.name == 'bf16x6' and plan.products[0] == (0, 0)
+    assert plan.name == '6xbf16' and plan.products[0] == (0, 0)
     assert set(plan.products) == {(0, 0), (0, 1), (1, 0), (0, 2), (1, 1),
                                   (2, 0)}
     chunks = eg.tile_chunks(section, step)
@@ -2405,7 +2425,7 @@ def test_i_s_chunks_in_6xbf16_are_whole_blocks(arch):
     16 rows of K: 8 as 16, 24 as 32, 32 as asked (`tile_plan`)."""
     for asked, taken in ((8, 16), (24, 32), (32, 32)):
         tile = _group(8, arch, matrix_input_chunks=asked, **BF16).section.tile
-        assert (tile.split, tile.chunk) == ('bf16x6', taken)
+        assert (tile.split, tile.chunk) == ('6xbf16', taken)
 
 
 def test_tensor_memory_s_slots_in_6xbf16():
@@ -2439,7 +2459,7 @@ def test_the_tile_in_6xbf16_on_tcgen05_at_high_orders(order, slots):
     at as many slots as fit, down to one (`operator_slots_tried`)."""
     group = _group(order, 'sm_100a', **BF16)
     tile = group.section.tile
-    assert tile is not None and tile.split == 'bf16x6'
+    assert tile is not None and tile.split == '6xbf16'
     assert (tile.dslots, tile.aslots) == slots
     assert group.section.ring_slots >= 1
 
@@ -2540,7 +2560,7 @@ def test_the_kernel_says_how_the_tile_splits_in_6xbf16():
     src = _kernel(6, 'sm_100a', **BF16).get_kernel()
     lines = [line.strip() for line in src.splitlines()]
     products = ' '.join(f'({i},{j})' for i, j in eg.BF16X6_PLAN.products)
-    assert (f'// matrix engine: matrix_split=bf16x6: the tile\'s products in '
+    assert (f'// matrix engine: matrix_split=6xbf16: the tile\'s products in '
             f'6xBF16, A and B in three BF16 terms each, {products} into D, '
             f'a block of 16 rows of K -- the accuracy class relaxed') in lines
     (note,) = [line for line in lines if line.startswith('// star step:')]
@@ -2556,7 +2576,7 @@ def test_the_kernel_says_how_the_tile_splits_in_6xbf16():
                          '(`matrix_star_sums` `auto`)')
     plain = tma._kernel('sm_90a', 'volume', 6, 's', matrix_engine='auto',
                         **BF16).get_kernel()
-    assert ('// matrix engine: matrix_split=bf16x6 asked: only the '
+    assert ('// matrix engine: matrix_split=6xbf16 asked: only the '
             'high-order tile splits so; wgmma here in 3xTF32') in [
         line.strip() for line in plain.splitlines()]
 
@@ -2565,7 +2585,7 @@ def test_where_the_tile_declines_6xbf16_is_its_word():
     """A section of no F32 has no asynchronous engine: the reason names the
     split the tile would have taken."""
     group = _group(6, 'sm_90a', precision='d')
-    for split, word in (('3xtf32', '3xTF32'), ('bf16x6', '6xBF16')):
+    for split, word in (('3xtf32', '3xTF32'), ('6xbf16', '6xBF16')):
         context = me._context('sm_90a', 'd', multi_element='force',
                               **{**HIGH, 'matrix_split': split})
         assert eg.tile_refusal(group.section, context) == (
@@ -2581,7 +2601,7 @@ def test_the_tile_in_6xbf16_on_the_oracle(arch):
     the blocks written out give -- and neither what 3xTF32 gives, the
     products another split's."""
     gen, loop = _on_the_oracle(arch, 4, 17, matrix_groups='loop', **BF16)
-    assert gen.built._element_group.section.tile.split == 'bf16x6'
+    assert gen.built._element_group.section.tile.split == '6xbf16'
     _, unrolled = _on_the_oracle(arch, 4, 17, matrix_groups='unrolled',
                                  **BF16)
     assert (loop == unrolled).all()
@@ -2602,7 +2622,7 @@ def test_i_in_chunks_in_6xbf16_on_the_oracle(arch, groups):
     gen, got = _on_the_oracle(arch, 6, 31, matrix_groups=groups,
                               matrix_input_chunks=16, **BF16)
     section = gen.built._element_group.section
-    assert (section.tile.split, section.tile.chunk) == ('bf16x6', 16)
+    assert (section.tile.split, section.tile.chunk) == ('6xbf16', 16)
     (step,) = [s for s in section.steps if s.lowering in eg.ASYNC_LOWERINGS]
     assert max(st.depth for st in eg._step_stages(section, step)) == 48
     assert (got == whole).all()
@@ -2617,9 +2637,9 @@ def test_one_slot_of_b_s_ring_in_6xbf16_on_the_oracle(monkeypatch):
     two trips."""
     context = me._context('sm_100a', 's', multi_element='force',
                           **{**HIGH, **BF16})
-    assert eg.operator_slots_tried(context, 'bf16x6', 'tcgen05') == (
+    assert eg.operator_slots_tried(context, '6xbf16', 'tcgen05') == (
         4, 3, 2, 1)
-    assert eg.operator_slots_tried(context, 'bf16x6', 'wgmma') == (4, 3, 2)
+    assert eg.operator_slots_tried(context, '6xbf16', 'wgmma') == (4, 3, 2)
     assert eg.operator_slots_tried(context) == (4, 3, 2)
     tried = eg.operator_slots_tried
     monkeypatch.setattr(
@@ -2628,23 +2648,23 @@ def test_one_slot_of_b_s_ring_in_6xbf16_on_the_oracle(monkeypatch):
             context, split, engine)[-1:])
     gen, _ = _on_the_oracle('sm_100a', 4, 17, **BF16)
     section = gen.built._element_group.section
-    assert (section.tile.split, section.ring_slots) == ('bf16x6', 1)
+    assert (section.tile.split, section.ring_slots) == ('6xbf16', 1)
 
 
-# -- 6xBF16 into two accumulators (`bf16x6/2`) ---------------------------------- #
+# -- 6xBF16 into two accumulators (`6xbf16/2`) ---------------------------------- #
 
 #: The tile in 6xBF16 of two accumulators asked for.
-BF2 = {'matrix_split': 'bf16x6/2'}
+BF2 = {'matrix_split': '6xbf16/2'}
 
 
 def test_the_options_of_6xbf16_of_two_accumulators_parse():
-    """`matrix_split=bf16x6/2`, and `matrix_split_restart`: `auto` by
+    """`matrix_split=6xbf16/2`, and `matrix_split_restart`: `auto` by
     default -- D big drained every block (`SPLIT_RESTART`) -- or 0 (never)
     to 8 blocks of K."""
     from tensorforge.common.options import (parse_matrix_split,
                                             parse_matrix_split_restart,
                                             registry)
-    assert parse_matrix_split('BF16x6/2') == 'bf16x6/2'
+    assert parse_matrix_split('6xBF16/2') == '6xbf16/2'
     assert registry()['matrix_split_restart'].default == 'auto'
     assert [parse_matrix_split_restart(t) for t in ('auto', ' 0', '2', '8')
             ] == ['auto', 0, 2, 8]
@@ -2653,14 +2673,14 @@ def test_the_options_of_6xbf16_of_two_accumulators_parse():
             parse_matrix_split_restart(text)
     assert eg.SPLIT_RESTART == 1
     context = me._context('sm_90a', 's', matrix_split_restart=3)
-    assert eg.tile_restart(context, 'bf16x6/2') == 3
-    assert eg.tile_restart(context, 'bf16x6') == 0
+    assert eg.tile_restart(context, '6xbf16/2') == 3
+    assert eg.tile_restart(context, '6xbf16') == 0
 
 
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 @pytest.mark.parametrize('order', [4, 6, 8])
 def test_the_tile_in_6xbf16_of_two_accumulators(arch, order):
-    """`bf16x6/2`: the tile's split and its restart (`TileRows.restart`,
+    """`6xbf16/2`: the tile's split and its restart (`TileRows.restart`,
     `auto` one block); its stages' parts and rows 6xBF16's, their plan the
     family's of two accumulators -- the five products below the leading
     one into partial 1, the leading (0,0) last into partial 0, restarted
@@ -2673,14 +2693,14 @@ def test_the_tile_in_6xbf16_of_two_accumulators(arch, order):
     group = _group(order, arch, **BF2)
     section = group.section
     tile = section.tile
-    assert tile is not None and (tile.split, tile.restart) == ('bf16x6/2', 1)
+    assert tile is not None and (tile.split, tile.restart) == ('6xbf16/2', 1)
     (step,) = [s for s in section.steps if s.lowering in eg.ASYNC_LOWERINGS]
     plan = eg.bf16x6_2_plan(1)
     for stage in eg._step_stages(section, step):
         assert (stage.form, stage.restart, stage.parts, stage.k) == (
-            'bf16x6/2', 1, 3, 16)
+            '6xbf16/2', 1, 3, 16)
         assert eg.async_plan(stage) == plan
-    assert plan.name == 'bf16x6/2' and plan.partials == (1, 1, 1, 1, 1, 0)
+    assert plan.name == '6xbf16/2' and plan.partials == (1, 1, 1, 1, 1, 0)
     assert plan.products[-1] == (0, 0) and plan.restart == (1, 0)
     assert terms.product_accuracy(plan, 'nvidia') == 'better'
     context = me._context(arch, 's', multi_element='force',
@@ -2695,7 +2715,7 @@ def test_the_tile_in_6xbf16_of_two_accumulators(arch, order):
         assert mm._tcgen05_columns(section, step)[0] == (
             (tile.dslots + 1) * n + tile.aslots * 72)
         single = dataclasses.replace(section, tile=dataclasses.replace(
-            tile, split='bf16x6', restart=0))
+            tile, split='6xbf16', restart=0))
         assert eg.shared_bytes(section, 14) - eg.shared_bytes(single, 14) \
             == 16
         if order == 8:
@@ -2724,10 +2744,10 @@ def test_tensor_memory_and_registers_of_6xbf16_of_two_accumulators():
 
 
 def test_wgmma_s_tile_in_6xbf16_past_o8_takes_two_passes():
-    """wgmma's tile in `bf16x6` past `BF16X6_TWO_PASS_ROWS` rows of N two
+    """wgmma's tile in `6xbf16` past `BF16X6_TWO_PASS_ROWS` rows of N two
     passes at least -- o10's 220 rows two, as a GH200 measured them faster
     than one warpgroup's one pass (J-bf2d), o12 two already, o8 one -- the
-    options' passes asked as asked; 3xTF32's and bf16x6/2's as before."""
+    options' passes asked as asked; 3xTF32's and 6xbf16/2's as before."""
     assert [_group(o, 'sm_90a', **BF16).section.tile.passes
             for o in (8, 10, 12)] == [1, 2, 2]
     assert _group(10, 'sm_90a', matrix_passes=1,
@@ -2740,15 +2760,15 @@ def test_wgmma_s_tile_in_6xbf16_past_o8_takes_two_passes():
 
 
 @pytest.mark.parametrize('arch,split,order,sums', [
-    ('sm_90a', 'bf16x6', 6, 'inline'), ('sm_90a', 'bf16x6', 8, 'named'),
-    ('sm_90a', 'bf16x6', 10, 'named'), ('sm_90a', 'bf16x6/2', 6, 'named'),
-    ('sm_90a', 'bf16x6/2', 8, 'named'), ('sm_90a', '3xtf32', 6, 'inline'),
-    ('sm_90a', '3xtf32', 8, 'named'), ('sm_100a', 'bf16x6', 6, 'named')])
+    ('sm_90a', '6xbf16', 6, 'inline'), ('sm_90a', '6xbf16', 8, 'named'),
+    ('sm_90a', '6xbf16', 10, 'named'), ('sm_90a', '6xbf16/2', 6, 'named'),
+    ('sm_90a', '6xbf16/2', 8, 'named'), ('sm_90a', '3xtf32', 6, 'inline'),
+    ('sm_90a', '3xtf32', 8, 'named'), ('sm_100a', '6xbf16', 6, 'named')])
 def test_the_star_sums_auto_writes_by_split(arch, split, order, sums):
     """`matrix_star_sums` `auto` in the tile (`star_sums`): wgmma's
-    bf16x6/2 named at every order, its three register sets spilling the
+    6xbf16/2 named at every order, its three register sets spilling the
     sums inline (`sums_spill_inline`: o6 280 bytes of stack against 40,
-    1.49x named's time, J-bf2d); wgmma's bf16x6 named from o8, more than a
+    1.49x named's time, J-bf2d); wgmma's 6xbf16 named from o8, more than a
     fifth of o6's rows past (`STAR_SUMS_PAST_BF16X6`: o8 named 0.965 of
     inline, o6 1.015); 3xTF32 by a tenth as before; tcgen05's 6xBF16
     named."""
@@ -2778,14 +2798,14 @@ def test_6xbf16_of_two_accumulators_declines_on_tcgen05_past_o8(order):
     section, _ = eg.classify(descrs)
     group, why = eg.fill(section, context, form='tile')
     assert group is None
-    assert 'D big\'s (bf16x6/2)' in why
+    assert 'D big\'s (6xbf16/2)' in why
     assert 'passes over N are not built on tcgen05' in why
     assert eg.plan(descrs, context) is None
 
 
 def test_6xbf16_of_two_accumulators_on_tcgen05_stages_d_for_its_drains():
     """D big drains into the staged D of the bulk epilogue: `auto`'s output
-    bulk reductions under `bf16x6/2`, and a reduction a cell asked for
+    bulk reductions under `6xbf16/2`, and a reduction a cell asked for
     declined with the reason."""
     group = _group(6, 'sm_100a', matrix_output='red', **BF2)
     assert group.section.tile is None
@@ -2796,7 +2816,7 @@ def test_6xbf16_of_two_accumulators_on_tcgen05_stages_d_for_its_drains():
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 @pytest.mark.parametrize('groups', ['loop', 'unrolled'])
 def test_the_kernel_in_6xbf16_of_two_accumulators(arch, groups):
-    """o8's text under `bf16x6/2`: six products a piece, as one
+    """o8's text under `6xbf16/2`: six products a piece, as one
     accumulator's -- the leading one into D big -- and on tcgen05 D big's
     ring of one slot, the mma warp's commits onto its full side, the
     epilogue's waits on it; on wgmma two commits a block."""
@@ -2821,7 +2841,7 @@ def test_the_kernel_in_6xbf16_of_two_accumulators(arch, groups):
 
 
 def test_the_kernel_says_how_6xbf16_of_two_accumulators_meets():
-    """The kernel's word on `bf16x6/2` (`split_notes`): D's five products,
+    """The kernel's word on `6xbf16/2` (`split_notes`): D's five products,
     the leading one last into D big, drained every block -- every two
     asked, or never, then 3xTF32's class -- and the meeting."""
     plan = eg.bf16x6_2_plan(1)
@@ -2835,7 +2855,7 @@ def test_the_kernel_says_how_6xbf16_of_two_accumulators_meets():
                  else {'matrix_split_restart': restart})
         src = _kernel(6, 'sm_100a', **BF2, **asked).get_kernel()
         lines = [line.strip() for line in src.splitlines()]
-        assert (f'// matrix engine: matrix_split=bf16x6/2: the tile\'s '
+        assert (f'// matrix engine: matrix_split=6xbf16/2: the tile\'s '
                 f'products in 6xBF16, A and B in three BF16 terms each, '
                 f'{small} into D, (0,0) last into D big, {every}, D the total '
                 f'and D big plus D, a block of 16 rows of K -- the accuracy '
@@ -2845,7 +2865,7 @@ def test_the_kernel_says_how_6xbf16_of_two_accumulators_meets():
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 @pytest.mark.parametrize('restart', [1, 2, 0])
 def test_6xbf16_of_two_accumulators_on_the_oracle(arch, restart):
-    """o6 under `bf16x6/2` over two trips, its three blocks of K -- D big
+    """o6 under `6xbf16/2` over two trips, its three blocks of K -- D big
     drained after each (restart 1), after the second (2), or never (0) --
     against NumPy and without a race: on tcgen05 the mma warp and the
     epilogue meeting on D big's ring, every drain and zeroing behind the
@@ -2857,14 +2877,14 @@ def test_6xbf16_of_two_accumulators_on_the_oracle(arch, restart):
     gen, loop = _on_the_oracle(arch, 6, 17, matrix_groups='loop',
                                matrix_split_restart=restart, **BF2)
     tile = gen.built._element_group.section.tile
-    assert (tile.split, tile.restart) == ('bf16x6/2', restart)
+    assert (tile.split, tile.restart) == ('6xbf16/2', restart)
     _, unrolled = _on_the_oracle(arch, 6, 17, matrix_groups='unrolled',
                                  matrix_split_restart=restart, **BF2)
     assert (loop == unrolled).all()
 
 
 def test_bf16x6_2_drains_at_o8_on_the_oracle():
-    """o8 under `bf16x6/2` on tcgen05, D big drained after every block of
+    """o8 under `6xbf16/2` on tcgen05, D big drained after every block of
     K: six periods a trip, the four drains behind the first reading the
     staged total in five groups each and the meeting in eight, against
     NumPy and without a race over two trips.  Named apart from the
@@ -2873,7 +2893,7 @@ def test_bf16x6_2_drains_at_o8_on_the_oracle():
     gen, _ = _on_the_oracle('sm_100a', 8, 17, matrix_split_restart=1, **BF2)
     tile = gen.built._element_group.section.tile
     assert (tile.engine, tile.split, tile.restart) == (
-        'tcgen05', 'bf16x6/2', 1)
+        'tcgen05', '6xbf16/2', 1)
 
 
 @pytest.mark.parametrize('order,restart,barriers', [
@@ -2899,7 +2919,7 @@ def test_6xbf16_of_two_accumulators_drains_a_group_at_a_time(order, restart,
 @pytest.mark.parametrize('groups', ['unrolled', 'loop'])
 def test_6xbf16_of_two_accumulators_on_wgmma_drains_and_meets_in_place(
         groups):
-    """o8 under `bf16x6/2` on wgmma, two passes over N, D big drained after
+    """o8 under `6xbf16/2` on wgmma, two passes over N, D big drained after
     every block: each drain adds D big into its total where the registers
     stand (`_WgmmaBig.drain`) and each pass's meeting its own partials into
     D (`_WgmmaBig.meet`) -- `+=` on the registers, a drain's or a meeting's
@@ -2911,7 +2931,7 @@ def test_6xbf16_of_two_accumulators_on_wgmma_drains_and_meets_in_place(
     gen = _kernel(8, 'sm_90a', matrix_groups=groups, **BF2)
     section = gen.built._element_group.section
     tile = section.tile
-    assert (tile.split, tile.passes, tile.restart) == ('bf16x6/2', 2, 1)
+    assert (tile.split, tile.passes, tile.restart) == ('6xbf16/2', 2, 1)
     (step,) = [s for s in section.steps if s.lowering == 'wgmma']
     src = gen.get_kernel()
     # D big's registers and the total's, every consumer warpgroup's.
@@ -3013,7 +3033,7 @@ def test_the_build_reads_back(arch, engine, products, options, tmp_path):
         assert code not in report, report[-2000:]
 
 
-#: ptxas's serializations of `bf16x6/2`'s wgmma at o8 (CUDA 12.4, x-wing0),
+#: ptxas's serializations of `6xbf16/2`'s wgmma at o8 (CUDA 12.4, x-wing0),
 #: accepted for now and asserted as they stand, by the case's options
 #: besides the split.  Written out, C7511: too few registers for the wgmma
 #: pipeline -- D, D big and D big's total, 32 registers each, beside the
@@ -3026,7 +3046,7 @@ def test_the_build_reads_back(arch, engine, products, options, tmp_path):
 #: shared memory, more passes, the loop's drain outside the stage -- is
 #: worth building.  Another toolchain may serialize otherwise: the case
 #: then fails with what it reports, but for what `BF2_BESIDE` allows.  The
-#: star sums of bf16x6/2 on wgmma are named (`sums_spill_inline`): at o8
+#: star sums of 6xbf16/2 on wgmma are named (`sums_spill_inline`): at o8
 #: ptxas builds them as it built them inline, the same stack and spill
 #: (CUDA 12.4, x-wing0: the dry run of J-bf2d).
 BF2_SERIALIZED = {(): {'C7511'}, (('matrix_groups', 'loop'),): {'C7515'}}
@@ -3044,16 +3064,16 @@ BF2_BESIDE = {'C7511': {'C7517'}}
 SERIALIZATIONS = ('C7510', 'C7511', 'C7514', 'C7515', 'C7517', 'C7519')
 
 #: The stack and spill stores in bytes ptxas leaves tcgen05's tile in its
-#: group loop beyond none, by split and order: `bf16x6/block` at o12.
+#: group loop beyond none, by split and order: `6xbf16/block` at o12.
 #: Fifteen warps leave a thread 128 registers -- four of them share one of
 #: the SM's four register files of 16K -- and the block split's kernel at
 #: o12 needs a few more in one of its roles: 16 bytes of stack, 20 of spill
 #: stores and 40 of loads under CUDA 13.3, D in halves and whole alike
 #: (J-bk1, Horizon 135161: 38.3 ns an element, 1.51x the 3xTF32 tile, its
 #: GPU cases right); 128 registers and none at o8 and o10.  Not the star
-#: bands, bf16x6's at o12 the same and spilling nothing; which role, the
+#: bands, 6xbf16's at o12 the same and spilling nothing; which role, the
 #: SASS of J-bk2 says.
-STACK_ALLOWED = {('bf16x6/block', 12): (16, 32)}
+STACK_ALLOWED = {('6xbf16/block', 12): (16, 32)}
 
 
 @pytest.mark.parametrize('arch,engine,options', [
@@ -3061,33 +3081,33 @@ STACK_ALLOWED = {('bf16x6/block', 12): (16, 32)}
     ('sm_100a', 'UTCHMMA', {}),
     ('sm_100a', 'UTCHMMA', {'matrix_groups': 'unrolled'}),
     ('sm_100a', 'UTCHMMA', {'order': 12}),
-    ('sm_90a', 'HGMMA', {'matrix_split': 'bf16x6/2'}),
-    ('sm_90a', 'HGMMA', {'matrix_split': 'bf16x6/2', 'matrix_groups': 'loop'}),
-    ('sm_100a', 'UTCHMMA', {'matrix_split': 'bf16x6/2'}),
-    ('sm_100a', 'UTCHMMA', {'matrix_split': 'bf16x6/2',
+    ('sm_90a', 'HGMMA', {'matrix_split': '6xbf16/2'}),
+    ('sm_90a', 'HGMMA', {'matrix_split': '6xbf16/2', 'matrix_groups': 'loop'}),
+    ('sm_100a', 'UTCHMMA', {'matrix_split': '6xbf16/2'}),
+    ('sm_100a', 'UTCHMMA', {'matrix_split': '6xbf16/2',
                             'matrix_groups': 'unrolled'}),
-    ('sm_100a', 'UTCHMMA', {'matrix_split': 'bf16x6/block'}),
-    ('sm_100a', 'UTCHMMA', {'matrix_split': 'bf16x6/block',
+    ('sm_100a', 'UTCHMMA', {'matrix_split': '6xbf16/block'}),
+    ('sm_100a', 'UTCHMMA', {'matrix_split': '6xbf16/block',
                             'matrix_drain': 'whole'}),
-    ('sm_100a', 'UTCHMMA', {'matrix_split': 'bf16x6/block', 'order': 12}),
+    ('sm_100a', 'UTCHMMA', {'matrix_split': '6xbf16/block', 'order': 12}),
     ('sm_90a', 'HGMMA', {'order': 10})])
 def test_the_tile_in_6xbf16_builds(arch, engine, options, tmp_path):
     """The tile in 6xBF16 built: every product an instruction of the
     engine's over BF16 -- wgmma's HGMMA.64xNx16 into F32, tcgen05's
     UTCHMMA -- as many as the text has, none over TF32, none serialized by
-    ptxas but `bf16x6/2`'s on wgmma, as `BF2_SERIALIZED` says, every code
+    ptxas but `6xbf16/2`'s on wgmma, as `BF2_SERIALIZED` says, every code
     of it and beside them no more than `BF2_BESIDE` allows (o8, and
     tcgen05's o12, its products cut at 256 columns; wgmma's o10 in its two
     passes, `BF16X6_TWO_PASS_ROWS`, none serialized under CUDA 13.3 in
     J-bf2d, Vista 1219569).  Behind the group
     loop's dispatch on the block's width ptxas commits the group with an
     HGMMA of its own into RZ -- HGMMA.64x8x16.F16 from zero descriptors,
-    scale-d off, one a commit behind a dispatch (`bf16x6/2`'s loop body has
+    scale-d off, one a commit behind a dispatch (`6xbf16/2`'s loop body has
     two), in 3xTF32's loop alike (CUDA 12.4, x-wing0) -- which is no
     product: every HGMMA not into F32 is that one.  tcgen05's tile in its
     group loop no stack: its star sums named (`sums_spill_inline`), where
     inline spilled 424 to 432 bytes at o6 and o8 (J-bf2, Horizon
-    133806) -- but `bf16x6/block` at o12, which spills a little
+    133806) -- but `6xbf16/block` at o12, which spills a little
     (`STACK_ALLOWED`)."""
     asked = {**BF16, **options}
     order = asked.pop('order', 8)
@@ -3112,7 +3132,7 @@ def test_the_tile_in_6xbf16_builds(arch, engine, options, tmp_path):
                                              (0, 0))
             assert stacks and max(stacks) <= stack and max(
                 spills, default=0) <= spill, report[-2000:]
-    if engine == 'HGMMA' and asked['matrix_split'] == 'bf16x6/2':
+    if engine == 'HGMMA' and asked['matrix_split'] == '6xbf16/2':
         expected = BF2_SERIALIZED[tuple(sorted(
             (k, v) for k, v in options.items() if k != 'matrix_split'))]
         found = {c for c in SERIALIZATIONS if c in report}
@@ -3289,8 +3309,8 @@ def test_the_wait_forms_build(form, tmp_path):
 #: bands' kernel (`element_group.POOL_P3`); and the tile in 6xBF16
 #: (`Options.matrix_split`) as the options leave it, its blocks written out
 #: and in one loop, I whole and in chunks; and into two accumulators
-#: (`bf16x6/2`) so, and with D big drained every two blocks or never; and
-#: of one accumulator a block (`bf16x6/block`, tcgen05's alone), D in
+#: (`6xbf16/2`) so, and with D big drained every two blocks or never; and
+#: of one accumulator a block (`6xbf16/block`, tcgen05's alone), D in
 #: halves and whole, I whole and in chunks.
 GPU_VARIANTS = {'': {}, 'unrolled': {'matrix_groups': 'unrolled'},
                 'loop': {'matrix_groups': 'loop'},
@@ -3321,14 +3341,14 @@ GPU_VARIANTS = {'': {}, 'unrolled': {'matrix_groups': 'unrolled'},
                 'pool': {'matrix_pool': 'on'},
                 'pool-whole': {'matrix_pool': 'on',
                                'matrix_input_chunks': 'whole'},
-                **{name: {'matrix_split': 'bf16x6', **more}
+                **{name: {'matrix_split': '6xbf16', **more}
                    for name, more in (
                        ('bf', {}),
                        ('bf-unrolled', {'matrix_groups': 'unrolled'}),
                        ('bf-loop', {'matrix_groups': 'loop'}),
                        ('bf-whole', {'matrix_input_chunks': 'whole'}),
                        ('bf-chunks', {'matrix_input_chunks': 32}))},
-                **{name: {'matrix_split': 'bf16x6/2', **more}
+                **{name: {'matrix_split': '6xbf16/2', **more}
                    for name, more in (
                        ('bf2', {}),
                        ('bf2-unrolled', {'matrix_groups': 'unrolled'}),
@@ -3336,7 +3356,7 @@ GPU_VARIANTS = {'': {}, 'unrolled': {'matrix_groups': 'unrolled'},
                        ('bf2-whole', {'matrix_input_chunks': 'whole'}),
                        ('bf2-r2', {'matrix_split_restart': 2}),
                        ('bf2-r0', {'matrix_split_restart': 0}))},
-                **{name: {'matrix_split': 'bf16x6/block', **more}
+                **{name: {'matrix_split': '6xbf16/block', **more}
                    for name, more in (
                        ('bk', {}),
                        ('bk-whole', {'matrix_drain': 'whole'}),
@@ -3380,7 +3400,7 @@ def test_the_tile_computes_on_the_gpu(order, variant, target, cache_root,
     group = eg.plan(me._descrs('volume', order, 's'), context)
     if (options.get('matrix_split', '3xtf32') != '3xtf32'
             and (group is None or group.section.tile is None)):
-        # 6xBF16's chunks of B are 1.5x 3xTF32's, and `bf16x6/2`'s D big
+        # 6xBF16's chunks of B are 1.5x 3xTF32's, and `6xbf16/2`'s D big
         # takes tcgen05's columns past o8: where no group of the tile fits,
         # the reason is the tile's (`fill`) -- past o8 no other layout takes
         # the volume, and there is no plan at all.
@@ -3451,27 +3471,27 @@ def test_many_trips_of_the_tile_on_the_gpu(order, variant, target, cache_root,
         assert np.array_equal(got[name], want[name]), name
 
 
-# -- 6xBF16 of one accumulator a block (`bf16x6/block`) -------------------------- #
+# -- 6xBF16 of one accumulator a block (`6xbf16/block`) -------------------------- #
 
 #: The tile in 6xBF16 of one accumulator a block asked for.
-BLOCK = {'matrix_split': 'bf16x6/block'}
+BLOCK = {'matrix_split': '6xbf16/block'}
 
 
 def test_the_split_of_one_accumulator_a_block_parses_and_plans():
-    """`matrix_split=bf16x6/block`: the plan of one partial, the five
-    products below the leading one first in bf16x6/2's order and (0,0)
+    """`matrix_split=6xbf16/block`: the plan of one partial, the five
+    products below the leading one first in 6xbf16/2's order and (0,0)
     last, restarted every block, issued term by term over the members
     (`terms.bf16x6_block`); its restart the split's -- 1 whatever
     `matrix_split_restart` asks (`tile_restart`)."""
     from tensorforge.common.options import parse_matrix_split
-    assert parse_matrix_split('BF16x6/Block') == 'bf16x6/block'
+    assert parse_matrix_split('6xBF16/Block') == '6xbf16/block'
     plan = eg.BF16X6_BLOCK_PLAN
     assert (plan.name, plan.count, plan.restart, plan.across) == (
-        'bf16x6/block', 1, (1,), 'term')
+        '6xbf16/block', 1, (1,), 'term')
     assert plan.products == eg.bf16x6_2_plan(1).products
     context = me._context('sm_100a', 's', matrix_split_restart=3, **BLOCK)
-    assert eg.tile_restart(context, 'bf16x6/block') == 1
-    assert eg.split_plan('bf16x6/block', 3) is plan
+    assert eg.tile_restart(context, '6xbf16/block') == 1
+    assert eg.split_plan('6xbf16/block', 3) is plan
 
 
 @pytest.mark.parametrize('order,expected', [(8, (1, 4)), (10, (1, 4)),
@@ -3479,7 +3499,7 @@ def test_the_split_of_one_accumulator_a_block_parses_and_plans():
 def test_tensor_memory_of_one_accumulator_a_block(order, expected):
     """One slot of D -- drained every block -- and four slots of A, else
     two: o8 128 + 288 = 416 columns, o10 224 + 288 = 512, o12 368 + 144 =
-    512, where bf16x6/2's D, D big and two slots of A take 592 and 880."""
+    512, where 6xbf16/2's D, D big and two slots of A take 592 and 880."""
     tile_n = {8: 128, 10: 224, 12: 368}[order]
     assert eg.tile_tmem(tile_n, 3, parts=3, block=True) == expected
     assert (eg.tile_tmem(tile_n, 3, parts=3, big=True) is None) == (
@@ -3488,16 +3508,16 @@ def test_tensor_memory_of_one_accumulator_a_block(order, expected):
 
 @pytest.mark.parametrize('order,elements', [(8, 14), (10, 14), (12, 7)])
 def test_the_tile_in_one_accumulator_a_block(order, elements):
-    """`bf16x6/block` on tcgen05: one slot of D, the bulk epilogue's staged
+    """`6xbf16/block` on tcgen05: one slot of D, the bulk epilogue's staged
     D its total, restart 1, D handed to the drains in two halves of N
     (`Options.matrix_drain` `auto`) -- at o12 seven elements, the staged
     total of fourteen past the shared memory beside B's slot.  D whole
     takes the same elements and one mbarrier pair fewer; the option is
-    `bf16x6/block`'s alone."""
+    `6xbf16/block`'s alone."""
     group = _group(order, 'sm_100a', **BLOCK)
     tile = group.section.tile
     assert (tile.engine, tile.split, tile.restart, tile.dslots,
-            tile.output, tile.drain) == ('tcgen05', 'bf16x6/block', 1, 1,
+            tile.output, tile.drain) == ('tcgen05', '6xbf16/block', 1, 1,
                                          'bulk', 'halves')
     assert group.elements == elements
     whole = _group(order, 'sm_100a', matrix_drain='whole', **BLOCK)
@@ -3506,7 +3526,7 @@ def test_the_tile_in_one_accumulator_a_block(order, elements):
     if order == 8:
         two = _group(8, 'sm_100a', matrix_drain='halves', **BF2)
         assert (two.section.tile.split, two.section.tile.drain) == (
-            'bf16x6/2', '')
+            '6xbf16/2', '')
 
 
 @pytest.mark.parametrize('tile_n,drain,parts', [
@@ -3516,7 +3536,7 @@ def test_the_tile_in_one_accumulator_a_block(order, elements):
     (224, 'whole', ((0, 224, 0),)),
     (368, 'whole', ((0, 256, 0), (256, 368, 0)))])
 def test_the_parts_of_d_of_one_accumulator_a_block(tile_n, drain, parts):
-    """D's parts under `bf16x6/block` (`drain_halves`): two halves of N, the
+    """D's parts under `6xbf16/block` (`drain_halves`): two halves of N, the
     first rounded up to 16 columns, a slot of the drains' ring each -- at
     o12 both within an instruction's N; D whole one slot, in pieces of at
     most 256 columns."""
@@ -3540,7 +3560,7 @@ def test_one_accumulator_a_block_declines_what_it_does_not_build(arch, options,
 
 
 def _block_terms(gen):
-    """The products of plan bf16x6/block, `(term, enable_input_d)` each, in
+    """The products of plan 6xbf16/block, `(term, enable_input_d)` each, in
     each statement list's order."""
     from tensorforge.backend.pir import terms
     from tensorforge.backend.pir.core import Op
@@ -3549,7 +3569,7 @@ def _block_terms(gen):
         for stmts in terms._lists(section.body):
             run = [(s.attr('term'), s.args[3]) for s in stmts
                    if s.op == Op.MATRIX_MAC
-                   and getattr(s.attr('plan'), 'name', '') == 'bf16x6/block']
+                   and getattr(s.attr('plan'), 'name', '') == '6xbf16/block']
             if run:
                 out.append(run)
     return out
@@ -3584,7 +3604,7 @@ def test_one_accumulator_a_block_issues_term_by_term(order, drain):
 
 def _tmem_loads(spans, parts, end):
     """The loads of tensor memory the drains and the meeting of
-    `bf16x6/block` issue: each block's span within each part of D, below
+    `6xbf16/block` issue: each block's span within each part of D, below
     `end`, in loads of 32 columns or fewer at a multiple of their count."""
     loads = 0
     for lo, hi in spans:
@@ -3707,7 +3727,7 @@ def test_one_accumulator_a_block_commits_each_part_on_its_slot(order, drain):
                                          (12, 'halves'), (8, 'whole'),
                                          (12, 'whole')])
 def test_one_accumulator_a_block_on_the_oracle(order, drain):
-    """o8 to o12 under `bf16x6/block` on tcgen05 over two trips -- three at
+    """o8 to o12 under `6xbf16/block` on tcgen05 over two trips -- three at
     o12's seven elements -- D drained after every block of K into the
     staged total, a half at a time or whole, the last block met into it:
     against NumPy and without a race (`kernel_eval.Races`: the drains'
@@ -3717,4 +3737,4 @@ def test_one_accumulator_a_block_on_the_oracle(order, drain):
                             **BLOCK)
     tile = gen.built._element_group.section.tile
     assert (tile.engine, tile.split, tile.restart, tile.drain) == (
-        'tcgen05', 'bf16x6/block', 1, drain)
+        'tcgen05', '6xbf16/block', 1, drain)

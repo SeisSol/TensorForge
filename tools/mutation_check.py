@@ -6954,13 +6954,13 @@ GROUPS = {
          sub(TERMS, "    return ACCURACY.get((name, vendor, plan.period), 'relaxed')\n",
              "    return ACCURACY.get((name, vendor, 1), 'relaxed')\n", 1)),
         ('a restart every three blocks counted better than FFMA',
-         sub(TERMS, "    ('bf16x6/2', 'nvidia', 3): 'ffma',\n", "    ('bf16x6/2', 'nvidia', 3): 'better',\n", 1)),
+         sub(TERMS, "    ('6xbf16/2', 'nvidia', 3): 'ffma',\n", "    ('6xbf16/2', 'nvidia', 3): 'better',\n", 1)),
         ("NVIDIA's two accumulators without the restart counted FFMA's",
-         sub(TERMS, "    ('bf16x6/2', 'nvidia'): 'relaxed',\n", "    ('bf16x6/2', 'nvidia'): 'ffma',\n", 1)),
+         sub(TERMS, "    ('6xbf16/2', 'nvidia'): 'relaxed',\n", "    ('6xbf16/2', 'nvidia'): 'ffma',\n", 1)),
         ("Intel's one accumulator counted NVIDIA's 3xTF32's",
-         sub(TERMS, "    ('bf16x6/b', 'intel'): 'ffma',\n", "    ('bf16x6/b', 'intel'): 'relaxed',\n", 1)),
+         sub(TERMS, "    ('6xbf16/b', 'intel'): 'ffma',\n", "    ('6xbf16/b', 'intel'): 'relaxed',\n", 1)),
         ("Intel's two accumulators counted FFMA's",
-         sub(TERMS, "    ('bf16x6/2/b', 'intel'): 'better',\n", "    ('bf16x6/2/b', 'intel'): 'ffma',\n", 1)),
+         sub(TERMS, "    ('6xbf16/2/b', 'intel'): 'better',\n", "    ('6xbf16/2/b', 'intel'): 'ffma',\n", 1)),
         ("NVIDIA's engines without their two guard bits",
          sub(Path('src/tensorforge/reference/accumulation.py'), '        return _truncating(adds, int(model[2:]))\n',
              '        return _truncating(adds, 0)\n', 1)),
@@ -7106,14 +7106,14 @@ GROUPS = {
     'bftile': ('tests/test_hiorder_tile.py tests/test_tcgen05.py '
                'tests/test_accuracy.py -k 6xbf16 -n 8', [
         ("6xBF16's block of K 3xTF32's eight rows",
-         sub(ME_GROUP, "SPLIT_ROWS = {'3xtf32': 8, 'bf16x6': 16, BF16X6_2: 16, BF16X6_BLOCK: 16}\n",
-             "SPLIT_ROWS = {'3xtf32': 8, 'bf16x6': 8, BF16X6_2: 16, BF16X6_BLOCK: 16}\n", 1)),
+         sub(ME_GROUP, "SPLIT_ROWS = {'3xtf32': 8, '6xbf16': 16, BF16X6_2: 16, BF16X6_BLOCK: 16}\n",
+             "SPLIT_ROWS = {'3xtf32': 8, '6xbf16': 8, BF16X6_2: 16, BF16X6_BLOCK: 16}\n", 1)),
         ('a BF16 term four bytes',
          sub(ME_GROUP, '        return SPLIT_BYTES[self.form] if self.split else 4\n',
              '        return 4\n', 1)),
         ('the split 6xBF16 by default',
          sub(OPTIONS, "declare('matrix_split',\n        default='3xtf32',\n",
-             "declare('matrix_split',\n        default='bf16x6',\n", 1)),
+             "declare('matrix_split',\n        default='6xbf16',\n", 1)),
         ("auto taken for a split of its own",
          sub(ME_GROUP, "    if asked == 'auto':\n        return False\n    getter = ",
              '    getter = ', 1)),
@@ -7204,7 +7204,7 @@ GROUPS = {
                        "        return (f'; its sums named: a block of {block_rows(section)} rows '\n"
                        "                f'of K, which inline spills (`matrix_star_sums` `auto`)')\n", "", 1)),
     ]),
-    # The high-order tile in 6xBF16 of two accumulators (`bf16x6/2`, step 8):
+    # The high-order tile in 6xBF16 of two accumulators (`6xbf16/2`, step 8):
     # its restart, plan, tensor memory and registers; tcgen05's D big beside
     # D, its ring between the mma warp and the epilogue, the drains, zeroing
     # and meeting; wgmma's D big and total in registers, drained behind the
@@ -7227,7 +7227,7 @@ GROUPS = {
         ("D big's ring without its mbarriers in shared memory",
          sub(ME_GROUP, '        operators += 2 * (section.tile.dslots + drained) * 8 // size\n',
              '        operators += 2 * section.tile.dslots * 8 // size\n', 1)),
-        ("a reduction a cell asked for taken under bf16x6/2",
+        ("a reduction a cell asked for taken under 6xbf16/2",
          sub(ME_GROUP, "        if output_asked(context) == 'red':\n", '        if False:\n', 1)),
         ("D big over D's first slot",
          sub(ME_SECTION, '    return -(-(step.rows[1] - step.rows[0]) // n_) * n_ * tile.dslots\n',
@@ -7296,11 +7296,11 @@ GROUPS = {
              "            flight = _wgmma_retire(b, flight, 1, accs)\n", 1)),
     ]),
     # The high-order tile in 6xBF16 of one accumulator a block
-    # (`bf16x6/block`, step 11a): its plan and class, issued term by term over
+    # (`6xbf16/block`, step 11a): its plan and class, issued term by term over
     # the members; tcgen05's D in two halves of N, a slot of the drains' ring
     # each, a part's first product writing it from nothing, the drains of
     # each block's span and the meeting the last drain; `better` taking it
-    # where bf16x6/2 does not fit tensor memory.
+    # where 6xbf16/2 does not fit tensor memory.
     'bfblock': ('tests/test_hiorder_tile.py tests/test_split_accuracy.py '
                 'tests/test_accuracy.py -k accumulator_a_block -n 8', [
         ("the products member by member",
@@ -7343,10 +7343,10 @@ GROUPS = {
          sub(TERMS, "                    (0,) * len(products), Epilogue.NONE, Datatype.F32, (1,),\n",
              "                    (0,) * len(products), Epilogue.NONE, Datatype.F32, (2,),\n", 1)),
         ("the class better at a restart of 2",
-         sub(TERMS, "    ('bf16x6/block', 'nvidia', 1): 'better',\n",
-             "    ('bf16x6/block', 'nvidia', 1): 'better',\n"
-             "    ('bf16x6/block', 'nvidia', 2): 'better',\n", 1)),
-        ("better's tile at o10 and o12 bf16x6/2's",
+         sub(TERMS, "    ('6xbf16/block', 'nvidia', 1): 'better',\n",
+             "    ('6xbf16/block', 'nvidia', 1): 'better',\n"
+             "    ('6xbf16/block', 'nvidia', 2): 'better',\n", 1)),
+        ("better's tile at o10 and o12 6xbf16/2's",
          sub(ME_GROUP, '                     or slot_signature(section)[3] >= BETTER_BLOCK_ROWS)):\n'
                        '            return BF16X6_BLOCK\n',
              '                     or slot_signature(section)[3] >= BETTER_BLOCK_ROWS)):\n'
@@ -8311,19 +8311,43 @@ GROUPS = {
         ("B's ring's slots the options' alone",
          sub(ME_GROUP, '    return tuple(range(asked, last, -1)) or (asked,)\n', '    return (asked,)\n', 1)),
     ]),
-    # wgmma's tile in bf16x6 in two passes past BF16X6_TWO_PASS_ROWS rows of
+    # wgmma's tile in 6xbf16 in two passes past BF16X6_TWO_PASS_ROWS rows of
     # N (step 11c): o10 two, o8 one, 3xTF32 as before.
     'twopass': ('tests/test_hiorder_tile.py::test_wgmma_s_tile_in_6xbf16_past_o8_takes_two_passes '
                 'tests/test_hiorder_tile.py::test_tensor_memory_and_registers_of_6xbf16_of_two_accumulators -n 4', [
         ("the passes asked at least ignored",
          sub(ME_GROUP, '-(-n // ASYNC_N),\n               least)\n', '-(-n // ASYNC_N))\n', 1)),
-        ("bf16x6 at o10 in one pass",
+        ("6xbf16 at o10 in one pass",
          sub(ME_GROUP, 'BF16X6_TWO_PASS_ROWS = 128\n', 'BF16X6_TWO_PASS_ROWS = 256\n', 1)),
-        ("bf16x6 at o8 in two passes",
+        ("6xbf16 at o8 in two passes",
          sub(ME_GROUP, 'BF16X6_TWO_PASS_ROWS = 128\n', 'BF16X6_TWO_PASS_ROWS = 112\n', 1)),
         ("3xTF32 at o10 in two passes",
-         sub(ME_GROUP, "                         2 if split == 'bf16x6' and rows > BF16X6_TWO_PASS_ROWS\n",
+         sub(ME_GROUP, "                         2 if split == '6xbf16' and rows > BF16X6_TWO_PASS_ROWS\n",
              "                         2 if rows > BF16X6_TWO_PASS_ROWS\n", 1)),
+    ]),
+    # The 6xBF16 splits' old spellings refused, naming the new one, by the
+    # parser and where the options were given as such (step R:
+    # `options.MATRIX_SPLIT_RENAMED`); a plan's name built the count first,
+    # as `pir.terms.ACCURACY` reads it (step R2: the AMD lane-batched
+    # emulation's, the stacked scheme's).
+    'splitnames': ('tests/test_hiorder_tile.py::test_the_old_split_spellings_are_refused_naming_the_new '
+                   'tests/test_term_plan.py::test_the_lane_batched_emulation_names_its_plan_as_its_class_reads_it '
+                   '-n 4', [
+        ("the lane-batched emulation's plan named its type first",
+         sub(PKG / 'codegen.py', "    plan = term_plans.plan(f'{len(split.products(terms))}x{op.a.dtype.name.lower()}',\n",
+             "    plan = term_plans.plan(f'{op.a.dtype.name.lower()}x{len(split.products(terms))}',\n", 1)),
+        ("the stacked scheme's plan named the old way",
+         sub(PKG / 'stacked.py', "BF16X6 = terms.plan('6xbf16', terms.Form(Datatype.BF16, BF16_TERMS),\n",
+             "BF16X6 = terms.plan('bf16x6', terms.Form(Datatype.BF16, BF16_TERMS),\n", 1)),
+        ("an old split spelling not told apart",
+         sub(OPTIONS, "  if key in MATRIX_SPLIT_RENAMED:\n", "  if False:\n", 1)),
+        ("the refusal naming the old spelling",
+         sub(OPTIONS, "                     f'{MATRIX_SPLIT_RENAMED[key]} now')\n",
+             "                     f'{key} now')\n", 1)),
+        ("the parser leaving the refusal out",
+         sub(OPTIONS, "  refuse_renamed_split(text)\n", "", 1)),
+        ("the tile's split taking an old spelling given as such",
+         sub(ME_GROUP, "    refuse_renamed_split(asked)\n", "", 1)),
     ]),
     'hichunks': ('tests/test_hiorder_tile.py -n 6', [
         ('I whole where it has more rows than a chunk',
@@ -9441,7 +9465,7 @@ GROUPS = {
         ("ffma by default",
          sub(OPTIONS, "declare('accuracy',\n        default='relaxed',\n", "declare('accuracy',\n        default='ffma',\n", 1)),
     ]),
-    # The accuracy option's other values (step 8a): `better`, bf16x6/2's tile
+    # The accuracy option's other values (step 8a): `better`, 6xbf16/2's tile
     # wherever it holds the section and FFMA's forms said elsewhere;
     # `ffma-strict`, no split arithmetic; `ffma`'s tile where `FFMA_SPLITS`
     # names it; the tile's split as the class chooses it where the options
@@ -9482,7 +9506,7 @@ GROUPS = {
                "    SplitChoice((False, 3, 3, 220, True), (Datatype.F32,), ('sm_9x',),\n"),
               ("    SplitChoice((False, 3, 3, 364, True), (Datatype.F32,), ('sm_90',),\n",
                "    SplitChoice((False, 3, 3, 364, True), (Datatype.F32,), ('sm_9x',),\n"))),
-        ("ffma's GB200 o8 row bf16x6/2's",
+        ("ffma's GB200 o8 row 6xbf16/2's",
          sub(ME_GROUP, "    SplitChoice((False, 3, 3, 120, False), (Datatype.F32,), ('sm_100',),\n"
                        "                BF16X6_BLOCK,\n",
              "    SplitChoice((False, 3, 3, 120, False), (Datatype.F32,), ('sm_100',),\n"
@@ -9493,7 +9517,7 @@ GROUPS = {
                "    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_10x',),\n"),
               ("    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_100',),\n",
                "    SplitChoice((False, 3, 3, 364, False), (Datatype.F32,), ('sm_10x',),\n"))),
-        ("ffma's GB200 o10 and o12 rows bf16x6/2's",
+        ("ffma's GB200 o10 and o12 rows 6xbf16/2's",
          subs(ME_GROUP,
               ("    SplitChoice((False, 3, 3, 220, False), (Datatype.F32,), ('sm_100',),\n"
                "                BF16X6_BLOCK,\n",
@@ -9523,7 +9547,7 @@ GROUPS = {
         ("better's tile ahead of the row's form whatever its split",
          sub(ME_GROUP, "            and form_accuracy('tile', section, context) == 'better'):\n",
              "            and True):\n", 1)),
-        ("better's tile at o8 on tcgen05 bf16x6/2's",
+        ("better's tile at o8 on tcgen05 6xbf16/2's",
          sub(ME_GROUP, 'BETTER_BLOCK_ROWS = 120\n', 'BETTER_BLOCK_ROWS = 121\n', 1)),
         ("the class's split not said",
          sub(ME_GROUP, "    want = asked if chosen else accuracy_split(context, section)\n",
@@ -9674,16 +9698,16 @@ GROUPS = {
         ("wgmma's 6xBF16 sums named whatever the rows past",
          sub(ME_GROUP, "            and (tile.engine == 'tcgen05' or tile.split == BF16X6_2))\n",
              "            and tile.engine in ('tcgen05', 'wgmma'))\n", 1)),
-        ("wgmma's bf16x6/2 sums by the rows past",
+        ("wgmma's 6xbf16/2 sums by the rows past",
          sub(ME_GROUP, "            and (tile.engine == 'tcgen05' or tile.split == BF16X6_2))\n",
              "            and tile.engine == 'tcgen05')\n", 1)),
-        ("wgmma's bf16x6 sums by a tenth",
+        ("wgmma's 6xbf16 sums by a tenth",
          sub(ME_GROUP, 'STAR_SUMS_PAST_BF16X6 = 0.2\n', 'STAR_SUMS_PAST_BF16X6 = 0.1\n', 1)),
         ("every split's sums by a fifth",
-         sub(ME_GROUP, "    return (STAR_SUMS_PAST_BF16X6 if split_of(section) == 'bf16x6'\n",
+         sub(ME_GROUP, "    return (STAR_SUMS_PAST_BF16X6 if split_of(section) == '6xbf16'\n",
              "    return (STAR_SUMS_PAST_BF16X6 if True\n", 1)),
-        ("the sums' share in the note a tenth in bf16x6",
-         sub(ME_GROUP, "    part = 'a fifth' if split_of(section) == 'bf16x6' else 'a tenth'\n",
+        ("the sums' share in the note a tenth in 6xbf16",
+         sub(ME_GROUP, "    part = 'a fifth' if split_of(section) == '6xbf16' else 'a tenth'\n",
              "    part = 'a tenth'\n", 1)),
         ("3xTF32's blocks of eight named on tcgen05 whatever the rows past",
          sub(ME_GROUP, "    return (tile is not None and block_rows(section) > STAR_ROWS\n",

@@ -316,7 +316,7 @@ def bf16x6(order: str = 'smallest', major: str = 'a', accumulators: int = 1,
     (`BF16X3`), the six products above F32's rounding (`split.products`),
     in `order`, a tie broken by `major`'s term.
 
-    One accumulator (`bf16x6`): the six into D.  Two (`bf16x6/2`): the
+    One accumulator (`6xbf16`): the six into D.  Two (`6xbf16/2`): the
     leading product, (0,0), into partial 0 and issued last -- so that where
     that partial is drained, the drain runs under the next block's other
     products -- and the other five into partial 1, the two added behind
@@ -336,7 +336,7 @@ def bf16x6(order: str = 'smallest', major: str = 'a', accumulators: int = 1,
     if not isinstance(restart, int) or isinstance(restart, bool) \
             or restart < 0:
         raise ValueError(f'a restart of {restart!r}: blocks of K, 0 for none')
-    name = ('bf16x6' + ('/2' if accumulators == 2 else '')
+    name = ('6xbf16' + ('/2' if accumulators == 2 else '')
             + ('/b' if major == 'b' else ''))
     pairs = plan(name, BF16X3, BF16X3, order=order, major=major).products
     if accumulators == 1:
@@ -352,22 +352,22 @@ def bf16x6(order: str = 'smallest', major: str = 'a', accumulators: int = 1,
 
 
 def bf16x6_block() -> TermPlan:
-    """6xBF16 of one accumulator a block of K (`bf16x6/block`): the six
+    """6xBF16 of one accumulator a block of K (`6xbf16/block`): the six
     products above F32's rounding into one partial that starts from
     nothing every block and is drained into its total -- F32 rounded to
     nearest -- every block (restart 1), issued term by term over a chain's
     members (`TermPlan.across`): the five below the leading one first, in
-    `bf16x6/2`'s order, every member's, then every member's leading (0,0).
+    `6xbf16/2`'s order, every member's, then every member's leading (0,0).
     A block's small products so add up at their own magnitude, and the
     leading ones then truncate their partial once (`reference.accumulation`'s
-    tz2): on SeisSol's volume 1.03 to 1.12 of `bf16x6/2` drained every block
+    tz2): on SeisSol's volume 1.03 to 1.12 of `6xbf16/2` drained every block
     from o6 to o12, its class.  Member by member, a member's small products
     would add into a partial holding the member before's leading one, at its
     scale: 1.1 to 2x the FFMA bar, which is why the order is the plan's."""
-    pairs = plan('bf16x6/block', BF16X3, BF16X3, order='largest').products
+    pairs = plan('6xbf16/block', BF16X3, BF16X3, order='largest').products
     lead = (0, 0)
     products = tuple(t for t in pairs if t != lead) + (lead,)
-    return TermPlan('bf16x6/block', BF16X3, BF16X3, products,
+    return TermPlan('6xbf16/block', BF16X3, BF16X3, products,
                     (0,) * len(products), Epilogue.NONE, Datatype.F32, (1,),
                     'term')
 
@@ -506,9 +506,9 @@ ACCURACY_CLASSES = ('better', 'ffma', 'relaxed')
 #: TF32 (`Options.matrix_tf32_operands`) about 2^-11 a product, worse.
 #: Intel's DPAS adds in two interleaved chains, each step rounded to nearest:
 #: 3xTF32 0.87x to 1.44x FFMA's error, 3.45e-7 and 5.13e-7 measured at o6
-#: and o8.  AMD's stacked BF16X6, 1e-7 measured on SeisSol's kernels.
+#: and o8.  AMD's stacked 6xBF16, 1e-7 measured on SeisSol's kernels.
 #:
-#: The 6xBF16 family (`bf16x6`) -- a plan with a restarted partial by the
+#: The 6xBF16 family (`bf16x6()`) -- a plan with a restarted partial by the
 #: blocks of K it lives too (`TermPlan.period`, the key's third member) --
 #: by the models of those engines (`reference.accumulation`'s tz2 and pvc)
 #: on SeisSol's volume, o6 to o16, against FFMA's error at the order: on
@@ -527,18 +527,18 @@ ACCURACY: Dict[tuple, str] = {
     ('3xtf32', 'nvidia'): 'relaxed',
     ('2xtf32', 'nvidia'): 'relaxed',
     ('3xtf32/b', 'intel'): 'ffma',
-    ('bf16x6', 'amd'): 'ffma',
-    ('bf16x6', 'nvidia'): 'relaxed',
-    ('bf16x6/2', 'nvidia'): 'relaxed',
-    ('bf16x6/2', 'nvidia', 1): 'better',
-    ('bf16x6/2', 'nvidia', 2): 'better',
-    ('bf16x6/2', 'nvidia', 3): 'ffma',
-    ('bf16x6/block', 'nvidia'): 'relaxed',
-    ('bf16x6/block', 'nvidia', 1): 'better',
-    ('bf16x6/b', 'intel'): 'ffma',
-    ('bf16x6/2/b', 'intel'): 'better',
-    ('bf16x6/2/b', 'intel', 1): 'better',
-    ('bf16x6/2/b', 'intel', 2): 'better',
+    ('6xbf16', 'amd'): 'ffma',
+    ('6xbf16', 'nvidia'): 'relaxed',
+    ('6xbf16/2', 'nvidia'): 'relaxed',
+    ('6xbf16/2', 'nvidia', 1): 'better',
+    ('6xbf16/2', 'nvidia', 2): 'better',
+    ('6xbf16/2', 'nvidia', 3): 'ffma',
+    ('6xbf16/block', 'nvidia'): 'relaxed',
+    ('6xbf16/block', 'nvidia', 1): 'better',
+    ('6xbf16/b', 'intel'): 'ffma',
+    ('6xbf16/2/b', 'intel'): 'better',
+    ('6xbf16/2/b', 'intel', 1): 'better',
+    ('6xbf16/2/b', 'intel', 2): 'better',
 }
 
 

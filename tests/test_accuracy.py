@@ -12,8 +12,8 @@ its bodies (`body_accuracy`), a form's before it is lowered
 tile rows and builds nothing of 3xTF32's class on NVIDIA -- but the tile in
 a 6xBF16 split where it was measured the fastest of the class
 (`FFMA_SPLITS`); the tile's split as the class chooses it where the options
-do not (`accuracy_split`); `better`, the tile in bf16x6/2 wherever it holds
-the section -- on tcgen05 in bf16x6/block from o8 on -- elsewhere FFMA's
+do not (`accuracy_split`); `better`, the tile in 6xbf16/2 wherever it holds
+the section -- on tcgen05 in 6xbf16/block from o8 on -- elsewhere FFMA's
 forms and the kernel's comment saying so;
 `ffma-strict`, no split arithmetic; the tuner's matrix path at F32 kept to
 the class (`tuning._relaxed_refused`); what the options ask for themselves
@@ -62,7 +62,7 @@ def test_the_option_is_relaxed_by_default():
 def test_each_plan_has_its_engines_class():
     """3xTF32 and A's halves by B whole on NVIDIA's engines, which
     accumulate with RZ, 3xTF32's class; Intel's 3xTF32 in two chains
-    rounded to nearest and AMD's stacked BF16X6 FFMA's; a product in full
+    rounded to nearest and AMD's stacked 6xBF16 FFMA's; a product in full
     FFMA's; a plan on a vendor nobody measured it on, 3xTF32's; one an
     accumulator a product as its whole."""
     assert terms.product_accuracy(nvidia.TF32_PLAN, 'nvidia') == 'relaxed'
@@ -223,13 +223,13 @@ def test_the_tile_in_6xbf16_is_built_as_asked_and_said(arch):
     (`pir.terms.ACCURACY`) -- built as asked under `ffma` too, the kernel's
     comment naming the split and what asked for it; under `relaxed`
     nothing said."""
-    asked = {'matrix_tile': 'high', 'matrix_split': 'bf16x6'}
+    asked = {'matrix_tile': 'high', 'matrix_split': '6xbf16'}
     assert terms.product_accuracy(eg.BF16X6_PLAN, 'nvidia') == 'relaxed'
     level, notes = _notes(fc._kernel('gpu_volume', 8), arch, 'cuda',
                           Datatype.F32, **asked, **FFMA)
     assert level == 'relaxed'
     assert notes == ['// accuracy: 6xBF16 into one accumulator on NVIDIA\'s '
-                     'matrix engines (matrix_split=bf16x6, matrix_tile=high), '
+                     'matrix engines (matrix_split=6xbf16, matrix_tile=high), '
                      'relaxed, below accuracy=ffma: they accumulate with RZ, '
                      '4.4x to 7.2x FFMA\'s normwise error on SeisSol\'s volume '
                      'from o6 to o14 by the tz2 model, 0.76x to 0.93x '
@@ -244,7 +244,7 @@ def test_the_tile_in_6xbf16_is_built_as_asked_and_said(arch):
     ('pvc', 'oneapi', Datatype.F32, {'sycl_dpas': True}),
     ('gfx942', 'hip', Datatype.F32, {'amd_matrix_k4': True,
                                      'amd_matrix_k4_emulate': True})],
-    ids=['dmma', 'dpas', 'bf16x6'])
+    ids=['dmma', 'dpas', '6xbf16'])
 def test_a_matrix_path_of_ffmas_class_is_not_said(arch, backend, dtype, opts):
     """DMMA at F64, Intel's DPAS and AMD's stacked scheme under `ffma`: of
     FFMA's class, no line on accuracy."""
@@ -277,26 +277,26 @@ def _volume(order, kernel='gpu_volume'):
 
 @pytest.mark.parametrize('accuracy,arch,order,split', [
     ('relaxed', 'sm_100a', 8, '3xtf32'), ('relaxed', 'sm_90a', 8, '3xtf32'),
-    ('ffma', 'sm_100a', 8, 'bf16x6/block'), ('ffma', 'sm_100a', 6, '3xtf32'),
-    ('ffma', 'sm_90a', 8, '3xtf32'), ('ffma', 'sm_90a', 10, 'bf16x6/2'),
-    ('ffma', 'sm_90a', 12, 'bf16x6/2'),
-    ('ffma', 'sm_100a', 10, 'bf16x6/block'),
-    ('ffma', 'sm_100a', 12, 'bf16x6/block'),
-    ('better', 'sm_100a', 6, 'bf16x6/2'),
-    ('better', 'sm_100a', 8, 'bf16x6/block'),
-    ('better', 'sm_90a', 8, 'bf16x6/2'),
-    ('better', 'sm_100a', 10, 'bf16x6/block'),
-    ('better', 'sm_100a', 12, 'bf16x6/block'),
-    ('better', 'sm_90a', 10, 'bf16x6/2'),
+    ('ffma', 'sm_100a', 8, '6xbf16/block'), ('ffma', 'sm_100a', 6, '3xtf32'),
+    ('ffma', 'sm_90a', 8, '3xtf32'), ('ffma', 'sm_90a', 10, '6xbf16/2'),
+    ('ffma', 'sm_90a', 12, '6xbf16/2'),
+    ('ffma', 'sm_100a', 10, '6xbf16/block'),
+    ('ffma', 'sm_100a', 12, '6xbf16/block'),
+    ('better', 'sm_100a', 6, '6xbf16/2'),
+    ('better', 'sm_100a', 8, '6xbf16/block'),
+    ('better', 'sm_90a', 8, '6xbf16/2'),
+    ('better', 'sm_100a', 10, '6xbf16/block'),
+    ('better', 'sm_100a', 12, '6xbf16/block'),
+    ('better', 'sm_90a', 10, '6xbf16/2'),
     ('ffma-strict', 'sm_100a', 8, '3xtf32')])
 def test_the_class_chooses_the_tiles_split(accuracy, arch, order, split):
     """Where `matrix_split` is not asked for, the class chooses the tile's
-    split (`accuracy_split`): 3xTF32 under `relaxed`; bf16x6/2 under
-    `better` -- bf16x6/block on GB200 from o8 on, the faster at o8 and
-    where bf16x6/2 does not fit tensor memory at o10 and o12 -- and under
+    split (`accuracy_split`): 3xTF32 under `relaxed`; 6xbf16/2 under
+    `better` -- 6xbf16/block on GB200 from o8 on, the faster at o8 and
+    where 6xbf16/2 does not fit tensor memory at o10 and o12 -- and under
     `ffma` where `FFMA_SPLITS` names the section on the target -- the
-    dense volume at o8, o10 and o12 on GB200 in bf16x6/block, at o10 and
-    o12 on GH200 in bf16x6/2 -- 3xTF32 elsewhere, which its `auto`
+    dense volume at o8, o10 and o12 on GB200 in 6xbf16/block, at o10 and
+    o12 on GH200 in 6xbf16/2 -- 3xTF32 elsewhere, which its `auto`
     declines; 3xTF32 under `ffma-strict`, whose `auto` takes no tile.  A
     split asked for wins, the default asked for too; `auto` is the
     class's."""
@@ -304,7 +304,7 @@ def test_the_class_chooses_the_tiles_split(accuracy, arch, order, split):
     context = me._context(arch, 's', accuracy=accuracy)
     assert not eg.split_chosen(context)
     assert eg.tile_split(context, section) == split
-    for asked in ('3xtf32', 'bf16x6'):
+    for asked in ('3xtf32', '6xbf16'):
         context = me._context(arch, 's', accuracy=accuracy,
                               matrix_split=asked)
         assert eg.split_chosen(context)
@@ -327,12 +327,12 @@ def _lines(descrs, arch, **opts):
 
 def test_under_ffma_auto_takes_the_tile_in_6xbf16_where_it_was_the_fastest():
     """`auto` with `accuracy=ffma` where `FFMA_SPLITS` names the section: on
-    GB200 the dense volume at o8, o10 and o12 in bf16x6/block, D drained
+    GB200 the dense volume at o8, o10 and o12 in 6xbf16/block, D drained
     every block in halves, the better class, the fastest of FFMA's class or
     better there (J-bk1: at o10 and o12 0.11 of the per-element kernel's
     time, which `ffma` took before); the comment says why and how it
     splits, and nothing on accuracy.  On GH200 at o8 the row's fallback,
-    the slot form the faster there; at o10 and o12 the tile in bf16x6/2,
+    the slot form the faster there; at o10 and o12 the tile in 6xbf16/2,
     its passes over N the three accumulators' (`tile_passes`), the stars
     dense or sparse."""
     descrs = fc._kernel('gpu_volume', 8)
@@ -340,7 +340,7 @@ def test_under_ffma_auto_takes_the_tile_in_6xbf16_where_it_was_the_fastest():
     context = me._context('sm_100a', 's', **fc.AUTO, **FFMA)
     group, _ = eg.auto_plan(section, context)
     assert (group.section.tile.split, group.section.tile.restart) == (
-        'bf16x6/block', 1)
+        '6xbf16/block', 1)
     row, entry = eg.form_choice(section, context), eg.ffma_split(section,
                                                                  context)
     assert group.form_note == (
@@ -351,7 +351,7 @@ def test_under_ffma_auto_takes_the_tile_in_6xbf16_where_it_was_the_fastest():
     assert level == 'ffma'
     assert not [line for line in lines if line.startswith('// accuracy:')]
     assert [line for line in lines if line.startswith(
-        '// matrix engine: matrix_split=bf16x6/block for accuracy=ffma: the '
+        '// matrix engine: matrix_split=6xbf16/block for accuracy=ffma: the '
         'tile\'s products in 6xBF16')]
     assert fc._form(eg.auto_plan(section, me._context(
         'sm_90a', 's', **fc.AUTO, **FFMA))[0]) == 'slots'
@@ -361,7 +361,7 @@ def test_under_ffma_auto_takes_the_tile_in_6xbf16_where_it_was_the_fastest():
         group, _ = eg.auto_plan(section, context)
         tile = group.section.tile
         assert (tile.engine, tile.split, tile.restart, tile.drain) == (
-            'tcgen05', 'bf16x6/block', 1, 'halves')
+            'tcgen05', '6xbf16/block', 1, 'halves')
         entry = eg.ffma_split(section, context)
         assert entry.archs == ('sm_100',) and 'on GB200' in entry.why
         assert group.form_note.endswith(f'; FFMA_SPLITS: {entry.why})')
@@ -373,7 +373,7 @@ def test_under_ffma_auto_takes_the_tile_in_6xbf16_where_it_was_the_fastest():
             group, _ = eg.auto_plan(section, context)
             tile = group.section.tile
             assert (tile.engine, tile.split, tile.restart, tile.passes) == (
-                'wgmma', 'bf16x6/2', 1, passes)
+                'wgmma', '6xbf16/2', 1, passes)
             entry = eg.ffma_split(section, context)
             assert group.form_note.endswith(f'; FFMA_SPLITS: {entry.why})')
             assert ('stored sparse' in entry.why) == kernel.endswith('sparse')
@@ -383,20 +383,20 @@ def test_under_ffma_auto_takes_the_tile_in_6xbf16_where_it_was_the_fastest():
 #: better class (`Generator._accuracy_notes`).
 NOT_BETTER = ('// accuracy: FFMA\'s class here, not better: no product of '
               'this kernel is of the better class, the high-order tile\'s in '
-              'bf16x6/2 drained every block or two of K, which tcgen05 builds '
-              'at o4 to o8 and wgmma at every order, or in bf16x6/block, '
+              '6xbf16/2 drained every block or two of K, which tcgen05 builds '
+              'at o4 to o8 and wgmma at every order, or in 6xbf16/block, '
               'tcgen05\'s from o8 on (multi_element=auto, '
               'matrix_tile=high)')
 
 
 @pytest.mark.parametrize('arch,order,split', [
-    ('sm_100a', 6, 'bf16x6/2'), ('sm_100a', 8, 'bf16x6/block'),
-    ('sm_90a', 6, 'bf16x6/2'), ('sm_90a', 8, 'bf16x6/2'),
-    ('sm_90a', 12, 'bf16x6/2')])
+    ('sm_100a', 6, '6xbf16/2'), ('sm_100a', 8, '6xbf16/block'),
+    ('sm_90a', 6, '6xbf16/2'), ('sm_90a', 8, '6xbf16/2'),
+    ('sm_90a', 12, '6xbf16/2')])
 def test_under_better_auto_takes_the_tile_in_bf16x6_2(arch, order, split):
-    """`auto` with `accuracy=better`: the tile in bf16x6/2 drained every
+    """`auto` with `accuracy=better`: the tile in 6xbf16/2 drained every
     block wherever it holds the section -- at o6 ahead of the slot form the
-    table names -- but on GB200 from o8 on in bf16x6/block, at o8 the
+    table names -- but on GB200 from o8 on in 6xbf16/block, at o8 the
     faster (`BETTER_BLOCK_ROWS`); the comment says so."""
     section = _volume(order)
     context = me._context(arch, 's', **fc.AUTO, accuracy='better')
@@ -409,7 +409,7 @@ def test_under_better_auto_takes_the_tile_in_bf16x6_2(arch, order, split):
 
 def test_under_better_the_tile_s_o8_says_nothing_on_accuracy():
     """Built under `auto` and `better` on GB200 at o8: the tile in
-    bf16x6/block, of the better class -- no line on accuracy."""
+    6xbf16/block, of the better class -- no line on accuracy."""
     level, lines = _lines(fc._kernel('gpu_volume', 8), 'sm_100a', **fc.AUTO,
                           accuracy='better')
     assert level == 'ffma'
@@ -418,8 +418,8 @@ def test_under_better_the_tile_s_o8_says_nothing_on_accuracy():
 
 @pytest.mark.parametrize('order', [10, 12])
 def test_under_better_the_tile_takes_one_accumulator_a_block_past_o8(order):
-    """`better` where the tile cannot take bf16x6/2 -- tcgen05 at o10 and
-    o12, tensor memory (`bf16x6_2_fits`) -- the tile in bf16x6/block, of the
+    """`better` where the tile cannot take 6xbf16/2 -- tcgen05 at o10 and
+    o12, tensor memory (`bf16x6_2_fits`) -- the tile in 6xbf16/block, of the
     better class, D drained every block in two halves of N: the plan says
     so, and the kernel's comment says nothing on accuracy.  Without it the
     row's fallback took them, the per-element kernel, about ten times the
@@ -431,7 +431,7 @@ def test_under_better_the_tile_takes_one_accumulator_a_block_past_o8(order):
     assert group is not None, why
     tile = group.section.tile
     assert (tile.engine, tile.split, tile.restart, tile.drain) == (
-        'tcgen05', 'bf16x6/block', 1, 'halves')
+        'tcgen05', '6xbf16/block', 1, 'halves')
     assert ('6xBF16 of one accumulator a block, accuracy=better'
             in group.form_note), group.form_note
     level, notes = _notes(fc._kernel('gpu_volume', order), 'sm_100a', 'cuda',
@@ -455,7 +455,7 @@ def test_under_ffma_strict_nothing_splits():
     """`ffma-strict`: `auto` takes no tile, whose products split F32, but
     the row's fallback; the tuner keeps mma.sync off at F32 and DMMA on at
     F64; the tile asked for is built as asked, and the comment says its
-    split is below the value -- bf16x6/2's, of the better class, too."""
+    split is below the value -- 6xbf16/2's, of the better class, too."""
     section = _volume(8)
     context = me._context('sm_100a', 's', **fc.AUTO, accuracy='ffma-strict')
     group, _ = eg.auto_plan(section, context)
@@ -474,12 +474,12 @@ def test_under_ffma_strict_nothing_splits():
         return tuple(knob['tensor_cores'].values(origin))
     assert paths(Datatype.F32) == (False,)
     assert paths(Datatype.F64) == (False, True)
-    asked = {'matrix_tile': 'high', 'matrix_split': 'bf16x6/2'}
+    asked = {'matrix_tile': 'high', 'matrix_split': '6xbf16/2'}
     level, notes = _notes(fc._kernel('gpu_volume', 6), 'sm_100a', 'cuda',
                           Datatype.F32, **asked, accuracy='ffma-strict')
     assert level == 'ffma'
     assert notes == ['// accuracy: 6xBF16 into two accumulators on '
-                     'NVIDIA\'s matrix engines (matrix_split=bf16x6/2, '
+                     'NVIDIA\'s matrix engines (matrix_split=6xbf16/2, '
                      'matrix_tile=high), split arithmetic, below '
                      'accuracy=ffma-strict: its terms\' splits turn an '
                      'infinity into a NaN and are exact from 2^-110 on alone']
@@ -492,7 +492,7 @@ SPLITS_ASKED = {
     'dpas': ('pvc', 'oneapi', {'sycl_dpas': True},
              '3xTF32 in two chains rounded to nearest on Intel\'s matrix '
              'engines (sycl_dpas=1)'),
-    'bf16x6': ('gfx942', 'hip', {'amd_matrix_k4': True,
+    '6xbf16': ('gfx942', 'hip', {'amd_matrix_k4': True,
                                  'amd_matrix_k4_emulate': True,
                                  'mma_d_layout': True, 'lanes_per_mult': 16},
                '6xBF16 into one accumulator on AMD\'s matrix engines '
@@ -529,7 +529,7 @@ def test_a_split_of_ffmas_class_asked_for_under_each_value(path,
                      f'alone']
 
 
-@pytest.mark.parametrize('split', ['3xtf32', 'bf16x6'])
+@pytest.mark.parametrize('split', ['3xtf32', '6xbf16'])
 def test_under_better_a_split_asked_below_it_takes_no_tile(split):
     """`better` with a split asked for that is not of the better class:
     no tile ahead of the slot form the table names at o6, and the tile the

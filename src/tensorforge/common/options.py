@@ -379,12 +379,30 @@ def parse_matrix_tile(text: str) -> str:
 
 #: What `Options.matrix_split` takes: the split of an F32 product on the
 #: high-order tile's asynchronous engine (`element_group.TileRows.split`).
-MATRIX_SPLIT = ('auto', '3xtf32', 'bf16x6', 'bf16x6/2', 'bf16x6/block')
+MATRIX_SPLIT = ('auto', '3xtf32', '6xbf16', '6xbf16/2', '6xbf16/block')
+
+#: The 6xBF16 splits' old spellings, each with the value that replaced it:
+#: the count of products first, as in 3xTF32.  No alias -- the parser and
+#: the tile's split (`element_group.split_asked`) refuse an old spelling,
+#: naming the new one (`refuse_renamed_split`).
+MATRIX_SPLIT_RENAMED = {'bf16x6': '6xbf16', 'bf16x6/2': '6xbf16/2',
+                        'bf16x6/block': '6xbf16/block'}
+
+
+def refuse_renamed_split(value) -> None:
+  """Raise where `value` is an old spelling of a split
+  (`MATRIX_SPLIT_RENAMED`), naming the value that replaced it."""
+  key = str(value).strip().lower()
+  if key in MATRIX_SPLIT_RENAMED:
+    raise ValueError(f'matrix_split={key} is spelled '
+                     f'{MATRIX_SPLIT_RENAMED[key]} now')
 
 
 def parse_matrix_split(text: str) -> str:
-  """`auto`, `3xtf32`, `bf16x6`, `bf16x6/2` or `bf16x6/block`
-  (`Options.matrix_split`)."""
+  """`auto`, `3xtf32`, `6xbf16`, `6xbf16/2` or `6xbf16/block`
+  (`Options.matrix_split`); an old spelling refused, naming its new one
+  (`refuse_renamed_split`)."""
+  refuse_renamed_split(text)
   value = str(text).strip().lower()
   if value not in MATRIX_SPLIT:
     raise ValueError(f'expected one of {MATRIX_SPLIT}, got {text!r}')
@@ -3686,16 +3704,16 @@ declare('accuracy',
             'error from o4 to o14 -- so the high-order tile where the table '
             'names it.  `ffma`: FFMA\'s class or better -- the FMA forms and '
             'the per-element kernel, Intel\'s DPAS (3xTF32 in two chains '
-            'rounded to nearest), AMD\'s stacked BF16X6 -- and on NVIDIA the '
+            'rounded to nearest), AMD\'s stacked 6xBF16 -- and on NVIDIA the'
             'table\'s fallbacks for the tile, but the tile in a 6xBF16 split '
             'where it was measured the fastest of the class '
             '(`element_group.FFMA_SPLITS`: the volume with its stars dense '
-            'at o8, o10 and o12 on GB200 in `bf16x6/block`, dense or sparse '
-            'at o10 and o12 on GH200 in `bf16x6/2`).  '
-            '`better`: the tile in `bf16x6/2` -- below FFMA\'s error drained '
+            'at o8, o10 and o12 on GB200 in `6xbf16/block`, dense or sparse '
+            'at o10 and o12 on GH200 in `6xbf16/2`).  '
+            '`better`: the tile in `6xbf16/2` -- below FFMA\'s error drained '
             'every block or every two -- wherever the tile holds the section '
             'on the target: tcgen05 at o4 and o6, wgmma at every order; on '
-            'tcgen05 from o8 on in `bf16x6/block`, the same class in '
+            'tcgen05 from o8 on in `6xbf16/block`, the same class in '
             '6xBF16\'s columns -- at o8 the faster (4.34 against 4.97 ns an '
             'element, J-bk1, Horizon 135161), at o10 and o12 the one that '
             'fits tensor memory; elsewhere FFMA\'s forms, and the kernel\'s '
@@ -3705,11 +3723,11 @@ declare('accuracy',
             '(Horizon 133806).  '
             '`ffma-strict`: '
             'FFMA\'s class without split arithmetic -- no tile, no '
-            'mma.sync in F32, no DPAS 3xTF32, no stacked BF16X6 -- the '
+            'mma.sync in F32, no DPAS 3xTF32, no stacked 6xBF16 -- the'
             'products in the data\'s own precision: the splits turn an '
             'infinity into a NaN, and cuda.h\'s `splitFloatTF32` and '
             '`splitFloatBF16x3` are exact from 2^-110 on alone.  F64 is the '
-            'same under every value, DMMA multiplying whole.  `bf16x6/2` '
+            'same under every value, DMMA multiplying whole.  `6xbf16/2` '
             'restarted every block or every two counts as better (every '
             'two the faster at o8 on GB200: `matrix_split_restart`), '
             'every three as FFMA\'s, past that and never as relaxed.  Where '
@@ -3770,10 +3788,10 @@ declare('matrix_star_sums',
             'contraction -- to the end of its last block, eight rows '
             '(`element_group.STAR_ROWS`) in 3xTF32 and 16 in 6xBF16 '
             '(`element_group.block_rows`) -- are more than a tenth of it '
-            '(`element_group.STAR_SUMS_PAST`; a fifth in `bf16x6` on wgmma, '
+            '(`element_group.STAR_SUMS_PAST`; a fifth in `6xbf16` on wgmma, '
             '`STAR_SUMS_PAST_BF16X6`: named 0.965 of inline\'s time at o8, '
             'J-bf2d, Vista 1219569), `inline` there; but on tcgen05\'s tile '
-            'in 6xBF16 and wgmma\'s in `bf16x6/2` `named` whatever the rows '
+            'in 6xBF16 and wgmma\'s in `6xbf16/2` `named` whatever the rows '
             'past, a thread\'s block of 16 rows of every product spilling '
             'inline (`element_group.sums_spill_inline`: J-bf2, Horizon '
             '133806, a stack of 432 bytes and 3.2 and 5.9 times 3xTF32\'s '
@@ -3896,14 +3914,14 @@ declare('matrix_split',
             '`3xtf32`, the default: both operands in two TF32 halves, three '
             'products into one accumulator (`nvidia.TF32_PLAN`), a block of '
             'eight rows of K -- tcgen05 `kind::tf32`, wgmma m64nNk8.  '
-            '`bf16x6`: both operands in three BF16 terms, each rounded to '
+            '`6xbf16`: both operands in three BF16 terms, each rounded to '
             'nearest even and the remainder carried, the six products above '
             'F32\'s rounding into one accumulator, largest first '
             '(`element_group.BF16X6_PLAN`), a block of sixteen rows of K -- '
             'tcgen05 `kind::f16`, wgmma m64nNk16 -- the terms held two to a '
             '32-bit word: 3xTF32\'s accuracy class (0.76 to 0.93 of its '
             'error from o6 by the tz2 model), not FFMA\'s (`pir.terms.'
-            'ACCURACY`).  `bf16x6/2`: the same six products into two '
+            'ACCURACY`).  `6xbf16/2`: the same six products into two '
             'accumulators -- the five below the leading one over all of K, '
             'the leading (0,0) issued last into the other, which is drained '
             'into a total of its own (F32 rounded to nearest) every '
@@ -3916,12 +3934,12 @@ declare('matrix_split',
             'epilogue warpgroup into the output\'s staging: o4 to o8 (past '
             'them D and it do not fit beside A, and the tile declines); on '
             'wgmma three sets of accumulators, the passes over N counting '
-            'them.  `bf16x6/block`: the same six products into one '
+            'them.  `6xbf16/block`: the same six products into one '
             'accumulator that starts from nothing every block of K and is '
             'drained into its total every block, each product over every '
             'member of the chain before the next -- the five below the '
             'leading one first -- so that a block\'s small products add up '
-            'at their own magnitude: better as `bf16x6/2` drained every '
+            'at their own magnitude: better as `6xbf16/2` drained every '
             'block (1.03x to 1.12x its error by the tz2 model, o6 to o12), '
             'in 6xBF16\'s one accumulator\'s tensor memory, so that tcgen05 '
             'takes it at o10 and o12 too; its restart is its own, 1 -- '
@@ -3933,13 +3951,15 @@ declare('matrix_split',
             'it.  `auto`: `3xtf32` until measured rows choose.  The '
             'other matrix paths -- the tilings without the tile, mma_sync -- '
             'keep 3xTF32, and the kernel\'s comment says so where this asks '
-            'otherwise.')
+            'otherwise.  The old spellings `bf16x6`, `bf16x6/2` and '
+            '`bf16x6/block` are refused, the error naming the new one '
+            '(`MATRIX_SPLIT_RENAMED`).')
 
 declare('matrix_split_restart',
         default='auto',
         env='TF_MATRIX_SPLIT_RESTART',
         parse=parse_matrix_split_restart,
-        doc='The blocks of K `matrix_split=bf16x6/2`\'s leading accumulator '
+        doc='The blocks of K `matrix_split=6xbf16/2`\'s leading accumulator '
             'lives before it is drained and starts again '
             '(`pir.terms.TermPlan.restart`): `auto` -- 1 -- or 0 (never, '
             'one accumulator over all of K, 3xTF32\'s class on NVIDIA) to 8.  '
@@ -3949,15 +3969,15 @@ declare('matrix_split_restart',
             'the tile drained every block ran at 1.31x the 3xTF32 tile\'s '
             'time and every two blocks at 1.02x (J-bf2c, Horizon 133918), '
             'at 0.38 and 0.61 of the FFMA bar at physical magnitudes '
-            '(J-bf2, Horizon 133806) -- both `better`.  `bf16x6/2` alone: '
-            '`matrix_split=bf16x6/block` drains every block whatever this '
+            '(J-bf2, Horizon 133806) -- both `better`.  `6xbf16/2` alone: '
+            '`matrix_split=6xbf16/block` drains every block whatever this '
             'asks.')
 
 declare('matrix_drain',
         default='auto',
         env='TF_MATRIX_DRAIN',
         parse=parse_matrix_drain,
-        doc='How `matrix_split=bf16x6/block` on tcgen05 hands D to the '
+        doc='How `matrix_split=6xbf16/block` on tcgen05 hands D to the '
             'epilogue warpgroup that drains it every block of K '
             '(`element_group.tile_drain`): `halves`, D\'s columns in two '
             'halves of N, each with an mbarrier pair of its own -- the '
@@ -3990,7 +4010,7 @@ declare('matrix_passes',
             'again a pass and its products of the pass\'s rows -- the order '
             'D outer, where D whole does not fit the registers.  `auto`, the '
             'default: the fewest whose D a consumer thread holds in '
-            '`TILE_ACCUMULATORS` registers (o12: two), and in `bf16x6` two at '
+            '`TILE_ACCUMULATORS` registers (o12: two), and in `6xbf16` two at '
             'least past `BF16X6_TWO_PASS_ROWS` rows (o10: 29.50 ns an '
             'element against one pass\'s 36.21, J-bf2d, Vista 1219569); 1 to '
             '8 forced, for tests and sweeps.  tcgen05 keeps D whole in '

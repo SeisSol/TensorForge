@@ -80,7 +80,7 @@ def test_an_order_it_does_not_know_is_refused(bad):
 # -- the plan ------------------------------------------------------------------ #
 
 def test_a_plan_is_split_products_into_one_accumulator():
-    p = terms.plan('bf16x6', BF16, BF16)
+    p = terms.plan('6xbf16', BF16, BF16)
     assert p.products == split.products(3)
     assert p.partials == (0,) * 6 and p.count == 1
     assert p.epilogue is terms.Epilogue.NONE
@@ -130,7 +130,7 @@ def test_issue_takes_every_product_in_order_into_its_partial():
 
 
 def test_issue_in_place_keeps_the_accumulator():
-    p = terms.plan('bf16x6', BF16, BF16)
+    p = terms.plan('6xbf16', BF16, BF16)
     calls = []
     accs = p.issue(lambda a, b, c, t: calls.append(t), 'abc', 'xyz', ['c'])
     assert accs == ['c'] and calls == list(split.products(3))
@@ -177,7 +177,7 @@ def _mma(steps=1, plan=PLAN, terms_=None, accumulators=1):
 def _mfma(chain=None, plan=None, types=None):
     """An MFMA chain (`MatrixOp.mac`'s matrix op) over BF16 terms: D of one
     the C of the next."""
-    plan = plan or terms.plan('bf16x6', BF16, BF16)
+    plan = plan or terms.plan('6xbf16', BF16, BF16)
     b = IRBuilder(fptype=Datatype.F32)
     acc = ScalarType(Datatype.F32, 4)
     terms4 = ScalarType(Datatype.I16, 4)
@@ -231,7 +231,7 @@ def test_the_engine_multiplying_another_format_is_a_finding():
 
 
 def test_a_chain_of_results_is_followed_through_its_ds():
-    bad = terms.plan('bf16x6', BF16, BF16).products
+    bad = terms.plan('6xbf16', BF16, BF16).products
     found = terms.check_plans(_mfma(chain=bad[1:]))
     assert found and 'its runs are' in found[0]
 
@@ -303,10 +303,10 @@ def test_nvidia_and_intel_issue_their_own_orders():
     """NVIDIA largest first, as its 3xTF32; Intel smallest first with B's
     term breaking a tie, as its 3xTF32, and named so."""
     nv = terms.bf16x6('largest')
-    assert nv.name == 'bf16x6' and nv.count == 1 and not nv.restart
+    assert nv.name == '6xbf16' and nv.count == 1 and not nv.restart
     assert nv.products == ((0, 0), (0, 1), (1, 0), (0, 2), (1, 1), (2, 0))
     intel = terms.bf16x6(major='b')
-    assert intel.name == 'bf16x6/b' and intel.count == 1
+    assert intel.name == '6xbf16/b' and intel.count == 1
     assert intel.products == ((2, 0), (1, 1), (0, 2), (1, 0), (0, 1), (0, 0))
 
 
@@ -314,7 +314,7 @@ def test_two_accumulators_put_the_leading_product_last_into_its_own():
     """The leading product last, into partial 0, the five others into
     partial 1, the two summed behind them; the restart partial 0's."""
     p = terms.bf16x6('largest', accumulators=2, restart=1)
-    assert p.name == 'bf16x6/2'
+    assert p.name == '6xbf16/2'
     assert p.products == ((0, 1), (1, 0), (0, 2), (1, 1), (2, 0), (0, 0))
     assert p.partials == (1, 1, 1, 1, 1, 0)
     assert p.epilogue is terms.Epilogue.SUM
@@ -322,7 +322,7 @@ def test_two_accumulators_put_the_leading_product_last_into_its_own():
     assert (p.restarted(0), p.restarted(1)) == (1, 0)
     assert p.sequence(0) == ((0, 0),)
     b2n = terms.bf16x6(major='b', accumulators=2)
-    assert b2n.name == 'bf16x6/2/b' and b2n.restart == () and b2n.period == 0
+    assert b2n.name == '6xbf16/2/b' and b2n.restart == () and b2n.period == 0
     assert b2n.sequence(1) == ((2, 0), (1, 1), (0, 2), (1, 0), (0, 1))
     assert b2n.sequence(0) == ((0, 0),)
 
@@ -357,7 +357,7 @@ def test_no_partial_restarted_is_no_restart():
 
 def test_each_product_keeps_its_partials_restart():
     p = terms.bf16x6('largest', accumulators=2, restart=2).each()
-    assert p.name == 'bf16x6/2/each' and p.count == 6
+    assert p.name == '6xbf16/2/each' and p.count == 6
     assert p.restart == (0, 0, 0, 0, 0, 2) and p.period == 2
     assert terms.bf16x6('largest', accumulators=2).each().restart == ()
 
@@ -606,20 +606,20 @@ PATHS = {
     'tcgen05, one accumulator a block': (
         lambda: _me('volume', 8), 'sm_100a', 'cuda',
         {'multi_element': 'force', 'matrix_engine': 'auto',
-         'matrix_tile': 'high', 'matrix_split': 'bf16x6/block'},
-        'bf16x6/block'),
+         'matrix_tile': 'high', 'matrix_split': '6xbf16/block'},
+        '6xbf16/block'),
     'wgmma, B whole': (lambda: _me('volume'), 'sm_90a', 'cuda',
                        {'multi_element': 'force', 'matrix_engine': 'auto',
                         'matrix_tf32_operands': True}, None),
     'AMD stacked, emulated': (lambda: _case('stacked_volume_f32.py'),
                               'gfx942', 'hip',
-                              {'amd_matrix_k4_emulate': True}, 'bf16x6'),
+                              {'amd_matrix_k4_emulate': True}, '6xbf16'),
     'AMD stacked, emulated, chained': (
         lambda: _seissol('gpu_volume'), 'gfx942', 'hip',
         {'amd_matrix_k4': True, 'amd_matrix_k4_emulate': True,
-         'mma_d_layout': True, 'lanes_per_mult': 16}, 'bf16x6'),
+         'mma_d_layout': True, 'lanes_per_mult': 16}, '6xbf16'),
     'AMD lane-batched, emulated': (lambda: _case('local_flux.py'), 'gfx942',
-                                   'hip', {}, 'bf16x6'),
+                                   'hip', {}, '6xbf16'),
     'Intel SPMD DPAS': (lambda: _seissol('gpu_volume'), 'pvc', 'oneapi',
                         {'sycl_dpas': True}, '3xtf32/b'),
     # DPAS under the explicit vector only with the transfers in place
@@ -653,6 +653,29 @@ def test_every_emulated_product_a_kernel_issues_is_its_plans(path):
     if name is not None:
         assert name in {s.attr('plan').name for s in planned}
     assert [f for body in bodies for f in terms.check_plans(body)] == []
+
+
+def test_the_lane_batched_emulation_names_its_plan_as_its_class_reads_it():
+    """The AMD lane-batched emulation builds its plan's name from its count
+    of products and its narrow type (`amd.codegen.matmulemu`), and the name
+    is what the plan's class is read by (`pir.terms.ACCURACY`): the count
+    first, as every plan's -- 6xbf16, the stacked scheme's plan itself, of
+    FFMA's class on AMD.  Built the other way round no key matches it, and
+    it would count `relaxed`, below `accuracy=ffma`."""
+    from tensorforge.backend.instructions.compute.primitives.amd import \
+        stacked
+    from tensorforge.backend.pir.core import walk_stmts
+    descrs, case_options = _case('local_flux.py')
+    bodies = _generated(descrs, 'gfx942', 'hip', dict(case_options),
+                        emulation=True)
+    plans = [s.attr('plan') for body in bodies for s in walk_stmts(body)
+             if s.op == Op.MATRIX_MAC and s.attr('plan') is not None]
+    assert plans and {p.name for p in plans} == {'6xbf16'}
+    for p in plans:
+        assert p == stacked.BF16X6
+        assert (p.name, 'amd') in terms.ACCURACY
+        assert terms.product_accuracy(p, 'amd') == 'ffma'
+    assert terms.body_accuracy(bodies, 'amd')[0] == 'ffma'
 
 
 @pytest.mark.parametrize('arch', ['sm_86', 'sm_90a'])

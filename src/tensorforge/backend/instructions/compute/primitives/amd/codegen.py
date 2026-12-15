@@ -794,9 +794,12 @@ def matmulemu(writer: Writer, C, B, A, M, N, K, kx, threads, dtype, sparse,
     its reads.
     """
     op = tile.op
-    # The term plan of `terms` terms a side, smallest first (`pir.terms`).
+    # The term plan of `terms` terms a side, smallest first (`pir.terms`),
+    # named as the plans are, the count of products first -- 6xbf16 for
+    # three BF16 terms, the stacked scheme's plan and a key of
+    # `pir.terms.ACCURACY`, which classes it.
     side = term_plans.Form(op.a.dtype, terms)
-    plan = term_plans.plan(f'{op.a.dtype.name.lower()}x{len(split.products(terms))}',
+    plan = term_plans.plan(f'{len(split.products(terms))}x{op.a.dtype.name.lower()}',
                            side, side)
     width = op.k
     if kx % width:

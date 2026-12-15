@@ -54,15 +54,15 @@ def _plans(engine):
     with its instruction's K -- TF32's eight, BF16's sixteen."""
     if engine in ('tcgen05', 'wgmma'):
         return {'3xtf32': (nvidia.TF32_PLAN, 8),
-                'bf16x6': (eg.BF16X6_PLAN, 16),
-                'bf16x6/2': (eg.bf16x6_2_plan(1), 16)}
+                '6xbf16': (eg.BF16X6_PLAN, 16),
+                '6xbf16/2': (eg.bf16x6_2_plan(1), 16)}
     if engine == 'dpas_spmd':
         return {'3xtf32': (intel_spmd.PLAN, 8),
-                'bf16x6': (terms.bf16x6(major='b'), 16),
-                'bf16x6/2': (terms.bf16x6(major='b', accumulators=2,
+                '6xbf16': (terms.bf16x6(major='b'), 16),
+                '6xbf16/2': (terms.bf16x6(major='b', accumulators=2,
                                           restart=1), 16)}
-    return {'bf16x6': (stacked.BF16X6, 16),
-            'bf16x6/2': (terms.bf16x6(accumulators=2, restart=1), 16)}
+    return {'6xbf16': (stacked.BF16X6, 16),
+            '6xbf16/2': (terms.bf16x6(accumulators=2, restart=1), 16)}
 
 
 @pytest.mark.parametrize('engine', sorted(ENGINES))
@@ -73,7 +73,7 @@ def test_6xbf16_of_two_accumulators_is_below_the_ffma_bar(engine, order):
     `better` (`pir.terms.ACCURACY`) -- and on NVIDIA's below FFMA's at o4,
     one block of K."""
     fixture = pf.volume(order)
-    plan, depth = _plans(engine)['bf16x6/2']
+    plan, depth = _plans(engine)['6xbf16/2']
     ratio = pf.error(fixture, plan, ENGINES[engine], depth) \
         / fixture.ffma_error
     if order >= 6:
@@ -88,8 +88,8 @@ def test_the_fixture_is_the_design_runs():
     fixture = pf.volume(6)
     assert fixture.ffma_error == pytest.approx(2.4223993e-07, rel=1e-6)
     plans = _plans('tcgen05')
-    for split, want in (('3xtf32', 1.1553601e-06), ('bf16x6', 1.0192417e-06),
-                        ('bf16x6/2', 1.1936583e-07)):
+    for split, want in (('3xtf32', 1.1553601e-06), ('6xbf16', 1.0192417e-06),
+                        ('6xbf16/2', 1.1936583e-07)):
         plan, depth = plans[split]
         assert pf.error(fixture, plan, 'tz2', depth) == pytest.approx(
             want, rel=1e-6), split
@@ -175,14 +175,14 @@ def test_each_split_and_two_accumulators_on_the_oracle(engine, order,
         host = pf.error(once, plan, model, depth)
         got = _oracle_error(engine, order, split)
         assert 0.5 <= got / host <= 2.0, (split, got, host)
-        if split == 'bf16x6/2' and order >= 6:
+        if split == '6xbf16/2' and order >= 6:
             assert got < 0.75 * fixture.ffma_error, (got,
                                                      fixture.ffma_error)
 
 
 @pytest.mark.parametrize('order', [6, 8])
 def test_6xbf16_of_one_accumulator_a_block_is_r1_s_class(order):
-    """6xBF16 of one accumulator a block (`bf16x6/block`) on NVIDIA's model:
+    """6xBF16 of one accumulator a block (`6xbf16/block`) on NVIDIA's model:
     below 0.75 of FFMA's error -- `better` -- and within 1.15 of two
     accumulators drained every block, issued term by term over the
     members as the plan says (`TermPlan.across`); member by member the same
@@ -202,7 +202,7 @@ def test_6xbf16_of_one_accumulator_a_block_is_r1_s_class(order):
 
 @pytest.mark.parametrize('order', [8, 10, 12])
 def test_one_accumulator_a_block_on_the_oracle(order, monkeypatch):
-    """tcgen05's tile in `bf16x6/block` on the oracle with NVIDIA's model
+    """tcgen05's tile in `6xbf16/block` on the oracle with NVIDIA's model
     (tz2), D drained every block in two halves of N: its error within 0.5
     to 2 of the host model's over the operands the oracle reads (A rounded
     once) and below 0.75 of the FFMA bar -- at o8 on SeisSol's operators,
@@ -212,6 +212,6 @@ def test_one_accumulator_a_block_on_the_oracle(order, monkeypatch):
     monkeypatch.setitem(kernel_eval.ACCUMULATION, 'tcgen05', 'tz2')
     fixture = pf.volume(order)
     host = pf.error(pf.rounded_once(fixture), eg.BF16X6_BLOCK_PLAN, 'tz2', 16)
-    got = _oracle_error('tcgen05', order, 'bf16x6/block')
+    got = _oracle_error('tcgen05', order, '6xbf16/block')
     assert 0.5 <= got / host <= 2.0, (got, host)
     assert got < 0.75 * fixture.ffma_error, (got, fixture.ffma_error)
