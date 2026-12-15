@@ -10361,6 +10361,21 @@ GROUPS = {
          sub(PASSES, "                and not any(v.id in written for v in s.operands())):\n",
              "                and True):\n", 1)),
     ]),
+    # Two loads one round of the forward of memory takes, of which only one may be (`_Forward._clashes`): a load
+    # taken from the registers of a load the round rebuilt onto lanes nothing read, and a load rebuilt onto such
+    # lanes whose registers a load the round took reads.  One mutant a half, each caught by a test of its own: the
+    # first by the image the walk meets first (and SeisSol's poroelastic predictor at order 3 on the oracle), the
+    # second by the read of column 0 a loop's trip takes from the image the trip before staged.
+    'fetchclash': ('tests/test_forward_clash.py::test_a_load_of_a_column_is_not_taken_from_an_image_the_round_rebuilt'
+                   ' tests/test_forward_clash.py::test_an_image_a_load_is_taken_from_is_not_rebuilt_onto_unread_lanes'
+                   ' tests/test_forward_clash.py::test_the_space_time_predictor_is_what_its_description_says[3]', [
+        ("a load taken from registers a load the round rebuilt onto unread lanes",
+         sub(FORWARD, "            if load is not None and self.loose.get(load, 0) & lanes:\n",
+             "            if False:\n", 1)),
+        ("a load rebuilt onto unread lanes whose registers a load the round took reads",
+         sub(FORWARD, "                    if self.relied.get(store, 0) & rest & m:\n",
+             "                    if False:\n", 1)),
+    ]),
 }
 
 

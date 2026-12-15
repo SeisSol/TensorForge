@@ -634,6 +634,13 @@ class Flow:
     def executions(self, stmt: Stmt) -> List[int]:
         return self.by_stmt.get(id(stmt), [])
 
+    def held(self) -> Dict[int, Tuple[Tuple[int, Tuple, int], ...]]:
+        """Per execution of a load of memory, where what it read went:
+        `(lanes, cell, store)` for each store into registers of its value
+        (`_holding`) -- the registers a later load of the element may be
+        taken from (`_fetches`).  Empty without `fetches`."""
+        return {n: tuple(found) for n, found in self._held.items() if found}
+
     def lanes(self, mask: int) -> Tuple[int, ...]:
         """The lanes of `mask`, the lowest first."""
         out = self._lane_sets.get(mask)

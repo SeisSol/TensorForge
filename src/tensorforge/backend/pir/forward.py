@@ -44,9 +44,11 @@ one value, one register array -- every lane anything reads the load's value
 in (`demand.Demand`).  A lane nothing reads may take what the others take
 instead of what the load gives it: a register that does not hold the number
 there, a value where the load's predicate gives a zero, a lane that read
-nothing for certain.  Then the stores: one that nothing reads and that
-leaves nothing behind -- no element of global memory the body ends with,
-nothing another multiplication reads -- goes.
+nothing for certain -- unless another load the same round takes reads that
+lane after all, from the registers the load's value goes into: of two such
+loads the round takes one (`_Forward._clashes`).  Then the stores: one that
+nothing reads and that leaves nothing behind -- no element of global memory
+the body ends with, nothing another multiplication reads -- goes.
 
 
 An element's mask is taken to hold where the body keeps its contract
@@ -291,13 +293,33 @@ class _Forward:
         #: Which lanes of a load's value anything reads; under the explicit
         #: vector, every one (`_read`).
         self.demand = None if flow.simd else Demand(flow, sub_group)
+        #: Per execution of a load of memory, the stores into registers of
+        #: what it read (`Flow.held`); and per such store, the load's
+        #: execution it stores.  Empty where the flow lists no loads that
+        #: earlier loads stand for (`fetches`).
+        self.held = flow.held()
+        self.feeds: Dict[int, int] = {store: n for n, found in self.held.items()
+                                      for _, _, store in found}
+        #: Per execution of a load this round takes, the lanes it gives
+        #: something other than what memory holds -- lanes nothing read when
+        #: the round began (`_clashes`).
+        self.loose: Dict[int, int] = {}
+        #: Per store into registers, the lanes whose registers a load this
+        #: round takes reads from now on (`_clashes`).
+        self.relied: Dict[int, int] = {}
 
     def run(self) -> Tuple[Stmt, ...]:
         for s in walk_stmts(self.flow.body):
             if self._candidate(s) and (
                     self.registers
                     or s.accesses[0].space is not MemSpace.REGISTER):
-                self._take(s)
+                loose, sources = self._shape(s)
+                if self._clashes(loose, sources):
+                    continue
+                if self._take(s):
+                    self.loose.update(loose)
+                    for store, lanes in sources:
+                        self.relied[store] = self.relied.get(store, 0) | lanes
         dead = _dead_stores(self.flow, set(self.rebuilt), self.kept)
         if not self.rebuilt and not dead:
             return self.flow.body
@@ -327,6 +349,76 @@ class _Forward:
         if s.attr('escapes') or s.accesses[0].space not in _SPACES:
             return False
         return getattr(s.target[0].type, 'length', None) is None
+
+    # -- two loads one round takes, which only one of may -------------------- #
+
+    def _shape(self, s: Stmt) -> Tuple[Dict[int, int], List[Tuple[int, int]]]:
+        """What taking `s` changes that another load of the round may hang
+        on: per execution, the lanes the flow lists nothing for -- which the
+        load, taken, gives whatever its new source holds there, where nothing
+        read them (`_take`) -- and the stores into registers it would read
+        from now on, each with the lanes it reads of them."""
+        flow = self.flow
+        loose: Dict[int, int] = {}
+        sources: List[Tuple[int, int]] = []
+        for n in flow.executions(s):
+            covered = 0
+            for m, o in flow.forward.get(n, ()):
+                covered |= m
+                lanes = m
+                if o[0] == 'lane':
+                    # Another lane's register: that lane's.
+                    lanes, o = 1 << o[1], o[2]
+                if o[0] == 'reg':
+                    sources.append((o[2], lanes))
+            rest = flow.insts[n].mask & ~covered
+            if rest:
+                loose[n] = rest
+        return loose, sources
+
+    def _clashes(self, loose: Dict[int, int],
+                 sources: List[Tuple[int, int]]) -> bool:
+        """Would taking a load read what a load the round took undid, or
+        undo what a load the round took reads?
+
+        A round decides every load against the flow as the round found it,
+        and two of its decisions can hang on each other: a load whose lanes
+        nothing reads may be taken where the lanes read agree (`_take`), and
+        a load of what the lanes loaded before reads the registers that
+        load's value went into (`Flow._fetches`).  SeisSol's poroelastic
+        space-time predictor updates its quantities one after another, each
+        its own column of the predictor.  Quantity 12's update is stored from
+        a register, and quantity 11's stage of the predictor spans columns 11
+        and 12, of which only column 12 is read: the stage is taken as a read
+        of that register in every execution, column 11's included, which
+        nothing read.  Quantity 11's bias is column 11, which nothing stored,
+        and its load is taken from the stage's cells of column 11 -- which
+        the stage, taken, fills with column 12.  Each holds alone; together,
+        every update after the first added onto quantity 12's.
+
+        So the one of the two the walk meets second is refused, lane by lane
+        and execution by execution: the next round finds the first one's
+        load no longer a load of memory, and the second is a load of memory
+        still."""
+        # The stage first, as the predictor's walk meets them: a load that
+        # would read registers a store filled from the value of a load this
+        # round took, in lanes that load gives something else than memory
+        # now.
+        for store, lanes in sources:
+            load = self.feeds.get(store)
+            if load is not None and self.loose.get(load, 0) & lanes:
+                return True
+        # The bias first, which only a loop orders so -- a trip's read of
+        # column 11 taken from the stage the trip before staged, which comes
+        # later in the walk: a load that would be taken onto lanes nothing
+        # read, where a store of its value fills registers a load this round
+        # took reads in those lanes.
+        if self.relied:
+            for n, rest in loose.items():
+                for m, _, store in self.held.get(n, ()):
+                    if self.relied.get(store, 0) & rest & m:
+                        return True
+        return False
 
     def _take(self, s: Stmt) -> bool:
         flow = self.flow
