@@ -10559,8 +10559,8 @@ GROUPS = {
     ]),
     # An element's tensor read, then added into (`classify`'s `updated`): the nodal branch's fused predictor, SeisSol's
     # derivative with the volume's sum of the orders added into `Q`, which the lanes forms build -- the lanes form its
-    # first order's add into `Q` in a pass after the order's columns (`_chained`'s `late`) -- and `auto` declines
-    # until a job measures one (`read_then_added`; the nodal study, N3).
+    # first order's add into `Q` in a pass after the order's columns (`_chained`'s `late`) -- and `auto` takes as the
+    # derivative (`read_then_added`; the nodal study, N3; group readauto).
     'readupdate': ('tests/test_read_update.py -n 4', [
         ("an element's tensor read, then added into, refused",
          sub(ME_GROUP, "            if id(t) in updated:\n", "            if False:\n", 1)),
@@ -10583,8 +10583,6 @@ GROUPS = {
         ("an add into an element's tensor from zero",
          sub(ME_SECTION, "                    old = trip.own(dest, i, trip.col)\n",
              "                    old = b.const(0.0, fp)\n", 1)),
-        ("`auto` taking a section that reads a tensor, then adds into it",
-         sub(ME_GROUP, "    if added is not None:\n", "    if False:\n", 1)),
         ("a tensor written with no read before it counted as read, then added into",
          sub(ME_GROUP, "        if not dest.is_tmp and id(dest) in read and id(dest) not in written:\n",
              "        if not dest.is_tmp and id(dest) not in read and id(dest) not in written:\n", 1)),
@@ -10597,6 +10595,29 @@ GROUPS = {
         ("the lanes form's late add in its phase's column passes too",
          sub(ME_SECTION, "        fused = tuple(s for s in phase.scales if all(s is not x for x in late))\n",
              "        fused = tuple(phase.scales)\n", 1)),
+    ]),
+    # `auto` takes a section that reads an element's tensor, then adds into it, as the section of its signature
+    # (`AUTO_READ_THEN_ADDED`): the nodal branch's predictor, as its GPU builds hand it over (its stars sparse), in the
+    # derivative's forms, its comment saying so -- and what keeps the branch's other predictors per element under it,
+    # poroelastic's read of `dQ(1)` where nothing wrote it and the fused viscoelastic one's mixing of `Q`'s anelastic
+    # columns (R1; the nodal study's admission plan).
+    'readauto': ('tests/test_nodal_predictor.py -n 4', [
+        ("`auto` declining a section that reads a tensor, then adds into it",
+         sub(ME_GROUP, "AUTO_READ_THEN_ADDED = True\n", "AUTO_READ_THEN_ADDED = False\n", 1)),
+        ("`auto`'s comment silent on the tensor read, then added into",
+         sub(ME_GROUP, "    if group is not None and added is not None:\n", "    if False:\n", 1)),
+        ("`auto`'s comment on the add for every section it takes",
+         sub(ME_GROUP, "    if group is not None and added is not None:\n", "    if group is not None:\n", 1)),
+        ("the predictor's stars counted dense: the rows of the derivative with dense stars",
+         sub(ME_GROUP, "    sparse = any(not p.other.tensor.is_dense() for p in products\n"
+                       "                 if p.kind is Kind.MIXING)\n",
+             "    sparse = False\n", 1)),
+        ("the fused viscoelastic predictor's mixing of other columns than the output's taken by the slot form",
+         sub(ME_GROUP, "                if p.depth != (first, last):\n", "                if False:\n", 1)),
+        ("the poroelastic predictor's read of dQ(1) where nothing wrote it taken",
+         sub(ME_GROUP, "            if not any(_covers(r, rows) and _covers(c, cols)\n"
+                       "                       for r, c in spans_of[id(t)]):\n",
+             "            if False:\n", 1)),
     ]),
     # Reads of a register written in place are never shared, merged or hoisted across the write: the builder's keys
     # carry a written value's writes so far, a read shared from ahead of a loop that writes it is refused where the

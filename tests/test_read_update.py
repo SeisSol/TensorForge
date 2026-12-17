@@ -14,10 +14,11 @@ phase; what the rule refuses -- a read after an add or between two, an
 assignment after a read; that the warp form and the tile refuse it and the
 lanes forms take it where they are asked for; that the lanes form adds into
 `Q` after the first order's column passes, which read it, in a pass of its
-own; that `auto` declines it, measured by no job yet, where it takes the
-derivative, whose signature it has, as before; and the slot form and the
-lanes form on the host oracle, every output against NumPy, `Q` among them.
-CPU only.
+own; that `auto` takes it as the derivative, whose signature it has, in the
+derivative's forms, and declines it where `AUTO_READ_THEN_ADDED` is off; and
+the slot form and the lanes form on the host oracle, every output against
+NumPy, `Q` among them.  The branch's own predictor, its stars sparse, is
+`test_nodal_predictor`'s.  CPU only.
 """
 
 from __future__ import annotations
@@ -33,12 +34,11 @@ import test_slot_mapping as ts
 from tensorforge.generators import element_group as eg
 
 
-def _predictor_description(order=4, precision='s'):
-    """SeisSol's derivative (`test_multi_element`'s fixture) with the nodal
+def _with_adds(d, order):
+    """`d`, a description of SeisSol's derivative at `order`, with the nodal
     branch's adds appended: `Q += power(d - 1) dQ(d)` for each order `d`,
     each the time integral's `I += power(d) dQ(d)` into `Q`, its factor --
     yateto's alpha -- the order before's."""
-    d = json.loads(json.dumps(me.DESCRIPTIONS['derivative'](order, precision)))
     for k in range(1, order):
         taylor = next(op for op in d['operations']
                       if op['result']['name'] == 'I'
@@ -48,6 +48,13 @@ def _predictor_description(order=4, precision='s'):
         add['linear']['alpha']['name'] = f'power({k - 1})'
         d['operations'].append(add)
     return d
+
+
+def _predictor_description(order=4, precision='s'):
+    """SeisSol's derivative (`test_multi_element`'s fixture) with the nodal
+    branch's adds appended (`_with_adds`)."""
+    d = json.loads(json.dumps(me.DESCRIPTIONS['derivative'](order, precision)))
+    return _with_adds(d, order)
 
 
 def _read(d):
@@ -169,23 +176,42 @@ AUTO = [(4, 's', 'sm_100a', 'slots'), (4, 's', 'sm_120', 'element'),
 
 @pytest.mark.parametrize('order,precision,arch,form', AUTO,
                          ids=[f'o{o}{p}-{a}' for o, p, a, _ in AUTO])
-def test_auto_declines_it_until_measured(order, precision, arch, form):
-    """`auto` takes no section that reads a tensor and then adds into it
-    (`read_then_added`): the per-element kernel, where it takes the
-    derivative as before.  The adds are scaled copies, which the signature
-    does not count -- the predictor is the derivative to `FORM_CHOICES`,
-    and the derivative's rows no measurement of it."""
+def test_auto_takes_it_as_the_derivative(order, precision, arch, form):
+    """`auto` takes a section that reads a tensor and then adds into it
+    (`read_then_added`, `AUTO_READ_THEN_ADDED`) as the derivative: the adds
+    are scaled copies, which the signature does not count, so the predictor
+    is the derivative to `FORM_CHOICES` and takes its form -- by its rows or
+    by `auto`'s rule -- in the slot form the group `force` takes."""
     context = me._context(arch, precision, **tfc.AUTO)
     predictor = eg.classify(_descrs(order, precision))[0]
     derivative = eg.classify(me._descrs('derivative', order, precision))[0]
     assert eg.read_then_added(predictor).alias == 'Q'
     assert eg.read_then_added(derivative) is None
     assert eg.slot_signature(predictor) == eg.slot_signature(derivative)
-    group, why = eg.auto_plan(predictor, context)
-    assert group is None and 'reads Q and then adds into it' in why
-    assert eg.plan(_descrs(order, precision), context) is None
+    group = eg.plan(_descrs(order, precision), context)
+    assert tfc._form(group) == form
     assert tfc._form(eg.plan(me._descrs('derivative', order, precision),
                              context)) == form
+    if form == 'slots':
+        forced = eg.plan(_descrs(order, precision),
+                         me._context(arch, precision, **ts.SLOTS))
+        assert (group.elements, group.lanes) == (forced.elements,
+                                                 forced.lanes)
+
+
+def test_auto_declines_it_where_the_switch_is_off(monkeypatch):
+    """`AUTO_READ_THEN_ADDED` off: `auto` takes no section that reads a
+    tensor and then adds into it -- the per-element kernel -- where it takes
+    the derivative as before."""
+    monkeypatch.setattr(eg, 'AUTO_READ_THEN_ADDED', False)
+    context = me._context('sm_90a', 's', **tfc.AUTO)
+    group, why = eg.auto_plan(eg.classify(_descrs(6))[0], context)
+    assert group is None and why == ('`auto` takes no section that reads Q '
+                                     'and then adds into it '
+                                     '(`AUTO_READ_THEN_ADDED`)')
+    assert eg.plan(_descrs(6), context) is None
+    assert tfc._form(eg.plan(me._descrs('derivative', 6, 's'),
+                             context)) == 'slots'
 
 
 #: (arch, order, precision, form): the slot form and the lanes form on CUDA
