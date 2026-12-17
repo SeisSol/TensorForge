@@ -21,3 +21,24 @@ def print_version():
 
 def use_fusedgemm_cost():
     return True
+
+#: What this TensorForge can do that an earlier one could not, by name, and
+#: the device backends each has been checked under -- for a caller that
+#: generates its kernels one way where a feature is there and another
+#: where it is not:
+#:   'row_blocks' -- a product whose output stacks its rows in blocks, such
+#:     as C['mqf'] <= A['mfk'] * B['kq'], computed as one product over all
+#:     the blocks' rows and stored in the caller's blocks.  Checked under
+#:     CUDA; the explicit-SIMD backend refuses it; HIP and SYCL are not
+#:     checked yet.
+FEATURES = {'row_blocks': frozenset({'cuda'})}
+
+def supports(feature, backend):
+    """Whether this TensorForge does `feature` (a name of FEATURES) for the
+    device backend `backend`, named as a kernel is generated for it:
+    'cuda', 'hip', 'oneapi', 'acpp', 'esimd'.
+
+    A caller that may meet a TensorForge from before this question asks
+    `getattr(tensorforge, 'supports', lambda *args: False)(name, backend)`.
+    """
+    return backend in FEATURES.get(feature, ())

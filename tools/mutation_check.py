@@ -101,6 +101,7 @@ KPARAMS = Path('src/tensorforge/generators/kernel_params.py')
 OPTIONS = Path('src/tensorforge/common/options.py')
 PTR = Path('src/tensorforge/backend/instructions/ptr_manip.py')
 EXPORT = Path('tools/seissol_export.py')
+INTEROP = Path('src/tensorforge/interop.py')
 ASYNCMEM = Path('src/tensorforge/backend/pir/asyncmem.py')
 MLB = Path('src/tensorforge/backend/instructions/builders/multilinear_builder.py')
 OPB = Path('src/tensorforge/backend/instructions/builders/operation_builder.py')
@@ -10718,6 +10719,24 @@ GROUPS['mutantbaseline'] = ('tests/test_mutation_harness.py', [
      sub(Path('tools/mutation_check.py'),
          '    return 0 if hit == total and not VOID_GROUPS else 1\n',
          '    return 0 if hit == total else 1\n', 1)),
+])
+
+#: What a caller is told this TensorForge does, by name and backend
+#: (`interop.supports`): SeisSol generates its face traces by the answer, so a
+#: yes where the kernels are not checked, or a no where they are, changes
+#: what it generates.
+GROUPS['features'] = ('tests/test_features.py', [
+    ('row_blocks answered no under every backend',
+     sub(INTEROP, "FEATURES = {'row_blocks': frozenset({'cuda'})}",
+         "FEATURES = {'row_blocks': frozenset()}", 1)),
+    ('row_blocks answered yes under ESIMD, which refuses it',
+     sub(INTEROP, "frozenset({'cuda'})", "frozenset({'cuda', 'esimd'})", 1)),
+    ('any name answered yes under CUDA',
+     sub(INTEROP, '    return backend in FEATURES.get(feature, ())\n',
+         "    return backend == 'cuda'\n", 1)),
+    ('the backend not asked',
+     sub(INTEROP, '    return backend in FEATURES.get(feature, ())\n',
+         '    return feature in FEATURES\n', 1)),
 ])
 
 
