@@ -519,6 +519,7 @@ a suggested caption, after a page listing what was not made and why.
 | `figures/legacy-roofline-*` | where does a kernel move under the roof, from the old generators' launches to one? |
 | `tables/legacy-*` | how many launches do the old generators make of a kernel, and what do they move? |
 | `figures/legacy-rampup-*` | what does a time step take per element, built by TensorForge and by the old generators, against the elements it carries, on each machine? |
+| `figures/steprate-*`, `-hw-*`, `-nz-*` | SeisSol's proxy figure per machine: what rate does a time step reach, against its time and against its elements, built by each -- in the dense count and the nonzero one, each alone? |
 | `figures/lanes-*` | how much of the arithmetic a kernel issues is needed? |
 | `figures/resources-*` | registers, spills and code against the instruction cache, per order |
 | `figures/precision-*` | what does double cost against single, beside what bytes and FMA rates say? |
@@ -588,6 +589,19 @@ after another where the quarters were measured), on the axes of
 generators' (dashed, hollow), both from each machine's legacy run, with their
 time over TensorForge's below. A time and not a rate, as their kernels carry no
 count of what they issue; that one needs a single machine.
+
+`steprate` is SeisSol's proxy figure drawn from the benchmark, per machine: the
+rate a step reaches against the time a step of n elements takes, both
+logarithmic, the steps of one n joined across the builds, and against n from a
+thousand on. TensorForge and ChainForge (gemmforge-chainforge) come from the
+machine's legacy run, TensorForge alone from its main run where it has none, at
+the order nearest `--order`. Its hardware flops are the dense count, the same
+for both builds, from TensorForge's rows, so that the curves stand apart by
+their times alone. The nonzero count is a second ordinate on the right of each
+panel: the same curves on a scale the nonzero flops over the dense times the
+left one, a unit and not another measure. `steprate-hw-*` and `steprate-nz-*`
+are the figure in one count each, its ordinate on the left; the CSV has both.
+Each panel is a figure of its own, for a grid of them, and the pair is a third.
 
 `--provenance TEXT` (repeatable) puts what the trees do not all say -- the
 campaign, its commit, the jobs -- as a comment atop every figure and table,

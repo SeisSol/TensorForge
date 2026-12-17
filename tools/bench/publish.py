@@ -48,6 +48,7 @@ number in the text can be checked against the one in the figure.
 | `figures/legacy-roofline-*` | legacy runs, ceilings | where does a kernel move under the roof, from their launches to one? |
 | `tables/legacy-*` | legacy runs | how many launches do they make of a kernel, and what do those move? |
 | `figures/legacy-rampup-*` | legacy runs | what does a step take per element, built by TensorForge and by them, against the elements it carries, on each machine? |
+| `figures/steprate-*`, `-hw-*`, `-nz-*` | legacy runs, runs | SeisSol's proxy figure per machine: what rate does a step reach, against its time and against its elements, built by each -- in the dense count and the nonzero one, each alone? |
 | `figures/lanes-*` | runs | how much of what a kernel issues is needed? |
 | `figures/resources-*` | runs | registers, spills and code, against the order |
 | `figures/precision-*` | runs, ceilings | what does double cost against single? |
@@ -1454,15 +1455,15 @@ StepSeries = Dict[int, Dict[bool, List[Tuple[int, float, float]]]]
 
 
 def step_series(at: Dict[str, Dict[int, Dict]], step: Dict[str, Launch],
-                clock: str, together: bool
+                clock: str, together: bool, basis: Optional[str] = None
                 ) -> List[Tuple[int, float, float]]:
     """One time step of `n` elements (`STEP`), at every `n` for which each
     of its launches was measured at the batch it carries: `(n, nanoseconds,
-    flops)`.  With `together`, the launches SeisSol puts on streams of their
-    own are taken as one launch of all their elements -- the most the
-    streams can give; without, they run one after another -- the least.
-    A step one of whose launches was not measured at its batch is left out,
-    not filled in."""
+    flops)`, the flops on `basis`, else the one chosen (`flops_of`).  With
+    `together`, the launches SeisSol puts on streams of their own are taken
+    as one launch of all their elements -- the most the streams can give;
+    without, they run one after another -- the least.  A step one of whose
+    launches was not measured at its batch is left out, not filled in."""
     if not step or any(k not in at for k in step):
         return []
     out = []
@@ -1477,7 +1478,7 @@ def step_series(at: Dict[str, Dict[int, Dict]], step: Dict[str, Launch],
                 break
             launches = launch.count / group
             t += launches * _nanos(row, clock)
-            f += launches * (flops_of(row) or 0.0)
+            f += launches * (flops_of(row, basis) or 0.0)
         else:
             out.append((n, t, f))
     return out
@@ -2724,14 +2725,21 @@ LEGACY_RAMPUP = {'baseline': ('TensorForge', ''),
                                  'fill=white}')}
 
 
+#: Per equation, precision and order, per machine: the legacy run, each
+#: build's step read both ways and each build's rows by kernel and batch
+#: (`_legacy_steps`).
+LegacySteps = Dict[Tuple[str, str, int], Dict[str, Tuple[str, Dict, Dict]]]
+
+
 def _legacy_steps(fieldset: Field, kernels: Sequence[str], clock: str
-                  ) -> Dict[Tuple[str, str, int], Dict[str, Tuple[str, Dict]]]:
+                  ) -> LegacySteps:
     """The legacy comparison's time steps (`STEP`): per equation, precision
-    and order, per machine, the run and each build's step read both ways
-    (`_step_pair`) -- both builds' from that one run, on one clock, and the
-    first run by name where a machine has several.  An order the legacy
-    runs measured with no machine's step complete is there, empty."""
-    out: Dict[Tuple[str, str, int], Dict[str, Tuple[str, Dict]]] = {}
+    and order, per machine, the run, each build's step read both ways
+    (`_step_pair`) and the rows it was put together from -- both builds'
+    from that one run, on one clock, and the first run by name where a
+    machine has several.  An order the legacy runs measured with no
+    machine's step complete is there, empty."""
+    out: LegacySteps = {}
     for (arch, dt, eq), by_kernel in sorted(_legacy(fieldset,
                                                     kernels).items()):
         step = STEP.get(eq)
@@ -2749,7 +2757,7 @@ def _legacy_steps(fieldset: Field, kernels: Sequence[str], clock: str
         for (o, run), at in sorted(runs.items()):
             pairs = {c: _step_pair(at[c], step, clock) for c in LEGACY_RAMPUP}
             if all(len(seq) > 2 for seq, _ in pairs.values()):
-                out[(eq, dt, o)].setdefault(arch, (run, pairs))
+                out[(eq, dt, o)].setdefault(arch, (run, pairs, at))
     return out
 
 
@@ -2780,7 +2788,7 @@ def figure_legacy_rampup(fieldset: Field, kernels: Sequence[str],
             for n, _, _ in seq))
         rows, ratios, times = [], [], []
         for m in machines:
-            run, pairs = by_machine[m]
+            run, pairs, _ = by_machine[m]
             per = {c: {n: t / n for n, t, _ in pairs[c][0]} for c in pairs}
             speedup = {n: per[old][n] / v for n, v in per[base].items()
                        if n in per[old]}
@@ -2851,6 +2859,346 @@ def figure_legacy_rampup(fieldset: Field, kernels: Sequence[str],
     return out, (['legacy-rampup: no time step timed by both builds in one '
                   'run, each kernel at three batches or more, at '
                   + ', '.join(few)] if few else [])
+
+
+#: The steps SeisSol's proxy figure draws against their size: more than a
+#: thousand elements, where its linear axis shows the rate level off
+#: (`figure_steprate`, which stands in for that figure).
+STEPRATE_SIZES_ABOVE = 1000
+
+#: What the proxy figure calls the two builds.
+STEPRATE_NAMES = {'baseline': 'TensorForge', LEGACY_CONFIG: 'ChainForge'}
+
+
+def _steprate_curves(at: Dict[str, Dict[str, Dict[int, Dict]]],
+                     builds: Sequence[str], step: Dict[str, Launch],
+                     clock: str
+                     ) -> Dict[str, List[Tuple[int, float, float, float]]]:
+    """Each build's time step of `n` elements, the relations of a face
+    taken as one launch (`step_series`): `(n, nanoseconds, dense flops,
+    nonzero flops)` -- the flops TensorForge's rows count for every build,
+    as they are the operation's and not the build's, so that the curves
+    stand apart by their times alone.  At every `n` TensorForge's step was
+    measured at; nothing where that is fewer than three."""
+    base = at.get('baseline', {})
+    dense = {n: f for n, _, f in step_series(base, step, clock, True,
+                                             'dense')}
+    needed = {n: f for n, _, f in step_series(base, step, clock, True,
+                                              'nonzero')}
+    out = {}
+    for c in builds:
+        seq = [(n, t, dense[n], needed.get(n, 0.0)) for n, t, _
+               in step_series(at.get(c, {}), step, clock, True) if n in dense]
+        if len(seq) > 2:
+            out[c] = seq
+    return out if 'baseline' in out else {}
+
+
+#: The proxy figure's three forms, by the prefix of their names: the rate
+#: in the dense count with the nonzero one as a second ordinate on the
+#: right, in the dense count alone, and in the nonzero count alone.
+STEPRATE_FORMS = ('', 'hw-', 'nz-')
+
+
+def _steprate_axes(width: str, height: str, ns: Sequence[int],
+                   ylabel: str, overlaid: bool
+                   ) -> Tuple[texout.Axis, texout.Axis]:
+    """The proxy figure's two panels, `width` by `height` each: the rate
+    against the time a step takes, both logarithmic, and against the
+    elements it carries, `ns`.  The rate's limits and the time's are the
+    caller's, as a second ordinate on the right (`_nonzero_axis`) has to
+    know the one and the labels of `n` want room in the other; where one is
+    `overlaid`, the size
+    is the plot's alone, so that the two axes cover each other, and the
+    right edge is the second one's.  The key above the plot, a build a
+    row, its lines short, flush with the plot's right edge: in a panel half
+    a column wide any place inside covers a curve, and the two builds in
+    one row are wider than the panel."""
+    common = (['tf'] + (['scale only axis'] if overlaid else [])
+              + [f'width={width}', f'height={height}']
+              + (['axis y line*=left'] if overlaid else [])
+              + [f'ylabel={{{ylabel}}}',
+                 'legend style={at={(1,1.03)}, anchor=south east, '
+                 'legend columns=1}',
+                 'legend image code/.code={\\draw[mark repeat=2, '
+                 'mark phase=2, #1] plot coordinates {(0cm,0cm) (0.2cm,0cm) '
+                 '(0.4cm,0cm)};}'])
+    e0 = math.ceil(math.log2(min(ns)))
+    time = texout.Axis(options=common + [
+        'xmode=log', 'ymode=log', 'log basis y=2', 'clip mode=individual',
+        'xlabel={time per step [s]}'])
+    size = texout.Axis(options=common + [
+        'xmode=log', 'log basis x=2',
+        'xtick={' + ','.join(str(2 ** e) for e in range(
+            e0, math.floor(math.log2(max(ns))) + 1, 2)) + '}',
+        'xlabel={elements per step $n$}'])
+    return time, size
+
+
+def _nonzero_axis(width: str, height: str, lo: float, hi: float,
+                  log: bool) -> texout.Axis:
+    """The second ordinate of a proxy panel, on its right: an axis without
+    plots over the one that has them, of the same size and with its range,
+    `lo` to `hi`, times the nonzero flops over the dense -- the curves read
+    in the other count, a scale and not another measure."""
+    return texout.Axis(options=[
+        'tf', 'scale only axis', f'width={width}', f'height={height}',
+        'axis y line*=right', 'axis x line=none', 'grid=none',
+        'xmin=0, xmax=1', f'ymin={lo:.6g}, ymax={hi:.6g}',
+        'ylabel={NZ-TFLOP/s}']
+        + (['ymode=log', 'log basis y=2'] if log else []))
+
+
+def _two_ordinates(left: texout.Axis, right: texout.Axis) -> str:
+    """One panel with its second ordinate: two axes laid over each other in
+    one picture, the plots and the left ordinate in the first."""
+    return ('\\begin{tikzpicture}\n' + left.render() + right.render()
+            + '\\end{tikzpicture}\n')
+
+
+def _narrow_ticks(time: texout.Axis, size: texout.Axis, left: float,
+                  right: float, ns: Sequence[int]) -> None:
+    """The ticks of panels the labels on both sides leave narrow: the
+    time's, from `left` to `right`, a decade apart with a label at every
+    second one -- the even decades, or the odd where more of them fall
+    within; n's at every fourth power of two, where those fall within."""
+    decades = list(range(math.ceil(math.log10(left)),
+                         math.floor(math.log10(right)) + 1))
+    if decades:
+        even = [e for e in decades if e % 2 == 0]
+        odd = [e for e in decades if e % 2]
+        labeled = even if len(even) >= len(odd) else odd
+        time.options += [
+            'xtick={' + ','.join(f'{10.0 ** e:g}' for e in decades) + '}',
+            'xticklabels={' + ','.join(f'$10^{{{e}}}$' if e in labeled
+                                       else '' for e in decades) + '}']
+    if ns:
+        fourth = [e for e in range(math.ceil(math.log2(min(ns))),
+                                   math.floor(math.log2(max(ns))) + 1)
+                  if e % 4 == 0]
+        if fourth:
+            size.options = [o for o in size.options
+                            if not o.startswith('xtick=')] + [
+                'xtick={' + ','.join(str(2 ** e) for e in fourth) + '}']
+
+
+def figure_steprate(fieldset: Field, kernels: Sequence[str],
+                    look: Machines, clock: str, order: int
+                    ) -> Tuple[List[Output], List[str]]:
+    """SeisSol's proxy figure from the benchmark, per machine: the rate a
+    time step of `n` elements reaches -- its hardware flops over its time
+    -- against the time it takes and against `n`.  TensorForge and
+    gemmforge-chainforge from the machine's legacy run where it has one,
+    TensorForge alone from its main run where not; for every equation and
+    precision the legacy comparison ran, at the order it ran nearest
+    `order`.  The hardware flops are the dense count, what a dense
+    implementation of each operation's destination boxes performs, from
+    TensorForge's rows for both builds; the nonzero count is a second
+    ordinate on the right of every panel, the same curves on its scale --
+    and either count is a form of the figure of its own, `steprate-hw-*`
+    and `steprate-nz-*` (`STEPRATE_FORMS`); the CSV has both.  Each panel
+    is a figure of its own, to be set in a grid, and the two side by side
+    a third."""
+    legacy = _legacy_steps(fieldset, kernels, clock)
+    ran = sorted({(eq, dt) for (eq, dt, _), mine in legacy.items() if mine})
+    if not ran:
+        return [], ['steprate: no time step timed by TensorForge and '
+                    'gemmforge-chainforge in one run, each kernel at three '
+                    'batches or more (suites/seissolforge.py)']
+    swept = _swept(fieldset, kernels, look, clock)
+    out: List[Output] = []
+    for eq, dt in ran:
+        o = min((oo for (e, d, oo), mine in legacy.items()
+                 if (e, d) == (eq, dt) and mine),
+                key=lambda oo: (abs(oo - order), oo))
+        step = STEP[eq]
+        for m in look.names:
+            if m in legacy[(eq, dt, o)]:
+                run, _, at = legacy[(eq, dt, o)][m]
+                curves = _steprate_curves(at, list(LEGACY_RAMPUP), step,
+                                          clock)
+            else:
+                run, rows = swept.get((eq, dt, o), {}).get(m, ('', {}))
+                curves = _steprate_curves({'baseline': rows}, ['baseline'],
+                                          step, clock)
+            if curves:
+                out += _steprate_outputs(fieldset, look, clock, m, eq, dt,
+                                         o, step, run, curves)
+    return out, []
+
+
+def _steprate_outputs(fieldset: Field, look: Machines, clock: str, m: str,
+                      eq: str, dt: str, o: int, step: Dict[str, Launch],
+                      run: str,
+                      curves: Dict[str, List[Tuple[int, float, float, float]]]
+                      ) -> List[Output]:
+    """One machine's proxy figure in its three forms (`STEPRATE_FORMS`),
+    each as the two panels alone and side by side."""
+    tf = curves['baseline']
+    hw, nz = tf[-1][2] / tf[-1][0], tf[-1][3] / tf[-1][0]
+    factor = nz / hw
+    rows = [{'arch': m, 'device': fieldset.device_of(m), 'order': o,
+             'config': c, 'generator': STEPRATE_NAMES[c], 'run': run,
+             'batch': n, 'step_s': t * 1e-9, 'ns_per_element': t / n,
+             'hw_flops_per_element': f / n, 'nz_flops_per_element': g / n,
+             'hw_tflops': f / t / 1e3, 'nz_tflops': g / t / 1e3,
+             'hw_count': 'dense, TensorForge\'s rows'}
+            for c, seq in curves.items() for n, t, f, g in seq]
+    sizes = [r for r in rows if r['batch'] > STEPRATE_SIZES_ABOVE]
+    # The rates' limits in the dense count, the nonzero count's these times
+    # `factor`: against the time from a tenth of a decade under the lowest
+    # rate -- at the lowest the mark of a curve stands clear of the axis
+    # line -- to a fifth of the plot's range over the highest, room for the
+    # labels of n; against n from naught to a tenth over the highest.
+    low = min(r['hw_tflops'] for r in rows)
+    high = max(r['hw_tflops'] for r in rows)
+    limits = {'time': (low / 10 ** 0.1, high * (high / low) ** 0.2),
+              'size': (0.0, 1.1 * max(r['hw_tflops'] for r in sizes or rows))}
+
+    def panels(form: str, width: str, height: str
+               ) -> Tuple[Tuple[texout.Axis, ...], Tuple[texout.Axis, ...]]:
+        """The two panels of `form`, each the axis with the plots and,
+        where the form has one, its second ordinate."""
+        nonzero = form == 'nz-'
+        scale = factor if nonzero else 1.0
+        time, size = _steprate_axes(
+            width, height, [r['batch'] for r in sizes] or
+            [r['batch'] for r in rows],
+            'NZ-TFLOP/s' if nonzero else 'HW-TFLOP/s', overlaid=form == '')
+        for axis, kind in ((time, 'time'), (size, 'size')):
+            axis.options.append('ymin={:.6g}, ymax={:.6g}'.format(
+                *(v * scale for v in limits[kind])))
+        pts = {c: [(n, t * 1e-9, (g if nonzero else f) / t / 1e3)
+                   for n, t, f, g in seq] for c, seq in curves.items()}
+        # The time's limits: a tenth of a decade beyond the slowest step,
+        # so that its mark stands clear of the axis line, and to the left
+        # a share of the range for the labels of n -- a third where both
+        # ordinates leave the plot narrow.
+        seconds = [x for p in pts.values() for _, x, _ in p]
+        right = max(seconds) * 10 ** 0.1
+        left = min(seconds) / (right / min(seconds)) ** (0.15 if form
+                                                         else 0.35)
+        time.options.append(f'xmin={left:.6g}, xmax={right:.6g}')
+        # The steps of one n joined across the builds, as the proxy figure
+        # joins them, beneath the curves.
+        if len(curves) > 1:
+            at = {c: {n: (x, y) for n, x, y in p} for c, p in pts.items()}
+            for n in sorted(set.intersection(*(set(v) for v in at.values()))):
+                time.plots.append(texout.Plot(
+                    'tfmuted, line width=0.4pt, mark=none, forget plot',
+                    [at[c][n] for c in curves]))
+        for c, p in pts.items():
+            style = look(m) + LEGACY_RAMPUP[c][1]
+            time.plots.append(texout.Plot(
+                style, [(x, y) for _, x, y in p], STEPRATE_NAMES[c],
+                labels=([f'$2^{{{round(math.log2(n))}}}$'
+                         if math.log2(n) % 4 == 0 else '' for n, _, _ in p]
+                        if c == 'baseline' else ()),
+                label_anchor='south east'))
+            above = [(n, y) for n, _, y in p if n > STEPRATE_SIZES_ABOVE]
+            if above:
+                size.plots.append(texout.Plot(style, above,
+                                              STEPRATE_NAMES[c]))
+        if form:
+            return (time,), (size,)
+        _narrow_ticks(time, size, left, right,
+                      [n for p in pts.values() for n, _, _ in p
+                       if n > STEPRATE_SIZES_ABOVE])
+        return ((time, _nonzero_axis(width, height,
+                                     *(v * factor for v in limits['time']),
+                                     log=True)),
+                (size, _nonzero_axis(width, height,
+                                     *(v * factor for v in limits['size']),
+                                     log=False)))
+
+    builds = (' against gemmforge-chainforge (ChainForge, dashed), both from '
+              'the machine\'s legacy run (suites/seissolforge.py)'
+              if len(curves) > 1 else ' alone, from the main run: the machine '
+              'ran no legacy comparison')
+    dense = ('the step\'s dense flops (flops: a dense implementation of each '
+             f'operation\'s destination boxes) -- {hw:.0f} per element and '
+             'step, from TensorForge\'s rows for every build -- over its time')
+    needed = ('the flops the operation needs (nonzero_flops) -- '
+              f'{nz:.0f} per element and step, {factor:.4f} times the dense '
+              'count -- over')
+    counts = {'': f'HW-TFLOP/s, left: {dense}\nNZ-TFLOP/s, right: {needed} '
+                  f'the same time; the same curves, the scale {factor:.4f} '
+                  'times the left one; both in the CSV',
+              'hw-': f'HW-TFLOP/s: {dense}; the nonzero count ({nz:.0f}) in '
+                     'the CSV',
+              'nz-': f'NZ-TFLOP/s: {needed} the step\'s time; the dense count '
+                     f'({hw:.0f}) in the CSV'}
+    told = {'': ('On the left the hardware flops, the dense count, '
+                 f'{texout.num(hw)} per element and step for both builds; on '
+                 'the right the same curves in the flops the operation needs, '
+                 f'{texout.num(nz)} per element and step, '
+                 f'{texout.num(factor)} times as many.'),
+            'hw-': ('The hardware flops are the dense count, '
+                    f'{texout.num(hw)} per element and step, for both '
+                    'builds.'),
+            'nz-': ('The flops are those the operation needs, the nonzero '
+                    f'count, {texout.num(nz)} per element and step for both '
+                    f'builds, {texout.num(factor)} times the dense count.')}
+    both = ('TensorForge (solid) and ChainForge, gemmforge-chainforge '
+            '(dashed), both timed in one run; the gray lines join the steps '
+            'of one $n$, labeled at every fourth power of two'
+            if len(curves) > 1 else
+            'TensorForge, labeled with $n$ at every fourth power of two -- '
+            'the machine ran no comparison with ChainForge')
+
+    def caption(form: str, against: str) -> str:
+        return (f'The rate one {eq} time step at order {o}, {_dt_name(dt)}, '
+                f'reaches on {texout.escape(fieldset.device_of(m))}, '
+                f'{against}: {both}.  {told[form]}  The neighbor flux once '
+                'per face and face relation, the relations of a face taken '
+                f'as one launch.  {_clock_sentence(clock)}')
+
+    def head(form: str, panel: str = '') -> str:
+        note = (f'generated by tools/bench/publish.py: {m}, {eq}, '
+                f'{_dt_name(dt)}, order {o}; {clock} clock\n{counts[form]}\n'
+                f'TensorForge (baseline, solid){builds}; run {run}, batches '
+                + ','.join(str(n) for n, *_ in tf) + '\nthe time step: '
+                f'{step_text(step)}, the launches on streams of their own '
+                'taken as one\n(1) against the time of a step of n '
+                f'elements; (2) against n, above {STEPRATE_SIZES_ABOVE}'
+                + (f'\npanel {panel}' if panel else ''))
+        return ''.join(f'% {line}\n' for line in note.splitlines())
+
+    def picture(axes: Tuple[texout.Axis, ...]) -> str:
+        return (_two_ordinates(*axes) if len(axes) == 2
+                else texout.picture(list(axes)))
+
+    tag = f'{m}-{eq}-{dt.lower()}-o{o}'
+    alone = 'against the time a step of $n$ elements takes'
+    from_n = f'against $n$, from {STEPRATE_SIZES_ABOVE} on'
+    out = []
+    for form in STEPRATE_FORMS:
+        if form:
+            # One ordinate: as wide as the line, labels and all -- less the
+            # minus a label below one takes, which pgfplots' room for the
+            # labels does not count -- and the pair a group of two.
+            time, size = panels(form, '\\tfwidth-6pt', '0.75\\tfwidth')
+            left, right = panels(form, '0.5\\tfwidth', '0.4\\tfwidth')
+            pair = texout.picture([*left, *right], 'group size=2 by 1, '
+                                  'horizontal sep=1.2cm')
+        else:
+            # Two: the plot's own size, what the labels on both sides take
+            # -- up to 73 pt, a label below one on either -- leaving the
+            # line's width; the pair two of them side by side.
+            time, size = panels(form, '\\tfwidth-76pt', '0.42\\tfwidth')
+            left, right = panels(form, '0.5\\tfwidth-76pt', '0.25\\tfwidth')
+            pair = (_two_ordinates(*left).rstrip('\n')
+                    + '%\n\\hspace{1.5mm}%\n' + _two_ordinates(*right))
+        out += [
+            Output(f'steprate-{form}time-{tag}', 'figure',
+                   head(form, '(1)') + picture(time), rows,
+                   caption(form, alone)),
+            Output(f'steprate-{form}size-{tag}', 'figure',
+                   head(form, '(2)') + picture(size), sizes,
+                   caption(form, from_n)),
+            Output(f'steprate-{form}{tag}', 'figure', head(form) + pair, rows,
+                   caption(form, f'{alone} (left) and {from_n} (right)'))]
+    return out
 
 
 # ----------------------------------------------------------------------
@@ -4625,6 +4973,7 @@ def build(fieldset: Optional[Field], described: Sequence,
         add(figure_legacy_roofline(fieldset, kernels, styles))
         add(table_legacy(fieldset, kernels))
         add(figure_legacy_rampup(fieldset, kernels, look, clock))
+        add(figure_steprate(fieldset, kernels, look, clock, order))
         add(figure_lanes(fieldset, kernels, styles),
             'lanes: no executed flops, or one order only')
         add(figure_resources(fieldset, kernels, styles),
@@ -4718,7 +5067,8 @@ def main() -> int:
                          'tables list them')
     ap.add_argument('--order', type=int, default=4,
                     help='the order the kernel table shows the formulas at, '
-                         'and the ramp-up its kernels at')
+                         'the ramp-up its kernels at, and the step\'s rate '
+                         'each machine\'s proxy figure draws (steprate)')
     ap.add_argument('--flops', default='executed', choices=sorted(FLOP_FIELD),
                     help='which flop count a rate and an intensity divide '
                          '(as in plot.py and compare.py)')
