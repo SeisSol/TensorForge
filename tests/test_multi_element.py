@@ -364,8 +364,10 @@ def test_an_elements_small_operand_may_be_stored_sparse():
     cells (`STAR_ENTRIES`): the layout takes the volume so, the stars an
     element's small operands as before, and reads each stored cell where it
     is stored -- through a table of the cells' places, zero where a cell is
-    not stored -- in either FMA form.  An operator stored sparse is still
-    the layout's refusal."""
+    not stored -- in either FMA form.  An operator stored sparse that
+    carries its numbers the lanes forms alone take, which walk its nonzeros
+    (`element_group.lanes_only`); one without them is still the layout's
+    refusal."""
     from tensorforge.frontend.yateto import DescriptionReader
     section, why = eg.classify(_descrs('sparse-star', 4, 's'))
     assert section is not None, why
@@ -375,6 +377,20 @@ def test_an_elements_small_operand_may_be_stored_sparse():
                for b in stars)
     descrs = DescriptionReader(None, {}).read(
         _sparse_operator_description())[0]
+    section, why = eg.classify(descrs)
+    assert section is not None, why
+    group, why = eg.fill(section, _context('sm_90', 's',
+                                           multi_element='force'))
+    assert group is None and why == (
+        'kDivM(0), an operator stored sparse, is the lanes forms\' alone: '
+        'they walk its nonzeros, the warp form and the tilings read an '
+        'operator as a box')
+    assert eg.fill(section, _context('sm_90', 's', **LANES))[0] is not None
+    numberless = _sparse_operator_description()
+    for t in numberless['tensors']:
+        if t['name'] == 'kDivM(0)':
+            t['values'] = None
+    descrs = DescriptionReader(None, {}).read(numberless)[0]
     assert eg.classify(descrs)[1] == 'kDivM(0) is stored sparse'
     for options in ({'multi_element': 'force', 'tensor_cores': False},
                     LANES):
@@ -2968,7 +2984,8 @@ def _reference_all(descrs):
     its scaled copies too -- every element at once, in double precision:
     `reference(inputs, scalars)` is each element output's box after the
     description, from its box in `inputs` where nothing writes it.  The
-    scalars are the factors' values by alias."""
+    scalars are the values of the factors the kernel is handed, by alias;
+    a factor the description holds is its number."""
     import numpy as np
     ops = [op for d in descrs for op in d.operations()]
 
@@ -2991,8 +3008,15 @@ def _reference_all(descrs):
             if scaled is not None:
                 src, factor = scaled
                 (r0, c0), (r1, c1) = src.bbox.lower(), src.bbox.upper()
+                # A factor the description holds is its number, as a scaled
+                # product's is (`_factor`); one the kernel is handed, its
+                # value by alias.
                 value = whole(src.tensor)[:, r0:r1, c0:c1] * (
-                    1.0 if factor is None else scalars[factor.tensor.alias])
+                    1.0 if factor is None
+                    else float(np.asarray(
+                        factor.tensor.get_values()).reshape(-1)[0])
+                    if factor.tensor.has_values()
+                    else scalars[factor.tensor.alias])
             else:
                 a, b = op.ops[:2]
                 (r0, k0), (r1, k1) = a.bbox.lower(), a.bbox.upper()

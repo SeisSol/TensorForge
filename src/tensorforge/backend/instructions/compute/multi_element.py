@@ -5845,6 +5845,9 @@ class _LaneTrip:
         #: Operator columns held in registers, by the step that writes
         #: them (`Cones.source`): (row, slot) -> value.
         self.columns: Dict[int, Dict[tuple, object]] = {}
+        #: The columns the slot form holds of the intermediates a mixing
+        #: product shuffles (`hold`), by the tensor: (row, slot) -> value.
+        self.holding: Dict[int, Dict[tuple, object]] = {}
         #: The small operands' columns, by `(tensor, row, slot)`, for this
         #: pass.
         self.small: Dict[tuple, object] = {}
@@ -5893,8 +5896,13 @@ class _LaneTrip:
     def own(self, tensor, row, col):
         """`(row, col)` of the lane's element's own `tensor`, from its
         memory -- a lane's own value: `width` rows of the column at a time
-        where they are one aligned access (`claim`), an element where not."""
+        where they are one aligned access (`claim`), an element where not.
+        Of an intermediate the slot form mixes, the column the lane holds
+        of it (`hold`), zero at a row it does not reach."""
         b = self.builder
+        if tensor.is_tmp:
+            value = self.holding[id(tensor)].get((row, self.slot))
+            return b.const(0.0, self.fp) if value is None else value
         source = _bound(b, self.symbols[id(tensor)])
         if not tensor.is_dense():
             return _sparse_read(b, self.context, self.int_tables, source,
@@ -5969,8 +5977,13 @@ class _LaneTrip:
             return b.const(value, self.fp)
         if self.values == 'memory':
             tensor = product.first.tensor
+            # An operator stored sparse, at the place it stores the nonzero
+            # (`Tensor.linear_index`): the nodal branch's reflection of a
+            # face's trace, stored by its entries.
+            at = (_address(b, tensor, row, k) if tensor.is_dense()
+                  else int(tensor.linear_index((row, k))))
             return b.load(_bound(b, self.symbols[id(tensor)]),
-                          self.anchored(_address(b, tensor, row, k)),
+                          self.anchored(at),
                           type_=self.fp, uniform=Uniformity.GRID, hint='k')
         lanes = self.group.elements
         at = len(self.sequence)
@@ -6134,20 +6147,114 @@ class _LaneTrip:
         return self.times[key]
 
     def materialized(self, product) -> bool:
-        """Whether an operator step writes the product's operand."""
+        """Whether an operator step or a scaled copy writes the product's
+        operand: a column the walk holds while the product reads it."""
         source = self.cones.source(product)
-        return source is not None and source.kind is self.kinds.OPERATOR
+        return source is not None and source.kind is not self.kinds.MIXING
+
+    def mixes_held(self, product) -> bool:
+        """Whether an operator product's operand is a mixing step's that
+        mixes an intermediate -- the slot form's (`element_group.
+        slots_plan`), the corrector's flux of a face's jump: the product
+        runs alone, the intermediate's column held while it does (`hold`),
+        its other columns shuffled from the lanes that hold them."""
+        source = self.cones.source(product)
+        return (source is not None and source.kind is self.kinds.MIXING
+                and any(q.first.tensor.is_tmp for q in source.products))
+
+    def value(self, step, rows):
+        """The column of `step`'s value at `rows` -- (row, slot) -> value,
+        None for zero -- that a product holds while it reads it (`walk`) or
+        the slot form shuffles (`hold`): onto the value of the step it adds
+        onto (`Cones.prior`), an operator step's walk, a scaled copy's rows
+        (`copied`)."""
+        slots = range(len(self.cols))
+        prior = self.cones.prior(step)
+        acc = (self.value(prior, rows) if prior is not None
+               else {(i, j): None for i in rows for j in slots})
+        if step.kind is self.kinds.OPERATOR:
+            return self.walk(step, rows, acc)
+        if step.kind is self.kinds.SCALE:
+            return self.copied(step, rows, acc)
+        raise InternalError(f'{step.dest.alias}, a mixing step\'s, held by '
+                            f'the lanes form')
+
+    def copied(self, step, rows, acc):
+        """`acc` plus a scaled copy into an intermediate at `rows` of the
+        pass's columns: its source's rows within its window times its
+        factor -- the element's own, read from its memory, or a value the
+        lane computes (`value`) -- or an operator step's value walked into
+        `acc` where the copy takes it unscaled and alone
+        (`Cones.walks_into`): the corrector's jump, a face's own trace and
+        the neighbour's reflected, one column of the face's rows."""
+        b, fp = self.builder, self.fp
+        slots = range(len(self.cols))
+        for p in step.products:
+            low = int(p.first.bbox.lower()[0])
+            high = int(p.first.bbox.upper()[0])
+            mine = [i for i in rows if low <= i < high]
+            source = self.cones.source(p)
+            if source is not None and self.cones.walks_into(step, p):
+                acc = self.walk(source, mine, acc)
+                continue
+            held = None if source is None else self.value(source, mine)
+            scale = None if p.second is None else _scalar(self,
+                                                          p.second.tensor)
+            self.tiles = {}
+            for j in slots:
+                self.slot = j
+                for i in mine:
+                    x = (self.own(p.first.tensor, i, self.col)
+                         if held is None else held.get((i, j)))
+                    if x is None:
+                        continue
+                    old = acc.get((i, j))
+                    if scale is None:
+                        acc[(i, j)] = (x if old is None else b.op(
+                            'add', fp, old, x, hint='y'))
+                    else:
+                        acc[(i, j)] = (
+                            b.op('mul', fp, x, scale, hint='y') if old is None
+                            else b.op('fma', fp, x, scale, old, hint='y',
+                                      attrs=self.fma_attrs))
+            self.tiles, self.slot = {}, 0
+        return acc
+
+    def hold(self, step) -> list:
+        """The column a lane holds of each intermediate the mixing `step`
+        mixes, at the rows the cone needs of it (`value`): what the slot
+        form's shuffles bring the other lanes of the element (`own`,
+        `_SlotTrip.brought`) -- the corrector's jump of a face, 21 rows at
+        o6.  The tensors held, for `release`."""
+        held = []
+        for p in step.products:
+            tensor = p.first.tensor
+            if not tensor.is_tmp or id(tensor) in self.holding:
+                continue
+            source = self.cones.source(p)
+            self.holding[id(tensor)] = self.value(
+                source, sorted(self.need.get(id(source), ())))
+            held.append(id(tensor))
+        return held
+
+    def release(self, held) -> None:
+        """The columns `hold` took, dropped."""
+        for key in held:
+            del self.holding[key]
 
     def walk(self, step, rows, acc):
         """`acc` -- (row, slot) -> value, None for zero -- plus an operator
         step's products at `rows` of the pass's columns, by the operators'
         nonzeros (`number`): each number taken once for all the columns.
 
-        A product whose operand an operator step computes runs alone: the
-        operand's needed rows into registers, the product, the registers
-        dropped.  The others run together by contraction index, so that an
-        index's entries -- a row of the element's operand, the entry a
-        mixing step computes from it -- are read once for all of them."""
+        A product whose operand an operator step or a scaled copy computes
+        runs alone: the operand's needed rows into registers (`value`), the
+        product, the registers dropped -- and so does one whose operand
+        mixes an intermediate in the slot form (`mixes_held`), that
+        intermediate's column held.  The others run together by contraction
+        index, so that an index's entries -- a row of the element's operand,
+        the entry a mixing step computes from it -- are read once for all of
+        them."""
         b, fp = self.builder, self.fp
         nonzeros = self.cones.nonzeros
         slots = range(len(self.cols))
@@ -6195,8 +6302,7 @@ class _LaneTrip:
         for p in held:
             source = self.cones.source(p)
             need = sorted(self.need.get(id(source), ()))
-            self.columns[id(source)] = self.walk(
-                source, need, {(i, j): None for i in need for j in slots})
+            self.columns[id(source)] = self.value(source, need)
             column = self.columns[id(source)]
             for i in rows:
                 for k, value in nonzeros[id(p)].get(i, ()):
@@ -6205,9 +6311,28 @@ class _LaneTrip:
             del self.columns[id(source)]
             b.begin_operation(force=True)
             self.reanchor()
+        # A product whose operand mixes an intermediate (`mixes_held`) runs
+        # alone too: the intermediate's column held, the product by
+        # contraction index -- each index's mixed entry, its shuffles, once
+        # for every row it adds to -- the column dropped.
+        alone = [p for p in step.products if self.mixes_held(p)]
+        for p in alone:
+            kept = self.hold(self.cones.source(p))
+            indices: Dict[int, list] = {}
+            for i in rows:
+                for k, value in nonzeros[id(p)].get(i, ()):
+                    indices.setdefault(k, []).append((i, value))
+            for k in sorted(indices):
+                self.here = {}
+                for i, value in indices[k]:
+                    each(p, i, k, value, lambda j, p=p, k=k: self.entry(p, k))
+            self.release(kept)
+            self.here, self.tiles = {}, {}
+            b.begin_operation(force=True)
+            self.reanchor()
         together: Dict[int, list] = {}
         for p in step.products:
-            if any(p is h for h in held):
+            if any(p is h for h in held + alone):
                 continue
             for i in rows:
                 for k, value in nonzeros[id(p)].get(i, ()):
@@ -6237,6 +6362,9 @@ def _lane(trip, step) -> None:
     if step.kind is trip.kinds.OPERATOR:
         trip.acc = trip.walk(step, rows, trip.acc)
         return
+    # The slot form's mixing of an intermediate into the output: its column
+    # held while the rows are mixed (`_LaneTrip.hold`).
+    kept = trip.hold(step)
     for i in rows:
         trip.here = {}
         for j in range(len(trip.cols)):
@@ -6247,6 +6375,7 @@ def _lane(trip, step) -> None:
                 trip.acc[(i, j)] = (part if old is None
                                     else b.op('add', fp, old, part,
                                               hint='q'))
+    trip.release(kept)
     trip.here, trip.slot = {}, 0
 
 

@@ -1,0 +1,720 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""SeisSol's face corrector as the nodal branch's GPU builds hand it over:
+`gpu_faceCorrectors`, the four faces of a cell in one kernel.  A face's
+neighbour trace comes through the reflection of the face, a constant
+stored by its entries, `_tmp = -traceReflection x faceTracesNeighbor(f)`;
+the jump is a copy of the cell's own trace with that added, `traceJump =
+faceTraces(f); traceJump += _tmp`; the flux mixes the jump's quantities,
+`traceProduct = traceJump x faceAplusT(f)`; and the lift adds it into the
+cell, `Q += traceLift(f) x traceProduct`.  `fixtures/seissol/
+nodalcorrectors.json.xz` holds it as the branch's captures at aceb85cd0
+hold it -- elastic and acoustic at o4, o6 and o8 in F32 and F64 -- with
+the kernels around it this change takes or still leaves per element, the
+Bernstein basis' Taylor expansion among them at o4, o6 and o8 in F32 and
+F64 (at o6 in F64 and at o8 as 27290581f's captures hold it, whose
+generator aceb85cd0 keeps).
+
+What is checked here: `classify` takes the reflection stored sparse, which
+carries its numbers, and the copies into the jump, which are no chained
+copies but values the lanes forms compute (`element_group.Cones`); the
+slot form plans the corrector, each lane holding its column of a face's
+jump for the shuffles that bring the other lanes its other columns
+(`Cones.mixed_rows`), and its register estimate grows by those rows; the
+lanes form, the warp form and the high-order tile refuse it; what `auto`
+takes by GB200's and GH200's measurements, no row of `FORM_CHOICES`
+naming such a section -- the corrector, which mixes an intermediate, in
+the slot form up to o6's 56 rows and per element past them on every
+NVIDIA target (`AUTO_LANES_ONLY_ROWS`), the Taylor expansion, which mixes
+none, in the slot form only where it was measured to win
+(`AUTO_LANES_ONLY_UNMIXED`); and what the copies and the mixing of an
+intermediate still leave per element, each with its reason -- the
+viscoelastic correctors, the projection of the traces onto a fault, the
+Bernstein basis' derivative.
+The variants the cases need are the captured corrector changed a little:
+without its flux, the reflection stored dense, the jump scaled.
+`test_nodal_corrector_oracle` runs them.  CPU only.
+"""
+
+from __future__ import annotations
+
+import copy
+import functools
+import json
+import lzma
+from pathlib import Path
+
+import pytest
+
+import test_multi_element as me
+import test_slot_mapping as sm
+from tensorforge.frontend.yateto import DescriptionReader
+from tensorforge.generators import element_group as eg
+
+FIXTURE = (Path(__file__).resolve().parent / 'fixtures' / 'seissol'
+           / 'nodalcorrectors.json.xz')
+
+SLOTS = {'multi_element': 'force', 'multi_element_fma': 'slots'}
+LANES = {'multi_element': 'force', 'multi_element_fma': 'lanes'}
+WARP = {'multi_element': 'force', 'multi_element_fma': 'warp'}
+TILE = {'multi_element': 'force', 'matrix_engine': 'auto',
+        'matrix_ring': 'prepared', 'matrix_star': 'engine',
+        'matrix_tile': 'high'}
+
+#: The quantities of a system; the rows of a face (its modes) and of the
+#: cell by order.
+QUANTITIES = {'elastic': 9, 'acoustic': 4}
+FACE_ROWS = {4: 10, 6: 21, 8: 36}
+BASIS = {4: 20, 6: 56, 8: 120}
+
+CASES = [(system, order, precision) for system in QUANTITIES
+         for order in (4, 6, 8) for precision in 'sd']
+IDS = [f'{s}-o{o}{p}' for s, o, p in CASES]
+
+#: The slot form's register estimate of the corrector (`slot_registers`):
+#: the output's rows, four faces' coefficients, the shuffles, a tile of
+#: rows and a face's jump held, in words.
+REGISTERS = {('elastic', 4, 's'): 96, ('elastic', 4, 'd'): 171,
+             ('elastic', 6, 's'): 143, ('elastic', 6, 'd'): 265,
+             ('elastic', 8, 's'): 222, ('elastic', 8, 'd'): 423,
+             ('acoustic', 4, 's'): 66, ('acoustic', 4, 'd'): 116,
+             ('acoustic', 6, 's'): 113, ('acoustic', 6, 'd'): 210,
+             ('acoustic', 8, 's'): 192, ('acoustic', 8, 'd'): 368}
+
+
+@functools.lru_cache(maxsize=None)
+def _fixture() -> dict:
+    return json.loads(lzma.decompress(FIXTURE.read_bytes()))['descriptions']
+
+
+def _description(system='elastic', order=4, precision='s',
+                 kernel='gpu_faceCorrectors') -> dict:
+    """A kernel of the fixture, a fresh copy."""
+    return copy.deepcopy(_fixture()[f'{kernel}/{system}-o{order}-{precision}'])
+
+
+def _read(d):
+    return DescriptionReader(None, {}).read(copy.deepcopy(d))[0]
+
+
+def _section(d):
+    section, why = eg.classify(_read(d))
+    assert section is not None, why
+    return section
+
+
+def _faces(d):
+    """The corrector's operations a face, as captured: the reflection, the
+    copy of the own trace, the add of the reflected one, the flux, the
+    lift."""
+    ops = d['operations']
+    assert len(ops) == 20
+    return [ops[5 * f:5 * f + 5] for f in range(4)]
+
+
+def _tensor(d, name):
+    return next(t for t in d['tensors'] if t['name'] == name)
+
+
+def _factor(d, op, value):
+    """`op`'s factor, the scalar the description holds, set to `value`."""
+    _tensor(d, op['linear']['alpha']['name'])['values'] = {
+        'kind': 'entries', 'data': [[[], value]]}
+
+
+def _jump(d):
+    """The corrector without its flux (R3 alone): each face's jump lifted
+    into the cell, `Q += traceLift(f) x traceJump`."""
+    ops = []
+    for reflect, own, add, flux, lift in _faces(d):
+        lift['args'][1]['name'] = own['result']['name']
+        ops += [reflect, own, add, lift]
+    d['operations'] = ops
+    return d
+
+
+def _dense(d):
+    """The reflection stored dense, over its box, its numbers kept."""
+    t = _tensor(d, 'traceReflection')
+    shape = list(t['storage']['shape'])
+    t['storage'] = {'shape': shape, 'type': 'bbox', 'start': [0, 0],
+                    'sizes': shape}
+    return d
+
+
+def _reflection(d):
+    """The reflected neighbour trace lifted alone, no copy (the sparse
+    operator alone): `Q += traceLift(f) x (-traceReflection x
+    faceTracesNeighbor(f))`."""
+    ops = []
+    for reflect, own, add, flux, lift in _faces(d):
+        lift['args'][1]['name'] = reflect['result']['name']
+        ops += [reflect, lift]
+    d['operations'] = ops
+    return d
+
+
+def _into_q(d):
+    """`_reflection` of the reflection stored dense, and the first face's
+    reflected trace copied into `Q` besides: an intermediate copied into
+    an element's tensor."""
+    faces = _faces(d)
+    copied = copy.deepcopy(faces[0][2])
+    copied['result']['name'] = 'Q'
+    _reflection(_dense(d))
+    d['operations'].append(copied)
+    return d
+
+
+def _numberless(d):
+    """The reflection stored sparse without its numbers."""
+    _tensor(d, 'traceReflection')['values'] = None
+    return d
+
+
+def _copied_flux(d):
+    """The first face's flux copied into an intermediate, which is lifted:
+    a copy of a mixing step's value."""
+    faces = _faces(d)
+    reflect, own, add, flux, lift = faces[0]
+    product = flux['result']['name']
+    tensor = copy.deepcopy(_tensor(d, product))
+    tensor['name'] = 'fluxCopy'
+    d['tensors'].append(tensor)
+    copied = copy.deepcopy(own)
+    copied['result']['name'] = 'fluxCopy'
+    copied['args'][0]['name'] = product
+    lift['args'][1]['name'] = 'fluxCopy'
+    d['operations'] = ([reflect, own, add, flux, copied, lift]
+                       + [op for face in faces[1:] for op in face])
+    return d
+
+
+def _own_jump(d):
+    """Each face's jump its own trace alone, mixed and lifted: a copy's
+    value held for the shuffles, no operator step under it."""
+    ops = []
+    for reflect, own, add, flux, lift in _faces(d):
+        ops += [own, flux, lift]
+    d['operations'] = ops
+    return d
+
+
+def _scaled_add(d, value=0.5):
+    """The corrector with each face's reflected trace added scaled: the
+    reflection's column held beside the jump (`Cones.walks_into`)."""
+    for reflect, own, add, flux, lift in _faces(d):
+        _factor(d, add, value)
+    return d
+
+
+def _scaled_own(d, value=0.5):
+    """Each face's own trace copied scaled and lifted, no flux, no
+    reflection."""
+    ops = []
+    for reflect, own, add, flux, lift in _faces(d):
+        _factor(d, own, value)
+        lift['args'][1]['name'] = own['result']['name']
+        ops += [own, lift]
+    d['operations'] = ops
+    return d
+
+
+def _flux_into_q(d):
+    """Each face's jump its own trace alone, its flux added into `Q`'s face
+    rows, no lift: the slot form's mixing of a held column into the output
+    itself."""
+    ops = []
+    for reflect, own, add, flux, lift in _faces(d):
+        flux['result']['name'] = 'Q'
+        flux['linear'] = copy.deepcopy(lift['linear'])
+        ops += [own, flux]
+    d['operations'] = ops
+    return d
+
+
+def _mixed_jump(d):
+    """Each face's jump assigned the own trace mixed by the flux matrix, the
+    reflected trace added onto that: an add onto a mixing step's value."""
+    for reflect, own, add, flux, lift in _faces(d):
+        mixed = copy.deepcopy(flux)
+        mixed['result']['name'] = own['result']['name']
+        mixed['args'][0]['name'] = own['args'][0]['name']
+        own.clear()
+        own.update(mixed)
+    return d
+
+
+#: The variants, by name, of the captured corrector
+#: (`test_nodal_corrector_oracle` runs them).
+VARIANTS = {'jump': _jump, 'dense': lambda d: _jump(_dense(d)),
+            'reflection': _reflection, 'into-q': _into_q,
+            'numberless': _numberless, 'copied-flux': _copied_flux,
+            'own-jump': _own_jump, 'scaled-add': _scaled_add,
+            'scaled-own': _scaled_own, 'flux-into-q': _flux_into_q,
+            'mixed-jump': _mixed_jump}
+
+
+def _variant(name, system='elastic', order=4, precision='s'):
+    return VARIANTS[name](_description(system, order, precision))
+
+
+# -- what classify takes ----------------------------------------------------- #
+
+@pytest.mark.parametrize('system,order,precision', CASES, ids=IDS)
+def test_the_corrector_is_a_section_of_one_output(system, order, precision):
+    """Per face an operator step into an intermediate, the reflected trace
+    scaled by -1; the copy of the own trace into the jump and the add of the
+    reflected one, two scaled copies into an intermediate; the flux, a
+    mixing product of the jump; then the four faces' lifts, one operator
+    step into `Q`.  No chained section: the copies are values its readers
+    compute.  To `FORM_CHOICES` four mixing and eight operator products
+    over the cell's rows, the flux's operand dense."""
+    section = _section(_description(system, order, precision))
+    assert not section.chained
+    face = [('operator', True), ('scale', True), ('scale', False),
+            ('mixing', True)]
+    assert [(s.kind.value, s.assigns) for s in section.steps] == (
+        face * 4 + [('operator', False)])
+    assert [t.alias for t in section.outputs] == ['Q']
+    assert len(section.steps[-1].products) == 4
+    assert section.steps[0].products[0].first.tensor.alias == (
+        'traceReflection')
+    assert not section.steps[0].products[0].first.tensor.is_dense()
+    copies = [s for s in section.steps if s.kind is eg.Kind.SCALE]
+    assert all(s.dest.is_tmp for s in copies)
+    assert sorted(b.tensor.alias for b in section.intermediates
+                  if b.tensor.alias.startswith('traceJump')) == sorted(
+        {s.dest.alias for s in copies})
+    assert eg.slot_signature(section) == (False, 4, 8, BASIS[order], False)
+
+
+def test_a_copy_into_an_intermediate_classifies():
+    """R3: the jump, copies into an intermediate, with the reflection stored
+    dense -- the copies alone what is new."""
+    assert eg.classify(_read(_variant('dense')))[0] is not None
+
+
+def test_the_reflection_stored_sparse_classifies():
+    """An operator stored sparse that carries its numbers, which the lanes
+    forms walk: the reflection lifted alone, no copy."""
+    assert eg.classify(_read(_variant('reflection')))[0] is not None
+
+
+def test_an_operator_stored_sparse_needs_its_numbers():
+    """Without its numbers the reflection is no operator the layout reads."""
+    assert eg.classify(_read(_variant('numberless'))) == (
+        None, 'traceReflection is stored sparse')
+
+
+def test_an_intermediate_is_copied_into_an_element_s_tensor_by_no_copy():
+    """A copy out of an intermediate into an element's tensor would be a
+    phase's copy of what no memory holds: refused."""
+    section, why = eg.classify(_read(_variant('into-q')))
+    assert section is None and '_tmp1 into Q' in why
+
+
+# -- the slot form ----------------------------------------------------------- #
+
+@pytest.mark.parametrize('system,order,precision', CASES, ids=IDS)
+def test_the_slot_form_plans_it_holding_a_face_s_jump(system, order,
+                                                      precision):
+    """A lane one column of its element, as many lanes an element as the
+    system has quantities; the flux's other columns by broadcasts, the jump
+    computed in every lane and held, a face's rows of it at a time; one
+    range of the cell's rows."""
+    section = _section(_description(system, order, precision))
+    plan, why = eg.slots_plan(section, me._context('sm_90a', precision,
+                                                   **SLOTS))
+    assert plan is not None, why
+    q = QUANTITIES[system]
+    assert plan.mapping == eg.split_mapping(q, q, 32)
+    assert plan.exchange.broadcast and plan.exchange.count == q
+    assert plan.ranges == ((0, BASIS[order]),) and not plan.phases
+
+
+@pytest.mark.parametrize('order', [4, 6, 8])
+def test_the_jump_held_is_a_face_of_rows(order):
+    """The column a lane holds for the shuffles: a face's jump, its rows --
+    the reflected trace walked into it, not held beside it."""
+    section = _section(_description('elastic', order, 's'))
+    assert eg.Cones(section).mixed_rows() == FACE_ROWS[order]
+
+
+def test_a_scaled_jump_holds_the_reflected_trace_beside_it():
+    """A reflected trace added scaled is held whole before it is added: the
+    jump's rows and the reflection's."""
+    section = _section(_variant('scaled-add', 'elastic', 6, 's'))
+    assert eg.Cones(section).mixed_rows() == 2 * FACE_ROWS[6]
+
+
+@pytest.mark.parametrize('system,order,precision', CASES, ids=IDS)
+def test_the_register_estimate_grows_by_the_held_rows(system, order,
+                                                      precision):
+    """The estimate in words, a face's jump among it: its rows once in F32
+    and twice in F64 -- 10, 21 and 36 at o4, o6 and o8."""
+    section = _section(_description(system, order, precision))
+    plan, _ = eg.slots_plan(section, me._context('sm_90a', precision,
+                                                 **SLOTS))
+    assert plan.registers == REGISTERS[(system, order, precision)]
+    size = 2 if precision == 'd' else 1
+    held = eg.Cones(section).mixed_rows()
+    tile = 4 // size
+    coefficients = 4 * QUANTITIES[system]
+    rows = BASIS[order]
+    assert plan.registers == ((rows + coefficients + plan.exchange.count
+                               + tile + held) * size
+                              + plan.exchange.count + 8)
+    assert held * size == FACE_ROWS[order] * size
+
+
+def test_a_copy_s_jump_counts_its_rows_in_the_estimate():
+    """The jump the own trace alone: the same rows held."""
+    section = _section(_variant('own-jump', 'elastic', 6, 's'))
+    plan, why = eg.slots_plan(section, me._context('sm_90a', 's', **SLOTS))
+    assert plan is not None, why
+    assert plan.registers == REGISTERS[('elastic', 6, 's')]
+
+
+def test_the_slot_form_builds_the_corrector():
+    """The kernel of the slot form: a group of four warps of three
+    elements, the jump's columns brought by shuffles."""
+    gen = me._generate(_read(_description('elastic', 4, 's')),
+                       me._context('sm_90a', 's', **SLOTS))
+    group = gen.built._element_group
+    assert group is not None and group.lanes.mapping is not None
+    assert group.elements == 12
+    assert 'tensorforge::gather<32>(' in gen.get_kernel()
+
+
+# -- the other forms --------------------------------------------------------- #
+
+@pytest.mark.parametrize('system,order,precision', CASES, ids=IDS)
+def test_the_lanes_form_the_warp_form_and_the_tile_refuse_it(
+        system, order, precision):
+    """The lanes form holds no column of another lane's: the mixing of the
+    jump is the slot form's.  The warp form and the tile read an operator
+    as a box."""
+    section = _section(_description(system, order, precision))
+    group, why = eg.fill(section, me._context('sm_90a', precision, **LANES))
+    assert group is None and why == (
+        'a mixing product of traceJumpOnce1, which a lane would hold whole')
+    sparse = ('traceReflection, an operator stored sparse, is the lanes '
+              'forms\' alone: they walk its nonzeros, the warp form and the '
+              'tilings read an operator as a box')
+    group, why = eg.fill(section, me._context('sm_90a', precision, **WARP))
+    assert group is None and why == sparse
+    if precision == 's':
+        group, why = eg.fill(section, me._context('sm_100a', 's', **TILE),
+                             form='tile')
+        assert group is None and why == sparse
+
+
+def test_the_warp_form_and_the_tile_leave_a_copy_into_an_intermediate():
+    """The jump with the reflection stored dense: the copies are the lanes
+    forms' alone."""
+    section = _section(_variant('dense'))
+    copied = ('traceJumpOnce1 (+)= faceTraces(0), a scaled copy into an '
+              'intermediate, is the lanes forms\' alone')
+    assert eg.fill(section, me._context('sm_90a', 's', **WARP)) == (
+        None, copied)
+    assert eg.fill(section, me._context('sm_100a', 's', **TILE),
+                   form='tile') == (None, copied)
+
+
+def test_the_warp_form_and_the_tile_leave_the_sparse_reflection():
+    """The reflection lifted alone: an operator stored sparse is the lanes
+    forms' alone."""
+    section = _section(_variant('reflection'))
+    group, why = eg.fill(section, me._context('sm_90a', 's', **WARP))
+    assert group is None and why.startswith(
+        'traceReflection, an operator stored sparse, is the lanes forms\'')
+
+
+def test_the_lanes_form_plans_the_jump():
+    """R3 alone in the lanes form: the jump a value a lane computes, the
+    lift's operand held."""
+    section = _section(_variant('dense'))
+    plan, why = eg.lanes_plan(section, me._context('sm_90a', 's', **LANES))
+    assert plan is not None, why
+
+
+# -- auto --------------------------------------------------------------------- #
+
+TAYLOR = 'gpu_derivativeTaylorExpansion'
+
+#: The sections GB200 and GH200 measured `auto` by (Horizon 139553, Vista
+#: 1243959): the corrector, elastic and acoustic, and the Bernstein basis'
+#: Taylor expansion, at o4, o6 and o8 in F32 and F64.
+AUTO_CASES = [(kernel, system, order, precision)
+              for kernel, system in (('gpu_faceCorrectors', 'elastic'),
+                                     ('gpu_faceCorrectors', 'acoustic'),
+                                     (TAYLOR, 'bernstein'))
+              for order in (4, 6, 8) for precision in 'sd']
+AUTO_IDS = [f'{s}-o{o}{p}' for _, s, o, p in AUTO_CASES]
+
+#: Where `auto` takes the slot form of the Taylor expansion, which mixes no
+#: intermediate (`AUTO_LANES_ONLY_UNMIXED`): the orders and precisions it
+#: won at -- on GB200 at o4 and o6, on GH200 at o6 in F32 -- by target.
+TAYLOR_SLOTS = {'sm_100a': {(4, 's'), (4, 'd'), (6, 's'), (6, 'd')},
+                'sm_90a': {(6, 's')}, 'sm_86': set()}
+
+#: Why `auto` takes the per-element kernel of the corrector over o8's 120
+#: rows, on every NVIDIA target (`AUTO_LANES_ONLY_ROWS`).
+PAST_THE_ROWS = ('a section only the lanes forms take, its output over 120 '
+                 'rows: past the 56 at which `auto` takes its slot form '
+                 '(`AUTO_LANES_ONLY_ROWS`)')
+
+
+def _picked(kernel, order, precision, arch):
+    """The form `auto` is to take of a measured section on `arch`: the
+    corrector, which mixes an intermediate, the slot form up to o6's 56 rows
+    on every NVIDIA target; the Taylor expansion the slot form where it won
+    alone."""
+    if kernel == TAYLOR:
+        won = (order, precision) in TAYLOR_SLOTS[arch]
+    else:
+        won = order <= 6
+    return 'slots' if won else 'element'
+
+
+def _taken(kernel, system, order, precision, arch):
+    """The form `auto` takes of a measured section on `arch`, why not the
+    slot form, and its group."""
+    section = _section(_description(system, order, precision, kernel))
+    group, why = eg.auto_plan(section, me._context(arch, precision,
+                                                   multi_element='auto'))
+    return eg.plan_form(group), why, group
+
+
+@pytest.mark.parametrize('order', [4, 6, 8])
+@pytest.mark.parametrize('precision', 'sd')
+def test_the_taylor_expansion_is_a_section_only_the_lanes_forms_take(
+        order, precision):
+    """The Bernstein basis' Taylor expansion, Horner's sums copied into
+    intermediates and raised in degree into `I`: chained, no mixing product
+    and an operator product an order but the first, over the cell's rows --
+    a section only the lanes forms take, which holds no column of an
+    intermediate for shuffles."""
+    section = _section(_description('bernstein', order, precision, TAYLOR))
+    assert eg.slot_signature(section) == (True, 0, order - 1, BASIS[order],
+                                          False)
+    assert eg.lanes_only(section) is not None
+    assert any(p.kind is eg.Kind.SCALE and p.dest.tensor.is_tmp
+               for p in section.products)
+    assert eg.Cones(section).mixed_rows() == 0
+
+
+@pytest.mark.parametrize('kernel,system', [('gpu_faceCorrectors', 'elastic'),
+                                           (TAYLOR, 'bernstein')],
+                         ids=['corrector', 'taylor'])
+def test_only_the_corrector_mixes_an_intermediate(kernel, system):
+    """The corrector mixes its jump of a face's traces, an intermediate the
+    slot form holds a column of in registers and shuffles
+    (`mixes_intermediate`); the Taylor expansion mixes nothing."""
+    section = _section(_description(system, 6, 's', kernel))
+    assert eg.mixes_intermediate(section) == (kernel != TAYLOR)
+
+
+@pytest.mark.parametrize('kernel,system,order,precision', AUTO_CASES,
+                         ids=AUTO_IDS)
+def test_auto_on_gb200_takes_the_slot_form_up_to_56_rows(kernel, system,
+                                                         order, precision):
+    """GB200's measurements (Horizon 139553): the corrector and the Taylor
+    expansion in the slot form over the 20 and 56 rows of o4 and o6, in F64
+    too, and per element over o8's 120 rows, where the slot form ran slower
+    -- whose rows held of a mixed intermediate (21 and 0 at o6) and register
+    estimates do not part their wins from their losses."""
+    form, why, group = _taken(kernel, system, order, precision, 'sm_100a')
+    assert form == _picked(kernel, order, precision, 'sm_100a'), why
+    if form == 'slots':
+        assert group.form_note == ''
+    else:
+        assert '(`AUTO_LANES_ONLY_' in why
+
+
+@pytest.mark.parametrize('arch', ['sm_90a', 'sm_86'])
+@pytest.mark.parametrize('kernel,system,order,precision', AUTO_CASES,
+                         ids=AUTO_IDS)
+def test_elsewhere_auto_takes_them_where_they_won(arch, kernel, system,
+                                                  order, precision):
+    """GH200's measurements (Vista 1243959), and per element where nothing
+    measured them: the corrector, which mixes an intermediate, as on GB200
+    on every NVIDIA target -- the slot form up to 56 rows, at o6 in F64 too,
+    the per-element kernel past them; the Taylor expansion, which mixes
+    none, in the slot form only where it won -- on GH200 at o6 in F32 -- and
+    per element elsewhere, as before classify took it
+    (`AUTO_LANES_ONLY_UNMIXED`)."""
+    form, why, _ = _taken(kernel, system, order, precision, arch)
+    assert form == _picked(kernel, order, precision, arch), why
+    if form == 'element':
+        assert '(`AUTO_LANES_ONLY_' in why
+
+
+def test_no_row_of_the_table_names_them():
+    """`FORM_CHOICES` measured no section only the lanes forms take: on no
+    NVIDIA target does a row of it name one -- localFluxAll's at o6 in F64
+    named the corrector by its signature alone."""
+    for kernel, system, order, precision in AUTO_CASES:
+        section = _section(_description(system, order, precision, kernel))
+        for arch in ('sm_100a', 'sm_90a', 'sm_86'):
+            assert eg.form_choice(section, me._context(
+                arch, precision)) is None, (kernel, system, order, arch)
+
+
+@pytest.mark.parametrize('arch', ['sm_80', 'sm_86', 'sm_90a', 'sm_100a',
+                                  'sm_120'])
+def test_the_rows_hold_on_every_nvidia_target(arch):
+    """The corrector per element past `AUTO_LANES_ONLY_ROWS` on every target
+    of `auto`'s table, measured or not -- what lost over o8's rows on GB200
+    and on GH200 is the cap of 255 registers every NVIDIA target shares --
+    and the Taylor expansion there by `AUTO_LANES_ONLY_UNMIXED`."""
+    corrector = _section(_description('elastic', 8, 's'))
+    taylor = _section(_description('bernstein', 8, 's', TAYLOR))
+    context = me._context(arch, 's')
+    assert eg.lanes_only_nvidia(corrector, context)
+    assert eg.lanes_only_decline(corrector, context) == PAST_THE_ROWS
+    assert eg.lanes_only_decline(taylor, context) == (
+        f'a section only the lanes forms take that mixes no intermediate, in '
+        f'F32 over 120 rows on {arch}: `auto` takes its slot form where it '
+        f'was measured to win alone (`AUTO_LANES_ONLY_UNMIXED`)')
+
+
+def test_the_measurements_hold_on_nvidia_alone():
+    """On AMD and on Intel `auto` keeps its vendor's own rule
+    (`AUTO_LANES`): no measurement of these sections holds there."""
+    section = _section(_description('elastic', 8, 's'))
+    for context in (me._context('gfx942', 's', backend='hip'),
+                    me._context('pvc', 's', backend='oneapi')):
+        assert not eg.lanes_only_nvidia(section, context)
+        assert eg.lanes_only_decline(section, context) is None
+
+
+@pytest.mark.parametrize('arch', ['sm_100a', 'sm_90a', 'sm_86'])
+def test_localfluxall_keeps_its_row_at_o6_in_f64(arch):
+    """localFluxAll copies into no intermediate and stores no operator
+    sparse: its row at o6 in F64 holds on GB200 as everywhere -- the
+    per-element kernel -- and at o8 `auto`'s rule, the slot form."""
+    for order in (6, 8):
+        section = eg.classify(sm._seissol('gpu_localFluxAll', order, 'd'))[0]
+        assert eg.lanes_only(section) is None
+        context = me._context(arch, 'd', multi_element='auto')
+        row = eg.form_choice(section, context)
+        group, why = eg.auto_plan(section, context)
+        if order == 6:
+            assert row is eg.FORM_CHOICES[2]
+            assert group is None and why == row.why
+        else:
+            assert row is None and eg.plan_form(group) == 'slots', why
+
+
+def test_a_copy_into_an_intermediate_chains_no_section():
+    """R3's copies into an intermediate are values the lanes forms compute,
+    no chained section's copies: whatever `classify` takes of the
+    corrector's variants that copy into its jump is no chained section."""
+    for name in ('jump', 'dense', 'own-jump', 'scaled-add', 'scaled-own'):
+        section, _ = eg.classify(_read(_variant(name)))
+        assert section is None or not section.chained, name
+
+
+def test_the_plan_takes_the_corrector_as_auto_does():
+    """`plan`, as the generator asks it: at o6 in F64 the slot form on GB200
+    and GH200 alike, at o8 the per-element kernel on both."""
+    o6 = _read(_description('elastic', 6, 'd'))
+    o8 = _read(_description('elastic', 8, 'd'))
+    for descrs, form in ((o6, 'slots'), (o8, 'element')):
+        for arch in ('sm_100a', 'sm_90a'):
+            assert eg.plan_form(eg.plan(descrs, me._context(
+                arch, 'd', multi_element='auto'))) == form, (arch, form)
+
+
+# -- what R3 and R4 still refuse ---------------------------------------------- #
+
+def test_the_slot_form_shuffles_no_operator_step_s_intermediate():
+    """R4 takes an intermediate a scaled copy computes, not one an operator
+    step does -- as tall as the operator's rows: the chain of the operator
+    first, and the viscoelastic DR flux, whose `Qext` mixes the projection
+    of the fault's points onto the cell."""
+    why = ('an intermediate, is mixed: the slot form shuffles the column a '
+           'lane holds of a scaled copy, not of the operator step that '
+           'writes it')
+    section = eg.classify(me._descrs('chain', 4, 's'))[0]
+    plan, said = eg.slots_plan(section, me._context('sm_90a', 's', **SLOTS))
+    assert plan is None and said == f'_chain0, {why}'
+    flux = _section(_description('viscoelastic', 6, 's', 'gpu_nodalFlux[0]'))
+    plan, said = eg.slots_plan(flux, me._context('sm_90a', 's', **SLOTS))
+    assert plan is None and said == f'_tmp0, {why}'
+
+
+def test_the_viscoelastic_correctors_copy_and_mix_other_columns():
+    """The split viscoelastic corrector adds into `Qext`'s fifteen columns
+    and the fused one into `Q`'s 27, the jump nine: a lane holds the
+    output's column, and the copies and the flux are of other columns."""
+    split = _section(_description('viscoelastic', 6, 's'))
+    plan, why = eg.slots_plan(split, me._context('sm_90a', 's', **SLOTS))
+    assert plan is None and why == (
+        'traceJumpOnce1 copies columns (0, 9) of faceTraces(0), not the '
+        'output\'s (0, 15)')
+    fused = _section(_description('viscoelastic-fused', 6, 's'))
+    plan, why = eg.slots_plan(fused, me._context('sm_90a', 's', **SLOTS))
+    assert plan is None and why == (
+        'traceJumpOnce1 mixes columns (0, 9), not the output\'s (0, 27)')
+
+
+def test_the_slot_form_copies_no_mixing_step_s_rows():
+    """A copy of the flux, whose entries a lane computes a row at a time:
+    refused."""
+    section = _section(_variant('copied-flux'))
+    plan, why = eg.slots_plan(section, me._context('sm_90a', 's', **SLOTS))
+    assert plan is None and why == (
+        'fluxCopy copies traceProductOnce2, which a mixing product computes '
+        'a row at a time')
+
+
+def test_the_slot_form_adds_onto_no_mixing_step_s_value():
+    """A jump assigned the own trace mixed, the reflected trace added onto
+    it: the value added onto a lane computes a row at a time, refused."""
+    section = _section(_variant('mixed-jump'))
+    plan, why = eg.slots_plan(section, me._context('sm_90a', 's', **SLOTS))
+    assert plan is None and why == (
+        'traceJumpOnce1 adds onto what a mixing product wrote of it, which a '
+        'lane computes a row at a time')
+
+
+def test_the_projection_onto_a_fault_writes_several_outputs():
+    """`projectTracesToDR` at o4: the copies of the trace's derivatives into
+    an intermediate classify, the slot form and the lanes form write one
+    output, not its four."""
+    section = _section(_description('elastic', 4, 's',
+                                    'gpu_projectTracesToDR[0]'))
+    for options, form in ((SLOTS, 'slot'), (LANES, 'lanes')):
+        group, why = eg.fill(section, me._context('sm_90a', 's', **options))
+        assert group is None
+        assert why == f'the {form} form writes one output, not 4'
+
+
+def test_the_bernstein_derivative_s_sums_cross_its_phases():
+    """R3 classifies the Bernstein basis' derivative, its Horner sums
+    copies into intermediates; but the volume's sums run in the phase into
+    the time integral, and the phase into `Q` reads them: refused."""
+    section = _section(_description('bernstein', 4, 's', 'gpu_derivative'))
+    assert section.chained
+    plan, why = eg.slots_plan(section, me._context('sm_90a', 's', **SLOTS))
+    assert plan is None and why == (
+        'the phase into Q: volumeSum_1Once9, an intermediate it reads, is '
+        'computed in another phase')
+
+
+@pytest.mark.parametrize('precision', 'sd')
+def test_the_bernstein_taylor_expansion_takes_the_slot_form(precision):
+    """Its Horner sum alone, copies into intermediates and the operators
+    that raise their degree: the slot form plans it, and `auto` takes it at
+    o4 on GB200, where it won, and not on GH200, where it lost."""
+    descrs = _read(_description('bernstein', 4, precision,
+                                'gpu_derivativeTaylorExpansion'))
+    assert eg.plan_form(eg.plan(descrs, me._context(
+        'sm_90a', precision, **SLOTS))) == 'slots'
+    for arch, form in (('sm_100a', 'slots'), ('sm_90a', 'element')):
+        assert eg.plan_form(eg.plan(descrs, me._context(
+            arch, precision, multi_element='auto'))) == form, arch

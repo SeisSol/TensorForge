@@ -182,7 +182,9 @@ class Kind(enum.Enum):
     MIXING = 'mixing'
     #: `dest (+)= first`, or `dest (+)= first * s` with `s` a scalar factor
     #: (`second`, None for a plain copy): elementwise, on the window of
-    #: `first`.
+    #: `first`.  Into an element's tensor a chained section's copy
+    #: (`GroupSection.phases`); into an intermediate a value the lanes forms
+    #: compute where it is read (`Cones`, `lanes_only`).
     SCALE = 'scale'
 
 
@@ -621,9 +623,12 @@ class GroupSection:
         """Whether the section reads back an output it wrote, or copies one
         scaled -- or reads a tensor of the element it then adds into: phases
         one after another (`phases`), each reading what the ones before it
-        wrote -- SeisSol's derivative, an order a phase."""
+        wrote -- SeisSol's derivative, an order a phase.  A scaled copy into
+        an intermediate is no such copy: a value its readers compute
+        (`Cones`), the nodal branch's jump of a face's two traces."""
         written = {id(s.dest) for s in self.steps if not s.dest.is_tmp}
-        return any(s.kind is Kind.SCALE for s in self.steps) or any(
+        return any(s.kind is Kind.SCALE and not s.dest.is_tmp
+                   for s in self.steps) or any(
             id(t) in written for s in self.steps for t in s.reads())
 
     def phases(self) -> Tuple['Phase', ...]:
@@ -631,7 +636,8 @@ class GroupSection:
         copies that come after no other step's write of what they read or
         write, first, where there are such; then each run of steps into an
         output of the element -- the mixing steps and the operator steps
-        that read them -- with the scaled copies after it that read or add
+        that read them, and the scaled copies into intermediates they read
+        -- with the scaled copies after it that read or add
         to what it, or a copy after it, wrote: SeisSol's Taylor sum of an
         order, a kernel's `Q += P` after the product into `Q`.  An output is
         whole when its phase ends: a later phase reads it from where it was
@@ -646,7 +652,7 @@ class GroupSection:
         # copies' own, else a run's (`runs`).
         writer: Dict[int, int] = {}
         for step in self.steps:
-            if step.kind is Kind.SCALE:
+            if step.kind is Kind.SCALE and not step.dest.is_tmp:
                 at = max((writer.get(id(t), -1) for t in (
                     step.products[0].first.tensor, step.dest)), default=-1)
                 (first if at < 0 else runs[at][1]).append(step)
@@ -882,10 +888,11 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
                 t = sub.tensor
                 if len(sub.bbox.lower()) != 2:
                     return None, f'{t.alias} is no matrix'
-                if t.is_tmp or _addressed(t) is not None:
+                if not t.is_tmp and _addressed(t) is not None:
                     return None, (f'operation {n} copies {first.tensor.alias}'
                                   f' into {op.dest.tensor.alias}: a scaled '
-                                  f'copy is of an element\'s own matrices')
+                                  f'copy is of an element\'s own matrices '
+                                  f'and intermediates')
                 if not t.is_dense():
                     return None, f'{t.alias} is stored sparse'
                 if getattr(t, 'storage_order', None) is not None:
@@ -909,13 +916,26 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
                 return None, (f'operation {n} copies a window of '
                               f'{first.tensor.alias} onto another of '
                               f'{op.dest.tensor.alias}')
-            why = (claim(first.tensor, Role.GROUP)
-                   or claim(op.dest.tensor, Role.GROUP)
+            # Into an intermediate, a copy is a value the lanes forms compute
+            # where it is read (`Cones`), as the nodal branch's corrector
+            # forms its jump, `faceTraces - R faceTracesNeighbor`; out of one
+            # into an element's tensor it would be a phase's copy of what no
+            # memory holds.
+            if first.tensor.is_tmp and not op.dest.tensor.is_tmp:
+                return None, (f'operation {n} copies the intermediate '
+                              f'{first.tensor.alias} into '
+                              f'{op.dest.tensor.alias}: an intermediate is '
+                              f'copied into an intermediate alone')
+            why = ((not first.tensor.is_tmp
+                    and claim(first.tensor, Role.GROUP))
+                   or (not op.dest.tensor.is_tmp
+                       and claim(op.dest.tensor, Role.GROUP))
                    or (scalar is not None
                        and claim(scalar.tensor, Role.SCALAR)))
             if why:
                 return None, why
-            if not op.add and not _whole(op.dest):
+            if (not op.add and not op.dest.tensor.is_tmp
+                    and not _whole(op.dest)):
                 windows.append(f'operation {n} assigns a window of '
                                f'{op.dest.tensor.alias}, whose rest it would '
                                f'have to zero')
@@ -985,9 +1005,17 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
                           f'an element\'s small one')
         # Stored sparse, only an element's small operand: its stored cells
         # are read where they are, the rest are zeros (SeisSol's `star`
-        # under its GPU memory layout, 24 of 81).  An operator or a group
-        # operand stored so the layout does not read.
+        # under its GPU memory layout, 24 of 81).  And an operator that
+        # carries its numbers, whose nonzeros the lanes forms walk where it
+        # stores them -- the nodal branch's reflection of a face's trace,
+        # stored by its entries (`lanes_only`: the warp form and the
+        # tilings read an operator as a box).  A group operand stored so,
+        # or an operator without its numbers, the layout does not read.
+        walked = (first if kind is Kind.OPERATOR
+                  and first.tensor.has_values() else None)
         for sub in (first, second, op.dest):
+            if sub is walked:
+                continue
             if (not sub.tensor.is_dense()
                     and not (kind is Kind.MIXING and sub is second)):
                 return None, f'{sub.tensor.alias} is stored sparse'
@@ -1045,7 +1073,8 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
                 return None, (f'operation {n} reads {t.alias} where '
                               f'nothing wrote it')
             rereads = True
-    chained = rereads or any(p.kind is Kind.SCALE for p in products)
+    chained = rereads or any(p.kind is Kind.SCALE and not p.dest.tensor.is_tmp
+                             for p in products)
     if windows and not chained:
         return None, windows[0]
     # Intermediates: assigned before anything reads or adds to them, and
@@ -1124,11 +1153,16 @@ def _section(steps: Tuple[Step, ...], dtype) -> GroupSection:
 
     for p in (p for s in steps for p in s.products):
         if p.kind is Kind.SCALE:
-            keep(p.first.tensor, Role.GROUP, p.first)
+            # A copy into an intermediate is no output: a value of the
+            # section (`Cones`), as an operator step's intermediate is.
+            keep(p.first.tensor, Role.INTERMEDIATE if p.first.tensor.is_tmp
+                 else Role.GROUP, p.first)
             if p.second is not None and not any(
                     t is p.second.tensor for t in scalars):
                 scalars.append(p.second.tensor)
-            if not any(o is p.dest.tensor for o in outputs):
+            if p.dest.tensor.is_tmp:
+                keep(p.dest.tensor, Role.INTERMEDIATE, p.dest)
+            elif not any(o is p.dest.tensor for o in outputs):
                 outputs.append(p.dest.tensor)
             continue
         if p.scalar is not None and not any(
@@ -5203,7 +5237,12 @@ class Cones:
     A value is what one step writes: an intermediate written again -- a
     merged run's temporary, reused for every member -- is another value
     each time, and a product reads the one the last step ahead of it wrote
-    (`source`).  So the values are keyed by the step that writes them."""
+    (`source`).  So the values are keyed by the step that writes them.  A
+    step that adds into an intermediate another step wrote adds onto that
+    one's value (`prior`): the nodal branch's corrector copies a face's own
+    trace into its jump, then adds the neighbour's, reflected, to it.  A
+    scaled copy into an intermediate is a value as an operator step's is,
+    each of its rows the source's row times the factor."""
 
     def __init__(self, section: GroupSection):
         self.section = section
@@ -5214,11 +5253,28 @@ class Cones:
         #: product's `id`: the last one ahead of it to write the tensor, or
         #: None for an element's own operand read from memory.
         self.sources: Dict[int, Optional[Step]] = {}
+        #: The step whose value a step adds onto (`prior`), by the step's
+        #: `id`: the last one ahead of it to write the intermediate it
+        #: accumulates into.
+        self.priors: Dict[int, Step] = {}
         last: Dict[int, Step] = {}
         for step in section.steps:
             for p in step.products:
                 self.sources[id(p)] = last.get(id(self.operand(p).tensor))
+            if (step.dest.is_tmp and not step.assigns
+                    and id(step.dest) in last):
+                self.priors[id(step)] = last[id(step.dest)]
             last[id(step.dest)] = step
+        #: How many products and accumulating steps read each step's value,
+        #: by the step's `id` (`walks_into`).
+        self.readers: Dict[int, int] = {}
+        for step in section.steps:
+            reads = [self.sources[id(p)] for p in step.products]
+            reads.append(self.priors.get(id(step)))
+            for source in reads:
+                if source is not None:
+                    self.readers[id(source)] = (
+                        self.readers.get(id(source), 0) + 1)
         #: `need` of each output row alone, and the works of the ranges a
         #: lane holds (`costs`), found once.
         self._each: Optional[Dict[int, Dict[int, Set[int]]]] = None
@@ -5233,6 +5289,26 @@ class Cones:
 
     def source(self, product: Product) -> Optional[Step]:
         return self.sources[id(product)]
+
+    def prior(self, step: Step) -> Optional[Step]:
+        """The step whose value `step` adds onto, or None where it assigns
+        what it writes, or writes the output: the last one ahead of it to
+        write the intermediate it accumulates into -- the corrector's copy
+        of a face's own trace into the jump the neighbour's is added to."""
+        return self.priors.get(id(step))
+
+    def walks_into(self, step: Step, product: Product) -> bool:
+        """Whether a scaled copy's operand, an operator step's value, is
+        walked into the copy's own column rather than held beside it
+        (`multi_element._LaneTrip.copied`): a copy of it unscaled, the step
+        assigning what it writes, and nothing else reading it -- the
+        corrector's jump, its own trace and `-R faceTracesNeighbor` added,
+        one column of a face's rows rather than two."""
+        source = self.source(product)
+        return (step.kind is Kind.SCALE and product.second is None
+                and source is not None and source.kind is Kind.OPERATOR
+                and id(source) not in self.priors
+                and self.readers.get(id(source), 0) == 1)
 
     @property
     def outputs(self) -> List[Step]:
@@ -5254,12 +5330,16 @@ class Cones:
         """The rows of every value, by the `id` of the step that writes it,
         the output needs at `rows`: an operator product's operand at the
         contraction indices of its nonzeros in the rows it adds to, a mixing
-        product's at those rows."""
+        product's at those rows, a scaled copy's at those of them it copies
+        -- and the value a step adds onto (`prior`) at the step's own."""
         steps = self.section.steps
         need: Dict[int, Set[int]] = {id(step): set(rows)
                                      for step in self.outputs}
         for step in reversed(steps):
             mine = need.get(id(step), set())
+            prior = self.prior(step)
+            if prior is not None:
+                need.setdefault(id(prior), set()).update(mine)
             for p in step.products:
                 source = self.source(p)
                 if source is None:
@@ -5268,13 +5348,16 @@ class Cones:
                 if p.kind is Kind.OPERATOR:
                     nonzeros = self.nonzeros[id(p)]
                     here = {k for i in here for k, _ in nonzeros.get(i, ())}
+                elif p.kind is Kind.SCALE:
+                    low, high = _range(p.first, 0)
+                    here = {i for i in here if low <= i < high}
                 need.setdefault(id(source), set()).update(here)
         return need
 
     def work(self, rows) -> int:
         """Multiply-adds a column of the output's `rows` takes a lane: each
         operator product's nonzeros at the rows the cone needs, each mixing
-        product's contraction there."""
+        product's contraction there, a scaled copy's one a row it copies."""
         need = self.need(rows)
         total = 0
         for step in self.section.steps:
@@ -5284,6 +5367,9 @@ class Cones:
                 if p.kind is Kind.OPERATOR:
                     nonzeros = self.nonzeros[id(p)]
                     total += sum(len(nonzeros.get(i, ())) for i in here)
+                elif p.kind is Kind.SCALE:
+                    low, high = _range(p.first, 0)
+                    total += sum(1 for i in here if low <= i < high)
                 else:
                     total += len(here) * (p.depth[1] - p.depth[0])
         return total
@@ -5297,7 +5383,12 @@ class Cones:
         computed entries holds: each mixing product's column of its small
         operand and the rows of the operand it mixes one read brings in
         (`tile`), which the products and the columns share; and a few
-        temporaries.  `need`: the rows' cone where it is found already."""
+        temporaries.  A column a scaled copy computes is held as an operator
+        step's is -- one it walks an operator step's value into
+        (`walks_into`) that step's own walk -- and the value a step adds
+        onto (`prior`) is computed ahead of its own products, into the
+        rows it adds into.  `need`: the rows' cone where it is found
+        already."""
         need = self.need(rows) if need is None else need
 
         def held(step, own):
@@ -5310,18 +5401,54 @@ class Cones:
                 source = self.source(p)
                 if source is None:
                     continue
-                if source.kind is Kind.OPERATOR:
+                if source.kind is not Kind.MIXING:
                     materialized = max(materialized, held(
-                        source, len(need.get(id(source), ()))))
+                        source, 0 if self.walks_into(step, p)
+                        else len(need.get(id(source), ()))))
                     continue
                 small += sum(q.depth[1] - q.depth[0]
                              for q in source.products)
                 row = max([row] + [q.depth[1] - q.depth[0]
                                    for q in source.products])
-            return (own * columns
+            peak = (own * columns
                     + max(materialized, small * columns + row * tile))
+            prior = self.prior(step)
+            return peak if prior is None else max(peak, held(prior, own))
 
         return max(held(step, len(rows)) for step in self.outputs) + 4
+
+    def mixed_rows(self, need: Optional[Dict[int, Set[int]]] = None) -> int:
+        """The most rows the slot form holds of an intermediate it mixes
+        (`multi_element._LaneTrip.hold`): the column a lane holds of each,
+        at the rows its mixing reads, for the shuffles that bring it to the
+        other lanes of its element -- the corrector's jump of a face, 21
+        rows at o6 and 36 at o8 -- and what the column it is computed from
+        holds beside it, where a copy does not walk that one into it
+        (`walks_into`).  0 where it mixes none.  `need`: the output's cone
+        where it is found already."""
+        need = self.need(range(*self.rows)) if need is None else need
+
+        def beneath(step):
+            prior = self.prior(step)
+            most = 0 if prior is None else beneath(prior)
+            for p in step.products:
+                source = self.source(p)
+                if source is None or source.kind is Kind.MIXING:
+                    continue
+                own = (0 if self.walks_into(step, p)
+                       else len(need.get(id(source), ())))
+                most = max(most, own + beneath(source))
+            return most
+
+        most = 0
+        for step in self.section.steps:
+            for p in step.products:
+                source = self.source(p)
+                if (p.kind is Kind.MIXING and p.first.tensor.is_tmp
+                        and source is not None):
+                    most = max(most, len(need.get(id(source), ()))
+                               + beneath(source))
+        return most
 
     def costs(self, limit: Optional[int] = None, tile: int = 1,
               columns: int = 1) -> Dict[Range, int]:
@@ -5341,6 +5468,10 @@ class Cones:
         for step in self.section.steps:
             weight = weights.setdefault(id(step), {})
             for p in step.products:
+                if p.kind is Kind.SCALE:
+                    for i in range(*_range(p.first, 0)):
+                        weight[i] = weight.get(i, 0) + 1
+                    continue
                 for i in range(*p.rows):
                     weight[i] = weight.get(i, 0) + (
                         len(self.nonzeros[id(p)].get(i, ()))
@@ -5418,6 +5549,55 @@ def _blocks_refusal(tensor) -> Optional[str]:
             f'at a time')
 
 
+def copy_refusal(section: GroupSection, cones: 'Cones') -> Optional[str]:
+    """Why the lanes forms do not take a scaled copy into an intermediate
+    of `section`, or a value one adds onto, or None.  A lane computes a
+    value at the output's column it holds (`Cones`): a copy is of the
+    output's columns, and of the element's own operand or a value a lane
+    holds whole -- an operator step's, another copy's -- not of a mixing
+    step's, whose entries a lane computes a row at a time where a product
+    reads them; nor does a step add onto a mixing step's (`Cones.prior`)."""
+    for step in section.steps:
+        prior = cones.prior(step)
+        if prior is not None and prior.kind is Kind.MIXING:
+            return (f'{step.dest.alias} adds onto what a mixing product '
+                    f'wrote of it, which a lane computes a row at a time')
+    for p in section.products:
+        if p.kind is not Kind.SCALE:
+            continue
+        if p.cols != cones.cols:
+            return (f'{p.dest.tensor.alias} copies columns {p.cols} of '
+                    f'{p.first.tensor.alias}, not the output\'s '
+                    f'{cones.cols}')
+        source = cones.source(p)
+        if source is not None and source.kind is Kind.MIXING:
+            return (f'{p.dest.tensor.alias} copies {p.first.tensor.alias}, '
+                    f'which a mixing product computes a row at a time')
+    return None
+
+
+def lanes_only(section: GroupSection) -> Optional[str]:
+    """Why `section` takes the lanes forms alone -- the lanes form and its
+    slot form, which compute every value of a column where it is read
+    (`Cones`) and walk the operators' nonzeros -- and neither the warp form
+    nor the tilings nor the high-order tile, or None: a scaled copy into an
+    intermediate, which those stage in shared memory where no step of
+    theirs writes it (the nodal branch's corrector, its jump of a face's
+    two traces); an operator stored sparse, which they read as a box (the
+    reflection that brings the neighbour's trace into the cell's
+    parametrisation of the face, stored by its entries)."""
+    for p in section.products:
+        if p.kind is Kind.SCALE and p.dest.tensor.is_tmp:
+            return (f'{p.dest.tensor.alias} (+)= {p.first.tensor.alias}, a '
+                    f'scaled copy into an intermediate, is the lanes forms\' '
+                    f'alone')
+        if p.kind is Kind.OPERATOR and not p.first.tensor.is_dense():
+            return (f'{p.first.tensor.alias}, an operator stored sparse, is '
+                    f'the lanes forms\' alone: they walk its nonzeros, the '
+                    f'warp form and the tilings read an operator as a box')
+    return None
+
+
 def lanes_plan(section: GroupSection,
                context) -> Tuple[Optional[Lanes], str]:
     """The lanes form's plan for `section` (`Lanes`), or None and why not:
@@ -5432,18 +5612,41 @@ def lanes_plan(section: GroupSection,
     return _lanes_plan(section, context)
 
 
+def phase_refusal(section: GroupSection, phase: 'Phase') -> Optional[str]:
+    """Why a phase of a chained section does not run alone (`GroupSection.
+    phases`), or None: it reads an intermediate another phase computes,
+    which no memory holds between them.  The Bernstein basis' derivative
+    adds its time integral and its volume up by Horner's rule, the two sums'
+    steps one after the other: the volume's run with the time integral's
+    phase, ahead of its own output's."""
+    sub = section.phase_section(phase)
+    cones = Cones(sub)
+    for step in sub.steps:
+        for p in step.products:
+            tensor = cones.operand(p).tensor
+            if tensor.is_tmp and cones.source(p) is None:
+                return (f'{tensor.alias}, an intermediate it reads, is '
+                        f'computed in another phase')
+    return None
+
+
 def _chained_plan(section: GroupSection,
                   context) -> Tuple[Optional[Lanes], str]:
     """The lanes form's plan of a chained section: every phase's own
     (`_lanes_plan`), each in one warp -- one class of all the output's
     columns, one range of its rows -- so that a column of a phase reads what
     the same lane wrote in the phases before, with no barrier between.  A
-    phase that holds no warp's share alone the form does not take yet."""
+    phase that holds no warp's share alone the form does not take yet, nor
+    one that reads another's intermediate (`phase_refusal`)."""
     plans: List[Optional[Lanes]] = []
     for phase in section.phases():
         if not phase.main:
             plans.append(None)
             continue
+        why = phase_refusal(section, phase)
+        if why is not None:
+            return None, (f'the phase into {phase.main[-1].dest.alias}: '
+                          f'{why}')
         plan, why = _lanes_plan(section.phase_section(phase), context,
                                 one_warp=True)
         if plan is None:
@@ -5471,7 +5674,9 @@ def _lanes_plan(section: GroupSection, context,
     (`lane_literal_cap`).  An intermediate
     written again is another value each time (`Cones`), and the steps
     into the output -- a merged run's, one a member -- add into one column
-    of registers in turn.  The output is cut into as few row ranges as
+    of registers in turn.  A scaled copy into an intermediate is a value a
+    lane computes at its column (`copy_refusal`).  The output is cut into
+    as few row ranges as
     keep the estimate of a lane's registers within the target's budget
     (`lane_registers`), where their work adds up to the least
     (`Cones.ranges`), and has as many column classes as `LANE_CLASSES`
@@ -5486,15 +5691,20 @@ def _lanes_plan(section: GroupSection, context,
                     return None, (f'a mixing product of {p.first.tensor.alias}'
                                   f', which a lane would hold whole')
                 continue
+            if p.kind is Kind.SCALE:
+                continue
             tensor = p.first.tensor
             if not tensor.has_values():
                 return None, (f'{tensor.alias} carries no numbers, whose '
                               f'nonzeros the lanes form would walk')
     cones = Cones(section)
+    copied = copy_refusal(section, cones)
+    if copied is not None:
+        return None, copied
     most = lane_literal_cap(context)
     for step in section.steps:
         for p in step.products:
-            if (p.kind is Kind.MIXING or not lane_literals(context)
+            if (p.kind is not Kind.OPERATOR or not lane_literals(context)
                     or most is None):
                 continue
             tensor = p.first.tensor
@@ -5850,7 +6060,9 @@ def slot_terms(plan: 'Lanes', product: Product, first: int) -> List[int]:
 def slot_registers(section: GroupSection, plan: 'Lanes') -> int:
     """The plan's estimate of what a lane of the slot form holds, in 32-bit
     words: its output column's rows, the mixing products' coefficients, a
-    row's shuffled values and own tile, a source lane a shuffle, and a few
+    row's shuffled values and own tile, the column it holds of an
+    intermediate it mixes (`Cones.mixed_rows`: the corrector's jump of a
+    face, 21 rows at o6), a source lane a shuffle, and a few
     temporaries."""
     cones = Cones(section)
     first = cones.cols[0]
@@ -5861,6 +6073,7 @@ def slot_registers(section: GroupSection, plan: 'Lanes') -> int:
     tile = max(1, 16 // section.dtype.size())
     rows = cones.rows[1] - cones.rows[0]
     held = rows + coefficients + plan.exchange.count + tile
+    held += cones.mixed_rows()
     return held * size + plan.exchange.count + 8
 
 
@@ -5882,7 +6095,10 @@ def slots_plan(section: GroupSection,
 
     It takes what the lanes form takes: one output, or a chained section
     a phase at a time (`_chained_slots`); mixing products of the element's
-    own operands, whose columns are the output's; operators that carry
+    own operands, whose columns are the output's -- and of an intermediate
+    a scaled copy computes, whose column each lane holds for the shuffles
+    (`Cones.mixed_rows`): the nodal branch's corrector mixes the jump of a
+    face's two traces so; operators that carry
     their numbers, as literals or read from memory (`lane_values`; not the
     `table`, read a warp's width at a time as a lane's element).  Not an
     output in blocks of rows (`blocked_output`)."""
@@ -5910,12 +6126,17 @@ def _chained_slots(section: GroupSection,
     reads back the column of the order before as it wrote it, and the
     other columns from the lanes that wrote them, by the phase's shuffles
     -- the copies alone of a phase each lane its columns of.  One lead for
-    every phase: their outputs' columns are one quantity axis."""
+    every phase: their outputs' columns are one quantity axis.  Not a phase
+    that reads another's intermediate (`phase_refusal`)."""
     plans: List[Optional[Lanes]] = []
     for phase in section.phases():
         if not phase.main:
             plans.append(None)
             continue
+        why = phase_refusal(section, phase)
+        if why is not None:
+            return None, (f'the phase into {phase.main[-1].dest.alias}: '
+                          f'{why}')
         plan, why = _slots_plan(section.phase_section(phase), context)
         if plan is None:
             return None, (f'the phase into {phase.main[-1].dest.alias}: '
@@ -5952,18 +6173,33 @@ def _slots_plan(section: GroupSection,
                       f'{getattr(context.target.hw, "vendor", None)} '
                       f'(`slot_rows`): its code past the instruction cache')
     most = lane_literal_cap(context) if lane_literals(context) else None
+    copied = copy_refusal(section, cones)
+    if copied is not None:
+        return None, copied
     for step in section.steps:
         for p in step.products:
             if p.kind is Kind.MIXING:
                 mixed = p.first.tensor
+                # An intermediate a scaled copy computes: each lane holds its
+                # column, and the shuffles bring its other columns as they
+                # bring a loaded operand's (`Cones.mixed_rows`) -- the
+                # corrector's jump.  An operator step's, or a mixing step's,
+                # not yet: as tall as the operator's rows, or computed a row
+                # at a time.
+                source = cones.source(p)
                 if mixed.is_tmp:
-                    return None, (f'{mixed.alias}, an intermediate, is mixed: '
-                                  f'its other columns are other lanes\' '
-                                  f'values, which the slot form does not '
-                                  f'shuffle yet')
+                    if source is None or source.kind is not Kind.SCALE:
+                        kind = 'no' if source is None else source.kind.value
+                        return None, (
+                            f'{mixed.alias}, an intermediate, is mixed: the '
+                            f'slot form shuffles the column a lane holds of '
+                            f'a scaled copy, not of the {kind} step that '
+                            f'writes it')
                 if p.depth != (first, last):
                     return None, (f'{mixed.alias} mixes columns {p.depth}, '
                                   f'not the output\'s {(first, last)}')
+                continue
+            if p.kind is Kind.SCALE and p.dest.tensor.is_tmp:
                 continue
             if p.kind is not Kind.OPERATOR:
                 return None, 'the slot form takes no scaled copy'
@@ -6020,6 +6256,9 @@ def fill(section: GroupSection, context,
     if int(options.stack_elements) > 1:
         return None, (f'a trip of {options.stack_elements} stacked elements '
                       f'is no element group')
+    # What the lanes forms take alone (`lanes_only`): where the form asked
+    # for refuses it, its own reason.
+    local = lanes_only(section)
     if (form or fma_form(context)) == 'slots':
         slots, why = slots_plan(section, context)
         if slots is not None:
@@ -6027,6 +6266,8 @@ def fill(section: GroupSection, context,
                                 lower(section, context, lanes=True), 0,
                                 slots), ''
         if section.chained:
+            return None, why
+        if local is not None:
             return None, why
     if (form or fma_form(context)) == 'lanes':
         lanes, why = lanes_plan(section, context)
@@ -6036,12 +6277,16 @@ def fill(section: GroupSection, context,
                                 lanes), ''
         if section.chained:
             return None, why
+        if local is not None:
+            return None, why
     if section.chained:
         # The warp form stages an element's operands ahead of its steps and
         # writes an output's tiles whole: neither reads back an output, nor
         # leaves the rest of an assigned window as it is.
         return None, ('a chained section is the lanes form\'s alone (its '
                       'phases one after another, `GroupSection.phases`)')
+    if local is not None:
+        return None, local
     budget = hw.max_local_mem_size_per_block - SHARED_RESERVE
     # The high-order tile ahead of everything where the options ask for it
     # and the section takes it (`tile_plan`); where it does not, the plans
@@ -6285,6 +6530,51 @@ AUTO_SLOT_TARGETS = (('cuda', 'nvidia'),)
 #: launches it times.  Off, `auto` declines such a section: the per-element
 #: kernel, and the lanes forms where they are asked for.
 AUTO_READ_THEN_ADDED = True
+
+#: The most rows of its output at which `Options.multi_element` `auto`
+#: takes the slot form of a section only the lanes forms take (`lanes_only`:
+#: a scaled copy into an intermediate, an operator stored sparse) that mixes
+#: an intermediate (`mixes_intermediate`) -- the nodal branch's corrector,
+#: the Bernstein basis' too -- on every NVIDIA target: past them the
+#: per-element kernel (`lanes_only_decline`).  No row of `FORM_CHOICES`,
+#: whose rows measured sections of neither kind, names a section only the
+#: lanes forms take (`form_choice`): localFluxAll's at o6 in F64 named the
+#: corrector by its signature alone, four mixing and eight operator products
+#: over 56 rows.  The slot form holds a lane's column of the intermediate in
+#: registers and brings the others by shuffles, where the per-element
+#: kernel stages it through shared memory.  Measured, the slot form against
+#: the per-element kernel, ns an element at 262144, elastic and acoustic, in
+#: F32 and F64: over 20 and 56 rows (o4, o6) 0.15-0.77 of d's time on GB200
+#: (Horizon 139553) and 0.22-0.89 on GH200 (Vista 1243959) -- at o6 in F64,
+#: its build spilling 292 to 1232 bytes, 0.770 and 0.472, 0.892 and 0.760;
+#: over 120 rows (o8) 1.005x-2.09x and 1.30x-2.03x, each build at 255
+#: registers and spilling 184 to 6780 bytes.  Both GPUs lost there: the
+#: per-element kernel on every target, as the table declines where both
+#: lost, and what each target built before classify took the corrector.
+#: Neither the rows the slot form holds of the intermediate
+#: (`Cones.mixed_rows`) nor its register estimate (265 words won, 132 lost)
+#: part the wins from the losses; the output's rows do.
+AUTO_LANES_ONLY_ROWS = 56
+
+#: Where `auto` takes the slot form of a section only the lanes forms take
+#: that mixes no intermediate -- the Bernstein basis' Taylor expansion, its
+#: Horner sums copied into intermediates and raised in degree, no mixing
+#: product -- by architecture, as a prefix of the target's (`sm_100` takes
+#: `sm_100a`): the element types and the range of its output's rows at which
+#: the slot form was measured to win; per element on every other target and
+#: at every other size, as before classify took such a section.  With no
+#: mixing to hold in registers the slot form spares the per-element kernel
+#: no staging, and that kernel's reads of an element won on GH200: the slot
+#: form ran in 0.66-0.85 of d's time over 20 and 56 rows on GB200 (Horizon
+#: 139553; 0.971 at o6 in F64, a tie), on GH200 (Vista 1243959) in 0.916
+#: at o6 in F32 alone -- 1.28x and 1.22x at o4, 1.41x at o6 in F64 -- and on
+#: the A5000 (sm_86, rp2's dry run, one round) 1.59x at o6 in F32; over 120
+#: rows 1.14x-2.83x on both GPUs.
+AUTO_LANES_ONLY_UNMIXED: Dict[str, Tuple[Tuple[Datatype, ...],
+                                         Tuple[int, int]]] = {
+    'sm_100': ((Datatype.F32, Datatype.F64), (1, AUTO_LANES_ONLY_ROWS)),
+    'sm_90': ((Datatype.F32,), (56, 56)),
+}
 
 
 @dataclass(frozen=True)
@@ -6812,6 +7102,56 @@ def operator_work(section: GroupSection) -> int:
                for p in section.products if p.kind is Kind.OPERATOR)
 
 
+def lanes_only_nvidia(section: GroupSection, context) -> bool:
+    """Whether `section` is one only the lanes forms take (`lanes_only`) on
+    a target of `auto`'s table (`AUTO_SLOT_TARGETS`): no row of
+    `FORM_CHOICES` names it (`form_choice`), its own measurements decide
+    (`lanes_only_decline`)."""
+    vendor = getattr(context.target.hw, 'vendor', None)
+    if (context.target.backend, vendor) not in AUTO_SLOT_TARGETS:
+        return False
+    return lanes_only(section) is not None
+
+
+def mixes_intermediate(section: GroupSection) -> bool:
+    """Whether a mixing product of `section` mixes an intermediate -- in the
+    slot form a lane holds its column of it in registers and shuffles the
+    others (`Cones.mixed_rows`), where the per-element kernel stages it
+    through shared memory: the nodal branch's corrector, its jump of a
+    face's traces."""
+    return any(p.kind is Kind.MIXING and p.first.tensor.is_tmp
+               for p in section.products)
+
+
+def lanes_only_decline(section: GroupSection, context) -> Optional[str]:
+    """Why `Options.multi_element` `auto` takes no slot form of `section`,
+    a section only the lanes forms take on NVIDIA (`lanes_only_nvidia`), by
+    the measurements of such sections, or None: one that mixes an
+    intermediate past `AUTO_LANES_ONLY_ROWS` rows of its output, on every
+    target; one that mixes none but where `AUTO_LANES_ONLY_UNMIXED` names
+    the architecture, its element type and its rows.  None too for any
+    other section or target."""
+    if not lanes_only_nvidia(section, context):
+        return None
+    rows = Cones(section).rows[1]
+    if mixes_intermediate(section):
+        if rows > AUTO_LANES_ONLY_ROWS:
+            return (f'a section only the lanes forms take, its output over '
+                    f'{rows} rows: past the {AUTO_LANES_ONLY_ROWS} at which '
+                    f'`auto` takes its slot form (`AUTO_LANES_ONLY_ROWS`)')
+        return None
+    arch = str(getattr(context.target.hw, 'model', ''))
+    won = next((won for prefix, won in AUTO_LANES_ONLY_UNMIXED.items()
+                if arch.startswith(prefix)), None)
+    if (won is not None and section.dtype in won[0]
+            and won[1][0] <= rows <= won[1][1]):
+        return None
+    return (f'a section only the lanes forms take that mixes no '
+            f'intermediate, in {section.dtype.name} over {rows} rows on '
+            f'{arch}: `auto` takes its slot form where it was measured to win '
+            f'alone (`AUTO_LANES_ONLY_UNMIXED`)')
+
+
 def form_choice(section: GroupSection, context) -> Optional[FormChoice]:
     """The first row of `FORM_CHOICES` that names the form of `section` on
     the context's target -- its signature, its element type, the target's
@@ -6819,11 +7159,15 @@ def form_choice(section: GroupSection, context) -> Optional[FormChoice]:
     work it measured, the section's own within `WORK_SPAN` of that
     (`operator_work`) -- or None.  The table is NVIDIA's
     (`AUTO_SLOT_TARGETS`): elsewhere `auto`'s rule is the vendor's own
-    (`AUTO_LANES`)."""
+    (`AUTO_LANES`).  None too for a section only the lanes forms take
+    (`lanes_only_nvidia`): the table's rows measured none, its own
+    measurements decide (`lanes_only_decline`)."""
     vendor = getattr(context.target.hw, 'vendor', None)
     if (context.target.backend, vendor) not in AUTO_SLOT_TARGETS:
         return None
     arch = str(getattr(context.target.hw, 'model', ''))
+    if lanes_only_nvidia(section, context):
+        return None
     signature = slot_signature(section)
     work = None
     for entry in FORM_CHOICES:
@@ -6856,7 +7200,8 @@ def auto_takes(section: GroupSection,
 
     On NVIDIA its slot form (`AUTO_SLOTS`), chained sections included,
     unless another form is asked for (`Options.multi_element_fma`) or a
-    measurement declines it (`slot_decline`).  Elsewhere the lanes form:
+    measurement declines it (`slot_decline`) -- a section only the lanes
+    forms take by its own (`lanes_only_decline`).  Elsewhere the lanes form:
     where the target's vendor takes the section's element type
     (`AUTO_LANES`), the lanes form is not declined (`Options.
     multi_element_fma` `warp`), and the plan holds the output in one row
@@ -6874,6 +7219,9 @@ def auto_takes(section: GroupSection,
         decline = slot_decline(section, context)
         if decline is not None:
             return None, decline.why
+        why = lanes_only_decline(section, context)
+        if why is not None:
+            return None, why
         return slots_plan(section, context)
     if section.chained:
         return None, ('`auto` takes no chained section: none is measured '
@@ -6975,7 +7323,10 @@ def auto_plan(section: GroupSection, context,
     A section that reads a tensor and then adds into it (`read_then_added`)
     alike where `AUTO_READ_THEN_ADDED` takes it -- the nodal branch's fused
     predictor by the derivative's rows, of its signature -- and its comment
-    says so; None where that is off, under every accuracy class."""
+    says so; None where that is off, under every accuracy class.  A section
+    only the lanes forms take on NVIDIA by no row (`lanes_only_nvidia`),
+    and in the slot form only where its own measurements say
+    (`lanes_only_decline`)."""
     from tensorforge.backend.pir import terms
     added = read_then_added(section)
     if added is not None and not AUTO_READ_THEN_ADDED:
@@ -7209,4 +7560,6 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'slot_decline',
            'slot_one_round', 'slot_read', 'slot_signature',
            'WORK_SPAN', 'operator_work', 'read_then_added',
-           'AUTO_READ_THEN_ADDED']
+           'AUTO_READ_THEN_ADDED', 'copy_refusal', 'lanes_only',
+           'phase_refusal', 'AUTO_LANES_ONLY_ROWS', 'AUTO_LANES_ONLY_UNMIXED',
+           'lanes_only_nvidia', 'mixes_intermediate', 'lanes_only_decline']
