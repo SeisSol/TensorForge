@@ -10619,6 +10619,108 @@ GROUPS = {
                        "                       for r, c in spans_of[id(t)]):\n",
              "            if False:\n", 1)),
     ]),
+    # What `classify` takes of the nodal branch's corrector (R2b, R3): scaled copies into intermediates, its jump of a
+    # face's two traces, values the lanes forms compute and no chained copies; an operator stored sparse that carries
+    # its numbers, the reflection that brings the neighbour's trace into the cell's parametrisation; and what it
+    # still refuses there (the nodal study's admission plan).  Each mutant has a test of its own: a variant of the
+    # captured corrector the others leave alone (`test_nodal_corrector.VARIANTS`).
+    'nodaladmit': ('tests/test_nodal_corrector.py -n 4', [
+        ("copies into an intermediate refused",
+         sub(ME_GROUP, "                if not t.is_tmp and _addressed(t) is not None:\n",
+             "                if t.is_tmp or _addressed(t) is not None:\n", 1)),
+        ("an intermediate copied into an element's tensor taken",
+         sub(ME_GROUP, "            if first.tensor.is_tmp and not op.dest.tensor.is_tmp:\n", "            if False:\n", 1)),
+        ("an operator stored sparse taken without its numbers",
+         sub(ME_GROUP, "        walked = (first if kind is Kind.OPERATOR\n"
+                       "                  and first.tensor.has_values() else None)\n",
+             "        walked = first if kind is Kind.OPERATOR else None\n", 1)),
+        ("the reflection stored sparse refused",
+         sub(ME_GROUP, "            if sub is walked:\n                continue\n",
+             "            if False:\n                continue\n", 1)),
+        ("a copy into an intermediate a chained section's copy",
+         sub(ME_GROUP, "        return any(s.kind is Kind.SCALE and not s.dest.is_tmp\n",
+             "        return any(s.kind is Kind.SCALE\n", 1)),
+    ]),
+    # The corrector in the forms (R3, R4): the warp form and the tiles leave copies into intermediates and operators
+    # stored sparse to the lanes forms (`lanes_only`); the slot form holds a column of an intermediate a copy computes
+    # for the shuffles, not of one an operator step does, and copies the output's columns and no mixing step's rows
+    # (`copy_refusal`); the cones add a step onto the value it accumulates into (`Cones.prior`) and walk an operator
+    # step's value into the copy that takes it alone (`walks_into`); the estimate counts the held rows
+    # (`mixed_rows`); the walk holds the column while the product or the output's mixing runs (`_LaneTrip.hold`),
+    # copies scaled, reads an operator stored sparse at its entry where it reads memory; a phase that reads another's
+    # intermediate refused (`phase_refusal`).  And `auto`'s picks of such sections (Horizon 139553, Vista 1243959): no
+    # row of FORM_CHOICES naming one on NVIDIA; one that mixes an intermediate in the slot form up to o6's 56 rows of
+    # output and per element past them on every NVIDIA target (`AUTO_LANES_ONLY_ROWS`), one that mixes none where it
+    # won alone (`AUTO_LANES_ONLY_UNMIXED`: GB200 to 56 rows, GH200 at 56 in F32); the table's own sections as
+    # before.  Each mutant has a test of its own.
+    'nodalslots': ('tests/test_nodal_corrector.py tests/test_nodal_corrector_oracle.py -n 4', [
+        ("the warp form and the tile taking a copy into an intermediate",
+         sub(ME_GROUP, "        if p.kind is Kind.SCALE and p.dest.tensor.is_tmp:\n"
+                       "            return (f'{p.dest.tensor.alias} (+)= {p.first.tensor.alias}, a '\n",
+             "        if False:\n"
+             "            return (f'{p.dest.tensor.alias} (+)= {p.first.tensor.alias}, a '\n", 1)),
+        ("the warp form and the tile taking an operator stored sparse",
+         sub(ME_GROUP, "        if p.kind is Kind.OPERATOR and not p.first.tensor.is_dense():\n",
+             "        if False:\n", 1)),
+        ("the slot form holding an operator step's intermediate for the shuffles",
+         sub(ME_GROUP, "                    if source is None or source.kind is not Kind.SCALE:\n",
+             "                    if source is None:\n", 1)),
+        ("a copy of other columns than the output's taken",
+         sub(ME_GROUP, "        if p.cols != cones.cols:\n", "        if False:\n", 1)),
+        ("a copy of a mixing step's value taken",
+         sub(ME_GROUP, "        if source is not None and source.kind is Kind.MIXING:\n"
+                       "            return (f'{p.dest.tensor.alias} copies {p.first.tensor.alias}, '\n",
+             "        if False:\n"
+             "            return (f'{p.dest.tensor.alias} copies {p.first.tensor.alias}, '\n", 1)),
+        ("an add into an intermediate onto nothing",
+         sub(ME_GROUP, "                self.priors[id(step)] = last[id(step.dest)]\n", "                pass\n", 1)),
+        ("the reflected trace held beside the jump it is added to",
+         sub(ME_GROUP, "        return (step.kind is Kind.SCALE and product.second is None\n",
+             "        return (False and product.second is None\n", 1)),
+        ("a scaled add walked into the jump unscaled",
+         sub(ME_GROUP, "        return (step.kind is Kind.SCALE and product.second is None\n",
+             "        return (step.kind is Kind.SCALE\n", 1)),
+        ("the jump not held for the shuffles of the product that reads its flux",
+         sub(ME_SECTION, "            kept = self.hold(self.cones.source(p))\n", "            kept = []\n", 1)),
+        ("the held rows left out of the estimate",
+         sub(ME_GROUP, "    held += cones.mixed_rows()\n", "    held += 0\n", 1)),
+        ("an operator stored sparse read from memory as a box",
+         sub(ME_SECTION, "                  else int(tensor.linear_index((row, k))))\n",
+             "                  else _address(b, tensor, row, k))\n", 1)),
+        ("a scaled copy's factor left out",
+         sub(ME_SECTION, "            scale = None if p.second is None else _scalar(self,\n"
+                         "                                                          p.second.tensor)\n",
+             "            scale = None\n", 1)),
+        ("the jump not held for the output's own mixing",
+         sub(ME_SECTION, "    kept = trip.hold(step)\n", "    kept = []\n", 1)),
+        ("a phase reading another's intermediate taken",
+         sub(ME_GROUP, "            if tensor.is_tmp and cones.source(p) is None:\n", "            if False:\n", 1)),
+        ("the lanes form refusing a copy for numbers it carries none of",
+         sub(ME_GROUP, "            if p.kind is Kind.SCALE:\n                continue\n"
+                       "            tensor = p.first.tensor\n",
+             "            if False:\n                continue\n"
+             "            tensor = p.first.tensor\n", 1)),
+        ("`auto` taking the slot form of a section that mixes an intermediate past its rows",
+         sub(ME_GROUP, "        if rows > AUTO_LANES_ONLY_ROWS:\n", "        if False:\n", 1)),
+        ("`auto` declining a section that mixes an intermediate at o6's 56 rows",
+         sub(ME_GROUP, "        if rows > AUTO_LANES_ONLY_ROWS:\n", "        if rows >= AUTO_LANES_ONLY_ROWS:\n", 1)),
+        ("FORM_CHOICES naming such a section: localFluxAll's row takes the corrector at o6 in F64",
+         sub(ME_GROUP, "    if lanes_only_nvidia(section, context):\n        return None\n",
+             "    if False:\n        return None\n", 1)),
+        ("every NVIDIA section taken for one only the lanes forms take, the table's own too",
+         sub(ME_GROUP, "    return lanes_only(section) is not None\n", "    return True\n", 1)),
+        ("the Taylor expansion taken for a section that mixes an intermediate",
+         sub(ME_GROUP, "    return any(p.kind is Kind.MIXING and p.first.tensor.is_tmp\n",
+             "    return True or any(p.kind is Kind.MIXING and p.first.tensor.is_tmp\n", 1)),
+        ("the corrector taken for a section that mixes none",
+         sub(ME_GROUP, "    return any(p.kind is Kind.MIXING and p.first.tensor.is_tmp\n",
+             "    return False and any(p.kind is Kind.MIXING and p.first.tensor.is_tmp\n", 1)),
+        ("GB200 held to GH200's wins: the Taylor expansion per element at o4 and at o6 in F64 there",
+         sub(ME_GROUP, "    'sm_100': ((Datatype.F32, Datatype.F64), (1, AUTO_LANES_ONLY_ROWS)),\n",
+             "    'sm_100': ((Datatype.F32,), (56, 56)),\n", 1)),
+        ("GH200's win at o6 in F32 dropped",
+         sub(ME_GROUP, "    'sm_90': ((Datatype.F32,), (56, 56)),\n", "    'sm_90': ((Datatype.F32,), (0, 0)),\n", 1)),
+    ]),
     # Reads of a register written in place are never shared, merged or hoisted across the write: the builder's keys
     # carry a written value's writes so far, a read shared from ahead of a loop that writes it is refused where the
     # loop closes, a discarded attempt leaves both as they were; `cse` keys by the same writes, `licm` and
