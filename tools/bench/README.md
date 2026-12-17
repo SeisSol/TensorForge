@@ -224,8 +224,9 @@ suite's, the workloads carry the kernel's name with a suffix,
 `gpu_volume~legacy` (`capture.Legacy`), so that no other reader sees a second
 measurement of a kernel. `publish.py` draws what the comparison is worth
 (`figures/legacy-*`), where the kernels move under the roof
-(`figures/legacy-roofline-*`), and what the old generators make of each kernel
-(`tables/legacy-*`).
+(`figures/legacy-roofline-*`), what the old generators make of each kernel
+(`tables/legacy-*`), and a time step built by each against the elements it
+carries, on every machine (`figures/legacy-rampup-*`).
 
 ## Symbols and build units
 
@@ -510,12 +511,15 @@ a suggested caption, after a page listing what was not made and why.
 | `figures/machines-rate-*` | at one order, what rate and bandwidth does each machine reach, kernel by kernel? |
 | `figures/machines-step-*` | what does a time step cost per element on each machine? |
 | `figures/machines-rampup-*` | from how many elements on is a time step worth its launches, on each machine? |
+| `figures/machines-rampup-time-*` | the same as a time: what does a step take per element, from a few elements to a partition? |
 | `figures/machines-roofline-*` | where does each kernel sit under each machine's own roof? |
 | `figures/configs-*` | does a configuration -- the matrix units, another generator -- help? |
 | `figures/fusion-*` | what is fusing a kernel's chain worth? |
 | `figures/legacy-*` | what does TensorForge gain on gemmforge and chainforge -- and how much of it is fusion, how much the code? |
 | `figures/legacy-roofline-*` | where does a kernel move under the roof, from the old generators' launches to one? |
 | `tables/legacy-*` | how many launches do the old generators make of a kernel, and what do they move? |
+| `figures/legacy-rampup-*` | what does a time step take per element, built by TensorForge and by the old generators, against the elements it carries, on each machine? |
+| `figures/steprate-*`, `-hw-*`, `-nz-*` | SeisSol's proxy figure per machine: what rate does a time step reach, against its time and against its elements, built by each -- in the dense count and the nonzero one, each alone? |
 | `figures/lanes-*` | how much of the arithmetic a kernel issues is needed? |
 | `figures/resources-*` | registers, spills and code against the instruction cache, per order |
 | `figures/precision-*` | what does double cost against single, beside what bytes and FMA rates say? |
@@ -578,6 +582,30 @@ breakdown's stack per machine, the ramp-up the step's rate per machine, and
 the roofline divides each machine's ridge and FMA chain out, so that one roof
 stands for all of them, a panel per kernel. A figure needs two machines; the
 shares and the roofline, two with a ceiling in the precision.
+`machines-rampup-time` is the ramp-up as a time: what a step takes per
+element, the relations of a face taken as one launch (the CSV adds them one
+after another where the quarters were measured), on the axes of
+`legacy-rampup`, which sets TensorForge's step (solid, filled) against the old
+generators' (dashed, hollow), both from each machine's legacy run, with their
+time over TensorForge's below. A time and not a rate, as their kernels carry no
+count of what they issue; that one needs a single machine.
+
+`steprate` is SeisSol's proxy figure drawn from the benchmark, per machine: the
+rate a step reaches against the time a step of n elements takes, both
+logarithmic, the steps of one n joined across the builds, and against n from a
+thousand on. TensorForge and ChainForge (gemmforge-chainforge) come from the
+machine's legacy run, TensorForge alone from its main run where it has none, at
+the order nearest `--order`. Its hardware flops are the dense count, the same
+for both builds, from TensorForge's rows, so that the curves stand apart by
+their times alone. The nonzero count is a second ordinate on the right of each
+panel: the same curves on a scale the nonzero flops over the dense times the
+left one, a unit and not another measure. `steprate-hw-*` and `steprate-nz-*`
+are the figure in one count each, its ordinate on the left; the CSV has both.
+Each panel is a figure of its own, for a grid of them, and the pair is a third.
+
+`--provenance TEXT` (repeatable) puts what the trees do not all say -- the
+campaign, its commit, the jobs -- as a comment atop every figure and table,
+after the one saying what generated it, and into `manifest.json`.
 
 **Local time stepping.** A clustering is what local time stepping makes of a
 mesh, and SeisSol writes it down itself: `<prefix>-clustering.csv`, per rank,
