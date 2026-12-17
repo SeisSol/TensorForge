@@ -6269,6 +6269,23 @@ AUTO_SLOTS: Dict[str, Tuple[Datatype, ...]] = {
 #: vendor's own rule (`AUTO_LANES`) until it is measured there.
 AUTO_SLOT_TARGETS = (('cuda', 'nvidia'),)
 
+#: Whether `Options.multi_element` `auto` takes a section that reads an
+#: element's tensor and then adds into it (`read_then_added`) as it takes
+#: the section of its signature (`slot_signature`).  The nodal branch's
+#: fused predictor reads `Q` as the derivative's order 0 and adds the
+#: volume's sum of the orders into it at the end: to `FORM_CHOICES` it is
+#: the derivative -- its adds are scaled copies, which the signature does
+#: not count, 1-3 % of its work at o4 to o8 -- and it takes the derivative's
+#: rows, else `auto`'s rule.  With its stars sparse, as SeisSol's GPU
+#: builds store them, that is the slot form but at o8 in F32 on GH200 and
+#: at o4 in F32 on sm_120, where the derivative ran slower in it.  Measured
+#: is the derivative alone; per element the predictor took 22-25 % of the
+#: kernel time of SeisSol's runs on the nodal branch.  A job that measures
+#: it has to keep `Q`, which every launch adds into, from growing over the
+#: launches it times.  Off, `auto` declines such a section: the per-element
+#: kernel, and the lanes forms where they are asked for.
+AUTO_READ_THEN_ADDED = True
+
 
 @dataclass(frozen=True)
 class FormChoice:
@@ -6955,18 +6972,15 @@ def auto_plan(section: GroupSection, context,
     declined the section where the options asked for it already (`plan`),
     so that it is not planned twice.
 
-    None for a section that reads a tensor and then adds into it
-    (`read_then_added`), which the lanes forms build where they are asked
-    for: no job has measured one -- under every accuracy class.  The
-    derivative's rows, of its signature, are no measurement of it --
-    SeisSol's DR fluxes, of neighboringFlux's signature, ran fastest in
-    other forms than its rows name, both ways (Horizon 133292, Vista
-    1216364)."""
+    A section that reads a tensor and then adds into it (`read_then_added`)
+    alike where `AUTO_READ_THEN_ADDED` takes it -- the nodal branch's fused
+    predictor by the derivative's rows, of its signature -- and its comment
+    says so; None where that is off, under every accuracy class."""
     from tensorforge.backend.pir import terms
     added = read_then_added(section)
-    if added is not None:
+    if added is not None and not AUTO_READ_THEN_ADDED:
         return None, (f'`auto` takes no section that reads {added.alias} and '
-                      f'then adds into it: no job has measured one')
+                      f'then adds into it (`AUTO_READ_THEN_ADDED`)')
     asked = accuracy_asked(context)
     choice = form_choice(section, context)
     form = None if choice is None else choice.form
@@ -7022,6 +7036,15 @@ def auto_plan(section: GroupSection, context,
               else '`auto`\'s rule')
         group = dataclasses.replace(group, form_note=(
             f'{declined}; {by} (FORM_CHOICES: {choice.why})'))
+    if group is not None and added is not None:
+        # The rows and the rule were measured on the section without the
+        # adds: SeisSol's derivative for its fused predictor.
+        note = (f'{added.alias} read, then added into: the '
+                f'{FORM_WORDS[plan_form(group)]} by the rows and the rule of '
+                f'its signature, measured without the adds '
+                f'(AUTO_READ_THEN_ADDED)')
+        group = dataclasses.replace(group, form_note=(
+            f'{group.form_note}; {note}' if group.form_note else note))
     return group, why
 
 
@@ -7185,4 +7208,5 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'split_plan',
            'slot_decline',
            'slot_one_round', 'slot_read', 'slot_signature',
-           'WORK_SPAN', 'operator_work', 'read_then_added']
+           'WORK_SPAN', 'operator_work', 'read_then_added',
+           'AUTO_READ_THEN_ADDED']
