@@ -321,6 +321,44 @@ def test_the_time_step_ramps_up_on_every_machine(tmp_path):
     assert half['B'] == pytest.approx(20000.0 / 2)
 
 
+def test_the_time_step_ramps_up_on_every_machine_as_a_time(tmp_path):
+    """The same sweep drawn as what a step takes per element, on the axes
+    of the ramp-up against the old generators, the rate as a fraction of
+    the machine's best below it.  One after another, the neighbor flux's
+    sixteen launches need a quarter of n, which the smallest n leaves
+    unmeasured."""
+    rows = []
+    for a, t0 in (('A', 5000.0), ('B', 20000.0)):
+        for k in ELASTIC_STEP:
+            for b in (1024, 4096, 16384):
+                rows.append(dict(_point(k, a, 4, 0.5, batch=b),
+                                 wall_ns=t0 + 2.0 * b))
+    field = _tree(tmp_path, rows)
+    out, skipped = publish.figure_machines_rampup_time(
+        field, list(ELASTIC_STEP), publish.Machines(field), 'wall')
+    assert not skipped
+    fig, = out
+    assert fig.name == 'machines-rampup-time-elastic-f64-o4'
+    by = {(r['arch'], r['batch']): r for r in fig.rows}
+    # Seven launches of t0 + 2 n, the neighbor flux's relations together.
+    assert by[('A', 4096)]['ns_per_element'] == pytest.approx(
+        7 * (5000.0 + 8192.0) / 4096)
+    assert by[('A', 4096)]['ns_per_element_serial'] == pytest.approx(
+        (3 * (5000.0 + 8192.0) + 16 * (5000.0 + 2048.0)) / 4096)
+    assert by[('A', 1024)]['ns_per_element_serial'] is None
+    assert by[('A', 16384)]['of_best'] == pytest.approx(1.0)
+    assert by[('A', 1024)]['of_best'] == pytest.approx(
+        (5000.0 / 16384 + 2) / (5000.0 / 1024 + 2))
+    assert by[('B', 1024)]['half_fit'] == pytest.approx(20000.0 / 2)
+    assert by[('B', 1024)]['t0_us'] == pytest.approx(7 * 20.0)
+    assert 'ylabel={ns per element\\\\and step}' in fig.tex
+    # Every other power of two from the first batch, on both axes; the
+    # times over less than two decades at one, two and five.
+    assert fig.tex.count('xtick={1024,4096,16384}') == 2
+    assert 'ytick={10,20,50,100,200,500,1000,2000,5000}' in fig.tex
+    assert fig.tex.count('\\addlegendentry') == 2
+
+
 def test_one_roof_stands_for_every_machine(tmp_path):
     """The intensity over the machine's ridge and the rate over its FMA
     chain: under a ridge of 10, intensity 1 is a tenth of the way, and
@@ -716,6 +754,58 @@ def test_the_arrow_rises_by_the_speedup_and_runs_by_the_bytes(tmp_path):
     assert table.rows[0]['launches_chains'] == 8
 
 
+def _legacy_step_rows(arch, t0, order=4, batches=(256, 1024, 4096),
+                      kernels=ELASTIC_STEP):
+    """The legacy suite's rows of a time step's kernels: every launch
+    `t0 + 2 ns n` built by TensorForge, twice that by the old generators."""
+    return [dict(_point(Legacy(k).name, arch, order, 0.5, batch=b,
+                        config=config), wall_ns=scale * (t0 + 2.0 * b))
+            for k in kernels
+            for config, scale in (('baseline', 1.0),
+                                  (publish.LEGACY_CONFIG, 2.0))
+            for b in batches]
+
+
+def test_the_time_step_against_the_old_generators_ramps_up(tmp_path):
+    """Both builds' step from the legacy run alone -- not from the main
+    run's TensorForge, timed in other processes -- per element, and theirs
+    over TensorForge's.  An order the legacy runs measured without a whole
+    step says so."""
+    for arch, t0 in (('A', 5000.0), ('B', 20000.0)):
+        _legacy_run(tmp_path / 'runs', _legacy_step_rows(arch, t0)
+                    + _legacy_step_rows(arch, t0, order=3,
+                                        kernels=ELASTIC_STEP[:1]), arch=arch)
+    main = [dict(_point(k, a, 4, 0.5, batch=b), wall_ns=1.0)
+            for k in ELASTIC_STEP for a in 'AB' for b in (256, 1024, 4096)]
+    field = _tree(tmp_path / 'runs', main)
+    out, skipped = publish.figure_legacy_rampup(
+        field, list(ELASTIC_STEP), publish.Machines(field), 'wall')
+    assert skipped == ['legacy-rampup: no time step timed by both builds in '
+                       'one run, each kernel at three batches or more, at '
+                       'elastic-f64-o3']
+    fig, = out
+    assert fig.name == 'legacy-rampup-elastic-f64-o4'
+    by = {(r['arch'], r['config'], r['batch']): r for r in fig.rows}
+    tf = by[('A', 'baseline', 1024)]
+    assert tf['ns_per_element'] == pytest.approx(7 * (5000.0 + 2048.0) / 1024)
+    assert tf['ns_per_element_serial'] == pytest.approx(
+        (3 * (5000.0 + 2048.0) + 16 * (5000.0 + 512.0)) / 1024)
+    assert by[('A', 'baseline', 256)]['ns_per_element_serial'] is None
+    assert by[('B', publish.LEGACY_CONFIG, 4096)]['ns_per_element'] == \
+        pytest.approx(2 * 7 * (20000.0 + 8192.0) / 4096)
+    assert all(r['speedup'] == pytest.approx(2.0) for r in fig.rows)
+    assert tf['half_fit'] == pytest.approx(5000.0 / 2)
+    assert tf['t0_us'] == pytest.approx(7 * 5.0)
+    assert by[('B', publish.LEGACY_CONFIG, 256)]['half_fit'] == \
+        pytest.approx(20000.0 / 2)
+    # A machine each and an empty place, to fill the first column of three,
+    # then a column of the two builds.
+    assert fig.tex.count('\\addlegendentry') == 5
+    assert fig.tex.count('empty legend') == 1
+    assert '\\addlegendentry{gemmforge-chainforge}' in fig.tex
+    assert 'densely dashed' in fig.tex and 'log basis y=2' in fig.tex
+
+
 def test_the_cascade_puts_the_most_efficient_machine_first(tmp_path):
     rows = [_point('gpu_volume', a, 4, e)
             for a, e in (('A', 0.25), ('B', 0.5), ('C', 1.0))]
@@ -1091,6 +1181,29 @@ def test_a_publish_over_an_earlier_one_leaves_none_of_its_figures(tmp_path):
                for name in left), sorted(left)
 
 
+def test_where_the_runs_come_from_heads_every_file(tmp_path):
+    """`--provenance`, which the manifest carries, after the comment saying
+    what generated each figure and table and before any of its LaTeX; and
+    without it, each file exactly as built."""
+    rows = [_point('gpu_volume', a, 4, 0.5) for a in 'AB']
+    outputs, skipped = publish.build(_tree(tmp_path / 'runs', rows), [],
+                                     ['gpu_volume'], 4, 'wall')
+    note = '% campaign c1: commit abc\n% jobs 1, 2\n'
+    publish.write(outputs, tmp_path / 'noted', 'test',
+                  {'skipped': skipped,
+                   'provenance': ['campaign c1: commit abc\njobs 1, 2']})
+    publish.write(outputs, tmp_path / 'plain', 'test', {'skipped': skipped})
+    assert outputs
+    for o in outputs:
+        where = 'figures' if o.kind == 'figure' else 'tables'
+        text = (tmp_path / 'noted' / where / f'{o.name}.tex').read_text()
+        before, after = text.split(note)
+        assert all(line.startswith('%') for line in before.splitlines())
+        assert before + after == o.tex and not after.startswith('%')
+        assert (tmp_path / 'plain' / where /
+                f'{o.name}.tex').read_text() == o.tex
+
+
 @pytest.mark.skipif(not _tex_with_pgfplots(),
                     reason='needs pdflatex with pgfplots')
 def test_the_preview_compiles(tmp_path):
@@ -1173,7 +1286,9 @@ def test_the_preview_compiles(tmp_path):
                     reason='needs pdflatex with pgfplots')
 def test_the_figures_across_machines_compile(tmp_path):
     """Each figure across machines, with the time step the bars and the
-    ramp-up need and a failure among them, set as the preview sets it."""
+    ramp-up need and a failure among them, and the ramp-up against the old
+    generators on two of them -- an empty place in its key -- set as the
+    preview sets them."""
     rows = []
     for i, a in enumerate(('sm_80', 'gfx942', 'esimd-pvc')):
         for k in ELASTIC_STEP:
@@ -1183,13 +1298,20 @@ def test_the_figures_across_machines_compile(tmp_path):
                 r = _point(k, a, 4, 0.3 + 0.2 * i, batch=b)
                 r['wall_ns'] = 4000.0 * (i + 1) + 2.0 * b
                 rows.append(r)
+        if i < 2:
+            _legacy_run(tmp_path / 'runs',
+                        _legacy_step_rows(a, 4000.0 * (i + 1)), arch=a)
     rows.append(_point('gpu_volume', 'gfx942', 4, error='exit 1'))
     field = _tree(tmp_path / 'runs', rows)
     outputs, skipped = publish.build(field, [], list(ELASTIC_STEP), 4,
                                      'wall')
     names = {o.name for o in outputs if o.name.startswith('machines-')}
     assert names == {f'machines-{kind}-elastic-f64-o4' for kind in
-                     ('peak', 'rate', 'step', 'rampup', 'roofline')}
+                     ('peak', 'rate', 'step', 'rampup', 'rampup-time',
+                      'roofline')}
+    legacy, = [o for o in outputs if o.name.startswith('legacy-rampup-')]
+    assert legacy.tex.count('empty legend') == 1
+    names.add(legacy.name)
     out = tmp_path / 'pub'
     publish.write([o for o in outputs if o.name in names], out, 'test',
                   {'skipped': skipped})

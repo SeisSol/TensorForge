@@ -38,6 +38,7 @@ number in the text can be checked against the one in the figure.
 | `figures/machines-rate-*` | runs | at one order, what does each machine reach, kernel by kernel? |
 | `figures/machines-step-*` | runs | what does a time step cost per element on each machine? |
 | `figures/machines-rampup-*` | runs | from how many elements on is a step worth it, on each machine? |
+| `figures/machines-rampup-time-*` | runs | the same as a time: what does a step take per element, from a few elements to a partition? |
 | `figures/machines-roofline-*` | runs, ceilings | where does each kernel sit under each machine's own roof? |
 | `figures/configs-*` | runs | does a configuration -- or another generator -- help? |
 | `figures/fusion-*` | split runs | what is fusing a kernel's chain worth? |
@@ -46,6 +47,7 @@ number in the text can be checked against the one in the figure.
 | `figures/legacy-fusionbars-*` | legacy runs | the bars without the code: fusing beside the total |
 | `figures/legacy-roofline-*` | legacy runs, ceilings | where does a kernel move under the roof, from their launches to one? |
 | `tables/legacy-*` | legacy runs | how many launches do they make of a kernel, and what do those move? |
+| `figures/legacy-rampup-*` | legacy runs | what does a step take per element, built by TensorForge and by them, against the elements it carries, on each machine? |
 | `figures/lanes-*` | runs | how much of what a kernel issues is needed? |
 | `figures/resources-*` | runs | registers, spills and code, against the order |
 | `figures/precision-*` | runs, ceilings | what does double cost against single? |
@@ -1542,6 +1544,78 @@ def _clock_sentence(clock: str) -> str:
             'Device clock, which leaves the launch overhead out.')
 
 
+def _step_pair(at: Dict[str, Dict[int, Dict]], step: Dict[str, Launch],
+               clock: str) -> Tuple[List[Tuple[int, float, float]],
+                                    Dict[int, float]]:
+    """A time step of `n` elements read both ways (`step_series`): the
+    series with the relations of a face taken as one launch, which the
+    figures draw, and beside it the step's time with them one after
+    another, by `n` -- only where a quarter of `n` was measured as well."""
+    return (step_series(at, step, clock, True),
+            {n: t for n, t, _ in step_series(at, step, clock, False)})
+
+
+def _fit_columns(fit: Optional[Fit]) -> Dict:
+    return {'t0_us': fit.t0_ns / 1e3 if fit else None,
+            'half_fit': fit.half if fit else None,
+            'fit_residual': fit.residual if fit else None}
+
+
+def _time_ticks(values: Iterable[float]) -> str:
+    """Ticks at one, two and five times the powers of ten around `values`
+    -- one and three past two decades, where those would crowd -- for a
+    logarithmic axis of times labeled in plain numbers: over a decade or
+    two the decades alone leave it all but bare."""
+    values = [v for v in values if v and v > 0]
+    lo, hi = min(values), max(values)
+    steps = (1, 2, 5) if hi <= 100 * lo else (1, 3)
+    return 'ytick={' + ','.join(
+        f'{m * 10.0 ** e:g}'
+        for e in range(math.floor(math.log10(lo)),
+                       math.ceil(math.log10(hi)) + 1)
+        for m in steps) + '}'
+
+
+def _step_time_axes(below: str, ns: Iterable[int]
+                    ) -> Tuple[texout.Axis, texout.Axis]:
+    """A time step's ramp-up as a time: above, what a step of `n` elements
+    takes per element against `n`, both axes logarithmic -- the launches'
+    fixed cost the slope down from the left, the cost of an element the
+    level a curve settles at; below, `below`.  A time and not a rate where
+    the old generators are set beside TensorForge: their kernels carry no
+    count of what they issue, and what a simulation waits for is the step.
+    A tick at every other power of two from the least of `ns`, whatever
+    the sweep starts at; the key fills three rows, a column at a time.  The
+    width leaves out the second line of the label, which pgfplots' room
+    for the labels does not count: at the paper's column the figure is the
+    column's width, as the others are."""
+    ns = list(ns)
+    e0 = math.ceil(math.log2(min(ns)))
+    xtick = 'xtick={' + ','.join(
+        str(2 ** e) for e in range(e0, math.floor(math.log2(max(ns))) + 1,
+                                   2)) + '}'
+    top = texout.Axis(options=[
+        'tf legend above', 'legend style={legend columns=3}',
+        'transpose legend', 'xmode=log', 'log basis x=2', xtick,
+        'ymode=log', 'log ticks with fixed point',
+        'ylabel={ns per element\\\\and step}', 'ylabel style={align=center}',
+        'xticklabels={}', 'width=\\tfwidth-10pt', 'height=0.5\\tfwidth'])
+    low = texout.Axis(options=[
+        'xmode=log', 'log basis x=2', xtick,
+        'xlabel={elements per time step $n$}', f'ylabel={{{below}}}',
+        'width=\\tfwidth-10pt', 'height=0.32\\tfwidth'])
+    return top, low
+
+
+def _batches_note(fieldset: Field, drawn: Dict[str, Tuple[str, List[int]]]
+                  ) -> str:
+    """A line per machine for the comment atop a figure across machines:
+    the device, the run its numbers are from and the batches drawn."""
+    return '\n'.join(f'{m}: {fieldset.device_of(m)}, run {run}, batches '
+                     + ','.join(map(str, batches))
+                     for m, (run, batches) in drawn.items())
+
+
 def figure_rampup(fieldset: Field, kernels: Sequence[str], styles: Styles,
                   clock: str, order: int
                   ) -> Tuple[List[Output], List[Output], List[str]]:
@@ -2641,6 +2715,144 @@ def table_legacy(fieldset: Field, kernels: Sequence[str]
     return out
 
 
+#: The two builds the legacy ramp-up sets against each other, and how a
+#: machine's curve of each is drawn: TensorForge solid and filled, the old
+#: generators dashed and hollow, as they are hollow under the roof.
+LEGACY_RAMPUP = {'baseline': ('TensorForge', ''),
+                 LEGACY_CONFIG: ('gemmforge-chainforge',
+                                 ', densely dashed, mark options={solid, '
+                                 'fill=white}')}
+
+
+def _legacy_steps(fieldset: Field, kernels: Sequence[str], clock: str
+                  ) -> Dict[Tuple[str, str, int], Dict[str, Tuple[str, Dict]]]:
+    """The legacy comparison's time steps (`STEP`): per equation, precision
+    and order, per machine, the run and each build's step read both ways
+    (`_step_pair`) -- both builds' from that one run, on one clock, and the
+    first run by name where a machine has several.  An order the legacy
+    runs measured with no machine's step complete is there, empty."""
+    out: Dict[Tuple[str, str, int], Dict[str, Tuple[str, Dict]]] = {}
+    for (arch, dt, eq), by_kernel in sorted(_legacy(fieldset,
+                                                    kernels).items()):
+        step = STEP.get(eq)
+        if not step:
+            continue
+        runs: Dict[Tuple[int, str], Dict[str, Dict[str, Dict[int, Dict]]]] = \
+            defaultdict(lambda: defaultdict(dict))
+        for (k, o, run), by_config in by_kernel.items():
+            out.setdefault((eq, dt, o), {})
+            for config in LEGACY_RAMPUP:
+                timed = {b: r for b, r in by_config.get(config, {}).items()
+                         if _nanos(r, clock)}
+                if len(timed) > 2:
+                    runs[(o, run)][config][k] = timed
+        for (o, run), at in sorted(runs.items()):
+            pairs = {c: _step_pair(at[c], step, clock) for c in LEGACY_RAMPUP}
+            if all(len(seq) > 2 for seq, _ in pairs.values()):
+                out[(eq, dt, o)].setdefault(arch, (run, pairs))
+    return out
+
+
+def figure_legacy_rampup(fieldset: Field, kernels: Sequence[str],
+                         look: Machines, clock: str
+                         ) -> Tuple[List[Output], List[str]]:
+    """The time step's ramp-up against the old generators, at one order on
+    every machine that ran the legacy comparison: what a step of `n`
+    elements (`STEP`, the relations of a face taken as one launch) takes
+    per element, built by TensorForge and by gemmforge-chainforge, both
+    from the machine's legacy run (`_legacy`), and below it theirs over
+    TensorForge's -- on the axes of `figure_machines_rampup_time`."""
+    if not _legacy(fieldset, kernels):
+        return [], ['legacy-rampup: no kernel measured against gemmforge '
+                    'and chainforge (suites/seissolforge.py)']
+    out, few = [], []
+    base, old = LEGACY_RAMPUP
+    for (eq, dt, o), by_machine in sorted(
+            _legacy_steps(fieldset, kernels, clock).items()):
+        tag = _across_tag(eq, dt, o)
+        machines = [m for m in look.names if m in by_machine]
+        if not machines:
+            few.append(tag)
+            continue
+        step = STEP[eq]
+        top, low = _step_time_axes('speed-up', (
+            n for m in machines for seq, _ in by_machine[m][1].values()
+            for n, _, _ in seq))
+        rows, ratios, times = [], [], []
+        for m in machines:
+            run, pairs = by_machine[m]
+            per = {c: {n: t / n for n, t, _ in pairs[c][0]} for c in pairs}
+            speedup = {n: per[old][n] / v for n, v in per[base].items()
+                       if n in per[old]}
+            ratios += speedup.values()
+            for c, (name, dash) in LEGACY_RAMPUP.items():
+                times += per[c].values()
+                top.plots.append(texout.Plot(
+                    look(m) + dash + (', forget plot' if dash else ''),
+                    sorted(per[c].items()),
+                    look.label(m) if not dash else None))
+                fit = _fit_columns(launch_fit([(n, t) for n, t, _
+                                               in pairs[c][0]]))
+                serial = pairs[c][1]
+                rows += [{'arch': m, 'device': fieldset.device_of(m),
+                          'order': o, 'config': c, 'generator': name,
+                          'run': run, 'batch': n, 'ns_per_element': v,
+                          'ns_per_element_serial': (serial[n] / n
+                                                    if n in serial else None),
+                          'speedup': speedup.get(n), **fit}
+                         for n, v in sorted(per[c].items())]
+            low.plots.append(texout.Plot(look(m) + ', forget plot',
+                                         sorted(speedup.items())))
+        # The key: the machines a column at a time, empty places where they
+        # leave some, and the two builds in a column of their own.
+        top.raw.append(
+            '\\addlegendimage{empty legend}\n\\addlegendentry{}\n'
+            * (-len(machines) % 3)
+            + ''.join(f'\\addlegendimage{{tfink, line width=0.8pt, mark=*, '
+                      f'mark size=1.6pt, mark options={{solid}}{dash}}}\n'
+                      f'\\addlegendentry{{{name}}}\n'
+                      for name, dash in LEGACY_RAMPUP.values()))
+        top.options.append(_time_ticks(times))
+        lo, hi, ticks = _ratio_axis_range(ratios)
+        low.options += [
+            'ymode=log', 'log basis y=2', f'ymin={lo:g}, ymax={hi:g}',
+            f'ytick={{{",".join(f"{t:g}" for t in ticks)}}}',
+            f'yticklabels={{{",".join(f"{t:g}" for t in ticks)}}}']
+        low.raw.append(texout.hrule(1.0))
+        tex = texout.picture(
+            [top, low], 'group size=1 by 2, vertical sep=0.25cm, '
+                        'x descriptions at=edge bottom',
+            comment=(f'generated by tools/bench/publish.py: {eq}, '
+                     f'{_dt_name(dt)}, order {o}; {clock} clock\n'
+                     f'{base} (TensorForge, solid) against {old} (dashed), '
+                     'each machine\'s two from one run of the legacy '
+                     'comparison (suites/seissolforge.py); below, the '
+                     'second\'s time over the first\'s\nthe time step: '
+                     f'{step_text(step)}, the launches on streams of their '
+                     'own taken as one (one after another: '
+                     'ns_per_element_serial in the CSV)\n'
+                     + _batches_note(fieldset, {
+                         m: (by_machine[m][0],
+                             [n for n, _, _ in by_machine[m][1][base][0]])
+                         for m in machines})))
+        caption = (f'One {eq} time step at order {o}, {_dt_name(dt)}, '
+                   'against the generators SeisSol used before TensorForge: '
+                   'what a step of $n$ elements takes per element on each '
+                   'machine, built by TensorForge (solid, filled) and by '
+                   'gemmforge and chainforge (dashed, hollow), both timed in '
+                   'one run, and below it their time over TensorForge\'s -- '
+                   'above one, TensorForge is faster.  The neighbor flux '
+                   'once per face and face relation, the relations of a '
+                   'face, which SeisSol puts on streams of their own, taken '
+                   f'as one launch.  {_clock_sentence(clock)}'
+                   f'{look.which(machines)}')
+        out.append(Output(f'legacy-rampup-{tag}', 'figure', tex, rows,
+                          caption))
+    return out, (['legacy-rampup: no time step timed by both builds in one '
+                  'run, each kernel at three batches or more, at '
+                  + ', '.join(few)] if few else [])
+
+
 # ----------------------------------------------------------------------
 # Portability as a cascade
 # ----------------------------------------------------------------------
@@ -3044,27 +3256,47 @@ def figure_machines_step(fieldset: Field, kernels: Sequence[str],
     return out, _too_few('step', few, 'measured every kernel of the step')
 
 
-def figure_machines_rampup(fieldset: Field, kernels: Sequence[str],
-                           look: Machines, clock: str
-                           ) -> Tuple[List[Output], List[str]]:
-    """The time step's ramp-up on every machine, at one order: the rate of
-    a step of `n` elements, with the launches SeisSol puts on streams of
-    their own taken as one (`step_series`)."""
+#: Per equation, precision and order, each machine's run and its kernels'
+#: rows by batch (`_swept`).
+Swept = Dict[Tuple[str, str, int],
+             Dict[str, Tuple[str, Dict[str, Dict[int, Dict]]]]]
+
+
+def _swept(fieldset: Field, kernels: Sequence[str], look: Machines,
+           clock: str) -> Swept:
+    """The reference configuration's sweeps across machines, as the time
+    step's ramp-up reads them: per equation whose time step is written down
+    (`STEP`), precision and order, each machine's run and its kernels by
+    batch, those timed at three batches or more."""
     ref = fieldset.reference
     by: Dict[Tuple[str, str, int, str], List[Point]] = defaultdict(list)
     for p in fieldset.points:
         if (p.workload in kernels and p.capture is not None
                 and p.config == ref and p.capture.simulations == 1):
             by[(p.capture.equation, p.datatype, p.order, p.arch)].append(p)
-    out, few = [], []
+    out = {}
     for eq, dt, o in sorted({key[:3] for key in by}):
-        step = STEP.get(eq)
-        if not step:
+        if not STEP.get(eq):
             continue
+        out[(eq, dt, o)] = {
+            m: ('+'.join(sorted({p.run for p in by.get((eq, dt, o, m), ())})),
+                {k: v for k, v in _by_batch(by.get((eq, dt, o, m), ()),
+                                            clock).items() if len(v) > 2})
+            for m in look.names}
+    return out
+
+
+def figure_machines_rampup(fieldset: Field, kernels: Sequence[str],
+                           look: Machines, clock: str
+                           ) -> Tuple[List[Output], List[str]]:
+    """The time step's ramp-up on every machine, at one order: the rate of
+    a step of `n` elements, with the launches SeisSol puts on streams of
+    their own taken as one (`step_series`)."""
+    out, few = [], []
+    for (eq, dt, o), swept in _swept(fieldset, kernels, look, clock).items():
+        step = STEP[eq]
         series = {}
-        for m in look.names:
-            at = {k: v for k, v in _by_batch(by.get((eq, dt, o, m), ()),
-                                             clock).items() if len(v) > 2}
+        for m, (_, at) in swept.items():
             seq = step_series(at, step, clock, True)
             if len(seq) > 2:
                 series[m] = seq
@@ -3101,6 +3333,72 @@ def figure_machines_rampup(fieldset: Field, kernels: Sequence[str],
         out.append(Output(f'machines-rampup-{tag}', 'figure', tex, rows,
                           caption))
     return out, _too_few('rampup', few,
+                         'swept every kernel of the step over three batches')
+
+
+def figure_machines_rampup_time(fieldset: Field, kernels: Sequence[str],
+                                look: Machines, clock: str
+                                ) -> Tuple[List[Output], List[str]]:
+    """`figure_machines_rampup` as a time: what a step of `n` elements
+    takes per element on every machine, against `n`, and below it the rate
+    as a fraction of the machine's best -- on the axes the ramp-up against
+    the old generators is drawn on (`figure_legacy_rampup`), so that the
+    two can be read side by side."""
+    out, few = [], []
+    for (eq, dt, o), swept in _swept(fieldset, kernels, look, clock).items():
+        step = STEP[eq]
+        series = {}
+        for m, (run, at) in swept.items():
+            seq, serial = _step_pair(at, step, clock)
+            if len(seq) > 2:
+                series[m] = (run, seq, serial)
+        tag = _across_tag(eq, dt, o)
+        if len(series) < 2:
+            few.append(tag)
+            continue
+        top, low = _step_time_axes('of the best', (
+            n for _, seq, _ in series.values() for n, _, _ in seq))
+        top.options.append(_time_ticks(
+            t / n for _, seq, _ in series.values() for n, t, _ in seq))
+        low.options += ['ymin=0, ymax=1.08', 'ytick={0,0.25,0.5,0.75,1}',
+                        'yticklabels={0,,50\\,\\%,,100\\,\\%}']
+        low.raw.append(texout.hrule(0.5))
+        rows = []
+        for m, (run, seq, serial) in series.items():
+            per = [(n, t / n) for n, t, _ in seq]
+            best = min(v for _, v in per)
+            top.plots.append(texout.Plot(look(m), per, look.label(m)))
+            low.plots.append(texout.Plot(look(m) + ', forget plot',
+                                         [(n, best / v) for n, v in per]))
+            fit = _fit_columns(launch_fit([(n, t) for n, t, _ in seq]))
+            rows += [{'arch': m, 'device': fieldset.device_of(m),
+                      'order': o, 'run': run, 'batch': n,
+                      'ns_per_element': v,
+                      'ns_per_element_serial': (serial[n] / n if n in serial
+                                                else None),
+                      'of_best': best / v, **fit} for n, v in per]
+        tex = texout.picture(
+            [top, low], 'group size=1 by 2, vertical sep=0.25cm, '
+                        'x descriptions at=edge bottom',
+            comment=(f'generated by tools/bench/publish.py: {eq}, '
+                     f'{_dt_name(dt)}, order {o}; {clock} clock; '
+                     f'{fieldset.reference}\nthe time step: '
+                     f'{step_text(step)}, the launches on streams of their '
+                     'own taken as one (one after another: '
+                     'ns_per_element_serial in the CSV)\n'
+                     + _batches_note(fieldset, {
+                         m: (run, [n for n, _, _ in seq])
+                         for m, (run, seq, _) in series.items()})))
+        caption = (f'Ramp-up of one {eq} time step at order {o}, '
+                   f'{_dt_name(dt)}, on each machine, as a time: what a step '
+                   'of $n$ elements takes per element, and below it the rate '
+                   'as a fraction of the machine\'s best, with the relations '
+                   'of a face, which SeisSol puts on streams of their own, '
+                   f'taken as one launch. {_clock_sentence(clock)}'
+                   f'{look.which(list(series))}')
+        out.append(Output(f'machines-rampup-time-{tag}', 'figure', tex, rows,
+                          caption))
+    return out, _too_few('rampup-time', few,
                          'swept every kernel of the step over three batches')
 
 
@@ -4315,6 +4613,7 @@ def build(fieldset: Optional[Field], described: Sequence,
             skipped.extend(why)
             add(figure_machines_step(fieldset, kernels, styles, look))
             add(figure_machines_rampup(fieldset, kernels, look, clock))
+            add(figure_machines_rampup_time(fieldset, kernels, look, clock))
             add(figure_machines_roofline(fieldset, kernels, look))
         add(figure_configs(fieldset, kernels),
             'configs: one configuration only')
@@ -4325,6 +4624,7 @@ def build(fieldset: Optional[Field], described: Sequence,
         add(figure_legacy_fusionbars(fieldset, kernels, clock))
         add(figure_legacy_roofline(fieldset, kernels, styles))
         add(table_legacy(fieldset, kernels))
+        add(figure_legacy_rampup(fieldset, kernels, look, clock))
         add(figure_lanes(fieldset, kernels, styles),
             'lanes: no executed flops, or one order only')
         add(figure_resources(fieldset, kernels, styles),
@@ -4341,12 +4641,24 @@ def build(fieldset: Optional[Field], described: Sequence,
     return outputs, skipped
 
 
+def _headed(tex: str, note: str) -> str:
+    """`tex` with the comment lines `note` after the comment it opens with,
+    which says what generated it."""
+    lines = tex.splitlines(keepends=True)
+    head = next((i for i, line in enumerate(lines)
+                 if not line.startswith('%')), len(lines))
+    return ''.join(lines[:head]) + note + ''.join(lines[head:])
+
+
 def write(outputs: Sequence[Output], out: Path, title: str,
           manifest: Dict) -> None:
     """The outputs into `out`.  What an earlier publish there wrote and this
     one does not is removed: `--compile` sets every standalone figure it
     finds, and a figure of an older tree -- `pvc` before its backends were
-    two machines -- came out of it beside the new ones, freshly dated."""
+    two machines -- came out of it beside the new ones, freshly dated.
+    The manifest's `provenance`, where it has one, goes atop every figure
+    and table as a comment: a file taken into a paper says where its
+    numbers come from."""
     ours = tuple(f'{o.name}.' for o in outputs)
     for sub in ('figures', 'tables', 'data', 'standalone'):
         (out / sub).mkdir(parents=True, exist_ok=True)
@@ -4354,9 +4666,11 @@ def write(outputs: Sequence[Output], out: Path, title: str,
             if path.is_file() and not path.name.startswith(ours):
                 path.unlink()
     (out / 'tfstyle.tex').write_text(texout.style())
+    note = ''.join(f'% {line}\n' for text in manifest.get('provenance', ())
+                   for line in str(text).splitlines())
     for o in outputs:
         where = 'figures' if o.kind == 'figure' else 'tables'
-        (out / where / f'{o.name}.tex').write_text(o.tex)
+        (out / where / f'{o.name}.tex').write_text(_headed(o.tex, note))
         _write_csv(o.rows, out / 'data' / f'{o.name}.csv')
         if o.kind == 'figure':
             (out / 'standalone' / f'{o.name}.tex').write_text(
@@ -4425,6 +4739,12 @@ def main() -> int:
                          'export, e.g. elastic-4-d (default: elastic at '
                          '--order, double) (repeatable)')
     ap.add_argument('--title', default='TensorForge measurements')
+    ap.add_argument('--provenance', action='append', default=[],
+                    metavar='TEXT',
+                    help='where the runs come from -- campaign, commit, jobs, '
+                         'which the trees do not all say -- as a comment atop '
+                         'every figure and table and in the manifest '
+                         '(repeatable)')
     ap.add_argument('--compile', action='store_true',
                     help='run pdflatex on preview.tex and on every '
                          'standalone figure')
@@ -4465,6 +4785,8 @@ def main() -> int:
         'skipped': skipped,
         'partial': partial_trees(args.paths),
     }
+    if args.provenance:
+        manifest['provenance'] = args.provenance
     write(outputs, args.out, args.title, manifest)
     for name in manifest['partial']:
         print(f'partial: {name} -- no evaluation.json; what it measured is in')
