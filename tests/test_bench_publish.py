@@ -300,6 +300,189 @@ def test_a_time_step_per_element_on_every_machine(tmp_path):
     assert '\\texttt{C}' not in fig.tex
 
 
+#: The kernels of a viscoelastic time step (`publish.STEP`).
+VISCO_STEP = ('gpu_derivative', 'gpu_volumeExt', 'gpu_fluxLocalAll',
+              'gpu_neighborFluxExt[0]', 'gpu_neighbor')
+
+
+def _stack(tex):
+    """A stacked figure's bars from the foot up: each one's fill and its
+    entry in the key."""
+    return list(zip(re.findall(r'\\addplot\[fill=(tfc\d+)', tex),
+                    re.findall(r'\\addlegendentry\{(.*)\}', tex)))
+
+
+def test_the_step_is_stacked_with_the_volume_on_top(tmp_path):
+    """The predictor at the foot of the bar and the volume integral on top
+    (`STACK`), each kernel in the color it has everywhere (`SLOTS`), and
+    the key reversed, so that it lists them as they stand, the top one
+    first -- on every machine and in the breakdown of each.  The step is
+    the step whatever the order: seven launches of 2 ms on A."""
+    rows = [_point(k, a, o, e, equation=eq)
+            for eq, step in (('elastic', ELASTIC_STEP),
+                             ('viscoelastic', VISCO_STEP))
+            for k in step for a, e in (('A', 0.5), ('B', 0.25))
+            for o in (3, 4)]
+    field = _tree(tmp_path, rows)
+    kernels = list(ELASTIC_STEP + VISCO_STEP)
+    elastic = [('tfc1', 'derivative'), ('tfc3', 'localFluxAll'),
+               ('tfc4', 'neighboringFlux $\\times4$'), ('tfc2', 'volume')]
+    visco = [('tfc1', 'derivative'), ('tfc3', 'fluxLocalAll'),
+             ('tfc4', 'neighborFluxExt $\\times4$'), ('tfc6', 'neighbor'),
+             ('tfc2', 'volumeExt')]
+    steps, _ = publish.figure_machines_step(field, kernels, publish.Styles(),
+                                            publish.Machines(field))
+    breakdowns, _ = publish.figure_breakdown(field, kernels,
+                                             publish.Styles())
+    assert len(steps) == 4 and len(breakdowns) == 4
+    for fig in steps + breakdowns:
+        assert _stack(fig.tex) == (visco if 'viscoelastic' in fig.name
+                                   else elastic), fig.name
+        assert 'reverse legend' in fig.tex
+    by = {o.name: o for o in steps}
+    assert texout.num(7 * 2e6 / 65536) in by[
+        'machines-step-elastic-f64-o4'].tex
+    assert [r['kernel'] for r in by['machines-step-elastic-f64-o4'].rows
+            if r['arch'] == 'A'] == [
+        'gpu_derivative', 'gpu_localFluxAll', 'gpu_neighboringFlux[0]',
+        'gpu_volume']
+
+
+def test_a_kernel_the_stack_does_not_name_goes_on_top():
+    step = {'gpu_volume': publish.Launch(), 'gpu_other': publish.Launch(),
+            'gpu_derivative': publish.Launch()}
+    assert [k for k, _ in publish.stacked('elastic', step)] == [
+        'gpu_derivative', 'gpu_volume', 'gpu_other']
+    assert [k for k, _ in publish.stacked('acoustic', step)] == list(step)
+    for equation, kernels in publish.STEP.items():
+        assert sorted(publish.STACK[equation]) == sorted(kernels)
+
+
+def test_a_figure_of_some_machines_keeps_their_places_and_colors(tmp_path):
+    """`--machines`: the figures across machines draw the machines named,
+    each in the place and the color it has among all of them."""
+    rows = [_point(k, a, 4, e) for k in ELASTIC_STEP
+            for a, e in (('A', 0.5), ('B', 0.25), ('C', 0.4), ('D', 0.2))]
+    field = _tree(tmp_path, rows)
+    look = publish.Machines(field, ('D', 'B'))
+    assert look.every == ['A', 'B', 'C', 'D'] and look.names == ['B', 'D']
+    assert look.fill('D') == 'tfc4' and look('B') == 'tf s2'
+    peaks, rates, skipped = publish.figure_machines(
+        field, list(ELASTIC_STEP), look)
+    assert not skipped
+    for fig in peaks + rates:
+        assert {r['arch'] for r in fig.rows} == {'B', 'D'}
+        assert re.findall(r'\\addlegendentry\{\\texttt\{(\w+)\}\}',
+                          fig.tex) == ['B', 'D']
+        assert set(re.findall(r'fill=(tfc\d+)', fig.tex)) == {'tfc2', 'tfc4'}
+    (step,), _ = publish.figure_machines_step(
+        field, list(ELASTIC_STEP), publish.Styles(), look)
+    assert 'xticklabels={\\texttt{B},\\texttt{D}}' in step.tex
+    _, every, _ = publish.figure_machines(field, list(ELASTIC_STEP),
+                                          publish.Machines(field))
+    assert {r['arch'] for r in every[0].rows} == set('ABCD')
+
+
+def test_the_rate_figures_of_one_precision_share_their_scales(tmp_path):
+    """`--common-axes`: the elastic and the viscoelastic rate figure of one
+    precision and order on the scales of the taller bars of the two, panel
+    by panel, and another precision on its own; `--bandwidth-unit TB/s`
+    the bandwidth in TB/s, the CSV still in GB/s.  At half a 1 TB/s roof
+    and intensity 1 a kernel moves 500 GB/s and does 0.5 TFLOP/s; at a
+    quarter, half that; at all of it, twice."""
+    rows = [_point(k, a, 4, e, equation=eq, precision=p)
+            for eq, k, e, p in (('elastic', 'gpu_volume', 0.5, 'd'),
+                                ('viscoelastic', 'gpu_volumeExt', 0.25, 'd'),
+                                ('elastic', 'gpu_volume', 1.0, 's'),
+                                ('viscoelastic', 'gpu_volumeExt', 0.5, 's'))
+            for a in 'AB']
+    field = _tree(tmp_path, rows, datatypes=('F64', 'F32'))
+    kernels = ['gpu_volume', 'gpu_volumeExt']
+    _, rates, _ = publish.figure_machines(
+        field, kernels, publish.Machines(field), common_axes=True,
+        bandwidth_unit='TB/s')
+    by = {o.name: o for o in rates}
+    assert len(by) == 4
+    for eq in ('elastic', 'viscoelastic'):
+        for dt, top in (('f64', 'ymax=0.56'), ('f32', 'ymax=1.12')):
+            fig = by[f'machines-rate-{eq}-{dt}-o4']
+            # 1.12 times the tallest bar of the two, in both panels.
+            assert fig.tex.count(top) == 2, fig.name
+            assert 'enlarge y limits' not in fig.tex
+            assert 'ylabel={TB/s}' in fig.tex
+            assert 'set by the tallest bars of them all' in fig.tex
+            assert 'on these scales' in fig.caption
+    visco = by['machines-rate-viscoelastic-f64-o4']
+    assert '    0 0.25 \\\\' in visco.tex
+    assert [r['gbytes'] for r in visco.rows] == pytest.approx([250.0, 250.0])
+    _, alone, _ = publish.figure_machines(field, kernels,
+                                          publish.Machines(field))
+    fig = alone[0]
+    assert fig.tex.count('enlarge y limits={upper, value=0.12}') == 2
+    assert 'ylabel={GB/s}' in fig.tex and 'ymax' not in fig.tex
+    assert 'on these scales' not in fig.caption
+
+
+def test_on_the_nonzero_count_every_bar_stands_on_one_count(tmp_path):
+    """A kernel that reached a matrix unit carries no count of what it
+    issued: on the default count its bar stands on the dense one, which
+    the figure's note counts.  On the nonzero count every bar stands on
+    what the operation needs, and the axis says so."""
+    rows = [_point('gpu_volume', 'A', 4, 0.5, executed_flops=2e9,
+                   nonzero_flops=4e8),
+            _point('gpu_volume', 'B', 4, 0.5, executed_flops=None,
+                   nonzero_flops=4e8)]
+    field = _tree(tmp_path, rows)
+    _, (issued,), _ = publish.figure_machines(field, ['gpu_volume'],
+                                              publish.Machines(field))
+    # 2 ms a launch: 2e9 issued, the dense 1e9, 4e8 needed.
+    assert {r['arch']: r['gflops'] for r in issued.rows} == {
+        'A': pytest.approx(1000.0), 'B': pytest.approx(500.0)}
+    assert '1 of 2 points carry no executed_flops' in issued.tex
+    assert 'ylabel={TFLOP/s (issued)}' in issued.tex
+    publish.set_flop_basis('nonzero')
+    _, (needed,), _ = publish.figure_machines(field, ['gpu_volume'],
+                                              publish.Machines(field))
+    assert {r['arch']: r['gflops'] for r in needed.rows} == {
+        'A': pytest.approx(200.0), 'B': pytest.approx(200.0)}
+    assert {r['flops'] for r in needed.rows} == {'nonzero'}
+    assert 'ylabel={TFLOP/s (needed)}' in needed.tex
+    assert 'carry no' not in needed.tex
+
+
+def test_the_options_across_machines_from_the_command_line(tmp_path,
+                                                          monkeypatch):
+    """A machine no run has is refused, with those there are; the options
+    reach the figures and the manifest, which records only what differs
+    from the default."""
+    _tree(tmp_path / 'runs', [_point('gpu_volume', a, 4, 0.5)
+                              for a in 'ABC'])
+    argv = ['publish.py', str(tmp_path / 'runs'), '--kernels', 'gpu_volume',
+            '--exports', str(tmp_path / 'none'), '--out',
+            str(tmp_path / 'pub')]
+    monkeypatch.setattr(sys, 'argv', argv + ['--machines', 'C,Z'])
+    with pytest.raises(SystemExit) as stop:
+        publish.main()
+    assert str(stop.value) == ('--machines: no runs of Z; the machines are '
+                               'A, B, C')
+    assert not (tmp_path / 'pub').exists()
+    monkeypatch.setattr(sys, 'argv', argv + [
+        '--machines', 'C,A', '--common-axes', '--bandwidth-unit', 'TB/s'])
+    assert publish.main() == 0
+    pub = tmp_path / 'pub'
+    manifest = json.loads((pub / 'manifest.json').read_text())
+    assert (manifest['machines'], manifest['common_axes'],
+            manifest['bandwidth_unit']) == (['C', 'A'], True, 'TB/s')
+    rate = (pub / 'figures' / 'machines-rate-elastic-f64-o4.tex').read_text()
+    assert 'ylabel={TB/s}' in rate and '\\texttt{B}' not in rate
+    with (pub / 'data' / 'machines-rate-elastic-f64-o4.csv').open() as fh:
+        assert {r['arch'] for r in csv.DictReader(fh)} == {'A', 'C'}
+    monkeypatch.setattr(sys, 'argv', argv)
+    assert publish.main() == 0
+    manifest = json.loads((pub / 'manifest.json').read_text())
+    assert not {'machines', 'common_axes', 'bandwidth_unit'} & set(manifest)
+
+
 def test_the_time_step_ramps_up_on_every_machine(tmp_path):
     rows = []
     for a, t0 in (('A', 5000.0), ('B', 20000.0)):
@@ -1090,8 +1273,8 @@ def test_a_mark_says_which_side_of_the_ridge_and_how_far():
 def test_the_intensity_is_marked_against_each_machines_ridge(tmp_path):
     """The volume kernel at order 6 needs 3.78 flop per byte in double, its
     destination read back as well as written: under A's ridge of 10, by
-    more than half, and over B's of 2.5, by less than twice -- and B, the
-    lower ridge, stands first."""
+    more than half, and over B's of 2.5, by less than twice -- and A stands
+    first, as in the machines table, though B's ridge is the lower."""
     import dataclasses
     import describe
     kernels = ['gpu_volume', 'gpu_derivative']
@@ -1111,10 +1294,114 @@ def test_the_intensity_is_marked_against_each_machines_ridge(tmp_path):
         3.78, rel=1e-2)
     assert at[('gpu_volume', 6, 'A')]['step'] == 2
     assert at[('gpu_volume', 6, 'B')]['step'] == 5
-    assert '\\tfbound{5}\\tfbound{2}' in f64.tex
-    assert f64.caption.index('\\texttt{B}') < f64.caption.index(
-        '\\texttt{A}')
+    assert '\\tfbound{2}\\tfbound{5}' in f64.tex
+    assert f64.caption.index('\\texttt{A}') < f64.caption.index(
+        '\\texttt{B}')
     assert 'the operation needs' in f64.caption
+
+
+def test_the_marks_stand_in_the_order_of_the_machines_table(tmp_path):
+    """A bound table's caption names its marks by their place in the
+    machines table, so they stand in its order -- by name, the numbers by
+    value, `sm_80` before `sm_100` -- and not by ridge, which would put
+    `sm_100`'s, an eighth of the others, first."""
+    import dataclasses
+    import describe
+    machines = ('sm_100', 'sm_80', 'gfx942')
+    field = _tree(tmp_path, [_point('gpu_volume', a, 4, 0.5)
+                             for a in machines], datatypes=('F32',))
+    c = field.ceilings[('sm_100', 'F32')]
+    field.ceilings[('sm_100', 'F32')] = dataclasses.replace(
+        c, flops_per_s=c.flops_per_s / 8)
+    described = describe.describe_all([BENCH / 'data'], ['gpu_volume'])
+    (f32,), _ = publish.table_bound(described, ['gpu_volume'], field)
+    table = [r['arch'] for r in publish.table_machines(field).rows]
+    assert table == ['gfx942', 'sm_80', 'sm_100']
+    assert publish.Machines(field).names == table
+    marks = [r['arch'] for r in f32.rows if (r['equation'], r['kernel'],
+                                             r['order'])
+             == ('elastic', 'gpu_volume', 6)]
+    assert marks == table
+    assert ('in the order of the machines table, with its ridge: gfx942 20, '
+            'sm_80 20, sm_100 2.5') in f32.tex
+
+
+# ----------------------------------------------------------------------
+# What each machine did
+# ----------------------------------------------------------------------
+
+def test_each_ridge_is_the_fma_chain_over_the_triad_beside_it(tmp_path):
+    """The machines table prints each precision's triad, the one its ridge
+    divides by: with the triad over floats a fifth below the one over
+    doubles, the single-precision ridge is 25 -- not the 20 that the faster
+    triad, which the table used to print alone, would give."""
+    import dataclasses
+    field = _tree(tmp_path, [_point('gpu_volume', a, 4, 0.5)
+                             for a in ('sm_100', 'sm_80')],
+                  datatypes=('F64', 'F32'))
+    for a in ('sm_100', 'sm_80'):
+        c = field.ceilings[(a, 'F32')]
+        field.ceilings[(a, 'F32')] = dataclasses.replace(c,
+                                                         bytes_per_s=0.8e12)
+    out = publish.table_machines(field)
+    assert [r['arch'] for r in out.rows] == ['sm_80', 'sm_100']
+    row = out.rows[0]
+    assert (row['gbytes_triad_F32'], row['gbytes_triad_F64'],
+            row['gbytes_bus']) == (pytest.approx(800.0),
+                                   pytest.approx(1000.0),
+                                   pytest.approx(1200.0))
+    for dt in ('F32', 'F64'):
+        assert row[f'ridge_{dt}'] == pytest.approx(
+            row[f'tflops_{dt}'] * 1e3 / row[f'gbytes_triad_{dt}'])
+    assert ('\\texttt{sm\\_80} & 20.0 & 10.0 & 800 & 1\\,000 & 1\\,200 & '
+            '25.0 & 10.0 \\\\') in out.tex
+    assert ('& \\multicolumn{2}{c}{FMA chain, TF/s} & '
+            '\\multicolumn{2}{c}{triad, GB/s} & bus & '
+            '\\multicolumn{2}{c}{ridge, flop/byte} \\\\') in out.tex
+    assert ('\\cmidrule(lr){3-4}\\cmidrule(lr){5-6}\\cmidrule(lr){8-9}'
+            in out.tex)
+    assert 'Device & Arch & FP32 & FP64 & FP32 & FP64 & GB/s & FP32 & FP64' \
+        in out.tex
+
+
+def test_a_bus_the_runtime_reports_at_half_is_left_out(tmp_path):
+    """The bus is twice the memory clock the runtime reports, which for the
+    HBM3 of a gfx942 is half its rate: a dash in the machines table and
+    none in its CSV, and the caption says why.  The MI210 beside it, gfx90a,
+    keeps its bus."""
+    rows = [dict(_point('gpu_volume', arch, 4, 0.5), device=device)
+            for arch, device in (('gfx942', 'AMD Instinct MI300A'),
+                                 ('gfx90a', 'AMD Instinct MI210'))]
+    out = publish.table_machines(_tree(tmp_path, rows))
+    by = {r['arch']: r for r in out.rows}
+    assert by['MI300A']['gbytes_bus'] is None
+    assert by['MI210']['gbytes_bus'] == pytest.approx(1200.0)
+    assert '\\texttt{MI300A} & 10.0 & 1\\,000 & -- & 10.0 \\\\' in out.tex
+    assert '\\texttt{MI210} & 10.0 & 1\\,000 & 1\\,200 & 10.0 \\\\' in out.tex
+    assert 'left out for MI300A' in out.tex
+    assert 'A dash for the bus of \\texttt{MI300A}' in out.caption
+
+
+def test_a_roof_names_the_precision_the_machines_table_gives_it(tmp_path):
+    """Each roofline's roofs are its precision's, labeled with it and with
+    the numbers of the machines table: the triad over floats is not the
+    one over doubles."""
+    import dataclasses
+    rows = [_point('gpu_volume', 'A', 4, 0.5, precision=p) for p in 'sd']
+    field = _tree(tmp_path, rows, datatypes=('F64', 'F32'))
+    c = field.ceilings[('A', 'F32')]
+    field.ceilings[('A', 'F32')] = dataclasses.replace(c, bytes_per_s=0.8e12)
+    figures, _ = publish.figure_rooflines(field, ['gpu_volume'],
+                                          publish.Styles())
+    by = {o.name: o for o in figures}
+    assert ('{FP32 FMA chain 20.0\\,TFLOP/s \\\\ FP32 triad 800\\,GB/s}'
+            in by['roofline-A-elastic-f32'].tex)
+    assert ('{FP64 FMA chain 10.0\\,TFLOP/s \\\\ FP64 triad 1\\,000\\,GB/s}'
+            in by['roofline-A-elastic-f64'].tex)
+    assert 'as the machines table gives them' in by[
+        'roofline-A-elastic-f32'].caption
+    assert ' & 20.0 & 10.0 & 800 & 1\\,000 & ' in publish.table_machines(
+        field).tex
 
 
 def test_the_backends_of_one_gpu_share_its_ridge_and_its_mark(tmp_path):
@@ -1438,6 +1725,39 @@ def test_the_figures_across_machines_compile(tmp_path):
     proxy = {o.name for o in outputs if o.name.startswith('steprate')}
     assert len(proxy) == 27
     names |= proxy
+    out = tmp_path / 'pub'
+    publish.write([o for o in outputs if o.name in names], out, 'test',
+                  {'skipped': skipped})
+    ok, why = texout.compile_tex(out / 'preview.tex')
+    assert ok, why
+
+
+@pytest.mark.skipif(not _tex_with_pgfplots(),
+                    reason='needs pdflatex with pgfplots')
+def test_some_machines_on_common_scales_compile(tmp_path):
+    """The figures across machines of two machines of three, the rates of
+    both equations on one scale in TB/s, the steps stacked; with the
+    machines table and the rooflines, set as the preview sets them."""
+    rows = [_point(k, a, 4, 0.3 + 0.2 * i, equation=eq)
+            for eq, step in (('elastic', ELASTIC_STEP),
+                             ('viscoelastic', VISCO_STEP))
+            for k in step
+            for i, a in enumerate(('sm_80', 'gfx942', 'esimd-pvc'))]
+    field = _tree(tmp_path / 'runs', rows, datatypes=('F64', 'F32'))
+    outputs, skipped = publish.build(
+        field, [], list(ELASTIC_STEP + VISCO_STEP), 4, 'wall',
+        across=publish.AcrossOptions(machines=('sm_80', 'esimd-pvc'),
+                                     common_axes=True,
+                                     bandwidth_unit='TB/s'))
+    names = {o.name for o in outputs
+             if o.name.startswith(('machines', 'roofline', 'breakdown'))}
+    assert {'machines', 'machines-rate-elastic-f64-o4',
+            'machines-rate-viscoelastic-f64-o4',
+            'machines-step-viscoelastic-f64-o4',
+            'roofline-gfx942-elastic-f64'} <= names
+    rate = next(o for o in outputs
+                if o.name == 'machines-rate-viscoelastic-f64-o4')
+    assert 'gfx942' not in rate.tex and 'ylabel={TB/s}' in rate.tex
     out = tmp_path / 'pub'
     publish.write([o for o in outputs if o.name in names], out, 'test',
                   {'skipped': skipped})

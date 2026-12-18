@@ -536,11 +536,20 @@ the reference like any configuration.
 **Which side of the ridge.** `tables/bound-*` is the intensity table made lean
 for a paper: one precision, the orders as columns, the flops the operation needs
 per compulsory byte (`--flops dense` for a dense implementation's) -- and beside
-each number a mark per machine, in the order of the machines' ridges: a circle
-below the ridge, where the memory bounds the kernel, a square above it, where
-the arithmetic does, the darker the further from the ridge -- within a factor
-of two, of eight, or beyond (`BOUND_STEPS`). The backends of one GPU share its
-ridge and its mark.
+each number a mark per machine, in the order `tables/machines` lists them: a
+circle below the ridge, where the memory bounds the kernel, a square above it,
+where the arithmetic does, the darker the further from the ridge -- within a
+factor of two, of eight, or beyond (`BOUND_STEPS`). The backends of one GPU
+share its ridge and its mark.
+
+**What each machine did.** `tables/machines` gives per precision the FMA
+chain, the triad over that type and the ridge, the one over the other: the
+ridge every roofline and every mark is drawn against, which therefore follows
+from the two printed beside it -- the triad over floats and the one over
+doubles differ where scalar loads hold the first back. Each roofline names the
+precision of its roofs. The bus is left out where the runtime reports a memory
+clock that does not give it (`BUS_UNREPORTED`: gfx942, whose HBM3 it reports
+at half its rate).
 
 **The time step.** The breakdown and the ramp-up add the kernels up the way
 SeisSol launches them on a GPU (`STEP`, read off SeisSol's
@@ -548,7 +557,9 @@ SeisSol launches them on a GPU (`STEP`, read off SeisSol's
 neighbour flux once per face and face relation, sixteen launches of about a
 quarter of the elements each, the four relations of a face on streams of their
 own. Per element that is the neighbour flux four times, which is what the
-breakdown stacks. The ramp-up depends on the launches themselves, and the
+breakdown stacks -- the kernels piled up roughly by what they take of a step,
+the most at the foot and the volume integral on top, the key listing them as
+they stand (`STACK`). The ramp-up depends on the launches themselves, and the
 streams are where it is uncertain: the solid line takes the relations of a face
 as one launch, the most the streams can give, the dashed one has them run one
 after another, the least. A measured step lies between the two. Both need every
@@ -589,6 +600,17 @@ after another where the quarters were measured), on the axes of
 generators' (dashed, hollow), both from each machine's legacy run, with their
 time over TensorForge's below. A time and not a rate, as their kernels carry no
 count of what they issue; that one needs a single machine.
+
+Three options set the figures across machines for a page. `--machines A,B,...`
+draws those machines alone, each in the place and the color it has among all
+of them, so that a figure of four machines of six has the colors of the one of
+six. `--common-axes` puts the rate figures of one precision and order -- one
+per equation -- on the same scales, so that the elastic and the viscoelastic
+one read alike. `--bandwidth-unit TB/s` draws their bandwidth in TB/s; the CSV
+keeps GB/s. On the default flop count a rate figure stands on two counts where
+a kernel reached a matrix unit and so carries no count of what it issued: its
+bars are on the dense count, which the note atop the figure counts.
+`--flops nonzero` puts every bar on what the operation needs.
 
 `steprate` is SeisSol's proxy figure drawn from the benchmark, per machine: the
 rate a step reaches against the time a step of n elements takes, both
