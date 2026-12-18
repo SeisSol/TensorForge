@@ -314,10 +314,12 @@ def _stack(tex):
 
 def test_the_step_is_stacked_with_the_volume_on_top(tmp_path):
     """The predictor at the foot of the bar and the volume integral on top
-    (`STACK`), each kernel in the color it has everywhere (`SLOTS`), and
-    the key reversed, so that it lists them as they stand, the top one
-    first -- on every machine and in the breakdown of each.  The step is
-    the step whatever the order: seven launches of 2 ms on A."""
+    (`STACK`), each kernel in the color it has everywhere (`SLOTS`) and
+    under its label (`LABELS`), and the key reversed, so that it lists them
+    as they stand, the top one first -- on every machine and in the
+    breakdown of each.  The two equations' counterparts share color and
+    label.  The step is the step whatever the order: seven launches of
+    2 ms on A."""
     rows = [_point(k, a, o, e, equation=eq)
             for eq, step in (('elastic', ELASTIC_STEP),
                              ('viscoelastic', VISCO_STEP))
@@ -325,11 +327,11 @@ def test_the_step_is_stacked_with_the_volume_on_top(tmp_path):
             for o in (3, 4)]
     field = _tree(tmp_path, rows)
     kernels = list(ELASTIC_STEP + VISCO_STEP)
-    elastic = [('tfc1', 'derivative'), ('tfc3', 'localFluxAll'),
-               ('tfc4', 'neighboringFlux $\\times4$'), ('tfc2', 'volume')]
-    visco = [('tfc1', 'derivative'), ('tfc3', 'fluxLocalAll'),
-             ('tfc4', 'neighborFluxExt $\\times4$'), ('tfc6', 'neighbor'),
-             ('tfc2', 'volumeExt')]
+    elastic = [('tfc1', 'derivative'), ('tfc3', 'local'),
+               ('tfc4', 'neighbor $\\times4$'), ('tfc2', 'volume')]
+    visco = [('tfc1', 'derivative'), ('tfc3', 'local'),
+             ('tfc4', 'neighbor $\\times4$'), ('tfc6', 'anelastic'),
+             ('tfc2', 'volume')]
     steps, _ = publish.figure_machines_step(field, kernels, publish.Styles(),
                                             publish.Machines(field))
     breakdowns, _ = publish.figure_breakdown(field, kernels,
@@ -576,6 +578,164 @@ def test_a_long_kernel_name_breaks_where_a_word_starts():
         '\\texttt{derivative\\allowbreak{}Taylor\\allowbreak{}Expansion}')
 
 
+# ----------------------------------------------------------------------
+# What a kernel is called
+# ----------------------------------------------------------------------
+
+#: SeisSol's kernels of a time step and of local time stepping, both
+#: equations, and the label each is set under (`LABELS`).
+CALLED = {
+    'gpu_derivative': 'derivative',
+    'gpu_derivativeTaylorExpansion': 'integral',
+    'gpu_derivativeTaylorExpansionEla': 'integral',
+    'gpu_volume': 'volume', 'gpu_volumeExt': 'volume',
+    'gpu_localFluxAll': 'local', 'gpu_fluxLocalAll': 'local',
+    'gpu_neighboringFlux[0]': 'neighbor', 'gpu_neighborFluxExt[0]': 'neighbor',
+    'gpu_neighbor': 'anelastic', 'gpu_local': 'anelasticLocal',
+}
+
+
+def test_a_kernel_is_called_by_its_part_in_the_scheme():
+    """One label for an elastic kernel and its viscoelastic counterpart;
+    the viscoelastic `local`, the anelastic update after the local fluxes,
+    is not the local fluxes' `local`.  A variant keeps its index but for
+    the first, which stands for the family, and a kernel the table does not
+    name keeps SeisSol's name -- which `short` still gives."""
+    assert {k: publish.kernel_label(k) for k in CALLED} == CALLED
+    assert publish.kernel_label('gpu_neighboringFlux[3]') == 'neighbor[3]'
+    assert publish.kernel_label('gpu_neighborFluxExt[15]') == 'neighbor[15]'
+    assert publish.kernel_label('gpu_localFlux[2]') == 'localFlux[2]'
+    assert publish.kernel_label('gpu_addVelocity[0]') == 'addVelocity'
+    assert publish.kernel_label('gpu_plConvertToNodal') == 'plConvertToNodal'
+    assert publish.short('gpu_neighborFluxExt[0]') == 'neighborFluxExt'
+    assert set(publish.DEFAULT_KERNELS) <= set(CALLED)
+
+
+def _exports():
+    """The workloads of every export the bench carries, by equation: the
+    paper's (`data/*.json`) and SeisSol's builds of today
+    (`data/seissol63/<backend>/*.json.xz`)."""
+    import lzma
+    found = {}
+    paths = sorted((BENCH / 'data').glob('*.json')) + sorted(
+        (BENCH / 'data' / 'seissol63').glob('*/*.json.xz'))
+    for path in paths:
+        text = (lzma.open(path, 'rt').read() if path.suffix == '.xz'
+                else path.read_text())
+        equation = path.name.split('-')[0]
+        found.setdefault(equation, set()).update(
+            json.loads(text)['descriptions'])
+    return found
+
+
+def _by_label(names):
+    found = {}
+    for name in names:
+        found.setdefault(publish.kernel_label(name), set()).add(name)
+    return found
+
+
+def test_counterparts_share_a_label_and_no_two_other_kernels_do():
+    """Within an equation every kernel of every export has a label of its
+    own; across the two, kernels share a label only where they are
+    counterparts -- one color slot (`SLOTS`) and one variant."""
+    exports = _exports()
+    assert set(exports) == {'elastic', 'viscoelastic'}
+    for equation, names in exports.items():
+        assert {label: ks for label, ks in _by_label(names).items()
+                if len(ks) > 1} == {}, equation
+    every = set().union(*exports.values())
+    for label, names in _by_label(every).items():
+        slots = {publish.SLOTS.get(publish._family(n)) for n in names}
+        variants = {re.search(r'(\[\d+\])?$', publish.short(n)).group(0)
+                    for n in names}
+        assert len(slots) == 1 and len(variants) == 1, (label, names)
+        assert len(names) == 1 or None not in slots, (label, names)
+    assert set(_by_label(every)) >= set(CALLED.values())
+
+
+def test_a_kernel_keeps_its_color_under_its_label():
+    """The labels rename and do not recolor: the colors go by SeisSol's
+    families, a counterpart in its elastic kernel's color, as before."""
+    styles = publish.Styles()
+    fills = {k: styles.fill(k) for k in CALLED}
+    assert fills == {
+        'gpu_derivative': 'tfc1', 'gpu_volume': 'tfc2', 'gpu_volumeExt': 'tfc2',
+        'gpu_localFluxAll': 'tfc3', 'gpu_fluxLocalAll': 'tfc3',
+        'gpu_neighboringFlux[0]': 'tfc4', 'gpu_neighborFluxExt[0]': 'tfc4',
+        'gpu_derivativeTaylorExpansion': 'tfc5',
+        'gpu_derivativeTaylorExpansionEla': 'tfc5', 'gpu_neighbor': 'tfc6',
+        'gpu_local': 'tfc7'}
+    assert styles('gpu_neighborFluxExt[3]') == 'tf s4'
+    assert publish.STACK == {
+        'elastic': ('gpu_derivative', 'gpu_localFluxAll',
+                    'gpu_neighboringFlux[0]', 'gpu_volume'),
+        'viscoelastic': ('gpu_derivative', 'gpu_fluxLocalAll',
+                         'gpu_neighborFluxExt[0]', 'gpu_neighbor',
+                         'gpu_volumeExt')}
+
+
+def test_a_label_is_one_line_and_keeps_its_index():
+    """A label is one word: the names under the legacy columns keep it on a
+    line, a variant's index with it, and a narrow title has nothing to
+    break.  SeisSol's names still break where a word starts."""
+    for k in publish.DEFAULT_KERNELS:
+        label = publish.kernel_label(k)
+        assert publish._name_lines(label) == [label]
+        assert publish._breakable(label) == f'\\texttt{{{label}}}'
+    assert publish._name_lines('neighbor[3]') == ['neighbor[3]']
+    assert publish._name_lines('neighboringFlux[3]') == ['neighboring',
+                                                          'Flux[3]']
+    assert publish._name_lines('derivativeTaylorExpansion') == [
+        'derivative', 'Taylor', 'Expansion']
+    assert publish._name_lines('anelasticLocal') == ['anelastic', 'Local']
+
+
+def _labels_by_group(tex):
+    """A table's labels, by the row that heads their group -- an equation,
+    and in some tables a precision with it."""
+    groups, heading = {}, None
+    for line in tex.splitlines():
+        if '\\textit{' in line:
+            heading = line
+        found = re.match(r'(?:\\begin\{tabular\}\[t\]\{@\{\}l@\{\}\})?'
+                         r'\\texttt\{([^}]*)\}', line)
+        if found:
+            groups.setdefault(heading, []).append(found.group(1))
+    return groups
+
+
+def test_no_figure_or_table_sets_two_kernels_under_one_label(tmp_path):
+    """Everything published from both equations' kernels: a figure is of
+    one equation, so the kernels it draws have a label each, and a table of
+    both sets each equation's under its own heading, a label once there."""
+    import describe
+    kernels = list(publish.DEFAULT_KERNELS)
+    rows = [_point(k, a, o, e, equation=eq, precision=p)
+            for eq, ks in (('elastic', ELASTIC_STEP
+                            + ('gpu_derivativeTaylorExpansion',)),
+                           ('viscoelastic', VISCO_STEP
+                            + ('gpu_derivativeTaylorExpansionEla',)))
+            for k in ks for a, e in (('A', 0.5), ('B', 0.25))
+            for o in (3, 4) for p in 'ds']
+    field = _tree(tmp_path, rows, datatypes=('F64', 'F32'))
+    described = describe.describe_all([BENCH / 'data'], kernels)
+    outputs, _ = publish.build(field, described, kernels, 4, 'wall')
+    names = {o.name for o in outputs}
+    for name in ('kernels', 'intensity', 'bound-f32', 'portability',
+                 'roofline-A-viscoelastic-f32', 'machines-step-elastic-f32-o4',
+                 'machines-rate-viscoelastic-f64-o4'):
+        assert name in names
+    for o in outputs:
+        if o.kind == 'figure':
+            drawn = {r['kernel'] for r in o.rows if r.get('kernel') in kernels}
+            assert len({publish.kernel_label(k) for k in drawn}) == \
+                len(drawn), o.name
+        else:
+            for heading, labels in _labels_by_group(o.tex).items():
+                assert len(set(labels)) == len(labels), (o.name, heading)
+
+
 def test_one_machine_is_compared_with_nothing(tmp_path):
     field = _tree(tmp_path, [_point('gpu_volume', 'A', 4, 0.5)])
     outputs, skipped = publish.build(field, [], ['gpu_volume'], 4, 'wall')
@@ -633,6 +793,27 @@ def test_the_kernel_table_has_a_formula_for_every_default_kernel():
     intensity = publish.table_intensity(described, kernels)
     assert {r['precision'] for r in intensity.rows} == {'s', 'd'}
     assert all(r['intensity_dense'] > 0 for r in intensity.rows)
+
+
+def test_the_kernel_table_names_seissols_kernel_under_each_label():
+    """A label is traced to SeisSol's kernel in the kernel table: SeisSol's
+    name under each label, in the secondary ink, under a heading that says
+    whose name it is; the CSV keeps the workloads, as the data has them."""
+    import describe
+    kernels = list(publish.DEFAULT_KERNELS)
+    out = publish.table_kernels(
+        describe.describe_all([BENCH / 'data'], kernels), kernels, order=4)
+    for k in kernels:
+        assert (f'\\begin{{tabular}}[t]{{@{{}}l@{{}}}}\\texttt{{'
+                f'{publish.kernel_label(k)}}} \\\\ {{\\color{{tfsecondary}}'
+                f'\\texttt{{{publish.short(k)}}}}}\\end{{tabular}} & '
+                ) in out.tex, k
+    assert ('\\begin{tabular}[t]{@{}l@{}}Kernel \\\\ {\\color{tfsecondary}'
+            'SeisSol}\\end{tabular} & Step & Computes & Ops & Steps \\\\'
+            ) in out.tex
+    assert {r['kernel'] for r in out.rows} == set(kernels)
+    assert len(out.rows) == 11
+    assert 'SeisSol\'s name under it' in out.caption
 
 
 # ----------------------------------------------------------------------

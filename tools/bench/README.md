@@ -533,6 +533,23 @@ its name alone; the figures across machines are the exception (below). A run
 of another generator brought in with its own `config` label is drawn against
 the reference like any configuration.
 
+**What a kernel is called.** A figure or a table sets a kernel under a short
+label of its part in the scheme (`LABELS`), the same for an elastic kernel and
+its viscoelastic counterpart, as their colors are (`SLOTS`): `derivative`;
+`integral` for `derivativeTaylorExpansion` and `derivativeTaylorExpansionEla`,
+which form `I = sum_j tau_j d_t^j Q` from the time derivatives -- a time
+integral or, with other weights, a point in time; `volume` for `volume` and
+`volumeExt`; `local` for `localFluxAll` and `fluxLocalAll`; `neighbor` for
+`neighboringFlux` and `neighborFluxExt`; and `anelastic` for the viscoelastic
+`neighbor`, the anelastic update after the neighbor fluxes -- its `local`, the
+same update after the local fluxes on its own, is `anelasticLocal`. A variant
+keeps its index but for `[0]`, and any other kernel keeps SeisSol's name. The
+kernel table sets SeisSol's name under each label; the CSVs, the comments atop
+the files and the list of what was not made keep SeisSol's names, as the data
+has them. Each equation's kernels are drawn apart from the other's, or under
+its name in a table of both, so that no figure or table sets two kernels under
+one label.
+
 **Which side of the ridge.** `tables/bound-*` is the intensity table made lean
 for a paper: one precision, the orders as columns, the flops the operation needs
 per compulsory byte (`--flops dense` for a dense implementation's) -- and beside
