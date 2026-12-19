@@ -9,8 +9,10 @@ An interpreter for the subset of CUDA the generator emits: declarations,
 assignments, `if`/`else`, counted `for`, ternaries, array and pointer
 indexing, short vectors (`Vec`), the `cp.async` transfer and the bulk copy,
 atomic accumulation, the cross-lane reads and the fold over the lanes
-(`tensorforge::reduction`), and the warp's matrix instruction, `mma.sync`,
-with the TF32 split around it.  `evaluate_wave` runs the lanes of one
+(`tensorforge::reduction`), the warp's matrix instruction, `mma.sync`,
+with the TF32 split around it, and AMD's fused DPP multiply-adds -- `hip.h`'s
+calls and the blocks of them gfx9 builds write -- which is what a HIP build's
+products take.  `evaluate_wave` runs the lanes of one
 multiplication together over one memory, statement by statement
 (`Lockstep`), which is what a cooperatively staged operand, an atomic and a
 `readlane` need; `evaluate` runs one lane on its own.
@@ -666,6 +668,73 @@ def _asm_operands(stmt: str):
             exprs.append(om.group('expr').strip())
         lists.append(tuple(exprs))
     return template, lists[0], lists[1]
+
+
+#: AMD's fused DPP multiply-add as `hip.h` calls it,
+#: `tensorforge::fmacdpp{4,8,16}<n>(c, a, b)`.
+_DPP_CALL = re.compile(r'^tensorforge::fmacdpp(?P<step>4|8|16)\s*<\s*'
+                       r'(?P<row>\d+)\s*>\s*\((?P<args>.*)\)$', re.S)
+#: One instruction of a block of them, as `primitives.amd.dpp_block.render`
+#: writes it: the row broadcast or the quad's, every row, bank and lane
+#: written.
+_DPP_LINE = re.compile(
+    r'^v_fmac_f(?:32|64)_dpp\s+%(?P<c>\d+)\s*,\s*%(?P<a>\d+)\s*,\s*'
+    r'%(?P<b>\d+)\s+(?:row_newbcast:(?P<row>\d+)|quad_perm:\[(?P<quad>\d),'
+    r'(?P=quad),(?P=quad),(?P=quad)\])\s+row_mask:0xf\s+bank_mask:0xf\s+'
+    r'bound_ctrl:1$')
+#: A wait a block keeps in front of an instruction, or behind itself.
+_DPP_WAIT = re.compile(r'^s_nop\s+\d+$')
+
+
+class _DppRun(NamedTuple):
+    """Fused DPP multiply-adds, in order: `(c, a, b, step, row)` each, `c`
+    plus `a` -- as lane `row` of the caller's run of `step` lanes holds it --
+    times `b`, into `c`; the operands as expressions.  `writes`: the
+    registers the run writes."""
+    steps: Tuple[Tuple[str, str, str, int, int], ...]
+    writes: Tuple[str, ...]
+
+
+def _dpp_statement(stmt: str) -> Optional[_DppRun]:
+    """`stmt` as AMD's fused DPP multiply-adds, or None where it is something
+    else: a call of `hip.h`'s, or a block of inline assembly that writes
+    several (`primitives.amd.dpp_block`), the accumulators read-write
+    outputs and the other operands inputs.  A block with a line this does
+    not model aborts."""
+    call = _DPP_CALL.match(stmt)
+    if call is not None:
+        args = [a.strip() for a in _top_level(call.group('args'), ',')]
+        step, row = int(call.group('step')), int(call.group('row'))
+        if len(args) != 3 or not 0 <= row < step:
+            raise Abort(f'fmacdpp{step} of a form not modeled: {stmt!r}')
+        return _DppRun(((args[0], args[1], args[2], step, row),),
+                       (args[0],))
+    if not re.match(r'^asm\b', stmt) or '_dpp ' not in stmt:
+        return None
+    parsed = _asm_operands(stmt)
+    if parsed is None:
+        return None
+    template, outs, ins = parsed
+    operands = outs + ins
+    steps = []
+    for line in template.split('\n'):
+        line = line.replace('\\t', '').strip()
+        if not line or _DPP_WAIT.match(line):
+            continue
+        dm = _DPP_LINE.match(line)
+        if dm is None:
+            raise Abort(f'a DPP block of a form not modeled: {line!r}')
+        c, a, b = (int(dm.group(x)) for x in 'cab')
+        if max(c, a, b) >= len(operands) or c >= len(outs):
+            raise Abort(f'a DPP block writes no output of its own: {stmt!r}')
+        step, row = ((16, int(dm.group('row'))) if dm.group('row') is not None
+                     else (4, int(dm.group('quad'))))
+        if not 0 <= row < step:
+            raise Abort(f'a DPP block reads lane {row} of {step}: {stmt!r}')
+        steps.append((operands[c], operands[a], operands[b], step, row))
+    if not steps:
+        raise Abort(f'a DPP block without a product: {stmt!r}')
+    return _DppRun(tuple(steps), tuple(outs))
 
 
 class _Cursor(NamedTuple):
@@ -2104,6 +2173,60 @@ class Interp:
         block, me = int(block), self.env['threadIdx'].x
         return self._readlane(name, (me // block) * block + int(lane) % block)
 
+    def _dpp(self, run: _DppRun, stmt: str) -> None:
+        """AMD's fused DPP multiply-adds (`_dpp_statement`), for the lanes of
+        this multiplication: `c += a' b` each, every lane its own `c`, `a'`
+        the value `a` holds in lane `row` of the caller's quad (`fmacdpp4`,
+        `quad_perm:[n,n,n,n]`), group of eight (`fmacdpp8`, `dpp8`) or row of
+        sixteen (`fmacdpp16`, `row_newbcast:n` on CDNA, `row_share:n` from
+        gfx10 on), as `hip.h` defines them -- the lanes counted from the
+        multiplication's first, which starts such a run of the wave.
+
+        Modeled from those definitions, not from what the emitter means by
+        them, which is what makes it a check of the emitter.  The lanes run
+        it together: once per statement and multiplication, each
+        instruction reading what every lane holds before it, in the order
+        written -- a block's later instruction sees the sums of the earlier
+        ones, and its broadcast of an accumulator what the block wrote
+        there (`dpp_block._schedule`).  Summed in double precision, as
+        everything here.  A source lane that does not run the statement, or
+        lies past the multiplication, aborts: what its register holds is not
+        a value to invent.
+        """
+        lock = self.lockstep
+        if lock is None:
+            raise Abort(f'a DPP multiply-add outside a lockstep run: {stmt!r}')
+        group = self.peers
+        key = ('dpp', id(group), stmt)
+        regs = lock.wave_cache.get(key)
+        if regs is None:
+            lanes = {it.env['threadIdx'].x: it for it in lock.current
+                     if it.peers is group}
+            names = list(dict.fromkeys(x for s in run.steps for x in s[:3]))
+            regs = {lane: {x: it.ev(x) for x in names}
+                    for lane, it in lanes.items()}
+            for c, a, b, step, row in run.steps:
+                sums = {}
+                for lane in regs:
+                    source = (lane // step) * step + row
+                    if source not in regs:
+                        raise Abort(f'a DPP multiply-add in lane {lane} reads '
+                                    f'lane {source}, which does not run it: '
+                                    f'{stmt!r}')
+                    sums[lane] = regs[lane][c] + regs[source][a] * regs[lane][b]
+                for lane, value in sums.items():
+                    regs[lane][c] = value
+            lock.wave_cache[key] = regs
+        mine = regs[self.env['threadIdx'].x]
+        for text in run.writes:
+            am = re.match(r'^(\w+)\s*\[(.*)\]$', text)
+            if am:
+                self.env[am.group(1)][int(self.ev(am.group(2)))] = mine[text]
+            elif re.match(r'^\w+$', text):
+                self.env[text] = mine[text]
+            else:
+                raise Abort(f'a DPP multiply-add writes {text!r}')
+
     def _mma(self, mma: _Mma, stmt: str) -> None:
         """One `mma.sync`, for the warp this lane is in.
 
@@ -3475,6 +3598,10 @@ class Interp:
         wg = _wgmma_statement(stmt)
         if wg is not None:
             self._wgmma(wg, stmt)
+            return
+        dpp = _dpp_statement(stmt)
+        if dpp is not None:
+            self._dpp(dpp, stmt)
             return
         if re.match(r'^asm\b', stmt) and 'tcgen05.' in stmt:
             self._tcgen05_asm(stmt)

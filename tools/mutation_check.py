@@ -10862,6 +10862,36 @@ GROUPS = {
          sub(FORWARD, "                    if self.relied.get(store, 0) & rest & m:\n",
              "                    if False:\n", 1)),
     ]),
+    # A register image filled flat from packed storage -- an element's operand stored sparse, read across the lanes
+    # on AMD and Intel's SPMD lowering -- read at a row a lane picks (R6): the gather and the identity's diagonal
+    # decline it (`_second_operand_flat`; SeisSol's nodal `fsgKernel` on every AMD target), an image laid out by its
+    # box they still read, and the two-level lead reads it a fixed entry a block of lanes (`_linear_per_block`;
+    # SeisSol's Bernstein derivative on PVC).  And the oracle's DPP multiply-adds, which run the AMD builds: a lane
+    # of the row read, every lane's value before the line.  Each mutant has a test of its own.
+    'flatimage': ('tests/test_flat_register_images.py -n 4', [
+        ("the gather reading a flat image",
+         sub(MULTILINEAR, "        if self._second_operand_flat():\n            return None\n"
+                          "        if list(symbol.lead_dims) != [kpos] or symbol.lead_width != 1:\n",
+             "        if list(symbol.lead_dims) != [kpos] or symbol.lead_width != 1:\n", 1)),
+        ("the diagonal reading a flat image",
+         sub(MULTILINEAR, "        if value is None or self._second_operand_flat():\n",
+             "        if value is None:\n", 1)),
+        ("every register image taken for a flat one",
+         sub(MULTILINEAR, "        return (self._ops[1].symbol.stype == SymbolType.Register\n"
+                          "                and self._second_operand_is_sparse())\n",
+             "        return self._ops[1].symbol.stype == SymbolType.Register\n", 1)),
+        ("a flat image read a block of lanes at a time refused",
+         sub(SYM, "    if len(spread) == 1:\n      return self._linear_per_block(writer, context, index, spread[0])\n",
+             "", 1)),
+        ("the oracle's DPP multiply-add reading the caller's own lane",
+         sub(ORACLE, "                    sums[lane] = regs[lane][c] + regs[source][a] * regs[lane][b]\n",
+             "                    sums[lane] = regs[lane][c] + regs[lane][a] * regs[lane][b]\n", 1)),
+        ("the oracle's DPP block written lane by lane, a later lane reading an earlier one's new sum",
+         sub(ORACLE, "                    sums[lane] = regs[lane][c] + regs[source][a] * regs[lane][b]\n"
+                     "                for lane, value in sums.items():\n"
+                     "                    regs[lane][c] = value\n",
+             "                    regs[lane][c] = regs[lane][c] + regs[source][a] * regs[lane][b]\n", 1)),
+    ]),
 }
 
 

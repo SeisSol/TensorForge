@@ -767,12 +767,13 @@ class MultilinearInstruction(ComputeInstruction):
         The lead's range inside the reduction's, so every lane's diagonal
         step exists and no lane reads a row the reduction does not cover;
         the rest is `_lane_side_values`'s.  `identity_reduction` turns it
-        off.
+        off.  Not over a second operand filled flat from packed storage,
+        which holds no row in its lane (`_second_operand_flat`).
         """
         if not self._context.get_user_options().identity_reduction:
             return None
         value = self._lane_side_values()
-        if value is None:
+        if value is None or self._second_operand_flat():
             return None
         (lo, hi), (klo, khi) = self._ns[0], self._ks[0]
         if hi <= lo or not (klo <= lo and hi <= khi):
@@ -1000,7 +1001,9 @@ class MultilinearInstruction(ComputeInstruction):
         dimension is the reduction: each lane reads its own register of a
         slot, and the target moves it to the lane that wants it
         (`Lexic.gather`).  Which slot is the step's (`_ell_plan`), since a
-        gather moves one register and does not choose among them.
+        gather moves one register and does not choose among them.  Not an
+        image filled flat from packed storage (`_second_operand_flat`): no
+        slot of it holds a row of `B` in a lane of the row's own.
         """
         symbol = self._ops[1].symbol
         obj = symbol.obj
@@ -1017,6 +1020,8 @@ class MultilinearInstruction(ComputeInstruction):
                 return None
             return _EllSource('memory')
         if symbol.stype is not SymbolType.Register:
+            return None
+        if self._second_operand_flat():
             return None
         if list(symbol.lead_dims) != [kpos] or symbol.lead_width != 1:
             return None
@@ -2378,6 +2383,32 @@ class MultilinearInstruction(ComputeInstruction):
         """
         obj = self._ops[1].symbol.obj
         return bool(obj) and not obj.is_dense()
+
+    def _second_operand_flat(self) -> bool:
+        """Whether `B` is a register image filled flat from packed storage.
+
+        An operand stored sparse that is staged into registers is copied in
+        its storage's order, entry `f` into lane `f % T` and slot `f // T`
+        (the builder's `linearize`, on the `is_dense` question
+        `_second_operand_is_sparse` asks for the DPP chain's reads of it), and
+        `Symbol.load` reads that image a fixed entry at a time, broadcast from
+        the lane that holds it (`Symbol._linear_image_load`).  No lane holds a
+        row of it: which lane holds an entry follows from its storage index,
+        which every coordinate moves.  So a read of `B` at a row each lane
+        picks for itself -- the diagonal's own row, a gathered step's column
+        -- finds nothing there, and the products that would read it so take
+        the other paths: the nest's fixed entries, or the AMD DPP chain's
+        walk over the entries.
+
+        The nodal branch of SeisSol selects rows of `T` and `Tinv`, element
+        operands it stores sparse, by a constant (`fsgKernel`): on AMD the
+        gather took the selection, at 32 lanes one step against the nest's
+        four, and read its column out of the flat image -- every AMD target
+        refused the kernel.  Where `B` is in shared memory, as on NVIDIA, it
+        is no image of lanes, and the sparse accessor reads it at any index.
+        """
+        return (self._ops[1].symbol.stype == SymbolType.Register
+                and self._second_operand_is_sparse())
 
     def _output_extent(self) -> int:
         """Columns the second index spans, flattened.

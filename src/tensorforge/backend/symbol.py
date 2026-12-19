@@ -3058,9 +3058,15 @@ class Symbol:
     under SYCL would read up to `r1[45]` of a 16-entry image; read as a box,
     it would broadcast rows the fill never put there.
 
-    Fixed entries only: an entry chosen per lane would have its slot chosen
-    per lane too, and a register array is not indexed by a lane's value.
+    Fixed entries, and one dimension spread over a few blocks of lanes
+    (`_linear_per_block`), only: an entry chosen per lane would have its slot
+    chosen per lane too, and a register array is not indexed by a lane's
+    value.
     """
+    spread = [dim for dim, idx in enumerate(index)
+              if unwrap_lead(idx) is not None]
+    if len(spread) == 1:
+      return self._linear_per_block(writer, context, index, spread[0])
     from tensorforge.backend.pir.core import ScalarType
     fp = ScalarType(self.get_fptype())
     coords = []
@@ -3091,6 +3097,52 @@ class Symbol:
     text = context.target.lexic.broadcast('{0}', lane, threads)
     return writer.rawexpr(text, value, type_=fp, hint='bc', pure=True,
                           movable=True, crosslane=True)
+
+  def _linear_per_block(self, writer, context: Context, index, dim):
+    """`_linear_image_load` of a read that spreads `dim` over a few blocks of
+    lanes, each lane of a block wanting the same entry: the second axis of a
+    two-level lead (`Options.lead_split`, PVC's default).
+
+    One fixed entry a block, each broadcast from the lane that holds it, and
+    a lane takes its own block's by a select -- what `_broadcast_per_block`
+    does with a box image, a branch of `load` the flat image does not reach.
+    A block whose entry the pattern does not store, or that lies past the
+    image, takes zero; where no block's is stored the read is none at all,
+    as for a fixed entry, and the caller leaves the product out.  SeisSol's
+    Bernstein derivative reads its `star` so on PVC -- a flat image of an
+    element operand stored sparse, carrying the split's second axis -- and
+    the read was refused.  More than four blocks, a width, a slot or an
+    address a lane picks stay refused.
+    """
+    li, shift = unwrap_lead(index[dim])
+    if (not isinstance(li._nonlead, (int, np.integer)) or li.width != 1
+        or li._block > 4 or li._vaddr is not None):
+      # Worded as the fixed read's refusal, which it was until the blocks
+      # were taken: a kernel refused for another index is refused as before.
+      raise GenerationError(
+          f'{self.name}: a register image filled from packed storage is '
+          f'read one fixed entry at a time, and {index[dim]!r} is not one')
+    box = self.data_view.get_bbox()
+    values = []
+    for c in range(li._block):
+      element = int(li._nonlead) * li._block + c + shift
+      fixed = list(index)
+      fixed[dim] = element
+      values.append(self._linear_image_load(writer, context, fixed)
+                    if box.lower()[dim] <= element < box.upper()[dim]
+                    else None)
+    held = [v for v in values if v is not None]
+    if not held:
+      return None
+    from tensorforge.backend.pir.core import BOOL
+    zero = writer.const(0.0, held[0].type)
+    lane = writer.lane_index(li._block, li._stride, hint='blk')
+    out = values[0] if values[0] is not None else zero
+    for c in range(1, li._block):
+      mine = values[c] if values[c] is not None else zero
+      at = writer.op('eq', BOOL, lane, c, hint='own')
+      out = writer.op('select', held[0].type, at, mine, out, hint='rows')
+    return out
 
   def _note_layout(self, layout, writer=None):
     """Record how this symbol's image is distributed, or give up knowing.
