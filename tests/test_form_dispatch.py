@@ -48,9 +48,11 @@ PALU = (('multi_element', 'auto'), ('programmatic_launch', True))
 CORRECTOR, FLUX = 'gpu_faceCorrectors', 'gpu_nodalFlux[0]'
 
 #: The rows BP1 measured: (kernel, system, the batch below which the
-#: per-element kernel runs).
+#: per-element kernel runs) -- the predictor in the slot form by the phases
+#: by data flow (`test_bernstein_predictor`).
 ROWS = [(CORRECTOR, 'elastic', 2048), (CORRECTOR, 'acoustic', 1024),
-        (FLUX, 'elastic', 8192)]
+        (FLUX, 'elastic', 8192), ('gpu_derivative', 'elastic', 8192),
+        ('gpu_derivative', 'acoustic', 4096)]
 ROW_IDS = [f'{k[4:]}-{s}' for k, s, _ in ROWS]
 
 
@@ -106,8 +108,9 @@ def _takes(op, bound, count):
 
 @pytest.mark.parametrize('kernel,system,below', ROWS, ids=ROW_IDS)
 def test_the_rows_name_the_sections_bp1_measured(kernel, system, below):
-    """The corrector, elastic and acoustic, and nodalFlux, elastic, at o6 in
-    F32 on GB200, in the slot form `auto` takes them in."""
+    """The corrector, elastic and acoustic, nodalFlux, elastic, and the
+    predictor, elastic and acoustic, at o6 in F32 on GB200, in the slot form
+    `auto` takes them in."""
     section = _section(_read(kernel, system))
     row = eg.dispatch_choice(section, _context(multi_element='auto'), 'slots')
     assert row is not None and row.below == below
@@ -387,7 +390,7 @@ def test_off_is_no_part_of_the_options_line(monkeypatch):
 WITHOUT = [(FLUX, 'acoustic', 6, 's', 'sm_100a'),
            (FLUX, 'elastic', 6, 'd', 'sm_100a'),
            (CORRECTOR, 'elastic', 6, 's', 'sm_90a'),
-           ('gpu_derivative', 'elastic', 6, 's', 'sm_100a')]
+           ('gpu_derivative', 'elastic', 6, 'd', 'sm_100a')]
 
 
 @pytest.mark.parametrize('kernel,system,order,precision,arch', WITHOUT,
