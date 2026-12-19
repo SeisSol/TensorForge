@@ -10723,7 +10723,7 @@ GROUPS = {
     ]),
     # `Options.form_dispatch` (R5a): beside the slot form `auto` takes, the per-element kernel where a row of
     # `element_group.DISPATCH_CHOICES` names the section -- its signature, columns, work, lanes_only, element type and
-    # architecture (BP1, Horizon 140606) -- built with every operand stored as the form stores it, and the launcher
+    # architecture (R5V2, Horizon 141985) -- built with every operand stored as the form stores it, and the launcher
     # and `launch_config_<kernel>` handing it the batches below the row's; `off`, and no part of the options line.
     # Each mutant has a test of its own.
     'formdispatch': ('tests/test_form_dispatch.py -n 4', [
@@ -10789,7 +10789,7 @@ GROUPS = {
         ("the predictor taken for a section that mixes none and adds into nothing",
          sub(ME_GROUP, "    added = read_then_added(section)\n    table, name, what = (\n",
              "    added = None\n    table, name, what = (\n", 1)),
-        ("the predictor's elastic batch at the acoustic one's",
+        ("the predictor's elastic batch halved",
          sub(ME_GROUP, "                   ('sm_100',), 'slots', 8192,\n"
                        "                   'the Bernstein basis\\' predictor, elastic,",
              "                   ('sm_100',), 'slots', 4096,\n"

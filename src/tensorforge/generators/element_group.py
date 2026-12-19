@@ -7321,70 +7321,80 @@ class DispatchChoice:
 #: Where `Options.form_dispatch` builds the per-element kernel beside the
 #: multi-element form `auto` takes, and the batch below which the launcher
 #: runs it: the first row that matches (`dispatch_choice`); nowhere else.
-#: A row from a sweep of the batch, d and the form timed a launch at each
-#: point: `below` is the largest power of two at or below the batch where
-#: the two kernels' times a launch, interpolated linearly in the batch
-#: between the two points that bracket the crossover, are equal -- so the
-#: per-element kernel takes the batches where it was measured or
-#: interpolated faster, and the form keeps every batch from there on.  The
-#: rows hold for every section of their kind, as `FORM_CHOICES`' do: no
-#: feature of a section parts the Bernstein basis' corrector and nodalFlux,
-#: which were measured, from the nodal branch's standard ones.
+#: A row from a dense sweep of the batch on GB200 at o6 in F32 under
+#: programmatic launch (Horizon 141985): the per-element kernel the dispatch
+#: builds (d0: `generator.ELEMENT_OPTIONS`) and the form, each timed a launch
+#: at every point; `below` is the largest power of two at or below the batch
+#: where their times a launch are equal, interpolated linearly in the batch
+#: between the two points around the last change of sign -- from there on
+#: the form was faster at every point.  Both kernels' times step with their
+#: waves (d0's: 1216 elements on the correctors and predictors, 1824 faces on
+#: nodalFlux), which a power of two does not follow: each row's `why`
+#: names the band where the dispatch ran more than the noise over the faster
+#: kernel.  The rows hold for every section of their kind, as
+#: `FORM_CHOICES`' do: no feature of a section parts the Bernstein basis'
+#: corrector and nodalFlux from the nodal branch's standard ones, whose
+#: crossovers the same sweep put at 1217 (the corrector, elastic), 2433
+#: (acoustic) and 20561 (nodalFlux, elastic) -- the same powers of two.
 DISPATCH_CHOICES: Tuple[DispatchChoice, ...] = (
     # The corrector, gpu_faceCorrectors: four faces, a mixing and two
-    # operator products each, at o6 in F32 on GB200.
+    # operator products each.
     DispatchChoice((False, 4, 8, 56, False), 9, True, (Datatype.F32,),
-                   ('sm_100',), 'slots', 2048,
+                   ('sm_100',), 'slots', 1024,
                    'the Bernstein basis\' corrector, elastic, at o6 in F32 on '
                    'GB200 under programmatic launch, the slot form against the '
-                   'per-element kernel, the time a launch: 1.179x at 64 '
-                   'elements, 1.148x at 1024, 0.868x at 4096, 0.654x at 16384, '
-                   '0.647x at 262144 (Horizon 140606); 15.91 against 13.85 us '
-                   'at 1024 and 26.37 against 30.38 at 4096, equal at 2067',
+                   'per-element kernel the dispatch builds, the time a launch '
+                   '(Horizon 141985): 14.86 against 12.79 us at 1216 elements '
+                   'and 14.90 against 17.32 at 1217, equal at 1216; 1024 the '
+                   'largest power of two at or below it; the dispatch over the '
+                   'faster kernel at 1024 to 1216, at most 1.168x',
                    work=6468),
     DispatchChoice((False, 4, 8, 56, False), 4, True, (Datatype.F32,),
-                   ('sm_100',), 'slots', 1024,
+                   ('sm_100',), 'slots', 2048,
                    'the Bernstein basis\' corrector, acoustic, at o6 in F32 on '
                    'GB200 under programmatic launch, the slot form against the '
-                   'per-element kernel, the time a launch: 1.171x at 64 '
-                   'elements, 1.014x at 1024, 0.537x at 4096, 0.204x at 262144 '
-                   '(Horizon 140606); 13.87 against 13.68 us at 1024 and 14.09 '
-                   'against 26.23 at 4096, equal at 1071', work=6468),
+                   'per-element kernel the dispatch builds, the time a launch '
+                   '(Horizon 141985): 14.65 against 12.70 us at 2432 elements '
+                   'and 14.72 against 14.79 at 2433, equal at 2433; 2048 the '
+                   'largest power of two at or below it; the dispatch over the '
+                   'faster kernel at 2048 to 2432, at most 1.159x',
+                   work=6468),
     # nodalFlux, a DR face's flux: one mixing and one operator product, 56 x
     # 33 = 1848 of operator work at o6 -- not localFluxNodal (1176) nor
     # neighboringFlux (3136) of its signature.
     DispatchChoice((False, 1, 1, 56, False), 9, False, (Datatype.F32,),
-                   ('sm_100',), 'slots', 8192,
+                   ('sm_100',), 'slots', 16384,
                    'the Bernstein basis\' nodalFlux[0], elastic, at o6 in F32 '
                    'on GB200 under programmatic launch, its faces a launch, the '
-                   'slot form against the per-element kernel: 1.267x at 8 to '
-                   '512 faces, 1.148x at 4096, 0.893x at 262144 (Horizon '
-                   '140606); 15.98 against 13.92 us at 4096 and 509.6 against '
-                   '570.7 at 262144, equal at 12516 -- no point between',
-                   work=1848),
+                   'slot form against the per-element kernel the dispatch '
+                   'builds (Horizon 141985): 47.38 against 47.37 us at 20480 '
+                   'faces and 51.79 against 54.02 at 22528, equal at 20481; '
+                   '16384 the largest power of two at or below it; the '
+                   'dispatch over the faster kernel only at 12288 (1.052x), '
+                   'where it ran that kernel', work=1848),
     # The Bernstein basis' predictor, gpu_derivative, in the slot form by
-    # the phases by data flow (`AUTO_LANES_ONLY_ADDED`).  Swept phased by
-    # data flow in the order SeisSol hands it over; the copy after the raise
-    # (`_raised_first`) ran 2-3 % faster at 262144, which can only move the
-    # crossover lower.
+    # the phases by data flow and the copy after the raise
+    # (`AUTO_LANES_ONLY_ADDED`), swept as `auto` builds it.
     DispatchChoice((True, 15, 25, 56, True), 9, True, (Datatype.F32,),
                    ('sm_100',), 'slots', 8192,
                    'the Bernstein basis\' predictor, elastic, at o6 in F32 on '
                    'GB200 under programmatic launch, the slot form against the '
-                   'per-element kernel, the time a launch: 1.440x at 64 '
-                   'elements, 1.306x at 1024, 1.148x at 4096, 0.976x at 16384, '
-                   '0.950x at 65536, 0.954x at 262144 (Horizon 140606); 46.41 '
-                   'against 40.42 us at 4096 and 141.18 against 144.67 at '
-                   '16384, equal at 11860', work=14310),
+                   'per-element kernel the dispatch builds, the time a launch '
+                   '(Horizon 141985): 86.42 against 85.88 us at 9728 elements '
+                   'and 87.28 against 93.88 at 10240, equal at 9767; 8192 the '
+                   'largest power of two at or below it; the dispatch over the '
+                   'faster kernel at 6144, 6656, 7168 and 8192, at most 1.060x '
+                   'at 7168', work=14310),
     DispatchChoice((True, 15, 25, 56, True), 4, True, (Datatype.F32,),
-                   ('sm_100',), 'slots', 4096,
+                   ('sm_100',), 'slots', 8192,
                    'the Bernstein basis\' predictor, acoustic, at o6 in F32 on '
                    'GB200 under programmatic launch, the slot form against the '
-                   'per-element kernel, the time a launch: 2.073x at 64 '
-                   'elements, 1.859x at 1024, 1.011x at 4096, 0.812x at 16384, '
-                   '0.707x at 262144 (Horizon 140606); 22.08 against 21.83 us '
-                   'at 4096 and 61.42 against 75.63 at 16384, equal at 4308',
-                   work=14310),
+                   'per-element kernel the dispatch builds, the time a launch '
+                   '(Horizon 141985): 55.89 against 54.04 us at 14592 elements '
+                   'and 55.86 against 55.99 at 14593, equal at 14593; 8192 the '
+                   'largest power of two at or below it; the dispatch over the '
+                   'faster kernel at 64, 4864, 10240 to 12288 and 14592, at '
+                   'most 1.208x at 10240', work=14310),
 )
 
 

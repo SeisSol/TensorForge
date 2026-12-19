@@ -3,10 +3,10 @@
 # SPDX-License-Identifier: MIT
 """`Options.form_dispatch`: where `multi_element` `auto` takes a section in the
 slot form and a row of `element_group.DISPATCH_CHOICES` gives the batch below
-which the per-element kernel ran faster -- GB200, SeisSol's Bernstein corrector
-and nodalFlux at o6 in F32 (Horizon 140606) -- the generator builds that kernel
-too, every operand stored as the form stores it, and the launcher picks one by
-the launch's element count.
+which the per-element kernel ran faster -- GB200, SeisSol's Bernstein corrector,
+nodalFlux and predictor at o6 in F32 (Horizon 141985) -- the generator builds
+that kernel too, every operand stored as the form stores it, and the launcher
+picks one by the launch's element count.
 
 The kernels are the Bernstein basis' as SeisSol's nodal branch hands them over
 (`fixtures/seissol/bernsteinkernels.json.xz`), the nodal corrector fixture's
@@ -47,12 +47,12 @@ PALU = (('multi_element', 'auto'), ('programmatic_launch', True))
 
 CORRECTOR, FLUX = 'gpu_faceCorrectors', 'gpu_nodalFlux[0]'
 
-#: The rows BP1 measured: (kernel, system, the batch below which the
+#: The rows (Horizon 141985): (kernel, system, the batch below which the
 #: per-element kernel runs) -- the predictor in the slot form by the phases
 #: by data flow (`test_bernstein_predictor`).
-ROWS = [(CORRECTOR, 'elastic', 2048), (CORRECTOR, 'acoustic', 1024),
-        (FLUX, 'elastic', 8192), ('gpu_derivative', 'elastic', 8192),
-        ('gpu_derivative', 'acoustic', 4096)]
+ROWS = [(CORRECTOR, 'elastic', 1024), (CORRECTOR, 'acoustic', 2048),
+        (FLUX, 'elastic', 16384), ('gpu_derivative', 'elastic', 8192),
+        ('gpu_derivative', 'acoustic', 8192)]
 ROW_IDS = [f'{k[4:]}-{s}' for k, s, _ in ROWS]
 
 
@@ -107,7 +107,7 @@ def _takes(op, bound, count):
 # -- which sections the rows name -------------------------------------------- #
 
 @pytest.mark.parametrize('kernel,system,below', ROWS, ids=ROW_IDS)
-def test_the_rows_name_the_sections_bp1_measured(kernel, system, below):
+def test_the_rows_name_the_measured_sections(kernel, system, below):
     """The corrector, elastic and acoustic, nodalFlux, elastic, and the
     predictor, elastic and acoustic, at o6 in F32 on GB200, in the slot form
     `auto` takes them in."""
@@ -119,7 +119,8 @@ def test_the_rows_name_the_sections_bp1_measured(kernel, system, below):
 
 
 #: Sections no row names, and why: another system, order, precision or
-#: architecture than BP1 measured.
+#: architecture than the rows were measured for -- the acoustic nodalFlux's
+#: crossover the rule's power of two does not serve (Horizon 141985).
 UNMEASURED = [(FLUX, 'acoustic', 6, 's', 'sm_100a'),
               (FLUX, 'elastic', 4, 's', 'sm_100a'),
               (FLUX, 'elastic', 6, 'd', 'sm_100a'),
@@ -130,7 +131,7 @@ UNMEASURED = [(FLUX, 'acoustic', 6, 's', 'sm_100a'),
 @pytest.mark.parametrize('kernel,system,order,precision,arch', UNMEASURED,
                          ids=[f'{k[4:]}-{s}-o{o}{p}-{a}'
                               for k, s, o, p, a in UNMEASURED])
-def test_no_row_where_bp1_measured_nothing(kernel, system, order, precision,
+def test_no_row_where_nothing_was_measured(kernel, system, order, precision,
                                            arch):
     section = _section(_read(kernel, system, order, precision))
     assert eg.dispatch_choice(section, _context(arch, precision)) is None
@@ -141,7 +142,7 @@ def test_the_standard_corrector_takes_the_rows_of_its_kind():
     from the Bernstein one: the same signature, work and columns, the same
     rows -- as `FORM_CHOICES`' rows hold for every section of their kind --
     at o6 in F32 alone."""
-    for system, below in (('elastic', 2048), ('acoustic', 1024)):
+    for system, below in (('elastic', 1024), ('acoustic', 2048)):
         section = corrector._section(corrector._description(system, 6, 's'))
         assert eg.dispatch_choice(section, _context()).below == below
         for order, precision in ((4, 's'), (8, 's'), (6, 'd')):
@@ -198,9 +199,9 @@ def test_auto_builds_both_kernels_in_one_launcher():
     assert f'void launcher_{name}_element(' in launcher
     assert '_element' not in header
     info = gen.kernel_info()['dispatch']
-    assert info['below'] == 2048 and info['small'] == 'element'
+    assert info['below'] == 1024 and info['small'] == 'element'
     assert info['launch'] == twin._launch.to_dict()
-    assert ('// form_dispatch: below 2048 elements the per-element kernel'
+    assert ('// form_dispatch: below 1024 elements the per-element kernel'
             in kernel)
 
 
@@ -285,7 +286,7 @@ def test_a_per_element_kernel_stored_otherwise_is_refused(monkeypatch):
     gen = me._generate(_read(CORRECTOR, 'elastic'), _context(**dict(PALU)))
     assert gen.built._small is None
     info = gen.kernel_info()['dispatch']
-    assert info['below'] == 2048 and info['refused'].startswith(
+    assert info['below'] == 1024 and info['refused'].startswith(
         'storage of traceLift(')
     assert (f'{_name(gen)}_element'
             not in gen.get_kernel() + gen.get_launcher())
