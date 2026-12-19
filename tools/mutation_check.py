@@ -10893,6 +10893,17 @@ GROUPS['mergedruns'] = (
              '        if False:\n', 1)),
     ])
 
+#: A sum started from `0.0 * X` (SeisSol's LSW friction kernel): the product
+#: added on with an operand that stores nothing adds zero and is dropped, and
+#: an assignment of one stays, writing its zeros.
+GROUPS['zeroproduct'] = ('tests/test_zero_product.py -n 4', [
+    ('an add of a product with an operand that stores nothing kept',
+     sub(LEGALIZE, '      if isinstance(descr, MultilinearDescr) and _adds_zero(descr):\n'
+                   '        continue\n', '', 1)),
+    ('an assignment of a product with an operand that stores nothing dropped',
+     sub(LEGALIZE, '  return bool(d.add) and any(\n', '  return any(\n', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.

@@ -17,6 +17,8 @@ rewritten exactly as one from yateto's reader.
 
 Per descriptor, in list order:
 
+* a multilinear that adds on a product with an operand that stores nothing
+  (`0.0 * C`) adds zero and is dropped (`_adds_zero`);
 * a `SELECT` whose condition is one value per batch element becomes two
   guarded multilinears, one per branch (`_hoist`);
 * an elementwise operation or a reduction that accumulates writes a scratch,
@@ -81,6 +83,21 @@ def _multilinear(dest, ops, target, add=False):
                           strict_match=False, prefer_align=False)
 
 
+def _adds_zero(d) -> bool:
+  """Whether a multilinear adds a product with a factor that stores nothing.
+
+  An operand whose box holds nothing is zero everywhere -- yateto sends
+  `0.0 * C` as a temporary with no cells, as `_conform` reads it -- so the
+  product is zero and adding it on changes nothing.  Built, it would run
+  over an empty range: the accumulator it declares has no slots,
+  `float ir5[0]{}`, which nvcc refuses in device code (`x + 0.0 * C`, a
+  sum started from `0.0 * C`).  An assignment is left to the builder: it
+  writes the zeros its destination is promised."""
+  return bool(d.add) and any(
+      not _is_num(op) and getattr(op, 'bbox', None) is not None and _empty(op)
+      for op in d.ops)
+
+
 class _Legalizer:
   def __init__(self):
     #: Numbers the scratch tensors, so that two in one list do not share a
@@ -96,6 +113,8 @@ class _Legalizer:
     for descr in descr_list:
       if isinstance(descr, ElementwiseDescr):
         descr = _simplify(descr)
+      if isinstance(descr, MultilinearDescr) and _adds_zero(descr):
+        continue
       stack = (_row_stack(descr, uses)
                if isinstance(descr, MultilinearDescr) else None)
       if isinstance(descr, ElementwiseDescr) and self._hoistable(descr):
