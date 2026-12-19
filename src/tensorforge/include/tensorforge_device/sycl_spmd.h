@@ -141,25 +141,31 @@ namespace tensorforge {
 /// as one block read (`Options.spmd_block_runs`, `pir.block_reads`): element
 /// `j` of what work-item `l` gets is `p[j * size + l]`, `size` the
 /// sub-group's.  `p` has to point into global memory -- the cast asks no
-/// question, and the block read reads there.  `sub_group::load`, which DPC++
-/// lowers to `__spirv_SubgroupBlockReadINTEL` (one `load.ugm.d32xNt` on the
-/// Max 1550) and marks deprecated in favor of `group_load`; the warning is
-/// held off here rather than repeated for every kernel.
+/// question, and the block read reads there.  `group_load` of
+/// `sycl_ext_oneapi_group_load_store`, striped over the full sub-group, which
+/// DPC++ lowers to `__spirv_SubgroupBlockReadINTEL` (one `load.ugm.d32xNt` on
+/// the Max 1550) where it is handed a pointer to global memory; a generic one
+/// it tests at run time first.  `sub_group::load`, which lowered the same, is
+/// deprecated in its favor, and DPC++ 2026.2 has it no longer.
+///
+/// The cast is a C-style one to the decorated pointer of global memory, as
+/// the 2D block messages below cast theirs, and what `static_address_cast`
+/// is from DPC++ 2025.2 on.  Not that extension itself: no call to it
+/// compiles under every release -- 2025.0 casts a raw pointer only and wants
+/// the decoration as a template argument, 2025.1 and later take the space
+/// alone and cast a `multi_ptr` too.  Nor `sycl::address_space_cast`, the
+/// checked cast, which tests every address.
 template <int N, typename T>
 inline sycl::vec<T, N> subGroupRun(const sycl::sub_group &group, const T *p) {
-  using namespace sycl::access;
-  const auto global = sycl::ext::oneapi::experimental::static_address_cast<
-      address_space::global_space>(
-      sycl::multi_ptr<T, address_space::generic_space, decorated::yes>(
-          const_cast<T *>(p)));
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-#endif
-  return group.load<N>(global);
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#endif
+  namespace syclex = sycl::ext::oneapi::experimental;
+  using Global = sycl::multi_ptr<T, sycl::access::address_space::global_space,
+                                 sycl::access::decorated::yes>;
+  const Global global((typename Global::pointer)(const_cast<T *>(p)));
+  sycl::vec<T, N> share;
+  syclex::group_load(
+      group, global, share,
+      syclex::properties{syclex::data_placement_striped, syclex::full_group});
+  return share;
 }
 
 /// What a work-item gets of a 2D block: `Count` elements, one as a number.
