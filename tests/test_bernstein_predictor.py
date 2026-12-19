@@ -209,7 +209,7 @@ def test_auto_takes_the_predictor_where_gb200_measured_it(system, order,
 
 
 @pytest.mark.parametrize('system,below', [('elastic', 8192),
-                                          ('acoustic', 4096)])
+                                          ('acoustic', 8192)])
 def test_the_predictor_dispatches_below_its_batch(system, below):
     """Below the batch the sweep gave the per-element kernel, from there
     on the slot form (`DISPATCH_CHOICES`)."""
