@@ -197,6 +197,18 @@ def parse_multi_element_fma(text: str) -> str:
   return value
 
 
+#: What `Options.form_dispatch` takes.
+FORM_DISPATCH = ('auto', 'off')
+
+
+def parse_form_dispatch(text: str) -> str:
+  """`auto` or `off` (`Options.form_dispatch`)."""
+  value = str(text).strip().lower()
+  if value not in FORM_DISPATCH:
+    raise ValueError(f'expected one of {FORM_DISPATCH}, got {text!r}')
+  return value
+
+
 #: What `Options.slot_output_read` takes.
 SLOT_OUTPUT_READ = ('auto', 'ahead', 'masked')
 
@@ -3444,6 +3456,34 @@ declare('batch_dispatch',
             'both kernels store the operands alike and the second asks for '
             'no argument the first is not given, on CUDA and HIP, and where '
             'the short chain is `tuning.DISPATCH_MARGIN` shorter.')
+
+declare('form_dispatch',
+        default='auto',
+        env='TF_FORM_DISPATCH',
+        parse=parse_form_dispatch,
+        codegen=False,
+        doc='Where `multi_element` `auto` takes a section in a multi-element '
+            'form and a row of `element_group.DISPATCH_CHOICES` gives the '
+            'batch below which the per-element kernel was measured faster, '
+            'build that kernel too and let the launcher pick by the launch\'s '
+            'element count: the per-element kernel below it, the form at and '
+            'above it (`auto`, the default); `off` builds the form alone.  '
+            'At a small batch a launch lasts its fixed cost and one element\'s '
+            'chain, and the slot form\'s took longer: SeisSol\'s Bernstein '
+            'corrector at o6 in F32 on GB200 ran 1.15-1.18x the per-element '
+            'kernel\'s time a launch up to 1024 elements and 0.65x from 16384 '
+            'on, its nodalFlux 1.26x up to 512 faces and 0.89x at 262144 '
+            '(Horizon 140606) -- and SeisSol\'s fault ranks launch clusters of '
+            'a few cells, on every step.  The per-element kernel is built with '
+            '`multi_element` off, `pack_operands` off and `prepare_operands` '
+            'off, so that it reads every operand as the form stores it: the '
+            'host fills one buffer per operand (`layout_offerings`), and the '
+            'form, taking the operators\' nonzeros as literals, offers none.  '
+            'Kept only where both kernels are one launch, not cooperative, '
+            'store the operands alike and take the same arguments; why not '
+            'goes into the kernel\'s comment.  Not part of the kernel\'s '
+            'options line (`codegen`): a kernel no row names is the same text '
+            'either way, so `off` renames only the kernels that dispatch.')
 
 declare('autotune_jobs',
         default=1,

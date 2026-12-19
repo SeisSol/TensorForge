@@ -166,6 +166,28 @@ def _outputs_never(context: Context) -> Context:
                  fp_type=context.fp_type, options=Options(**asked))
 
 
+#: What the per-element kernel `Options.form_dispatch` builds beside a
+#: multi-element form is built with on top of the caller's options: per
+#: element, and every operand stored as the form stores it.  The host fills
+#: one buffer per operand, in the order the kernel offers it
+#: (`layout_offerings`); the slot form takes the operators' nonzeros as
+#: literals and offers none, where the per-element kernel would pack them
+#: (`pack_operands`) or interleave them (`prepare_operands`).
+ELEMENT_OPTIONS = {'multi_element': 'off', 'pack_operands': 'off',
+                   'prepare_operands': False}
+
+
+def _per_element(context: Context) -> Context:
+  """`context` with `ELEMENT_OPTIONS` on top of what was asked: the
+  per-element kernel `Options.form_dispatch` builds beside the form."""
+  from tensorforge.common.context import Options
+  hw = context.target.hw
+  asked = dict(context.get_asked_options().asked())
+  asked.update(ELEMENT_OPTIONS)
+  return Context(arch=hw.model, backend=context.target.backend,
+                 fp_type=context.fp_type, options=Options(**asked))
+
+
 #: The two builds `Generator._check_outputs` has compiled, as the tuner's
 #: compiled score keys a build (`tuning.CompiledScore.resources`).
 _OUTPUTS_TAKEN = tuning.Candidate(options=(('wrap_outputs', 'auto'),))
@@ -951,8 +973,19 @@ class Generator:
     #: takes them (`_attach_small`).
     self._small_args: List[str] = []
     #: Why the small batches' kernel the tuner chose was not taken, for the
-    #: record (`kernel_info`).
+    #: record (`kernel_info`) -- or the per-element kernel of
+    #: `Options.form_dispatch`, where `_dispatch_row` is set.
     self._small_refused: Optional[str] = None
+    #: The per-element kernel `Options.form_dispatch` may build beside this
+    #: one: copies of the caller's descriptors made before any build, and its
+    #: build once made (`_hold_element_twin`, `_attach_element`) -- shared
+    #: with the siblings; None where no row of
+    #: `element_group.DISPATCH_CHOICES` may name the kernel.
+    self._element_twin: Optional[dict] = None
+    #: The row of `element_group.DISPATCH_CHOICES` this kernel's launcher
+    #: dispatches by, or would where `_small_refused` says why not; None
+    #: where no row names it.
+    self._dispatch_row = None
     #: The generator this one handed its build to (`built`), or None where
     #: it builds its own kernel.
     self._built: Optional['Generator'] = None
@@ -1323,6 +1356,7 @@ class Generator:
     other._base_kernel_name = self._base_kernel_name
     other._tuned = self._tuned
     other._small_pick = self._small_pick
+    other._element_twin = self._element_twin
     if emit_loops is not None:
       other._emit_loops = emit_loops
     return other
@@ -1338,6 +1372,9 @@ class Generator:
       # reads ahead and announces its own name
       self._hand_over(tuned)
       return tuned.generate()
+    # Copies for the per-element kernel `Options.form_dispatch` may build
+    # beside this one, before any build stores its order on the tensors.
+    self._hold_element_twin()
     # The name is announced once, for the build that is the kernel: after
     # the compiler confirmed or refused the reads ahead (`_check_outputs`).
     deferred, self._defer_announce = self._defer_announce, self._checks_outputs
@@ -3977,9 +4014,11 @@ class Generator:
     names and orders the rest differently.  On CUDA and HIP, whose runtimes
     say what this kernel holds resident (`_generate_dispatch`), and over one
     batch count.  Why not, where not, goes on record (`_small_refused`,
-    `kernel_info`).
+    `kernel_info`).  Without a tuner's pick, the per-element kernel of
+    `Options.form_dispatch` (`_attach_element`).
     """
     if self._small_pick is None:
+      self._attach_element()
       return
     pick, context, holder = self._small_pick
     if (self._context.target.backend not in ('cuda', 'hip')
@@ -4012,6 +4051,20 @@ class Generator:
     if small is None:
       self._small_refused = 'build'
       return
+    why, args = self._adoption(small, memo)
+    if why is not None:
+      self._small_refused = why
+      return
+    self._small, self._small_args = small, args
+
+  def _adoption(self, small: 'Generator',
+                memo: dict) -> Tuple[Optional[str], Optional[List[str]]]:
+    """Whether this launcher can hand batches to `small`, built from copies
+    of the caller's descriptors (`memo`, the caller's tensors to theirs):
+    `(None, its arguments)` where it stores every operand as this build
+    does -- the host lays them out once, for both -- asks for no argument
+    this launcher is not given, each of the same type, and defines no table
+    under a name this build defines otherwise; else `(why not, None)`."""
     for tensor, state in self._stored_operands().values():
       twin = memo.get(id(tensor))
       if twin is None:
@@ -4022,21 +4075,123 @@ class Generator:
         if (getattr(tensor, 'variant_members', ())
             or getattr(tensor, 'is_tmp', False)):
           continue
-        self._small_refused = f'storage of {tensor.alias}: no copy'
-        return
+        return f'storage of {tensor.alias}: no copy', None
       if tuple(getattr(twin, field) for field in _STORAGE_FIELDS) != state:
-        self._small_refused = f'storage of {tensor.alias}'
-        return
+        return f'storage of {tensor.alias}', None
     args = self._arguments_for(small, memo)
     if args is None:
-      self._small_refused = 'arguments'
-      return
+      return 'arguments', None
     mine = {t.struct_name(): t.struct_definition() for t in self._param_tables}
     if any(mine.get(t.struct_name(), t.struct_definition())
            != t.struct_definition() for t in small._param_tables):
-      self._small_refused = 'tables'
+      return 'tables', None
+    return None, args
+
+  #: What the name of the per-element kernel `Options.form_dispatch` builds
+  #: beside a multi-element form carries on top of the form's.
+  ELEMENT_SUFFIX = '_element'
+
+  def _hold_element_twin(self) -> None:
+    """Copies of the caller's descriptors for the per-element kernel
+    `Options.form_dispatch` may build beside this one (`_attach_element`),
+    made before any build stores its order on the tensors, as `_autotune`
+    copies them for the small batches' kernel -- only where a row of
+    `element_group.DISPATCH_CHOICES` may name the kernel: `auto`'s
+    multi-element layout asked for, the tuner not (`Options.batch_dispatch`
+    is its own), the target and the element type of a row, and the list's
+    section of a row's kind, whatever form the build then takes.  Not on a
+    generator built to answer a question (`_may_tune`): a sibling takes the
+    holder of the one it stands beside (`_sibling`), so that the
+    per-element kernel is built once."""
+    opts = self._context.get_user_options()
+    if (self._element_twin is not None or not self._may_tune
+        or self._small_pick is not None or opts.form_dispatch != 'auto'
+        or opts.multi_element != 'auto'
+        or opts.autotune not in ('', 'off')
+        or not element_group.dispatch_rows(self._context)):
       return
-    self._small, self._small_args = small, args
+    flat = [op for descr in self._given for op in descr.operations()]
+    section, _ = element_group.classify(flat)
+    if (section is None
+        or element_group.dispatch_choice(section, self._context) is None):
+      return
+    memo = {}
+    self._element_twin = {'descrs': copy.deepcopy(self._unstacked, memo),
+                          'memo': memo}
+
+  @staticmethod
+  def _launch_refusal(gen: 'Generator') -> Optional[str]:
+    """Why the launcher of `Options.form_dispatch` does not branch around
+    `gen`'s launch: one launch over one count, not cooperative -- a launch
+    boundary, a second count or a grid barrier, none of which the measured
+    kernels have, would each want the branch of its own."""
+    if len(gen.count_heads()) != 1:
+      return 'counts'
+    if len(gen._launch_groups()) != 1:
+      return 'launches'
+    if gen._launch.cooperative:
+      return 'cooperative'
+    return None
+
+  def _attach_element(self) -> None:
+    """The per-element kernel the launcher runs below the batch a row of
+    `element_group.DISPATCH_CHOICES` names (`Options.form_dispatch`), where
+    this build takes the row's form (`element_group.plan_form`) and the row
+    names its section -- the copies held (`_hold_element_twin`) built once
+    with `ELEMENT_OPTIONS` on the caller's options, under this kernel's name
+    and `ELEMENT_SUFFIX`, announced by neither.  Kept where it is per
+    element, both kernels are one launch (`_launch_refusal`), and this
+    launcher can hand it its batches (`_adoption`: the operands stored
+    alike, the arguments, the tables); why not, where a row names the
+    section but not, goes on record (`_small_refused`, `kernel_info`)."""
+    holder, group = self._element_twin, self._element_group
+    if holder is None or group is None:
+      return
+    row = element_group.dispatch_choice(group.section, self._context,
+                                        element_group.plan_form(group))
+    if row is None:
+      return
+    self._dispatch_row = row
+    why = Generator._launch_refusal(self)
+    if why is not None:
+      self._small_refused = why
+      return
+    if 'built' not in holder:
+      # Once for every sibling: what it builds does not depend on theirs.
+      holder['built'] = None
+      twin = Generator(holder['descrs'], _per_element(self._context),
+                       self._thread_block_policy_type, lanes=self._lanes,
+                       attrs=self._attrs,
+                       measure_pressure=self._measure_pressure)
+      twin._may_tune = False
+      twin._announce_identity = False
+      twin._base_kernel_name = (self._base_kernel_name
+                                + Generator.ELEMENT_SUFFIX)
+      import warnings
+      try:
+        twin.generate()
+        holder['built'] = twin.built
+      except Exception as exc:                 # noqa: BLE001
+        holder['failed'] = f'{type(exc).__name__}: {str(exc)[:160]}'
+        warnings.warn(f'form_dispatch: the per-element build failed, the '
+                      f'{element_group.FORM_WORDS[row.form]} alone: {exc}')
+    twin, memo = holder['built'], holder['memo']
+    if twin is None:
+      self._small_refused = (f'the per-element build failed '
+                             f'({holder["failed"]})')
+      return
+    if twin._element_group is not None:
+      self._small_refused = 'the per-element build took a multi-element form'
+      return
+    why = Generator._launch_refusal(twin)
+    if why is not None:
+      self._small_refused = f'the per-element kernel\'s {why}'
+      return
+    why, args = self._adoption(twin, memo)
+    if why is not None:
+      self._small_refused = why
+      return
+    self._small, self._small_args = twin, args
 
   def _host_params(self) -> List[tuple]:
     """The launcher's parameters as `(name, tensor, role, type)`: the
@@ -4112,6 +4267,15 @@ class Generator:
   def _dispatch_below(self) -> str:
     return f'dispatch_below_{self._base_kernel_name}()'
 
+  def _dispatch_test(self, counts: List[str]) -> str:
+    """The launcher's test for the batches it hands to the small kernel: the
+    count below the row's batch (`Options.form_dispatch`), a literal; below
+    what the device holds, asked at the first launch
+    (`Options.batch_dispatch`, `_generate_dispatch`)."""
+    if self._dispatch_row is not None:
+      return f'{counts[0]} < {int(self._dispatch_row.below)}'
+    return f'{counts[0]} < {self._dispatch_below()}'
+
   def _generate_dispatch(self, writer, lexic) -> None:
     """The small batches' entry points, declared, and the count below which
     the launcher takes them (`Options.batch_dispatch`): that many times the
@@ -4120,11 +4284,15 @@ class Generator:
     times the waves a multiprocessor needs for one a SIMD
     (`pipeline.latency_waves`), times the overlap, times the elements a wave
     of the small kernel computes.  Past it the small kernel's waves take
-    turns, and the throughput pick's longer chain is the shorter launch."""
+    turns, and the throughput pick's longer chain is the shorter launch.
+    The per-element kernel of `Options.form_dispatch` has its batch from its
+    row, a literal of the test (`_dispatch_test`): its entry points alone."""
     from tensorforge.analysis import pipeline
     small = self._small
     writer(f'{small._launch_config_proto(with_defaults=False)};')
     writer(f'{small._generate_launcher_proto(with_defaults=False)};')
+    if self._dispatch_row is not None:
+      return
     hw = self._context.target.hw
     launch = small._launch
     waves = -(-launch.threads_per_block // max(1, hw.vec_unit_length))
@@ -4188,7 +4356,7 @@ class Generator:
       if self._small is not None:
         counts = [f'{GeneralLexicon.NUM_ELEMENTS}{i}'
                   for i in self.count_heads()]
-        with writer.If(f'{counts[0]} < {self._dispatch_below()}'):
+        with writer.If(self._dispatch_test(counts)):
           writer(f'return launch_config_{self._small._base_kernel_name}'
                  f'({", ".join(counts + [GeneralLexicon.STREAM_PTR_STR])});')
       for i in self.count_heads():
@@ -4315,7 +4483,7 @@ class Generator:
       counts = [f'{GeneralLexicon.NUM_ELEMENTS}{i}'
                 for i in self.count_heads()]
       if self._small is not None:
-        with writer.If(f'{counts[0]} < {self._dispatch_below()}'):
+        with writer.If(self._dispatch_test(counts)):
           writer(f'launcher_{self._small._base_kernel_name}'
                  f'({", ".join(self._small_args)});')
           writer('return;')
@@ -5739,11 +5907,13 @@ class Generator:
       writer(f'// merge_variants=auto: {self._merge_note}')
     if self._tuned is not None:
       writer(f'// tuned: {self._tuned.label()}')
-    if self._small is not None:
+    if self._small is not None and self._small_pick is not None:
       writer(f'// batch_dispatch: below '
              f'{self._context.get_user_options().batch_dispatch!r} x the '
              f'elements held resident, {self._small._base_kernel_name} '
              f'({self._small_pick[0].label()})')
+    if self._dispatch_row is not None:
+      writer(f'// form_dispatch: {self._dispatch_note()}')
     if self._launch is not None:
       writer(f'// launch: {self._launch.describe()}')
     if self._element_group is not None:
@@ -5876,7 +6046,15 @@ class Generator:
       # The sections of each launch (`_launch_groups`): only where a launch
       # boundary cut the kernel, so that one launch's line reads as before.
       info['launches'] = groups
-    if self._small is not None:
+    if self._dispatch_row is not None:
+      # The per-element kernel below the row's batch (`Options.form_dispatch`).
+      info['dispatch'] = dict(below=int(self._dispatch_row.below),
+                              small='element')
+      if self._small is not None:
+        info['dispatch']['launch'] = self._small._launch.to_dict()
+      else:
+        info['dispatch']['refused'] = self._small_refused
+    elif self._small is not None:
       info['dispatch'] = dict(
           below=self._context.get_user_options().batch_dispatch,
           small=self._small_pick[0].label(),
@@ -5885,6 +6063,23 @@ class Generator:
       info['dispatch'] = dict(small=self._small_pick[0].label(),
                               refused=self._small_refused)
     return info
+
+  def _dispatch_note(self) -> str:
+    """What the kernel's comment says of `Options.form_dispatch`: below which
+    batch the launcher runs which kernel, built how, and by which row -- or
+    why it does not."""
+    row = self._dispatch_row
+    form = element_group.FORM_WORDS[row.form]
+    if self._small is None:
+      return (f'not taken ({self._small_refused}); the {form} at every '
+              f'batch (DISPATCH_CHOICES: {row.why})')
+    built = ', '.join(
+        f'{name}={int(value) if isinstance(value, bool) else value}'
+        for name, value in ELEMENT_OPTIONS.items())
+    return (f'below {row.below} elements the per-element kernel '
+            f'{self._small._base_kernel_name} ({built}: every operand as this '
+            f'kernel stores it), from {row.below} on the {form} '
+            f'(DISPATCH_CHOICES: {row.why})')
 
   def register_param_table(self, table) -> None:
     """Take a table into the kernel's signature in place of its members.

@@ -7193,6 +7193,129 @@ def slot_decline(section: GroupSection, context) -> Optional[FormChoice]:
     return None
 
 
+@dataclass(frozen=True)
+class DispatchChoice:
+    """A kind of section whose multi-element form `Options.multi_element`
+    `auto` takes ran slower than the per-element kernel at small batches
+    and faster at large ones: the launcher runs the per-element kernel
+    below `below` elements a launch -- the count the launcher is handed,
+    faces for a face kernel -- and the form from there on
+    (`Options.form_dispatch`, `dispatch_choice`).  Keyed as `FORM_CHOICES`
+    is -- the section's `slot_signature`, its element types, the
+    architectures by prefix, and the operator work within `WORK_SPAN`
+    where `work` states it -- and besides by the output's columns
+    (`output_columns`: the quantities, nine elastic and four acoustic,
+    whose thresholds differ), by whether only the lanes forms take the
+    section (`lanes_only`: the corrector, not localFluxAll of its
+    signature) and by the form `auto` took (`plan_form`).  `why`: the
+    measurement and how `below` follows from it (`DISPATCH_CHOICES`)."""
+    signature: Tuple[bool, int, int, int, bool]
+    columns: int
+    lanes_only: bool
+    dtypes: Tuple[Datatype, ...]
+    archs: Tuple[str, ...]
+    form: str
+    below: int
+    why: str
+    work: Optional[int] = None
+
+
+#: Where `Options.form_dispatch` builds the per-element kernel beside the
+#: multi-element form `auto` takes, and the batch below which the launcher
+#: runs it: the first row that matches (`dispatch_choice`); nowhere else.
+#: A row from a sweep of the batch, d and the form timed a launch at each
+#: point: `below` is the largest power of two at or below the batch where
+#: the two kernels' times a launch, interpolated linearly in the batch
+#: between the two points that bracket the crossover, are equal -- so the
+#: per-element kernel takes the batches where it was measured or
+#: interpolated faster, and the form keeps every batch from there on.  The
+#: rows hold for every section of their kind, as `FORM_CHOICES`' do: no
+#: feature of a section parts the Bernstein basis' corrector and nodalFlux,
+#: which were measured, from the nodal branch's standard ones.
+DISPATCH_CHOICES: Tuple[DispatchChoice, ...] = (
+    # The corrector, gpu_faceCorrectors: four faces, a mixing and two
+    # operator products each, at o6 in F32 on GB200.
+    DispatchChoice((False, 4, 8, 56, False), 9, True, (Datatype.F32,),
+                   ('sm_100',), 'slots', 2048,
+                   'the Bernstein basis\' corrector, elastic, at o6 in F32 on '
+                   'GB200 under programmatic launch, the slot form against the '
+                   'per-element kernel, the time a launch: 1.179x at 64 '
+                   'elements, 1.148x at 1024, 0.868x at 4096, 0.654x at 16384, '
+                   '0.647x at 262144 (Horizon 140606); 15.91 against 13.85 us '
+                   'at 1024 and 26.37 against 30.38 at 4096, equal at 2067',
+                   work=6468),
+    DispatchChoice((False, 4, 8, 56, False), 4, True, (Datatype.F32,),
+                   ('sm_100',), 'slots', 1024,
+                   'the Bernstein basis\' corrector, acoustic, at o6 in F32 on '
+                   'GB200 under programmatic launch, the slot form against the '
+                   'per-element kernel, the time a launch: 1.171x at 64 '
+                   'elements, 1.014x at 1024, 0.537x at 4096, 0.204x at 262144 '
+                   '(Horizon 140606); 13.87 against 13.68 us at 1024 and 14.09 '
+                   'against 26.23 at 4096, equal at 1071', work=6468),
+    # nodalFlux, a DR face's flux: one mixing and one operator product, 56 x
+    # 33 = 1848 of operator work at o6 -- not localFluxNodal (1176) nor
+    # neighboringFlux (3136) of its signature.
+    DispatchChoice((False, 1, 1, 56, False), 9, False, (Datatype.F32,),
+                   ('sm_100',), 'slots', 8192,
+                   'the Bernstein basis\' nodalFlux[0], elastic, at o6 in F32 '
+                   'on GB200 under programmatic launch, its faces a launch, the '
+                   'slot form against the per-element kernel: 1.267x at 8 to '
+                   '512 faces, 1.148x at 4096, 0.893x at 262144 (Horizon '
+                   '140606); 15.98 against 13.92 us at 4096 and 509.6 against '
+                   '570.7 at 262144, equal at 12516 -- no point between',
+                   work=1848),
+)
+
+
+def output_columns(section: GroupSection) -> int:
+    """The columns of the output the section's steps span (`Cones.cols`):
+    an element's quantities, nine elastic and four acoustic."""
+    first, last = Cones(section).cols
+    return last - first
+
+
+def dispatch_rows(context) -> Tuple[DispatchChoice, ...]:
+    """The rows of `DISPATCH_CHOICES` that may hold on the context's target
+    at its element type: CUDA on NVIDIA (`AUTO_SLOT_TARGETS`), the row's
+    architectures and element types."""
+    vendor = getattr(context.target.hw, 'vendor', None)
+    if (context.target.backend, vendor) not in AUTO_SLOT_TARGETS:
+        return ()
+    arch = str(getattr(context.target.hw, 'model', ''))
+    return tuple(entry for entry in DISPATCH_CHOICES
+                 if context.fp_type in entry.dtypes
+                 and any(arch.startswith(a) for a in entry.archs))
+
+
+def dispatch_choice(section: GroupSection, context,
+                    form: Optional[str] = None) -> Optional[DispatchChoice]:
+    """The first row of `DISPATCH_CHOICES` that names `section` on the
+    context's target (`dispatch_rows`): its signature, its output's
+    columns, whether only the lanes forms take it, its element type, its
+    operator work within `WORK_SPAN` of a row's that states one, and the
+    form `auto` took (`plan_form`) -- or None.  `form` None leaves the form
+    out: what a generator asks before it builds, to know whether to keep a
+    copy of the description for the per-element kernel."""
+    rows = [entry for entry in dispatch_rows(context)
+            if section.dtype in entry.dtypes
+            and (form is None or entry.form == form)]
+    if not rows:
+        return None
+    signature = slot_signature(section)
+    columns = output_columns(section)
+    only = lanes_only(section) is not None
+    work = operator_work(section)
+    for entry in rows:
+        if (entry.signature != signature or entry.columns != columns
+                or entry.lanes_only != only):
+            continue
+        if entry.work is not None and not (
+                entry.work / WORK_SPAN <= work <= entry.work * WORK_SPAN):
+            continue
+        return entry
+    return None
+
+
 def auto_takes(section: GroupSection,
                context) -> Tuple[Optional[Lanes], str]:
     """The lanes form's plan of `section` where `Options.multi_element`
@@ -7562,4 +7685,6 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'WORK_SPAN', 'operator_work', 'read_then_added',
            'AUTO_READ_THEN_ADDED', 'copy_refusal', 'lanes_only',
            'phase_refusal', 'AUTO_LANES_ONLY_ROWS', 'AUTO_LANES_ONLY_UNMIXED',
-           'lanes_only_nvidia', 'mixes_intermediate', 'lanes_only_decline']
+           'lanes_only_nvidia', 'mixes_intermediate', 'lanes_only_decline',
+           'DispatchChoice', 'DISPATCH_CHOICES', 'output_columns',
+           'dispatch_rows', 'dispatch_choice']

@@ -10721,6 +10721,44 @@ GROUPS = {
         ("GH200's win at o6 in F32 dropped",
          sub(ME_GROUP, "    'sm_90': ((Datatype.F32,), (56, 56)),\n", "    'sm_90': ((Datatype.F32,), (0, 0)),\n", 1)),
     ]),
+    # `Options.form_dispatch` (R5a): beside the slot form `auto` takes, the per-element kernel where a row of
+    # `element_group.DISPATCH_CHOICES` names the section -- its signature, columns, work, lanes_only, element type and
+    # architecture (BP1, Horizon 140606) -- built with every operand stored as the form stores it, and the launcher
+    # and `launch_config_<kernel>` handing it the batches below the row's; `off`, and no part of the options line.
+    # Each mutant has a test of its own.
+    'formdispatch': ('tests/test_form_dispatch.py -n 4', [
+        ("the row's batch itself handed to the per-element kernel",
+         sub(GEN, "      return f'{counts[0]} < {int(self._dispatch_row.below)}'\n",
+             "      return f'{counts[0]} <= {int(self._dispatch_row.below)}'\n", 1)),
+        ("launch_config reporting the form's launch below the row's batch",
+         sub(GEN, "      if self._small is not None:\n        counts = [f'{GeneralLexicon.NUM_ELEMENTS}{i}'\n",
+             "      if False:\n        counts = [f'{GeneralLexicon.NUM_ELEMENTS}{i}'\n", 1)),
+        ("`off` building the per-element kernel too",
+         sub(GEN, "        or self._small_pick is not None or opts.form_dispatch != 'auto'\n",
+             "        or self._small_pick is not None or False\n", 1)),
+        ("the output's columns not keyed: the acoustic sections take the elastic rows",
+         sub(ME_GROUP, "        if (entry.signature != signature or entry.columns != columns\n",
+             "        if (entry.signature != signature\n", 1)),
+        ("the per-element kernel built with the caller's options alone, the operators packed",
+         sub(GEN, "  asked.update(ELEMENT_OPTIONS)\n", "  asked.update(multi_element='off')\n", 1)),
+        ("a per-element kernel taken whatever it stores",
+         sub(GEN, "      if tuple(getattr(twin, field) for field in _STORAGE_FIELDS) != state:\n"
+                  "        return f'storage of {tensor.alias}', None\n",
+             "      if False:\n        return f'storage of {tensor.alias}', None\n", 1)),
+        ("only the lanes forms' sections not keyed: localFluxAll takes the corrector's row",
+         sub(ME_GROUP, "                or entry.lanes_only != only):\n", "                ):\n", 1)),
+        ("the operator work not keyed: localFluxNodal takes nodalFlux's row",
+         sub(ME_GROUP, "        if entry.work is not None and not (\n", "        if False and not (\n", 1)),
+        ("the rows on every architecture",
+         sub(ME_GROUP, "                 and any(arch.startswith(a) for a in entry.archs))\n",
+             "                 and True)\n", 1)),
+        ("`off` in the options line, renaming every kernel",
+         sub(OPTIONS, "        parse=parse_form_dispatch,\n        codegen=False,\n",
+             "        parse=parse_form_dispatch,\n        codegen=True,\n", 1)),
+        ("a launch boundary taken",
+         sub(GEN, "    if len(gen._launch_groups()) != 1:\n      return 'launches'\n",
+             "    if False:\n      return 'launches'\n", 1)),
+    ]),
     # Reads of a register written in place are never shared, merged or hoisted across the write: the builder's keys
     # carry a written value's writes so far, a read shared from ahead of a loop that writes it is refused where the
     # loop closes, a discarded attempt leaves both as they were; `cse` keys by the same writes, `licm` and
