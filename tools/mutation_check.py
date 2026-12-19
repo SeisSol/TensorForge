@@ -10721,6 +10721,80 @@ GROUPS = {
         ("GH200's win at o6 in F32 dropped",
          sub(ME_GROUP, "    'sm_90': ((Datatype.F32,), (56, 56)),\n", "    'sm_90': ((Datatype.F32,), (0, 0)),\n", 1)),
     ]),
+    # `Options.form_dispatch` (R5a): beside the slot form `auto` takes, the per-element kernel where a row of
+    # `element_group.DISPATCH_CHOICES` names the section -- its signature, columns, work, lanes_only, element type and
+    # architecture (BP1, Horizon 140606) -- built with every operand stored as the form stores it, and the launcher
+    # and `launch_config_<kernel>` handing it the batches below the row's; `off`, and no part of the options line.
+    # Each mutant has a test of its own.
+    'formdispatch': ('tests/test_form_dispatch.py -n 4', [
+        ("the row's batch itself handed to the per-element kernel",
+         sub(GEN, "      return f'{counts[0]} < {int(self._dispatch_row.below)}'\n",
+             "      return f'{counts[0]} <= {int(self._dispatch_row.below)}'\n", 1)),
+        ("launch_config reporting the form's launch below the row's batch",
+         sub(GEN, "      if self._small is not None:\n        counts = [f'{GeneralLexicon.NUM_ELEMENTS}{i}'\n",
+             "      if False:\n        counts = [f'{GeneralLexicon.NUM_ELEMENTS}{i}'\n", 1)),
+        ("`off` building the per-element kernel too",
+         sub(GEN, "        or self._small_pick is not None or opts.form_dispatch != 'auto'\n",
+             "        or self._small_pick is not None or False\n", 1)),
+        ("the output's columns not keyed: the acoustic sections take the elastic rows",
+         sub(ME_GROUP, "        if (entry.signature != signature or entry.columns != columns\n",
+             "        if (entry.signature != signature\n", 1)),
+        ("the per-element kernel built with the caller's options alone, the operators packed",
+         sub(GEN, "  asked.update(ELEMENT_OPTIONS)\n", "  asked.update(multi_element='off')\n", 1)),
+        ("a per-element kernel taken whatever it stores",
+         sub(GEN, "      if tuple(getattr(twin, field) for field in _STORAGE_FIELDS) != state:\n"
+                  "        return f'storage of {tensor.alias}', None\n",
+             "      if False:\n        return f'storage of {tensor.alias}', None\n", 1)),
+        ("only the lanes forms' sections not keyed: localFluxAll takes the corrector's row",
+         sub(ME_GROUP, "                or entry.lanes_only != only):\n", "                ):\n", 1)),
+        ("the operator work not keyed: localFluxNodal takes nodalFlux's row",
+         sub(ME_GROUP, "        if entry.work is not None and not (\n", "        if False and not (\n", 1)),
+        ("the rows on every architecture",
+         sub(ME_GROUP, "                 and any(arch.startswith(a) for a in entry.archs))\n",
+             "                 and True)\n", 1)),
+        ("`off` in the options line, renaming every kernel",
+         sub(OPTIONS, "        parse=parse_form_dispatch,\n        codegen=False,\n",
+             "        parse=parse_form_dispatch,\n        codegen=True,\n", 1)),
+        ("a launch boundary taken",
+         sub(GEN, "    if len(gen._launch_groups()) != 1:\n      return 'launches'\n",
+             "    if False:\n      return 'launches'\n", 1)),
+    ]),
+    # The Bernstein basis' predictor in the slot form (R5b): a chained section's phases by data flow
+    # (`GroupSection.phases`, `_feeding`) -- the volume's Horner sums wait for the phase into `Q` that reads them, a
+    # step left out that would read a later value keeps its run whole, an assignment ends what fed it; the copy after
+    # the raise (`_raised_first`) where a section reads an element's tensor and then adds into it; `auto` where GB200
+    # measured it (`AUTO_LANES_ONLY_ADDED`) and the batch it dispatches below.  Each mutant has a test of its own.
+    'bernpred': ('tests/test_bernstein_predictor.py -n 4', [
+        ("a run's phase kept whole, as `_steps` closed it",
+         sub(ME_GROUP, "                mine = _feeding(run)\n", "                mine = {id(s) for s in run}\n", 1)),
+        ("a step left out that reads a later value of an intermediate",
+         sub(ME_GROUP, "        if any(id(later.dest) in reads for later in run[i + 1:]\n"
+                       "               if id(later) in needed):\n",
+             "        if False:\n", 1)),
+        ("an assignment not ending what the steps before it fed",
+         sub(ME_GROUP, "        if step.assigns:\n            wanted.discard(id(step.dest))\n",
+             "        if False:\n            wanted.discard(id(step.dest))\n", 1)),
+        ("the copy left ahead of the raise",
+         sub(ME_GROUP, "    if updated:\n        products = _raised_first(products)\n",
+             "    if False:\n        products = _raised_first(products)\n", 1)),
+        ("the copy moved after the raise, the add flags not with it",
+         sub(ME_GROUP, "        out[n] = dataclasses.replace(raised, add=False)\n"
+                       "        out[n + 1] = dataclasses.replace(copied, add=True)\n",
+             "        out[n] = raised\n        out[n + 1] = copied\n", 1)),
+        ("the copy after the raise in every section, the Taylor expansion's too",
+         sub(ME_GROUP, "    if updated:\n        products = _raised_first(products)\n",
+             "    if True:\n        products = _raised_first(products)\n", 1)),
+        ("the predictor's rule on every architecture",
+         sub(ME_GROUP, "    'sm_100': ((Datatype.F32,), (56, 56)),\n}\n", "    '': ((Datatype.F32,), (56, 56)),\n}\n", 1)),
+        ("the predictor taken for a section that mixes none and adds into nothing",
+         sub(ME_GROUP, "    added = read_then_added(section)\n    table, name, what = (\n",
+             "    added = None\n    table, name, what = (\n", 1)),
+        ("the predictor's elastic batch at the acoustic one's",
+         sub(ME_GROUP, "                   ('sm_100',), 'slots', 8192,\n"
+                       "                   'the Bernstein basis\\' predictor, elastic,",
+             "                   ('sm_100',), 'slots', 4096,\n"
+             "                   'the Bernstein basis\\' predictor, elastic,", 1)),
+    ]),
     # Reads of a register written in place are never shared, merged or hoisted across the write: the builder's keys
     # carry a written value's writes so far, a read shared from ahead of a loop that writes it is refused where the
     # loop closes, a discarded attempt leaves both as they were; `cse` keys by the same writes, `licm` and

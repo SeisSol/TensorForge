@@ -560,6 +560,32 @@ class Phase:
     scales: Tuple['Step', ...]
 
 
+def _feeding(run: Sequence['Step']) -> Set[int]:
+    """The `id`s of the steps of `run` whose values its last step reads,
+    directly or through other steps of `run`: a product reads the value the
+    last step ahead of it wrote, and a step that adds onto an intermediate
+    reads the one before it as well (`Cones.prior`).  Every step of `run`
+    where one left out reads an intermediate a kept step writes after it:
+    moved behind, it would read the later value."""
+    needed = {id(run[-1])}
+    wanted = {id(t) for t in run[-1].reads()}
+    for step in reversed(run[:-1]):
+        if not step.dest.is_tmp or id(step.dest) not in wanted:
+            continue
+        needed.add(id(step))
+        if step.assigns:
+            wanted.discard(id(step.dest))
+        wanted |= {id(t) for t in step.reads()}
+    for i, step in enumerate(run):
+        if id(step) in needed:
+            continue
+        reads = {id(t) for t in step.reads() if t.is_tmp}
+        if any(id(later.dest) in reads for later in run[i + 1:]
+               if id(later) in needed):
+            return {id(s) for s in run}
+    return needed
+
+
 @dataclass(frozen=True)
 class GroupSection:
     """A section as the multi-element layout runs it (`classify`): its
@@ -644,7 +670,12 @@ class GroupSection:
         written.  An element's tensor read and then added into (`classify`)
         is read by phases ahead of the first that adds into it: the nodal
         branch's fused predictor reads `Q` in the copies' phase and the first
-        order's, and adds each order's term into it in that order's phase."""
+        order's, and adds each order's term into it in that order's phase.
+        A run's phase holds the steps whose values its output step reads
+        (`_feeding`), by data flow and not by where `_steps` closed them: a
+        step that waits for a later output step's phase is the Bernstein
+        basis' predictor's volume sum, as SeisSol hands it over, which closes
+        ahead of the time integral's step and is read by `Q`'s alone."""
         first: List['Step'] = []
         runs: List[List] = []
         run: List['Step'] = []
@@ -660,9 +691,14 @@ class GroupSection:
                 continue
             run.append(step)
             if not step.dest.is_tmp:
+                # The steps of the run whose values the output step reads,
+                # through the run's intermediates (`_feeding`): the rest wait
+                # for the output step that reads them -- the Bernstein basis'
+                # volume sums, which close after the time integral's step.
+                mine = _feeding(run)
                 writer[id(step.dest)] = len(runs)
-                runs.append([tuple(run), []])
-                run = []
+                runs.append([tuple(s for s in run if id(s) in mine), []])
+                run = [s for s in run if id(s) not in mine]
         if run:
             runs.append([tuple(run), []])
         phases = [Phase((), tuple(first))] if first else []
@@ -1101,7 +1137,43 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
                               f'nothing assigned')
             assigned.setdefault(id(t), []).append(
                 (_range(p.dest, 0), _range(p.dest, 1)))
+    if updated:
+        products = _raised_first(products)
     return _section(_steps(products), dtype), ''
+
+
+def _raised_first(products: Sequence[Product]) -> List[Product]:
+    """`products` with each copy that assigns an element's tensor and the
+    product right after it that adds into it taken the other way round --
+    `X = a Y; X += A B` as `X = A B; X += a Y` -- where both write the same
+    window and neither reads `X`: the same two terms, the sum in the other
+    order.  Asked of a section that reads an element's tensor and then adds
+    into it (`classify`'s `updated`): the Bernstein basis' predictor, whose
+    `I = power(0) Q; I += elevateDegree x taylorSum_1` otherwise runs the
+    copy in a phase of copies ahead of the orders -- `I` written there,
+    read back five phases on and written again -- where the product then
+    assigns `I` and the copy adds into it in the same column pass, `I` read
+    back right after the pass wrote it (`multi_element._scaled`), from the
+    cache rather than from memory.  What SeisSol's hornerTaylor writes with the
+    two terms swapped (BP1's `sw`, 0.983x and 0.967x of the order as handed
+    over at o6 in F32 on GB200, elastic and acoustic, Horizon 140606).  The
+    Taylor expansion, of the same pair but nothing read and added into,
+    keeps its order, as it was measured."""
+    out = list(products)
+    for n in range(len(out) - 1):
+        copied, raised = out[n], out[n + 1]
+        dest = copied.dest.tensor
+        if (copied.kind is not Kind.SCALE or copied.add or dest.is_tmp
+                or raised.kind is Kind.SCALE or not raised.add
+                or raised.dest.tensor is not dest
+                or _range(raised.dest, 0) != _range(copied.dest, 0)
+                or _range(raised.dest, 1) != _range(copied.dest, 1)
+                or any(sub.tensor is dest
+                       for sub in copied.operands + raised.operands)):
+            continue
+        out[n] = dataclasses.replace(raised, add=False)
+        out[n + 1] = dataclasses.replace(copied, add=True)
+    return out
 
 
 #: Each kind's lowering, so far.
@@ -5617,8 +5689,9 @@ def phase_refusal(section: GroupSection, phase: 'Phase') -> Optional[str]:
     phases`), or None: it reads an intermediate another phase computes,
     which no memory holds between them.  The Bernstein basis' derivative
     adds its time integral and its volume up by Horner's rule, the two sums'
-    steps one after the other: the volume's run with the time integral's
-    phase, ahead of its own output's."""
+    steps one after the other: phased where `_steps` closed them, the
+    volume's ran with the time integral's phase, ahead of its own output's
+    -- by data flow (`_feeding`) each waits for its own; a guard now."""
     sub = section.phase_section(phase)
     cones = Cones(sub)
     for step in sub.steps:
@@ -6576,6 +6649,23 @@ AUTO_LANES_ONLY_UNMIXED: Dict[str, Tuple[Tuple[Datatype, ...],
     'sm_90': ((Datatype.F32,), (56, 56)),
 }
 
+#: Where `auto` takes the slot form of a section only the lanes forms take
+#: that mixes no intermediate and reads an element's tensor and then adds
+#: into it (`read_then_added`) -- the Bernstein basis' predictor,
+#: gpu_derivative, which the phases by data flow (`_feeding`) and the copy
+#: after the raise (`_raised_first`) let the slot form take -- by
+#: architecture, as a prefix of the target's: the element types and the
+#: range of its output's rows at which the slot form was measured to win.
+#: On GB200 at o6 in F32 (Horizon 140606) it ran in 0.954 and 0.707 of the
+#: per-element kernel's time, elastic and acoustic, the order SeisSol hands
+#: over phased by data flow, and in 0.938 and 0.684 with the copy after the
+#: raise -- at 262144 elements; per element on every other target, order
+#: and element type, as before the slot form took it.
+AUTO_LANES_ONLY_ADDED: Dict[str, Tuple[Tuple[Datatype, ...],
+                                       Tuple[int, int]]] = {
+    'sm_100': ((Datatype.F32,), (56, 56)),
+}
+
 
 @dataclass(frozen=True)
 class FormChoice:
@@ -7129,8 +7219,10 @@ def lanes_only_decline(section: GroupSection, context) -> Optional[str]:
     the measurements of such sections, or None: one that mixes an
     intermediate past `AUTO_LANES_ONLY_ROWS` rows of its output, on every
     target; one that mixes none but where `AUTO_LANES_ONLY_UNMIXED` names
-    the architecture, its element type and its rows.  None too for any
-    other section or target."""
+    the architecture, its element type and its rows -- where it reads an
+    element's tensor and then adds into it (`read_then_added`, the
+    Bernstein predictor), `AUTO_LANES_ONLY_ADDED`.  None too for any other
+    section or target."""
     if not lanes_only_nvidia(section, context):
         return None
     rows = Cones(section).rows[1]
@@ -7140,16 +7232,22 @@ def lanes_only_decline(section: GroupSection, context) -> Optional[str]:
                     f'{rows} rows: past the {AUTO_LANES_ONLY_ROWS} at which '
                     f'`auto` takes its slot form (`AUTO_LANES_ONLY_ROWS`)')
         return None
+    added = read_then_added(section)
+    table, name, what = (
+        (AUTO_LANES_ONLY_UNMIXED, 'AUTO_LANES_ONLY_UNMIXED', '')
+        if added is None else
+        (AUTO_LANES_ONLY_ADDED, 'AUTO_LANES_ONLY_ADDED',
+         f' and reads {added.alias}, then adds into it'))
     arch = str(getattr(context.target.hw, 'model', ''))
-    won = next((won for prefix, won in AUTO_LANES_ONLY_UNMIXED.items()
+    won = next((won for prefix, won in table.items()
                 if arch.startswith(prefix)), None)
     if (won is not None and section.dtype in won[0]
             and won[1][0] <= rows <= won[1][1]):
         return None
     return (f'a section only the lanes forms take that mixes no '
-            f'intermediate, in {section.dtype.name} over {rows} rows on '
-            f'{arch}: `auto` takes its slot form where it was measured to win '
-            f'alone (`AUTO_LANES_ONLY_UNMIXED`)')
+            f'intermediate{what}, in {section.dtype.name} over {rows} rows '
+            f'on {arch}: `auto` takes its slot form where it was measured to '
+            f'win alone (`{name}`)')
 
 
 def form_choice(section: GroupSection, context) -> Optional[FormChoice]:
@@ -7189,6 +7287,152 @@ def slot_decline(section: GroupSection, context) -> Optional[FormChoice]:
     or its fallback behind the tile -- or None."""
     entry = form_choice(section, context)
     if entry is not None and 'element' in (entry.form, entry.fallback):
+        return entry
+    return None
+
+
+@dataclass(frozen=True)
+class DispatchChoice:
+    """A kind of section whose multi-element form `Options.multi_element`
+    `auto` takes ran slower than the per-element kernel at small batches
+    and faster at large ones: the launcher runs the per-element kernel
+    below `below` elements a launch -- the count the launcher is handed,
+    faces for a face kernel -- and the form from there on
+    (`Options.form_dispatch`, `dispatch_choice`).  Keyed as `FORM_CHOICES`
+    is -- the section's `slot_signature`, its element types, the
+    architectures by prefix, and the operator work within `WORK_SPAN`
+    where `work` states it -- and besides by the output's columns
+    (`output_columns`: the quantities, nine elastic and four acoustic,
+    whose thresholds differ), by whether only the lanes forms take the
+    section (`lanes_only`: the corrector, not localFluxAll of its
+    signature) and by the form `auto` took (`plan_form`).  `why`: the
+    measurement and how `below` follows from it (`DISPATCH_CHOICES`)."""
+    signature: Tuple[bool, int, int, int, bool]
+    columns: int
+    lanes_only: bool
+    dtypes: Tuple[Datatype, ...]
+    archs: Tuple[str, ...]
+    form: str
+    below: int
+    why: str
+    work: Optional[int] = None
+
+
+#: Where `Options.form_dispatch` builds the per-element kernel beside the
+#: multi-element form `auto` takes, and the batch below which the launcher
+#: runs it: the first row that matches (`dispatch_choice`); nowhere else.
+#: A row from a sweep of the batch, d and the form timed a launch at each
+#: point: `below` is the largest power of two at or below the batch where
+#: the two kernels' times a launch, interpolated linearly in the batch
+#: between the two points that bracket the crossover, are equal -- so the
+#: per-element kernel takes the batches where it was measured or
+#: interpolated faster, and the form keeps every batch from there on.  The
+#: rows hold for every section of their kind, as `FORM_CHOICES`' do: no
+#: feature of a section parts the Bernstein basis' corrector and nodalFlux,
+#: which were measured, from the nodal branch's standard ones.
+DISPATCH_CHOICES: Tuple[DispatchChoice, ...] = (
+    # The corrector, gpu_faceCorrectors: four faces, a mixing and two
+    # operator products each, at o6 in F32 on GB200.
+    DispatchChoice((False, 4, 8, 56, False), 9, True, (Datatype.F32,),
+                   ('sm_100',), 'slots', 2048,
+                   'the Bernstein basis\' corrector, elastic, at o6 in F32 on '
+                   'GB200 under programmatic launch, the slot form against the '
+                   'per-element kernel, the time a launch: 1.179x at 64 '
+                   'elements, 1.148x at 1024, 0.868x at 4096, 0.654x at 16384, '
+                   '0.647x at 262144 (Horizon 140606); 15.91 against 13.85 us '
+                   'at 1024 and 26.37 against 30.38 at 4096, equal at 2067',
+                   work=6468),
+    DispatchChoice((False, 4, 8, 56, False), 4, True, (Datatype.F32,),
+                   ('sm_100',), 'slots', 1024,
+                   'the Bernstein basis\' corrector, acoustic, at o6 in F32 on '
+                   'GB200 under programmatic launch, the slot form against the '
+                   'per-element kernel, the time a launch: 1.171x at 64 '
+                   'elements, 1.014x at 1024, 0.537x at 4096, 0.204x at 262144 '
+                   '(Horizon 140606); 13.87 against 13.68 us at 1024 and 14.09 '
+                   'against 26.23 at 4096, equal at 1071', work=6468),
+    # nodalFlux, a DR face's flux: one mixing and one operator product, 56 x
+    # 33 = 1848 of operator work at o6 -- not localFluxNodal (1176) nor
+    # neighboringFlux (3136) of its signature.
+    DispatchChoice((False, 1, 1, 56, False), 9, False, (Datatype.F32,),
+                   ('sm_100',), 'slots', 8192,
+                   'the Bernstein basis\' nodalFlux[0], elastic, at o6 in F32 '
+                   'on GB200 under programmatic launch, its faces a launch, the '
+                   'slot form against the per-element kernel: 1.267x at 8 to '
+                   '512 faces, 1.148x at 4096, 0.893x at 262144 (Horizon '
+                   '140606); 15.98 against 13.92 us at 4096 and 509.6 against '
+                   '570.7 at 262144, equal at 12516 -- no point between',
+                   work=1848),
+    # The Bernstein basis' predictor, gpu_derivative, in the slot form by
+    # the phases by data flow (`AUTO_LANES_ONLY_ADDED`).  Swept phased by
+    # data flow in the order SeisSol hands it over; the copy after the raise
+    # (`_raised_first`) ran 2-3 % faster at 262144, which can only move the
+    # crossover lower.
+    DispatchChoice((True, 15, 25, 56, True), 9, True, (Datatype.F32,),
+                   ('sm_100',), 'slots', 8192,
+                   'the Bernstein basis\' predictor, elastic, at o6 in F32 on '
+                   'GB200 under programmatic launch, the slot form against the '
+                   'per-element kernel, the time a launch: 1.440x at 64 '
+                   'elements, 1.306x at 1024, 1.148x at 4096, 0.976x at 16384, '
+                   '0.950x at 65536, 0.954x at 262144 (Horizon 140606); 46.41 '
+                   'against 40.42 us at 4096 and 141.18 against 144.67 at '
+                   '16384, equal at 11860', work=14310),
+    DispatchChoice((True, 15, 25, 56, True), 4, True, (Datatype.F32,),
+                   ('sm_100',), 'slots', 4096,
+                   'the Bernstein basis\' predictor, acoustic, at o6 in F32 on '
+                   'GB200 under programmatic launch, the slot form against the '
+                   'per-element kernel, the time a launch: 2.073x at 64 '
+                   'elements, 1.859x at 1024, 1.011x at 4096, 0.812x at 16384, '
+                   '0.707x at 262144 (Horizon 140606); 22.08 against 21.83 us '
+                   'at 4096 and 61.42 against 75.63 at 16384, equal at 4308',
+                   work=14310),
+)
+
+
+def output_columns(section: GroupSection) -> int:
+    """The columns of the output the section's steps span (`Cones.cols`):
+    an element's quantities, nine elastic and four acoustic."""
+    first, last = Cones(section).cols
+    return last - first
+
+
+def dispatch_rows(context) -> Tuple[DispatchChoice, ...]:
+    """The rows of `DISPATCH_CHOICES` that may hold on the context's target
+    at its element type: CUDA on NVIDIA (`AUTO_SLOT_TARGETS`), the row's
+    architectures and element types."""
+    vendor = getattr(context.target.hw, 'vendor', None)
+    if (context.target.backend, vendor) not in AUTO_SLOT_TARGETS:
+        return ()
+    arch = str(getattr(context.target.hw, 'model', ''))
+    return tuple(entry for entry in DISPATCH_CHOICES
+                 if context.fp_type in entry.dtypes
+                 and any(arch.startswith(a) for a in entry.archs))
+
+
+def dispatch_choice(section: GroupSection, context,
+                    form: Optional[str] = None) -> Optional[DispatchChoice]:
+    """The first row of `DISPATCH_CHOICES` that names `section` on the
+    context's target (`dispatch_rows`): its signature, its output's
+    columns, whether only the lanes forms take it, its element type, its
+    operator work within `WORK_SPAN` of a row's that states one, and the
+    form `auto` took (`plan_form`) -- or None.  `form` None leaves the form
+    out: what a generator asks before it builds, to know whether to keep a
+    copy of the description for the per-element kernel."""
+    rows = [entry for entry in dispatch_rows(context)
+            if section.dtype in entry.dtypes
+            and (form is None or entry.form == form)]
+    if not rows:
+        return None
+    signature = slot_signature(section)
+    columns = output_columns(section)
+    only = lanes_only(section) is not None
+    work = operator_work(section)
+    for entry in rows:
+        if (entry.signature != signature or entry.columns != columns
+                or entry.lanes_only != only):
+            continue
+        if entry.work is not None and not (
+                entry.work / WORK_SPAN <= work <= entry.work * WORK_SPAN):
+            continue
         return entry
     return None
 
@@ -7389,11 +7633,16 @@ def auto_plan(section: GroupSection, context,
             f'{declined}; {by} (FORM_CHOICES: {choice.why})'))
     if group is not None and added is not None:
         # The rows and the rule were measured on the section without the
-        # adds: SeisSol's derivative for its fused predictor.
+        # adds: SeisSol's derivative for its fused predictor.  A section only
+        # the lanes forms take was measured with them, the Bernstein one.
         note = (f'{added.alias} read, then added into: the '
                 f'{FORM_WORDS[plan_form(group)]} by the rows and the rule of '
                 f'its signature, measured without the adds '
                 f'(AUTO_READ_THEN_ADDED)')
+        if lanes_only_nvidia(section, context):
+            note = (f'{added.alias} read, then added into: the '
+                    f'{FORM_WORDS[plan_form(group)]} where it was measured '
+                    f'with the adds (AUTO_LANES_ONLY_ADDED)')
         group = dataclasses.replace(group, form_note=(
             f'{group.form_note}; {note}' if group.form_note else note))
     return group, why
@@ -7562,4 +7811,6 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'WORK_SPAN', 'operator_work', 'read_then_added',
            'AUTO_READ_THEN_ADDED', 'copy_refusal', 'lanes_only',
            'phase_refusal', 'AUTO_LANES_ONLY_ROWS', 'AUTO_LANES_ONLY_UNMIXED',
-           'lanes_only_nvidia', 'mixes_intermediate', 'lanes_only_decline']
+           'lanes_only_nvidia', 'mixes_intermediate', 'lanes_only_decline',
+           'DispatchChoice', 'DISPATCH_CHOICES', 'output_columns',
+           'dispatch_rows', 'dispatch_choice', 'AUTO_LANES_ONLY_ADDED']

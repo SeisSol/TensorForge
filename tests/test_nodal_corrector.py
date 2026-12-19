@@ -30,8 +30,9 @@ NVIDIA target (`AUTO_LANES_ONLY_ROWS`), the Taylor expansion, which mixes
 none, in the slot form only where it was measured to win
 (`AUTO_LANES_ONLY_UNMIXED`); and what the copies and the mixing of an
 intermediate still leave per element, each with its reason -- the
-viscoelastic correctors, the projection of the traces onto a fault, the
-Bernstein basis' derivative.
+viscoelastic correctors, the projection of the traces onto a fault, a
+phase reading an intermediate of another (the Bernstein basis' derivative
+made to; as SeisSol hands it over, `test_bernstein_predictor`).
 The variants the cases need are the captured corrector changed a little:
 without its flux, the reflection stored dense, the jump scaled.
 `test_nodal_corrector_oracle` runs them.  CPU only.
@@ -694,16 +695,26 @@ def test_the_projection_onto_a_fault_writes_several_outputs():
         assert why == f'the {form} form writes one output, not 4'
 
 
-def test_the_bernstein_derivative_s_sums_cross_its_phases():
-    """R3 classifies the Bernstein basis' derivative, its Horner sums
-    copies into intermediates; but the volume's sums run in the phase into
-    the time integral, and the phase into `Q` reads them: refused."""
-    section = _section(_description('bernstein', 4, 's', 'gpu_derivative'))
+def test_a_phase_reading_another_s_intermediate_is_refused():
+    """The Bernstein basis' derivative, its volume raised from the time
+    integral's last Horner sum instead of its own: the phase into `Q` reads
+    `taylorSum_1`, which the phase into `I` computes and no memory holds
+    between them -- refused.  As SeisSol hands it over, each sum's steps
+    run in the phase of the output that reads them, and the slot form takes
+    it (`test_bernstein_predictor`)."""
+    d = _description('bernstein', 4, 's', 'gpu_derivative')
+    ops = d['operations']
+    raised = next(op for op in ops if op['result']['name'] == 'I'
+                  and len(op['args']) == 2)
+    volume = next(op for op in ops if op['result']['name'] == 'Q'
+                  and len(op['args']) == 2)
+    volume['args'][1]['name'] = raised['args'][1]['name']
+    section = _section(d)
     assert section.chained
     plan, why = eg.slots_plan(section, me._context('sm_90a', 's', **SLOTS))
     assert plan is None and why == (
-        'the phase into Q: volumeSum_1Once9, an intermediate it reads, is '
-        'computed in another phase')
+        f'the phase into Q: {raised["args"][1]["name"]}, an intermediate it '
+        f'reads, is computed in another phase')
 
 
 @pytest.mark.parametrize('precision', 'sd')
