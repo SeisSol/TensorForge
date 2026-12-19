@@ -15,12 +15,21 @@ bindings -- rests on binding being the inverse of generalizing.  Testing it on
 the loop binder tests it for the binders that follow, since they differ only
 in what the hole is bound *to*.
 
-Three refusals.  Two are deliberate.  A run whose chunk contains a barrier is not
-rolled: the descriptor list is split into sections at every barrier, so a
+Four refusals.  Three are deliberate.  A run whose chunk contains a barrier is
+not rolled: the descriptor list is split into sections at every barrier, so a
 barrier inside a loop body is one the split cannot see, and hiding it would
 turn a synchronization into a silent reordering.  A run that varies in nothing
 is not rolled either -- it is the same computation done several times, which is
-a question for whoever wrote it and not something to make tidier.
+a question for whoever wrote it and not something to make tidier.  Nor is a run
+any of whose operations runs under a guard (`OperationDescription.condition`):
+the generalization keeps none -- the skeleton compares no guard
+(`antiunify._attrs`, `_slots`) and `antiunify.rebuild` builds an operation
+without one -- so the loop's body would run every guarded operation, and
+`unroll(roll(x))` would not be `x`.  SeisSol's LSW friction kernel, rolled over
+its time points, ran both halves of the ternary `legalize` hoists for its
+forced rupture, `where(riseTime == 0, step, ramp)`, and kept the ramp written
+last: where a forced rupture time equals a time point the ramp is 0 / 0, which
+nvcc's clamp to [0, 1], a saturating add, takes to 0 -- no rupture there.
 """
 
 from dataclasses import dataclass
@@ -377,6 +386,9 @@ def roll(descrs: Sequence[OperationDescription],
     for run in runs:
         chunks = _chunks(descrs, run.start, run.period, run.count)
         if not allow_barriers and any(d.barrier() for d in chunks[0]):
+            continue
+        if any(getattr(d, 'condition', None) for chunk in chunks
+               for d in chunk):
             continue
         if run.arity == 0:
             continue

@@ -186,10 +186,24 @@ class _Liveness:
                     kill |= self._mask(a)
                 return 0, 0, kill
             return 0, 0, 0
+        accesses = s.accesses
         if _binds(s):
-            return 0, 0, 0
+            # A binding's own access is its window's, and says nothing about
+            # when the buffer behind it is occupied.  What it states beyond
+            # that (`IRBuilder.decl_expr`'s `also`) are buffers of their
+            # own: the members of the table a merged run picks its window out
+            # of (`ptr_manip.GetElementPtr._member_accesses`), which it may
+            # read and write on any trip -- stated for the allocator as for
+            # the layout check.  Skipped here, the allocator placed by less
+            # than the check checks: the bindings of LSW's in-place
+            # recurrences claiming their slots read, the check found the
+            # second slots of all fourteen on the one offset the allocator
+            # had put them on.
+            accesses = s.accesses[1:]
+            if not accesses:
+                return 0, 0, 0
         uses = defs = 0
-        for a in s.accesses:
+        for a in accesses:
             if a.space == MemSpace.UNKNOWN or (a.space == MemSpace.SHARED
                                                and a.base is None):
                 uses |= self.everything
