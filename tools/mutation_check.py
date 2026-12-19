@@ -10862,6 +10862,37 @@ GROUPS['features'] = ('tests/test_features.py', [
          '    return feature in FEATURES\n', 1)),
 ])
 
+#: A merged run's in-place recurrences and its guards (SeisSol's LSW friction
+#: kernel): the slot a trip reads through the table it writes through claimed
+#: read -- at the head of the run, where the allocator and the flow see it,
+#: and on the binding, where the layout check and the allocator do -- and a
+#: run with a guarded operation left written out.  Not here: the destinations
+#: a body accumulates onto taken for read (`Generator._emit_closed_loop`) --
+#: yateto copies an in-place update on, which reads it as well -- and a guard
+#: looked for in a run's first trip alone, whose one failing test the run
+#: rolled whatever its guards fails too.
+GROUPS['mergedruns'] = (
+    'tests/test_merged_recurrences.py tests/test_merged_guards.py '
+    'tests/test_rotation_slots.py -n 4', [
+        ('a table read and written claimed written alone at the head of its run',
+         sub(PTR, '    shared = ((Effect.WRITE | (Effect.READ if self._read else Effect.NONE))\n'
+                  '              if self._writable else Effect.READ)\n',
+             '    shared = Effect.WRITE if self._writable else Effect.READ\n', 1)),
+        ('a binding read and written claiming its slots written alone',
+         sub(PTR, "        if getattr(self._table, 'read', False):\n"
+                  "          out.append((Effect.READ, buffer))\n", '', 1)),
+        ('the allocator skipping what a binding claims beyond its window',
+         sub(ALLOC, '            accesses = s.accesses[1:]\n'
+                    '            if not accesses:\n'
+                    '                return 0, 0, 0\n',
+             '            return 0, 0, 0\n', 1)),
+        ('a run with a guarded operation rolled',
+         sub(Path('src/tensorforge/generators/rolling.py'),
+             "        if any(getattr(d, 'condition', None) for chunk in chunks\n"
+             "               for d in chunk):\n",
+             '        if False:\n', 1)),
+    ])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.

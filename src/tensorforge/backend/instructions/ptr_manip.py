@@ -126,7 +126,21 @@ class GetElementPtr(AbstractInstruction):
       # looks clobbered and never rewritten before the epilogue reads it.
       # Sayable only because this is the rotation slots alone; said of a
       # staged member it moved the fence the loop depends on.
-      out.append((Effect.READ if self._readonly() else Effect.WRITE, buffer))
+      #
+      # A binding that is read *and* written -- the hole of an in-place
+      # recurrence, `x += term` onto what the previous trip left, then
+      # `y = x` into the other slot -- claims both.  With the write alone the
+      # slot the next trip reads is never read as far as the allocator can
+      # see: its value is written at the binding and dead there, and every
+      # such slot of the run lands on the same bytes (LSW's slip1, slip2 and
+      # its twelve imposed-state sums turned through one window and read
+      # each other's values).
+      if self._readonly():
+        out.append((Effect.READ, buffer))
+      else:
+        if getattr(self._table, 'read', False):
+          out.append((Effect.READ, buffer))
+        out.append((Effect.WRITE, buffer))
     return tuple(out)
 
   def uses(self):
@@ -919,13 +933,19 @@ class DeclareOperandTable(AbstractInstruction):
 
   def __init__(self, context: Context, name: str, members, addressing,
                datatype=None, form: 'TableForm' = None, variant: str = None,
-               writable: bool = False):
+               writable: bool = False, read: bool = None):
     super(DeclareOperandTable, self).__init__(context)
     #: Whether the loop writes through the members: the table then holds
     #: pointers to mutable data.  Not `const` regardless: a written stand-in's
     #: binding (`float *const glb_v0`) cannot be initialized from a
     #: `const float *` -- SeisSol's merged `gpu_derivative` has one.
     self._writable = writable
+    #: Whether the loop reads through the members.  None: where it does not
+    #: write, which is all a table could say before it could say both.  Both
+    #: is the hole of an in-place recurrence -- `x += term` onto the slot the
+    #: previous trip wrote, then `y = x` into the other -- which reads what
+    #: the previous trip left (`_accesses`, `GetElementPtr._member_accesses`).
+    self._read = (not writable) if read is None else bool(read)
     if not members:
       raise GenerationError('an operand table has at least one member')
     passed = [m.name for m in members if passed_by_value(m)]
@@ -1031,6 +1051,11 @@ class DeclareOperandTable(AbstractInstruction):
   def writable(self) -> bool:
     return self._writable
 
+  @property
+  def read(self) -> bool:
+    """Whether the loop reads through the members (`__init__`)."""
+    return self._read
+
   def _qual(self) -> str:
     return '' if self._writable else 'const '
 
@@ -1099,21 +1124,31 @@ class DeclareOperandTable(AbstractInstruction):
     what the loop allocates, and the barrier placement orders it after what
     wrote it.  A member that is a number touches no memory.
 
-    A *shared* member of a writable table is claimed written and not also
-    read.  The union is true of the loop and false of this position: the
-    whole claim sits at the head of the body, and the layout check sorts a
-    statement's reads ahead of its writes, so the union reads as a read of
-    the slot before anything wrote it -- which is a violation against
-    whatever shares its bytes, reported for every rotation there is.  What
-    the loop reads it reads through the other hole of the family, whose own
-    table says so (`Generator._rotate_members`).  Only for the shared ones:
-    a writable table over kernel arguments is an accumulator's, read and
-    written through the one binding, and saying less of it would let a
-    write move past a read.
+    A *shared* member is claimed as the loop uses it through this table:
+    read where it reads through it (`read`), written where it writes.  A
+    table written and not read is not claimed read as well: the union would
+    be true of the loop and false of this position, where the whole claim
+    sits at the head of the body -- what the loop reads it reads through
+    the other hole of the family, whose own table says so
+    (`Generator._rotate_members`).  The hole of an in-place recurrence is
+    that other hole itself: `x += term` reads, through the table it writes
+    through, the slot the previous trip wrote -- or the prologue, which
+    nothing after the loop may read.  Claimed written alone, that slot was
+    read nowhere as far as the passes could see: the allocator put the
+    second slots of a run's recurrences on one offset (LSW's slip1, slip2
+    and its twelve imposed-state sums), and the prologue's store into the
+    first slot went as unread (`pir.forward`).  A read here at the head of
+    the run is one the layout check takes against the run's head
+    (`layout_check._rolled_spans`).  Only for the shared ones: a writable
+    table over kernel arguments is an accumulator's, read and written
+    through the one binding, and saying less of it would let a write move
+    past a read.
     """
     from tensorforge.backend.pir.build import access_of
     from tensorforge.backend.pir.core import Access
     kind = Effect.READ | (Effect.WRITE if self._writable else Effect.NONE)
+    shared = ((Effect.WRITE | (Effect.READ if self._read else Effect.NONE))
+              if self._writable else Effect.READ)
     root = getattr(writer, 'alias_root', None)
     out = []
     for member in self._members:
@@ -1122,8 +1157,7 @@ class DeclareOperandTable(AbstractInstruction):
       window = (member.pir_buffer(writer)
                 if member.stype == SymbolType.SharedMem else None)
       if window is not None:
-        out.append(Access(Effect.WRITE if self._writable else Effect.READ,
-                          MemSpace.SHARED, window))
+        out.append(Access(shared, MemSpace.SHARED, window))
         continue
       access = access_of(member, kind)
       if root is not None:

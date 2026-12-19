@@ -5053,8 +5053,17 @@ class Generator:
     body, variants = loop.decompose()
     self._rotate_members(loop, variants)
     written = {id(d.writes().tensor) for d in body if d.writes() is not None}
+    # What the body reads: its operands, and the destination of an operation
+    # that accumulates onto it.  A stand-in in both sets is read and written
+    # through one hole -- `x += term` onto the slot the previous trip left,
+    # as an in-place recurrence `x_t = x_{t-1} + term` is built -- and its
+    # table has to say both (`DeclareOperandTable`).
+    read = {id(v.tensor) for d in body for v in d.reads()
+            if getattr(v, 'tensor', None) is not None}
+    read |= {id(d.writes().tensor) for d in body
+             if d.writes() is not None and getattr(d, 'add', False)}
     counter = f'{GeneralLexicon.BATCH_ID_NAME}v{len(self._section.ir)}'
-    tables, region = self._bind_holes(variants, written, counter)
+    tables, region = self._bind_holes(variants, written, counter, read)
     for descr in body:
       for kind, builder in builders:
         if (isinstance(descr, kind) if isinstance(kind, type)
@@ -5068,7 +5077,7 @@ class Generator:
     self._section.ir.append(
         VariantLoop(self._context, counter, loop.iterations, region, tables))
 
-  def _bind_holes(self, variants, written, counter: str):
+  def _bind_holes(self, variants, written, counter: str, read=None):
     """The tables a merged run reaches its varying operands through, and the
     bindings that open its body: `(tables, region)`.
 
@@ -5077,7 +5086,9 @@ class Generator:
     copies in a trip at a time (`_stages`) is bound the same: the copy is the
     shards' (`pir.shards`), at the head of the trip and of what its body
     reads.  `written` holds id() of the stand-ins the body writes, whose
-    tables are not `const`.
+    tables are not `const`; `read` id() of those it reads (None: every
+    stand-in it does not write), so that a table written *and* read -- the
+    hole of an in-place recurrence -- claims its slots both ways.
     """
     from tensorforge.backend.instructions.ptr_manip import (
         DeclareOperandTable, TableForm)
@@ -5128,6 +5139,8 @@ class Generator:
           addressing,
           stand_in.obj.datatype,
           writable=id(variant.stand_in.tensor) in written,
+          read=(id(variant.stand_in.tensor) in read if read is not None
+                else id(variant.stand_in.tensor) not in written),
           form=(TableForm.SELECT
                 if len(members) <= DeclareOperandTable.SELECT_LIMIT
                 else TableForm.ARRAY),
