@@ -3942,6 +3942,20 @@ GROUPS = {
              "attrs=(('crosslane', True),))", 1)),
     ]),
 
+    # A declaration (`IRBuilder.declare`) not the same on every lane, whatever
+    # its uniformity: written through a reference -- AMD's DPP chain adds each
+    # lane's products into its accumulator so -- and taken for the same,
+    # `pir.forward` read another lane's store of it as the lane's own (R8c):
+    # SeisSol's nodal face corrector on gfx942 and gfx90a at the defaults, on
+    # every AMD target written out, read lane 0's accumulator for twelve
+    # lanes' rows.  The tests that catch the mutant need no oracle.
+    'declaredalike': ('tests/test_declared_accumulators.py -n 4', [
+        ("a declaration the same on every lane as its uniformity says",
+         sub(FLOW, '            elif d.op == Op.DECLARE:\n'
+                   '                # Written through a reference: by every lane, its own.\n'
+                   '                out = False\n', '', 1)),
+    ]),
+
     # The forward under the explicit vector: an access placed an element a
     # lane, and a load taking only the same vector.
     'vectors': ('tests/test_forward.py tests/test_esimd_emitter.py::'
