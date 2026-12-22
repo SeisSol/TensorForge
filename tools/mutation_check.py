@@ -3956,6 +3956,29 @@ GROUPS = {
                    '                out = False\n', '', 1)),
     ]),
 
+    # A tensor of the caller's that an operation read staged in shared memory
+    # -- an operand without the destination's lead index, which NVIDIA and the
+    # explicit vector read staged only -- and a later operation of the section
+    # writes (R8c): the result goes to the tensor's storage
+    # (`MultilinearBuilder._store_home`), and into the copy, which the scope
+    # hands every read behind it.  Written into the copy alone, SeisSol's
+    # curvilinear derivative left the caller's `Q` as it was on every NVIDIA
+    # target.  Each mutant has a test of its own: the result of a whole write
+    # into the tensor, the copy a read behind it finds, a write in slices.
+    'stagedcopy': ('tests/test_staged_operand_written.py -n 4', [
+        ("a whole write into a staged copy left in the copy",
+         sub(MLB, '        self._instructions.append(self._store_whole(dest_symbol))\n'
+                  '        self._store_home(dest_symbol)\n',
+             '        self._instructions.append(self._store_whole(dest_symbol))\n', 1)),
+        ("the copy left as it was behind a whole write into the tensor",
+         sub(MLB, '        self._instructions.append(self._store_whole(dest_symbol))\n'
+                  '        self._store_home(dest_symbol)\n',
+             '        self._store_home(dest_symbol)\n', 1)),
+        ("a slice written into the copy alone",
+         sub(MLB, '          self._store_home(dest_symbol)\n          return\n',
+             '          return\n', 1)),
+    ]),
+
     # The forward under the explicit vector: an access placed an element a
     # lane, and a load taking only the same vector.
     'vectors': ('tests/test_forward.py tests/test_esimd_emitter.py::'

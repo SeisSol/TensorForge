@@ -1,0 +1,248 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""A tensor of the caller's that an operation reads staged in shared memory,
+and a later operation of the section writes: the write reaches the tensor.
+
+NVIDIA reads an operand without the destination's lead index staged in
+shared memory, and so does the explicit vector
+(`placement.legal_operand_placements`: shared memory alone where the
+vendor's `broadcast_without_staging` is off), and from then on the copy
+stands for the tensor in the scope
+(`MultilinearBuilder._make_loader_and_symbol`), so that what reads it again
+finds it there.  A later accumulation into the tensor found its destination
+through the scope as well (`_get_target_symbol`, `_make_store`) and wrote
+the copy -- which nothing writes back.  SeisSol's curvilinear derivative
+reads `Q` so (`kDivMT(d) Q`, the nodal branch's `--curvilinear`) and adds
+`materialProject volumeAtPoints` into it last: the caller's `Q` came back as
+it went in, on every NVIDIA target and under the explicit vector, and the
+fused viscoelastic derivative's under the explicit vector.  The two
+operations alone (`READ_THEN_ADDED`) do the same.
+
+The result now goes to the tensor's storage, and into the copy as well: a
+read behind the write in the section finds the new value there (`AFTER`),
+where a read of global memory would follow other lanes' stores that nothing
+within a section orders.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import functools
+import io
+import json
+import lzma
+import pathlib
+import re
+import sys
+import warnings
+
+import pytest
+
+from tensorforge.common.basic_types import Datatype
+from tensorforge.common.context import Context, Options
+from tensorforge.frontend.yateto import DescriptionReader
+from tensorforge.generators.generator import Generator
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+HOST = ROOT / 'tools' / 'host'
+if str(HOST) not in sys.path:
+    sys.path.insert(0, str(HOST))
+import corpus_check  # noqa: E402
+
+F64 = Datatype.F64
+NVIDIA = ('sm_80', 'sm_90a', 'sm_100a', 'sm_120')
+N = 8
+# No hyphen: seissol_suite takes every `*-*.json.xz` there for a system's.
+FIXTURE = (pathlib.Path(__file__).parent / 'fixtures' / 'seissol'
+           / 'stagedreads.json.xz')
+
+
+def _tensor(name, shape, kind='in'):
+    return {'name': name, 'addressing': 'n*N+o&' if kind == 'tmp' else 'n&+o&',
+            'residence': 'memory', 'datatype': 'f64',
+            'storage': {'shape': shape, 'type': 'bbox',
+                        'start': [0] * len(shape), 'sizes': shape},
+            'values': None, 'alignment': 0,
+            'flags': {'temporary': kind == 'tmp', 'constant': False}}
+
+
+def _scalar(name):
+    return {'name': name, 'addressing': '', 'residence': 'argument',
+            'datatype': 'f64', 'storage': {'shape': [], 'type': 'full'},
+            'alignment': 0, 'values': {'kind': 'entries', 'data': [[[], 1.0]]},
+            'flags': {'temporary': False, 'constant': True}}
+
+
+def _ref(name, upper, offset=None):
+    offset = offset or [0, 0]
+    return {'name': name, 'indices': None, 'bbox': [[0, 0], upper],
+            'offset': offset, 'offset_from': None, 'sliced': any(offset)}
+
+
+def _product(dest, a, b, alpha, add):
+    """`dest[i, j] (+)= a[i, k] b[k, j]`."""
+    dest, a, b = dict(dest), dict(a), dict(b)
+    dest['indices'], a['indices'], b['indices'] = ['i', 'j'], ['i', 'k'], \
+        ['k', 'j']
+    return {'type': 'multilinear', 'result': dest, 'args': [a, b],
+            'condition': [], 'permute': [[0, 1], [0, 1]],
+            'target': [[0, -1], [-1, 1]],
+            'linear': {'alpha': {'name': alpha, 'indices': [], 'bbox': None,
+                                 'offset': None, 'offset_from': None,
+                                 'sliced': False}, 'add': add}}
+
+
+def _two_operations(after=False, slices=False):
+    """`T = A X`, then `X += B T`: `X` read without the lead index -- the
+    second operand -- and added into later.  `after`: `Y = C X` behind,
+    which reads `X` again; `slices`: the add in two slices of rows."""
+    tensors = [_tensor('A', [N, N]), _tensor('X', [N, N]),
+               _tensor('T', [N, N], 'tmp'), _scalar('_scalar0'),
+               _scalar('_scalar1'), _scalar('_scalar2')]
+    whole = [N, N]
+    operations = [_product(_ref('T', whole), _ref('A', whole), _ref('X', whole),
+                           '_scalar0', False)]
+    if slices:
+        half = N // 2
+        tensors += [_tensor('B', [half, N]), _tensor('D', [half, N])]
+        operations += [
+            _product(_ref('X', [half, N]), _ref('B', [half, N]),
+                     _ref('T', whole), '_scalar1', True),
+            _product(_ref('X', [half, N], [half, 0]), _ref('D', [half, N]),
+                     _ref('T', whole), '_scalar2', True)]
+    else:
+        tensors.append(_tensor('B', [N, N]))
+        operations.append(_product(_ref('X', whole), _ref('B', whole),
+                                   _ref('T', whole), '_scalar1', True))
+    if after:
+        tensors += [_tensor('C', [N, N]), _tensor('Y', [N, N])]
+        operations.append(_product(_ref('Y', whole), _ref('C', whole),
+                                   _ref('X', whole), '_scalar2', False))
+    return {'version': 7, 'tensors': tensors, 'operations': operations}
+
+
+READ_THEN_ADDED = _two_operations()
+AFTER = _two_operations(after=True)
+SLICES = _two_operations(slices=True)
+
+
+@functools.lru_cache(maxsize=None)
+def _blob():
+    return json.loads(lzma.open(FIXTURE, 'rt').read())
+
+
+def _captured(capture):
+    """The capture's derivative and its precision."""
+    entry = _blob()['captures'][capture]
+    dtype = Datatype.F64 if entry['config']['precision'] == 'd' else \
+        Datatype.F32
+    return entry['descriptions']['gpu_derivative'], dtype
+
+
+def _right(description, dtype, arch, only=None, **options):
+    """Every output of the build on the host oracle NumPy's -- or the one
+    named `only` -- from the same memory (`corpus_check.Kernel`)."""
+    kernel = corpus_check.Kernel(copy.deepcopy(description), dtype, arch)
+    assert kernel.unevaluable is None
+    want = kernel.expected()
+    with warnings.catch_warnings(), contextlib.redirect_stdout(io.StringIO()):
+        warnings.simplefilter('ignore')
+        got, _ = kernel.run(options)
+    for alias in sorted({a for a, _ in want if only in (None, a)}):
+        keys = [k for k in want if k[0] == alias]
+        scale = max(abs(want[k]) for k in keys) or 1.0
+        wrong = [k for k in keys if abs(got[k] - want[k]) > 1e-9 * scale]
+        assert not wrong, (alias, len(wrong), len(keys), wrong[:3])
+
+
+def _built(description, dtype, arch, backend):
+    """The build and the names of the tensors' buffers, by alias."""
+    descrs = DescriptionReader(None, {}).read(copy.deepcopy(description))[0]
+    generator = Generator(descrs, Context(arch=arch, backend=backend,
+                                          fp_type=dtype, options=Options()))
+    with warnings.catch_warnings(), contextlib.redirect_stdout(io.StringIO()):
+        warnings.simplefilter('ignore')
+        generator.generate()
+    names = {m.tensor.alias: m.tensor.name for d in generator.descr_list
+             for op in d.operations() for m in op.matrix_list()
+             if hasattr(m, 'tensor')}
+    return generator.get_kernel(), names
+
+
+def _stores_to(kernel, name):
+    """The statements of `kernel` that store into tensor `name`'s buffer
+    through a binding of it: an element assigned or added to, a vector
+    copied there (`copy_to`, the explicit vector), an atomic, a bulk or
+    asynchronous store."""
+    bindings = set(re.findall(r'\b(\w+)\s*=\s*[^;=]*&' + re.escape(name)
+                              + r'\[', kernel)) | {name}
+    out = []
+    for line in kernel.splitlines():
+        s = line.strip()
+        if s.startswith('//'):
+            continue
+        for b in bindings:
+            b = re.escape(b)
+            if (re.search(r'\b' + b + r'\[[^\]]*\]\s*(=|\+=)[^=]', s)
+                    or re.search(r'\.copy_to\(\s*' + b + r'\b', s)
+                    or re.search(r'atomic\w*\(\s*&\s*' + b + r'\[', s)
+                    or re.search(r'(bulk|async|store|scatter)\w*'
+                                 r'(<[^>]*>)?\(\s*&?\s*' + b + r'\b', s,
+                                 re.I)):
+                out.append(s)
+                break
+    return out
+
+
+@pytest.mark.parametrize('arch', NVIDIA)
+def test_the_two_operations_write_the_tensor(arch):
+    """`X` is NumPy's `X + B A X` on the oracle -- not `X` as it went in --
+    and the kernel stores into its buffer."""
+    _right(READ_THEN_ADDED, F64, arch)
+    kernel, names = _built(READ_THEN_ADDED, F64, arch, 'cuda')
+    assert _stores_to(kernel, names['X'])
+
+
+def test_the_two_operations_without_tensor_cores():
+    _right(READ_THEN_ADDED, F64, 'sm_100a', tensor_cores=False)
+
+
+@pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
+def test_a_read_behind_the_write_finds_the_new_value(arch):
+    """`Y = C X` behind the add reads `X` where the scope has it, the copy,
+    which the add wrote as well: `Y` is NumPy's, from the new `X`.  `Y`
+    alone: that `X` itself is NumPy's the other tests say."""
+    _right(AFTER, F64, arch, only='Y')
+
+
+@pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
+def test_an_add_in_slices_writes_every_slice(arch):
+    """The add into `X` in two slices of rows, each into its place in the
+    copy (`SectionPlan.written_in_slices`), and each into `X`."""
+    _right(SLICES, F64, arch)
+
+
+@pytest.mark.parametrize('arch', NVIDIA)
+def test_the_curvilinear_derivative(arch):
+    """SeisSol's curvilinear derivative (nodal branch, order 4, single):
+    `Q` NumPy's after `Q += materialProject volumeAtPoints` -- not `Q` as it
+    went in -- and `I` and `dQ` NumPy's as before."""
+    description, dtype = _captured('curv-elastic-o4-s')
+    _right(description, dtype, arch)
+
+
+@pytest.mark.parametrize('capture', ['curv-elastic-o4-s',
+                                     'viscfused-viscoelastic-o6-s',
+                                     'READ_THEN_ADDED'])
+def test_the_explicit_vector_stores_the_tensor(capture):
+    """Under the explicit vector, which the host oracle does not run: the
+    tensor added into -- `Q` of the two derivatives, `X` of the two
+    operations -- is stored into its own buffer, not into the copy alone."""
+    if capture == 'READ_THEN_ADDED':
+        description, dtype, alias = READ_THEN_ADDED, F64, 'X'
+    else:
+        (description, dtype), alias = _captured(capture), 'Q'
+    kernel, names = _built(description, dtype, 'pvc', 'esimd')
+    assert _stores_to(kernel, names[alias])
