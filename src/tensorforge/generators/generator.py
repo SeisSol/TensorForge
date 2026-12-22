@@ -30,7 +30,7 @@ from tensorforge.generators import stacking
 from tensorforge.generators import element_group
 from tensorforge.generators import pvc_table
 from tensorforge.backend.temporaries import Temporaries
-from tensorforge.backend.symbol import Symbol, SymbolType, passed_by_value
+from tensorforge.backend.symbol import DataView, Symbol, SymbolType, passed_by_value
 from tensorforge.backend.instructions.abstract_instruction import AbstractInstruction
 from tensorforge.backend.instructions.builders.loader_builder import GlobalLoaderBuilder
 from tensorforge.backend.instructions.builders.multilinear_builder import MultilinearBuilder
@@ -4659,6 +4659,28 @@ class Generator:
           lead.add(id(tensor))
     return seen - lead
 
+  @staticmethod
+  def _numbers_view(tensor) -> DataView:
+    """The view a `Data` symbol is made with: its tensor's whole shape, from
+    zero, as a binding gives it (`GetElementPtrBuilder.build`).
+
+    Its numbers are in the code, so nothing stages it or points to it, and a
+    section that stages its batch-constant operands (`preload_globals`, every
+    AMD target's default) binds only those it leaves in memory
+    (`_emit_global_ir`): an instruction then reads the symbol where it
+    stands.  A read at fixed entries asks it for nothing; a read at a lane's
+    row (`Symbol._encode_lead_values`), or at an index a loop computes, takes
+    the rows from its view -- which a binding alone gave it, so the build
+    stopped there: SeisSol's nodal DR kernels on every AMD target wherever
+    their operands fit the block (`nodalFlux` reads `faultFluxStructure`
+    along the lanes, the face corrector and the derivative theirs), and an
+    identity's reduction over a constant `inline_constants` took as literals.
+    Binding the symbol there as well would read the same numbers under the
+    binding's name, and rename the operand in the comments of every kernel
+    that builds there today.
+    """
+    return DataView(shape=tensor.shape, permute=None)
+
   def _embed_constants(self):
     """Which batch-constant operands the kernel takes with the numbers the
     description carries, and how.
@@ -4689,6 +4711,7 @@ class Generator:
       # caller.
       if getattr(symbol, 'inlined', False):
         symbol.stype = SymbolType.Batch
+        symbol.data_view = None
       symbol.inlined = False
     context = self._context
     options = context.get_user_options()
@@ -4722,6 +4745,7 @@ class Generator:
         # Literals: the symbol reads its numbers as a `Data` one does.
         symbol.stype = SymbolType.Data
         symbol.inlined = True
+        symbol.data_view = self._numbers_view(obj)
         continue
       if not options.argument_constants or explicit or size(obj) > budget:
         continue
@@ -5683,6 +5707,8 @@ class Generator:
         symbol = Symbol(obj=matrix,
                       name=matrix.name,
                       stype=stype)
+        if stype == SymbolType.Data:
+          symbol.data_view = self._numbers_view(matrix)
         self._scopes.add_to_global(symbol)
 
   @_of_the_build

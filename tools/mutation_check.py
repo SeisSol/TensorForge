@@ -3942,6 +3942,43 @@ GROUPS = {
              "attrs=(('crosslane', True),))", 1)),
     ]),
 
+    # A declaration (`IRBuilder.declare`) not the same on every lane, whatever
+    # its uniformity: written through a reference -- AMD's DPP chain adds each
+    # lane's products into its accumulator so -- and taken for the same,
+    # `pir.forward` read another lane's store of it as the lane's own (R8c):
+    # SeisSol's nodal face corrector on gfx942 and gfx90a at the defaults, on
+    # every AMD target written out, read lane 0's accumulator for twelve
+    # lanes' rows.  The tests that catch the mutant need no oracle.
+    'declaredalike': ('tests/test_declared_accumulators.py -n 4', [
+        ("a declaration the same on every lane as its uniformity says",
+         sub(FLOW, '            elif d.op == Op.DECLARE:\n'
+                   '                # Written through a reference: by every lane, its own.\n'
+                   '                out = False\n', '', 1)),
+    ]),
+
+    # A tensor of the caller's that an operation read staged in shared memory
+    # -- an operand without the destination's lead index, which NVIDIA and the
+    # explicit vector read staged only -- and a later operation of the section
+    # writes (R8c): the result goes to the tensor's storage
+    # (`MultilinearBuilder._store_home`), and into the copy, which the scope
+    # hands every read behind it.  Written into the copy alone, SeisSol's
+    # curvilinear derivative left the caller's `Q` as it was on every NVIDIA
+    # target.  Each mutant has a test of its own: the result of a whole write
+    # into the tensor, the copy a read behind it finds, a write in slices.
+    'stagedcopy': ('tests/test_staged_operand_written.py -n 4', [
+        ("a whole write into a staged copy left in the copy",
+         sub(MLB, '        self._instructions.append(self._store_whole(dest_symbol))\n'
+                  '        self._store_home(dest_symbol)\n',
+             '        self._instructions.append(self._store_whole(dest_symbol))\n', 1)),
+        ("the copy left as it was behind a whole write into the tensor",
+         sub(MLB, '        self._instructions.append(self._store_whole(dest_symbol))\n'
+                  '        self._store_home(dest_symbol)\n',
+             '        self._store_home(dest_symbol)\n', 1)),
+        ("a slice written into the copy alone",
+         sub(MLB, '          self._store_home(dest_symbol)\n          return\n',
+             '          return\n', 1)),
+    ]),
+
     # The forward under the explicit vector: an access placed an element a
     # lane, and a load taking only the same vector.
     'vectors': ('tests/test_forward.py tests/test_esimd_emitter.py::'
@@ -10618,6 +10655,22 @@ GROUPS = {
          sub(ME_GROUP, "            if not any(_covers(r, rows) and _covers(c, cols)\n"
                        "                       for r, c in spans_of[id(t)]):\n",
              "            if False:\n", 1)),
+    ]),
+    # A `Data` symbol -- its numbers in the code -- made with its view (R8): a section that stages its batch-constant
+    # operands (`preload_globals`, AMD's default) binds only what it leaves in memory, and a lane reading the symbol
+    # at its row takes the rows from the view (`Generator._numbers_view`): SeisSol's nodal DR kernels (nodalFlux,
+    # the face corrector, the derivative of 27290581f) refused on every AMD target without it, and an identity's
+    # reduction over a constant `inline_constants` took as literals.  Each mutant has a test of its own.
+    'dataview': ('tests/test_staged_data_symbols.py -n 4', [
+        ("a tensor whose numbers are in the code made without its view",
+         sub(GEN, "        if stype == SymbolType.Data:\n          symbol.data_view = self._numbers_view(matrix)\n",
+             "", 1)),
+        ("a constant taken as literals made without its view",
+         sub(GEN, "        symbol.inlined = True\n        symbol.data_view = self._numbers_view(obj)\n",
+             "        symbol.inlined = True\n", 1)),
+        ("the view the tensor's box rather than its whole shape, as a binding gives it",
+         sub(GEN, "    return DataView(shape=tensor.shape, permute=None)\n",
+             "    return DataView(shape=tensor.shape, permute=None, bbox=tensor.get_bbox())\n", 1)),
     ]),
     # What `classify` takes of the nodal branch's corrector (R2b, R3): scaled copies into intermediates, its jump of a
     # face's two traces, values the lanes forms compute and no chained copies; an operator stored sparse that carries

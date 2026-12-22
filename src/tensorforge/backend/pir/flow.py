@@ -1911,7 +1911,16 @@ class _Alike:
     layout is not, has none.  What a loop carries is the same on every lane
     where what it starts from is and what each trip hands the next is,
     given that what the trip started from was; what any other region yields
-    is not asked here."""
+    is not asked here.
+
+    A declaration (`IRBuilder.declare`) is not the same on every lane,
+    whatever its uniformity: what it holds is written through a reference,
+    by statements its definition does not name -- AMD's DPP chain adds each
+    lane's products into its accumulator so (`fmacdpp`) -- and the
+    uniformity is the declaration's default unless the caller stated one.
+    Taken for the same, a load of what another lane stored of it reads the
+    lane's own (`pir.forward`): SeisSol's nodal face corrector gathered
+    twelve lanes' rows that way on AMD and read lane 0's twelve times."""
 
     def __init__(self, defs: Dict[int, Stmt]):
         self._defs = defs
@@ -1933,6 +1942,9 @@ class _Alike:
         if d is not None:
             if d.op == Op.FOR:
                 out = self._loop(d)
+            elif d.op == Op.DECLARE:
+                # Written through a reference: by every lane, its own.
+                out = False
             elif d.regions:
                 out = False
             elif d.attr('alike'):

@@ -1162,7 +1162,20 @@ class MultilinearBuilder(OperationBuilder):
 
   def _make_store(self):
     """The store of the result, behind the product: what this operation
-    computes goes where its symbol says, and the next one finds it there."""
+    computes goes where its symbol says, and the next one finds it there.
+
+    A tensor of the caller's that an earlier operation of the section staged
+    into shared memory to read it as an operand -- one without the
+    destination's lead index, which NVIDIA and the explicit vector read
+    staged only (`legal_operand_placements`) -- is that copy in the scope
+    from then on (`_make_loader_and_symbol`): the section's image of it.
+    The result goes to the tensor's own storage (`_home_symbol`), and into
+    the copy as well, so that what reads the tensor behind in the section
+    finds the new value where it looks.  Dropped instead, the copy would
+    send those reads to global memory behind a store of other lanes, which
+    nothing within a section orders.  SeisSol's curvilinear derivative read
+    `Q` so and added into it last: into the copy alone, which left the
+    caller's `Q` as it was on every NVIDIA target."""
     if self._dest_obj.tensor in self._scopes:
       dest_symbol = self._scopes.get_symbol(self._dest_obj.tensor)
       if dest_symbol.stype == SymbolType.SharedMem:
@@ -1180,8 +1193,10 @@ class MultilinearBuilder(OperationBuilder):
                                                   dest_offset=self._store_offset(),
                                                   clear=zero_box is not None,
                                                   clear_within=zero_box))
+          self._store_home(dest_symbol)
           return
         self._instructions.append(self._store_whole(dest_symbol))
+        self._store_home(dest_symbol)
       elif dest_symbol.stype == SymbolType.Global:
         store = StoreRegToGlb(context=self._context,
                               src=self._temp_regs,
@@ -1219,6 +1234,36 @@ class MultilinearBuilder(OperationBuilder):
                                                 clear_within=None if zero_first else zero_box))
         return
       self._instructions.append(self._store_whole(dest_symbol))
+
+  def _home_symbol(self, copy):
+    """The binding in global memory of the destination's tensor that
+    `copy`, a shared copy the scope holds over it, stands for; None for a
+    temporary, whose buffer is all it has, and for a tensor bound nowhere
+    else."""
+    tensor = self._dest_obj.tensor
+    if tensor.is_tmp:
+      return None
+    for table in reversed(self._scopes.all()):
+      symbol = table.get(tensor)
+      if (symbol is not None and symbol is not copy
+              and symbol.stype == SymbolType.Global):
+        return symbol
+    return None
+
+  def _store_home(self, copy):
+    """The result into the tensor's own storage, behind its store into
+    `copy` (`_make_store`), where the copy stands for one."""
+    home = self._home_symbol(copy)
+    if home is None:
+      return
+    self._instructions.append(StoreRegToGlb(context=self._context,
+                                            src=self._temp_regs,
+                                            dest=home,
+                                            num_threads=self._num_threads,
+                                            lead_width=self._lead_width,
+                                            dest_offset=self._store_offset(),
+                                            dest_bbox=self._promised_box(),
+                                            zero_fill=not self._add))
 
   def _store_whole(self, dest_symbol):
     """The store of a shared buffer one write defines whole: the
