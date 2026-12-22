@@ -10619,6 +10619,22 @@ GROUPS = {
                        "                       for r, c in spans_of[id(t)]):\n",
              "            if False:\n", 1)),
     ]),
+    # A `Data` symbol -- its numbers in the code -- made with its view (R8): a section that stages its batch-constant
+    # operands (`preload_globals`, AMD's default) binds only what it leaves in memory, and a lane reading the symbol
+    # at its row takes the rows from the view (`Generator._numbers_view`): SeisSol's nodal DR kernels (nodalFlux,
+    # the face corrector, the derivative of 27290581f) refused on every AMD target without it, and an identity's
+    # reduction over a constant `inline_constants` took as literals.  Each mutant has a test of its own.
+    'dataview': ('tests/test_staged_data_symbols.py -n 4', [
+        ("a tensor whose numbers are in the code made without its view",
+         sub(GEN, "        if stype == SymbolType.Data:\n          symbol.data_view = self._numbers_view(matrix)\n",
+             "", 1)),
+        ("a constant taken as literals made without its view",
+         sub(GEN, "        symbol.inlined = True\n        symbol.data_view = self._numbers_view(obj)\n",
+             "        symbol.inlined = True\n", 1)),
+        ("the view the tensor's box rather than its whole shape, as a binding gives it",
+         sub(GEN, "    return DataView(shape=tensor.shape, permute=None)\n",
+             "    return DataView(shape=tensor.shape, permute=None, bbox=tensor.get_bbox())\n", 1)),
+    ]),
     # What `classify` takes of the nodal branch's corrector (R2b, R3): scaled copies into intermediates, its jump of a
     # face's two traces, values the lanes forms compute and no chained copies; an operator stored sparse that carries
     # its numbers, the reflection that brings the neighbour's trace into the cell's parametrisation; and what it
