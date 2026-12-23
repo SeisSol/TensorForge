@@ -72,7 +72,9 @@ class _EllPlan:
     alike.  `tables` is what `module_tables` hands out.  `entries` is how
     many of the tables' entries a lane reads, and `held` whether it holds
     them across the batch loop or reads each where it is used
-    (`Options.ell_tables`)."""
+    (`Options.ell_tables`).  `past` is whether a step has a number for its
+    weight on the lanes past the rows as well: the rows share it, so it is an
+    immediate."""
     source: _EllSource
     steps: dict
     cols: str = None
@@ -80,6 +82,7 @@ class _EllPlan:
     tables: dict = None
     entries: int = 0
     held: bool = True
+    past: bool = False
 
 
 #: What `Options.ell_tables` takes.
@@ -364,6 +367,12 @@ class MultilinearInstruction(ComputeInstruction):
         #: `(lo, hi)` in the loop's coordinates, while `_nonleading_dim`
         #: writes one segment of it (`_k_segments`); None otherwise.
         self._k_span = None
+        #: What the body did on the lanes beside its rows, once it is written:
+        #: whether a matrix path wrote the accumulator, on every lane, and
+        #: whether the first operand's factor may be a number past the rows
+        #: (`_zero_past`).
+        self._every_lane = False
+        self._factor_past = False
 
         assert num_threads % blockcount == 0
 
@@ -941,7 +950,7 @@ class MultilinearInstruction(ComputeInstruction):
         if not widest or widest > most or 2 * sparse > dense:
             return None
 
-        cols, weights, steps = [], [], {}
+        cols, weights, steps, past = [], [], {}, False
         for s, live in slots.items():
             lanes = range(s * block, (s + 1) * block)
             plan = []
@@ -956,7 +965,8 @@ class MultilinearInstruction(ComputeInstruction):
                     else:
                         # A row without a `t`-th nonzero, or a lane past the
                         # rows, reads any column the step reads -- its
-                        # weight is zero, or nothing stores what it computes.
+                        # weight is zero, or the lane is past the rows and
+                        # the plan says so (`past`).
                         col = ('table', len(cols))
                         for r in lanes:
                             k = held[r][0] if r in held else ks[0]
@@ -966,6 +976,7 @@ class MultilinearInstruction(ComputeInstruction):
                     if len(held) == len(live) and len(ws) == 1:
                         w = ws.pop()
                         weight = ('one', None) if w == 1.0 else ('k', w)
+                        past |= live[-1] + 1 < (s + 1) * block
                     else:
                         weight = ('table', len(weights))
                         weights.extend(held[r][1] if r in held else 0.0
@@ -993,7 +1004,7 @@ class MultilinearInstruction(ComputeInstruction):
             self._context.held_ell_tables = True
         return _EllPlan(source, steps, names.get('cols'),
                         names.get('weights'), tables, entries=entries,
-                        held=held)
+                        held=held, past=past)
 
     def _ell_source(self, klo, khi):
         """Where a gathered step reads the second operand, or None.
@@ -1168,6 +1179,21 @@ class MultilinearInstruction(ComputeInstruction):
         return writer.op('select', work, live,
                          writer.op('mul', work, weight, b, hint='p'),
                          writer.const(0.0, work), hint='p')
+
+    def _diagonal_past(self, diagonal) -> bool:
+        """May `_diagonal_term` be a number on the lanes past the rows?
+
+        Weights that differ are chosen by the row, and a lane without one
+        has a zero.  A weight all rows share is every lane's, and then it is
+        the lane's own row of the second operand that counts: read from
+        memory it is held off the lanes past the rows, but a register image
+        gives what the lane holds, its next row where it has one."""
+        symbol = self._ops[1].symbol
+        if (len(set(diagonal)) != 1 or symbol.stype not in (
+                SymbolType.Register, SymbolType.Scratch)):
+            return False
+        return (self._ns[0][1] < self._ks[0][1]
+                or not self._zero_past(1, self._opdim_to_nks[1].index('k0')))
 
     @staticmethod
     def _indexed_as_tensor(symbol) -> bool:
@@ -1505,6 +1531,10 @@ class MultilinearInstruction(ComputeInstruction):
                    accesses=())
         if not self._nonleading_dim_test(writer):
             self._nonleading_dim(writer)
+        if not self._has_epilogue:
+            # The image is the result, and this is what its readers go by.
+            self._dest.zero_past = not any(
+                past for _, past in self._beside().values())
 
     def _nonleading_dim(self, writer: Writer):
         self._offer_simt_order()
@@ -1531,6 +1561,10 @@ class MultilinearInstruction(ComputeInstruction):
         if diagonal is None and ell is None:
             # Those two take the first operand from the description.
             self._check_read_by_coordinate()
+        self._every_lane = False
+        self._factor_past = (self._diagonal_past(diagonal)
+                             if diagonal is not None
+                             else ell is not None and ell.past)
         self._module_tables = dict(ell.tables) if ell is not None else {}
         self._context.module_tables.update(
             {name: values for name, (_, values) in self._module_tables.items()})
@@ -4097,6 +4131,14 @@ class MultilinearInstruction(ComputeInstruction):
                             for span in plan)
                 if not taken:
                     spec.discard()
+            if taken:
+                # No path asks a lane whether it has a row.  By row and step
+                # the lanes past the last one read on in the column, to the
+                # next one or whatever is stored behind the operand; an order
+                # of the path's own has cells for them.
+                self._every_lane = True
+                self._factor_past = (not ops.a_resident and ops.A_slot is None
+                                     and ops.A_block2d is None)
             return taken
         return False
 
@@ -4133,7 +4175,7 @@ class MultilinearInstruction(ComputeInstruction):
                                    self._lead_width, self._productOperation,
                                    self._sumOperation,
                                    empty_product=len(self._ops) == 0,
-                                   beside=self._beside())
+                                   beside=self._beside)
 
     def _beside(self):
         """What the accumulator may hold beside its range, by lead dimension:
@@ -4141,17 +4183,31 @@ class MultilinearInstruction(ComputeInstruction):
         it hold what the products there came to rather than the zeros the
         accumulator is declared with.
 
-        Only where the window computes on every lane (`_full_lane_tail`).
-        Before it, always: a memory read there may stay whole
-        (`Symbol._memory_first`), and a register image may hold rows of its
-        own.  Past it, where an operand that carries the lead index reads no
-        zero there (`_zero_past`)."""
+        Only where the window computes on every lane, the nest where it may
+        (`_full_lane_tail`) and a matrix path always.  Before it, always: a
+        memory read there may stay whole (`Symbol._memory_first`), and a
+        register image may hold rows of its own.  Past it, where an operand
+        that carries the lead index reads no zero there (`_zero_past`).
+        A lane that holds a vector of rows computes the window's first one
+        whole, in the nest as well, so rows before the window are left where
+        it starts inside a vector.
+
+        Whole only once the body is written.  Which of its paths computes the
+        product is decided there, and so are what the first operand's factor
+        is past the rows and what an operand's own producer left in its image:
+        whoever acts on the answer asks behind the product
+        (`MultilinearEpilogue`, `zero_past` of the result's image)."""
         out = {}
         for i in self._lead_dims:
-            if i >= len(self._ns) or not self._full_lane_tail(i, *self._ns[i]):
+            if i >= len(self._ns):
                 continue
-            past = any(i in target and not self._zero_past(op, target.index(i))
-                       for op, target in enumerate(self._target))
+            every_lane = (self._every_lane
+                          or self._full_lane_tail(i, *self._ns[i]))
+            if not every_lane and self._ns[i][0] % self._lead_width == 0:
+                continue
+            past = every_lane and any(
+                i in target and not self._zero_past(op, target.index(i))
+                for op, target in enumerate(self._target))
             out[i] = (True, past)
         return out
 
@@ -4164,9 +4220,17 @@ class MultilinearInstruction(ComputeInstruction):
         there, and whose producer said that it holds a zero past them
         (`zero_past`: a staging, or a multiplication that leaves those lanes
         alone or wrote zeros there); not where it holds rows past the
-        window."""
+        window.
+
+        And not the first operand where its factor there is a number whatever
+        it holds, as the body found (`_factor_past`): a matrix path reads on
+        past the last row, and the two forms that take the operand from the
+        description multiply by a weight the rows share, or by none
+        (`_EllPlan.past`, `_diagonal_past`)."""
         region = self._ops[op]
         sym = region.symbol
+        if op == 0 and self._factor_past:
+            return False
         if sym.stype not in (SymbolType.Register, SymbolType.Scratch):
             return op != 0 or not self._numbers_past(axis)
         if not getattr(sym, 'zero_past', False):

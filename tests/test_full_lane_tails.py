@@ -346,12 +346,17 @@ def _operand(stype, image, window, zero_past=True):
                            bbox=BoundingBox([window[0], 0], [window[1], 9]))
 
 
-def _multiplication(*operands, every_lane=True, numbers=False):
-    """What `_beside` asks of a multiplication over 56 rows; `numbers`: the
-    first operand's memory holds some past them."""
+def _multiplication(*operands, every_lane=True, numbers=False, path=False,
+                    factor=False, first=0, width=1):
+    """What `_beside` asks of a multiplication over rows `first` to 55, at
+    `width` rows a lane; `numbers`: the first operand's memory holds some past
+    them.  What its body says once it is written: `path`, that a matrix path
+    computed it, and `factor`, that the first operand's factor may be a number
+    past the rows."""
     this = SimpleNamespace(
-        _lead_dims=[0], _ns=[(0, 56), (0, 9)], _ops=list(operands),
-        _target=[[0, -1], [0, 1]][:len(operands)],
+        _lead_dims=[0], _ns=[(first, 56), (0, 9)], _ops=list(operands),
+        _target=[[0, -1], [0, 1]][:len(operands)], _lead_width=width,
+        _every_lane=path, _factor_past=factor,
         _full_lane_tail=lambda i, lo, hi: every_lane,
         _numbers_past=lambda axis: numbers)
     this._zero_past = lambda op, axis: MultilinearInstruction._zero_past(
@@ -395,6 +400,62 @@ def test_the_lanes_beside_a_window_computed_on_every_lane_are_told():
     assert beside(False, (0, 64)) == {}
     assert beside(True, (0, 56)) == {0: (True, False)}
     assert beside(True, (0, 64)) == {0: (True, True)}
+
+
+def test_the_lanes_beside_what_a_matrix_path_computed_are_told():
+    """It computes on every lane whatever the nest would do with its tail,
+    and an operand in memory is read there as well."""
+    def beside(**said):
+        return MultilinearInstruction._beside(_multiplication(
+            _operand(SymbolType.SharedMem, (0, 56), (0, 56)),
+            every_lane=False, **said))
+    assert beside() == {}
+    assert beside(path=True) == {0: (True, False)}
+    assert beside(path=True, factor=True) == {0: (True, True)}
+
+
+def test_the_rows_a_lane_computes_ahead_of_the_window_are_told():
+    """With several rows a lane the first of the window's may stand inside a
+    lane's vector, which the nest computes whole; its last rows it takes one
+    by one."""
+    def beside(first, width):
+        return MultilinearInstruction._beside(_multiplication(
+            _operand(SymbolType.Register, (0, 64), (0, 56)),
+            every_lane=False, first=first, width=width))
+    assert beside(8, 1) == beside(8, 2) == beside(8, 4) == {}
+    assert beside(6, 4) == beside(7, 2) == {0: (True, False)}
+
+
+def test_a_factor_the_lanes_past_the_rows_have_is_the_first_operand_s():
+    """Whatever holds the operand, whose own rows end with the window here;
+    the second one is asked for its own."""
+    for stype in (SymbolType.SharedMem, SymbolType.Register):
+        region = _operand(stype, (0, 56), (0, 56))
+        assert _multiplication(region, region)._zero_past(0, 0)
+        this = _multiplication(region, region, factor=True)
+        assert not this._zero_past(0, 0)
+        assert this._zero_past(1, 0)
+
+
+@pytest.mark.parametrize('diagonal,stype,image,rows,number', [
+    ([1.0, 1.0], SymbolType.SharedMem, (0, 64), 64, False),
+    ([1.0, 1.0], SymbolType.Register, (0, 56), 56, False),
+    ([2.5, 2.5], SymbolType.Register, (0, 64), 64, True),
+    ([2.5, 2.5], SymbolType.Register, (0, 64), 56, True),
+    ([1.0, 2.5], SymbolType.Register, (0, 64), 64, False),
+], ids=['memory', 'an image ending with the rows', 'the sum has more steps',
+        'an image of more rows than the sum has steps',
+        'weights that differ'])
+def test_a_diagonal_s_weight_is_a_number_past_the_rows_where_all_share_it(
+        diagonal, stype, image, rows, number):
+    """`_diagonal_past`: `C[i, j] = w_i B[i, j]` over 56 rows, in a sum of
+    `rows` steps.  In registers `B` holds the rows `image`, from memory it is
+    read in the lanes of the 56 alone."""
+    this = _multiplication(_operand(SymbolType.Data, (0, 56), (0, 56)),
+                           _operand(stype, image, (0, rows)))
+    this._ks = [(0, rows)]
+    this._opdim_to_nks = [['n0', 'k0'], ['k0', 'n1']]
+    assert MultilinearInstruction._diagonal_past(this, diagonal) is number
 
 
 def _operator(numbers, box=(64, 5), addressing=Addressing.NONE):

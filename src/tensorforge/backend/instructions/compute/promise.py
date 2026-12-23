@@ -10,7 +10,9 @@ computes that slot on every lane (`LeadLoop.full_lane`) writes those lanes
 with what it accumulates there; where every operand that carries the lead
 index reads a zero there -- memory, its accesses held to the window
 (`LeadIndex.valid`), or a register image whose own rows end there -- every
-product has a zero factor, and what it accumulates is a zero.
+product has a zero factor, and what it accumulates is a zero.  Whether it did
+is known once it is written: a matrix path holds no read to the rows
+(`MultilinearInstruction._zero_past`).
 
 Nothing in the body shows it -- the arithmetic runs through cross-lane
 primitives no pass looks into -- so the multiplication says so
@@ -81,7 +83,11 @@ class PromisedZeros(ComputeInstruction):
                 return
             lane = writer.lane_index(at._block, at._stride, hint='lead')
             past = writer.op('ge', BOOL, lane, valid, hint='o')
-            image.promise_zero(writer, self._context, index, past)
+            # The two values are written either way: without them every later
+            # one of the kernel gets another number, and the same code another
+            # name.
+            if image.zero_past:
+                image.promise_zero(writer, self._context, index, past)
 
         write_loops(self._context, writer, loops, inner)
 

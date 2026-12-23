@@ -29,28 +29,32 @@ from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.generators.descriptions import MultilinearDescr
 from tensorforge.generators.generator import Generator
 
-F32 = Datatype.F32
+F32, F64 = Datatype.F32, Datatype.F64
 GEMM = dict(target=[[0, -1], [-1, 1]], permute=[[0, 1], [0, 1]])
 TARGETS = [('cuda', 'sm_86'), ('hip', 'gfx942'), ('hip', 'gfx1250'),
            ('hip', 'gfx1251')]
 
 
-def _t(shape, alias, is_tmp=False):
-    return Tensor(list(shape), Addressing.STRIDED,
+def _t(shape, alias, is_tmp=False, addressing=Addressing.STRIDED,
+       datatype=F32):
+    return Tensor(list(shape), addressing,
                   BoundingBox([0] * len(shape), list(shape)), alias=alias,
-                  is_tmp=is_tmp, datatype=F32)
+                  is_tmp=is_tmp, datatype=datatype)
 
 
-def _chain():
+def _chain(operator=Addressing.STRIDED, datatype=F32):
     """`T = A B` with ten rows, read as the operand of `D = T C`: `T` is
     left in registers."""
-    t = _t([10, 6], 'T', is_tmp=True)
+    t = _t([10, 6], 'T', is_tmp=True, datatype=datatype)
+    a = _t([10, 5], 'A', addressing=operator, datatype=datatype)
     return [
         MultilinearDescr(dest=SubTensor(t),
-                         ops=[SubTensor(_t([10, 5], 'A')),
-                              SubTensor(_t([5, 6], 'B'))], **GEMM),
-        MultilinearDescr(dest=SubTensor(_t([10, 4], 'D')),
-                         ops=[SubTensor(t), SubTensor(_t([6, 4], 'C'))],
+                         ops=[SubTensor(a),
+                              SubTensor(_t([5, 6], 'B', datatype=datatype))],
+                         **GEMM),
+        MultilinearDescr(dest=SubTensor(_t([10, 4], 'D', datatype=datatype)),
+                         ops=[SubTensor(t),
+                              SubTensor(_t([6, 4], 'C', datatype=datatype))],
                          **GEMM),
     ]
 
@@ -77,7 +81,7 @@ def _slices():
     ]
 
 
-def _bodies(monkeypatch, backend, arch, descrs=None):
+def _bodies(monkeypatch, backend, arch, descrs=None, datatype=F32):
     """The bodies the pipeline was handed and what it made of them."""
     seen = []
     real = pir.optimize
@@ -91,7 +95,7 @@ def _bodies(monkeypatch, backend, arch, descrs=None):
     # second time with them (`Generator._place_section`), and every body
     # would be seen twice.
     gen = Generator(descrs or _chain(),
-                    Context(arch=arch, backend=backend, fp_type=F32,
+                    Context(arch=arch, backend=backend, fp_type=datatype,
                             options=Options(preload_shards=False)))
     with contextlib.redirect_stdout(io.StringIO()):
         gen.generate()
@@ -135,6 +139,29 @@ def test_an_operand_read_through_a_window_reads_zero_past_it(
     `A` from memory."""
     seen, _ = _bodies(monkeypatch, backend, arch, _slices())
     assert sorted(len(v) for v in _said(seen).values()) == [3, 4, 6]
+
+
+@pytest.mark.parametrize('arch,datatype,said', [
+    ('gfx942', F64, []), ('gfx942', F32, [6]), ('gfx1250', F32, []),
+    ('gfx1251', F64, [])])
+def test_what_a_matrix_path_computes_past_its_rows_is_not_promised(
+        monkeypatch, arch, datatype, said):
+    """AMD's exchange chain reads the batch's `A` by row and step on every
+    lane, and what lies past its ten rows is its next column: `T` holds a sum
+    of those there, and nothing is said of it.  In single precision on gfx942
+    the host stores `A` in the chain's own order, which has zeros in those
+    cells."""
+    descrs = _chain(Addressing.NONE, datatype)
+    seen, _ = _bodies(monkeypatch, 'hip', arch, descrs, datatype)
+    assert sorted(len(v) for v in _said(seen).values()) == said
+
+
+@pytest.mark.parametrize('datatype', [F32, F64])
+def test_the_nest_s_reads_of_the_batch_s_operator_are_held_to_its_rows(
+        monkeypatch, datatype):
+    descrs = _chain(Addressing.NONE, datatype)
+    seen, _ = _bodies(monkeypatch, 'cuda', 'sm_86', descrs, datatype)
+    assert sorted(len(v) for v in _said(seen).values()) == [6]
 
 
 @pytest.mark.parametrize('backend,arch', TARGETS)

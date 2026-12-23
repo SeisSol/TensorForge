@@ -13345,6 +13345,86 @@ GROUPS['preparedorders'] = ('tests/test_prepared_orders.py -n 4', [
          '            pass\n', 1)),
 ])
 
+# What a product computes on the lanes past its rows is no zero where a matrix
+# path, a weight its rows share or a lane of several rows computes it, and
+# neither the destination nor a later reader may take it for one.
+GROUPS['pastrows'] = (
+    'tests/test_lanes_past_rows.py tests/test_full_lane_tails.py '
+    'tests/test_promised_zeros.py -n 4', [
+        ('a matrix path taken to compute the lanes of its rows alone',
+         sub(MULTILINEAR, '                self._every_lane = True\n',
+             '                self._every_lane = False\n', 1)),
+        ('a matrix path taken to hold its reads to the rows',
+         sub(MULTILINEAR,
+             '                self._factor_past = (not ops.a_resident and '
+             'ops.A_slot is None\n'
+             '                                     and ops.A_block2d is None)\n',
+             '                self._factor_past = False\n', 1)),
+        ('an order of the path\'s own taken for one without cells past the '
+         'rows',
+         sub(MULTILINEAR,
+             '                self._factor_past = (not ops.a_resident and '
+             'ops.A_slot is None\n'
+             '                                     and ops.A_block2d is None)\n',
+             '                self._factor_past = True\n', 1)),
+        ('a weight the rows of a gathered step share taken for a zero past '
+         'them',
+         sub(MULTILINEAR,
+             '                        past |= live[-1] + 1 < (s + 1) * block\n',
+             '', 1)),
+        ('a weight the rows of a diagonal share taken for a zero past them',
+         sub(MULTILINEAR,
+             '        self._factor_past = (self._diagonal_past(diagonal)\n',
+             '        self._factor_past = (False\n', 1)),
+        ('the rows of the sum a diagonal leaves out taken for zeros',
+         sub(MULTILINEAR,
+             '        return (self._ns[0][1] < self._ks[0][1]\n'
+             '                or not self._zero_past(',
+             '        return (not self._zero_past(', 1)),
+        ('the rows a register image has past the sum taken for zeros',
+         sub(MULTILINEAR,
+             '        return (self._ns[0][1] < self._ks[0][1]\n'
+             "                or not self._zero_past(1, "
+             "self._opdim_to_nks[1].index('k0')))\n",
+             '        return self._ns[0][1] < self._ks[0][1]\n', 1)),
+        ('the factor past the rows never asked for',
+         sub(MULTILINEAR,
+             '        if op == 0 and self._factor_past:\n'
+             '            return False\n', '', 1)),
+        ('the rows a lane computes ahead of the window left out',
+         sub(MULTILINEAR,
+             '            if not every_lane and self._ns[i][0] % '
+             'self._lead_width == 0:\n',
+             '            if not every_lane:\n', 1)),
+        ('the readers of the image told before the product is written',
+         sub(MULTILINEAR,
+             '            self._dest.zero_past = not any(\n'
+             '                past for _, past in self._beside().values())\n',
+             '            pass\n', 1)),
+        ('the epilogue told before the product is written',
+         sub(MULTILINEAR,
+             '                                   beside=self._beside)\n',
+             '                                   beside=(lambda told=self.'
+             '_beside(): told))\n', 1)),
+        ('zeros promised whatever the product left',
+         sub(PROMISE, '            if image.zero_past:\n',
+             '            if True:\n', 1)),
+        ('a lane of several rows never held to the range',
+         sub(EPILOGUE,
+             '                if (not (before or past) or not isinstance(var, '
+             'LeadIndex)\n',
+             '                if (not (before or past) or not isinstance(var, '
+             'LeadIndex)\n'
+             '                        or var.width != 1\n', 1)),
+        ('a vector across the end of the range held to it whole',
+         sub(EPILOGUE,
+             '                if all(at % width == 0 for _, at in bounds):\n',
+             '                if True:\n', 1)),
+        ('the rows of a block of vectors counted as its lanes',
+         sub(EPILOGUE, '                end = start + var._block * width\n',
+             '                end = start + var._block\n', 1)),
+    ])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.

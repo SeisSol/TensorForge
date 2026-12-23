@@ -4938,7 +4938,10 @@ declare('lead_vectorize',
             'the only instrument that can say whether that was a good idea is a '
             'register and occupancy measurement on real hardware.  The host oracle '
             'checks that the numbers still come out right; it cannot check that '
-            'they come out faster.')
+            'they come out faster.  An operand whose first stored row lies '
+            'inside a lane\'s vector is read from the start of that vector, so '
+            'up to a width less one elements ahead of the operand, which may be '
+            'ahead of its buffer.')
 
 declare('lead_blocking',
         default=1,
