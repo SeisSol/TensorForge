@@ -313,18 +313,22 @@ void ldsRingWait(std::uint64_t *, std::uint32_t);
 
 // The buffer resources (`pir.buffers`): AMDGPU's resource type is opaque
 // here, made over a pointer of either space, and an access through one
-// moves `N` elements of `T`, its guard last.
+// moves `N` elements of `T`, its guard last.  The parameters are the
+// header's word for word (`tests/test_buffer_transfers.py`).
 struct BufferResource {};
 template <typename Pointer>
 BufferResource bufferResource(Pointer base, std::int32_t bytes);
 template <typename T, std::size_t N>
 using BufferValue = typename std::conditional<N == 1, T, VectorT<T, N>>::type;
-template <typename T, std::size_t N = 1>
+template <typename T, std::size_t N = 1, bool Nontemporal = false>
 BufferValue<T, N> bufferLoad(BufferResource resource, std::int32_t index,
                              bool keep = true);
-template <typename T, std::size_t N = 1>
+template <typename T, std::size_t N = 1, bool Nontemporal = false>
 void bufferStore(BufferResource resource, std::int32_t index,
                  BufferValue<T, N> value, bool keep = true);
+template <typename T, std::size_t N = 1>
+void bufferAdd(BufferResource resource, std::int32_t index, T value,
+               bool keep = true);
 // Their LDS form: the LDS-DMA through a resource.
 template <typename T, typename LdsPointer>
 void bufferLoadLds(BufferResource resource, LdsPointer lds, std::int32_t index);

@@ -1581,17 +1581,20 @@ stackColumns(T &w0, T &w1, T &w2, T &w3, T &w4, T &w5, T &w6, T &w7, T v0, T v1,
 // A buffer instruction addresses global memory through a resource -- a base,
 // a size in bytes and a word of flags, in four scalar registers -- and a
 // 32-bit offset a lane.  An access at or past the size reads zero and writes
-// nothing, which is what a guard becomes here: the offset of a lane the
-// predicate holds off is moved 2^31 further, past every size a resource is
-// given.  Added rather than selected, so that the constant part of an offset
-// still folds into the instruction (`offset:`) and the accesses under one
-// guard share one `v_cndmask`.
+// or adds nothing, which is what a guard becomes here: the offset of a lane
+// the predicate holds off is moved 2^31 further, past every size a resource
+// is given.  Added rather than selected, so that the constant part of an
+// offset still folds into the instruction (`offset:`) and the accesses under
+// one guard share one `v_cndmask`.
 //
 // Raw resources (stride 0): the size counts bytes, and nothing is swizzled.
-// The flags are composable_kernel's (`CK_BUFFER_RESOURCE_3RD_DWORD`): a
-// 32-bit data format, and from gfx10 on the raw range check (`OOB_SELECT`
-// 3).  Run on gfx1150 and compiled for gfx90a, gfx942, gfx950 and gfx1250;
-// the gfx12 word is CK's and has not run on a device.
+// The flags up to gfx12 are composable_kernel's
+// (`CK_BUFFER_RESOURCE_3RD_DWORD`): a 32-bit data format, and from gfx10 on
+// the raw range check (`OOB_SELECT` 3).  gfx1250's and gfx1251's resource has
+// a layout of its own, whose flags are four bits (`bufferResource`).  Run on
+// gfx1150; on AMD's emulator (rocjitsu 0.3) the loads and stores of 4, 8 and
+// 16 bytes, inside, across and past the end and held off by a guard, are
+// right for gfx90a, gfx942, gfx950, gfx1100, gfx1151, gfx1201 and gfx1250.
 //
 // Behind the platform: the resource type is AMDGPU's, and the host pass of
 // an AMD compile knows it as well.
@@ -1617,8 +1620,12 @@ __device__ __forceinline__ BufferResource bufferResource(Pointer base,
   constexpr std::int32_t Flags = 0x31014000;
 #elif defined(__GFX11__)
   constexpr std::int32_t Flags = 0x31004000;
+#elif defined(__gfx1250__) || defined(__gfx1251__)
+  // The top four bits of the resource (AMD "CDNA 5" ISA guide, 9.6), which
+  // LLVM takes from the lowest four here: linear, a range check of all the
+  // bytes an access moves, a buffer.
+  constexpr std::int32_t Flags = 0;
 #elif defined(__GFX12__)
-  // composable_kernel's word for gfx12, unverified on a device.
   constexpr std::int32_t Flags = 0x31004000;
 #else
   // The host pass parses this and runs none of it; a device compile for an
@@ -1646,48 +1653,124 @@ __device__ __forceinline__ std::uint32_t bufferOffset(std::int32_t index,
          (keep ? 0u : BufferOutOfRange);
 }
 
+/// The cache policies of a nontemporal buffer access, the last operand of its
+/// builtin (LLVM's `IntrinsicsAMDGPU.td`, "cachepolicy"): the bits clang 24
+/// gives `__builtin_nontemporal_load` and `_store` in global memory on the same
+/// target, so that an access asks the caches for the same whichever way it
+/// goes.
+#if defined(__gfx940__) || defined(__gfx941__) || defined(__gfx942__) ||       \
+    defined(__gfx950__)
+constexpr std::int32_t NontemporalLoad = 2;  // nt
+constexpr std::int32_t NontemporalStore = 2; // nt
+#elif defined(__GFX9__)
+constexpr std::int32_t NontemporalLoad = 3;  // glc slc
+constexpr std::int32_t NontemporalStore = 3; // glc slc
+#elif defined(__GFX10__)
+constexpr std::int32_t NontemporalLoad = 2;  // slc
+constexpr std::int32_t NontemporalStore = 3; // glc slc
+#elif defined(__GFX11__)
+constexpr std::int32_t NontemporalLoad = 6;  // slc dlc
+constexpr std::int32_t NontemporalStore = 7; // glc slc dlc
+#else
+constexpr std::int32_t NontemporalLoad = 1;  // th:TH_LOAD_NT
+constexpr std::int32_t NontemporalStore = 1; // th:TH_STORE_NT
+#endif
+
+/// The policy of an access: one of these, or none.
+template <bool Nontemporal, bool Store>
+constexpr std::int32_t BufferPolicy =
+    !Nontemporal ? 0 : (Store ? NontemporalStore : NontemporalLoad);
+
 /// `N` elements of `T` from element `index` of `resource`, or zero where
 /// `keep` is false.  The words come back as integers, and are reinterpreted:
 /// assigned, they would be converted.
-template <typename T, std::size_t N = 1>
+template <typename T, std::size_t N = 1, bool Nontemporal = false>
 __device__ __forceinline__ BufferValue<T, N>
 bufferLoad(BufferResource resource, std::int32_t index, bool keep = true) {
   using V = BufferValue<T, N>;
+  constexpr std::int32_t Policy = BufferPolicy<Nontemporal, false>;
   const std::uint32_t offset = bufferOffset<T>(index, keep);
   if constexpr (sizeof(V) == 4) {
     return __builtin_bit_cast(
-        V, __builtin_amdgcn_raw_buffer_load_b32(resource, offset, 0, 0));
+        V, __builtin_amdgcn_raw_buffer_load_b32(resource, offset, 0, Policy));
   } else if constexpr (sizeof(V) == 8) {
     return __builtin_bit_cast(
-        V, __builtin_amdgcn_raw_buffer_load_b64(resource, offset, 0, 0));
+        V, __builtin_amdgcn_raw_buffer_load_b64(resource, offset, 0, Policy));
   } else {
     static_assert(sizeof(V) == 16, "a buffer access moves 4, 8 or 16 bytes");
     return __builtin_bit_cast(
-        V, __builtin_amdgcn_raw_buffer_load_b128(resource, offset, 0, 0));
+        V, __builtin_amdgcn_raw_buffer_load_b128(resource, offset, 0, Policy));
   }
 }
 
 /// `value` into `N` elements of `T` from element `index` of `resource`, or
 /// nowhere where `keep` is false.  A number of another type converts to `T`
 /// first, as an assignment converts it.
-template <typename T, std::size_t N = 1>
+template <typename T, std::size_t N = 1, bool Nontemporal = false>
 __device__ __forceinline__ void
 bufferStore(BufferResource resource, std::int32_t index,
             BufferValue<T, N> value, bool keep = true) {
   using V = BufferValue<T, N>;
+  constexpr std::int32_t Policy = BufferPolicy<Nontemporal, true>;
   const std::uint32_t offset = bufferOffset<T>(index, keep);
   if constexpr (sizeof(V) == 4) {
     __builtin_amdgcn_raw_buffer_store_b32(
-        __builtin_bit_cast(std::uint32_t, value), resource, offset, 0, 0);
+        __builtin_bit_cast(std::uint32_t, value), resource, offset, 0, Policy);
   } else if constexpr (sizeof(V) == 8) {
     using Words = std::uint32_t __attribute__((ext_vector_type(2)));
     __builtin_amdgcn_raw_buffer_store_b64(__builtin_bit_cast(Words, value),
-                                          resource, offset, 0, 0);
+                                          resource, offset, 0, Policy);
   } else {
     static_assert(sizeof(V) == 16, "a buffer access moves 4, 8 or 16 bytes");
     using Words = std::uint32_t __attribute__((ext_vector_type(4)));
     __builtin_amdgcn_raw_buffer_store_b128(__builtin_bit_cast(Words, value),
-                                           resource, offset, 0, 0);
+                                           resource, offset, 0, Policy);
+  }
+}
+
+/// LLVM's intrinsics of the buffer engine's atomic adds, by their names: the
+/// builtins for them (`__builtin_amdgcn_raw_ptr_buffer_atomic_fadd_f32` and
+/// `_f64`) are clang 24's, and clang 19 and 21 know the intrinsics alone.
+/// The value, the resource, a lane's offset, the wave's, the policy.
+extern "C" {
+__device__ float tensorforgeBufferAddF32(
+    float, BufferResource, std::int32_t, std::int32_t,
+    std::int32_t) __asm("llvm.amdgcn.raw.ptr.buffer.atomic.fadd.f32");
+__device__ double tensorforgeBufferAddF64(
+    double, BufferResource, std::int32_t, std::int32_t,
+    std::int32_t) __asm("llvm.amdgcn.raw.ptr.buffer.atomic.fadd.f64");
+}
+
+/// `value` added to element `index` of `resource` in one atomic step, or to
+/// nothing where `keep` is false: `buffer_atomic_add_f32` or `_f64`, which
+/// hands nothing back since nothing reads the result.  Past the end of the
+/// resource it is dropped whole (AMD "CDNA 5" ISA guide, 9.4.1).  For the
+/// targets that have the instruction (`pir.buffers`, `ADDS`).
+///
+/// From gfx12 on the policy says how far the sum has to be seen: by the
+/// device (`SCOPE_DEV`, 2 in bits 3 and 4), which is what clang writes for a
+/// relaxed atomic add of agent scope to global memory.  At its default, the
+/// work-group's, the add may take place in the work-group's own cache (same
+/// guide, 4.1.1), and of two work-groups that add to one element one would
+/// lose its part.  Before gfx12 an atomic takes place in the L2 without a
+/// word.
+template <typename T, std::size_t N = 1>
+__device__ __forceinline__ void bufferAdd(BufferResource resource,
+                                          std::int32_t index, T value,
+                                          bool keep = true) {
+  static_assert(N == 1, "the buffer engine adds one number a lane");
+#if defined(__GFX9__) || defined(__GFX10__) || defined(__GFX11__)
+  constexpr std::int32_t Policy = 0;
+#else
+  constexpr std::int32_t Policy = 2 << 3;
+#endif
+  const std::uint32_t offset = bufferOffset<T>(index, keep);
+  if constexpr (std::is_same_v<T, float>) {
+    (void)tensorforgeBufferAddF32(value, resource, offset, 0, Policy);
+  } else {
+    static_assert(std::is_same_v<T, double>,
+                  "the buffer engine adds a float or a double here");
+    (void)tensorforgeBufferAddF64(value, resource, offset, 0, Policy);
   }
 }
 

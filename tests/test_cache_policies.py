@@ -155,7 +155,8 @@ def test_a_policy_its_engine_does_not_take_is_refused():
 
 def test_a_box_under_a_policy_of_no_box_is_refused():
     case = tma.Case((64, 64), (8, 32), ((3, 4),), cache='cg')
-    with pytest.raises(IRError, match='which scalar, vector, cp_async take'):
+    with pytest.raises(IRError, match='which scalar, vector, cp_async, buffer '
+                                      'take'):
         tma._body(case)
 
 

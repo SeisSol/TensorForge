@@ -598,8 +598,8 @@ TRANSFER_ENGINES: Dict[str, TransferEngine] = {e.name: e for e in (
                    "AMD's buffer instructions, 4, 8 or 16 bytes a lane "
                    'through a resource the wave holds (`resource`, '
                    '`pir.buffers`): an offset past its size reads zero and '
-                   'writes nothing, which is what a predicate becomes; its '
-                   "waits stay the compiler's, as a load's do"),
+                   'writes and adds nothing, which is what a predicate '
+                   "becomes; its waits stay the compiler's, as a load's do"),
     TransferEngine('tma', (Op.COPY_ASYNC,), Completion.BARRIER,
                    "the tensor memory accelerator's copy of a box of a tensor "
                    '(`cp.async.bulk.tensor`) through a tensor map the '
@@ -1772,16 +1772,17 @@ CACHE_POLICIES: Dict[str, CachePolicy] = {p.name: p for p in (
             'bytes (PTX ISA, "cp.async": `.ca`), as a load without a hint '
             'is cached'),
     CachePolicy(
-        'cg', 'bypass', 'normal', ('scalar', 'vector', 'cp_async'),
+        'cg', 'bypass', 'normal', ('scalar', 'vector', 'cp_async', 'buffer'),
         doc='the L1 bypass, cached at L2 alone: `ld.global.cg` and '
             '`st.global.cg` (`__ldcg`, `__stcg`; PTX ISA, "Cache '
             'Operators"), `cp.async.cg` of sixteen bytes; on AMD the '
-            'nontemporal builtins'),
+            'nontemporal builtins and what they ask for as a buffer '
+            "instruction's operand (`tensorforge::BufferPolicy`)"),
     CachePolicy(
-        'cs', 'evict_first', 'evict_first', ('scalar', 'vector'),
+        'cs', 'evict_first', 'evict_first', ('scalar', 'vector', 'buffer'),
         doc='streamed, evicted first at every level: `ld.global.cs` and '
             '`st.global.cs` (`__ldcs`, `__stcs`; PTX ISA, "Cache '
-            'Operators"); on AMD the nontemporal builtins'),
+            'Operators"); on AMD what `cg` is'),
     CachePolicy(
         'evict_first', 'allocate', 'evict_first',
         ('scalar', 'vector', 'tma'), sm=80, l2_evict='First',

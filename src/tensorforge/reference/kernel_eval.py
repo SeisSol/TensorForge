@@ -172,16 +172,17 @@ class _TensorTile(NamedTuple):
 
 
 #: The buffer engine's helpers (`hip.h`, `pir.buffers`): a resource over
-#: `bytes` bytes from `base`; a write through one, `N` elements of `T` at an
-#: element index with an optional guard last (a read is an expression,
-#: `BUFLOAD`); and the LDS-DMA through one, its LDS form.
+#: `bytes` bytes from `base`; a write or an atomic add through one, `N`
+#: elements of `T` at an element index with an optional guard last (a read is
+#: an expression, `BUFLOAD`); and the LDS-DMA through one, its LDS form.
 _BUFFER_RESOURCE = re.compile(
     r'^(?:const\s+)?tensorforge::BufferResource\s+(?P<name>\w+)\s*=\s*'
     r'tensorforge::bufferResource\s*\(\s*(?P<base>.+?)\s*,'
     r'\s*(?P<bytes>[^,()]+)\)$')
 _BUFFER_STORE = re.compile(
-    r'^tensorforge::bufferStore\s*<\s*(?P<type>[\w:]+)\s*'
-    r'(?:,\s*(?P<n>\d+)\s*)?>\s*\((?P<args>.*)\)$')
+    r'^tensorforge::buffer(?P<op>Store|Add)\s*<\s*(?P<type>[\w:]+)\s*'
+    r'(?:,\s*(?P<n>\d+)\s*(?:,\s*(?:true|false)\s*)?)?>'
+    r'\s*\((?P<args>.*)\)$')
 _BUFFER_LDS = re.compile(
     r'^tensorforge::bufferLoadLds\s*<\s*(?P<type>[\w:]+)\s*>\s*\(\s*'
     r'(?P<rsrc>\w+)\s*,\s*&\s*(?P<dst>\w+)\s*\[(?P<di>[^\]]*)\]\s*,'
@@ -195,14 +196,16 @@ _BUFFER_ELEMENT = {'float': 4, 'double': 8, 'int': 4, 'unsigned': 4,
 
 
 class _Resource(NamedTuple):
-    """A buffer resource: `nbytes` bytes from `base`.  An access is inside
-    it where all its bytes are; one past it reads zero and writes nothing --
-    what a guard makes of an access, its offset moved 2^31 past it."""
+    """A buffer resource: `nbytes` bytes from `base`.  An element past them
+    reads zero and is neither written nor added to -- what a guard makes of
+    an access, its offset moved 2^31 past them.  Every element of a wide
+    access for itself: the engine checks each 32-bit word (AMD's ISA guides,
+    "Range Checking": CDNA 2 to 4 9.1.5.1, CDNA 5 9.4.1)."""
     base: Any
     nbytes: int
 
-    def inside(self, index: int, count: int, size: int, keep=True) -> bool:
-        return bool(keep) and index >= 0 and (index + count) * size <= self.nbytes
+    def inside(self, index: int, size: int, keep=True) -> bool:
+        return bool(keep) and index >= 0 and (index + 1) * size <= self.nbytes
 
 #: A bulk copy's cursor, armed by the thread the condition names
 #: (`tensorforge::bulk_arm`); the copy through it, which that thread issues for
@@ -1957,14 +1960,13 @@ def _pick(count, mult, *values):
 def _buffer_load(count, size, resource, index, keep=True):
     """`tensorforge::bufferLoad<T, count>(resource, index, keep)`: `count`
     elements of `size` bytes from element `index` of the resource, zero
-    where `keep` is false or any of them lies past it (`_Resource`)."""
+    where `keep` is false and of those that lie past it (`_Resource`)."""
     if not isinstance(resource, _Resource) or not size:
         raise Abort(f'a buffer read through {resource!r} of {size} B')
     at = int(index)
-    if resource.inside(at, int(count), int(size), keep):
-        values = [resource.base[at + k] for k in range(int(count))]
-    else:
-        values = [0.0] * int(count)
+    values = [resource.base[at + k]
+              if resource.inside(at + k, int(size), keep) else 0.0
+              for k in range(int(count))]
     return values[0] if int(count) == 1 else Vec(values)
 
 
@@ -2017,9 +2019,10 @@ def _py(expr: str) -> str:
     # `opaque(x)`, `x` an `asm volatile` hands back unchanged (`hip.h`).
     e = re.sub(r'\btensorforge::opaque\s*\(', '(', e)
     # `bufferLoad<T, N>(r, i, keep)`: `N` elements of `T` through the
-    # resource `r` (`Interp._buffer_load`), the element's size said here.
-    e = re.sub(r'\btensorforge::bufferLoad\s*<\s*([\w:]+)\s*(?:,\s*(\d+)\s*)?'
-               r'>\s*\(',
+    # resource `r` (`_buffer_load`), the element's size said here.  A third
+    # template argument is a request of the caches, never a value.
+    e = re.sub(r'\btensorforge::bufferLoad\s*<\s*([\w:]+)\s*'
+               r'(?:,\s*(\d+)\s*(?:,\s*(?:true|false)\s*)?)?>\s*\(',
                lambda m: (f'BUFLOAD({m.group(2) or 1}, '
                           f'{_BUFFER_ELEMENT.get(m.group(1), 0)}, '), e)
     e = re.sub(r'\b__ldcg\s*\(\s*&', 'DEREF(', e)
@@ -3745,8 +3748,10 @@ class Interp:
 
     def _buffer_store(self, bs, stmt: str) -> None:
         """`tensorforge::bufferStore<T, N>(resource, index, value, keep)`:
-        written where `keep` holds and all of it lies inside the resource,
-        nowhere else (`_Resource`)."""
+        written where `keep` holds and inside the resource, nowhere else
+        (`_Resource`).  `bufferAdd<T>`, the engine's atomic add: added to
+        what memory holds instead, by every lane that reaches it, as
+        `_ATOMIC_ADD` is."""
         args = _top_level(bs.group('args'), ',')
         size = _BUFFER_ELEMENT.get(bs.group('type'))
         if len(args) not in (3, 4) or size is None:
@@ -3757,11 +3762,17 @@ class Interp:
         at, value = int(self.ev(args[1])), self.ev(args[2])
         keep = self.ev(args[3]) if len(args) == 4 else True
         count = int(bs.group('n') or 1)
-        if not resource.inside(at, count, size, keep):
-            return
-        values = value if isinstance(value, Vec) else Vec([value])
-        for k in range(count):
-            resource.base[at + k] = values[k]
+        add = bs.group('op') == 'Add'
+        if add and count != 1:
+            raise Abort(f'an atomic add of {count} numbers at once: {stmt!r}')
+        values = list(value) if isinstance(value, Vec) else [value]
+        if len(values) != count:
+            raise Abort(f'{len(values)} numbers through a buffer write of '
+                        f'{count}: {stmt!r}')
+        for k, new in enumerate(values, at):
+            if resource.inside(k, size, keep):
+                resource.base[k] = ((resource.base[k] or 0.0) + new if add
+                                    else new)
 
     def _buffer_lds(self, bl, stmt: str) -> None:
         """The LDS-DMA through a resource, its LDS form: the LDS-DMA's one
@@ -4370,7 +4381,7 @@ class Interp:
             self._buffer_lds(bl, stmt)
             return
         if re.match(r'^(?:const\s+)?tensorforge::(?:BufferResource|buffer'
-                    r'(?:Store|LoadLds))\b', stmt):
+                    r'(?:Store|Add|LoadLds))\b', stmt):
             raise Abort(f'buffer access not modeled: {stmt!r}')
         # A global window bound through a memory-space pointer,
         # `tensorforge::SpacePtrRestrict<double, tensorforge::GlobalMemspace>

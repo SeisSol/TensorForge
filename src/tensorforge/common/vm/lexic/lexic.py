@@ -563,7 +563,9 @@ class Lexic(ABC):
   # AMD's buffer instructions (`pir.buffers`): a resource's type, the resource
   # over a buffer of `nbytes` bytes, and the accesses through one, `length`
   # elements of `datatype` at an element index.  A predicate is `keep`, which
-  # the access takes into its offset rather than into a select or a branch.
+  # the access takes into its offset rather than into a select or a branch;
+  # `nontemporal` asks the caches for what `glb_load` and `glb_store` ask
+  # them for under it, and an `atomic` store adds to what memory holds.
   # None where the target has no such instructions, which is where
   # `Target.buffer_resources` keeps the pass from asking.
 
@@ -573,11 +575,12 @@ class Lexic(ABC):
   def buffer_resource(self, base, nbytes):
     return None
 
-  def buffer_load(self, resource, index, *, datatype, length=1, keep=None):
+  def buffer_load(self, resource, index, *, datatype, length=1, keep=None,
+                  nontemporal=False):
     return None
 
   def buffer_store(self, resource, index, value, *, datatype, length=1,
-                   keep=None):
+                   keep=None, nontemporal=False, atomic=False):
     return None
 
   def buffer_load_lds(self, resource, index, lds, *, datatype):
