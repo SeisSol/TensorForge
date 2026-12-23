@@ -2403,10 +2403,12 @@ GROUPS = {
 
     # The holes of a merged run that share members: one buffer to the passes,
     # no `restrict`, and the transfer for the next trip behind this trip's
-    # write of what it reads.
+    # write of what it reads; and what the run claims of a member is what a
+    # read of it outside the run names.
     'tablealias': ('tests/test_rolling.py::test_holes_that_share_members_are_one_buffer_to_the_passes '
                    'tests/test_rolling.py::test_holes_that_only_read_shared_members_stay_apart '
                    'tests/test_rolling.py::test_the_next_trips_level_is_fetched_behind_this_trips_write_of_it '
+                   'tests/test_rolling.py::test_a_member_read_behind_the_run_meets_the_runs_writes_of_it '
                    'tests/test_rolling.py::test_a_merged_run_computes_what_the_list_written_out_does', [
         ('the tables of a run never joined',
          sub(PTR, '    self._join_tables()\n', '', 1)),
@@ -2422,6 +2424,9 @@ GROUPS = {
         ('the writes of what it reads not looked for in a counted loop',
          sub(WRAP, '        if self.kind is not None:\n            writers = tuple(',
              '        if False:\n            writers = tuple(', 1)),
+        ('a member claimed against its own binding',
+         sub(PTR, '      if root is not None:\n        # Against what a load',
+             '      if False:\n        # Against what a load', 1)),
     ]),
 }
 
