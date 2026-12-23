@@ -3926,8 +3926,8 @@ GROUPS = {
              '    if not isinstance(self._nonlead, (int, np.integer)):\n'
              '      return None\n    wide', 1)),
         ('the runs of a view bounded by the tensor\'s rows',
-         sub(SYM, '              bndS, bndE = held[0] - offset, held[1] - offset\n',
-             '              bndS, bndE = held\n', 1)),
+         sub(SYM, '            bndS, bndE = lanes.start - offset, lanes.stop - offset\n',
+             '            bndS, bndE = lanes.start, lanes.stop\n', 1)),
         ('the runs of a pattern found by the view\'s rows',
          sub(SYM, '            runIdx[leadidx] = offset + i\n            value',
              '            runIdx[leadidx] = i\n            value', 1)),
@@ -11603,6 +11603,27 @@ GROUPS['termstorage'] = ('tests/test_term_interface.py', [
     ("the caller's options dropped on the way to the build",
      sub(YATETO, '                      options=self._options)\n',
          '                      options=None)\n', 1)),
+])
+
+#: A sparse factor whose first entry is not in row 0, or not in column 0: its
+#: pattern is asked in the tensor's rows, and what a lane reads is counted
+#: from the box.
+GROUPS['sparsebox'] = ('tests/test_sparse_box.py -n 4', [
+    ('the pattern asked in the rows of the box',
+     sub(SYM, '            runIdx[leadidx] = offset + i\n',
+         '            runIdx[leadidx] = i\n', 1)),
+    ('the entry of a run\'s first row looked up in the rows of the box',
+     sub(SYM, '              runIdx[leadidx] = offset + rngS\n',
+         '              runIdx[leadidx] = rngS\n', 1)),
+    ('the pattern asked in the columns of the box',
+     sub(SYM, '          runIdx[pos] = offset + i\n',
+         '          runIdx[pos] = i\n', 1)),
+    ('a column of the box held against the tensor\'s count',
+     sub(SYM, "            cond = writer.op('eq', BOOL, idxvar, i, hint='cond')\n",
+         "            cond = writer.op('eq', BOOL, idxvar, runIdx[pos], hint='cond')\n", 1)),
+    ('the rows of a lane block without the shift of its index',
+     sub(SYM, '      return range(*held)\n',
+         '      return range(held[0] - lead.offset(), held[1] - lead.offset())\n', 1)),
 ])
 
 #: The cases' inputs and references, which only a machine with a GPU would
