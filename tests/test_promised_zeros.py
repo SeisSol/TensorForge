@@ -8,8 +8,9 @@ A result of ten rows on sixteen lanes holds lanes 10..15 of its slot all the
 same.  A multiplication without an epilogue computes them, from the zeros its
 operands read there, and says so: a statement per slot that emits nothing,
 under the lanes past the rows.  The forward pass reads it as a store of the
-zero (`test_forward.py`); here: that it is said, only where it holds, and
-that it is gone by the time the body reaches the emitter.
+zero (`test_forward.py`); here: that it is said, only where it holds, that it
+is gone by the time the body reaches the emitter, and that a kernel in which
+the operands' zeros are the only ground for it computes what NumPy does.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import io
 
 import pytest
 
+from small_lists import Operations
 from tensorforge.backend import pir
 from tensorforge.backend.instructions import abstract_instruction
 from tensorforge.backend.pir.core import Op, walk_stmts
@@ -169,3 +171,52 @@ def test_the_promise_is_gone_before_the_emitter(monkeypatch, backend, arch):
     seen, kernel = _bodies(monkeypatch, backend, arch)
     assert not [s for _, out in seen for s in _promises(out)]
     assert '0 past' not in kernel.split('// operations:')[0]
+
+
+# -- what a kernel makes of the zeros ----------------------------------------- #
+
+def _a_product(ops):
+    ops.product('T', 'Z', 'R', rows=2)
+    ops.product('Y', 'T', 'S')
+
+
+def _a_sum(ops):
+    ops.product('T', 'Z', 'R', rows=2)
+    ops.product('Y', 'T', 'S', add=True)
+
+
+def _a_product_of_a_product(ops):
+    ops.product('T', 'Z', 'R', rows=2)
+    ops.product('U', 'T', 'R')
+    ops.product('Y', 'U', 'S')
+
+
+def _a_maximum(ops):
+    ops.product('T', 'Z', 'R', rows=2)
+    ops.maximum('Y', 'T', 'X')
+
+
+def _under_a_condition(ops):
+    ops.product('T', 'Z', 'R', rows=2, when='c')
+    ops.product('Y', 'T', 'S', when='c')
+
+
+@pytest.mark.parametrize('arch,backend', [
+    ('sm_90', 'cuda'), ('sm_120', 'cuda'), ('gfx942', 'hip'),
+    ('gfx1250', 'hip')])
+@pytest.mark.parametrize('datatype', [Datatype.F64, Datatype.F32],
+                         ids=lambda t: t.name)
+@pytest.mark.parametrize('read', [
+    _a_product, _a_sum, _a_product_of_a_product, _a_maximum,
+    _under_a_condition], ids=lambda f: f.__name__.lstrip('_'))
+def test_the_rows_past_two_of_an_operand_are_zero(read, datatype, arch,
+                                                  backend):
+    """`Z = B X`, then `T` from the first two rows of `Z`, and an operation
+    that reads `T` on every lane.  `T`'s multiplication computes rows 2..7
+    from the zeros it reads there and promises zeros; `Z`'s image holds
+    numbers in those lanes, and the operand read from it has to give the
+    zeros as long as the promise stands."""
+    ops = Operations(flags='c', temporaries='T U Z', datatype=datatype)
+    ops.product('Z', 'B', 'X')
+    read(ops)
+    assert not ops.wrong(arch, backend=backend)

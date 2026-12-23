@@ -397,12 +397,14 @@ class Flow:
     `insts` holds every execution; `by_stmt` lists them for a statement.
     For a load's execution, `reach` says what it read, lane group by lane
     group.  For a store's execution, `readers` lists the executions of loads
-    that read it, `replaced` whether a later store took its place in every
-    element before anything read it, `final` which of its elements are still
-    what memory holds at the end of the body.  `opaque` names the
-    statements whose accesses could not be placed: what they write, every
-    read of the buffer may read, and their readers are not listed.
-    `cells_of` gives the elements an execution touched, lane by lane.
+    that read it -- and those of a promise that it left a zero (`mark
+    zeros`), which holds no longer than what it stored --, `replaced`
+    whether a later store took its place in every element before anything
+    read it, `final` which of its elements are still what memory holds at
+    the end of the body.  `opaque` names the statements whose accesses could
+    not be placed: what they write, every read of the buffer may read, and
+    their readers are not listed.  `cells_of` gives the elements an
+    execution touched, lane by lane.
     """
 
     def __init__(self, body: Sequence[Stmt], threads: int,
@@ -931,6 +933,9 @@ class Flow:
         self._cells[n] = placed
         read = [p for p in placed if p[2] in ('read', 'rmw')]
         written = [p for p in placed if p[2] in ('write', 'rmw')]
+        if s.op == Op.MARK:
+            # A promise of a zero: the stores ahead put it there.
+            read = written
         if read:
             self.reach[n] = self._read(n, read, conds)
             if self._values and s.op == Op.LOAD:

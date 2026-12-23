@@ -750,3 +750,24 @@ def test_a_body_that_places_more_than_its_budget_is_too_large():
     assert Flow(body, LANES, budget=COLS).insts
     with pytest.raises(TooLarge):
         Flow(body, LANES, budget=COLS - 1)
+
+
+def test_a_promise_of_a_zero_reads_the_store_it_speaks_of():
+    """A store on every lane, and behind it a promise that the lanes past
+    `ROWS` hold a zero (`IRBuilder.promise_zero`).  A load reads the store
+    below them and the promise past them; and the promise reads the store,
+    whose value the zero is, in the lanes it speaks of."""
+    t = Body()
+    b = t.b
+    r = t.registers('r0', 1)
+    b.store(r, b.op('mul', REAL, 2.0, b.load(t.p, t.lane)), 0)
+    b.promise_zero(r, 0, predicate=b.op('ge', BOOL, t.lane, ROWS, hint='o'))
+    b.store(t.p, b.load(r, 0), t.lane)
+    f = t.flow()
+    (stored,), (said,), (loaded,) = (
+        f.executions(s) for op in (Op.STORE, Op.MARK, Op.LOAD)
+        for s in _stmts(f, op, MemSpace.REGISTER))
+    rows = (1 << ROWS) - 1
+    assert sorted(f.readers[stored]) == [(said, f.full & ~rows),
+                                         (loaded, rows)]
+    assert f.readers[said] == [(loaded, f.full & ~rows)]

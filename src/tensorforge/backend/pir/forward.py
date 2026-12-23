@@ -46,9 +46,12 @@ instead of what the load gives it: a register that does not hold the number
 there, a value where the load's predicate gives a zero, a lane that read
 nothing for certain -- unless another load the same round takes reads that
 lane after all, from the registers the load's value goes into: of two such
-loads the round takes one (`_Forward._clashes`).  Then the stores: one that
-nothing reads and that leaves nothing behind -- no element of global memory
-the body ends with, nothing another multiplication reads -- goes.
+loads the round takes one (`_Forward._clashes`).  A promise that a register
+holds a zero (`mark zeros`) reads the lanes it speaks of: this round's loads
+go by it, and the next one's.  Then the stores: one that nothing reads and
+that leaves nothing behind -- no element of global memory the body ends with,
+nothing another multiplication reads -- goes, and a promise of what it stored
+with it.
 
 
 An element's mask is taken to hold where the body keeps its contract
@@ -166,17 +169,34 @@ def drop_dead_stores(body: Tuple[Stmt, ...], *, threads: int,
         return body
     if report is not None:
         report.append(f'forward: {len(dead)} stores nothing reads go')
-    body = _strip(body, dead)
+    body = _strip(body, dead | _said_of(flow, dead))
     _check_filled(flow.body, body)
     return _strip(body, _unreached(body))
 
 
 def _dead_stores(flow: Flow, taken: Set[int], kept: Set[int]) -> Set[int]:
     """The stores, by statement id, every execution of which nothing reads
-    -- but the loads in `taken`, which read something else from now on --
-    and that leave nothing behind; the executions in `kept` are read by
-    what those loads read instead."""
+    -- but the loads in `taken`, which read something else from now on, and
+    the promises of a zero (`mark zeros`) nothing else reads either -- and
+    that leave nothing behind; the executions in `kept` are read by what
+    those loads read instead."""
     dead: Set[int] = set()
+
+    def read(n: int) -> bool:
+        """Does a load read execution `n`, or a zero promised of it?"""
+        asked: Set[int] = set()
+        left = [n]
+        while left:
+            for r, _ in flow.readers.get(left.pop(), ()):
+                x = flow.insts[r].stmt
+                if x.op == Op.MARK:
+                    if r not in asked:
+                        asked.add(r)
+                        left.append(r)
+                elif id(x) not in taken:
+                    return True
+        return False
+
     for s in walk_stmts(flow.body):
         if s.op != Op.STORE or len(s.accesses) != 1:
             continue
@@ -187,11 +207,20 @@ def _dead_stores(flow: Flow, taken: Set[int], kept: Set[int]) -> Set[int]:
         if not execs or id(s) in flow.opaque:
             continue
         if all(n not in flow.escaped and n not in flow.final and n not in kept
-               and all(id(flow.insts[r].stmt) in taken
-                       for r, _ in flow.readers.get(n, ()))
+               and not read(n)
                for n in execs):
             dead.add(id(s))
     return dead
+
+
+def _said_of(flow: Flow, stores: Set[int]) -> Set[int]:
+    """The promises of a zero (`mark zeros`) that stand on what `stores`
+    left, by statement id.  They go with them: without the store the
+    registers hold what they held before it."""
+    return {id(flow.insts[r].stmt) for s in walk_stmts(flow.body)
+            if id(s) in stores for n in flow.executions(s)
+            for r, _ in flow.readers.get(n, ())
+            if flow.insts[r].stmt.op == Op.MARK}
 
 
 def _check_filled(before: Sequence[Stmt], after: Sequence[Stmt]) -> None:
@@ -363,7 +392,8 @@ class _Forward:
             if dead:
                 self.report.append(f'forward: {len(dead)} stores nothing '
                                    f'reads go')
-        body = _strip(self._rewrite(self.flow.body), dead)
+        body = _strip(self._rewrite(self.flow.body),
+                      dead | _said_of(self.flow, dead))
         _check_filled(self.flow.body, body)
         body = _strip(body, _unreached(body))
         mapped = self.mapped
