@@ -77,6 +77,8 @@ STACKING = Path('src/tensorforge/generators/stacking.py')
 BATCHLOOP = Path('src/tensorforge/backend/instructions/batch_loop.py')
 TUNING = Path('src/tensorforge/generators/tuning.py')
 BOUND = Path('src/tensorforge/analysis/pipeline.py')
+EPILOGUE = Path('src/tensorforge/backend/instructions/compute/epilogue.py')
+MULTILINEAR = Path('src/tensorforge/backend/instructions/compute/multilinear.py')
 TILING = PKG / 'tiling.py'
 
 
@@ -2453,6 +2455,33 @@ GROUPS = {
          sub(SYM, '    return range(shift + slots.start * li._block,\n'
                      '                 shift + slots.stop * li._block)\n',
              '    return range(slots.start * li._block, slots.stop * li._block)\n', 1)),
+    ]),
+
+    # A window that begins or ends inside a lane block, written into more
+    # rows: all of its rows arrive, and nothing of what the lanes beside it
+    # came to.
+    'windowrows': ('tests/test_window_rows.py', [
+        ('a block read only where its first row is in the window',
+         sub(EPILOGUE, '                return start < hi_i and lo_i < start + var._block * var.width\n',
+             '                return lo_i <= start < hi_i\n', 1)),
+        ('the accumulator read whole beside its range',
+         sub(EPILOGUE, '                valvar = held_to_range(valvar, varlist, btype)\n',
+             '', 1)),
+        ('the lane before the window\'s first row taken into it',
+         sub(EPILOGUE, "                    bounds.append(('ge', acc.lower()[i] - start))\n",
+             "                    bounds.append(('ge', acc.lower()[i] - start - 1))\n", 1)),
+        ('the lanes before the window taken for zeros',
+         sub(MULTILINEAR, '            out[i] = (True, past)\n',
+             '            out[i] = (False, past)\n', 1)),
+        ('the lanes past the window taken for zeros',
+         sub(MULTILINEAR, '            out[i] = (True, past)\n',
+             '            out[i] = (True, False)\n', 1)),
+        ('a register image taken to hold zeros past rows it does not end with',
+         sub(MULTILINEAR, '        return sym.data_view.get_bbox().upper()[axis] <= end\n',
+             '        return True\n', 1)),
+        ('an image a product filled past its rows taken for zeros there',
+         sub(MULTILINEAR, '            self._dest.filled_past = any(past for _, past in beside.values())\n',
+             '', 1)),
     ]),
 }
 
