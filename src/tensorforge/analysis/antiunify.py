@@ -18,12 +18,12 @@ a parameter at each such position.  Those positions are called holes.
 
 A hole is legal only where the tensors filling it are *interchangeable to the
 generated code*: same shape, same sparsity, same addressing, same element type,
-same alignment, same box.  Everything the emitter reads off a tensor other than
-which tensor it is has to agree, or the one body cannot stand for both.  That
-is what :class:`OperandKey` collects, and it is deliberately conservative --
-a field that turns out not to matter can be dropped once something proves it,
-whereas a field wrongly left out produces a kernel that is quietly wrong for
-half its inputs.
+same alignment, same box, and stored alike.  Everything the emitter reads off a
+tensor other than which tensor it is has to agree, or the one body cannot stand
+for both.  That is what :class:`OperandKey` collects, and it is deliberately
+conservative -- a field that turns out not to matter can be dropped once
+something proves it, whereas a field wrongly left out produces a kernel that is
+quietly wrong for half its inputs.
 
 Sharing is checked as well as agreement.  ``C += A B`` and ``C += A A`` have
 identical operand keys at every position and are not interchangeable, because
@@ -101,6 +101,15 @@ def _box_key(box) -> Optional[Tuple]:
     return (tuple(box.lower()), tuple(box.upper()))
 
 
+#: What a `Tensor` states of how its buffer holds the box it is stored over,
+#: beside the box: the scalars an element takes, the order of the elements and
+#: how a kernel addresses it, what the order leaves out, blocks of rows.
+STORAGE_FIELDS = ('storage_parts', 'storage_planar', 'storage_order',
+                  'simt_interleave', 'slot_major', 'storage_surface',
+                  'packing', 'packing_table', 'packing_table_param',
+                  'row_blocks')
+
+
 @dataclass(frozen=True)
 class OperandKey:
     """Everything about an operand except which operand it is.
@@ -110,6 +119,10 @@ class OperandKey:
     property blocks the merge -- a family that differs only in sparsity is a
     candidate for a common pattern, and a family that differs in addressing is
     not a family at all.
+
+    ``box`` is the window that is read or written, and ``stored`` what the
+    buffer holds and how: an address counts from the first cell of that box,
+    at the strides of its extents, whatever part of it the window is.
     """
 
     shape: Tuple[int, ...]
@@ -121,9 +134,10 @@ class OperandKey:
     box: Optional[Tuple]
     offset: Tuple[int, ...]
     sliced: bool
+    stored: Tuple
 
     FIELDS = ('shape', 'addressing', 'datatype', 'alignment', 'is_tmp',
-              'spp', 'box', 'offset', 'sliced')
+              'spp', 'box', 'offset', 'sliced', 'stored')
 
     def first_difference(self, other: 'OperandKey') -> Optional[str]:
         for field in self.FIELDS:
@@ -135,15 +149,14 @@ class OperandKey:
 def operand_key(view) -> OperandKey:
     """The key of a view onto a tensor.
 
-    Both halves are read: the tensor supplies shape, sparsity, addressing and
-    type, the view supplies the window.  A view is what a descriptor holds, and
-    two descriptors reading different windows of equally shaped tensors are not
-    interchangeable even though their tensors are.
+    Both halves are read: the tensor supplies shape, sparsity, addressing,
+    type and storage, the view supplies the window.  A view is what a
+    descriptor holds, and two descriptors reading different windows of equally
+    shaped tensors are not interchangeable even though their tensors are.
     """
     tensor = getattr(view, 'tensor', view)
-    box = getattr(view, 'bbox', None)
-    if box is None:
-        box = getattr(tensor, 'bbox', None)
+    held = _box_key(getattr(tensor, 'bbox', None))
+    box = _box_key(getattr(view, 'bbox', None))
     offset = tuple(getattr(view, 'offset', ()) or ())
     return OperandKey(
         shape=tuple(tensor.shape),
@@ -152,9 +165,11 @@ def operand_key(view) -> OperandKey:
         alignment=getattr(tensor, 'alignment', 0) or 0,
         is_tmp=bool(getattr(tensor, 'is_tmp', False)),
         spp=_spp_key(tensor),
-        box=_box_key(box),
+        box=held if box is None else box,
         offset=offset,
         sliced=bool(getattr(view, 'sliced', False)),
+        stored=(held, *(getattr(tensor, field, None)
+                        for field in STORAGE_FIELDS)),
     )
 
 
