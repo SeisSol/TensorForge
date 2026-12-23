@@ -10,17 +10,6 @@
 # tests that passed: their lines go with the change that made them pass.
 # `pytest --runxfail` shows the listed failures in full.
 
-AdaptiveCpp for a device not known yet (`generic`): the copy of an operand
-into shared memory is lost, and the kernel reads what the memory held before.
-The flow of the pseudo-IR (`Flow._index`) takes the window and the value its
-declaration yields for two buffers, so that `forward-memory` drops the copy
-as a store nobody reads.
-    test_shared_windows.py::test_a_window_that_is_read_is_written[acpp-generic-chain_three_matrices]
-    test_shared_windows.py::test_a_window_that_is_read_is_written[acpp-generic-gemm_addressing_ptr_based]
-    test_shared_windows.py::test_a_window_that_is_read_is_written[acpp-generic-gemm_square_16]
-    test_shared_windows.py::test_a_window_that_is_read_is_written[acpp-generic-gemm_square_16_f64]
-    test_target.py::test_sycl_reads_a_global_operand_as_wide_as_its_alignment_proves[16-True]
-
 The explicit vector takes the weight of a diagonal operand's first row for
 every row of a vector: the row is compared as one number
 (`multilinear._diagonal_term`), and the select this makes does not compile.
