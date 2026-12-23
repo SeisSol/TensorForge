@@ -110,11 +110,12 @@ class MultilinearEpilogue(ComputeInstruction):
         #: The contraction had no tensor operand, so what it accumulated is
         #: the empty product rather than anything in the accumulator.
         self._empty_product = empty_product
-        #: Lead dimension -> `(before, past)`: whether the accumulator's
-        #: lanes before its range and past it hold what the contraction's
-        #: products came to there rather than zeros
-        #: (`MultilinearInstruction._beside`).
-        self._beside = dict(beside or {})
+        #: Gives lead dimension -> `(before, past)`: whether the
+        #: accumulator's lanes before its range and past it hold what the
+        #: contraction's products came to there rather than zeros.  Asked
+        #: where this is written, behind the contraction, which knows only
+        #: then (`MultilinearInstruction._beside`).
+        self._beside = beside
         self._is_ready = True
         self._user_options = context.get_user_options()
         self._gemm_meta_data = None
@@ -130,6 +131,7 @@ class MultilinearEpilogue(ComputeInstruction):
     def gen_code_inner(self, writer: Writer):
         from tensorforge.backend.pir.core import ScalarType
         ftype = ScalarType(self._acc.get_fptype())
+        lanes_beside = self._beside() if self._beside is not None else {}
 
         if len(self._scalars) > 0:
             scalar_var = self._scalars[0].symbol.load(writer, self._context, None, [], False)
@@ -223,13 +225,15 @@ class MultilinearEpilogue(ComputeInstruction):
             the contraction's products came to something there (`_beside`):
             `R = T[0:56] C` over a destination of 64 rows, with `T`'s rows
             56..63 in the lanes past the window, or `A[8:56] B` with `A` read
-            whole before the window."""
+            whole before the window.
+
+            Where a lane holds a vector of rows, the range may start or end
+            inside one: its rows are held to the range one by one then."""
             from tensorforge.backend.pir.core import BOOL
             for i in self._lead_dims:
-                before, past = self._beside.get(i, (False, False))
+                before, past = lanes_beside.get(i, (False, False))
                 var = varlist[loopmap[f'n{i}']]
                 if (not (before or past) or not isinstance(var, LeadIndex)
-                        or var.width != 1
                         or isinstance(var.nonlead(), (str,))):
                     continue
                 acc = self._acc.data_view.get_bbox()
@@ -237,7 +241,8 @@ class MultilinearEpilogue(ComputeInstruction):
                 start = _first_row(var)
                 if start is None:
                     continue
-                end = start + var._block
+                width = var.width
+                end = start + var._block * width
                 bounds = []
                 if before and dest.lower()[i] < acc.lower()[i] and (
                         start < acc.lower()[i] < end):
@@ -248,12 +253,25 @@ class MultilinearEpilogue(ComputeInstruction):
                 if not bounds:
                     continue
                 lane = writer.lane_index(var._block, var._stride, hint='lead')
-                neutral = _splat(writer, btype, writer.const(
-                    self._sumOperation.neutral(ftype.base), ftype))
-                for cmp, at in bounds:
-                    inside = writer.op(cmp, BOOL, lane, at, hint='o')
-                    valvar = writer.op('select', btype, inside, valvar,
-                                       neutral, hint='p')
+                neutral = writer.const(
+                    self._sumOperation.neutral(ftype.base), ftype)
+
+                def held(value, type_, first):
+                    """`value` where row `first + width * lane` of the block
+                    is one of the range's."""
+                    for cmp, at in bounds:
+                        inside = writer.op(cmp, BOOL, lane,
+                                           -((first - at) // width), hint='o')
+                        value = writer.op('select', type_, inside, value,
+                                          _splat(writer, type_, neutral),
+                                          hint='p')
+                    return value
+                if all(at % width == 0 for _, at in bounds):
+                    valvar = held(valvar, btype, 0)
+                else:
+                    valvar = writer.pack(btype, *(
+                        held(writer.extract(valvar, first), ftype, first)
+                        for first in range(width)), hint='p')
             return valvar
 
         def nonlead_writer(varlist):

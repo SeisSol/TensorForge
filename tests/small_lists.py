@@ -17,7 +17,7 @@ and knows no conditions.
 
 A name in capitals is a matrix of `N` by `N` and one in small letters a vector
 of `N`, unless `shapes` says otherwise.  Everything is one per element of the
-batch.
+batch, but for the constants, which every element reads alike.
 """
 
 from __future__ import annotations
@@ -46,20 +46,26 @@ SEED = 3
 
 
 class Operations:
-    """`flags` are the conditions, one number an element, and `temporaries`
-    what the kernel keeps to itself; both by blanks.  `shapes` gives a name
-    another shape, `stored` the box of it that memory holds, as (lower,
-    upper), and `cells` the entries of it that memory holds, in the order it
-    holds them: the rest is zero."""
+    """`flags` are the conditions, one number an element, `temporaries` what
+    the kernel keeps to itself and `constants` what the batch shares; all by
+    blanks.  `shapes` gives a name another shape, `stored` the box of it that
+    memory holds, as (lower, upper), and `cells` the entries of it that
+    memory holds, in the order it holds them: the rest is zero.  `numbers`
+    are those of a constant that the generator is told, and `alignment` the
+    bytes it is told the buffers' addresses are multiples of."""
 
     def __init__(self, flags='', temporaries='', shapes=None, stored=None,
-                 cells=None, datatype=Datatype.F64):
+                 cells=None, datatype=Datatype.F64, constants='',
+                 numbers=None, alignment=0):
         self.flags = flags.split()
         self.temporaries = temporaries.split()
+        self.constants = constants.split()
+        self.numbers = numbers or {}
         self.shapes = {**{f: () for f in self.flags}, **(shapes or {})}
         self.stored = stored or {}
         self.cells = cells or {}
         self.datatype = datatype
+        self.alignment = alignment
         self.tensors = {}
         self.versions = dict.fromkeys(self.flags, 0)
         self.descriptions = []
@@ -68,16 +74,22 @@ class Operations:
     # -- the operations --------------------------------------------------- #
 
     def product(self, dest, a, b, add=False, when='', at=None, of=None,
-                permuted=()):
+                permuted=(), rows=None):
         """`dest[i, j] (+)= a[i, k] b[k, j]`, a vector being one column.
         `at` = (first row, first column, rows, columns) writes that slice of
         `dest` alone, and `of` reads that slice of `b` alone; `permuted`
-        names operands that are transposed, as `GemmDescr` says it."""
+        names operands that are transposed, as `GemmDescr` says it.  `rows`:
+        the product has that many rows of `a` alone, and `dest` is zero in
+        the others."""
         operands = [self._view(a), self._view(b, of)]
+        written = self._view(dest, at)
+        if rows is not None:
+            operands[0], written = (self._first(name, rows)
+                                    for name in (a, dest))
         places = [[0, -1], [-1, 1][:operands[1].bbox.rank()]]
         swapped = [name in permuted for name in (a, b)]
         self._note(MultilinearDescr(
-            self._view(dest, at), operands,
+            written, operands,
             [p[::-1] if s else p for p, s in zip(places, swapped)],
             [[1, 0] if s else list(range(len(p)))
              for p, s in zip(places, swapped)], add=add), when)
@@ -86,7 +98,7 @@ class Operations:
             left, right = now[a], now[b] if of is None else now[b][_window(of)]
             left, right = [x.T if s else x
                            for x, s in zip((left, right), swapped)]
-            self._put(now, dest, left @ right, add, at)
+            self._put(now, dest, left[:rows] @ right, add, at)
         self.computed.append((compute, self._literals(when)))
         self._written(dest)
 
@@ -141,9 +153,11 @@ class Operations:
             pattern = ({'spp': ListSPP(self.cells[name], list(shape))}
                        if name in self.cells else {})
             self.tensors[name] = Tensor(
-                list(shape), Addressing.STRIDED,
+                list(shape), (Addressing.NONE if name in self.constants
+                              else Addressing.STRIDED),
                 BoundingBox(list(lower), list(upper)), alias=name,
                 is_tmp=name in self.temporaries, **pattern,
+                data=self.numbers.get(name), alignment=self.alignment,
                 datatype=(Datatype.BOOL if name in self.flags
                           else self.datatype))
         if at is not None:
@@ -153,6 +167,12 @@ class Operations:
                              [row, column], sliced=True)
         return SubTensor(self.tensors[name],
                          BoundingBox(list(lower), list(upper)))
+
+    def _first(self, name, rows):
+        """`name` over its first `rows` rows, in its own coordinates."""
+        box = self._view(name).bbox
+        return SubTensor(self.tensors[name], BoundingBox(
+            list(box.lower()), [rows, *box.upper()[1:]]))
 
     # -- NumPy ------------------------------------------------------------ #
 
@@ -202,6 +222,8 @@ class Operations:
     def wrong(self, arch='sm_90', races=None, **options):
         """name -> the elements of the batch in which the kernel leaves
         something else in that tensor than NumPy does."""
+        options.setdefault('backend',
+                           'hip' if arch.startswith('gfx') else 'cuda')
         generator = self.build(arch, **options)
         given = [f for f in self.flags
                  if f in self.tensors and f not in self.temporaries]
@@ -212,19 +234,35 @@ class Operations:
         lanes, mults = kernel_eval.launch_geometry(generator.get_launcher())
         names = {name: t.name for name, t in self.tensors.items()
                  if name not in self.temporaries}
+        start = kernel_eval.Slot(SEED)
+
+        def constant(name):
+            """What the caller puts into a constant's buffer."""
+            tensor = self.tensors[name]
+            if name in self.numbers:
+                return [float(v) for v in tensor.storage_values()]
+            return [0.0 if cell is None else start.read(names[name], slot)
+                    for slot, cell in enumerate(_stored_cells(tensor))]
         memory = kernel_eval.evaluate_wave(
             generator.get_kernel(), lanes, seed=SEED, mults=mults, block=True,
             elements=elements, globals_only=True, races=races,
+            wave=generator._context.target.hw.vec_unit_length,
             preset={'flags0': [1] * elements,
-                    **{names[f]: flags[f] for f in given}})
-        start = kernel_eval.Slot(SEED)
+                    **{names[f]: flags[f] for f in given},
+                    **{names[c]: constant(c) for c in self.constants
+                       if c in names}})
 
         def read(name, element, behind):
             if name in flags and not behind:
                 return np.array(float(flags[name][element]))
             tensor, whole = self.tensors[name], np.zeros(self._shape(name))
-            first = element * int(tensor.storage_volume())
+            if name in self.numbers:
+                return self._held(name, np.asarray(self.numbers[name]))
+            first = (0 if name in self.constants
+                     else element * int(tensor.storage_volume()))
             for slot, cell in enumerate(_stored_cells(tensor)):
+                if cell is None:
+                    continue
                 at = (names[name], first + slot)
                 before = (flags[name][element] if name in flags
                           else start.read(*at))
@@ -248,13 +286,15 @@ def _window(at):
 
 
 def _stored_cells(tensor):
-    """The cells of `tensor` in the order memory holds them."""
+    """The cells of `tensor` in the order memory holds them, None for a
+    place that holds none: a matrix path fills its own order up with zeros
+    (`Tensor.storage_order`)."""
     sizes = tuple(int(n) for n in tensor.get_actual_shape())
     if not sizes:
         return [()]
     lower = [int(n) for n in tensor.bbox.lower()]
     order = tensor.storage_map()
-    return [tuple(lo + int(c) for lo, c in zip(
+    return [None if at < 0 else tuple(lo + int(c) for lo, c in zip(
         lower, np.unravel_index(int(at), sizes, order='F')))
         for at in (range(int(np.prod(sizes))) if order is None else order)]
 

@@ -1077,6 +1077,9 @@ class MultilinearBuilder(OperationBuilder):
       compute.companions = self._companions = Companions(
           alloc=getattr(self, '_result_alloc', ()), bias=bias,
           epilogue=epilogue, promise=promise)
+    # For the products built after this one.  Where the multiplication writes
+    # the image itself it says once more what it left there, and `promise`
+    # goes by that.
     compute._dest.zero_past = promise is not None or not self._writes_past(
         compute)
 
