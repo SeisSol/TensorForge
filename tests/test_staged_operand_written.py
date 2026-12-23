@@ -23,6 +23,10 @@ The result now goes to the tensor's storage, and into the copy as well: a
 read behind the write in the section finds the new value there (`AFTER`),
 where a read of global memory would follow other lanes' stores that nothing
 within a section orders.
+
+AMD's targets read such an operand across the lanes, from registers each
+operation loads for itself or where it lies, and store the tensor alone: the
+same kernels, the same numbers.
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ import pathlib
 import re
 import sys
 import warnings
+from unittest import mock
 
 import pytest
 
@@ -53,6 +58,8 @@ import corpus_check  # noqa: E402
 
 F64 = Datatype.F64
 NVIDIA = ('sm_80', 'sm_90a', 'sm_100a', 'sm_120')
+AMD = ('gfx90a', 'gfx942', 'gfx950', 'gfx1100', 'gfx1150', 'gfx1201',
+       'gfx1250', 'gfx1251')
 N = 8
 # No hyphen: seissol_suite takes every `*-*.json.xz` there for a system's.
 FIXTURE = (pathlib.Path(__file__).parent / 'fixtures' / 'seissol'
@@ -128,6 +135,11 @@ AFTER = _two_operations(after=True)
 SLICES = _two_operations(slices=True)
 
 
+def _single(description):
+    """The same operations over tensors in single precision."""
+    return json.loads(json.dumps(description).replace('"f64"', '"f32"'))
+
+
 @functools.lru_cache(maxsize=None)
 def _blob():
     return json.loads(lzma.open(FIXTURE, 'rt').read())
@@ -141,6 +153,30 @@ def _captured(capture):
     return entry['descriptions']['gpu_derivative'], dtype
 
 
+def _backend(arch):
+    return 'hip' if arch in AMD else 'cuda'
+
+
+@contextlib.contextmanager
+def _runs_on(arch):
+    """`corpus_check.Kernel` builds for CUDA and has the oracle's lanes in one
+    warp.  For AMD's targets the build names HIP, and the lanes are in waves
+    of the target's."""
+    context, evaluate = corpus_check.Context, corpus_check.kernel_eval
+    if _backend(arch) == 'cuda':
+        yield
+        return
+    wave = Context(arch=arch, backend='hip',
+                   fp_type=F64).target.hw.vec_unit_length
+    with mock.patch.object(
+            corpus_check, 'Context',
+            lambda **asked: context(**{**asked, 'backend': 'hip'})), \
+        mock.patch.object(
+            evaluate, 'evaluate_wave',
+            functools.partial(evaluate.evaluate_wave, wave=wave)):
+        yield
+
+
 def _right(description, dtype, arch, only=None, **options):
     """Every output of the build on the host oracle NumPy's -- or the one
     named `only` -- from the same memory (`corpus_check.Kernel`)."""
@@ -149,7 +185,8 @@ def _right(description, dtype, arch, only=None, **options):
     want = kernel.expected()
     with warnings.catch_warnings(), contextlib.redirect_stdout(io.StringIO()):
         warnings.simplefilter('ignore')
-        got, _ = kernel.run(options)
+        with _runs_on(arch):
+            got, _ = kernel.run(options)
     for alias in sorted({a for a, _ in want if only in (None, a)}):
         keys = [k for k in want if k[0] == alias]
         scale = max(abs(want[k]) for k in keys) or 1.0
@@ -196,12 +233,12 @@ def _stores_to(kernel, name):
     return out
 
 
-@pytest.mark.parametrize('arch', NVIDIA)
+@pytest.mark.parametrize('arch', NVIDIA + AMD)
 def test_the_two_operations_write_the_tensor(arch):
     """`X` is NumPy's `X + B A X` on the oracle -- not `X` as it went in --
     and the kernel stores into its buffer."""
     _right(READ_THEN_ADDED, F64, arch)
-    kernel, names = _built(READ_THEN_ADDED, F64, arch, 'cuda')
+    kernel, names = _built(READ_THEN_ADDED, F64, arch, _backend(arch))
     assert _stores_to(kernel, names['X'])
 
 
@@ -209,7 +246,7 @@ def test_the_two_operations_without_tensor_cores():
     _right(READ_THEN_ADDED, F64, 'sm_100a', tensor_cores=False)
 
 
-@pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
+@pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a', *AMD])
 def test_a_read_behind_the_write_finds_the_new_value(arch):
     """`Y = C X` behind the add reads `X` where the scope has it, the copy,
     which the add wrote as well: `Y` is NumPy's, from the new `X`.  `Y`
@@ -217,14 +254,26 @@ def test_a_read_behind_the_write_finds_the_new_value(arch):
     _right(AFTER, F64, arch, only='Y')
 
 
-@pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
+@pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a', *AMD])
 def test_an_add_in_slices_writes_every_slice(arch):
     """The add into `X` in two slices of rows, each into its place in the
     copy (`SectionPlan.written_in_slices`), and each into `X`."""
     _right(SLICES, F64, arch)
 
 
-@pytest.mark.parametrize('arch', NVIDIA)
+@pytest.mark.parametrize('description', [READ_THEN_ADDED, AFTER, SLICES],
+                         ids=['added', 'read again', 'slices'])
+@pytest.mark.parametrize('arch', ['gfx90a', 'gfx942', 'gfx950'])
+def test_through_the_matrix_instructions(arch, description):
+    """The three lists in single precision, where CDNA multiplies with MFMAs:
+    each reads its operand from the registers of the lanes that loaded it."""
+    description = _single(description)
+    _right(description, Datatype.F32, arch)
+    kernel, _ = _built(description, Datatype.F32, arch, 'hip')
+    assert '__builtin_amdgcn_mfma_f32' in kernel
+
+
+@pytest.mark.parametrize('arch', NVIDIA + AMD)
 def test_the_curvilinear_derivative(arch):
     """SeisSol's curvilinear derivative (nodal branch, order 4, single):
     `Q` NumPy's after `Q += materialProject volumeAtPoints` -- not `Q` as it

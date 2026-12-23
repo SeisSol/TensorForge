@@ -12078,6 +12078,46 @@ GROUPS['asread'] = (
          '  def get_target_headers', 1)),
 ])
 
+#: A product under a guard: told how far its region is entered together before
+#: it is planned, and planned for the first arrangement of its target that
+#: those threads can run without their neighbors in the wave.
+CONDITIONAL = Path('src/tensorforge/backend/instructions/control/conditional.py')
+ABSTRACT = Path('src/tensorforge/backend/instructions/abstract_instruction.py')
+
+GROUPS['guardedproducts'] = ('tests/test_guarded_products.py -n 4', [
+    ('a guard built without a word to its body',
+     sub(CONDITIONAL, '    self._region = list(region)\n'
+                      '    self._confine_region()\n',
+         '    self._region = list(region)\n', 1)),
+    ('a body handed back by a pass told nothing',
+     sub(CONDITIONAL, '    self._region = list(instrs)\n'
+                      '    self._confine_region()\n',
+         '    self._region = list(instrs)\n', 1)),
+    ('a plan that never looks at its region',
+     sub(MULTILINEAR,
+         '            if not reached_apart(self._asked_in_step(module, plan),\n'
+         '                                 self._confined):\n',
+         '            if True:\n', 1)),
+    ('the nest for whatever a wave would issue together',
+     sub(MULTILINEAR, '            legal -= {chosen}\n',
+         '            legal = frozenset({Strategy.GENERIC})\n', 1)),
+    ('a product told of its guard after it was planned',
+     sub(MULTILINEAR, '        if self._planned:\n            raise InternalError(\n',
+         '        if False:\n            raise InternalError(\n', 1)),
+    ('a plan nobody notes',
+     sub(MULTILINEAR, '        self._planned = True\n', '', 1)),
+    ('a region further out taking back what a guard said',
+     sub(MULTILINEAR, '        if scope >= self._confined:\n            return\n',
+         '', 1)),
+    ('a wave held apart in a region it enters together',
+     sub(ABSTRACT, '  return asked is not None and asked > region\n',
+         '  return asked is not None and asked >= region\n', 1)),
+    ('`verify` with a comparison of its own',
+     sub(Path('src/tensorforge/backend/opt/inspect.py'),
+         '        if reached_apart(conv, max_barrier_scope):\n',
+         '        if conv is not None and conv >= max_barrier_scope:\n', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.

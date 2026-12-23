@@ -793,6 +793,18 @@ def _as_tuple(x) -> Tuple:
   return (x,)
 
 
+def reached_apart(asked: Optional[Uniformity], region: Uniformity) -> bool:
+  """Whether threads that have to execute an instruction in step (`asked`,
+  its `convergence_scope`) may reach it apart in a region they enter together
+  only as far as `region` (`uniform_scope`).
+
+  One comparison for the two that make it: the plan of a product, which
+  leaves out what its region does not allow (`confine`), and `verify`, which
+  refuses what still stands there.
+  """
+  return asked is not None and asked > region
+
+
 class AbstractInstruction(ABC):
   def __init__(self, context: Context):
     if not isinstance(context, Context):
@@ -882,6 +894,22 @@ class AbstractInstruction(ABC):
     one as "shared memory is ordered here", which this does not promise.
     """
     return None
+
+  def confine(self, scope: Uniformity) -> None:
+    """Told by a region around this instruction, before anything about it is
+    planned: only the threads of `scope` enter it together.
+
+    The question `convergence_scope` answers, the other way around.  An
+    instruction with more than one way to do its work leaves out those whose
+    threads could then reach it apart (`reached_apart`), which `verify` would
+    refuse where they stand.  A guard says so of its body
+    (`GuardedRegion`): each multiplication decides for itself.  A batch loop
+    does not: it runs a wave in step where its body asks for that, and so
+    asks its body first.
+    """
+    for region in self.regions():
+      for instr in region:
+        instr.confine(scope)
 
   def regions(self) -> Tuple[Tuple['AbstractInstruction', ...], ...]:
     """Nested instruction streams, e.g. a loop body.
