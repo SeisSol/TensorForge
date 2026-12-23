@@ -226,7 +226,11 @@ class MatrixPaths(Protocol):
     ctx)`: an operator copy's order (`prepared_order`) laid out as a 2D
     surface the matrix path reads by block messages, or None
     (`Tensor.storage_surface`, `MatmulOperands.A_block2d`); Intel's SPMD
-    lowering answers (`Options.sycl_dpas_block2d`).
+    lowering answers (`Options.sycl_dpas_block2d`).  And `declines(span,
+    shape, ctx)`: whether `matmul` is known to hand a span of its own plan
+    over `shape` back to the nest, which then computes the whole product; no
+    operand is stored in the plan's order there
+    (`MultilinearInstruction._reads_prepared`).  AMD's answers.
     """
 
     #: The order the target takes the legal arrangements in.  Preference

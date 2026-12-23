@@ -55,7 +55,7 @@ from .reorder import (BANK, FED_BY, IDENTITY_DPP, ROW, Gather, Move,
                       accumulator_gathers, broadcast_feeds_a,
                       fragment_cost, fragment_moves)
 from .codegen import (PACK_BF16, accumulator_direct, hfma, matmul32,
-                      matmulemu, matmuldpp)
+                      matmulemu, matmuldpp, nothing_to_spread)
 from .exchange_codegen import (exchange_op, exchange_ops, exchange_order,
                                matmul_exchange)
 from .tiling import (EMULATION, EXCHANGE, Fit, Scheme, boundary,
@@ -384,6 +384,18 @@ def plan(strategy, shape, n, ctx):
             Span(Strategy.DPP, edge, n))
 
 
+def declines(span, shape, ctx) -> bool:
+    """Whether `matmul` is known to hand `span` of its plan over `shape` back
+    to the nest (`MatrixPaths.declines`): the DPP chain, over a contraction it
+    has nothing to spread of.
+
+    The rest of the product goes with it.  Beside two blocks of the MFMA the
+    chain computes the ninth column (`tiling.boundary`), and where it declines
+    that one the nest computes all nine, out of the operand as it lies.
+    """
+    return span.strategy is Strategy.DPP and nothing_to_spread(shape.depth)
+
+
 #: Whether a prepared lead operand is offered in k-quads (`prepared_order`).
 K_QUADS = True
 
@@ -457,7 +469,9 @@ def prepared_order(shape, dtype, ctx, columns=0, lead=0, depth=0,
     Under the emulated scheme the same quads, of each of the three BF16 terms
     the instruction multiplies: the operand is split once on the host rather
     than in every step (`matmulemu`), and a quad of a term is the k-vector
-    of four the BF16 instruction takes.
+    of four the BF16 instruction takes.  Not where the contraction starts
+    inside a quad of the shared operand (`head`): the emulated tile declines
+    such a window, and the direct one multiplies the floats.
 
     Under the exchange scheme the instruction's B fragments, one read each
     where the plan swaps and merges (`exchange_order`), whatever the type the
@@ -512,7 +526,7 @@ def prepared_order(shape, dtype, ctx, columns=0, lead=0, depth=0,
         return None
     width = quad_width(dtype)
     if fit.scheme is Scheme.EMULATED:
-        if fit.terms != BF16_PARTS or fit.op.k != width:
+        if fit.terms != BF16_PARTS or fit.op.k != width or head % width:
             return None
         return QuadOrder(quad_order(shape, threads, width, window),
                          parts=fit.terms)
