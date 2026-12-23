@@ -30,11 +30,6 @@ every row of a vector: the row is compared as one number
 transposes does not name.
     test_amd_catalog.py::test_defined_transposes_matches_the_header
 
-The size these tests put their budget above has grown past it: the four
-contributions lay down 5283 B written out, and `BETWEEN_AND_FITS` is 5256 B.
-    test_rolling.py::test_a_written_out_probe_is_taken_over_only_where_it_is_the_build
-    test_rolling.py::test_between_the_bounds_the_written_out_size_decides[0.0401-False]
-
 The toolkit and not TensorForge: nvcc of CUDA 12.4 builds no kernel in
 quadruple precision ("`__float128` is a 128-bit floating-point, which is not
 supported in device code").

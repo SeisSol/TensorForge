@@ -1049,11 +1049,23 @@ def _unnamed(gen):
     return re.sub(r'kernel_[0-9a-f]{16}|// options:.*', '', gen.get_kernel())
 
 
-# On sm_86 the four contributions lay down 5036 B written out, 3495 B merged,
-# and the merged build bounds the written-out size from above at 5469 B --
-# so a fraction of the 128 KB cache puts the budget on either side of each.
-BETWEEN_AND_FITS = 0.0401       # 5256 B
-BETWEEN_AND_OVER = 0.0324       # 4247 B
+@pytest.fixture(scope='module')
+def between():
+    """Two fractions of the instruction cache that put the budget between the
+    bounds the merged build gives of the four contributions written out
+    (`Generator._auto_merge`): one they fit, one they do not.  Measured, for
+    a fraction written down here goes stale with every change of the code
+    they lay down."""
+    from tensorforge.analysis.icache import code_bytes
+    written = _with_option(_flux(), merge_variants=False)
+    merged = _with_option(_flux(), merge_variants=True).built
+    hw = written._context.target.hw
+    below, size, above = (code_bytes(units, hw) for units in (
+        merged.metrics.code_units, written.metrics.code_units,
+        merged.metrics.written_code_units))
+    assert below < size < above < hw.icache_size
+    return {'fits': (size + above) / 2 / hw.icache_size,
+            'over': (below + size) / 2 / hw.icache_size}
 
 
 def test_a_kernel_under_the_upper_bound_is_built_as_given(monkeypatch):
@@ -1102,14 +1114,13 @@ def test_a_kernel_over_the_lower_bound_is_the_probe(monkeypatch):
     assert len(builds) == 1
 
 
-@pytest.mark.parametrize('fraction,merged', [(BETWEEN_AND_FITS, False),
-                                             (BETWEEN_AND_OVER, True)])
-def test_between_the_bounds_the_written_out_size_decides(fraction, merged,
-                                                         monkeypatch):
+@pytest.mark.parametrize('side,merged', [('fits', False), ('over', True)])
+def test_between_the_bounds_the_written_out_size_decides(
+        side, merged, between, monkeypatch):
     """Between the bounds only the list written out says, so it is built --
     and then one of the two probes is the kernel, whichever side it fell."""
     builds = _counting_builds(monkeypatch)
-    gen = _with_option(_flux(), merge_icache_fraction=fraction)
+    gen = _with_option(_flux(), merge_icache_fraction=between[side])
     assert _merged(gen) == merged
     assert len(builds) == 2
     assert _unnamed(gen) == _unnamed(_with_option(_flux(),
@@ -1126,18 +1137,18 @@ def test_a_generator_that_hands_its_build_on_keeps_none_of_its_own():
 
 
 def test_a_written_out_probe_is_taken_over_only_where_it_is_the_build(
-        monkeypatch):
+        between, monkeypatch):
     """What is taken over is what building it again gives, which a generator
     told to emit loops does not get from a probe that was not."""
     from tensorforge.common.context import Context, Options
     from tensorforge.generators.generator import Generator
 
     builds = _counting_builds(monkeypatch)
-    taken = _with_option(_flux(), merge_icache_fraction=BETWEEN_AND_FITS)
+    taken = _with_option(_flux(), merge_icache_fraction=between['fits'])
     builds.clear()
     again = Generator(_flux(), Context(
         arch='sm_86', backend='cuda', fp_type=DTYPE,
-        options=Options(merge_icache_fraction=BETWEEN_AND_FITS)))
+        options=Options(merge_icache_fraction=between['fits'])))
     again._emit_loops = True       # told to emit loops: the probe is not taken
     again.generate()
     assert len(builds) == 3
