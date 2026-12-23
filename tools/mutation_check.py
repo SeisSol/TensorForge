@@ -11988,6 +11988,9 @@ GROUPS['numbersharness'] = ('tests/test_numbers_harness.py -n 4', [
          'np.abs(numbers)', 1)),
     ('what judges a kernel left out of what its outcome depends on',
      sub(NUMBERS, "'layout', 'oracle', ", "'layout', ", 1)),
+    ('a known defect that only a run of hours asks for',
+     sub(NUMBERS, ",\n          'seissol63/cuda/elastic-4-s-s1-gpu_fsgKernel"
+                  "[0]-default')\n", ')\n', 1)),
 ])
 
 #: The same of an operation under a guard, and of a kernel that finds its
