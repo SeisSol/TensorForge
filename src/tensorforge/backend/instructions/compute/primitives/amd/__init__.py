@@ -271,43 +271,47 @@ def wave_mults(threads, a_uniform, width=1, dtype=Datatype.F32) -> int:
 def convergence(strategy, shape, n, ctx):
     """How far the threads have to run in step for `strategy` over `shape`.
 
-    The 4-wide tile asks nothing of its own: each multiplication feeds its
-    blocks, `cbsz` keeps the broadcast of A inside them, and a block's output
-    stays in its lanes.  Handing the lead operand between the multiplications
-    of a wave does ask: every one of them has to have read its part when the
-    instruction issues, so they take the same trips through the batch loop.
+    A matrix instruction is the wave's whatever its mask says.  An MFMA
+    "ignores exec mask from MODE and forces it to 1 for all threads" (CDNA 3
+    and 4 guides, 7.1, "Control Behavior"), so under a condition it writes
+    its result into the registers of the lanes outside as well.  The compiler
+    takes those registers for untouched: LLVM frees, inside a branch, what
+    only the other side still reads (`SIOptimizeVGPRLiveRange`).  In AMD's
+    emulator the multiplications an element's flag held back lost their
+    pointers to the next element that way, wherever their wave held one that
+    was not held back -- `rotateFaceDisplacement` in single precision, whose
+    operands are all the element's.  So the multiplications of a wave take
+    the same trips through the batch loop, and a flag or the end of the batch
+    masks what they write (`BatchLoop._declare_row_element`).  One that fills
+    the wave decides for all of its lanes, and the branch around the block
+    skips the instruction.
 
-    So does the 16-wide tile wherever a multiplication is narrower than the
-    wave.  It spreads a block's output over all of it, and each
-    multiplication gathers its columns back out of its neighbors' lanes
-    (`accumulator_direct`) -- lanes that are not there to be read once their
-    multiplication has left the loop.  On MI300A, at sixteen lanes and a
-    batch of two, columns 8 to 15 came back zero: those held by the two
-    multiplications past the end.  Which tile runs is asked as `plan` asks
-    it, over the same columns.
+    A WMMA is treated alike.  The CDNA 5 guide wants EXEC all ones for it
+    (7.12).  Those of RDNA 3 and 4 do not say what it does to the lanes
+    outside, only that the hardware does not skip one whose mask is zero, as
+    it may an ordinary vector instruction (3.2.3 and 3.2.2.1).
+
+    Some arrangements read their neighbors besides, and need them there:
+    `blgp` hands a lead operand from one multiplication of the wave to the
+    others (`wave_mults`), the stacked tiles multiply every multiplication's
+    element by one operator fragment, which each of them read steps of
+    (`stacks`), and the 16-wide tile spreads a block's output over the wave,
+    whose columns each multiplication gathers back out of the others' lanes
+    (`accumulator_direct`).  On MI300A, at sixteen lanes and a batch of two,
+    its columns 8 to 15 came back zero, those held by the two
+    multiplications that had left the loop.
+
+    A product the nest computes, because no lane can read its second operand
+    by the contraction (`ComputeShape.b_readable`), issues no matrix
+    instruction and asks for nothing.  Over a lead operand the batch shares
+    it asks all the same, which it does not need.
     """
     from tensorforge.backend.pir.core import Uniformity
-    if strategy is not Strategy.MATRIX:
+    if strategy is not Strategy.MATRIX or shape.threads >= wave_size(ctx):
         return None
-    if stacks(shape, ctx):
-        # Every issue multiplies all the wave's multiplications' elements by
-        # one operator fragment, which each of them read steps of, and the
-        # elements' fragments are read out of each other's lanes or shared
-        # memory -- where a wave holds more than one.
-        if shape.threads < _MFMA_WAVE:
-            return Uniformity.MULTGROUP
+    if not (shape.b_readable or shape.a_uniform):
         return None
-    width = (1 << bitlayout.unpacked(shape.lead_layout)[1]
-             if bitlayout.packed(shape.lead_layout) else 1)
-    if wave_mults(shape.threads, shape.a_uniform, width,
-                  shape.accumulator) > 1:
-        return Uniformity.MULTGROUP
-    if shape.threads < _MFMA_WAVE:
-        fit = choose(shape.threads, shape.accumulator, ctx,
-                     columns=n, lead=shape.lead, depth=shape.depth)
-        if fit is not None and not accumulator_direct(fit.op):
-            return Uniformity.MULTGROUP
-    return None
+    return Uniformity.MULTGROUP
 
 
 def wide_chain_takes(shape, ctx) -> bool:
@@ -708,7 +712,7 @@ def _matmul(writer, ops, ctx, span, width, exchanged=False):
             if stored:
                 return False
             # A window the BF16 quads do not meet (`matmulemu`, `kx`) goes to
-            # the direct tile, the 4-wide one: `convergence` asked for none.
+            # the direct tile, the 4-wide one.
             fit = next((f for f in rank(candidates(Scheme.LANE_BATCHED,
                                                    threads, dtype, ctx),
                                         N, ops.lead_slots * threads, K + kx)
@@ -722,9 +726,9 @@ def _matmul(writer, ops, ctx, span, width, exchanged=False):
                 writer, C, B, A, M, N, K, kx, threads, dtype, sparse, ctx,
                 span.start, span.stop,
                 lead_slot=_exchange_reader(ops) if exchanged else None)
-        # `convergence` asked for the wave group on the same condition, less
-        # the accessor: a lead operand that turns out not to be addressable
-        # reads per step, in a loop that merely runs in step for nothing.
+        # The multiplications of the wave are in step (`convergence`), so
+        # one may read for the others; a lead operand that turns out not to
+        # be addressable is still read per step by each.
         mults = (wave_mults(threads, ops.a_uniform, ops.lead_width, dtype)
                  if ops.lockstep else 1)
         lead_quad = _quad_reader(ops, width) if width else None

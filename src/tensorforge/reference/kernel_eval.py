@@ -37,8 +37,8 @@ import hashlib
 import re
 import struct
 import warnings
-from typing import (Any, Dict, List, NamedTuple, Optional, Sequence, Tuple,
-                    Union)
+from typing import (Any, Dict, FrozenSet, List, NamedTuple, Optional, Sequence,
+                    Tuple, Union)
 
 _DECL = re.compile(
     # `alignas(N)` is a declaration specifier, not a statement of its own: a
@@ -2582,8 +2582,11 @@ class Interp:
         block, so the multiplications that share one take part together.  An
         MFMA runs for every lane whatever the mask ("AMD Instinct MI300"
         instruction set architecture, 7.1.2: it "ignores exec mask from MODE
-        and forces it to 1 for all threads"): a lane held off hands in what
-        its registers happen to hold, so a product that reads one aborts, and
+        and forces it to 1 for all threads").  So it writes the registers of
+        a lane that a condition holds off, which the compiler takes for
+        untouched, and aborts here (`Lockstep.outside`).  A lane that has left
+        the loop over the elements has nothing to lose, but it hands in what
+        its registers happen to hold: a product that reads one aborts, and
         one that does not is as good as in a whole wave.  A WMMA wants the
         whole wave ("CDNA5" instruction set architecture, 7.12: "EXEC must be
         set to all 1's").
@@ -2606,6 +2609,11 @@ class Interp:
             if op.call is not catalog.Call.MFMA and len(held) != op.wave:
                 raise Abort(f'{name} in {len(held)} of the wave\'s {op.wave} '
                             f'lanes')
+            off = sorted(l for l in lock.outside if l // op.wave == wave)
+            if off:
+                raise Abort(f'{name} under a condition that holds off lane '
+                            f'{off[0]} of its wave, whose registers it '
+                            f'writes as well')
             result = {}
             for lane, (_, _, start) in held.items():
                 sums = []
@@ -4759,6 +4767,11 @@ class Lockstep:
         #: as the wave's (`Interp._wave_uniform`).
         self.current: List['Interp'] = interps
         self.wave_cache: Dict = {}
+        #: The lanes a condition around it holds off, by their numbers: those
+        #: of an `if`'s other arm, and those done with a loop inside the one
+        #: over the elements.  They come back to what their registers hold.
+        #: Those that have left the outermost loop do not.
+        self.outside: FrozenSet[int] = frozenset()
         self.tracker: Optional[Races] = interps[0].mem.tracker if interps \
             else None
         #: Statements executed so far: whether a round of coroutine arms
@@ -4866,9 +4879,13 @@ class Lockstep:
                 it.assign(stmt)
             raise Abort(f'every arm of the run waits, at {stmt!r}')
 
-    def _arms(self, arms, apart: bool = False):
-        """The arms of an `if`, `(block, lanes)` each, as coroutines: each
-        runs until it finishes or its next statement is a ring wait that
+    def _at(self, lanes: List['Interp'], outside: FrozenSet[int]) -> None:
+        """`lanes` execute the next statement, `outside` held off."""
+        self.current, self.outside, self.wave_cache = lanes, outside, {}
+
+    def _arms(self, arms, looped: bool, apart: bool = False):
+        """The arms of an `if`, `(block, lanes, outside)` each, as coroutines:
+        each runs until it finishes or its next statement is a ring wait that
         cannot return yet, then the next; a round in which none went any
         further hands the wait of the first still waiting up -- to the arms
         of an enclosing `if`, which may complete its phase, or to `run`.
@@ -4877,7 +4894,7 @@ class Lockstep:
         (`tensorforge::warpsApart`), a round of them in the order the
         schedule shuffles (`schedule`), and a warp's turn ending at its next
         ticket too (`_exec`)."""
-        running = [self._exec(block, lanes) for block, lanes in arms]
+        running = [self._exec(*arm, looped) for arm in arms]
         waits = {}
         while running:
             before = self.steps
@@ -4893,17 +4910,19 @@ class Lockstep:
             if running and self.steps == before:
                 yield waits[id(running[0])]
 
-    def _exec(self, block: List, lanes: Optional[List['Interp']] = None):
+    def _exec(self, block: List, lanes: Optional[List['Interp']] = None,
+              outside: FrozenSet[int] = frozenset(), looped: bool = False):
         """`run` as a generator: what it yields is a wait the lanes cannot
         pass yet, `(statement, lanes waiting)` -- only with `COROUTINE_ARMS`,
-        resumed by the arms of an `if` (`_arms`)."""
+        resumed by the arms of an `if` (`_arms`).  `outside` are the lanes
+        held off (`Lockstep.outside`), and `looped` is whether a loop runs
+        the block."""
         lanes = self.interps if lanes is None else lanes
         if not lanes:
             return
         for node in block:
             kind = node[0]
-            self.current = lanes
-            self.wave_cache = {}
+            self._at(lanes, outside)
             if kind == 'expr':
                 while COROUTINE_ARMS and node[1].startswith(_RING_WAITS):
                     waiting = [it for it in lanes
@@ -4911,7 +4930,7 @@ class Lockstep:
                     if not waiting:
                         break
                     yield node[1], waiting
-                    self.current, self.wave_cache = lanes, {}
+                    self._at(lanes, outside)
                 self.steps += 1
                 if self.tracker is not None:
                     self._tracked(node[1], lanes)
@@ -4923,7 +4942,7 @@ class Lockstep:
                     # `apart`): the others take theirs before it goes on.
                     # Nobody waits here.
                     yield node[1], []
-                    self.current, self.wave_cache = lanes, {}
+                    self._at(lanes, outside)
             elif kind == 'if':
                 conds = [it.ev(node[1]) for it in lanes]
                 if any(c is _APART for c in conds):
@@ -4937,33 +4956,39 @@ class Lockstep:
                     warps = sorted({it.lane // Races.WARP for it in lanes})
                     yield from self._arms(
                         [(node[2], [it for it in lanes
-                                    if it.lane // Races.WARP == w])
-                         for w in warps], apart=True)
+                                    if it.lane // Races.WARP == w], outside)
+                         for w in warps], looped, apart=True)
                     continue
                 taken = [it for it, c in zip(lanes, conds) if c]
                 other = [it for it in lanes if it not in taken]
-                arms = [(node[2], taken)]
+                arms = [(node[2], taken, outside.union(
+                    it.lane for it in other))]
                 if node[3] is not None:
-                    arms.append((node[3], other))
+                    arms.append((node[3], other, outside.union(
+                        it.lane for it in taken)))
                 if COROUTINE_ARMS and len(arms) == 2 and taken and other:
-                    yield from self._arms(arms)
+                    yield from self._arms(arms, looped)
                 else:
-                    for arm, arm_lanes in arms:
-                        yield from self._exec(arm, arm_lanes)
+                    for arm in arms:
+                        yield from self._exec(*arm, looped)
             elif kind == 'for':
                 v, a, cmp_, b, step = node[1:6]
                 for it in lanes:
                     it.env[v] = it.ev(a)
                 inc = 1 if '++' in step or '+=' in step else -1
                 while True:
-                    self.current, self.wave_cache = lanes, {}
+                    self._at(lanes, outside)
                     active = [it for it in lanes
                               if (it.env[v] < it.ev(b) if '<' in cmp_
                                   else it.env[v] > it.ev(b))]
                     if not active:
                         break
-                    yield from self._exec(node[6], active)
-                    self.current, self.wave_cache = active, {}
+                    done = outside
+                    if looped and len(active) < len(lanes):
+                        done = outside.union({it.lane for it in lanes}
+                                             - {it.lane for it in active})
+                    yield from self._exec(node[6], active, done, True)
+                    self._at(active, done)
                     for it in active:
                         it.env[v] += (it.ev(step.split('=')[1]) *
                                       (1 if '+=' in step else -1)
@@ -4976,7 +5001,7 @@ class Lockstep:
                 # break here -- the launch-control traversal -- leave on a
                 # condition every thread of the block reads alike.
                 while True:
-                    self.current, self.wave_cache = lanes, {}
+                    self._at(lanes, outside)
                     active = [it for it in lanes if it.ev(node[1])]
                     if not active:
                         break
@@ -4984,7 +5009,8 @@ class Lockstep:
                         raise Abort('lanes disagree on whether to enter a '
                                     'while loop')
                     try:
-                        yield from self._exec(node[2], active)
+                        yield from self._exec(node[2], active, outside,
+                                              True)
                     except _Break as left:
                         if len(left.lanes) != len(active):
                             raise Abort('a break some lanes of a loop take '
@@ -4997,7 +5023,7 @@ class Lockstep:
             elif kind == 'break':
                 raise _Break(lanes)
             elif kind == 'block':
-                yield from self._exec(node[1], lanes)
+                yield from self._exec(node[1], lanes, outside, looped)
 
 
 #: `dim3 block(threads, mults, 1)` in the generated launcher.  The lane count

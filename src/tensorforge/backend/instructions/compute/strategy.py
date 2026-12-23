@@ -129,6 +129,11 @@ class ComputeShape:
     #: contraction axis, so that step `k + p` in the `p`-th multiplication's
     #: lanes is one shift of step `k` (`MatmulOperands.A_wave`).
     a_wave: bool = False
+    #: Whether the lanes can read the second operand by the contraction, as
+    #: every vendor path does.  A register image spread along another of its
+    #: dimensions they cannot, and the nest computes such a product whatever
+    #: the plan names (`MultilinearInstruction._lane_readable_by_reduction`).
+    b_readable: bool = True
 
 
 def lead_layout(threads: int, width: int) -> Optional[BitLayout]:

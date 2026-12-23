@@ -3239,7 +3239,9 @@ class MultilinearInstruction(ComputeInstruction):
                                                     self._lead_width),
                             a_uniform=self._a_uniform(),
                             b_shared=self._b_shard_readable(),
-                            a_wave=self._a_wave_stride() is not None)
+                            a_wave=self._a_wave_stride() is not None,
+                            b_readable=(len(self._ops) < 2 or
+                                        self._lane_readable_by_reduction(1)))
 
     def _a_wave_stride(self):
         """The stride of `A`'s contraction axis where step `k + p` is `p`

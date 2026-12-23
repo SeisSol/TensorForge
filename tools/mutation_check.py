@@ -11289,6 +11289,63 @@ GROUPS['amdtable'] = ('tests/test_amd_caps.py -n 4', [
          '  max_local_mem_size_per_block: 384kB\n', 1)),
 ])
 
+#: That a matrix instruction's wave runs in step (`amd.convergence`), and the
+#: oracle's refusal of one part of whose wave a condition holds off
+#: (`Lockstep.outside`).
+GROUPS['amdinstep'] = (
+    'tests/test_amd_wave_in_step.py tests/test_amd_oracle.py -n 4', [
+    ('a matrix instruction asking nothing of its wave',
+     sub(PKG / '__init__.py',
+         '    if strategy is not Strategy.MATRIX or shape.threads >= wave_size(ctx):\n',
+         '    if True:\n', 1)),
+    ('asking only where the wave reads one operand together, as before',
+     sub(PKG / '__init__.py',
+         '    if strategy is not Strategy.MATRIX or shape.threads >= wave_size(ctx):\n',
+         '    if strategy is not Strategy.MATRIX or wave_mults(\n'
+         '            shape.threads, shape.a_uniform) == 1:\n', 1)),
+    ('the wave of CDNA taken for every target\'s',
+     sub(PKG / '__init__.py',
+         '    if strategy is not Strategy.MATRIX or shape.threads >= wave_size(ctx):\n',
+         '    if strategy is not Strategy.MATRIX or shape.threads >= '
+         '_MFMA_WAVE:\n', 1)),
+    ('a multiplication that fills the wave asking as well',
+     sub(PKG / '__init__.py',
+         '    if strategy is not Strategy.MATRIX or shape.threads >= wave_size(ctx):\n',
+         '    if strategy is not Strategy.MATRIX or shape.threads > '
+         'wave_size(ctx):\n', 1)),
+    ('a product the nest computes asking as well',
+     sub(PKG / '__init__.py',
+         '    if not (shape.b_readable or shape.a_uniform):\n',
+         '    if False:\n', 1)),
+    ('an operand no lane can read by the contraction not told of',
+     sub(MULTILINEAR, '                            b_readable=(len(self._ops) < 2 or\n'
+                      '                                        self._lane_readable_by_reduction(1)))\n',
+         '                            b_readable=True)\n', 1)),
+    ('the lanes that skip a condition not held off',
+     sub(ORACLE, '                arms = [(node[2], taken, outside.union(\n'
+                 '                    it.lane for it in other))]\n',
+         '                arms = [(node[2], taken, outside)]\n', 1)),
+    ('the lanes that meet a condition not held off its other arm',
+     sub(ORACLE, '                    arms.append((node[3], other, outside.union(\n'
+                 '                        it.lane for it in taken)))\n',
+         '                    arms.append((node[3], other, outside))\n', 1)),
+    ('an outer condition forgotten inside an inner one',
+     sub(ORACLE, '                arms = [(node[2], taken, outside.union(\n'
+                 '                    it.lane for it in other))]\n',
+         '                arms = [(node[2], taken, frozenset(\n'
+         '                    it.lane for it in other))]\n', 1)),
+    ('lanes done with an inner loop taken for gone',
+     sub(ORACLE, '                    if looped and len(active) < len(lanes):\n',
+         '                    if False:\n', 1)),
+    ('lanes that have left the loop over the elements taken for held off',
+     sub(ORACLE, '                    if looped and len(active) < len(lanes):\n',
+         '                    if len(active) < len(lanes):\n', 1)),
+    ('a lane of another wave taken for one of the instruction\'s',
+     sub(ORACLE, '            off = sorted(l for l in lock.outside '
+                 'if l // op.wave == wave)\n',
+         '            off = sorted(lock.outside)\n', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.

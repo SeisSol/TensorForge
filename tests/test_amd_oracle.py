@@ -17,8 +17,9 @@ here against a second statement of it, written down independently:
   rule for blocks and the guide's table for lanes.
 
 What has no value on the hardware -- a shuffle from a lane that does not run
-it, a WMMA in part of a wave -- has none here either and aborts.  Generated
-kernels that use all of it are compared with NumPy at the end.
+it, a WMMA in part of a wave -- has none here either and aborts, and so does
+an MFMA that would write the registers of a lane a condition holds off.
+Generated kernels that use all of it are compared with NumPy at the end.
 """
 
 from __future__ import annotations
@@ -276,9 +277,11 @@ def _registers(op, which, matrix, held):
     return regs
 
 
-def _product(op, modifiers=(0, 0, 0), guard=None, seed=0, off=0):
+def _product(op, modifiers=(0, 0, 0), guard=None, seed=0, off=0, stay=None):
     """An instruction's D on the oracle, lane by lane, and the A, B and C it
-    was given -- small integers, which every format holds, A's plus `off`."""
+    was given -- small integers, which every format holds, A's plus `off`.
+    Under the condition `guard`, or in a loop the lanes for which `stay` does
+    not hold have left."""
     rng = np.random.RandomState(seed)
     a = rng.randint(-9, 10, (op.blocks, op.m, op.k)) + off
     b = rng.randint(-9, 10, (op.blocks, op.k, op.n))
@@ -308,6 +311,9 @@ def _product(op, modifiers=(0, 0, 0), guard=None, seed=0, off=0):
         issue += [f'm1[{k} + {n} * me] = d[{k}];' for k in range(n)]
     if guard is not None:
         issue = [f'if ({guard}) {{', *issue, '}']
+    if stay is not None:
+        issue = [f'for (int i = 0; i < (({stay}) ? 1 : 0); ++i) {{', *issue,
+                 '}']
     return _run(lines + issue, held, op.wave), a, b, c
 
 
@@ -368,15 +374,55 @@ def test_the_permutation_of_b_is_the_guide_s_table(blgp):
 
 def test_an_mfma_multiplies_whatever_the_mask():
     """It "ignores exec mask from MODE and forces it to 1 for all threads"
-    (CDNA 3 guide, 7.1.2), but a lane held off hands in what its registers
-    happen to hold.  Four lanes are a block of the 4x4x1 tile: they alone
-    compute theirs, three of them read the fourth."""
+    (CDNA 3 guide, 7.1.2), but a lane that has left the loop hands in what
+    its registers happen to hold.  Four lanes are a block of the 4x4x1 tile:
+    they alone compute theirs, three of them read the fourth."""
     op = _op('mfma_f32_4x4x1f32')
-    got, a, b, c = _product(op, guard='me < 4')
+    got, a, b, c = _product(op, stay='me < 4')
     want = _expected(op, c + a @ b)
     assert got == {slot: want[slot] for slot in range(4 * op.d.per_lane)}
     with pytest.raises(ke.Abort, match='not both of which run it'):
-        _product(op, guard='me < 3')
+        _product(op, stay='me < 3')
+
+
+#: A 4x4x1 tile of ones, which every lane of a wave can issue.
+TILE = ['float x = m0[0];',
+        'tensorforge::VectorT<float, 4> c = {0.0f, 0.0f, 0.0f, 0.0f};',
+        'tensorforge::VectorT<float, 4> d = '
+        '__builtin_amdgcn_mfma_f32_4x4x1f32(x, x, c, 0, 0, 0);',
+        'm1[me] = d[0];']
+
+
+@pytest.mark.parametrize('around', [
+    # Half the wave under the condition, or on either side of it.
+    ['if (me < 32) {', *TILE, '}'],
+    ['if (me < 32) {', 'm1[me] = 0;', '}', 'else {', *TILE, '}'],
+    # A condition further out, and one inside the loop over the elements.
+    ['if (me < 32) {', 'if (me >= 0) {', *TILE, '}', '}'],
+    ['for (int e = 0; e < 2; ++e) {', 'if (me != 5) {', *TILE, '}', '}'],
+    # A loop within that one, some lanes of which are done with it.
+    ['for (int e = 0; e < 2; ++e) {',
+     'for (int i = 0; i < ((me < 32) ? 1 : 2); ++i) {', *TILE, '}', '}'],
+], ids=['then', 'else', 'nested', 'in-the-loop', 'done-with-a-loop'])
+def test_an_mfma_beside_lanes_held_off_does_not_run(around):
+    """It writes their registers too, and the compiler counts on it that
+    nothing does while they are held off."""
+    with pytest.raises(ke.Abort, match='holds off lane .* of its wave'):
+        _run(around, [1.0])
+
+
+@pytest.mark.parametrize('around', [
+    # A condition the wave shares, and one that every lane meets.
+    ['if (me < 64) {', *TILE, '}'],
+    ['if (me >= 0) {', *TILE, '}'],
+    # Lanes that have left the loop over the elements, for good.
+    ['for (int e = 0; e < ((me < 96) ? 1 : 2); ++e) {', *TILE, '}'],
+    # Behind a condition nobody is held off any more.
+    ['if (me < 32) {', 'm1[me] = 0;', '}', *TILE],
+], ids=['another-wave', 'everybody', 'left', 'behind'])
+def test_an_mfma_runs_where_its_wave_is_whole_or_gone(around):
+    got = _run(around, [1.0], mults=2)
+    assert set(got.values()) == {1.0}
 
 
 @pytest.mark.parametrize('builtin', ['wmma_f32_16x16x4_f32',
