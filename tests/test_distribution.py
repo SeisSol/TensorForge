@@ -381,10 +381,9 @@ def test_the_block_is_the_wave_for_every_image_in_the_tree():
     for threads in (1, 4, 16, 32, 64):
         sym = _register(threads)
         assert sym.lead_block(0) == threads
-        # And for a dimension this symbol did not declare, the wave as well:
-        # a lead index arriving there means the wave, and reading it as
-        # unspread would change an address that is right without any axes
-        # stated.
+        # And for a dimension this symbol did not declare, the wave as well,
+        # as for one whose axes nobody stated.  An address never asks: a lead
+        # index arriving there is refused (`Symbol._check_lanes`).
         assert sym.lead_block(1) == threads
 
 

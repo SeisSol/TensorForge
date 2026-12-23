@@ -62,9 +62,10 @@ def descr_list():
 
 
 def reference(inputs, dest_in):
-    t = np.einsum("bij,bk->bijk", inputs["A"],
-                  np.asarray(inputs["v"]).reshape(inputs["A"].shape[0], -1))
-    d = np.array(inputs["D"], copy=True)
+    # `v` is one vector the batch shares: (1, T), not (batch, T).  `D` is
+    # added to and nothing else, so what it holds before comes as `dest_in`.
+    t = np.einsum("bij,k->bijk", inputs["A"], inputs["v"][0])
+    d = np.array(dest_in, copy=True)
     rows = slice(THETA, THETA + ROWS)
     d[:, rows, COL:COL + 1] += t[:, rows, COL:COL + 1]
     return d

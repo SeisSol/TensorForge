@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 import enum
-from typing import Union, List
+from typing import List, Optional, Union
 from copy import deepcopy
 import contextlib
 from tensorforge.common.matrix.boundingbox import BoundingBox
@@ -2533,6 +2533,7 @@ class Symbol:
         if lead is not None:
           lead_index, shift = lead
           simd = bool(getattr(writer, '_explicit_simd', lambda: False)())
+          self._check_lanes(i, lead_index, simd)
           lanes = self.data_view.lead_lanes(simd, self.num_threads)
           block = self.lead_block(i)
           slot_shift, lane_shift = DataView.split_lead_shift(
@@ -2652,6 +2653,7 @@ class Symbol:
         lead = unwrap_lead(index[i])
         if lead is not None:
           lead_index, shift = lead
+          self._check_lanes(i, lead_index)
           block = self.lead_block(i)
           # Unconditional here, unlike the structured path above: this is the
           # SPMD spelling, where a lane is a thread and a sub-slot shift is a
@@ -3330,13 +3332,11 @@ class Symbol:
     rows and four columns in one round of a 32-lane wave, and dividing either
     coordinate by 32 has no reading at all.
 
-    Asked only about a dimension being addressed as distributed, which is
-    not always one this symbol declared: a `LeadIndex` can arrive on a
-    dimension outside `lead_dims`, and it means the wave there.  So that is
-    the answer for one, rather than the 1 a genuinely undistributed dimension
-    would deserve -- a dimension nobody is spreading never reaches here, and
-    treating an undeclared lead index as unspread would change an address
-    that is right as it stands.
+    Asked about a dimension that lies on the lanes.  No address asks about
+    another one: a lead index on a dimension outside `lead_dims` is refused
+    before (`_check_lanes`).  The answer for one is the wave, as it is for an
+    image whose axes nobody stated, and not the 1 that would make a lead
+    index there look like a number of the program.
     """
     if dim not in self.lead_dims:
       return self.num_threads
@@ -3344,6 +3344,51 @@ class Symbol:
     if layout is None:
       return self.num_threads
     return layout.axis(self.lead_dims.index(dim)).block
+
+  def lane_axis(self, dim: int) -> Optional[LaneAxis]:
+    """The lanes this register image spreads dimension `dim` over.  None for
+    a dimension each lane holds the whole of, and for every one of an image
+    whose lanes nobody stated (`register_layout`)."""
+    layout = self.register_layout() if dim in self.lead_dims else None
+    return (None if layout is None
+            else layout.axis(self.lead_dims.index(dim)))
+
+  def _check_lanes(self, dim: int, lead_index, simd: bool = False) -> None:
+    """Refuse the address of a register that `lead_index` takes in other
+    lanes than the image holds dimension `dim` in.
+
+    The two are decided apart: the lanes of an image by the builder that
+    stages it, the lanes a dimension is walked over by the instruction that
+    reads or writes it.  And an address does not show whether they agree --
+    it is the slot alone, the lane being implicit -- so where they do not,
+    every lane would take some element of the image, and the kernel would
+    compute wrong numbers without a word: with all of a tensor's columns in
+    each lane, say, and a read as if each lane held its own
+    (`Options.lead_split`).
+    """
+    if self._in_lanes(dim, lead_index, simd):
+      return
+    held = self.lane_axis(dim)
+    where = (f'on lanes {held!r}' if held is not None
+             else 'on lanes nobody stated' if dim in self.lead_dims
+             else 'whole in every lane')
+    raise InternalError(
+        f'{self.name}: dimension {dim} is addressed on lanes '
+        f'{lead_index.layout().axis(0)!r} and the register image holds it '
+        f'{where}; an address picks a slot of the lane, not a lane')
+
+  def _in_lanes(self, dim: int, lead_index, simd: bool = False) -> bool:
+    """Whether `lead_index` takes dimension `dim` in the lanes this register
+    image holds it in: over the same blocks at the same stride.
+
+    An explicit vector (`simd`) may also take fewer lanes than the image has,
+    a ragged edge computed on a narrower vector (`LeadLoop._narrow`).
+    """
+    held, wanted = self.lane_axis(dim), lead_index.layout().axis(0)
+    if held is None:
+      return False
+    return wanted == held or (simd and wanted.stride == held.stride
+                              and wanted.block <= held.block)
 
   def owning_lane(self, index):
     """Which lane holds a fixed element of the distributed dimension.
@@ -3428,11 +3473,14 @@ class Symbol:
       if lead is None:
         return None
       lead_index, lead_shift = lead
-      if (lead_shift or lead_index._block != axis.block
-              or lead_index._stride != axis.stride):
+      self._check_lanes(dim, lead_index)
+      if lead_shift % axis.block:
+        # Whole rounds of the blocks are another slot of the same lane, a part
+        # of one is another lane.
         raise InternalError(
-            f'{self.name}: dimension {dim} is read in lanes other than the '
-            f'ones its image holds it in')
+            f'{self.name}: dimension {dim} is read {lead_shift} elements '
+            f'further on, in other lanes than the ones the register image '
+            f'holds it in: {axis!r}')
       own += 1
     if len(fixed) != 1 or not own:
       return None
@@ -3445,10 +3493,11 @@ class Symbol:
   def _broadcast_per_block(self, writer, context, index, dim, nontemp):
     """A broadcast read that spreads `dim` over a few lanes: the second axis
     of a two-level lead (`Options.lead_split`), where every lane wants the
-    row of its own block.  One broadcast per block -- the owner holds every
-    row of `dim` within its registers -- and a select by the lane's block,
-    in place of a read of memory per lane.  None where `dim` is not spread
-    that way, or by more than four blocks."""
+    row of its own block.  One broadcast per block, each from the lane that
+    holds the row -- one lane for all of them where `dim` lies within its
+    registers, a lane each where the image has `dim` on the lanes -- and a
+    select by the lane's block, in place of a read of memory per lane.  None
+    where `dim` is not spread that way, or by more than four blocks."""
     lead = unwrap_lead(index[dim])
     if lead is None:
       return None
@@ -3827,6 +3876,19 @@ class Symbol:
           # still distributed, one that resolves to no number, and a
           # distribution the symbol cannot state.
           bc_lane = self.reading_lane(index)
+          # Still distributed, but over other lanes than the image's: an
+          # operand without the destination's lead whose columns a two-level
+          # lead walks in blocks, `b[j]` of `A[i] * b[j]`.  Its elements are
+          # read as any other operand's of that kind, each broadcast from the
+          # lane that holds it.
+          moved = [dim for dim in self.lead_dims if _spreads(index[dim])
+                   and not self._in_lanes(dim, unwrap_lead(index[dim])[0],
+                                          _explicit_simd_writer(writer))]
+          if len(moved) == 1 and variable is None:
+            rows = self._broadcast_per_block(writer, context, index,
+                                             moved[0], nontemp)
+            if rows is not None:
+              return rows
           # One lane holds the element, and a broadcast hands it to every
           # lane.  A read that also spreads another dimension over the lanes
           # wants a different element in each -- all of them in the owner's
@@ -3878,9 +3940,17 @@ class Symbol:
               # so anything reaching here at rank two has width 1 and the two
               # readings coincide.  A branch on the position would be a branch
               # whose sides can never differ.
-              block = self.lead_block(dim)
+              axis = self.lane_axis(dim)
               bc_index[dim] = LeadIndex(
-                  w * ((value // w) // block) + value % w, block, 1)
+                  w * ((value // w) // axis.block) + value % w, axis.block,
+                  axis.stride)
+          elif any(unwrap_lead(index[dim]) is None for dim in self.lead_dims):
+            # A fixed element, and no one lane to take it from.  Its slot
+            # alone would be read by every lane from its own registers.
+            raise InternalError(
+                f'{self.name}: {index!r} names an element of a dimension the '
+                f'image has on the lanes, and none of them is known to hold '
+                f'it')
       read_index = bc_index if bc_index is not None else index
 
       # Before anything reads a predicate off the index: the packing is what

@@ -237,3 +237,14 @@ def test_the_corpus_check_compares_something_and_agrees():
     assert len(found) == 2, out[-800:]
     assert all(bad == '0' and int(slots) > 0 for _, bad, slots in found), out
     assert [int(runs) > 0 for runs, _, _ in found] == [False, True], out
+
+
+def test_the_corpus_check_reads_a_compressed_capture():
+    """The captures of current SeisSol are stored through lzma, and every
+    other reader of the corpus takes them as they are."""
+    out = _run("host/corpus_check.py",
+               "tools/bench/data/seissol63/cuda/elastic-3-s-s1.json.xz",
+               "gpu_volume")
+    found = re.findall(r'numpy: (\d+)/(\d+) disagree', out)
+    assert len(found) == 2, out[-800:]
+    assert all(bad == '0' and int(slots) > 0 for bad, slots in found), out

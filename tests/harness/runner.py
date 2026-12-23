@@ -5,12 +5,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
@@ -21,7 +22,7 @@ from tensorforge.common.options import Options
 from tensorforge.generators.generator import Generator
 from tensorforge.reference.descriptors import multilinear_reference
 
-from . import driver_emit, layout
+from . import driver_emit, layout, oracle
 from .toolchain import BuildInputs, Target, build
 
 
@@ -31,6 +32,19 @@ class RunResult:
     max_abs_err: float
     max_rel_err: float
     detail: str           # path to artifacts on failure, empty on success
+
+
+class CaseError(Exception):
+    """A case that cannot be run or compared as it is written."""
+
+
+def input_seed(name: str, arch: str) -> int:
+    """The seed of a case's inputs on a target, the same in every process.
+
+    A digest and not `hash`: Python salts the hash of a string anew in every
+    process, and the numbers a run failed on would be gone with it."""
+    digest = hashlib.sha256(f"{name}\0{arch}".encode()).digest()
+    return int.from_bytes(digest[:4], "little")
 
 
 # ----------------------------------------------------------------------
@@ -94,9 +108,16 @@ def _reference_for_case(case, inputs: Dict[str, np.ndarray],
                 "either set alias= on each Tensor or provide reference() yourself"
             )
         operand_arrays.append(inputs[key])
+    # `target` alone says which index each dimension of an operand carries:
+    # it is what the generator builds its loops from, and a transposed
+    # operand is written there.  `permute` repeats the transpose of a
+    # `GemmDescr` for the staging, which places an operand by it and computes
+    # nothing from it.  `multilinear_reference` transposes by `permute` ahead
+    # of `target`, so given both it transposes twice: `A^T B`, `A` 20 by 12
+    # and `B` 20 by 16, contracted `A`'s 12 with `B`'s 20.
     return multilinear_reference(
-        target=d.target, permute=d.permute, add=d.add,
-        operands=operand_arrays, dest_in=dest_in,
+        target=d.target, permute=[list(range(len(t))) for t in d.target],
+        add=d.add, operands=operand_arrays, dest_in=dest_in,
     )
 
 
@@ -134,56 +155,46 @@ def _gather(buffer: np.ndarray, op, batch: int, indices) -> np.ndarray:
 
 
 # ----------------------------------------------------------------------
-# Main driver
+# A case's kernel, its inputs and what they come to
 # ----------------------------------------------------------------------
 
-def run_case(case, target: Target, cache_root: Path,
-             tensorforge_include: Path,
-             runtime_timeout: float = 60.0) -> RunResult:
-    """Generate, build (cached), execute, and compare.
-
-    ``case`` is a loaded module object with the contract described in
-    ``tests/README.md`` (``NAME``, ``descr_list()``, ``DTYPE``,
-    ``BATCH``, optional ``reference()`` and ``TOL``).
-    """
-    dt = case.DTYPE
-    batch = int(getattr(case, "BATCH", 8))
-    tol = getattr(case, "TOL", (1e-5, 1e-5))
-
-    descr_list = case.descr_list()
+def _generate(case, arch: str, backend: str) -> Generator:
     # A case that needs an option turned says so (`OPTIONS`); everything
     # else takes the target's defaults, which is what most cases test.
-    ctx = Context(arch=target.arch, backend=target.backend, fp_type=dt,
+    ctx = Context(arch=arch, backend=backend, fp_type=case.DTYPE,
                   options=Options(**getattr(case, "OPTIONS", {})))
-    gen = Generator(descr_list, ctx, attrs=getattr(case, "ATTRS", None))
+    gen = Generator(case.descr_list(), ctx, attrs=getattr(case, "ATTRS", None))
     gen.generate()
+    return gen
 
-    # Build or fetch cached executable.  The scalars passed by value the
-    # case names (`SCALARS`, by alias), the driver's 0.5 for the others.
-    scalars = getattr(case, "SCALARS", None)
-    driver_src = driver_emit.emit(gen, target.backend, default_batch=batch,
-                                  scalars=scalars)
 
-    # The generator's target headers: the PVC table may build it with options
-    # of its own (`pvc_table`), whose headers `ctx` does not name.
-    includes_src = "\n".join(f'#include "{header}"' for header in gen.get_target_headers()) + "\n"
-    includes_src += "\n".join(f'#include "{header}"' for header in gen.get_helper_headers())
+@dataclass
+class Prepared:
+    """The operands of a case as its kernel finds them, and what it has to
+    leave in the one compared."""
+    ops: List[driver_emit.DriverOperand]
+    #: Kernel name -> device buffer, before the kernel.
+    flats: Dict[str, np.ndarray]
+    #: Kernel name -> the operand's own element, which the driver sizes and
+    #: reads its file in (`DriverOperand.ctype`); the case's `DTYPE` is the
+    #: kernel's.
+    elems: Dict[str, object]
+    #: The launch's index list, where the kernel reads one.
+    indices: Optional[np.ndarray]
+    sink: driver_emit.DriverOperand
+    expected: np.ndarray
+    rtol: Any
+    atol: Any
 
-    bi = BuildInputs(
-        workdir=cache_root,
-        includes_src=includes_src,
-        kernel_src=gen.get_kernel(),
-        header_src=gen.get_header(),
-        launcher_src=gen.get_launcher(),
-        driver_src=driver_src,
-        target=target,
-        tensorforge_include=tensorforge_include,
-    )
-    exe = build(bi, cache_root)
 
-    # Prepare inputs and expected output.
-    ops_meta = driver_emit.collect_operands(gen, scalars)
-    rng = np.random.default_rng(abs(hash((case.NAME, target.arch))) & 0xFFFFFFFF)
+def _prepare(case, gen: Generator, arch: str, batch: int) -> Prepared:
+    """The inputs of `case` on `arch` for `batch` elements, drawn from a seed
+    of the two (`input_seed`), and the reference over them.  Raises
+    `CaseError` where the case leaves open what is compared."""
+    dt = case.DTYPE
+    tol = getattr(case, "TOL", (1e-5, 1e-5))
+    ops_meta = driver_emit.collect_operands(gen, getattr(case, "SCALARS", None))
+    rng = np.random.default_rng(input_seed(case.NAME, arch))
 
     # Optional case-side input domain shaping. The kernel sees the
     # transformed values; the reference reads them from
@@ -201,24 +212,21 @@ def run_case(case, target: Target, cache_root: Path,
     # they would agree only while every case has exactly one.
     sinks = [o for o in ops_meta if o.is_sink]
     if not sinks:
-        return RunResult(False, float("inf"), float("inf"),
-                         "case has no sink operand -- nothing to compare")
+        raise CaseError("case has no sink operand -- nothing to compare")
     declared = getattr(case, "OUTPUT", None)
     if declared is not None:
         sink_op = next((o for o in sinks
                         if (o.alias or o.kernel_name) == declared), None)
         if sink_op is None:
-            return RunResult(False, float("inf"), float("inf"),
-                             f"OUTPUT={declared!r} is not a sink of this case; "
-                             f"sinks are "
-                             f"{[o.alias or o.kernel_name for o in sinks]}")
+            raise CaseError(f"OUTPUT={declared!r} is not a sink of this case; "
+                            f"sinks are "
+                            f"{[o.alias or o.kernel_name for o in sinks]}")
     elif len(sinks) == 1:
         sink_op = sinks[0]
     else:
-        return RunResult(False, float("inf"), float("inf"),
-                         "case writes several tensors "
-                         f"({[o.alias or o.kernel_name for o in sinks]}); "
-                         "set OUTPUT to the one reference() returns")
+        raise CaseError("case writes several tensors "
+                        f"({[o.alias or o.kernel_name for o in sinks]}); "
+                        "set OUTPUT to the one reference() returns")
 
     # The launch's index list, where the kernel reads one (`Addressing.
     # INDEXED`): the case's `INDICES(batch)`, or a fixed permutation of the
@@ -230,14 +238,11 @@ def run_case(case, target: Target, cache_root: Path,
                               dtype=np.int64) if given is not None
                    else np.random.default_rng(12345).permutation(batch))
         if indices.shape != (batch,) or indices.min() < 0:
-            return RunResult(False, float("inf"), float("inf"),
-                             f"INDICES gives {indices.shape} entries for a "
-                             f"batch of {batch}, or a negative one")
+            raise CaseError(f"INDICES gives {indices.shape} entries for a "
+                            f"batch of {batch}, or a negative one")
 
     inputs_by_alias: Dict[str, np.ndarray] = {}
-    flats: Dict[str, np.ndarray] = {}          # kernel_name -> flat buffer
-    #: Each operand's own element, which the driver sizes and reads its file
-    #: in (`DriverOperand.ctype`); the case's `DTYPE` is the kernel's.
+    flats: Dict[str, np.ndarray] = {}
     elems: Dict[str, object] = {}
     dest_in_view = None
     for op in ops_meta:
@@ -317,20 +322,112 @@ def run_case(case, target: Target, cache_root: Path,
     # function of the expected array; `atol` may be an array then, which
     # broadcasts against it.
     rtol, atol = tol(np.asarray(expected)) if callable(tol) else tol
+    return Prepared(ops_meta, flats, elems, indices, sink_op,
+                    np.asarray(expected), rtol, atol)
+
+
+def _view_of_sink(prepared: Prepared, buffer: np.ndarray,
+                  batch: int) -> np.ndarray:
+    """The compared operand's device buffer as `(batch, *shape)`."""
+    op = prepared.sink
+    if _laid_out(op):
+        buffer = _gather(buffer, op, batch, prepared.indices)
+    if op.pack_index is not None:
+        return layout.unpack(buffer, np.asarray(op.pack_index), op.shape, batch)
+    return layout.view_of(buffer, op.shape, batch)
+
+
+def _verdict(prepared: Prepared, got: np.ndarray) -> RunResult:
+    abs_err = np.abs(np.asarray(got) - prepared.expected)
+    denom = np.maximum(np.abs(prepared.expected), 1e-30)
+    ok = np.allclose(np.asarray(got), prepared.expected,
+                     rtol=prepared.rtol, atol=prepared.atol)
+    return RunResult(ok, float(abs_err.max()), float((abs_err / denom).max()),
+                     "" if ok else "mismatch")
+
+
+# ----------------------------------------------------------------------
+# Main drivers
+# ----------------------------------------------------------------------
+
+def run_case_on_host(case, arch: str = "sm_86", batch: int = 5) -> RunResult:
+    """`run_case` without a device: the case's CUDA kernel on the host oracle
+    (`oracle.run`), from the inputs, against the reference and within the
+    tolerance that the device run has.
+
+    At most `batch` elements, since the oracle interprets every lane of each:
+    five are past one block of four multiplications and past two groups of
+    two, the odd element of either included.  Raises `kernel_eval.Abort`
+    where the kernel leaves what the oracle interprets."""
+    batch = min(batch, int(getattr(case, "BATCH", 8)))
+    gen = _generate(case, arch, "cuda")
+    try:
+        prepared = _prepare(case, gen, arch, batch)
+    except CaseError as e:
+        return RunResult(False, float("inf"), float("inf"), str(e))
+    races: List[Any] = []
+    after = oracle.run(gen, prepared.ops, prepared.flats, batch,
+                       prepared.indices, races)
+    result = _verdict(prepared, _view_of_sink(
+        prepared, after[prepared.sink.kernel_name], batch))
+    if races:
+        result.passed = False
+        result.detail = f"unordered shared memory accesses: {races[:3]}"
+    return result
+
+
+def run_case(case, target: Target, cache_root: Path,
+             tensorforge_include: Path,
+             runtime_timeout: float = 60.0) -> RunResult:
+    """Generate, build (cached), execute, and compare.
+
+    ``case`` is a loaded module object with the contract described in
+    ``tests/README.md`` (``NAME``, ``descr_list()``, ``DTYPE``,
+    ``BATCH``, optional ``reference()`` and ``TOL``).
+    """
+    batch = int(getattr(case, "BATCH", 8))
+    gen = _generate(case, target.arch, target.backend)
+
+    # Build or fetch cached executable.  The scalars passed by value the
+    # case names (`SCALARS`, by alias), the driver's 0.5 for the others.
+    driver_src = driver_emit.emit(gen, target.backend, default_batch=batch,
+                                  scalars=getattr(case, "SCALARS", None))
+
+    # The generator's target headers: the PVC table may build it with options
+    # of its own (`pvc_table`), whose headers the case's context does not name.
+    includes_src = "\n".join(f'#include "{header}"' for header in gen.get_target_headers()) + "\n"
+    includes_src += "\n".join(f'#include "{header}"' for header in gen.get_helper_headers())
+
+    bi = BuildInputs(
+        workdir=cache_root,
+        includes_src=includes_src,
+        kernel_src=gen.get_kernel(),
+        header_src=gen.get_header(),
+        launcher_src=gen.get_launcher(),
+        driver_src=driver_src,
+        target=target,
+        tensorforge_include=tensorforge_include,
+    )
+    exe = build(bi, cache_root)
+
+    try:
+        prepared = _prepare(case, gen, target.arch, batch)
+    except CaseError as e:
+        return RunResult(False, float("inf"), float("inf"), str(e))
 
     # Lay out a per-run work directory (separate from compile cache).
     with tempfile.TemporaryDirectory(prefix=f"tf_run_{case.NAME}_") as tmp:
         tmp = Path(tmp)
         in_dir = tmp / "in"; in_dir.mkdir()
         out_dir = tmp / "out"; out_dir.mkdir()
-        if indices is not None:
+        if prepared.indices is not None:
             (in_dir / "in_elementIndices.bin").write_bytes(
-                indices.astype(np.uint32).tobytes())
-        for op in ops_meta:
+                prepared.indices.astype(np.uint32).tobytes())
+        for op in prepared.ops:
             if op.is_source and not op.is_scalar:
-                elem = elems[op.kernel_name]
+                elem = prepared.elems[op.kernel_name]
                 (in_dir / f"in_{op.kernel_name}.bin").write_bytes(
-                    flats[op.kernel_name].astype(
+                    prepared.flats[op.kernel_name].astype(
                         layout.np_export_dtype(elem)).tobytes()
                 )
             # SINK that is also SOURCE (beta != 0): the kernel needs the
@@ -364,34 +461,21 @@ def run_case(case, target: Target, cache_root: Path,
                              f"driver exit {proc.returncode}; see {detail_dir}")
 
         # Read back the chosen output buffer.
-        got_bytes = (out_dir / f"out_{sink_op.kernel_name}.bin").read_bytes()
-        elem = elems[sink_op.kernel_name]
+        sink = prepared.sink.kernel_name
+        got_bytes = (out_dir / f"out_{sink}.bin").read_bytes()
+        elem = prepared.elems[sink]
         got_flat = np.frombuffer(got_bytes, dtype=layout.np_export_dtype(elem)).astype(layout.np_dtype(elem))
-        if _laid_out(sink_op):
-            got_flat = _gather(got_flat, sink_op, batch, indices)
-        if sink_op.pack_index is not None:
-            got_view = layout.unpack(got_flat, np.asarray(sink_op.pack_index),
-                                     sink_op.shape, batch)
-        else:
-            got_view = layout.view_of(got_flat, sink_op.shape, batch)
+        got_view = _view_of_sink(prepared, got_flat, batch)
 
-        abs_err = np.abs(np.asarray(got_view) - np.asarray(expected))
-        max_abs = float(abs_err.max())
-        denom = np.maximum(np.abs(np.asarray(expected)), 1e-30)
-        max_rel = float((abs_err / denom).max())
-
-        ok = np.allclose(np.asarray(got_view), np.asarray(expected),
-                         rtol=rtol, atol=atol)
-
-        if not ok:
+        result = _verdict(prepared, got_view)
+        if not result.passed:
             detail_dir = cache_root / "_failures" / f"{case.NAME}-{target.id}"
             detail_dir.mkdir(parents=True, exist_ok=True)
-            np.save(detail_dir / "expected.npy", np.asarray(expected))
+            np.save(detail_dir / "expected.npy", prepared.expected)
             np.save(detail_dir / "got.npy", np.asarray(got_view))
             (detail_dir / "kernel.cpp").write_text(gen.get_kernel())
-            return RunResult(False, max_abs, max_rel, f"mismatch; see {detail_dir}")
-
-        return RunResult(True, max_abs, max_rel, "")
+            result.detail = f"mismatch; see {detail_dir}"
+        return result
 
 
 # ----------------------------------------------------------------------

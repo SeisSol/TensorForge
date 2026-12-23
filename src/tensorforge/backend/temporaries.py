@@ -23,7 +23,7 @@ the flush emits the store -- while a compute instruction writing shared memory
 directly would be a first user that cannot declare it.
 """
 
-from typing import Tuple
+from typing import List, Optional, Tuple
 
 from tensorforge.backend.data_types import RegMemObject
 from tensorforge.backend.instructions.abstract_instruction import _explicit_simd
@@ -134,6 +134,27 @@ class Temporaries:
         # to, so a store still refuses to guard itself to one of several.
         return axes
 
+    def distribution(self, lead) -> Tuple[List[int], Optional[tuple]]:
+        """`(lead_dims, lead_axes)` of an image declared with `lead`: which of
+        its dimensions lie on the lanes, and on which lanes each.
+
+        What `register_array` writes onto the symbol, and what a builder
+        compares an image it already has against before handing it to a second
+        reader (`MultilinearBuilder._image_serves`).
+
+        The axes are None for one dimension over the whole wave, which is the
+        default every reader assumes.  A single axis whose block is *narrower*
+        than the wave is not that: the lanes then hold copies, and a reader
+        that fell back to the wave would divide by the wrong number.  So the
+        axes are written down whenever they say something the default does not.
+        """
+        axes = self._lead_axes(lead)
+        default = (len(axes) == 1
+                   and next(iter(axes.values())) == self._num_threads)
+        return list(axes), None if default else tuple(
+            LaneAxis(block, stride) for block, stride in
+            zip(axes.values(), self._strides(axes.values())))
+
     def register_array(self, bbox: BoundingBox, lead,
                        shift: int = 0,
                        spp=None,
@@ -203,18 +224,9 @@ class Temporaries:
         registers = Symbol(name=name, stype=SymbolType.Register,
                            obj=RegMemObject(name, regsize, datatype=elem,
                                             spp=spp))
-        registers.lead_dims = list(axes)
+        registers.lead_dims, registers.lead_axes = (
+            self.distribution(lead) if axes else ([], ()))
         registers.num_threads = self._num_threads
-        # `None` means "one axis over the whole wave", which is the default
-        # every reader assumes.  A single axis whose block is *narrower* than
-        # the wave is not that: the lanes then hold copies, and a reader that
-        # fell back to the wave would divide by the wrong number.  So the axes
-        # are written down whenever they say something the default does not.
-        default = (len(axes) == 1
-                   and next(iter(axes.values())) == self._num_threads)
-        registers.lead_axes = None if default else tuple(
-            LaneAxis(block, stride) for block, stride in
-            zip(axes.values(), self._strides(axes.values())))
         # The blocking of this image, set once here so every access resolves
         # positions the same way -- the loops that walk it, and the
         # fixed-element reads that go through the broadcast path.
