@@ -397,6 +397,30 @@ def dump_datatype(blob: dict) -> Optional[Datatype]:
     return PRECISION.get((blob.get('config') or {}).get('precision'))
 
 
+#: What SeisSol asks for with a mask of the elements: the one kernel it runs
+#: on some elements of a batch only.
+MASKED = ('gpu_plConvertToModal',)
+
+
+def kernel_attrs(blob: dict, symbol: str) -> dict:
+    """The attributes yateto hands over with an exported kernel.
+
+    They decide its interface, and with it the kernel: whether it takes a mask
+    of the elements, takes none, or -- for a frontend that has no attributes,
+    `None` -- takes one that may be null, which is a test around the body of
+    every element and room for the pointer in every thread's registers.
+    SeisSol runs no kernel of that third kind, so none is built from an export.
+
+    An export states the attributes of its kernels (`attrs`, those that have
+    any).  One recorded before it did is read as SeisSol's codegen has asked
+    all along: a mask for the kernels of `MASKED`, none for any other.
+    """
+    stated = blob.get('attrs')
+    if stated is not None:
+        return dict(stated.get(symbol) or {})
+    return {'flags': True} if symbol in MASKED else {}
+
+
 def _names_in(node) -> List[str]:
     """Every tensor an exported operation refers to: the `name` of each
     operand reference, wherever in the operation it sits -- the result, the
@@ -651,6 +675,10 @@ def from_dump(path: Path, pattern: str = '*',
     because `expand` admits a workload only where its own datatype matches.
     That is the shape the missing double kernels had.
 
+    The attributes come from the capture too (`kernel_attrs`), so a kernel is
+    built with the interface SeisSol builds it with: without a mask of the
+    elements, but for the one that takes one.
+
     `split` takes each kernel apart into one workload per operation
     (`split_description`), named for the kernel and its place in the chain
     (`capture.Piece`); the export format only.
@@ -671,6 +699,7 @@ def from_dump(path: Path, pattern: str = '*',
         for symbol, description in sorted(blob['descriptions'].items()):
             if not fnmatch.fnmatch(symbol, pattern):
                 continue
+            attrs = kernel_attrs(blob, symbol)
             if split:
                 pieces = split_description(description)
                 for index, piece in enumerate(pieces):
@@ -678,14 +707,14 @@ def from_dump(path: Path, pattern: str = '*',
                         return DescriptionReader(arch=None).read(piece)[0]
                     out.append(Workload(
                         name=Piece(symbol, index, len(pieces)).name,
-                        descrs=factory, datatype=datatype,
+                        descrs=factory, datatype=datatype, attrs=dict(attrs),
                         origin=f'split:{Path(path).name}', capture=capture,
                         description=piece))
                 continue
             def factory(description=description):
                 return DescriptionReader(arch=None).read(description)[0]
             out.append(Workload(name=symbol, descrs=factory, datatype=datatype,
-                                origin=f'dump:{Path(path).name}',
+                                attrs=attrs, origin=f'dump:{Path(path).name}',
                                 capture=capture, description=description))
         return out
     if split:
