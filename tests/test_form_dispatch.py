@@ -3,11 +3,11 @@
 # SPDX-License-Identifier: MIT
 """`Options.form_dispatch`: where `multi_element` `auto` takes a section in the
 slot form and a row of `element_group.DISPATCH_CHOICES` gives the rounds of
-the per-element kernel up to which that one ran faster -- on GB200, SeisSol's
-kernels at o4 to o8 and the nodal branch's at o6 (Horizon 150468-150470,
-150529, 150915) -- the generator builds that kernel too, every operand stored
-as the form stores it, and the launcher picks one by the launch's element
-count.
+the per-element kernel up to which that one ran faster -- on GB200 and on
+GH200, SeisSol's kernels at o4 to o8 and the nodal branch's at o6 (Horizon
+151954, Vista 1263411) -- the generator builds that kernel too, every operand
+stored as the form stores it, and the launcher picks one by the launch's
+element count.
 
 The kernels are the Bernstein basis' as SeisSol's nodal branch hands them over
 (`fixtures/seissol/bernsteinkernels.json.xz`), the nodal corrector fixture's
@@ -57,13 +57,13 @@ PALU = (('multi_element', 'auto'), ('programmatic_launch', True))
 
 CORRECTOR, FLUX = 'gpu_faceCorrectors', 'gpu_nodalFlux[0]'
 
-#: The nodal branch's kernels in the Bernstein basis at o6 in F32 (Horizon
-#: 150529): (kernel, system, the rounds of the per-element kernel it runs up
-#: to) -- the predictor in the slot form by the phases by data flow
-#: (`test_bernstein_predictor`).
+#: The nodal branch's kernels in the Bernstein basis at o6 in F32 on GB200:
+#: (kernel, system, the rounds of the per-element kernel it runs up to) -- the
+#: predictor in the slot form by the phases by data flow
+#: (`test_bernstein_predictor`).  The elastic nodalFlux and the elastic
+#: predictor run per element at every batch.
 ROWS = [(CORRECTOR, 'elastic', 1), (CORRECTOR, 'acoustic', 2),
-        (FLUX, 'elastic', 10), (FLUX, 'acoustic', 4),
-        ('gpu_derivative', 'elastic', 4), ('gpu_derivative', 'acoustic', 3)]
+        (FLUX, 'acoustic', 12), ('gpu_derivative', 'acoustic', 7)]
 ROW_IDS = [f'{k[4:]}-{s}' for k, s, _ in ROWS]
 
 
@@ -217,38 +217,73 @@ def _rounds(section, precision='s', arch='sm_100a'):
 
 @pytest.mark.parametrize('kernel,system,rounds', ROWS, ids=ROW_IDS)
 def test_the_rows_name_the_measured_sections(kernel, system, rounds):
-    """The corrector, nodalFlux and the predictor, elastic and acoustic, at
-    o6 in F32 on GB200, in the slot form `auto` takes them in."""
+    """The corrector, nodalFlux and the predictor at o6 in F32 on GB200, in
+    the slot form `auto` takes them in."""
     assert _rounds(_section(_read(kernel, system))) == rounds
     assert eg.plan_form(eg.plan(_read(kernel, system), _context(
         multi_element='auto'))) == 'slots'
 
 
-#: SeisSol's kernels of its master on GB200, by kernel, order and precision:
-#: the rounds elastic and acoustic (Horizon 150468-150470, 150915), None the
-#: form at every batch.  `Pre`, the fluxes premultiplied
-#: (`test_form_choices._master`), the others the store's -- localFlux in the
-#: place of neighboringFlux in two factors, whose signature it has.
+def test_gh200_takes_the_rows_of_gb200_and_no_slot_form_of_the_predictor():
+    """The corrector and nodalFlux by the same rounds on both GPUs; the
+    Bernstein predictor, which ran slower in the slot form on GH200, per
+    element there."""
+    for kernel, system, rounds in ROWS:
+        form = eg.plan_form(eg.plan(_read(kernel, system), _context(
+            'sm_90a', multi_element='auto')))
+        if kernel == 'gpu_derivative':
+            assert form == 'element'
+            continue
+        assert form == 'slots', (kernel, system)
+        assert _rounds(_section(_read(kernel, system)),
+                       arch='sm_90a') == rounds, (kernel, system)
+
+
+#: Where the two GPUs' rounds part: (kernel, `Pre` or not, order, system) in
+#: F64, on GB200 and on GH200, None the form at every batch.
+PARTED = {(CORRECTOR, '', 6, 'elastic'): (None, 1),
+          ('gpu_localFluxAll', 'Pre', 7, 'elastic'): (1, None)}
+
+
+@pytest.mark.parametrize('kernel,pre,order,system', PARTED,
+                         ids=['corrector', 'localFluxAll'])
+def test_the_two_gpus_part_where_their_rounds_do(kernel, pre, order, system):
+    """The elastic corrector in F64, which on GB200 the form ran fastest at
+    every batch, on GH200 past one round; localFluxAll at o7, whose slot form
+    `auto` takes on GB200 alone."""
+    section = (_section(_seissol(kernel, pre, order, 'd', system)) if pre
+               else corrector._section(corrector._description(system, order,
+                                                              'd')))
+    assert tuple(_rounds(section, 'd', arch) for arch in (
+        'sm_100a', 'sm_90a')) == PARTED[kernel, pre, order, system]
+
+
+#: SeisSol's kernels of its master on GB200 and on GH200, by kernel, order and
+#: precision: the rounds elastic and acoustic, None the form at every batch.
+#: `Pre`, the fluxes premultiplied (`test_form_choices._master`), the others
+#: the store's -- localFlux in the place of neighboringFlux in two factors,
+#: whose signature it has.
 MASTER = {
     ('gpu_volume', '', 4, 's'): (None, 1),
+    ('gpu_volume', '', 6, 's'): (1, 1),
     ('gpu_volume', '', 8, 'd'): (None, 1),
-    ('gpu_derivative', '', 4, 's'): (1, 2),
-    ('gpu_derivative', '', 6, 'd'): (1, 2),
+    ('gpu_derivative', '', 4, 's'): (2, 2),
+    ('gpu_derivative', '', 6, 'd'): (2, 2),
     ('gpu_derivative', '', 8, 'd'): (None, 2),
     ('gpu_localFluxAll', '', 4, 's'): (None, 1),
     ('gpu_localFluxAll', '', 6, 'd'): (1, 1),
     ('gpu_localFluxAll', 'Pre', 5, 'd'): (None, 1),
-    ('gpu_localFluxAll', 'Pre', 7, 's'): (1, 2),
-    ('gpu_localFluxAll', 'Pre', 8, 's'): (2, 2),
+    ('gpu_localFluxAll', 'Pre', 7, 's'): (4, 2),
+    ('gpu_localFluxAll', 'Pre', 8, 's'): (4, 2),
     ('gpu_localFluxAll', 'Pre', 8, 'd'): (None, 2),
-    ('gpu_localFlux[0]', '', 4, 'd'): (1, 1),
-    ('gpu_localFlux[0]', '', 6, 's'): (4, 3),
-    ('gpu_localFlux[0]', '', 8, 's'): (4, 3),
-    ('gpu_neighboringFlux[0]', 'Pre', 5, 's'): (1, 1),
-    ('gpu_neighboringFlux[0]', 'Pre', 6, 's'): (4, 3),
-    ('gpu_neighboringFlux[0]', 'Pre', 7, 'd'): (4, 3),
-    ('gpu_neighboringFlux[0]', 'Pre', 8, 's'): (2, 2),
-    ('gpu_neighboringFlux[0]', 'Pre', 8, 'd'): (1, 1)}
+    ('gpu_localFlux[0]', '', 4, 'd'): (8, 1),
+    ('gpu_localFlux[0]', '', 6, 's'): (8, 3),
+    ('gpu_localFlux[0]', '', 8, 's'): (1, 3),
+    ('gpu_neighboringFlux[0]', 'Pre', 5, 's'): (8, 3),
+    ('gpu_neighboringFlux[0]', 'Pre', 6, 's'): (8, 3),
+    ('gpu_neighboringFlux[0]', 'Pre', 7, 'd'): (1, 3),
+    ('gpu_neighboringFlux[0]', 'Pre', 8, 's'): (1, 3),
+    ('gpu_neighboringFlux[0]', 'Pre', 8, 'd'): (1, 3)}
 
 
 def _seissol(kernel, pre, order, precision, system):
@@ -256,13 +291,14 @@ def _seissol(kernel, pre, order, precision, system):
     return build(kernel, order, precision, system)
 
 
+@pytest.mark.parametrize('arch', ['sm_100a', 'sm_90a'])
 @pytest.mark.parametrize('kernel,pre,order,precision', MASTER,
                          ids=[f'{k[4:]}{pre}-o{o}{p}'
                               for k, pre, o, p in MASTER])
-def test_seissols_kernels_run_per_element_up_to_their_rounds(kernel, pre,
-                                                             order, precision):
+def test_seissols_kernels_run_per_element_up_to_their_rounds(
+        kernel, pre, order, precision, arch):
     assert tuple(_rounds(_section(_seissol(kernel, pre, order, precision,
-                                           system)), precision)
+                                           system)), precision, arch)
                  for system in ('elastic', 'acoustic')
                  ) == MASTER[kernel, pre, order, precision]
 
@@ -270,13 +306,16 @@ def test_seissols_kernels_run_per_element_up_to_their_rounds(kernel, pre,
 def test_the_standard_corrector_takes_the_rows_of_its_kind():
     """No feature of a section parts the nodal branch's standard corrector
     from the Bernstein one: the same signature, work and columns, the same
-    rows, at every order -- the elastic one's in F32 alone, where in F64 the
-    form is the faster kernel at every batch."""
-    for order, precision in itertools.product((4, 6, 8), 'sd'):
-        got = tuple(_rounds(corrector._section(corrector._description(
-            system, order, precision)), precision)
-            for system in ('elastic', 'acoustic'))
-        assert got == (1 if precision == 's' else None, 2), (order, precision)
+    rows -- the elastic one's localFluxAll's, a round at o6 and none at o4,
+    but for F64 on GB200, where the form is the faster kernel at every
+    batch."""
+    for order, precision in itertools.product((4, 6), 'sd'):
+        for arch in ('sm_100a', 'sm_90a'):
+            got = tuple(_rounds(corrector._section(corrector._description(
+                system, order, precision)), precision, arch)
+                for system in ('elastic', 'acoustic'))
+            alone = order == 4 or (precision == 'd' and arch == 'sm_100a')
+            assert got == (None if alone else 1, 2), (order, precision, arch)
 
 
 def test_localfluxall_of_the_corrector_s_signature_takes_its_own_row():
@@ -296,28 +335,30 @@ def test_localfluxall_of_the_corrector_s_signature_takes_its_own_row():
 def test_localfluxnodal_of_nodalflux_s_signature_takes_no_row_of_it():
     """The DR's localFluxNodal has nodalFlux's signature and columns, and an
     operator work of 1176 against nodalFlux's 1848, past `WORK_SPAN`: the
-    rounds of any flux of a face, neighboringFlux's."""
+    rounds of any elastic flux of a face at o6, neighboringFlux's."""
     section = _section(tfc._seissol63('elastic-6-s-s1',
                                       'gpu_localFluxNodal[0]'))
     assert eg.slot_signature(section) == eg.slot_signature(_section(
         _read(FLUX, 'elastic'))) == (False, 1, 1, 56, False)
     assert eg.operator_work(section) == 1176
-    assert _rounds(section) == 4
+    assert _rounds(section) == 8
 
 
-def test_the_rows_hold_on_gb200_alone():
-    """On CUDA, on the architecture the jobs ran on, each at its element
-    types."""
+def test_the_rows_hold_on_the_two_measured_gpus_alone():
+    """On CUDA, on the architectures the jobs ran on, GB200's and GH200's,
+    each at its element types."""
     section = _section(_read(CORRECTOR, 'elastic'))
-    for arch in ('sm_86', 'sm_90a', 'sm_120'):
+    for arch in ('sm_80', 'sm_86', 'sm_120'):
         assert eg.dispatch_rows(_context(arch)) == ()
         assert eg.dispatch_choice(section, _context(arch)) is None
     amd = _context('gfx942', backend='hip')
     assert eg.dispatch_choice(section, amd) is None
     assert eg.dispatch_rows(amd) == ()
-    for precision, dtype in (('s', Datatype.F32), ('d', Datatype.F64)):
-        assert eg.dispatch_rows(_context(precision=precision)) == tuple(
-            row for row in eg.DISPATCH_CHOICES if dtype in row.dtypes)
+    for arch, own in (('sm_100a', 'sm_100'), ('sm_90a', 'sm_90')):
+        for precision, dtype in (('s', Datatype.F32), ('d', Datatype.F64)):
+            assert eg.dispatch_rows(_context(arch, precision)) == tuple(
+                row for row in eg.DISPATCH_CHOICES
+                if dtype in row.dtypes and own in row.archs)
 
 
 #: Any section at all, on GH200 too: what `STATED` leaves.
@@ -552,14 +593,15 @@ def test_both_kernels_against_numpy_on_the_oracle(kernel):
     builds it, its kernel alone in its file: the same kernel
     (`test_off_builds_the_form_alone_and_the_same_form`)."""
     import numpy as np
-    twin = _built(kernel, 'elastic').built._small
-    form = _built(kernel, 'elastic', options=PALU + (('form_dispatch', 'off'),))
+    system = 'elastic' if kernel == CORRECTOR else 'acoustic'
+    twin = _built(kernel, system).built._small
+    form = _built(kernel, system, options=PALU + (('form_dispatch', 'off'),))
     count = form.built._element_group.elements + 7
     tensors, inputs, scalars, after = me._on_the_oracle(form, count)
     t_tensors, t_inputs, t_scalars, t_after = me._on_the_oracle(twin, count)
     assert sorted(inputs) == sorted(t_inputs) and scalars == t_scalars
     assert all(np.array_equal(inputs[a], t_inputs[a]) for a in inputs)
-    descrs = _read(kernel, 'elastic')
+    descrs = _read(kernel, system)
     want = me._reference_all(descrs)(inputs, scalars)
     masks = npo._written(descrs)
     for alias in want:
@@ -614,14 +656,14 @@ def test_off_is_no_part_of_the_options_line(monkeypatch):
         Options().resolve(target)
 
 
-#: Kernels of one form at every batch, under `auto` -- nodalFlux and the
-#: predictor per element in F64, the elastic volume, whose row gives the slot
+#: Kernels of one form at every batch, under `auto` -- the elastic nodalFlux
+#: and predictor per element, the elastic volume, whose row gives the slot
 #: form every batch, and the corrector on an architecture no row names: the
 #: same text with the dispatch on and off.
 WITHOUT = [(FLUX, 'elastic', 6, 'd', 'sm_100a'),
-           ('gpu_derivative', 'elastic', 6, 'd', 'sm_100a'),
+           ('gpu_derivative', 'elastic', 6, 's', 'sm_100a'),
            ('gpu_volume', 'elastic', 4, 's', 'sm_100a'),
-           (CORRECTOR, 'elastic', 6, 's', 'sm_90a')]
+           (CORRECTOR, 'elastic', 6, 's', 'sm_86')]
 
 
 @pytest.mark.parametrize('kernel,system,order,precision,arch', WITHOUT,

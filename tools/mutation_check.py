@@ -10796,9 +10796,14 @@ GROUPS = {
          sub(ME_GROUP, "               numbers=5000, columns=FEW),\n", "               numbers=5000),\n", 1)),
         ("neighboringFlux[11] at o7 on GB200 taken for [0], too sparse for the slot form",
          sub(ME_GROUP, "work=7056, numbers=1200, columns=MANY),\n", "work=7056, columns=MANY),\n", 1)),
-        ("neighboringFlux[1] at o8 in F64 on GB200 per element",
-         sub(ME_GROUP, "               '1.31x (Horizon 150378, 150379)', work=14400, numbers=4400),\n",
-             "               '1.31x (Horizon 150378, 150379)', work=14400, numbers=2000),\n", 1)),
+        ("neighboringFlux[1] at o8 in F64 per element",
+         sub(ME_GROUP, "               '1.35x and 1.29x (Horizon 151954, Vista 1263411)', work=14400,\n"
+                       "               numbers=4400),\n",
+             "               '1.35x and 1.29x (Horizon 151954, Vista 1263411)', work=14400,\n"
+             "               numbers=2000),\n", 1)),
+        ("neighboringFlux[0] and [1] at o8 in F32 on GH200 per element",
+         sub(ME_GROUP, "               '(Vista 1263411)', work=14400, numbers=4400),\n",
+             "               '(Vista 1263411)', work=14400, numbers=1000),\n", 1)),
     ]),
     # The rows keyed by the operator work they measured (`FormChoice.work`, `WORK_SPAN`, `operator_work`): SeisSol's
     # DR fluxes on the nodal branch past neighboringFlux's row at o6, and the rows of their own (the nodal study, N1,
@@ -10980,8 +10985,8 @@ GROUPS = {
     # intermediate refused (`phase_refusal`).  And `auto`'s picks of such sections (Horizon 139553, Vista 1243959): no
     # row of FORM_CHOICES naming one on NVIDIA; one that mixes an intermediate in the slot form up to o6's 56 rows of
     # output and per element past them on every NVIDIA target (`AUTO_LANES_ONLY_ROWS`), one that mixes none where it
-    # won alone (`AUTO_LANES_ONLY_UNMIXED`: GB200 to 56 rows, GH200 at 56 in F32); the table's own sections as
-    # before.  Each mutant has a test of its own.
+    # won alone (`AUTO_LANES_ONLY_UNMIXED`: GB200 to 56 rows, at 56 in F64 the elastic one, GH200 nowhere); the
+    # table's own sections as before.  Each mutant has a test of its own.
     'nodalslots': ('tests/test_nodal_corrector.py tests/test_nodal_corrector_oracle.py -n 4', [
         ("the warp form and the tile taking a copy into an intermediate",
          sub(ME_GROUP, "        if p.kind is Kind.SCALE and p.dest.tensor.is_tmp:\n"
@@ -11044,14 +11049,17 @@ GROUPS = {
         ("the corrector taken for a section that mixes none",
          sub(ME_GROUP, "    return any(p.kind is Kind.MIXING and p.first.tensor.is_tmp\n",
              "    return False and any(p.kind is Kind.MIXING and p.first.tensor.is_tmp\n", 1)),
-        ("GB200 held to GH200's wins: the Taylor expansion per element at o4 there",
-         sub(ME_GROUP, "    'sm_100': {Datatype.F32: (1, AUTO_LANES_ONLY_ROWS),\n"
-                       "               Datatype.F64: (1, 35)},\n",
-             "    'sm_100': {Datatype.F32: (56, 56)},\n", 1)),
-        ("the Taylor expansion at o6 in F64 on GB200 in the slot form",
-         sub(ME_GROUP, "               Datatype.F64: (1, 35)},\n", "               Datatype.F64: (1, 56)},\n", 1)),
-        ("GH200's win at o6 in F32 dropped",
-         sub(ME_GROUP, "    'sm_90': {Datatype.F32: (56, 56)},\n", "    'sm_90': {Datatype.F32: (0, 0)},\n", 1)),
+        ("the Taylor expansion at o4 in F32 on GB200 per element",
+         sub(ME_GROUP, "    LanesOnlyWin('sm_100', Datatype.F32, (1, AUTO_LANES_ONLY_ROWS)),\n",
+             "    LanesOnlyWin('sm_100', Datatype.F32, (56, 56)),\n", 1)),
+        ("the elastic Taylor expansion at o6 in F64 on GB200 per element",
+         sub(ME_GROUP, "    LanesOnlyWin('sm_100', Datatype.F64, (56, 56), MANY),\n)\n", ")\n", 1)),
+        ("the columns of a win not read: the acoustic one at o6 in F64 in the slot form",
+         sub(ME_GROUP, "           and (won.columns is None\n                or won.columns[0] <= columns <= won.columns[1])\n",
+             "", 1)),
+        ("the Taylor expansion on GH200 in the slot form, where GB200 won",
+         sub(ME_GROUP, "    if any(arch.startswith(won.arch) and won.dtype is section.dtype\n",
+             "    if any(won.dtype is section.dtype\n", 1)),
     ]),
     # `Options.form_dispatch` (R5a): beside the slot form `auto` takes, the per-element kernel where a row of
     # `element_group.DISPATCH_CHOICES` names the section -- its signature, columns, work, lanes_only, element type and
@@ -11102,6 +11110,8 @@ GROUPS = {
         ("the rows on every architecture",
          sub(ME_GROUP, "                 and any(arch.startswith(a) for a in entry.archs))\n",
              "                 and True)\n", 1)),
+        ("the rows on GB200 alone",
+         sub(ME_GROUP, "_GB_GH = ('sm_100', 'sm_90')\n", "_GB_GH = ('sm_100',)\n", 1)),
         ("`off` in the options line, renaming every kernel",
          sub(OPTIONS, "        parse=parse_form_dispatch,\n        codegen=False,\n",
              "        parse=parse_form_dispatch,\n        codegen=True,\n", 1)),
@@ -11135,15 +11145,20 @@ GROUPS = {
          sub(ME_GROUP, "    if updated:\n        products = _raised_first(products)\n",
              "    if True:\n        products = _raised_first(products)\n", 1)),
         ("the predictor's rule on every architecture",
-         sub(ME_GROUP, "    'sm_100': {Datatype.F32: (56, 56)},\n}\n", "    '': {Datatype.F32: (56, 56)},\n}\n", 1)),
+         sub(ME_GROUP, "    LanesOnlyWin('sm_100', Datatype.F32, (56, 56), FEW),\n"
+                       "    LanesOnlyWin('sm_100', Datatype.F64, (56, 56)),\n",
+             "    LanesOnlyWin('', Datatype.F32, (56, 56), FEW),\n    LanesOnlyWin('', Datatype.F64, (56, 56)),\n", 1)),
+        ("the elastic predictor at o6 in F32 in the slot form",
+         sub(ME_GROUP, "    LanesOnlyWin('sm_100', Datatype.F32, (56, 56), FEW),\n",
+             "    LanesOnlyWin('sm_100', Datatype.F32, (56, 56)),\n", 1)),
         ("the predictor taken for a section that mixes none and adds into nothing",
          sub(ME_GROUP, "    added = read_then_added(section)\n    table, name, what = (\n",
              "    added = None\n    table, name, what = (\n", 1)),
-        ("the predictor's elastic rounds halved",
-         sub(ME_GROUP, "                   'slots', 4,\n"
-                       "                   'the Bernstein basis\\' elastic predictor at o6 in F32 on '\n",
-             "                   'slots', 2,\n"
-             "                   'the Bernstein basis\\' elastic predictor at o6 in F32 on '\n", 1)),
+        ("the predictor's rounds halved",
+         sub(ME_GROUP, "                   'slots', 7,\n"
+                       "                   'the Bernstein basis\\' predictor and Taylor expansion at '\n",
+             "                   'slots', 3,\n"
+             "                   'the Bernstein basis\\' predictor and Taylor expansion at '\n", 1)),
     ]),
     # A sum's numbers made ones its instructions hold: the factor its numbers share and the runs it is cut into, what a
     # sum is and what ends it, what a scaled one costs, what stands in its place, which target holds which number, and

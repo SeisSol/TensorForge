@@ -59,28 +59,42 @@ FFMA_DECLINES = ('the high-order tile declined: its 3xTF32 on the '
 #: columns to the tables' rows; acoustic, four, `FEW`.
 SYSTEMS = {'elastic': hf.SYSTEM, 'acoustic': 'acoustic-linearck'}
 
+#: The nonzeros of a system's star matrices, as SeisSol's GPU builds store
+#: them.
+STARS = {'elastic': me.STAR_ENTRIES,
+         'acoustic': [[1, 0], [2, 0], [3, 0], [0, 1], [0, 2], [0, 3]]}
+
+
+def _stars_sparse(d, system):
+    """`d` with its star matrices stored sparse (`spp`)."""
+    for t in d['tensors']:
+        if t['name'].startswith('star('):
+            t['storage'] = {'shape': t['storage']['shape'], 'type': 'spp',
+                            'entries': STARS[system]}
+    return d
+
 
 def _kernel(kernel, order, precision='s', system='elastic'):
     """SeisSol's kernel at `order` as `auto` sees it: the store's to o8
-    (elastic with `/sparse`, its stars stored sparse;
-    `test_slot_mapping._seissol`), the fixture's elastic volume at o10 and
-    o12 (`/sparse` too, its stars as the store's), and the premultiplied
-    fluxes (`hiorder_fixture.flux_description`), the rounding's entries in
-    their operators."""
+    (with `/sparse`, its stars stored sparse; `test_slot_mapping._seissol`),
+    the fixture's elastic volume at o10 and o12 (`/sparse` too), and the
+    premultiplied fluxes (`hiorder_fixture.flux_description`), the rounding's
+    entries in their operators."""
     if kernel in hf.FLUXES:
         return DescriptionReader(None, {}).read(hf.flux_description(
             kernel, order, precision, SYSTEMS[system]))[0]
     if system != 'elastic':
         name = SYSTEMS[system]
-        return DescriptionReader(None, {}).read(fx.description(
-            name, f'{name}-o{order}-{precision}', kernel))[0]
+        d = copy.deepcopy(fx.description(
+            name, f'{name}-o{order}-{precision}',
+            kernel.removesuffix('/sparse')))
+        if kernel.endswith('/sparse'):
+            _stars_sparse(d, system)
+        return DescriptionReader(None, {}).read(d)[0]
     if order in hf.ORDERS:
         d = hf.description(order, precision)
         if kernel.endswith('/sparse'):
-            for t in d['tensors']:
-                if t['name'].startswith('star('):
-                    t['storage'] = {'shape': [9, 9], 'type': 'spp',
-                                    'entries': me.STAR_ENTRIES}
+            _stars_sparse(d, system)
         return DescriptionReader(None, {}).read(d)[0]
     return sm._seissol(kernel, order, precision)
 
@@ -250,6 +264,7 @@ MEASURED = ([(k, o) for k in ('gpu_volume', 'gpu_volume/sparse',
              for o in (4, 6, 8)]
             # (localFlux has the signature of neighboringFlux in two factors)
             + [('gpu_localFluxAll', 7), ('gpu_localFlux[0]', 7)]
+            + [('gpu_derivative/sparse', o) for o in (5, 7)]
             + [('gpu_volume', o) for o in hf.ORDERS]
             # with the stars sparse, the rows their dense twins measured
             + [('gpu_volume/sparse', o) for o in hf.ORDERS]
@@ -319,7 +334,7 @@ AUTO_FORMS = [
     ('gpu_localFluxAllPre', 6, 's', 'sm_90a', 'tile'),
     ('gpu_localFluxAllPre', 8, 's', 'sm_100a', 'tile'),
     ('gpu_neighboringFluxPre[0]', 6, 's', 'sm_100a', 'element'),
-    ('gpu_neighboringFluxPre[0]', 8, 's', 'sm_90a', 'element'),
+    ('gpu_neighboringFluxPre[0]', 8, 's', 'sm_90a', 'slots'),
     ('gpu_neighboringFluxPre[0]', 8, 's', 'sm_100a', 'tile'),
     ('gpu_neighboringFluxPre[0]', 10, 's', 'sm_90a', 'element'),
     ('gpu_neighboringFluxPre[0]', 10, 's', 'sm_100a', 'tile'),
@@ -366,49 +381,53 @@ def test_auto_takes_the_form_its_table_names(kernel, order, precision, arch,
         assert all(g is None or g.form_note == '' for g in (group, default))
 
 
-#: `auto`'s forms of SeisSol's fluxes under the default accuracy, `ffma`, by
-#: kernel and order: elastic and acoustic, each on GB200 in F32 and F64, then
-#: on GH200 in F32 and F64 -- `s` the slot form, `e` the per-element kernel.
-#: `Pre`, the matrices premultiplied as SeisSol's GPU builds run them
-#: (`_master`); without, in two factors, the store's -- localFlux in the place
-#: of neighboringFlux, whose signature it has: the store's own holds three
-#: factors.  A single face by the nonzeros of its operators: at o6 [0] 552, [1]
-#: 686, [11] 1540 and [5] 2698 premultiplied, [0] 384 and [2] 1608 in two.
+#: `auto`'s forms of SeisSol's fluxes and its derivative under the default
+#: accuracy, `ffma`, by kernel and order: elastic and acoustic, each on GB200
+#: in F32 and F64, then on GH200 in F32 and F64 -- `s` the slot form, `e` the
+#: per-element kernel.  `Pre`, the matrices premultiplied as SeisSol's GPU
+#: builds run them (`_master`); without, in two factors, the store's --
+#: localFlux in the place of neighboringFlux, whose signature it has: the
+#: store's own holds three factors.  A single face by the nonzeros of its
+#: operators: at o6 [0] 552, [1] 686, [11] 1540 and [5] 2698 premultiplied, [0]
+#: 384 and [2] 1608 in two.
 MASTER = {
+    ('gpu_derivative/sparse', '', 5): ('ssee', 'ssse'),
+    ('gpu_derivative/sparse', '', 6): ('ssss', 'ssss'),
+    ('gpu_derivative/sparse', '', 7): ('sses', 'sses'),
     ('gpu_localFluxAll', 'Pre', 4): ('ssss', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 5): ('ssss', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 6): ('ssse', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 7): ('ssse', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 8): ('sses', 'ssss'),
     ('gpu_neighboringFlux[0]', 'Pre', 4): ('ssss', 'ssss'),
-    ('gpu_neighboringFlux[0]', 'Pre', 6): ('eses', 'ssss'),
-    ('gpu_neighboringFlux[0]', 'Pre', 7): ('eees', 'ssss'),
-    ('gpu_neighboringFlux[0]', 'Pre', 8): ('seee', 'sese'),
-    ('gpu_neighboringFlux[1]', 'Pre', 6): ('sses', 'ssss'),
+    ('gpu_neighboringFlux[0]', 'Pre', 6): ('eese', 'ssss'),
+    ('gpu_neighboringFlux[0]', 'Pre', 7): ('eeee', 'ssss'),
+    ('gpu_neighboringFlux[0]', 'Pre', 8): ('sess', 'sess'),
+    ('gpu_neighboringFlux[1]', 'Pre', 6): ('ssss', 'ssss'),
     ('gpu_neighboringFlux[1]', 'Pre', 7): ('sses', 'ssss'),
-    ('gpu_neighboringFlux[1]', 'Pre', 8): ('ssee', 'ssse'),
-    ('gpu_neighboringFlux[5]', 'Pre', 6): ('sses', 'ssss'),
+    ('gpu_neighboringFlux[1]', 'Pre', 8): ('ssss', 'ssss'),
+    ('gpu_neighboringFlux[5]', 'Pre', 6): ('sese', 'ssss'),
     ('gpu_neighboringFlux[5]', 'Pre', 7): ('eses', 'ssss'),
     ('gpu_neighboringFlux[5]', 'Pre', 8): ('eeee', 'eeee'),
-    ('gpu_neighboringFlux[11]', 'Pre', 6): ('sses', 'ssss'),
+    ('gpu_neighboringFlux[11]', 'Pre', 6): ('sese', 'ssss'),
     ('gpu_neighboringFlux[11]', 'Pre', 7): ('sses', 'ssss'),
     ('gpu_neighboringFlux[11]', 'Pre', 8): ('eeee', 'sese'),
-    ('gpu_localFluxAll', '', 4): ('ssse', 'ssss'),
+    ('gpu_localFluxAll', '', 4): ('ssss', 'ssss'),
     ('gpu_localFluxAll', '', 5): ('ssss', 'ssss'),
     ('gpu_localFluxAll', '', 6): ('ssse', 'ssss'),
     ('gpu_localFluxAll', '', 7): ('esee', 'sses'),
-    ('gpu_localFluxAll', '', 8): ('eeee', 'ssee'),
+    ('gpu_localFluxAll', '', 8): ('eees', 'sses'),
     ('gpu_localFlux[0]', '', 4): ('ssss', 'ssss'),
     ('gpu_localFlux[0]', '', 6): ('eeee', 'ssee'),
     ('gpu_localFlux[2]', '', 6): ('sese', 'ssse'),
-    ('gpu_localFlux[0]', '', 7): ('eeee', 'ssss'),
-    ('gpu_localFlux[0]', '', 8): ('eeee', 'seee')}
+    ('gpu_localFlux[0]', '', 7): ('eeee', 'ssse'),
+    ('gpu_localFlux[0]', '', 8): ('eeee', 'sese')}
 
 
 @pytest.mark.parametrize('kernel,pre,order', MASTER,
                          ids=[f'{k[4:]}{p}-o{o}' for k, p, o in MASTER])
-def test_auto_takes_the_fluxes_of_seissols_master_in_their_forms(kernel, pre,
-                                                                 order):
+def test_auto_takes_the_kernels_of_seissols_master_in_their_forms(
+        kernel, pre, order):
     """The slot form where it was measured to beat the faster of the two
     per-element kernels, by the system and the operator's nonzeros where these
     decide: `FormChoice.columns` and `FormChoice.numbers`."""
