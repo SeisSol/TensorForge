@@ -1550,6 +1550,7 @@ def test_a_window_the_loop_fills_is_declared_ahead_of_it():
     ('carried', False, {'rotate_slots': 1}),
     ('carried_from_ahead', False, {}),
     ('carried_from_ahead', False, {'rotate_slots': 1}),
+    ('carried_padded', False, {}),
     ('own', False, {}),
 ])
 def test_a_merged_run_computes_what_the_list_written_out_does(shape, atomics,
@@ -1583,7 +1584,7 @@ def test_a_merged_run_computes_what_the_list_written_out_does(shape, atomics,
                          make('Q', [24, 5]), add=True) for i in range(4)]
         if shape == 'read_first':
             return _read_first()
-        if shape in ('carried', 'carried_from_ahead'):
+        if shape in ('carried', 'carried_from_ahead', 'carried_padded'):
             # A chain through temporaries: each step reads what the last
             # wrote, which is what the rotation serves
             # (`Generator._rotate_members`).  The oracle is the same list
@@ -1591,17 +1592,24 @@ def test_a_merged_run_computes_what_the_list_written_out_does(shape, atomics,
             # overwritten before its reader, shows up as numbers and not as
             # a build that happens to succeed.  `carried_from_ahead` begins
             # the chain with a step of another shape, ahead of the run, which
-            # leaves the run's first member in registers.
+            # leaves the run's first member in registers.  `carried_padded`
+            # stores each level in more rows than the steps compute, as
+            # yateto aligns a temporary's columns: a buffer reserved for one
+            # and a buffer a store fills are laid out alike all the same.
+            def level(i):
+                if shape != 'carried_padded':
+                    return make(f'carry{i}', [24, 5],
+                                is_tmp=i > 0 or shape != 'carried')
+                stored = make(f'carry{i}', [32, 5], is_tmp=i > 0)
+                return SubTensor(stored.tensor, BoundingBox([0, 0], [24, 5]))
             out = []
             if shape == 'carried_from_ahead':
                 out.append(gemm(make('B', [24, 16]), make('carry', [16, 5]),
-                                make('carry0', [24, 5], is_tmp=True)))
+                                level(0)))
             for i in range(4):
-                out.append(gemm(make(f'A{i}', [24, 24]),
-                                make(f'carry{i}', [24, 5],
-                                     is_tmp=i > 0 or shape != 'carried'),
-                                make(f'carry{i + 1}', [24, 5], is_tmp=True)))
-            out.append(gemm(make('P', [24, 24]), make('carry4', [24, 5], True),
+                out.append(gemm(make(f'A{i}', [24, 24]), level(i),
+                                level(i + 1)))
+            out.append(gemm(make('P', [24, 24]), level(4),
                             make('Q', [24, 5])))
             return out
         if shape == 'scratch':
