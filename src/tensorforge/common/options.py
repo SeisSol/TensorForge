@@ -114,7 +114,8 @@ def parse_matrix_k4(text: str):
 
 #: The tiles `Options.amd_matrix_k4_emulate_tile` names, by their shape:
 #: gfx90a's and gfx942's `16x16x16bf16_1k` and `32x32x8bf16_1k`, gfx950's
-#: `16x16x32_bf16` and `32x32x16_bf16` (`stacked.EMULATED_TILES`).
+#: `16x16x32_bf16` and `32x32x16_bf16`, and the WMMAs of the 16-wide shapes,
+#: RDNA's `16x16x16` and gfx125x's `16x16x32` (`stacked.EMULATED_TILES`).
 EMULATE_TILES = ('16x16x16', '32x32x8', '16x16x32', '32x32x16')
 
 
@@ -2365,10 +2366,12 @@ declare('buffer_transfers',
             'where the base is the same on every lane of the wave -- a '
             'batch-constant operator, an element\'s binding where a '
             'multiplication is a whole number of waves -- and the access 4, '
-            '8 or 16 bytes of 32- or 64-bit numbers with no cache hint '
-            '(`pir.buffers`).  A buffer access past its resource reads zero '
-            'and writes nothing, so a guard is an offset past it: no select, '
-            'no clamped address and no branch around a store.  With '
+            '8 or 16 bytes of 32- or 64-bit numbers (`pir.buffers`).  A '
+            'buffer access past its resource reads zero and writes nothing, '
+            'so a guard is an offset past it: no select, no clamped address '
+            'and no branch around a store.  It keeps its cache hint, and an '
+            'accumulation that adds atomically (`atomic_accumulation`) does '
+            'so through the resource too, F64 on CDNA and gfx125x.  With '
             '`amd_async_copies` on gfx90a, gfx94x and gfx950, the LDS-DMA '
             'staging copies of such a base read through its resource as well '
             '(`buffer_load_dword ... lds`), their guards still branches: a '
@@ -2415,8 +2418,15 @@ declare('amd_fused_transpose',
             'one block behind one wait for the DPP hazard -- instead of eight '
             'DPP moves and eight selects.  MI300A, SeisSol F32: derivative '
             '-3 to -16 %, localFluxAll -4 to -15 % over 16 to 64 lanes.  On '
-            'by default on AMD (`Preferences.amd_fused_transpose`); off gfx9 '
-            'nothing reads it.')
+            'gfx1250 and gfx1251 the same for the exchange in front of a WMMA '
+            '(`stacked._traded`), there as `v_bitop3_b32` that the compiler '
+            'writes: sixteen of them for eight registers instead of sixteen '
+            'moves and sixteen selections, the other exchanges of the eight '
+            'as they are.  On RDNA 3 and 4 the assembly again, for all but the '
+            'exchange between the rows of a wave: 32 instructions for eight '
+            'registers.  Counted in the machine code and not run.  On by '
+            'default on AMD (`Preferences.amd_fused_transpose`); no other path '
+            'reads it.')
 
 declare('amd_matrix_k4',
         default=False,
@@ -2458,13 +2468,29 @@ declare('amd_matrix_k4',
             'the chain at the same lanes: order 8 `volume` -10 % at 32 lanes '
             'in single precision, +15 % at 32 and -12 % at 64 in double, where '
             '32 lanes of the chain stay the fastest build; order 6 `volume` in '
-            'double -22 % at 32 lanes, still behind 16.  Off by default.')
+            'double -22 % at 32 lanes, still behind 16.\n'
+            'On gfx1250 and gfx1251 the instruction is their own '
+            '`v_wmma_f32_16x16x4_f32`, and on gfx1251 '
+            '`v_wmma_f64_16x16x4_f64` in double precision: a wave holds two '
+            'multiplications of sixteen lanes, an issue takes eight columns, '
+            'and a lane two of its four steps.  `transpose` is one exchange '
+            'of the image\'s registers there for eight columns and sixteen '
+            'steps (`stacked._traded`), and in single precision the DPP '
+            'chain is written so that the compiler can place it in all of a '
+            'wave\'s 1,024 registers (`select.fused_callee`).  LLVM\'s '
+            'scheduling model gives the instruction '
+            'the rate of packed FMAs, twice that of a fused DPP product, and '
+            'lets nothing issue beside it.  Checked against NumPy on the host '
+            'oracle and compiled; not run on hardware, and where the elements '
+            'of the F64 one lie is known from AMD\'s emulator only.  Off by '
+            'default.')
 
 declare('amd_matrix_k4_pad',
         default=False,
         parse=parse_bool,
         doc='Under `amd_matrix_k4`, take the columns past the last whole tile '
-            'of four into one more tile of the instruction, padded with zeros, '
+            'of four -- on gfx1250 and gfx1251 of eight -- into one more tile '
+            'of the instruction, padded with zeros, '
             'instead of through the DPP chain: SeisSol\'s ninth column then '
             'costs half again the issues and no chain beside them, which reads '
             'the operator a second time, a row and a step at a time.  MI300A, '
@@ -2480,7 +2506,7 @@ declare('amd_matrix_k4_emulate',
             'terms: both operands split into three, six term products on '
             '`v_mfma_f32_16x16x16bf16_1k` -- the F32 tile\'s M, N and D, sixteen '
             'steps an issue -- into the F32 accumulator (`primitives.amd.'
-            'stacked._emit_emulated`).  Sixteen lanes a multiplication.  With '
+            'stacked._emit_vectors`).  Sixteen lanes a multiplication.  With '
             '`prepare_operands` the operator is split on the host, k-quads of '
             'its three terms (`amd.prepared_order`), and every reader that '
             'multiplies its floats adds them back.  As accurate as the F32 '
@@ -2488,7 +2514,24 @@ declare('amd_matrix_k4_emulate',
             'the `volume` +13 % at order 4, +45 % at order 6 and +74 % at '
             'order 8 against the fastest F32 build -- the BF16 instruction '
             'does six times the F32 one\'s work an issue, and six products '
-            'and the splits take that back.')
+            'and the splits take that back.\n'
+            'On gfx1250, gfx1251, RDNA 4 and RDNA 3 the instruction is their '
+            'BF16 WMMA, `v_wmma_f32_16x16x32_bf16` or `v_wmma_f32_16x16x16_'
+            'bf16`: two multiplications a wave and eight columns an issue, a '
+            'lane holding sixteen steps of it, on RDNA 4 eight.  Six products '
+            'come to 2.7 times the rate of packed FMAs on gfx1250 and 1.3 '
+            'times on gfx1251 by LLVM\'s scheduling model.  On RDNA they are '
+            'slower than dual-issued FMAs, by AMD\'s matrix instruction '
+            'calculator at two thirds of their rate on RDNA 4 and one third '
+            'on RDNA 3: the path is there for completeness.  Not to be asked '
+            'for in double precision, which it does not split: on gfx1251 it '
+            'still takes the chain out of assembly, for the instructions that '
+            'run beside a BF16 WMMA (`select.fused_callee`), and that costs '
+            'doubles registers.  How RDNA\'s '
+            'units round a sum is not measured, and RDNA 3\'s is not IEEE\'s, '
+            'so a kernel there says in its comment that it is below '
+            '`accuracy=ffma`.  Checked against NumPy on the host oracle and '
+            'compiled; not run on hardware.')
 
 declare('amd_matrix_k4_emulate_tile',
         default=None,
@@ -2496,12 +2539,14 @@ declare('amd_matrix_k4_emulate_tile',
         doc='Under `amd_matrix_k4_emulate`, the BF16 instruction the emulated '
             'tile issues (`stacked.EMULATED_TILES`): unset, '
             '`v_mfma_f32_16x16x16bf16_1k` at sixteen lanes a multiplication, '
-            'as before; `16x16x16` and `32x32x8` gfx90a\'s and gfx942\'s '
-            '(`_1k`), `16x16x32` and `32x32x16` gfx950\'s (`v8bf16` operands, '
-            'eight steps a lane); `auto` the widest K the target has at the '
-            'lanes a multiplication takes.  A 16-wide tile serves sixteen '
-            'lanes, four multiplications a wave and four columns an issue; a '
-            '32-wide one thirty-two lanes, two multiplications and sixteen '
+            'or the target\'s WMMA; `16x16x16` and `32x32x8` gfx90a\'s and '
+            'gfx942\'s (`_1k`), the first RDNA\'s WMMA too; `16x16x32` and '
+            '`32x32x16` gfx950\'s (`v8bf16` operands, eight steps a lane), '
+            'the first gfx1250\'s and gfx1251\'s WMMA too; `auto` the widest '
+            'K the target has at the lanes a multiplication takes.  A 16-wide '
+            'tile serves sixteen lanes, four multiplications a wave and four '
+            'columns an issue -- in a wave of 32 two and eight --; a 32-wide '
+            'one thirty-two lanes, two multiplications and sixteen '
             'columns an issue -- columns past the last whole tile go into one '
             'padded with zeros where `amd_matrix_k4_pad` asks, through the DPP '
             'chain otherwise.  Every tile is the F32 tile\'s M order of D for '
@@ -2524,7 +2569,8 @@ declare('amd_matrix_k4_pipeline',
             'fragments halves the waves in flight.  Order 6 at sixteen '
             'lanes: `volume` -7 % on the shard at 1 and +5 % with the '
             'gathers, `neighboringFlux` -2 to -7 % at 2, the time derivative '
-            '+1 % at 1 and +28 % at 2.')
+            '+1 % at 1 and +28 % at 2.  Read where a lane holds one step of '
+            'an issue, as with CDNA\'s F32 and F64 instructions.')
 
 declare('amd_moved_broadcast',
         default=False,

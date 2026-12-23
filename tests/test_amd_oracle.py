@@ -40,6 +40,7 @@ from tensorforge.backend.instructions.compute.primitives.amd import (
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.helper import generate_tmp_matrix
+from tensorforge.common.matrix import forms
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.generators.descriptions import GemmDescr
@@ -79,6 +80,55 @@ EXCHANGES = {
 
 #: Lanes of a multiplication and multiplications of the block.
 BLOCKS = [(64, 1), (32, 2), (16, 4)]
+
+
+def _trade_banks(a, b, distance):
+    """`tradeBanks<distance>`: two merging rotations of the row."""
+    banks = {4: 0b1010, 8: 0b1100}[distance]
+    return (wavesim.dpp_update(0x120 + distance, 0b1111, banks, b, a),
+            wavesim.dpp_update(0x130 - distance, 0b1111, 0b1111 & ~banks,
+                               a, b))
+
+
+def _trade_rows(a, b):
+    """`tradeRows`: `v_permlane16_swap_b32` over a wave of 32 -- "Odd rows of
+    the first operand are swapped with even rows of the second operand (one
+    row is 16 lanes)" ("CDNA4" instruction set architecture, VOP1)."""
+    return ([a[l] if l % 32 < 16 else b[l - 16] for l in range(len(a))],
+            [a[l + 16] if l % 32 < 16 else b[l] for l in range(len(a))])
+
+
+def _stack_columns(regs, run):
+    """`stackColumns<run, ...>`, trade by trade as the header's body has
+    them."""
+    r = wavesim.transpose4x4b32(regs[:4]) + wavesim.transpose4x4b32(regs[4:])
+    for j in range(4):
+        r[j], r[j + 4] = _trade_banks(r[j], r[j + 4], 4)
+    out = [None] * 8
+    for j in range(4):
+        k = j % 2 + j // 2 * (6 - run)
+        a, b = _trade_rows(r[k], r[k + run])
+        out[j], out[j + 4] = _trade_banks(a, b, 8)
+    return out
+
+
+@pytest.mark.parametrize('lanes,mults', [(32, 2), (16, 4)])
+@pytest.mark.parametrize('run,flag', [(2, 'true'), (4, 'true'), (2, 'false')])
+def test_the_exchange_for_a_wmma_moves_what_the_header_moves(run, flag, lanes,
+                                                             mults):
+    """Two waves of 32, eight registers each.  AMD's emulator, which runs the
+    machine code, gave the same map for gfx1151, gfx1201 and gfx1250."""
+    regs = [[100 * r + l for l in range(64)] for r in range(8)]
+    lines = [f'float v{r} = m0[{64 * r} + me];' for r in range(8)]
+    lines += [f'float w{r} = 0.0f;' for r in range(8)]
+    names = ', '.join([f'w{r}' for r in range(8)] + [f'v{r}' for r in range(8)])
+    lines.append(f'tensorforge::stackColumns<{run}, {flag}>({names});')
+    lines += [f'm1[{64 * r} + me] = w{r};' for r in range(8)]
+    got = _run(lines, sum(regs, []), lanes, mults, wave=32)
+    want = _stack_columns(regs, run)
+    assert got == {64 * r + l: want[r][l] for r in range(8) for l in range(64)}
+    with pytest.raises(ke.Abort, match='over a wave of 32 in one of 64'):
+        _run(lines, sum(regs, []), lanes, mults)
 
 
 @pytest.mark.parametrize('lanes,mults', BLOCKS)
@@ -164,15 +214,18 @@ def test_a_merge_by_lane_takes_the_lanes_of_its_mask():
     'm1[me] = tensorforge::gather<16>(v, 5);',
     'm1[me] = tensorforge::dppUpdate<78, 15, 15, false>(v, v);',
     'tensorforge::transpose4x4b32(v, v, v, v, v, v, v, v);',
+    'tensorforge::stackColumns<2, true>(' + ', '.join('v' * 16) + ');',
 ], ids=lambda s: s.split('::')[1].split('(')[0])
 def test_a_shuffle_from_a_lane_held_off_has_no_value(statement):
     """A DPP move reads zero from a lane the mask holds off, or leaves the
     destination, and `ds_bpermute` reads zero: nothing the kernel can have
     meant.  In every lane of the wave the statement has a value."""
     lines = ['float v = m0[me];', statement]
-    _run(lines, range(64))
+    wave = 32 if 'stackColumns' in statement else 64
+    _run(lines, range(64), wave=wave)
     with pytest.raises(ke.Abort, match='does not (execute|run) it'):
-        _run([lines[0], 'if (me % 16 < 2) {', statement, '}'], range(64))
+        _run([lines[0], 'if (me % 16 < 2) {', statement, '}'], range(64),
+             wave=wave)
 
 
 def test_a_row_share_past_a_narrow_multiplication_is_the_neighbor_s():
@@ -203,6 +256,31 @@ def test_a_gather_names_a_lane_of_the_wave():
         l // 32 * 32 + (5 * l + 3) % 32 for l in range(64)]
 
 
+def test_a_gather_of_an_expression_is_what_it_comes_to_in_that_lane():
+    """The emitter inlines a selection of registers into the call: the lane
+    that is named selects, not the one that asks."""
+    got = _run(['float v = m0[me];', 'float w = 100.0f + v;',
+                'm1[me] = tensorforge::gather<64>((me % 2 == 0 ? v : w), '
+                '(me + (3 * (me % 4))) ^ 1);'],
+               range(64), 16, 4)
+    source = [(l + 3 * (l % 4) ^ 1) % 64 for l in range(64)]
+    assert [got[l] for l in range(64)] == [
+        s if s % 2 == 0 else 100 + s for s in source]
+
+
+@pytest.mark.parametrize('statement', [
+    'm1[me] = tensorforge::broadcast<64, 32, 1>(v);',
+    'm1[me] = tensorforge::gather<64>(v, 5);',
+    'm1[me] = tensorforge::swap<64>(v);',
+], ids=lambda s: s.split('::')[1].split('(')[0])
+def test_a_shuffle_reaches_the_lanes_of_one_wave(statement):
+    """`hip.h` asserts it, so a kernel that asks for more does not compile."""
+    lines = ['float v = m0[me];', statement]
+    _run(lines, range(64), wave=64)
+    with pytest.raises(ke.Abort, match='over a wave of 32'):
+        _run(lines, range(64), wave=32)
+
+
 def test_a_fused_broadcast_starts_with_its_run_of_lanes():
     """`fmacdpp16<5>` reads lane 5 of the wave's row, which the second of two
     multiplications of eight lanes does not own; `fmacdpp8<5>` reads each
@@ -214,6 +292,16 @@ def test_a_fused_broadcast_starts_with_its_run_of_lanes():
         1.0 + (l // 8 * 8 + 5) * l for l in range(64)]
     with pytest.raises(ke.Abort, match='starts inside one'):
         _run([l.format(16) for l in lines], range(64), 8, 8)
+
+
+def test_the_two_spellings_of_a_fused_product_are_one():
+    """`fmadpp16` is `fmacdpp16` in an instruction the compiler writes."""
+    got = [_run(['float v = m0[me];', 'float c = 1.0f;',
+                 f'tensorforge::{name}<5>(c, v, v);', 'm1[me] = c;'],
+                range(64), 16, 4) for name in ('fmacdpp16', 'fmadpp16')]
+    assert got[0] == got[1]
+    assert [got[1][l] for l in range(64)] == [
+        1.0 + (l // 16 * 16 + 5) * l for l in range(64)]
 
 
 def test_a_moved_component_multiplies_a_whole_pair():
@@ -253,9 +341,11 @@ def _formula(op, which, first, second):
 
 def _places(op, which, first, second, block):
     """Every `(slot, lane)` that holds an element: the lowest lane, and the
-    runs of sixteen that repeat it on RDNA 3."""
-    entry = {**LAYOUTS['layouts'], **LAYOUTS['documented']['layouts']}.get(
-        op.builtin)
+    runs of sixteen that repeat it on RDNA 3.  gfx1251's F64 WMMA by the F32
+    one's tables, as AMD's emulator has it."""
+    known = {**LAYOUTS['layouts'], **LAYOUTS['documented']['layouts']}
+    known['wmma_f64_16x16x4_f64'] = known['wmma_f32_16x16x4_f32']
+    entry = known.get(op.builtin)
     if entry is None:
         return [_formula(op, which, first, second)]
     slot, lane = entry[which]['base']
@@ -277,11 +367,13 @@ def _registers(op, which, matrix, held):
     return regs
 
 
-def _product(op, modifiers=(0, 0, 0), guard=None, seed=0, off=0, stay=None):
+def _product(op, modifiers=(0, 0, 0), guard=None, seed=0, off=0, stay=None,
+             spoil=None):
     """An instruction's D on the oracle, lane by lane, and the A, B and C it
     was given -- small integers, which every format holds, A's plus `off`.
     Under the condition `guard`, or in a loop the lanes for which `stay` does
-    not hold have left."""
+    not hold have left.  `spoil`: one register, `(operand, lane, slot)`, that
+    holds another number than its element."""
     rng = np.random.RandomState(seed)
     a = rng.randint(-9, 10, (op.blocks, op.m, op.k)) + off
     b = rng.randint(-9, 10, (op.blocks, op.k, op.n))
@@ -290,7 +382,10 @@ def _product(op, modifiers=(0, 0, 0), guard=None, seed=0, off=0, stay=None):
     for name, which, matrix, frag in (('a', 'A', a, op.a), ('b', 'B', b, op.b),
                                       ('c', 'D', c, op.d)):
         n, base = frag.per_lane, len(held)
-        held += list(_registers(op, which, matrix, n).ravel())
+        registers = _registers(op, which, matrix, n)
+        if spoil is not None and spoil[0] == which:
+            registers[spoil[1:]] += 1
+        held += list(registers.ravel())
         values = [f'm0[{base + k} + {n} * me]' for k in range(n)]
         lines.append(f'float {name} = {values[0]};' if n == 1 else
                      f'tensorforge::VectorT<float, {n}> {name} = '
@@ -340,6 +435,16 @@ def test_every_family_is_among_the_instructions_checked():
 @pytest.mark.parametrize('op', PLACED, ids=lambda op: op.builtin)
 def test_a_matrix_instruction_multiplies_what_the_documents_place(op):
     got, a, b, c = _product(op)
+    assert got == _expected(op, c + a @ b)
+
+
+def test_the_f64_wmma_multiplies_what_amd_s_emulator_places():
+    """With a warning, since no document of AMD's says the same."""
+    ke._matrix_model.cache_clear()
+    ke._matrix_arguments.cache_clear()
+    op = _op('wmma_f64_16x16x4_f64')
+    with pytest.warns(ke.DerivedLayout, match='emulator'):
+        got, a, b, c = _product(op)
     assert got == _expected(op, c + a @ b)
 
 
@@ -433,6 +538,18 @@ def test_a_wmma_takes_the_whole_wave(builtin):
         _product(_op(builtin), guard='me != 7')
 
 
+@pytest.mark.parametrize('which', 'AB')
+@pytest.mark.parametrize('lane', [3, 19])
+def test_an_operand_the_wave_holds_twice_is_one_operand(which, lane):
+    """RDNA 3's WMMA takes A and B in either half of the wave, and no document
+    says which half's a lane multiplies: a kernel that hands it two different
+    ones has no result."""
+    op = _op('wmma_f32_16x16x16_bf16_w32')
+    assert op.replication('a') == op.replication('b') == 2
+    with pytest.raises(ke.Abort, match=f'one element of {which} twice'):
+        _product(op, spoil=(which, lane, 5))
+
+
 def test_what_nobody_modeled_does_not_run():
     """XF32 rounds in a format of its own, a WMMA that negates its C is no
     plain product, and a builtin the catalog has no row for has no layout."""
@@ -469,30 +586,51 @@ def _bf16(value):
     return struct.unpack('<f', struct.pack('<I', (bits >> 16) + up << 16))[0]
 
 
-def test_the_split_and_the_pack_of_bf16():
+@pytest.mark.parametrize('count,kind', [
+    (4, '__bf16'), (8, '__bf16'), (8, 'int16_t'), (16, '__bf16'),
+    (16, 'int16_t')])
+def test_the_split_and_the_pack_of_bf16(count, kind):
     """`splitFloatx4BF16` hands back three terms a value, each the nearest
-    BF16 of what the terms before it left; `packBF16x4` the upper halves."""
+    BF16 of what the terms before it left; `packBF16x4` the upper halves.  So
+    do the ones for eight and sixteen values, which take their floats a quad
+    after the other -- in `__bf16`, or in the `short` registers RDNA's
+    builtins have for it, which hold the same numbers here."""
     rng = np.random.RandomState(3)
+    size = 64 * count
     held = [float(np.float32(x)) for x in
-            rng.standard_normal(256) * 10.0 ** rng.randint(-6, 7, 256)]
-    lines = [f'float v{k} = m0[{64 * k} + me];' for k in range(4)]
-    lines += [f'tensorforge::VectorT<__bf16, 4> t{t}{{}};' for t in range(3)]
-    lines.append('tensorforge::splitFloatx4BF16(t0, t1, t2, v0, v1, v2, v3);')
-    lines += [f'm1[{256 * t + 64 * k} + me] = t{t}[{k}];'
-              for t in range(3) for k in range(4)]
-    lines.append('tensorforge::VectorT<float, 4> q = {v0, v1, v2, v3};')
-    lines.append('tensorforge::VectorT<__bf16, 4> p = '
-                 'tensorforge::packBF16x4(q);')
-    lines += [f'm1[{768 + 64 * k} + me] = p[{k}];' for k in range(4)]
+            rng.standard_normal(size) * 10.0 ** rng.randint(-6, 7, size)]
+    names = [f'v{k}' for k in range(count)]
+    lines = [f'float v{k} = m0[{64 * k} + me];' for k in range(count)]
+    lines += [f'tensorforge::VectorT<{kind}, {count}> t{t}{{}};'
+              for t in range(3)]
+    lines.append(f'tensorforge::splitFloatx{count}BF16(t0, t1, t2, '
+                 f'{", ".join(names)});')
+    lines += [f'm1[{size * t + 64 * k} + me] = t{t}[{k}];'
+              for t in range(3) for k in range(count)]
+    lines += [f'tensorforge::VectorT<float, 4> q{q} = '
+              f'{{{", ".join(names[4 * q:4 * q + 4])}}};'
+              for q in range(count // 4)]
+    pack = f'packBF16x{count}' + (f'<{kind}>' if kind != '__bf16' else '')
+    lines.append(f'tensorforge::VectorT<{kind}, {count}> p = tensorforge::'
+                 f'{pack}({", ".join(f"q{q}" for q in range(count // 4))});')
+    lines += [f'm1[{3 * size + 64 * k} + me] = p[{k}];' for k in range(count)]
     got = _run(lines, held)
     for at, value in enumerate(held):
         rest = value
         for t in range(3):
-            assert got[256 * t + at] == _bf16(rest), (at, t)
-            rest = float(np.float32(rest - got[256 * t + at]))
+            assert got[size * t + at] == _bf16(rest), (at, t)
+            rest = float(np.float32(rest - got[size * t + at]))
         bits, = struct.unpack('<I', struct.pack('<f', value))
-        assert got[768 + at] == struct.unpack(
+        assert got[3 * size + at] == struct.unpack(
             '<f', struct.pack('<I', bits & 0xffff0000))[0]
+
+
+def test_a_pack_is_as_wide_as_its_name():
+    with pytest.raises(ke.Abort, match='packBF16x16 of 8 terms'):
+        _run(['float v = m0[me];',
+              'tensorforge::VectorT<float, 4> q = {v, v, v, v};',
+              'tensorforge::VectorT<__bf16, 16> p = '
+              'tensorforge::packBF16x16(q, q);', 'm1[me] = p[0];'], range(64))
 
 
 def test_a_bf16_instruction_takes_bf16_numbers_only():
@@ -558,14 +696,27 @@ def _kernel(arch, datatype, lead, **options):
     return gen, tensors
 
 
-def _agrees(gen, tensors):
+def _agrees(gen, tensors, tolerance=1e-12):
     """Whether one block computes what NumPy does, for every element of its
-    multiplications."""
+    multiplications, to `tolerance` of the largest value.  An operator stored
+    in parts (`Tensor.storage_parts`) is one for all of them, split as the
+    host splits it."""
     text = gen.get_kernel()
     lanes, mults = ke.launch_geometry(gen.get_launcher())
     fill = ke.Slot(5)
+    numbers, preset = {}, {}
+    for t in tensors.values():
+        if t.storage_parts == 1:
+            continue
+        size = t.storage_elements()
+        whole = np.array([fill.read(t.name, slot) for slot in range(size)],
+                         np.float32)
+        numbers.update(((t.name, slot), float(x))
+                       for slot, x in enumerate(whole))
+        preset[t.name] = [float(x) for x in forms.stored(
+            t.storage_parts).store(whole, size if t.storage_planar else 0)]
     mem = ke.evaluate_wave(text, lanes, seed=5, mults=mults, block=True,
-                           elements=mults, globals_only=True,
+                           elements=mults, globals_only=True, preset=preset,
                            wave=gen._context.target.hw.vec_unit_length)
 
     def array(alias, element, read):
@@ -584,12 +735,14 @@ def _agrees(gen, tensors):
 
     for element in range(mults):
         def before(alias):
-            return array(alias, element, lambda key: fill.read(*key))
+            return array(alias, element, lambda key: (
+                numbers[key] if key in numbers else fill.read(*key)))
         want = before('Q')
         for d in range(3):
             want = want + before(f'K{d}') @ (before('I') @ before(f'star{d}'))
         got = array('Q', element, mem.__getitem__)
-        assert np.abs(got - want).max() <= 1e-12 * np.abs(want).max(), element
+        assert (np.abs(got - want).max()
+                <= tolerance * np.abs(want).max()), element
 
 
 @pytest.mark.parametrize('arch,datatype,lead,parts', [
@@ -611,14 +764,19 @@ def test_a_generated_kernel_computes_on_the_oracle(arch, datatype, lead,
     _agrees(gen, tensors)
 
 
+@pytest.mark.parametrize('lanes,gather', [
+    (16, 'tensorforge::gather<64>('),
+    # Two quarters a multiplication, which trade rows behind the products: a
+    # gather of a selection.
+    (32, 'tensorforge::gather<64>((')])
 @pytest.mark.parametrize('datatype', [Datatype.F32, Datatype.F64],
                          ids=lambda x: x.name)
-def test_a_stacked_kernel_computes_on_the_oracle(datatype):
+def test_a_stacked_kernel_computes_on_the_oracle(datatype, lanes, gather):
     """The multiplications of a wave stacked along an MFMA's M
     (`amd.stacked`), which gather the element's fragments out of each
     other's registers."""
-    gen, tensors = _kernel('gfx942', datatype, 20, lanes_per_mult=16,
+    gen, tensors = _kernel('gfx942', datatype, 20, lanes_per_mult=lanes,
                            amd_matrix_k4='transpose')
-    for part in ('_16x16x4f', 'tensorforge::gather<64>('):
+    for part in ('_16x16x4f', gather):
         assert part in gen.get_kernel(), part
     _agrees(gen, tensors)

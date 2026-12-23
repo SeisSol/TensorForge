@@ -34,10 +34,23 @@ FUSED_TRANSPOSE4X4 = 'tensorforge::transpose4x4b32Fused'
 #: k-vector an emulated MFMA takes (`prepare.split_bf16`, `amd.QuadOrder`).
 PACK_BF16 = 'tensorforge::packBF16x4'
 
-#: The split and the packing of eight, into the `__bf16` k-vectors gfx950's
-#: BF16 instructions take (`stacked._emit_emulated`): two quads a lane.
-SPLIT_BF16_X8 = 'tensorforge::splitFloatx8BF16'
-PACK_BF16_X8 = 'tensorforge::packBF16x8'
+#: The split by the steps a lane holds of an issue (`stacked._emit_vectors`):
+#: a quad for the `_1k` MFMAs, two for gfx950's and for RDNA 4's WMMA, four for
+#: gfx125x's and RDNA 3's.
+BF16_SPLITTERS = {4: SPLIT_BF16, 8: 'tensorforge::splitFloatx8BF16',
+                  16: 'tensorforge::splitFloatx16BF16'}
+
+
+def bf16_packer(registers, steps: int) -> str:
+    """The runtime's packing of `steps` BF16 terms stored as floats, a quad a
+    read, into a k-vector of the type an instruction's builtin takes
+    (`catalog.MatrixOp.registers`): `short` ones as `PACK_BF16` writes them,
+    more than four of them by the element's name, and `__bf16` ones where it
+    is not said."""
+    if steps == 4:
+        return PACK_BF16
+    kind = '<int16_t>' if registers is Datatype.I16 else ''
+    return f'tensorforge::packBF16x{steps}{kind}'
 
 #: Whether the moved broadcast (`BroadcastForm.MOVED`, the VOPD form) keeps
 #: its move from being folded back into the FMAs (`movdpp16Kept`).  LLVM's
@@ -745,8 +758,6 @@ def matmul32(writer: Writer, C, B, A, M, N, K, kx, threads, dtype, sparse,
 
         return (write_matmul if width == 1 else write_wide)(tile, start, stop)
 
-
-    # TODO: gfx1200, f'__builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12'
 
 def matmulemu(writer: Writer, C, B, A, M, N, K, kx, threads, dtype, sparse,
               ctx, start, stop, tile, terms, lead_terms=None, lead_zero=None):

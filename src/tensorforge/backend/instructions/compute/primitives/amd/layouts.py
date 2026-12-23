@@ -48,24 +48,30 @@ placement for every MFMA, as formulas in M, N, K and the block count (7.1.4.1
 for the inputs, 7.1.4.2 for the output): `_formula`.  They reproduce every
 CDNA row the calculator gives but one (`tests/test_amd_layouts.py`).
 
-An instruction none of the three reaches --- gfx1251's FP64 WMMA, which the
-CDNA 5 guide does not list --- gets what can be *derived* and nothing more,
-and `provenance` says which is which:
+gfx1251's FP64 WMMA is in none of the three: the CDNA 5 guide does not list
+it, and AMD's machine-readable ISA states the widths of its operands and not
+where their elements lie.  Its row is `EMULATOR_BITS`, the placement AMD's
+own emulator executes -- the guide's F32 one, element for element -- and the
+emulator's source calls it not yet validated against a gfx1251.
+
+An instruction none of the four reaches would get what can be *derived* and
+nothing more, and `provenance` says which is which:
 
 * **A and B** follow one rule, below, that reproduces all 32 measured rows.
   It survives the RDNA 3 to RDNA 4 change -- and fails wherever a lane holds
   more than eight bytes of an operand: gfx950's and gfx1250's 16-bit ones
   keep eight elements of `k` together in a lane, sixteen bytes where the rule
-  says eight, so bit 3 of `k` and not bit 2 is the lane's.  What it derives
-  for the FP64 WMMA is therefore a guess with a precedent of being wrong,
-  not a fact.
+  says eight, so bit 3 of `k` and not bit 2 is the lane's; the FP64 WMMA
+  keeps two, sixteen bytes again.  What it derives is therefore a guess with
+  a precedent of being wrong, not a fact.
 * **D** follows no rule.  Three families disagree at the same shape, and one
   of the disagreements is between RDNA 3 and RDNA 4 --- so where nothing
-  documents a gfx125x accumulator there is no precedent to extrapolate from
-  and it has no D row at all.
+  states an accumulator there is no precedent to extrapolate from and it has
+  no D row at all.
 
 `established()` is the strict query and `covers()` the permissive one.  An
-emitter that would rather decline than act on a derivation asks the first.
+emitter that would rather decline than act on a row nobody vouches for asks
+the first.
 
 `position` answers "where does this element go", which is the question for
 reading a table.  Staging asks the other one --- "this lane, this register:
@@ -299,6 +305,23 @@ DOCUMENTED_BITS: Dict[str, Tuple[Tuple[int, ...], ...]] = {
     ),
 }
 
+#: The same, for the one instruction that only AMD's emulator places: the
+#: FP64 WMMA of gfx1251 (rocjitsu 0.3 of https://github.com/ROCm/rocm-systems,
+#: tag therock-10.2, `shared/mma_exec.h`, `exec_wmma_f64_16x16x4_f64`).  It
+#: puts `A[row][k]` and `B[k][col]` in lane ``row or col + 16 (k / 2)``,
+#: element ``k % 2``, and `D[row][col]` in lane ``col + 16 (row / 8)``,
+#: element ``row % 8`` -- which the comment there takes from the guide's
+#: 7.12.2 and the operands' widths, and wants checked on a gfx1251.
+EMULATOR_BITS: Dict[str, Tuple[Tuple[int, ...], ...]] = {
+
+    # gfx1251-gemm-insts  (CDNA5)
+    'wmma_f64_16x16x4_f64': (
+        (),                    (1, 2, 4, 8),                  (-1, 16),
+        (),                    (-1, 16),                      (1, 2, 4, 8),
+        (),                    (-1, -2, -4, 16),              (1, 2, 4, 8),
+    ),
+}
+
 
 class Provenance(Enum):
     """Where a row came from."""
@@ -312,6 +335,9 @@ class Provenance(Enum):
     #: By the formulas AMD's guide states for every MFMA (`_formula`), where
     #: the calculator does not reach the instruction.
     FORMULA = 'CDNA 4 ISA reference guide, 7.1.4'
+    #: What AMD's emulator executes (`EMULATOR_BITS`), which its own source
+    #: calls not validated against the hardware.
+    EMULATOR = "AMD's emulator rocjitsu 0.3, not validated on hardware"
     #: Produced by the rule below from the measured rows.  Internally
     #: consistent --- it is a bijection onto the operand's registers with the
     #: replication LLVM's widths imply --- and not confirmed against hardware.
@@ -411,8 +437,8 @@ def _formula(op):
 
 
 def _derived(op):
-    """A and B of an instruction neither AMD's calculator nor its guides
-    reach, by the rule above, and no D (the module)."""
+    """A and B of an instruction nothing of AMD's places, by the rule above,
+    and no D (the module)."""
     if op.blocks != 1:
         # Every uncovered instruction is single-block, so the block bits are
         # empty. A multi-block one would need its block placement derived too,
@@ -425,7 +451,8 @@ def _derived(op):
 
 def _row(op):
     for published in (FRAGMENT_BITS.get(op.builtin),
-                      DOCUMENTED_BITS.get(op.builtin), _formula(op)):
+                      DOCUMENTED_BITS.get(op.builtin), _formula(op),
+                      EMULATOR_BITS.get(op.builtin)):
         if published is not None:
             return published
     return _derived(op)
@@ -501,6 +528,8 @@ def provenance(op, which: str = 'A') -> Optional[Provenance]:
         return Provenance.DOCUMENTED
     if _formula(op) is not None:
         return Provenance.FORMULA
+    if op.builtin in EMULATOR_BITS:
+        return Provenance.EMULATOR
     row = _derived(op)
     if row is None or row[{'A': 0, 'B': 3, 'D': 6}[which.upper()]] is None:
         return None
@@ -508,10 +537,10 @@ def provenance(op, which: str = 'A') -> Optional[Provenance]:
 
 
 def covers(op, which: Optional[str] = None) -> bool:
-    """Is there a layout at all -- measured, documented or derived?
+    """Is there a layout at all, whoever says so (`Provenance`)?
 
-    Per operand, because the answer differs between them: gfx1251's FP64
-    WMMA has A and B and no D.
+    Per operand, because the answer may differ between them: a derived row
+    has A and B and no D.
     """
     if which is not None:
         return provenance(op, which) is not None
@@ -519,13 +548,14 @@ def covers(op, which: Optional[str] = None) -> bool:
 
 
 def established(op) -> bool:
-    """Is every operand's layout AMD's -- measured, documented or stated as a
-    formula -- rather than derived?
+    """Is every operand's layout one AMD stands behind -- measured, documented
+    or stated as a formula -- rather than derived, or its emulator's alone?
 
     The query for an emitter that would rather decline than place an operand
     on a rule that has never met the hardware it is being applied to.  A
     documented row is AMD's statement as a measured one is; neither has met
-    a gfx1250 here.
+    a gfx1250 here.  What the emulator does with gfx1251's FP64 WMMA its own
+    source calls unvalidated.
     """
     return all(provenance(op, w) in (Provenance.MEASURED,
                                      Provenance.DOCUMENTED,

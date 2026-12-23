@@ -64,6 +64,43 @@ def select_fmadpp_step(datatype, threads, ctx):
     return next(s for s in (wanted, 8, 4, 1) if s <= wanted and available[s]())
 
 
+def fused_callee(step, datatype, ctx) -> str:
+    """The function of `hip.h` that computes one fused product, `c += a' * b`
+    with `a'` from one lane of every `step`.
+
+    `fmacdpp{step}`, inline assembly, except in a kernel of gfx125x that is
+    asked for WMMAs (`Options.amd_matrix_k4`): that has `fmadpp16`, the same
+    product in an instruction the compiler writes, for two reasons.
+
+    A WMMA of sixteen-bit terms (`Options.amd_matrix_k4_emulate`) runs beside
+    the vector instructions behind it, and the hardware does not see that one
+    of them reads what it writes, or writes what it reads: four others have to
+    stand between, eight on gfx1251 (AMD "CDNA5" instruction set architecture,
+    5.7.2 and 7.12.1; LLVM,
+    `GCNHazardRecognizer::checkWMMACoexecutionHazards`).  The compiler sees to
+    that, and does not look into assembly.
+
+    And an operand of assembly is one of the first 256 vector registers, where
+    a wave of gfx125x has up to 1,024 (LLVM,
+    `SITargetLowering::getRegForInlineAsmConstraint`).  Such a kernel holds
+    more: tiles, their operands and the chain's accumulators together.
+    SeisSol's order-6 `derivative` spilled 90 registers at 422 in use, and
+    none with `fmadpp16`.
+
+    Without the first reason single precision alone.  In double precision the
+    order-6 `volume` took 474 registers that way and 316 with the assembly.
+    Nor elsewhere: the instruction is twelve bytes long and the assembly's
+    eight, a third more code for a kernel that is chain throughout.
+    """
+    opts = ctx.get_user_options() if hasattr(ctx, 'get_user_options') else None
+    if (step == 16 and getattr(opts, 'amd_matrix_k4', False)
+            and (datatype == Datatype.F32
+                 or getattr(opts, 'amd_matrix_k4_emulate', False))
+            and (gfx1250(ctx) or gfx1251(ctx))):
+        return 'tensorforge::fmadpp16'
+    return f'tensorforge::fmacdpp{step}'
+
+
 class BroadcastForm(Enum):
     """How a replicated operand reaches the multiply."""
 

@@ -8,10 +8,12 @@ decide nothing -- selection lives in `select`, availability in `caps`.
 """
 
 from .relayout import fmadpp_operand_layout
+from .select import fused_callee
 
 
 def fmadpp(step):
-    """The `fmacdpp{step}` family: `c += broadcast(a) * b`, in place.
+    """The `fmacdpp{step}` family: `c += broadcast(a) * b`, in place
+    (`select.fused_callee` names the function).
 
     Void, and writes `c` through a reference, so it is a `call_stmt` rather
     than an SSA producer.  The gain over raw text is that the operands are
@@ -38,8 +40,10 @@ def fmadpp(step):
             raise ValueError(
                 f'fmacdpp{step} needs its broadcast operand at {want!r}, '
                 f'got {got!r}')
-        writer.call_stmt(f'tensorforge::fmacdpp{step}<{row}>', C, A, B,
-                         writes=(C,))
+        callee = fused_callee(step, getattr(getattr(C, 'type', None), 'base',
+                                            None),
+                              getattr(writer, 'context', None))
+        writer.call_stmt(f'{callee}<{row}>', C, A, B, writes=(C,))
     return emit
 
 

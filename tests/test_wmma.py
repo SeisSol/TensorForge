@@ -6,8 +6,8 @@ and 4 (`(A, B, C)`) and `wmma_gfx1250` for gfx1250 and gfx1251 (the
 modifiers among the operands), issued from the catalog's rows as an MFMA is
 (`amd.catalog.MatrixOp.mac`), with the layouts the vendor states.
 
-Nothing emits a WMMA yet, so no kernel changes.  What is checked here: the
-engines, which row takes which, the text of both forms, what is refused,
+The stacked scheme issues them (`test_amd_wmma.py`).  What is checked here:
+the engines, which row takes which, the text of both forms, what is refused,
 the builds for gfx1150, gfx1200 and gfx1250 with the instruction read back
 from the ISA, and on the local gfx1150 an RDNA 3 product against NumPy,
 the operands laid out as the catalog's layouts say.

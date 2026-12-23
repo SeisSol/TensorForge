@@ -23,9 +23,17 @@ The accesses it takes:
   binding where it is a value; where it is the operand's symbol, the access
   is written through its name (`Emitter.base_name`), and the binding is the
   value declared under that name in scope (`extern`);
-* with no cache policy (`nontemporal`, `cache`: those stay global accesses
-  for now), no value of their own where the predicate is false (`other`),
-  and no lane limit of a full-lane tail (`valid`, `head`);
+* with the cache policy it asks for (`nontemporal`, `cache`): the operand of
+  the instruction that asks the caches for what the global access's hint asks
+  them for (`tensorforge::BufferPolicy`);
+* an atomic store of one number, `buffer_atomic_add_f32` or `_f64`, where the
+  target has the instruction (`_adds`): past the resource it adds nothing
+  (AMD "CDNA 5" ISA guide, 9.4.1);
+* with no value of its own where the predicate is false (`other`) and no lane
+  limit of a full-lane tail (`valid`, `head`).  Neither reaches a kernel's
+  body on HIP: the first is asked for under the explicit vector alone
+  (`symbol`), and the limits become a predicate there
+  (`Symbol._valid_access`);
 * on a base the wave holds alike.  The resource is the wave's: on a base
   that differs between its lanes the compiler reads it a lane at a time, in
   a loop around every access (a `readfirstlane` waterfall), which is
@@ -71,7 +79,8 @@ resource an access names is its binding's by construction.
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import (Callable, Dict, FrozenSet, Iterable, List, Mapping,
+                    Optional, Tuple)
 
 from tensorforge.common.basic_types import Datatype
 
@@ -88,11 +97,16 @@ WIDTHS = (4, 8, 16)
 ELEMENTS = frozenset({Datatype.F32, Datatype.F64, Datatype.I32, Datatype.U32,
                       Datatype.I64, Datatype.SIZE})
 
-#: What an access may ask for that the engine does not spell: a cache
-#: policy, a value of its own where the predicate is false -- an access past
-#: the resource reads zero -- the lane limits of a full-lane tail, and a
-#: spill's `volatile`.
-REFUSED = ('nontemporal', 'cache', 'other', 'valid', 'head', 'volatile')
+#: The numbers the engine adds to what memory holds in one instruction, and
+#: the feature its builtin is gated on (LLVM, `BuiltinsAMDGPU.td`:
+#: `raw_ptr_buffer_atomic_fadd_f32` and `_f64`).
+ADDS = {Datatype.F32: 'atomic-fadd-rtn-insts',
+        Datatype.F64: 'flat-buffer-global-fadd-f64-inst'}
+
+#: What an access may ask for that the engine does not spell: a value of its
+#: own where the predicate is false -- an access past the resource reads
+#: zero -- the lane limits of a full-lane tail, and a spill's `volatile`.
+REFUSED = ('other', 'valid', 'head', 'volatile')
 
 #: How deep a binding's definition is followed before its level is taken as
 #: the lane's: an element's binding is a few statements from its loop.
@@ -118,19 +132,36 @@ def _by_value(operand) -> bool:
                             False)))
 
 
-def buffer_base(s: Stmt, named: Optional[Mapping[str, Value]] = None
-                ) -> Optional[Value]:
+def _adds(context) -> FrozenSet:
+    """The numbers an atomic store through the engine may add on the
+    context's target (`ADDS`): none without a target to ask."""
+    from tensorforge.backend.instructions.compute.primitives.amd.features import (
+        carries)
+    hw = getattr(getattr(context, 'target', None), 'hw', None)
+    if hw is None:
+        return frozenset()
+    level = hw.gfx_level()
+    return frozenset(t for t, feature in ADDS.items()
+                     if level is not None and carries(level, feature))
+
+
+def buffer_base(s: Stmt, named: Optional[Mapping[str, Value]] = None,
+                adds: FrozenSet = frozenset()) -> Optional[Value]:
     """The binding `s` reads or writes through, where the engine takes the
     access (the module's list), else None.  `named` holds what the names in
     scope at `s` are declared as, which is where an access through an
-    operand's symbol finds its binding.  The binding's level is the
-    caller's to weigh."""
+    operand's symbol finds its binding, and `adds` the numbers an atomic
+    store may add (`_adds`).  The binding's level is the caller's to
+    weigh."""
     if s.op == Op.COPY_ASYNC:
         return _copy_base(s, named)
+    atomic = False
     if s.op == Op.LOAD:
         effect, value = Effect.READ, (s.target[0] if s.target else None)
     elif s.op == Op.STORE:
-        effect, value = Effect.WRITE, (s.args[1] if len(s.args) > 1 else None)
+        atomic = s.effect == Effect.ATOMIC
+        effect, value = (Effect.ATOMIC if atomic else Effect.WRITE,
+                         s.args[1] if len(s.args) > 1 else None)
     else:
         return None
     if s.effect != effect or s.regions or s.attr('engine') is not None:
@@ -155,6 +186,8 @@ def buffer_base(s: Stmt, named: Optional[Mapping[str, Value]] = None
     length = getattr(t, 'length', None)
     if length is not None and getattr(t, 'base', None) != elem:
         # Reinterpreted rather than converted (`IRBuilder._converting_store`).
+        return None
+    if atomic and (elem not in adds or (length or 1) != 1):
         return None
     if elem.size() * (length or 1) not in WIDTHS:
         return None
@@ -307,14 +340,16 @@ def buffer_transfers(body: Tuple[Stmt, ...],
     binding's definition.  `threads` is the lanes of a multiplication and
     `wave` the target's, which decide what the wave holds alike
     (`wave_level`); `scratch` builds the resources' values, numbered from
-    the body's."""
+    the body's, for the target whose instructions they are (`_adds`)."""
+    b = scratch()
+    adds = _adds(getattr(b, 'context', None))
     levels = _Levels(body)
     least = wave_level(threads, wave)
     bindings: Dict[int, Value] = {}
     counts: Dict[int, int] = {}
 
     def taken(s: Stmt, named: Mapping[str, Value]) -> Optional[Value]:
-        base = buffer_base(s, named)
+        base = buffer_base(s, named, adds)
         if base is None:
             return None
         nbytes = base.type.volume * base.type.elem.size()
@@ -337,7 +372,6 @@ def buffer_transfers(body: Tuple[Stmt, ...],
     if not bindings:
         return body
 
-    b = scratch()
     made: Dict[int, Stmt] = {}
     for vid, base in bindings.items():
         r = b.value(ResourceType(base.type.elem), hint='rsrc',

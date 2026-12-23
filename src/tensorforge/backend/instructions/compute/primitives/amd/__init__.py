@@ -184,7 +184,8 @@ def strategies(shape, ctx):
     multiplications of a wave along `mfma_f64_16x16x4f64`'s M (`stacked`),
     which asks the shape for a batch-constant operator; F32 at sixteen lanes
     then takes `mfma_f32_16x16x4f32` the same way rather than the
-    lane-batched tile.
+    lane-batched tile.  gfx125x, which has no lane-batched tile, reaches its
+    WMMAs there alone.
     """
     if bitlayout.packed(shape.lead_layout):
         offered = set()
@@ -469,7 +470,7 @@ def prepared_order(shape, dtype, ctx, columns=0, lead=0, depth=0,
     k-quads would hand the product back to the lane-batched tile -- but for
     the scheme's emulated F32 tile (`stacked.emulated`), which reads the
     operator split: k-quads of its three BF16 terms, planar, quad `q + p`
-    in the lanes of quarter `p` (`stacked._emit_emulated`), where the
+    in the lanes of quarter `p` (`stacked._emit_vectors`), where the
     contraction starts on a quad (`head`).
 
     Not split where the ninth column can go into a padded tile of its own
@@ -740,9 +741,11 @@ def _matmul(writer, ops, ctx, span, width, exchanged=False):
                         mults=(mults if lead_wave is not None
                                or lead_quad is not None else 1),
                         lead_zero=ops.A_zero)
+    # Beside the MFMAs of a wave of 64, whose reads it shares; the WMMAs of a
+    # wave of 32 read two steps a lane, which are no reads of the chain's.
     mults = wave_mults(threads, ops.a_uniform, ops.lead_width, dtype)
     if (mults > 1 and ops.lockstep and ops.A_wave is not None
-            and not ops.a_shared):
+            and not ops.a_shared and wave_size(ctx) == _MFMA_WAVE):
         A = _wave_lead(ops, ctx, mults)
     if sparse is None:
         A = _known_zero_steps(A, ops.A_zero, threads)

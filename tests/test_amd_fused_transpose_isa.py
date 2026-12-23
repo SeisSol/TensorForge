@@ -10,23 +10,25 @@ compiler writes rather than of the source: eight fused selections where the
 target has a fused form -- the VOP2 one with the mask in VCC on gfx9, behind
 the one wait gfx9's DPP hazard asks for; the VOP3 one with the mask in an
 SGPR of its own on gfx11 and gfx12, behind the wait gfx12 asks of a VALU
-reading what the SALU just wrote -- and the builtin form elsewhere.
+reading what the SALU just wrote -- and the builtin form elsewhere.  On
+gfx125x the compiler writes the eight, as `v_bitop3_b32`.
 
-What the eight selections compute is checked on the device, not here: on
-gfx1150 (Radeon 890M, ROCm 7.2) the gfx11 form gave the exchange the name
+What the assembly's selections compute is checked on the device, not here:
+on gfx1150 (Radeon 890M, ROCm 7.2) the gfx11 form gave the exchange the name
 claims for every lane and agreed with the builtin form on 6.6e8 lane values
-written by VALU right in front of it.  Skipped where hipcc is absent or does
-not know the target.
+written by VALU right in front of it.  gfx125x's are read out of the machine
+code below.  Skipped where hipcc is absent or does not know the target.
 """
 
 from __future__ import annotations
 
+import itertools
 import re
 import subprocess
 
 import pytest
 
-from harness import syntax
+from harness import syntax, wavesim
 
 SNIPPET = r'''
 #include "tensorforge_device/hip.h"
@@ -68,8 +70,7 @@ def test_on_gfx9_the_selections_take_vcc_behind_one_wait(arch, tmp_path):
     assert any(ins.startswith('s_nop') for ins in body[:fused[0]])
 
 
-@pytest.mark.parametrize('arch', ['gfx1100', 'gfx1150', 'gfx1201',
-                                  'gfx1250'])
+@pytest.mark.parametrize('arch', ['gfx1100', 'gfx1150', 'gfx1201'])
 def test_on_gfx11_and_gfx12_each_selection_names_its_mask(arch, tmp_path):
     body = _assemble(arch, tmp_path)
     fused = [i for i, ins in enumerate(body)
@@ -85,6 +86,67 @@ def test_on_gfx11_and_gfx12_each_selection_names_its_mask(arch, tmp_path):
     assert all(ins.startswith('v_cndmask_b32_e64_dpp') for ins in block)
     waited = body[fused[0] - 1].startswith('s_wait_alu')
     assert waited == arch.startswith('gfx12')
+
+
+SELECTION = re.compile(
+    r'v_bitop3_b32_e64_dpp (v\d+), (v\d+), (v\d+), (v\d+) '
+    r'bitop3:(0x[0-9a-f]+|\d+) quad_perm:\[(\d),(\d),(\d),(\d)\]')
+
+
+def _behind(selections, held):
+    """What the registers hold behind `selections`, a list of `SELECTION`
+    groups, where they hold `held` in front of them: 32 words, one a lane.
+    The table has bit `4 a + 2 b + c` for the bits `a`, `b` and `c` of the
+    three sources (AMD, CDNA 5 ISA guide, V_BITOP3_B32)."""
+    held = dict(held)
+    for out, moved, x, y, table, *quads in selections:
+        ctrl = sum(int(q) << 2 * i for i, q in enumerate(quads))
+        table = int(table, 0)
+        held[out] = [
+            sum((a if row & 4 else ~a) & (b if row & 2 else ~b)
+                & (c if row & 1 else ~c) & 0xffffffff
+                for row in range(8) if table >> row & 1)
+            for a, b, c in zip(wavesim.dpp(ctrl, held[moved]), held[x],
+                               held[y])]
+    return held
+
+
+@pytest.mark.parametrize('arch', ['gfx1250', 'gfx1251'])
+def test_on_gfx125x_the_compiler_writes_the_selections(arch, tmp_path):
+    """Eight again, none of them assembly, whose operands would have to lie
+    in the first quarter of a wave's registers.  And together they are the
+    transpose: of the registers they find written, four are values and two
+    are a word a lane, and for one assignment of `v1` to `v4` and of the two
+    masks the four results are `transpose4x4b32`'s."""
+    body = _assemble(arch, tmp_path)
+    assert not any('fi:1' in ins or ins.startswith('v_mov_b32_dpp')
+                   for ins in body)
+    selections = [m.groups() for m in map(SELECTION.match, body) if m]
+    assert len(selections) == 8 == sum('_dpp ' in ins for ins in body)
+    # The registers read as they were found, and whether through the lanes.
+    found, written = {}, set()
+    for out, *sources in (s[:4] for s in selections):
+        for at, reg in enumerate(sources):
+            if reg not in written:
+                found[reg] = found.get(reg, False) or at == 0
+        written.add(out)
+    values = [reg for reg, moved in found.items() if moved]
+    words = [reg for reg, moved in found.items() if not moved]
+    assert (len(values), len(words)) == (4, 2), selections
+    results = [s[0] for i, s in enumerate(selections)
+               if not any(s[0] in t[1:4] for t in selections[i + 1:])]
+    assert len(results) == 4, selections
+    tags = [[1 + 32 * r + lane for lane in range(32)] for r in range(4)]
+    masks = [[0xffffffff * (mask >> lane & 1) for lane in range(32)]
+             for mask in (0x55555555, 0x33333333)]
+    want = sorted(wavesim.transpose4x4b32(tags))
+    right = 0
+    for v in itertools.permutations(values):
+        for m in itertools.permutations(words):
+            held = _behind(selections, {**dict(zip(v, tags)),
+                                        **dict(zip(m, masks))})
+            right += sorted(held[r] for r in results) == want
+    assert right
 
 
 @pytest.mark.parametrize('arch', ['gfx1030'])

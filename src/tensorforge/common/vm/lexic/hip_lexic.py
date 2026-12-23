@@ -426,19 +426,25 @@ class HipLexic(CudaLexic):
       return super().buffer_resource(base, nbytes)
     return f'tensorforge::bufferResource({base}, {nbytes})'
 
-  def buffer_load(self, resource, index, *, datatype, length=1, keep=None):
+  def buffer_load(self, resource, index, *, datatype, length=1, keep=None,
+                  nontemporal=False):
     if self._underlying_hardware != 'amd':
       return super().buffer_load(resource, index, datatype=datatype,
-                                 length=length, keep=keep)
-    return (f'tensorforge::bufferLoad<{_buffer_args(datatype, length)}>('
-            f'{resource}, {index}{_kept(keep)})')
+                                 length=length, keep=keep,
+                                 nontemporal=nontemporal)
+    args = (f'{datatype.ctype()}, {length}, true' if nontemporal
+            else _buffer_args(datatype, length))
+    return f'tensorforge::bufferLoad<{args}>({resource}, {index}{_kept(keep)})'
 
   def buffer_store(self, resource, index, value, *, datatype, length=1,
-                   keep=None):
+                   keep=None, nontemporal=False, atomic=False):
     if self._underlying_hardware != 'amd':
       return super().buffer_store(resource, index, value, datatype=datatype,
-                                  length=length, keep=keep)
-    return (f'tensorforge::bufferStore<{_buffer_args(datatype, length)}>('
+                                  length=length, keep=keep,
+                                  nontemporal=nontemporal, atomic=atomic)
+    args = (f'{datatype.ctype()}, {length}, true' if nontemporal
+            else _buffer_args(datatype, length))
+    return (f'tensorforge::{"bufferAdd" if atomic else "bufferStore"}<{args}>('
             f'{resource}, {index}, {value}{_kept(keep)});')
 
   # The tensor data mover's helpers (`tensorforge::tensorDescriptor`,

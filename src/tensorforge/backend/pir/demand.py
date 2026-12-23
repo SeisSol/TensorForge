@@ -46,8 +46,8 @@ _READS: Tuple[Tuple[re.Pattern, int, bool,
                 r'\s*(\d+)\s*>$'), 0, True,
      lambda block, sub, lane: (block, lambda p: lane * sub + p % sub)),
     # `fmacdppN<Row>(c, a, b)`, `c += a * b` with `a` from lane `Row` of
-    # every row of `N`.
-    (re.compile(r'tensorforge::fmacdpp(4|8|16)<\s*(\d+)\s*>$'), 1, False,
+    # every row of `N`; `fmadpp16`, the same in another instruction.
+    (re.compile(r'tensorforge::fmac?dpp(4|8|16)<\s*(\d+)\s*>$'), 1, False,
      lambda width, row: (width, lambda p: row)),
     # `movdpp16<Row>(v)`: lane `Row` of every row of sixteen.
     (re.compile(r'tensorforge::movdpp16(?:Kept)?<\s*(\d+)\s*>$'), 0, True,

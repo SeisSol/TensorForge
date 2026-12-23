@@ -22,6 +22,7 @@ element positions.  Nothing forces those to agree.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 from pathlib import Path
@@ -78,7 +79,6 @@ MEASURED = [o for o in catalog.MATRIX_OPS
             if layouts.provenance(o) is layouts.Provenance.MEASURED]
 DOCUMENTED = [o for o in catalog.MATRIX_OPS
               if layouts.provenance(o) is layouts.Provenance.DOCUMENTED]
-DERIVED = [o for o in catalog.MATRIX_OPS if not layouts.established(o)]
 
 
 @pytest.mark.parametrize("op", MEASURED, ids=lambda op: op.builtin)
@@ -381,18 +381,16 @@ def test_the_formulas_reproduce_the_calculator_s_cdna_rows():
     assert checked == 24
 
 
-def test_gfx1251s_fp64_wmma_gets_no_accumulator_because_nothing_says_where():
-    """The absence is the finding, not a gap left over.
+def test_gfx1251s_fp64_wmma_lies_where_amd_s_emulator_puts_it():
+    """The CDNA 5 guide lays out gfx1250's WMMAs and does not list the FP64
+    one, and AMD's machine-readable ISA says how many elements a lane holds
+    and not which.  AMD's emulator executes it (`EMULATOR_BITS`): by the
+    formulas its source states, which are the guide's for the F32 WMMA, and
+    which it calls not yet checked on a gfx1251.
 
-    RDNA 3 and RDNA 4 place their accumulators differently at the same shape,
-    so "gfx1251 resembles gfx1250" does not reach D: the previous generation
-    boundary already moved it. The CDNA 5 guide lays out gfx1250's WMMAs and
-    does not list the FP64 one; A and B are derived, by a rule the guide's
-    16-bit operands have since contradicted.
-
-    `covers(op)` without an operand is therefore False for it, and an
-    emitter that asks it declines rather than placing an accumulator on the
-    strength of a resemblance.
+    So the row is there -- `covers` -- and nobody stands behind it --
+    `established` --, which is what an emitter's comment and the host
+    oracle's warning are for.
     """
     gfx125x = [o for o in catalog.MATRIX_OPS
                if o.feature in ("wmma-n16-insts", "gfx1250-insts",
@@ -404,11 +402,38 @@ def test_gfx1251s_fp64_wmma_gets_no_accumulator_because_nothing_says_where():
                           "wmma_f32_16x16x32_f16"}
     f64, = (o for o in gfx125x if o.builtin not in documented)
     assert f64.builtin == "wmma_f64_16x16x4_f64"
+    assert layouts.covers(f64) and not layouts.established(f64)
+    for which in "ABD":
+        assert layouts.provenance(f64, which) is layouts.Provenance.EMULATOR
+    for at in range(16):
+        for k in range(4):
+            want = (k % 2, at + 16 * (k // 2))
+            assert layouts.position(f64, "A", at, k) == want
+            assert layouts.position(f64, "B", k, at) == want
+        for column in range(16):
+            assert layouts.position(f64, "D", at, column) == (
+                at % 8, column + 16 * (at // 8))
+
+
+def test_an_instruction_nobody_places_gets_no_accumulator():
+    """The rule for A and B reaches an instruction no source places, and
+    nothing reaches its D: RDNA 3 and RDNA 4 place their accumulators
+    differently at the same shape, so a resemblance to the generation before
+    says nothing about it.  `covers(op)` without an operand is False then,
+    and an emitter that asks it declines.
+
+    None in the catalog is one: the case is a WMMA made up here."""
+    assert all(layouts.covers(op) for op in catalog.MATRIX_OPS)
+    known = next(o for o in catalog.MATRIX_OPS
+                 if o.builtin == "wmma_f32_16x16x32_f16")
+    op = dataclasses.replace(known, builtin="wmma_f32_16x16x32_unknown")
     for which in "AB":
-        assert layouts.provenance(f64, which) is layouts.Provenance.DERIVED
-    assert not layouts.covers(f64, "D")
-    assert not layouts.covers(f64)
-    assert layouts.position(f64, "D", 0, 0) is None
+        assert layouts.provenance(op, which) is layouts.Provenance.DERIVED
+        assert layouts.position(op, which, 1, 1) is not None
+    assert layouts.provenance(op, "D") is None
+    assert not layouts.covers(op, "D") and not layouts.covers(op)
+    assert not layouts.established(op)
+    assert layouts.position(op, "D", 0, 0) is None
 
 
 # --------------------------------------------------------------------------- #
@@ -545,7 +570,7 @@ def test_the_gfx1250_accumulator_is_rdna4s_and_not_cdna3s():
 
 
 def test_the_native_f32_and_f64_wmmas_place_k_in_the_lane():
-    """What the guide says of gfx1250's F32 WMMA and the derivation of
+    """What the guide says of gfx1250's F32 WMMA and AMD's emulator of
     gfx1251's F64 one, the two rows that matter for SeisSol.
 
     Both are 16x16x4 with two elements per lane, and `k` splits one bit to
@@ -641,10 +666,10 @@ def test_a_third_term_is_the_contraction_coming_back_to_the_slots():
 
     Two instructions fix the statement between them. RDNA 3 holds its operand
     twice over, so there is no lane row to hop through and all four bits of
-    `k` stay in the slots as one run -- a single term. `wmma_f64_16x16x4_f64`
-    holds one element per eight bytes, so the granule is one and there is no
-    slot run to leave in the first place. A return needs both somewhere to
-    have gone and somewhere to have left.
+    `k` stay in the slots as one run -- a single term. gfx1250's and
+    gfx1251's native WMMAs have two bits of `k`, one for the slot and one for
+    the lane row, and nothing is left to come back. A return needs both
+    somewhere to have gone and somewhere to have left.
 
     Worth pinning because it is the cost the paths this work is heading
     towards will pay, and because a wrong cause is easy to assert here --
@@ -657,11 +682,11 @@ def test_a_third_term_is_the_contraction_coming_back_to_the_slots():
         granule = max(1, min(8 // frag.dtype.size(), frag.per_lane))
         rows = max(1, op.wave
                    // (extent * op.blocks * op.replication(which.lower())))
-        # Three conditions, and each is failed by a real instruction. The
-        # granule has to put something in the slots first -- F64 holds one
-        # element per eight bytes, so there is no run to leave. There has to
-        # be a lane row to hop through -- RDNA 3 holds its operand twice over
-        # and has none. And `k` has to outrun both, or it never returns.
+        # Three conditions. The granule has to put something in the slots
+        # first, or there is no run to leave. There has to be a lane row to
+        # hop through -- RDNA 3 holds its operand twice over and has none.
+        # And `k` has to outrun both, or it never returns -- the native WMMAs'
+        # does not.
         return (granule > 1 and rows > 1 and op.k > granule * rows
                 and op.call is not catalog.Call.MFMA)
 

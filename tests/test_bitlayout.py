@@ -521,14 +521,15 @@ def test_a_packed_operand_is_not_reached_by_a_transpose():
 def test_the_gathers_are_the_solver_s_answer():
     """`accumulator_gathers` reads the solver rather than walking lanes.
 
-    Every entry and every column: 756 answers, 740 of them plans -- 48 of
-    them the sixteen columns of each of gfx1250's three accumulators the
-    CDNA 5 guide documents.
+    Every entry and every column has a plan: 756 of them, 48 the sixteen
+    columns of each of gfx1250's three accumulators the CDNA 5 guide
+    documents, and 16 those of gfx1251's F64 one, whose layout AMD's emulator
+    states.
     """
     from tensorforge.backend.instructions.compute.primitives.amd import reorder
     planned = sum(1 for op in MATRIX_OPS for column in range(op.m)
                   if reorder.accumulator_gathers(op, column) is not None)
-    assert planned == 740
+    assert planned == 756
 
 
 def test_a_base_on_each_side():

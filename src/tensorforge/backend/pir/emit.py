@@ -1235,23 +1235,29 @@ class Emitter:
         """`s` through the buffer engine (`pir.buffers`): a load of a value
         of type `t` at element `addr`, or where `value` is given the store of
         it -- through the resource `s` names, with its predicate as the
-        access's guard.  The element is the buffer's, which the resource
-        says and a stored number of another type converts to as an
-        assignment converts it; the count is the value's."""
+        access's guard and the cache policy it asks for.  The element is the
+        buffer's, which the resource says and a stored number of another
+        type converts to as an assignment converts it; the count is the
+        value's.  An atomic store adds to what memory holds, and takes no
+        cache policy, as it takes none in global memory."""
         lex = self._lexic()
         resource = s.attr('resource')
         datatype = resource.type.elem
         length = getattr(t, 'length', None) or 1
+        atomic = bool(s.effect & Effect.ATOMIC)
+        nontemporal = (not atomic
+                       and bool(self._cache_policy(s, datatype, length)))
         keep = None if s.predicate is None else self.operand(s.predicate)
         text = None
         if lex is not None and value is None:
             text = lex.buffer_load(self.operand(resource), addr,
                                    datatype=datatype, length=length,
-                                   keep=keep)
+                                   keep=keep, nontemporal=nontemporal)
         elif lex is not None:
             text = lex.buffer_store(self.operand(resource), addr, value,
                                     datatype=datatype, length=length,
-                                    keep=keep)
+                                    keep=keep, nontemporal=nontemporal,
+                                    atomic=atomic)
         if text is None:
             raise IRError(f'a {s.op} through the buffer engine on a target '
                           f'without buffer instructions '

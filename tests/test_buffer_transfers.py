@@ -8,7 +8,8 @@ An access the engine takes names a resource over its binding and the engine
 (`resource`, `engine='buffer'`), and its predicate becomes an offset past
 the resource: a load under one is no select, a store under one no branch.
 Which accesses: 4, 8 or 16 bytes a lane of 32- or 64-bit numbers, in global
-memory, with no cache hint, through a binding the wave holds alike -- the
+memory, through a binding the wave holds alike, with whatever cache policy
+they ask for, and an atomic add where the target's engine has one -- the
 rest stays what it was, and with the switch off everything does.
 """
 
@@ -18,11 +19,12 @@ import contextlib
 import io
 import re
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from tensorforge.backend import pir
+from tensorforge.backend import atomics, pir
 from tensorforge.backend.pir import (BOOL, INDEX, SIZE, BufferType, IRBuilder,
                                      MemSpace, Op, ScalarType)
 from tensorforge.backend.pir.buffers import buffer_base, wave_level
@@ -36,8 +38,14 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.generators.descriptions import GemmDescr
 from tensorforge.generators.generator import Generator
+from tensorforge.reference import kernel_eval as ke
 
 F32 = Datatype.F32
+F64 = Datatype.F64
+
+#: Every target with a table of its own, and the lanes of its waves.
+TARGETS = {'gfx90a': 64, 'gfx942': 64, 'gfx950': 64, 'gfx1100': 32,
+           'gfx1150': 32, 'gfx1201': 32, 'gfx1250': 32, 'gfx1251': 32}
 
 
 def _context(backend='hip', arch='gfx942', **options):
@@ -59,13 +67,14 @@ class _Named:
 
 
 def _binding(builder, name, index, extent=64, writable=False, by_value=False,
-             space=MemSpace.GLOBAL):
+             space=MemSpace.GLOBAL, elem=F32):
     """`glb_<name>`: one batch element of the operand, its pointer computed
     from the element index -- declared, as `ptr_manip` declares it, with no
     level of its own."""
     return builder.decl_expr(
-        f'const float *const glb_{name}', f'&{name}[{{0}} * {extent}]',
-        BufferType(F32, (extent,), space, readonly=not writable),
+        f'const {elem.ctype()} *const glb_{name}',
+        f'&{name}[{{0}} * {extent}]',
+        BufferType(elem, (extent,), space, readonly=not writable),
         _Named(name, by_value), space=space, args=(index,),
         extern=f'glb_{name}')
 
@@ -145,12 +154,11 @@ def test_accesses_go_through_a_resource_behind_their_binding():
         resources[r.target[0].id] = r.args[0]
     assert len(resources) == 2
     through = _through(out)
-    assert [s.op for s in through] == [Op.LOAD, Op.LOAD, Op.STORE, Op.STORE]
+    assert [s.op for s in through] == [Op.LOAD] * 3 + [Op.STORE] * 2
     for s in through:
         assert resources[s.attr('resource').id] is s.args[0]
-    # The hinted load stays a global one.
-    hinted = [s for s in walk_stmts(out) if s.attr('nontemporal')]
-    assert len(hinted) == 1 and hinted[0].attr('engine') is None
+    # The hinted load goes the same way and still says what it asks for.
+    assert [s.attr('cache') for s in through] == [None, None, 'cs', None, None]
 
 
 def test_a_guard_is_an_offset_and_not_a_select_or_a_branch():
@@ -169,8 +177,10 @@ def test_a_guard_is_an_offset_and_not_a_select_or_a_branch():
                      rf'[^;]*, {guard}\);', src), src
     assert re.search(rf'tensorforge::bufferStore<float, 4>\({names["0"]}, ',
                      src), src
+    assert re.search(rf'float \w+ = tensorforge::bufferLoad<float, 1, true>\('
+                     rf'{names["1"]}, [^;]*\);', src), src
     assert 'if (' not in src and '?' not in src, src
-    assert '__builtin_nontemporal_load(&glb_m1[' in src, src
+    assert 'nontemporal' not in src and 'glb_m1[' not in src, src
 
 
 def test_a_binding_the_wave_does_not_hold_alike_stays_global():
@@ -180,7 +190,7 @@ def test_a_binding_the_wave_does_not_hold_alike_stays_global():
     assert pir.buffer_transfers(body, b.scratch, threads=32, wave=64) is body
     b, body = _body(level=Uniformity.GRID)
     out = pir.buffer_transfers(body, b.scratch, threads=32, wave=64)
-    assert len(_through(out)) == 4
+    assert len(_through(out)) == 5
 
 
 def test_a_binding_is_as_uniform_as_what_it_is_computed_from():
@@ -201,7 +211,6 @@ def test_what_the_engine_does_not_spell_stays_global():
     lane = b.thread_id('x')
     guard = b.op('lt', BOOL, lane, 9)
     b.load(src, lane, predicate=guard, other=b.const(1.0))  # its own zero
-    b.load(src, lane, nontemporal='cg')                    # a hint
     b.load(src, lane, type_=ScalarType(Datatype.F64))     # converted
     half = BufferType(Datatype.F16, (64,), MemSpace.GLOBAL, readonly=True)
     small = b.decl_expr('const half *const glb_h', '&h[{0}]', half,
@@ -216,6 +225,68 @@ def test_what_the_engine_does_not_spell_stays_global():
     taken = _through(out)
     # A scalar of another type converts, as an assignment does.
     assert len(taken) == 1 and taken[0].target[0].type.base is Datatype.F64
+
+
+def _hinted_stores(arch, **request):
+    """The text of a store asking the caches for `request`, through the
+    engine."""
+    b = IRBuilder(fptype=F32, context=_context(arch=arch))
+    dst = _binding(b, 'm0', b.extern_value('batchId0', SIZE), writable=True)
+    b.store(dst, b.const(1.0), b.thread_id('x'), **request)
+    out = pir.buffer_transfers(b.finish(), b.scratch, threads=64, wave=64)
+    pir.verify(out)
+    assert len(_through(out)) == 1
+    return _source(out, _context(arch=arch))
+
+
+def test_a_store_asks_the_caches_for_what_its_hint_asks_for():
+    """Under a policy the target spells, both of them in one way; one it does
+    not (`evict_last`, a policy operand of NVIDIA's) is written plainly, as a
+    global store is."""
+    for policy in ('cg', 'cs'):
+        assert 'tensorforge::bufferStore<float, 1, true>(' in _hinted_stores(
+            'gfx942', nontemporal=policy)
+    assert 'tensorforge::bufferStore<float>(' in _hinted_stores(
+        'gfx942', nontemporal='evict_last')
+    assert 'tensorforge::bufferStore<float>(' in _hinted_stores('gfx942')
+
+
+def _adding(arch, elem=F32, length=None, nontemporal=False):
+    """A guarded store that adds to what memory holds, behind the pass."""
+    context = Context(arch=arch, backend='hip', fp_type=elem)
+    b = IRBuilder(fptype=elem, context=context)
+    dst = _binding(b, 'm0', b.extern_value('batchId0', SIZE), writable=True,
+                   elem=elem)
+    lane = b.thread_id('x')
+    value = b.extern_value('v', ScalarType(elem, length))
+    b.store(dst, value, lane, predicate=b.op('lt', BOOL, lane, 9, hint='g'),
+            atomic=True, nontemporal=nontemporal,
+            align=length and length * elem.size())
+    wave = TARGETS[arch]
+    out = pir.buffer_transfers(b.finish(), b.scratch, threads=wave, wave=wave)
+    pir.verify(out)
+    return _through(out), out, context
+
+
+@pytest.mark.parametrize('arch', TARGETS)
+def test_an_atomic_add_goes_through_the_engine_where_it_has_one(arch):
+    """F32 on every target here, F64 on CDNA and gfx125x alone."""
+    taken, out, context = _adding(arch)
+    assert len(taken) == 1
+    src = _source(out, context)
+    assert re.search(r'^ *tensorforge::bufferAdd<float>\(\w+, threadIdx.x, v, '
+                     r'\(?threadIdx.x < 9\)?\);', src, re.M), src
+    assert 'if (' not in src and 'atomic' not in src, src
+    taken, _, _ = _adding(arch, F64)
+    assert len(taken) == (0 if arch.startswith(('gfx11', 'gfx1201')) else 1)
+
+
+def test_an_atomic_add_is_one_number_and_takes_no_hint():
+    """There is no wide one, and a global one takes no hint either."""
+    assert not _adding('gfx942', length=2)[0]
+    taken, out, context = _adding('gfx942', nontemporal='cs')
+    assert len(taken) == 1
+    assert 'tensorforge::bufferAdd<float>(' in _source(out, context)
 
 
 def test_a_vector_of_another_element_is_not_reinterpreted():
@@ -263,23 +334,28 @@ def test_a_resource_is_no_register_and_keeps_no_fact_of_a_redirect():
 
 # -- generated kernels ------------------------------------------------------- #
 
-def _gemm(backend='hip', arch='gfx942', beta=0.0, **options):
+def _generator(backend='hip', arch='gfx942', beta=0.0, dtype=F32, **options):
     """`C = A B (+ C)`, `B` an operator of the batch: its reads are the
     operator's, and with no cache hint asked for (`cache_hints`) the
     element's reads and its store are plain ones."""
     def tensor(alias, rows, cols, addressing=Addressing.STRIDED):
         return Tensor([rows, cols], addressing,
                       BoundingBox([0, 0], [rows, cols]), alias=alias,
-                      datatype=F32)
+                      datatype=dtype)
     a = tensor('A', 56, 9)
     b = tensor('B', 9, 9, Addressing.NONE)
     c = tensor('C', 56, 9)
     generator = Generator([GemmDescr(False, False, SubTensor(a), SubTensor(b),
                                      SubTensor(c), alpha=1.0, beta=beta)],
-                          _context(backend, arch, **options))
+                          Context(arch=arch, backend=backend, fp_type=dtype,
+                                  options=Options(**options)))
     with contextlib.redirect_stdout(io.StringIO()):
         generator.generate()
-    return generator.get_kernel()
+    return generator
+
+
+def _gemm(*args, **options):
+    return _generator(*args, **options).get_kernel()
 
 
 def _code(text):
@@ -302,6 +378,58 @@ def test_a_kernel_a_wave_wide_reads_and_writes_through_resources(arch, lanes):
     assert re.search(r'tensorforge::bufferResource\(glb_m\d+, \d+\)', src), src
     assert 'tensorforge::bufferStore<float>' in src, src
     assert 'tensorforge::bufferLoad<float>' in src, src
+
+
+def _numbers(generator, wave):
+    """What the kernel leaves in global memory, on the host's oracle, for
+    the elements of one block."""
+    lanes, mults = ke.launch_geometry(generator.get_launcher())
+    races = []
+    mem = ke.evaluate_wave(generator.get_kernel(), lanes, seed=3, mults=mults,
+                           elements=mults, block=True, globals_only=True,
+                           races=races, wave=wave)
+    assert not races
+    return mem
+
+
+@pytest.mark.parametrize('dtype', [F32, F64], ids=['f32', 'f64'])
+@pytest.mark.parametrize('arch', ['gfx90a', 'gfx942', 'gfx1150', 'gfx1201',
+                                  'gfx1250', 'gfx1251'])
+def test_a_kernel_computes_the_same_either_way(arch, dtype):
+    """At the default hints, and onto what the output holds: the reads
+    under a policy, the padding's guards and the atomic adds."""
+    asked = dict(arch=arch, beta=1.0, dtype=dtype, lanes_per_mult=TARGETS[arch])
+    plain = _generator(**asked)
+    through = _generator(buffer_transfers=True, **asked)
+    src = _code(through.get_kernel())
+    assert '__builtin_nontemporal_load' in plain.get_kernel()
+    assert '__builtin_nontemporal_load' not in src
+    assert re.search(r'bufferLoad<\w+, \d, true>', src), src
+    # RDNA adds no double in global memory: a load, a sum and a store.
+    adds = dtype is F32 or arch.startswith(('gfx9', 'gfx125'))
+    assert ('bufferAdd<' in src) == adds and 'atomic' not in src, src
+    numbers = _numbers(through, TARGETS[arch])
+    assert numbers == _numbers(plain, TARGETS[arch])
+    assert len(numbers) >= 56 * 9
+
+
+def test_the_interpreter_checks_every_element_of_an_access():
+    """A resource of ten numbers: a wide load and a wide store across its
+    end reach the ones inside; an add reaches it or does not."""
+    seed = ke.Slot(3)
+    src = """void k() {
+  tensorforge::BufferResource r = tensorforge::bufferResource(m1, 40);
+  tensorforge::BufferResource w = tensorforge::bufferResource(m0, 40);
+  tensorforge::VectorT<float, 4> v = tensorforge::bufferLoad<float, 4, true>(r, 8);
+  tensorforge::bufferStore<float, 4, true>(w, 7, v);
+  tensorforge::bufferAdd<float>(w, 2, 5.0f);
+  tensorforge::bufferAdd<float>(w, 3, 5.0f, false);
+  tensorforge::bufferAdd<float>(w, 10, 5.0f);
+}"""
+    mem = ke.evaluate_wave(src, 1, seed=3, globals_only=True)
+    assert {at: x for (name, at), x in mem.items() if name == 'm0'} == {
+        2: seed.read('m0', 2) + 5.0, 7: seed.read('m1', 8),
+        8: seed.read('m1', 9), 9: 0.0}
 
 
 def _assemble(source, arch, tmp_path):
@@ -345,15 +473,122 @@ def test_the_resource_is_a_scalar_and_the_guard_no_branch(arch, lanes,
     assert isa.count('v_readfirstlane') == plain.count('v_readfirstlane')
 
 
-def test_the_host_shim_takes_the_helpers():
+@pytest.mark.parametrize('arch', TARGETS)
+def test_a_lane_held_off_gets_an_offset_past_every_resource(arch, tmp_path):
+    """Compiled: one selection by the guard, between nothing and 2^31 more
+    bytes, which the load and the store under it share, and no branch.  The
+    word between them stays the word it is: nothing converts it."""
+    isa = _assemble("""
+__global__ void k(const float *in, float *out, int n) {
+  const bool keep = threadIdx.x < n;
+  const float x = tensorforge::bufferLoad<float>(
+      tensorforge::bufferResource(in, 4096), threadIdx.x, keep);
+  tensorforge::bufferStore<float>(tensorforge::bufferResource(out, 4096),
+                                  threadIdx.x, x, keep);
+}
+""", arch, tmp_path)
+    # gfx9's instruction takes no such literal: there it is the bits of 1
+    # reversed, in a register.
+    far = {'0x80000000', *re.findall(r'v_bfrev_b32_e32 (v\d+), 1\b', isa)}
+    chosen = re.findall(r'v_cndmask_b32\w* v\d+, (\w+), 0, vcc', isa)
+    assert len(chosen) == 1 and chosen[0] in far, isa
+    assert 's_cbranch' not in isa and 'v_cvt' not in isa, isa
+    if arch.startswith(('gfx11', 'gfx1201')):
+        # And the resource says that the bytes of an access are checked:
+        # OOB_SELECT is 3, bits 28 and 29 of its last word (AMD "RDNA3"
+        # instruction set architecture, 9.4.1, table 46).
+        words = re.findall(r's_mov_b32 s\d+, (0x[0-9a-f]+)', isa)
+        assert {int(word, 16) >> 28 & 3 for word in words} == {3}, isa
+
+
+#: What an instruction asks the caches for, behind its operands.
+_POLICY = re.compile(r'\b(?:glc|slc|dlc|scc|nt|sc[01]|th:\w+|scope:\w+)')
+
+
+def _policies(isa, op):
+    """The policies of the instructions `op` names, a regular expression."""
+    return [tuple(_POLICY.findall(operands)) for operands in re.findall(
+        rf'^\s+(?:{op})\w*\s+([^\n;]*)', isa, re.M)]
+
+
+@pytest.mark.parametrize('arch', TARGETS)
+def test_a_hint_asks_the_caches_for_the_same_either_way(arch, tmp_path):
+    """Compiled: the words behind a nontemporal load and store of the buffer
+    engine are those clang writes for a global one."""
+    isa = _assemble(r"""
+using namespace tensorforge;
+__global__ void k(const float *in, float *out, const double *din,
+                  double *dout) {
+  const int t = threadIdx.x;
+  __builtin_nontemporal_store(__builtin_nontemporal_load(&in[t]), &out[t]);
+  const auto from = bufferResource(din, 4096), into = bufferResource(dout, 4096);
+  bufferStore<double, 1, true>(into, t, bufferLoad<double, 1, true>(from, t));
+  bufferStore<double, 2>(into, 2 * t, bufferLoad<double, 2>(from, 2 * t));
+}
+""", arch, tmp_path)
+    for access in ('load', 'store'):
+        plain, = _policies(isa, f'global_{access}')
+        hinted, unhinted = _policies(isa, f'buffer_{access}')
+        assert plain and hinted == plain and not unhinted, isa
+
+
+@pytest.mark.parametrize('dtype', [F32, F64], ids=['f32', 'f64'])
+@pytest.mark.parametrize('arch', TARGETS)
+def test_an_add_is_seen_as_far_as_a_global_one(arch, dtype, tmp_path):
+    """Compiled: one instruction that returns nothing, no loop around a
+    compare-and-swap, and the scope clang writes for the global add the
+    generator asks for -- the device's, from gfx12 on."""
+    context = _context(arch=arch)
+    if not atomics.native_add(context.target, dtype):
+        pytest.skip(f'{arch} adds no {dtype.ctype()} atomically')
+    name = dtype.ctype()
+    plain = context.target.lexic.atomic_store(
+        context, 'out[threadIdx.x]', 'in[threadIdx.x]', None, dtype)
+    isa = _assemble(f"""
+__global__ void k(const {name} *in, {name} *out) {{ {plain} }}
+__global__ void b(const {name} *in, {name} *out, int n) {{
+  tensorforge::bufferAdd<{name}>(tensorforge::bufferResource(out, 4096),
+                                 threadIdx.x, in[threadIdx.x], threadIdx.x < n);
+}}
+""", arch, tmp_path)
+    kind = f'f{8 * dtype.size()}'
+    plain, = _policies(isa, f'global_atomic_add_{kind}')
+    through, = _policies(isa, f'buffer_atomic_add_{kind}')
+    assert through == plain, isa
+    assert plain == (('scope:SCOPE_DEV',) if arch.startswith('gfx12') else ())
+    assert 'cmpswap' not in isa and 's_cbranch' not in isa, isa
+
+
+@pytest.mark.parametrize('beta,helper', [(0.0, 'bufferStore<float>'),
+                                         (1.0, 'bufferAdd<float>')])
+def test_the_host_shim_takes_the_helpers(beta, helper):
+    """Hinted loads with the stores, and with the adds, of a kernel."""
     from harness import syntax
     if syntax.compiler() is None:
         pytest.skip('no host C++ compiler')
-    src = _gemm('hip', 'gfx942', buffer_transfers=True, lanes_per_mult=64,
-                cache_hints='none')
-    assert 'tensorforge::bufferStore' in src
+    src = _gemm('hip', 'gfx942', beta=beta, buffer_transfers=True,
+                lanes_per_mult=64)
+    assert f'tensorforge::{helper}(' in src, src
+    assert re.search(r'tensorforge::bufferLoad<float, \d, true>\(', src), src
     result = syntax.check_source(src, shim=syntax.shim_for('hip'))
     assert result.ok, result.errors()
+
+
+@pytest.mark.parametrize('helper', ['bufferLoad', 'bufferStore', 'bufferAdd'])
+def test_the_host_shim_declares_a_helper_in_the_header_s_words(helper):
+    """The template's parameters, the arguments and their defaults: one that
+    only the header has is one the host's syntax check would not know."""
+    from harness import syntax
+    from tensorforge import toolchain
+
+    def parameters(path):
+        found = re.findall(rf'^template <([^<>]*)>\n[^;{{}}]*?\b{helper}'
+                           rf'\(([^)]*)\)', path.read_text(), re.M)
+        assert len(found) == 1, (path, found)
+        return [' '.join(part.split()) for part in found[0]]
+
+    header = Path(toolchain.include_dir()) / 'tensorforge_device' / 'hip.h'
+    assert parameters(syntax.SHIM) == parameters(header)
 
 
 #: Through the helpers on a device: a guarded lane and one past the resource

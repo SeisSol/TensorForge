@@ -91,10 +91,13 @@ def test_an_unknown_mode_is_refused():
     ('sched', '__builtin_amdgcn_sched_barrier(0);')])
 def test_the_controls_stand_where_loads_stands(mode, text):
     """The same places as `loads`, with nothing of the priorities: the
-    controls that tell the order from the barrier the instruction is."""
+    controls that tell the order from the barrier the instruction is.  The
+    batch loop of a wave in step has a schedule fence of its own at its head,
+    in either kernel."""
     marked = _kernel(amd_setprio='loads').splitlines()
     control = _kernel(amd_setprio=mode).splitlines()
-    where = [n for n, ln in enumerate(marked) if 's_setprio' in ln]
+    where = [n for n, ln in enumerate(marked)
+             if 's_setprio' in ln or text in ln]
     assert where == [n for n, ln in enumerate(control) if text in ln]
 
 

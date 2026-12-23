@@ -581,6 +581,30 @@ template <int Row, typename T> __device__ __forceinline__ T movdpp16Kept(T a) {
   return r;
 }
 
+/// `fmacdpp16` in an instruction the compiler sees, for the kernels in which
+/// it has to (`primitives.amd.select.fused_callee`): one `v_fma_f32` or
+/// `v_fma_f64` that carries the row share, a VOP3 instruction of gfx11 and
+/// later.
+///
+/// LLVM folds a DPP move into that instruction and not into `v_fmac`, which
+/// it takes for every plain sum.  A source modifier makes it take the first.
+/// So both factors change their sign, which changes no bit of their product:
+/// `b` in the instruction, `a` ahead of the move, once for all its rows.  The
+/// pin keeps each product next to its move: a sum that is stored under a
+/// guard alone would sink into that branch and leave its moves, which are
+/// convergent, where they are, and the fold does not reach across blocks
+/// (`execMayBeModifiedBeforeAnyUse`).  Where it does not happen, the move
+/// stays an instruction and the numbers are the same.
+template <int Row, typename T>
+__device__ __forceinline__ void fmadpp16(T &c, T a, T b) {
+  if constexpr (std::is_same_v<T, double>) {
+    c = __builtin_fma(movdpp16<Row>(-a), -b, c);
+  } else {
+    c = __builtin_fmaf(movdpp16<Row>(-a), -b, c);
+  }
+  pin(c);
+}
+
 #if !defined(__gfx900__)
 constexpr bool HasFmacDpp4 = true;
 
@@ -1262,6 +1286,36 @@ __device__ __forceinline__ void transpose4x4b32(T &w1, T &w2, T &w3, T &w4,
   w4 = laneIn<0xccccccccccccccccULL>() ? u4 : uu2;
 }
 
+#if defined(__gfx1250__) || defined(__gfx1251__)
+/// A word a lane: all ones in the lanes of `Mask`, zero in the others.
+template <std::uint64_t Mask>
+__device__ __forceinline__ std::uint32_t laneWord() {
+  return laneIn<Mask>() ? ~0U : 0U;
+}
+
+/// A DPP move and a selection in one instruction, `v_bitop3_b32` with DPP:
+/// `own` in the lanes whose `word` is all ones (`laneWord`) and what `other`
+/// holds in the lane `Ctrl` names in the others, or the other way around
+/// (`Keep` false).
+///
+/// LLVM folds a move into the VOP3 instruction that reads it, but not into a
+/// `v_cndmask_b32`: `GCNDPPCombine` takes that one's 32-bit form, which names
+/// no mask, and gives up.  The bitwise selection has no 32-bit form.
+template <int Ctrl, bool Keep, typename T>
+__device__ __forceinline__ T dppSelect(T other, T own, std::uint32_t word) {
+  static_assert(sizeof(T) == 4, "a 32-bit lane exchange");
+  // The instruction's table is its result for these three words.
+  constexpr std::uint32_t Other = 0xf0, Own = 0xcc, Word = 0xaa;
+  constexpr std::uint32_t Table =
+      Keep ? (Own & Word) | (Other & ~Word) : (Other & Word) | (Own & ~Word);
+  const T moved = dpp<Ctrl, 0xf, 0xf, true>(other);
+  return __builtin_bit_cast(
+      T, __builtin_amdgcn_bitop3_b32(__builtin_bit_cast(std::uint32_t, moved),
+                                     __builtin_bit_cast(std::uint32_t, own),
+                                     word, Table));
+}
+#endif
+
 /// `transpose4x4b32` with the shuffle and the selection fused: eight
 /// `v_cndmask_b32_dpp` with the lane mask in VCC, against eight DPP moves and
 /// eight selects (`Options.amd_fused_transpose`).
@@ -1286,6 +1340,11 @@ __device__ __forceinline__ void transpose4x4b32(T &w1, T &w2, T &w3, T &w4,
 /// the block opens with that wait there.  Wave32 masks: HIP builds no wave64
 /// on gfx10 and later (`WaveSize`).  gfx10 has no VOP3 DPP and keeps the
 /// builtin form above, as does every other target.
+///
+/// gfx125x has it in builtins (`dppSelect`), two words a wave for the four
+/// masks.  A block of assembly takes its operands from the first 256 vector
+/// registers of a wave (LLVM,
+/// `SITargetLowering::getRegForInlineAsmConstraint`), which has 1,024 there.
 template <typename T>
 __device__ __forceinline__ void transpose4x4b32Fused(T &w1, T &w2, T &w3, T &w4,
                                                      T v1, T v2, T v3, T v4) {
@@ -1322,6 +1381,17 @@ __device__ __forceinline__ void transpose4x4b32Fused(T &w1, T &w2, T &w3, T &w4,
         [v1] "v" (v1), [v2] "v" (v2), [v3] "v" (v3), [v4] "v" (v4)
       : "vcc");
   // clang-format on
+#elif defined(__gfx1250__) || defined(__gfx1251__)
+  const std::uint32_t even = laneWord<0x5555555555555555ULL>();
+  const std::uint32_t low = laneWord<0x3333333333333333ULL>();
+  const T u1 = dppSelect<0xa0, true>(v2, v1, even);
+  const T u2 = dppSelect<0xf5, false>(v1, v2, even);
+  const T u3 = dppSelect<0xa0, true>(v4, v3, even);
+  const T u4 = dppSelect<0xf5, false>(v3, v4, even);
+  w1 = dppSelect<0x44, true>(u3, u1, low);
+  w2 = dppSelect<0x44, true>(u4, u2, low);
+  w3 = dppSelect<0xee, false>(u1, u3, low);
+  w4 = dppSelect<0xee, false>(u2, u4, low);
 #elif defined(__GFX11__) || defined(__GFX12__)
   static_assert(sizeof(T) == 4, "a 32-bit lane exchange");
   static_assert(WaveSize == 32, "wave32 masks");
@@ -1353,22 +1423,178 @@ __device__ __forceinline__ void transpose4x4b32Fused(T &w1, T &w2, T &w3, T &w4,
 #endif
 }
 
+// A selection fused with a rotation of the row, in the VOP3 form (`CM4STR3`):
+// lane `l` of `c` is lane `l - cnt` of `a`, or `b`'s own where the mask is set.
+#define CMRSTR3(cnt, c, a, b, m)                                               \
+  "v_cndmask_b32_e64_dpp " c ", " a ", " b ", " m                              \
+  " row_ror:" STR(cnt) " row_mask:0xf bank_mask:0xf bound_ctrl:1 fi:1"
+
+/// Registers `a` and `b` trade the bit of their number that tells them apart
+/// for the bit of weight `Distance`, 4 or 8, of the lane's: where the lane has
+/// it set, `a` takes what `b` holds `Distance` lanes back, and where not, `b`
+/// takes what `a` holds `Distance` lanes ahead.  One of the later stages of
+/// `transpose16x16b32`.
+///
+/// `Fused` writes each rotation with its selection as one instruction on RDNA,
+/// as `transpose4x4b32Fused` does and behind the same wait.  The masked moves
+/// that stand for them elsewhere overwrite their own source, which costs a
+/// pair a copy -- on gfx125x too, whose waves have more registers than an
+/// operand of inline assembly can name.
+template <int Distance, bool Fused, typename T>
+__device__ __forceinline__ void tradeBanks(T &a, T &b) {
+  static_assert(Distance == 4 || Distance == 8, "a bank of a row, or two");
+  static_assert(sizeof(T) == 4, "a 32-bit lane exchange");
+#if (defined(__GFX11__) || defined(__GFX12__)) && !defined(__gfx1250__) &&     \
+    !defined(__gfx1251__)
+  if constexpr (Fused) {
+    static_assert(WaveSize == 32, "wave32 masks");
+    const uint32_t clear = Distance == 4 ? 0x0f0f0f0fU : 0x00ff00ffU;
+    const uint32_t set = ~clear;
+    T x, y;
+    // clang-format off
+    if constexpr (Distance == 4) {
+      asm(
+#ifdef __GFX12__
+          "s_wait_alu 0xfffe \n\t"
+#endif
+          CMRSTR3(4, "%[x]", "%[b]", "%[a]", "%[clear]") "\n\t"
+          CMRSTR3(12, "%[y]", "%[a]", "%[b]", "%[set]")
+          : [x] "=&v" (x), [y] "=&v" (y)
+          : [clear] "s" (clear), [set] "s" (set), [a] "v" (a), [b] "v" (b));
+    } else {
+      asm(
+#ifdef __GFX12__
+          "s_wait_alu 0xfffe \n\t"
+#endif
+          CMRSTR3(8, "%[x]", "%[b]", "%[a]", "%[clear]") "\n\t"
+          CMRSTR3(8, "%[y]", "%[a]", "%[b]", "%[set]")
+          : [x] "=&v" (x), [y] "=&v" (y)
+          : [clear] "s" (clear), [set] "s" (set), [a] "v" (a), [b] "v" (b));
+    }
+    // clang-format on
+    a = x;
+    b = y;
+    return;
+  }
+#endif
+  constexpr int Banks = Distance == 4 ? 0b1010 : 0b1100;
+  const T x = dppUpdate<0x120 + Distance, 0b1111, Banks, true>(b, a);
+  const T y = dppUpdate<0x130 - Distance, 0b1111, 0b1111 & ~Banks, true>(a, b);
+  a = x;
+  b = y;
+}
+
+/// The same trade for the bit of weight 16, between the two rows of a wave of
+/// 32: lanes 16 to 31 of `a` against lanes 0 to 15 of `b`.  gfx125x has that
+/// as an instruction, which RDNA writes as a move of each and two selections.
+/// The moves stand ahead of the selections: under a selection's condition they
+/// would run on its lanes alone, and the others would hand them nothing.
+template <typename T> __device__ __forceinline__ void tradeRows(T &a, T &b) {
+  // The host pass, which knows no architecture, parses the kernels too.
+#ifdef __HIP_DEVICE_COMPILE__
+  static_assert(WaveSize == 32, "the two rows of a wave of 32");
+#endif
+  static_assert(sizeof(T) == 4, "a 32-bit lane exchange");
+#if __has_builtin(__builtin_amdgcn_permlane16_swap)
+  const auto swapped = __builtin_amdgcn_permlane16_swap(
+      __builtin_bit_cast(unsigned, a), __builtin_bit_cast(unsigned, b), true,
+      false);
+  const unsigned x = swapped[0];
+  const unsigned y = swapped[1];
+  a = __builtin_bit_cast(T, x);
+  b = __builtin_bit_cast(T, y);
+#else
+  constexpr uint64_t SameLane = 0xfedcba9876543210_u64;
+  const T x = permlanex16<true, false>(b, SameLane);
+  const T y = permlanex16<true, false>(a, SameLane);
+  a = laneIn<0x0000ffffULL>() ? a : x;
+  b = laneIn<0x0000ffffULL>() ? y : b;
+#endif
+}
+
+/// Eight columns of a per-element operand handed to the lanes a stacked WMMA
+/// wants them in (`primitives.amd.stacked`).
+///
+/// A wave of 32 holds two multiplications of sixteen lanes, and `v0` to `v7`
+/// hold a column each: lane `16 e + l` step `l` of its own element `e`.  The
+/// instruction wants column `j` of element `e` in lane ``16 q + 8 e + j``, in
+/// either half `q` of the wave, which multiplies steps of its own: `w<i>`
+/// there is step ``2 Run (i / Run) + Run q + i % Run``.  `Run` is how many
+/// steps in a row a lane holds, two for the native WMMAs and four for the BF16
+/// ones.
+///
+/// Every step of it trades a bit of the register's number for one of the
+/// lane's: the 4x4 transposes two at a time, then a bank of four, the rows of
+/// sixteen and a bank of eight.  For eight registers that takes 36
+/// instructions on gfx125x with the transposes `Fused`, and eight copies,
+/// which issue in pairs; a `double` goes as two words.
+template <int Run, bool Fused, typename T>
+__device__ __forceinline__ void
+stackColumns(T &w0, T &w1, T &w2, T &w3, T &w4, T &w5, T &w6, T &w7, T v0, T v1,
+             T v2, T v3, T v4, T v5, T v6, T v7) {
+  static_assert(Run == 2 || Run == 4, "runs of two or four steps");
+  // The registers that trade with the rows and the banks of eight are `Run`
+  // apart; the others number the lane's runs.
+  constexpr int Far = Run;
+  constexpr int Near = 6 - Run;
+  IntType<T> in[8] = {{v0}, {v1}, {v2}, {v3}, {v4}, {v5}, {v6}, {v7}};
+  IntType<T> out[8];
+#pragma unroll
+  for (int i = 0; i < int(IntType<T>::IntCount); ++i) {
+    int r[8];
+    if constexpr (Fused) {
+      transpose4x4b32Fused(r[0], r[1], r[2], r[3], in[0].ints[i], in[1].ints[i],
+                           in[2].ints[i], in[3].ints[i]);
+      transpose4x4b32Fused(r[4], r[5], r[6], r[7], in[4].ints[i], in[5].ints[i],
+                           in[6].ints[i], in[7].ints[i]);
+    } else {
+      transpose4x4b32(r[0], r[1], r[2], r[3], in[0].ints[i], in[1].ints[i],
+                      in[2].ints[i], in[3].ints[i]);
+      transpose4x4b32(r[4], r[5], r[6], r[7], in[4].ints[i], in[5].ints[i],
+                      in[6].ints[i], in[7].ints[i]);
+    }
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      tradeBanks<4, Fused>(r[j], r[j + 4]);
+    }
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      const int k = j % 2 + j / 2 * Near;
+      tradeRows(r[k], r[k + Far]);
+      tradeBanks<8, Fused>(r[k], r[k + Far]);
+      out[j].ints[i] = r[k];
+      out[j + 4].ints[i] = r[k + Far];
+    }
+  }
+  w0 = out[0].value;
+  w1 = out[1].value;
+  w2 = out[2].value;
+  w3 = out[3].value;
+  w4 = out[4].value;
+  w5 = out[5].value;
+  w6 = out[6].value;
+  w7 = out[7].value;
+}
+
 // Buffer resources (`pir.buffers`, `Options.buffer_transfers`).
 //
 // A buffer instruction addresses global memory through a resource -- a base,
 // a size in bytes and a word of flags, in four scalar registers -- and a
 // 32-bit offset a lane.  An access at or past the size reads zero and writes
-// nothing, which is what a guard becomes here: the offset of a lane the
-// predicate holds off is moved 2^31 further, past every size a resource is
-// given.  Added rather than selected, so that the constant part of an offset
-// still folds into the instruction (`offset:`) and the accesses under one
-// guard share one `v_cndmask`.
+// or adds nothing, which is what a guard becomes here: the offset of a lane
+// the predicate holds off is moved 2^31 further, past every size a resource
+// is given.  Added rather than selected, so that the constant part of an
+// offset still folds into the instruction (`offset:`) and the accesses under
+// one guard share one `v_cndmask`.
 //
 // Raw resources (stride 0): the size counts bytes, and nothing is swizzled.
-// The flags are composable_kernel's (`CK_BUFFER_RESOURCE_3RD_DWORD`): a
-// 32-bit data format, and from gfx10 on the raw range check (`OOB_SELECT`
-// 3).  Run on gfx1150 and compiled for gfx90a, gfx942, gfx950 and gfx1250;
-// the gfx12 word is CK's and has not run on a device.
+// The flags up to gfx12 are composable_kernel's
+// (`CK_BUFFER_RESOURCE_3RD_DWORD`): a 32-bit data format, and from gfx10 on
+// the raw range check (`OOB_SELECT` 3).  gfx1250's and gfx1251's resource has
+// a layout of its own, whose flags are four bits (`bufferResource`).  Run on
+// gfx1150; on AMD's emulator (rocjitsu 0.3) the loads and stores of 4, 8 and
+// 16 bytes, inside, across and past the end and held off by a guard, are
+// right for gfx90a, gfx942, gfx950, gfx1100, gfx1151, gfx1201 and gfx1250.
 //
 // Behind the platform: the resource type is AMDGPU's, and the host pass of
 // an AMD compile knows it as well.
@@ -1394,8 +1620,12 @@ __device__ __forceinline__ BufferResource bufferResource(Pointer base,
   constexpr std::int32_t Flags = 0x31014000;
 #elif defined(__GFX11__)
   constexpr std::int32_t Flags = 0x31004000;
+#elif defined(__gfx1250__) || defined(__gfx1251__)
+  // The top four bits of the resource (AMD "CDNA 5" ISA guide, 9.6), which
+  // LLVM takes from the lowest four here: linear, a range check of all the
+  // bytes an access moves, a buffer.
+  constexpr std::int32_t Flags = 0;
 #elif defined(__GFX12__)
-  // composable_kernel's word for gfx12, unverified on a device.
   constexpr std::int32_t Flags = 0x31004000;
 #else
   // The host pass parses this and runs none of it; a device compile for an
@@ -1423,48 +1653,124 @@ __device__ __forceinline__ std::uint32_t bufferOffset(std::int32_t index,
          (keep ? 0u : BufferOutOfRange);
 }
 
+/// The cache policies of a nontemporal buffer access, the last operand of its
+/// builtin (LLVM's `IntrinsicsAMDGPU.td`, "cachepolicy"): the bits clang 24
+/// gives `__builtin_nontemporal_load` and `_store` in global memory on the same
+/// target, so that an access asks the caches for the same whichever way it
+/// goes.
+#if defined(__gfx940__) || defined(__gfx941__) || defined(__gfx942__) ||       \
+    defined(__gfx950__)
+constexpr std::int32_t NontemporalLoad = 2;  // nt
+constexpr std::int32_t NontemporalStore = 2; // nt
+#elif defined(__GFX9__)
+constexpr std::int32_t NontemporalLoad = 3;  // glc slc
+constexpr std::int32_t NontemporalStore = 3; // glc slc
+#elif defined(__GFX10__)
+constexpr std::int32_t NontemporalLoad = 2;  // slc
+constexpr std::int32_t NontemporalStore = 3; // glc slc
+#elif defined(__GFX11__)
+constexpr std::int32_t NontemporalLoad = 6;  // slc dlc
+constexpr std::int32_t NontemporalStore = 7; // glc slc dlc
+#else
+constexpr std::int32_t NontemporalLoad = 1;  // th:TH_LOAD_NT
+constexpr std::int32_t NontemporalStore = 1; // th:TH_STORE_NT
+#endif
+
+/// The policy of an access: one of these, or none.
+template <bool Nontemporal, bool Store>
+constexpr std::int32_t BufferPolicy =
+    !Nontemporal ? 0 : (Store ? NontemporalStore : NontemporalLoad);
+
 /// `N` elements of `T` from element `index` of `resource`, or zero where
 /// `keep` is false.  The words come back as integers, and are reinterpreted:
 /// assigned, they would be converted.
-template <typename T, std::size_t N = 1>
+template <typename T, std::size_t N = 1, bool Nontemporal = false>
 __device__ __forceinline__ BufferValue<T, N>
 bufferLoad(BufferResource resource, std::int32_t index, bool keep = true) {
   using V = BufferValue<T, N>;
+  constexpr std::int32_t Policy = BufferPolicy<Nontemporal, false>;
   const std::uint32_t offset = bufferOffset<T>(index, keep);
   if constexpr (sizeof(V) == 4) {
     return __builtin_bit_cast(
-        V, __builtin_amdgcn_raw_buffer_load_b32(resource, offset, 0, 0));
+        V, __builtin_amdgcn_raw_buffer_load_b32(resource, offset, 0, Policy));
   } else if constexpr (sizeof(V) == 8) {
     return __builtin_bit_cast(
-        V, __builtin_amdgcn_raw_buffer_load_b64(resource, offset, 0, 0));
+        V, __builtin_amdgcn_raw_buffer_load_b64(resource, offset, 0, Policy));
   } else {
     static_assert(sizeof(V) == 16, "a buffer access moves 4, 8 or 16 bytes");
     return __builtin_bit_cast(
-        V, __builtin_amdgcn_raw_buffer_load_b128(resource, offset, 0, 0));
+        V, __builtin_amdgcn_raw_buffer_load_b128(resource, offset, 0, Policy));
   }
 }
 
 /// `value` into `N` elements of `T` from element `index` of `resource`, or
 /// nowhere where `keep` is false.  A number of another type converts to `T`
 /// first, as an assignment converts it.
-template <typename T, std::size_t N = 1>
+template <typename T, std::size_t N = 1, bool Nontemporal = false>
 __device__ __forceinline__ void
 bufferStore(BufferResource resource, std::int32_t index,
             BufferValue<T, N> value, bool keep = true) {
   using V = BufferValue<T, N>;
+  constexpr std::int32_t Policy = BufferPolicy<Nontemporal, true>;
   const std::uint32_t offset = bufferOffset<T>(index, keep);
   if constexpr (sizeof(V) == 4) {
     __builtin_amdgcn_raw_buffer_store_b32(
-        __builtin_bit_cast(std::uint32_t, value), resource, offset, 0, 0);
+        __builtin_bit_cast(std::uint32_t, value), resource, offset, 0, Policy);
   } else if constexpr (sizeof(V) == 8) {
     using Words = std::uint32_t __attribute__((ext_vector_type(2)));
     __builtin_amdgcn_raw_buffer_store_b64(__builtin_bit_cast(Words, value),
-                                          resource, offset, 0, 0);
+                                          resource, offset, 0, Policy);
   } else {
     static_assert(sizeof(V) == 16, "a buffer access moves 4, 8 or 16 bytes");
     using Words = std::uint32_t __attribute__((ext_vector_type(4)));
     __builtin_amdgcn_raw_buffer_store_b128(__builtin_bit_cast(Words, value),
-                                           resource, offset, 0, 0);
+                                           resource, offset, 0, Policy);
+  }
+}
+
+/// LLVM's intrinsics of the buffer engine's atomic adds, by their names: the
+/// builtins for them (`__builtin_amdgcn_raw_ptr_buffer_atomic_fadd_f32` and
+/// `_f64`) are clang 24's, and clang 19 and 21 know the intrinsics alone.
+/// The value, the resource, a lane's offset, the wave's, the policy.
+extern "C" {
+__device__ float tensorforgeBufferAddF32(
+    float, BufferResource, std::int32_t, std::int32_t,
+    std::int32_t) __asm("llvm.amdgcn.raw.ptr.buffer.atomic.fadd.f32");
+__device__ double tensorforgeBufferAddF64(
+    double, BufferResource, std::int32_t, std::int32_t,
+    std::int32_t) __asm("llvm.amdgcn.raw.ptr.buffer.atomic.fadd.f64");
+}
+
+/// `value` added to element `index` of `resource` in one atomic step, or to
+/// nothing where `keep` is false: `buffer_atomic_add_f32` or `_f64`, which
+/// hands nothing back since nothing reads the result.  Past the end of the
+/// resource it is dropped whole (AMD "CDNA 5" ISA guide, 9.4.1).  For the
+/// targets that have the instruction (`pir.buffers`, `ADDS`).
+///
+/// From gfx12 on the policy says how far the sum has to be seen: by the
+/// device (`SCOPE_DEV`, 2 in bits 3 and 4), which is what clang writes for a
+/// relaxed atomic add of agent scope to global memory.  At its default, the
+/// work-group's, the add may take place in the work-group's own cache (same
+/// guide, 4.1.1), and of two work-groups that add to one element one would
+/// lose its part.  Before gfx12 an atomic takes place in the L2 without a
+/// word.
+template <typename T, std::size_t N = 1>
+__device__ __forceinline__ void bufferAdd(BufferResource resource,
+                                          std::int32_t index, T value,
+                                          bool keep = true) {
+  static_assert(N == 1, "the buffer engine adds one number a lane");
+#if defined(__GFX9__) || defined(__GFX10__) || defined(__GFX11__)
+  constexpr std::int32_t Policy = 0;
+#else
+  constexpr std::int32_t Policy = 2 << 3;
+#endif
+  const std::uint32_t offset = bufferOffset<T>(index, keep);
+  if constexpr (std::is_same_v<T, float>) {
+    (void)tensorforgeBufferAddF32(value, resource, offset, 0, Policy);
+  } else {
+    static_assert(std::is_same_v<T, double>,
+                  "the buffer engine adds a float or a double here");
+    (void)tensorforgeBufferAddF64(value, resource, offset, 0, Policy);
   }
 }
 
@@ -1714,43 +2020,114 @@ packBF16x4(VectorT<float, 4> terms) {
                             VectorT<unsigned, 2>{low, high});
 }
 
-/// Eight floats as three BF16 terms each, the k-vectors gfx950's BF16 matrix
-/// instructions take (`mfma_f32_16x16x32_bf16`, `mfma_f32_32x32x16_bf16`):
-/// `__bf16` vectors -- LLVM's `V8y` --, where gfx90a's `_1k` ones take
-/// `short` vectors (`splitFloatx4BF16`).  Each term rounded to nearest even
-/// and the remainder carried, as `splitFloatBF16` does: the three sum to the
-/// value exactly.
+/// `Count` floats as three BF16 terms each, a vector of `T` a term: the
+/// k-vectors of the matrix instructions whose lanes hold more than a quad of
+/// steps.  Each term rounded to nearest even and the remainder carried, as
+/// `splitFloatBF16` does: the three sum to the value exactly.
+///
+/// Two floats at a time, because `v_cvt_pk_bf16_f32` (gfx950, gfx125x) rounds
+/// two.  Taken one at a time, the compiler rounds each float for its remainder
+/// and both once more for the pair the term's vector is made of.
+template <typename T, int Count>
+__device__ __forceinline__ void
+splitFloatsBF16(VectorT<T, Count> &t0, VectorT<T, Count> &t1,
+                VectorT<T, Count> &t2, const float (&in)[Count]) {
+  static_assert(Count % 2 == 0, "the split takes pairs");
+  using Floats = VectorT<float, 2>;
+  using Rounded = VectorT<__bf16, 2>;
+#pragma unroll
+  for (int e = 0; e < Count; e += 2) {
+    const Floats r0{in[e], in[e + 1]};
+    const Rounded a = __builtin_convertvector(r0, Rounded);
+    const Floats r1 = r0 - __builtin_convertvector(a, Floats);
+    const Rounded b = __builtin_convertvector(r1, Rounded);
+    const Floats r2 = r1 - __builtin_convertvector(b, Floats);
+    const Rounded c = __builtin_convertvector(r2, Rounded);
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+      t0[e + h] = __builtin_bit_cast(VectorT<T, 2>, a)[h];
+      t1[e + h] = __builtin_bit_cast(VectorT<T, 2>, b)[h];
+      t2[e + h] = __builtin_bit_cast(VectorT<T, 2>, c)[h];
+    }
+  }
+}
+
+/// Eight floats, in the vectors gfx950's BF16 matrix instructions take
+/// (`mfma_f32_16x16x32_bf16`, `mfma_f32_32x32x16_bf16`): `__bf16` ones --
+/// LLVM's `V8y` --, where gfx90a's `_1k` ones take `short` vectors
+/// (`splitFloatx4BF16`) ...
 __device__ __forceinline__ void
 splitFloatx8BF16(VectorT<__bf16, 8> &t0, VectorT<__bf16, 8> &t1,
                  VectorT<__bf16, 8> &t2, float i0, float i1, float i2, float i3,
                  float i4, float i5, float i6, float i7) {
-  const float in[8] = {i0, i1, i2, i3, i4, i5, i6, i7};
-#pragma unroll
-  for (int e = 0; e < 8; ++e) {
-    const __bf16 a = static_cast<__bf16>(in[e]);
-    const float r1 = in[e] - static_cast<float>(a);
-    const __bf16 b = static_cast<__bf16>(r1);
-    const float r2 = r1 - static_cast<float>(b);
-    t0[e] = a;
-    t1[e] = b;
-    t2[e] = static_cast<__bf16>(r2);
-  }
+  splitFloatsBF16<__bf16, 8>(t0, t1, t2, {i0, i1, i2, i3, i4, i5, i6, i7});
+}
+
+/// ... and in the `short` ones of RDNA 4's WMMA
+/// (`wmma_f32_16x16x16_bf16_w32_gfx12`).
+__device__ __forceinline__ void
+splitFloatx8BF16(VectorT<std::int16_t, 8> &t0, VectorT<std::int16_t, 8> &t1,
+                 VectorT<std::int16_t, 8> &t2, float i0, float i1, float i2,
+                 float i3, float i4, float i5, float i6, float i7) {
+  splitFloatsBF16<std::int16_t, 8>(t0, t1, t2,
+                                   {i0, i1, i2, i3, i4, i5, i6, i7});
+}
+
+/// Sixteen, in the vectors of gfx125x's WMMA (`wmma_f32_16x16x32_bf16`) ...
+__device__ __forceinline__ void
+splitFloatx16BF16(VectorT<__bf16, 16> &t0, VectorT<__bf16, 16> &t1,
+                  VectorT<__bf16, 16> &t2, float i0, float i1, float i2,
+                  float i3, float i4, float i5, float i6, float i7, float i8,
+                  float i9, float i10, float i11, float i12, float i13,
+                  float i14, float i15) {
+  splitFloatsBF16<__bf16, 16>(
+      t0, t1, t2,
+      {i0, i1, i2, i3, i4, i5, i6, i7, i8, i9, i10, i11, i12, i13, i14, i15});
+}
+
+/// ... and of RDNA 3's (`wmma_f32_16x16x16_bf16_w32`).
+__device__ __forceinline__ void
+splitFloatx16BF16(VectorT<std::int16_t, 16> &t0, VectorT<std::int16_t, 16> &t1,
+                  VectorT<std::int16_t, 16> &t2, float i0, float i1, float i2,
+                  float i3, float i4, float i5, float i6, float i7, float i8,
+                  float i9, float i10, float i11, float i12, float i13,
+                  float i14, float i15) {
+  splitFloatsBF16<std::int16_t, 16>(
+      t0, t1, t2,
+      {i0, i1, i2, i3, i4, i5, i6, i7, i8, i9, i10, i11, i12, i13, i14, i15});
 }
 
 /// Two quads of BF16 values stored as floats -- the terms `prepare.split_bf16`
 /// writes, read as two 16-byte k-quads (`amd.quad_order`) -- as the k-vector
-/// of eight gfx950's BF16 matrix instructions take: the upper half of each,
-/// two to a register, `lo`'s first.  Four `v_perm`, nothing converted.
-__device__ __forceinline__ VectorT<__bf16, 8> packBF16x8(VectorT<float, 4> lo,
-                                                         VectorT<float, 4> hi) {
+/// of eight gfx950's BF16 matrix instructions take, or with `short` elements
+/// RDNA 4's: the upper half of each, two to a register, `lo`'s first.  Four
+/// `v_perm`, nothing converted.
+template <typename T = __bf16>
+__device__ __forceinline__ VectorT<T, 8> packBF16x8(VectorT<float, 4> lo,
+                                                    VectorT<float, 4> hi) {
   const auto a = __builtin_bit_cast(VectorT<unsigned, 4>, lo);
   const auto b = __builtin_bit_cast(VectorT<unsigned, 4>, hi);
   return __builtin_bit_cast(
-      VectorT<__bf16, 8>,
+      VectorT<T, 8>,
       VectorT<unsigned, 4>{__builtin_amdgcn_perm(a[1], a[0], 0x07060302u),
                            __builtin_amdgcn_perm(a[3], a[2], 0x07060302u),
                            __builtin_amdgcn_perm(b[1], b[0], 0x07060302u),
                            __builtin_amdgcn_perm(b[3], b[2], 0x07060302u)});
+}
+
+/// Four quads as the k-vector of sixteen gfx125x's BF16 WMMA takes, or with
+/// `short` elements RDNA 3's.
+template <typename T = __bf16>
+__device__ __forceinline__ VectorT<T, 16>
+packBF16x16(VectorT<float, 4> q0, VectorT<float, 4> q1, VectorT<float, 4> q2,
+            VectorT<float, 4> q3) {
+  const auto lo =
+      __builtin_bit_cast(VectorT<unsigned, 4>, packBF16x8<T>(q0, q1));
+  const auto hi =
+      __builtin_bit_cast(VectorT<unsigned, 4>, packBF16x8<T>(q2, q3));
+  return __builtin_bit_cast(VectorT<T, 16>,
+                            VectorT<unsigned, 8>{lo[0], lo[1], lo[2], lo[3],
+                                                 hi[0], hi[1], hi[2], hi[3]});
 }
 
 __device__ __forceinline__ std::tuple<_Float16, _Float16>

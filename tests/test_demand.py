@@ -13,6 +13,8 @@ lane's result has to be the tag of the lane the map names.
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from harness import wavesim
@@ -66,10 +68,13 @@ def test_a_row_share_reads_the_lane_the_simulation_takes(threads):
 @pytest.mark.parametrize('width', [4, 8, 16])
 def test_a_dpp_fma_multiplies_with_the_lane_its_control_names(threads, width):
     """`FMADPP4` is `quad_perm:[pos,pos,pos,pos]`, `FMADPP8` `dpp8` with
-    `pos` eight times, `FMADPP16` the row share `movdpp16` is: what each
-    moves the operand `a` to is what the map says the FMA reads."""
-    for row in range(width):
-        operand, of_result, b, f = lane_map(f'tensorforge::fmacdpp{width}<{row}>')
+    `pos` eight times, `FMADPP16` the row share `movdpp16` is, as is what
+    `fmadpp16` folds: what each moves the operand `a` to is what the map says
+    the FMA reads."""
+    names = ('fmacdpp', 'fmadpp') if width == 16 else ('fmacdpp',)
+    for name, row in itertools.product(names, range(width)):
+        operand, of_result, b, f = lane_map(
+            f'tensorforge::{name}{width}<{row}>')
         assert (operand, of_result, b) == (1, False, width)
         tags = wavesim.tagged(threads)[0]
         moved = (wavesim.dpp(row * 0x55, tags) if width == 4

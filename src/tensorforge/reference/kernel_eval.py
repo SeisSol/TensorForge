@@ -172,16 +172,17 @@ class _TensorTile(NamedTuple):
 
 
 #: The buffer engine's helpers (`hip.h`, `pir.buffers`): a resource over
-#: `bytes` bytes from `base`; a write through one, `N` elements of `T` at an
-#: element index with an optional guard last (a read is an expression,
-#: `BUFLOAD`); and the LDS-DMA through one, its LDS form.
+#: `bytes` bytes from `base`; a write or an atomic add through one, `N`
+#: elements of `T` at an element index with an optional guard last (a read is
+#: an expression, `BUFLOAD`); and the LDS-DMA through one, its LDS form.
 _BUFFER_RESOURCE = re.compile(
     r'^(?:const\s+)?tensorforge::BufferResource\s+(?P<name>\w+)\s*=\s*'
     r'tensorforge::bufferResource\s*\(\s*(?P<base>.+?)\s*,'
     r'\s*(?P<bytes>[^,()]+)\)$')
 _BUFFER_STORE = re.compile(
-    r'^tensorforge::bufferStore\s*<\s*(?P<type>[\w:]+)\s*'
-    r'(?:,\s*(?P<n>\d+)\s*)?>\s*\((?P<args>.*)\)$')
+    r'^tensorforge::buffer(?P<op>Store|Add)\s*<\s*(?P<type>[\w:]+)\s*'
+    r'(?:,\s*(?P<n>\d+)\s*(?:,\s*(?:true|false)\s*)?)?>'
+    r'\s*\((?P<args>.*)\)$')
 _BUFFER_LDS = re.compile(
     r'^tensorforge::bufferLoadLds\s*<\s*(?P<type>[\w:]+)\s*>\s*\(\s*'
     r'(?P<rsrc>\w+)\s*,\s*&\s*(?P<dst>\w+)\s*\[(?P<di>[^\]]*)\]\s*,'
@@ -195,14 +196,16 @@ _BUFFER_ELEMENT = {'float': 4, 'double': 8, 'int': 4, 'unsigned': 4,
 
 
 class _Resource(NamedTuple):
-    """A buffer resource: `nbytes` bytes from `base`.  An access is inside
-    it where all its bytes are; one past it reads zero and writes nothing --
-    what a guard makes of an access, its offset moved 2^31 past it."""
+    """A buffer resource: `nbytes` bytes from `base`.  An element past them
+    reads zero and is neither written nor added to -- what a guard makes of
+    an access, its offset moved 2^31 past them.  Every element of a wide
+    access for itself: the engine checks each 32-bit word (AMD's ISA guides,
+    "Range Checking": CDNA 2 to 4 9.1.5.1, CDNA 5 9.4.1)."""
     base: Any
     nbytes: int
 
-    def inside(self, index: int, count: int, size: int, keep=True) -> bool:
-        return bool(keep) and index >= 0 and (index + count) * size <= self.nbytes
+    def inside(self, index: int, size: int, keep=True) -> bool:
+        return bool(keep) and index >= 0 and (index + 1) * size <= self.nbytes
 
 #: A bulk copy's cursor, armed by the thread the condition names
 #: (`tensorforge::bulk_arm`); the copy through it, which that thread issues for
@@ -269,11 +272,11 @@ _SPLIT_BF16 = re.compile(
     r'^tensorforge::splitFloatBF16x3\s*\(\s*(?P<hi>\w+)\s*,\s*(?P<mid>\w+)'
     r'\s*,\s*(?P<lo>\w+)\s*,(?P<values>.+)\)$')
 
-#: `tensorforge::splitFloatx{4,8}BF16(t0, t1, t2, v0, ...)` (`hip.h`): the
-#: three BF16 terms of four or eight values, a vector each, written through
+#: `tensorforge::splitFloatx{4,8,16}BF16(t0, t1, t2, v0, ...)` (`hip.h`): the
+#: three BF16 terms of as many values, a vector each, written through
 #: references.
 _SPLIT_BF16_VECTORS = re.compile(
-    r'^tensorforge::splitFloatx(?P<count>[48])BF16\s*\((?P<args>.+)\)$')
+    r'^tensorforge::splitFloatx(?P<count>4|8|16)BF16\s*\((?P<args>.+)\)$')
 
 #: `tensorforge::ldmatrixX{n}(r0, ..., base, index)` (`cuda.h`): `n` (1, 2
 #: or 4) 8x8 matrices of a warp's rows in shared memory, written through
@@ -431,6 +434,15 @@ def _bf16_rne(value: float) -> int:
     if (bits >> 23) & 0xFF == 0xFF:
         return (bits >> 16) | (0x40 if bits & 0x7FFFFF else 0)
     return ((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16) & 0xFFFF
+
+
+def _pack_bf16(count: int, *quads: Sequence[float]) -> 'Vec':
+    """`tensorforge::packBF16x<count>`: the upper halves of the floats in
+    `quads`, in their order."""
+    out = Vec(_bf16(v) for quad in quads for v in quad)
+    if len(out) != count:
+        raise Abort(f'packBF16x{count} of {len(out)} terms')
+    return out
 
 
 def _split_bf16x3(value: float) -> Tuple[int, int, int]:
@@ -682,8 +694,9 @@ def _asm_operands(stmt: str):
 
 
 #: AMD's fused DPP multiply-add as `hip.h` calls it,
-#: `tensorforge::fmacdpp{4,8,16}<n>(c, a, b)`.
-_DPP_CALL = re.compile(r'^tensorforge::fmacdpp(?P<step>4|8|16)\s*<\s*'
+#: `tensorforge::fmacdpp{4,8,16}<n>(c, a, b)`, or `fmadpp16`, the same sum in
+#: another instruction.
+_DPP_CALL = re.compile(r'^tensorforge::fmac?dpp(?P<step>4|8|16)\s*<\s*'
                        r'(?P<row>\d+)\s*>\s*\((?P<args>.*)\)$', re.S)
 #: One instruction of a block of them, as `primitives.amd.dpp_block.render`
 #: writes it: the row broadcast or the quad's, every row, bank and lane
@@ -753,22 +766,38 @@ class _Tile(NamedTuple):
     """A lane exchange of `hip.h` that hands a tile of registers back:
     `outs` written from `ins` read -- the same ones where it works in place
     -- and what lane `l` gets as output `r`, `source(r, l)`: which input, and
-    the lane whose copy of it."""
+    the lane whose copy of it.  `wave`: the lanes of the wave it is made for,
+    where it is made for one."""
     outs: int
     ins: int
     source: Any
+    wave: int = 0
 
 
 def _transposed4(r: int, l: int) -> Tuple[int, int]:
     return l % 4, (l & ~3) + r
 
 
-#: The tile exchanges by name: a transpose between registers and lanes each,
-#: four or sixteen lanes a tile, or the row share of a tile's lanes that turns
-#: runs of four or eight registers.  Stated here as the maps they are for, not
-#: composed of the shuffles the header writes them with, so that a kernel run
-#: here is checked against the map its emitter means; `test_amd_oracle.py`
-#: compares each with the header's own code.
+def _stacked_columns(run: int) -> _Tile:
+    """`stackColumns<run, ...>`: a column of a per-element operand a
+    register, eight of them, two elements of sixteen lanes a wave.  Lane `l`
+    of the wave -- half `q`, and in it by its low bits element `e` and column
+    `j` -- gets in output `r` the step ``2 run (r / run) + run q + r % run``
+    of that element's column."""
+    def source(r, l):
+        q, e, j = l % 32 // 16, l % 16 // 8, l % 8
+        step = 2 * run * (r // run) + run * q + r % run
+        return j, (l & ~31) + 16 * e + step
+    return _Tile(8, 8, source, 32)
+
+
+#: The tile exchanges by name, and by their first parameter where they have
+#: one: a transpose between registers and lanes each, four or sixteen lanes a
+#: tile, or the row share of a tile's lanes that turns runs of four or eight
+#: registers.  Stated here as the maps they are for, not composed of the
+#: shuffles the header writes them with, so that a kernel run here is checked
+#: against the map its emitter means; `test_amd_oracle.py` compares each with
+#: the header's own code.
 _TILES = {
     'transpose4x4b32': _Tile(4, 4, _transposed4),
     'transpose4x4b32Fused': _Tile(4, 4, _transposed4),
@@ -777,9 +806,13 @@ _TILES = {
         l % 16 // 4, (l & ~15) + 4 * r + l % 4)),
     'transpose16x2': _Tile(2, 2, lambda r, l: (
         l % 16 // 8, (l & ~15) + 8 * r + l % 8)),
+    'stackColumns<2>': _stacked_columns(2),
+    'stackColumns<4>': _stacked_columns(4),
 }
 
-_TILE_CALL = re.compile(r'^tensorforge::(?P<name>transpose\w+)\s*\('
+#: The flag behind the parameter says how the header writes the exchange.
+_TILE_CALL = re.compile(r'^tensorforge::(?P<name>transpose\w+|stackColumns)\s*'
+                        r'(?:<\s*(?P<run>\d+)\s*,\s*(?:true|false)\s*>\s*)?\('
                         r'(?P<args>.*)\)$', re.S)
 
 
@@ -791,7 +824,8 @@ def _tile_statement(stmt: str):
     call = _TILE_CALL.match(stmt)
     if call is None:
         return None
-    tile = _TILES.get(call.group('name'))
+    name, run = call.group('name', 'run')
+    tile = _TILES.get(name if run is None else f'{name}<{run}>')
     args = [a.strip() for a in _top_level(call.group('args'), ',')]
     if tile is None or len(args) != tile.outs + tile.ins:
         raise Abort(f'a tile exchange of a form not modeled: {stmt!r}')
@@ -800,19 +834,22 @@ def _tile_statement(stmt: str):
 
 
 class DerivedLayout(UserWarning):
-    """A matrix instruction ran on the oracle with an operand's layout nobody
-    documents: derived by a rule (`amd.layouts.Provenance.DERIVED`), so that
-    a right result here says the kernel agrees with the rule."""
+    """A matrix instruction ran on the oracle with an operand's layout no
+    document of AMD's states: its emulator's alone, or derived by a rule
+    (`amd.layouts.established`), so that a right result here says the kernel
+    agrees with that."""
 
 
 class _MatrixModel(NamedTuple):
     """One of AMD's matrix instructions under its modifiers: its row of the
     catalog (`amd.catalog.MatrixOp`), and by lane and register of D the
     products summed there, one a step of K, each `((register, lane) of A,
-    (register, lane) of B)`."""
+    (register, lane) of B)`.  `copies`: every register an operand holds an
+    element in once more, `(operand, (register, lane), the first such)`."""
     op: Any
     terms: Tuple[Tuple[Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
                        ...], ...]
+    copies: Tuple[Tuple[int, Tuple[int, int], Tuple[int, int]], ...] = ()
 
 
 #: The lane whose B lane `l` of an MFMA is given, by BLGP ("AMD Instinct
@@ -859,8 +896,9 @@ def _matrix_model(name: str, cbsz: int, abid: int, blgp: int) -> _MatrixModel:
     if not layouts.covers(op):
         raise Abort(f'{name}: nothing says where all of its elements lie')
     if not layouts.established(op):
-        warnings.warn(f'{name}: where its elements lie is derived, not '
-                      f'documented', DerivedLayout, stacklevel=2)
+        stated = sorted({layouts.provenance(op, w).value for w in 'ABD'})
+        warnings.warn(f'{name}: no document places its elements; taken from: '
+                      f'{", ".join(stated)}', DerivedLayout, stacklevel=2)
     terms = []
     for lane in range(op.wave):
         mine = []
@@ -874,7 +912,15 @@ def _matrix_model(name: str, cbsz: int, abid: int, blgp: int) -> _MatrixModel:
                 sums.append((a, (b_slot, _BLGP[blgp](b_lane))))
             mine.append(tuple(sums))
         terms.append(tuple(mine))
-    return _MatrixModel(op, tuple(terms))
+    copies = []
+    for at, which in enumerate('AB'):
+        for lane in range(op.wave):
+            for slot in range((op.a, op.b)[at].per_lane):
+                block, *element = layouts.element_at(op, which, slot, lane)
+                first = layouts.position(op, which, *element, block)
+                if first != (slot, lane):
+                    copies.append((at, (slot, lane), first))
+    return _MatrixModel(op, tuple(terms), tuple(copies))
 
 
 @functools.lru_cache(maxsize=None)
@@ -1889,12 +1935,13 @@ def _fold_reads(e: str) -> str:
 _LANE_READ = re.compile(
     r'\btensorforge::(?:readlane|broadcast\s*<\s*(\d+)\s*,\s*(\d+)\s*,'
     r'\s*(\d+)\s*>|movdpp16(?:Kept)?\s*<\s*(\d+)\s*>'
-    r'|swap\s*<\s*(\d+)\s*>)\s*\(')
+    r'|swap\s*<\s*(\d+)\s*>|gather\s*<\s*(\d+)\s*>)\s*\(')
 
 
 def _lane_reads(e: str) -> str:
     """Every `tensorforge::readlane(v, L)` of `e` as `READLANE(v, L)`,
-    every `tensorforge::broadcast<Block, Subblock, Lane>(v)` as
+    every `tensorforge::gather<Block>(v, L)` as `GATHER(v, Block, L)`, every
+    `tensorforge::broadcast<Block, Subblock, Lane>(v)` as
     `BROADCAST(v, Block, Subblock, Lane)`, every
     `tensorforge::movdpp16<Row>(v)`, kept or not, as `ROWSHARE(v, Row)`, and
     every `tensorforge::swap<Block>(v)` as `SWAP(v, Block)`:
@@ -1914,7 +1961,8 @@ def _lane_reads(e: str) -> str:
             if e[j] == ',' and depth == 1:
                 cut = j
             j += 1
-        named = not any(m.groups())
+        gathered = m.group(6)
+        named = gathered is not None or not any(m.groups())
         if named:
             text, lane = e[m.end():cut].strip(), e[cut + 1:j - 1].strip()
         else:
@@ -1923,7 +1971,9 @@ def _lane_reads(e: str) -> str:
             ref = f'"{text}"'
         else:
             ref = str(_text_key(text))
-        if named:
+        if gathered is not None:
+            call = f'GATHER({ref}, {gathered}, {_lane_reads(lane)})'
+        elif named:
             call = f'READLANE({ref}, {lane})'
         elif m.group(4) is not None:
             call = f'ROWSHARE({ref}, {m.group(4)})'
@@ -1959,14 +2009,13 @@ def _pick(count, mult, *values):
 def _buffer_load(count, size, resource, index, keep=True):
     """`tensorforge::bufferLoad<T, count>(resource, index, keep)`: `count`
     elements of `size` bytes from element `index` of the resource, zero
-    where `keep` is false or any of them lies past it (`_Resource`)."""
+    where `keep` is false and of those that lie past it (`_Resource`)."""
     if not isinstance(resource, _Resource) or not size:
         raise Abort(f'a buffer read through {resource!r} of {size} B')
     at = int(index)
-    if resource.inside(at, int(count), int(size), keep):
-        values = [resource.base[at + k] for k in range(int(count))]
-    else:
-        values = [0.0] * int(count)
+    values = [resource.base[at + k]
+              if resource.inside(at + k, int(size), keep) else 0.0
+              for k in range(int(count))]
     return values[0] if int(count) == 1 else Vec(values)
 
 
@@ -2019,9 +2068,10 @@ def _py(expr: str) -> str:
     # `opaque(x)`, `x` an `asm volatile` hands back unchanged (`hip.h`).
     e = re.sub(r'\btensorforge::opaque\s*\(', '(', e)
     # `bufferLoad<T, N>(r, i, keep)`: `N` elements of `T` through the
-    # resource `r` (`Interp._buffer_load`), the element's size said here.
-    e = re.sub(r'\btensorforge::bufferLoad\s*<\s*([\w:]+)\s*(?:,\s*(\d+)\s*)?'
-               r'>\s*\(',
+    # resource `r` (`_buffer_load`), the element's size said here.  A third
+    # template argument is a request of the caches, never a value.
+    e = re.sub(r'\btensorforge::bufferLoad\s*<\s*([\w:]+)\s*'
+               r'(?:,\s*(\d+)\s*(?:,\s*(?:true|false)\s*)?)?>\s*\(',
                lambda m: (f'BUFLOAD({m.group(2) or 1}, '
                           f'{_BUFFER_ELEMENT.get(m.group(1), 0)}, '), e)
     e = re.sub(r'\b__ldcg\s*\(\s*&', 'DEREF(', e)
@@ -2034,15 +2084,11 @@ def _py(expr: str) -> str:
     # Subblock, Lane>(v)`, the template form the operand broadcast takes on
     # a narrow extent, the copy of a lane `_broadcast` resolves, since which
     # lane it reads depends on the reading lane's own index.  `v` a name, or
-    # an expression the emitter inlined (`_lane_reads`).
-    e = _lane_reads(e)
-    # `gather<Block>(v, L)`, the same with `L` a value of each lane's own
+    # an expression the emitter inlined (`_lane_reads`).  `gather<Block>(v,
+    # L)` is the same with `L` a value of each lane's own
     # (`MultilinearInstruction._ell_plan`, a shuffle's `engines.
-    # RELAYOUT_STRATEGIES`).  `L` may hold two levels of parentheses -- a
-    # table read the emitter inlined, a lane computed in place.
-    e = re.sub(r'\btensorforge::gather\s*<\s*(\d+)\s*>\s*\(\s*(\w+)\s*,'
-               r'\s*((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)',
-               r'GATHER("\2", \1, \3)', e)
+    # RELAYOUT_STRATEGIES`).
+    e = _lane_reads(e)
     # `tensorforge::fma(a, b, c)`, the vector FMA CUDA's lexic names so that
     # sm_100 can pair it.  The same `a * b + c` the infix spelling computes.
     e = re.sub(r'\btensorforge::fma\s*\(', 'FMA(', e)
@@ -2094,9 +2140,11 @@ def _py(expr: str) -> str:
     # (const double *)glb_m3 : ...` -- the pointer itself.
     e = re.sub(r'\(\s*(?:const\s+)?(?:float|double)\s*(?:const\s*)?\*\s*\)\s*',
                '', e)
-    # `packBF16x4(v)` and `packBF16x8(lo, hi)`: the upper halves of floats
-    # as a vector of BF16 (`hip.h`), here of the numbers they are.
-    e = re.sub(r'\btensorforge::packBF16x[48]\s*\(', 'PACKBF16(', e)
+    # `packBF16x4(v)`, `packBF16x8(lo, hi)` and `packBF16x16`: the upper halves
+    # of floats as a vector of BF16 (`hip.h`), here of the numbers they are,
+    # whatever type its elements have.
+    e = re.sub(r'\btensorforge::packBF16x(4|8|16)\s*(?:<\s*\w+\s*>\s*)?\(',
+               r'PACKBF16(\1, ', e)
     # A vector value-initialized inside an expression -- the zero a guarded
     # wide read selects where its guard fails, `g ? *(VectorT<float, 4>*)&p[i]
     # : tensorforge::VectorT<float, 4>{}` -- is that many zeros; with numbers
@@ -2300,8 +2348,7 @@ class Interp:
         self.env['SWAP'] = self._swap
         self.env['MERGE'] = self._merge
         self.env['MATRIX'] = self._matrix
-        self.env['PACKBF16'] = lambda *quads: Vec(
-            _bf16(v) for quad in quads for v in quad)
+        self.env['PACKBF16'] = _pack_bf16
         self.env['__popc'] = lambda word: (int(word) & 0xffffffff).bit_count()
         self.env['WAVE_UNIFORM'] = self._wave_uniform
         self.env['ELECT'] = self._elect
@@ -2541,6 +2588,7 @@ class Interp:
         skip looks exactly like a pass.
         """
         block, subblock, lane = int(block), int(subblock), int(lane)
+        self._within_wave('broadcast', block)
         if block == 1 or block == subblock:
             if not isinstance(name, str):
                 return self.ev(_WAVE_TEXTS[int(name)])
@@ -2559,8 +2607,15 @@ class Interp:
         `ds_bpermute` (`hip.h`) -- a run of the warp's or the wave's lanes,
         whichever multiplications they compute for (`_moved`)."""
         block = int(block)
+        self._within_wave('gather', block)
         return self._moved(name,
                            self.lane // block * block + int(lane) % block)
+
+    def _within_wave(self, what: str, block: int) -> None:
+        """What `hip.h` asserts of a shuffle over runs of `block` lanes: the
+        lanes of one wave are all it reaches."""
+        if block > self.wave:
+            raise Abort(f'{what}<{block}> over a wave of {self.wave}')
 
     def _moved(self, name, lane: int):
         """What lane `lane` of the block hands a move of `hip.h`.  A DPP or a
@@ -2594,6 +2649,7 @@ class Interp:
         """`tensorforge::swap<block>(name)` for this lane: the lane whose
         number differs in the bit of value `block / 2` -- the halves of every
         run of `block` lanes of the wave exchanged (`hip.h`)."""
+        self._within_wave('swap', int(block))
         return self._moved(name, self.lane ^ int(block) // 2)
 
     def _merge(self, which: str, masks: int, key: int):
@@ -2616,6 +2672,9 @@ class Interp:
         lock = self.lockstep
         if lock is None:
             raise Abort(f'a tile exchange outside a lockstep run: {stmt!r}')
+        if tile.wave not in (0, self.wave):
+            raise Abort(f'an exchange over a wave of {tile.wave} in one of '
+                        f'{self.wave}: {stmt!r}')
         held = lock.wave_cache.get(('tile', stmt))
         if held is None:
             held = {it.lane: [it.ev(text) for text in ins]
@@ -2644,7 +2703,8 @@ class Interp:
         its registers happen to hold: a product that reads one aborts, and
         one that does not is as good as in a whole wave.  A WMMA wants the
         whole wave ("CDNA5" instruction set architecture, 7.12: "EXEC must be
-        set to all 1's").
+        set to all 1's").  RDNA 3's holds A and B once in either half of it,
+        and which copy a lane multiplies is said nowhere: they have to agree.
 
         Summed in double precision in the order of K, from C on: a check of
         which elements meet, not of how the hardware rounds."""
@@ -2653,7 +2713,8 @@ class Interp:
         lock = self.lockstep
         if lock is None:
             raise Abort(f'{name} outside a lockstep run')
-        (op, terms), operands = _matrix_arguments(name, _WAVE_TEXTS[int(key)])
+        (op, terms, copies), operands = _matrix_arguments(
+            name, _WAVE_TEXTS[int(key)])
         wave = self.lane // op.wave
         result = lock.wave_cache.get(('matrix', wave, name, key))
         if result is None:
@@ -2669,6 +2730,12 @@ class Interp:
                 raise Abort(f'{name} under a condition that holds off lane '
                             f'{off[0]} of its wave, whose registers it '
                             f'writes as well')
+            for at, (slot, lane), (first, where) in copies:
+                one, other = held[lane][at][slot], held[where][at][first]
+                if one != other and (one == one or other == other):
+                    raise Abort(f'{name} is given one element of '
+                                f'{"AB"[at]} twice and not the same: {one} in '
+                                f'lane {lane}, {other} in lane {where}')
             result = {}
             for lane, (_, _, start) in held.items():
                 sums = []
@@ -3736,8 +3803,10 @@ class Interp:
 
     def _buffer_store(self, bs, stmt: str) -> None:
         """`tensorforge::bufferStore<T, N>(resource, index, value, keep)`:
-        written where `keep` holds and all of it lies inside the resource,
-        nowhere else (`_Resource`)."""
+        written where `keep` holds and inside the resource, nowhere else
+        (`_Resource`).  `bufferAdd<T>`, the engine's atomic add: added to
+        what memory holds instead, by every lane that reaches it, as
+        `_ATOMIC_ADD` is."""
         args = _top_level(bs.group('args'), ',')
         size = _BUFFER_ELEMENT.get(bs.group('type'))
         if len(args) not in (3, 4) or size is None:
@@ -3748,11 +3817,17 @@ class Interp:
         at, value = int(self.ev(args[1])), self.ev(args[2])
         keep = self.ev(args[3]) if len(args) == 4 else True
         count = int(bs.group('n') or 1)
-        if not resource.inside(at, count, size, keep):
-            return
-        values = value if isinstance(value, Vec) else Vec([value])
-        for k in range(count):
-            resource.base[at + k] = values[k]
+        add = bs.group('op') == 'Add'
+        if add and count != 1:
+            raise Abort(f'an atomic add of {count} numbers at once: {stmt!r}')
+        values = list(value) if isinstance(value, Vec) else [value]
+        if len(values) != count:
+            raise Abort(f'{len(values)} numbers through a buffer write of '
+                        f'{count}: {stmt!r}')
+        for k, new in enumerate(values, at):
+            if resource.inside(k, size, keep):
+                resource.base[k] = ((resource.base[k] or 0.0) + new if add
+                                    else new)
 
     def _buffer_lds(self, bl, stmt: str) -> None:
         """The LDS-DMA through a resource, its LDS form: the LDS-DMA's one
@@ -4244,8 +4319,8 @@ class Interp:
             return
         sb = _SPLIT_BF16_VECTORS.match(stmt)
         if sb:
-            # `hip.h`'s split of four or eight values: a vector a term, here
-            # of the BF16 numbers.
+            # `hip.h`'s split of four, eight or sixteen values: a vector a
+            # term, here of the BF16 numbers.
             args = [a.strip() for a in _top_level(sb.group('args'), ',')]
             if len(args) != 3 + int(sb.group('count')):
                 raise Abort(f'a BF16 split of {len(args) - 3} values: '
@@ -4361,7 +4436,7 @@ class Interp:
             self._buffer_lds(bl, stmt)
             return
         if re.match(r'^(?:const\s+)?tensorforge::(?:BufferResource|buffer'
-                    r'(?:Store|LoadLds))\b', stmt):
+                    r'(?:Store|Add|LoadLds))\b', stmt):
             raise Abort(f'buffer access not modeled: {stmt!r}')
         # A global window bound through a memory-space pointer,
         # `tensorforge::SpacePtrRestrict<double, tensorforge::GlobalMemspace>
