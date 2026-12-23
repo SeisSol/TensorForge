@@ -1184,6 +1184,10 @@ class AbstractInstruction(ABC):
       # A no-op on a body whose batch loop reads no group's rows so
       # (`BatchLoop._gen_grouped_ir`).
       rows = pir.GroupRows(builder.scratch, context.target.lexic.pick)
+    numbers = None
+    if options.short_literals:
+      numbers = pir.ScaleSums(builder.scratch, context.target.holds_number,
+                              report=carries)
     body = pir.optimize(body, explicit_simd=_explicit_simd(context),
                         convert_guards=options.convert_lane_guards,
                         register_blocks=options.register_blocks,
@@ -1201,7 +1205,8 @@ class AbstractInstruction(ABC):
                         place=place, barriers=barriers, prefetch=prefetch,
                         shards=held, rows=rows, carry=carried,
                         atomics=added, forward=forwarded,
-                        early_forward=early, own=own, where='shared body')
+                        early_forward=early, own=own, numbers=numbers,
+                        where='shared body')
     setprio = getattr(options, 'amd_setprio', '') or ''
     if setprio and context.target.backend == 'hip':
       # Behind every pass that moves a statement (`pir.priority`).
@@ -1238,8 +1243,7 @@ class AbstractInstruction(ABC):
     if held is not None and options.ir_debug:
       for line in kept:
         print(f'shards: {line}')
-    if (carried is not None or added is not None
-        or forwarded is not None or own is not None) and options.ir_debug:
+    if options.ir_debug:
       for line in carries:
         print(line)
     return body

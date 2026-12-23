@@ -27,6 +27,7 @@ and `backend` when asked, so a test may stand a part in for a row the table
 does not have.
 """
 
+import struct
 from dataclasses import dataclass, field, replace
 from typing import List, Optional, Tuple, Union
 
@@ -139,6 +140,7 @@ class Preferences:
     convert_lane_guards: bool = False
     inline_constants: int = 64
     argument_constants: bool = False
+    short_literals: bool = False
     ell_gather: int = 3
     amd_fused_transpose: bool = False
     reassociate_products: bool = False
@@ -201,6 +203,13 @@ PREFERENCES = {
         # operators on sm_120 had 768 instructions instead of 888 by value.
         inline_constants=4096,
         argument_constants=True,
+        # A DFMA holds the upper half of a double alone, and every other
+        # number costs it 1.3 moves (`pir.immediates`).  Over 38 of SeisSol's
+        # kernels of order 4 to 8 on GB200, elastic and acoustic, the sums
+        # scaled took 0.87 of the time as they were (geometric mean): 0.33 in
+        # the merged local flux integral at order 7, 0.35 in the volume
+        # integral at order 8, and 1.04 at most, at order 4 (Horizon 150340).
+        short_literals=True,
         # A gather is a shared-memory read at a per-lane address or a
         # `SHFL.IDX`, the instructions a broadcast takes, so fewer steps are
         # fewer instructions.  As many as the generator unrolls
@@ -491,6 +500,27 @@ class Target:
                 import select
             return select.packed_fma_lanes_at(datatype, self.hw.gfx_level())
         return 1
+
+    def holds_number(self, datatype: Datatype, value: float) -> bool:
+        """Whether a multiply-add of `datatype` holds the number `value`
+        itself, rather than reading it from a register
+        (`pir.immediates`).
+
+        NVIDIA's instructions hold 32 bits: every F32 number, and of a double
+        the upper half -- a number whose lower half is zero.  AMD's literal is
+        32 bits as well, and a double's upper half where the instruction takes
+        one: `v_fmac_f64` from gfx90a on, `v_fma_f64` from gfx10 on, neither
+        ahead of them (clang 18).  Intel's `mad` takes no immediate of 32 bits.
+        """
+        if self.hw.vendor not in ('nvidia', 'amd'):
+            return False
+        if datatype != Datatype.F64:
+            return datatype == Datatype.F32
+        level = self.hw.gfx_level()
+        if level is not None and level < 0x90a:
+            return False
+        bits, = struct.unpack('<Q', struct.pack('<d', value))
+        return bits % 2 ** 32 == 0
 
     def lead_vectors(self) -> bool:
         """Whether the lowering spells arithmetic on a lane's vector of lead

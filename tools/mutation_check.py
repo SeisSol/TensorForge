@@ -123,6 +123,7 @@ CARRY = Path('src/tensorforge/backend/pir/carry.py')
 ATOMICS = Path('src/tensorforge/backend/pir/atomics.py')
 FORWARD = Path('src/tensorforge/backend/pir/forward.py')
 FLOW = Path('src/tensorforge/backend/pir/flow.py')
+IMMEDIATES = Path('src/tensorforge/backend/pir/immediates.py')
 SINK = Path('src/tensorforge/backend/pir/sink.py')
 DEMAND = Path('src/tensorforge/backend/pir/demand.py')
 EPILOGUE = Path('src/tensorforge/backend/instructions/compute/epilogue.py')
@@ -10847,6 +10848,77 @@ GROUPS = {
                        "                   'the Bernstein basis\\' predictor, elastic,",
              "                   ('sm_100',), 'slots', 4096,\n"
              "                   'the Bernstein basis\\' predictor, elastic,", 1)),
+    ]),
+    # A sum's numbers made ones its instructions hold: the factor its numbers share and the runs it is cut into, what a
+    # sum is and what ends it, what a scaled one costs, what stands in its place, which target holds which number, and
+    # that the pass runs over the batch loop's body.
+    'immediates': ('tests/test_immediates.py -n 4', [
+        ("a number given back to a part in a billion",
+         sub(IMMEDIATES, "SLACK = 2.0 ** -50\n", "SLACK = 2.0 ** -30\n", 1)),
+        ("a number given back to the slack of the sum's largest",
+         sub(IMMEDIATES, " > SLACK * abs(n)\n", " > SLACK * abs(numbers[at])\n", 1)),
+        ("the quotient of a number and the smallest double taken",
+         sub(IMMEDIATES, "        if abs(n) > LARGEST * abs(pivot):\n            return None\n", "", 1)),
+        ("integers the instruction does not hold taken",
+         sub(IMMEDIATES, "        return got if got and all(map(holds, got.integers)) else None\n",
+             "        return got\n", 1)),
+        ("a run cut ahead of its longest",
+         sub(IMMEDIATES, "                    low, got = half, part\n",
+             "                    got = part\n                    break\n", 1)),
+        ("the quotient of two runs' factors upside down",
+         sub(IMMEDIATES, "        links = [a.factor / b.factor for", "        links = [b.factor / a.factor for", 1)),
+        ("the first run's factor at the sum's end",
+         sub(IMMEDIATES, "        factor = found[-1].factor\n", "        factor = found[0].factor\n", 1)),
+        ("a sum scaled whatever it costs",
+         sub(IMMEDIATES, "        if before - after <= SPARED * added:\n            return\n", "", 1)),
+        ("the factor's own statement not counted",
+         sub(IMMEDIATES, "        added = len(links) + (total is None)\n", "        added = len(links)\n", 1)),
+        ("the statement between two runs not counted",
+         sub(IMMEDIATES, "        added = len(links) + (total is None)\n", "        added = int(total is None)\n", 1)),
+        ("a statement under a guard of its own taken for a link",
+         sub(IMMEDIATES, "s.pure and s.predicate is None\n", "s.pure\n", 1)),
+        ("a sum of vectors scaled",
+         sub(IMMEDIATES, "                and isinstance(s.target[0].type, ScalarType)\n"
+                         "                and not s.target[0].type.is_vector)\n",
+             "                and isinstance(s.target[0].type, ScalarType))\n", 1)),
+        ("a value written in place read where the sum ends",
+         sub(IMMEDIATES, "        if isinstance(base, Value) and base.id in self.written:\n", "        if False:\n", 1)),
+        ("a link read elsewhere kept in the sum",
+         sub(IMMEDIATES, "            if (base in chains and self.reads[base] == 1\n",
+             "            if (base in chains\n", 1)),
+        ("a link that text names kept in the sum",
+         sub(IMMEDIATES, "\n                    and not terms[base].stmt.attr('escapes')):\n", "):\n", 1)),
+        ("a sum read twice taken into one of the additions",
+         sub(IMMEDIATES, "\n                    and self.reads[last.target[0].id] == 1):\n", "):\n", 1)),
+        ("a product of the sum taken for its addition",
+         sub(IMMEDIATES, "                        and (total.op != 'add' or id(total) in plan\n",
+             "                        and (id(total) in plan\n", 1)),
+        ("an addition taking the factors of both its sums",
+         sub(IMMEDIATES, "(total.op != 'add' or id(total) in plan\n", "(total.op != 'add'\n", 1)),
+        ("a product said to be a fused operation",
+         sub(IMMEDIATES, "        drop = {'fused'} if op == 'mul' else set()\n", "        drop = set()\n", 1)),
+        ("the addition's operation not said to be fused",
+         sub(IMMEDIATES, "            fused = (('fused', True),) if last.attr('fused') else ()\n",
+             "            fused = ()\n", 1)),
+        ("two statements of one name in the text",
+         sub(IMMEDIATES, "        if target is not s.target[0]:\n            drop.add('escapes')\n", "", 1)),
+        ("the numbers of before left in the body",
+         sub(IMMEDIATES, "    return dce(out)\n", "    return out\n", 1)),
+        ("the sums of a loop's body left",
+         sub(IMMEDIATES, "                    replace(r, body=self.list(tuple(r.body)))\n", "                    r\n", 1)),
+        ("every double held by a DFMA",
+         sub(TARGET, "        return bits % 2 ** 32 == 0\n", "        return True\n", 1)),
+        ("a double's upper half held by gfx908's instruction",
+         sub(TARGET, "        if level is not None and level < 0x90a:\n",
+             "        if level is not None and level < 0x908:\n", 1)),
+        ("a number held by Intel's instruction",
+         sub(TARGET, "        if self.hw.vendor not in ('nvidia', 'amd'):\n            return False\n", "", 1)),
+        ("the sums scaled on every vendor unasked",
+         sub(TARGET, "    short_literals: bool = False\n", "    short_literals: bool = True\n", 1)),
+        ("the pass left out of the pipeline",
+         sub(PIPE, "    if numbers is not None:\n        pm.add(numbers)\n", "", 1)),
+        ("the pass not handed to the batch loop's body",
+         sub(ABSTR, "early_forward=early, own=own, numbers=numbers,\n", "early_forward=early, own=own,\n", 1)),
     ]),
     # Reads of a register written in place are never shared, merged or hoisted across the write: the builder's keys
     # carry a written value's writes so far, a read shared from ahead of a loop that writes it is refused where the

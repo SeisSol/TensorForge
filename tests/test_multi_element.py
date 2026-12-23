@@ -2442,8 +2442,11 @@ def test_the_lanes_forms_flops_are_its_cones(shape, order, precision):
     """The emitter's count of the lanes form: the column loop's trips and
     each range's share of the warps (`lanes_active`), divided over the
     warps an element has (`pipeline.executed_flops`) -- what every warp
-    computes of every element, the operators at their nonzeros."""
-    assert _executed(shape, order, precision, multi_element_fma='lanes') \
+    computes of every element, the operators at their nonzeros.  The sums as
+    they are: one scaled for its numbers (`short_literals`) takes a product
+    more."""
+    assert _executed(shape, order, precision, multi_element_fma='lanes',
+                     short_literals=False) \
         == _lanes_flops(shape, order, precision)
 
 

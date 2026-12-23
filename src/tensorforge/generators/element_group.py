@@ -5077,10 +5077,15 @@ def lane_registers(context, elements: int) -> int:
 
 #: Where the lanes form takes its operators' nonzeros from by vendor and
 #: element type, where `Options.multi_element_values` is `auto`
-#: (`lane_values`).  NVIDIA: literals of the code -- an FFMA takes its
-#: immediate and a DFMA reads its number from a constant bank as an operand,
-#: at no instruction (CUDA Binary Utilities, "Instruction Set Reference":
-#: FFMA32I, constant-bank operands).  AMD: literals at F32, which a VOP2
+#: (`lane_values`).  NVIDIA: literals of the code -- an FFMA holds every
+#: number, and a DFMA those whose lower half is zero, which
+#: `Options.short_literals` makes a sum's where they have a factor in common;
+#: any other is moved into registers, 1.3 instructions a use
+#: (`pir.immediates`).  From a table in a constant bank, an operand of
+#: the DFMA at no instruction, SeisSol's kernels of order 6 in the modal
+#: basis ran slower all the same: the corrector 1.22 and 1.28 times its time
+#: with the literals, elastic and acoustic, the predictor 1.05 and 1.04
+#: (GB200, Horizon 150206).  AMD: literals at F32, which a VOP2
 #: `v_fmac_f32` takes as a dword of the instruction, and so does a VOP3 from
 #: gfx11 on; the operator's own memory at F64, scalar loads into SGPRs --
 #: gfx9 has no VOP3 literal, so a `v_fma_f64` cannot take its number from the

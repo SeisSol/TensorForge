@@ -2304,6 +2304,24 @@ declare('keep_own',
             'The vendor table decides by default -- AMD and NVIDIA yes, '
             'Intel no.')
 
+declare('short_literals',
+        rule=lambda target: target.prefs.short_literals,
+        parse=parse_bool,
+        doc='Form a sum whose numbers an instruction does not hold with '
+            'integers it does, and apply the one factor between them where '
+            'the sum is added (`pir.immediates`): `s (z1 x1 + ... + zn xn) + '
+            'y` for `s z1 x1 + ... + s zn xn + y`.  In F64 a DFMA holds the '
+            'upper half of a double, 21 significant bits, and any other '
+            'number takes 1.3 moves a use; the rows of an operator in '
+            'SeisSol\'s modal basis are a square root times integers.  No '
+            'number moves by more than 2^-50 of itself, and the factor is one '
+            'more rounding of the sum; what no factor serves -- an operator '
+            'between nodes -- stays as it is, and so does all of F32, whose '
+            'numbers an instruction holds.\n'
+            'The vendor table decides by default -- NVIDIA yes; AMD, whose '
+            '`v_fmac_f64` holds the same numbers, no, for want of a '
+            'measurement; Intel, whose `mad` takes no 32-bit immediate, no.')
+
 declare('forward_memory',
         default=True,
         parse=parse_bool,
@@ -3648,8 +3666,8 @@ declare('multi_element_values',
             'kernel multiplies by them, a table of the generated file read a '
             'warp\'s width at a time -- an element a lane -- and each handed to '
             'every lane from the lane that holds it.  `auto`: literals on '
-            'NVIDIA, where an FFMA takes its immediate and a DFMA its '
-            'constant-bank operand at no instruction; memory on AMD, scalar '
+            'NVIDIA, where an FFMA holds every number and a DFMA those '
+            '`short_literals` makes of a sum\'s; memory on AMD, scalar '
             'loads into SGPRs, where gfx9\'s `v_fma_f64` takes no literal; the '
             'table on Intel, where a three-source `mad` takes no 32-bit '
             'immediate and a uniform read is a message a number, but a '
