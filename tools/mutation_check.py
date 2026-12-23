@@ -11346,6 +11346,35 @@ GROUPS['amdinstep'] = (
          '            off = sorted(lock.outside)\n', 1)),
 ])
 
+GROUPS['amdflat'] = ('tests/test_flat_register_images.py -n 4', [
+    ('a sparse chain asking the pattern from the block\'s start',
+     sub(PKG / 'codegen.py', '                at = sparse(k, j)\n',
+         '                at = sparse(k + kx, j)\n', 1)),
+    ('its products placed by their count',
+     sub(PKG / 'codegen.py', '                slot, lane = divmod(at, threads)\n',
+         '                slot, lane = divmod(sum(map(len, slots.values()))'
+         ' // M, threads)\n', 1)),
+    ('its values taken from the window\'s start',
+     sub(PKG / 'codegen.py',
+         '                            cb[(j - start) * M + i], ab[(i, k + kx)])\n',
+         '                            cb[(j - start) * M + i], ab.get((i, k)))\n',
+         1)),
+    ('the slot\'s last lane left out',
+     sub(PKG / 'codegen.py', '            lanes = max(products) // M + 1\n',
+         '            lanes = max(products) // M\n', 1)),
+    ('the image read by the slot\'s number',
+     sub(PKG / 'codegen.py',
+         '            vB = B(writer, None, None, slot * threads)\n',
+         '            vB = B(writer, None, None, slot)\n', 1)),
+    ('a copy of several entries a lane taken for one of one',
+     sub(MULTILINEAR, '                    for first, width in symbol.linear_runs or ():\n',
+         '                    for first, width in ():\n', 1)),
+    ('the lane and the slot of such a copy exchanged',
+     sub(MULTILINEAR, '                            lane, slot = divmod(int(at) - first, width)\n',
+         '                            slot, lane = divmod(int(at) - first, threads)\n',
+         1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.

@@ -101,9 +101,13 @@ class MatmulOperands:
     B: Callable
     #: ``C(writer, value, i, j)``, writing one accumulator into the result.
     C: Callable
-    #: ``sparse(k, j) -> bool``, or ``None`` where every entry is stored.
-    #: Where it is not ``None``, ``B`` reads through the linear index instead
-    #: of the coordinate one, so the two travel together.
+    #: ``sparse(k, j) -> int | None``, or ``None`` where every entry is
+    #: stored.  Where it is not ``None``, ``B`` reads through the linear index
+    #: instead of the coordinate one, so the two travel together:
+    #: ``B(writer, var, None, slot * threads)`` is one slot of the flat run,
+    #: and ``sparse(k, j)`` the place ``slot * threads + lane`` of the element
+    #: at step ``k``, counted from the window's start as ``A`` counts it, and
+    #: column ``j`` -- ``None`` for an element that is not stored.
     sparse: Optional[Callable]
 
     #: Register slots the lead dimension occupies per lane, and the unit the

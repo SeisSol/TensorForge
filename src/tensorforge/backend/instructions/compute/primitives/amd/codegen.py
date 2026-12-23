@@ -1451,35 +1451,47 @@ def _fused_rows_wide(writer, cols, C, A, sources, M, K, kx, threads, dtype,
 def _scalar_chain(writer, start, stop, C, B, ab, M, K, kx, threads, dtype,
                   sparse, ctx):
     """The chain `hfma` writes, over columns `[start, stop)`."""
-    cx = []
-    ax = []
     cb = []
     for j in range(start, stop):
-        cbl = []
         for i in range(M):
             # The accumulator is written by `fmacdpp` through a reference, so
             # it is not the result of any statement -- `declare` gives it a
             # definition point without changing the emitted text.
-            vC = writer.declare(ScalarType(dtype), hint='acc')
-            cb += [vC]
-            cbl += [vC]
-        for k in range(K + kx):
-            for i in range(M):
-                if (not sparse or sparse(k, j)) and (i,k) in ab:
-                    cx += [cbl[i]]
-                    ax += [ab[(i, k)]]
-                elif not sparse:
-                    cx += [None]
-                    ax += [None]
+            cb += [writer.declare(ScalarType(dtype), hint='acc')]
 
     if sparse is not None:
-        stride = threads*M
-        for kj in range(0, len(cx), stride):
-            vB = B(writer, None, None, kj // M)
-            vA = ax[kj: min(kj + stride, len(cx))]
-            vC = cx[kj: min(kj + stride, len(cx))]
-            hfma(writer, [vC], [vB], [vA], M, dtype, threads, ctx)
+        # `B` is the flat run of the elements it stores.  The lane of the slot
+        # that holds `B(k, j)` is that element's own (`sparse`): neither
+        # `k`'s, as in a dense row, nor the count of the products before it.
+        # A window of the contraction or a part of the columns leaves lanes no
+        # product reads, and a copy several entries a lane wide orders them
+        # differently.
+        slots = {}
+        for j in range(start, stop):
+            for k in range(K):
+                at = sparse(k, j)
+                if at is None:
+                    continue
+                slot, lane = divmod(at, threads)
+                for i in range(M):
+                    if (i, k + kx) in ab:
+                        slots.setdefault(slot, {})[lane * M + i] = (
+                            cb[(j - start) * M + i], ab[(i, k + kx)])
+        for slot, products in sorted(slots.items()):
+            lanes = max(products) // M + 1
+            pairs = [products.get(at, (None, None)) for at in range(lanes * M)]
+            vB = B(writer, None, None, slot * threads)
+            hfma(writer, [[c for c, _ in pairs]], [vB],
+                 [[a for _, a in pairs]], M, dtype, threads, ctx)
     else:
+        cx = []
+        ax = []
+        for j in range(start, stop):
+            for k in range(K + kx):
+                for i in range(M):
+                    here = (i, k) in ab
+                    cx += [cb[(j - start) * M + i] if here else None]
+                    ax += [ab[(i, k)] if here else None]
         vA = []
         vB = []
         vC = []
