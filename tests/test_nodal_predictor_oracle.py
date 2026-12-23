@@ -53,8 +53,11 @@ def _written(descrs):
 def test_the_slot_form_against_the_per_element_kernel_on_the_oracle(
         system, order, precision):
     import numpy as np
+    # the form alone: the oracle reads one kernel a text, and beside the
+    # form stands the kernel of the small batches (`Options.form_dispatch`)
     slots = me._generate(nodal._descrs(system, order, precision),
-                         me._context('sm_90', precision, **tfc.AUTO))
+                         me._context('sm_90', precision, form_dispatch='off',
+                                     **tfc.AUTO))
     group = slots.built._element_group
     assert group is not None and group.lanes.mapping is not None
     element = me._generate(nodal._descrs(system, order, precision),
