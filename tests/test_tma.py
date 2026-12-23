@@ -28,13 +28,13 @@ import dataclasses
 import math
 import os
 import re
-import shutil
 import struct
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from harness import machine
 from tensorforge import toolchain
 from tensorforge.backend.pir import engines
 from tensorforge.backend.pir.allocate import MULT, allocate
@@ -896,44 +896,13 @@ int main(int argc, char **argv) {{
 '''
 
 
-def _nvcc():
-    found = toolchain.COMPILERS['cuda'].find()
-    if not found or not shutil.which(found):
-        pytest.skip('nvcc not found')
-    return found
-
-
-#: The first CUDA release that builds each arch-specific target: an older
-#: toolkit refuses it ("Unsupported gpu architecture"), as x-wing0's CUDA
-#: 12.4 refuses sm_100a.
-ARCH_RELEASE = {'sm_90a': (12, 0), 'sm_100a': (12, 8)}
-
-
-def _nvcc_builds(arch):
-    """The toolkit's nvcc, or a skip where it builds no `arch`: the base
-    target missing from `nvcc --list-gpu-code` (CUDA 12.4 has neither sm_100
-    nor sm_120), or a release older than the one that brought the
-    arch-specific target (`ARCH_RELEASE`)."""
-    nvcc = _nvcc()
-    listed = subprocess.run([nvcc, '--list-gpu-code'], capture_output=True,
-                            text=True, timeout=60).stdout.split()
-    found = re.search(r'release (\d+)\.(\d+)', subprocess.run(
-        [nvcc, '--version'], capture_output=True, text=True,
-        timeout=60).stdout)
-    release = (int(found.group(1)), int(found.group(2))) if found else (0, 0)
-    if (arch.rstrip('af') not in listed
-            or release < ARCH_RELEASE.get(arch, (0, 0))):
-        pytest.skip(f'nvcc {release[0]}.{release[1]} builds no {arch}')
-    return nvcc
-
-
 def _build(case, tmp_path, flags, product='cubin', arch='sm_90'):
     ctx, body, arena = _body(case, _ctx(arch))
     src = tmp_path / 'tma.cu'
     src.write_text(_cuda_source(case, _emit(body, ctx), arena))
     nvcc = toolchain.COMPILERS['cuda']
     out = tmp_path / {'cubin': 'k.cubin', 'ptx': 'k.ptx'}.get(product, 'tma')
-    cmd = [_nvcc_builds(arch), *nvcc.language_flags(), *flags,
+    cmd = [machine.nvcc(arch), *nvcc.language_flags(), *flags,
            '-I', str(INCLUDE), '-o', str(out), str(src)]
     if product in ('cubin', 'ptx'):
         cmd.insert(1, f'-{product}')
@@ -942,22 +911,20 @@ def _build(case, tmp_path, flags, product='cubin', arch='sm_90'):
     return out
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['sm_90', 'sm_100a', 'sm_120'])
 @pytest.mark.parametrize('name', ['sw128', '3d', 'two-phases'])
 def test_compiled_each_copy_is_one_utmaldg(name, arch, tmp_path):
     case = CASES[name]
     cubin = _build(case, tmp_path, toolchain.COMPILERS['cuda'].target_flags(
         arch), arch=arch)
-    tool = shutil.which('cuobjdump')
-    if tool is None:
-        pytest.skip('cuobjdump not found')
-    sass = subprocess.run([tool, '-sass', str(cubin)], capture_output=True,
-                          text=True, timeout=600).stdout
+    sass = machine.cuobjdump(cubin)
     rank = len(case.box)
     assert len(re.findall(rf'\bUTMALDG\.{rank}D\b', sass)) == \
         len(case.origins)
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('name', ['sw128', '3d', 'two-phases'])
 def test_compiled_the_ptx_copies_the_boxes_the_body_states(name, tmp_path):
     case = CASES[name]
@@ -1024,7 +991,7 @@ def _build_reduce(case, tmp_path, flags, product='cubin', arch='sm_90'):
     nvcc = toolchain.COMPILERS['cuda']
     out = tmp_path / {'cubin': 'k.cubin', 'ptx': 'k.ptx'}.get(product,
                                                             'tma_reduce')
-    cmd = [_nvcc_builds(arch), *nvcc.language_flags(), *flags,
+    cmd = [machine.nvcc(arch), *nvcc.language_flags(), *flags,
            '-I', str(INCLUDE), '-o', str(out), str(src)]
     if product in ('cubin', 'ptx'):
         cmd.insert(1, f'-{product}')
@@ -1033,6 +1000,7 @@ def _build_reduce(case, tmp_path, flags, product='cubin', arch='sm_90'):
     return out
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('name', ['sw128', '3d', 'overlapping'])
 def test_compiled_each_reduction_is_one_tensor_reduce_and_a_group(name,
                                                                   tmp_path):
@@ -1050,6 +1018,7 @@ def test_compiled_each_reduction_is_one_tensor_reduce_and_a_group(name,
     assert 'trap;' not in ptx
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['sm_90', 'sm_120'])
 @pytest.mark.parametrize('name', ['3d', 'overlapping'])
 def test_compiled_each_reduction_is_one_utmaredg_and_a_flush(name, arch,
@@ -1057,11 +1026,7 @@ def test_compiled_each_reduction_is_one_utmaredg_and_a_flush(name, arch,
     case = REDUCES[name]
     cubin = _build_reduce(case, tmp_path, toolchain.COMPILERS[
         'cuda'].target_flags(arch), arch=arch)
-    tool = shutil.which('cuobjdump')
-    if tool is None:
-        pytest.skip('cuobjdump not found')
-    sass = subprocess.run([tool, '-sass', str(cubin)], capture_output=True,
-                          text=True, timeout=600).stdout
+    sass = machine.cuobjdump(cubin)
     rank = len(case.box)
     count = len(case.origins)
     assert len(re.findall(rf'\bUTMAREDG\.{rank}D\.ADD\b', sass)) == count
@@ -1070,44 +1035,25 @@ def test_compiled_each_reduction_is_one_utmaredg_and_a_flush(name, arch,
 
 # -- on the hardware ---------------------------------------------------------- #
 
-def _gpu():
-    tool = shutil.which('nvidia-smi')
-    if tool is None:
-        return None
-    try:
-        run = subprocess.run([tool, '--query-gpu=compute_cap',
-                              '--format=csv,noheader'], capture_output=True,
-                             text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    first = run.stdout.strip().splitlines()[:1]
-    if run.returncode or not first:
-        return None
-    return 'sm_' + first[0].strip().replace('.', '')
-
-
 def _inputs(case):
     return [float(i % 4093) + 0.25 for i in range(case.extent)]
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize('name', sorted(CASES))
 def test_gpu_the_boxes_land_where_tensorforge_reads_them(name, tmp_path):
     """Built for the GPU present, of sm_90 or newer: the map encoded by the
     launcher's binding, each box copied and read back through the buffer's
     swizzle, against the boxes computed here, to the bit."""
-    arch = _gpu()
-    if arch is None or int(arch[3:]) < 90:
-        pytest.skip('no GPU of sm_90 or newer')
+    gpu = machine.nvidia(90)
     case = CASES[name]
     exe = _build(case, tmp_path,
-                 toolchain.COMPILERS['cuda'].target_flags(arch),
-                 product='binary', arch=arch)
+                 toolchain.COMPILERS['cuda'].target_flags(gpu.arch),
+                 product='binary', arch=gpu.arch)
     values = _inputs(case)
     (tmp_path / 'in.bin').write_bytes(struct.pack(f'<{len(values)}f',
                                                   *values))
-    run = subprocess.run([str(exe), str(tmp_path / 'in.bin'),
-                          str(tmp_path / 'out.bin')], capture_output=True,
-                         text=True, timeout=120)
+    run = gpu.run(exe, tmp_path / 'in.bin', tmp_path / 'out.bin', timeout=120)
     assert run.returncode == 0, run.stderr[-2000:]
     count = case.volume * len(case.origins)
     got = struct.unpack(f'<{count}f', (tmp_path / 'out.bin').read_bytes())
@@ -1116,27 +1062,24 @@ def test_gpu_the_boxes_land_where_tensorforge_reads_them(name, tmp_path):
                      f'want): {bad[:6]}')
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize('name', sorted(REDUCES))
 def test_gpu_the_boxes_are_added_where_the_tensor_is(name, tmp_path):
     """Built for the GPU present, of sm_90 or newer: each box written as
     TensorForge writes a buffer of the map's swizzle and added into the
     tensor through the map the launcher encoded, against the sums computed
     here -- exact, the numbers being quarters."""
-    arch = _gpu()
-    if arch is None or int(arch[3:]) < 90:
-        pytest.skip('no GPU of sm_90 or newer')
+    gpu = machine.nvidia(90)
     case = REDUCES[name]
     exe = _build_reduce(case, tmp_path,
-                        toolchain.COMPILERS['cuda'].target_flags(arch),
-                        product='binary', arch=arch)
+                        toolchain.COMPILERS['cuda'].target_flags(gpu.arch),
+                        product='binary', arch=gpu.arch)
     count = case.volume * len(case.origins)
     initial = [float(i % 509) for i in range(case.extent)]
     values = [0.25 * (k % 97) + 1.0 for k in range(count)]
     data = initial + values
     (tmp_path / 'in.bin').write_bytes(struct.pack(f'<{len(data)}f', *data))
-    run = subprocess.run([str(exe), str(tmp_path / 'in.bin'),
-                          str(tmp_path / 'out.bin')], capture_output=True,
-                         text=True, timeout=120)
+    run = gpu.run(exe, tmp_path / 'in.bin', tmp_path / 'out.bin', timeout=120)
     assert run.returncode == 0, run.stderr[-2000:]
     got = struct.unpack(f'<{case.extent}f', (tmp_path / 'out.bin').read_bytes())
     bad = _same(got, _reduced(case, initial, values))
@@ -1262,6 +1205,7 @@ def _runtime_libraries(nvcc):
     return [str(p) for p in found if p.is_dir()]
 
 
+@pytest.mark.toolchain
 def test_host_the_map_is_encoded_in_the_drivers_order(tmp_path):
     """`tensorMapTiled` hands the driver's `cuTensorMapEncodeTiled` (CUDA
     driver API, "Tensor Map Object Management") its arguments in the driver's
@@ -1273,7 +1217,7 @@ def test_host_the_map_is_encoded_in_the_drivers_order(tmp_path):
     elements, turned around.  Checked on the host, the encoder replaced by a
     recorder (`_ENCODE_SOURCE`): what only the boxes on a GPU of sm_90 or
     newer showed before, a box landing elsewhere."""
-    nvcc = _nvcc()
+    nvcc = machine.compiler('cuda')
     src = tmp_path / 'encode.cu'
     src.write_text(_ENCODE_SOURCE)
     exe = tmp_path / 'encode'
@@ -1315,6 +1259,7 @@ coordinates(const __grid_constant__ CUtensorMap map, int c0, int c1, int c2) {
 '''
 
 
+@pytest.mark.toolchain
 def test_compiled_the_coordinates_of_a_box_are_the_innermost_first(tmp_path):
     """The 3-D `tmaLoad` passes its coordinates to `cp.async.bulk.tensor.3d`
     as the PTX takes them (PTX ISA, "cp.async.bulk.tensor":
@@ -1322,7 +1267,7 @@ def test_compiled_the_coordinates_of_a_box_are_the_innermost_first(tmp_path):
     turn.  Read off the PTX: each operand is the register the kernel loaded
     from its own parameter -- the order a box on a GPU showed before, and
     the compile alone needs none."""
-    nvcc = _nvcc_builds('sm_90')
+    nvcc = machine.nvcc('sm_90')
     src = tmp_path / 'coordinates.cu'
     src.write_text(_COORDINATES_SOURCE)
     out = tmp_path / 'coordinates.ptx'

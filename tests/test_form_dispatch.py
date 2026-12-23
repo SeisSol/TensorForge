@@ -585,6 +585,7 @@ def test_a_launch_boundary_or_a_grid_barrier_is_refused():
 
 # -- both kernels on the oracle ------------------------------------------------ #
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('kernel', [CORRECTOR, FLUX], ids=['corrector', 'flux'])
 def test_both_kernels_against_numpy_on_the_oracle(kernel):
     """The form and the per-element kernel of one launcher, each on the

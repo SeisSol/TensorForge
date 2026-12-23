@@ -16,13 +16,13 @@ the operands laid out as the catalog's layouts say.
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from harness import machine
 from tensorforge.backend.instructions.compute.primitives.amd import (
     catalog, layouts)
 from tensorforge.backend.pir import engines, walk
@@ -129,13 +129,6 @@ def test_what_is_refused():
 
 # -- the builds --------------------------------------------------------------- #
 
-def _hipcc():
-    found = shutil.which('hipcc')
-    if found is None:
-        pytest.skip('hipcc not found')
-    return found
-
-
 def _source(line, a, b, d, out_regs):
     """A kernel of one wave that loads each lane's registers of A and B from
     `af` and `bf`, a register after the other, takes the product of the
@@ -175,38 +168,19 @@ CASES = {
 }
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('builtin', sorted(CASES))
 def test_built_for_its_target_the_product_is_one_v_wmma(builtin, tmp_path):
     arch, a, b, d = CASES[builtin]
     body, _ = _product(builtin, arch)
-    src = tmp_path / 'k.hip'
-    src.write_text(_source(_line(body, arch), a, b, d, d[1]))
-    asm = tmp_path / 'k.s'
-    run = subprocess.run([_hipcc(), '-x', 'hip', '-std=c++17',
-                          f'--offload-arch={arch}', '--cuda-device-only',
-                          '-O3', '-S', '-I', str(INCLUDE), '-o', str(asm),
-                          str(src)], capture_output=True, text=True,
-                         timeout=600)
-    assert run.returncode == 0, run.stderr[-4000:]
+    text = machine.amd_assembly(_source(_line(body, arch), a, b, d, d[1]),
+                                arch, tmp_path)
     # The mnemonic drops the wave size and the generation the builtin names.
     mnemonic = 'v_' + re.sub(r'_(w32|w64|gfx12)', '', builtin)
-    text = asm.read_text()
     assert re.findall(r'v_wmma\w*', text) == [mnemonic]
 
 
-def _rocm_gpu():
-    tool = shutil.which('rocminfo') or '/opt/rocm/bin/rocminfo'
-    if not Path(tool).exists():
-        return None
-    try:
-        out = subprocess.run([tool], capture_output=True, text=True,
-                             timeout=60).stdout
-    except (OSError, subprocess.SubprocessError):
-        return None
-    found = re.search(r'Name:\s+(gfx\d+\w*)', out)
-    return found.group(1) if found else None
-
-
+@pytest.mark.gpu
 def test_gpu_rdna3_s_wmma_multiplies_as_the_layouts_say(tmp_path):
     """On the local gfx1150: each lane's registers of A and B filled as the
     catalog's layouts say they hold the operands (`layouts.element_at`),
@@ -217,8 +191,7 @@ def test_gpu_rdna3_s_wmma_multiplies_as_the_layouts_say(tmp_path):
     a negative product among the terms the sum comes out an f32 ulp low --
     1*1 + 0*(-0) gives 0.99999994, and -1 gives -1.0000001 -- with the
     kernel one load, one `v_wmma_f32_16x16x16_f16` and one store a lane."""
-    if _rocm_gpu() != 'gfx1150':
-        pytest.skip('no gfx1150 GPU')
+    gpu = machine.amd(exactly='gfx1150')
     builtin = 'wmma_f32_16x16x16_f16_w32'
     _, a_t, b_t, d_t = CASES[builtin]
     op = _op(builtin)
@@ -262,15 +235,13 @@ int main(int argc, char **argv) {
 '''
     src.write_text(kernel + main)
     exe = tmp_path / 'k'
-    run = subprocess.run([_hipcc(), '-x', 'hip', '-std=c++17',
+    run = subprocess.run([machine.compiler('hip'), '-x', 'hip', '-std=c++17',
                           '--offload-arch=gfx1150', '-O2', '-I',
                           str(INCLUDE), '-o', str(exe), str(src)],
                          capture_output=True, text=True, timeout=600)
     assert run.returncode == 0, run.stderr[-4000:]
     (tmp_path / 'in.bin').write_bytes(afrag.tobytes() + bfrag.tobytes())
-    run = subprocess.run([str(exe), str(tmp_path / 'in.bin'),
-                          str(tmp_path / 'out.bin')], capture_output=True,
-                         text=True, timeout=600)
+    run = gpu.run(exe, tmp_path / 'in.bin', tmp_path / 'out.bin')
     assert run.returncode == 0, run.stderr[-2000:]
     dregs = np.frombuffer((tmp_path / 'out.bin').read_bytes(),
                           np.float32).reshape(32, 8)

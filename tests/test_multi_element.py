@@ -34,6 +34,7 @@ from pathlib import Path
 
 import pytest
 
+from harness import machine
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.options import Options
@@ -1227,6 +1228,7 @@ def test_the_lanes_form_holds_where_the_target_pairs_fp32(arch, backend,
     assert eg.lane_holds(_context(arch, precision, backend=backend)) is holds
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx90a', 'gfx942', 'gfx1250'])
 def test_the_lanes_form_compiles_to_fmas_and_no_calls_where_fp32_pairs(
         arch, tmp_path):
@@ -1235,27 +1237,12 @@ def test_the_lanes_form_compiles_to_fmas_and_no_calls_where_fp32_pairs(
     number a literal, none paired into `v_pk_fma_f32` -- and no call: every
     function of HIP and of `hip.h` inlined.  Skipped where hipcc is absent
     or does not know the target."""
-    import subprocess
-    from harness import syntax
-    hipcc = syntax.device_compiler('hip')
-    if hipcc is None:
-        pytest.skip('hipcc not found')
-    from tensorforge import toolchain
     gen = _generate(_volume(4, 's'), _context(arch, 's', backend='hip',
                                               **LANES))
     heads = list(gen.get_target_headers()) + list(gen.get_helper_headers())
-    src = tmp_path / 'lanes.hip'
-    src.write_text(''.join(f'#include "{h}"\n' for h in heads)
-                   + gen.get_kernel() + '\n')
-    run = subprocess.run([hipcc, '-O3', '-std=c++17', f'--offload-arch={arch}',
-                          '-I', toolchain.include_dir(), '--cuda-device-only',
-                          '-S', '-o', '-', str(src)],
-                         capture_output=True, text=True, timeout=900)
-    if run.returncode and 'offload-arch' in run.stderr:
-        pytest.skip(f'hipcc does not know {arch}')
-    assert run.returncode == 0, run.stderr[-2000:]
-    body = [line.strip() for line in run.stdout.splitlines()
-            if line.startswith('\t') and not line.strip().startswith(';')]
+    body = machine.instructions(machine.amd_assembly(
+        ''.join(f'#include "{h}"\n' for h in heads) + gen.get_kernel()
+        + '\n', arch, tmp_path))
     assert not any(ins.startswith('s_swappc') for ins in body)
     assert not any(ins.startswith('v_pk_fma_f32') for ins in body)
     assert sum(ins.startswith('v_fmac_f32') for ins in body) > 100
@@ -1407,6 +1394,7 @@ def test_the_lanes_form_takes_the_derivative_a_phase_a_warp(arch, backend,
     assert re.search(rf'= [^;]*glb_{before}\[', kernel)
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('shape,order,precision,arch,values', [
     ('derivative', 4, 's', 'sm_90', None),
     ('derivative', 4, 'd', 'gfx942', None),
@@ -2577,6 +2565,7 @@ def _oracle_errors(shape, precision, arch, options):
     return errors
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('shape,options', [
     ('volume', {}), ('chain', {}), ('reuse', {}),
     ('volume', {'tensor_cores': False}), ('assign', {}), ('window', {})],
@@ -2661,6 +2650,7 @@ def _no_halves(monkeypatch):
     monkeypatch.setattr(eg, 'HALVES', False)
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('shape,arch,halves', [
     ('volume', 'sm_90', 3), ('volume', 'sm_120', 2), ('window', 'sm_90', 3),
     ('window', 'sm_120', 2), ('assign', 'sm_90', 1),
@@ -2716,6 +2706,7 @@ def test_the_trip_reads_no_shared_memory_it_did_not_write(monkeypatch):
 SEED = 29
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('shape,order,precision,options', [
     ('volume', 4, 'd', {'tensor_cores': False}),
     ('volume', 4, 's', {'tensor_cores': False, 'skip_known_zeros': False}),

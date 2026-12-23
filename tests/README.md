@@ -27,6 +27,36 @@ If no targets are found, all GPU-bound tests are skipped (with a clear
 reason); the host-only checks still run, so the harness itself stays
 covered.
 
+## Which tests run
+
+`pytest` runs all there is but the long tier of SeisSol's kernels (below).
+What the machine lacks is skipped, and the end of the output says what that
+was. What a test needs of the machine, or that it takes long, its marker says
+beforehand (`pytest.ini`):
+
+| Marker      | The test                                                              | Time                |
+|-------------|-----------------------------------------------------------------------|---------------------|
+| none        | builds kernels and reads their code, or evaluates one in seconds      | two thirds          |
+| `oracle`    | evaluates kernels on the host for a minute or more                    | 30 %                |
+| `slow`      | goes through the whole corpus                                         | 7 %                 |
+| `toolchain` | asks a compiler for a device or its tools: `nvcc`, `hipcc`, `clang++` | skipped without one |
+| `gpu`       | compiles a kernel and runs it on each device of the machine           | skipped without one |
+
+The first three are about 10 hours of one core together. So:
+
+```bash
+pytest -n auto                                # all, before a change goes in
+pytest -n auto -m 'not oracle and not slow'   # two thirds of it, while working
+pytest -m 'gpu or toolchain'                  # what a GPU and a compiler add
+```
+
+A test that needs a compiler or a device asks `harness/machine.py` for it, or
+takes the fixture `target` for each device in turn. It is handed what is there
+or skipped with the reason, and it fails where it asks without its marker. A
+program it starts there finds the one device it was started for. On a machine
+that others use as well, `CUDA_VISIBLE_DEVICES` and `HIP_VISIBLE_DEVICES` keep
+a run to some of the devices.
+
 ## Known failures
 
 A red run means a new failure. What is known to fail is listed in
@@ -102,11 +132,13 @@ There are three tiers:
   show 370 of the 416 forms of a line of code that all kernels of the step
   have at orders 3 to 6. It leaves out the other kernels and orders, the
   second precision of most, and every target but `sm_90`.
-* *On request* leaves out orders 2, 7 and 8 and the other targets. It takes
-  hours: `-n` splits it, and `FILE` keeps what each build came to. Started
-  again with the same file it goes on where it was stopped, and after a change
-  of the generator it runs only the kernels whose code or whose operands'
-  layout changed; the builds are made anew. `-k` keeps to a system
+* *On request* leaves out orders 2, 7 and 8 and the other targets too: what
+  goes wrong in code that only those get, such as AMD's copies of an operator
+  a use at a time (`stream_shards`), shows in neither. It takes hours: `-n`
+  splits it, and `FILE` keeps what each build came to. Started again with the
+  same file it goes on where it was stopped, and after a change of the
+  generator it runs only the kernels whose code or whose operands' layout
+  changed; the builds are made anew. `-k` keeps to a system
   (`-k viscoelastic-linearck-o5`).
 * *With a GPU* the compiler, the launch, the rounding and the device have
   their say, on 67 elements. `--seissol -m gpu` takes every kernel there.
@@ -462,20 +494,14 @@ did not allocate, or leaves some allocated, stops with `CUDA_EXCEPTION_20` or
 
 ## CI use
 
+`.github/workflows/tests.yml` runs all of the suite on every push, on a runner
+without a GPU and on one with. The two differ in what `-m 'gpu or toolchain'`
+selects; everything else needs Python alone.
+
 A runner without a GPU can still validate generation + compile by
 setting `TF_TEST_FAKE_GPUS=sm_86,gfx90a`. The probe still requires a
 real toolchain — that's the point: catch a generator change that
 produces uncompilable C++ before it reaches a hardware runner.
-
-The host-only tests (`test_layout_roundtrip`,
-`test_reference_matches_einsum`, `test_elementwise_descr_constructs`,
-`test_slicing_cases_construct_and_generate`,
-`test_reduction_descr_constructs`,
-`test_barriers_cases_construct_and_generate`,
-`test_yateto_frontend_imports_and_constructs`,
-`test_f64_variant_cases_use_double_precision`) plus the six per-feature
-smokes are completely independent of any GPU or toolchain — they catch
-regressions in the case-level descriptors themselves.
 
 ## Extending
 

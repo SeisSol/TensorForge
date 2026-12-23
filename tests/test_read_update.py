@@ -222,6 +222,7 @@ ORACLE = [('sm_90', 4, 's', 'slots'), ('sm_90', 4, 'd', 'slots'),
           ('gfx942', 4, 'd', 'lanes')]
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch,order,precision,form', ORACLE,
                          ids=[f'{a}-o{o}{p}-{f}' for a, o, p, f in ORACLE])
 def test_the_predictor_on_the_oracle(arch, order, precision, form):

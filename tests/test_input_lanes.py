@@ -33,6 +33,7 @@ import pytest
 import test_hiorder_tile as hot
 import test_multi_element as me
 import test_multi_element_async as tma
+from harness import machine
 from tensorforge.generators import element_group as eg
 
 #: What each engine's copies of I are compared with: auto's on each.
@@ -124,6 +125,7 @@ def test_the_lanes_text(arch, options):
     assert 'I\'s chunks by every lane, 16 bytes a copy' in src
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch,options', [
     ('sm_100a', {'matrix_groups': 'loop'}),
     ('sm_100a', {'matrix_groups': 'unrolled'}),
@@ -147,6 +149,7 @@ def test_lanes_on_the_oracle(arch, options):
     assert (got == plain).all()
 
 
+@pytest.mark.toolchain
 def test_the_lanes_build(tmp_path):
     """o8 built for sm_100a with `elect` and the tables in constant memory
     otherwise: I's chunks a 16-byte copy a lane's run (LDGSTS.E.BYPASS.128)
@@ -178,7 +181,7 @@ def test_lanes_on_the_gpu(order, target, cache_root, tensorforge_include):
     from harness import driver_emit
     from harness.runner import execute
     special = dataclasses.replace(target, arch=target.arch + 'a')
-    tma._nvcc_builds(special.arch)
+    machine.nvcc(special.arch)
     chunks = {'matrix_input_chunks': 32} if special.arch == 'sm_90a' else {}
     builds = [me._generate(me._descrs('volume', order, 's'), me._context(
         special.arch, 's', multi_element='force', **hot.HIGH, **chunks,

@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from harness import machine
 from tensorforge.backend import atomics, pir
 from tensorforge.backend.pir import (BOOL, INDEX, SIZE, BufferType, IRBuilder,
                                      MemSpace, Op, ScalarType)
@@ -433,24 +434,11 @@ def test_the_interpreter_checks_every_element_of_an_access():
 
 
 def _assemble(source, arch, tmp_path):
-    from harness import syntax
-    from tensorforge import toolchain
-    hipcc = syntax.device_compiler('hip')
-    if hipcc is None:
-        pytest.skip('hipcc not found')
-    path = tmp_path / f'{arch}.hip'
-    path.write_text('#include "tensorforge_device/hip.h"\n' + source)
-    run = subprocess.run([hipcc, '-O3', '-std=c++17', f'--offload-arch={arch}',
-                          '-I', toolchain.include_dir(), '--cuda-device-only',
-                          '-S', '-o', '-', str(path)],
-                         capture_output=True, text=True, timeout=600)
-    if run.returncode and re.search(r'unsupported .*architecture|'
-                                    r'invalid offload arch', run.stderr):
-        pytest.skip(f'hipcc does not know {arch}')
-    assert run.returncode == 0, run.stderr[-3000:]
-    return run.stdout
+    return machine.amd_assembly(
+        '#include "tensorforge_device/hip.h"\n' + source, arch, tmp_path)
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch,lanes', [('gfx942', 64), ('gfx950', 64),
                                         ('gfx1150', 32), ('gfx1250', 32)])
 def test_the_resource_is_a_scalar_and_the_guard_no_branch(arch, lanes,
@@ -473,6 +461,7 @@ def test_the_resource_is_a_scalar_and_the_guard_no_branch(arch, lanes,
     assert isa.count('v_readfirstlane') == plain.count('v_readfirstlane')
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', TARGETS)
 def test_a_lane_held_off_gets_an_offset_past_every_resource(arch, tmp_path):
     """Compiled: one selection by the guard, between nothing and 2^31 more
@@ -511,6 +500,7 @@ def _policies(isa, op):
         rf'^\s+(?:{op})\w*\s+([^\n;]*)', isa, re.M)]
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', TARGETS)
 def test_a_hint_asks_the_caches_for_the_same_either_way(arch, tmp_path):
     """Compiled: the words behind a nontemporal load and store of the buffer
@@ -532,6 +522,7 @@ __global__ void k(const float *in, float *out, const double *din,
         assert plain and hinted == plain and not unhinted, isa
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('dtype', [F32, F64], ids=['f32', 'f64'])
 @pytest.mark.parametrize('arch', TARGETS)
 def test_an_add_is_seen_as_far_as_a_global_one(arch, dtype, tmp_path):
@@ -660,26 +651,20 @@ int main() {
 """
 
 
+@pytest.mark.gpu
 def test_the_helpers_on_a_device(tmp_path):
-    from harness import syntax
-    from harness.gpu_detect import detect_amd
     from tensorforge import toolchain
-    gpus = detect_amd()
-    if not gpus:
-        pytest.skip('no AMD device')
-    hipcc = syntax.device_compiler('hip')
-    if hipcc is None:
-        pytest.skip('hipcc not found')
+    gpu = machine.amd()
+    hipcc = machine.compiler('hip')
     path = tmp_path / 'check.hip'
     path.write_text(_DEVICE_CHECK)
     exe = tmp_path / 'check'
     build = subprocess.run([hipcc, '-O3', '-std=c++17',
-                            f'--offload-arch={gpus[0].arch}', '-I',
+                            f'--offload-arch={gpu.arch}', '-I',
                             toolchain.include_dir(), '-o', str(exe), str(path)],
                            capture_output=True, text=True, timeout=600)
     assert build.returncode == 0, build.stderr[-3000:]
-    run = subprocess.run([str(exe)], capture_output=True, text=True,
-                         timeout=120)
+    run = gpu.run(exe, timeout=120)
     if run.stdout.startswith('SKIP'):
         pytest.skip(run.stdout.strip())
     assert run.returncode == 0 and run.stdout.startswith('OK'), run.stdout

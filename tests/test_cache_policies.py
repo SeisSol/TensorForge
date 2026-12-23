@@ -17,13 +17,13 @@ GPU of sm_80 or newer the values, which a policy leaves alone.
 from __future__ import annotations
 
 import re
-import shutil
 import struct
 import subprocess
 
 import pytest
 
 import test_tma as tma
+from harness import machine
 from tensorforge import toolchain
 from tensorforge.backend.pir import engines, walk
 from tensorforge.backend.pir.build import IRBuilder
@@ -235,7 +235,7 @@ int main(int argc, char **argv) {{
 
 
 def _build(tmp_path, arch, elem, product):
-    nvcc = tma._nvcc_builds(arch)
+    nvcc = machine.nvcc(arch)
     src = tmp_path / 'policies.cu'
     src.write_text(_cuda_source(_lines(arch, elem=elem), elem))
     out = tmp_path / {'ptx': 'k.ptx'}.get(product, 'k')
@@ -249,6 +249,7 @@ def _build(tmp_path, arch, elem, product):
     return out
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['sm_80', 'sm_90', 'sm_120'])
 @pytest.mark.parametrize('elem', [F32, F64])
 def test_compiled_the_access_takes_its_policy(arch, elem, tmp_path):
@@ -261,6 +262,7 @@ def test_compiled_the_access_takes_its_policy(arch, elem, tmp_path):
     assert 'trap;' not in ptx
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('name', sorted(BOXES))
 def test_compiled_the_box_takes_its_policy(name, tmp_path):
     case = BOXES[name]
@@ -274,46 +276,35 @@ def test_compiled_the_box_takes_its_policy(name, tmp_path):
     assert 'trap;' not in ptx
 
 
-def _gpu_arch():
-    found = tma._gpu()
-    return found if found is not None and int(found[3:]) >= 80 else None
-
-
+@pytest.mark.gpu
 @pytest.mark.parametrize('elem', [F32, F64])
 def test_gpu_a_policy_moves_the_same_numbers(elem, tmp_path):
     """Built for the GPU present, of sm_80 or newer: a load under
     `evict_last` and a store under `evict_first`, against the sums computed
     here, to the bit."""
-    arch = _gpu_arch()
-    if arch is None:
-        pytest.skip('no GPU of sm_80 or newer')
-    exe = _build(tmp_path, arch, elem, 'binary')
+    gpu = machine.nvidia(80)
+    exe = _build(tmp_path, gpu.arch, elem, 'binary')
     fmt = 'f' if elem == F32 else 'd'
     values = [0.25 * ((7 * i) % 61) - 3.0 for i in range(64)]
     (tmp_path / 'in.bin').write_bytes(struct.pack(f'<64{fmt}', *values))
-    run = subprocess.run([str(exe), str(tmp_path / 'in.bin'),
-                          str(tmp_path / 'out.bin')], capture_output=True,
-                         text=True, timeout=120)
+    run = gpu.run(exe, tmp_path / 'in.bin', tmp_path / 'out.bin', timeout=120)
     assert run.returncode == 0, run.stderr[-2000:]
     got = struct.unpack(f'<32{fmt}', (tmp_path / 'out.bin').read_bytes())
     assert list(got) == [values[t] + values[t + 32] for t in range(32)]
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize('name', sorted(BOXES))
 def test_gpu_a_box_under_a_policy_lands_as_without(name, tmp_path):
-    arch = tma._gpu()
-    if arch is None or int(arch[3:]) < 90:
-        pytest.skip('no GPU of sm_90 or newer')
+    gpu = machine.nvidia(90)
     case = BOXES[name]
     exe = tma._build(case, tmp_path,
-                     toolchain.COMPILERS['cuda'].target_flags(arch),
-                     product='binary', arch=arch)
+                     toolchain.COMPILERS['cuda'].target_flags(gpu.arch),
+                     product='binary', arch=gpu.arch)
     values = tma._inputs(case)
     (tmp_path / 'in.bin').write_bytes(struct.pack(f'<{len(values)}f',
                                                   *values))
-    run = subprocess.run([str(exe), str(tmp_path / 'in.bin'),
-                          str(tmp_path / 'out.bin')], capture_output=True,
-                         text=True, timeout=120)
+    run = gpu.run(exe, tmp_path / 'in.bin', tmp_path / 'out.bin', timeout=120)
     assert run.returncode == 0, run.stderr[-2000:]
     count = case.volume * len(case.origins)
     got = struct.unpack(f'<{count}f', (tmp_path / 'out.bin').read_bytes())

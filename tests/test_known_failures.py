@@ -45,16 +45,17 @@ on in a second line.
 """
 
 
-def _session(tmp_path, holds, workers, above):
-    """A run of `_TESTS` under a copy of the suite's settings: the return
-    code of pytest, and what it printed."""
-    tests = tmp_path / "tests"
+def session(where, sample, *arguments, known="", above=False):
+    """A run of the tests `sample` under a copy of the suite's settings, with
+    the list `known` and started in `tests/` or the directory above: the
+    return code of pytest, and what it printed."""
+    tests = where / "tests"
     shutil.copytree(HERE / "harness", tests / "harness",
                     ignore=shutil.ignore_patterns("__pycache__"))
     for name in ("conftest.py", "pytest.ini"):
         shutil.copy(HERE / name, tests / name)
-    (tests / "known_failures.txt").write_text(_LIST)
-    (tests / "test_sample.py").write_text(_TESTS.replace("{holds}", holds))
+    (tests / "known_failures.txt").write_text(known)
+    (tests / "test_sample.py").write_text(sample)
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("PYTEST_") and k != conftest.MUTATION_RUN}
     env[conftest.TARGETS_ENV] = "[]"
@@ -62,8 +63,8 @@ def _session(tmp_path, holds, workers, above):
         [str(HERE.parent / "src"), env.get("PYTHONPATH", "")])
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "no:cacheprovider",
-         "-n", workers],
-        cwd=tmp_path if above else tests, env=env, capture_output=True,
+         *arguments],
+        cwd=where if above else tests, env=env, capture_output=True,
         text=True, timeout=300)
     return run.returncode, run.stdout + run.stderr
 
@@ -74,7 +75,8 @@ def test_a_listed_failure_does_not_fail_the_run(tmp_path, workers, above):
     """`[2]` fails and is listed, `[1]` is listed and passes: the run is
     green, and names `[1]` as an entry to take off -- with one process and
     with several, started in `tests/` and from the directory above."""
-    code, out = _session(tmp_path, "True", workers, above)
+    code, out = session(tmp_path, _TESTS.replace("{holds}", "True"),
+                        "-n", workers, known=_LIST, above=above)
     assert code == 0, out
     assert "1 passed, 1 xfailed, 1 xpassed" in out, out
     named = out.split("known failures that passed", 1)[1]
@@ -84,7 +86,8 @@ def test_a_listed_failure_does_not_fail_the_run(tmp_path, workers, above):
 
 @pytest.mark.parametrize("workers", ["0", "2"])
 def test_any_other_failure_does(tmp_path, workers):
-    code, out = _session(tmp_path, "False", workers, False)
+    code, out = session(tmp_path, _TESTS.replace("{holds}", "False"),
+                        "-n", workers, known=_LIST)
     assert code == 1, out
     assert "1 failed, 1 xfailed, 1 xpassed" in out, out
     assert "FAILED test_sample.py::test_other" in out, out

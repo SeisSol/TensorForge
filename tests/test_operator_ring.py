@@ -40,6 +40,7 @@ import pytest
 
 import test_multi_element as me
 import test_multi_element_async as tma
+from harness import machine
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.matrix.prepare import tf32_halves
 from tensorforge.generators import element_group as eg
@@ -467,6 +468,7 @@ def test_the_converting_kernel_multiplies_the_operators_memory(arch,
 
 # -- the build ------------------------------------------------------------------- #
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch,engine', [('sm_90a', 'HGMMA'),
                                          ('sm_100a', 'UTCHMMA')])
 def test_the_build_copies_b_by_bulk_copies(arch, engine, tmp_path):
@@ -501,7 +503,7 @@ def test_the_prepared_ring_computes_on_the_gpu(shape, order, target,
         pytest.skip('no GPU with an asynchronous matrix engine')
     from harness.runner import run_case
     special = dataclasses.replace(target, arch=target.arch + 'a')
-    tma._nvcc_builds(special.arch)
+    machine.nvcc(special.arch)
     group = eg.plan(me._descrs(shape, order, 's'), me._context(
         special.arch, 's', multi_element='force', **PREPARED))
     assert group is not None and eg.prepared(group.section)

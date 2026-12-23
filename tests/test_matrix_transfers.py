@@ -19,7 +19,6 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import re
-import shutil
 import struct
 import subprocess
 from pathlib import Path
@@ -27,6 +26,7 @@ from typing import Tuple
 
 import pytest
 
+from harness import machine
 from tensorforge import toolchain
 from tensorforge.backend.instructions.compute.bitlayout import BitLayout
 from tensorforge.backend.instructions.compute.primitives import nvidia
@@ -662,13 +662,6 @@ int main(int argc, char **argv) {{
 '''
 
 
-def _nvcc():
-    found = toolchain.COMPILERS['cuda'].find()
-    if not found or not shutil.which(found):
-        pytest.skip('nvcc not found')
-    return found
-
-
 def _build(case, tmp_path, arch, product='cubin'):
     ctx, body, arena = _body(case, arch)
     src = tmp_path / 'transfer.cu'
@@ -676,8 +669,9 @@ def _build(case, tmp_path, arch, product='cubin'):
     nvcc = toolchain.COMPILERS['cuda']
     out = tmp_path / {'cubin': 'k.cubin', 'ptx': 'k.ptx'}.get(product,
                                                             'transfer')
-    cmd = [_nvcc(), *nvcc.language_flags(), *nvcc.target_flags(arch),
-           '-I', str(INCLUDE), '-o', str(out), str(src)]
+    cmd = [machine.nvcc(arch), *nvcc.language_flags(),
+           *nvcc.target_flags(arch), '-I', str(INCLUDE), '-o', str(out),
+           str(src)]
     if product in ('cubin', 'ptx'):
         cmd.insert(1, f'-{product}')
     run = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
@@ -685,33 +679,28 @@ def _build(case, tmp_path, arch, product='cubin'):
     return out
 
 
-def _sass(cubin):
-    tool = shutil.which('cuobjdump')
-    if tool is None:
-        pytest.skip('cuobjdump not found')
-    return subprocess.run([tool, '-sass', str(cubin)], capture_output=True,
-                          text=True, timeout=600).stdout
-
-
+@pytest.mark.toolchain
 @pytest.mark.parametrize('name', ['load-x1', 'load-x2-cols', 'load-x4-a'])
 def test_compiled_for_sm80_a_load_is_one_ldsm(name, tmp_path):
     """One LDSM of the count the body states, and no trap: sm_80 has it."""
     case = CASES[name]
-    sass = _sass(_build(case, tmp_path, 'sm_80'))
+    sass = machine.cuobjdump(_build(case, tmp_path, 'sm_80'))
     assert len(re.findall(rf'\bLDSM\.16\.M88(?:\.{case.count})?\b',
                           sass)) == 1, sass[:3000]
     assert 'BPT.TRAP' not in sass
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('name', ['store-x1', 'store-x2-cols', 'both-x4-a'])
 def test_compiled_for_sm90_a_store_is_one_stsm(name, tmp_path):
     case = CASES[name]
-    sass = _sass(_build(case, tmp_path, 'sm_90'))
+    sass = machine.cuobjdump(_build(case, tmp_path, 'sm_90'))
     assert len(re.findall(rf'\bSTSM\.16\.M88(?:\.{case.count})?\b',
                           sass)) == 1, sass[:3000]
     assert 'BPT.TRAP' not in sass
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('name', ['load-x2-cols', 'store-x4-a'])
 def test_the_ptx_issues_what_the_body_states(name, tmp_path):
     """One instruction of the body's count, its registers one each: a
@@ -731,37 +720,18 @@ def test_the_ptx_issues_what_the_body_states(name, tmp_path):
 
 # -- on the hardware ---------------------------------------------------------- #
 
-def _gpu():
-    tool = shutil.which('nvidia-smi')
-    if tool is None:
-        return None
-    try:
-        run = subprocess.run([tool, '--query-gpu=compute_cap',
-                              '--format=csv,noheader'], capture_output=True,
-                             text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    first = run.stdout.strip().splitlines()[:1]
-    if run.returncode or not first:
-        return None
-    return 'sm_' + first[0].strip().replace('.', '')
-
-
+@pytest.mark.gpu
 @pytest.mark.parametrize('name', sorted(CASES))
 def test_gpu_moves_what_the_ptx_says(name, tmp_path):
     """The bodies on the local GPU (sm_90 or newer, which has both), built
     for it: `m0` holds what the PTX statement says, to the bit."""
-    arch = _gpu()
-    if arch is None or int(arch[3:]) < 90:
-        pytest.skip('no GPU of sm_90 or newer')
+    gpu = machine.nvidia(90)
     case = CASES[name]
-    exe = _build(case, tmp_path, arch, product='binary')
+    exe = _build(case, tmp_path, gpu.arch, product='binary')
     n = Case.ROWS * Case.COLS
     values = [float((i * 2654435761) % 1000003) / 7.0 for i in range(n)]
     (tmp_path / 'in.bin').write_bytes(struct.pack(f'<{n}f', *values))
-    run = subprocess.run([str(exe), str(tmp_path / 'in.bin'),
-                          str(tmp_path / 'out.bin')], capture_output=True,
-                         text=True, timeout=600)
+    run = gpu.run(exe, tmp_path / 'in.bin', tmp_path / 'out.bin')
     assert run.returncode == 0, run.stderr[-2000:]
     got = struct.unpack(f'<{n}f', (tmp_path / 'out.bin').read_bytes())
     inputs = list(struct.unpack(f'<{n}f', struct.pack(f'<{n}f', *values)))

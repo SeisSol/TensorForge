@@ -276,6 +276,7 @@ def _tickets(monkeypatch):
 BLOCKS = {4: 2, 6: 5}
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('order,chunks', [(4, None), (4, 16), (6, None),
                                           (6, 16)])
 def test_the_pool_on_the_oracle(order, chunks, monkeypatch):
@@ -342,6 +343,7 @@ def _drawing_loops(sass):
                        for a, b, _ in loops)]
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('chunks', [32, 'whole'])
 def test_the_pool_builds(chunks, tmp_path):
     """o8 built for sm_100a with the pool, I in chunks as the options leave

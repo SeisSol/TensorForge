@@ -14,20 +14,15 @@ the tiles of the cases with several sections (`barrier_two_gemms`,
 the kernel into the IR has a number to bring down.
 
     python3 tools/buffer_spans.py
+    python3 tools/buffer_spans.py --every 10    # one case in ten
 """
-import contextlib
-import importlib.util
-import io
 import re
-import sys
 from collections import Counter, defaultdict
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-
-from tensorforge.common.context import Context
-from tensorforge.generators.generator import Generator
+import census
 from tensorforge.backend.pir import build as pirbuild
+
+TARGETS = ['hip/gfx90a', 'cuda/sm_86']
 
 # names the macro layer owns: register tiles r0.., shared tiles s0.., the
 # arena, and the rolling/peeled pointers
@@ -50,50 +45,20 @@ def emit(self, stmt):
 pirbuild.IRBuilder.emit = emit
 
 
-def run_case(path):
-    global per_body
-    spec = importlib.util.spec_from_file_location('bs_' + path.stem, path)
-    mod = importlib.util.module_from_spec(spec)
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            spec.loader.exec_module(mod)
-    except Exception:
-        return None
-    if not hasattr(mod, 'NAME') or not hasattr(mod, 'descr_list'):
-        return None
-    out = {}
-    for arch, backend in (('gfx90a', 'hip'), ('sm_86', 'cuda')):
-        per_body = defaultdict(set)
-        try:
-            ctx = Context(arch=arch, backend=backend,
-                          fp_type=getattr(mod, 'DTYPE', None))
-            with contextlib.redirect_stdout(io.StringIO()):
-                Generator(mod.descr_list(), ctx).generate()
-        except Exception:
-            continue
-        bodies = defaultdict(int)
-        for names in per_body.values():
-            for n in names:
-                bodies[n] += 1
-        out[backend] = dict(bodies)
-    return out
-
-
 spread = Counter()
 total_names = 0
 worst = []
-for path in sorted(Path('tests/cases').rglob('*.py')):
-    if path.name.startswith('_'):
+for case, target, gen in census.builds(
+        census.arguments(__doc__, TARGETS).parse_args()):
+    bodies = Counter(name for names in per_body.values() for name in names)
+    per_body.clear()
+    if gen is None:
         continue
-    res = run_case(path)
-    if not res:
-        continue
-    for backend, bodies in res.items():
-        for name, count in bodies.items():
-            total_names += 1
-            spread[min(count, 5)] += 1
-            if count > 1:
-                worst.append((count, path.stem, backend, name))
+    for name, count in bodies.items():
+        total_names += 1
+        spread[min(count, 5)] += 1
+        if count > 1:
+            worst.append((count, case.NAME, target, name))
 
 print(f'{total_names} buffer occurrences over the corpus\n')
 print('bodies that mention the same buffer:')

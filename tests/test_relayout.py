@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import dataclasses
 import re
-import shutil
 import struct
 import subprocess
 from pathlib import Path
@@ -29,6 +28,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from harness import machine
 from tensorforge import toolchain
 from tensorforge.backend.instructions.compute.primitives import nvidia
 from tensorforge.backend.instructions.compute.primitives.amd import relayout as amd
@@ -431,31 +431,12 @@ int main(int argc, char **argv) {{
 '''
 
 
-def _gpu():
-    tool = shutil.which('nvidia-smi')
-    if tool is None:
-        return None
-    try:
-        run = subprocess.run([tool, '--query-gpu=compute_cap',
-                              '--format=csv,noheader'], capture_output=True,
-                             text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    first = run.stdout.strip().splitlines()[:1]
-    if run.returncode or not first:
-        return None
-    return 'sm_' + first[0].strip().replace('.', '')
-
-
 def _build(lines, tmp_path, arch):
-    found = toolchain.COMPILERS['cuda'].find()
-    if not found or not shutil.which(found):
-        pytest.skip('nvcc not found')
     src = tmp_path / 'k.cu'
     src.write_text(_cuda_source(lines))
     nvcc = toolchain.COMPILERS['cuda']
     exe = tmp_path / 'k'
-    run = subprocess.run([found, *nvcc.language_flags(),
+    run = subprocess.run([machine.nvcc(arch), *nvcc.language_flags(),
                           *nvcc.target_flags(arch), '-I', str(INCLUDE),
                           '-o', str(exe), str(src)],
                          capture_output=True, text=True, timeout=600)
@@ -463,19 +444,16 @@ def _build(lines, tmp_path, arch):
     return exe
 
 
+@pytest.mark.gpu
 def test_gpu_multiplies_through_the_relabel(tmp_path):
     """The chain on the local GPU (sm_80 or newer), integer operands, to the
     bit: D1 handed on as A by a renaming of registers alone."""
-    arch = _gpu()
-    if arch is None or int(arch[3:]) < 80:
-        pytest.skip('no GPU of sm_80 or newer')
-    ctx, body = _chain_body(arch)
-    exe = _build(_emit(body, ctx), tmp_path, arch)
+    gpu = machine.nvidia(80)
+    ctx, body = _chain_body(gpu.arch)
+    exe = _build(_emit(body, ctx), tmp_path, gpu.arch)
     values = [float((i * 7 + 3) % 11 - 5) for i in range(128)]
     (tmp_path / 'in.bin').write_bytes(struct.pack('<128d', *values))
-    run = subprocess.run([str(exe), str(tmp_path / 'in.bin'),
-                          str(tmp_path / 'out.bin')], capture_output=True,
-                         text=True, timeout=600)
+    run = gpu.run(exe, tmp_path / 'in.bin', tmp_path / 'out.bin')
     assert run.returncode == 0, run.stderr[-2000:]
     got = np.array(struct.unpack('<64d', (tmp_path / 'out.bin')
                                  .read_bytes())).reshape(8, 8)

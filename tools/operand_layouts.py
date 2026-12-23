@@ -6,19 +6,19 @@
 If it does, that is an invariant the layouts can *check* -- the first thing
 they would do beyond describing. If it does not always, the exceptions are
 the interesting part.
+
+    python3 tools/operand_layouts.py              # all cases, half an hour
+    python3 tools/operand_layouts.py --every 10 --target hip/gfx90a
 """
-import importlib.util
-import sys
+import re
 from collections import Counter
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-
-from tensorforge.common.context import Context
-from tensorforge.generators.generator import Generator
+import census
 from tensorforge.backend.pir import build as pirbuild
 from tensorforge.backend.pir.core import LaneAxis, RegisterLayout, Value
-import re
+
+TARGETS = ['hip/gfx900', 'hip/gfx906', 'hip/gfx908', 'hip/gfx90a',
+           'hip/gfx942', 'hip/gfx1010', 'hip/gfx1100', 'hip/gfx1251']
 
 stats = Counter()
 orig = pirbuild.IRBuilder.call_stmt
@@ -51,16 +51,7 @@ def matrix_mac(self, engine, shape, types, a, b, c, **kw):
     return origm(self, engine, shape, types, a, b, c, **kw)
 pirbuild.IRBuilder.matrix_mac = matrix_mac
 
-for p in sorted(Path('tests/cases').rglob('*.py')):
-    spec = importlib.util.spec_from_file_location(p.stem, p)
-    m = importlib.util.module_from_spec(spec)
-    try: spec.loader.exec_module(m)
-    except Exception: continue
-    if not hasattr(m, 'descr_list'): continue
-    for arch in ['gfx900','gfx906','gfx908','gfx90a','gfx942','gfx1010','gfx1100','gfx1251']:
-        try:
-            Generator(m.descr_list(), Context(arch=arch, backend='hip',
-                      fp_type=getattr(m,'DTYPE',None))).generate()
-        except Exception: pass
+for _ in census.builds(census.arguments(__doc__, TARGETS).parse_args()):
+    pass
 for k, v in stats.most_common():
     print(f'{v:8d}  {k}')

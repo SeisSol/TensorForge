@@ -29,6 +29,7 @@ import pytest
 import test_hiorder_tile as hot
 import test_multi_element as me
 import test_multi_element_async as tma
+from harness import machine
 
 #: The asynchronous engines, B prepared (`test_folded_star.AUTO`).
 AUTO = {'matrix_engine': 'auto', 'matrix_ring': 'prepared'}
@@ -82,6 +83,7 @@ def test_wgmma_s_folded_star_names_its_sums_either_way():
     assert len(NAMED.findall(texts[0])) == 132
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 @pytest.mark.parametrize('groups', ['loop', 'unrolled'])
 def test_named_sums_on_the_oracle(arch, groups):
@@ -95,6 +97,7 @@ def test_named_sums_on_the_oracle(arch, groups):
     assert (named == inline).all()
 
 
+@pytest.mark.oracle
 def test_tcgen05_s_folded_star_named_on_the_oracle():
     """tcgen05's folded star outside the tile, o6 on the host oracle:
     NumPy's numbers, every output bit for bit what the sums inline give."""
@@ -123,6 +126,7 @@ def _star_loop(sass: str) -> list:
     raise AssertionError('no backward branch behind the stores')
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('options', [{'matrix_issue': 'thread',
                                       'tile_tables': 'device'},
                                      {'matrix_issue': 'elect',
@@ -162,7 +166,7 @@ def test_named_sums_on_the_gpu(order, groups, target, cache_root,
     from harness import driver_emit
     from harness.runner import execute
     special = dataclasses.replace(target, arch=target.arch + 'a')
-    tma._nvcc_builds(special.arch)
+    machine.nvcc(special.arch)
     builds = [me._generate(me._descrs('volume', order, 's'), me._context(
         special.arch, 's', multi_element='force', **hot.HIGH,
         matrix_groups=groups, matrix_star_sums=sums))

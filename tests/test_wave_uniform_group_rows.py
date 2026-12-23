@@ -23,13 +23,13 @@ from __future__ import annotations
 import contextlib
 import io
 import re
-import shutil
 import subprocess
 import warnings
 from pathlib import Path
 
 import pytest
 
+from harness import machine, syntax
 from tensorforge.backend.instructions.compute.primitives import amd
 from tensorforge.backend.instructions.compute.strategy import Strategy
 from tensorforge.common.basic_types import Addressing, Datatype
@@ -237,16 +237,8 @@ int main() {
 '''
 
 
-def _host_compiler():
-    for name in ('c++', 'g++', 'clang++'):
-        path = shutil.which(name)
-        if path is not None:
-            return path
-    return None
-
-
 def _host_run(source, tmp_path):
-    compiler = _host_compiler()
+    compiler = syntax.compiler()
     if compiler is None:
         pytest.skip('no host C++ compiler')
     path = tmp_path / 'pick.cpp'
@@ -277,21 +269,6 @@ def test_one_value_per_multiplication(tmp_path):
 
 # -- what the compile makes of it -------------------------------------------- #
 
-def _amdgpu_clang():
-    """A clang that compiles HIP device code for AMDGPU, or None."""
-    for name in ('clang++', 'clang'):
-        path = shutil.which(name)
-        if path is None:
-            continue
-        probe = subprocess.run(
-            [path, '-x', 'hip', '--offload-arch=gfx942',
-             '--offload-device-only', '-nogpulib', '-nogpuinc', '-S', '-o',
-             '-', '-'], input='', capture_output=True, text=True, timeout=60)
-        if probe.returncode == 0:
-            return path
-    return None
-
-
 #: The form the generator gives two multiplications of a wave of 64, with
 #: the execution-space keywords the HIP runtime would supply.
 KERNEL = '''
@@ -319,13 +296,12 @@ extern "C" __global__ void rows(const float *const *__restrict__ table,
 '''
 
 
+@pytest.mark.toolchain
 def test_the_pointers_and_flags_are_scalar_loads(tmp_path):
     """From the group's first element as the wave's, each multiplication's
     pointer and flag word is loaded through the scalar cache, and a lane
     picks its own with a select."""
-    clang = _amdgpu_clang()
-    if clang is None:
-        pytest.skip('no clang that compiles HIP device code for AMDGPU')
+    clang = machine.amd_clang()
     source = tmp_path / 'rows.hip'
     source.write_text(KERNEL)
     built = subprocess.run(

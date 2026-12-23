@@ -20,12 +20,11 @@ and it restores a spilled one for the running lanes alone.
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
 
-from harness import syntax
+from harness import machine
 from tensorforge import toolchain
 
 SNIPPET = r'''
@@ -63,40 +62,25 @@ EXCHANGE = re.compile(
     r'readlane))')
 
 
-def _instructions(source, arch, tmp_path):
-    """The instructions hipcc makes of a kernel for `arch`."""
-    hipcc = syntax.device_compiler('hip')
-    if hipcc is None:
-        pytest.skip('hipcc not found')
-    src = tmp_path / 'masks.hip'
-    src.write_text(source)
-    run = subprocess.run([hipcc, '-O3', '-std=c++17', f'--offload-arch={arch}',
-                          '-I', toolchain.include_dir(), '--cuda-device-only',
-                          '-S', '-o', '-', str(src)],
-                         capture_output=True, text=True, timeout=600)
-    if run.returncode and 'offload-arch' in run.stderr:
-        pytest.skip(f'hipcc does not know {arch}')
-    assert run.returncode == 0, run.stderr[-2000:]
-    return [line.strip() for line in run.stdout.splitlines()
-            if line.startswith('\t') and not line.strip().startswith(';')]
-
-
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx90a', 'gfx942', 'gfx1150', 'gfx1201',
                                   'gfx1250'])
 def test_a_fixed_lane_pattern_reads_no_lane_id(arch, tmp_path):
-    body = _instructions(SNIPPET, arch, tmp_path)
+    body = machine.instructions(
+        machine.amd_assembly(SNIPPET, arch, tmp_path))
     assert not any(ins.startswith('v_mbcnt') for ins in body)
     assert not any(ins.startswith('v_cmp') for ins in body)
     # gfx1250 pairs two selects into one `v_dual_cndmask ... :: v_dual_cndmask`.
     assert sum(ins.count('cndmask') for ins in body) >= 9
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx1100', 'gfx1150', 'gfx1201', 'gfx1250'])
 def test_a_row_of_sixteen_moves_in_every_lane(arch, tmp_path):
     """One move for each 32 bits of a value, which the broadcasts of its two
     rows share, and none under a mask of its own: nothing here writes
     `exec`."""
-    body = _instructions(ROWS, arch, tmp_path)
+    body = machine.instructions(machine.amd_assembly(ROWS, arch, tmp_path))
     assert sum(ins.startswith('v_permlanex16_b32') for ins in body) == 3
     assert not [ins for ins in body if 'exec' in ins]
 

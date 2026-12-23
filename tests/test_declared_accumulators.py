@@ -339,6 +339,7 @@ def test_the_two_operations_on_the_oracle(name, arch):
     _right(name, arch)
 
 
+@pytest.mark.oracle
 @needs_dpp
 @pytest.mark.parametrize('arch', ['gfx1100', 'gfx1250'])
 def test_the_corrector_written_out_on_the_oracle(arch):

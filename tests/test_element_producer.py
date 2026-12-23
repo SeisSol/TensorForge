@@ -372,6 +372,7 @@ def _two_trips(shape, arch, monkeypatch, count=7, poison=False, order=4,
         assert error <= 1e-6, (e, error)
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch,options', [
     ('sm_90', {}), ('sm_90a', {}), ('sm_100a', {}),
     ('sm_90', {'tensor_cores': False}),
@@ -411,6 +412,7 @@ def test_a_slots_padding_is_zero_on_the_oracle(monkeypatch):
     _two_trips('chain', 'sm_90a', monkeypatch, poison=True)
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch,engine', [('sm_90a', 'HGMMA'),
                                          ('sm_100a', 'UTCHMMA')])
 def test_compiled_the_producer_copies_a_sparse_stars_cells(arch, engine,

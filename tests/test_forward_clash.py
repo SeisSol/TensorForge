@@ -321,6 +321,7 @@ def _predictor(order):
     return desc, gen
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('order', [3, pytest.param(6, marks=pytest.mark.slow)])
 def test_the_space_time_predictor_is_what_its_description_says(order):
     """The predictor on the oracle, every input preset -- a constant in the

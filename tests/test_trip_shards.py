@@ -117,6 +117,7 @@ def test_with_two_stages_a_trip_waits_for_its_own_shard_alone():
     assert '__pipeline_wait_prior(0);' not in loop
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('name', ['addressing_none', 'local_flux'])
 @pytest.mark.parametrize('extra', [{}, {'enable_multibuffer': True}],
                          ids=['one-stage', 'two-stages'])
@@ -136,6 +137,7 @@ def test_it_computes_what_the_operator_read_in_place_computes(name, extra):
         assert max(abs(staged[k] - plain[k]) for k in plain) < 1e-5
 
 
+@pytest.mark.oracle
 def test_a_multiplication_wider_than_a_warp_meets_on_its_named_barrier():
     """At 64 lanes the multiplication's barrier is a named one, and the
     shard is copied by both of its warps."""

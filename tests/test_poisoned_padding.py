@@ -51,6 +51,7 @@ def _run(kernel, order, precision, form, padding):
             me._padding_cells(gen))
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('kernel,order,precision,form', CASES,
                          ids=[f'{k}-o{o}{p}-{f}' for k, o, p, f in CASES])
 def test_no_padding_cell_reaches_a_logical_one(kernel, order, precision,
@@ -70,6 +71,7 @@ def test_no_padding_cell_reaches_a_logical_one(kernel, order, precision,
             assert np.abs(mine - theirs).max() / scale <= tolerance, (alias, e)
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('kernel,order,precision',
                          [c[:3] for c in CASES if c[3] == 'slots'])
 def test_the_slot_form_leaves_its_outputs_padding_as_found(kernel, order,

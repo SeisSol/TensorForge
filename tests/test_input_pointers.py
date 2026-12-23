@@ -31,6 +31,7 @@ import pytest
 import test_hiorder_tile as hot
 import test_multi_element as me
 import test_multi_element_async as tma
+from harness import machine
 from tensorforge.generators import element_group as eg
 
 #: The elected lane's copies of I in chunks on wgmma, where auto takes each
@@ -112,6 +113,7 @@ def test_each_pointer_derived_once_a_trip(arch, options):
             'round reads') in src
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 @pytest.mark.parametrize('groups', ['loop', 'unrolled'])
 def test_the_table_on_the_oracle(arch, groups):
@@ -128,6 +130,7 @@ def test_the_table_on_the_oracle(arch, groups):
     assert (got == plain).all()
 
 
+@pytest.mark.toolchain
 def test_the_table_builds(tmp_path):
     """o8 built for sm_100a with `elect` and the tables in constant memory:
     the elements' pointers -- the kernel's 64-bit global loads -- once a
@@ -159,7 +162,7 @@ def test_the_table_on_the_gpu(order, target, cache_root,
     from harness import driver_emit
     from harness.runner import execute
     special = dataclasses.replace(target, arch=target.arch + 'a')
-    tma._nvcc_builds(special.arch)
+    machine.nvcc(special.arch)
     options = WGMMA if special.arch == 'sm_90a' else TCGEN05
     builds = [me._generate(me._descrs('volume', order, 's'), me._context(
         special.arch, 's', multi_element='force', **hot.HIGH, **options,

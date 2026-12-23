@@ -38,23 +38,20 @@ subsets do not share a denominator.
     python3 tools/ir_opacity.py            # per-case table, then the sites
     python3 tools/ir_opacity.py --sites    # sites only
     python3 tools/ir_opacity.py --cases    # per-case only
+    python3 tools/ir_opacity.py --every 10 # one case in ten
 """
-import importlib.util
 import sys
 from collections import Counter
 from pathlib import Path
 from typing import Dict
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-
-from tensorforge.common.context import Context
-from tensorforge.generators.generator import Generator
+import census
 from tensorforge.backend import pir
 from tensorforge.backend.pir import build as pirbuild
 from tensorforge.backend.pir.core import Effect, walk
 from tensorforge.backend.instructions import abstract_instruction as absinstr
 
-TARGETS = [('gfx90a', 'hip'), ('sm_86', 'cuda')]
+TARGETS = ['hip/gfx90a', 'cuda/sm_86']
 
 per_case = Counter()
 by_site = Counter()
@@ -168,63 +165,36 @@ def emit(self, stmt):
 pirbuild.IRBuilder.emit = emit
 
 
-def _cases():
-    """Every case the snapshot harness sees, which is not every case in the
-    top level of `tests/cases`.
+def main():
+    parser = census.arguments(__doc__, TARGETS)
+    parser.add_argument('--sites', action='store_true', help='sites only')
+    parser.add_argument('--cases', action='store_true', help='per-case only')
+    args = parser.parse_args()
+    want_cases = not args.sites
+    want_sites = not args.cases
 
-    `conftest.py` walks recursively; `barrier/`, `elementwise/`, `reduction/`
-    and `slicing/` hold 23 further cases between them.  Reporting a corpus
-    number off a top-level glob understates it by almost half, and this number
-    is meant to be the one two contexts quote at each other.
-    """
-    root = Path('tests/cases')
-    return [p for p in sorted(root.rglob('*.py'))
-            if '__pycache__' not in p.parts]
-
-
-def _load(path):
-    spec = importlib.util.spec_from_file_location('case', path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def main(argv):
-    want_cases = '--sites' not in argv
-    want_sites = '--cases' not in argv
-
-    cases = _cases()
     total = Counter()
     rows = []
-    failed = []
 
-    for path in cases:
-        for arch, backend in TARGETS:
-            per_case.clear()
-            try:
-                mod = _load(path)
-                ctx = Context(arch=arch, backend=backend,
-                              fp_type=getattr(mod, 'DTYPE', None))
-                Generator(mod.descr_list(), ctx).generate()
-            except Exception as exc:
-                # A case that does not generate still contributes whatever it
-                # emitted before it stopped.  Dropping it would move the total
-                # every time an unrelated defect is fixed or introduced.
-                failed.append((path.stem, backend, type(exc).__name__))
-            total.update(per_case)
-            rows.append((path.stem, arch, Counter(per_case)))
+    # A case that does not generate still contributes whatever it emitted
+    # before it stopped.  Dropping it would move the total every time an
+    # unrelated defect is fixed or introduced.
+    for case, target, _ in census.builds(args):
+        total.update(per_case)
+        rows.append((case.NAME, target, Counter(per_case)))
+        per_case.clear()
 
     if want_cases:
-        print(f'{"case":34s} {"arch":8s} {"total":>7s} '
+        print(f'{"case":34s} {"target":10s} {"total":>7s} '
               f'{"blocking":>14s} {"declared":>14s} {"inert":>14s} '
               f'{"structured":>14s}')
-        for name, arch, c in rows:
+        for name, target, c in rows:
             t = sum(c.values())
             if t == 0:
                 continue
             cells = [f'{c[k]:6d} ({100 * c[k] / t:4.1f}%)'
                      for k in ('blocking', 'declared', 'inert', 'structured')]
-            print(f'{name:34s} {arch:8s} {t:7d} '
+            print(f'{name:34s} {target:10s} {t:7d} '
                   f'{cells[0]:>14s} {cells[1]:>14s} {cells[2]:>14s} '
                   f'{cells[3]:>14s}')
         print()
@@ -232,18 +202,12 @@ def main(argv):
     t = sum(total.values())
     raw = total['blocking'] + total['declared'] + total['inert']
     lt = sum(lowered.values()) or 1
-    print(f'corpus: {len(cases)} cases x {len(TARGETS)} targets, '
-          f'{len(cases) * len(TARGETS) - len(failed)} generated, '
-          f'{len(failed)} failed')
     print(f'{"":14s}{"constructed":>22s}{"lowered":>22s}')
     print(f'  {"nodes":11s} {t:9d}{"":12s} {lt:9d}')
     for k in ('structured', 'declared', 'inert', 'blocking'):
         print(f'  {k:11s} {total[k]:9d} ({100 * total[k] / t:5.1f}%) '
               f'{lowered[k]:9d} ({100 * lowered[k] / lt:5.1f}%)')
     print(f'  raw by op (constructed)  {dict(by_op)}')
-    if failed:
-        print('  did not generate: '
-              + ', '.join(f'{n}/{b} ({e})' for n, b, e in failed))
 
     if want_sites:
         lraw = lowered['blocking'] + lowered['declared'] + lowered['inert']
@@ -266,4 +230,4 @@ def main(argv):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1:])
+    main()

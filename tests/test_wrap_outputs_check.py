@@ -35,6 +35,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from harness import machine
 from tensorforge.backend.instructions import abstract_instruction as ai
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
@@ -294,12 +295,7 @@ def test_a_name_the_caller_gave_survives_the_refusal(monkeypatch, path):
     assert not _ahead(gen)
 
 
-def _nvcc() -> bool:
-    ctx = Context(arch='sm_90a', backend='cuda', fp_type=Datatype.F32)
-    return tuning.CompiledScore().available(ctx)
-
-
-@pytest.mark.skipif(not _nvcc(), reason='no nvcc for the compiler check')
+@pytest.mark.toolchain
 @pytest.mark.parametrize('config,kernel', [
     ('o8-s', FLUX), ('o5-d', 'gpu_neighboringFlux[3]'),
     ('o6-d', 'gpu_neighboringFlux[2]')])
@@ -307,6 +303,7 @@ def test_the_host_compiler_decides_by_its_figures(config, kernel):
     """With the host's nvcc, on SeisSol neighbor fluxes the static price
     takes on sm_90a: the verdict follows ptxas's figures, and a kernel
     refused is the build without the option."""
+    machine.nvcc('sm_90a')
     gen = _seissol(config, kernel, arch='sm_90a', wrap_outputs='auto')
     said = _checked(gen)
     if not said:

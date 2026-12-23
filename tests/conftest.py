@@ -33,7 +33,7 @@ from typing import List
 
 import pytest
 
-from harness import known_failures
+from harness import known_failures, machine
 from harness.gpu_detect import detect_all
 from harness.toolchain import Target, discover_targets
 
@@ -215,6 +215,9 @@ def pytest_collection_modifyitems(config, items):
     runs and does not fail the run.  Not strict, as a listed test may pass on
     a machine that lacks what it fails with elsewhere; what passes is named at
     the end instead.  Under xdist every worker marks what it collected."""
+    for item in items:
+        if "target" in getattr(item, "fixturenames", ()):
+            item.add_marker(pytest.mark.gpu)
     known = known_failures.read()
     ids = [known_failures.listed_id(item.nodeid, config.rootpath)
            for item in items]
@@ -226,6 +229,13 @@ def pytest_collection_modifyitems(config, items):
         if name in known:
             item.add_marker(pytest.mark.xfail(reason=known[name],
                                               strict=False))
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """Say whose markers `harness.machine` looks at, ahead of the fixtures,
+    which may ask it as well."""
+    machine.asking = item
 
 
 def pytest_terminal_summary(terminalreporter, config):

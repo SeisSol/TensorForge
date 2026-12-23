@@ -25,6 +25,7 @@ import types
 import pytest
 
 import test_multi_element as me
+from harness import machine
 from tensorforge.common.basic_types import Addressing
 from tensorforge.common.exceptions import InternalError
 from tensorforge.generators import element_group as eg
@@ -743,6 +744,7 @@ def test_every_fma_is_a_statement_where_it_is_computed():
 
 # -- built and run ----------------------------------------------------------- #
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('read', ['ahead', 'masked'])
 def test_compiled_for_sm90a_a_row_is_nine_broadcasts(tmp_path, read):
     """ptxas keeps the plan: 90 SHFL.IDX at o4, a lane's own loads, no
@@ -753,11 +755,10 @@ def test_compiled_for_sm90a_a_row_is_nine_broadcasts(tmp_path, read):
     walk or in their masked block: read behind it with nothing around them
     (l9c), ptxas read the first ahead of the lane's branch and the other
     four behind it."""
-    import shutil
     import subprocess
     import test_multi_element_async as tma
     from tensorforge import toolchain
-    nvcc = tma._nvcc_builds('sm_90a')
+    nvcc = machine.nvcc('sm_90a')
     context = me._context('sm_90a', 's', **SLOTS, slot_output_read=read)
     gen = me._generate(me._descrs('volume', 4, 's'), context)
     headers = list(context.target.headers()) + list(gen.get_helper_headers())
@@ -772,11 +773,7 @@ def test_compiled_for_sm90a_a_row_is_nine_broadcasts(tmp_path, read):
                           str(tma.INCLUDE), '-c', str(src), '-o', str(obj)],
                          capture_output=True, text=True, timeout=1200)
     assert run.returncode == 0, run.stderr[-4000:]
-    tool = shutil.which('cuobjdump')
-    if tool is None:
-        pytest.skip('cuobjdump not found')
-    sass = subprocess.run([tool, '-sass', str(obj)], capture_output=True,
-                          text=True, timeout=600).stdout
+    sass = machine.cuobjdump(obj)
     assert len(re.findall(r'\bSHFL\.IDX\b', sass)) == 90
     assert not re.search(r'\b(LDS|STS)\b', sass)
     ops = re.findall(r'/\*[0-9a-f]{4,}\*/\s+(?:@!?U?P[0-9T] )?([A-Z0-9_]+)',
@@ -810,6 +807,7 @@ TRIPS = ([(s, o, p, 'ahead') for s, o, p in ORACLE]
          + [(s, o, p, 'masked') for s, o, p in MASKED])
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('shape,order,precision,read', TRIPS,
                          ids=[f'{s}-o{o}{p}' + ('-masked' if r == 'masked'
                                                 else '')
@@ -868,6 +866,7 @@ HIP_ORACLE = [('volume', 4, 's', 'gfx942', 'auto'),
               ('sparse-star', 4, 'd', 'gfx1250', 'masked')]
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('shape,order,precision,arch,read', HIP_ORACLE,
                          ids=[f'{s}-o{o}{p}-{a}-{r}'
                               for s, o, p, a, r in HIP_ORACLE])
@@ -887,6 +886,7 @@ CHAINED = [('derivative', 4, 's'), ('derivative', 4, 'd'),
            ('copied', 4, 's'), ('copied', 4, 'd')]
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('shape,order,precision', CHAINED,
                          ids=[f'{s}-o{o}{p}' for s, o, p in CHAINED])
 def test_a_chained_section_on_the_oracle(shape, order, precision):

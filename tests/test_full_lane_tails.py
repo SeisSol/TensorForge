@@ -312,6 +312,7 @@ BUILDS = {'written out': dict(merge_variants=False),
           'merged': dict(merge_variants=True)}
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('build', list(BUILDS))
 @pytest.mark.parametrize('shape', ['past', 'before', 'operator',
                                    'interleaved'])

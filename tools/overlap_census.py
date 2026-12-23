@@ -31,28 +31,19 @@ pair apart would add to the arena, against what the kernel uses today.
 
     python3 tools/overlap_census.py             # per-case table and summary
     python3 tools/overlap_census.py --summary
+    python3 tools/overlap_census.py --every 10  # one case in ten
 """
 from __future__ import annotations
 
-import argparse
-import contextlib
-import importlib.util
-import io
 import sys
 from collections import Counter
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-
+import census
 from tensorforge.backend import pir
 from tensorforge.backend.pir.core import BufferType, Effect, MemSpace, Op
 from tensorforge.backend.pir.schedule import may_cross, touches
-from tensorforge.common.context import Context
-from tensorforge.generators.generator import Generator
 
-ROOT = Path(__file__).resolve().parent.parent
-CASES = ROOT / 'tests' / 'cases'
-TARGETS = [('sm_86', 'cuda')]
+TARGETS = ['cuda/sm_86']
 
 
 def _capture():
@@ -60,20 +51,12 @@ def _capture():
     bodies = []
     original = pir.emit
 
-    def hooked(body, writer, context=None, metrics=None):
+    def hooked(body, *args, **kw):
         bodies.append(body)
-        return original(body, writer, context, metrics)
+        return original(body, *args, **kw)
 
     pir.emit = hooked
-    return bodies, (lambda: setattr(pir, 'emit', original))
-
-
-def _load(path):
-    spec = importlib.util.spec_from_file_location('tf_ov__' + path.stem, path)
-    mod = importlib.util.module_from_spec(spec)
-    with contextlib.redirect_stdout(io.StringIO()):
-        spec.loader.exec_module(mod)
-    return mod
+    return bodies
 
 
 def _arena(body):
@@ -188,57 +171,40 @@ def _arena_bytes(body):
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser()
+    ap = census.arguments(__doc__, TARGETS)
     ap.add_argument('--summary', action='store_true')
     args = ap.parse_args()
 
+    bodies = _capture()
     tally = Counter()
     print(f'{"case":34s} {"grp":>3s} {"cover":>7s} {"blocker":>8s} '
           f'{"space":>6s} {"+B":>7s} {"arena":>7s}')
-    for path in sorted(CASES.rglob('*.py')):
-        if path.name.startswith('_'):
-            continue
-        try:
-            mod = _load(path)
-        except Exception:
-            continue
-        if not hasattr(mod, 'NAME') or not hasattr(mod, 'descr_list'):
-            continue
-        for arch, backend in TARGETS:
-            bodies, restore = _capture()
-            try:
-                ctx = Context(arch=arch, backend=backend,
-                              fp_type=getattr(mod, 'DTYPE', None))
-                with contextlib.redirect_stdout(io.StringIO()):
-                    Generator(mod.descr_list(), ctx).generate()
-            except Exception:
+    for case, _, gen in census.builds(args):
+        for body in bodies if gen is not None else ():
+            arena = _arena(body)
+            rows = [r for scope in _scopes(body) for r in _pairs(scope, arena)]
+            if not rows:
                 continue
-            finally:
-                restore()
-            for body in bodies:
-                arena = _arena(body)
-                rows = [r for scope in _scopes(body) for r in _pairs(scope, arena)]
-                if not rows:
-                    continue
-                have = _arena_bytes(body)
-                # One alternate region, not one per buffer: a transfer has to
-                # miss the buffer the *previous* one is being read from, and
-                # ping-ponging between two regions does that for a chain of
-                # any length.  Summing every participant would price a copy
-                # per transfer, which is not what overlap needs.
-                extra = max((c for _, _, s, c in rows if s), default=0)
-                tally['pairs'] += len(rows)
-                tally['blocked by a barrier'] += sum(
-                    1 for _, w, _, _ in rows if w == 'barrier')
-                tally['space shared'] += sum(1 for _, _, s, _ in rows if s)
-                tally['extra bytes'] += extra
-                tally['arena bytes'] += have
-                if not args.summary:
-                    for cover, w, shared, cost in rows:
-                        print(f'{mod.NAME[:34]:34s} {len(rows) + 1:3d} '
-                              f'{cover:7d} {w:>8s} '
-                              f'{"same" if shared else "apart":>6s} '
-                              f'{cost:7d} {have:7d}')
+            have = _arena_bytes(body)
+            # One alternate region, not one per buffer: a transfer has to
+            # miss the buffer the *previous* one is being read from, and
+            # ping-ponging between two regions does that for a chain of
+            # any length.  Summing every participant would price a copy
+            # per transfer, which is not what overlap needs.
+            extra = max((c for _, _, s, c in rows if s), default=0)
+            tally['pairs'] += len(rows)
+            tally['blocked by a barrier'] += sum(
+                1 for _, w, _, _ in rows if w == 'barrier')
+            tally['space shared'] += sum(1 for _, _, s, _ in rows if s)
+            tally['extra bytes'] += extra
+            tally['arena bytes'] += have
+            if not args.summary:
+                for cover, w, shared, cost in rows:
+                    print(f'{case.NAME[:34]:34s} {len(rows) + 1:3d} '
+                          f'{cover:7d} {w:>8s} '
+                          f'{"same" if shared else "apart":>6s} '
+                          f'{cost:7d} {have:7d}')
+        bodies.clear()
 
     print()
     print(f'{tally["pairs"]} consecutive group pairs')

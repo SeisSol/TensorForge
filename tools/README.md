@@ -111,9 +111,16 @@ removes every scope that declares nothing. Both are attributed to the
 function that emitted them, lowered nodes by their text, since the passes
 rebuild statements and the emitting frame is gone by then.
 
-It runs the whole corpus, recursively, as `conftest.py` discovers it. A case
-that stops generating still counts what it emitted before stopping, so the
-total does not move whenever an unrelated defect is fixed.
+A case that stops generating still counts what it emitted before stopping, so
+the total does not move whenever an unrelated defect is fixed.
+
+`ir_opacity.py`, `buffer_spans.py`, `layout_census.py`, `wrap_census.py`,
+`overlap_census.py` and `operand_layouts.py` go over the cases through
+`census.py`: all of them, each with the options it brings, on the targets the
+tool is about. That takes some of them half an hour; `--every 10` looks at one
+case in ten and `--target BACKEND/ARCH` at other targets. Each says how many
+kernels it had and names those that did not generate: a count over the rest is
+not a count of the corpus.
 
 ## Cost models
 

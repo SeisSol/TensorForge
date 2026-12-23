@@ -26,12 +26,12 @@ from __future__ import annotations
 
 import contextlib
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from harness import machine
 from tensorforge import toolchain
 from tensorforge.backend.pir import engines
 from tensorforge.backend.pir.allocate import MULT, allocate
@@ -436,25 +436,6 @@ def test_a_wait_ahead_of_the_setup_is_a_race():
 
 # -- the build and the hardware ---------------------------------------------- #
 
-def _nvcc():
-    found = toolchain.COMPILERS['cuda'].find()
-    if not found or not shutil.which(found):
-        pytest.skip('nvcc not found')
-    return found
-
-
-def _nvcc_builds(arch):
-    """The toolkit's nvcc, or a skip where it builds no `arch`: the base
-    target missing from `nvcc --list-gpu-code`, as CUDA 12.4 has no sm_120
-    ("Value 'sm_120' is not defined for option 'gpu-architecture'")."""
-    nvcc = _nvcc()
-    listed = subprocess.run([nvcc, '--list-gpu-code'], capture_output=True,
-                            text=True, timeout=60).stdout.split()
-    if arch.rstrip('af') not in listed:
-        pytest.skip(f'{nvcc} builds no {arch}')
-    return nvcc
-
-
 def _cuda_source(lines, layout, trips=5):
     keep = [line for line in lines if not re.match(r'^float m\d+\[', line)]
     body = ''.join(f'  {line}\n' for line in keep)
@@ -498,7 +479,7 @@ def _build(tmp_path, arch, product, trips=5):
     src.write_text(_cuda_source(_emit(placed, arch), layout, trips))
     entry = toolchain.COMPILERS['cuda']
     out = tmp_path / ('ring.cubin' if product == 'cubin' else 'ring')
-    cmd = [_nvcc_builds(arch), *entry.language_flags(),
+    cmd = [machine.nvcc(arch), *entry.language_flags(),
            *entry.target_flags(arch), '-I', str(INCLUDE), '-o', str(out),
            str(src)]
     if product == 'cubin':
@@ -508,46 +489,25 @@ def _build(tmp_path, arch, product, trips=5):
     return out
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_120'])
 def test_compiled_the_ring_is_the_hardwares_barriers(arch, tmp_path):
     """The waits spin on `try_wait.parity`, the copy is one bulk copy
     completing on the barrier, the arrivals the barrier's."""
     cubin = _build(tmp_path, arch, 'cubin')
-    tool = shutil.which('cuobjdump')
-    if tool is None:
-        pytest.skip('cuobjdump not found')
-    sass = subprocess.run([tool, '-sass', str(cubin)], capture_output=True,
-                          text=True, timeout=600).stdout
+    sass = machine.cuobjdump(cubin)
     assert re.search(r'\bSYNCS\.PHASECHK\.TRANS64\.TRYWAIT\b', sass)
     assert re.search(r'\bUBLKCP\b', sass)
     assert re.search(r'\bSYNCS\.ARRIVE\.TRANS64', sass)
 
 
-def _gpu():
-    tool = shutil.which('nvidia-smi')
-    if tool is None:
-        return None
-    try:
-        run = subprocess.run([tool, '--query-gpu=compute_cap',
-                              '--format=csv,noheader'], capture_output=True,
-                             text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    first = run.stdout.strip().splitlines()[:1]
-    if run.returncode or not first:
-        return None
-    return 'sm_' + first[0].strip().replace('.', '')
-
-
+@pytest.mark.gpu
 @pytest.mark.parametrize('trips', [5, 64])
 def test_gpu_the_ring_hands_every_slot_over(trips, tmp_path):
     """Built for the GPU present, of sm_90 or newer: every trip's floats
     through the ring, to the bit; a hang is the test's timeout."""
-    arch = _gpu()
-    if arch is None or int(arch[3:]) < 90:
-        pytest.skip('no GPU of sm_90 or newer')
-    exe = _build(tmp_path, arch, 'binary', trips=trips)
-    run = subprocess.run([str(exe)], capture_output=True, text=True,
-                         timeout=120)
+    gpu = machine.nvidia(90)
+    exe = _build(tmp_path, gpu.arch, 'binary', trips=trips)
+    run = gpu.run(exe, timeout=120)
     assert run.returncode == 0, (run.stdout, run.stderr[-2000:])
     assert run.stdout.startswith('0 of ')

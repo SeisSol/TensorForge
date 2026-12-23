@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import dataclasses
 import re
-import shutil
 import subprocess
 import types
 import warnings
@@ -44,6 +43,7 @@ import pytest
 import test_multi_element as me
 import test_multi_element_async as tma
 import test_ring_object as tro
+from harness import machine
 from tensorforge.backend.pir.passes import verify
 from tensorforge.common.basic_types import Datatype
 from tensorforge.generators import element_group as eg
@@ -231,6 +231,7 @@ def _capped(monkeypatch, cap):
         shared(section, elements) if elements <= cap else 1 << 30))
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('cap', [5, 7])
 def test_fewer_elements_than_star_warps_on_the_oracle(monkeypatch, cap):
     """tcgen05's tile on five and seven elements, fewer than its three
@@ -570,6 +571,7 @@ def test_one_slot_of_the_input_ring_on_the_oracle(monkeypatch, groups):
     assert gen.built._element_group.section.ring == 1
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 @pytest.mark.parametrize('groups', ['loop', 'unrolled'])
 def test_two_slots_of_b_s_ring_on_the_oracle(arch, groups):
@@ -582,6 +584,7 @@ def test_two_slots_of_b_s_ring_on_the_oracle(arch, groups):
     assert gen.built._element_group.section.ring_slots == 2
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 def test_the_group_loop_computes_what_the_unrolled_groups_do(arch):
     """The group loop against the groups written out, both against NumPy
@@ -899,6 +902,7 @@ def test_tcgen05_s_epilogue_by_bulk_reductions(output):
                'row a reduction (`bulk`)' in n for n in notes)
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('output', ['bulk', 'box'])
 def test_tcgen05_s_bulk_epilogue_on_the_oracle(output):
     """Three trips with D added by bulk reductions: the box written again
@@ -910,6 +914,7 @@ def test_tcgen05_s_bulk_epilogue_on_the_oracle(output):
     assert (bulk == red).all()
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('options', [{}, {'matrix_groups': 'unrolled'},
                                      {'matrix_bands': 3},
                                      {'matrix_output': 'red'}])
@@ -949,6 +954,7 @@ def test_the_first_block_s_first_piece_is_whole(monkeypatch, arch):
     assert chunks[0][0][3:] == (0, stages[chunks[0][0][0]].width)
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch,order,count,groups', [
     ('sm_90a', 4, 17, 'loop'), ('sm_100a', 6, 14, 'loop'),
     ('sm_100a', 6, 14, 'unrolled')])
@@ -1053,6 +1059,7 @@ def test_the_schedule_s_ring_hands_over_and_verifies():
     assert ring.roles('take') == ring.roles('release') == (None,)
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('grid,launches', [
     (3, {0: [1, 2]}), (3, {0: [2]}), (3, {}), (2, {}), (1, {})],
     ids=['one-block-claims-all', 'claims-one', 'claims-none', 'stride-2',
@@ -1214,6 +1221,7 @@ def test_wgmma_at_high_orders(order, chunks, tiles, slots):
     assert group.section.ring_slots == slots
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('groups', ['loop', 'unrolled'])
 def test_products_cut_at_an_instruction_s_n_on_the_oracle(monkeypatch,
                                                           groups):
@@ -1323,6 +1331,7 @@ def test_a_pass_s_first_piece_is_whole_over_the_pass(monkeypatch, passes,
     assert shown
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('groups', ['loop', 'unrolled'])
 @pytest.mark.parametrize('passes', [2, 3])
 def test_passes_compute_what_one_does_on_the_oracle(passes, groups):
@@ -1350,6 +1359,7 @@ def test_a_pass_reads_its_own_rows_of_d_back(passes, groups):
     assert src.count('red.global.add') == one.count('red.global.add') > 0
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('groups', ['loop', 'unrolled'])
 def test_one_input_slot_through_the_passes_on_the_oracle(monkeypatch,
                                                          groups):
@@ -1479,6 +1489,7 @@ def test_the_chunk_ring_s_text(arch, consumers):
         src.index('mbarrierWait(&ik_ring[')
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 @pytest.mark.parametrize('groups', ['loop', 'unrolled'])
 def test_i_in_chunks_computes_what_i_whole_does_on_the_oracle(arch, groups):
@@ -1495,6 +1506,7 @@ def test_i_in_chunks_computes_what_i_whole_does_on_the_oracle(arch, groups):
     assert (got == whole).all()
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 @pytest.mark.parametrize('groups', ['loop', 'unrolled'])
 def test_chunks_of_two_blocks_on_the_oracle(arch, groups):
@@ -1512,6 +1524,7 @@ def test_chunks_of_two_blocks_on_the_oracle(arch, groups):
     assert (got == whole).all()
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('groups', ['loop', 'unrolled'])
 def test_each_pass_s_chunks_on_the_oracle(groups):
     """wgmma's passes over N with I in chunks: o4's 24 rows of N in three
@@ -1529,6 +1542,7 @@ def test_each_pass_s_chunks_on_the_oracle(groups):
     assert (got == whole).all()
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('bands', [2, 3])
 @pytest.mark.parametrize('groups', ['loop', 'unrolled'])
 def test_every_band_gives_every_chunk_back_on_the_oracle(monkeypatch, bands,
@@ -1549,6 +1563,7 @@ def test_every_band_gives_every_chunk_back_on_the_oracle(monkeypatch, bands,
     assert (got == whole).all()
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('groups', ['loop', 'unrolled'])
 def test_the_star_slot_back_at_once_on_the_oracle(monkeypatch, groups):
     """wgmma with the input ring at one slot and I in chunks: the next
@@ -1649,6 +1664,7 @@ def test_wgmma_s_bulk_epilogue_text():
     assert 'red.global.add.f32' in red
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('groups', ['loop', 'unrolled'])
 @pytest.mark.parametrize('count,passes', [(17, 1), (31, 1), (17, 3)])
 def test_wgmma_s_bulk_epilogue_on_the_oracle(groups, count, passes):
@@ -1669,6 +1685,7 @@ def test_wgmma_s_bulk_epilogue_on_the_oracle(groups, count, passes):
     assert (bulk == red).all()
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('rows', [1, 2, 4])
 def test_wgmma_s_bulk_epilogue_in_rounds_on_the_oracle(monkeypatch, rows):
     """A warp's rows of D staged `rows` at a time, as where A's slots hold
@@ -2088,6 +2105,7 @@ def test_the_oracle_elects_a_converged_warp_s_lowest_lane():
         lanes[1].ev('tensorforge::electOne()')
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('order,groups,tables', [
     (4, 'loop', 'device'), (4, 'unrolled', 'device'), (6, 'loop', 'device'),
     (6, 'unrolled', 'device'), (6, 'loop', 'constant')])
@@ -2103,6 +2121,7 @@ def test_the_elect_issue_on_the_oracle(order, groups, tables):
     assert (elect == thread).all()
 
 
+@pytest.mark.oracle
 def test_the_elect_issue_over_o8_s_blocks_on_the_oracle():
     """`elect` at o8, its eleven blocks over two trips of the group loop,
     against NumPy without a race."""
@@ -2110,6 +2129,7 @@ def test_the_elect_issue_over_o8_s_blocks_on_the_oracle():
     assert gen.built._element_group.section.tile.issue == 'elect'
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('order,groups,options', [
     (4, 'loop', {}), (4, 'unrolled', {}), (6, 'loop', {}),
     (6, 'unrolled', {}), (6, 'loop', {'matrix_bands': 3}),
@@ -2128,6 +2148,7 @@ def test_the_slots_by_the_trip_on_the_oracle(order, groups, options):
     assert (trip == rounds).all()
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('order,groups,options', [
     (4, 'loop', {}), (4, 'unrolled', {}), (6, 'loop', {}),
     (6, 'unrolled', {'matrix_wait': 'test'}),
@@ -2147,6 +2168,7 @@ def test_one_ring_for_a_and_b_on_the_oracle(order, groups, options):
     assert (one == two).all()
 
 
+@pytest.mark.oracle
 def test_the_slots_by_the_trip_over_o8_s_blocks_on_the_oracle():
     """`trip` at o8 with the elected lane's issue and the tables in
     constant memory: eleven blocks over two trips, the loop's last body
@@ -2296,6 +2318,7 @@ def test_the_input_ahead_text(chunks):
     assert 'the next trip\'s I asked of L2 a trip ahead' in src
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch,order,options', [
     ('sm_100a', 4, {}), ('sm_100a', 6, {'matrix_input_chunks': 32}),
     ('sm_100a', 6, {'matrix_input_chunks': 'whole'}),
@@ -2592,6 +2615,7 @@ def test_where_the_tile_declines_6xbf16_is_its_word():
             f'F64 sections have no asynchronous engine (the tile is {word})')
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 def test_the_tile_in_6xbf16_on_the_oracle(arch):
     """o4 in 6xBF16 over two trips on the oracle, against NumPy and without
@@ -2609,6 +2633,7 @@ def test_the_tile_in_6xbf16_on_the_oracle(arch):
     assert (loop != tf32).any()
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 @pytest.mark.parametrize('groups', ['loop', 'unrolled'])
 def test_i_in_chunks_in_6xbf16_on_the_oracle(arch, groups):
@@ -2862,6 +2887,7 @@ def test_the_kernel_says_how_6xbf16_of_two_accumulators_meets():
                 f'class {cls}') in lines, restart
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 @pytest.mark.parametrize('restart', [1, 2, 0])
 def test_6xbf16_of_two_accumulators_on_the_oracle(arch, restart):
@@ -2883,6 +2909,7 @@ def test_6xbf16_of_two_accumulators_on_the_oracle(arch, restart):
     assert (loop == unrolled).all()
 
 
+@pytest.mark.oracle
 def test_bf16x6_2_drains_at_o8_on_the_oracle():
     """o8 under `6xbf16/2` on tcgen05, D big drained after every block of
     K: six periods a trip, the four drains behind the first reading the
@@ -2954,7 +2981,7 @@ def test_6xbf16_of_two_accumulators_on_wgmma_drains_and_meets_in_place(
 def _ptxas(arch, tmp_path, order=8, **options):
     """The kernel built for `arch` with ptxas's report: `(sass, report)`."""
     from tensorforge import toolchain
-    nvcc = tma._nvcc_builds(arch)
+    nvcc = machine.nvcc(arch)
     gen = _kernel(order, arch, **options)
     context = me._context(arch, 's', multi_element='force',
                           **{**HIGH, **options})
@@ -2971,14 +2998,11 @@ def _ptxas(arch, tmp_path, order=8, **options):
                           str(obj)], capture_output=True, text=True,
                          timeout=1800)
     assert run.returncode == 0, run.stderr[-4000:]
-    tool = shutil.which('cuobjdump')
-    if tool is None:
-        pytest.skip('cuobjdump not found')
-    sass = subprocess.run([tool, '-sass', str(obj)], capture_output=True,
-                          text=True, timeout=600).stdout
+    sass = machine.cuobjdump(obj)
     return sass, run.stderr
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch,engine,products,options', [
     ('sm_90a', 'HGMMA', 2 * 99, {}),
     ('sm_90a', 'HGMMA', 2 * 6 * 9, {'matrix_groups': 'loop'}),
@@ -3076,6 +3100,7 @@ SERIALIZATIONS = ('C7510', 'C7511', 'C7514', 'C7515', 'C7517', 'C7519')
 STACK_ALLOWED = {('6xbf16/block', 12): (16, 32)}
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch,engine,options', [
     ('sm_90a', 'HGMMA', {}), ('sm_90a', 'HGMMA', {'matrix_groups': 'loop'}),
     ('sm_100a', 'UTCHMMA', {}),
@@ -3144,6 +3169,7 @@ def test_the_tile_in_6xbf16_builds(arch, engine, options, tmp_path):
         assert code not in report, report[-2000:]
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('groups,products,tables', [
     ('loop', 9, 'device'), ('unrolled', 99, 'device'),
     ('loop', 9, 'constant')])
@@ -3177,6 +3203,7 @@ def test_the_elect_issue_builds(groups, products, tables, tmp_path):
         assert code not in report, report[-2000:]
 
 
+@pytest.mark.toolchain
 def test_the_slots_by_the_trip_build(tmp_path):
     """o8 built for sm_100a with both rings numbered by the trip, the
     elected lane's issue and the tables in constant memory: the group loop
@@ -3196,6 +3223,7 @@ def test_the_slots_by_the_trip_build(tmp_path):
         assert code not in report, report[-2000:]
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('chunks', [32, 'whole'])
 def test_the_input_issue_builds(chunks, tmp_path):
     """o8 built for sm_100a, the mma warp's issue by the elected lane and
@@ -3255,6 +3283,7 @@ def _tile_ops(tmp_path, **options):
     return ops, span
 
 
+@pytest.mark.toolchain
 def test_one_ring_build(tmp_path):
     """o8 built for sm_100a with A's ring and B's as one (`ONE_RING_BUILD`):
     a block one wait for its slot and one commit (SYNCS, UTCBAR), where two
@@ -3271,6 +3300,7 @@ def test_one_ring_build(tmp_path):
     assert counts == {'two': (6, 6), 'one': (3, 3)}
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('form', ['suspend', 'test'])
 def test_the_wait_forms_build(form, tmp_path):
     """The one ring's o8 build (`test_one_ring_build`) with the mma warp
@@ -3394,7 +3424,7 @@ def test_the_tile_computes_on_the_gpu(order, variant, target, cache_root,
     from harness.runner import run_case
     options = {**HIGH, **GPU_VARIANTS[variant]}
     special = dataclasses.replace(target, arch=target.arch + 'a')
-    tma._nvcc_builds(special.arch)
+    machine.nvcc(special.arch)
     context = me._context(special.arch, 's', multi_element='force',
                           **options)
     group = eg.plan(me._descrs('volume', order, 's'), context)
@@ -3442,7 +3472,7 @@ def test_many_trips_of_the_tile_on_the_gpu(order, variant, target, cache_root,
     from harness import driver_emit
     from harness.runner import execute
     special = dataclasses.replace(target, arch='sm_100a')
-    tma._nvcc_builds(special.arch)
+    machine.nvcc(special.arch)
     options = {**HIGH, **GPU_VARIANTS[variant]}
     builds = [me._generate(me._descrs('volume', order, 's'), me._context(
         special.arch, 's', multi_element='force', **options, matrix_bands=b,
@@ -3723,6 +3753,7 @@ def test_one_accumulator_a_block_commits_each_part_on_its_slot(order, drain):
     assert events and last is None
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('order,drain', [(8, 'halves'), (10, 'halves'),
                                          (12, 'halves'), (8, 'whole'),
                                          (12, 'whole')])

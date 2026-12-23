@@ -24,11 +24,10 @@ from __future__ import annotations
 
 import itertools
 import re
-import subprocess
 
 import pytest
 
-from harness import syntax, wavesim
+from harness import machine, wavesim
 
 SNIPPET = r'''
 #include "tensorforge_device/hip.h"
@@ -43,23 +42,11 @@ __global__ void k(float *o) {
 
 
 def _assemble(arch, tmp_path):
-    hipcc = syntax.device_compiler('hip')
-    if hipcc is None:
-        pytest.skip('hipcc not found')
-    from tensorforge import toolchain
-    src = tmp_path / 'fused.hip'
-    src.write_text(SNIPPET)
-    run = subprocess.run([hipcc, '-O3', '-std=c++17', f'--offload-arch={arch}',
-                          '-I', toolchain.include_dir(), '--cuda-device-only',
-                          '-S', '-o', '-', str(src)],
-                         capture_output=True, text=True, timeout=600)
-    if run.returncode and 'offload-arch' in run.stderr:
-        pytest.skip(f'hipcc does not know {arch}')
-    assert run.returncode == 0, run.stderr[-2000:]
-    return [line.strip() for line in run.stdout.splitlines()
-            if line.startswith('\t') and not line.strip().startswith(';')]
+    return machine.instructions(
+        machine.amd_assembly(SNIPPET, arch, tmp_path))
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx90a', 'gfx942'])
 def test_on_gfx9_the_selections_take_vcc_behind_one_wait(arch, tmp_path):
     body = _assemble(arch, tmp_path)
@@ -70,6 +57,7 @@ def test_on_gfx9_the_selections_take_vcc_behind_one_wait(arch, tmp_path):
     assert any(ins.startswith('s_nop') for ins in body[:fused[0]])
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx1100', 'gfx1150', 'gfx1201'])
 def test_on_gfx11_and_gfx12_each_selection_names_its_mask(arch, tmp_path):
     body = _assemble(arch, tmp_path)
@@ -111,6 +99,7 @@ def _behind(selections, held):
     return held
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx1250', 'gfx1251'])
 def test_on_gfx125x_the_compiler_writes_the_selections(arch, tmp_path):
     """Eight again, none of them assembly, whose operands would have to lie
@@ -149,6 +138,7 @@ def test_on_gfx125x_the_compiler_writes_the_selections(arch, tmp_path):
     assert right
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx1030'])
 def test_without_vop3_dpp_the_builtin_form_stands(arch, tmp_path):
     body = _assemble(arch, tmp_path)

@@ -33,6 +33,7 @@ import numpy as np
 import pytest
 
 import test_multi_element as me
+from harness import machine
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.generators import element_group as eg
 
@@ -251,6 +252,7 @@ def _run(shape, arch, precision, monkeypatch, order=4, count=7, preset=None,
     return got, inputs, output, gen
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch,precision,options', [
     ('sm_90', 's', {}), ('sm_90', 'd', {}), ('sm_120', 's', {}),
     ('sm_90a', 's', {'matrix_engine': 'auto'}),
@@ -270,6 +272,7 @@ def test_every_element_of_two_trips_on_the_oracle(form, arch, precision,
          **options)
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch,options', [
     ('sm_90', {'element_producer': True}),
     ('sm_90a', {'matrix_engine': 'auto', 'element_producer': True}),
@@ -400,7 +403,7 @@ def test_the_bulk_output_computes_on_the_gpu(order, form, target, cache_root,
     if target.arch in ('sm_90', 'sm_100'):
         import test_multi_element_async as tma
         special = dataclasses.replace(target, arch=target.arch + 'a')
-        tma._nvcc_builds(special.arch)
+        machine.nvcc(special.arch)
         options['matrix_engine'] = 'auto'
     group = eg.plan(me._descrs('volume', order, 's'), me._context(
         special.arch, 's', **options))

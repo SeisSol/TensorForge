@@ -23,13 +23,13 @@ from __future__ import annotations
 import contextlib
 import io
 import re
-import shutil
 import subprocess
 import warnings
 from pathlib import Path
 
 import pytest
 
+from harness import machine
 from tensorforge.backend.instructions.compute.primitives import amd
 from tensorforge.backend.instructions.compute.strategy import Strategy
 from tensorforge.common.basic_types import Addressing, Datatype
@@ -157,21 +157,6 @@ def test_the_numbers_do_not_change(arch, rows, options, monkeypatch):
 
 # -- what the compile makes of it -------------------------------------------- #
 
-def _amdgpu_clang():
-    """A clang that compiles HIP device code for AMDGPU, or None."""
-    for name in ('clang++', 'clang'):
-        path = shutil.which(name)
-        if path is None:
-            continue
-        probe = subprocess.run(
-            [path, '-x', 'hip', '--offload-arch=gfx942',
-             '--offload-device-only', '-nogpulib', '-nogpuinc', '-S', '-o',
-             '-', '-'], input='', capture_output=True, text=True, timeout=60)
-        if probe.returncode == 0:
-            return path
-    return None
-
-
 #: The execution-space keywords the HIP runtime would supply; the header
 #: needs nothing else of it.
 KERNEL = '''
@@ -196,6 +181,7 @@ def _compile(clang, arch, lanes, tmp_path, flags=()):
         capture_output=True, text=True, timeout=120)
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch,lanes,first_lane', [
     ('gfx1150', 32, True),
     ('gfx1150', 16, False),
@@ -207,9 +193,7 @@ def test_the_compile_reads_the_first_lane_of_whole_waves_only(
         arch, lanes, first_lane, tmp_path):
     """`readfirstlane` where the lanes are a whole number of waves -- 64
     lanes are two on gfx1150 -- and nowhere else."""
-    clang = _amdgpu_clang()
-    if clang is None:
-        pytest.skip('no clang that compiles HIP device code for AMDGPU')
+    clang = machine.amd_clang()
     built = _compile(clang, arch, lanes, tmp_path)
     assert built.returncode == 0, built.stderr
     assert ('v_readfirstlane_b32' in built.stdout) == first_lane
@@ -227,12 +211,11 @@ def _names_its_width_in_the_macro_only(clang):
     return probe.returncode == 0 and 'builtin' not in probe.stdout
 
 
+@pytest.mark.toolchain
 def test_a_compile_for_another_width_stops(tmp_path):
     """`-mwavefrontsize64` on gfx11 is not what HIP builds, and `WaveSize`
     would take it for 32: the compile stops at the check instead."""
-    clang = _amdgpu_clang()
-    if clang is None:
-        pytest.skip('no clang that compiles HIP device code for AMDGPU')
+    clang = machine.amd_clang()
     if not _names_its_width_in_the_macro_only(clang):
         pytest.skip('this clang names its wave width through the builtin')
     built = _compile(clang, 'gfx1150', 32, tmp_path,
