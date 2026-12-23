@@ -2722,6 +2722,23 @@ class Symbol:
     if self.stype == SymbolType.Data:
       return self.get_fptype().literal(self.obj.value(index))
 
+  def _lead_rows(self, lead, end) -> range:
+    """The rows the lanes are at for the lead index `lead`, of a dimension
+    that ends at `end`: the block its slot names, from where its own shift
+    puts it.  By the tensor's own count, as the index is.
+
+    A slot that a loop counts names none before the loop runs, and stands for
+    every one at once: from the first to the one that reaches `end`.
+    """
+    li, shift = unwrap_lead(lead)
+    if (isinstance(li._nonlead, (int, np.integer))
+        and li._vaddr is None):
+      slots = range(li._nonlead, li._nonlead + 1)
+    else:
+      slots = range(-(-(end - shift) // li._block))
+    return range(shift + slots.start * li._block,
+                 shift + slots.stop * li._block)
+
   def _encode_lead_values(self, runIdx, writer, context: Context, index, leadidx):
     """Numbers in the code along the lead index: one per lane, chosen by it.
 
@@ -2735,21 +2752,18 @@ class Symbol:
     fp = ScalarType(self.get_fptype())
     lead = index[leadidx]
     offset = self.data_view.get_dim_offsets()[leadidx]
+    end = offset + self.data_view.get_dim_size(leadidx)
     idxvar = writer.op('sub', INDEX, lead.build(writer, context), offset,
                        hint='idx')
-    rows = range(self.data_view.get_dim_size(leadidx))
-    if isinstance(getattr(lead, '_nonlead', None), (int, np.integer)):
-      # the lane block's rows, as the sparse runs below bound them; the rest
-      # are no lane's
-      rows = range(max(rows.start, lead._nonlead * lead._block),
-                   min(rows.stop, (lead._nonlead + 1) * lead._block))
+    # the box's rows that are a lane's, as the sparse runs below bound them
+    lanes = self._lead_rows(lead, end)
     wrote = None
-    for i in rows:
+    for i in range(max(offset, lanes.start), min(end, lanes.stop)):
       runIdx[leadidx] = i
       value = self.obj.value(runIdx)
       if value is None or value == 0:
         continue
-      cond = writer.op('eq', BOOL, idxvar, i, hint='cond')
+      cond = writer.op('eq', BOOL, idxvar, i - offset, hint='cond')
       other = (wrote if wrote is not None else writer.const(0.0, fp))
       wrote = writer.op('select', fp, cond, writer.const(value, fp), other,
                         hint='masked')
@@ -2787,7 +2801,11 @@ class Symbol:
         else:
           # SIMD block-aligned sparsity
 
+          # The pattern is asked in the tensor's own rows, which is what the
+          # index counts as well.  The runs, and the bounds they are held
+          # against, count from the box's first row, `offset`.
           offset = self.data_view.get_dim_offsets()[leadidx]
+          size = self.data_view.get_dim_size(leadidx)
           # The lead dimension's own index, not an address: what follows
           # compares it against plain dimension bounds -- the run's `rngS`
           # and `rngE`, and the lane block's `bndS` and `bndE` -- so it has
@@ -2798,8 +2816,8 @@ class Symbol:
           rngs = []
           rng = None
           startValue = None
-          for i in range(self.data_view.get_dim_size(leadidx)):
-            runIdx[leadidx] = i
+          for i in range(size):
+            runIdx[leadidx] = offset + i
             value = self.obj.linear_index(runIdx)
             if value is not None:
               if rng is None:
@@ -2820,7 +2838,7 @@ class Symbol:
               rng = None
               startValue = None
           if rng is not None:
-            rngs += [(rng, self.data_view.get_dim_size(leadidx))]
+            rngs += [(rng, size)]
 
           if len(rngs) > 0:
             # The layout of what these loads produce is the layout of the
@@ -2828,25 +2846,17 @@ class Symbol:
             # derived from it and carries no layout of its own.
             idxvar = writer.op('sub', INDEX, strindex, offset, hint='idx')
 
-            lead = index[leadidx]
-            if isinstance(lead._nonlead, (int, np.integer)):
-              bndS = lead._nonlead * lead._block
-              bndE = (lead._nonlead + 1) * lead._block
-            else:
-              # What follows sorts the runs into those that cover the lane
-              # block, those that clip it and those that miss it, against the
-              # block's bounds.  A slot that is a loop induction variable has
-              # none until the loop runs, so the bounds are those of every
-              # slot at once: every run then clips, and is chosen per lane by
-              # its condition at run time, which is exact for any slot.  (Its
-              # name times the block width would be Python string repetition,
-              # which stops the build: `C_ab = A_a` over a sparse `A`,
-              # yateto's `sparse_layouts`.)
-              slots = -(-self.data_view.get_dim_size(leadidx) // lead._block)
-              bndS, bndE = 0, slots * lead._block
+            # What follows sorts the runs into those that cover the lane
+            # block, those that clip it and those that miss it, against the
+            # block's bounds.  A slot that is a loop induction variable has
+            # none until the loop runs, so the bounds are those of every
+            # slot at once: a run then clips, and is chosen per lane by its
+            # condition at run time, which is exact for any slot.
+            lanes = self._lead_rows(index[leadidx], offset + size)
+            bndS, bndE = lanes.start - offset, lanes.stop - offset
 
             for rngS, rngE in rngs:
-              runIdx[leadidx] = rngS
+              runIdx[leadidx] = offset + rngS
               value = self.obj.linear_index(runIdx)
 
               validx = writer.op('add', INDEX, (value - rngS), idxvar)
@@ -2923,10 +2933,10 @@ class Symbol:
       elif pos == leadidx:
         wrote = self.encode_values(pos + 1, runIdx, writer, context, index, nontemp, leadidx)
       else:
-        # unroll one dimension (speculatively)
+        # unroll one dimension (speculatively), over the box's entries of it
         offset = self.data_view.get_dim_offsets()[pos]
         for i in range(self.data_view.get_dim_size(pos)):
-          runIdx[pos] = i
+          runIdx[pos] = offset + i
 
           with writer.speculative() as spec:
             if isinstance(index[pos], (str, int, float, np.int64)):
@@ -2937,7 +2947,7 @@ class Symbol:
               # dimension and not a list to form an address from.
               strindex = index[pos].build(writer, context)
               idxvar = writer.op('sub', INDEX, strindex, offset, hint='idx')
-            cond = writer.op('eq', BOOL, idxvar, runIdx[pos], hint='cond')
+            cond = writer.op('eq', BOOL, idxvar, i, hint='cond')
 
             # The condition is this dimension's index, the same on every lane,
             # so a branch is right; what comes out of it is spread the way the
