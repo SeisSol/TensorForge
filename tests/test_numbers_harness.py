@@ -12,6 +12,7 @@ keeps the outcomes (`harness.ledger`).
 
 from __future__ import annotations
 
+import argparse
 import ast
 import functools
 import re
@@ -20,10 +21,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+import conftest                                   # same directory as this file
 import seissol_suite as suite
 from harness import driver_emit, evaluate, runner
 from harness.ledger import Ledger, digest_of_files
-from harness.subject import Subject, Verdict
+from harness.subject import NOT_READ, Subject, Verdict
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
@@ -439,6 +441,34 @@ def test_the_oracle_is_told_how_many_lanes_a_wave_has(monkeypatch):
         assert told.pop() == lanes
 
 
+def test_a_sycl_kernel_is_judged_like_the_others():
+    """In the words of the oracle (`sycl_oracle.restated`): right as it is
+    generated, wrong with a store left out, and not judged with something in
+    it that the oracle has no words for."""
+    subject = _subject('o3-d', 'gpu_volume')
+    gen = subject.build('pvc', 'oneapi')
+    written = gen.get_kernel()
+    assert subject.judged(gen, 2) == 'right'
+    output, = (op.kernel_name for op in driver_emit.collect_operands(gen)
+               if op.alias in subject.written)
+    text, times = re.subn(rf'^ *glb_{output}\[.*\] = .*;$', '', written,
+                          count=1, flags=re.M)
+    assert times == 1
+    gen.get_kernel = lambda: text
+    assert subject.judged(gen, 2).endswith('wrong: Q')
+    text = written.replace('sycl::group_barrier(', 'sycl::unheard_of(', 1)
+    assert text != written
+    assert subject.judged(gen, 2).startswith(f"{NOT_READ}not translated: ")
+
+
+def test_another_target_is_asked_for_by_name():
+    import test_seissol_numbers as numbers
+    assert conftest.seissol_target('hip/gfx942') == numbers.WAVES
+    for wrong in ('gfx942', 'hip/', 'esimd/pvc'):
+        with pytest.raises(argparse.ArgumentTypeError, match=wrong):
+            conftest.seissol_target(wrong)
+
+
 def test_every_known_defect_is_one_of_a_kernel_and_asked_for_in_every_run():
     """One kernel for each, on a target it was seen on, or nobody would be
     told that it is repaired."""
@@ -579,9 +609,9 @@ class _Built:
 @pytest.fixture
 def seissol(monkeypatch):
     """`test_seissol_numbers` with the build and the oracle's run replaced:
-    `did` says what was asked for, `text` is the kernel, `lanes` those of a
-    wave, `layout` how the host stores what it reads, `code` the digests of
-    what it was built and judged by."""
+    `did` says what was asked for and `target` for which architecture, `text`
+    is the kernel, `lanes` those of a wave, `layout` how the host stores what
+    it reads, `code` the digests of what it was built and judged by."""
     import test_seissol_numbers as numbers
 
     class Seissol:
@@ -590,7 +620,8 @@ def seissol(monkeypatch):
         asked = ('elastic-linearck', 'elastic-linearck-o3-s', 'gpu_volume',
                  'default')
 
-        def generator(self, *args, **options):
+        def generator(self, arch, backend, **options):
+            self.target = arch, backend
             return _Built(self.text, self.did, self.lanes)
 
         def judged(self, *args):
@@ -609,6 +640,31 @@ def seissol(monkeypatch):
     monkeypatch.setattr(numbers, '_laid_out', lambda gen: here.layout)
     monkeypatch.setattr(numbers, '_code', lambda: here.code)
     return here
+
+
+def test_a_run_for_another_target_is_of_that_target(seissol):
+    """A kernel is built for it, and where it has no form for the kernel, or
+    the oracle no words, that is no failure.  Of the target that the every-run
+    tier was chosen for it is."""
+    import test_seissol_numbers as numbers
+
+    def ran(asked, *target):
+        seissol.did.clear()
+        numbers.test_a_kernel_computes_what_its_description_says(
+            asked, target, Ledger(), SimpleNamespace(node=None))
+
+    ran(seissol.asked, *numbers.WAVES)
+    assert seissol.target == numbers.WAVES
+    seissol.said = f'{NOT_READ}dpas'
+    with pytest.raises(pytest.skip.Exception, match='dpas'):
+        ran(seissol.asked, 'pvc', 'oneapi')
+    seissol.form = 'element'
+    grouped = next(asked for asked in numbers.EVERY_RUN
+                   if asked[3] == 'slots')
+    with pytest.raises(pytest.skip.Exception, match='not take'):
+        ran(grouped, *numbers.WAVES)
+    with pytest.raises(AssertionError, match='not take'):
+        ran(grouped, numbers.ARCH, numbers.BACKEND)
 
 
 def test_a_run_goes_on_where_the_last_one_was_stopped(seissol, tmp_path):
@@ -709,6 +765,7 @@ def test_a_changed_judge_judges_again(seissol, tmp_path):
     ('src/tensorforge/reference/kernel_eval.py', True),
     ('src/tensorforge/frontend/yateto.py', True),
     ('tests/harness/subject.py', True),
+    ('tests/sycl_oracle.py', True),
     ('tests/harness/syntax.py', None),
 ])
 def test_an_outcome_is_filed_under_the_code_it_depends_on(
@@ -732,14 +789,19 @@ def test_an_outcome_is_filed_under_the_code_it_depends_on(
 
 
 def test_the_judges_are_all_that_judges():
-    """What a judge imports of the harness is one, but for the runner."""
+    """What a judge imports of the harness is one, but for the runner, and
+    what it imports from beside it is `sycl_oracle`."""
     import test_seissol_numbers as numbers
-    imported = set()
+    imported, beside = set(), set()
     for name in numbers.JUDGES:
         tree = ast.parse((numbers.HERE / 'harness' / f'{name}.py').read_text())
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.level:
                 imported |= ({node.module} if node.module
                              else {part.name for part in node.names})
+            elif isinstance(node, ast.Import):
+                beside |= {part.name for part in node.names
+                           if (numbers.HERE / f'{part.name}.py').is_file()}
     assert {'layout', 'oracle'} < imported
     assert imported <= {*numbers.JUDGES, 'runner'}
+    assert beside == {'sycl_oracle'}
