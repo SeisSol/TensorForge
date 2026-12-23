@@ -1214,6 +1214,17 @@ GROUPS = {
              '        return sum(1 << lane for lane in self.lanes) >> 1')),
     ]),
 
+    'rowmove': ('tests/test_lane_masks_isa.py', [
+        # hipcc shows it in the code, the header's own text without hipcc.
+        ('a row of sixteen moves in the lanes that take it alone',
+         sub(HIP,
+             '    const T moved = permlanex16<true, false>(value, LaneBcst);\n'
+             '    return laneIn<OtherRow>() ? moved : value;',
+             '    return laneIn<OtherRow>()\n'
+             '               ? permlanex16<true, false>(value, LaneBcst)\n'
+             '               : value;')),
+    ]),
+
     'catalog': ('tests/test_amd_catalog.py', [
         ('tile claims a transpose that does not exist',
          sub(PKG / 'catalog.py', "'tensorforge::transpose32x32b32'",
