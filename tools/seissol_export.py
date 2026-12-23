@@ -103,11 +103,15 @@ pending, recorded = [], {}
 #: The outline each pending description was handed over in (`generateKernelOutline`): a family member is its
 #: outline's place in the family's list of outlines, yateto's group index of it.
 outline_of = {}
+#: The attributes yateto handed over with each description -- `{'flags': True}` where the kernel takes a mask of
+#: the elements.
+asked_with = {}
 
 
 class Recorder(ExportGenerator):
     def add_kernel(self, description):
         pending.append(description)
+        asked_with[id(description)] = dict(getattr(self, 'attrs', None) or {})
 
     def generate(self, cpp, cache):
         cpp('// recorded for TensorForge, not generated')
@@ -206,12 +210,16 @@ if gemm_tools is not None:
     config['gemm_tools'] = gemm_tools
 if premultiply is not None:
     config['premultiply_flux'] = premultiply == 'on'
+attrs = {}
 if member_order == 'seissol':
     # The committed captures (iteration) do not carry it: a capture that does names members as SeisSol does.
     config['member_order'] = 'seissol'
+    # Nor the attributes of the kernels, those that have any: with `{}` it says that none has.
+    attrs['attrs'] = {name: asked_with[id(d)] for name, d in recorded.items() if asked_with[id(d)]}
 config.update(multiple_simulations=simcount, workarounds=sorted(workarounds), **stated)
 blob = {'source': source + ('; the device layout rule on' if rule else ''),
         'config': config,
+        **attrs,
         'descriptions': recorded}
 pathlib.Path(out).write_text(json.dumps(blob, indent=2) + '\n' if pretty
                              else json.dumps(blob, separators=(',', ':')))

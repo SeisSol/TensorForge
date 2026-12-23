@@ -97,6 +97,44 @@ def test_a_workload_from_an_export_knows_its_capture():
 
 
 # ----------------------------------------------------------------------
+# The interface of a kernel
+# ----------------------------------------------------------------------
+
+@pytest.mark.parametrize('split', [False, True])
+def test_a_kernel_of_an_export_takes_the_mask_seissol_gives_it(split):
+    """None, but for the plasticity's return to the modal basis.  A mask that
+    may be null, the answer to a frontend without attributes, is a test
+    around every element's body, and SeisSol runs no such kernel."""
+    import suite
+    from tensorforge.common.basic_types import FlagMode
+    modes = {}
+    for w in suite.from_dump(DATA / 'elastic-3-s-s1.json', split=split):
+        kernel = capture.Piece.of(w.name).kernel if split else w.name
+        modes.setdefault(FlagMode.from_attrs(w.attrs), set()).add(kernel)
+    assert modes.pop(FlagMode.REQUIRED) == {'gpu_plConvertToModal'}
+    assert set(modes) == {FlagMode.ABSENT}
+    assert {'gpu_volume', 'gpu_derivative'} <= modes[FlagMode.ABSENT]
+
+
+def test_an_export_that_states_the_attributes_is_believed(tmp_path):
+    import suite
+    blob = json.loads((DATA / 'elastic-3-s-s1.json').read_text())
+    blob['descriptions'] = {k: blob['descriptions'][k]
+                            for k in ('gpu_volume', 'gpu_plConvertToModal')}
+
+    def attrs(**stated):
+        path = tmp_path / 'out.json'
+        path.write_text(json.dumps(dict(blob, **stated)))
+        return {w.name: w.attrs for w in suite.from_dump(path)}
+
+    assert attrs() == {'gpu_volume': {},
+                       'gpu_plConvertToModal': {'flags': True}}
+    assert attrs(attrs={}) == {'gpu_volume': {}, 'gpu_plConvertToModal': {}}
+    assert attrs(attrs={'gpu_volume': {'flags': True}}) == {
+        'gpu_volume': {'flags': True}, 'gpu_plConvertToModal': {}}
+
+
+# ----------------------------------------------------------------------
 # Into the points
 # ----------------------------------------------------------------------
 

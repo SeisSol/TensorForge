@@ -187,6 +187,37 @@ def test_the_default_member_order_is_recorded(codegen, tmp_path):
     assert 'member_order' not in json.loads(text)['config']
 
 
+#: Two kernels, the second asked for with a mask of the elements, as yateto's exporter factory makes an
+#: exporter a kernel and tells it the kernel's attributes.
+MASKED = '''
+import json, os, sys
+import tensorforge
+from yateto.codegen import visitor
+
+
+def main():
+    with open(os.environ['STUB_ARGV'], 'w') as f:
+        json.dump(sys.argv[1:], f)
+    generator = tensorforge.get_routine_generator(None)
+    for name, attrs in (('plain', {}), ('masked', {'flags': True})):
+        generator(None, attrs=attrs).add_kernel({'version': 7, 'name': name})
+        visitor.OptimizedKernelGenerator().generate(None, None, name, [])
+'''
+
+
+def test_the_attributes_of_the_kernels_are_recorded(codegen, tmp_path):
+    """Those of the kernels that have any; and that none has is recorded too.  Under the first captures'
+    numbering of a family's members the export carries nothing the first captures do not."""
+    _, _, text = _export(codegen, tmp_path)
+    assert json.loads(text)['attrs'] == {}
+    (codegen / 'generate.py').write_text(MASKED)
+    _, _, text = _export(codegen, tmp_path)
+    assert json.loads(text)['attrs'] == {'masked': {'flags': True}}
+    assert sorted(json.loads(text)['descriptions']) == ['masked', 'plain']
+    _, _, text = _export(codegen, tmp_path, '--member-order', 'iteration')
+    assert 'attrs' not in json.loads(text)
+
+
 @pytest.fixture
 def family_codegen(tmp_path):
     root = tmp_path / 'family'
