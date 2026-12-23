@@ -123,6 +123,11 @@ whose lanes hand something on in shared memory within one wave without a word
 to the compiler. They have a test of their own, expected to fail and strictly
 as well. Every run looks at five of them, `--seissol` at all 52.
 
+`test_plasticity_numbers.py` asks the same of the plasticity in one kernel, as
+SeisSol's nodal branch has it, which is in neither store. It has what their
+kernels do not: operations under a guard, steps counted in integers, and cells
+found by their numbers in a list.
+
 `test_numbers_harness.py` holds the comparison itself to kernels that were
 altered to be wrong.
 

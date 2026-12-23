@@ -83,9 +83,6 @@ from . import layout
 from .driver_emit import (collect_operands, launcher_call_expr,
                           reads_index_list)
 
-#: Bytes per element, keyed by the C++ spelling `driver_emit` produces.
-_ELEM_BYTES = {"__half": 2, "float": 4, "double": 8, "__float128": 16}
-
 
 def slug(name: str) -> str:
     """A C++ identifier fragment for a workload name.
@@ -288,7 +285,7 @@ def _literal(value: float, ctype: str) -> str:
 
 
 def _span(b: Buffer) -> str:
-    elem = _ELEM_BYTES[b.ctype]
+    elem = layout.element_bytes(b.ctype)
     if b.addressing == "none":
         return f"(size_t){b.per}u * {elem}"
     if b.addressing == "pointer_based":
@@ -303,7 +300,7 @@ def buffer_code(buffers: Sequence[Buffer]) -> Tuple[List[str], List[str],
     """Declarations, allocations, fills and frees for `buffers`."""
     decls, allocs, fills, frees = [], [], [], []
     for b in buffers:
-        elem = _ELEM_BYTES[b.ctype]
+        elem = layout.element_bytes(b.ctype)
         span = _span(b)
         decls.append(f"static {b.ctype}* d_{b.stem} = nullptr;")
         allocs.append(f"    DEV_MALLOC(d_{b.stem}, {span});")
@@ -479,7 +476,7 @@ def checksum_code(buffers: Sequence[Buffer]) -> List[str]:
     if any(b.region is not None for b in buffers):
         summed.sort(key=lambda b: b.alias)
     for b in summed:
-        elem = _ELEM_BYTES[b.ctype]
+        elem = layout.element_bytes(b.ctype)
         span = _span(b)
         if b.region is not None:
             out.append(_region_sum(b, span))

@@ -79,6 +79,15 @@ def ctype(dt: Datatype) -> str:
     return _CTYPE_MAP[dt]
 
 
+def element_bytes(spelling: str) -> int:
+    """The bytes of an element of the C++ type `spelling` (`ctype`)."""
+    for dt, spelled in _CTYPE_MAP.items():
+        if spelled == spelling:
+            return np_dtype(dt).itemsize
+    raise NotImplementedError(f"element type {spelling!r} not wired in the "
+                              f"MVP harness")
+
+
 def datatype_of(spelling: str, default: Datatype) -> Datatype:
     """The `Datatype` a C++ element type spells, `default` where it is none
     the harness writes.
@@ -100,7 +109,7 @@ def volume(shape: Iterable[int]) -> int:
 def _strided_view(flat: np.ndarray, shape: Tuple[int, ...], batch: int) -> np.ndarray:
     """Per-element F-order view over a flat C-contiguous batch buffer."""
     itemsize = flat.dtype.itemsize
-    per_elem = [itemsize]
+    per_elem = [itemsize] if shape else []          # one number has no axis
     for d in shape[:-1]:
         per_elem.append(per_elem[-1] * d)
     batch_stride = itemsize * volume(shape)

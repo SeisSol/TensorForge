@@ -16,7 +16,9 @@ against the description's own arithmetic (`harness.evaluate`):
   its own for every element, so a kernel that reads another element's is
   off;
 * a scalar passed at run time has a value of its own, never one, so a factor
-  forgotten or taken for another shows.
+  forgotten or taken for another shows;
+* a kernel that finds its elements by the numbers of their cells is handed a
+  list of cells in no order and with others between them.
 """
 
 from __future__ import annotations
@@ -122,6 +124,9 @@ class Subject:
         self._description = description
         self.datatype = datatype
         self.batch = batch
+        #: The launch's index list, the cell of every element: read by a kernel
+        #: that finds its elements by the numbers of their cells.
+        self.cells = _rng('cells', batch).permutation(2 * batch)[:batch]
         descrs = self.descrs()
         #: Alias -> tensor, every one that is not a temporary.
         self.tensors = {}
@@ -224,11 +229,12 @@ class Subject:
         operands = driver_emit.collect_operands(gen, self.scalars)
         ops = [op for op in operands if not op.is_scalar]
         buffers = {op.kernel_name: device_buffer(
-                       op, self.before[op.alias], self._held(op), self.batch)
+                       op, self.before[op.alias], self._held(op), self.batch,
+                       self.cells)
                    for op in ops}
         races: List = []
-        memory = oracle.run(gen, operands, buffers, self.batch, races=races,
-                            mults=mults, limit=HOST_LIMIT)
+        memory = oracle.run(gen, operands, buffers, self.batch, self.cells,
+                            races=races, mults=mults, limit=HOST_LIMIT)
         verdict = Verdict(races=[str(r) for r in races])
         for op in ops:
             if op.alias not in self.written and not np.array_equal(
@@ -236,7 +242,7 @@ class Subject:
                 verdict.tensors.append(f'{op.alias}, an input, changed')
         self._judge(verdict,
                     {op.alias: host_array(op, memory[op.kernel_name],
-                                          self.batch)
+                                          self.batch, self.cells)
                      for op in ops if op.alias in self.written},
                     lambda want: HOST_TOLERANCE * np.abs(want)
                     + HOST_ROUNDING * _largest(want),
@@ -280,8 +286,8 @@ class Subject:
         verdict = Verdict()
         self._judge(verdict, runner.execute(
                         gen, target, cache_root, tensorforge_include,
-                        self.batch, self.before, scalars=self.scalars,
-                        runtime_timeout=timeout),
+                        self.batch, self.before, indices=self.cells,
+                        scalars=self.scalars, runtime_timeout=timeout),
                     lambda want: DEVICE_TOLERANCE[self.datatype]
                     * _largest(want),
                     padding_kept)

@@ -7,7 +7,9 @@
 means it -- the boxes of its operands intersected, an assignment defining the
 whole of its destination, zeros included.  This runs a whole list of
 operations by it and adds the kinds SeisSol's damage model sends besides:
-operations applied cell by cell, comparisons, selections and reductions.
+operations applied cell by cell, comparisons, selections and reductions --
+and the guard an operation may run under, as those of SeisSol's plasticity
+in one kernel do.
 """
 
 from __future__ import annotations
@@ -152,9 +154,27 @@ def _reduction(d: ReductionDescr):
     return run
 
 
+def _guarded(d, step):
+    """`step` where every condition of the operation's guard holds, and where
+    one does not nothing: what it would have written stays, the zeros of an
+    assignment included.  Asked when the operation's turn comes, so that a
+    condition written again is read as it is by then."""
+    literals = [(literal.tensor.tensor.alias, bool(literal.negated))
+                for literal in d.condition]
+
+    def run(arrays):
+        if all(bool(arrays[name].flat[0]) is not negated
+               for name, negated in literals):
+            step(arrays)
+    return run
+
+
 def _operation(d, functions):
-    if d.guarded():
-        raise Unevaluable('an operation under a guard')
+    step = _unguarded(d, functions)
+    return _guarded(d, step) if d.guarded() else step
+
+
+def _unguarded(d, functions):
     if isinstance(d, MultilinearDescr):
         return _product(d)
     if isinstance(d, ElementwiseDescr):
@@ -162,6 +182,25 @@ def _operation(d, functions):
     if isinstance(d, ReductionDescr):
         return _reduction(d)
     raise Unevaluable(f'a {type(d).__name__}')
+
+
+def _refuse_stale(ops) -> None:
+    """Refuse a guard on a value its condition no longer holds.
+
+    yateto counts the values a condition is given and names the one it means
+    (`GuardLiteral.version`), while a step here reads what the tensor holds
+    when its turn comes: the same value, unless an operation under the guard
+    comes behind one that writes the condition again."""
+    asked, over = set(), set()
+    for op in ops:
+        for literal in op.condition or ():
+            value = literal.tensor.tensor.alias, literal.version
+            if value in over:
+                raise Unevaluable(f'a guard on {value[0]} as it was before '
+                                  f'it was written again')
+            asked.add(value)
+        written = op.writes().tensor.alias
+        over |= {value for value in asked if value[0] == written}
 
 
 def extent(tensor) -> tuple:
@@ -199,6 +238,7 @@ def evaluate(descrs, arrays: Dict[str, np.ndarray],
     steps = [(op, _operation(op, functions)) for d in descrs
              for op in d.operations()
              if not isinstance(op, BarrierDescription)]
+    _refuse_stale(op for op, _ in steps)
     temporaries = _temporaries(op for op, _ in steps)
     batch = max((len(a) for a in arrays.values()), default=0)
     for e in range(batch):

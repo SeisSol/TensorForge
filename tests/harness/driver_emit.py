@@ -33,7 +33,7 @@ from tensorforge.common.basic_types import (RUNTIME, DataFlowDirection,
                                             Residence, element_addressing)
 from tensorforge.generators import stacking
 
-from .layout import ctype
+from .layout import ctype, element_bytes
 
 
 @dataclass
@@ -575,12 +575,7 @@ def emit(generator, backend: str, default_batch: int, scalars=None) -> str:
         if op.is_scalar:
             continue       # scalars don't allocate, they're literals at the call site
 
-        elem_bytes = {
-            "__half": 2,
-            "float": 4,
-            "double": 8,
-            "__float128": 16,
-        }[op.ctype]
+        elem_bytes = element_bytes(op.ctype)
 
         # Batch-constant (Addressing.NONE) operands share one storage
         # block across all batch elements — see ptr_manip.py, where the
