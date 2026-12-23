@@ -751,9 +751,9 @@ GROUPS = {
              '  return layout')),
         ('the broadcast index divided by the wave on every axis',
          sub(Path('src/tensorforge/backend/symbol.py'),
-             '              block = self.lead_block(dim)\n'
+             '              axis = self.lane_axis(dim)\n'
              '              bc_index[dim] = LeadIndex(',
-             '              block = self.num_threads\n'
+             '              axis = LaneAxis(self.num_threads, 1)\n'
              '              bc_index[dim] = LeadIndex(')),
         ('an image with no axes read as though it had them',
          sub(Path('src/tensorforge/backend/symbol.py'),
@@ -812,6 +812,61 @@ GROUPS = {
          sub(Path('src/tensorforge/backend/symbol.py'),
              '          if spread:\n            raise InternalError(',
              '          if False:\n            raise InternalError(')),
+    ]),
+
+    # Which lanes a register image has its dimensions on under a two-level
+    # lead, who may be handed one, and the refusal of an address on others.
+    'imagelanes': ('tests/test_image_lanes.py', [
+        ("an address on other lanes than the image's taken as it is",
+         sub(SYM,
+             '    if self._in_lanes(dim, lead_index, simd):\n      return\n',
+             '    return\n')),
+        ("the stride left out of whose lanes they are",
+         sub(SYM, '    return wanted == held or (simd',
+             '    return wanted.block == held.block or (simd')),
+        ('a narrower vector refused',
+         sub(SYM, '(simd and wanted.stride == held.stride',
+             '(False and wanted.stride == held.stride')),
+        ('an image whose lanes nobody stated taken to lie on all of them',
+         sub(SYM, '    return (None if layout is None\n'
+                  '            else layout.axis(self.lead_dims.index(dim)))\n',
+             '    return ((LaneAxis(self.num_threads, 1) if dim in '
+             'self.lead_dims else None)\n'
+             '            if layout is None\n'
+             '            else layout.axis(self.lead_dims.index(dim)))\n')),
+        ('a whole round further taken for another lane',
+         sub(SYM, '      if lead_shift % axis.block:\n',
+             '      if lead_shift:\n')),
+        ('a part of a round further taken for the same lane',
+         sub(SYM, '      if lead_shift % axis.block:\n', '      if False:\n')),
+        ('an element of no known lane read from every lane\'s own registers',
+         sub(SYM, '          elif any(unwrap_lead(index[dim]) is None '
+                  'for dim in self.lead_dims):\n', '          elif False:\n')),
+        ('columns on all lanes not broadcast to the blocks that want them',
+         sub(SYM, '          if len(moved) == 1 and variable is None:\n',
+             '          if False:\n')),
+        ('the columns on the blocks only where they stand behind the rows',
+         sub(MLB, '    if 1 in target:\n      return target.index(1)\n',
+             '    if list(target[lead_pos + 1:lead_pos + 2]) == [1]:\n'
+             '      return lead_pos + 1\n')),
+        ('an image offered to an operand by its first dimension alone',
+         sub(MLB,
+             '    return ((image.lead_dims, image.lead_axes) == wanted\n',
+             '    return (image.lead_dims[:1] == wanted[0][:1]\n')),
+        ('an image over several sub-groups offered to a broadcast in one',
+         sub(MLB, '              and (group is None\n'
+                  '                   or image.register_layout().block_span()'
+                  ' <= group))\n', '              )\n')),
+        ('a sum begun from an image with its rows on all lanes',
+         sub(MLB, '        or self._split_axes() is not None):\n',
+             '        or False):\n')),
+        ('a window staged with its columns on the blocks of the tensor',
+         sub(MLB, '    if second is not None and '
+                  'self._ops[i].offset[second] % blocks:\n',
+             '    if False:\n')),
+        ('a window offered the image of the whole tensor',
+         sub(MLB, '    if second is not None and offset[second] % blocks:\n',
+             '    if False:\n')),
     ]),
 
     # The merge decision, from the bounds the merged probe puts on the size
@@ -3579,13 +3634,14 @@ GROUPS = {
          sub(MLB, '    shift[lead_pos] = lower - (lower - residue) % span\n',
              '    shift[lead_pos] = lower\n', 1)),
         ('an image of other rows read where it is',
-         sub(MLB, '    return self._in_loop_lanes(i, shift)\n', '    return True\n', 1)),
+         sub(MLB, '            and self._in_loop_lanes(i, copy.shift))\n',
+             '            and True)\n', 1)),
         ('a bias staged in other lanes added onto',
          sub(MLB, '    return (offset - shift - theta) % span == 0\n',
              '    return True\n', 1)),
         ('a transposed image of other rows staged into registers',
          sub(MLB, '    if (placement is Placement.REGISTER and has_lead_dim and transpose\n'
-                  '            and not self._in_loop_lanes(i, 0)):\n'
+                  '            and not self._in_loop_lanes(i, [])):\n'
                   '      placement = Placement.SHARED\n', '', 1)),
         ('the accumulator read where its range holds the block\'s first row alone',
          sub(EPILOGUE, '                return start < hi_i and lo_i < start + var._block * var.width\n',

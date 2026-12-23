@@ -321,7 +321,7 @@ class MultilinearBuilder(OperationBuilder):
     # by part of a round of the lanes, the image would hold every row one
     # lane group off; the copy through shared memory takes any offset.
     if (placement is Placement.REGISTER and has_lead_dim and transpose
-            and not self._in_loop_lanes(i, 0)):
+            and not self._in_loop_lanes(i, [])):
       placement = Placement.SHARED
 
     # The linearized load packs the operand flat --- storage element `f` goes
@@ -510,6 +510,16 @@ class MultilinearBuilder(OperationBuilder):
     # the union
     residue = (self._ops[i].offset[lead_pos] - self._theta) % span
     shift[lead_pos] = lower - (lower - residue) % span
+    # Under a two-level lead the destination's axis 1 is on the lanes as well,
+    # and a slice that starts within a round of its blocks -- `A[i, j + 1]`
+    # over two -- needs the same of the operand's dimension for it.  One that
+    # starts on a whole round needs nothing: a constant in the address, like
+    # the dimensions no lane shares.
+    second, blocks = self._walked_second(i)
+    if second is not None and self._ops[i].offset[second] % blocks:
+      residue = self._ops[i].offset[second] % blocks
+      lower = self._union_of(i).lower()[second]
+      shift[second] = lower - (lower - residue) % blocks
     return shift
 
   def _stage_view(self, i, shift):
@@ -534,9 +544,20 @@ class MultilinearBuilder(OperationBuilder):
       return 0
     return self._num_threads * max(1, getattr(self, '_lead_width', 1))
 
+  def _walked_second(self, i) -> Tuple[Optional[int], int]:
+    """`(dimension, blocks)` of operand `i` that a two-level lead walks lane
+    by lane beside the rows, the destination's axis 1; `(None, 1)` for an
+    operand without one.  A contraction axis on the high lanes
+    (`_second_axis`) is none: its elements are read by number."""
+    second = self._second_axis(i, self._lead_pos[i])
+    if second is None or self._descr.target[i][second] != 1:
+      return None, 1
+    return second, self._split_axes()[1]
+
   def _in_loop_lanes(self, i, shift) -> bool:
-    """Would a register image of operand `i` at lead shift `shift` hold each
-    of its rows in the lane the lead loop computes that row in?
+    """Would a register image of operand `i`, its position `r` tensor element
+    `r + shift` (a number per dimension, empty for none), hold each of its
+    elements in the lane the lead loops compute that element in?
 
     Only a question for an operand whose lane axis carries the destination's
     lead index; the reduction's origin is the instruction's to pick
@@ -547,7 +568,12 @@ class MultilinearBuilder(OperationBuilder):
     span = self._lane_span()
     if not span or 0 not in target or target.index(0) != lead_pos:
       return True
-    return (self._ops[i].offset[lead_pos] - shift - self._theta) % span == 0
+    offset = [o - s for o, s in
+              zip(self._ops[i].offset, shift or [0] * len(target))]
+    second, blocks = self._walked_second(i)
+    if second is not None and offset[second] % blocks:
+      return False
+    return (offset[lead_pos] - self._theta) % span == 0
 
   def _image_serves(self, i, copy, lead_pos) -> bool:
     """Does the staged image `copy` hold operand `i` where this operation
@@ -555,16 +581,34 @@ class MultilinearBuilder(OperationBuilder):
 
     Only register images have lanes at all; a shared-memory staging is a
     verbatim copy and serves any orientation.  A register image has to spread
-    the dimension this operand needs, and hold each of its rows in the lane
-    that reads it (`_in_loop_lanes`).
+    the dimension this operand needs.
+
+    An operand that carries the destination's lead is read lane by lane, each
+    lane its own elements, so the image has to be spread as this operand's
+    own staging would spread it (`_image_lead`) -- the same dimensions over
+    the same blocks of lanes -- and hold each row in the lane that reads it
+    (`_in_loop_lanes`).  The dimension alone does not say that: staged for
+    the operand the product contracts over it, the image has the dimension on
+    every lane of the wave, where a two-level lead reads its rows on the low
+    lanes alone; and in a multiplication of several sub-groups it has the
+    first rows in each of them.  Every other operand is read an element at a
+    time, broadcast from the lane that holds it (`Symbol.reading_lane`),
+    whatever the blocks are -- as long as they lie in one sub-group, which is
+    as far as a broadcast reaches.
     """
     image = copy.image
     if image.stype not in (SymbolType.Register, SymbolType.Scratch):
       return True
-    if image.lead_dims != [lead_pos]:
-      return False
-    shift = copy.shift[lead_pos] if copy.shift else 0
-    return self._in_loop_lanes(i, shift)
+    if 0 not in self._descr.target[i]:
+      group = (self._context.target.sub_group_width(self._num_threads)
+               if self._num_threads else None)
+      return (image.lead_dims == [lead_pos]
+              and (group is None
+                   or image.register_layout().block_span() <= group))
+    wanted = self._temporaries.distribution(self._image_lead(
+        lead_pos, True, False, self._second_axis(i, lead_pos)))
+    return ((image.lead_dims, image.lead_axes) == wanted
+            and self._in_loop_lanes(i, copy.shift))
 
   def _resolve_reuse(self, i, name):
     """Decide whether the copy staged under `name` can serve this operand.
@@ -656,21 +700,58 @@ class MultilinearBuilder(OperationBuilder):
     return (self._dest_obj.offset[0] if self._dest_obj.offset else 0) % span
 
   def _second_axis(self, i, lead_pos):
-    """Which dimension of operand `i` a two-level lead (`_split_axes`) puts
-    on the high lanes: the one after its lead, where that is the
-    destination's axis 1 or a contraction axis and no other dimension of the
-    operand is the destination's axis 1.  None otherwise, and the operand's
-    rows are then copied into every block."""
+    """Which dimension of operand `i`, one that carries the destination's
+    lead, a two-level lead (`_split_axes`) puts on the high lanes.
+
+    The one that is the destination's axis 1, wherever it stands: the
+    product walks that axis over the high lanes in every operand that has it
+    (`MultilinearInstruction._split_lead`), so each lane reads its own
+    block's elements and no others.  An operand without it may have a
+    contraction axis there, the one after its lead, whose other block a read
+    takes by exchange (`Symbol._exchanged_axis`).  None otherwise, and the
+    operand's rows are then copied into every block."""
     if self._split_axes() is None:
       return None
     target = self._descr.target[i]
-    if 0 not in target or target.index(0) != lead_pos \
-        or len(target) <= lead_pos + 1:
+    if 0 not in target or target.index(0) != lead_pos:
       return None
-    after = target[lead_pos + 1]
-    if after == 1 or (after < 0 and 1 not in target):
-      return lead_pos + 1
-    return None
+    if 1 in target:
+      return target.index(1)
+    after = lead_pos + 1
+    return after if after < len(target) and target[after] < 0 else None
+
+  def _image_lead(self, lead_pos, carries_lead, linearize, second):
+    """The lanes a register image of an operand is spread over, as
+    `Temporaries.register_array` takes them: the operand's dimension
+    `lead_pos`, and `second` under a two-level lead (`_second_axis`).
+
+    An operand that does *not* carry the destination's lead dimension is
+    read across the lanes -- every product broadcasts an element of it --
+    and a broadcast reaches only within one sub-group.  So where the
+    multiplication is wider than one, such an image is spread over a
+    sub-group and replicated into each rather than spread over the whole
+    multiplication: `[(dim, block)]` with a block that divides the lane count
+    is what `Temporaries._lead_axes` reads as replication.
+
+    The one that *does* carry it keeps the whole width, and that is the
+    point of the arrangement: its rows are the destination's rows, split over
+    the lanes, while the operand every row needs is copied.  Replicated too,
+    it would hold the same rows in every sub-group: at 56 rows over 64 lanes,
+    rows 0..31 in both sub-groups and rows 32..55 in neither.
+    """
+    if self._num_threads and not carries_lead:
+      group = self._context.target.sub_group_width(self._num_threads)
+      if group is not None and group < self._num_threads:
+        return [(lead_pos, group)]
+    split = self._split_axes() if carries_lead and not linearize else None
+    if split is None:
+      return lead_pos
+    # Two-level lead: the lead rows on the low lanes, and `second` in blocks
+    # on the high ones.  Without a second axis the rows are copied into every
+    # block, which is what a lead loop over the low lanes alone reads.
+    rows, blocks = split
+    return ([(lead_pos, rows)] if second is None
+            else [(lead_pos, rows), (second, blocks)])
 
   def _make_loader_and_symbol_reg(self, opview, linearize,
                                   lead_pos: int = 0,
@@ -692,38 +773,8 @@ class MultilinearBuilder(OperationBuilder):
     else:
       bbox = opview.bbox
 
-    # An operand that does *not* carry the destination's lead dimension is
-    # read across the lanes -- every product broadcasts an element of it --
-    # and a broadcast reaches only within one sub-group.  So where the
-    # multiplication is wider than one, such an image is spread over a
-    # sub-group and replicated into each rather than spread over the whole
-    # multiplication: `lead=[(dim, block)]` with a block that divides the lane
-    # count is what `Temporaries._lead_axes` reads as replication.
-    #
-    # The one that *does* carry it keeps the whole width, and that is the
-    # point of the arrangement: its rows are the destination's rows, split
-    # over the lanes, while the operand every row needs is copied.  Replicated
-    # too, it would hold the same rows in every sub-group: at 56 rows over 64
-    # lanes, rows 0..31 in both sub-groups and rows 32..55 in neither.
-    lead = lead_pos
-    if self._num_threads and not carries_lead:
-      group = self._context.target.sub_group_width(self._num_threads)
-      if group is not None and group < self._num_threads:
-        lead = [(lead_pos, group)]
-    split = self._split_axes() if carries_lead and not linearize else None
-    if split is not None:
-      # Two-level lead: the lead rows on the low lanes, and `second` in
-      # blocks on the high ones -- the destination's axis 1 where the operand
-      # carries it there, otherwise an axis the product walks in steps, whose
-      # other block a read takes by exchange (`Symbol.load`).  Without a
-      # second axis the rows are copied into every block, which is what a
-      # lead loop over the low lanes alone reads.
-      rows, blocks = split
-      lead = [(lead_pos, rows)]
-      if second is not None:
-        lead.append((second, blocks))
     registers, registerAlloc = self._temporaries.register_array(
-        bbox, lead,
+        bbox, self._image_lead(lead_pos, carries_lead, linearize, second),
         spp=None if operand.obj.is_dense() else operand.obj.spp,
         datatype=base_elem(operand))
     # Past the rows it loads, the image holds a zero: the loader's accesses
@@ -849,6 +900,8 @@ class MultilinearBuilder(OperationBuilder):
     image `_dest_preload_view` left is; an operand's staging of the same box
     need not be.  Where the build has an origin, its rows have to sit in the
     lanes the origin computes them in, as well (`_lead_origin_shift`).
+    Under a two-level lead no image over the whole wave holds them so, the
+    accumulator's rows being on the low lanes (`_split_axes`).
     """
     copy = self._staged.get(name)
     if copy is None or copy.covered is None \
@@ -862,7 +915,8 @@ class MultilinearBuilder(OperationBuilder):
     if (image.stype not in (SymbolType.Register, SymbolType.Scratch)
         or not image.lead_dims or not span):
       return True
-    if image.lead_dims != [0] or getattr(image, 'lead_axes', None) is not None:
+    if (image.lead_dims != [0] or getattr(image, 'lead_axes', None) is not None
+        or self._split_axes() is not None):
       return False
     theta = getattr(self, '_theta', None)
     if theta is None:
