@@ -71,7 +71,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from .core import (BOOL, Access, BufferType, Effect, MemSpace, Op,
+from .core import (BOOL, Access, BufferType, Effect, IRError, MemSpace, Op,
                    ScalarType, Stmt, Value, walk_stmts)
 from .demand import Demand
 from .flow import Flow, TooLarge
@@ -167,6 +167,7 @@ def drop_dead_stores(body: Tuple[Stmt, ...], *, threads: int,
     if report is not None:
         report.append(f'forward: {len(dead)} stores nothing reads go')
     body = _strip(body, dead)
+    _check_filled(flow.body, body)
     return _strip(body, _unreached(body))
 
 
@@ -191,6 +192,37 @@ def _dead_stores(flow: Flow, taken: Set[int], kept: Set[int]) -> Set[int]:
                for n in execs):
             dead.add(id(s))
     return dead
+
+
+def _check_filled(before: Sequence[Stmt], after: Sequence[Stmt]) -> None:
+    """Refuse a body that still reads a buffer of shared memory whose every
+    write went.
+
+    A store goes where the flow finds no reader of it.  A flow that takes one
+    buffer for two, by the names the store and the load give it, finds none
+    for the copy of a staged operand, and the kernel would compute with what
+    the memory held before it ran."""
+    writes = int(Effect.WRITE | Effect.ATOMIC)
+    reads = int(Effect.READ | Effect.ATOMIC)
+
+    def touched(body):
+        """What `body` does with each shared buffer."""
+        found: Dict[int, Tuple[object, int]] = {}
+        for s in walk_stmts(body):
+            if s.op in (Op.ALLOC, Op.MARK):
+                continue
+            for a in s.accesses:
+                if a.space is MemSpace.SHARED and a.base is not None:
+                    _, kinds = found.get(id(a.base), (None, 0))
+                    found[id(a.base)] = a.base, kinds | int(a.kind)
+        return found
+
+    left = touched(after)
+    for key, (base, kinds) in touched(before).items():
+        now = left.get(key, (None, 0))[1]
+        if kinds & writes and now & reads and not now & writes:
+            raise IRError(f'{base}: shared memory the body reads, and every '
+                          f'store into it was taken for one nothing reads')
 
 
 def _unreached(body: Sequence[Stmt]) -> Set[int]:
@@ -332,6 +364,7 @@ class _Forward:
                 self.report.append(f'forward: {len(dead)} stores nothing '
                                    f'reads go')
         body = _strip(self._rewrite(self.flow.body), dead)
+        _check_filled(self.flow.body, body)
         body = _strip(body, _unreached(body))
         mapped = self.mapped
         for k, v in mapped.items():

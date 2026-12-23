@@ -225,7 +225,8 @@ def test_sycl_reads_a_global_operand_as_wide_as_its_alignment_proves(alignment,
                     Context(arch='generic', backend='acpp',
                             fp_type=Datatype.F64))
     gen.generate()
-    reads = re.findall(r'\*\(sycl::vec<double, \d+>\*\)&glb_\w+\[',
+    # the operand's pointer has a prefix where it is the next element's
+    reads = re.findall(r'\*\(sycl::vec<double, \d+>\*\)&\w*glb_\w+\[',
                        gen.get_kernel())
     assert bool(reads) is wide
 
