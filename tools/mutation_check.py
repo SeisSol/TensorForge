@@ -3297,7 +3297,7 @@ GROUPS = {
     ]),
 
     # Where the threads meet, from the order of the final body.
-    'barriers': ('tests/test_pir_barriers.py tests/test_ternary.py', [
+    'barriers': ('tests/test_pir_barriers.py tests/test_rank0_operands.py', [
         ('a read of what another lane wrote not met',
          sub(BARRIERS, '            for hit in hits:\n                needed = True',
              '            for hit in ():\n                needed = True', 1)),
@@ -3317,10 +3317,9 @@ GROUPS = {
         ('a one-lane store not handed off',
          sub(BARRIERS, '            out.writes[key] = (key in self.handoff or ext is _LEVEL, root)',
              '            out.writes[key] = (ext is _LEVEL, root)', 1)),
-        ('a one-lane store into global memory not recognized',
-         sub(Path('src/tensorforge/generators/generator.py'),
-             '  return tuple(roots.get(id(sym), sym) for sym in out)',
-             '  return tuple(out)', 1)),
+        ('what the owner lane stages not said to the placement',
+         sub(GEN, '    handoff = tuple(sym for sym in _one_lane_stores(section.stream)\n',
+             '    handoff = tuple(sym for sym in ()\n', 1)),
         ('the back edge not followed',
          sub(BARRIERS, '            for _ in range(8):', '            for _ in range(1):', 1)),
         ('a barrier already there not counted',
@@ -3333,6 +3332,105 @@ GROUPS = {
          sub(BARRIERS, "                reads.append((_OPAQUE, _ANYWHERE, MULT))\n"
                        "                writes.append((_OPAQUE, _ANYWHERE, MULT))\n",
              "", 1)),
+    ]),
+
+    # Which lane is at which cell of a tensor in global memory, and the
+    # barrier between two accesses that do not agree on it.
+    'celllanes': ('tests/test_pir_barriers.py tests/test_cell_lanes.py '
+                  'tests/test_memory_ordering.py::'
+                  'test_rows_another_lane_stored_are_read_behind_a_barrier '
+                  'tests/test_rolling.py::test_a_member_read_behind_the_run_'
+                  'meets_the_runs_writes_of_it '
+                  'tests/test_rolling.py::test_the_first_trips_fetch_waits_for_'
+                  'the_level_stored_ahead_of_the_run '
+                  'tests/test_rolling.py::test_what_a_run_stored_is_waited_for_'
+                  'where_another_lane_reads_it '
+                  'tests/test_ternary.py::test_the_guard_waits_for_the_owner_'
+                  'lane_to_store_its_condition', [
+        ('two spreads taken for one',
+         sub(CORE, '    if a is None or b is None or a != b:\n',
+             '    if a is None or b is None:\n', 1)),
+        ('a spread nobody stated taken for the lane\'s own',
+         sub(CORE, '    if a is None or b is None or a != b:\n        return False\n',
+             '    if a != b:\n        return False\n'
+             '    if a is None:\n        return True\n', 1)),
+        ('a spread that gives two lanes one cell taken to tell them apart',
+         sub(CORE, '    return len(shares) == lanes\n', '    return True\n', 1)),
+        ('an update taken for a write alone',
+         sub(BARRIERS, '_M_READS = _M_READ | _M_ATOMIC\n',
+             '_M_READS = _M_READ\n', 1)),
+        ('two atomic updates made to wait for each other',
+         sub(BARRIERS, '    if a[0] == b[0] == _M_ATOMIC:\n', '    if False:\n', 1)),
+        ('a statement that says nothing taken to touch no tensor',
+         sub(BARRIERS, '            out.append((_M_READ | _M_WRITE, _OPAQUE, None))\n',
+             '            pass\n', 1)),
+        ('what a merged run says twice taken for two accesses',
+         sub(BARRIERS, '       and mine.run == other.run:\n        return False\n',
+             '       and mine.run == other.run:\n        return True\n', 1)),
+        ('a run that does not say whose the rows are its stores have',
+         sub(BARRIERS, '        claim = claims[id(s)] = _Claim(run, *spread) if len(spread) == 1 \\\n',
+             '        claim = claims[id(s)] = _Claim(run) if len(spread) == 1 \\\n', 1)),
+        ('one of the accesses of a run taken to speak for all',
+         sub(BARRIERS, '        claim = claims[id(s)] = _Claim(run, *spread) if len(spread) == 1 \\\n',
+             '        claim = claims[id(s)] = _Claim(run, sorted(spread, key=str)[0]) if spread \\\n', 1)),
+        ('what a merged run reaches settled by a barrier inside of it',
+         sub(BARRIERS, '            ends.append(end.touching(self.claimed(s)))\n',
+             '            ends.append(end)\n', 1)),
+        ('a transfer peeled out of a merged run meeting nothing',
+         sub(BARRIERS, '        if at is not None:\n            reach.setdefault(at, set()).update(\n',
+             '        if False:\n            reach.setdefault(at, set()).update(\n', 1)),
+        ('a table that does not say what its pointer goes by',
+         sub(PTR, '      writer.touches(touched, through=self.base)\n',
+             '      writer.touches(touched)\n', 1)),
+        ('a tensor a merged run only reads taken for one it writes',
+         sub(BARRIERS, '            out.extend((kind & does, tensor, said)\n'
+                       '                       for does, tensor, said in runs.reach.get(buffer, ())\n'
+                       '                       if kind & does)\n',
+             '            out.extend((kind, tensor, said)\n'
+             '                       for does, tensor, said in runs.reach.get(buffer, ()))\n', 1)),
+        ('the members of an array claimed nowhere in the loop',
+         sub(PTR, '          if table.loop_invariant():\n            table.claim(writer)\n',
+             '          if False:\n            table.claim(writer)\n', 1)),
+        ('an array said to be read where it is built',
+         sub(PTR, '           if ahead else accesses)\n',
+             '           if False else accesses)\n', 1)),
+        ('the rows of the next element waited for',
+         sub(BARRIERS, '                left = end.without(self.rebound(s))\n',
+             '                left = end\n', 1)),
+        ('any loop taken for one over the elements',
+         sub(BARRIERS, '        if not (named or any(v.type == SIZE for v in r.args)):\n',
+             '        if False:\n', 1)),
+        ('a pointer bound to one element on every trip taken for the next one\'s',
+         sub(BARRIERS, '            if not (named or any(isinstance(v, Value) and v.id in moving\n',
+             '            if not (True or any(isinstance(v, Value) and v.id in moving\n', 1)),
+        ('a barrier that leaves the compiler free on one wave',
+         sub(BARRIERS, '            needed = handoff = True\n', '            needed = True\n', 1)),
+        ('the rows a slice begins with left out',
+         sub(SYM, '                             int(moved - lower) % (li._block * li.width)))\n',
+             '                             int(-lower) % (li._block * li.width)))\n', 1)),
+        ('the first row a box holds left out',
+         sub(SYM, '                             int(moved - lower) % (li._block * li.width)))\n',
+             '                             int(moved) % (li._block * li.width)))\n', 1)),
+        ('a lane\'s pair of rows taken for one',
+         sub(SYM, '        axes.append(CellAxis(dim, int(step), li._block, li._stride, li.width,\n',
+             '        axes.append(CellAxis(dim, int(step), li._block, li._stride, 1,\n', 1)),
+        ('an address handed over read as a lead index',
+         sub(SYM, '      li, moved = lead\n      if li._vaddr is not None:\n        return None\n',
+             '      li, moved = lead\n', 1)),
+        ('the store of a register image not saying whose its rows are',
+         sub(SYM, '                     cells=self.cell_lanes(index),\n', '', 1)),
+        ('the pieces of a split store not saying whose they are',
+         sub(BUILD, '                                       nontemporal=nontemporal, shift=shift,\n'
+                    '                                       cells=cells)\n',
+             '                                       nontemporal=nontemporal, shift=shift)\n', 1)),
+        ('the threads of an element taken for one',
+         sub(Path('src/tensorforge/generators/generator.py'),
+             '                             lanes=1 if alone else self._num_threads,\n',
+             '                             lanes=1,\n', 1)),
+        ('a thread that holds all lanes taken for one of them',
+         sub(Path('src/tensorforge/generators/generator.py'),
+             '                             lanes=1 if alone else self._num_threads,\n',
+             '                             lanes=self._num_threads,\n', 1)),
     ]),
 
     # The allocator derives a layout; this is the check that it holds.

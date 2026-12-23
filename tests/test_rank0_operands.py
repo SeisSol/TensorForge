@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import re
 
 import numpy as np
 import pytest
@@ -161,6 +162,39 @@ def test_a_pointwise_operation_broadcasts_it():
     got = np.array([[mem.get((out.name, i + j * M), np.nan) for j in range(N)]
                     for i in range(M)])
     assert np.max(np.abs(got - want)) < 1e-4 * np.max(np.abs(want))
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx1150"])
+def test_a_sum_one_lane_stores_is_fenced_for_the_lanes_that_read_it(arch):
+    """`r[] = v[z] p[z]`, `x[i,j] = r[] a[i,j]`, and both again from `w` into
+    `y`.  Over more entries than lanes the sum is a fold across them, and the
+    second one finds the temporary in shared memory and is stored there by
+    one lane, for all of them to read.
+
+    The lanes of a wave meet without an instruction, so the barrier between
+    the two is written as nothing -- unless the placement is told that one
+    lane stores for the others (`place_barriers`, `handoff`): then it leaves
+    the compiler a fence, which keeps the reads behind the store."""
+    a, p = _t([M, N], 'a'), _t([192], 'p', Addressing.NONE)
+    r = _t([], 'r', tmp=True)
+    descrs = []
+    for source, scaled in (('v', 'x'), ('w', 'y')):
+        descrs += [
+            MultilinearDescr(SubTensor(r), [SubTensor(_t([192], source)),
+                                            SubTensor(p)],
+                             [[-1], [-1]], [[0], [0]]),
+            MultilinearDescr(SubTensor(_t([M, N], scaled)),
+                             [SubTensor(r), SubTensor(a)],
+                             [[], [0, 1]], [[], [0, 1]]),
+        ]
+    kernel = _generate(descrs, "hip", arch).get_kernel()
+    lines = [line.strip() for line in kernel.splitlines()]
+    store = next(i for i, line in enumerate(lines)
+                 if re.fullmatch(r's\w+\[0\] = v\w+;', line)
+                 and lines[i - 1].startswith('if ('))
+    load = next(i for i, line in enumerate(lines)
+                if i > store and re.match(r'float v\w+ = s\w+\[0\];', line))
+    assert any('__builtin_amdgcn_fence' in line for line in lines[store:load])
 
 
 def test_the_oracle_takes_an_operand_passed_by_value_for_its_number():

@@ -34,10 +34,11 @@ they assume the worst about lanes -- what one lane writes, another reads:
   one buffer share are the cells something reads in between, and that read
   is the reason -- but zeros nothing computed are read as what the buffer
   holds, and only the order of the writes says they are.
-* **a one-lane store**: a value without axes, stored by its owner lane and
-  read back by all of them (`handoff`).  The barrier then also owes the
-  compiler a fence where the rendezvous costs no instruction
-  (`Lexic.handoff_fence`), which the emitter supplies for a barrier marked so.
+* **a one-lane store**: a value without axes, stored into shared memory by
+  its owner lane and read back by all of them (`handoff`).  The barrier then
+  also owes the compiler a fence where the rendezvous costs no instruction
+  (`Lexic.handoff_fence`), which the emitter supplies for a barrier marked
+  so.
 * **a merged run's level, read after it was written**: the members of a
   run's tables in global memory (`AliasClass`), which one trip writes and the
   next reads -- a chain's next level.  A row is stored by the lane that holds
@@ -47,6 +48,29 @@ they assume the worst about lanes -- what one lane writes, another reads:
   (`pir.wrap`) and nothing between, SeisSol's viscoelastic derivative at 128
   lanes on the matrix path read its next order stale a column at a time: the
   warps past the rows have nothing to store and reach the copy first.
+* **a cell of global memory two lanes are at**: a tensor the body writes
+  there and reads again, where the two accesses do not agree whose a cell is
+  (`Access.cells`, `core.one_lane`) -- rows each lane reads 16 further on
+  than it stored them, a row stored by its lane and read by all, a value
+  without axes its owner stored.  Read after
+  write and write after read, as a handoff, and between the accesses that
+  disagree alone: where a lane reads what it stored itself, the order of its
+  own program is all it takes.  Within one wave no lane is ahead of another,
+  and the barrier is owed all the same: to one lane its two addresses differ
+  by a constant and never meet, so the compiler may take the load above the
+  store.  ptxas did (CUDA 12.4, sm_86) in SeisSol's poroelastic space-time
+  predictor of order 6 in single precision, which stores the rows of one
+  degree and reads them, 16 lanes on, for the degree below: the read found
+  the rows as they were before, and the lowest 20 rows of the result were
+  wrong by up to 93 %.  A merged run says once a trip which tensors its
+  pointers reach (`IRBuilder.touches`).  Its level is the rule above; what
+  stands in front of the run or behind it meets the run as the accesses
+  through the pointer have the cells, where they all have them alike, and
+  all of it where they do not (`_Claim`).  So does a transfer of the run
+  made again outside it: SeisSol's anelastic derivative stores its first
+  level and copies it into shared memory ahead of the run (`pir.wrap`),
+  through the pointer of a trip and not by the tensor's name, and nothing
+  between the two said that they meet (`_Runs.reach`).
 
 A barrier goes in front of the first statement that needs it, at the
 innermost level of the structure where every thread it waits for arrives:
@@ -55,7 +79,9 @@ whose head the IR cannot read is entered per lane unless it says otherwise.
 A hazard between what happened before a construct and the first thing inside
 it is met in front of the construct; one around a loop's back edge -- what
 the end of an iteration leaves for the beginning of the next -- inside the
-body, from a fixed point over it.
+body, from a fixed point over it.  Not what it did to a tensor in global
+memory whose pointer the loop binds anew on every trip (`_rebound`): the next
+trip's is another element's.
 
 Barriers already in the body stay where they are and count: those an
 instruction places around its own staging, the block barrier a preload ends
@@ -72,8 +98,8 @@ from dataclasses import dataclass, replace
 from typing import (Any, Callable, Dict, FrozenSet, List, Mapping, Optional,
                     Sequence, Tuple)
 
-from .core import (AliasClass, BufferType, Effect, MemSpace, Op, Stmt,
-                   Uniformity, Value, retires, walk_stmts)
+from .core import (SIZE, AliasClass, BufferType, CellLanes, Effect, MemSpace,
+                   Op, Stmt, Uniformity, Value, one_lane, retires, walk_stmts)
 from .engines import completes_on_barrier, settles
 
 #: The two kinds of shared memory a window is part of: one copy per
@@ -95,7 +121,10 @@ _OPAQUE = ('opaque',)
 # two orders of magnitude slower than on an int (`core._M_WRITES`).  The
 # walks below test a statement once for every state they carry to it.
 _M_READ = int(Effect.READ)
-_M_WRITES = int(Effect.WRITE | Effect.ATOMIC)
+_M_WRITE = int(Effect.WRITE)
+_M_ATOMIC = int(Effect.ATOMIC)
+_M_READS = _M_READ | _M_ATOMIC
+_M_WRITES = _M_WRITE | _M_ATOMIC
 
 
 @dataclass(frozen=True)
@@ -140,28 +169,50 @@ class _State:
 
     ``writes``: buffer key -> (whether one lane wrote it, its root);
     ``cleared``: buffer key -> root, for what a clearing store wrote;
-    ``reads``: buffer key -> where the buffer sits.
+    ``reads``: buffer key -> where the buffer sits;
+    ``cells``: the accesses of global memory at whose cells other lanes are
+    too, by their keys in `meeting_cells`.
     """
 
     writes: Dict[Any, Tuple[bool, str]]
     cleared: Dict[Any, str]
     reads: Dict[Any, Tuple]
+    cells: FrozenSet[Tuple] = frozenset()
 
     @staticmethod
     def empty() -> '_State':
         return _State({}, {}, {})
 
     def copy(self) -> '_State':
-        return _State(dict(self.writes), dict(self.cleared), dict(self.reads))
+        return _State(dict(self.writes), dict(self.cleared), dict(self.reads),
+                      self.cells)
 
     def is_empty(self) -> bool:
-        return not (self.writes or self.cleared or self.reads)
+        return not (self.writes or self.cleared or self.reads or self.cells)
 
     def frozen(self) -> Tuple:
         """The state as a value: what the walks of `_Pass` key what they
         found by."""
         return (frozenset(self.writes.items()), frozenset(self.cleared.items()),
-                frozenset(self.reads.items()))
+                frozenset(self.reads.items()), self.cells)
+
+    def without(self, buffers: FrozenSet) -> '_State':
+        """The state with nothing outstanding on the cells of `buffers`, by
+        key: tensors in global memory that are another element's from here
+        on."""
+        if not (self.cells and buffers):
+            return self
+        out = self.copy()
+        out.cells = frozenset(k for k in self.cells if k[1] not in buffers)
+        return out
+
+    def touching(self, cells: FrozenSet[Tuple]) -> '_State':
+        """The state with `cells` outstanding as well."""
+        if cells <= self.cells:
+            return self
+        out = self.copy()
+        out.cells |= cells
+        return out
 
     def merge(self, other: '_State') -> '_State':
         writes = dict(self.writes)
@@ -172,18 +223,20 @@ class _State:
         cleared.update(other.cleared)
         reads = dict(self.reads)
         reads.update(other.reads)
-        return _State(writes, cleared, reads)
+        return _State(writes, cleared, reads, self.cells | other.cells)
 
     def covers(self, other: '_State') -> bool:
         return (all(k in self.writes and (self.writes[k][0] or not h)
                     for k, (h, _) in other.writes.items())
                 and set(other.cleared) <= set(self.cleared)
-                and set(other.reads) <= set(self.reads))
+                and set(other.reads) <= set(self.reads)
+                and other.cells <= self.cells)
 
     def fence(self, scope: Uniformity) -> '_State':
         """What is still outstanding past a barrier of `scope`: a block-wide
         one settles everything, a narrower one what its multiplication did to
-        its own memory."""
+        its own memory, and to its element's in global memory: no other
+        multiplication of the block is at that."""
         if scope >= Uniformity.BLOCK:
             return _State.empty()
         return _State({k: v for k, v in self.writes.items() if v[1] == BLOCK},
@@ -209,6 +262,199 @@ def _binds(s: Stmt) -> bool:
     binding.  The binding itself reads nothing a lane could have written.
     """
     return any(isinstance(t.type, BufferType) for t in s.target)
+
+
+def _key(base, identity: Mapping[int, Any]) -> Any:
+    """What a buffer goes by: the token its allocation gives it, else the
+    value or the object it is."""
+    if isinstance(base, Value):
+        return identity.get(base.id, ('v', base.id))
+    return ('o', id(base))
+
+
+@dataclass(frozen=True, slots=True)
+class _Claim:
+    """Whose a cell is, as a merged run says it of the tensors its counter
+    selects from (`IRBuilder.touches`), at some point of the trips of run
+    `run`: the lane's that `cells` gives it, where every access through the
+    selected pointer has them so.  What the loop does to the operand it names
+    it does to each member alike, since they are stored alike
+    (`antiunify.OperandKey`).  Somebody's, where two accesses disagree or one
+    does not say.  How the trips hand a cell on is the matter of the accesses
+    themselves, which the run orders by its level."""
+
+    run: int
+    cells: Optional[CellLanes] = None
+
+
+@dataclass(frozen=True)
+class _Runs:
+    """What the merged runs of a body say of the tensors their counters
+    select from.
+
+    ``claims``: the statements that say it, by `id`, each with what it says
+    of the cells.  ``reach``: by the key of what the accesses through a
+    selected pointer are recorded against, the tensors the pointer may be at:
+    what the run may do there, the tensor, the claim.
+    """
+
+    claims: Mapping[int, _Claim]
+    reach: Mapping[Any, FrozenSet[Tuple[int, Any, _Claim]]]
+
+
+def _at_no_cell(s: Stmt) -> bool:
+    """Does `s` touch no memory where it stands -- an address that is only
+    computed, a hint, or the wait for a copy, whose read was at its issue?"""
+    return (not s.accesses or s.op in (Op.ALLOC, Op.MARK, Op.PREFETCH)
+            or _binds(s) or retires(s))
+
+
+def _runs(body: Sequence[Stmt], key) -> _Runs:
+    """The merged runs of `body`, by what they claim (`IRBuilder.touches`)."""
+    said: List[Tuple[Stmt, int, Any]] = []
+    runs = 0
+
+    def visit(stmts, run):
+        nonlocal runs
+        for s in stmts:
+            if run is not None and s.op == Op.RAWSTMT and not s.text:
+                through = s.attr('through')
+                said.append((s, run, None if through is None
+                             else key(through)))
+            if s.regions:
+                inner = run
+                if s.op == Op.FOR and s.attr('rolled'):
+                    inner, runs = runs, runs + 1
+                for r in s.regions:
+                    visit(r.body, inner)
+    visit(body, None)
+
+    # How the accesses through each selected pointer have the cells, those
+    # that stand outside their run among them.
+    spreads: Dict[Any, set] = {at: set() for _, _, at in said
+                               if at is not None}
+    for s in walk_stmts(body) if spreads else ():
+        if _at_no_cell(s):
+            continue
+        for a in s.accesses:
+            if a.space == MemSpace.GLOBAL and a.base is not None:
+                at = key(a.base)
+                if at in spreads:
+                    spreads[at].add(a.cells)
+
+    claims: Dict[int, _Claim] = {}
+    reach: Dict[Any, set] = {}
+    for s, run, at in said:
+        spread = spreads.get(at, ())
+        claim = claims[id(s)] = _Claim(run, *spread) if len(spread) == 1 \
+            else _Claim(run)
+        if at is not None:
+            reach.setdefault(at, set()).update(
+                (int(a.kind) | (_M_ATOMIC if int(a.kind) & _M_WRITE else 0),
+                 key(a.base), claim)
+                for a in s.accesses
+                if a.space == MemSpace.GLOBAL and a.base is not None)
+    return _Runs(claims, {k: frozenset(v) for k, v in reach.items()})
+
+
+#: A body without any.
+_NO_RUNS = _Runs({}, {})
+
+
+def _cell_keys(s: Stmt, key, runs: _Runs) -> List[Tuple]:
+    """The accesses of `s` to global memory, each as what it is to another
+    lane: what it does, the buffer and which lane is at which cell.  A
+    statement that does not say what it touches reads and writes any buffer.
+
+    An access through a pointer a merged run selects is one to every tensor
+    the pointer may be at, as the run has it.  In the run it says no more
+    than the claim at the head of the trip; the transfer of a trip that a
+    pass made again outside is met by nothing else.  The run's level itself
+    has a rule of its own."""
+    if _at_no_cell(s):
+        return []
+    claim = runs.claims.get(id(s))
+    out = []
+    for a in s.accesses:
+        if a.space == MemSpace.UNKNOWN or (a.space == MemSpace.GLOBAL
+                                           and a.base is None):
+            out.append((_M_READ | _M_WRITE, _OPAQUE, None))
+        elif a.space == MemSpace.GLOBAL:
+            kind = int(a.kind) & (_M_READ | _M_WRITES)
+            buffer = key(a.base)
+            if not isinstance(a.base, AliasClass):
+                out.append((kind, buffer, a.cells if claim is None else claim))
+            out.extend((kind & does, tensor, said)
+                       for does, tensor, said in runs.reach.get(buffer, ())
+                       if kind & does)
+    return out
+
+
+def _handed_on(a: Tuple, b: Tuple, lanes: int) -> bool:
+    """Whether a cell may pass from one lane to another between `a` and `b`,
+    two accesses as `_cell_keys` has them: one writes what the other reads,
+    and they do not say that a cell is one lane's in both.
+
+    Two atomic updates order themselves, and what one merged run says twice
+    is no two accesses."""
+    if not (a[0] & _M_WRITES and b[0] & _M_READS
+            or b[0] & _M_WRITES and a[0] & _M_READS):
+        return False
+    if a[0] == b[0] == _M_ATOMIC:
+        return False
+    mine, other = a[2], b[2]
+    if isinstance(mine, _Claim) and isinstance(other, _Claim) \
+       and mine.run == other.run:
+        return False
+    return not one_lane(*(x.cells if isinstance(x, _Claim) else x
+                          for x in (mine, other)), lanes)
+
+
+def meeting_cells(body: Sequence[Stmt], key, lanes: int, runs: _Runs
+                  ) -> Dict[Tuple, FrozenSet[Tuple]]:
+    """The accesses of global memory in `body` that may be at a cell another
+    lane is at in another access, by what `_cell_keys` calls them, each with
+    those (`_handed_on`)."""
+    by: Dict[Any, List[Tuple]] = {}
+    for k in {k: None for s in walk_stmts(body)
+              for k in _cell_keys(s, key, runs)}:
+        by.setdefault(k[1], []).append(k)
+    anywhere = by.pop(_OPAQUE, [])
+    meets: Dict[Tuple, set] = {}
+    for group in [*by.values(), anywhere]:
+        others = group if group is anywhere else group + anywhere
+        for a in group:
+            for b in others:
+                if _handed_on(a, b, lanes):
+                    meets.setdefault(a, set()).add(b)
+                    meets.setdefault(b, set()).add(a)
+    return {k: frozenset(v) for k, v in meets.items()}
+
+
+def _rebound(s: Stmt, key) -> FrozenSet:
+    """The buffers of global memory that are others on every trip of `s`, a
+    loop over the elements: the body binds a pointer to them that comes of
+    the trip -- of its index, or of anything computed from it -- or stands in
+    a traversal spelled as text, whose index is a name.
+
+    Of no other loop: a merged run picks its operands by its counter as well,
+    and a tensor it wrote may come again under another one."""
+    out, moving = set(), set()
+    named = bool(s.attr('batch'))
+    for r in s.regions:
+        if not (named or any(v.type == SIZE for v in r.args)):
+            continue
+        moving.update(v.id for v in r.args)
+        for x in walk_stmts(r.body):
+            if not (named or any(isinstance(v, Value) and v.id in moving
+                                 for v in x.operands())):
+                continue
+            moving.update(t.id for t in x.target)
+            if _binds(x):
+                out.update(key(a.base) for a in x.accesses
+                           if a.space == MemSpace.GLOBAL
+                           and a.base is not None)
+    return frozenset(out)
 
 
 def _loops(s: Stmt) -> bool:
@@ -243,7 +489,7 @@ class _Pass:
     """
 
     def __init__(self, extents, identity, handoff, make_barrier, arrival,
-                 own=frozenset()):
+                 own=frozenset(), meets=None, runs=_NO_RUNS):
         self.extents = extents
         self.identity = identity
         #: The buffers every lane reads only what it wrote itself, by value
@@ -252,6 +498,14 @@ class _Pass:
         self.handoff = handoff
         self.make_barrier = make_barrier
         self.arrival = arrival
+        #: The accesses of global memory that meet another one at a cell in
+        #: two lanes, by key, each with the ones it meets (`meeting_cells`).
+        self.meets: Dict[Tuple, FrozenSet[Tuple]] = meets or {}
+        #: What the merged runs say they reach.
+        self.runs = runs
+        self._claimed: Dict[int, Tuple] = {}
+        self._cells: Dict[int, Tuple] = {}
+        self._moving: Dict[int, Tuple] = {}
         self._accesses: Dict[int, Tuple] = {}
         self._entries: Dict[Tuple, Tuple] = {}
         self._placed: Dict[Tuple, Tuple] = {}
@@ -259,9 +513,43 @@ class _Pass:
     # -- what a statement does ------------------------------------------- #
 
     def key(self, base) -> Any:
-        if isinstance(base, Value):
-            return self.identity.get(base.id, ('v', base.id))
-        return ('o', id(base))
+        return _key(base, self.identity)
+
+    def cells(self, s: Stmt) -> FrozenSet[Tuple]:
+        """The accesses of `s` to cells of global memory another lane is at
+        as well, somewhere in the body, by key."""
+        if not self.meets:
+            return frozenset()
+        hit = self._cells.get(id(s))
+        if hit is None:
+            hit = self._cells[id(s)] = (s, frozenset(
+                k for k in _cell_keys(s, self.key, self.runs)
+                if k in self.meets))
+        return hit[1]
+
+    def rebound(self, s: Stmt) -> FrozenSet:
+        """The buffers of global memory the loop `s` binds anew on every trip
+        (`_rebound`)."""
+        if not self.meets:
+            return frozenset()
+        hit = self._moving.get(id(s))
+        if hit is None:
+            hit = self._moving[id(s)] = (s, _rebound(s, self.key))
+        return hit[1]
+
+    def claimed(self, s: Stmt) -> FrozenSet[Tuple]:
+        """What a trip of the merged run `s` has touched by its end through
+        the pointers the counter selects.  The run says so at the head of a
+        trip, ahead of the accesses themselves and of the barriers between
+        them, so none of those settles it for what comes behind the run."""
+        if not (self.runs.claims and s.op == Op.FOR and s.attr('rolled')):
+            return frozenset()
+        hit = self._claimed.get(id(s))
+        if hit is None:
+            hit = self._claimed[id(s)] = (s, frozenset(
+                k for r in s.regions for x in walk_stmts(r.body)
+                if id(x) in self.runs.claims for k in self.cells(x)))
+        return hit[1]
 
     def extent(self, base) -> Tuple:
         if isinstance(base, Value):
@@ -270,7 +558,7 @@ class _Pass:
 
     def accesses(self, s: Stmt):
         """`(reads, writes)` of a statement without regions, as
-        `(key, extent, root)`, over shared memory and one-lane stores.
+        `(key, extent, root)`, over shared memory and a merged run's level.
 
         A statement that does not say what it touches reads and writes any
         buffer of the multiplication."""
@@ -294,10 +582,9 @@ class _Pass:
             if isinstance(a.base, Value) and a.base.id in self.own:
                 continue
             key = self.key(a.base)
-            if (a.space == MemSpace.GLOBAL and isinstance(a.base, AliasClass)
-                    and key not in self.handoff):
+            if a.space == MemSpace.GLOBAL and isinstance(a.base, AliasClass):
                 entry = (key, _LEVEL, MULT)
-            elif a.space != MemSpace.SHARED and key not in self.handoff:
+            elif a.space != MemSpace.SHARED:
                 continue
             else:
                 ext = self.extent(a.base)
@@ -314,6 +601,9 @@ class _Pass:
             return self._clears(s, state)
         reads, writes = self.accesses(s)
         needed = handoff = block = False
+        if state.cells and any(not self.meets[k].isdisjoint(state.cells)
+                               for k in self.cells(s)):
+            needed = handoff = True
         for key, _, root in reads:
             if key == _OPAQUE:
                 hits = list(state.writes.values())
@@ -373,7 +663,8 @@ class _Pass:
                     out.cleared[self.key(a)] = self.extent(a)[0] or MULT
             return out
         reads, writes = self.accesses(s)
-        if not reads and not writes:
+        cells = self.cells(s)
+        if not reads and not writes and not cells:
             return state
         if completes_on_barrier(s):
             # A bulk copy, or the wait for one: every thread waits for the
@@ -388,6 +679,7 @@ class _Pass:
         for key, ext, root in reads:
             if ext is not _LEVEL:
                 out.reads[key] = ext
+        out.cells |= cells
         return out
 
     def barrier(self, handoff: bool, block: bool, state: _State):
@@ -461,8 +753,9 @@ class _Pass:
                     for r in inner.regions:
                         o = visit(r.body, st.copy())
                         if _loops(inner):
-                            o = visit(r.body, o.merge(st))
-                        outs.append(o)
+                            o = visit(r.body, o.without(
+                                self.rebound(inner)).merge(st))
+                        outs.append(o.touching(self.claimed(inner)))
                     merged = outs[0]
                     for o in outs[1:]:
                         merged = merged.merge(o)
@@ -627,16 +920,18 @@ class _Pass:
                 unfenced |= missed
                 continue
             # Around the back edge: what an iteration leaves outstanding at
-            # its end is outstanding at the beginning of the next one.
+            # its end is outstanding at the beginning of the next one -- but
+            # for a tensor the next one has another pointer to.
             carried = _State.empty()
             for _ in range(8):
                 body, end, missed = self.place(r.body, state.merge(carried),
                                                level)
-                if carried.covers(end):
+                left = end.without(self.rebound(s))
+                if carried.covers(left):
                     break
-                carried = carried.merge(end)
+                carried = carried.merge(left)
             regions.append(replace(r, body=body))
-            ends.append(end)
+            ends.append(end.touching(self.claimed(s)))
             unfenced |= missed
         merged = ends[0]
         for e in ends[1:]:
@@ -686,7 +981,7 @@ def handed_buffers(body: Sequence[Stmt]) -> FrozenSet[int]:
 def place_barriers(body: Tuple[Stmt, ...], *, arena: Arena,
                    make_barrier: Callable[[bool, bool], Stmt],
                    arrival: Uniformity,
-                   handoff: FrozenSet = frozenset(),
+                   handoff: FrozenSet = frozenset(), lanes: int = 1,
                    report: Optional[List[str]] = None) -> Tuple[Stmt, ...]:
     """`body` with a barrier wherever the threads of a multiplication have to
     meet before an access.
@@ -695,18 +990,29 @@ def place_barriers(body: Tuple[Stmt, ...], *, arena: Arena,
     one-lane store across, and whether it has to reach the whole block.
     ``arrival`` is who a multiplication's barrier waits for, which is how
     uniformly a block has to be entered for one to sit in it.  ``handoff``
-    are the buffers one lane stores and all of them read, by identity.
+    are the buffers in shared memory one lane stores and all of them read, by
+    identity.
+    ``lanes`` is how many threads of the multiplication one element's data in
+    global memory is spread over: with one of them, no cell of it is ever
+    another thread's (`meeting_cells`).
     """
     identity: Dict[int, Any] = {}
     for s in walk_stmts(body):
         if s.op == Op.ALLOC and s.target and s.attr('identity') is not None:
             identity[s.target[0].id] = ('o', id(s.attr('identity')))
+    runs, meets = _NO_RUNS, {}
+    if lanes > 1:
+        def key(base):
+            return _key(base, identity)
+        runs = _runs(body, key)
+        meets = meeting_cells(body, key, lanes, runs)
     work = _Pass(arena.extents(body), identity,
                  {('o', id(h)) for h in handoff}, make_barrier, arrival,
-                 own_buffers(body) | handed_buffers(body))
+                 own_buffers(body) | handed_buffers(body), meets,
+                 runs if meets else _NO_RUNS)
     out, _, unfenced = work.place(tuple(body), _State.empty(), Uniformity.GRID)
     if report is not None and unfenced:
-        report.append(f'{len(unfenced)} access(es) to shared memory meet an '
-                      f'earlier one inside a block no barrier may be placed '
+        report.append(f'{len(unfenced)} access(es) meet an earlier one of '
+                      f'another lane inside a block no barrier may be placed '
                       f'in, and nothing there fences them')
     return out

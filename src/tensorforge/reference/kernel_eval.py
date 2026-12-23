@@ -4450,6 +4450,12 @@ class Interp:
             name = m.group('name')
             if m.group('ptr') or m.group('arr'):
                 self.widths[name] = _scalar_bytes(stmt)
+            if m.group('ptr') and m.group('arr') and m.group('init'):
+                # A table of pointers, which a merged run indexes by its
+                # counter (`DeclareOperandTable`).
+                self.env[name] = [self.ev(p) for p in _top_level(
+                    m.group('init').strip()[1:-1], ',')]
+                return
             if m.group('arr'):
                 self.env[name] = Ptr(self.mem, f'{name}#{id(self.env)}')
                 for i in range(int(m.group('dim'))):

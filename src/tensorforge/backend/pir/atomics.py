@@ -51,7 +51,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from .core import Access, Effect, MemSpace, Op, Stmt, Value, walk_stmts
+from .core import Effect, MemSpace, Op, Stmt, Value, walk_stmts
 from .flow import INITIAL, Flow, TooLarge
 from .passes import _zero_like
 
@@ -455,7 +455,7 @@ def _rewrite(body, plan: _Plan, atomic: Set[int]) -> Tuple[Stmt, ...]:
             if id(s) in atomic:
                 a = s.accesses[0]
                 out.append(replace(s, effect=Effect.ATOMIC, accesses=(
-                    Access(Effect.ATOMIC, a.space, a.base),)))
+                    replace(a, kind=Effect.ATOMIC),)))
                 continue
             if s.regions:
                 regions = tuple(replace(r, body=visit(r.body))

@@ -355,17 +355,70 @@ _M_CLOBBER = int(Effect.WRITE | Effect.ATOMIC | Effect.UNKNOWN)
 
 
 @dataclass(frozen=True, slots=True)
+class CellAxis:
+    """A dimension of a buffer in memory as the lanes share it: lane ``l``
+    touches the cells
+
+        first + width * ((l // stride) % block + n * block) + c
+
+    of dimension ``dim``, for every ``n`` and every ``c`` below ``width``,
+    counted from the first the buffer holds.  ``first`` is that number modulo
+    ``width * block``, which is all of it that says whose a cell is, and
+    ``step`` how many elements two neighbors of the dimension are apart.
+    """
+
+    dim: int
+    step: int
+    block: int
+    stride: int = 1
+    width: int = 1
+    first: int = 0
+
+
+#: Which lane touches which cell of a buffer: an axis for every dimension the
+#: lanes share, in order.  None at all where every lane is at the same cell.
+CellLanes = Tuple[CellAxis, ...]
+
+
+@lru_cache(maxsize=None)
+def one_lane(a: Optional[CellLanes], b: Optional[CellLanes],
+             lanes: int) -> bool:
+    """Whether two accesses of one buffer, spread over its cells as `a` and
+    as `b`, meet at a cell in one lane alone, of the `lanes` that share it.
+
+    Where both are spread alike and the spread tells the lanes apart: the
+    lane is then a function of the cell.  Anything else may hand a cell from
+    one lane to another -- rows read 16 further on than they were written, a
+    value every lane reads, a spread nobody stated."""
+    if lanes <= 1:
+        return True
+    if a is None or b is None or a != b:
+        return False
+    shares = {tuple((lane // axis.stride) % axis.block for axis in a)
+              for lane in range(lanes)}
+    return len(shares) == lanes
+
+
+@dataclass(frozen=True, slots=True)
 class Access:
     """A *localized* memory effect: what kind, in which space, on which base.
 
     ``base`` is the *identity* of a buffer (a ``Symbol``, an alloc ``Value``,
     or any hashable token).  ``None`` means "somewhere in this space, don't
     know where" and therefore conflicts with everything in that space.
+
+    ``cells`` is which lane touches which cell of the buffer, where the
+    emitter could say, and None where nobody did.  No part of what the access
+    *is*: a pass that compares two asks whether they are the same effect on
+    the same buffer, whichever lanes have it.  It answers whether a cell may
+    pass from one lane to another between two accesses (`one_lane`,
+    `pir.barriers`).
     """
 
     kind: Effect                # READ | WRITE | ATOMIC (never BARRIER)
     space: MemSpace
     base: Optional[Any] = None
+    cells: Optional[CellLanes] = field(default=None, compare=False)
 
     def __post_init__(self):
         """One fact, one place: a base that knows its space decides it.

@@ -15,7 +15,9 @@ from tensorforge.analysis.antiunify import skeleton
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import (GemmDescr,
+from tensorforge.common.operation import Operation
+from tensorforge.generators.descriptions import (ElementwiseDescr,
+                                                 GemmDescr,
                                                  MultilinearDescr,
                                                  GridBarrierDescr,
                                                  SiblingDescr)
@@ -1373,22 +1375,33 @@ def test_holes_that_share_members_are_one_buffer_to_the_passes():
     assert declared and not any('__restrict__' in d for d in declared)
 
 
-def test_a_member_read_behind_the_run_meets_the_runs_writes_of_it():
+#: Trips of a run whose table is a chain of conditionals, and of one that
+#: has more members than that is worth and is an array
+#: (`DeclareOperandTable.SELECT_LIMIT`).
+EITHER_TABLE = pytest.mark.parametrize('steps', [3, 10],
+                                       ids=['selected', 'indexed'])
+
+
+@EITHER_TABLE
+def test_a_member_read_behind_the_run_meets_the_runs_writes_of_it(steps):
     """The run writes the levels through its table; what reads the last one
     behind the run reads it through the member's own binding.  The loop's
     claim on its members (`Table._accesses`) is recorded against what such a
     read names -- the buffer the binding reaches -- so the two conflict, and
     no pass moves the read ahead of the loop.  Against the binding, the claim
     met nothing: seissol60's time integral read its last derivative ahead of
-    the run that wrote it (`pir.move`)."""
+    the run that wrote it (`pir.move`).  It is said in the loop, where the
+    levels are written, also of an array built ahead of the header."""
+    from tensorforge.backend.instructions.ptr_manip import DeclareOperandTable
     from tensorforge.backend.pir.core import MemSpace, Op, walk_stmts
-    after = gemm(make('L3', [24, 5]), make('D', [5, 5]), make('P', [24, 5]))
-    gen = _merged_build(roll(_argument_chain()) + [after])
+    level = f'L{steps}'
+    after = gemm(make(level, [24, 5]), make('D', [5, 5]), make('P', [24, 5]))
+    gen = _merged_build(roll(_argument_chain(steps)) + [after]).built
     top = gen._sections[0].body
     loop = next(s for s in walk_stmts(top)
                 if s.op is Op.FOR and s.attr('rolled'))
     # The last level: the kernel's argument the read behind the run names.
-    last = gen._scopes.get_symbol(make('L3', [24, 5]).tensor)
+    last = gen._scopes.get_symbol(make(level, [24, 5]).tensor)
     claims = [a for x in walk_stmts(loop.regions[0].body)
               if x.op not in (Op.STORE, Op.COPY_ASYNC) for a in x.accesses
               if a.space is MemSpace.GLOBAL and a.writes]
@@ -1404,6 +1417,12 @@ def test_a_member_read_behind_the_run_meets_the_runs_writes_of_it():
         for a in y.accesses)]
     assert readers, f'nothing reads {last.name} behind the run'
     assert min(readers) > owner.index(loop)
+    # Built ahead of the header, an array holds addresses and reads nothing.
+    arrays = [x for x in owner
+              if x.op is Op.RAWSTMT and 'Table[' in (x.text or '')]
+    assert bool(arrays) == (steps > DeclareOperandTable.SELECT_LIMIT)
+    assert not any(a.space is MemSpace.GLOBAL
+                   for x in arrays for a in x.accesses)
 
 
 def test_holes_that_only_read_shared_members_stay_apart():
@@ -1513,6 +1532,75 @@ def test_a_barrier_stands_between_the_trips_write_and_the_next_trips_fetch(
     assert between, (written, min(fetched))
 
 
+@EITHER_TABLE
+def test_the_first_trips_fetch_waits_for_the_level_stored_ahead_of_the_run(
+        steps):
+    """The first trip's copy of its level is made in front of the run
+    (`pir.wrap`), through the pointer a trip has.  The statement that stores
+    the level stands ahead of it and calls it by its name, on the lanes that
+    hold its rows; the copy goes over the staged column on others.  Between
+    the two stands a barrier, as at the head of a run that copies in its
+    trips.  It is a sum, which stages nothing: the bytes of a staged factor,
+    read there last and taken for the level's copy, would call for a barrier in
+    the same place."""
+    from tensorforge.backend.pir.core import MemSpace, Op, walk_stmts
+    first = ElementwiseDescr(Operation.ADD, make('L0', [24, 5]),
+                             [make('Y', [24, 5]), make('Z', [24, 5])])
+    gen = _merged_build(roll([first] + _chain_written_last(steps)),
+                        arch='sm_90', enable_wrap_loads=True,
+                        lanes_per_mult=64).built
+    top = gen._sections[0].body
+    loop, _ = _run_body(gen)
+    owner = list(top if loop in top else next(
+        r.body for s in walk_stmts(top) for r in s.regions if loop in r.body))
+    level = gen._scopes.get_symbol(make('L0', [24, 5]).tensor)
+    pointers = {s.target[0].id for s in owner if s.target
+                and str(s.attr('extern') or '').startswith('peel_glb_v')}
+
+    def at(test):
+        return [i for i, s in enumerate(owner[:owner.index(loop)])
+                if any(test(x) for x in walk_stmts((s,)))]
+    stored = at(lambda x: x.op is Op.STORE and any(
+        a.base is level and a.space is MemSpace.GLOBAL for a in x.accesses))
+    fetched = at(lambda x: x.op in (Op.LOAD, Op.COPY_ASYNC) and any(
+        v.id in pointers for v in x.operands()))
+    assert stored and fetched, (stored, fetched)
+    assert max(stored) < min(fetched)
+    assert any(s.op is Op.BARRIER
+               for s in owner[max(stored) + 1:min(fetched)]), \
+        (max(stored), min(fetched))
+
+
+@pytest.mark.parametrize('first,meet', [(0, False), (8, True)],
+                         ids=['as-stored', 'from-row-8'])
+def test_what_a_run_stored_is_waited_for_where_another_lane_reads_it(first,
+                                                                     meet):
+    """Each trip stores an output of its own, `O(k) = A(k) B`, and what
+    stands behind the run reads the last one by its name.  The lane that
+    stored a row reads it there, and nothing stands between the two.  From
+    row 8 on it is another lane, and a barrier does (`pir.barriers`)."""
+    from tensorforge.backend.pir.core import MemSpace, Op, walk_stmts
+    run = [gemm(make(f'A{k}', [32, 5]), make('B', [5, 5]),
+                make(f'O{k}', [32, 5])) for k in range(3)]
+    last = make('O2', [32, 5]).tensor
+    rows = SubTensor(last, BoundingBox([0, 0], [24, 5]), [first, 0],
+                     sliced=True)
+    after = ElementwiseDescr(Operation.ADD, make('S', [24, 5]),
+                             [rows, make('Y', [24, 5])])
+    gen = _merged_build(roll(run) + [after]).built
+    top = gen._sections[0].body
+    loop, _ = _run_body(gen)
+    owner = list(top if loop in top else next(
+        r.body for s in walk_stmts(top) for r in s.regions if loop in r.body))
+    behind = owner[owner.index(loop) + 1:]
+    read = next(i for i, s in enumerate(behind) for x in walk_stmts((s,))
+                if x.op is Op.LOAD and any(
+                    a.space is MemSpace.GLOBAL
+                    and getattr(a.base, 'obj', None) is last
+                    for a in x.accesses))
+    assert any(s.op is Op.BARRIER for s in behind[:read]) is meet
+
+
 def test_a_window_the_loop_fills_is_declared_ahead_of_it():
     """A barrier in the run -- a multiplication wider than a warp meets on one
     of its own -- keeps the staging of what every iteration shares in the
@@ -1548,6 +1636,8 @@ def test_a_window_the_loop_fills_is_declared_ahead_of_it():
     ('chain', False, {}),
     ('chain', False, {'wrap_early': False}),
     ('chain', False, {'enable_wrap_loads': False}),
+    ('long_chain', False, {}),
+    ('long_chain', False, {'enable_wrap_loads': False}),
     ('accumulation', False, {'carry_trips': False}),
     ('accumulation', True, {'carry_trips': False}),
     ('started', False, {}),
@@ -1580,7 +1670,9 @@ def test_a_merged_run_computes_what_the_list_written_out_does(shape, atomics,
     levels through the kernel's own arguments, as SeisSol's anelastic time
     derivative does: the hole a trip writes is the hole the next one reads,
     and the read of the next trip's level, issued a trip ahead (`pir.wrap`),
-    has to wait for this trip's write of it."""
+    has to wait for this trip's write of it.  `long_chain` is one of more
+    levels than a table selects by conditionals, read again behind the
+    run."""
     from dataclasses import replace
 
     import numpy as np
@@ -1637,6 +1729,10 @@ def test_a_merged_run_computes_what_the_list_written_out_does(shape, atomics,
             return _projected()
         if shape == 'chain':
             return _argument_chain()
+        if shape == 'long_chain':
+            return _argument_chain(10) + [
+                gemm(make('L10', [24, 5]), make('D', [5, 5]),
+                     make('P', [24, 5]))]
         if shape == 'own':
             return _own()
         return _staged()
