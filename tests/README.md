@@ -79,7 +79,8 @@ place named, and for what the toolkit of a test machine cannot build.  A test
 whose expectation is out of date is corrected instead, and one that this
 machine cannot answer -- no GPU, no compiler -- skips itself and says why.  A
 test that runs on a device has an id for each device
-(`...-cuda-sm_86-dev0]`), and is listed for the one it fails on.
+(`...-cuda-sm_86-dev0]`), and is listed for the architecture: the number does
+not count, as the next machine has its GPUs in another order.
 
 `test_known_failures.py` holds the list to this, and to ids that exist.  A
 mistake in it could excuse those tests too, so the CI runs them first, with

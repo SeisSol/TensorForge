@@ -18,7 +18,7 @@ every row of a vector: the row is compared as one number
 The toolkit and not TensorForge: nvcc of CUDA 12.4 builds no kernel in
 quadruple precision ("`__float128` is a 128-bit floating-point, which is not
 supported in device code").
-    test_kernels.py::test_kernel[gemm_square_16_f128-cuda-sm_86-dev0]
+    test_kernels.py::test_kernel[gemm_square_16_f128-cuda-sm_86]
 
 The recorded output is older than the generator: the default builds changed
 since it was written, and the differences have not been read.
@@ -625,3 +625,12 @@ in another loop as well.  `pytest --snapshot-update` records today's.
     test_snapshots.py::test_generated_source_matches_snapshot[stacked_volume_f64-hip]
     test_snapshots.py::test_generated_source_matches_snapshot[tc_window_past_block-hip]
     test_snapshots.py::test_generated_source_matches_snapshot[widen_then_ml-hip]
+
+CUDA's recorded output is older than `Options.pack_reads`: NVIDIA reads a
+packed operand in whole blocks of lanes.  With `held`, the way before, the text
+is the recorded one except for the options and the name made of them.
+`pytest --snapshot-update` records today's.
+    test_snapshots.py::test_generated_source_matches_snapshot[stacked_chain21_f64-cuda]
+    test_snapshots.py::test_generated_source_matches_snapshot[stacked_from_step_one_f64-cuda]
+    test_snapshots.py::test_generated_source_matches_snapshot[stacked_volume_f32-cuda]
+    test_snapshots.py::test_generated_source_matches_snapshot[stacked_volume_f64-cuda]
