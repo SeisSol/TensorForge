@@ -2432,6 +2432,28 @@ GROUPS = {
          sub(PTR, '      if root is not None:\n        # Against what a load',
              '      if False:\n        # Against what a load', 1)),
     ]),
+
+    # A sparse factor whose first entry is not in row 0, or not in column 0:
+    # its pattern is asked in the tensor's rows, and what a lane reads is
+    # counted from the box.
+    'sparsebox': ('tests/test_sparse_box.py', [
+        ('the pattern asked in the rows of the box',
+         sub(SYM, '            runIdx[leadidx] = offset + i\n',
+             '            runIdx[leadidx] = i\n', 1)),
+        ('the entry of a run\'s first row looked up in the rows of the box',
+         sub(SYM, '              runIdx[leadidx] = offset + rngS\n',
+             '              runIdx[leadidx] = rngS\n', 1)),
+        ('the pattern asked in the columns of the box',
+         sub(SYM, '          runIdx[pos] = offset + i\n',
+             '          runIdx[pos] = i\n', 1)),
+        ('a column of the box held against the tensor\'s count',
+         sub(SYM, "            cond = writer.op('eq', BOOL, idxvar, i, hint='cond')\n",
+             "            cond = writer.op('eq', BOOL, idxvar, runIdx[pos], hint='cond')\n", 1)),
+        ('the rows of a lane block without the shift of its index',
+         sub(SYM, '    return range(shift + slots.start * li._block,\n'
+                     '                 shift + slots.stop * li._block)\n',
+             '    return range(slots.start * li._block, slots.stop * li._block)\n', 1)),
+    ]),
 }
 
 
