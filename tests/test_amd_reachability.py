@@ -43,8 +43,9 @@ MODULES = ["__init__", "arch", "caps", "features", "catalog", "layouts",
 #: emit for a shape and in which order it prefers the arrangements, how one
 #: is laid out over the output, how far the threads run in step, which order
 #: the A operand is read in.  Computing reachability from the emitter alone
-#: would count them as dead.
-ENTRIES = reachability.protocol_members(MatrixPaths)
+#: would count them as dead.  `declines` is the optional answer this target
+#: gives besides: which spans of its plan go back to the nest.
+ENTRIES = reachability.protocol_members(MatrixPaths) + ["declines"]
 
 # Unreachable on purpose.  Each entry needs a reason that says why deleting it
 # would be worse than keeping it.
