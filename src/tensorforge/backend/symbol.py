@@ -648,6 +648,22 @@ class LeadIndex:
       return int(nl) * self._width
     return writer.op('mul', INDEX, nl, self._width, hint='vslot')
 
+  def elements(self):
+    """The elements the lanes are at, as `(first, past the last)`, or None
+    where a loop runs over the slots and the number is only known in it.
+
+    Slot and shift together.  A slice of an operand starts where its shift
+    says, and a tail block that was made a shorter vector is slot 0 shifted
+    to where it starts (`LeadLoop._narrow`): the slot by itself names other
+    rows than the lanes read.
+    """
+    if (self._vaddr is not None or self._value is not None
+            or not isinstance(self._nonlead, (int, np.integer))):
+      return None
+    wide = self._block * self._width
+    first = int(self._nonlead) * wide + self._offset
+    return first, first + wide
+
   def build(self, writer, context: Context):
     # The *raw* slot, not `build_nonlead`'s.  The two are different views of
     # the same number and scaling is what separates them: `build_nonlead`
@@ -2738,14 +2754,15 @@ class Symbol:
     idxvar = writer.op('sub', INDEX, lead.build(writer, context), offset,
                        hint='idx')
     rows = range(self.data_view.get_dim_size(leadidx))
-    if isinstance(getattr(lead, '_nonlead', None), (int, np.integer)):
+    held = lead.elements()
+    if held is not None:
       # the lane block's rows, as the sparse runs below bound them; the rest
       # are no lane's
-      rows = range(max(rows.start, lead._nonlead * lead._block),
-                   min(rows.stop, (lead._nonlead + 1) * lead._block))
+      rows = range(max(rows.start, held[0] - offset),
+                   min(rows.stop, held[1] - offset))
     wrote = None
     for i in rows:
-      runIdx[leadidx] = i
+      runIdx[leadidx] = offset + i
       value = self.obj.value(runIdx)
       if value is None or value == 0:
         continue
@@ -2799,7 +2816,8 @@ class Symbol:
           rng = None
           startValue = None
           for i in range(self.data_view.get_dim_size(leadidx)):
-            runIdx[leadidx] = i
+            # the pattern numbers the tensor's cells, `i` the view's
+            runIdx[leadidx] = offset + i
             value = self.obj.linear_index(runIdx)
             if value is not None:
               if rng is None:
@@ -2829,9 +2847,10 @@ class Symbol:
             idxvar = writer.op('sub', INDEX, strindex, offset, hint='idx')
 
             lead = index[leadidx]
-            if isinstance(lead._nonlead, (int, np.integer)):
-              bndS = lead._nonlead * lead._block
-              bndE = (lead._nonlead + 1) * lead._block
+            held = lead.elements()
+            if held is not None:
+              # counted from the view's first row, as the runs are
+              bndS, bndE = held[0] - offset, held[1] - offset
             else:
               # What follows sorts the runs into those that cover the lane
               # block, those that clip it and those that miss it, against the
@@ -2846,7 +2865,7 @@ class Symbol:
               bndS, bndE = 0, slots * lead._block
 
             for rngS, rngE in rngs:
-              runIdx[leadidx] = rngS
+              runIdx[leadidx] = offset + rngS
               value = self.obj.linear_index(runIdx)
 
               validx = writer.op('add', INDEX, (value - rngS), idxvar)
@@ -2926,7 +2945,7 @@ class Symbol:
         # unroll one dimension (speculatively)
         offset = self.data_view.get_dim_offsets()[pos]
         for i in range(self.data_view.get_dim_size(pos)):
-          runIdx[pos] = i
+          runIdx[pos] = offset + i
 
           with writer.speculative() as spec:
             if isinstance(index[pos], (str, int, float, np.int64)):
@@ -2937,7 +2956,7 @@ class Symbol:
               # dimension and not a list to form an address from.
               strindex = index[pos].build(writer, context)
               idxvar = writer.op('sub', INDEX, strindex, offset, hint='idx')
-            cond = writer.op('eq', BOOL, idxvar, runIdx[pos], hint='cond')
+            cond = writer.op('eq', BOOL, idxvar, i, hint='cond')
 
             # The condition is this dimension's index, the same on every lane,
             # so a branch is right; what comes out of it is spread the way the
@@ -4259,6 +4278,20 @@ class Symbol:
       else:
         writer.access_stmt(f'{self.get_fptype()} {variable} = {access};', self, Effect.READ, args=_operands(variable, addrs))
       return True
+
+  def load_or_zero(self, writer, context: Context, index, nontemp):
+    """`load` for one who fills an image: a number for every cell.
+
+    `load` answers None where this operand stores nothing for any lane -- a
+    sparse one in a lane block its pattern leaves empty, a packed one in a row
+    it keeps no slot for -- and the number there is zero.  A product leaves
+    such a step out.  An image has a cell for it, which is read later like
+    every other.
+    """
+    value = self.load(writer, context, None, index, nontemp)
+    if value is None:
+      value = writer.const(0.0, ScalarType(self.get_fptype()))
+    return value
 
   def promise_zero(self, writer, context, index, where) -> None:
     """Say that the element at `index` of this register image holds a zero

@@ -2140,6 +2140,13 @@ class IRBuilder:
         at the call site, because baked in it would keep global stores off
         this path -- a caller that asks the lexic for a finished statement has
         nothing structured left to emit."""
+        if value is None:
+            # Taken for no operand, the first index would become the value:
+            # `r0[a] = a`.
+            raise IRError(
+                f'{getattr(base, "name", base)}: a store without a value. A '
+                f'read answers None where nothing is stored, and what that '
+                f'means is its reader\'s to say (`Symbol.load_or_zero`)')
         base, indices = self._unstacked(base, indices)
         apart = self._converting_store(base, value, indices, space=space,
                                        predicate=predicate, atomic=atomic,

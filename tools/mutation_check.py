@@ -3789,6 +3789,47 @@ GROUPS = {
          sub(FORWARD, '        return self.demand.lanes(s.target[0], self.flow.insts[n].env())\n',
              '        return 0\n', 1)),
     ]),
+    # The rows a lane block holds of an operand whose numbers are looked up by
+    # row, and the zero where none of them is stored.
+    'leadrows': ('tests/test_lead_rows.py -n 4', [
+        ('a slice\'s rows taken for those of its slot',
+         sub(SYM, '    first = int(self._nonlead) * wide + self._offset\n',
+             '    first = int(self._nonlead) * wide\n', 1)),
+        ('a block of two rows a lane taken for one of a row',
+         sub(SYM, '    wide = self._block * self._width\n',
+             '    wide = self._block\n', 1)),
+        ('a slot computed ahead taken for slot zero',
+         sub(SYM, '    if (self._vaddr is not None or self._value is not None\n'
+                     '            or not isinstance(self._nonlead, (int, np.integer))):\n'
+                     '      return None\n    wide',
+             '    if not isinstance(self._nonlead, (int, np.integer)):\n'
+             '      return None\n    wide', 1)),
+        ('the runs of a view bounded by the tensor\'s rows',
+         sub(SYM, '              bndS, bndE = held[0] - offset, held[1] - offset\n',
+             '              bndS, bndE = held\n', 1)),
+        ('the runs of a pattern found by the view\'s rows',
+         sub(SYM, '            runIdx[leadidx] = offset + i\n            value',
+             '            runIdx[leadidx] = i\n            value', 1)),
+        ('a run\'s first entry found by the view\'s row',
+         sub(SYM, '              runIdx[leadidx] = offset + rngS\n',
+             '              runIdx[leadidx] = rngS\n', 1)),
+        ('the pattern\'s other dimensions asked for the view\'s numbers',
+         sub(SYM, '          runIdx[pos] = offset + i\n',
+             '          runIdx[pos] = i\n', 1)),
+        ('a dimension\'s index compared with the tensor\'s number',
+         sub(SYM, "            cond = writer.op('eq', BOOL, idxvar, i, hint='cond')\n\n",
+             "            cond = writer.op('eq', BOOL, idxvar, runIdx[pos], hint='cond')\n\n", 1)),
+        ('nothing stored handed to the image as no value',
+         sub(LOAD, '        value = self._src.load_or_zero(\n'
+                   '            writer, self._context,\n',
+             '        value = self._src.load(\n'
+             '            writer, self._context, None,\n', 1)),
+        ('a store without a value let through',
+         sub(BUILD, '        if value is None:\n'
+                    '            # Taken for no operand',
+             '        if False:\n'
+             '            # Taken for no operand', 1)),
+    ]),
     # A load taken from where its own lane's store took the value, a store
     # nothing reads dropped, and the masks taken to hold for it.
     'forward': ('tests/test_forward.py', [

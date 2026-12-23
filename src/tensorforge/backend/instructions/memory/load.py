@@ -548,7 +548,7 @@ class GlbToShrLoader(AbstractShrMemWrite, LoadInstruction):
         loops += [Loop(f'i{i}', src_bbox.lower()[i], src_bbox.upper()[i], 1)]
 
       def inner(indices):
-        value = self._src.load(writer, self._context, None, indices, allow_nontemporal)
+        value = self._src.load_or_zero(writer, self._context, indices, allow_nontemporal)
         self._dest.store(writer, self._context, value, indices, False)
 
       # The reordering path moves the data with ordinary loads and stores.
@@ -1332,9 +1332,10 @@ class GlbToRegLoader(MemoryInstruction, LoadInstruction):
       def inner(indices):
         # logical index in on the register side, storage index out on the
         # global side --- add_offset folds the (usual) zero away
-        value = self._src.load(writer, self._context, None,
-                       [add_offset(x, self._offset[i])
-                        for i, x in enumerate(indices)], allow_nontemporal)
+        value = self._src.load_or_zero(
+            writer, self._context,
+            [add_offset(x, self._offset[i]) for i, x in enumerate(indices)],
+            allow_nontemporal)
         self._dest.store(writer, self._context, value, indices, False)
 
       # A hint the target cannot spell is no hint: SYCL has none, and its
