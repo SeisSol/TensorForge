@@ -13103,6 +13103,45 @@ GROUPS['amdfence'] = (
              '', 1)),
     ])
 
+# An operand is stored for a matrix path only where that path computes the
+# whole product with it: what is asked before the order is offered, and the
+# nest's own check.
+AMD_PATHS = Path('src/tensorforge/backend/instructions/compute/primitives/amd'
+                 '/__init__.py')
+GROUPS['preparedorders'] = ('tests/test_prepared_orders.py -n 4', [
+    ('an operator read transposed laid out along its first axis',
+     sub(MULTILINEAR, '        if (len(a_obj.get_actual_shape()) != 2\n'
+                      "                or self._opdim_to_nks[0] != ['n0', 'k0']"
+                      '):\n',
+         '        if len(a_obj.get_actual_shape()) != 2:\n', 1)),
+    ('an operator laid out beside a second operand no matrix path reads',
+     sub(MULTILINEAR, '        if self._operands_decline():\n'
+                      '            return False\n'
+                      "        declines = getattr(module, 'declines', None)\n",
+         "        declines = getattr(module, 'declines', None)\n", 1)),
+    ('an operator laid out for a chain that hands its column back',
+     sub(AMD_PATHS, '    return span.strategy is Strategy.DPP and '
+                    'nothing_to_spread(shape.depth)\n',
+         '    return False\n', 1)),
+    ('no quads for one step, whoever computes it',
+     sub(AMD_PATHS, '    return span.strategy is Strategy.DPP and '
+                    'nothing_to_spread(shape.depth)\n',
+         '    return nothing_to_spread(shape.depth)\n', 1)),
+    ('no quads beside the chain, whatever it has to spread',
+     sub(AMD_PATHS, '    return span.strategy is Strategy.DPP and '
+                    'nothing_to_spread(shape.depth)\n',
+         '    return span.strategy is Strategy.DPP\n', 1)),
+    ('an operator split for an emulated tile that declines the window',
+     sub(AMD_PATHS, ' or fit.op.k != width or head % width:\n',
+         ' or fit.op.k != width:\n', 1)),
+    ('halves stored for a product the nest computes',
+     sub(MULTILINEAR, '                        or reader._operands_decline()\n',
+         '', 1)),
+    ('the nest reads whatever order it meets',
+     sub(MULTILINEAR, '            self._check_read_by_coordinate()\n',
+         '            pass\n', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.

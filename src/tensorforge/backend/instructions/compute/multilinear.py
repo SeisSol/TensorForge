@@ -1315,8 +1315,7 @@ class MultilinearInstruction(ComputeInstruction):
         plan = self._plan()
         if len(plan) != 1 or plan[0].strategy is not Strategy.MATRIX:
             return 'not on the matrix path'
-        if ('n0' in self._opdim_to_nks[1]
-                or not self._lane_readable_by_reduction(1)
+        if (self._operands_decline()
                 or self._identity_reduction() is not None
                 or self._ell_plan() is not None
                 or self._window_declines()
@@ -1529,6 +1528,9 @@ class MultilinearInstruction(ComputeInstruction):
 
         diagonal = self._identity_reduction()
         ell = self._ell_plan() if diagonal is None else None
+        if diagonal is None and ell is None:
+            # Those two take the first operand from the description.
+            self._check_read_by_coordinate()
         self._module_tables = dict(ell.tables) if ell is not None else {}
         self._context.module_tables.update(
             {name: values for name, (_, values) in self._module_tables.items()})
@@ -2994,7 +2996,7 @@ class MultilinearInstruction(ComputeInstruction):
         operand a second reader then addresses by row and column is not a
         missed optimization but a wrong kernel.
 
-        Four conditions, and each one is a way the marking could be wrong
+        Five conditions, and each one is a way the marking could be wrong
         rather than merely unhelpful:
 
         * The caller asked.  Preparing an operand moves work onto whoever
@@ -3009,6 +3011,9 @@ class MultilinearInstruction(ComputeInstruction):
         * The target has one to state.  `prepared_order` answers `None` where
           it does not --- a wave it is not written for, an accumulator with no
           entry --- and a refusal has to be an answer here, not an exception.
+        * The paths it is laid out for compute the whole product
+          (`_reads_prepared`).  The nest computes what they decline, and it
+          reads by row and column.
 
         Idempotent: an operand already carrying an order keeps it, so
         regenerating does not re-decide.
@@ -3040,7 +3045,11 @@ class MultilinearInstruction(ComputeInstruction):
             return
         if a_obj.addressing is not Addressing.NONE or not a_obj.is_dense():
             return
-        if len(a_obj.get_actual_shape()) != 2:
+        if (len(a_obj.get_actual_shape()) != 2
+                or self._opdim_to_nks[0] != ['n0', 'k0']):
+            # An order numbers the rows along the first axis.  Read
+            # transposed, the operand has the steps there: `Z[i,j] = B[k,i]
+            # Y[k,j]` read the slots of `B[i,k]`.
             return
         # The prologue's copy into shared memory is not a reader: it moves the
         # storage as it lies, whatever the order (`GlbToShrLoader._verbatim`).
@@ -3095,6 +3104,9 @@ class MultilinearInstruction(ComputeInstruction):
         if order is None:
             return
         slot_major = getattr(order, 'slot_major', None)
+        # A slot-major order the nest reads as well (`Symbol.load`).
+        if slot_major is None and not self._reads_prepared(module):
+            return
         if any(not (slot_major is not None
                     and self._reads_slot_major(user, sym, a_obj, slot_major))
                for user in readers):
@@ -3119,6 +3131,7 @@ class MultilinearInstruction(ComputeInstruction):
         parts = getattr(order, 'parts', None)
         if (parts is not None and parts != 1
                 and any(reader._plan()[0].strategy is not Strategy.MATRIX
+                        or reader._operands_decline()
                         for reader in [self] + readers)):
             # The halves are what a matrix instruction multiplies; any other
             # arrangement multiplies the floats, and would read the first
@@ -3413,6 +3426,76 @@ class MultilinearInstruction(ComputeInstruction):
         return hi > lo and ((hi - 1) // span - lo // span + 1
                             != -(-(hi - lo) // span))
 
+    def _operands_decline(self) -> bool:
+        """Whether the nest computes the product whatever the plan names,
+        its operands being ones no matrix path reads.
+
+        Every vendor path is written for `C[m,n] += A[m,k] B[k,n]`: the lead
+        index on `A` and on the destination, `B` read across the lanes by
+        `(k, n)`.  A second operand that carries the lead -- the broadcast
+        operand first, `t[i,j] = s * M[i,j]` -- is read per lane instead, and
+        the sparse test and the broadcast reads take its lead index for a
+        number.  Nor do they read one whose elements the lanes do not hold by
+        the contraction (`_lane_readable_by_reduction`).
+
+        A contraction over more than one axis is flattened into one, the
+        first axis fastest (`K`, `unwindK`), and every path reads `B` a block
+        of lanes of that flat contraction at a time.  `unwindK` spreads only
+        the first axis over the lanes, though, and takes the others from the
+        block number: lane `l` of the block reads step `(l, 0)` where the
+        paths multiply it into step `(l % n0, l // n0)`.  SeisSol's
+        viscoelastic coupling `Iane[i,k,p] E[k,p,q]` (6 x 3) came out wrong
+        in every row on AMD, gfx942 and gfx1150 alike -- the DPP chain read
+        `E[l, 0, q]` for all 18 steps -- while the nest, which unwinds each
+        step, is right.
+
+        Asked where `A` is stored as well (`_reads_prepared`).
+        """
+        return (len(self._ks) > 1
+                or len(self._ops) > 1
+                and ('n0' in self._opdim_to_nks[1]
+                     or not self._lane_readable_by_reduction(1)))
+
+    def _reads_prepared(self, module) -> bool:
+        """Whether the arrangements the plan names compute the whole product,
+        and so read all of an operand stored for them.
+
+        The body is emitted long after the storage is decided, and a path
+        that declines there hands the product to the nest, which reads `A` by
+        row and column.  So what would send it there is asked first: the
+        operands (`_operands_decline`), and the spans the target's own paths
+        hand back (`MatrixPaths.declines`).  Not asked, the operator of `c[i]
+        = A[i,k] B[i,k]` was stored in k-quads on CDNA, and in fragments under
+        NVIDIA's `tensor_cores`, and read by row and column: every value
+        wrong.  And a Taylor expansion's derivative over one step, nine
+        columns wide, was refused on CDNA, since the chain that takes the
+        ninth column has no use for a single step.
+        """
+        if self._operands_decline():
+            return False
+        declines = getattr(module, 'declines', None)
+        return declines is None or not any(
+            declines(span, self._shape(), self._context)
+            for span in self._plan())
+
+    def _check_read_by_coordinate(self) -> None:
+        """The nest reads its operands by row and column.  The addresses of
+        an interleaved, a packed and a slot-major one are rewritten for that
+        (`Symbol.load`); the order of a matrix path's fragments is read by
+        that path alone, and an operand stored in it here is one that should
+        not have been (`_offer_order`)."""
+        for op in self._ops:
+            obj = getattr(op.symbol, 'obj', None)
+            if (op.symbol.stype in (SymbolType.SharedMem, SymbolType.Batch,
+                                    SymbolType.Global)
+                    and getattr(obj, 'storage_order', None) is not None
+                    and obj.simt_interleave is None and obj.packing is None
+                    and obj.slot_major is None):
+                raise InternalError(
+                    f'{self}: the nest reads {op.symbol.name} by row and '
+                    f'column, and it is stored in an order only a matrix path '
+                    f'reads')
+
     def _plan(self) -> Tuple[Span, ...]:
         """Which arrangements compute this operation, over which columns.
 
@@ -3507,15 +3590,7 @@ class MultilinearInstruction(ComputeInstruction):
 
         plan = self._plan()
 
-        # Every vendor path is written for `C[m,n] += A[m,k] B[k,n]`: the lead
-        # index on A and on the destination, B read across the lanes by
-        # `(k, n)`.  A second operand that carries the lead -- the broadcast
-        # operand first, `t[i,j] = s * M[i,j]` -- is read per lane instead, and
-        # the sparse test and the broadcast reads take its lead index for a
-        # number.  The nest computes it.
-        if len(self._ops) > 1 and 'n0' in self._opdim_to_nks[1]:
-            return False
-        if len(self._ops) > 1 and not self._lane_readable_by_reduction(1):
+        if self._operands_decline():
             return False
         # A first operand that is the identity pattern has one live step per
         # lane, and a different one in each: a matrix path issues every step
@@ -3526,18 +3601,6 @@ class MultilinearInstruction(ComputeInstruction):
         # them (`_ell_plan`).
         if (self._identity_reduction() is not None
                 or self._ell_plan() is not None):
-            return False
-        # A contraction over more than one axis is flattened into one, the
-        # first axis fastest (`K`, `unwindK`), and every path reads `B` a block
-        # of lanes of that flat contraction at a time.  `unwindK` spreads only
-        # the first axis over the lanes, though, and takes the others from the
-        # block number: lane `l` of the block reads step `(l, 0)` where the
-        # paths multiply it into step `(l % n0, l // n0)`.  SeisSol's
-        # viscoelastic coupling `Iane[i,k,p] E[k,p,q]` (6 x 3) came out wrong
-        # in every row on AMD, gfx942 and gfx1150 alike -- the DPP chain read
-        # `E[l, 0, q]` for all 18 steps -- while the nest, which unwinds each
-        # step, is right.  The nest computes them.
-        if len(self._ks) > 1:
             return False
 
         if plan[0].strategy is not Strategy.GENERIC:

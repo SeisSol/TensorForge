@@ -1010,6 +1010,21 @@ def _load_a(writer, A, M, K, kx):
     return ab
 
 
+def nothing_to_spread(K) -> bool:
+    """Whether a contraction of `K` steps is one the chain leaves to the nest.
+
+    One step is an outer product, `t[i,j,l] = A[i,j] v[l]`, with nothing to
+    spread over the lanes: `B(0, j)` is read at the same address by all of
+    them, and the row share only repeats it.  It would also be wrong: that
+    uniform value lives in an SGPR once its operand is in the constant space,
+    LLVM copies it into a VGPR only under the lane mask where it is used, and
+    the DPP in the inline assembly reads lanes the copy never reaches
+    (`lead_window_spans_two_blocks`, gfx1150, 18 % off).  The nest multiplies
+    by the scalar.
+    """
+    return K == 1
+
+
 def matmuldpp(writer, start, C, A, B, M, N, K, kx, threads, dtype, sparse,
               ctx, stop, width=1, a_resident=False, a_vector=False):
     """`C += A @ B` over columns `[start, stop)`, `B` broadcast across lanes.
@@ -1032,16 +1047,7 @@ def matmuldpp(writer, start, C, A, B, M, N, K, kx, threads, dtype, sparse,
         # before the first `for j`, so falling through would emit a full set
         # of reads with no consumer.
         return True
-    if K == 1:
-        # One contraction row -- an outer product, `t[i,j,l] = A[i,j] v[l]`.
-        # There is nothing to spread over the lanes: `B(0, j)` is read at the
-        # same address by all of them, and the row share only repeats it.  It
-        # would also be wrong: that uniform value lives in an SGPR once its
-        # operand is in the constant space, LLVM copies it into a VGPR only
-        # under the lane mask where it is used, and the DPP in the inline
-        # assembly reads lanes the copy never reaches
-        # (`lead_window_spans_two_blocks`, gfx1150, 18 % off).  The nest
-        # multiplies by the scalar.
+    if nothing_to_spread(K):
         return False
     _refuse_multiwave(threads, ctx)
     if width > 1:
