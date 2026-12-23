@@ -583,6 +583,49 @@ template <typename T, int N> ESIMD_INLINE auto slmLoad(SlmPtr<T> at) {
   }
 }
 
+/// The widest gather that takes no more than `N` elements: a message has 1,
+/// 2, 4, 8, 16 or 32 addresses, and a run of 24 is 16 + 8.
+constexpr int gatherChunk(int N) {
+  int c = 1;
+  while (2 * c <= N && c < 32)
+    c *= 2;
+  return c;
+}
+
+/// `N` elements out of global memory, the first at `at` and each `Spacing`
+/// after the one before: the lanes' elements of an operand that has another
+/// dimension innermost.  An address a lane, which is what the same read is
+/// under SPMD; `copy_from` would take the elements of that other dimension.
+template <typename T, int N, int Spacing>
+ESIMD_INLINE intel_esimd::simd<T, N> loadSpaced(const T *at) {
+  constexpr int C = gatherChunk(N);
+  const intel_esimd::simd<std::uint32_t, C> offsets(
+      0u, static_cast<std::uint32_t>(Spacing * sizeof(T)));
+  intel_esimd::simd<T, N> out;
+  out.template select<C, 1>(0) = intel_esimd::gather<T, C>(at, offsets);
+  if constexpr (N > C) {
+    out.template select<N - C, 1>(C) =
+        loadSpaced<T, N - C, Spacing>(at + C * Spacing);
+  }
+  return out;
+}
+
+/// The same out of SLM.
+template <typename T, int N, int Spacing>
+ESIMD_INLINE intel_esimd::simd<T, N> loadSpaced(SlmPtr<T> at) {
+  static_assert(!slmIsBool<T>, "a boolean in SLM is a byte, not its type");
+  constexpr int C = gatherChunk(N);
+  const intel_esimd::simd<std::uint32_t, C> offsets(
+      at.bytes(), static_cast<std::uint32_t>(Spacing * sizeof(T)));
+  intel_esimd::simd<T, N> out;
+  out.template select<C, 1>(0) = intel_esimd::slm_gather<T, C>(offsets);
+  if constexpr (N > C) {
+    out.template select<N - C, 1>(C) =
+        loadSpaced<T, N - C, Spacing>(at + C * Spacing);
+  }
+  return out;
+}
+
 /// A 2D block of `Width` x `Height` elements of the surface at `base` --
 /// `width` bytes wide, `height` rows high, rows `pitch` bytes apart -- from
 /// column `x` and row `y` (`pir.block_reads.load_block2d`): one LSC 2D block

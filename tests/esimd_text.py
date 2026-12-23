@@ -59,20 +59,26 @@ class _Pointer:
 
 
 class _Item:
-    """The one work-item of a launch of one element."""
+    """Work-item `number` of the `count` in the one group of the launch, a
+    multiplication each."""
+
+    def __init__(self, number, count):
+        self.number, self.count = number, count
 
     def get_local_id(self, axis):
-        return 0
-
-    get_group_id = get_global_id = get_local_id
+        return self.number if axis == 1 else 0
 
     def get_group(self):
         return self
 
-    def get_local_range(self, axis):
-        return 1
+    def get_group_id(self, axis):
+        return 0
 
-    get_group_range = get_local_range
+    def get_local_range(self, axis):
+        return self.count if axis == 1 else 1
+
+    def get_group_range(self, axis):
+        return 1
 
 
 _TOKEN = re.compile(r'''\s*(?:
@@ -82,9 +88,24 @@ _TOKEN = re.compile(r'''\s*(?:
   | (?P<sign><<|>>|<=|>=|==|!=|&&|\|\||[-+*/%<>!~&|^?:.,()\[\]])
 )''', re.X)
 
+#: Functions of a vector, an entry at a time, by their last part.  What nothing
+#: has written stays NaN in a maximum as well.
+_FUNCTIONS = {
+    'abs': np.abs, 'sqrt': np.sqrt, 'inv': np.reciprocal, 'exp': np.exp,
+    'expF64': np.exp, 'log': np.log, 'sin': np.sin, 'cos': np.cos,
+    'tanhF32': np.tanh, 'tanhF64': np.tanh, 'pow': np.power,
+    'max': np.maximum, 'min': np.minimum}
+
+#: What `reduce` and its kind make of the entries of a vector: one number.
+_FOLDS = {'plus': np.sum, 'multiplies': np.prod, 'hmax': np.max,
+          'hmin': np.min}
+
 #: The names that take template arguments, by their last part.
 _TEMPLATES = ('simd', 'simd_mask', 'select', 'slmLoad', 'slmStore',
-              'static_cast', 'SlmPtr', 'slmReserve')
+              'loadSpaced', 'static_cast', 'SlmPtr', 'slmReserve', 'reduce',
+              *_FOLDS)
+
+_WORDS = {'true': True, 'false': False, 'nullptr': None, 'INFINITY': np.inf}
 
 #: Binary operators, by how tightly they bind.
 _BINARY = [('||',), ('&&',), ('|',), ('^',), ('&',), ('==', '!='),
@@ -105,6 +126,21 @@ _APPLY = {
     '>>': lambda a, b: a >> b, '+': lambda a, b: a + b,
     '-': lambda a, b: a - b, '*': lambda a, b: a * b, '/': _divided,
     '%': lambda a, b: a % b}
+
+
+#: What a left side is that settles `&&` and `||` by itself.
+_SETTLED = {'&&': False, '||': True}
+
+
+def _applied(sign, left, right):
+    """`left sign right`, of what evaluates the two.  A right side that the
+    left one settles is not evaluated: `i < numElements0 && flags0[i]`."""
+    def value():
+        x = left()
+        if sign in _SETTLED and np.size(x) == 1 and bool(x) == _SETTLED[sign]:
+            return x
+        return _APPLY[sign](x, right())
+    return value
 
 
 def _truth(value, text):
@@ -182,8 +218,7 @@ class _Expression:
             sign = self._next(*_BINARY[level])
             if sign is None:
                 return left
-            left = (lambda f, a, b: lambda: f(a(), b()))(
-                _APPLY[sign], left, self._binary(level + 1))
+            left = _applied(sign, left, self._binary(level + 1))
 
     def _unary(self):
         sign = self._next('-', '!', '~', '&', '+')
@@ -232,8 +267,11 @@ class _Expression:
         if numbers is not None:
             args = self._arguments()
             return lambda: self._call(last, numbers, [a() for a in args])
-        if last in ('true', 'false', 'nullptr'):
-            return lambda: {'true': True, 'false': False, 'nullptr': None}[last]
+        if last in _WORDS:
+            return lambda: _WORDS[last]
+        if last in _FUNCTIONS and self.tokens[self.at:][:1] == [('sign', '(')]:
+            args = self._arguments()
+            return lambda: _FUNCTIONS[last](*[a() for a in args])
 
         def read():
             if last not in self.names:
@@ -248,8 +286,15 @@ class _Expression:
             return _vector(numbers[0], *args).astype(bool)
         if name == 'slmLoad':
             return args[0].memory.values[args[0].run(numbers[0])].copy()
+        if name == 'loadSpaced':
+            each = [args[0] + numbers[1] * i for i in range(numbers[0])]
+            return np.array([p.memory.values[p.run(1)][0] for p in each])
         if name == 'static_cast':
             return args[0]
+        if name == 'reduce':
+            return args[1](args[0])
+        if name in _FOLDS:
+            return _FOLDS[name](args[0]) if args else _FOLDS[name]
         if name == 'SlmPtr':
             return _Pointer(self.names['shared memory'], args[0])
         raise Unread(f'{name} in {self.text!r}')
@@ -278,6 +323,8 @@ class _Expression:
             x = x + i
             return x if address else x.memory.values[x.run(1)][0]
         if isinstance(x, (list, np.ndarray)):
+            if not 0 <= i < len(x):
+                raise OutOfBounds(f'entry {i} of {len(x)} in {self.text!r}')
             return x[int(i)]
         raise Unread(f'a subscript in {self.text!r}')
 
@@ -301,6 +348,7 @@ _TYPE = (r'(?:const )?(?:unsigned |long )*[A-Za-z_][\w:]*(?:<[^;=()]*?>)?'
          r'(?: ?\*)*(?: ?const)?(?: __restrict__)?')
 _DECLARED = re.compile(rf'({_TYPE}) ?\b(\w+)(?: = (.*)|\((.*)\)|(\{{\}}))?;$')
 _SELECTED = re.compile(r'(\w+)\.template select<(\d+), (\d+)>\((.*)\) = (.*);$')
+_ARRAY = re.compile(r'(?:double|float) (\w+)\[(\d+)\](\{\})?;$')
 _LOOP = re.compile(r'for \([\w ]+? (\w+) = ([^;]*); ([^;]*); ([^;]*)\) \{$')
 
 
@@ -331,12 +379,16 @@ class _Body:
         return _Expression(text, self.names).value()
 
     def run(self, at, end):
+        """Carry the statements out, up to the next barrier at a time."""
         while at < end:
             line = self.lines[at]
             if line.startswith(('//', '#pragma', 'using ')) or not line:
                 at += 1
             elif line.endswith('{'):
-                at = self._block(at)
+                at = yield from self._block(at)
+            elif re.fullmatch(r'item\.barrier\([^;]*\);', line):
+                yield line
+                at += 1
             else:
                 self._statement(line)
                 at += 1
@@ -344,14 +396,14 @@ class _Body:
     def _block(self, at):
         line, end = self.lines[at], self.closing[at]
         if line == '{':
-            self.run(at + 1, end)
+            yield from self.run(at + 1, end)
             return end + 1
         loop = _LOOP.match(line)
         if loop:
             name, first, cond, step = loop.groups()
             self.names[name] = self.value(first)
             while self.value(cond):
-                self.run(at + 1, end)
+                yield from self.run(at + 1, end)
                 by = re.fullmatch(rf'(?:\+\+{name}|{name} \+= (.*))', step)
                 if by is None:
                     raise Unread(line)
@@ -361,10 +413,10 @@ class _Body:
             raise Unread(line)
         taken = _truth(self.value(line[4:-3]), line)
         if taken:
-            self.run(at + 1, end)
+            yield from self.run(at + 1, end)
         if end + 1 < len(self.lines) and self.lines[end + 1] == 'else {':
             if not taken:
-                self.run(end + 2, self.closing[end + 1])
+                yield from self.run(end + 2, self.closing[end + 1])
             end = self.closing[end + 1]
         return end + 1
 
@@ -401,9 +453,11 @@ class _Body:
             x, n, step = names[m.group(1)], int(m.group(2)), int(m.group(3))
             x[_run(x, n, step, self.value(m.group(4)))] = self.value(m.group(5))
             return
-        m = re.match(r'(\w+)(?:\[(.*)\])? = (.*);$', line)
+        m = re.match(r'(\w+)(?:\[(.*)\])? (\+?)= (.*);$', line)
         if m and m.group(1) in names:
-            value = self.value(m.group(3))
+            value = self.value(m.group(4))
+            if m.group(3):
+                value = self.value(line[:m.start(3) - 1]) + value
             if m.group(2) is None:
                 old = names[m.group(1)]
                 names[m.group(1)] = (_vector(len(old), value)
@@ -412,6 +466,11 @@ class _Body:
                 self._write(names[m.group(1)] + self.value(m.group(2)), value)
             else:
                 names[m.group(1)][int(self.value(m.group(2)))] = value
+            return
+        m = _ARRAY.match(line)
+        if m:
+            names[m.group(1)] = _Pointer(_Memory(m.group(1), np.full(
+                int(m.group(2)), 0.0 if m.group(3) else np.nan)))
             return
         m = _DECLARED.match(line)
         if m is None or m.group(1) in ('return', 'throw'):
@@ -430,26 +489,41 @@ class _Body:
             names[name] = args[0] if args else np.nan
 
 
+def parameter(name, signature):
+    """The kernel's parameter `name`, its stars as the first group.  Numbers
+    written into the code have none."""
+    return re.search(rf'\b(?:double|float|bool) ?(\**) ?{name}\b(?=[,)])',
+                     signature)
+
+
 def run(src, memory):
     """Carry out the kernel text `src` for one element.
 
     `memory`: by a parameter's name, the numbers of its element as they are
-    stored, a flat array.  Returns the same after the kernel."""
+    stored, a flat array -- of one number for a scalar, which the kernel may
+    take by value.  Returns the same after the kernel.
+
+    The first work-item of a group has the element.  Where the text has a
+    barrier the others run as well, up to each in turn: they copy an operator
+    into shared memory together."""
     lines = [line.strip() for line in src.split('\n')]
     start = next((i for i, line in enumerate(lines) if line.endswith('{')
                   and 'sycl_explicit_simd' in line), None)
     if start is None:
         raise Unread('no explicit-vector kernel')
     held = {name: _Memory(name, values) for name, values in memory.items()}
-    names = {'item': _Item(), 'numElements0': 1, 'flags0': None,
-             'shared memory': _Memory('shared memory', [])}
+    names = {'shared memory': _Memory('shared memory', [])}
     signature = ' '.join(lines[:start + 1])
+    # an element, and that it is to be computed, for every section
+    for name in re.findall(r'\b(?:numElements|flags)\d+\b', signature):
+        names[name] = 1 if name.startswith('n') else [1]
     for name, m in held.items():
-        found = re.search(rf'(\*+) {name}\b', signature)
+        found = parameter(name, signature)
         if found is None:
             raise Unread(f'no parameter {name}')
-        names[name] = ([_Pointer(m)] if found.group(1) == '**'
-                       else _Pointer(m))
+        p = _Pointer(m)
+        names[name] = ([p] if found.group(1) == '**' else p if found.group(1)
+                       else m.values[p.run(1)][0])
         names[f'{name}_extraOffset'] = 0
     body = lines[start + 1:]
     reserve = re.match(r'(?:\w+::)*slmReserve<(\d+) \* sizeof\(\w+\)>\(\);'
@@ -462,44 +536,71 @@ def run(src, memory):
         depth += body[end].endswith('{') - body[end].startswith('}')
         end += 1
     body = body[:end - 1]
-    _Body(body, names).run(0, len(body))
+    count = 1
+    if any(line.startswith('item.barrier(') for line in body):
+        count = int(re.search(r'// launch: .* = block \d+x(\d+)x\d+',
+                              src).group(1))
+    group = [_Body(body, {**names, 'item': _Item(i, count)}).run(0, len(body))
+             for i in range(count)]
+    while group:
+        group = [item for item in group if next(item, None) is not None]
     return {name: m.values for name, m in held.items()}
 
 
-def deviations(descrs, gen) -> dict:
+def _key(tensor):
+    """What tells the tensors of a kernel apart: the alias, and the tensor
+    itself where it has none, a temporary's or a number's."""
+    return tensor.alias if tensor.alias is not None else id(tensor)
+
+
+def deviations(descrs, gen, holds=None) -> dict:
     """The kernel of `gen` for one element against NumPy's evaluation of its
     products, `descrs`: for every tensor written but a temporary, by alias,
-    the largest difference over the largest number NumPy has there."""
+    the largest difference over the largest number NumPy has there.  `holds`
+    says of each condition a product stands under, by the alias of its
+    tensor, whether it holds."""
+    holds = holds or {}
     tensors, operands = {}, {}
     for d in descrs:
         for m in d.matrix_list():
-            tensors.setdefault(m.tensor.alias, m.tensor)
+            tensors.setdefault(_key(m.tensor), m.tensor)
     for d in gen.descr_list:
         for op in d.operations():
-            for m in op.matrix_list():
+            for m in [*op.matrix_list(), *op.condition_reads()]:
                 if not m.tensor.is_tmp:
-                    operands.setdefault(m.tensor.alias, m.tensor)
+                    operands.setdefault(_key(m.tensor), m.tensor)
     rng = np.random.default_rng(11)
-    arrays = {alias: np.zeros(tuple(int(n) for n in t.shape) or (1,))
-              for alias, t in tensors.items()}
+    arrays = {key: np.zeros(tuple(int(n) for n in t.shape) or (1,))
+              for key, t in tensors.items()}
     kernel, memory = gen.get_kernel(), {}
-    for alias, t in operands.items():
-        own = t.storage_values()
+    for key, t in {**tensors, **operands}.items():
+        if t.is_tmp:
+            continue
+        own = [holds[key]] if key in holds else t.storage_values()
         stored = (rng.uniform(0.5, 1.5, t.storage_elements()) if own is None
                   else np.asarray(own, dtype=float))
-        for slot, cell in _cells(t).items():
-            arrays[alias][cell] = stored[slot]
+        if key in arrays:
+            for slot, cell in _cells(t).items():
+                arrays[key][cell] = stored[slot]
         # numbers written into the code are no parameter
-        if re.search(rf'\*+ {t.name}\b', kernel):
+        if parameter(t.name, kernel):
+            if key not in arrays and key not in holds:
+                raise Unread(f'which tensor the parameter {t.name} is')
             memory[t.name] = stored
+
+    def view(v):
+        return None if v is None else {**_view(v), 'name': _key(v.tensor)}
     for d in descrs:
+        if any(holds[c.tensor.tensor.alias] == c.negated
+               for c in d.condition or ()):
+            continue
         reference.apply({
-            'dest': _view(d.writes()), 'add': bool(d.add),
-            'ops': [None if o is None else _view(o) for o in d.ops],
+            'dest': view(d.writes()), 'add': bool(d.add),
+            'ops': [view(o) for o in d.ops],
             'target': [list(t) for t in d.target]}, arrays)
     after = run(kernel, memory)
     worst = {}
-    for alias in {d.writes().tensor.alias for d in descrs}:
+    for alias in dict.fromkeys(_key(d.writes().tensor) for d in descrs):
         if tensors[alias].is_tmp:
             continue
         found = [(after[operands[alias].name][slot],

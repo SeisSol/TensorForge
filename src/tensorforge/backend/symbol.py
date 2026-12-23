@@ -1681,6 +1681,41 @@ class Symbol:
         return None if stride == max(1, self.data_view._parts()) else stride
     return None
 
+  def _lane_spacing(self, writer, index) -> int:
+    """How many elements lie from one lane's element to the next lane's,
+    where the address of an access does not say it: under an explicit vector.
+
+    A thread's address has its lane in it, times the stride of the dimension
+    the lead index stands at like any other index.  An explicit vector is one
+    access of one work-item, at lane 0's address (`IRBuilder.lane_offset`),
+    so the stride is in no operand of it, and an access that keeps quiet
+    about it moves consecutive elements.  Those are the lanes' only where
+    their dimension is the buffer's innermost one: column `k` of `A[k, j]`
+    with `j` on the lanes would be read as the next rows of column 0.
+
+    One in a register image, which has the lanes side by side whatever its
+    dimensions (`build_address`), and where nothing is spread."""
+    if (not _explicit_simd_writer(writer) or self.data_view is None
+        or self.stype not in (SymbolType.Global, SymbolType.Batch,
+                              SymbolType.SharedMem)):
+      return 1
+    strides = self.data_view.get_dim_strides()
+    return sum(int(strides[p]) for p, entry in enumerate(index)
+               if _spreads(entry)) or 1
+
+  def _lanes_inside(self, index) -> Optional[int]:
+    """How many lanes, from the first, are at an element of this operand:
+    None where all are, and where only a loop knows which elements they are
+    at."""
+    box = self.data_view.get_bbox()
+    for p, entry in enumerate(index):
+      if _spreads(entry):
+        lead, shift = unwrap_lead(entry)
+        held = lead.with_offset(shift).elements()
+        if held is not None and held[1] > box.upper()[p]:
+          return max(0, box.upper()[p] - held[0])
+    return None
+
   def swizzled(self, builder, width: int = 1) -> bool:
     """Would this buffer's permutation refuse a `width`-wide access?
 
@@ -2569,13 +2604,19 @@ class Symbol:
       parts = []
       stride = 1
       offsets = self.data_view.get_dim_offsets()
+      simd = _explicit_simd_writer(writer)
+      # What a cell of the image is: one number in a thread's own array, and
+      # every lane's under an explicit vector, side by side.  Side by side
+      # whichever dimension lies on the lanes: an access is a run of the image,
+      # and behind the rows of another dimension the lanes' numbers would lie
+      # that many apart.
+      cell = (self.data_view.lead_lanes(simd, self.num_threads)
+              if self.lead_dims else 1)
       for i in range(self.data_view.rank()):
         lead = unwrap_lead(index[i])
         if lead is not None:
           lead_index, shift = lead
-          simd = bool(getattr(writer, '_explicit_simd', lambda: False)())
           self._check_lanes(i, lead_index, simd)
-          lanes = self.data_view.lead_lanes(simd, self.num_threads)
           block = self.lead_block(i)
           slot_shift, lane_shift = DataView.split_lead_shift(
               shift, block, lead_index.width)
@@ -2586,15 +2627,46 @@ class Symbol:
           # address = index - lower + shift, and on the lead dimension the
           # first two live in units of whole slots.  So does the shift, except
           # for the lanes it leaves over -- those are a displacement *within*
-          # the slot run, which only exists when the run is more than one
-          # entry long.
+          # the cell, which only exists where a cell is more than one entry
+          # long.
           parts.append(term(lead_index,
                             offsets[i] // block - slot_shift,
-                            stride * lanes, lead=True))
+                            stride * cell, lead=True))
           if lane_shift:
-            parts.append(lane_shift * stride)
-          stride *= self.data_view.get_dim_slots(
-              i, block, self.lead_width) * lanes
+            if lane_shift + lead_index._block > block and stride > 1:
+              raise InternalError(
+                  f'{self.name}: {lead_index._block} lanes from lane '
+                  f'{lane_shift} on end in the next cell of dimension {i}, '
+                  f'and {stride} cells of the dimensions ahead of it lie '
+                  f'between the two')
+            parts.append(lane_shift)
+          stride *= self.data_view.get_dim_slots(i, block, self.lead_width)
+        elif simd and i in self.lead_dims:
+          # One element of the distributed dimension by its number, which a
+          # loop counts: what a sum over the lanes is stored to, an element
+          # after the other (`ReductionInstruction._image_axis`).  It lies in
+          # its slot's cell, at its lane's place there.
+          #
+          # A number of the generator's own only arises from a peeled tail,
+          # and an explicit vector peels none: it takes a shorter vector
+          # (`LeadLoop._narrow`).
+          if isinstance(index[i], (int, np.integer, Immediate)):
+            raise InternalError(
+                f'{self.name}: one element of dimension {i} by itself, which '
+                f'an explicit vector holds with the other lanes\'')
+          block = self.lead_block(i)
+          first = offsets[i] // block
+          if stride == 1:
+            # Where one cell follows the other that is the number itself.
+            parts.append(term(index[i], first * block, 1, lead=True))
+          else:
+            number = term(index[i], 0, 1, lead=True)
+            slot = arith('sub', arith('div', number, block,
+                                      lambda x, y: x // y),
+                         first, lambda x, y: x - y)
+            parts += [arith('mul', slot, stride * cell, lambda x, y: x * y),
+                      arith('rem', number, block, lambda x, y: x % y)]
+          stride *= self.data_view.get_dim_slots(i, block, self.lead_width)
         elif (i in self.lead_dims
               and isinstance(index[i], (int, np.integer))):
           # A *fixed element* of the distributed dimension, which
@@ -2618,7 +2690,7 @@ class Symbol:
                             offsets[i] // block, stride, lead=True))
           stride *= self.data_view.get_dim_slots(i, block, self.lead_width)
         else:
-          parts.append(term(index[i], offsets[i], stride, lead=True))
+          parts.append(term(index[i], offsets[i], stride * cell, lead=True))
           stride *= self.data_view.get_dim_size(i)
     else:
       raise NotImplementedError('Not supposed to be called')
@@ -3297,6 +3369,10 @@ class Symbol:
     addrs = []
     self._record_linear_layout(index, vec, threads, writer)
     if self.stype == SymbolType.Register:
+      if _explicit_simd_writer(writer):
+        raise InternalError(
+            f'{name}: packed entries laid over the lanes\' own arrays, and an '
+            f'explicit vector has one array for all of them')
       addr = index // self.num_threads
       # Where this run's entries land, for a reader that asks by entry: a
       # speculative fill that is discarded takes its run with it.
@@ -4122,6 +4198,17 @@ class Symbol:
           # read of a run, and the parts, the tail's `valid` and the layout
           # claim below are the same questions as for any read.
           read_index = self._slot_major_index(writer, context, read_index)
+        spacing = self._lane_spacing(writer, read_index)
+        if spacing != 1:
+          if parts > 1 or w > 1:
+            raise InternalError(
+                f'{self.name}: {max(parts, w)} numbers a lane, and the lanes '
+                f'{spacing} elements apart, which is no one access')
+          if valid is None:
+            # The matrix paths read a full vector, past the operand's last row
+            # as well.  Side by side those are the next few elements; here
+            # every one of them is `spacing` further off.
+            valid = self._lanes_inside(read_index)
         addr = self.address_value(writer, context, read_index, shift=shift)
         # Planar parts are `plane` elements apart instead of adjacent: the
         # addend scales, and reading every part is one access per part -- each
@@ -4211,7 +4298,7 @@ class Symbol:
                                                            part * plane if plane
                                                            else part)),
                               layout=layout_of(read_index, self.num_threads),
-                              nontemporal=nontemp,
+                              nontemporal=nontemp, spacing=spacing,
                               **self._valid_access(writer, read_index, valid, ltype,
                                                    first, read=True))
         if bc_lane is None or not broadcast:
@@ -4255,6 +4342,10 @@ class Symbol:
           # accepts.  The same answer the guarded path above gives, for the
           # same reason: the owning lane is this one.
           return value
+        if _explicit_simd_writer(writer):
+          # The lanes are the elements of this work-item's own vector.
+          return writer.lane_broadcast(value, bc_lane,
+                                       span or self.num_threads)
         text = context.target.lexic.broadcast(
             '{0}', bc_lane, span or self.num_threads)
         return writer.rawexpr(text, value, type_=ltype, hint='bc',
@@ -4266,6 +4357,11 @@ class Symbol:
         raise InternalError(
             f'{self.name}: a full-lane tail or a window head reached a text '
             f'read, which cannot hold itself to the lanes that hold data')
+      if bc_lane is not None and _explicit_simd_writer(writer):
+        raise InternalError(
+            f'{self.name}: what lane {bc_lane} holds as text; it is an '
+            f'element of a vector, and only a value of the body is one '
+            f'(`IRBuilder.lane_broadcast`)')
       pre_access = self.access(context, read_index, writer, addrs)
       if bc_lane is not None:
         access = context.target.lexic.broadcast(
@@ -4300,6 +4396,7 @@ class Symbol:
                     align=None if w == 1 else RELAXED,
                     layout=layout_of(index, self.num_threads),
                     nontemporal=nontemp, extern=str(variable),
+                    spacing=self._lane_spacing(writer, index),
                     **self._valid_access(writer, index,
                                          self._memory_valid(index), ltype,
                                          self._memory_first(index)))
@@ -4438,6 +4535,12 @@ class Symbol:
       raise InternalError(
           f'{self.name}: a full-lane tail reached a text store, which cannot '
           f'hold itself to the lanes that hold data')
+    if _explicit_simd_writer(writer) and (
+        self._lane_spacing(writer, index) != 1
+        or not structured and any(_spreads(entry) for entry in index)):
+      raise InternalError(
+          f'{self.name}: a store of every lane\'s element, which an explicit '
+          f'vector writes as one run from the first one on')
     if not structured and not named and not axisless:
       access = self.access(context, index, writer, addrs)
       fmt = not isinstance(variable, (str, int, float))
@@ -4487,6 +4590,10 @@ class Symbol:
         inside = writer.op('lt', BOOL, lane, padded.valid, hint='g')
         variable = writer.op('select', variable.type, inside, variable, 0.0,
                              hint='pad')
+      # Every lane stores at its own element, a zero or a number read for all
+      # of them included.
+      held = unwrap_lead(lead)[0]
+      variable = writer.lane_spread(variable, held._block, held._stride)
       with guard:
         writer.store(self, variable,
                      self.address_value(writer, context, index),

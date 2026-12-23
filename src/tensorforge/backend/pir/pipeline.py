@@ -30,6 +30,7 @@ option each pass's output is printed as well.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from tensorforge.backend.passmanager import Pass, PassContext, PassManager
@@ -609,7 +610,8 @@ def standard_pipeline(debug: str = '',
                       early_forward: Optional[Forward] = None,
                       own: Optional[KeepOwn] = None,
                       blocks: Optional[RegisterBlocks] = None,
-                      pin_crosslane: str = '') -> PassManager:
+                      pin_crosslane: str = '',
+                      explicit_simd: bool = False) -> PassManager:
     """The passes every body goes through, in their order.
 
     ``fold`` runs first: it turns expressions into constants and removes
@@ -618,7 +620,8 @@ def standard_pipeline(debug: str = '',
     bring two constants into one scope for a second run to combine; on the
     corpus for four targets and on SeisSol at order 4 for two, such a run
     after ``licm`` changes none of 18,490 bodies, at 3 % of the pipeline's
-    time.
+    time.  It is told whether the body is lowered as an explicit vector,
+    ``explicit_simd``: a value is as wide as its lanes there.
 
     ``if_convert`` runs only under the explicit vector, and there it is not an
     optimization.  A guard over a lane-varying condition is a mask in that
@@ -776,6 +779,7 @@ def standard_pipeline(debug: str = '',
     """
     pm = PassManager(debug=debug, delivers=(
         ('scheduled', 'pinned') if pin_crosslane else ('scheduled',)))
+    folded = partial(fold, vector=explicit_simd)
     if move is not None:
         pm.add(move)
     pm.add(Rewrite('flatten', flatten_scopes, provides=('flat',)))
@@ -785,7 +789,7 @@ def standard_pipeline(debug: str = '',
                    lambda body: if_convert(body, sink_into_loops=True),
                    preserves=('flat',),
                    when=lambda pc: pc.explicit_simd or pc.convert_guards))
-    for name, fn in (('converge', converge_crosslane), ('fold', fold),
+    for name, fn in (('converge', converge_crosslane), ('fold', folded),
                      ('cse', cse)):
         pm.add(Rewrite(name, fn, preserves=('flat',)))
     for name, fn in (('loads', load_cse), ('licm', licm), ('cse2', cse),
@@ -793,7 +797,7 @@ def standard_pipeline(debug: str = '',
         pm.add(Rewrite(name, fn, preserves=('flat',)))
     if early_forward is not None:
         pm.add(early_forward)
-        for name, fn in (('forward-memory-fold', fold),
+        for name, fn in (('forward-memory-fold', folded),
                          ('forward-memory-dce', dce)):
             pm.add(Rewrite(name, fn, preserves=('flat',)))
     if carry is not None:
@@ -804,7 +808,7 @@ def standard_pipeline(debug: str = '',
                        preserves=('flat',)))
     if atomics is not None:
         pm.add(atomics)
-        for name, fn in (('atomics-fold', fold), ('atomics-dce', dce)):
+        for name, fn in (('atomics-fold', folded), ('atomics-dce', dce)):
             pm.add(Rewrite(name, fn, preserves=('flat',)))
     if shards is not None:
         pm.add(shards)
@@ -821,7 +825,7 @@ def standard_pipeline(debug: str = '',
         pm.add(forward)
         # A load taken from a register can make two computations one: the
         # same register read twice, where two loads were.
-        for name, fn in (('forward-fold', fold), ('forward-loads', load_cse),
+        for name, fn in (('forward-fold', folded), ('forward-loads', load_cse),
                          ('forward-cse', cse), ('forward-dce', dce)):
             pm.add(Rewrite(name, fn, preserves=('flat',)))
         pm.add(SinkNumbers(forward._threads, forward._arena,
@@ -834,7 +838,7 @@ def standard_pipeline(debug: str = '',
         pm.add(Rewrite('own-dce', dce, preserves=('flat',)))
     if rows is not None:
         pm.add(rows)
-        for name, fn in (('rows-fold', fold), ('rows-dce', dce)):
+        for name, fn in (('rows-fold', folded), ('rows-dce', dce)):
             pm.add(Rewrite(name, fn, preserves=('flat',)))
     if blocks is not None:
         for name, fn in (('blocks-unroll', blocks.unroll),
@@ -946,7 +950,8 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
               if scratch is not None else None)
     standard_pipeline(debug, wrap, place, barriers, move, prefetch,
                       shards, rows, carry, atomics, forward,
-                      early_forward, own, blocks, pin_crosslane).run(pc)
+                      early_forward, own, blocks, pin_crosslane,
+                      explicit_simd).run(pc)
     if diagnostics is not None:
         diagnostics.extend(pc.diagnostics)
     return pc.body

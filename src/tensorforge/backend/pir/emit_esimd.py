@@ -327,8 +327,10 @@ class EsimdEmitter(Emitter):
                 self.writer(f'{self.ctype(v.type, v)} {nm}({self.zero(v.type)});')
                 if hi <= lo:
                     return
-                at = ptr if not lo else f'({ptr}) + {lo}'
-                slm = self._slm_load_width(s.args[0], elem, hi - lo, at)
+                at = (ptr if not lo
+                      else f'({ptr}) + {lo * s.attr("spacing", 1)}')
+                slm = (self._spaced_load(s, elem, hi - lo, at)
+                       or self._slm_load_width(s.args[0], elem, hi - lo, at))
                 if slm is None:
                     tmp = f'{nm}_part'
                     self.writer(f'{self.simd_type(elem, hi - lo)} {tmp};')
@@ -336,11 +338,14 @@ class EsimdEmitter(Emitter):
                     slm = tmp
                 self.writer(f'{nm}.template select<{hi - lo}, 1>({lo}) = {slm};')
                 return
-            slm = self._slm_load(s.args[0], v, ptr)
+            slm = (self._spaced_load(s, v.type.base.ctype(),
+                                     self._vector_width(v), ptr)
+                   or self._slm_load(s.args[0], v, ptr))
             if slm is not None:
                 # An expression rather than the two statements below, because
-                # the SLM read *returns* the vector: there is nothing to fill
-                # in place, so the declaration takes its initializer.
+                # the SLM read *returns* the vector, and so does one of lanes
+                # that lie apart: there is nothing to fill in place, so the
+                # declaration takes its initializer.
                 self.writer(f'{self.ctype(v.type, v)} {nm} = {slm};')
                 return
             self.writer(f'{self.ctype(v.type, v)} {nm};')
@@ -426,6 +431,21 @@ class EsimdEmitter(Emitter):
         starts inside the block (`LeadIndex.first`, the `head` attribute)."""
         head = s.attr('head') if getattr(s, 'op', None) == Op.LOAD else None
         return head * (v.type.length or 1) if head else None
+
+    def _spaced_load(self, s, elem: str, width: int, address: str):
+        """`width` lanes' elements from `address` on, `spacing` apart
+        (`IRBuilder.load`), or None for a load that states none: `copy_from`
+        and the block messages read consecutive ones."""
+        spacing = s.attr('spacing')
+        if spacing is None:
+            return None
+        lex = self._lexic()
+        text = (lex.get_spaced_load(elem, width, spacing, address)
+                if lex is not None else None)
+        if text is None:
+            raise IRError(f'{s.target[0]!r}: lanes {spacing} elements apart, '
+                          f'which this target does not spell')
+        return text
 
     def _slm_load_width(self, base, elem: str, width: int, address: str):
         lex = self._lexic()

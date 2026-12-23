@@ -1608,7 +1608,8 @@ class IRBuilder:
         registers and `v[lane]` is an ordinary element read.  The broadcast
         costs nothing, which is what makes a register-only matmul preferable
         to staging operands through shared memory here where it is not on
-        AMD.
+        AMD.  A value that is the same on every lane is no vector there but
+        one number, with no element to read: it is the answer itself.
 
         The result is *replicated* in both models -- one value, the same in
         every lane -- which is why this is not `extract`: that one indexes the
@@ -1619,6 +1620,9 @@ class IRBuilder:
         is on each: a uniformity wider than the operand's, which the
         primitive states, as `all_reduce` does.
         """
+        if (self._explicit_simd() and vec.layout is not None
+                and not vec.distributed):
+            return vec
         out = self.value(vec.type, hint=hint, uniform=Uniformity.MULT,
                          layout=SCALAR_LAYOUT)
         if self._explicit_simd():
@@ -1638,6 +1642,31 @@ class IRBuilder:
         return self.rawexpr(text, vec, type_=vec.type, hint=hint,
                             pure=True, movable=False, layout=SCALAR_LAYOUT,
                             crosslane=True)
+
+    def lane_spread(self, value: Value, block: int, stride: int = 1,
+                    hint: str = 'each') -> Value:
+        """`value`, the same on every lane, as what each of `block` lanes
+        holds of a distributed dimension: for one who stores it there.
+
+        The way back from :meth:`lane_broadcast`.  SPMD has nothing to do for
+        it: a thread has its own copy, and stores it at its own address.
+        Explicitly vectorized, one store writes for all lanes, from the first
+        one's address on and as many elements as the value has, and a value
+        that is the same on every lane has one.
+        """
+        if not self._explicit_simd() or block == 1 or value.distributed:
+            return value
+        layout = RegisterLayout((LaneAxis(block, stride),))
+        made = self._producer(value)
+        if made is not None and made.op == Op.CONST:
+            return self.splat(made.attr('value'), value.type, layout, hint)
+        if value.type.length is not None or value.type == BOOL:
+            raise IRError(f'{value!r}: no text for a vector of {block} lanes '
+                          f'that hold it each')
+        simd = self.context.target.lexic.get_simd(value.type.base.ctype(),
+                                                  block)
+        return self.rawexpr(f'{simd}({{0}})', value, type_=value.type,
+                            hint=hint, pure=True, movable=True, layout=layout)
 
     def all_reduce(self, text: str, value: Value, *, type_=None,
                    hint: str = 'red') -> Value:
@@ -2049,7 +2078,8 @@ class IRBuilder:
              shift: Optional[Operand] = None,
              valid: Optional[int] = None,
              head: Optional[int] = None,
-             unstored: bool = False) -> Value:
+             unstored: bool = False,
+             spacing: int = 1) -> Value:
         """``layout`` is how the loaded value ends up spread over the lanes.
 
         ``shift`` is added to the index after the swizzle -- see `_shifted`.
@@ -2058,6 +2088,10 @@ class IRBuilder:
         the kind `hints.cache_hint` gives, or a policy of
         `engines.CACHE_POLICIES` by name -- `evict_first`, `evict_last` --
         which the target spells where it can (`_transfer`).
+
+        ``spacing`` is how many elements lie from one lane's element to the
+        next lane's, under an explicit vector, whose address is lane 0's and
+        does not say it (`Symbol._lane_spacing`).
 
         A load is where a distribution *enters* the IR: every later layout is
         derived from one of these or from an explicit relayout, so dropping it
@@ -2121,6 +2155,15 @@ class IRBuilder:
             # than padding (`LeadIndex.unstored`), and `load_cse` may not let
             # an unguarded read of the same place stand in for this one.
             attrs += [('unstored', True)]
+        if spacing != 1:
+            if not self._explicit_simd() or space not in (MemSpace.GLOBAL,
+                                                          MemSpace.SHARED):
+                raise IRError(
+                    f'{getattr(base, "name", base)}: the lanes {spacing} '
+                    f'elements apart, which only one access of all of them '
+                    f'says, and of memory: a thread\'s address has its lane in '
+                    f'it, and a register image the lanes side by side')
+            attrs += [('spacing', int(spacing))]
         if (self._operation is not None
                 and space not in (MemSpace.REGISTER, MemSpace.NONE)
                 and getattr(type_, 'base', None) in _NUMBERS):

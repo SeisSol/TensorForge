@@ -2961,11 +2961,11 @@ GROUPS = {
                    '                        if x.target[0].id not in clone.mapping]\n',
              '                todo = reads + [s]\n', 1)),
         ('the first multiplication\'s row left at its place',
-         sub(PIPE, "        for name, fn in (('rows-fold', fold), ('rows-dce', dce)):\n",
+         sub(PIPE, "        for name, fn in (('rows-fold', folded), ('rows-dce', dce)):\n",
              "        for name, fn in (('rows-dce', dce),):\n", 1)),
         ('the lane\'s element left behind',
-         sub(PIPE, "        for name, fn in (('rows-fold', fold), ('rows-dce', dce)):\n",
-             "        for name, fn in (('rows-fold', fold),):\n", 1)),
+         sub(PIPE, "        for name, fn in (('rows-fold', folded), ('rows-dce', dce)):\n",
+             "        for name, fn in (('rows-fold', folded),):\n", 1)),
         ('the oracle taking a lane\'s own copy',
          sub(ORACLE, '        run = self.lockstep\n        if run is None:\n',
              '        run = self.lockstep\n        if True:\n', 1)),
@@ -3648,7 +3648,7 @@ GROUPS = {
         ('the forward of memory behind the carry',
          sub(PIPE, "    if early_forward is not None:\n"
                    "        pm.add(early_forward)\n"
-                   "        for name, fn in (('forward-memory-fold', fold),\n"
+                   "        for name, fn in (('forward-memory-fold', folded),\n"
                    "                         ('forward-memory-dce', dce)):\n"
                    "            pm.add(Rewrite(name, fn, preserves=('flat',)))\n"
                    "    if carry is not None:\n"
@@ -3659,7 +3659,7 @@ GROUPS = {
              "        pm.add(Rewrite('carry-dce', dce, preserves=('flat',)))\n"
              "    if early_forward is not None:\n"
              "        pm.add(early_forward)\n"
-             "        for name, fn in (('forward-memory-fold', fold),\n"
+             "        for name, fn in (('forward-memory-fold', folded),\n"
              "                         ('forward-memory-dce', dce)):\n"
              "            pm.add(Rewrite(name, fn, preserves=('flat',)))\n", 1)),
     ]),
@@ -4066,6 +4066,114 @@ GROUPS = {
          sub(Path('src/tensorforge/backend/pir/emit_esimd.py'),
              '            lo = head or 0\n', '            lo = 0\n', 1)),
     ]),
+    # What a thread's index and register say by themselves, said about a
+    # vector: where its elements lie, what one of its lanes holds, and that a
+    # number is stored in every lane.
+    'esimdlanes': ('tests/test_esimd_lane_elements.py -n 4', [
+        ('the lanes\' elements taken for neighbors',
+         sub(SYM, '    return sum(int(strides[p]) for p, entry in enumerate(index)\n'
+                  '               if _spreads(entry)) or 1\n',
+             '    return 1\n', 1)),
+        ('the lanes\' elements taken for neighbors in shared memory',
+         sub(SYM, '        or self.stype not in (SymbolType.Global, SymbolType.Batch,\n'
+                  '                              SymbolType.SharedMem)):\n'
+                  '      return 1\n',
+             '        or self.stype not in (SymbolType.Global, SymbolType.Batch)):\n'
+             '      return 1\n', 1)),
+        ('a row read past the operand\'s end, a column further a lane',
+         sub(SYM, '          return max(0, box.upper()[p] - held[0])\n',
+             '          return None\n', 1)),
+        ('the other lanes\' rows ahead of a lane\'s own in an image',
+         sub(SYM, '                            stride * cell, lead=True))\n'
+                  '          if lane_shift:\n',
+             '                            stride, lead=True))\n'
+             '          if lane_shift:\n', 1)),
+        ('a row of an image taken for one number',
+         sub(SYM, '          parts.append(term(index[i], offsets[i], stride * cell, lead=True))\n',
+             '          parts.append(term(index[i], offsets[i], stride, lead=True))\n', 1)),
+        ('the sixth lane taken for the sixth row of the image',
+         sub(SYM, '            parts.append(lane_shift)\n',
+             '            parts.append(lane_shift * stride)\n', 1)),
+        ('a vector out of two cells read as one run',
+         sub(SYM, '            if lane_shift + lead_index._block > block and stride > 1:\n',
+             '            if False:\n', 1)),
+        ('one lane\'s element by itself given an address',
+         sub(SYM, '          if isinstance(index[i], (int, np.integer, Immediate)):\n'
+                  '            raise InternalError(\n',
+             '          if False:\n            raise InternalError(\n', 1)),
+        ('an element a loop counts taken for its slot',
+         sub(SYM, '            parts.append(term(index[i], first * block, 1, lead=True))\n',
+             '            parts.append(term(index[i], first * block, cell, lead=True))\n', 1)),
+        ('an element a loop counts from the first one of the tensor',
+         sub(SYM, '            parts.append(term(index[i], first * block, 1, lead=True))\n',
+             '            parts.append(term(index[i], 0, 1, lead=True))\n', 1)),
+        ('an element a loop counts without the rows of another dimension',
+         sub(SYM, '          if stride == 1:\n            # Where one cell',
+             '          if True:\n            # Where one cell', 1)),
+        ('a store of the lanes\' elements a column apart',
+         sub(SYM, '        self._lane_spacing(writer, index) != 1\n'
+                  '        or not structured and any(_spreads(entry) for entry in index)):\n',
+             '        not structured and any(_spreads(entry) for entry in index)):\n', 1)),
+        ('a store of a vector as the text of one element',
+         sub(SYM, '        self._lane_spacing(writer, index) != 1\n'
+                  '        or not structured and any(_spreads(entry) for entry in index)):\n',
+             '        self._lane_spacing(writer, index) != 1):\n', 1)),
+        ('a number stored at the first lane\'s element alone',
+         sub(SYM, '      variable = writer.lane_spread(variable, held._block, held._stride)\n',
+             '', 1)),
+        ('packed entries laid into a vector as into a thread\'s array',
+         sub(SYM, '      if _explicit_simd_writer(writer):\n        raise InternalError(\n'
+                  "            f'{name}: packed entries",
+             '      if False:\n        raise InternalError(\n'
+             "            f'{name}: packed entries", 1)),
+        ('one entry of a sparse operand taken into the image',
+         sub(MLB, '            and _explicit_simd(self._context)):\n'
+                  '      placement = Placement.IN_PLACE\n',
+             '            and _explicit_simd(self._context)):\n'
+             '      pass\n', 1)),
+        ('one lane asked of a number',
+         sub(BUILD, '        if (self._explicit_simd() and vec.layout is not None\n'
+                    '                and not vec.distributed):\n'
+                    '            return vec\n', '', 1)),
+        ('what a lane holds as the vector from it on',
+         sub(SYCL_LEXIC, '      raise NotImplementedError(\n'
+                         "          f'what lane {lane} holds, as a text under an explicit vector')\n",
+             "      return f'{variable}.select<{block}, {subblock}>({lane})'\n", 1)),
+        ('a known number spread by a text no pass reads',
+         sub(BUILD, '        if made is not None and made.op == Op.CONST:\n'
+                    "            return self.splat(made.attr('value'), value.type, layout, hint)\n",
+             '', 1)),
+        ('a thread\'s read given a spacing',
+         sub(BUILD, '            if not self._explicit_simd() or space not in (MemSpace.GLOBAL,\n'
+                    '                                                          MemSpace.SHARED):\n',
+             '            if False:\n', 1)),
+        ('a vector of zeros and a number folded to the number',
+         sub(PASSES, '                and not (vector and s.target[0].distributed\n'
+                     '                         and not s.args[keep].distributed)):\n',
+             '                and True):\n', 1)),
+        ('the pipeline folding a vector\'s body as a thread\'s',
+         sub(PIPE, '    folded = partial(fold, vector=explicit_simd)\n',
+             '    folded = fold\n', 1)),
+        ('an access of a vector taken for its first lane\'s',
+         sub(PASSES, '        count *= value.lane_span()\n', '', 1)),
+        ('a wide number taken for its first element',
+         sub(PASSES, "    count = getattr(getattr(value, 'type', None), 'length', None) or 1\n",
+             '    count = 1\n', 1)),
+        ('a vector read a column apart taken for the one stored',
+         sub(FLOW, "                step = s.attr('spacing', 1) if spread else 0\n",
+             '                step = 1 if spread else 0\n', 1)),
+        ('vectors a column apart read as one run',
+         sub(BLOCKS, "                or x.attr('nontemporal') or x.attr('head')\n"
+                     "                or x.attr('spacing')):\n",
+             "                or x.attr('nontemporal') or x.attr('head')):\n", 1)),
+        ('the spacing of a load dropped by the emitter',
+         sub(Path('src/tensorforge/backend/pir/emit_esimd.py'),
+             "        spacing = s.attr('spacing')\n        if spacing is None:\n",
+             "        spacing = s.attr('spacing')\n        if True:\n", 1)),
+        ('a read from its third lane on begun three elements further',
+         sub(Path('src/tensorforge/backend/pir/emit_esimd.py'),
+             '{lo * s.attr("spacing", 1)}', '{lo}', 1)),
+    ]),
     # A load taken from where its own lane's store took the value, a store
     # nothing reads dropped, and the masks taken to hold for it.
     'forward': ('tests/test_forward.py', [
@@ -4320,9 +4428,8 @@ GROUPS = {
          sub(FLOW, '        if self.simd:\n'
                    '            return self._place_vector(s, env, mask)\n', '', 1)),
         ('a vector in memory placed at one element for every lane',
-         sub(FLOW, '                starts = (tuple(addr[-1] + lane for lane in lanes) if spread\n'
-                   '                          else (addr[-1],) * len(lanes))\n',
-             '                starts = (addr[-1],) * len(lanes)\n', 1)),
+         sub(FLOW, "                step = s.attr('spacing', 1) if spread else 0\n",
+             '                step = 0\n', 1)),
         ('a register vector placed from between two',
          sub(FLOW, '            if not spread or addr[-1] % self.threads:\n',
              '            if not spread:\n', 1)),
