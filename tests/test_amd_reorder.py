@@ -163,20 +163,15 @@ def test_every_operand_in_the_catalog_has_a_layout_to_plan_from():
     """The fourth decline case does not exist, and that is worth saying.
 
     `fragment_moves` returns `None` for an operand without a layout, and no
-    operand is without one: A and B are covered for all forty entries, by
-    measurement for thirty-two, by the CDNA 5 guide for three of gfx1250's and
-    by the granule rule for the rest. Only an accumulator has a gap -- the
-    FP64 WMMA's, which the guide does not list -- and it is refused a step
-    earlier.
+    operand is without one: all forty entries are covered, by measurement for
+    thirty-two, by AMD's guides for gfx950's and gfx1250's, and for the FP64
+    WMMA, which no guide lists, by AMD's emulator.
 
     So a reader looking for the uncovered case will not find one, and this is
     where that is recorded rather than a missing branch in the test above.
     """
     assert all(layouts.covers(op, which)
-               for op in catalog.MATRIX_OPS for which in "AB")
-    missing = {op.builtin for op in catalog.MATRIX_OPS
-               if not layouts.covers(op, "D")}
-    assert missing == {"wmma_f64_16x16x4_f64"}
+               for op in catalog.MATRIX_OPS for which in "ABD")
 
 
 @pytest.mark.parametrize("op,which", SCALAR,

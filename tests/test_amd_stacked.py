@@ -67,6 +67,13 @@ ORDERS = {Datatype.F64: stacked.QUARTER_MINOR,
           Datatype.F32: stacked.QUARTER_MAJOR}
 TYPES = [Datatype.F64, Datatype.F32]
 
+#: Every instruction the scheme issues.
+ISSUED = [o for o in catalog.MATRIX_OPS if o.builtin in {
+    *(n for names in stacked.INSTRUCTIONS.values() for n in names),
+    *stacked.EMULATED.values(),
+    *(n for table in stacked.EMULATED_TILES.values()
+      for n in table.values())}]
+
 CASES = Path(__file__).parent / "cases"
 MFMA = re.compile(r"__builtin_amdgcn_mfma_f64_16x16x4f64\(")
 F32_MFMA = re.compile(r"__builtin_amdgcn_mfma_f32_16x16x4f32\(")
@@ -145,23 +152,26 @@ class _Spec:
 
 class SimWriter:
     """The writer the emitter is handed, evaluating instead of building: a
-    value is what it holds in each of the 64 lanes of a wave, the
+    value is what it holds in each of the `wave` lanes of a wave, the
     multiplication a lane belongs to its `lane // threads`.  The instruction
     is evaluated from the fragment tables, the lane gather as `ds_bpermute`
     reads -- any lane of the wave.  Enough of the builder for this emitter
     and no more: a call the simulator does not know fails the test."""
 
-    def __init__(self, threads=THREADS):
+    def __init__(self, threads=THREADS, wave=WAVE):
         self.threads = threads
-        self.lanes = np.arange(WAVE)
+        self.wave = wave
+        self.lanes = np.arange(wave)
         self.issues = 0
         self.gathers = 0
+        self.exchanges = 0
         self.barriers = 0
         self.shard_reads = 0
-        self.mask = np.ones(WAVE, dtype=bool)
+        self.mask = np.ones(wave, dtype=bool)
         self.issued = None
         self.raw = []
         self.splits = 0
+        self.comments = []
 
     # structure
     @contextlib.contextmanager
@@ -180,11 +190,12 @@ class SimWriter:
         return 4 * 7 + self.lanes // self.threads
 
     def const(self, value, type_=None):
-        return np.full(WAVE, value, dtype=float)
+        return np.full(self.wave, value, dtype=float)
 
     def declare(self, type_=None, **kw):
         length = getattr(type_, "length", 1) or 1
-        return np.zeros((WAVE, length)) if length > 1 else np.zeros(WAVE)
+        return (np.zeros((self.wave, length)) if length > 1
+                else np.zeros(self.wave))
 
     def extract(self, vec, lane, type_=None, hint=""):
         return vec[:, lane]
@@ -252,11 +263,30 @@ class SimWriter:
     def rawexpr(self, text, *args, **kw):
         m = re.fullmatch(r"tensorforge::gather<(\d+)>\(\{0\}, \{1\}\)", text)
         assert m, f"the simulator has no {text!r}"
-        assert int(m.group(1)) == WAVE and kw.get("crosslane")
+        assert int(m.group(1)) == self.wave and kw.get("crosslane")
         self.gathers += 1
         value, lane = np.asarray(args[0]), np.asarray(args[1])
-        assert ((0 <= lane) & (lane < WAVE)).all()
+        assert ((0 <= lane) & (lane < self.wave)).all()
         return value[lane]
+
+    def split_op(self, name, types, *args, hints=(), attrs=()):
+        # The exchange that feeds a WMMA (`stackColumns`), as `hip.h` states
+        # it: register `i` gives half `q` of the wave the steps from `run q`
+        # on, of the element and the column the lane's low bits name.
+        m = re.fullmatch(r"tensorforge::stackColumns<(\d), (true|false)>",
+                         name)
+        assert m, f"the simulator has no {name!r}"
+        assert self.wave == 32 and ("crosslane", True) in attrs
+        assert len(args) == len(types) == 8
+        self.exchanges += 1
+        run = int(m.group(1))
+        held = np.stack([np.asarray(x, dtype=float) for x in args])
+        q, e, j = self.lanes // 16, self.lanes // 8 % 2, self.lanes % 8
+        return tuple(held[j, 16 * e + 2 * run * (i // run) + run * q + i % run]
+                     for i in range(8))
+
+    def Comment(self, text):
+        self.comments.append(text)
 
     def call_stmt(self, callee, *args, writes=(), **kw):
         # The runtime split of four floats into three BF16 terms each,
@@ -278,15 +308,15 @@ class SimWriter:
 
     def matrix_mac(self, engine, shape, types, a, b, c, *, result=None,
                    instruction=None, modifiers=(), **kw):
-        # An MFMA as the matrix op states it: one register vector a
-        # fragment, the instruction by name, the modifiers by theirs --
-        # simulated as the builtin it is written as.
-        assert engine == "mfma" and result is not None
+        # One register vector a fragment, the instruction by name, its
+        # modifiers by theirs, all of them zero in this scheme.
+        op = next(o for o in ISSUED if o.builtin == instruction)
+        assert engine == {catalog.Call.MFMA: "mfma", catalog.Call.WMMA: "wmma",
+                          catalog.Call.WMMA_MODS: "wmma_gfx1250"}[op.call]
+        assert result is not None and not any(v for _, v in modifiers)
+        assert op.wave == self.wave
         assert len(a) == len(b) == len(c) == 1
-        named = dict(modifiers)
-        return self.call(f"__builtin_amdgcn_{instruction}", result, a[0],
-                         b[0], c[0], named.get("cbsz", 0),
-                         named.get("abid", 0), named.get("blgp", 0))
+        return self._issue(op, a[0], b[0], c[0])
 
     def call(self, callee, type_, *args, **kw):
         if callee == "tensorforge::packBF16x4":
@@ -296,13 +326,11 @@ class SimWriter:
             # Two quads of them, the first's four steps first.
             return np.concatenate([np.asarray(args[0]), np.asarray(args[1])],
                                   axis=1)
-        op = next((o for o in list(OPS.values()) + [BF16_OP]
-                   + list(EMU_TILES.values()) if o.callee == callee), None)
-        assert op is not None, callee
+        raise AssertionError(f"the simulator has no {callee!r}")
+
+    def _issue(self, op, a, b, c):
         assert self.issued in (None, op), "two instructions in one product"
         self.issued = op
-        a, b, c, cbsz, abid, blgp = args
-        assert (cbsz, abid, blgp) == (0, 0, 0)
         self.issues += 1
         amat = np.empty((op.m, op.k))
         bmat = np.empty((op.k, op.n))
@@ -350,7 +378,7 @@ def _split_bf16(values):
 
 def _operands(op_rows, elements, kx, columns, zero_known=True, wave=True,
               shard=False, writer=None, chain=None, dtype=Datatype.F64,
-              threads=THREADS, window=None, prepared=False):
+              threads=THREADS, window=None, prepared=False, size=WAVE):
     """`MatmulOperands` over NumPy data, read the way the nest's accessors
     read: `op_rows` is the operator counted from the first slot's row, one
     column a step of the contraction; `elements[e]` is the `e`-th
@@ -359,12 +387,12 @@ def _operands(op_rows, elements, kx, columns, zero_known=True, wave=True,
     lane `s % threads` of block `s // threads`; a position outside the
     contraction holds NaN, which no product may read.  `window`, rows
     `[r0, r1)` of the walk, is the operation's own, which a read by row
-    (`A_lanes`) has to stay in."""
+    (`A_lanes`) has to stay in.  `size`: the lanes of the wave."""
     rows, depth = op_rows.shape
     first, end = window if window is not None else (0, rows)
-    T, mults = threads, WAVE // threads
+    T, mults = threads, size // threads
     slots = -(-rows // T)
-    lanes = np.arange(WAVE)
+    lanes = np.arange(size)
     t, mult = lanes % T, lanes // T
     out = np.full((mults, slots * T, columns), np.nan)
 
@@ -385,8 +413,8 @@ def _operands(op_rows, elements, kx, columns, zero_known=True, wave=True,
     def A_lanes(writer, k, rows_, steps_):
         """The operator at a row and a step of every lane's own, which have
         to stay inside it."""
-        r = np.broadcast_to(np.asarray(rows_), (WAVE,))
-        step = k + np.broadcast_to(np.asarray(steps_), (WAVE,))
+        r = np.broadcast_to(np.asarray(rows_), (size,))
+        step = k + np.broadcast_to(np.asarray(steps_), (size,))
         assert ((first <= r) & (r < end)).all()
         assert ((0 <= step) & (step < depth)).all()
         return op_rows[r, step]
@@ -426,11 +454,11 @@ def _operands(op_rows, elements, kx, columns, zero_known=True, wave=True,
         of row slot `i`, `shift` more slots on in the lane."""
         assert parts == 3 and width == 4
         nonlead = slot // (T * width) + np.broadcast_to(
-            np.asarray(0 if shift is None else shift), (WAVE,))
+            np.asarray(0 if shift is None else shift), (size,))
         quad, i = nonlead // slots, nonlead % slots
         row = T * i + t
         assert ((0 <= quad) & (quad * 4 < depth + 3)).all()
-        cells = np.zeros((WAVE, 4))
+        cells = np.zeros((size, 4))
         for c in range(4):
             step = quad * 4 + c
             ok = (row < rows) & (step < depth)
@@ -470,12 +498,13 @@ def _simulate(op_rows, elements, kx=0, columns=8, route="transpose",
     return got, want, writer
 
 
-def _random(rows, depth, columns, seed, zero_blocks=(), threads=THREADS):
+def _random(rows, depth, columns, seed, zero_blocks=(), threads=THREADS,
+            size=WAVE):
     rng = np.random.default_rng(seed)
     op_rows = rng.uniform(-1, 1, (rows, depth))
     for (r0, r1), (k0, k1) in zero_blocks:
         op_rows[r0:r1, k0:k1] = 0.0
-    elements = rng.uniform(-1, 1, (WAVE // threads, depth, columns))
+    elements = rng.uniform(-1, 1, (size // threads, depth, columns))
     return op_rows, elements
 
 
@@ -529,16 +558,17 @@ class _Output:
     (`AccumulatorChain`): at a row of the walk and a column, every lane its
     own multiplication's element."""
 
-    def __init__(self, values, threads=THREADS):
+    def __init__(self, values, threads=THREADS, size=WAVE):
         self.values = np.array(values, dtype=float)
         self.threads = threads
+        self.size = size
         self.reads = self.writes = 0
 
     def load(self, writer, row, col, predicate=None):
         self.reads += 1
-        lanes = np.arange(WAVE)
-        row = np.broadcast_to(np.asarray(row), (WAVE,))
-        col = np.broadcast_to(np.asarray(col), (WAVE,))
+        lanes = np.arange(self.size)
+        row = np.broadcast_to(np.asarray(row), (self.size,))
+        col = np.broadcast_to(np.asarray(col), (self.size,))
         rows, cols = self.values.shape[1:]
         got = self.values[lanes // self.threads, np.clip(row, 0, rows - 1),
                           np.clip(col, 0, cols - 1)]
@@ -549,9 +579,9 @@ class _Output:
 
     def store(self, writer, value, row, col):
         self.writes += 1
-        lanes = np.arange(WAVE)
-        row = np.broadcast_to(np.asarray(row), (WAVE,))
-        col = np.broadcast_to(np.asarray(col), (WAVE,))
+        lanes = np.arange(self.size)
+        row = np.broadcast_to(np.asarray(row), (self.size,))
+        col = np.broadcast_to(np.asarray(col), (self.size,))
         mask = writer.mask & (0 <= row) & (row < self.values.shape[1])
         assert (col[mask] < self.values.shape[2]).all(), \
             "a padded column written"

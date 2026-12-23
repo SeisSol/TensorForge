@@ -408,7 +408,8 @@ def test_every_mfma_the_paths_issue_is_priced():
     from tensorforge.analysis.pipeline import MFMA_CLOCKS
     issued = ({t.op.builtin for t in catalog.MFMA_TILES
                if t.block in catalog.LANE_BATCHED_BLOCKS}
-              | set(stacked.INSTRUCTIONS.values())
+              | {name for names in stacked.INSTRUCTIONS.values()
+                 for name in names if name.startswith('mfma_')}
               | set(stacked.EMULATED.values())
               | {name for table in stacked.EMULATED_TILES.values()
                  for name in table.values()})
@@ -449,10 +450,10 @@ def test_raw_text_that_spells_one_counts_too():
     assert dpp_block.waits_behind([b.finish()])
 
 
-def test_a_layout_derived_here_is_not_the_vendors():
-    """gfx1251's `wmma_f64_16x16x4_f64` has layouts TensorForge derives from
-    other instructions': none of them goes on the op as the vendor's --
-    gfx950's MFMAs' do, which the guide's formulas state."""
+def test_a_layout_no_document_states_is_not_the_vendors():
+    """gfx1251's `wmma_f64_16x16x4_f64` lies where AMD's emulator puts it,
+    which no document of AMD's says: none of its layouts goes on the op as
+    the vendor's -- gfx950's MFMAs' do, which the guide's formulas state."""
     op = next(o for o in catalog.MATRIX_OPS
               if o.builtin == 'wmma_f64_16x16x4_f64')
     assert catalog.vendor_layouts(op) == (None, None, None)

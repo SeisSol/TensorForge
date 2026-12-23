@@ -2380,8 +2380,13 @@ declare('amd_fused_transpose',
             'one block behind one wait for the DPP hazard -- instead of eight '
             'DPP moves and eight selects.  MI300A, SeisSol F32: derivative '
             '-3 to -16 %, localFluxAll -4 to -15 % over 16 to 64 lanes.  On '
-            'by default on AMD (`Preferences.amd_fused_transpose`); off gfx9 '
-            'nothing reads it.')
+            'gfx1250 and gfx1251 the same for the exchange in front of a WMMA '
+            '(`stacked._traded`), there as `v_bitop3_b32` that the compiler '
+            'writes: sixteen of them for eight registers instead of sixteen '
+            'moves and sixteen selections, the other exchanges of the eight '
+            'as they are.  Counted in the machine code and not run.  On by '
+            'default on AMD (`Preferences.amd_fused_transpose`); no other path '
+            'reads it.')
 
 declare('amd_matrix_k4',
         default=False,
@@ -2423,13 +2428,29 @@ declare('amd_matrix_k4',
             'the chain at the same lanes: order 8 `volume` -10 % at 32 lanes '
             'in single precision, +15 % at 32 and -12 % at 64 in double, where '
             '32 lanes of the chain stay the fastest build; order 6 `volume` in '
-            'double -22 % at 32 lanes, still behind 16.  Off by default.')
+            'double -22 % at 32 lanes, still behind 16.\n'
+            'On gfx1250 and gfx1251 the instruction is their own '
+            '`v_wmma_f32_16x16x4_f32`, and on gfx1251 '
+            '`v_wmma_f64_16x16x4_f64` in double precision: a wave holds two '
+            'multiplications of sixteen lanes, an issue takes eight columns, '
+            'and a lane two of its four steps.  `transpose` is one exchange '
+            'of the image\'s registers there for eight columns and sixteen '
+            'steps (`stacked._traded`), and in single precision the DPP '
+            'chain is written so that the compiler can place it in all of a '
+            'wave\'s 1,024 registers (`select.fused_callee`).  LLVM\'s '
+            'scheduling model gives the instruction '
+            'the rate of packed FMAs, twice that of a fused DPP product, and '
+            'lets nothing issue beside it.  Checked against NumPy on the host '
+            'oracle and compiled; not run on hardware, and where the elements '
+            'of the F64 one lie is known from AMD\'s emulator only.  Off by '
+            'default.')
 
 declare('amd_matrix_k4_pad',
         default=False,
         parse=parse_bool,
         doc='Under `amd_matrix_k4`, take the columns past the last whole tile '
-            'of four into one more tile of the instruction, padded with zeros, '
+            'of four -- on gfx1250 and gfx1251 of eight -- into one more tile '
+            'of the instruction, padded with zeros, '
             'instead of through the DPP chain: SeisSol\'s ninth column then '
             'costs half again the issues and no chain beside them, which reads '
             'the operator a second time, a row and a step at a time.  MI300A, '
@@ -2445,7 +2466,7 @@ declare('amd_matrix_k4_emulate',
             'terms: both operands split into three, six term products on '
             '`v_mfma_f32_16x16x16bf16_1k` -- the F32 tile\'s M, N and D, sixteen '
             'steps an issue -- into the F32 accumulator (`primitives.amd.'
-            'stacked._emit_emulated`).  Sixteen lanes a multiplication.  With '
+            'stacked._emit_vectors`).  Sixteen lanes a multiplication.  With '
             '`prepare_operands` the operator is split on the host, k-quads of '
             'its three terms (`amd.prepared_order`), and every reader that '
             'multiplies its floats adds them back.  As accurate as the F32 '
@@ -2489,7 +2510,8 @@ declare('amd_matrix_k4_pipeline',
             'fragments halves the waves in flight.  Order 6 at sixteen '
             'lanes: `volume` -7 % on the shard at 1 and +5 % with the '
             'gathers, `neighboringFlux` -2 to -7 % at 2, the time derivative '
-            '+1 % at 1 and +28 % at 2.')
+            '+1 % at 1 and +28 % at 2.  Read where a lane holds one step of '
+            'an issue, as with CDNA\'s F32 and F64 instructions.')
 
 declare('amd_moved_broadcast',
         default=False,

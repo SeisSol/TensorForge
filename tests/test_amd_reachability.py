@@ -65,8 +65,6 @@ KEPT_UNREACHABLE = {
     # general query and the split arithmetic have no call site yet. They lose
     # their entry here when the emitter that consumes them lands -- which is
     # what `test_allow_list_does_not_outlive_its_entries` enforces.
-    "established":
-        "the strict query an emitter uses to decline a derived layout",
     "AXES":
         "names the operand index order for `index_terms`",
     "FED_BY":

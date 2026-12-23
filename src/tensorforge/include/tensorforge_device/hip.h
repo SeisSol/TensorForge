@@ -581,6 +581,30 @@ template <int Row, typename T> __device__ __forceinline__ T movdpp16Kept(T a) {
   return r;
 }
 
+/// `fmacdpp16` in an instruction the compiler sees, for the kernels in which
+/// it has to (`primitives.amd.select.fused_callee`): one `v_fma_f32` or
+/// `v_fma_f64` that carries the row share, a VOP3 instruction of gfx11 and
+/// later.
+///
+/// LLVM folds a DPP move into that instruction and not into `v_fmac`, which
+/// it takes for every plain sum.  A source modifier makes it take the first.
+/// So both factors change their sign, which changes no bit of their product:
+/// `b` in the instruction, `a` ahead of the move, once for all its rows.  The
+/// pin keeps each product next to its move: a sum that is stored under a
+/// guard alone would sink into that branch and leave its moves, which are
+/// convergent, where they are, and the fold does not reach across blocks
+/// (`execMayBeModifiedBeforeAnyUse`).  Where it does not happen, the move
+/// stays an instruction and the numbers are the same.
+template <int Row, typename T>
+__device__ __forceinline__ void fmadpp16(T &c, T a, T b) {
+  if constexpr (std::is_same_v<T, double>) {
+    c = __builtin_fma(movdpp16<Row>(-a), -b, c);
+  } else {
+    c = __builtin_fmaf(movdpp16<Row>(-a), -b, c);
+  }
+  pin(c);
+}
+
 #if !defined(__gfx900__)
 constexpr bool HasFmacDpp4 = true;
 
@@ -1262,6 +1286,36 @@ __device__ __forceinline__ void transpose4x4b32(T &w1, T &w2, T &w3, T &w4,
   w4 = laneIn<0xccccccccccccccccULL>() ? u4 : uu2;
 }
 
+#if defined(__gfx1250__) || defined(__gfx1251__)
+/// A word a lane: all ones in the lanes of `Mask`, zero in the others.
+template <std::uint64_t Mask>
+__device__ __forceinline__ std::uint32_t laneWord() {
+  return laneIn<Mask>() ? ~0U : 0U;
+}
+
+/// A DPP move and a selection in one instruction, `v_bitop3_b32` with DPP:
+/// `own` in the lanes whose `word` is all ones (`laneWord`) and what `other`
+/// holds in the lane `Ctrl` names in the others, or the other way around
+/// (`Keep` false).
+///
+/// LLVM folds a move into the VOP3 instruction that reads it, but not into a
+/// `v_cndmask_b32`: `GCNDPPCombine` takes that one's 32-bit form, which names
+/// no mask, and gives up.  The bitwise selection has no 32-bit form.
+template <int Ctrl, bool Keep, typename T>
+__device__ __forceinline__ T dppSelect(T other, T own, std::uint32_t word) {
+  static_assert(sizeof(T) == 4, "a 32-bit lane exchange");
+  // The instruction's table is its result for these three words.
+  constexpr std::uint32_t Other = 0xf0, Own = 0xcc, Word = 0xaa;
+  constexpr std::uint32_t Table =
+      Keep ? (Own & Word) | (Other & ~Word) : (Other & Word) | (Own & ~Word);
+  const T moved = dpp<Ctrl, 0xf, 0xf, true>(other);
+  return __builtin_bit_cast(
+      T, __builtin_amdgcn_bitop3_b32(__builtin_bit_cast(std::uint32_t, moved),
+                                     __builtin_bit_cast(std::uint32_t, own),
+                                     word, Table));
+}
+#endif
+
 /// `transpose4x4b32` with the shuffle and the selection fused: eight
 /// `v_cndmask_b32_dpp` with the lane mask in VCC, against eight DPP moves and
 /// eight selects (`Options.amd_fused_transpose`).
@@ -1286,6 +1340,11 @@ __device__ __forceinline__ void transpose4x4b32(T &w1, T &w2, T &w3, T &w4,
 /// the block opens with that wait there.  Wave32 masks: HIP builds no wave64
 /// on gfx10 and later (`WaveSize`).  gfx10 has no VOP3 DPP and keeps the
 /// builtin form above, as does every other target.
+///
+/// gfx125x has it in builtins (`dppSelect`), two words a wave for the four
+/// masks.  A block of assembly takes its operands from the first 256 vector
+/// registers of a wave (LLVM,
+/// `SITargetLowering::getRegForInlineAsmConstraint`), which has 1,024 there.
 template <typename T>
 __device__ __forceinline__ void transpose4x4b32Fused(T &w1, T &w2, T &w3, T &w4,
                                                      T v1, T v2, T v3, T v4) {
@@ -1322,6 +1381,17 @@ __device__ __forceinline__ void transpose4x4b32Fused(T &w1, T &w2, T &w3, T &w4,
         [v1] "v" (v1), [v2] "v" (v2), [v3] "v" (v3), [v4] "v" (v4)
       : "vcc");
   // clang-format on
+#elif defined(__gfx1250__) || defined(__gfx1251__)
+  const std::uint32_t even = laneWord<0x5555555555555555ULL>();
+  const std::uint32_t low = laneWord<0x3333333333333333ULL>();
+  const T u1 = dppSelect<0xa0, true>(v2, v1, even);
+  const T u2 = dppSelect<0xf5, false>(v1, v2, even);
+  const T u3 = dppSelect<0xa0, true>(v4, v3, even);
+  const T u4 = dppSelect<0xf5, false>(v3, v4, even);
+  w1 = dppSelect<0x44, true>(u3, u1, low);
+  w2 = dppSelect<0x44, true>(u4, u2, low);
+  w3 = dppSelect<0xee, false>(u1, u3, low);
+  w4 = dppSelect<0xee, false>(u2, u4, low);
 #elif defined(__GFX11__) || defined(__GFX12__)
   static_assert(sizeof(T) == 4, "a 32-bit lane exchange");
   static_assert(WaveSize == 32, "wave32 masks");
@@ -1351,6 +1421,115 @@ __device__ __forceinline__ void transpose4x4b32Fused(T &w1, T &w2, T &w3, T &w4,
 #else
   transpose4x4b32(w1, w2, w3, w4, v1, v2, v3, v4);
 #endif
+}
+
+/// Registers `a` and `b` trade the bit of their number that tells them apart
+/// for the bit of weight `Distance`, 4 or 8, of the lane's: where the lane has
+/// it set, `a` takes what `b` holds `Distance` lanes back, and where not, `b`
+/// takes what `a` holds `Distance` lanes ahead.  One of the later stages of
+/// `transpose16x16b32`.  A masked move each, which overwrites its own source
+/// and so costs a pair a copy.
+template <int Distance, typename T>
+__device__ __forceinline__ void tradeBanks(T &a, T &b) {
+  static_assert(Distance == 4 || Distance == 8, "a bank of a row, or two");
+  static_assert(sizeof(T) == 4, "a 32-bit lane exchange");
+  constexpr int Banks = Distance == 4 ? 0b1010 : 0b1100;
+  const T x = dppUpdate<0x120 + Distance, 0b1111, Banks, true>(b, a);
+  const T y = dppUpdate<0x130 - Distance, 0b1111, 0b1111 & ~Banks, true>(a, b);
+  a = x;
+  b = y;
+}
+
+/// The same trade for the bit of weight 16, between the two rows of a wave of
+/// 32: lanes 16 to 31 of `a` against lanes 0 to 15 of `b`.  gfx125x has that
+/// as an instruction, which RDNA writes as a move of each and two selections.
+/// The moves stand ahead of the selections: under a selection's condition they
+/// would run on its lanes alone, and the others would hand them nothing.
+template <typename T> __device__ __forceinline__ void tradeRows(T &a, T &b) {
+  // The host pass, which knows no architecture, parses the kernels too.
+#ifdef __HIP_DEVICE_COMPILE__
+  static_assert(WaveSize == 32, "the two rows of a wave of 32");
+#endif
+  static_assert(sizeof(T) == 4, "a 32-bit lane exchange");
+#if __has_builtin(__builtin_amdgcn_permlane16_swap)
+  const auto swapped = __builtin_amdgcn_permlane16_swap(
+      __builtin_bit_cast(unsigned, a), __builtin_bit_cast(unsigned, b), true,
+      false);
+  const unsigned x = swapped[0];
+  const unsigned y = swapped[1];
+  a = __builtin_bit_cast(T, x);
+  b = __builtin_bit_cast(T, y);
+#else
+  constexpr uint64_t SameLane = 0xfedcba9876543210_u64;
+  const T x = permlanex16<true, false>(b, SameLane);
+  const T y = permlanex16<true, false>(a, SameLane);
+  a = laneIn<0x0000ffffULL>() ? a : x;
+  b = laneIn<0x0000ffffULL>() ? y : b;
+#endif
+}
+
+/// Eight columns of a per-element operand handed to the lanes a stacked WMMA
+/// wants them in (`primitives.amd.stacked`).
+///
+/// A wave of 32 holds two multiplications of sixteen lanes, and `v0` to `v7`
+/// hold a column each: lane `16 e + l` step `l` of its own element `e`.  The
+/// instruction wants column `j` of element `e` in lane ``16 q + 8 e + j``, in
+/// either half `q` of the wave, which multiplies steps of its own: `w<i>`
+/// there is step ``2 Run (i / Run) + Run q + i % Run``.  `Run` is how many
+/// steps in a row a lane holds, two for the native WMMAs and four for the BF16
+/// ones.
+///
+/// Every step of it trades a bit of the register's number for one of the
+/// lane's: the 4x4 transposes two at a time, then a bank of four, the rows of
+/// sixteen and a bank of eight.  For eight registers that takes 36
+/// instructions on gfx125x with the transposes `Fused`, and eight copies,
+/// which issue in pairs; a `double` goes as two words.
+template <int Run, bool Fused, typename T>
+__device__ __forceinline__ void
+stackColumns(T &w0, T &w1, T &w2, T &w3, T &w4, T &w5, T &w6, T &w7, T v0, T v1,
+             T v2, T v3, T v4, T v5, T v6, T v7) {
+  static_assert(Run == 2 || Run == 4, "runs of two or four steps");
+  // The registers that trade with the rows and the banks of eight are `Run`
+  // apart; the others number the lane's runs.
+  constexpr int Far = Run;
+  constexpr int Near = 6 - Run;
+  IntType<T> in[8] = {{v0}, {v1}, {v2}, {v3}, {v4}, {v5}, {v6}, {v7}};
+  IntType<T> out[8];
+#pragma unroll
+  for (int i = 0; i < int(IntType<T>::IntCount); ++i) {
+    int r[8];
+    if constexpr (Fused) {
+      transpose4x4b32Fused(r[0], r[1], r[2], r[3], in[0].ints[i], in[1].ints[i],
+                           in[2].ints[i], in[3].ints[i]);
+      transpose4x4b32Fused(r[4], r[5], r[6], r[7], in[4].ints[i], in[5].ints[i],
+                           in[6].ints[i], in[7].ints[i]);
+    } else {
+      transpose4x4b32(r[0], r[1], r[2], r[3], in[0].ints[i], in[1].ints[i],
+                      in[2].ints[i], in[3].ints[i]);
+      transpose4x4b32(r[4], r[5], r[6], r[7], in[4].ints[i], in[5].ints[i],
+                      in[6].ints[i], in[7].ints[i]);
+    }
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      tradeBanks<4>(r[j], r[j + 4]);
+    }
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      const int k = j % 2 + j / 2 * Near;
+      tradeRows(r[k], r[k + Far]);
+      tradeBanks<8>(r[k], r[k + Far]);
+      out[j].ints[i] = r[k];
+      out[j + 4].ints[i] = r[k + Far];
+    }
+  }
+  w0 = out[0].value;
+  w1 = out[1].value;
+  w2 = out[2].value;
+  w3 = out[3].value;
+  w4 = out[4].value;
+  w5 = out[5].value;
+  w6 = out[6].value;
+  w7 = out[7].value;
 }
 
 // Buffer resources (`pir.buffers`, `Options.buffer_transfers`).

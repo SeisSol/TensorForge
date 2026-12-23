@@ -3761,8 +3761,8 @@ GROUPS = {
          sub(DEMAND, '     lambda block, sub, lane: (block, lambda p: lane * sub + p % sub)),',
              '     lambda block, sub, lane: (block, lambda p: p)),', 1)),
         ('the operand an FMA adds taken for the one it moves',
-         sub(DEMAND, "    (re.compile(r'tensorforge::fmacdpp(4|8|16)<\\s*(\\d+)\\s*>$'), 1, False,",
-             "    (re.compile(r'tensorforge::fmacdpp(4|8|16)<\\s*(\\d+)\\s*>$'), 2, False,", 1)),
+         sub(DEMAND, "    (re.compile(r'tensorforge::fmac?dpp(4|8|16)<\\s*(\\d+)\\s*>$'), 1, False,",
+             "    (re.compile(r'tensorforge::fmac?dpp(4|8|16)<\\s*(\\d+)\\s*>$'), 2, False,", 1)),
         ('the lanes a broadcast is read in not handed on',
          sub(DEMAND, '            wanted = self.lanes(u.target[0], env, depth + 1)\n',
              '            wanted = 0\n', 1)),
@@ -5021,10 +5021,10 @@ GROUPS = {
         ('the vendor\'s layouts left off',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/amd/catalog.py'), '                layouts=vendor_layouts(self), term=term, plan=plan)\n',
              '                layouts=None, term=term, plan=plan)\n', 1)),
-        ('a derived layout taken for the vendor\'s',
+        ('the emulator\'s layout taken for the vendor\'s',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/amd/catalog.py'), '    stated = (Provenance.MEASURED, Provenance.DOCUMENTED, Provenance.FORMULA)\n',
              '    stated = (Provenance.MEASURED, Provenance.DOCUMENTED,\n'
-             '              Provenance.FORMULA, Provenance.DERIVED)\n', 1)),
+             '              Provenance.FORMULA, Provenance.EMULATOR)\n', 1)),
         ('the emulated operands taken as D\'s type',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/amd/catalog.py'), '        types = (self.a.dtype, self.b.dtype, self.d.dtype, self.d.dtype)\n',
              '        types = (self.d.dtype, self.d.dtype, self.d.dtype, self.d.dtype)\n', 1)),
@@ -7324,8 +7324,8 @@ GROUPS = {
              '    sign = -1\n', 1)),
         ('the stacked tile issuing its products backwards',
          sub(PKG / 'stacked.py',
-             '                    for i, j in plan.products:\n',
-             '                    for i, j in reversed(plan.products):\n', 1)),
+             '                    for i, j in products:\n',
+             '                    for i, j in reversed(products):\n', 1)),
         ("Intel's halves named the other way round",
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/intel.py'),
              '                for q, p in TF32_PLAN.products:\n',
@@ -7779,7 +7779,7 @@ GROUPS = {
              '    if False:\n        if H != 1:\n', 1)),
         ("a gfx950 lane's second quad of steps at its first's",
          sub(PKG / 'stacked.py',
-             '    bases = [QUAD * count * (i // QUAD) for i in range(vector)]\n',
+             '    bases = [run * count * (i // run) for i in range(vector)]\n',
              '    bases = [0 for i in range(vector)]\n', 1)),
         ("the host-split operator's second quad read where the first is",
          sub(PKG / 'stacked.py',
@@ -7792,10 +7792,13 @@ GROUPS = {
         ("gfx950's vectors in the generic name, which HIP does not know",
          sub(HIP_LEXIC, "HIP_TYPE_NAMES = {'bfloat16': '__bf16'}\n",
              'HIP_TYPE_NAMES = {}\n', 1)),
+        # `fits` asks the same of a tile whose lanes hold several steps.
         ('the asked tile at any lanes',
-         sub(PKG / 'stacked.py',
-             '        return op.builtin if op is not None and op.n == threads else None\n',
-             '        return op.builtin if op is not None else None\n', 1)),
+         subs(PKG / 'stacked.py',
+              ('        return op.builtin if op is not None and op.n == threads else None\n',
+               '        return op.builtin if op is not None else None\n'),
+              ('            and (threads == op.n or steps_a_lane(op) == 1))\n',
+               '            )\n'))),
         ("the 32-wide tile's ninth column never padded",
          sub(PKG / 'stacked.py',
              '        if (padded(ctx) and (quarters(op, shape.threads) > 1 or width > 4)\n',
@@ -11136,6 +11139,11 @@ GROUPS['amdoracle'] = ('tests/test_amd_oracle.py -n 4', [
     ('a pair started at zero held as one number',
      sub(ORACLE, "                init = zero.group('type') + '{}'\n",
          "                init = '0.0'\n", 1)),
+    ('a shuffle past the lanes of its wave',
+     sub(ORACLE, "        if block > self.wave:\n"
+                 "            raise Abort(f'{what}<{block}> over a wave of ",
+         "        if False:\n"
+         "            raise Abort(f'{what}<{block}> over a wave of ", 1)),
     ('a scalar in front of a pair repeating it',
      sub(ORACLE, '    def __rmul__(self, o): return Vec(o * a for a in self)\n',
          '    def __rmul__(self, o): return Vec(o * self[0] for a in self)\n',
@@ -11164,8 +11172,8 @@ GROUPS['amdoracle'] = ('tests/test_amd_oracle.py -n 4', [
          '                for total, products in zip([0.0] * len(start),\n'
          '                                           terms[lane]):\n', 1)),
     ('a derived layout used without a word',
-     sub(ORACLE, '    if not layouts.established(op):\n        warnings.warn(',
-         '    if False:\n        warnings.warn(', 1)),
+     sub(ORACLE, '    if not layouts.established(op):\n        stated = ',
+         '    if False:\n        stated = ', 1)),
     ('a WMMA run by a part of the wave',
      sub(ORACLE, '            if op.call is not catalog.Call.MFMA and len(held) != op.wave:\n',
          '            if False:\n', 1)),
@@ -11201,6 +11209,10 @@ GROUPS['amdoracle'] = ('tests/test_amd_oracle.py -n 4', [
                  "        if lane not in lanes:\n",
          "                                                for it in self.peers}\n"
          "        if lane not in lanes:\n", 1)),
+    ('a gather of a selection taken for a name',
+     sub(ORACLE, "        if re.fullmatch(r'\\w+', text):\n",
+         "        if gathered is not None or re.fullmatch(r'\\w+', text):\n",
+         1)),
     ('a gather that counts from the multiplication\'s first lane',
      sub(ORACLE, '                           self.lane // block * block + int(lane) % block)\n',
          "                           self.lane - self.env['threadIdx'].x + int(lane) % block)\n", 1)),
@@ -11225,8 +11237,8 @@ GROUPS['amdoracle'] = ('tests/test_amd_oracle.py -n 4', [
 #: guide (`amd.layouts._formula`), which are held against its calculator.
 GROUPS['amdformula'] = ('tests/test_amd_layouts.py -n 4', [
     ('K spread over the lanes past eight bytes a lane, as derived before',
-     sub(PKG / 'layouts.py', '                      DOCUMENTED_BITS.get(op.builtin), _formula(op)):\n',
-         '                      DOCUMENTED_BITS.get(op.builtin)):\n', 1)),
+     sub(PKG / 'layouts.py', '                      DOCUMENTED_BITS.get(op.builtin), _formula(op),\n',
+         '                      DOCUMENTED_BITS.get(op.builtin),\n', 1)),
     ('K in the lanes first',
      sub(PKG / 'layouts.py',
          '                bits(op.k, (held, -1), (op.k // held, extent * op.blocks)))\n',
@@ -11424,6 +11436,102 @@ GROUPS['guardedproducts'] = ('tests/test_guarded_products.py -n 4', [
      sub(Path('src/tensorforge/backend/opt/inspect.py'),
          '        if reached_apart(conv, max_barrier_scope):\n',
          '        if conv is not None and conv >= max_barrier_scope:\n', 1)),
+])
+
+
+# gfx125x's own WMMAs under the stacked scheme (`stacked._emit_vectors`,
+# `_traded`): which steps a lane holds and what the exchange hands it, the
+# lanes it takes, the ninth column beside it, and what the kernel says of a
+# layout only AMD's emulator states.
+#: gfx125x's WMMAs under the stacked scheme, and the fused products and
+#: exchanges the compiler places beside them.  The header's defects, the
+#: last ones, show in the machine code alone: `hipcc` has to be on the
+#: PATH and know gfx1250, else they are missed.
+GROUPS['amdwmma'] = (
+    'tests/test_amd_wmma.py tests/test_demand.py -n 4', [
+    ('a lane of a WMMA stepping a quad a half',
+     sub(PKG / 'stacked.py',
+         "                         writer.op('mul', INDEX, q, run, hint='ko'),\n",
+         "                         writer.op('mul', INDEX, q, QUAD, hint='ko'),\n",
+         1)),
+    ("the second step of a lane read as its first",
+     sub(PKG / 'stacked.py',
+         '        return got[at // (run * count) * run + slot] if got else None\n',
+         '        return got[at // (run * count) * run] if got else None\n', 1)),
+    ('every sixteen steps exchanged as the first',
+     sub(PKG / 'stacked.py',
+         '            blocks[(c0, block)] = exchange(c0, block, columns)\n',
+         '            blocks[(c0, block)] = exchange(c0, 0, columns)\n', 1)),
+    ('the issues of a block reading the exchange from its start',
+     sub(PKG / 'stacked.py',
+         '        return got[at // (run * count) * run + slot] if got else None\n',
+         '        return got[slot] if got else None\n', 1)),
+    ('a multiplication over both halves of a WMMA',
+     sub(PKG / 'stacked.py',
+         '            and (threads == op.n or steps_a_lane(op) == 1))\n',
+         '            )\n', 1)),
+    ('a WMMA fed by lane gathers',
+     sub(PKG / 'stacked.py', '    if exchanges(op):\n        return _traded(',
+         '    if False:\n        return _traded(', 1)),
+    ('the chain beside a WMMA left to the assembly',
+     sub(PKG / 'select.py', "        return 'tensorforge::fmadpp16'\n",
+         "        return 'tensorforge::fmacdpp16'\n", 1)),
+    ('every kernel of gfx125x given the other chain',
+     sub(PKG / 'select.py',
+         "            and getattr(opts, 'amd_matrix_k4', False)\n", '', 1)),
+    ('the chain of doubles in it as well',
+     sub(PKG / 'select.py',
+         '    if (step == 16 and datatype == Datatype.F32\n',
+         '    if (step == 16\n', 1)),
+    ('the lanes the other chain reads unknown',
+     sub(DEMAND, 'tensorforge::fmac?dpp(4|8|16)',
+         'tensorforge::fmacdpp(4|8|16)', 1)),
+    ('the oracle without the other chain',
+     sub(ORACLE, 'tensorforge::fmac?dpp(?P<step>',
+         'tensorforge::fmacdpp(?P<step>', 1)),
+    ("the emulator's layout used without a word",
+     sub(PKG / 'stacked.py', '    if not established(op):\n        writer.Comment(',
+         '    if False:\n        writer.Comment(', 1)),
+    ('the ninth column reading a wave of 64 on gfx125x',
+     sub(PKG / '__init__.py',
+         '            and not ops.a_shared and wave_size(ctx) == '
+         '_MFMA_WAVE):\n',
+         '            and not ops.a_shared):\n', 1)),
+    ('the F64 WMMA with its steps a lane apart',
+     sub(PKG / 'layouts.py',
+         '        (),                    (1, 2, 4, 8),                  (-1, 16),\n'
+         '        (),                    (-1, 16),                      (1, 2, 4, 8),\n'
+         '        (),                    (-1, -2, -4, 16),              (1, 2, 4, 8),\n'
+         '    ),\n}\n',
+         '        (),                    (1, 2, 4, 8),                  (16, -1),\n'
+         '        (),                    (16, -1),                      (1, 2, 4, 8),\n'
+         '        (),                    (-1, -2, -4, 16),              (1, 2, 4, 8),\n'
+         '    ),\n}\n', 1)),
+    ('gfx1251 without its F64 WMMA',
+     sub(PKG / 'stacked.py',
+         "INSTRUCTIONS = {Datatype.F64: ('mfma_f64_16x16x4f64', 'wmma_f64_16x16x4_f64'),\n",
+         "INSTRUCTIONS = {Datatype.F64: ('mfma_f64_16x16x4f64',),\n", 1)),
+    ('a selection that takes what it should keep',
+     sub(HIP, '      Keep ? (Own & Word) | (Other & ~Word)'
+              ' : (Other & Word) | (Own & ~Word);\n',
+         '      Keep ? (Other & Word) | (Own & ~Word)'
+         ' : (Own & Word) | (Other & ~Word);\n', 1)),
+    ('the odd lanes of a pair handed their own neighbor above',
+     sub(HIP, 'const T u1 = dppSelect<0xa0, true>(v2, v1, even);',
+         'const T u1 = dppSelect<0xf5, true>(v2, v1, even);', 1)),
+    ('the other banks of four traded',
+     sub(HIP, 'constexpr int Banks = Distance == 4 ? 0b1010 : 0b1100;',
+         'constexpr int Banks = Distance == 4 ? 0b0101 : 0b1100;', 1)),
+    ('a fused product whose factors keep their sign',
+     sub(HIP, '    c = __builtin_fmaf(movdpp16<Row>(-a), -b, c);\n',
+         '    c = __builtin_fmaf(movdpp16<Row>(a), b, c);\n', 1)),
+    ('one factor of it keeping its sign',
+     sub(HIP, '    c = __builtin_fmaf(movdpp16<Row>(-a), -b, c);\n',
+         '    c = __builtin_fmaf(movdpp16<Row>(a), -b, c);\n', 1)),
+    ('a product free to leave its move behind',
+     sub(HIP, '    c = __builtin_fmaf(movdpp16<Row>(-a), -b, c);\n'
+              '  }\n  pin(c);\n',
+         '    c = __builtin_fmaf(movdpp16<Row>(-a), -b, c);\n  }\n', 1)),
 ])
 
 
