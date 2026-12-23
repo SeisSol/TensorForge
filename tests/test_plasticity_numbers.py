@@ -33,16 +33,6 @@ FIXTURE = (Path(__file__).resolve().parent / 'fixtures' / 'seissol'
            / 'nodalplasticity.json.xz')
 
 
-class Untold(AssertionError):
-    """The numbers are right, and the text has no word of what the lanes of a
-    wave hand on, as that of the kernels in `test_seissol_numbers.UNTOLD`."""
-
-
-UNTOLD = pytest.mark.xfail(strict=True, raises=Untold, reason=(
-    'The generator writes nothing where the lanes of a wave hand something on '
-    '(`HipLexic.sync_simd`).'))
-
-
 class Plasticity(Subject):
     """Three elements that take the three ways through the kernel: the first
     is within its margin, the second is looked at node by node and within the
@@ -81,15 +71,12 @@ def test_its_elements_take_the_three_ways():
 @pytest.mark.parametrize('arch,backend,options', [
     pytest.param('sm_86', 'cuda', {'multi_element': 'auto'}, id='sm_86'),
     pytest.param('sm_100a', 'cuda', {'multi_element': 'auto'}, id='sm_100a'),
-    pytest.param('gfx942', 'hip', {}, id='gfx942', marks=UNTOLD),
-    pytest.param('gfx1150', 'hip', {}, id='gfx1150', marks=UNTOLD),
+    pytest.param('gfx942', 'hip', {}, id='gfx942'),
+    pytest.param('gfx1150', 'hip', {}, id='gfx1150'),
 ])
 def test_it_computes_what_its_description_says(arch, backend, options):
     subject = _subject()
     said = subject.judged(subject.build(arch, backend, **options))
-    if re.fullmatch(r'\d+ accesses that nothing orders, RAW on shared slot '
-                    r'\d+: .*', said, re.S):
-        raise Untold(said)
     assert said == 'right', said
 
 

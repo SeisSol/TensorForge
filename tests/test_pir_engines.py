@@ -224,9 +224,9 @@ def test_a_block_takes_an_object_a_multiplication_only_where_one_meets_alone():
 
 # -- what each backend writes ------------------------------------------------ #
 
-def _lexic_barrier(target, who, threads, handoff):
-    """The barrier as the emitter wrote it before the registry
-    (`Emitter._sync` and the hand-off fence at dd12ebfb), from the lexic."""
+def _lexic_barrier(target, who, threads):
+    """The barrier as the lexic has it for the participants, and where that is
+    nothing the fence the lanes of a wave in step are owed."""
     lex = target.lexic
     if who is Participants.WAVE:
         text = lex.sync_simd()
@@ -238,15 +238,15 @@ def _lexic_barrier(target, who, threads, handoff):
         text = lex.sync_mult(threads, target.hw)
     else:
         text = lex.sync_block()
-    if not text and handoff:
-        text = lex.handoff_fence()
+    text = text or lex.handoff_fence()
     return () if text is None else (text,)
 
 
 @pytest.mark.parametrize('backend,arch', TARGETS)
 def test_a_barrier_is_written_as_the_lexic_wrote_it(backend, arch):
     """Every participant set, width and hand-off, against the lexic: the
-    combined form on an object is the instruction the barrier was."""
+    combined form on an object is the instruction the barrier was, a wait for
+    its phase is the same, and the hand-off changes neither."""
     target = _target(backend, arch)
     wave = target.hw.vec_unit_length
     for who in BARRIER_SETS:
@@ -255,15 +255,14 @@ def test_a_barrier_is_written_as_the_lexic_wrote_it(backend, arch):
             for handoff in (False, True):
                 stmt = barrier_stmt(who, wave, threads, handoff)
                 try:
-                    want = _lexic_barrier(target, who, threads, handoff)
+                    want = _lexic_barrier(target, who, threads)
                 except (IRError, NotImplementedError) as exc:
                     with pytest.raises(type(exc)):
                         _lines(stmt, target)
                     continue
                 assert _lines(stmt, target) == want, (who, threads, handoff)
                 assert _lines(engines.wait_phase(engines.object_of(stmt)),
-                              target) == _lexic_barrier(target, who, threads,
-                                                        False)
+                              target) == want
 
 
 def test_without_a_target_a_barrier_is_the_block_s():

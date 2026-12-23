@@ -190,20 +190,31 @@ class Defect:
 
 #: The builds that do not pass today.  Expected to fail, and strictly: the
 #: change that repairs one fails here until its entry is taken out.
-KNOWN: Mapping[Asked, Defect] = {}
+KNOWN: Mapping[Asked, Defect] = {
+    ('seissol63/cuda', 'elastic-4-s-s1', f'gpu_fsgKernel[{face}]', 'default'):
+        Defect(
+            why='All 32 lanes read the last column of an operator with 16 '
+                'rows, and those past its rows find the window behind it '
+                'there, which other lanes write.  Slots 320 to 335 of 832: '
+                'the address stays in the arena.  What they compute of it is '
+                'in rows that are not stored, so no number depends on it and '
+                'nothing is owed.',
+            says=r'48 accesses that nothing orders, RAW on shared slot 320: '
+                 r'.*',
+            archs=('gfx942',), of_the_oracle=True)
+    for face in range(4)}
 
 
 #: AMD's, where the lanes of a wave go through the program together.
 WAVES = ('gfx942', 'hip')
 
-#: Not in `KNOWN`, since the numbers of these kernels are right: on `WAVES`
-#: the lanes of one wave hand something on in shared memory, and the text has
-#: no word of it.  The hardware keeps what a wave does in order, and so no
-#: instruction is owed; but the compiler sees one lane, to which the store and
-#: the load are at different addresses, and has to be told not to swap them:
-#: `__builtin_amdgcn_fence(__ATOMIC_ACQ_REL, "wavefront", "local")`.  By
-#: system and configurations, the kernels.
-_UNTOLD: Mapping[Tuple[str, str], str] = {
+#: Kernels in which lanes of one wave read what others of it have stored in
+#: shared memory, on `WAVES`.  The hardware keeps what a wave does in order,
+#: and so no instruction is owed; but the compiler sees one lane, to which the
+#: store and the load are at different addresses, and has to be told not to
+#: swap them (`HipLexic.handoff_fence`).  Whether it was told no number shows,
+#: only the race check.  By system and configurations, the kernels.
+_WITHIN_A_WAVE: Mapping[Tuple[str, str], str] = {
     ('damage-nonlinearck', 'o3-d o3-s o4-d o4-s o5-d o5-s o6-d o6-s'):
         'gpu_damageFluxSolver gpu_stateToTransport',
     ('seissol63/cuda',
@@ -213,10 +224,10 @@ _UNTOLD: Mapping[Tuple[str, str], str] = {
                        'elastic-4-s-s1 elastic-4-s-s8'):
         'gpu_fsgKernel[0] gpu_fsgKernel[1] gpu_fsgKernel[2] gpu_fsgKernel[3]',
 }
-UNTOLD: List[Asked] = [
+WITHIN_A_WAVE: List[Asked] = [
     (system, name if system in suite.CURRENT else f'{system}-{name}', kernel,
      'default')
-    for (system, names), kernels in _UNTOLD.items()
+    for (system, names), kernels in _WITHIN_A_WAVE.items()
     for name in names.split() for kernel in kernels.split()]
 
 #: Those every run looks at, the quickest of each kind.
@@ -263,11 +274,11 @@ def _id(asked: Asked) -> str:
 
 
 def pytest_generate_tests(metafunc):
-    if 'untold' in metafunc.fixturenames:
-        untold = [asked for asked in UNTOLD
+    if 'within_a_wave' in metafunc.fixturenames:
+        within = [asked for asked in WITHIN_A_WAVE
                   if metafunc.config.getoption('--seissol')
                   or _id(asked) in _QUICK]
-        metafunc.parametrize('untold', untold, ids=map(_id, untold))
+        metafunc.parametrize('within_a_wave', within, ids=map(_id, within))
     if 'asked' not in metafunc.fixturenames:
         return
     asked = (list(_all()) if metafunc.config.getoption('--seissol')
@@ -389,17 +400,10 @@ def test_a_kernel_computes_what_its_description_says(asked, ledger, request):
     _hold(asked, said)
 
 
-@pytest.mark.xfail(strict=True, raises=AsKnown, reason=(
-    'The generator writes nothing where the lanes of a wave hand something on '
-    '(`HipLexic.sync_simd`).'))
-def test_the_compiler_is_told_what_a_wave_hands_on(untold, ledger):
-    """The change that writes it fails here until the mark is taken away, and
-    then the test holds it."""
-    said = _outcome(untold, ledger, *WAVES)['said']
-    if re.fullmatch(r'\d+ accesses that nothing orders, RAW on shared slot '
-                    r'\d+: .*', said, re.S):
-        raise AsKnown(said)
-    assert said == 'right', said
+def test_the_compiler_is_told_what_a_wave_hands_on(within_a_wave, ledger,
+                                                   request):
+    _expect(request.node, within_a_wave, WAVES[0])
+    _hold(within_a_wave, _outcome(within_a_wave, ledger, *WAVES)['said'])
 
 
 #: Enough elements for several blocks at once, and a last group that is not

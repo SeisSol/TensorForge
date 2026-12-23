@@ -118,10 +118,12 @@ and strictly. Another output wrong fails, and so does the kernel once it is
 repaired, until its entry is taken out. Each defect of the generator in `KNOWN`
 has a kernel in every run.
 
-`UNTOLD` is a class of its own: kernels for AMD's GPUs, right by their numbers,
-whose lanes hand something on in shared memory within one wave without a word
-to the compiler. They have a test of their own, expected to fail and strictly
-as well. Every run looks at five of them, `--seissol` at all 52.
+`WITHIN_A_WAVE` is a class of its own: kernels for AMD's GPUs in which lanes of
+one wave read what others of it have stored in shared memory. The numbers do
+not show whether the compiler is told to keep the two in order; the oracle's
+race check does. Every run looks at five of them, `--seissol` at all 52. Four
+of those are in `KNOWN`: their lanes read past the rows of an operator, into
+the window behind it, for rows that are not stored.
 
 `test_plasticity_numbers.py` asks the same of the plasticity in one kernel, as
 SeisSol's nodal branch has it, which is in neither store. It has what their

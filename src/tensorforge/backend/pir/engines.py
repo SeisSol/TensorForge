@@ -2133,16 +2133,21 @@ def _combined(obj: SyncObjectType, env: Spelling) -> Optional[str]:
     return lex.sync_block()
 
 
-def _lower_barrier(s: Stmt, env: Spelling) -> Lowered:
+def _meeting(obj: SyncObjectType, env: Spelling) -> Lowered:
     """The combined form, and where it is spelled as nothing -- a wave in
-    lockstep -- the memory fence a one-lane store still owes the lanes that
-    read it back (`handoff`, `Lexic.handoff_fence`)."""
-    text = _combined(object_of(s), env)
-    if not text and s.attr('handoff') and env.lexic is not None:
-        fenced = _lower_fence(fence_stmt(FenceKind.MEMORY,
-                                         scope=SyncScope.WARP), env)
-        text = fenced.lines[0] if fenced.lines else None
+    lockstep -- the memory fence it still is to the compiler
+    (`Lexic.handoff_fence`), whatever the barrier is for: every one stands
+    between a store of one lane and a load of another, or the other way
+    round."""
+    text = _combined(obj, env)
+    if not text and env.lexic is not None:
+        text = env.lexic.handoff_fence() or text
     return Lowered(() if text is None else (text,))
+
+
+def _lower_barrier(s: Stmt, env: Spelling) -> Lowered:
+    """Every participant arrives and waits (`_meeting`)."""
+    return _meeting(object_of(s), env)
 
 
 def _lower_wait_phase(s: Stmt, env: Spelling) -> Lowered:
@@ -2162,8 +2167,7 @@ def _lower_wait_phase(s: Stmt, env: Spelling) -> Lowered:
         return _wait_ring(s, env)
     if obj.kind is SyncKind.MBARRIER:
         return _wait_mbarrier(s, env)
-    text = _combined(obj, env)
-    return Lowered(() if text is None else (text,))
+    return _meeting(obj, env)
 
 
 def _ring_barrier_scope(s: Stmt) -> None:
@@ -4597,7 +4601,7 @@ def _stmt(op: str, attrs: Tuple = (), args: Tuple = (), target: Tuple = (),
 def barrier(obj: SyncObjectType, handoff: bool = False) -> Stmt:
     """Every participant of `obj` arrives and waits; `handoff`, where the
     rendezvous carries one lane's store to the others' loads of the same
-    address (`Lexic.handoff_fence`)."""
+    address.  The spelling is the same with it and without (`_meeting`)."""
     return _stmt(Op.BARRIER, (('object', obj),)
                  + ((('handoff', True),) if handoff else ()))
 

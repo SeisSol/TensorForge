@@ -40,10 +40,8 @@ they assume the worst about lanes -- what one lane writes, another reads:
   is the reason -- but zeros nothing computed are read as what the buffer
   holds, and only the order of the writes says they are.
 * **a one-lane store**: a value without axes, stored into shared memory by
-  its owner lane and read back by all of them (`handoff`).  The barrier then
-  also owes the compiler a fence where the rendezvous costs no instruction
-  (`Lexic.handoff_fence`), which the emitter supplies for a barrier marked
-  so.
+  its owner lane and read back by all of them.  The barrier is marked as one
+  that carries such a store (`handoff`).
 * **a merged run's level, read after it was written**: the members of a
   run's tables in global memory (`AliasClass`), which one trip writes and the
   next reads -- a chain's next level.  A row is stored by the lane that holds
@@ -76,6 +74,13 @@ they assume the worst about lanes -- what one lane writes, another reads:
   level and copies it into shared memory ahead of the run (`pir.wrap`),
   through the pointer of a trip and not by the tensor's name, and nothing
   between the two said that they meet (`_Runs.reach`).
+
+A barrier that is no instruction is placed like any other.  The lanes of one
+of AMD's waves run in step, so a barrier that meets no more than them waits
+for nobody, and the emitter writes a fence for the compiler in its place
+(`engines._meeting`, `Lexic.handoff_fence`): the cell a neighbor stored and
+the one a lane loads are two addresses to it that differ by a constant, and
+it may take the load above the store.
 
 A barrier goes in front of the first statement that needs it, at the
 innermost level of the structure where every thread it waits for arrives:

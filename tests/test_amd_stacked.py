@@ -1512,11 +1512,19 @@ def test_the_shard_reads_the_temporary_where_its_producer_stored_it():
     `transpose` they are register images the gathers read, and no
     multiplication reads another's shared memory."""
     _, shard = _kernel("stacked_volume_f64", amd_matrix_k4="shard")
-    assert "__builtin_amdgcn_fence(__ATOMIC_ACQ_REL, \"wavefront\")" in shard
+    lines = shard.splitlines()
+    held = set(re.findall(r"= (s\d+)\[", shard))
+    assert held
+    for name in held:
+        stored = max(i for i, line in enumerate(lines)
+                     if re.match(rf"\s*{name}\[.*\] = ", line))
+        read = min(i for i, line in enumerate(lines) if f"= {name}[" in line)
+        assert any("__builtin_amdgcn_fence(__ATOMIC_ACQ_REL, \"wavefront\")"
+                   in line for line in lines[stored:read]), name
     assert "tensorforge::gather<64>" not in shard
     assert len(MFMA.findall(shard)) > 0
     _, gathered = _kernel("stacked_volume_f64", amd_matrix_k4="transpose")
-    assert "__builtin_amdgcn_fence" not in gathered
+    assert not re.search(r"\bs\d+\[", gathered)
     assert "tensorforge::gather<64>" in gathered
     assert len(MFMA.findall(gathered)) == len(MFMA.findall(shard))
 

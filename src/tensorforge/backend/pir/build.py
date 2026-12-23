@@ -3164,9 +3164,9 @@ class IRBuilder:
         number is what travels.
 
         ``handoff`` says the barrier carries one lane's store to the others'
-        loads of the same address -- where the rendezvous is spelled as
-        nothing, the emitter then still owes the compiler a fence
-        (`Lexic.handoff_fence`).
+        loads of the same address.  The spelling is the same without it:
+        where the rendezvous is no instruction, the emitter writes the
+        compiler a fence for every barrier (`Lexic.handoff_fence`).
         """
         if _as_participants(participants) is Participants.ROLE:
             role = self._roles[-1] if self._roles else None

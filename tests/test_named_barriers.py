@@ -84,8 +84,10 @@ def test_the_barrier_of_a_wide_multiplication_is_its_object():
     assert sync.barrier_scope() is Uniformity.MULT
     text = _sync_text("gfx1250", Participants.MULT, 64)
     assert text == "tensorforge::syncNamedBarrier(&tfBarriers[threadIdx.y]);"
-    # Within a wave the lanes are in lockstep, and nothing is spelled.
-    assert _sync_text("gfx1250", Participants.MULT, 16) is None
+    # Within a wave the lanes are in lockstep: no object, and the fence that
+    # tells the compiler.
+    assert (_sync_text("gfx1250", Participants.MULT, 16)
+            == ctx.target.lexic.handoff_fence())
     # A width with a partial wave has no count of waves: the group's.
     assert SyncThreads(ctx, 48).participants() is Participants.MULTGROUP
 

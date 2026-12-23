@@ -152,6 +152,10 @@ class HipLexic(CudaLexic):
     return None
 
   def sync_simd(self):
+    if self._underlying_hardware != 'amd':
+      return super().sync_simd()
+    # A wave runs its lanes in step: they meet without an instruction, and
+    # the compiler gets a fence (`handoff_fence`).
     return None
 
   #: The barrier objects a kernel declares where its multiplications meet on
@@ -160,6 +164,8 @@ class HipLexic(CudaLexic):
   NAMED_BARRIERS = 'tfBarriers'
 
   def sync_mult(self, num_threads: int, hw):
+    if self._underlying_hardware != 'amd':
+      return super().sync_mult(num_threads, hw)
     if num_threads <= hw.vec_unit_length:
       return None
     if not getattr(hw, 'named_barriers', 0):
@@ -217,9 +223,22 @@ class HipLexic(CudaLexic):
   def handoff_fence(self):
     """A fence at wavefront scope: no instruction on any AMD target (the
     memory model orders a wave's own accesses), but a statement LLVM will not
-    move a load across.  Without it, `X1 = all(B >= C)` stored by the owner
-    lane and read back by the guard would read the old `X1` in the other lanes
-    on gfx1150 -- one element in a thousand would take both branches."""
+    move a load or a store across.  Without it, `X1 = all(B >= C)` stored by
+    the owner lane and read back by the guard would read the old `X1` in the
+    other lanes on gfx1150 -- one element in a thousand would take both
+    branches.
+
+    Of every address space: named `"local"` as well, for the shared memory
+    alone, clang 24 writes the same code, since its schedule keeps every
+    access on its side of either.
+
+    What it costs is a load where a lane reads back what it has stored
+    itself, which the compiler would have kept in a register: 335 loads from
+    the LDS for 314 in SeisSol's `fsgKernel` of order 3 with eight fused
+    simulations.  Most of SeisSol's kernels have one such fence, at the end of
+    the batch loop, where nothing waits to be moved."""
+    if self._underlying_hardware != 'amd':
+      return super().handoff_fence()
     return '__builtin_amdgcn_fence(__ATOMIC_ACQ_REL, "wavefront");'
 
   def active_sub_group_mask(self):

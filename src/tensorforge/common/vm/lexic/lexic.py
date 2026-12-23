@@ -369,15 +369,18 @@ class Lexic(ABC):
         f'multiplication of the wave')
 
   def handoff_fence(self):
-    """What orders one lane's store before the other lanes' load, where the
+    """What keeps one lane's store ahead of another lane's load, where the
     rendezvous itself is spelled as nothing -- or None where it is not.
 
     A barrier that costs nothing because the lanes are in lockstep is still no
-    barrier to the compiler.  One lane storing a value and every lane reading
-    it back from the same address is, seen by the compiler, one thread storing
-    under a condition and then loading: it may forward the stored value where
-    the store ran and hoist the load above it for the rest, which then read
-    what was there before.  Where `sync_simd` already is an instruction
+    barrier to the compiler, which sees the one program every lane runs.  A
+    cell one lane stores and its neighbor loads is, seen so, a store and a
+    load of two addresses that differ by a constant: never the same, so the
+    load may go ahead of the store, and the neighbor finds what was there
+    before.  A value one lane stores for all of them is a store under a
+    condition and then a load: it may be forwarded where the store ran and
+    loaded ahead of it for the rest.  So every such barrier writes this
+    (`engines._meeting`).  Where `sync_simd` already is an instruction
     (`__syncwarp`, a sub-group barrier), it orders memory as well, and nothing
     more is needed.
     """

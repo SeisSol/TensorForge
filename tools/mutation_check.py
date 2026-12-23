@@ -3317,9 +3317,6 @@ GROUPS = {
         ('a one-lane store not handed off',
          sub(BARRIERS, '            out.writes[key] = (key in self.handoff or ext is _LEVEL, root)',
              '            out.writes[key] = (ext is _LEVEL, root)', 1)),
-        ('what the owner lane stages not said to the placement',
-         sub(GEN, '    handoff = tuple(sym for sym in _one_lane_stores(section.stream)\n',
-             '    handoff = tuple(sym for sym in ()\n', 1)),
         ('the back edge not followed',
          sub(BARRIERS, '            for _ in range(8):', '            for _ in range(1):', 1)),
         ('a barrier already there not counted',
@@ -12835,6 +12832,42 @@ GROUPS['amdwmmabf16'] = (
         ('gfx125x without its BF16 WMMA',
          sub(PKG / 'stacked.py',
              "                           'wmma_f32_16x16x32_bf16',\n", '', 1)),
+    ])
+
+# The fence a barrier inside one of AMD's waves is to the compiler, where the
+# wave needs no instruction to meet: in the lowering, and in what the lexic
+# answers under HIP for either vendor's hardware.
+GROUPS['amdfence'] = (
+    'tests/test_amd_wave_order.py tests/test_pir_engines.py '
+    'tests/test_amd_stacked.py::'
+    'test_the_shard_reads_the_temporary_where_its_producer_stored_it -n 4', [
+        ('a barrier spelled as nothing kept from the compiler',
+         sub(ENGINES, '    if not text and env.lexic is not None:\n'
+                      '        text = env.lexic.handoff_fence() or text\n',
+             '', 1)),
+        ('the fence kept to the barriers that carry a one-lane store',
+         sub(ENGINES, '    return _meeting(object_of(s), env)\n',
+             "    if s.attr('handoff'):\n"
+             '        return _meeting(object_of(s), env)\n'
+             '    text = _combined(object_of(s), env)\n'
+             '    return Lowered(() if text is None else (text,))\n', 1)),
+        ('a wait spelled as nothing kept from the compiler',
+         sub(ENGINES, '    return _meeting(obj, env)\n',
+             '    text = _combined(obj, env)\n'
+             '    return Lowered(() if text is None else (text,))\n', 1)),
+        ('a fence for the accesses of one lane alone',
+         sub(HIP_LEXIC, '(__ATOMIC_ACQ_REL, "wavefront");',
+             '(__ATOMIC_ACQ_REL, "singlethread");', 1)),
+        ("AMD's fence under HIP on NVIDIA's hardware",
+         sub(HIP_LEXIC, "    if self._underlying_hardware != 'amd':\n"
+                        '      return super().handoff_fence()\n', '', 1)),
+        ('a warp under HIP taken for a wave in step',
+         sub(HIP_LEXIC, "    if self._underlying_hardware != 'amd':\n"
+                        '      return super().sync_simd()\n', '', 1)),
+        ('a multiplication on a warp under HIP taken for one in step',
+         sub(HIP_LEXIC, "    if self._underlying_hardware != 'amd':\n"
+                        '      return super().sync_mult(num_threads, hw)\n',
+             '', 1)),
     ])
 
 
