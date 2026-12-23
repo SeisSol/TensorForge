@@ -808,22 +808,13 @@ def _one_lane_stores(stream) -> tuple:
 
   A destination without axes has no lane axis to spread over: every lane
   holds the value and the owner alone writes it to memory, from where every
-  lane reads it back -- the one write to memory a barrier orders that is not
-  to shared memory.  In a register there is no store at all.
-
-  By the buffer its accesses name: a binding into global memory is a view of
-  its tensor's parameter, and a store through it is recorded against the
-  parameter (`GetElementPtr._emit_binding`).
+  lane reads it back.  In a register there is no store at all.
   """
   from tensorforge.backend.instructions.compute import ComputeInstruction
-  from tensorforge.backend.instructions.ptr_manip import GetElementPtr
-  out, seen, roots = [], set(), {}
+  out, seen = [], set()
 
   def walk(instrs):
     for instr in instrs:
-      if isinstance(instr, GetElementPtr):
-        for sym in instr.defs():
-          roots[id(sym)] = instr._src
       if isinstance(instr, ComputeInstruction):
         for sym in instr.defs():
           obj = getattr(sym, 'obj', None)
@@ -836,7 +827,7 @@ def _one_lane_stores(stream) -> tuple:
       for region in instr.regions():
         walk(region)
   walk(stream)
-  return tuple(roots.get(id(sym), sym) for sym in out)
+  return tuple(out)
 
 
 def _wait_for_transfers(instrs) -> list:
@@ -3598,7 +3589,9 @@ class Generator:
     order and the order they ended up in.  What it needs from here is what a
     body does not say: which arena is the multiplication's and which the
     block's, which barrier a multiplication has (`SyncThreads.participants`),
-    and which buffers a computation stores from one lane.
+    which buffers in shared memory a computation stores from one lane -- an
+    access of global memory says that of itself (`Access.cells`) -- and over
+    how many threads an element's own data is spread.
     """
     from tensorforge.backend.pir import barriers
     from tensorforge.backend.pir.build import barrier_stmt
@@ -3613,6 +3606,15 @@ class Generator:
     sync = SyncThreads(self._context, self._num_threads)
     who = sync.participants()
     wave = self._context.target.hw.vec_unit_length
+    # One thread at every cell of an element's data: a work-item that holds
+    # the lanes as one vector.  The multi-element layout hands its elements'
+    # data to other threads by a table of pointers, in shared memory and
+    # under barriers of its own (`compute.multi_element`), and what it reads
+    # of global memory it has not written there.
+    alone = (self._context.target.explicit_simd
+             or self._element_group is not None)
+    handoff = tuple(sym for sym in _one_lane_stores(section.stream)
+                    if sym.stype is SymbolType.SharedMem)
 
     def make(handoff, block):
       if block:
@@ -3620,7 +3622,9 @@ class Generator:
       return barrier_stmt(who, wave, self._num_threads, handoff)
 
     return pir.PlaceBarriers(arena, make, sync.barrier_scope(),
-                             _one_lane_stores(section.stream), report=report)
+                             handoff,
+                             lanes=1 if alone else self._num_threads,
+                             report=report)
 
   def _emit_section(self, body, index: int, section) -> None:
     """One section, as one body: the arena and its windows, the operators
@@ -5336,7 +5340,7 @@ class Generator:
           form=(TableForm.SELECT
                 if len(members) <= DeclareOperandTable.SELECT_LIMIT
                 else TableForm.ARRAY),
-          variant=counter)
+          variant=counter, stand_in=stand_in)
       tables.append(table)
       streamed = self._stages(stand_in, written)
       if streamed:

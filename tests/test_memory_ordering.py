@@ -338,3 +338,48 @@ def test_a_contraction_reads_a_produced_temporary_out_of_registers(
         pytest.skip(f"{case_stem} does not generate on {backend}: {exc}")
     assert _shared_writes(gen) < _shared_writes(kept), (
         "the temporary still goes through shared memory")
+
+
+#: Where the read of `M` starts, and whether another lane has stored its rows:
+#: 8 rows further on under any number of lanes, and as they were stored.
+FROM = [(8, True), (0, False)]
+
+
+@pytest.mark.parametrize("read,handed_on", FROM,
+                         ids=["from-row-8", "as-stored"])
+@pytest.mark.parametrize("backend,arch", ALL_TARGETS,
+                         ids=[b for b, _ in ALL_TARGETS])
+def test_rows_another_lane_stored_are_read_behind_a_barrier(
+        read, handed_on, backend, arch, monkeypatch):
+    """``M = A B`` stored in global memory, and a product of its rows from 8
+    on (`cases/slicing/rows_read_further_on`): each lane reads what another
+    one stored, and a barrier stands between the two.  A lane that reads the
+    rows it stored itself needs none, and neither does a thread that holds
+    all lanes.
+
+    Asked of the body, as above: on the wave of an AMD GPU the barrier is a
+    fence, which costs no instruction.  And of what the accesses say of their
+    lanes, so that the case stays the one it is meant to be."""
+    from tensorforge.backend.pir.core import MemSpace, one_lane, walk_stmts
+    mod = _load("slicing/rows_read_further_on")
+    monkeypatch.setattr(mod, "READ", read)
+    ctx = Context(arch=arch, backend=backend, fp_type=mod.DTYPE,
+                  options=Options(forward_memory=False))
+    descrs = mod.descr_list()
+    gen = Generator(descrs, ctx)
+    gen.generate()
+    body = list(walk_stmts(gen._sections[0].body))
+    stored = descrs[0].dest.tensor
+
+    def of(kind):
+        return [(k, a) for k, s in enumerate(body)
+                if s.op in (Op.STORE, Op.LOAD) for a in s.accesses
+                if a.space is MemSpace.GLOBAL and a.kind & kind
+                and getattr(a.base, "obj", None) is stored]
+    writes, reads = of(Effect.WRITE), of(Effect.READ)
+    assert writes and reads and writes[-1][0] < reads[0][0]
+    alike = one_lane(writes[-1][1].cells, reads[0][1].cells, gen._num_threads)
+    assert alike is not handed_on
+    between = [s for s in body[writes[-1][0] + 1:reads[0][0]]
+               if s.op == Op.BARRIER]
+    assert len(between) == (1 if handed_on and backend != "esimd" else 0)

@@ -3629,6 +3629,42 @@ class Symbol:
     origin = self._lane_origin(index)
     return 0 if origin is not None and origin >= 0 else first
 
+  def cell_lanes(self, index, shift=None):
+    """Which lane is at which cell of this buffer in an access at `index`:
+    an axis for every dimension the lanes share (`pir.core.CellAxis`), or
+    None where the index does not say.
+
+    Of global memory alone, where nothing else tells: the lanes hand values
+    to each other through shared memory, and every access of that is taken
+    for another lane's.  But a tensor the kernel writes there and reads
+    again passes from lane to lane as well where the two accesses do not
+    agree whose a row is -- a slice that starts 16 rows further on, a row
+    every lane reads -- and then needs a barrier in between
+    (`pir.barriers`).
+
+    Counted in the tensor's own rows, from the first the buffer holds: the
+    accesses of one tensor agree on how it is stored, packed or in another
+    order, and in its rows it reads the same for each.  `shift`, an addend
+    known when the kernel runs, leaves the rows unknown."""
+    view = self.data_view
+    if (self.stype not in (SymbolType.Global, SymbolType.Batch)
+        or shift is not None or view is None):
+      return None
+    from tensorforge.backend.pir.core import CellAxis
+    axes = []
+    for dim, (at, step, lower) in enumerate(zip(
+        index, view.get_dim_strides(), view.get_dim_offsets())):
+      lead = unwrap_lead(at)
+      if lead is None:
+        continue
+      li, moved = lead
+      if li._vaddr is not None:
+        return None
+      if li._block > 1:
+        axes.append(CellAxis(dim, int(step), li._block, li._stride, li.width,
+                             int(moved - lower) % (li._block * li.width)))
+    return tuple(axes)
+
   def _lane_origin(self, index):
     """The element lane 0 of `index` reads, where every term is a number:
     `sum_d (i_d - lower_d) * stride_d`, as `_wide_claim` has it."""
@@ -4058,6 +4094,7 @@ class Symbol:
           # read of a run, and the parts, the tail's `valid` and the layout
           # claim below are the same questions as for any read.
           read_index = self._slot_major_index(writer, context, read_index)
+        cells = self.cell_lanes(index, shift)
         addr = self.address_value(writer, context, read_index, shift=shift)
         # Planar parts are `plane` elements apart instead of adjacent: the
         # addend scales, and reading every part is one access per part -- each
@@ -4074,7 +4111,7 @@ class Symbol:
                             align=(None if w == 1
                                    else self._wide_claim(read_index, w, p * plane)),
                             layout=layout_of(read_index, self.num_threads),
-                            nontemporal=nontemp)
+                            nontemporal=nontemp, cells=cells)
                 for p in range(parts))
         if parts > 1:
             # Every part of one element in a single access.  They are
@@ -4117,7 +4154,7 @@ class Symbol:
                                type_=ScalarType(self.get_fptype(), parts),
                                hint='data', align=None if based else RELAXED,
                                layout=layout_of(read_index, self.num_threads),
-                               nontemporal=nontemp)
+                               nontemporal=nontemp, cells=cells)
             return tuple(writer.extract(wide, i, hint='p')
                          for i in range(parts))
         apart = self._lead_stride(read_index) if w > 1 else None
@@ -4134,7 +4171,7 @@ class Symbol:
           comps = [writer.load(self, addr if c == 0 else writer.op(
                                    'add', INDEX, addr, c * apart, hint='a'),
                                type_=one, hint='data', layout=layout,
-                               nontemporal=nontemp,
+                               nontemporal=nontemp, cells=cells,
                                **self._valid_access(writer, read_index, valid,
                                                     one, first, read=True))
                    for c in range(w)]
@@ -4147,7 +4184,7 @@ class Symbol:
                                                            part * plane if plane
                                                            else part)),
                               layout=layout_of(read_index, self.num_threads),
-                              nontemporal=nontemp,
+                              nontemporal=nontemp, cells=cells,
                               **self._valid_access(writer, read_index, valid, ltype,
                                                    first, read=True))
         if bc_lane is None or not broadcast:
@@ -4236,6 +4273,7 @@ class Symbol:
                     align=None if w == 1 else RELAXED,
                     layout=layout_of(index, self.num_threads),
                     nontemporal=nontemp, extern=str(variable),
+                    cells=self.cell_lanes(index),
                     **self._valid_access(writer, index,
                                          self._memory_valid(index), ltype,
                                          self._memory_first(index)))
@@ -4416,6 +4454,7 @@ class Symbol:
                      # the kind of hint, not only whether there is one
                      # (`hints.cache_hint`): `bool` would make every one `cg`
                      nontemporal=nontemp or False,
+                     cells=self.cell_lanes(index),
                      **({} if padded is not None else
                         self._valid_access(writer, index,
                                            self._memory_valid(index))))

@@ -7,18 +7,24 @@
 front of the first statement that needs one: a read of shared memory written
 since the last barrier, a write over bytes read since then -- the buffer's own
 or another one the allocation put on the same bytes -- a store on either side
-of a clearing store, and a value one lane stores for all of them.  These pin
+of a clearing store, a value one lane stores for all of them, and in global
+memory a cell that is one lane's in one access and another's in the next, by
+the tensor's name or through the pointer of a merged run.  These pin
 each rule on the smallest body that shows it, the place it goes, and what it
 does not do: put a barrier where nothing is outstanding.
 """
 
 from __future__ import annotations
 
+import pytest
+
 from tensorforge.backend.pir.barriers import BLOCK, MULT, Arena, place_barriers
 from tensorforge.backend.pir.build import IRBuilder, barrier_stmt
 from tensorforge.backend.pir.engines import object_of
-from tensorforge.backend.pir.core import (BOOL, INDEX, MemSpace, Op,
-                                          Participants, Uniformity)
+from tensorforge.backend.pir.core import (BOOL, INDEX, SIZE, Access,
+                                          AliasClass, BufferType, CellAxis,
+                                          Effect, MemSpace, Op, Participants,
+                                          Uniformity)
 from tensorforge.common.basic_types import Datatype
 
 ARENA = Arena({'shrMem': (MULT, 0), 'block': (BLOCK, 0)})
@@ -31,9 +37,10 @@ def _make(handoff, block):
     return barrier_stmt(Participants.MULT, WAVE, 16, handoff)
 
 
-def _place(body, handoff=frozenset()):
+def _place(body, handoff=frozenset(), lanes=1):
     return place_barriers(tuple(body), arena=ARENA, make_barrier=_make,
-                          arrival=Uniformity.MULT, handoff=handoff)
+                          arrival=Uniformity.MULT, handoff=handoff,
+                          lanes=lanes)
 
 
 def _builder():
@@ -219,6 +226,341 @@ def test_the_wait_is_the_write_of_an_asynchronous_copy():
 
 
 # --------------------------------------------------------------------------- #
+# A cell of global memory two lanes are at
+# --------------------------------------------------------------------------- #
+
+LANES = 32
+
+#: Whose a row is: lane ``l`` at the rows ``l``, ``32 + l``, ..., the same 16
+#: rows further on, and every lane at the same one.
+ROWS = (CellAxis(0, 1, LANES),)
+SHIFTED = (CellAxis(0, 1, LANES, first=16),)
+ALL = ()
+
+
+def _tensor(b, name='m0'):
+    return b.alloc(Datatype.F32, (64,), MemSpace.GLOBAL, hint=name)
+
+
+def _write(b, buf, cells, lane, **kinds):
+    b.store(buf, b.const(1.0), lane, cells=cells, **kinds)
+
+
+def _read(b, buf, cells, lane):
+    b.load(buf, lane, hint='d', cells=cells)
+
+
+def _order(b, lanes=LANES):
+    """What is left of the placed body: `(depth, op)` of the accesses, the
+    barriers and the statements that only say what is touched."""
+    kept = (Op.STORE, Op.LOAD, Op.BARRIER, Op.RAWSTMT)
+    return [(depth, op) for depth, op in _ops(_place(b.finish(), lanes=lanes))
+            if op in kept]
+
+
+@pytest.mark.parametrize('wrote,read,meet', [
+    (ROWS, ROWS, False),
+    (SHIFTED, SHIFTED, False),
+    (ROWS, SHIFTED, True),
+    (ROWS, ALL, True),
+    (ALL, ROWS, True),
+    (ALL, ALL, True),
+    (ROWS, None, True),
+    (None, None, True),
+    ((CellAxis(0, 1, LANES, width=2),), ROWS, True),
+    ((CellAxis(1, 64, LANES),), ROWS, True),
+], ids=['as-stored', 'as-stored-from-16', 'from-16-on', 'by-all',
+        'one-row-for-all', 'one-row-by-all', 'read-unstated', 'unstated',
+        'two-rows-a-lane', 'other-axis'])
+def test_a_row_another_lane_stored_is_waited_for(wrote, read, meet):
+    """A store of global memory ahead of a read of the same tensor, and the
+    read ahead of the store.  The order of a lane's own program is enough
+    where the two agree whose a row is; one barrier stands between them where
+    they do not, or do not say."""
+    between = [(0, Op.BARRIER)] if meet else []
+    b = _builder()
+    lane, buf = b.thread_id('x'), _tensor(b)
+    _write(b, buf, wrote, lane)
+    _read(b, buf, read, lane)
+    assert _order(b) == [(0, Op.STORE), *between, (0, Op.LOAD)]
+    b = _builder()
+    lane, buf = b.thread_id('x'), _tensor(b)
+    _read(b, buf, read, lane)
+    _write(b, buf, wrote, lane)
+    assert _order(b) == [(0, Op.LOAD), *between, (0, Op.STORE)]
+
+
+def test_lanes_a_share_does_not_tell_apart_meet_at_its_rows():
+    """Sixteen rows a round and thirty-two lanes: lanes 0 and 16 are at the
+    same rows, in either access.  With sixteen lanes a row has one, and with
+    the half a lane is of saying which column."""
+    half = (CellAxis(0, 1, 16),)
+    both = (CellAxis(0, 1, 16), CellAxis(1, 64, 2, stride=16))
+    for cells, lanes, meet in ((half, 32, True), (half, 16, False),
+                               (both, 32, False)):
+        b = _builder()
+        lane, buf = b.thread_id('x'), _tensor(b)
+        _write(b, buf, cells, lane)
+        _read(b, buf, cells, lane)
+        assert ((0, Op.BARRIER) in _order(b, lanes)) is meet, (cells, lanes)
+
+
+def test_a_row_is_handed_off():
+    """The lanes of one wave are never ahead of each other, so the barrier
+    may cost no instruction there.  The compiler is owed a fence all the
+    same: to the lane it looks at, the two addresses never meet."""
+    b = _builder()
+    lane, buf = b.thread_id('x'), _tensor(b)
+    _write(b, buf, ROWS, lane)
+    _read(b, buf, SHIFTED, lane)
+    found = [s for s in _flatten(_place(b.finish(), lanes=LANES))
+             if s.op == Op.BARRIER]
+    assert len(found) == 1 and found[0].attr('handoff')
+
+
+def test_one_thread_an_element_meets_no_other():
+    b = _builder()
+    lane, buf = b.thread_id('x'), _tensor(b)
+    _write(b, buf, ROWS, lane)
+    _read(b, buf, SHIFTED, lane)
+    assert _order(b, lanes=1) == [(0, Op.STORE), (0, Op.LOAD)]
+
+
+def test_two_tensors_share_no_row():
+    """The read is of another tensor than the store ahead of it; the store
+    behind it is into the rows other lanes have read."""
+    b = _builder()
+    lane, first, second = b.thread_id('x'), _tensor(b), _tensor(b, 'm1')
+    _write(b, first, ROWS, lane)
+    _read(b, second, SHIFTED, lane)
+    _write(b, second, ROWS, lane)
+    assert _order(b) == [(0, Op.STORE), (0, Op.LOAD), (0, Op.BARRIER),
+                         (0, Op.STORE)]
+
+
+def test_only_the_read_that_disagrees_waits():
+    """An accumulation reads each row in the lane that stores it, and nothing
+    stands between its rounds.  The rows read 16 further on wait for the
+    last."""
+    b = _builder()
+    lane, buf = b.thread_id('x'), _tensor(b)
+    for _ in range(3):
+        _read(b, buf, ROWS, lane)
+        _write(b, buf, ROWS, lane)
+    _read(b, buf, SHIFTED, lane)
+    assert _order(b) == ([(0, Op.LOAD), (0, Op.STORE)] * 3
+                         + [(0, Op.BARRIER), (0, Op.LOAD)])
+
+
+def test_atomic_updates_order_themselves():
+    """Two lanes add to a cell in either order.  What one of them stored is
+    another matter, and so is what a lane reads of the sum."""
+    b = _builder()
+    lane, buf = b.thread_id('x'), _tensor(b)
+    _write(b, buf, ROWS, lane)
+    _write(b, buf, SHIFTED, lane, atomic=True)
+    _write(b, buf, ALL, lane, atomic=True)
+    _read(b, buf, ROWS, lane)
+    assert _order(b) == [(0, Op.STORE), (0, Op.BARRIER), (0, Op.STORE),
+                         (0, Op.STORE), (0, Op.BARRIER), (0, Op.LOAD)]
+
+
+def test_a_barrier_shared_memory_needs_is_enough():
+    b = _builder()
+    lane, buf = b.thread_id('x'), _tensor(b)
+    window = b.alloc(Datatype.F32, (32,), MemSpace.SHARED, hint='s', offset=0)
+    _write(b, buf, ROWS, lane)
+    b.store(window, b.const(1.0), lane)
+    b.load(window, lane, hint='d')
+    _read(b, buf, SHIFTED, lane)
+    assert [op for _, op in _order(b)].count(Op.BARRIER) == 1
+
+
+def test_a_statement_that_says_nothing_may_be_at_any_row():
+    b = _builder()
+    lane, buf = b.thread_id('x'), _tensor(b)
+    _write(b, buf, ROWS, lane)
+    b('something(glb_m0);')
+    assert _order(b) == [(0, Op.STORE), (0, Op.BARRIER), (0, Op.RAWSTMT)]
+
+
+def test_a_row_stored_under_a_guard_is_waited_for_behind_it():
+    """Some lanes skip the store, so no barrier may stand beside it."""
+    b = _builder()
+    lane, buf = b.thread_id('x'), _tensor(b)
+    with b.if_(b.op('lt', BOOL, lane, 8, hint='g')):
+        _write(b, buf, ROWS, lane)
+    _read(b, buf, SHIFTED, lane)
+    assert _order(b) == [(1, Op.STORE), (0, Op.BARRIER), (0, Op.LOAD)]
+
+
+def _pointer(b, index, name='glb_m0', base='m0'):
+    """A pointer to the data of element `index`, as `GetElementPtr` has it."""
+    return b.decl_expr(f'float *const {name}', f'&{base}[{{0}} * 64]',
+                       BufferType(Datatype.F32, (64,), MemSpace.GLOBAL), base,
+                       args=(index,), kind=Effect.READ, space=MemSpace.GLOBAL,
+                       hint=name, extern=name)
+
+
+@pytest.mark.parametrize('index,bound,next_trip', [
+    (SIZE, 'to the trip', False), (SIZE, 'ahead', True),
+    (SIZE, 'to one element', True), (INDEX, 'to the trip', True)],
+    ids=['an-element-each', 'one-for-all-elements', 'one-on-every-trip',
+         'a-counter'])
+def test_the_next_trip_s_rows_are_others_where_it_has_another_element(
+        index, bound, next_trip):
+    """Read 16 rows on at the top of a loop, stored at its bottom.  The store
+    waits for the read.  Whether the next trip's read waits for this one's
+    store depends on whose rows it reads: another element's, where the loop is
+    over the elements and binds the pointer on every trip; the same, where the
+    pointer is bound outside or to the same element each time, and maybe,
+    where the loop counts something else."""
+    b = _builder()
+    lane = b.thread_id('x')
+    held = _pointer(b, b.const(0, SIZE)) if bound == 'ahead' else None
+    with b.for_(0, 4, 1, index_type=index) as loop:
+        element = loop.induction if bound == 'to the trip' else b.const(0, SIZE)
+        buf = _pointer(b, element) if held is None else held
+        _read(b, buf, SHIFTED, lane)
+        _write(b, buf, ROWS, lane)
+    top = [(1, Op.BARRIER)] if next_trip else []
+    assert _order(b) == [*top, (1, Op.LOAD), (1, Op.BARRIER), (1, Op.STORE)]
+
+
+def test_a_traversal_spelled_as_text_has_an_element_a_trip_too():
+    b = _builder()
+    lane = b.thread_id('x')
+    with b.For('size_t e = 0; e < 4; ++e', uniform=Uniformity.MULT,
+               batch=True):
+        buf = _pointer(b, b.extern_value('e', SIZE, hint='e'))
+        _read(b, buf, SHIFTED, lane)
+        _write(b, buf, ROWS, lane)
+    assert _order(b) == [(1, Op.LOAD), (1, Op.BARRIER), (1, Op.STORE)]
+
+
+def _claim(b, buf, kind=Effect.READ | Effect.WRITE, through=None):
+    b.touches([Access(kind, MemSpace.GLOBAL, buf)], through)
+
+
+def test_a_merged_run_meets_what_stands_around_it():
+    """A run says once a trip which tensors its pointers reach.  Where nothing
+    says whose their rows are, that is waited for in front of the run and
+    behind it, once each.  Between its trips it says nothing new, since the
+    level its pointers have is ordered by a rule of its own.  A barrier of the
+    trip stands behind the claim and may stand ahead of the store the claim is
+    about, so it settles nothing of it."""
+    b = _builder()
+    lane, buf = b.thread_id('x'), _tensor(b)
+    _write(b, buf, ROWS, lane)
+    with b.for_(0, 3, 1, rolled=True):
+        _claim(b, buf)
+        _claim(b, buf, Effect.READ)
+        b.barrier(Participants.MULT, threads=16)
+    _read(b, buf, ROWS, lane)
+    assert _order(b) == [
+        (0, Op.STORE), (0, Op.BARRIER),
+        (1, Op.RAWSTMT), (1, Op.RAWSTMT), (1, Op.BARRIER),
+        (0, Op.BARRIER), (0, Op.LOAD)]
+
+
+def _selected(b, root, name='glb_v0'):
+    """The pointer a trip of a merged run has, as `GetElementPtr` binds it
+    out of a table: what goes through it is recorded against `root`."""
+    return b.decl_expr(f'float *const {name}', 'v0Table',
+                       BufferType(Datatype.F32, (64,), MemSpace.GLOBAL), 'v0',
+                       kind=Effect.READ, space=MemSpace.GLOBAL, hint=name,
+                       extern=name, alias_root=root)
+
+
+@pytest.mark.parametrize('stores,meet', [
+    ((ROWS,), False), ((ROWS, ROWS), False), ((SHIFTED,), True),
+    ((ROWS, SHIFTED), True), ((SHIFTED, ROWS), True), ((ROWS, None), True)],
+    ids=['as-around-it', 'twice', 'from-16-on', 'first-alike', 'last-alike',
+         'one-unstated'])
+def test_a_run_has_the_rows_its_stores_have(stores, meet):
+    """What a run says of the tensors it reaches it says of their rows as
+    well, where everything that goes through the pointer has them alike: a
+    row its lane stored ahead of the run, stores in it and reads behind it is
+    waited for nowhere.  Where one access has them otherwise, or does not
+    say, the run is waited for on both sides."""
+    b = _builder()
+    lane, buf = b.thread_id('x'), _tensor(b)
+    _write(b, buf, ROWS, lane)
+    with b.for_(0, 3, 1, rolled=True):
+        _claim(b, buf, through='v0')
+        pointer = _selected(b, 'v0')
+        for cells in stores:
+            _write(b, pointer, cells, lane)
+    _read(b, buf, ROWS, lane)
+    between = [(0, Op.BARRIER)] if meet else []
+    assert _order(b) == [(0, Op.STORE), *between, (1, Op.RAWSTMT),
+                         *[(1, Op.STORE)] * len(stores), *between,
+                         (0, Op.LOAD)]
+
+
+@pytest.mark.parametrize('first,second,meet', [
+    (None, None, True), (ROWS, None, True), (ROWS, SHIFTED, True),
+    (ROWS, ROWS, False)],
+    ids=['unstated', 'one-unstated', 'from-16-on', 'alike'])
+def test_two_merged_runs_meet_at_a_tensor_both_reach(first, second, meet):
+    b = _builder()
+    lane, buf = b.thread_id('x'), _tensor(b)
+    for operand, cells in (('v0', first), ('v1', second)):
+        with b.for_(0, 3, 1, rolled=True):
+            _claim(b, buf, through=operand)
+            _write(b, _selected(b, operand, f'glb_{operand}'), cells, lane)
+    between = [(0, Op.BARRIER)] if meet else []
+    trip = [(1, Op.RAWSTMT), (1, Op.STORE)]
+    assert _order(b) == [*trip, *between, *trip]
+
+
+@pytest.mark.parametrize('root', [AliasClass('v0Table|v1Table'), 'v0'],
+                         ids=['tables-that-meet', 'a-table-alone'])
+@pytest.mark.parametrize('selects,read,meet', [
+    (True, SHIFTED, True), (True, ROWS, False), (False, SHIFTED, False)],
+    ids=['from-16-on', 'as-stored', 'another-tensor'])
+def test_a_transfer_peeled_out_of_a_merged_run_meets_what_the_run_does(
+        root, selects, read, meet):
+    """The first trip's transfer, made again in front of the run, goes
+    through the pointer a trip has and names no tensor; the run says, by the
+    base it goes by, which it may be.  Where that is the tensor just stored,
+    and the transfer has its rows on other lanes, the barrier stands in front
+    of it, and is the run's as well: also of a run whose trips read it as it
+    was stored."""
+    b = _builder()
+    lane, stored, other = b.thread_id('x'), _tensor(b), _tensor(b, 'm1')
+    _write(b, stored, ROWS, lane)
+    _read(b, _selected(b, root), read, lane)
+    with b.for_(0, 3, 1, rolled=True):
+        _claim(b, stored if selects else other, Effect.READ, through=root)
+        _read(b, _selected(b, root), ROWS, lane)
+    between = [(0, Op.BARRIER)] if meet else []
+    assert _order(b) == [(0, Op.STORE), *between, (0, Op.LOAD),
+                         (1, Op.RAWSTMT), (1, Op.LOAD)]
+
+
+@pytest.mark.parametrize('kind,meet', [(Effect.READ, False),
+                                       (Effect.READ | Effect.WRITE, True)],
+                         ids=['only-read', 'written'])
+def test_a_store_through_a_run_s_pointer_is_into_what_the_run_writes(
+        kind, meet):
+    """Two tables of a run go by one base, and one of them is only read
+    through.  What is read of its tensors behind the run is as it was ahead
+    of it."""
+    b = _builder()
+    lane, level = b.thread_id('x'), AliasClass('v0Table|v1Table')
+    read, written = _tensor(b), _tensor(b, 'm1')
+    with b.for_(0, 3, 1, rolled=True):
+        _claim(b, read, kind, through=level)
+        _claim(b, written, through=level)
+        _write(b, _selected(b, level), ROWS, lane)
+    _read(b, read, SHIFTED, lane)
+    between = [(0, Op.BARRIER)] if meet else []
+    assert _order(b) == [(1, Op.RAWSTMT), (1, Op.RAWSTMT), (1, Op.STORE),
+                         *between, (0, Op.LOAD)]
+
+
+# --------------------------------------------------------------------------- #
 # Where it goes
 # --------------------------------------------------------------------------- #
 
@@ -294,7 +636,7 @@ def test_a_hazard_where_no_barrier_may_stand_is_reported_once_per_access():
     report = []
     place_barriers(tuple(b.finish()), arena=ARENA, make_barrier=_make,
                    arrival=Uniformity.MULT, report=report)
-    assert report == ['2 access(es) to shared memory meet an earlier one '
+    assert report == ['2 access(es) meet an earlier one of another lane '
                       'inside a block no barrier may be placed in, and '
                       'nothing there fences them']
 

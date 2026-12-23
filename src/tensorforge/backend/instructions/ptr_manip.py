@@ -431,8 +431,8 @@ class GetElementPtr(AbstractInstruction):
     read through one pointer and a write through the other may meet, on this
     trip or the next, and every pass has to see one buffer in them.
     """
-    shared = getattr(self._table, 'alias_class', None) if self._table else None
-    return self._src if shared is None else shared
+    base = self._table.base if self._table is not None else None
+    return self._src if base is None else base
 
   def _element_pointer(self, address: str) -> str:
     """`&m[batchId][off]`, read as the wave's where the build reads the row
@@ -933,7 +933,7 @@ class DeclareOperandTable(AbstractInstruction):
 
   def __init__(self, context: Context, name: str, members, addressing,
                datatype=None, form: 'TableForm' = None, variant: str = None,
-               writable: bool = False, read: bool = None):
+               writable: bool = False, read: bool = None, stand_in=None):
     super(DeclareOperandTable, self).__init__(context)
     #: Whether the loop writes through the members: the table then holds
     #: pointers to mutable data.  Not `const` regardless: a written stand-in's
@@ -974,16 +974,25 @@ class DeclareOperandTable(AbstractInstruction):
     #: `(builder uid, value)`: the chain, where the body being built made it
     #: a value (`gen_ir`).
     self._value = None
+    #: The operand the loop names for the member a trip has: what the
+    #: pointer out of this table is bound for (`GetElementPtr._src`).
+    self.stand_in = stand_in
     #: The base the accesses through this table's pointer are recorded
     #: against where another table of the run reaches the same members and
     #: one of the two writes through them (`VariantLoop._join_tables`);
-    #: None, and the stand-in is the base, otherwise.
+    #: None, and the stand-in is the base, otherwise (`base`).
     self.alias_class = None
     self._is_ready = True
 
   def reachable(self) -> list:
     """The members the loop may select."""
     return list(self._members)
+
+  @property
+  def base(self):
+    """What the accesses through this table's pointer are recorded against:
+    the stand-in, or the class the table shares with others."""
+    return self.stand_in if self.alias_class is None else self.alias_class
 
   @property
   def form(self) -> 'TableForm':
@@ -1114,7 +1123,7 @@ class DeclareOperandTable(AbstractInstruction):
             if spaced and stars else name)
 
   def _accesses(self, writer):
-    """What the loop touches through the table, said where it is built.
+    """What the loop touches through the table, said once a trip (`claim`).
 
     Its members: every one is read through the binding the table feeds, and
     written where the loop writes them -- by accesses that name the binding,
@@ -1186,7 +1195,8 @@ class DeclareOperandTable(AbstractInstruction):
       entries = ', '.join(self._member(m, datatype, stars) for m in self._members)
       self._declare(writer, f'{self._qual()}{datatype} '
                             f'{self._inner(stars)}{self._name}'
-                            f'[{len(self._members)}] = {{{entries}}};')
+                            f'[{len(self._members)}] = {{{entries}}};',
+                    ahead=True)
       return
     decl = f'{self._qual()}{datatype} {self._inner(stars)}{self._name}'
     counter = (VariantLoop.counter_value(writer, self._variant)
@@ -1230,9 +1240,7 @@ class DeclareOperandTable(AbstractInstruction):
     and it would make the chain something a pass cannot compute twice.
     """
     from tensorforge.backend.pir.core import BufferType, ScalarType
-    touched = self._accesses(writer)
-    if touched:
-      writer.touches(touched)
+    self.claim(writer)
     stack = max((m.stack() for m in self._members), default=1)
     if stack > 1:
       return self._declare_chains(writer, decl, counter, datatype, stars, stack)
@@ -1317,11 +1325,36 @@ class DeclareOperandTable(AbstractInstruction):
       out = max(out, extent)
     return out
 
-  def _declare(self, writer, line: str) -> None:
-    if hasattr(writer, 'decl_expr'):
-      writer(line, accesses=self._accesses(writer))
-    else:
+  def claim(self, writer) -> None:
+    """Say what the loop touches through the table (`_accesses`), at the head
+    of a trip.
+
+    For every form of the table, wherever the table itself stands: an array
+    is built ahead of the header, and said there it would be said of that
+    place.  A member staged in shared memory would be free behind it, for
+    whatever the loop allocates, and the read of a chain's last level behind
+    the run would meet no write of it.
+
+    By the base the accesses go by, too: where one is made again outside the
+    loop -- the first trip's transfer, peeled out ahead of it (`pir.wrap`)
+    -- this is what says which tensors it may reach.
+    """
+    touched = self._accesses(writer)
+    if touched:
+      writer.touches(touched, through=self.base)
+
+  def _declare(self, writer, line: str, ahead: bool = False) -> None:
+    """The table as text.  One built `ahead` of its loop holds addresses, and
+    reads nothing through them where it stands: what the trips do is said in
+    the loop (`claim`).  A member in shared memory is declared all the same,
+    since the text names its buffer."""
+    if not hasattr(writer, 'decl_expr'):
       writer(line)
+      return
+    accesses = self._accesses(writer)
+    writer(line, accesses=tuple(a for a in accesses
+                                if a.space is MemSpace.SHARED)
+           if ahead else accesses)
 
   def get_operands(self):
     return list(self._members)
@@ -1635,6 +1668,9 @@ class VariantLoop(AbstractInstruction):
       # text alone it would read as invariant, and `licm` would move the
       # access ahead of the header.
       with self.counter_bound(writer, self._counter, loop.induction):
+        for table in self._tables:
+          if table.loop_invariant():
+            table.claim(writer)
         self._emit_region(writer, per_iteration)
       if keys:
         loop.yield_(*[chains[c].state['accs'][key] for c, key in keys])

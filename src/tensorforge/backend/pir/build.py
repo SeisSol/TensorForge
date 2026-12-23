@@ -27,7 +27,7 @@ from tensorforge.common.basic_types import Datatype
 from tensorforge.common.exceptions import GenerationError
 
 from tensorforge.common.basic_types import GeneralLexicon
-from .core import (BOOL, INDEX, SCALAR_LAYOUT, Access, BufferType,
+from .core import (BOOL, INDEX, SCALAR_LAYOUT, Access, BufferType, CellLanes,
                    Participants, Effect, IRError, LaneAxis, MemSpace, Op,
                    Operand, Region, RegisterLayout, ScalarType, Stmt,
                    TokenType, Value, XorSwizzle, dump, walk_stmts, join_layout,
@@ -2038,7 +2038,8 @@ class IRBuilder:
              shift: Optional[Operand] = None,
              valid: Optional[int] = None,
              head: Optional[int] = None,
-             unstored: bool = False) -> Value:
+             unstored: bool = False,
+             cells: Optional[CellLanes] = None) -> Value:
         """``layout`` is how the loaded value ends up spread over the lanes.
 
         ``shift`` is added to the index after the swizzle -- see `_shifted`.
@@ -2052,6 +2053,10 @@ class IRBuilder:
         derived from one of these or from an explicit relayout, so dropping it
         here leaves the whole chain untracked --- and the vendor emitters
         check operand layouts against what their intrinsics require.
+
+        ``cells`` is the other end of the same access: which lane reads which
+        cell of the buffer (`Access.cells`), where the caller can say.  The
+        layout is of the value, and says nothing of where it was read.
         """
         base, indices = self._unstacked(base, indices)
         if len(indices) == 1:
@@ -2121,7 +2126,7 @@ class IRBuilder:
                       predicate=predicate, pure=False, movable=True,
                       effect=Effect.READ,
                       accesses=(Access(Effect.READ, space,
-                                       self.alias_root(base)),),
+                                       self.alias_root(base), cells),),
                       attrs=attrs)
         return v
 
@@ -2132,18 +2137,21 @@ class IRBuilder:
               atomic: bool = False,
               nontemporal: bool = False,
               shift: Optional[Operand] = None,
-              valid: Optional[int] = None) -> Stmt:
+              valid: Optional[int] = None,
+              cells: Optional[CellLanes] = None) -> Stmt:
         """``nontemporal`` is a cache hint, carried the way ``Op.LOAD`` carries
         its own: as an attribute the emitter hands to ``lexic.glb_store``.
 
         It has to travel with the statement rather than be baked into a string
         at the call site, because baked in it would keep global stores off
         this path -- a caller that asks the lexic for a finished statement has
-        nothing structured left to emit."""
+        nothing structured left to emit.  ``cells`` is which lane writes which
+        cell of the buffer, as `load` takes it."""
         base, indices = self._unstacked(base, indices)
         apart = self._converting_store(base, value, indices, space=space,
                                        predicate=predicate, atomic=atomic,
-                                       nontemporal=nontemporal, shift=shift)
+                                       nontemporal=nontemporal, shift=shift,
+                                       cells=cells)
         if apart is not None:
             return apart
         if space is None:
@@ -2173,7 +2181,7 @@ class IRBuilder:
                              predicate=predicate, pure=False, movable=True,
                              effect=kind, attrs=attrs,
                              accesses=(Access(kind, space,
-                                              self.alias_root(base)),))
+                                              self.alias_root(base), cells),))
 
     def _transfer(self, type_, base: Any, nontemporal) -> Tuple:
         """What a `load` or `store` of a value of `type_` through `base`
@@ -3759,7 +3767,8 @@ class IRBuilder:
                              text=text,
                              attrs=(('fmt', True),) if fmt else ())
 
-    def touches(self, accesses: Sequence[Access]) -> Stmt:
+    def touches(self, accesses: Sequence[Access],
+                through: Any = None) -> Stmt:
         """A statement that emits nothing and touches `accesses`.
 
         For what the statements around it reach through a name the IR does
@@ -3770,6 +3779,11 @@ class IRBuilder:
         them: the allocator keeps a member in shared memory live across the
         loop, and the barrier placement orders the loop after what wrote one.
 
+        ``through`` is what the statements it speaks for name instead: the
+        base their accesses are recorded against.  A pass may make one of
+        them again where this statement does not stand, and is told by it
+        what the copy reaches (`barriers._Runs`).
+
         Its effect is what it touches and nothing else, so it stops only
         what conflicts with that.  Pinned: what it says is true of where it
         stands.
@@ -3779,7 +3793,9 @@ class IRBuilder:
         for a in accesses:
             kind |= a.kind
         return self._emit_op(Op.RAWSTMT, (), (), pure=False, movable=False,
-                             effect=kind, accesses=accesses, text='')
+                             effect=kind, accesses=accesses, text='',
+                             attrs=(() if through is None
+                                    else (('through', through),)))
 
     def decl_expr(self, decl: str, text: str, type_, base: Any, *,
                   kind: Effect = Effect.READ, space: Optional[MemSpace] = None,

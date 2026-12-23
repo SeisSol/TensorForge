@@ -182,17 +182,19 @@ class PlaceBarriers(Pass):
     is_transform = True
 
     def __init__(self, arena, make_barrier, arrival, handoff=frozenset(),
-                 report: Optional[List[str]] = None):
+                 lanes: int = 1, report: Optional[List[str]] = None):
         self._arena = arena
         self._make_barrier = make_barrier
         self._arrival = arrival
         self._handoff = handoff
+        self._lanes = lanes
         self._report = report
 
     def run(self, pc: BodyContext) -> None:
         pc.body = place_barriers(pc.body, arena=self._arena,
                                  make_barrier=self._make_barrier,
                                  arrival=self._arrival, handoff=self._handoff,
+                                 lanes=self._lanes,
                                  report=self._report)
 
 
