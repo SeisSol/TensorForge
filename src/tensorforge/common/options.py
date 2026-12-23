@@ -210,6 +210,19 @@ def parse_form_dispatch(text: str) -> str:
   return value
 
 
+def parse_ceiling_dispatch(text: str):
+  """`auto`, `off`, or how many blocks an SM is to hold of the second
+  function (`Options.ceiling_dispatch`)."""
+  value = str(text).strip().lower()
+  if value in ('auto', 'off'):
+    return value
+  blocks = int(value)
+  if blocks < 2:
+    raise ValueError(f'expected auto, off or a number of blocks >= 2, got '
+                     f'{text!r}')
+  return blocks
+
+
 #: What `Options.slot_output_read` takes.
 SLOT_OUTPUT_READ = ('auto', 'ahead', 'masked')
 
@@ -3258,7 +3271,9 @@ declare('min_blocks_per_sm',
             'precision) 40 registers and 58 KB of spill stores, and it ran at '
             '7.3 us an element on sm_120; told one block, it took 255 and ran '
             'at 1.3 us.  HIP reads the second argument as warps per execution '
-            'unit, so it is not passed there.')
+            'unit, so it is not passed there.  A number of its own here is '
+            'the one function\'s; a second one for large batches '
+            '(`ceiling_dispatch`) is written beside the default alone.')
 
 declare('staged_block_threads',
         default=256,
@@ -3573,6 +3588,49 @@ declare('batch_dispatch',
             'both kernels store the operands alike and the second asks for '
             'no argument the first is not given, on CUDA and HIP, and where '
             'the short chain is `tuning.DISPATCH_MARGIN` shorter.')
+
+declare('ceiling_dispatch',
+        default='auto',
+        env='TF_CEILING_DISPATCH',
+        parse=parse_ceiling_dispatch,
+        codegen=False,
+        doc='CUDA only: write the kernel\'s body a second time, under launch '
+            'bounds that leave a thread fewer registers so that an SM holds '
+            'more of its blocks, and let the launcher take that function for '
+            'large batches (`auto`, the default, on sm_90 and sm_100); a '
+            'number asks for as many blocks an SM on any architecture, `off` '
+            'writes the one function.\n'
+            'Told that one block has to fit (`min_blocks_per_sm`), ptxas '
+            'gives a thread what the body can use, and of blocks of 128 '
+            'threads two fit an SM: two warps a scheduler, which both wait '
+            'on memory at times.  With 168, 128 or 96 registers a thread, '
+            'three, four or five warps share it, each a little slower.  In '
+            'time over the one function, as the geometric mean over 152 of '
+            'SeisSol\'s per-element kernels, elastic and acoustic, orders 4 '
+            'to 8, both precisions, on GB200 (Horizon 152949): 0.98 at '
+            '16384 elements, 0.92 at 65536 and 0.91 at 262144, 1.07 the '
+            'worst there; on GH200, from builds with one ceiling each '
+            '(Vista 1264257), 0.94 and 0.90; and 1.00 up to 3 rounds of '
+            'what the device holds of the first function, where the '
+            'launcher keeps it (`ceiling.ROUNDS`).  On an RTX 3080, whose '
+            'SMs have '
+            'less than half the memory bandwidth, 39 kernels ran at 1.02 of '
+            'the time, the worst at 1.6: `auto` leaves other architectures '
+            'their one function (`ceiling.ARCHS`).\n'
+            'The blocks are the most whose registers lie no more than '
+            '`ceiling.MARGIN` below what the body is estimated to need '
+            '(`abstract_instruction.registers_needed`).  Whether the '
+            'compiler spilled for them is asked of the runtime at the first '
+            'launch: a second function that takes more than `ceiling.SPILL` '
+            'bytes of local memory on top of the first one\'s, or of which '
+            'an SM holds no more blocks, is not launched.  Per element '
+            'alone (`multi_element`), in one launch over one element count, '
+            'with no loop inside of the element\'s body (a rolled reduction, '
+            'a merged run), and not in a kernel the tuner picked '
+            '(`autotune`) or one built for small batches.  nvcc took 1.1 '
+            'times as long over 39 of such kernels, 1.5 at most.  Not part '
+            'of the options a kernel\'s comment lists; its own line there '
+            'says what the second function is.')
 
 declare('form_dispatch',
         default='auto',

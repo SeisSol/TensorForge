@@ -287,7 +287,8 @@ def test_a_wait_left_out_is_noticed_where_the_numbers_are_right(wait):
 
 
 @pytest.mark.parametrize('instead', ('1.0', 'power(0)'))
-def test_a_factor_left_out_or_taken_for_another_is_noticed(instead):
+def test_a_factor_left_out_or_taken_for_another_is_noticed(instead,
+                                                            one_function):
     """`Q = power(0) dQ(0); Q += power(1) dQ(1)`, the powers known at run
     time only."""
     subject = _subject('o2-d', 'gpu_derivativeTaylorExpansion')

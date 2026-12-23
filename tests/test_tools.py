@@ -28,6 +28,7 @@ gets deleted.
 
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 import sys
@@ -161,6 +162,24 @@ def test_every_mutation_still_applies():
              if "no longer testing anything" in ln]
     assert not stale, ("mutation anchors that no longer match:\n"
                        + "\n".join(stale))
+
+
+def test_every_group_of_mutations_has_a_name_of_its_own():
+    """The table is a dictionary, and a second group of a name takes the
+    first one's place without a word: its mutations are never run again."""
+    tree = ast.parse((TOOLS / "mutation_check.py").read_text())
+    names = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            if getattr(target, "id", None) == "GROUPS":
+                names += [key.value for key in node.value.keys]
+            elif (isinstance(target, ast.Subscript)
+                  and getattr(target.value, "id", None) == "GROUPS"):
+                names.append(target.slice.value)
+    assert len(names) > 200
+    assert sorted(set(names)) == sorted(names)
 
 
 def test_no_shared_access_costs_more_than_four_bank_cycles():

@@ -28,6 +28,7 @@ from tensorforge.generators import lanes as lane_config
 from tensorforge.generators import tuning
 from tensorforge.generators.lanes import LaneConfig
 from tensorforge.generators.legalize import legalize
+from tensorforge.generators import ceiling
 from tensorforge.generators import stacking
 from tensorforge.generators import element_group
 from tensorforge.generators import pvc_table
@@ -761,6 +762,10 @@ class Section:
     #: The section as one PIR body, built and optimized, and not yet written:
     #: what the launch is decided from and the kernel emitted from.
     self.body = None
+    #: The registers the body is estimated to need
+    #: (`abstract_instruction.registers_needed`), where the kernel was asked
+    #: for a second function (`Generator._settle_ceiling`); None elsewhere.
+    self.need: Optional[float] = None
     #: The elements the shards of the batch-constant operands may take in
     #: the placement being built, where it holds them
     #: (`Generator._place_section`), and what of them its body holds.
@@ -1030,6 +1035,15 @@ class Generator:
     #: dispatches by, or would where `_small_refused` says why not; None
     #: where no row names it.
     self._dispatch_row = None
+    #: What the launch bounds of the kernel's second function ask for, which
+    #: large batches run (`Options.ceiling_dispatch`, `_settle_ceiling`), or
+    #: None where the kernel is one function; and why it is.
+    self._ceiling: Optional[ceiling.Ceiling] = None
+    self._ceiling_refused: Optional[str] = None
+    #: Whether this build may write that second function.  False on a build
+    #: that is asked about rather than emitted (`trial`) and on one small
+    #: batches run (`_attach_small`, `_attach_element`).
+    self._may_ceiling: bool = True
     #: The generator this one handed its build to (`built`), or None where
     #: it builds its own kernel.
     self._built: Optional['Generator'] = None
@@ -1405,6 +1419,7 @@ class Generator:
     other._small_pick = self._small_pick
     other._element_twin = self._element_twin
     other._group_refusal = self._group_refusal
+    other._may_ceiling = self._may_ceiling
     if emit_loops is not None:
       other._emit_loops = emit_loops
     return other
@@ -1536,14 +1551,6 @@ class Generator:
       # As before the check, the report too.
       return False
 
-    def entries(gen):
-      # The kernel's own entry functions, a launch each
-      # (`_generate_kernel_proto`), and not the small batches' kernel the
-      # file holds besides (`_append_small_kernel`), the same in both.
-      name = f'kernel_{gen.get_base_name()}'
-      return tuple(name + gen._launch_suffix(launch)
-                   for launch in range(len(gen._launch_groups())))
-
     try:
       if self._storage_asked is not None:
         # Not as the build beside it stored them: from where it started, and
@@ -1560,10 +1567,10 @@ class Generator:
       twin.generate()
       taken = score.resources(
           tuning.Build(_OUTPUTS_TAKEN, final, final._context),
-          entries=entries(final))
+          entries=final.entry_functions())
       held = score.resources(
           tuning.Build(_OUTPUTS_HELD, twin.built, twin.built._context),
-          entries=entries(twin.built))
+          entries=twin.built.entry_functions())
       # Warps a block of the kernel holds (`OUTPUT_WARPS_FLOOR`).
       block_warps = (final.lanes.num_threads
                      * final.launch_config().mults_per_block
@@ -1669,11 +1676,14 @@ class Generator:
     the register footprint of every body measured, and without announcing
     its name, since nothing it builds reaches a file -- nor asking the
     compiler about its reads ahead (`_check_outputs`), which the build the
-    search settles on does.  What a search over configurations builds a
-    candidate with (`tuning.build`, `lanes.search`)."""
+    search settles on does; and as one function, whose registers and spills
+    the compiler is asked for (`Options.ceiling_dispatch`).  What a search
+    over configurations builds a candidate with (`tuning.build`,
+    `lanes.search`)."""
     gen = Generator(descrs, context, lanes=lanes, measure_pressure=True)
     gen._announce_identity = False
     gen._checks_outputs = False
+    gen._may_ceiling = False
     gen.generate()
     return gen
 
@@ -2331,6 +2341,7 @@ class Generator:
     self._settle_module_operands()
     self._launch = self._make_launch_config()
     self._attach_small()
+    self._settle_ceiling()
     self._place_grid_wait()
     self._generate_kernel()
     self._append_small_kernel()
@@ -3976,6 +3987,7 @@ class Generator:
                  f'section{"s" if len(group) > 1 else ""} '
                  f'{", ".join(map(str, group))} of the kernel above')
           writer.new_line()
+        mark = writer.mark()
         sections = [self._sections[i] for i in group]
         prologue = self._barrier_prologue(sections)
         if prologue:
@@ -3995,11 +4007,15 @@ class Generator:
             with writer.AnonymousScope():
               AbstractInstruction._emit_shared_body(
                   self._context, writer, section.body, self._metrics,
-                  self._num_threads)
+                  self._num_threads, section.need)
             self._metrics.record_section_code(
                 (self._metrics.code_units or 0) - before)
         finally:
           self._context.kernel_bodies = None
+        body = writer.since(mark)
+    if self._ceiling is not None:
+      # One launch, so what was written last is the kernel's body.
+      self._write_large_function(writer, body)
 
     self._kernel = self._name_module_operands(writer.get_src())
     self._warn_icache()
@@ -4192,6 +4208,7 @@ class Generator:
                         lanes=pick.lanes, attrs=self._attrs,
                         measure_pressure=self._measure_pressure)
       small._may_tune = False
+      small._may_ceiling = False
       small._announce_identity = False
       small._base_kernel_name = (self._base_kernel_name
                                  + Generator.SMALL_SUFFIX)
@@ -4319,6 +4336,7 @@ class Generator:
                        attrs=self._attrs,
                        measure_pressure=self._measure_pressure)
       twin._may_tune = False
+      twin._may_ceiling = False
       twin._announce_identity = False
       twin._base_kernel_name = (self._base_kernel_name
                                 + Generator.ELEMENT_SUFFIX)
@@ -4351,6 +4369,110 @@ class Generator:
       self._small_refused = why
       return
     self._small, self._small_args = twin, args
+
+  #: What the name of the function large batches run carries on top of the
+  #: kernel's (`Options.ceiling_dispatch`).
+  LARGE_SUFFIX = '_large'
+
+  def _settle_ceiling(self) -> None:
+    """Whether the kernel gets a second function for large batches, and what
+    its launch bounds ask for (`Options.ceiling_dispatch`,
+    `generators.ceiling`)."""
+    asked = self._context.get_user_options().ceiling_dispatch
+    if asked == 'off' or not self._may_ceiling:
+      return
+    why = self._ceiling_refusal()
+    if why is None:
+      from tensorforge.backend.instructions.abstract_instruction import (
+          registers_needed)
+      for section in self._sections:
+        section.need = registers_needed(self._context, section.body,
+                                        self._num_threads)
+      self._ceiling = ceiling.choose(
+          self._context.target.hw,
+          self._num_threads * self._launch.mults_per_block,
+          max(section.need for section in self._sections),
+          held=self._resident_blocks(),
+          blocks=None if asked == 'auto' else asked)
+      if self._ceiling is None:
+        why = 'no ceiling for what the body needs and the blocks an SM takes'
+    self._ceiling_refused = why
+
+  def _ceiling_refusal(self) -> Optional[str]:
+    """Why the kernel stays one function under `Options.ceiling_dispatch`:
+    what the rule was not measured for, or could not be handed a batch."""
+    options, target = self._context.get_user_options(), self._context.target
+    if target.backend != 'cuda' or target.hw.vendor != 'nvidia':
+      return 'backend'
+    if (options.ceiling_dispatch == 'auto'
+        and not str(target.hw.model).startswith(ceiling.ARCHS)):
+      return f'not measured to gain on {target.hw.model}'
+    if options.min_blocks_per_sm != 1:
+      return f'min_blocks_per_sm={options.min_blocks_per_sm}'
+    if self._element_group is not None:
+      return 'a multi-element form'
+    if self._tuned is not None or self._small is not None:
+      return 'the tuner picked its kernels'
+    why = Generator._launch_refusal(self)
+    if why is not None:
+      return why
+    if (not self._launch.persistent or options.resident_grid > 0
+        or self._one_round(self._launch.cooperative)):
+      # Its grid is not the device's, which the rounds are counted in.
+      return 'grid'
+    if any(ceiling.rolled(section.body) for section in self._sections):
+      return 'a loop inside of the element\'s body'
+    return None
+
+  def _large_from(self) -> str:
+    return f'large_from_{self._base_kernel_name}()'
+
+  def _large_test(self, counts: List[str]) -> str:
+    """The launcher's test for the batches the second function runs: the
+    count from which on it is faster, asked at the first launch
+    (`_generate_large_from`)."""
+    return f'{counts[0]} >= {self._large_from()}'
+
+  def _generate_large_from(self, writer, lexic, kernel_name,
+                           shmemsize) -> None:
+    """The count from which on the launcher takes the second function
+    (`Options.ceiling_dispatch`): past `ceiling.ROUNDS` rounds of the
+    elements the device holds of the first -- and none where the compiler
+    spilled more than `ceiling.SPILL` for the second or an SM holds no more
+    of its blocks, which the runtime says at the first launch."""
+    launch = self._launch
+    elements = (ceiling.ROUNDS * launch.mults_per_block
+                * max(1, self._stack))
+    x, y, z = launch.block
+    with writer.Block(f'static std::size_t {self._large_from()}'):
+      writer('static std::size_t from = 0;')
+      with writer.If('from == 0'):
+        writer(f'{lexic.kernel_range_object("block", f"{x}, {y}, {z}")};')
+        writer(lexic.multiprocessor_count('smCount'))
+        writer(lexic.function_room('held', 'local', kernel_name, 'block',
+                                   shmemsize))
+        writer(lexic.function_room('heldLarge', 'localLarge',
+                                   kernel_name + Generator.LARGE_SUFFIX,
+                                   'block', shmemsize))
+        with writer.If(f'heldLarge > held && localLarge <= local + '
+                       f'{ceiling.SPILL}'):
+          writer(f'from = static_cast<std::size_t>({elements}) * smCount * '
+                 f'held + 1;')
+        with writer.Block('else'):
+          writer('from = ~static_cast<std::size_t>(0);')
+      writer('return from;')
+
+  def _write_large_function(self, writer, body: str) -> None:
+    """The kernel's second function: the first one's body, under launch
+    bounds that leave a thread fewer registers."""
+    writer.new_line()
+    with self._generate_kernel_proto(writer, large=True):
+      writer('using namespace tensorforge::literals;')
+      writer(f'// the body of the kernel above, in at most '
+             f'{self._ceiling.registers} registers a thread, for large '
+             f'batches')
+      writer.new_line()
+      writer.raw(body)
 
   def _host_params(self) -> List[tuple]:
     """The launcher's parameters as `(name, tensor, role, type)`: the
@@ -4479,12 +4601,14 @@ class Generator:
     """The launch this kernel runs under; `None` before `generate`."""
     return self._launch
 
-  def _launch_config_proto(self, with_defaults=True, launch: int = 0):
+  def _launch_config_proto(self, with_defaults=True, launch: int = 0,
+                           large: bool = False):
     """`launch_config_<kernel>(numElements..., streamPtr)`, the function that
     decides the launch at run time -- declared in the header, defined next to
     the launcher, which calls it.  A launch after a launch boundary has one
     of its own beside it, `launch_config_<kernel>_launch<k>`, which only the
-    launcher calls (`_launch_groups`)."""
+    launcher calls (`_launch_groups`); so has the function large batches
+    run (`large`), which the kernel's own asks."""
     params = [KernelParam.size(f'{GeneralLexicon.NUM_ELEMENTS}{i}')
               for i in self.count_heads()]
     params.append(KernelParam.opaque(
@@ -4494,14 +4618,16 @@ class Generator:
                                          host=True))
     return (f'tensorforge::LaunchConfig '
             f'launch_config_{self._base_kernel_name}'
+            f'{Generator.LARGE_SUFFIX if large else ""}'
             f'{self._launch_suffix(launch)}({str_params})')
 
   def _generate_launch_config(self, writer, lexic, kernel_name, shmemsize,
-                              launch_index: int = 0):
+                              launch_index: int = 0, large: bool = False):
     """The body of `launch_config_<kernel>`: the block and the shared memory
     as generated, the grid as the device and the element count allow -- the
     count of the launch's first section, for a launch after a launch
-    boundary (`_launch_groups`)."""
+    boundary (`_launch_groups`), and what the device holds of the function
+    large batches run for theirs (`large`)."""
     launch = self._launch
     mults_per_block = launch.mults_per_block
     if self._element_group is not None and (self._element_group.lanes
@@ -4518,14 +4644,21 @@ class Generator:
     stacks = stacking.count(head, self._stack)
     if self._stack > 1:
       stacks = f'static_cast<size_t>{stacks}'
-    with writer.Block(self._launch_config_proto(with_defaults=False,
-                                                launch=launch_index)):
+    with writer.Block(('static ' if large else '')
+                      + self._launch_config_proto(with_defaults=False,
+                                                  launch=launch_index,
+                                                  large=large)):
+      counts = [f'{GeneralLexicon.NUM_ELEMENTS}{i}'
+                for i in self.count_heads()]
+      given = ', '.join(counts + [GeneralLexicon.STREAM_PTR_STR])
       if self._small is not None:
-        counts = [f'{GeneralLexicon.NUM_ELEMENTS}{i}'
-                  for i in self.count_heads()]
         with writer.If(self._dispatch_test(counts)):
           writer(f'return launch_config_{self._small._base_kernel_name}'
-                 f'({", ".join(counts + [GeneralLexicon.STREAM_PTR_STR])});')
+                 f'({given});')
+      if self._ceiling is not None and not large:
+        with writer.If(self._large_test(counts)):
+          writer(f'return launch_config_{self._base_kernel_name}'
+                 f'{Generator.LARGE_SUFFIX}({given});')
       for i in self.count_heads():
         writer(f'(void){GeneralLexicon.NUM_ELEMENTS}{i};')
       writer(f'(void){GeneralLexicon.STREAM_PTR_STR};')
@@ -4640,6 +4773,11 @@ class Generator:
     writer(launch_types())
     if self._small is not None:
       self._generate_dispatch(writer, lexic)
+    large_name = kernel_name + Generator.LARGE_SUFFIX
+    if self._ceiling is not None:
+      self._generate_large_from(writer, lexic, kernel_name, shmemsize)
+      self._generate_launch_config(writer, lexic, large_name, shmemsize,
+                                   large=True)
     groups = self._launch_groups()
     self._generate_launch_config(writer, lexic, kernel_name, shmemsize)
     for launch in range(1, len(groups)):
@@ -4660,7 +4798,8 @@ class Generator:
       writer(f'{lexic.kernel_range_object("block", "config.block[0], config.block[1], config.block[2]")};')
       writer(f'{lexic.kernel_range_object("grid", "config.grid[0], config.grid[1], config.grid[2]")};')
 
-      writer(lexic.set_shmem_size(kernel_name, 'config.sharedMemBytes'))
+      if self._ceiling is None:
+        writer(lexic.set_shmem_size(kernel_name, 'config.sharedMemBytes'))
 
       lexic.get_stream_via_pointer(writer, 'stream', GeneralLexicon.STREAM_PTR_STR)
 
@@ -4679,6 +4818,13 @@ class Generator:
                                      stream='stream', func_params=args,
                                      shmem=shmem, coop=coop)
 
+      if self._ceiling is not None:
+        with writer.If(self._large_test(counts)):
+          writer(lexic.set_shmem_size(large_name, 'config.sharedMemBytes'))
+          writer(f'{call(large_name, "grid", "block", "config.sharedMemBytes")};')
+          writer('CHECK_ERR;')
+          writer('return;')
+        writer(lexic.set_shmem_size(kernel_name, 'config.sharedMemBytes'))
       writer(f'{call(kernel_name, "grid", "block", "config.sharedMemBytes")};')
       writer('CHECK_ERR;')
       # The launches after a launch boundary, in order on the same stream,
@@ -6018,6 +6164,16 @@ class Generator:
     return self._base_kernel_name
 
   @_of_the_build
+  def entry_functions(self) -> Tuple[str, ...]:
+    """The kernel's own functions as the file names them, a launch each
+    (`_generate_kernel_proto`), and not the others it may hold: the one small
+    batches run (`_append_small_kernel`) and the one large batches do
+    (`_write_large_function`)."""
+    name = f'kernel_{self._base_kernel_name}'
+    return tuple(name + self._launch_suffix(launch)
+                 for launch in range(len(self._launch_groups())))
+
+  @_of_the_build
   def param_table_types(self) -> List[str]:
     """The by-value types the signature names, for whoever writes the file."""
     return [table.struct_definition() for table in self._param_tables]
@@ -6201,6 +6357,18 @@ class Generator:
              f'({self._small_pick[0].label()})')
     if self._dispatch_row is not None:
       writer(f'// form_dispatch: {self._dispatch_note()}')
+    if self._ceiling is not None:
+      writer(f'// ceiling_dispatch: past {ceiling.ROUNDS} rounds of what the '
+             f'device holds of this function, '
+             f'kernel_{self._base_kernel_name}{Generator.LARGE_SUFFIX}, the '
+             f'same body in at most {self._ceiling.registers} registers a '
+             f'thread, {self._ceiling.blocks} blocks an SM -- where that '
+             f'spills no more than {ceiling.SPILL} B a thread on top of this '
+             f'one')
+    elif (self._ceiling_refused is not None and self._context
+          .get_user_options().ceiling_dispatch != 'auto'):
+      # Asked for by number.
+      writer(f'// ceiling_dispatch: one function ({self._ceiling_refused})')
     if self._launch is not None:
       writer(f'// launch: {self._launch.describe()}')
     if self._element_group is not None:
@@ -6352,6 +6520,11 @@ class Generator:
     elif self._small_refused is not None:
       info['dispatch'] = dict(small=self._small_pick[0].label(),
                               refused=self._small_refused)
+    if self._ceiling is not None:
+      # The function large batches run (`Options.ceiling_dispatch`).
+      info['ceiling'] = dict(blocks=self._ceiling.blocks,
+                             registers=self._ceiling.registers,
+                             rounds=ceiling.ROUNDS, spill=ceiling.SPILL)
     return info
 
   def _dispatch_note(self) -> str:
@@ -6520,7 +6693,8 @@ class Generator:
     kernel's name: nothing for the first (`_launch_groups`)."""
     return f'_launch{launch}' if launch else ''
 
-  def _generate_kernel_proto(self, writer, launch: int = 0):
+  def _generate_kernel_proto(self, writer, launch: int = 0,
+                             large: bool = False):
     global_symbols = self._scopes.get_global_scope().values()
 
     str_params = ', '.join(self._declare(
@@ -6537,6 +6711,10 @@ class Generator:
     # A block the SM can always hold, so that ptxas sizes the registers for
     # that and not for an occupancy it guesses (`min_blocks_per_sm`).
     min_blocks = self._context.get_user_options().min_blocks_per_sm
+    if large:
+      # What the function for large batches is: more blocks an SM, and so
+      # fewer registers a thread (`Options.ceiling_dispatch`).
+      min_blocks = self._ceiling.blocks
     if min_blocks and self._context.target.min_blocks_bound():
       launch_bounds += (min_blocks,)
     # HIP's own reading of the second argument: waves a SIMD, which hipcc
@@ -6558,6 +6736,7 @@ class Generator:
     extra = {} if budgets is None else {'maxnreg': budgets[0]}
     return lexic.kernel_definition(writer, launch_bounds,
                                    self._base_kernel_name
+                                   + (Generator.LARGE_SUFFIX if large else '')
                                    + self._launch_suffix(launch),
                                    str_params, self._context.fp_as_str(),
                                          shr_total_size, global_symbols,

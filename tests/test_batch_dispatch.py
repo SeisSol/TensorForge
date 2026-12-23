@@ -97,7 +97,7 @@ def _dispatching(monkeypatch, **opts):
 
 
 def test_the_launcher_hands_small_batches_to_the_second_kernel(monkeypatch):
-    gen, _ = _dispatching(monkeypatch)
+    gen, _ = _dispatching(monkeypatch, ceiling_dispatch=3)
     built = gen.built
     assert built._small is not None and _key(built._small_pick[0]) == (64, False)
     name = gen.get_base_name()
@@ -120,6 +120,12 @@ def test_the_launcher_hands_small_batches_to_the_second_kernel(monkeypatch):
     # The header is the large kernel's alone.
     assert '_small' not in header
     assert gen.kernel_info()['dispatch']['small'].startswith('64w1')
+    # And neither is written a second time for large batches
+    # (`Options.ceiling_dispatch`): the tuner asked the compiler about them
+    # as they are.
+    assert kernel.count('__launch_bounds__') == 2
+    assert '_large' not in kernel + launcher
+    assert 'one function (the tuner picked its kernels)' in kernel
 
 
 def test_a_second_generation_asks_nothing_and_dispatches_again(monkeypatch):

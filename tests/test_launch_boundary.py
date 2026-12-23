@@ -125,7 +125,7 @@ class TestTheCut:
         assert gen.get_kernel().count('__global__') == 2
         assert 'Cooperative' not in gen.get_launcher()
 
-    def test_one_section_one_launch_as_before(self):
+    def test_one_section_one_launch_as_before(self, one_function):
         # A kernel without a grid barrier carries no launch of its own.
         mod = _module()
         descrs = mod.descr_list()[:1]

@@ -108,6 +108,18 @@ class Writer:
   def get_src(self):
     return self.stream.getvalue()
 
+  def mark(self) -> int:
+    """Where the text stands: what is written from here on is `since` it."""
+    return self.stream.tell()
+
+  def since(self, mark: int) -> str:
+    """What was written from `mark` on, as it stands."""
+    return self.stream.getvalue()[mark:]
+
+  def raw(self, text: str) -> None:
+    """`text` as it stands, its indentation in it (`since`)."""
+    self.stream.write(text)
+
   def __enter__(self):
     self.out = open(self.stream, 'w+') if isinstance(self.stream, str) else self.stream
     return self

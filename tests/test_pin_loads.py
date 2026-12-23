@@ -126,7 +126,7 @@ def test_no_fence_under_a_lane_guard():
     assert guarded == 0
 
 
-def test_off_and_elsewhere_the_source_is_unchanged():
+def test_off_and_elsewhere_the_source_is_unchanged(one_function):
     for arch, backend in (('sm_90', 'cuda'), ('gfx942', 'hip')):
         plain = _build('elastic-linearck-o4-d', 'gpu_neighboringFlux[0]',
                        arch=arch, backend=backend)

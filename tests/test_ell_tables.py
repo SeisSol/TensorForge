@@ -50,6 +50,8 @@ from tensorforge.reference import kernel_eval
 
 N = 9
 
+pytestmark = pytest.mark.usefixtures('one_function')
+
 
 def premultiplied(per_row, seed=2, k=120, m=36):
     """`R F`, `R` k x m with `per_row` nonzeros a row and `F` m x k with one
@@ -128,8 +130,9 @@ def computed(generator, values, x, c):
 
 @pytest.fixture(scope='module')
 def wide():
-    """`neighboringFlux[4]`'s shape, under the default."""
-    return product(premultiplied(6))
+    """`neighboringFlux[4]`'s shape, under the default.  Built ahead of the
+    tests' own fixtures, so it asks for the one function itself."""
+    return product(premultiplied(6), ceiling_dispatch='off')
 
 
 def test_a_wide_table_is_read_where_used(wide):

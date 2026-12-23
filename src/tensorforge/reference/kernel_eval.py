@@ -4945,6 +4945,16 @@ def _kernel_start(src: str) -> int:
     return src.index('{', max(at, 0))
 
 
+def _first_kernel(src: str) -> str:
+    """`src` without the kernels behind its first: a file may hold others,
+    the same body under other launch bounds (`Options.ceiling_dispatch`) or
+    one for small batches (`Options.batch_dispatch`), whose operands have
+    names of their own."""
+    head = src.find('__global__')
+    behind = src.find('__global__', head + 1)
+    return src if head < 0 or behind < 0 else src[:behind]
+
+
 #: A table of numbers at namespace scope, as `Lexic.module_constant` spells
 #: one on CUDA and HIP or anywhere else.
 _MODULE_ARRAY = re.compile(
@@ -5482,6 +5492,7 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
     other shares read as uninitialized shared memory.  The lanes of each
     multiplication read across their own multiplication only.
     """
+    src = _first_kernel(src)
     body = src[_kernel_start(src):]
     mem = Slot(seed)
     if preset:
@@ -5560,6 +5571,7 @@ def evaluate(src: str, tid: int = 0, seed: int = 0,
     test: if the result does not move when a term's operand is zeroed, the
     kernel is not using that term.
     """
+    src = _first_kernel(src)
     body = src[_kernel_start(src):]
     mem = Slot(seed)
     if preset:

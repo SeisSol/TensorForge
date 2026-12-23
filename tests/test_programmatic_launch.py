@@ -49,6 +49,8 @@ WAIT = 'tensorforge::gridDependencyWait();'
 LAUNCH = 'tensorforge::launchProgrammatic('
 CASES = Path(__file__).resolve().parent / 'cases'
 
+pytestmark = pytest.mark.usefixtures('one_function')
+
 
 def _description(kernel, invariant=()):
     d = copy.deepcopy(seissol_suite.description(
