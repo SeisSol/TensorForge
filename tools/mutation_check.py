@@ -11853,6 +11853,101 @@ GROUPS['gathered'] = (
              "    if mode not in ('force', 'auto') and not asked:\n        return None, 'not asked for'\n", 1)),
     ])
 
+#: The temporaries a merged run turns through shared buffers: what the
+#: rotation lays them out over, which runs are left written out, the check
+#: behind the build, and the rules both play a list through by.  The slow test
+#: is SeisSol's kernel on the oracle; the lists show every one of these.
+ROLLING = Path('src/tensorforge/generators/rolling.py')
+ROTATION = Path('src/tensorforge/analysis/rotation.py')
+GROUPS['rotation'] = (
+    'tests/test_merged_rotation.py --deselect=tests/test_merged_rotation.py::'
+    'test_the_viscoelastic_derivative_computes_what_numpy_does -n 4', [
+    ('a buffer reserved over what its temporaries are stored in',
+     sub(GEN, '                  if symbol.data_view is not None), '
+              'family[0].get_bbox())\n',
+         '                  if False), family[0].get_bbox())\n', 1)),
+    ('a buffer reserved as the first one is, laid out or not',
+     sub(GEN, '                  if symbol.data_view is not None), '
+              'family[0].get_bbox())\n',
+         '                  ), None)\n', 1)),
+    ('what was built not played through',
+     sub(GEN, '    self._check_rotation(descr_list)\n', '', 1)),
+    ('a run whose trips need no table, one buffer serving all, not played',
+     sub(GEN, '    played = rotation.steps(descr_list)\n',
+         '    if not tables:\n      return\n'
+         '    played = rotation.steps(descr_list)\n', 1)),
+    ('every trip in the buffer of the first',
+     sub(GEN, 'table.reachable()[trip]', 'table.reachable()[0]', 1)),
+    ('a buffer addressed as it is laid out, whatever the body\'s pointer says',
+     sub(GEN, '      view = symbol.data_view\n      return rotation.Place(',
+         '      view = buffer.data_view\n      return rotation.Place(', 1)),
+    ('a run rolled whatever its buffers hold',
+     sub(ROLLING, '    return rotation.first_fault(\n'
+                  '        played, lambda use, _: places.get(id(use.tensor))) is None\n',
+         '    return True\n', 1)),
+    ('a run rolled for one buffer more than it takes',
+     sub(ROLLING, 'families, distance + 1)\n', 'families, distance + 2)\n', 1)),
+    ('what stands behind a run not looked at',
+     sub(ROLLING, '              + rotation.steps(descrs[run.stop:]))\n',
+         '              )\n', 1)),
+    ('a run rolled over buffers laid out apart',
+     sub(ROLLING, '        if any(box != boxes[0] for box in boxes):\n'
+                  '            return False\n', '', 1)),
+    ('a buffer assembled from parts taken for one laid out by its first store',
+     sub(ROLLING, '    if any(plan.written_in_slices(t) for t in tensors):\n',
+         '    if False:\n', 1)),
+    ('the store of a body laid out for each trip by itself',
+     sub(ROLLING, 'for tensors in [*([t] for t in ahead), inside] if tensors]',
+         'for tensors in [[t] for t in family]]', 1)),
+    ('a temporary that takes no turn let through',
+     sub(ROLLING, '    if any(id(tensor) not in places for tensor in '
+                  '_temporaries_of(run)):\n', '    if False:\n', 1)),
+    ('a temporary with a buffer from ahead of the run taking its turn',
+     sub(ROLLING, '            if any(tensor is t for t in ahead):\n'
+                  '                owner = tensor\n', '', 1)),
+    ('another temporary\'s value taken for the one read',
+     sub(ROTATION, '\n                or fault(one, use, found != want, OTHER))\n',
+         ')\n', 1)),
+    ('a cell nothing wrote read all the same',
+     sub(ROTATION, 'fault(one, use, want == 0, UNDEFINED)', 'None', 1)),
+    ('a read past the end of the buffer let through',
+     sub(ROTATION, '        if wrong is not None:\n'
+                   '            return wrong\n'
+                   '        numbers = cells[id(use.tensor)]\n',
+         '        numbers = cells[id(use.tensor)]\n', 1)),
+    ('a write past the end of the buffer let through',
+     sub(ROTATION, '                 else outside(one, use, there))\n',
+         '                 else None)\n', 1)),
+    ('a trip\'s first write taken to clear the buffer',
+     sub(ROTATION, 'begins = one.trip is None and key not in holds',
+         'begins = key not in holds', 1)),
+    ('a first write ahead of a run taken to clear nothing',
+     sub(ROTATION, 'begins = one.trip is None and key not in holds',
+         'begins = False', 1)),
+    ('the zeros an assignment promises left out',
+     sub(ROTATION, '        defines = write.box if add else (dest.owed_zeros()\n'
+                   '                                         or dest.storage_box())\n',
+         '        defines = write.box\n', 1)),
+    ('the zeros written past the end of the buffer',
+     sub(ROTATION, 'for box in (defines.intersect(there.box), use.box):',
+         'for box in (defines, use.box):', 1)),
+    ('an accumulation taken to need nothing of before',
+     sub(ROTATION, 'if one.keeps and not begins', 'if False', 1)),
+    ('a guarded write taken to happen',
+     sub(ROTATION, 'write, defines, add or descr.guarded())',
+         'write, defines, add)', 1)),
+    ('an operand read over what it declares',
+     sub(ROTATION, '                 view.storage_box() if effective is None\n',
+         '                 view.storage_box() if True\n', 1)),
+    ('the body\'s operands named as the trip\'s temporaries',
+     sub(ROTATION, '    built = descr if built is None else built\n',
+         '    built = descr\n', 1)),
+    ('a temporary read twice looked for under one name',
+     sub(ROTATION, '    return Step(descr, trip,\n',
+         '    reads = list({id(use.tensor): use for use in reads}.values())\n'
+         '    return Step(descr, trip,\n', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.

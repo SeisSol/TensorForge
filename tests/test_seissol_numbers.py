@@ -185,13 +185,6 @@ class Defect:
     archs: Tuple[str, ...]
 
 
-_TWO_LAYOUTS = Defect(
-    'The merged run turns the anelastic derivatives through two buffers, '
-    'laid out over the 35 rows one is written in and over the 40 it is '
-    'stored in, and reads both by one layout.',
-    r'\d+ of \d+ cells differ from .*; wrong: Iane(; \d+ accesses .*)?',
-    ('sm_86', 'sm_90', 'sm_100', 'sm_120'))
-
 _ANOTHER_S_PACKING = Defect(
     'The kernel reads its operators in the packing the merged variants '
     'share, and the host stores them in the one a build that was dropped had '
@@ -203,9 +196,6 @@ _ANOTHER_S_PACKING = Defect(
 #: The builds that do not pass today.  Expected to fail, and strictly: the
 #: change that repairs one fails here until its entry is taken out.
 KNOWN: Mapping[Asked, Defect] = {
-    **{(system, f'viscoelastic-5-{precision}-s1', 'gpu_derivative',
-        'default'): _TWO_LAYOUTS
-       for system in suite.CURRENT for precision in 'ds'},
     **{('viscoacoustic-linearckanelastic',
         f'viscoacoustic-linearckanelastic-o6-{precision}',
         'gpu_fluxLocalAll', 'default'): _ANOTHER_S_PACKING

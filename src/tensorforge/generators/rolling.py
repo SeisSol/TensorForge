@@ -30,15 +30,26 @@ its time points, ran both halves of the ternary `legalize` hoists for its
 forced rupture, `where(riseTime == 0, step, ramp)`, and kept the ramp written
 last: where a forced rupture time equals a time point the ramp is 0 / 0, which
 nvcc's clamp to [0, 1], a saturating add, takes to 0 -- no rupture there.
+
+The fourth is of what the loop could not hold.  A run that varies in
+temporaries reaches them through a few buffers they take in turn, and one that
+would read a temporary the next has taken the buffer of stays written out
+(`_rotatable`).
 """
 
+import functools
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Sequence, Tuple
 
+from tensorforge.analysis import rotation
 from tensorforge.analysis.antiunify import instantiate, substitute
 from tensorforge.analysis.dependence import (Carried, binding_period,
                                              carried, escapes, shifts)
 from tensorforge.analysis.families import find_repeats
+from tensorforge.backend.scopes import Scopes
+from tensorforge.backend.section_plan import SectionPlan
+from tensorforge.common.exceptions import GenerationError
+from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.generators.descriptions import (OperationDescription,
                                                  operand_name)
 
@@ -273,7 +284,10 @@ def rotation_families(groups: Sequence[Sequence]) -> List[List]:
 
 
 def _same_shape(family: Sequence) -> bool:
-    """Whether a family's members can share one buffer."""
+    """Whether a family's members are stored alike.
+
+    Not that their buffers are laid out alike: that goes by what is written
+    of a temporary, which may be fewer rows than are stored (`_laid_out`)."""
     shapes = set()
     for tensor in family:
         try:
@@ -285,7 +299,77 @@ def _same_shape(family: Sequence) -> bool:
     return len(shapes) == 1
 
 
-def _rotatable(run, chunks) -> bool:
+def _laid_out(tensors: Sequence, first, plan: SectionPlan) -> BoundingBox:
+    """The box a store lays its buffer out over (`MultilinearBuilder.
+    _make_store`): all the list writes of the temporary where several
+    operations assemble it, and what the operation computes where one holds
+    all of it.
+
+    `tensors` is what the store writes: a temporary ahead of a run, and in a
+    run's body the ones all of its trips do, which the plan answers for
+    together (`SectionPlan._keys`).  `first` has the step that first writes a
+    temporary, by its id."""
+    if any(plan.written_in_slices(t) for t in tensors):
+        return functools.reduce(BoundingBox.unite,
+                                [plan.dest_union(t) for t in tensors])
+    return first[id(tensors[0])].write.box
+
+
+def _buffers_suffice(descrs, run, chunks, families, width) -> bool:
+    """Whether the members of every family, taking `width` buffers in turn,
+    are still there where the list reads them (`rotation.first_fault`).
+
+    The distance of the run's dependence does not say it: that is the
+    smallest at which two passes depend on each other, and what stands behind
+    the run is no pass.  A recurrence over two steps reads the member before
+    the last, and a sum behind the run every one of them.  More buffers would
+    serve some of those runs, at the price of holding them all through the
+    loop; they are left written out.
+
+    And the buffers of a family have to be laid out over one box.  A store
+    lays its buffer out over what it writes, the one ahead of the run and the
+    one in its body each by itself, and the body reaches what either left.
+    """
+    played = (rotation.steps(descrs[:run.start])
+              + [rotation.step(descr, trip) for trip, chunk in enumerate(chunks)
+                 for descr in chunk]
+              + rotation.steps(descrs[run.stop:]))
+    try:
+        plan = SectionPlan(descrs, Scopes())
+    except GenerationError:
+        # The list reads a temporary that nothing writes.  No build takes it,
+        # rolled or not, and the build is what says so.
+        return True
+    first = {}
+    for step in played:
+        if step.write is not None:
+            first.setdefault(id(step.write.tensor), step)
+    places = {}
+    for family in families:
+        ahead = [t for t in family if first[id(t)].trip is None]
+        inside = [t for t in family if first[id(t)].trip is not None]
+        boxes = [_laid_out(tensors, first, plan)
+                 for tensors in [*([t] for t in ahead), inside] if tensors]
+        if any(box != boxes[0] for box in boxes):
+            return False
+        # As `Generator._rotate_members` hands the buffers out: what is
+        # written ahead of the run has one from there, and keeps it.
+        owners = {}
+        for position, tensor in enumerate(family):
+            owner = owners.setdefault(position % width, tensor)
+            if any(tensor is t for t in ahead):
+                owner = tensor
+            places[id(tensor)] = rotation.Place.dense(id(owner), boxes[0])
+    if any(id(tensor) not in places for tensor in _temporaries_of(run)):
+        # Of a hole that lines up with no family (`rotation_families`): it
+        # takes no turn, so it has a buffer of its own at most, which the
+        # body would reach as if it were one of the family's.
+        return False
+    return rotation.first_fault(
+        played, lambda use, _: places.get(id(use.tensor))) is None
+
+
+def _rotatable(descrs, run, chunks) -> bool:
     """Whether the temporaries this run varies in can share a few buffers.
 
     A loop reaches its members through a table of their addresses, and an
@@ -298,11 +382,11 @@ def _rotatable(run, chunks) -> bool:
     apart puts every one of them live at once.
 
     What makes it possible is the run *carrying* them.  Where the
-    dependence is a flow at a finite distance, a value written on one pass
-    is read `distance` passes later and never after, so `distance + 1`
-    buffers serve the whole family and the members take them in turn
-    (`Generator._rotate_members`).  Without a carry there is nothing to say
-    how long a member has to last, and the run is left written out.
+    dependence is a flow at a finite distance and a value written on one pass
+    is read no more than `distance` passes later (`_buffers_suffice`),
+    `distance + 1` buffers serve the whole family and the members take them
+    in turn (`Generator._rotate_members`).  Without a carry there is nothing
+    to say how long a member has to last, and the run is left written out.
 
     Shapes have to agree, since a slot is one buffer.  They do wherever
     this arises -- a derivative chain names one shape `order` times -- and
@@ -323,7 +407,8 @@ def _rotatable(run, chunks) -> bool:
     temporary_holes = [[t for t in hole if getattr(t, 'is_tmp', False)]
                        for hole in holes]
     names = set(getattr(dependence, 'tensors', ()) or ())
-    for family in rotation_families(temporary_holes):
+    families = rotation_families(temporary_holes)
+    for family in families:
         if not _same_shape(family):
             return False
         # Carried, and not merely temporary.  A scratch that is written and
@@ -335,7 +420,7 @@ def _rotatable(run, chunks) -> bool:
         # prologue leaves and the last is what the epilogue reads.
         if not any(getattr(t, 'alias', None) in names for t in family):
             return False
-    return True
+    return _buffers_suffice(descrs, run, chunks, families, distance + 1)
 
 
 def roll(descrs: Sequence[OperationDescription],
@@ -392,7 +477,7 @@ def roll(descrs: Sequence[OperationDescription],
             continue
         if run.arity == 0:
             continue
-        if not _rotatable(run, chunks):
+        if not _rotatable(descrs, run, chunks):
             continue
         flat = [d for chunk in chunks for d in chunk]
         written_out = size(flat) if size is not None else 0

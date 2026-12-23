@@ -7,6 +7,7 @@ import dataclasses
 import functools
 import hashlib
 import re
+from tensorforge.analysis import rotation
 from tensorforge.generators.descriptions import OperationDescription, MultilinearDescr, ElementwiseDescr, RegionDescription, ReductionDescr
 from tensorforge.generators.rolling import ForDescr, roll
 from tensorforge.common.context import Context
@@ -5179,6 +5180,58 @@ class Generator:
           raise InternalError(f'{type(descr)} has no registered builder.')
 
     guard.flush()
+    self._check_rotation(descr_list)
+
+  def _check_rotation(self, descr_list) -> None:
+    """Refuse the section where a temporary its merged runs turn through
+    shared buffers is read and the buffer holds something else.
+
+    What the list does to its temporaries is played through, trip by trip, on
+    what was built (`analysis.rotation`): the buffer a run's table hands each
+    trip, and for every name the view its accesses are addressed by.  The view
+    as it is behind the build, since that is the one they are emitted with: a
+    store that lays a buffer out anew does so for those ahead of it as well.
+    Nothing is taken from `_rotate_members`, so that what it assumes is not
+    assumed here.
+
+    An error, since the code would be wrong.  `merge_variants='auto'` then
+    builds the kernel written out, and warns (`_merge_by_written_out`); asked
+    for with `merge_variants=1`, a failure is a failure.
+
+    What this does not see is what the passes make of the section: which bytes
+    the allocator gives a buffer, and what they move or keep in registers.
+    """
+    from tensorforge.backend.instructions.ptr_manip import (GetElementPtr,
+                                                            VariantLoop)
+    loops = [instr for instr in self._section.ir
+             if isinstance(instr, VariantLoop)]
+    if not loops:
+      return
+    tables = {id(symbol): instr._table for loop in loops
+              for region in loop.regions() for instr in region
+              if isinstance(instr, GetElementPtr) and instr._table is not None
+              for symbol in instr.defs()}
+    played = rotation.steps(descr_list)
+    turned = {id(use.tensor) for step in played for use in step.uses()
+              if use.name is not use.tensor}
+
+    def place(use, trip):
+      if id(use.tensor) not in turned:
+        return None
+      symbol = self._scopes.get_symbol(use.name)
+      # No table where one buffer serves every trip: the name is that
+      # buffer's own (`_bind_holes`).
+      table = tables.get(id(symbol))
+      buffer = symbol if table is None else table.reachable()[trip]
+      view = symbol.data_view
+      return rotation.Place(id(buffer), view.get_bbox(),
+                            tuple(view.get_dim_strides()),
+                            buffer.get_first_user().stage_size())
+
+    fault = rotation.first_fault(played, place)
+    if fault is not None:
+      raise InternalError(f'a merged run turns temporaries through shared '
+                          f'buffers, and {fault}')
 
   def _emit_element_group(self, descr_list) -> None:
     """The section of a kernel in the multi-element layout: its operators
@@ -5405,12 +5458,12 @@ class Generator:
     worth 89 kB per multiplication, which the allocator aliases down to 8;
     tabling them apart puts all 35 live at once and there is no such block.
 
-    What makes it work is that the run *carries* them. The dependence says
-    the value a pass writes is read `distance` passes later and never
-    after, so `distance + 1` buffers suffice and the members take them in
-    turn: the fifth derivative is written where the third was, because by
-    then nothing wants the third.  Two buffers for the anelastic chain,
-    where five members would have been.
+    What makes it work is that the run *carries* them, and that nothing reads
+    a member later than `distance` passes after it is written, which
+    `rolling._rotatable` has seen to.  So `distance + 1` buffers suffice and
+    the members take them in turn: the fifth derivative is written where the
+    third was, because by then nothing wants the third.  Two buffers for the
+    anelastic chain, where five members would have been.
 
     The ends need no special case, which is the point of rotating by the
     member's own position.  The value the prologue leaves in member one *is*
@@ -5424,6 +5477,14 @@ class Generator:
     overlap.  Shapes within a family have to agree, since a slot is one
     buffer: this refuses rather than letting two extents address one
     allocation.
+
+    So have the layouts of its buffers, which the shape does not settle.  The
+    body addresses every slot as the first one is laid out, and that one the
+    store ahead of the run lays out over the rows it writes: 35 of the 40 that
+    SeisSol stores of a derivative at order 5.  What this reserves is laid out
+    the same, or the code behind the run would look for the last member at
+    other addresses than the run left it at.  Whether all of it holds is
+    played through once the section is built (`_check_rotation`).
     """
     from tensorforge.backend.instructions.memory.store import ReserveShrMem
     distance = getattr(getattr(loop, 'dependence', None), 'distance', None)
@@ -5471,14 +5532,17 @@ class Generator:
       # (`temporaries`).  The rotation introduces its own, which is the one
       # thing that knows their size.  A slot the prologue already writes --
       # the family's first member, which is slot zero -- has a user and is
-      # left alone.
+      # left alone, and what is reserved is laid out as that one is; over
+      # what the members are stored in where none is laid out yet.
+      box = next((symbol.data_view.get_bbox()
+                  for _, symbol in sorted(slots.items())
+                  if symbol.data_view is not None), family[0].get_bbox())
       for slot, symbol in sorted(slots.items()):
         if symbol.get_user_list():
           continue
         self._section.ir.append(ReserveShrMem(
             self._context, symbol,
-            self._scopes.get_symbol(self._section.shr_mem_obj),
-            family[0].get_bbox()))
+            self._scopes.get_symbol(self._section.shr_mem_obj), box))
 
     # The stand-in resolves to slot zero, and that is all it needs to be.
     # `GetElementPtrBuilder` *reads* it and names a pointer of its own
