@@ -6,7 +6,7 @@ from tensorforge.interface import YatetoInterface as yi
 from tensorforge.analysis.cost import list_cost
 from tensorforge.common.basic_types import Addressing, Datatype, DataFlowDirection, Residence
 from tensorforge.common.basic_types import ElementAddressing, RUNTIME, element_addressing
-from tensorforge.common.context import Context
+from tensorforge.common.context import Context, Options
 from tensorforge.common.matrix.tensor import Tensor, SubTensor
 from tensorforge.common.matrix.spp import FullSPP, ListSPP
 from tensorforge.common.matrix.boundingbox import BoundingBox as BBox
@@ -788,10 +788,23 @@ class TermReader(Reader):
                          alignment = alignment)
 
 
-class KernelEmitter:
-  """Runs TensorForge over what the reader built and writes the call site."""
+#: What a kernel is built with whose caller never learns how the kernel wants
+#: its operands stored (`YatetoFrontend.layout_offerings`): every operand is
+#: read as it was described.  Two options and not one: preparing gives an
+#: operand the order of the instruction that reads it, packing leaves out the
+#: cells its numbers do not fill, and whoever fills the buffer would have to
+#: know of either.  Asked for by name, so that `TF_OPTIONS` changes neither.
+AS_DESCRIBED = {'prepare_operands': False, 'pack_operands': 'off'}
 
-  def __init__(self, arch, attrs, descr_list, cache):
+
+class KernelEmitter:
+  """Runs TensorForge over what the reader built and writes the call site.
+
+  `options` are what the caller's side of the interface asks of the build
+  (`AS_DESCRIBED`); None asks for nothing.
+  """
+
+  def __init__(self, arch, attrs, descr_list, cache, options=None):
     #: What the generated routine ends up being called. Only known once it
     #: has been generated, since it is derived from what was generated.
     self.base_name = None
@@ -799,6 +812,7 @@ class KernelEmitter:
     self._attrs = attrs
     self._descr_list = descr_list
     self._cache = cache
+    self._options = options
 
   def generate(self, cpp, routineCache):
     if hasattr(self._arch, 'typename'):
@@ -808,7 +822,8 @@ class KernelEmitter:
 
     context = Context(arch=self._arch.name,
                       backend=self._arch.backend,
-                      fp_type=fptype)
+                      fp_type=fptype,
+                      options=self._options)
 
     tensorforge_generator = TensorForgeGenerator(self._descr_list, context,
                                                 attrs=self._attrs)
@@ -1189,7 +1204,10 @@ class YatetoFrontend:
   def generate(self, cpp, cache):
     if self._emitter is None and self._terms is not None:
       descr_list, tensors = self._terms.result()
-      self._emitter = KernelEmitter(self._arch, self._attrs, descr_list, tensors)
+      # A yateto that sends terms is older than the question how a kernel
+      # wants its operands stored, and fills every buffer as it described it.
+      self._emitter = KernelEmitter(self._arch, self._attrs, descr_list,
+                                    tensors, Options(**AS_DESCRIBED))
       if self._recorded is not None:
         self._recorded.emitter = self._emitter
     if self._emitter is None:
@@ -1236,5 +1254,5 @@ class YatetoFrontend:
       f'that buffer will write it in the tensor\'s own order and the kernel '
       f'will read it in another. Either use a yateto that collects the '
       f'arrangement (`ExportFactory.layoutOfferings`), or turn the '
-      f're-encoding off: TF_OPTIONS=prepare_operands=0, or '
-      f'Options(prepare_operands=False).')
+      f're-encoding off: '
+      f'TF_OPTIONS=prepare_operands=0,pack_operands=off.')
