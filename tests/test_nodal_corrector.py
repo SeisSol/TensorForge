@@ -33,6 +33,9 @@ intermediate still leave per element, each with its reason -- the
 viscoelastic correctors, the projection of the traces onto a fault, a
 phase reading an intermediate of another (the Bernstein basis' derivative
 made to; as SeisSol hands it over, `test_bernstein_predictor`).
+From 5a3f061de on the branch sums the faces in an intermediate and the cell
+takes that sum once (`_summed`): the same section, and what is no such sum
+is refused with its reason.
 The variants the cases need are the captured corrector changed a little:
 without its flux, the reflection stored dense, the jump scaled.
 `test_nodal_corrector_oracle` runs them.  CPU only.
@@ -156,6 +159,14 @@ def _reflection(d):
     return d
 
 
+def _plain(d):
+    """`_reflection` of the reflection stored dense, unscaled: operator
+    steps alone, which the warp form and the tilings take as well."""
+    for reflect, own, add, flux, lift in _faces(d):
+        _factor(d, reflect, 1.0)
+    return _reflection(_dense(d))
+
+
 def _into_q(d):
     """`_reflection` of the reflection stored dense, and the first face's
     reflected trace copied into `Q` besides: an intermediate copied into
@@ -247,6 +258,39 @@ def _mixed_jump(d):
     return d
 
 
+def _summed(d):
+    """The corrector as the branch hands it over from 5a3f061de on: the
+    faces' lifts summed in an intermediate, the first assigning it, and the
+    cell taking the sum once, `Q += faceSum`."""
+    into = [op for op in d['operations'] if op['result']['name'] == 'Q']
+    held = copy.deepcopy(_tensor(d, 'Q'))
+    held.update(name='faceSum', flags={'constant': False, 'temporary': True},
+                addressing=_tensor(d, '_tmp1')['addressing'])
+    one = copy.deepcopy(_tensor(d, into[-1]['linear']['alpha']['name']))
+    one['name'] = '_scalarSum'
+    d['tensors'] += [held, one]
+    taken = copy.deepcopy(into[-1])
+    taken['args'] = [dict(copy.deepcopy(taken['result']), name='faceSum')]
+    taken['target'], taken['permute'] = [[0, 1]], [[0, 1]]
+    taken['linear']['alpha']['name'] = '_scalarSum'
+    for op in into:
+        op['result']['name'] = 'faceSum'
+    into[0]['linear']['add'] = False
+    d['operations'].append(taken)
+    return d
+
+
+def _assigned(d):
+    """`_summed`'s sum assigned to `Q`, which is stored without padding and
+    so written whole."""
+    rows, cols = d['operations'][-1]['result']['bbox'][1]
+    for name in ('Q', 'faceSum'):
+        _tensor(d, name)['storage'].update(shape=[rows, cols],
+                                           sizes=[rows, cols])
+    d['operations'][-1]['linear']['add'] = False
+    return d
+
+
 #: The variants, by name, of the captured corrector
 #: (`test_nodal_corrector_oracle` runs them).
 VARIANTS = {'jump': _jump, 'dense': lambda d: _jump(_dense(d)),
@@ -254,7 +298,11 @@ VARIANTS = {'jump': _jump, 'dense': lambda d: _jump(_dense(d)),
             'numberless': _numberless, 'copied-flux': _copied_flux,
             'own-jump': _own_jump, 'scaled-add': _scaled_add,
             'scaled-own': _scaled_own, 'flux-into-q': _flux_into_q,
-            'mixed-jump': _mixed_jump}
+            'mixed-jump': _mixed_jump, 'summed': _summed,
+            'summed-jump': lambda d: _summed(_jump(d)),
+            'summed-plain': lambda d: _summed(_plain(d)),
+            'summed-assigned': lambda d: _assigned(_summed(d)),
+            'summed-jump-assigned': lambda d: _assigned(_summed(_jump(d)))}
 
 
 def _variant(name, system='elastic', order=4, precision='s'):
@@ -314,6 +362,150 @@ def test_an_intermediate_is_copied_into_an_element_s_tensor_by_no_copy():
     phase's copy of what no memory holds: refused."""
     section, why = eg.classify(_read(_variant('into-q')))
     assert section is None and '_tmp1 into Q' in why
+
+
+# -- a sum the cell takes once ----------------------------------------------- #
+
+@pytest.mark.parametrize('system,order,precision', CASES, ids=IDS)
+def test_a_sum_the_cell_takes_once_is_the_same_section(system, order,
+                                                       precision):
+    """The faces summed in an intermediate that the cell takes once: the
+    products of that sum, products into the cell -- the section, the slot
+    form's plan and what `auto` takes of the corrector that adds a face
+    after a face, which the slot form sums before the cell takes it as
+    well.  The intermediate is nothing the section holds."""
+    context = me._context('sm_100a', precision, multi_element='auto')
+    plain = _section(_description(system, order, precision))
+    summed = _section(_variant('summed', system, order, precision))
+    assert not plain.gathered and summed.gathered
+    assert summed.shape() == plain.shape()
+    assert 'faceSum' not in {b.tensor.alias for b in summed.intermediates}
+    assert eg.slots_plan(summed, context) == eg.slots_plan(plain, context)
+    taken, why = eg.auto_plan(summed, context)
+    given, _ = eg.auto_plan(plain, context)
+    assert eg.plan_form(taken) == eg.plan_form(given) == (
+        'slots' if order <= 6 else 'element'), why
+    assert (eg.dispatch_choice(summed, context)
+            is eg.dispatch_choice(plain, context))
+
+
+def test_a_sum_the_cell_is_assigned_assigns_it():
+    """`Q = faceSum`: the sum's first product assigns `Q`, the others add."""
+    section = _section(_variant('summed-assigned'))
+    last = section.steps[-1]
+    assert last.dest.alias == 'Q' and last.assigns
+    assert [p.add for p in last.products] == [False, True, True, True]
+
+
+def _scaled_sum(d):
+    _factor(d, d['operations'][-1], 0.5)
+
+
+def _read_again(d):
+    d['operations'].append(copy.deepcopy(d['operations'][-1]))
+
+
+def _added_behind(d):
+    d['operations'].insert(-2, d['operations'].pop())
+
+
+def _cell_between(d):
+    d['operations'][9]['result']['name'] = 'Q'
+
+
+def _face_rows_alone(d):
+    taken = d['operations'][-1]
+    for view in (taken['args'][0], taken['result']):
+        view['bbox'][1][0] = FACE_ROWS[4]
+
+
+def _unassigned(d):
+    d['operations'][4]['linear']['add'] = [0, 1]
+
+
+def _two_kinds(d):
+    flux = d['operations'][8]
+    flux['result']['name'] = 'faceSum'
+    flux['linear']['add'] = [0, 1]
+
+
+def _written_anew(d):
+    first, second = (d['operations'][n]['result']['name'] for n in (3, 8))
+    for op in d['operations'][5:10]:
+        for view in op['args'] + [op['result']]:
+            if view['name'] == second:
+                view['name'] = first
+
+
+def _part_assigned(d):
+    d['operations'][-1]['linear']['add'] = False
+
+
+#: What is no sum the cell takes once: how `_summed`'s corrector is changed,
+#: and what `classify` says of it.
+NO_SUM = {'scaled': (_scaled_sum, 'the copy is scaled'),
+          'read-again': (_read_again, 'operation 21 reads it too'),
+          'added-behind': (_added_behind,
+                           'operation 20 adds into it behind the copy'),
+          'cell-between': (_cell_between,
+                           'operation 9 touches Q before the copy'),
+          'face-rows': (_face_rows_alone, 'the copy leaves cells of it'),
+          'unassigned': (_unassigned, 'nothing assigns it before'),
+          'two-kinds': (_two_kinds, 'it is more than products of one kind'),
+          'written-anew': (_written_anew, 'its products read an intermediate '
+                                          'written anew between them'),
+          'part-assigned': (_part_assigned,
+                            'its first product leaves cells of Q')}
+
+
+@pytest.mark.parametrize('name', sorted(NO_SUM))
+def test_what_is_no_sum_the_cell_takes_once(name):
+    """An intermediate copied into the cell that is more than one step's sum
+    the cell takes whole: refused, with what is in the way."""
+    d = _variant('summed')
+    change, reason = NO_SUM[name]
+    change(d)
+    section, why = eg.classify(_read(d))
+    assert section is None
+    assert why.startswith('operation ') and why.endswith(
+        f'copies the intermediate faceSum into Q: an intermediate is copied '
+        f'into an intermediate alone, but at the end of a sum of products it '
+        f'gathers -- {reason}'), why
+
+
+def test_a_refusal_behind_a_sum_names_the_operation_handed_over():
+    """An operation behind the copy keeps its number, the copy counted."""
+    d = _variant('summed')
+    later = copy.deepcopy(_tensor(d, 'faceSum'))
+    later['name'] = 'later'
+    d['tensors'].append(later)
+    added = copy.deepcopy(d['operations'][9])
+    added['result']['name'] = 'later'
+    d['operations'].append(added)
+    section, why = eg.classify(_read(d))
+    assert section is None
+    assert why == 'operation 21 adds into later, which nothing assigned'
+
+
+def test_a_kernel_built_per_element_says_why():
+    """Where the options ask for the layout and the kernel is built per
+    element, its comment has the reason -- the list's as handed over, not
+    what a build has made of its operands since; where nobody asked, it has
+    none."""
+    descrs = _read(_variant('into-q'))
+    asked = me._generate(descrs, me._context('sm_100a', 's',
+                                             multi_element='auto'))
+    assert asked.built._element_group is None
+    assert ('// per element: operation 8 copies the intermediate _tmp1 into '
+            'Q: ') in asked.get_kernel()
+    forced = me._generate(_read(_variant('summed')),
+                          me._context('sm_90', 's', **WARP))
+    assert forced.built._element_group is None
+    assert ('// per element: traceReflection, an operator stored sparse, is '
+            "the lanes forms' alone") in forced.get_kernel()
+    plain = me._generate(_read(_variant('into-q')),
+                         me._context('sm_100a', 's'))
+    assert '// per element' not in plain.get_kernel()
 
 
 # -- the slot form ----------------------------------------------------------- #
@@ -457,8 +649,9 @@ AUTO_IDS = [f'{s}-o{o}{p}' for _, s, o, p in AUTO_CASES]
 
 #: Where `auto` takes the slot form of the Taylor expansion, which mixes no
 #: intermediate (`AUTO_LANES_ONLY_UNMIXED`): the orders and precisions it
-#: won at -- on GB200 at o4 and o6, on GH200 at o6 in F32 -- by target.
-TAYLOR_SLOTS = {'sm_100a': {(4, 's'), (4, 'd'), (6, 's'), (6, 'd')},
+#: won at -- on GB200 at o4 and at o6 in F32 (in F64 at o6 it won at large
+#: batches alone, Horizon 150529), on GH200 at o6 in F32 -- by target.
+TAYLOR_SLOTS = {'sm_100a': {(4, 's'), (4, 'd'), (6, 's')},
                 'sm_90a': {(6, 's')}, 'sm_86': set()}
 
 #: Why `auto` takes the per-element kernel of the corrector over o8's 120
@@ -522,11 +715,14 @@ def test_only_the_corrector_mixes_an_intermediate(kernel, system):
                          ids=AUTO_IDS)
 def test_auto_on_gb200_takes_the_slot_form_up_to_56_rows(kernel, system,
                                                          order, precision):
-    """GB200's measurements (Horizon 139553): the corrector and the Taylor
-    expansion in the slot form over the 20 and 56 rows of o4 and o6, in F64
-    too, and per element over o8's 120 rows, where the slot form ran slower
-    -- whose rows held of a mixed intermediate (21 and 0 at o6) and register
-    estimates do not part their wins from their losses."""
+    """GB200's measurements (Horizon 139553, 150529): the corrector and the
+    Taylor expansion in the slot form over the 20 and 56 rows of o4 and o6,
+    the corrector in F64 too, and per element over o8's 120 rows, where the
+    slot form ran slower -- whose rows held of a mixed intermediate (21 and 0
+    at o6) and register estimates do not part their wins from their losses.
+    The Taylor expansion at o6 in F64 per element: a launch of one round takes
+    4.2 us there and 9.6 in the slot form, which ran level at 262144
+    elements alone."""
     form, why, group = _taken(kernel, system, order, precision, 'sm_100a')
     assert form == _picked(kernel, order, precision, 'sm_100a'), why
     if form == 'slots':
@@ -592,22 +788,22 @@ def test_the_measurements_hold_on_nvidia_alone():
         assert eg.lanes_only_decline(section, context) is None
 
 
-@pytest.mark.parametrize('arch', ['sm_100a', 'sm_90a', 'sm_86'])
-def test_localfluxall_keeps_its_row_at_o6_in_f64(arch):
+@pytest.mark.parametrize('arch,o6', [('sm_100a', 'slots'),
+                                     ('sm_90a', 'element'),
+                                     ('sm_86', 'element')])
+def test_localfluxall_takes_its_own_rows_in_f64(arch, o6):
     """localFluxAll copies into no intermediate and stores no operator
-    sparse: its row at o6 in F64 holds on GB200 as everywhere -- the
-    per-element kernel -- and at o8 `auto`'s rule, the slot form."""
-    for order in (6, 8):
+    sparse: the rows of its signature, the corrector's at o6, hold of it, and
+    nothing measured of the corrector -- at o6 the slot form on GB200 and the
+    per-element kernel elsewhere, at o8 the per-element kernel."""
+    for order, form in ((6, o6), (8, 'element')):
         section = eg.classify(sm._seissol('gpu_localFluxAll', order, 'd'))[0]
         assert eg.lanes_only(section) is None
         context = me._context(arch, 'd', multi_element='auto')
         row = eg.form_choice(section, context)
         group, why = eg.auto_plan(section, context)
-        if order == 6:
-            assert row is eg.FORM_CHOICES[2]
-            assert group is None and why == row.why
-        else:
-            assert row is None and eg.plan_form(group) == 'slots', why
+        assert row.form == form == eg.plan_form(group), why
+        assert group is not None or why == row.why
 
 
 def test_a_copy_into_an_intermediate_chains_no_section():

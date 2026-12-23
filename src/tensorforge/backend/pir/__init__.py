@@ -41,7 +41,7 @@ from .buffers import buffer_transfers
 from .tensors import tensor_descriptors
 from .pipeline import (Atomics, BodyContext, CarryTrips, Forward, GroupRows,
                        KeepOwn, MoveLoads, PlaceBarriers, PlaceBuffers,
-                       Prefetch, ShardLoads, WrapLoads, optimize,
+                       Prefetch, ScaleSums, ShardLoads, WrapLoads, optimize,
                        standard_pipeline)
 from .emit import Emitter, emit
 from . import engines
@@ -60,6 +60,6 @@ __all__ = [
     'substitute', 'verify', 'GroupRows', 'KeepOwn', 'MoveLoads',
     'PlaceBarriers',
     'PlaceBuffers',
-    'Prefetch', 'RegisterBlocks', 'ShardLoads', 'WrapLoads',
+    'Prefetch', 'RegisterBlocks', 'ScaleSums', 'ShardLoads', 'WrapLoads',
     'walk',
 ]

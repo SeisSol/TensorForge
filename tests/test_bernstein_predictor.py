@@ -16,8 +16,8 @@ later value keeps its run whole; an assignment ends what the steps before it
 fed -- the copy after the raise (`_raised_first`): the time integral's copy
 in its phase, the raise assigning and the copy adding, the section the one of
 the two terms swapped in the description, the Taylor expansion in its own
-order; `auto` where GB200 measured it (`AUTO_LANES_ONLY_ADDED`) and the batch
-it dispatches below; the slot form, and the lanes form forced, against the
+order; `auto` where GB200 measured it (`AUTO_LANES_ONLY_ADDED`) and the rounds
+it dispatches by; the slot form, and the lanes form forced, against the
 per-element kernel and NumPy on the host oracle.  CPU only."""
 
 from __future__ import annotations
@@ -208,18 +208,12 @@ def test_auto_takes_the_predictor_where_gb200_measured_it(system, order,
         assert '(`AUTO_LANES_ONLY_ADDED`)' in why
 
 
-@pytest.mark.parametrize('system,below', [('elastic', 8192),
-                                          ('acoustic', 8192)])
-def test_the_predictor_dispatches_below_its_batch(system, below):
-    """Below the batch the sweep gave the per-element kernel, from there
-    on the slot form (`DISPATCH_CHOICES`)."""
-    gen = fd._built(DERIVATIVE, system)
-    info = gen.kernel_info()['dispatch']
-    assert info['below'] == below and 'launch' in info
-    name = gen.get_base_name()
-    op, bound = fd._branch(gen.get_launcher(), f'void launcher_{name}(',
-                           f'launcher_{name}_element')
-    assert fd._takes(op, bound, below - 1) and not fd._takes(op, bound, below)
+@pytest.mark.parametrize('system,rounds', [('elastic', 4), ('acoustic', 3)])
+def test_the_predictor_dispatches_up_to_its_rounds(system, rounds):
+    """Up to the rounds the sweep gave the per-element kernel, past them the
+    slot form (`DISPATCH_CHOICES`; `test_form_dispatch` runs the launcher)."""
+    info = fd._built(DERIVATIVE, system).kernel_info()['dispatch']
+    assert info['rounds'] == rounds and 'launch' in info
 
 
 # -- the oracle -------------------------------------------------------------------- #

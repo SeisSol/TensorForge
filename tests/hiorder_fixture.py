@@ -115,34 +115,37 @@ FLUXES = {
     'gpu_neighboringFluxPre[0]': (('AminusT', 'minusFluxMatrices(0)'),)}
 
 
-def volume_description(order: int, precision: str = 's') -> dict:
-    """The gpu_volume description at `order`: the store's to order 8, this
-    fixture's at 10 and 12 (`description`)."""
-    if order in ORDERS:
+def volume_description(order: int, precision: str = 's',
+                       system: str = SYSTEM) -> dict:
+    """The gpu_volume description of `system` at `order`: the store's to order
+    8, this fixture's, elastic alone, at 10 and 12 (`description`)."""
+    if order in ORDERS and system == SYSTEM:
         return description(order, precision)
-    return fx.description(SYSTEM, f'{SYSTEM}-o{order}-{precision}',
+    return fx.description(system, f'{system}-o{order}-{precision}',
                           'gpu_volume')
 
 
-def flux_description(kernel: str, order: int, precision: str = 's') -> dict:
-    """The premultiplied flux kernel `kernel` (`FLUXES`) at `order` (4 to
-    12): gpu_localFluxAllPre, Q += sum_{i<4} plusFluxMatrices(i) (I
+def flux_description(kernel: str, order: int, precision: str = 's',
+                     system: str = SYSTEM) -> dict:
+    """The premultiplied flux kernel `kernel` (`FLUXES`) of `system` at `order`
+    (4 to 12): gpu_localFluxAllPre, Q += sum_{i<4} plusFluxMatrices(i) (I
     AplusTAll(i)), and gpu_neighboringFluxPre[0], Q += minusFluxMatrices(0)
     (I AminusT).  The volume's description at the order made a sum of such
-    terms, each the volume's first -- I times a 9x9 matrix of the element,
-    an operator times that -- its operator stored on all of the basis's
-    functions, its entries on the operator's pattern at the order
-    (`FLUX_PATTERNS`, which tools/hiorder_fixture.py packs from the modal
-    basis's rDivM, fMrT, fP and rT), seeded as the volume's are.  The store
-    holds the fluxes as yateto sends them, unpremultiplied, whose two, three
-    and five asynchronous steps the high-order tile does not take."""
+    terms, each the volume's first -- I times the element's square matrix of
+    its quantities, nine elastic and four acoustic, an operator times that --
+    its operator stored on all of the basis's functions, its entries on the
+    operator's pattern at the order (`FLUX_PATTERNS`, which
+    tools/hiorder_fixture.py packs from the modal basis's rDivM, fMrT, fP and
+    rT), seeded as the volume's are.  The store holds the fluxes as yateto
+    sends them, unpremultiplied, whose two, three and five asynchronous steps
+    the high-order tile does not take."""
     if order not in FLUX_ORDERS:
         raise ValueError(f'order {order}: the fixture holds {FLUX_ORDERS}')
-    base = volume_description(order, precision)
+    base = volume_description(order, precision, system)
     named = {t['name']: t for t in base['tensors']}
     first, second = base['operations'][0], base['operations'][1]
     n = basis(order)
-    npad = named['I']['storage']['shape'][0]
+    npad, quantities = named['I']['storage']['shape']
     tensors = [copy.deepcopy(named['I']), copy.deepcopy(named['Q'])]
     operations = []
     for t, (aname, fname) in enumerate(FLUXES[kernel]):
@@ -150,7 +153,8 @@ def flux_description(kernel: str, order: int, precision: str = 's') -> dict:
         a['name'] = aname
         tmp = copy.deepcopy(named['_tmp0'])
         tmp['name'] = f'_tmp{t}'
-        tmp['storage'].update(shape=[npad, 9], sizes=[npad, 9])
+        tmp['storage'].update(shape=[npad, quantities],
+                              sizes=[npad, quantities])
         f = copy.deepcopy(named['kDivM(0)'])
         f['name'] = fname
         f['storage'].update(shape=[npad, n], sizes=[npad, n])
@@ -166,19 +170,19 @@ def flux_description(kernel: str, order: int, precision: str = 's') -> dict:
         tensors += [a, tmp, s0, f, s1]
         mix = copy.deepcopy(first)
         mix['result']['name'] = tmp['name']
-        mix['result']['bbox'] = [[0, 0], [n, 9]]
-        mix['args'][0]['bbox'] = [[0, 0], [n, 9]]
+        mix['result']['bbox'] = [[0, 0], [n, quantities]]
+        mix['args'][0]['bbox'] = [[0, 0], [n, quantities]]
         mix['args'][1]['name'] = aname
         mix['linear']['alpha']['name'] = s0['name']
         # Its rows of Q from the first that holds an entry to the last.
         found = np.nonzero(where.any(axis=1))[0]
         r0, r1 = int(found.min()), int(found.max()) + 1
         product = copy.deepcopy(second)
-        product['result']['bbox'] = [[r0, 0], [r1, 9]]
+        product['result']['bbox'] = [[r0, 0], [r1, quantities]]
         product['args'][0]['name'] = fname
         product['args'][0]['bbox'] = [[r0, 0], [r1, n]]
         product['args'][1]['name'] = tmp['name']
-        product['args'][1]['bbox'] = [[0, 0], [n, 9]]
+        product['args'][1]['bbox'] = [[0, 0], [n, quantities]]
         product['linear']['alpha']['name'] = s1['name']
         operations += [mix, product]
     out = copy.deepcopy(base)

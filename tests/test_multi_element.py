@@ -1616,6 +1616,39 @@ def test_what_the_lanes_form_does_not_take_says_why(change, why,
     assert group is not None and group.lanes is None
 
 
+def test_the_cap_on_the_literals_of_an_operator():
+    """The most nonzeros of an operator the lanes form writes into its code:
+    `LANE_LITERAL_CAP` at the target's own `inline_constants`, more where
+    more is asked, and what is asked below the target's own; none on AMD."""
+    own = _context('sm_100a').target.prefs.inline_constants
+    assert own < eg.LANE_LITERAL_CAP == 8192
+    for asked, most in ((own, 8192), (own + 1, 8192), (20000, 20000),
+                        (own - 1, own - 1), (64, 64)):
+        assert eg.lane_literal_cap(_context(
+            'sm_100a', inline_constants=asked)) == most, asked
+    assert eg.lane_literal_cap(_context('sm_100a')) == 8192
+    assert eg.lane_literal_cap(_context('gfx942', backend='hip')) is None
+
+
+@pytest.mark.parametrize('arch', ['sm_86', 'sm_90a', 'sm_100a'])
+def test_an_operator_without_numbers_is_built(arch):
+    """A batch-constant operator whose numbers the description does not give
+    (`tests/cases/addressing_none.py`): the tables look its section up all the
+    same, by the entries it stores, and no lanes form takes it -- `auto` the
+    per-element kernel, `force` the warp form."""
+    from conftest import _load_case
+    case = _load_case(Path(__file__).resolve().parent / 'cases'
+                      / 'addressing_none.py')
+    section = eg.classify(case.descr_list())[0]
+    assert eg.operator_numbers(section) == 16 * 16
+    auto = _context(arch, multi_element='auto')
+    assert eg.plan(case.descr_list(), auto) is None
+    assert _generate(case.descr_list(), auto).built._element_group is None
+    group = _generate(case.descr_list(), _context(
+        arch, multi_element='force')).built._element_group
+    assert group is not None and group.lanes is None
+
+
 @pytest.mark.parametrize('options,lanes', [
     ({}, False), ({'multi_element_fma': 'warp'}, False),
     ({'multi_element_fma': 'lanes'}, True),
@@ -2442,8 +2475,11 @@ def test_the_lanes_forms_flops_are_its_cones(shape, order, precision):
     """The emitter's count of the lanes form: the column loop's trips and
     each range's share of the warps (`lanes_active`), divided over the
     warps an element has (`pipeline.executed_flops`) -- what every warp
-    computes of every element, the operators at their nonzeros."""
-    assert _executed(shape, order, precision, multi_element_fma='lanes') \
+    computes of every element, the operators at their nonzeros.  The sums as
+    they are: one scaled for its numbers (`short_literals`) takes a product
+    more."""
+    assert _executed(shape, order, precision, multi_element_fma='lanes',
+                     short_literals=False) \
         == _lanes_flops(shape, order, precision)
 
 

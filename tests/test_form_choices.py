@@ -21,7 +21,9 @@ builds.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
+import functools
 import json
 import lzma
 import re
@@ -30,6 +32,7 @@ from pathlib import Path
 import pytest
 
 import hiorder_fixture as hf
+import seissol_suite as fx
 import test_multi_element as me
 import test_slot_mapping as sm
 from tensorforge.common.basic_types import Datatype
@@ -52,15 +55,25 @@ FFMA_DECLINES = ('the high-order tile declined: its 3xTF32 on the '
                  'asynchronous engine is relaxed, below accuracy=ffma; ')
 
 
-def _kernel(kernel, order, precision='s'):
+#: The store's file of an equation system: elastic, nine quantities, `MANY`
+#: columns to the tables' rows; acoustic, four, `FEW`.
+SYSTEMS = {'elastic': hf.SYSTEM, 'acoustic': 'acoustic-linearck'}
+
+
+def _kernel(kernel, order, precision='s', system='elastic'):
     """SeisSol's kernel at `order` as `auto` sees it: the store's to o8
-    (`/sparse`, its stars stored sparse; `test_slot_mapping._seissol`), the
-    fixture's volume at o10 and o12 (`/sparse` too, its stars as the
-    store's), and the premultiplied fluxes
-    (`hiorder_fixture.flux_description`)."""
+    (elastic with `/sparse`, its stars stored sparse;
+    `test_slot_mapping._seissol`), the fixture's elastic volume at o10 and
+    o12 (`/sparse` too, its stars as the store's), and the premultiplied
+    fluxes (`hiorder_fixture.flux_description`), the rounding's entries in
+    their operators."""
     if kernel in hf.FLUXES:
-        return DescriptionReader(None, {}).read(
-            hf.flux_description(kernel, order, precision))[0]
+        return DescriptionReader(None, {}).read(hf.flux_description(
+            kernel, order, precision, SYSTEMS[system]))[0]
+    if system != 'elastic':
+        name = SYSTEMS[system]
+        return DescriptionReader(None, {}).read(fx.description(
+            name, f'{name}-o{order}-{precision}', kernel))[0]
     if order in hf.ORDERS:
         d = hf.description(order, precision)
         if kernel.endswith('/sparse'):
@@ -84,31 +97,150 @@ def _form(group):
     return 'other'
 
 
+#: An architecture of each kind the rows tell apart, and two they do not.
+ARCHS = ('sm_80', 'sm_86', 'sm_90a', 'sm_100a', 'sm_120')
+
+
+@dataclasses.dataclass(frozen=True)
+class Section:
+    """What the tables' lookups read off a section, stated (`lookups`): its
+    signature, its element type, its operator work, the columns of its
+    output, its operators' nonzeros, and whether only the lanes forms take
+    it."""
+    signature: tuple
+    dtype: Datatype = Datatype.F32
+    work: float = 1000
+    columns: int = 9
+    numbers: int = 1
+    only: bool = False
+
+
+@pytest.fixture
+def lookups(monkeypatch):
+    """The two tables' lookups for a `Section`: `(form_choice,
+    dispatch_choice)`, each of the section and the architecture."""
+    for name, read in (('slot_signature', lambda s: s.signature),
+                       ('operator_work', lambda s: s.work),
+                       ('output_columns', lambda s: s.columns),
+                       ('operator_numbers', lambda s: s.numbers),
+                       ('lanes_only', lambda s: 'stated' if s.only else None)):
+        monkeypatch.setattr(eg, name, read)
+    contexts = {(arch, precision): me._context(arch, precision)
+                for arch in ARCHS for precision in 'sd'}
+
+    def context(section, arch):
+        return contexts[arch, 's' if section.dtype is Datatype.F32 else 'd']
+    return (lambda section, arch: eg.form_choice(section,
+                                                 context(section, arch)),
+            lambda section, arch: eg.dispatch_choice(
+                section, context(section, arch), 'slots'))
+
+
+def _around(rows, key, beyond):
+    """The values of `key` that part `rows`: each one stated, and `beyond` --
+    past the span of all of them."""
+    return sorted({getattr(row, key) for row in rows
+                   if getattr(row, key) is not None} | set(beyond))
+
+
 def test_every_row_is_a_form_on_its_targets():
     """Each row names one of the forms, a fallback only behind the tile --
-    the slot form or the per-element kernel -- the tile at F32 alone, on
-    the architectures it runs on, and no row hides behind an earlier one it
-    shares a kind of section, an element type and an architecture with:
-    where two share them, the earlier states the operator work it measured
-    (`FormChoice.work`), and a later one that states its own does so outside
-    the earlier's span (`WORK_SPAN`) -- each takes the sections of its size."""
-    for i, row in enumerate(eg.FORM_CHOICES):
+    the slot form or the per-element kernel -- and the tile at F32 alone, on
+    the architectures it runs on."""
+    for row in eg.FORM_CHOICES:
         assert row.form in eg.FORMS
         assert row.fallback in (None, 'slots', 'element')
         assert row.fallback is None or row.form == 'tile'
         if row.form == 'tile':
             assert row.dtypes == (Datatype.F32,)
             assert row.archs and set(row.archs) <= set(eg.TILE_ARCHS)
-        for earlier in eg.FORM_CHOICES[:i]:
-            if not (earlier.signature == row.signature
-                    and set(earlier.dtypes) & set(row.dtypes)
-                    and (earlier.archs is None or row.archs is None
-                         or set(earlier.archs) & set(row.archs))):
-                continue
-            assert earlier.work is not None, (earlier.why, row.why)
-            assert row.work is None or not (
-                earlier.work / eg.WORK_SPAN <= row.work
-                <= earlier.work * eg.WORK_SPAN), (earlier.why, row.why)
+
+
+def test_no_row_hides_behind_the_earlier_ones(lookups):
+    """Each row is the first that matches some section: of its signature and
+    one of its element types, on an architecture of its, with an operator
+    work, columns of its output and nonzeros of its operators a row of the
+    signature states, or past all of them.  A row that states none of the
+    three may stand behind one that does, and a row may repeat another's keys
+    where it holds on an architecture or at an element type of its own."""
+    choice, _ = lookups
+    for row in eg.FORM_CHOICES:
+        kin = [r for r in eg.FORM_CHOICES if r.signature == row.signature]
+        works = _around(kin, 'work', (1, 10**9))
+        numbers = _around(kin, 'numbers', (1, 10**9))
+        assert any(choice(Section(row.signature, dtype, work, columns, count),
+                          arch) is row
+                   for dtype in row.dtypes for arch in ARCHS
+                   for work in works for columns in (4, 9)
+                   for count in numbers), row.why
+
+
+def test_a_row_holds_for_its_columns_and_up_to_its_nonzeros(monkeypatch,
+                                                             lookups):
+    """`columns` holds from its least to its most and `numbers` up to its
+    count, each end included; a section past either takes a later row of its
+    signature."""
+    choice, _ = lookups
+    row = eg.FormChoice((False, 1, 1, 56, False), (Datatype.F32,), None,
+                        'slots', 'stated', numbers=600, columns=(2, 9))
+    later = dataclasses.replace(row, numbers=None, columns=None,
+                                form='element')
+    monkeypatch.setattr(eg, 'FORM_CHOICES', (row, later))
+    for columns, numbers, taken in ((2, 600, row), (9, 600, row),
+                                    (9, 1, row), (1, 600, later),
+                                    (10, 600, later), (9, 601, later)):
+        assert choice(Section(row.signature, columns=columns,
+                              numbers=numbers), 'sm_80') is taken, (
+            columns, numbers)
+
+
+SEISSOL63 = (Path(__file__).resolve().parents[1] / 'tools' / 'bench' / 'data'
+             / 'seissol63' / 'cuda')
+
+
+@functools.lru_cache(maxsize=2)
+def _capture(tag):
+    return json.loads(lzma.decompress((SEISSOL63 / f'{tag}.json.xz')
+                                      .read_bytes()))['descriptions']
+
+
+def _seissol63(tag, kernel):
+    """A kernel of the seissol63 set (`tools/bench/data/seissol63/cuda`) as
+    SeisSol's CUDA build hands it over."""
+    return DescriptionReader(None, {}).read(copy.deepcopy(
+        _capture(tag)[kernel]))[0]
+
+
+def _master(kernel, order, precision='s', system='elastic'):
+    """SeisSol's premultiplied flux `kernel` at `order` as the jobs of its
+    master's kernels measured it (Horizon 150377-150379, 150915, Vista
+    1261133-1261136): the seissol63 set's, without the entries the
+    premultiplication's rounding leaves in the place of a zero -- 1e-14 of the
+    operator's largest and less --, and `system` acoustic by its four
+    quantities for the elastic nine, the operators the same."""
+    d = copy.deepcopy(_capture(f'elastic-{order}-{precision}-s1')[kernel])
+    quantities = {'elastic': 9, 'acoustic': 4}[system]
+
+    def cut(extents):
+        return [quantities if n == 9 else n for n in extents]
+    operators = set()
+    for tensor in d['tensors']:
+        values = tensor.get('values')
+        if values:
+            operators.add(tensor['name'])
+            assert values['kind'] == 'entries'
+            most = max(abs(v) for _, v in values['data'])
+            values['data'] = [[at, v] for at, v in values['data']
+                              if abs(v) > 1e-14 * most]
+            continue
+        for key in ('shape', 'sizes'):
+            if key in tensor['storage']:
+                tensor['storage'][key] = cut(tensor['storage'][key])
+    for op in d['operations']:
+        for view in (op['result'], *op['args']):
+            if view['name'] not in operators:
+                view['bbox'] = [cut(end) for end in view['bbox']]
+    return DescriptionReader(None, {}).read(d)[0]
 
 
 #: The kernels the jobs measured, at the orders they measured them.
@@ -116,21 +248,15 @@ MEASURED = ([(k, o) for k in ('gpu_volume', 'gpu_volume/sparse',
                               'gpu_localFlux[0]', 'gpu_localFluxAll',
                               'gpu_derivative', 'gpu_derivative/sparse')
              for o in (4, 6, 8)]
+            # (localFlux has the signature of neighboringFlux in two factors)
+            + [('gpu_localFluxAll', 7), ('gpu_localFlux[0]', 7)]
             + [('gpu_volume', o) for o in hf.ORDERS]
             # with the stars sparse, the rows their dense twins measured
             + [('gpu_volume/sparse', o) for o in hf.ORDERS]
             + [(k, o) for k in hf.FLUXES for o in (4, 6, 8, 10, 12)])
 
-SEISSOL63 = (Path(__file__).resolve().parents[1] / 'tools' / 'bench' / 'data'
-             / 'seissol63' / 'cuda')
-
-
-def _seissol63(tag, kernel):
-    """A kernel of the seissol63 set (`tools/bench/data/seissol63/cuda`) as
-    SeisSol's CUDA build hands it over."""
-    blob = json.loads(lzma.decompress((SEISSOL63 / f'{tag}.json.xz')
-                                      .read_bytes()))
-    return DescriptionReader(None, {}).read(blob['descriptions'][kernel])[0]
+#: The premultiplied fluxes measured at orders the fixture does not hold.
+MEASURED_MASTER = [('gpu_localFluxAll', 7), ('gpu_neighboringFlux[0]', 7)]
 
 
 #: SeisSol's kernels the nodal branch's jobs measured (Horizon 133292, Vista
@@ -154,6 +280,8 @@ def test_every_row_names_a_seissol_kernel_and_its_jobs():
     number, or the local run's date."""
     signatures = {eg.slot_signature(eg.classify(_kernel(k, o))[0])
                   for k, o in MEASURED}
+    signatures |= {eg.slot_signature(eg.classify(_master(k, o))[0])
+                   for k, o in MEASURED_MASTER}
     signatures |= {eg.slot_signature(eg.classify(_seissol63(tag, k))[0])
                    for tag, k in MEASURED_NODAL}
     for row in eg.FORM_CHOICES:
@@ -176,12 +304,12 @@ AUTO_FORMS = [
     ('gpu_volume', 10, 's', 'sm_100a', 'tile'),
     ('gpu_volume/sparse', 4, 's', 'sm_100a', 'slots'),
     ('gpu_volume/sparse', 8, 's', 'sm_90a', 'tile'),
-    ('gpu_volume', 8, 'd', 'sm_90a', 'element'),
-    ('gpu_volume', 8, 'd', 'sm_120', 'element'),
+    ('gpu_volume', 8, 'd', 'sm_90a', 'slots'),
+    ('gpu_volume', 8, 'd', 'sm_120', 'slots'),
     ('gpu_localFlux[0]', 8, 's', 'sm_100a', 'element'),
     ('gpu_localFlux[0]', 8, 'd', 'sm_90a', 'element'),
     ('gpu_derivative', 8, 's', 'sm_90a', 'element'),
-    ('gpu_derivative', 8, 'd', 'sm_100a', 'element'),
+    ('gpu_derivative', 8, 'd', 'sm_100a', 'slots'),
     ('gpu_derivative', 8, 'd', 'sm_90a', 'slots'),
     ('gpu_derivative/sparse', 6, 's', 'sm_90a', 'slots'),
     ('gpu_derivative/sparse', 8, 's', 'sm_90a', 'element'),
@@ -236,6 +364,62 @@ def test_auto_takes_the_form_its_table_names(kernel, order, precision, arch,
     else:
         assert _form(default) == form
         assert all(g is None or g.form_note == '' for g in (group, default))
+
+
+#: `auto`'s forms of SeisSol's fluxes under the default accuracy, `ffma`, by
+#: kernel and order: elastic and acoustic, each on GB200 in F32 and F64, then
+#: on GH200 in F32 and F64 -- `s` the slot form, `e` the per-element kernel.
+#: `Pre`, the matrices premultiplied as SeisSol's GPU builds run them
+#: (`_master`); without, in two factors, the store's -- localFlux in the place
+#: of neighboringFlux, whose signature it has: the store's own holds three
+#: factors.  A single face by the nonzeros of its operators: at o6 [0] 552, [1]
+#: 686, [11] 1540 and [5] 2698 premultiplied, [0] 384 and [2] 1608 in two.
+MASTER = {
+    ('gpu_localFluxAll', 'Pre', 4): ('ssss', 'ssss'),
+    ('gpu_localFluxAll', 'Pre', 5): ('ssss', 'ssss'),
+    ('gpu_localFluxAll', 'Pre', 6): ('ssse', 'ssss'),
+    ('gpu_localFluxAll', 'Pre', 7): ('ssse', 'ssss'),
+    ('gpu_localFluxAll', 'Pre', 8): ('sses', 'ssss'),
+    ('gpu_neighboringFlux[0]', 'Pre', 4): ('ssss', 'ssss'),
+    ('gpu_neighboringFlux[0]', 'Pre', 6): ('eses', 'ssss'),
+    ('gpu_neighboringFlux[0]', 'Pre', 7): ('eees', 'ssss'),
+    ('gpu_neighboringFlux[0]', 'Pre', 8): ('seee', 'sese'),
+    ('gpu_neighboringFlux[1]', 'Pre', 6): ('sses', 'ssss'),
+    ('gpu_neighboringFlux[1]', 'Pre', 7): ('sses', 'ssss'),
+    ('gpu_neighboringFlux[1]', 'Pre', 8): ('ssee', 'ssse'),
+    ('gpu_neighboringFlux[5]', 'Pre', 6): ('sses', 'ssss'),
+    ('gpu_neighboringFlux[5]', 'Pre', 7): ('eses', 'ssss'),
+    ('gpu_neighboringFlux[5]', 'Pre', 8): ('eeee', 'eeee'),
+    ('gpu_neighboringFlux[11]', 'Pre', 6): ('sses', 'ssss'),
+    ('gpu_neighboringFlux[11]', 'Pre', 7): ('sses', 'ssss'),
+    ('gpu_neighboringFlux[11]', 'Pre', 8): ('eeee', 'sese'),
+    ('gpu_localFluxAll', '', 4): ('ssse', 'ssss'),
+    ('gpu_localFluxAll', '', 5): ('ssss', 'ssss'),
+    ('gpu_localFluxAll', '', 6): ('ssse', 'ssss'),
+    ('gpu_localFluxAll', '', 7): ('esee', 'sses'),
+    ('gpu_localFluxAll', '', 8): ('eeee', 'ssee'),
+    ('gpu_localFlux[0]', '', 4): ('ssss', 'ssss'),
+    ('gpu_localFlux[0]', '', 6): ('eeee', 'ssee'),
+    ('gpu_localFlux[2]', '', 6): ('sese', 'ssse'),
+    ('gpu_localFlux[0]', '', 7): ('eeee', 'ssss'),
+    ('gpu_localFlux[0]', '', 8): ('eeee', 'seee')}
+
+
+@pytest.mark.parametrize('kernel,pre,order', MASTER,
+                         ids=[f'{k[4:]}{p}-o{o}' for k, p, o in MASTER])
+def test_auto_takes_the_fluxes_of_seissols_master_in_their_forms(kernel, pre,
+                                                                 order):
+    """The slot form where it was measured to beat the faster of the two
+    per-element kernels, by the system and the operator's nonzeros where these
+    decide: `FormChoice.columns` and `FormChoice.numbers`."""
+    build = _master if pre else _kernel
+    got = {system: ''.join(
+        {'slots': 's', 'element': 'e'}[_form(eg.plan(
+            build(kernel, order, precision, system),
+            me._context(arch, precision, **AUTO)))]
+        for arch in ('sm_100a', 'sm_90a') for precision in 'sd')
+        for system in ('elastic', 'acoustic')}
+    assert (got['elastic'], got['acoustic']) == MASTER[kernel, pre, order]
 
 
 #: (kernel, order, arch, form): where the tile refuses the section, the
@@ -318,6 +502,27 @@ def test_the_merged_faces_fall_back_to_the_per_element_kernel():
         assert _form(eg.plan(descrs, context)) == 'tile'
 
 
+def test_auto_builds_a_kernel_its_launch_masks_per_element():
+    """A launch that takes a mask of its elements (`FlagMode.REQUIRED`) gets
+    the per-element kernel under `auto`, which passes over an element the
+    mask leaves out, where a group computes each of its elements: SeisSol's
+    plConvertToModal, its mask the cells that yield.  Without the mask, or
+    from a frontend that says nothing of one, its row's slot form; under
+    `force` the group as asked, masked or not."""
+    from tensorforge.generators.generator import Generator
+    descrs = _seissol63('elastic-6-s-s1', 'gpu_plConvertToModal')
+    auto = me._context('sm_100a', 's', **AUTO)
+    force = me._context('sm_100a', 's', multi_element='force',
+                        multi_element_fma='slots')
+    for context, attrs, form in ((auto, {'flags': True}, 'element'),
+                                 (auto, {}, 'slots'), (auto, None, 'slots'),
+                                 (force, {'flags': True}, 'slots')):
+        gen = Generator(copy.deepcopy(descrs), context, attrs=attrs)
+        gen.generate()
+        assert _form(gen.built._element_group) == form, (attrs, form)
+        assert ('flags0' in gen.get_kernel()) == (attrs != {})
+
+
 def test_the_table_is_nvidias():
     """Off CUDA no row names a section: on Intel under SPMD `auto` takes the
     lanes form where it measured to pay -- localFlux at o6, which the table
@@ -369,7 +574,7 @@ def test_where_the_tile_asked_for_declines_off_builds_per_element():
                                       'engine')
     assert eg.tile_notes(group, context) == [
         f'matrix_tile=high declined: {group.tile_note}']
-    assert eg.plan(_kernel('gpu_volume', 8, 'd'), context) is None
+    assert eg.plan(_kernel('gpu_localFlux[0]', 8, 'd'), context) is None
 
 
 def _text(descrs, context):

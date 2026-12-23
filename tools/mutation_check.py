@@ -123,6 +123,7 @@ CARRY = Path('src/tensorforge/backend/pir/carry.py')
 ATOMICS = Path('src/tensorforge/backend/pir/atomics.py')
 FORWARD = Path('src/tensorforge/backend/pir/forward.py')
 FLOW = Path('src/tensorforge/backend/pir/flow.py')
+IMMEDIATES = Path('src/tensorforge/backend/pir/immediates.py')
 SINK = Path('src/tensorforge/backend/pir/sink.py')
 DEMAND = Path('src/tensorforge/backend/pir/demand.py')
 EPILOGUE = Path('src/tensorforge/backend/instructions/compute/epilogue.py')
@@ -9835,6 +9836,19 @@ GROUPS = {
              "               'slots'),\n", 1)),
         ("the tile's rows on sm_120 too",
          sub(ME_GROUP, "TILE_ARCHS = ('sm_90', 'sm_100')\n", "TILE_ARCHS = ('sm_90', 'sm_100', 'sm_120')\n", 1)),
+        ("a row's columns not keyed",
+         sub(ME_GROUP, "            if entry.columns is not None and not (\n",
+             "            if False and not (\n", 1)),
+        ("a row's nonzeros not keyed",
+         sub(ME_GROUP, "                if numbers > entry.numbers:\n", "                if False:\n", 1)),
+        ("the most nonzeros a row holds for outside it",
+         sub(ME_GROUP, "                if numbers > entry.numbers:\n",
+             "                if numbers >= entry.numbers:\n", 1)),
+        ("a kernel its launch masks in the group auto takes",
+         sub(ME_GROUP, "        if masked:\n            return None\n", "", 1)),
+        ("a kernel of a frontend that says nothing of a mask taken for a masked one",
+         sub(GEN, "                              masked=self._flags is FlagMode.REQUIRED)\n",
+             "                              masked=self._flags is not FlagMode.ABSENT)\n", 1)),
     ]),    # How accurate the arithmetic TensorForge chooses has to be (H10-3a,
     # `Options.accuracy`): each plan's class (`pir.terms.ACCURACY`), a
     # kernel's from its bodies, auto's tile rows' fallbacks under `ffma`,
@@ -10572,13 +10586,13 @@ GROUPS = {
     # fluxes in F64 per element where the slot form lost, the slot form's wins recorded.
     'formseissol63': ('tests/test_form_choices.py -n 4', [
         ("neighboringFlux at o8 on GB200 in the slot form again",
-         sub(ME_GROUP, "    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),\n               'tile',\n",
-             "    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),\n               'slots',\n", 1)),
+         sub(ME_GROUP, "               'tile',\n"
+                       "               'neighboringFlux premultiplied at o8 in F32 on GB200, 1936 and '\n",
+             "               'slots',\n"
+             "               'neighboringFlux premultiplied at o8 in F32 on GB200, 1936 and '\n", 1)),
         ("its fallback the per-element kernel",
-         sub(ME_GROUP, "               'mixed), so it stays per element through the fallback',\n"
-             "               'slots'),\n",
-             "               'mixed), so it stays per element through the fallback',\n"
-             "               'element'),\n", 1)),
+         sub(ME_GROUP, "               'tile of [0] 0.706 (Horizon 117336)', 'slots',\n",
+             "               'tile of [0] 0.706 (Horizon 117336)', 'element',\n", 1)),
         ("localFluxAll at o6 in F64 in the slot form",
          sub(ME_GROUP, "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'element',\n",
              "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'slots',\n", 1)),
@@ -10591,6 +10605,16 @@ GROUPS = {
         ("localFluxAll at o4 per element",
          sub(ME_GROUP, "    FormChoice((False, 4, 4, 20, False), (Datatype.F32,), TILE_ARCHS, 'slots',\n",
              "    FormChoice((False, 4, 4, 20, False), (Datatype.F32,), TILE_ARCHS, 'element',\n", 1)),
+        ("localFluxAll premultiplied at o6 in F64 on GB200 per element",
+         sub(ME_GROUP, "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), ('sm_100',), 'slots',\n",
+             "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), ('sm_100',), 'element',\n", 1)),
+        ("the acoustic one's row on GH200 the elastic one's too",
+         sub(ME_GROUP, "               numbers=5000, columns=FEW),\n", "               numbers=5000),\n", 1)),
+        ("neighboringFlux[11] at o7 on GB200 taken for [0], too sparse for the slot form",
+         sub(ME_GROUP, "work=7056, numbers=1200, columns=MANY),\n", "work=7056, columns=MANY),\n", 1)),
+        ("neighboringFlux[1] at o8 in F64 on GB200 per element",
+         sub(ME_GROUP, "               '1.31x (Horizon 150378, 150379)', work=14400, numbers=4400),\n",
+             "               '1.31x (Horizon 150378, 150379)', work=14400, numbers=2000),\n", 1)),
     ]),
     # The rows keyed by the operator work they measured (`FormChoice.work`, `WORK_SPAN`, `operator_work`): SeisSol's
     # DR fluxes on the nodal branch past neighboringFlux's row at o6, and the rows of their own (the nodal study, N1,
@@ -10604,8 +10628,8 @@ GROUPS = {
              "                if not (entry.work / WORK_SPAN < work\n"
              "                        < entry.work * WORK_SPAN):\n", 1)),
         ("a section past a keyed row takes no later row",
-         sub(ME_GROUP, "                    continue\n            return entry\n",
-             "                    return None\n            return entry\n", 1)),
+         sub(ME_GROUP, "                        <= entry.work * WORK_SPAN):\n                    continue\n",
+             "                        <= entry.work * WORK_SPAN):\n                    return None\n", 1)),
         ("a span of 3: neighboringFlux's row at o6 takes nodalFlux",
          sub(ME_GROUP, "WORK_SPAN = 1.5\n", "WORK_SPAN = 3.0\n", 1)),
         ("a span of 1: the measured work alone",
@@ -10653,7 +10677,9 @@ GROUPS = {
          sub(ME_GROUP, "    FormChoice((False, 0, 1, 56, False), (Datatype.F64,), None, 'element',\n",
              "    FormChoice((False, 0, 1, 56, False), (Datatype.F64,), None, 'slots',\n", 1)),
         ("plConvertToNodal's row at o6 for every size",
-         sub(ME_GROUP, "               '1216364)', work=4424),\n", "               '1216364)'),\n", 1)),
+         sub(ME_GROUP, "               'Vista 1216364), 1.73x in F64 on GB200 (Horizon 150529)',\n"
+                       "               work=4424),\n",
+             "               'Vista 1216364), 1.73x in F64 on GB200 (Horizon 150529)'),\n", 1)),
         ("plConvertToNodal at o4 per element on GB200 too",
          sub(ME_GROUP, "    FormChoice((True, 0, 1, 24, False), (Datatype.F32,), ('sm_90',),\n",
              "    FormChoice((True, 0, 1, 24, False), (Datatype.F32,), None,\n", 1)),
@@ -10834,30 +10860,50 @@ GROUPS = {
         ("the corrector taken for a section that mixes none",
          sub(ME_GROUP, "    return any(p.kind is Kind.MIXING and p.first.tensor.is_tmp\n",
              "    return False and any(p.kind is Kind.MIXING and p.first.tensor.is_tmp\n", 1)),
-        ("GB200 held to GH200's wins: the Taylor expansion per element at o4 and at o6 in F64 there",
-         sub(ME_GROUP, "    'sm_100': ((Datatype.F32, Datatype.F64), (1, AUTO_LANES_ONLY_ROWS)),\n",
-             "    'sm_100': ((Datatype.F32,), (56, 56)),\n", 1)),
+        ("GB200 held to GH200's wins: the Taylor expansion per element at o4 there",
+         sub(ME_GROUP, "    'sm_100': {Datatype.F32: (1, AUTO_LANES_ONLY_ROWS),\n"
+                       "               Datatype.F64: (1, 35)},\n",
+             "    'sm_100': {Datatype.F32: (56, 56)},\n", 1)),
+        ("the Taylor expansion at o6 in F64 on GB200 in the slot form",
+         sub(ME_GROUP, "               Datatype.F64: (1, 35)},\n", "               Datatype.F64: (1, 56)},\n", 1)),
         ("GH200's win at o6 in F32 dropped",
-         sub(ME_GROUP, "    'sm_90': ((Datatype.F32,), (56, 56)),\n", "    'sm_90': ((Datatype.F32,), (0, 0)),\n", 1)),
+         sub(ME_GROUP, "    'sm_90': {Datatype.F32: (56, 56)},\n", "    'sm_90': {Datatype.F32: (0, 0)},\n", 1)),
     ]),
     # `Options.form_dispatch` (R5a): beside the slot form `auto` takes, the per-element kernel where a row of
     # `element_group.DISPATCH_CHOICES` names the section -- its signature, columns, work, lanes_only, element type and
     # architecture (R5V2, Horizon 141985) -- built with every operand stored as the form stores it, and the launcher
-    # and `launch_config_<kernel>` handing it the batches below the row's; `off`, and no part of the options line.
+    # and `launch_config_<kernel>` handing it the rounds the row names; `off`, and no part of the options line.
     # Each mutant has a test of its own.
     'formdispatch': ('tests/test_form_dispatch.py -n 4', [
-        ("the row's batch itself handed to the per-element kernel",
-         sub(GEN, "      return f'{counts[0]} < {int(self._dispatch_row.below)}'\n",
-             "      return f'{counts[0]} <= {int(self._dispatch_row.below)}'\n", 1)),
-        ("launch_config reporting the form's launch below the row's batch",
+        ("the last element of the last round handed to the form",
+         sub(GEN, "          writer(f'below = {elements} * held + 1;')\n",
+             "          writer(f'below = {elements} * held;')\n", 1)),
+        ("the rounds counted in blocks, not in their elements",
+         sub(GEN, "      elements = (self._dispatch_row.rounds * launch.mults_per_block\n",
+             "      elements = (self._dispatch_row.rounds\n", 1)),
+        ("one round whatever the row says",
+         sub(GEN, "      elements = (self._dispatch_row.rounds * launch.mults_per_block\n",
+             "      elements = (launch.mults_per_block\n", 1)),
+        ("a per-element kernel whose grid covers the batch taken",
+         sub(GEN, "    if why is None and twin._one_round(twin._launch.cooperative):\n",
+             "    if False:\n", 1)),
+        ("launch_config reporting the form's launch where the per-element kernel runs",
          sub(GEN, "      if self._small is not None:\n        counts = [f'{GeneralLexicon.NUM_ELEMENTS}{i}'\n",
              "      if False:\n        counts = [f'{GeneralLexicon.NUM_ELEMENTS}{i}'\n", 1)),
         ("`off` building the per-element kernel too",
          sub(GEN, "        or self._small_pick is not None or opts.form_dispatch != 'auto'\n",
              "        or self._small_pick is not None or False\n", 1)),
-        ("the output's columns not keyed: the acoustic sections take the elastic rows",
-         sub(ME_GROUP, "        if (entry.signature != signature or entry.columns != columns\n",
-             "        if (entry.signature != signature\n", 1)),
+        ("the output's columns not keyed: the elastic sections take the acoustic rows",
+         sub(ME_GROUP, "        if entry.columns is not None and not (\n"
+                       "                entry.columns[0] <= columns <= entry.columns[1]):\n",
+             "        if False:\n", 1)),
+        ("the output's rows not keyed: a row for the orders to o6 at every order",
+         sub(ME_GROUP, "        if entry.rows is not None and signature[3] > entry.rows:\n", "        if False:\n", 1)),
+        ("the parts of a signature a row leaves compared",
+         sub(ME_GROUP, "        if any(want is not None and want != have\n", "        if any(want != have\n", 1)),
+        ("a row of no rounds left to the rows after it",
+         sub(ME_GROUP, "        return entry if entry.rounds else None\n",
+             "        if entry.rounds:\n            return entry\n", 1)),
         ("the per-element kernel built with the caller's options alone, the operators packed",
          sub(GEN, "  asked.update(ELEMENT_OPTIONS)\n", "  asked.update(multi_element='off')\n", 1)),
         ("a per-element kernel taken whatever it stores",
@@ -10865,7 +10911,8 @@ GROUPS = {
                   "        return f'storage of {tensor.alias}', None\n",
              "      if False:\n        return f'storage of {tensor.alias}', None\n", 1)),
         ("only the lanes forms' sections not keyed: localFluxAll takes the corrector's row",
-         sub(ME_GROUP, "                or entry.lanes_only != only):\n", "                ):\n", 1)),
+         sub(ME_GROUP, "        if entry.lanes_only is not None and entry.lanes_only != only:\n",
+             "        if False:\n", 1)),
         ("the operator work not keyed: localFluxNodal takes nodalFlux's row",
          sub(ME_GROUP, "        if entry.work is not None and not (\n", "        if False and not (\n", 1)),
         ("the rows on every architecture",
@@ -10904,15 +10951,86 @@ GROUPS = {
          sub(ME_GROUP, "    if updated:\n        products = _raised_first(products)\n",
              "    if True:\n        products = _raised_first(products)\n", 1)),
         ("the predictor's rule on every architecture",
-         sub(ME_GROUP, "    'sm_100': ((Datatype.F32,), (56, 56)),\n}\n", "    '': ((Datatype.F32,), (56, 56)),\n}\n", 1)),
+         sub(ME_GROUP, "    'sm_100': {Datatype.F32: (56, 56)},\n}\n", "    '': {Datatype.F32: (56, 56)},\n}\n", 1)),
         ("the predictor taken for a section that mixes none and adds into nothing",
          sub(ME_GROUP, "    added = read_then_added(section)\n    table, name, what = (\n",
              "    added = None\n    table, name, what = (\n", 1)),
-        ("the predictor's elastic batch halved",
-         sub(ME_GROUP, "                   ('sm_100',), 'slots', 8192,\n"
-                       "                   'the Bernstein basis\\' predictor, elastic,",
-             "                   ('sm_100',), 'slots', 4096,\n"
-             "                   'the Bernstein basis\\' predictor, elastic,", 1)),
+        ("the predictor's elastic rounds halved",
+         sub(ME_GROUP, "                   'slots', 4,\n"
+                       "                   'the Bernstein basis\\' elastic predictor at o6 in F32 on '\n",
+             "                   'slots', 2,\n"
+             "                   'the Bernstein basis\\' elastic predictor at o6 in F32 on '\n", 1)),
+    ]),
+    # A sum's numbers made ones its instructions hold: the factor its numbers share and the runs it is cut into, what a
+    # sum is and what ends it, what a scaled one costs, what stands in its place, which target holds which number, and
+    # that the pass runs over the batch loop's body.
+    'immediates': ('tests/test_immediates.py -n 4', [
+        ("a number given back to a part in a billion",
+         sub(IMMEDIATES, "SLACK = 2.0 ** -50\n", "SLACK = 2.0 ** -30\n", 1)),
+        ("a number given back to the slack of the sum's largest",
+         sub(IMMEDIATES, " > SLACK * abs(n)\n", " > SLACK * abs(numbers[at])\n", 1)),
+        ("the quotient of a number and the smallest double taken",
+         sub(IMMEDIATES, "        if abs(n) > LARGEST * abs(pivot):\n            return None\n", "", 1)),
+        ("integers the instruction does not hold taken",
+         sub(IMMEDIATES, "        return got if got and all(map(holds, got.integers)) else None\n",
+             "        return got\n", 1)),
+        ("a run cut ahead of its longest",
+         sub(IMMEDIATES, "                    low, got = half, part\n",
+             "                    got = part\n                    break\n", 1)),
+        ("the quotient of two runs' factors upside down",
+         sub(IMMEDIATES, "        links = [a.factor / b.factor for", "        links = [b.factor / a.factor for", 1)),
+        ("the first run's factor at the sum's end",
+         sub(IMMEDIATES, "        factor = found[-1].factor\n", "        factor = found[0].factor\n", 1)),
+        ("a sum scaled whatever it costs",
+         sub(IMMEDIATES, "        if before - after <= SPARED * added:\n            return\n", "", 1)),
+        ("the factor's own statement not counted",
+         sub(IMMEDIATES, "        added = len(links) + (total is None)\n", "        added = len(links)\n", 1)),
+        ("the statement between two runs not counted",
+         sub(IMMEDIATES, "        added = len(links) + (total is None)\n", "        added = int(total is None)\n", 1)),
+        ("a statement under a guard of its own taken for a link",
+         sub(IMMEDIATES, "s.pure and s.predicate is None\n", "s.pure\n", 1)),
+        ("a sum of vectors scaled",
+         sub(IMMEDIATES, "                and isinstance(s.target[0].type, ScalarType)\n"
+                         "                and not s.target[0].type.is_vector)\n",
+             "                and isinstance(s.target[0].type, ScalarType))\n", 1)),
+        ("a value written in place read where the sum ends",
+         sub(IMMEDIATES, "        if isinstance(base, Value) and base.id in self.written:\n", "        if False:\n", 1)),
+        ("a link read elsewhere kept in the sum",
+         sub(IMMEDIATES, "            if (base in chains and self.reads[base] == 1\n",
+             "            if (base in chains\n", 1)),
+        ("a link that text names kept in the sum",
+         sub(IMMEDIATES, "\n                    and not terms[base].stmt.attr('escapes')):\n", "):\n", 1)),
+        ("a sum read twice taken into one of the additions",
+         sub(IMMEDIATES, "\n                    and self.reads[last.target[0].id] == 1):\n", "):\n", 1)),
+        ("a product of the sum taken for its addition",
+         sub(IMMEDIATES, "                        and (total.op != 'add' or id(total) in plan\n",
+             "                        and (id(total) in plan\n", 1)),
+        ("an addition taking the factors of both its sums",
+         sub(IMMEDIATES, "(total.op != 'add' or id(total) in plan\n", "(total.op != 'add'\n", 1)),
+        ("a product said to be a fused operation",
+         sub(IMMEDIATES, "        drop = {'fused'} if op == 'mul' else set()\n", "        drop = set()\n", 1)),
+        ("the addition's operation not said to be fused",
+         sub(IMMEDIATES, "            fused = (('fused', True),) if last.attr('fused') else ()\n",
+             "            fused = ()\n", 1)),
+        ("two statements of one name in the text",
+         sub(IMMEDIATES, "        if target is not s.target[0]:\n            drop.add('escapes')\n", "", 1)),
+        ("the numbers of before left in the body",
+         sub(IMMEDIATES, "    return dce(out)\n", "    return out\n", 1)),
+        ("the sums of a loop's body left",
+         sub(IMMEDIATES, "                    replace(r, body=self.list(tuple(r.body)))\n", "                    r\n", 1)),
+        ("every double held by a DFMA",
+         sub(TARGET, "        return bits % 2 ** 32 == 0\n", "        return True\n", 1)),
+        ("a double's upper half held by gfx908's instruction",
+         sub(TARGET, "        if level is not None and level < 0x90a:\n",
+             "        if level is not None and level < 0x908:\n", 1)),
+        ("a number held by Intel's instruction",
+         sub(TARGET, "        if self.hw.vendor not in ('nvidia', 'amd'):\n            return False\n", "", 1)),
+        ("the sums scaled on every vendor unasked",
+         sub(TARGET, "    short_literals: bool = False\n", "    short_literals: bool = True\n", 1)),
+        ("the pass left out of the pipeline",
+         sub(PIPE, "    if numbers is not None:\n        pm.add(numbers)\n", "", 1)),
+        ("the pass not handed to the batch loop's body",
+         sub(ABSTR, "early_forward=early, own=own, numbers=numbers,\n", "early_forward=early, own=own,\n", 1)),
     ]),
     # Reads of a register written in place are never shared, merged or hoisted across the write: the builder's keys
     # carry a written value's writes so far, a read shared from ahead of a loop that writes it is refused where the
@@ -11068,15 +11186,22 @@ GROUPS['mutantbaseline'] = ('tests/test_mutation_harness.py', [
 ])
 
 #: What a caller is told this TensorForge does, by name and backend
-#: (`interop.supports`): SeisSol generates its face traces by the answer, so a
-#: yes where the kernels are not checked, or a no where they are, changes
-#: what it generates.
+#: (`interop.supports`): SeisSol generates its face traces and its plasticity
+#: by the answer, so a yes where the kernels are not checked, or a no where
+#: they are, changes what it generates.
 GROUPS['features'] = ('tests/test_features.py', [
     ('row_blocks answered no under every backend',
-     sub(INTEROP, "FEATURES = {'row_blocks': frozenset({'cuda'})}",
-         "FEATURES = {'row_blocks': frozenset()}", 1)),
+     sub(INTEROP, "FEATURES = {'row_blocks': frozenset({'cuda'}),",
+         "FEATURES = {'row_blocks': frozenset(),", 1)),
     ('row_blocks answered yes under ESIMD, which refuses it',
-     sub(INTEROP, "frozenset({'cuda'})", "frozenset({'cuda', 'esimd'})", 1)),
+     sub(INTEROP, "{'row_blocks': frozenset({'cuda'})",
+         "{'row_blocks': frozenset({'cuda', 'esimd'})", 1)),
+    ('staged_writes answered no under every backend',
+     sub(INTEROP, "'staged_writes': frozenset({'cuda'})",
+         "'staged_writes': frozenset()", 1)),
+    ('staged_writes answered yes under ESIMD, where nobody compared its numbers',
+     sub(INTEROP, "'staged_writes': frozenset({'cuda'})",
+         "'staged_writes': frozenset({'cuda', 'esimd'})", 1)),
     ('any name answered yes under CUDA',
      sub(INTEROP, '    return backend in FEATURES.get(feature, ())\n',
          "    return backend == 'cuda'\n", 1)),
@@ -11657,6 +11782,76 @@ GROUPS['samebits'] = (' '.join('tests/test_races.py::test_' + name for name in (
      sub(ORACLE, 'interp = Interp(mem, env, limit)\n    interp.run',
          'interp = Interp(mem, env)\n    interp.run', 1)),
 ])
+
+
+#: A sum an intermediate gathers and the cell takes once (the nodal branch's
+#: corrector, its four faces): products into the cell, summed before the
+#: value it held in every form, and what is no such sum refused with what is
+#: in the way; and the reason in the comment of a kernel built per element.
+GROUPS['gathered'] = (
+    ' '.join(f'tests/test_nodal_corrector.py::{t}' for t in (
+        'test_a_sum_the_cell_takes_once_is_the_same_section',
+        'test_a_sum_the_cell_is_assigned_assigns_it',
+        'test_what_is_no_sum_the_cell_takes_once',
+        'test_a_refusal_behind_a_sum_names_the_operation_handed_over',
+        'test_a_kernel_built_per_element_says_why'))
+    + ' tests/test_nodal_corrector_oracle.py::'
+      'test_the_cell_takes_a_sum_whole -n 4', [
+        ('the copy taken for the sum of its products where it is scaled',
+         sub(ME_GROUP, '        if copy.second is not None:\n'
+                       "            why = 'the copy is scaled'\n        elif (",
+             '        if (', 1)),
+        ('a sum of products of two kinds taken',
+         sub(ME_GROUP, '        elif (len({products[m].kind for m in members}) > 1\n'
+                       '              or products[first].kind is Kind.SCALE):\n',
+             '        elif False:\n', 1)),
+        ('an intermediate something else reads taken for the sum alone',
+         sub(ME_GROUP, '            if m != n and any(sub.tensor is held for sub in q.operands):\n',
+             '            if False:\n', 1)),
+        ('an intermediate added into behind the copy taken',
+         sub(ME_GROUP, '            if m > n and q.dest.tensor is held:\n', '            if False:\n', 1)),
+        ('the cell written between the sum and its copy',
+         sub(ME_GROUP, '            if first <= m < n and (q.dest.tensor is dest or any(\n',
+             '            if False and (q.dest.tensor is dest or any(\n', 1)),
+        ('a copy of a part of the sum taken for all of it',
+         sub(ME_GROUP, "        if not why and not all(\n"
+                       "                _covers(window[axis], _range(products[m].dest, axis))\n",
+             "        if False and not all(\n"
+             "                _covers(window[axis], _range(products[m].dest, axis))\n", 1)),
+        ('a part of the cell assigned for all of it',
+         sub(ME_GROUP, '        if not why and not copy.add and not (_whole(copy.dest) and all(\n',
+             '        if False and not (_whole(copy.dest) and all(\n', 1)),
+        ('a sum of more than one step taken',
+         sub(ME_GROUP, '        if len(steps) > 1:\n', '        if False:\n', 1)),
+        ('a sum nothing begins taken from the first operation on',
+         sub(ME_GROUP, "        if not begins:\n"
+                       "            return [], [], f'{refused}nothing assigns it before'\n"
+                       "        first = begins[-1]\n",
+             '        first = begins[-1] if begins else 0\n', 1)),
+        ("the sum's first product assigning the cell the sum is added to",
+         sub(ME_GROUP, '            add=copy.add or m != first) for m in members}\n',
+             '            add=products[m].add) for m in members}\n', 1)),
+        ("the sum's first product added to the cell the sum is assigned to",
+         sub(ME_GROUP, '            add=copy.add or m != first) for m in members}\n',
+             '            add=True) for m in members}\n', 1)),
+        ('the sum left in the section unmarked',
+         sub(ME_GROUP, '    gathered = len(at) < len(ops)\n', '    gathered = False\n', 1)),
+        ("a refusal's operation counted without the copies",
+         sub(ME_GROUP, "                return None, (f'operation {at[n]} adds into {t.alias}, '\n",
+             "                return None, (f'operation {n} adds into {t.alias}, '\n", 1)),
+        ("the lanes form's columns started from the cell's value",
+         sub(ME_SECTION, '    late = trip.section.gathered and not steps[0].assigns\n', '    late = False\n', 1)),
+        ("the lanes form adding the cell's value to a sum it is assigned",
+         sub(ME_SECTION, '    late = trip.section.gathered and not steps[0].assigns\n',
+             '    late = trip.section.gathered\n', 1)),
+        ("the kernel's comment without the reason",
+         sub(GEN, '    elif self._group_refusal:\n', '    elif False:\n', 1)),
+        ('the reason asked once a build has packed its operands',
+         sub(GEN, '    self._ask_refusal()\n', '', 1)),
+        ('a reason written where the options ask for no layout',
+         sub(ME_GROUP, "    if mode not in ('force', 'auto') and not asked:\n        return None, ''\n",
+             "    if mode not in ('force', 'auto') and not asked:\n        return None, 'not asked for'\n", 1)),
+    ])
 
 
 def _recover():

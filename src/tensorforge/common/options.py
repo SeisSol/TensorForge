@@ -2304,6 +2304,24 @@ declare('keep_own',
             'The vendor table decides by default -- AMD and NVIDIA yes, '
             'Intel no.')
 
+declare('short_literals',
+        rule=lambda target: target.prefs.short_literals,
+        parse=parse_bool,
+        doc='Form a sum whose numbers an instruction does not hold with '
+            'integers it does, and apply the one factor between them where '
+            'the sum is added (`pir.immediates`): `s (z1 x1 + ... + zn xn) + '
+            'y` for `s z1 x1 + ... + s zn xn + y`.  In F64 a DFMA holds the '
+            'upper half of a double, 21 significant bits, and any other '
+            'number takes 1.3 moves a use; the rows of an operator in '
+            'SeisSol\'s modal basis are a square root times integers.  No '
+            'number moves by more than 2^-50 of itself, and the factor is one '
+            'more rounding of the sum; what no factor serves -- an operator '
+            'between nodes -- stays as it is, and so does all of F32, whose '
+            'numbers an instruction holds.\n'
+            'The vendor table decides by default -- NVIDIA yes; AMD, whose '
+            '`v_fmac_f64` holds the same numbers, no, for want of a '
+            'measurement; Intel, whose `mad` takes no 32-bit immediate, no.')
+
 declare('forward_memory',
         default=True,
         parse=parse_bool,
@@ -3463,10 +3481,12 @@ declare('form_dispatch',
         codegen=False,
         doc='Where `multi_element` `auto` takes a section in a multi-element '
             'form and a row of `element_group.DISPATCH_CHOICES` gives the '
-            'batch below which the per-element kernel was measured faster, '
-            'build that kernel too and let the launcher pick by the launch\'s '
-            'element count: the per-element kernel below it, the form at and '
-            'above it (`auto`, the default); `off` builds the form alone.  '
+            'rounds of the per-element kernel up to which it was measured '
+            'faster, build that kernel too and let the launcher pick by the '
+            'launch\'s element count: the per-element kernel for as many times '
+            'the elements the device holds of it at once, the runtime asked at '
+            'the first launch, and the form past them (`auto`, the default); '
+            '`off` builds the form alone.  '
             'At a small batch a launch lasts its fixed cost and one element\'s '
             'chain, and the slot form\'s took longer: SeisSol\'s Bernstein '
             'corrector at o6 in F32 on GB200 ran 1.17-1.38x the per-element '
@@ -3474,7 +3494,12 @@ declare('form_dispatch',
             'on, its nodalFlux 1.26x at 64 faces and 0.89x at 262144 (Horizon '
             '141667); a fault rank\'s step -- the predictor, six nodalFlux '
             'launches and the corrector over 2 to 128 cells -- took 0.59-0.71x '
-            'the form\'s time with the dispatch (Horizon 141985).  The '
+            'the form\'s time with the dispatch (Horizon 141985).  Over the '
+            'volume, derivative and flux kernels of its master at o4 to o8 on '
+            'GB200 whose form is the faster one at 65536 elements, F32 and F64, '
+            'the rows leave 1.8 % against the faster of the two kernels at each '
+            'batch from 64 to 65536 elements, the form alone 14 %, the '
+            'per-element kernel alone 33 % (Horizon 150468-150470).  The '
             'per-element kernel is built with '
             '`multi_element` off, `pack_operands` off and `prepare_operands` '
             'off, so that it reads every operand as the form stores it: the '
@@ -3536,7 +3561,10 @@ declare('multi_element',
             'batch-constant operator once for the block.  `off`, the '
             'default, never -- but the high-order tile where it is asked for '
             '(`matrix_tile`); `force` wherever the fill rule finds a plan; '
-            '`auto` in the form measured to pay (`element_group.auto_plan`). '
+            '`auto` in the form measured to pay (`element_group.auto_plan`), '
+            'and per element where the launch has to be handed a mask of the '
+            'elements to compute, since a group computes all of its own and '
+            'holds back the stores alone.'
             ' On NVIDIA the form a row of `element_group.FORM_CHOICES` names '
             'for the kind of section, at its order, element type and '
             'architecture -- the high-order tile, measured on GH200 and '
@@ -3647,8 +3675,8 @@ declare('multi_element_values',
             'kernel multiplies by them, a table of the generated file read a '
             'warp\'s width at a time -- an element a lane -- and each handed to '
             'every lane from the lane that holds it.  `auto`: literals on '
-            'NVIDIA, where an FFMA takes its immediate and a DFMA its '
-            'constant-bank operand at no instruction; memory on AMD, scalar '
+            'NVIDIA, where an FFMA holds every number and a DFMA those '
+            '`short_literals` makes of a sum\'s; memory on AMD, scalar '
             'loads into SGPRs, where gfx9\'s `v_fma_f64` takes no literal; the '
             'table on Intel, where a three-source `mad` takes no 32-bit '
             'immediate and a uniform read is a message a number, but a '

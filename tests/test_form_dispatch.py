@@ -2,41 +2,51 @@
 #
 # SPDX-License-Identifier: MIT
 """`Options.form_dispatch`: where `multi_element` `auto` takes a section in the
-slot form and a row of `element_group.DISPATCH_CHOICES` gives the batch below
-which the per-element kernel ran faster -- GB200, SeisSol's Bernstein corrector,
-nodalFlux and predictor at o6 in F32 (Horizon 141985) -- the generator builds
-that kernel too, every operand stored as the form stores it, and the launcher
-picks one by the launch's element count.
+slot form and a row of `element_group.DISPATCH_CHOICES` gives the rounds of
+the per-element kernel up to which that one ran faster -- on GB200, SeisSol's
+kernels at o4 to o8 and the nodal branch's at o6 (Horizon 150468-150470,
+150529, 150915) -- the generator builds that kernel too, every operand stored
+as the form stores it, and the launcher picks one by the launch's element
+count.
 
 The kernels are the Bernstein basis' as SeisSol's nodal branch hands them over
 (`fixtures/seissol/bernsteinkernels.json.xz`), the nodal corrector fixture's
-standard-basis correctors and SeisSol's store beside them.  Checked: which
-sections the rows name and which not; the two kernels in one launcher, the
-launch at N*-1 the per-element kernel's and at N* the form's, and what
-`launch_config_<kernel>` reports below N*; both kernels on the host oracle
-against NumPy; the operands stored alike, and a twin stored otherwise refused;
-`off`; and a kernel no row names the same text with the option either way.
-CPU only."""
+standard-basis correctors, and SeisSol's own beside them.  Checked: the rounds
+each section gets, and what a row's keys part; the two kernels in one
+launcher, whose host side, compiled against a stand-in for the runtime, takes
+the per-element kernel for the last element of the row's last round and the
+form for the next one, on devices of several sizes; what
+`launch_config_<kernel>` reports; both kernels on the host oracle against
+NumPy; the operands stored alike, and a twin stored otherwise refused; `off`;
+and a kernel of one form at every batch the same text with the option either
+way.  CPU only."""
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import functools
+import itertools
 import json
 import lzma
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
 
+import test_form_choices as tfc
 import test_multi_element as me
 import test_nodal_corrector as corrector
 import test_nodal_predictor_oracle as npo
-import test_slot_mapping as sm
+from harness import syntax
+from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Options
 from tensorforge.frontend.yateto import DescriptionReader
 from tensorforge.generators import element_group as eg
 from tensorforge.generators import generator as generator_module
 from tensorforge.generators.generator import Generator
+from test_form_choices import lookups                          # noqa: F401
 
 FIXTURE = (Path(__file__).resolve().parent / 'fixtures' / 'seissol'
            / 'bernsteinkernels.json.xz')
@@ -47,12 +57,13 @@ PALU = (('multi_element', 'auto'), ('programmatic_launch', True))
 
 CORRECTOR, FLUX = 'gpu_faceCorrectors', 'gpu_nodalFlux[0]'
 
-#: The rows (Horizon 141985): (kernel, system, the batch below which the
-#: per-element kernel runs) -- the predictor in the slot form by the phases
-#: by data flow (`test_bernstein_predictor`).
-ROWS = [(CORRECTOR, 'elastic', 1024), (CORRECTOR, 'acoustic', 2048),
-        (FLUX, 'elastic', 16384), ('gpu_derivative', 'elastic', 8192),
-        ('gpu_derivative', 'acoustic', 8192)]
+#: The nodal branch's kernels in the Bernstein basis at o6 in F32 (Horizon
+#: 150529): (kernel, system, the rounds of the per-element kernel it runs up
+#: to) -- the predictor in the slot form by the phases by data flow
+#: (`test_bernstein_predictor`).
+ROWS = [(CORRECTOR, 'elastic', 1), (CORRECTOR, 'acoustic', 2),
+        (FLUX, 'elastic', 10), (FLUX, 'acoustic', 4),
+        ('gpu_derivative', 'elastic', 4), ('gpu_derivative', 'acoustic', 3)]
 ROW_IDS = [f'{k[4:]}-{s}' for k, s, _ in ROWS]
 
 
@@ -62,9 +73,12 @@ def _fixture() -> dict:
 
 
 def _read(kernel, system, order=6, precision='s'):
-    return DescriptionReader(None, {}).read(
-        json.loads(json.dumps(_fixture()[f'{kernel}/{system}-o{order}-'
-                                         f'{precision}'])))[0]
+    """A kernel of the Bernstein fixture, or else SeisSol's of the store."""
+    name = f'{kernel}/{system}-o{order}-{precision}'
+    if name not in _fixture():
+        return tfc._kernel(kernel, order, precision, system)
+    return DescriptionReader(None, {}).read(copy.deepcopy(
+        _fixture()[name]))[0]
 
 
 def _section(descrs):
@@ -90,95 +104,287 @@ def _name(gen):
     return gen.get_base_name()
 
 
-def _branch(text, function, callee):
-    """The test `function`'s body runs before it calls `callee`: `(op,
-    bound)` of its `if (numElements0 <op> <bound>)`."""
-    body = text[text.index(function):]
-    m = re.search(r'if \(numElements0 (<=?) (\d+)\) \{\s*(?:return )?'
-                  + re.escape(callee) + r'\(', body)
-    assert m is not None, f'{function}: no branch to {callee}'
-    return m.group(1), int(m.group(2))
+def _definition(text, head):
+    """The definition of the function whose text starts with `head`."""
+    at = re.search(re.escape(head) + r'\([^;{]*\)\s*\{', text)
+    assert at is not None, f'no definition of {head}'
+    depth = 0
+    for i in range(at.end() - 1, len(text)):
+        depth += {'{': 1, '}': -1}.get(text[i], 0)
+        if depth == 0:
+            return text[at.start():i + 1]
+    raise AssertionError(f'{head}: no end')
 
 
-def _takes(op, bound, count):
-    return count <= bound if op == '<=' else count < bound
+#: What the launcher's host side asks of the CUDA runtime, answered for a
+#: device of `multiprocessors`, each holding `blocks` of any kernel at once;
+#: and, for every count of the command line, whether `launch_config_NAME`
+#: reports the per-element kernel's launch.
+HOST_SIDE = r'''
+#include <algorithm>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#define CHECK_ERR
+struct dim3 {
+  unsigned x, y, z;
+  dim3(unsigned a, unsigned b, unsigned c) : x(a), y(b), z(c) {}
+};
+enum { cudaDevAttrMultiProcessorCount,
+       cudaFuncAttributeMaxDynamicSharedMemorySize };
+static int multiprocessors, blocks;
+static bool taken;
+static void cudaGetDevice(int *device) { *device = 0; }
+static void cudaDeviceGetAttribute(int *value, int, int) {
+  *value = multiprocessors;
+}
+static void cudaFuncSetAttribute(void (*)(), int, std::size_t) {}
+static void cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+    int *held, void (*)(), unsigned, std::size_t) { *held = blocks; }
+static void kernel_NAME() {}
+static void kernel_NAME_element() {}
+TYPES
+ELEMENT
+BELOW
+#define launch_config_NAME_element(...) \
+  (taken = true, launch_config_NAME_element(__VA_ARGS__))
+FORM
+int main(int argc, char **argv) {
+  (void)kernel_NAME;
+  multiprocessors = std::atoi(argv[1]);
+  blocks = std::atoi(argv[2]);
+  for (int i = 3; i < argc; ++i) {
+    taken = false;
+    launch_config_NAME(std::strtoull(argv[i], nullptr, 10), nullptr);
+    std::printf("%d\n", taken);
+  }
+}
+'''
+
+
+@pytest.fixture(scope='module')
+def host_side(tmp_path_factory):
+    """`(kernel, system, options)` to `(multiprocessors, blocks, counts)` to
+    whether the launcher takes the per-element kernel at each count: the
+    launcher's own functions compiled into `HOST_SIDE`, once a kernel."""
+    if syntax.compiler() is None:
+        pytest.skip('no host C++ compiler')
+    programs = {}
+
+    def of(kernel, system, options=PALU):
+        key = (kernel, system, options)
+        if key not in programs:
+            gen = _built(kernel, system, options=options)
+            text, name = gen.get_launcher(), _name(gen)
+            config = 'tensorforge::LaunchConfig launch_config_'
+            types = text.index('#ifndef TENSORFORGE_LAUNCH_TYPES')
+            source = HOST_SIDE
+            for part, own in (
+                    ('TYPES', text[types:text.index('#endif', types) + 6]),
+                    ('ELEMENT', _definition(text, f'{config}{name}_element')),
+                    ('BELOW', _definition(
+                        text, f'static std::size_t dispatch_below_{name}')),
+                    ('FORM', _definition(text, f'{config}{name}'))):
+                source = source.replace(f'\n{part}\n', f'\n{own}\n')
+            where = tmp_path_factory.mktemp('host_side')
+            (where / 'host.cpp').write_text(source.replace('NAME', name))
+            built = subprocess.run(
+                [syntax.compiler(), '-std=c++17', str(where / 'host.cpp'),
+                 '-o', str(where / 'host')],
+                capture_output=True, text=True, timeout=120)
+            assert built.returncode == 0, built.stderr
+            programs[key] = where / 'host'
+
+        def taken(multiprocessors, blocks, counts):
+            ran = subprocess.run(
+                [str(programs[key]), str(multiprocessors), str(blocks),
+                 *map(str, counts)],
+                capture_output=True, text=True, timeout=60)
+            assert ran.returncode == 0, ran.stderr
+            return [line == '1' for line in ran.stdout.split()]
+        return taken
+    return of
 
 
 # -- which sections the rows name -------------------------------------------- #
 
-@pytest.mark.parametrize('kernel,system,below', ROWS, ids=ROW_IDS)
-def test_the_rows_name_the_measured_sections(kernel, system, below):
-    """The corrector, elastic and acoustic, nodalFlux, elastic, and the
-    predictor, elastic and acoustic, at o6 in F32 on GB200, in the slot form
-    `auto` takes them in."""
-    section = _section(_read(kernel, system))
-    row = eg.dispatch_choice(section, _context(multi_element='auto'), 'slots')
-    assert row is not None and row.below == below
+def _rounds(section, precision='s', arch='sm_100a'):
+    """The rounds the slot form of `section` is dispatched by, or None for
+    the form at every batch."""
+    row = eg.dispatch_choice(section, _context(arch, precision), 'slots')
+    return None if row is None else row.rounds
+
+
+@pytest.mark.parametrize('kernel,system,rounds', ROWS, ids=ROW_IDS)
+def test_the_rows_name_the_measured_sections(kernel, system, rounds):
+    """The corrector, nodalFlux and the predictor, elastic and acoustic, at
+    o6 in F32 on GB200, in the slot form `auto` takes them in."""
+    assert _rounds(_section(_read(kernel, system))) == rounds
     assert eg.plan_form(eg.plan(_read(kernel, system), _context(
         multi_element='auto'))) == 'slots'
 
 
-#: Sections no row names, and why: another system, order, precision or
-#: architecture than the rows were measured for -- the acoustic nodalFlux's
-#: crossover the rule's power of two does not serve (Horizon 141985).
-UNMEASURED = [(FLUX, 'acoustic', 6, 's', 'sm_100a'),
-              (FLUX, 'elastic', 4, 's', 'sm_100a'),
-              (FLUX, 'elastic', 6, 'd', 'sm_100a'),
-              (CORRECTOR, 'elastic', 6, 's', 'sm_90a'),
-              (CORRECTOR, 'elastic', 6, 's', 'sm_120')]
+#: SeisSol's kernels of its master on GB200, by kernel, order and precision:
+#: the rounds elastic and acoustic (Horizon 150468-150470, 150915), None the
+#: form at every batch.  `Pre`, the fluxes premultiplied
+#: (`test_form_choices._master`), the others the store's -- localFlux in the
+#: place of neighboringFlux in two factors, whose signature it has.
+MASTER = {
+    ('gpu_volume', '', 4, 's'): (None, 1),
+    ('gpu_volume', '', 8, 'd'): (None, 1),
+    ('gpu_derivative', '', 4, 's'): (1, 2),
+    ('gpu_derivative', '', 6, 'd'): (1, 2),
+    ('gpu_derivative', '', 8, 'd'): (None, 2),
+    ('gpu_localFluxAll', '', 4, 's'): (None, 1),
+    ('gpu_localFluxAll', '', 6, 'd'): (1, 1),
+    ('gpu_localFluxAll', 'Pre', 5, 'd'): (None, 1),
+    ('gpu_localFluxAll', 'Pre', 7, 's'): (1, 2),
+    ('gpu_localFluxAll', 'Pre', 8, 's'): (2, 2),
+    ('gpu_localFluxAll', 'Pre', 8, 'd'): (None, 2),
+    ('gpu_localFlux[0]', '', 4, 'd'): (1, 1),
+    ('gpu_localFlux[0]', '', 6, 's'): (4, 3),
+    ('gpu_localFlux[0]', '', 8, 's'): (4, 3),
+    ('gpu_neighboringFlux[0]', 'Pre', 5, 's'): (1, 1),
+    ('gpu_neighboringFlux[0]', 'Pre', 6, 's'): (4, 3),
+    ('gpu_neighboringFlux[0]', 'Pre', 7, 'd'): (4, 3),
+    ('gpu_neighboringFlux[0]', 'Pre', 8, 's'): (2, 2),
+    ('gpu_neighboringFlux[0]', 'Pre', 8, 'd'): (1, 1)}
 
 
-@pytest.mark.parametrize('kernel,system,order,precision,arch', UNMEASURED,
-                         ids=[f'{k[4:]}-{s}-o{o}{p}-{a}'
-                              for k, s, o, p, a in UNMEASURED])
-def test_no_row_where_nothing_was_measured(kernel, system, order, precision,
-                                           arch):
-    section = _section(_read(kernel, system, order, precision))
-    assert eg.dispatch_choice(section, _context(arch, precision)) is None
+def _seissol(kernel, pre, order, precision, system):
+    build = tfc._master if pre else tfc._kernel
+    return build(kernel, order, precision, system)
+
+
+@pytest.mark.parametrize('kernel,pre,order,precision', MASTER,
+                         ids=[f'{k[4:]}{pre}-o{o}{p}'
+                              for k, pre, o, p in MASTER])
+def test_seissols_kernels_run_per_element_up_to_their_rounds(kernel, pre,
+                                                             order, precision):
+    assert tuple(_rounds(_section(_seissol(kernel, pre, order, precision,
+                                           system)), precision)
+                 for system in ('elastic', 'acoustic')
+                 ) == MASTER[kernel, pre, order, precision]
 
 
 def test_the_standard_corrector_takes_the_rows_of_its_kind():
     """No feature of a section parts the nodal branch's standard corrector
     from the Bernstein one: the same signature, work and columns, the same
-    rows -- as `FORM_CHOICES`' rows hold for every section of their kind --
-    at o6 in F32 alone."""
-    for system, below in (('elastic', 1024), ('acoustic', 2048)):
-        section = corrector._section(corrector._description(system, 6, 's'))
-        assert eg.dispatch_choice(section, _context()).below == below
-        for order, precision in ((4, 's'), (8, 's'), (6, 'd')):
-            other = corrector._section(corrector._description(
-                system, order, precision))
-            assert eg.dispatch_choice(other, _context(
-                precision=precision)) is None, (system, order, precision)
+    rows, at every order -- the elastic one's in F32 alone, where in F64 the
+    form is the faster kernel at every batch."""
+    for order, precision in itertools.product((4, 6, 8), 'sd'):
+        got = tuple(_rounds(corrector._section(corrector._description(
+            system, order, precision)), precision)
+            for system in ('elastic', 'acoustic'))
+        assert got == (1 if precision == 's' else None, 2), (order, precision)
 
 
-def test_localfluxall_of_the_corrector_s_signature_takes_no_row():
+def test_localfluxall_of_the_corrector_s_signature_takes_its_own_row():
     """SeisSol's localFluxAll at o6 has the corrector's signature, four
     mixing and eight operator products over 56 rows, and its columns -- but
     no copy into an intermediate and no operator stored sparse: not a
-    section only the lanes forms take."""
-    section = eg.classify(sm._seissol('gpu_localFluxAll', 6, 's'))[0]
-    assert eg.slot_signature(section) == (False, 4, 8, 56, False)
-    assert eg.dispatch_choice(section, _context()) is None
+    section only the lanes forms take, one round where the corrector gets
+    two."""
+    flux = _section(tfc._kernel('gpu_localFluxAll', 6, 's', 'acoustic'))
+    lift = _section(_read(CORRECTOR, 'acoustic'))
+    assert eg.slot_signature(flux) == eg.slot_signature(lift) == (
+        False, 4, 8, 56, False)
+    assert eg.lanes_only(flux) is None and eg.lanes_only(lift) is not None
+    assert (_rounds(flux), _rounds(lift)) == (1, 2)
 
 
-def test_localfluxnodal_of_nodalflux_s_signature_takes_no_row():
+def test_localfluxnodal_of_nodalflux_s_signature_takes_no_row_of_it():
     """The DR's localFluxNodal has nodalFlux's signature and columns, and an
-    operator work of 1176 against nodalFlux's 1848, past `WORK_SPAN`."""
-    import test_form_choices as tfc
+    operator work of 1176 against nodalFlux's 1848, past `WORK_SPAN`: the
+    rounds of any flux of a face, neighboringFlux's."""
     section = _section(tfc._seissol63('elastic-6-s-s1',
                                       'gpu_localFluxNodal[0]'))
-    assert eg.slot_signature(section) == (False, 1, 1, 56, False)
+    assert eg.slot_signature(section) == eg.slot_signature(_section(
+        _read(FLUX, 'elastic'))) == (False, 1, 1, 56, False)
     assert eg.operator_work(section) == 1176
-    assert eg.dispatch_choice(section, _context()) is None
+    assert _rounds(section) == 4
 
 
-def test_the_rows_hold_on_nvidia_s_cuda_alone():
+def test_the_rows_hold_on_gb200_alone():
+    """On CUDA, on the architecture the jobs ran on, each at its element
+    types."""
     section = _section(_read(CORRECTOR, 'elastic'))
+    for arch in ('sm_86', 'sm_90a', 'sm_120'):
+        assert eg.dispatch_rows(_context(arch)) == ()
+        assert eg.dispatch_choice(section, _context(arch)) is None
     amd = _context('gfx942', backend='hip')
     assert eg.dispatch_choice(section, amd) is None
     assert eg.dispatch_rows(amd) == ()
-    assert len(eg.dispatch_rows(_context())) == len(eg.DISPATCH_CHOICES)
+    for precision, dtype in (('s', Datatype.F32), ('d', Datatype.F64)):
+        assert eg.dispatch_rows(_context(precision=precision)) == tuple(
+            row for row in eg.DISPATCH_CHOICES if dtype in row.dtypes)
+
+
+#: Any section at all, on GH200 too: what `STATED` leaves.
+ANY = eg.DispatchChoice((None,) * 5, (Datatype.F32, Datatype.F64),
+                        ('sm_100', 'sm_90'), 'slots', 5, 'any')
+#: A row that states every key.
+STATED = eg.DispatchChoice((False, 1, None, None, False), (Datatype.F32,),
+                           ('sm_100',), 'slots', 3, 'stated', columns=(2, 4),
+                           rows=56, lanes_only=False, work=1200)
+
+
+def test_a_row_holds_for_what_it_states(monkeypatch, lookups):   # noqa: F811
+    """Of a section's signature the parts a row states, its columns and its
+    work from their least to their most, its rows up to the row's, whether
+    only the lanes forms take it, its element type and the architecture: a
+    section past one of them takes a later row."""
+    _, choice = lookups
+    monkeypatch.setattr(eg, 'DISPATCH_CHOICES', (STATED, ANY))
+    here = tfc.Section((False, 1, 1, 56, False), work=1200, columns=4)
+    assert choice(here, 'sm_100a') is STATED
+    for keys in ({'signature': (False, 1, 7, 20, False)}, {'columns': 2},
+                 {'work': 1800}, {'work': 800}):
+        assert choice(dataclasses.replace(here, **keys),
+                      'sm_100a') is STATED, keys
+    for keys in ({'signature': (True, 1, 1, 56, False)},
+                 {'signature': (False, 2, 1, 56, False)},
+                 {'signature': (False, 1, 1, 57, False)},
+                 {'signature': (False, 1, 1, 56, True)},
+                 {'columns': 1}, {'columns': 5}, {'work': 1801},
+                 {'work': 799}, {'only': True}, {'dtype': Datatype.F64}):
+        assert choice(dataclasses.replace(here, **keys),
+                      'sm_100a') is ANY, keys
+    assert choice(here, 'sm_90a') is ANY
+    assert choice(here, 'sm_86') is None
+
+
+def test_a_row_of_no_rounds_is_the_form_at_every_batch(
+        monkeypatch, lookups):                                   # noqa: F811
+    """`rounds` 0: no second kernel, and no later row's either."""
+    _, choice = lookups
+    monkeypatch.setattr(eg, 'DISPATCH_CHOICES', (
+        dataclasses.replace(STATED, rounds=0), ANY))
+    here = tfc.Section((False, 1, 1, 56, False), work=1200, columns=4)
+    assert choice(here, 'sm_100a') is None
+    assert choice(dataclasses.replace(here, columns=5), 'sm_100a') is ANY
+
+
+def test_no_dispatch_row_hides_behind_the_earlier_ones(
+        monkeypatch, lookups):                                   # noqa: F811
+    """Each row is the first that matches some section: of the values it
+    states, and any of the parts it leaves."""
+    _, choice = lookups
+    table = tuple(dataclasses.replace(row, rounds=at + 1)
+                  for at, row in enumerate(eg.DISPATCH_CHOICES))
+    monkeypatch.setattr(eg, 'DISPATCH_CHOICES', table)
+    some = ((False, True), (0, 7), (1, 99), (20, 35, 56, 84, 120),
+            (False, True))
+    for row in table:
+        signatures = itertools.product(*(
+            free if stated is None else (stated,)
+            for stated, free in zip(row.signature, some)))
+        works = (1, 10**9) if row.work is None else (row.work,)
+        assert any(choice(tfc.Section(signature, dtype, work, columns, 1,
+                                      only), 'sm_100a') is row
+                   for signature in signatures for dtype in row.dtypes
+                   for work in works for columns in (4, 9)
+                   for only in (False, True)), row.why
 
 
 # -- the two kernels and the launcher ----------------------------------------- #
@@ -199,34 +405,44 @@ def test_auto_builds_both_kernels_in_one_launcher():
     assert f'void launcher_{name}_element(' in launcher
     assert '_element' not in header
     info = gen.kernel_info()['dispatch']
-    assert info['below'] == 1024 and info['small'] == 'element'
+    assert info['rounds'] == 1 and info['small'] == 'element'
     assert info['launch'] == twin._launch.to_dict()
-    assert ('// form_dispatch: below 1024 elements the per-element kernel'
-            in kernel)
+    assert f'// form_dispatch: the per-element kernel {name}_element (' in kernel
+    assert (') up to 1 round of what the device holds of it, the slot form '
+            'past that (DISPATCH_CHOICES: ') in kernel
 
 
-@pytest.mark.parametrize('kernel,system,below', ROWS, ids=ROW_IDS)
-def test_the_launcher_hands_a_batch_below_n_star_to_the_per_element_kernel(
-        kernel, system, below):
-    """N*-1 to the per-element kernel, N* to the form."""
-    gen = _built(kernel, system)
-    name = _name(gen)
-    op, bound = _branch(gen.get_launcher(), f'void launcher_{name}(',
-                        f'launcher_{name}_element')
-    assert _takes(op, bound, below - 1) and not _takes(op, bound, below)
+@pytest.mark.parametrize('kernel,pre,order,precision,system', [
+    ('gpu_volume', '', 4, 's', 'acoustic'),
+    ('gpu_derivative', '', 4, 'd', 'elastic'),
+    ('gpu_localFluxAll', 'Pre', 4, 's', 'acoustic'),
+    ('gpu_neighboringFlux[0]', 'Pre', 4, 'd', 'elastic')],
+    ids=['volume', 'derivative', 'localFluxAll', 'neighboringFlux'])
+def test_seissols_own_kernels_get_their_per_element_kernel(
+        kernel, pre, order, precision, system):
+    """Built, each kind of kernel of the master stores its operands alike in
+    both forms: the per-element kernel stands beside the slot form."""
+    gen = me._generate(_seissol(kernel, pre, order, precision, system),
+                       _context(precision=precision, **dict(PALU)))
+    built = gen.built
+    assert eg.plan_form(built._element_group) == 'slots'
+    assert built._small is not None, built._small_refused
+    assert gen.get_kernel().count('__global__') == 2
 
 
-def test_the_test_holds_below_the_row_s_batch_alone():
-    """The launcher's test of a row (`_dispatch_test`): the count below the
-    row's batch, a literal -- N*-1 the per-element kernel's, N* not."""
-    stub = type('Stub', (), {'_dispatch_row': eg.DISPATCH_CHOICES[0]})()
-    test = Generator._dispatch_test(stub, ['numElements0'])
-    m = re.fullmatch(r'numElements0 (<=?) (\d+)', test)
-    assert m is not None, test
-    op, bound = m.group(1), int(m.group(2))
-    assert bound == eg.DISPATCH_CHOICES[0].below
-    assert _takes(op, bound, bound - 1) and not _takes(op, bound, bound)
+def test_the_launcher_and_its_report_take_the_same_test():
+    """`launcher_<kernel>` hands the batch over, and `launch_config_<kernel>`
+    reports it, below what `dispatch_below_<kernel>` answers."""
+    gen = _built(CORRECTOR, 'elastic')
+    name, launcher = _name(gen), gen.get_launcher()
+    test = re.escape(f'if (numElements0 < dispatch_below_{name}()) {{')
+    assert re.search(test + rf'\s*launcher_{name}_element\(', launcher)
+    assert re.search(test + rf'\s*return launch_config_{name}_element\(',
+                     launcher)
 
+
+#: Devices: multiprocessors, and the blocks each holds of a kernel at once.
+DEVICES = [(152, 2), (132, 2), (70, 1)]
 
 #: The caller's options besides PALU that store every operand of the
 #: per-element kernel as the form does already.
@@ -234,19 +450,31 @@ BARE = PALU + (('pack_operands', 'off'), ('prepare_operands', False))
 
 
 @pytest.mark.parametrize('options', [PALU, BARE], ids=['palu', 'bare'])
-@pytest.mark.parametrize('kernel,system,below', ROWS, ids=ROW_IDS)
-def test_launch_config_reports_the_per_element_launch_below_n_star(
-        kernel, system, below, options):
-    """What host code asks of the launch is the launch that happens: below
-    N* the per-element kernel's configuration, far above it the form's --
-    with the caller's options as SeisSol's runs give them, and with the
-    operands' packing and interleave asked off besides."""
-    gen = _built(kernel, system, options=options)
-    name = _name(gen)
-    op, bound = _branch(gen.get_launcher(),
-                        f'tensorforge::LaunchConfig launch_config_{name}(',
-                        f'launch_config_{name}_element')
-    assert _takes(op, bound, below - 1) and not _takes(op, bound, 2 * below)
+@pytest.mark.parametrize('kernel,system,rounds', ROWS, ids=ROW_IDS)
+def test_the_per_element_kernel_takes_its_rounds_and_the_form_the_rest(
+        host_side, kernel, system, rounds, options):
+    """Up to the last element of the row's last round of the per-element
+    kernel -- as many as the device holds of it, asked of the runtime -- the
+    launch is that kernel's, and from the next element on the form's: with
+    the caller's options as SeisSol's runs give them, and with the operands'
+    packing and interleave asked off besides."""
+    twin = _built(kernel, system, options=options).built._small
+    taken = host_side(kernel, system, options)
+    for multiprocessors, blocks in DEVICES:
+        held = multiprocessors * blocks * twin._launch.mults_per_block
+        assert taken(multiprocessors, blocks, (
+            1, rounds * held, rounds * held + 1, 100 * rounds * held)) == [
+                True, True, False, False], (multiprocessors, blocks)
+
+
+def test_a_per_element_kernel_whose_grid_covers_the_batch_is_refused():
+    """One round over any batch (`one_round_grid`): its grid says nothing of
+    what the device holds, which the row's rounds are of."""
+    gen = me._generate(_read(CORRECTOR, 'elastic'),
+                       _context(**dict(PALU), one_round_grid=True))
+    assert gen.built._small is None
+    assert (gen.kernel_info()['dispatch']['refused']
+            == 'the per-element kernel\'s grid')
 
 
 def test_a_programmatic_launch_launches_both_kernels_so():
@@ -286,7 +514,7 @@ def test_a_per_element_kernel_stored_otherwise_is_refused(monkeypatch):
     gen = me._generate(_read(CORRECTOR, 'elastic'), _context(**dict(PALU)))
     assert gen.built._small is None
     info = gen.kernel_info()['dispatch']
-    assert info['below'] == 1024 and info['refused'].startswith(
+    assert info['rounds'] == 1 and info['refused'].startswith(
         'storage of traceLift(')
     assert (f'{_name(gen)}_element'
             not in gen.get_kernel() + gen.get_launcher())
@@ -386,23 +614,25 @@ def test_off_is_no_part_of_the_options_line(monkeypatch):
         Options().resolve(target)
 
 
-#: Kernels no row names, under `auto`: the same text with the dispatch on
-#: and off.
-WITHOUT = [(FLUX, 'acoustic', 6, 's', 'sm_100a'),
-           (FLUX, 'elastic', 6, 'd', 'sm_100a'),
-           (CORRECTOR, 'elastic', 6, 's', 'sm_90a'),
-           ('gpu_derivative', 'elastic', 6, 'd', 'sm_100a')]
+#: Kernels of one form at every batch, under `auto` -- nodalFlux and the
+#: predictor per element in F64, the elastic volume, whose row gives the slot
+#: form every batch, and the corrector on an architecture no row names: the
+#: same text with the dispatch on and off.
+WITHOUT = [(FLUX, 'elastic', 6, 'd', 'sm_100a'),
+           ('gpu_derivative', 'elastic', 6, 'd', 'sm_100a'),
+           ('gpu_volume', 'elastic', 4, 's', 'sm_100a'),
+           (CORRECTOR, 'elastic', 6, 's', 'sm_90a')]
 
 
 @pytest.mark.parametrize('kernel,system,order,precision,arch', WITHOUT,
                          ids=[f'{k[4:]}-{s}-o{o}{p}-{a}'
                               for k, s, o, p, a in WITHOUT])
-def test_a_kernel_no_row_names_is_the_same_either_way(kernel, system, order,
+def test_a_kernel_of_one_form_is_the_same_either_way(kernel, system, order,
                                                       precision, arch):
     on = _built(kernel, system, order, precision, arch)
     off = _built(kernel, system, order, precision, arch,
                  options=PALU + (('form_dispatch', 'off'),))
-    assert on.built._dispatch_row is None and on.built._element_twin is None
+    assert on.built._dispatch_row is None and on.built._small is None
     assert _name(on) == _name(off)
     assert on.get_kernel() == off.get_kernel()
     assert on.get_launcher() == off.get_launcher()

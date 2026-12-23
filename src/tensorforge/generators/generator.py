@@ -1052,6 +1052,9 @@ class Generator:
     #: The kernel's multi-element plan (`element_group.plan`), decided with
     #: the lane geometry; None where it keeps one element a multiplication.
     self._element_group: Optional[element_group.ElementGroup] = None
+    #: Why there is no plan where the options ask for one, for the kernel's
+    #: comment -- '' elsewhere, None before it is asked (`_ask_refusal`).
+    self._group_refusal: Optional[str] = None
     #: Whether this build measures each body's peak register footprint
     #: (`BuildMetrics.pressure`): a liveness walk per body, which only a
     #: caller searching over configurations reads.
@@ -1357,6 +1360,7 @@ class Generator:
     other._tuned = self._tuned
     other._small_pick = self._small_pick
     other._element_twin = self._element_twin
+    other._group_refusal = self._group_refusal
     if emit_loops is not None:
       other._emit_loops = emit_loops
     return other
@@ -1375,6 +1379,7 @@ class Generator:
     # Copies for the per-element kernel `Options.form_dispatch` may build
     # beside this one, before any build stores its order on the tensors.
     self._hold_element_twin()
+    self._ask_refusal()
     # The name is announced once, for the build that is the kernel: after
     # the compiler confirmed or refused the reads ahead (`_check_outputs`).
     deferred, self._defer_announce = self._defer_announce, self._checks_outputs
@@ -2285,7 +2290,7 @@ class Generator:
       # (`element_group.plan`), and a piece would be a section of its own --
       # the high-order tile's, asked for, under `off` too.
       flat = [op for descr in self._descr_list for op in descr.operations()]
-      if element_group.plan(flat, self._context) is not None:
+      if self._group_plan(flat, self._context)[0] is not None:
         return False
     if str(hw.vendor).lower() == 'nvidia':
       return self._decide_by_fetch(hw)
@@ -4134,7 +4139,7 @@ class Generator:
     return None
 
   def _attach_element(self) -> None:
-    """The per-element kernel the launcher runs below the batch a row of
+    """The per-element kernel the launcher runs up to the rounds of it a row of
     `element_group.DISPATCH_CHOICES` names (`Options.form_dispatch`), where
     this build takes the row's form (`element_group.plan_form`) and the row
     names its section -- the copies held (`_hold_element_twin`) built once
@@ -4184,6 +4189,10 @@ class Generator:
       self._small_refused = 'the per-element build took a multi-element form'
       return
     why = Generator._launch_refusal(twin)
+    if why is None and twin._one_round(twin._launch.cooperative):
+      # Its grid is the batch's and says nothing of what the device holds,
+      # which the row's rounds are of.
+      why = 'grid'
     if why is not None:
       self._small_refused = f'the per-element kernel\'s {why}'
       return
@@ -4269,11 +4278,8 @@ class Generator:
 
   def _dispatch_test(self, counts: List[str]) -> str:
     """The launcher's test for the batches it hands to the small kernel: the
-    count below the row's batch (`Options.form_dispatch`), a literal; below
-    what the device holds, asked at the first launch
-    (`Options.batch_dispatch`, `_generate_dispatch`)."""
-    if self._dispatch_row is not None:
-      return f'{counts[0]} < {int(self._dispatch_row.below)}'
+    count below what the device holds of it, asked at the first launch
+    (`_generate_dispatch`)."""
     return f'{counts[0]} < {self._dispatch_below()}'
 
   def _generate_dispatch(self, writer, lexic) -> None:
@@ -4285,16 +4291,27 @@ class Generator:
     (`pipeline.latency_waves`), times the overlap, times the elements a wave
     of the small kernel computes.  Past it the small kernel's waves take
     turns, and the throughput pick's longer chain is the shorter launch.
-    The per-element kernel of `Options.form_dispatch` has its batch from its
-    row, a literal of the test (`_dispatch_test`): its entry points alone."""
+    The per-element kernel of `Options.form_dispatch` takes the rounds its row
+    names: as many times the elements of the blocks the device holds of it at
+    once, which are the grid it launches for a batch past any device's."""
     from tensorforge.analysis import pipeline
     small = self._small
+    launch = small._launch
     writer(f'{small._launch_config_proto(with_defaults=False)};')
     writer(f'{small._generate_launcher_proto(with_defaults=False)};')
     if self._dispatch_row is not None:
+      elements = (self._dispatch_row.rounds * launch.mults_per_block
+                  * max(1, small._stack))
+      with writer.Block(f'static std::size_t {self._dispatch_below()}'):
+        writer('static std::size_t below = 0;')
+        with writer.If('below == 0'):
+          writer(f'const std::size_t held = launch_config_'
+                 f'{small._base_kernel_name}(static_cast<std::size_t>(1) '
+                 f'<< 40, nullptr).grid[0];')
+          writer(f'below = {elements} * held + 1;')
+        writer('return below;')
       return
     hw = self._context.target.hw
-    launch = small._launch
     waves = -(-launch.threads_per_block // max(1, hw.vec_unit_length))
     per_wave = launch.mults_per_block * max(1, small._stack) / max(1, waves)
     per_sm = (float(self._context.get_user_options().batch_dispatch)
@@ -4550,6 +4567,23 @@ class Generator:
         f'{self._launch_config_proto(with_defaults=True)};\n'
         f'{self._generate_launcher_proto(with_defaults=True)};\n')
 
+  def _group_plan(self, flat, context):
+    """The multi-element layout's plan of the operations, or None and why
+    there is none (`element_group.planned`), told whether the launch takes a
+    mask of its elements that its caller has to give."""
+    return element_group.planned(flat, context,
+                                 masked=self._flags is FlagMode.REQUIRED)
+
+  def _ask_refusal(self) -> None:
+    """Why the multi-element layout declines the caller's list, for the
+    kernel's comment: asked before any build stores its order on the tensors
+    -- a per-element probe packs its operands, and the plan of the build
+    behind it would name that.  Not again where a build beside this one
+    asked (`_sibling`)."""
+    if self._group_refusal is None:
+      flat = [op for descr in self._given for op in descr.operations()]
+      self._group_refusal = self._group_plan(flat, self._context)[1]
+
   def _lanes_take(self, context) -> bool:
     """Whether the multi-element layout takes the description as yateto
     writes it (`element_group.plan`): then it is not reassociated
@@ -4567,7 +4601,7 @@ class Generator:
           and element_group.tile_asked(context) != 'high'):
       return False
     flat = [op for descr in self._descr_list for op in descr.operations()]
-    group = element_group.plan(flat, context)
+    group, _ = self._group_plan(flat, context)
     if group is None:
       return False
     return group.lanes is not None or options.multi_element != 'force'
@@ -4589,7 +4623,8 @@ class Generator:
     # Over the expansion: lane geometry follows from the operations, and a
     # descriptor that stands for several is not one of them.
     flat = [op for descr in self._descr_list for op in descr.operations()]
-    self._element_group = element_group.plan(flat, self._context)
+    self._element_group, why = self._group_plan(flat, self._context)
+    self._group_refusal = self._group_refusal or why
     if self._element_group is not None:
       warp = self._element_group.threads
       self._num_threads = self._num_active_threads = warp
@@ -5979,6 +6014,8 @@ class Generator:
         writer(f'// tile: {note}')
       if self._element_group.form_note:
         writer(f'// multi_element=auto: {self._element_group.form_note}')
+    elif self._group_refusal:
+      writer(f'// per element: {self._group_refusal}')
     groups = self._launch_groups()
     if len(groups) > 1:
       writer(f'// launches: {len(groups)}, cut at the grid barriers, one after '
@@ -6086,8 +6123,9 @@ class Generator:
       # boundary cut the kernel, so that one launch's line reads as before.
       info['launches'] = groups
     if self._dispatch_row is not None:
-      # The per-element kernel below the row's batch (`Options.form_dispatch`).
-      info['dispatch'] = dict(below=int(self._dispatch_row.below),
+      # The per-element kernel up to the row's rounds of it
+      # (`Options.form_dispatch`).
+      info['dispatch'] = dict(rounds=self._dispatch_row.rounds,
                               small='element')
       if self._small is not None:
         info['dispatch']['launch'] = self._small._launch.to_dict()
@@ -6104,7 +6142,7 @@ class Generator:
     return info
 
   def _dispatch_note(self) -> str:
-    """What the kernel's comment says of `Options.form_dispatch`: below which
+    """What the kernel's comment says of `Options.form_dispatch`: up to which
     batch the launcher runs which kernel, built how, and by which row -- or
     why it does not."""
     row = self._dispatch_row
@@ -6115,9 +6153,10 @@ class Generator:
     built = ', '.join(
         f'{name}={int(value) if isinstance(value, bool) else value}'
         for name, value in ELEMENT_OPTIONS.items())
-    return (f'below {row.below} elements the per-element kernel '
-            f'{self._small._base_kernel_name} ({built}: every operand as this '
-            f'kernel stores it), from {row.below} on the {form} '
+    return (f'the per-element kernel {self._small._base_kernel_name} ({built}: '
+            f'every operand as this kernel stores it) up to '
+            f'{row.rounds} round{"" if row.rounds == 1 else "s"} of what the '
+            f'device holds of it, the {form} past that '
             f'(DISPATCH_CHOICES: {row.why})')
 
   def register_param_table(self, table) -> None:
