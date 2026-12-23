@@ -50,9 +50,10 @@ class Scopes:
       # It is ok to not react on the exceotion
       pass
 
-  def add_symbol(self, symbol: Symbol):
+  def add_symbol(self, symbol: Symbol, out: int = 0):
+    """Bind `symbol` in the innermost scope, or in one `out` further out."""
     self._does_name_exist(self._inv_tables, symbol.name)
-    self._inv_tables[-1][symbol.obj] = symbol
+    self._inv_tables[-1 - out][symbol.obj] = symbol
 
   def alias_symbol(self, obj, symbol: Symbol):
     """Let `obj` resolve to a symbol another tensor already owns.
@@ -88,11 +89,13 @@ class Scopes:
     over a binding further out.
 
     A copy of a caller's tensor is bound over the binding of its storage in
-    memory, and stands for the tensor from there on.  Where only some
-    elements made the copy, it does so for those alone: what follows reads
-    memory again, which holds the value in every element.  A temporary has
-    its buffer and no other binding.  That one says where the value is kept
-    and not that it was computed, and it stays.
+    memory, and stands for the tensor from there on -- in the elements that
+    made it, and until the tensor is written by another name than its own.
+    So one made under a guard is forgotten where the guard ends, and one of a
+    tensor that a merged run writes ahead of the run: what follows reads
+    memory, which holds the value.  A temporary has its buffer and no other
+    binding.  That one says where the value is kept and not that it was
+    computed, and it stays.
     """
     inner = self._inv_tables[-1]
     outer = self._inv_tables[:-1]
