@@ -450,11 +450,15 @@ def test_raw_text_that_spells_one_counts_too():
 
 
 def test_a_layout_derived_here_is_not_the_vendors():
-    """gfx950's `mfma_f32_16x16x32_bf16` has layouts TensorForge derives
-    from a precedent: none of them goes on the op as the vendor's."""
+    """gfx1251's `wmma_f64_16x16x4_f64` has layouts TensorForge derives from
+    other instructions': none of them goes on the op as the vendor's --
+    gfx950's MFMAs' do, which the guide's formulas state."""
+    op = next(o for o in catalog.MATRIX_OPS
+              if o.builtin == 'wmma_f64_16x16x4_f64')
+    assert catalog.vendor_layouts(op) == (None, None, None)
     op = next(o for o in catalog.MATRIX_OPS
               if o.builtin == 'mfma_f32_16x16x32_bf16')
-    assert catalog.vendor_layouts(op) == (None, None, None)
+    assert None not in catalog.vendor_layouts(op)
 
 
 def test_an_emulated_product_states_its_bf16_operands():

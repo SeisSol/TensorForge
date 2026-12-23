@@ -43,23 +43,26 @@ Those rows are `DOCUMENTED_BITS`, transcribed in the same tool and vendored in
 the same file: the same kind of claim as a measured row -- AMD's own account
 of its instruction -- read out of a document instead of a program.
 
-An instruction neither reaches --- gfx950, and gfx1251's FP64 WMMA, which
-the guide does not list --- gets what can be *derived* and nothing more, and
-`provenance` says which is which.  Two derivations, both checked against the
-32 rows the calculator does give:
+gfx950's MFMAs are in neither, but AMD's CDNA 4 ISA reference guide states one
+placement for every MFMA, as formulas in M, N, K and the block count (7.1.4.1
+for the inputs, 7.1.4.2 for the output): `_formula`.  They reproduce every
+CDNA row the calculator gives but one (`tests/test_amd_layouts.py`).
+
+An instruction none of the three reaches --- gfx1251's FP64 WMMA, which the
+CDNA 5 guide does not list --- gets what can be *derived* and nothing more,
+and `provenance` says which is which:
 
 * **A and B** follow one rule, below, that reproduces all 32 measured rows.
-  It survives the RDNA 3 to RDNA 4 change -- and fails the next one: the
-  guide's 16-bit gfx1250 operands keep eight elements of `k` together in a
-  lane, sixteen bytes where the rule says eight, so bit 3 of `k` and not bit
-  2 is the lane's.  What it derives for the FP64 WMMA is therefore a guess
-  with a precedent of being wrong, not a fact.
+  It survives the RDNA 3 to RDNA 4 change -- and fails wherever a lane holds
+  more than eight bytes of an operand: gfx950's and gfx1250's 16-bit ones
+  keep eight elements of `k` together in a lane, sixteen bytes where the rule
+  says eight, so bit 3 of `k` and not bit 2 is the lane's.  What it derives
+  for the FP64 WMMA is therefore a guess with a precedent of being wrong,
+  not a fact.
 * **D** follows no rule.  Three families disagree at the same shape, and one
   of the disagreements is between RDNA 3 and RDNA 4 --- so where nothing
   documents a gfx125x accumulator there is no precedent to extrapolate from
-  and it has no D row at all.  For gfx950 there is: every CDNA MFMA with an
-  F32 accumulator of that shape agrees, across three subtarget features, and
-  gfx950's additions are CDNA MFMAs with F32 accumulators.
+  and it has no D row at all.
 
 `established()` is the strict query and `covers()` the permissive one.  An
 emitter that would rather decline than act on a derivation asks the first.
@@ -306,7 +309,10 @@ class Provenance(Enum):
     #: reach, and checked against the vendored transcription.  AMD's account
     #: of its instruction like a measured row, and like one never run here.
     DOCUMENTED = 'CDNA 5 ISA reference guide, 7.12.2'
-    #: Produced by the rules below from the measured rows.  Internally
+    #: By the formulas AMD's guide states for every MFMA (`_formula`), where
+    #: the calculator does not reach the instruction.
+    FORMULA = 'CDNA 4 ISA reference guide, 7.1.4'
+    #: Produced by the rule below from the measured rows.  Internally
     #: consistent --- it is a bijection onto the operand's registers with the
     #: replication LLVM's widths imply --- and not confirmed against hardware.
     DERIVED = 'derived from a measured generation'
@@ -360,58 +366,69 @@ def _contraction_bits(op, which: str) -> Tuple[int, ...]:
     return tuple(bits)
 
 
-def _accumulator_precedent(op) -> Optional[Tuple[Tuple[int, ...], ...]]:
-    """The measured `D` of the same shape, family and accumulator type.
+def _formula(op):
+    """An MFMA's row by the formulas of AMD's guide, in its letters, or None
+    for another instruction.
 
-    `D` is the part with no rule: `mfma_f32_16x16x4f32` and
-    `mfma_f64_16x16x4f64` are the same shape, the same block count and the
-    same four accumulator elements per lane, and they split `i` between slot
-    and lane in opposite directions.  RDNA 3 and RDNA 4 disagree too.
+    An input holds ``K_L = K / (64 / (M B))`` consecutive values of `k` a
+    lane: ``A[b, i, k]`` is item ``k % K_L`` of lane ``i + M (b + B (k /
+    K_L))``, and `B` the same with `j` for `i` (7.1.4.1).  The output keeps
+    `H` consecutive rows in a lane -- 4, or 1 in F64 --, and ``D[b, i, j]`` is
+    item ``i % H + H (i / (H M_I) + G (b / B_I))`` of lane ``j + N ((i / H) %
+    M_I + M_I (b % B_I))``, with `B_I` blocks and `M_I` rows of a block in an
+    item across the wave and `G` groups of rows a block (7.1.4.2).
 
-    So this does not extrapolate --- it looks for a precedent that is
-    unanimous, and returns nothing when there is not one.  For gfx950 there
-    is: every CDNA MFMA at that shape with an F32 accumulator agrees, across
-    `mai-insts`, `gfx90a-insts` and `xf32-insts`.  For a WMMA there is not,
-    and a gfx125x accumulator is the guide's (`DOCUMENTED_BITS`) or none:
-    gfx1251's FP64 one gets no `D`.
-    """
-    from .catalog import MATRIX_OPS, Call
-    found = set()
-    for other in MATRIX_OPS:
-        row = FRAGMENT_BITS.get(other.builtin)
-        if row is None or other.builtin == op.builtin:
-            continue
-        if (other.call, other.wave) != (op.call, op.wave):
-            continue
-        if (other.m, other.n, other.blocks) != (op.m, op.n, op.blocks):
-            continue
-        if (other.d.dtype, other.d.per_lane) != (op.d.dtype, op.d.per_lane):
-            continue
-        found.add(row[6:9])
-    if op.call is not Call.MFMA or len(found) != 1:
+    Each quantity is a power of two, so the quotients and remainders are the
+    bits of an index and where each goes."""
+    from .catalog import Call
+    if op.call is not Call.MFMA:
         return None
-    return found.pop()
+
+    def bits(extent, *places):
+        """The bits of an index below `extent`, by ``(size, weight)`` from
+        the lowest up: `size` values of it step by `weight`."""
+        out = []
+        for size, weight in places:
+            out += [weight << b for b in range(size.bit_length() - 1)]
+        return tuple(out[:extent.bit_length() - 1])
+
+    def operand(extent):
+        held = op.k // (op.wave // (extent * op.blocks))
+        return (bits(op.blocks, (op.blocks, extent)), bits(extent, (extent, 1)),
+                bits(op.k, (held, -1), (op.k // held, extent * op.blocks)))
+
+    (block_a, row, step_a), (block_b, column, step_b) = (operand(op.m),
+                                                         operand(op.n))
+    H = 1 if op.d.dtype.size() == 8 else 4
+    B_I = max(1, op.wave * H // (op.n * op.m))
+    M_I = op.wave // B_I // op.n
+    G = op.m // (H * M_I)
+    return (block_a, row, step_a,
+            block_b, step_b, column,
+            bits(op.blocks, (B_I, op.n * M_I), (op.blocks // B_I, -H * G)),
+            bits(op.m, (H, -1), (M_I, op.n), (G, -H)),
+            bits(op.n, (op.n, 1)))
 
 
 def _derived(op):
-    """A whole row for an instruction neither the calculator nor the guide
-    reaches."""
+    """A and B of an instruction neither AMD's calculator nor its guides
+    reach, by the rule above, and no D (the module)."""
     if op.blocks != 1:
         # Every uncovered instruction is single-block, so the block bits are
         # empty. A multi-block one would need its block placement derived too,
         # and that has no precedent worth guessing from.
         return None
-    accumulator = _accumulator_precedent(op)
     return ((), _index_bits(op.m), _contraction_bits(op, 'A'),
-            (), _contraction_bits(op, 'B'), _index_bits(op.n)) + (
-            accumulator if accumulator is not None else (None, None, None))
+            (), _contraction_bits(op, 'B'), _index_bits(op.n),
+            None, None, None)
 
 
 def _row(op):
-    published = FRAGMENT_BITS.get(op.builtin)
-    if published is None:
-        published = DOCUMENTED_BITS.get(op.builtin)
-    return published if published is not None else _derived(op)
+    for published in (FRAGMENT_BITS.get(op.builtin),
+                      DOCUMENTED_BITS.get(op.builtin), _formula(op)):
+        if published is not None:
+            return published
+    return _derived(op)
 
 
 def _place(bits: Tuple[int, ...], value: int) -> Tuple[int, int]:
@@ -482,6 +499,8 @@ def provenance(op, which: str = 'A') -> Optional[Provenance]:
         return Provenance.MEASURED
     if op.builtin in DOCUMENTED_BITS:
         return Provenance.DOCUMENTED
+    if _formula(op) is not None:
+        return Provenance.FORMULA
     row = _derived(op)
     if row is None or row[{'A': 0, 'B': 3, 'D': 6}[which.upper()]] is None:
         return None
@@ -500,8 +519,8 @@ def covers(op, which: Optional[str] = None) -> bool:
 
 
 def established(op) -> bool:
-    """Is every operand's layout AMD's -- measured or documented -- rather
-    than derived?
+    """Is every operand's layout AMD's -- measured, documented or stated as a
+    formula -- rather than derived?
 
     The query for an emitter that would rather decline than place an operand
     on a rule that has never met the hardware it is being applied to.  A
@@ -509,7 +528,8 @@ def established(op) -> bool:
     a gfx1250 here.
     """
     return all(provenance(op, w) in (Provenance.MEASURED,
-                                     Provenance.DOCUMENTED) for w in 'ABD')
+                                     Provenance.DOCUMENTED,
+                                     Provenance.FORMULA) for w in 'ABD')
 
 
 # --------------------------------------------------------------------------- #

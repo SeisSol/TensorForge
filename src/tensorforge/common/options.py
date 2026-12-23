@@ -2472,8 +2472,7 @@ declare('amd_matrix_k4_emulate_tile',
             'chain otherwise.  Every tile is the F32 tile\'s M order of D for '
             'its N, six BF16 term products a step (`stacked.BF16X6`).  Checked '
             'in a host simulation of the instructions\' layouts and built for '
-            'gfx942 and gfx950; not run on hardware -- gfx950\'s fragment '
-            'layouts are derived, not measured (`amd.layouts`).  Off.')
+            'gfx942 and gfx950; not run on hardware.  Off.')
 
 declare('amd_matrix_k4_pipeline',
         default=0,

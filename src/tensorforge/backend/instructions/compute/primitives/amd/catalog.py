@@ -555,12 +555,12 @@ _TILE_TRANSPOSES = {
 @functools.lru_cache(maxsize=None)
 def vendor_layouts(op: MatrixOp):
     """The layouts of A, B and D the vendor states for `op` -- measured on
-    the hardware or documented (`layouts.provenance`) -- as `BitLayout`s,
+    the hardware or documented (`layouts.established`) -- as `BitLayout`s,
     None for an operand it states none of: what a matrix op of the
     instruction carries (`IRBuilder.matrix_mac`).  A layout derived here
     from a precedent is TensorForge's inference, and stays out."""
     from .layouts import Provenance, fragment_layout, provenance
-    stated = (Provenance.MEASURED, Provenance.DOCUMENTED)
+    stated = (Provenance.MEASURED, Provenance.DOCUMENTED, Provenance.FORMULA)
     return tuple(fragment_layout(op, w) if provenance(op, w) in stated
                  else None for w in 'ABD')
 

@@ -4955,9 +4955,9 @@ GROUPS = {
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/amd/catalog.py'), '                layouts=vendor_layouts(self), term=term, plan=plan)\n',
              '                layouts=None, term=term, plan=plan)\n', 1)),
         ('a derived layout taken for the vendor\'s',
-         sub(Path('src/tensorforge/backend/instructions/compute/primitives/amd/catalog.py'), '    stated = (Provenance.MEASURED, Provenance.DOCUMENTED)\n',
+         sub(Path('src/tensorforge/backend/instructions/compute/primitives/amd/catalog.py'), '    stated = (Provenance.MEASURED, Provenance.DOCUMENTED, Provenance.FORMULA)\n',
              '    stated = (Provenance.MEASURED, Provenance.DOCUMENTED,\n'
-             '              Provenance.DERIVED)\n', 1)),
+             '              Provenance.FORMULA, Provenance.DERIVED)\n', 1)),
         ('the emulated operands taken as D\'s type',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/amd/catalog.py'), '        types = (self.a.dtype, self.b.dtype, self.d.dtype, self.d.dtype)\n',
              '        types = (self.d.dtype, self.d.dtype, self.d.dtype, self.d.dtype)\n', 1)),
@@ -8199,9 +8199,9 @@ GROUPS = {
         ('a ring of mbarriers below sm_90 let through',
          sub(ENGINES, '        if level is None or level < 90:\n', '        if False:\n', 1)),
         ("the oracle's arms never handing over at an LDS ring's wait",
-         sub(ORACLE, "        if not stmt.startswith(('tensorforge::mbarrierWait',\n"
-                     "                                'tensorforge::ldsRingWait')):\n",
-             "        if not stmt.startswith('tensorforge::mbarrierWait'):\n", 1)),
+         sub(ORACLE, "_RING_WAITS = ('tensorforge::mbarrierWait', "
+                     "'tensorforge::ldsRingWait')\n",
+             "_RING_WAITS = ('tensorforge::mbarrierWait',)\n", 1)),
     ]),
     # The three-role demonstrator (`Options.matrix_roles`,
     # `multi_element._tcgen05_roles`): each role's acts, the rings named to
@@ -11059,6 +11059,123 @@ GROUPS['zeroproduct'] = ('tests/test_zero_product.py -n 4', [
                    '        continue\n', '', 1)),
     ('an assignment of a product with an operand that stores nothing dropped',
      sub(LEGALIZE, '  return bool(d.add) and any(\n', '  return any(\n', 1)),
+])
+
+#: The host oracle's models of what an AMD build's products take
+#: (`kernel_eval`): the wave's matrix instructions with their modifiers, the
+#: tile exchanges, the row share, the swaps and masked merges, the BF16 split
+#: and packing, and the reads of a lane that takes no part.
+GROUPS['amdoracle'] = ('tests/test_amd_oracle.py -n 4', [
+    ('a pair started at zero held as one number',
+     sub(ORACLE, "                init = zero.group('type') + '{}'\n",
+         "                init = '0.0'\n", 1)),
+    ('a scalar in front of a pair repeating it',
+     sub(ORACLE, '    def __rmul__(self, o): return Vec(o * a for a in self)\n',
+         '    def __rmul__(self, o): return Vec(o * self[0] for a in self)\n',
+         1)),
+    ('a WMMA that negates its C computed as if it did not',
+     sub(ORACLE, "        if any(args[i] not in ('0', 'false') "
+                 "for i in (0, 2, 4, 6, 7)):\n",
+         "        if any(args[i] not in ('0', 'false') "
+         "for i in (0, 2, 6, 7)):\n", 1)),
+    ('a matrix instruction reading one block\'s A whatever CBSZ says',
+     sub(ORACLE, '            source = (block >> cbsz << cbsz) + abid\n',
+         '            source = block\n', 1)),
+    ('CBSZ and ABID by the lanes, as the guide\'s formula has them',
+     sub(ORACLE, '                a = layouts.position(op, \'A\', row, k, source)\n',
+         '                a = layouts.position(op, \'A\', row, k, block)\n'
+         '                size = op.wave >> cbsz\n'
+         '                a = (a[0], a[1] % size + size * abid)\n', 1)),
+    ('BLGP ignored',
+     sub(ORACLE, '                sums.append((a, (b_slot, _BLGP[blgp](b_lane))))\n',
+         '                sums.append((a, (b_slot, b_lane)))\n', 1)),
+    ('two entries of the BLGP table exchanged',
+     sub(ORACLE, 'lambda l: l % 16, lambda l: l % 16 + 16,\n',
+         'lambda l: l % 16 + 16, lambda l: l % 16,\n', 1)),
+    ('the accumulator left out of the sum',
+     sub(ORACLE, '                for total, products in zip(start, terms[lane]):\n',
+         '                for total, products in zip([0.0] * len(start),\n'
+         '                                           terms[lane]):\n', 1)),
+    ('a derived layout used without a word',
+     sub(ORACLE, '    if not layouts.established(op):\n        warnings.warn(',
+         '    if False:\n        warnings.warn(', 1)),
+    ('a WMMA run by a part of the wave',
+     sub(ORACLE, '            if op.call is not catalog.Call.MFMA and len(held) != op.wave:\n',
+         '            if False:\n', 1)),
+    ('a number no BF16 holds handed to a BF16 instruction',
+     sub(ORACLE, '    if narrow is not None and any(narrow(v) != v for v in out):\n',
+         '    if False:\n', 1)),
+    ('a transpose of the lanes only within the quad',
+     sub(ORACLE, '    return l % 4, (l & ~3) + r\n',
+         '    return l % 4, r\n', 1)),
+    ('the 16x4 transpose by quads of lanes',
+     sub(ORACLE, '        l % 16 // 4, (l & ~15) + 4 * r + l % 4)),\n',
+         '        l % 4, (l & ~15) + 4 * r + l % 16 // 4)),\n', 1)),
+    ('a tile exchange reading what it has already written',
+     sub(ORACLE, '            lock.wave_cache[(\'tile\', stmt)] = held\n',
+         '', 1)),
+    ('a rotation of the row the other way',
+     sub(ORACLE, '        return lambda l: (l & ~15) + (l - (ctrl & 15)) % 16\n',
+         '        return lambda l: (l & ~15) + (l + (ctrl & 15)) % 16\n', 1)),
+    ('a merge\'s banks counted over the wave',
+     sub(ORACLE, '            rows >> l // 16 & banks >> l % 16 // 4 & 1))\n',
+         '            rows >> l // 16 & banks >> l // 4 & 1))\n', 1)),
+    ('a merge\'s rows counted over the block',
+     sub(ORACLE, '        lane = self.lane % self.wave\n',
+         '        lane = self.lane\n', 1)),
+    ('a merge keeping what it should replace',
+     sub(ORACLE, '        if not merge.taken(lane):\n',
+         '        if merge.taken(lane):\n', 1)),
+    ('a swap within quarters',
+     sub(ORACLE, 'self._moved(name, self.lane ^ int(block) // 2)\n',
+         'self._moved(name, self.lane ^ int(block) // 4)\n', 1)),
+    ('a move that knows its own multiplication only',
+     sub(ORACLE, "                                                for it in lock.current}\n"
+                 "        if lane not in lanes:\n",
+         "                                                for it in self.peers}\n"
+         "        if lane not in lanes:\n", 1)),
+    ('a gather that counts from the multiplication\'s first lane',
+     sub(ORACLE, '                           self.lane // block * block + int(lane) % block)\n',
+         "                           self.lane - self.env['threadIdx'].x + int(lane) % block)\n", 1)),
+    ('a shuffle from a lane held off taken for a value',
+     sub(ORACLE, '            if self.peers[lane].lane not in present:\n',
+         '            if False:\n', 1)),
+    ('a multiply-add over more lanes than the multiplication starts with',
+     sub(ORACLE, "                if (self.lane - self.env['threadIdx'].x) % step:\n",
+         '                if False:\n', 1)),
+    ('the terms of a BF16 split in the other order',
+     sub(ORACLE, '            for name, term in zip(args[:3], zip(*split)):\n',
+         '            for name, term in zip(args[2::-1], zip(*split)):\n', 1)),
+    ('floats packed as they are instead of their upper halves',
+     sub(ORACLE, '            _bf16(v) for quad in quads for v in quad)\n',
+         '            v for quad in quads for v in quad)\n', 1)),
+    ('a population count without the sign bit',
+     sub(ORACLE, '(int(word) & 0xffffffff).bit_count()',
+         '(int(word) & 0x7fffffff).bit_count()', 1)),
+])
+
+#: Where an MFMA of gfx950's holds its elements, by the formulas of AMD's
+#: guide (`amd.layouts._formula`), which are held against its calculator.
+GROUPS['amdformula'] = ('tests/test_amd_layouts.py -n 4', [
+    ('K spread over the lanes past eight bytes a lane, as derived before',
+     sub(PKG / 'layouts.py', '                      DOCUMENTED_BITS.get(op.builtin), _formula(op)):\n',
+         '                      DOCUMENTED_BITS.get(op.builtin)):\n', 1)),
+    ('K in the lanes first',
+     sub(PKG / 'layouts.py',
+         '                bits(op.k, (held, -1), (op.k // held, extent * op.blocks)))\n',
+         '                bits(op.k, (op.k // held, extent * op.blocks), (held, -1)))\n', 1)),
+    ('one row of D a lane in F32 as in F64',
+     sub(PKG / 'layouts.py', '    H = 1 if op.d.dtype.size() == 8 else 4\n',
+         '    H = 1\n', 1)),
+    ('the row groups of D ahead of the lanes',
+     sub(PKG / 'layouts.py', '            bits(op.m, (H, -1), (M_I, op.n), (G, -H)),\n',
+         '            bits(op.m, (H, -1), (G, -H), (M_I, op.n)),\n', 1)),
+    ('the guide\'s rows called derived',
+     sub(PKG / 'layouts.py', '        return Provenance.FORMULA\n',
+         '        return Provenance.DERIVED\n', 1)),
+    ('a derived row called AMD\'s',
+     sub(PKG / 'layouts.py', '        return None\n    return Provenance.DERIVED\n',
+         '        return None\n    return Provenance.FORMULA\n', 1)),
 ])
 
 

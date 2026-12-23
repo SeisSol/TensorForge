@@ -200,11 +200,8 @@ def stacking(op) -> Optional[str]:
     Which step a quarter's slot holds is not asked beyond A and B agreeing
     on it: the instruction multiplies A's element of a lane quarter and slot
     by B's of the same, so the emitter may lay its steps out as it likes,
-    the same way in both (`_emit_emulated`).  That is what lets gfx950's
-    tiles stand on their derived fragments (`layouts.Provenance.DERIVED`):
-    their K could be placed otherwise on the hardware and the sum would be
-    the same; only D, from the precedent of every CDNA tile of its shape,
-    decides where a product lands.
+    the same way in both (`_emit_emulated`).  Only D decides where a product
+    lands.
     """
     quarter = op.n
     count = op.wave // quarter
