@@ -149,11 +149,10 @@ def test_an_expression_read_across_the_lanes_is_the_lane_reads():
     it comes to in lane 1, not in the lane that reads -- and the same for
     the template form, in the reading lane's own run of lanes."""
     mem = kernel_eval.Slot(0)
-    lanes = [kernel_eval.Interp(mem, {}) for _ in range(4)]
+    lanes = [kernel_eval.Interp(mem, {
+        'threadIdx': type('T', (), {'x': i, 'y': 0, 'z': 0})(),
+        'v9': float(i)}) for i in range(4)]
     kernel_eval.Lockstep(lanes)
-    for i, it in enumerate(lanes):
-        it.env['v9'] = float(i)
-        it.env['threadIdx'] = type('T', (), {'x': i, 'y': 0, 'z': 0})()
     assert lanes[0].ev('tensorforge::readlane((v9 * 2.0), 1)') == 2.0
     assert lanes[3].ev('tensorforge::readlane(v9, 2)') == 2.0
     form = 'tensorforge::broadcast<2, 1, 1>((v9 + 1.0))'
