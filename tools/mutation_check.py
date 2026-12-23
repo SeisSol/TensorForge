@@ -11540,9 +11540,10 @@ GROUPS['numbersharness'] = ('tests/test_numbers_harness.py -n 4', [
     ('a known defect taken for the reason of any failure',
      sub(NUMBERS, 'defect is not None and re.fullmatch(defect.says, said, '
                   're.S)', "defect is not None and said != 'right'", 1)),
-    ('what the oracle cannot judge expected of a device as well',
-     sub(NUMBERS, '\n            and not (on_a_device and '
-                  'defect.of_the_oracle)):', '):', 1)),
+    ('an infinity on both sides called a difference',
+     sub(SUBJECT, 'same = (got == want) | (', 'same = (', 1)),
+    ("the oracle's own limit in place of the harness's",
+     sub(SUBJECT, 'mults=mults, limit=HOST_LIMIT)', 'mults=mults)', 1)),
     ('an outcome filed under the first of its keys',
      sub(LEDGER, "        for key in entry['keys']:\n",
          "        for key in entry['keys'][:1]:\n", 1)),
@@ -11610,6 +11611,52 @@ GROUPS['seissoldevice'] = (
          sub(GEN, "      writer(f'config.sharedMemBytes = {shmemsize};')\n",
              "      writer(f'config.sharedMemBytes = {shmemsize} / 2;')\n", 1)),
     ])
+
+#: Stores of the same bits, which the race tracker does not hold against each
+#: other (`kernel_eval.Races`), and the limit a caller sets.
+GROUPS['samebits'] = (' '.join('tests/test_races.py::test_' + name for name in (
+        'lanes_that_store_the_same_bits_do_not_race',
+        'a_bit_of_difference_is_a_race',
+        'what_comes_behind_such_stores_lies_behind_each',
+        'each_of_them_lies_behind_what_the_first_replaced',
+        'a_store_over_an_unordered_read_is_a_race_whatever_it_stores',
+        'the_bits_of_a_copy_are_not_asked',
+        'a_run_is_given_up_at_the_limit_the_caller_sets')), [
+    ('two numbers compared and not their bits',
+     sub(ORACLE, "return struct.pack('<d', a) == struct.pack('<d', b)",
+         'return a == b', 1)),
+    ('any two stores taken for the same',
+     sub(ORACLE, '                and _same_bits(was, value))\n',
+         '                )\n', 1)),
+    ('of the stores of the same bits only the last one kept',
+     sub(ORACLE, 'self._writes[slot] = (*apart, (self.lane, self.time))',
+         'self._writes[slot] = ((self.lane, self.time),)', 1)),
+    ('a further store of the same bits not asked what it lies behind',
+     sub(ORACLE, 'replaced, seen = self._before[slot]',
+         'replaced, seen = (), {}', 1)),
+    ('what a number replaced forgotten when it is stored again',
+     sub(ORACLE, '        if not same:\n            self._before[slot]',
+         '        if not same or not apart:\n            self._before[slot]',
+         1)),
+    ('a copy taken for a store of its bits',
+     sub(ORACLE, '        self._writes[slot] = ((lane, self.time),)\n'
+                 '        self._reads.pop(slot, None)\n'
+                 '        self._before.pop(slot, None)\n',
+         '        self._writes[slot] = ((lane, self.time),)\n'
+         '        self._reads.pop(slot, None)\n', 1)),
+    ('a store over an unordered read let pass where it changes nothing',
+     sub(ORACLE, '        for other, when in self._reads.get(slot, {}).items():'
+                 '\n', '        for other, when in (\n'
+         '                {} if same else self._reads.get(slot, {})).items():'
+         '\n', 1)),
+    ("the caller's limit kept from the lanes that run together",
+     sub(ORACLE, 'interp = Interp(mem, env, limit)\n                    '
+                 'interp.wave', 'interp = Interp(mem, env)\n'
+         '                    interp.wave', 1)),
+    ("the caller's limit kept from a lane alone",
+     sub(ORACLE, 'interp = Interp(mem, env, limit)\n    interp.run',
+         'interp = Interp(mem, env)\n    interp.run', 1)),
+])
 
 
 def _recover():

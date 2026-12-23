@@ -247,20 +247,23 @@ def test_an_input_written_to_is_noticed():
 
 
 @pytest.mark.parametrize('off,wrong', [(1e-13, []), (1e-3, ['Q'])])
-def test_a_cell_without_a_number_excuses_no_other(off, wrong, monkeypatch):
-    """NumPy has no number for the root of a negative one, and a device has
-    none there either.  The cells beside it are held to what they were held
-    to."""
+@pytest.mark.parametrize('none,instead', [
+    (np.nan, 0.), (np.inf, 0.), (np.inf, -np.inf)])
+def test_a_cell_without_a_number_excuses_no_other(none, instead, off, wrong,
+                                                  monkeypatch):
+    """NumPy has no number for the root of a negative one and an infinite one
+    for a quotient by zero, and so has a device.  The cells beside it are
+    held to what they were held to."""
     subject = Subject(suite.description('elastic-linearck',
                                         'elastic-linearck-o2-d', 'gpu_volume'),
                       Datatype.F64)
-    subject.expected['Q'][0, 0, 0] = np.nan
+    subject.expected['Q'][0, 0, 0] = none
     after = subject.expected['Q'].copy()
     after[1, 2, 3] *= 1 + off
     monkeypatch.setattr(runner, 'execute',
                         lambda *args, **options: {'Q': after})
     assert subject.on_device(None, None, None, None).tensors == wrong
-    after[0, 0, 0] = 0
+    after[0, 0, 0] = instead
     assert subject.on_device(None, None, None, None).tensors == ['Q']
 
 
@@ -315,8 +318,7 @@ def test_a_kernel_wrong_on_a_part_of_its_block_runs_on_all_of_it():
     """The multiplications of a block may copy what they share together
     (`threadIdx` over all of its lanes): fewer of them leave a part of the
     copy out, and what comes of that says nothing about the kernel.  Nor
-    does it where the oracle gave up, a multiplication having had more than
-    one element to take."""
+    does it where the oracle gave up on a part."""
     _, gen, _ = _volume()
     whole = kernel_eval.launch_geometry(gen.get_launcher())[1]
     ran = []
@@ -328,11 +330,11 @@ def test_a_kernel_wrong_on_a_part_of_its_block_runs_on_all_of_it():
         def on_host(self, gen, mults, padding_kept):
             ran.append(mults)
             if self.gives_up and mults < self.needs:
-                raise kernel_eval.Abort('budget exhausted')
+                raise kernel_eval.Abort('a lane left')
             return Verdict(cells=1, wrong=int(mults < self.needs), where='Q')
 
     for gives_up, said in ((False, '1 of 1 cells differ'),
-                           (True, 'the oracle cannot run it: budget')):
+                           (True, 'the oracle cannot run it: a lane')):
         ran.clear()
         assert Part(whole, gives_up).judged(gen, 2) == 'right'
         assert ran == [2, whole]
@@ -341,15 +343,22 @@ def test_a_kernel_wrong_on_a_part_of_its_block_runs_on_all_of_it():
     assert Part(1, False).judged(gen, 2) == 'right' and ran == [2]
 
 
+def test_a_lane_may_evaluate_what_the_harness_grants_it(monkeypatch):
+    """And not what the oracle grants by default, which the largest kernels
+    exceed."""
+    subject, gen, _ = _volume()
+    monkeypatch.setattr('harness.subject.HOST_LIMIT', 100)
+    with pytest.raises(kernel_eval.Abort, match='budget exhausted'):
+        subject.on_host(gen)
+
+
 def test_every_known_defect_is_one_of_a_kernel_and_asked_for_in_every_run():
-    """One kernel for each, or nobody would be told that it is repaired.  Not
-    of what the oracle cannot judge: that may take it minutes to say."""
+    """One kernel for each, or nobody would be told that it is repaired."""
     import test_seissol_numbers as numbers
     for system, config, kernel, build in numbers.KNOWN:
         assert kernel in suite.kernels(system, config), (config, kernel)
         assert build in numbers.BUILDS
-    assert {defect for defect in numbers.KNOWN.values()
-            if not defect.of_the_oracle} <= {
+    assert set(numbers.KNOWN.values()) <= {
         numbers.KNOWN[asked] for asked in numbers.EVERY_RUN
         if asked in numbers.KNOWN}
 
@@ -357,17 +366,12 @@ def test_every_known_defect_is_one_of_a_kernel_and_asked_for_in_every_run():
 def test_a_known_defect_has_to_be_there_and_excuses_nothing_else(monkeypatch):
     """The mark is for the architectures it was seen on, and strict: what
     repairs the kernel takes the entry out.  And it is for what the test said
-    of the kernel then: another output wrong is another failure.  On a device
-    nothing is expected of what the oracle alone has to say."""
+    of the kernel then: another output wrong is another failure."""
     import test_seissol_numbers as numbers
-    asked, unjudged = (('a system', 'a configuration', 'a kernel', build)
-                       for build in ('default', 'written_out'))
-    monkeypatch.setattr(numbers, 'KNOWN', {
-        asked: numbers.Defect(
-            '', r'\d+ of \d+ cells differ from .*; wrong: Iane(; .*)?',
-            (numbers.ARCH,)),
-        unjudged: numbers.Defect('', 'the oracle cannot .*', (numbers.ARCH,),
-                                 of_the_oracle=True)})
+    asked = ('a system', 'a configuration', 'a kernel', 'default')
+    monkeypatch.setattr(numbers, 'KNOWN', {asked: numbers.Defect(
+        '', r'\d+ of \d+ cells differ from .*; wrong: Iane(; .*)?',
+        (numbers.ARCH,))})
 
     class Node:
         def __init__(self):
@@ -384,12 +388,6 @@ def test_a_known_defect_has_to_be_there_and_excuses_nothing_else(monkeypatch):
     (mark,) = known.marks
     assert mark.name == 'xfail' and mark.kwargs['strict']
     assert mark.kwargs['raises'] is numbers.AsKnown
-
-    for what, on_the_oracle, on_a_device in ((asked, 1, 1), (unjudged, 1, 0)):
-        for device, expected in ((False, on_the_oracle), (True, on_a_device)):
-            node = Node()
-            numbers._expect(node, what, numbers.ARCH, on_a_device=device)
-            assert len(node.marks) == expected, (what, device)
 
     numbers._hold(asked, 'right')
     wrong = Verdict(cells=9, wrong=3, worst=.5, where='Iane[0]',

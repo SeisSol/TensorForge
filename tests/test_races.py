@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import math
 import re
 from pathlib import Path
 
@@ -136,6 +137,124 @@ def test_a_retired_copy_is_ordered_for_its_own_lane_only():
     races.lane = 1
     races.read(7)
     assert [r.kind for r in races.found] == ['RAW']
+
+
+# --------------------------------------------------------------------------- #
+# stores of the same bits
+# --------------------------------------------------------------------------- #
+
+class _Word:
+    """One word of shared memory that lanes access in turn."""
+
+    def __init__(self):
+        self.memory = ke.Slot()
+        self.races = self.memory.tracker = ke.Races()
+
+    def store(self, value, *lanes):
+        for self.races.lane in lanes:
+            self.memory.write(ke.Races.SHARED, 7, value)
+
+    def read(self, *lanes):
+        for self.races.lane in lanes:
+            self.memory.read(ke.Races.SHARED, 7)
+
+    def meet(self, *lanes):
+        self.races.tick('__syncwarp()')
+        self.races.barrier(lanes)
+        self.races.tick('float x')
+
+    @property
+    def found(self):
+        return [(r.kind, r.lane, r.other) for r in self.races.found]
+
+
+@pytest.mark.parametrize('value', [0.1, -0.0, math.inf, math.nan, 3, True])
+def test_lanes_that_store_the_same_bits_do_not_race(value):
+    word = _Word()
+    word.store(value, 0, 1, 2, 3)
+    word.meet(0, 1, 2, 3)
+    word.read(0, 1, 2, 3)
+    assert word.found == []
+
+
+@pytest.mark.parametrize('value,other', [
+    (0.1, math.nextafter(0.1, 1)), (0.0, -0.0), (math.nan, -math.nan),
+    (3, 4)], ids=['last-bit', 'sign-of-zero', 'sign-of-nan', 'integers'])
+def test_a_bit_of_difference_is_a_race(value, other):
+    word = _Word()
+    word.store(value, 0, 1)
+    word.store(other, 2)
+    assert word.found == [('WAW', 2, 1)]
+
+
+def test_what_comes_behind_such_stores_lies_behind_each():
+    """A barrier that one of the lanes did not take part in orders the others
+    alone: its store may still land on top."""
+    read, stored = _Word(), _Word()
+    for word in (read, stored):
+        word.store(0.1, 0, 1, 2, 3)
+        word.meet(1, 2, 3)
+    read.read(1)
+    assert read.found == [('RAW', 1, 0)]
+    stored.store(0.2, 1)
+    assert stored.found == [('WAW', 1, 0)]
+
+
+@pytest.mark.parametrize('between', [(), (0,)], ids=['at-once', 'again'])
+def test_each_of_them_lies_behind_what_the_first_replaced(between):
+    """The first store of the new number met the lane that stored the old
+    one and the lane that read it.  The next lane did not: what it stores is
+    the same as the first one's, and may land ahead of the old number.  That
+    stays so where the first lane stores its number once more."""
+    word = _Word()
+    word.store(0.1, 4)
+    word.meet(4, 5)
+    word.read(5)
+    word.meet(0, 4, 5)
+    word.store(0.2, 0, *between)
+    assert word.found == []
+    word.store(0.2, 1)
+    assert word.found == [('WAW', 1, 4), ('WAR', 1, 5)]
+
+
+def test_a_store_over_an_unordered_read_is_a_race_whatever_it_stores():
+    word = _Word()
+    word.store(0.1, 0)
+    word.meet(0, 1)
+    word.read(1)
+    word.store(0.1, 0)
+    assert word.found == [('WAR', 0, 1)]
+
+
+def test_the_bits_of_a_copy_are_not_asked():
+    """The copy that landed in the word was lane 0's, and lane 1 met nobody
+    since.  That it stored the same number ahead of the copy is no matter."""
+    word = _Word()
+    word.store(0.1, 1)
+    word.meet(0, 1)
+    word.races.issuing = True
+    word.store(0.1, 0)
+    word.races.issuing = False
+    word.races.tick('__pipeline_commit()')
+    word.races.commit(0)
+    word.races.tick('__pipeline_wait_prior(0)')
+    word.races.wait(0, '__pipeline_wait_prior(0)')
+    word.store(0.1, 1)
+    assert word.found == [('WAW', 1, 0)]
+
+
+# --------------------------------------------------------------------------- #
+# how long a lane may run
+# --------------------------------------------------------------------------- #
+
+def test_a_run_is_given_up_at_the_limit_the_caller_sets():
+    src, (lanes, _) = _kernel('chain_three')
+    wave = lambda **limit: ke.evaluate_wave(src, lanes, elements=1, **limit)
+    lane = lambda **limit: ke.evaluate(src, **limit)
+    for run in (wave, lane):
+        with pytest.raises(ke.Abort, match='budget exhausted'):
+            run(limit=20)
+        assert run() == run(limit=10 * ke.LIMIT)
 
 
 # --------------------------------------------------------------------------- #

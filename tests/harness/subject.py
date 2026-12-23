@@ -50,6 +50,11 @@ HOST_TOLERANCE = 1e-9
 #: number of the tensor.
 HOST_ROUNDING = 1e-13
 
+#: How many expressions a lane may evaluate on the oracle.  SeisSol's largest
+#: kernel up to order 6, `gpu_damageStep` of the damage systems, takes
+#: 1.25 million.
+HOST_LIMIT = 2500000
+
 #: On a device, relative to the largest number of the tensor: a cell where a
 #: sum cancels keeps the rounding of its terms.
 DEVICE_TOLERANCE = {Datatype.F32: 1e-5, Datatype.F64: 1e-12}
@@ -222,7 +227,7 @@ class Subject:
                    for op in ops}
         races: List = []
         memory = oracle.run(gen, operands, buffers, self.batch, races=races,
-                            mults=mults)
+                            mults=mults, limit=HOST_LIMIT)
         verdict = Verdict(races=[str(r) for r in races])
         for op in ops:
             if op.alias not in self.written and not np.array_equal(
@@ -243,10 +248,9 @@ class Subject:
         not.
 
         It runs on `mults` multiplications of the block, and where it does
-        not come out right there, on all that the launch has.  A copy that
+        not come out right there, on all that the launch has: a copy that
         the block shares is made by all of it, and a part of them leaves a
-        part out; and of the statements the oracle grants a lane, the
-        elements that one multiplication takes in turn use up more."""
+        part out."""
         whole = kernel_eval.launch_geometry(gen.get_launcher())[1]
         for some in sorted({min(whole, mults or whole), whole}):
             try:
@@ -295,9 +299,11 @@ class Subject:
             if padding_kept:
                 kept = self.padding[alias] & (got == self.before[alias])
                 want = np.where(kept, self.before[alias], want)
-            off = np.abs(got - want)
-            # What is not a number on both sides agrees; on one, it does not.
-            off = np.where(np.isnan(got) & np.isnan(want), 0, off)
+            # What is not a number on both sides agrees, and so does the same
+            # infinity; on one side, neither does.
+            same = (got == want) | (np.isnan(got) & np.isnan(want))
+            with np.errstate(invalid='ignore'):
+                off = np.where(same, 0, np.abs(got - want))
             wrong = ~(off <= within(want))
             verdict.cells += want.size
             verdict.wrong += int(wrong.sum())

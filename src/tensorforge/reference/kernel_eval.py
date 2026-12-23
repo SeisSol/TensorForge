@@ -1093,9 +1093,20 @@ class Slot:
         if isinstance(value, _InFlight):
             # A store reads the register it stores (`_InFlight`).
             value._refuse()
+        key = (base, int(idx))
         if self.tracker is not None and base == Races.SHARED:
-            self.tracker.write(int(idx))
-        self.data[(base, int(idx))] = value
+            self.tracker.write(key[1], self.data.get(key), value)
+        self.data[key] = value
+
+
+def _same_bits(a, b) -> bool:
+    """Whether two values are the same in memory: a zero's sign counts, and a
+    NaN is the same as itself.  What is no number is never the same."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, float):
+        return struct.pack('<d', a) == struct.pack('<d', b)
+    return isinstance(a, int) and a == b
 
 
 class Race(NamedTuple):
@@ -1142,6 +1153,13 @@ class Races:
     between them.  The interpreter runs its lanes in lockstep, so a missing
     barrier never changes a value here -- the reader always finds the write
     done.  What this does is say where the hardware would not have.
+
+    Stores that give a slot the same bits are no race among each other, as
+    it holds them whichever lands last: a scalar that every lane computes
+    and stores into one word.  Everything else is asked of each of them.  A
+    read lies behind them all, and so does a store of other bits; and they
+    all lie behind what the first of them replaced.  Of a copy the bits are
+    not looked at.
 
     An asynchronous copy writes its destination when the wait that retires it
     runs, not when it is issued: `__pipeline_commit` closes the lane's open
@@ -1279,8 +1297,14 @@ class Races:
         self.limit = limit
         self.found: List[Race] = []
         self._seen = set()
-        self._writes: Dict[int, Tuple[int, int]] = {}
+        #: slot -> the stores of what it holds, `(lane, when)`: the last
+        #: one, behind those of the same bits that nothing orders with it.
+        self._writes: Dict[int, Tuple[Tuple[int, int], ...]] = {}
         self._reads: Dict[int, Dict[int, int]] = {}
+        #: slot -> the stores of what it held before those, and the reads
+        #: of it (`lane -> when`).  No entry where the last was a copy.
+        self._before: Dict[int, Tuple[Tuple[Tuple[int, int], ...],
+                                      Dict[int, int]]] = {}
         #: (lane, other) -> the time of the last barrier both took part in
         #: lane -> other -> the time up to which what `other` did is
         #: ordered ahead of what `lane` does from now on.
@@ -1379,9 +1403,8 @@ class Races:
                 if found is None or found[:2] != (wave, when):
                     continue
                 del self._dma_flight[slot]
-                self._writes[slot] = (found[2], self.time)
+                self._land(slot, found[2])
                 self._dma_wave[slot] = wave
-                self._reads.pop(slot, None)
                 landed += 1
         return landed
 
@@ -1463,8 +1486,13 @@ class Races:
             for slot in group:
                 if self._flight.get(slot) == lane:
                     del self._flight[slot]
-                    self._writes[slot] = (lane, self.time)
-                    self._reads.pop(slot, None)
+                    self._land(slot, lane)
+
+    def _land(self, slot: int, lane: int) -> None:
+        """A copy `lane` issued into `slot` is there now."""
+        self._writes[slot] = ((lane, self.time),)
+        self._reads.pop(slot, None)
+        self._before.pop(slot, None)
 
     def reduce_issue(self, lane: int, slots) -> None:
         """`lane` issued a reduction of the box in `slots`, closed into a
@@ -1532,13 +1560,15 @@ class Races:
             self._report('FLIGHT', slot, self._flight[slot])
         if slot in self._dma_flight:
             self._report('FLIGHT', slot, self._dma_flight[slot][2])
-        last = self._writes.get(slot)
-        if (last is not None and not self._ordered(self.lane, last[0], last[1])
-                and not self._own_wave(slot)):
-            self._report('RAW', slot, last[0])
+        for other, when in reversed(self._writes.get(slot, ())):
+            if not self._ordered(self.lane, other, when):
+                if not self._own_wave(slot):
+                    self._report('RAW', slot, other)
+                break
         self._reads.setdefault(slot, {})[self.lane] = self.time
 
-    def write(self, slot: int) -> None:
+    def write(self, slot: int, was=None, value=None) -> None:
+        """A store of `value` into `slot`, which held `was`."""
         if slot in self._reduce_flight:
             # Over a box the accelerator may still be reading.
             self._report('FLIGHT', slot, self._reduce_flight[slot])
@@ -1552,10 +1582,25 @@ class Races:
         if slot in self._dma_flight:
             # A write over a copy still landing: which lands last is not said.
             self._report('FLIGHT', slot, self._dma_flight[slot][2])
-        last = self._writes.get(slot)
-        if (last is not None and not self._ordered(self.lane, last[0], last[1])
-                and not self._own_wave(slot)):
-            self._report('WAW', slot, last[0])
+        stores = self._writes.get(slot, ())
+        apart = tuple(store for store in stores
+                      if not self._ordered(self.lane, *store))
+        if apart and self._own_wave(slot):
+            apart = ()
+        same = (slot in self._before and not self.issuing
+                and self.dma is None and self.bulk is None
+                and _same_bits(was, value))
+        if apart and not same:
+            self._report('WAW', slot, apart[-1][0])
+        elif apart:
+            # One more of the same bits.
+            replaced, seen = self._before[slot]
+            for other, when in replaced:
+                if not self._ordered(self.lane, other, when):
+                    self._report('WAW', slot, other)
+            for other, when in seen.items():
+                if not self._ordered(self.lane, other, when):
+                    self._report('WAR', slot, other)
         for other, when in self._reads.get(slot, {}).items():
             if not self._ordered(self.lane, other, when):
                 self._report('WAR', slot, other)
@@ -1577,9 +1622,13 @@ class Races:
             self._bulk_flight[slot] = (self.bulk, self.time)
             self._writes.pop(slot, None)
             self._reads.pop(slot, None)
+            self._before.pop(slot, None)
             return
-        self._writes[slot] = (self.lane, self.time)
-        self._reads.pop(slot, None)
+        reads = self._reads.pop(slot, {})
+        if not same:
+            self._before[slot] = (stores, reads)
+            apart = ()
+        self._writes[slot] = (*apart, (self.lane, self.time))
 
 
 class Ptr:
@@ -2202,8 +2251,14 @@ _PLAIN: Dict[str, Tuple[str, Optional[str], str, bool]] = {}
 _RING_WAITS = ('tensorforge::mbarrierWait', 'tensorforge::ldsRingWait')
 
 
+#: How many expressions a lane may evaluate, a trip of a loop counted as one,
+#: before the run is given up: a loop that does not end would hold it for good.
+LIMIT = 400000
+
+
 class Interp:
-    def __init__(self, mem: Slot, env: Dict[str, object], limit: int = 400000):
+    def __init__(self, mem: Slot, env: Dict[str, object],
+                 limit: int = LIMIT):
         self.mem = mem
         self.env = dict(env)
         self.budget = limit
@@ -5057,7 +5112,8 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
                   launches: Union[Sequence[int], Dict[int, Sequence[int]]] = (),
                   grid: int = 1,
                   scalars: Optional[Dict[str, object]] = None,
-                  schedule: Optional[int] = None, wave: int = 64) -> Dict:
+                  schedule: Optional[int] = None, wave: int = 64,
+                  limit: int = LIMIT) -> Dict:
     """Run one kernel body for `lanes` lanes together; return the memory.
 
     The difference from calling `evaluate` per lane is that the lanes share
@@ -5095,6 +5151,9 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
 
     `wave` is how many lanes a wave of the target has, which nothing in the
     text says and the masks of AMD's DPP merges count (`Interp._merge`).
+
+    `limit` is how many expressions a lane may evaluate before the run is
+    given up (`Abort`), for a kernel that needs more than the default grants.
 
     The lanes run are those of the block's first multiplication, unless
     `block` asks for all `mults` of them.  What the block does together
@@ -5137,7 +5196,7 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
                                 or name == 'elementIndices'):
                             env[name] = Ptr(mem, name)
                     env.update(scalars or {})
-                    interp = Interp(mem, env)
+                    interp = Interp(mem, env, limit)
                     interp.wave = wave
                     interp.lane = tid + mult * lanes
                     interp.launches = tuple(
@@ -5166,7 +5225,8 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
 def evaluate(src: str, tid: int = 0, seed: int = 0,
              globals_only: bool = False,
              preset: Optional[Dict[str, object]] = None,
-             scalars: Optional[Dict[str, object]] = None) -> Dict:
+             scalars: Optional[Dict[str, object]] = None,
+             limit: int = LIMIT) -> Dict:
     """Run one kernel body for one thread; return the resulting memory.
 
     ``preset`` maps a global array name to a value every one of its slots is
@@ -5186,7 +5246,7 @@ def evaluate(src: str, tid: int = 0, seed: int = 0,
     if preset and 'elementIndices' in preset:
         env['elementIndices'] = Ptr(mem, 'elementIndices')
     env.update(scalars or {})
-    interp = Interp(mem, env)
+    interp = Interp(mem, env, limit)
     interp.run(parse(body))
     if globals_only:
         return {k: v for k, v in mem.data.items() if k[0].startswith('m')}

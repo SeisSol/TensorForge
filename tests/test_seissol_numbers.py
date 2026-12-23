@@ -183,8 +183,6 @@ class Defect:
     says: str
     #: The architectures it was seen on.
     archs: Tuple[str, ...]
-    #: Of the oracle, and not of the kernel: a device has nothing of it.
-    of_the_oracle: bool = False
 
 
 _TWO_LAYOUTS = Defect(
@@ -202,20 +200,6 @@ _ANOTHER_S_PACKING = Defect(
     r'\d+ of \d+ cells differ from .*; wrong: Q, Qane, Qext',
     ('sm_90', 'sm_100', 'sm_120'))
 
-_ONE_WORD = Defect(
-    'Every lane stores the same scalar into one word of shared memory.  The '
-    'numbers are right: the oracle asks whether two stores are ordered, and '
-    'not whether they store the same.',
-    r'\d+ accesses to shared memory that nothing orders, WAW .*', (ARCH,),
-    of_the_oracle=True)
-
-_TOO_LONG = Defect(
-    'The oracle lets a lane evaluate 400,000 expressions, and the step of '
-    'order 6 takes more, with one element to a block as well.  At orders 3 to '
-    '5 it is right.',
-    r'the oracle cannot run it: budget exhausted', (ARCH,),
-    of_the_oracle=True)
-
 #: The builds that do not pass today.  Expected to fail, and strictly: the
 #: change that repairs one fails here until its entry is taken out.
 KNOWN: Mapping[Asked, Defect] = {
@@ -226,13 +210,6 @@ KNOWN: Mapping[Asked, Defect] = {
         f'viscoacoustic-linearckanelastic-o6-{precision}',
         'gpu_fluxLocalAll', 'default'): _ANOTHER_S_PACKING
        for precision in 'ds'},
-    **{('damage-nonlinearck', f'damage-nonlinearck-o{order}-{precision}',
-        'gpu_stateToTransport', build): _ONE_WORD
-       for order in range(3, 7) for precision in 'ds'
-       for build in ('default', 'written_out')},
-    **{('damage-nonlinearck', f'damage-nonlinearck-o6-{precision}',
-        'gpu_damageStep', build): _TOO_LONG
-       for precision in 'ds' for build in ('default', 'written_out')},
 }
 
 
@@ -240,11 +217,10 @@ class AsKnown(AssertionError):
     """A build does not pass, in the way `KNOWN` has it."""
 
 
-def _expect(node, asked: Asked, arch: str, on_a_device=False) -> None:
+def _expect(node, asked: Asked, arch: str) -> None:
     """Mark a test whose build is `KNOWN` not to pass on `arch`."""
     defect = KNOWN.get(asked)
-    if (defect is not None and arch in defect.archs
-            and not (on_a_device and defect.of_the_oracle)):
+    if defect is not None and arch in defect.archs:
         node.add_marker(pytest.mark.xfail(reason=defect.why, strict=True,
                                           raises=AsKnown))
 
@@ -398,7 +374,7 @@ ON_A_DEVICE = 67
 @pytest.mark.gpu
 def test_a_kernel_computes_it_on_the_device(asked, target, cache_root,
                                             tensorforge_include, request):
-    _expect(request.node, asked, target.arch, on_a_device=True)
+    _expect(request.node, asked, target.arch)
     system, config, name, how = asked
     build = BUILDS[how]
     subject = _subject(system, config, name, ON_A_DEVICE, 'as they are')

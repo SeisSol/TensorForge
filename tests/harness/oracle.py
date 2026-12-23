@@ -39,8 +39,8 @@ def _blocks(op, length: int, indices):
 
 def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
         indices: Optional[np.ndarray] = None,
-        races: Optional[List] = None,
-        mults: Optional[int] = None) -> Dict[str, np.ndarray]:
+        races: Optional[List] = None, mults: Optional[int] = None,
+        limit: int = kernel_eval.LIMIT) -> Dict[str, np.ndarray]:
     """The kernel of `gen` over `batch` elements, on one block of its
     launcher's shape: what it leaves in every operand's buffer, by kernel
     name.
@@ -51,7 +51,8 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
     block another number of multiplications than the launcher, for a kernel
     that takes the number from the block it runs in: fewer lanes to
     interpret, over the same elements.  Raises `kernel_eval.Abort` where the
-    kernel leaves the oracle's subset.
+    kernel leaves the oracle's subset, or a lane evaluates more than `limit`
+    expressions.
     """
     kernel = gen.get_kernel()
     preset, scalars, parts = {}, {}, []
@@ -77,7 +78,7 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
     memory = kernel_eval.evaluate_wave(
         kernel, lanes, globals_only=True, preset=preset,
         mults=mults or launched, block=True, elements=batch, races=races,
-        scalars=scalars)
+        scalars=scalars, limit=limit)
     after = {name: np.array(flat) for name, flat in buffers.items()}
     for buffer, name, start, end in parts:
         after[buffer][start:end] = [memory[name, slot]
