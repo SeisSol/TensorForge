@@ -675,7 +675,8 @@ def test_a_file_takes_the_headers_of_the_kernel_it_holds():
             arch='pvc', backend='oneapi', fp_type=Datatype.F64,
             options=Options(**options)))
 
-    plain = {'sycl_split_broadcast': 0, 'spmd_block_runs': False}
+    plain = {'sycl_split_broadcast': 0, 'spmd_block_runs': False,
+             'crosslane_pins': 'none'}
     asked, pick = made(**plain), made(**plain, sycl_dpas=True)
     alone = asked.get_target_headers()
     asked._hand_over(pick)
