@@ -11699,6 +11699,19 @@ GROUPS['zeroproduct'] = ('tests/test_zero_product.py -n 4', [
      sub(LEGALIZE, '  return bool(d.add) and any(\n', '  return any(\n', 1)),
 ])
 
+#: Where a list may be cut into runs of the batch: whatever reads a temporary
+#: keeps the cut away from it (`generator.fission_cuts`), not a product's
+#: operands alone.
+GROUPS['fissioncuts'] = ('tests/test_fission.py -n 4', [
+    ('the condition an operation runs under not counted',
+     sub(GEN, '                 for view in (*op.reads(), *op.condition_reads()))\n',
+         '                 for view in op.reads())\n', 1)),
+    ("a product's operands alone counted",
+     sub(GEN, '                 for view in (*op.reads(), *op.condition_reads()))\n',
+         "                 for view in (*(getattr(op, 'ops', None) or ()),\n"
+         '                              *op.condition_reads()))\n', 1)),
+])
+
 #: The host oracle's models of what an AMD build's products take
 #: (`kernel_eval`): the wave's matrix instructions with their modifiers, the
 #: tile exchanges, the row share, the swaps and masked merges, the BF16 split

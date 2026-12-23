@@ -16,6 +16,7 @@ import pytest
 import re
 from pathlib import Path
 
+from small_lists import Operations
 from tensorforge.common.context import Context
 from tensorforge.common.options import Options
 from tensorforge.generators.generator import Generator, fission_cuts
@@ -42,6 +43,43 @@ def test_the_cut_is_where_no_temporary_is_live():
     """Before the second half alone: the first temporary is read by the
     product after it, the second by the one after that."""
     assert fission_cuts(_case().descr_list()) == [2]
+
+
+def _flag_decided_first():
+    ops = Operations(flags='c', temporaries='c', shapes={'x': (), 'y': ()})
+    ops.decide('c', 'x', 'y')
+    ops.product('C', 'A', 'B')
+    ops.product('D', 'A', 'B', when='c')
+    return ops
+
+
+def _largest_of_two_later():
+    ops = Operations(temporaries='T')
+    ops.product('T', 'A', 'B')
+    ops.product('C', 'B', 'A')
+    ops.maximum('D', 'T', 'B')
+    return ops
+
+
+def _largest_of_a_row_later():
+    ops = Operations(temporaries='T')
+    ops.product('T', 'A', 'B')
+    ops.product('C', 'B', 'A')
+    ops.largest('v', 'T')
+    return ops
+
+
+@pytest.mark.parametrize('listed', [
+    _flag_decided_first, _largest_of_two_later, _largest_of_a_row_later])
+def test_a_temporary_is_live_up_to_its_last_reader_of_any_kind(listed):
+    """What reads it need be no product: the condition an operation runs
+    under, a maximum of two tensors or over an axis.  The one cut is ahead
+    of the last product, though half of the work is done earlier."""
+    ops = listed()
+    ops.product('E', 'B', 'B')
+    assert fission_cuts(ops.descriptions) == [3]
+    assert len(ops.build(fission=2).built._sections) == 2
+    assert not ops.wrong(fission=2)
 
 
 def test_two_runs_of_the_batch_share_one_count():
