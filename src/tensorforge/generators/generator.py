@@ -542,17 +542,17 @@ def read_by_names(descrs) -> Dict[int, set]:
 def fission_cuts(descrs) -> List[int]:
   """The indices `i` of `descrs` before which a list may be cut into two
   runs of the batch without a buffer of its own: no temporary (`is_tmp`)
-  written by an operation ahead of `i` is read or written by one from `i`
-  on.  What crosses such a cut is the kernel's operands alone, which the
-  run before stores and the run after reads (`Options.fission`)."""
+  written by an operation ahead of `i` is read by one from `i` on -- as an
+  operand or for the condition it runs under -- or written by one.  What
+  crosses such a cut is the kernel's operands alone, which the run before
+  stores and the run after reads (`Options.fission`)."""
   def tensors(descr):
     out = []
     for op in descr.operations():
-      dest = getattr(op, 'dest', None)
-      if dest is not None:
-        out.append((dest, True))
-      for src in getattr(op, 'ops', None) or ():
-        out.append((src, False))
+      if op.writes() is not None:
+        out.append((op.writes(), True))
+      out.extend((view, False)
+                 for view in (*op.reads(), *op.condition_reads()))
     return out
 
   written = {}
