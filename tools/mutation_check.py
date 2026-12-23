@@ -2337,8 +2337,8 @@ GROUPS = {
          sub(BARRIERS, "        if s.attr('mark') == 'clears':",
              "        if False:", 1)),
         ('a one-lane store not handed off',
-         sub(BARRIERS, '            out.writes[key] = (key in self.handoff, root)',
-             '            out.writes[key] = (False, root)', 1)),
+         sub(BARRIERS, '            out.writes[key] = (key in self.handoff or ext is _LEVEL, root)',
+             '            out.writes[key] = (ext is _LEVEL, root)', 1)),
         ('a one-lane store into global memory not recognized',
          sub(Path('src/tensorforge/generators/generator.py'),
              '  return tuple(roots.get(id(sym), sym) for sym in out)',
@@ -2403,11 +2403,12 @@ GROUPS = {
 
     # The holes of a merged run that share members: one buffer to the passes,
     # no `restrict`, and the transfer for the next trip behind this trip's
-    # write of what it reads; and what the run claims of a member is what a
-    # read of it outside the run names.
+    # write of what it reads, a barrier between the two; and what the run
+    # claims of a member is what a read of it outside the run names.
     'tablealias': ('tests/test_rolling.py::test_holes_that_share_members_are_one_buffer_to_the_passes '
                    'tests/test_rolling.py::test_holes_that_only_read_shared_members_stay_apart '
                    'tests/test_rolling.py::test_the_next_trips_level_is_fetched_behind_this_trips_write_of_it '
+                   'tests/test_rolling.py::test_a_barrier_stands_between_the_trips_write_and_the_next_trips_fetch '
                    'tests/test_rolling.py::test_a_member_read_behind_the_run_meets_the_runs_writes_of_it '
                    'tests/test_rolling.py::test_a_merged_run_computes_what_the_list_written_out_does', [
         ('the tables of a run never joined',
@@ -2424,6 +2425,9 @@ GROUPS = {
         ('the writes of what it reads not looked for in a counted loop',
          sub(WRAP, '        if self.kind is not None:\n            writers = tuple(',
              '        if False:\n            writers = tuple(', 1)),
+        ('no barrier between the write of a level and its fetch',
+         sub(BARRIERS, '            if (a.space == MemSpace.GLOBAL and isinstance(a.base, AliasClass)\n',
+             '            if (False and isinstance(a.base, AliasClass)\n', 1)),
         ('a member claimed against its own binding',
          sub(PTR, '      if root is not None:\n        # Against what a load',
              '      if False:\n        # Against what a load', 1)),
