@@ -181,13 +181,14 @@ def test_the_taylor_expansion_keeps_its_order():
 
 # -- auto, and the dispatch ------------------------------------------------------ #
 
-AUTO = [('elastic', 6, 's', 'sm_100a', 'slots'),
+AUTO = [('elastic', 6, 's', 'sm_100a', 'element'),
         ('acoustic', 6, 's', 'sm_100a', 'slots'),
         ('elastic', 4, 's', 'sm_100a', 'element'),
-        ('elastic', 6, 'd', 'sm_100a', 'element'),
+        ('elastic', 6, 'd', 'sm_100a', 'slots'),
         ('elastic', 8, 's', 'sm_100a', 'element'),
-        ('elastic', 6, 's', 'sm_90a', 'element'),
-        ('elastic', 6, 's', 'sm_120', 'element')]
+        ('acoustic', 6, 's', 'sm_90a', 'element'),
+        ('elastic', 6, 'd', 'sm_90a', 'element'),
+        ('acoustic', 6, 's', 'sm_120', 'element')]
 
 
 @pytest.mark.parametrize('system,order,precision,arch,form', AUTO,
@@ -195,7 +196,7 @@ AUTO = [('elastic', 6, 's', 'sm_100a', 'slots'),
 def test_auto_takes_the_predictor_where_gb200_measured_it(system, order,
                                                           precision, arch,
                                                           form):
-    """The slot form at o6 in F32 on GB200, elastic and acoustic; per
+    """The slot form at o6 on GB200, acoustic in F32 and either in F64; per
     element everywhere else, as before the slot form took it -- on sm_100
     by the predictor's own rule, which its reason names."""
     section = _section(_description(system, order, precision))
@@ -208,12 +209,15 @@ def test_auto_takes_the_predictor_where_gb200_measured_it(system, order,
         assert '(`AUTO_LANES_ONLY_ADDED`)' in why
 
 
-@pytest.mark.parametrize('system,rounds', [('elastic', 4), ('acoustic', 3)])
-def test_the_predictor_dispatches_up_to_its_rounds(system, rounds):
-    """Up to the rounds the sweep gave the per-element kernel, past them the
-    slot form (`DISPATCH_CHOICES`; `test_form_dispatch` runs the launcher)."""
-    info = fd._built(DERIVATIVE, system).kernel_info()['dispatch']
-    assert info['rounds'] == rounds and 'launch' in info
+@pytest.mark.parametrize('system,precision', [('elastic', 'd'),
+                                              ('acoustic', 's')])
+def test_the_predictor_dispatches_up_to_its_rounds(system, precision):
+    """Up to the seven rounds the sweep gave the per-element kernel, past them
+    the slot form (`DISPATCH_CHOICES`; `test_form_dispatch` runs the
+    launcher)."""
+    info = fd._built(DERIVATIVE, system,
+                     precision=precision).kernel_info()['dispatch']
+    assert info['rounds'] == 7 and 'launch' in info
 
 
 # -- the oracle -------------------------------------------------------------------- #

@@ -46,8 +46,10 @@ VARIANTS = [('jump', 's', 'slots', {}), ('jump', 'd', 'lanes', {}),
             ('own-jump', 'd', 'slots', {}), ('flux-into-q', 's', 'slots', {}),
             ('reflection', 'd', 'slots', {'multi_element_values': 'memory'})]
 
+#: `auto`'s without the per-element kernel it runs small batches with, which
+#: the test builds itself.
 FORMS = {'slots': corrector.SLOTS, 'lanes': corrector.LANES,
-         'auto': {'multi_element': 'auto'}}
+         'auto': {'multi_element': 'auto', 'form_dispatch': 'off'}}
 
 
 def _against_the_per_element_kernel(d, precision, form, **options):

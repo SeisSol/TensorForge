@@ -637,9 +637,9 @@ def test_the_lanes_form_plans_the_jump():
 
 TAYLOR = 'gpu_derivativeTaylorExpansion'
 
-#: The sections GB200 and GH200 measured `auto` by (Horizon 139553, Vista
-#: 1243959): the corrector, elastic and acoustic, and the Bernstein basis'
-#: Taylor expansion, at o4, o6 and o8 in F32 and F64.
+#: The sections GB200 and GH200 measured `auto` by (Horizon 139553 and 151954,
+#: Vista 1243959 and 1263411): the corrector, elastic and acoustic, and the
+#: Bernstein basis' Taylor expansion, elastic, at o4, o6 and o8 in F32 and F64.
 AUTO_CASES = [(kernel, system, order, precision)
               for kernel, system in (('gpu_faceCorrectors', 'elastic'),
                                      ('gpu_faceCorrectors', 'acoustic'),
@@ -647,12 +647,11 @@ AUTO_CASES = [(kernel, system, order, precision)
               for order in (4, 6, 8) for precision in 'sd']
 AUTO_IDS = [f'{s}-o{o}{p}' for _, s, o, p in AUTO_CASES]
 
-#: Where `auto` takes the slot form of the Taylor expansion, which mixes no
-#: intermediate (`AUTO_LANES_ONLY_UNMIXED`): the orders and precisions it
-#: won at -- on GB200 at o4 and at o6 in F32 (in F64 at o6 it won at large
-#: batches alone, Horizon 150529), on GH200 at o6 in F32 -- by target.
-TAYLOR_SLOTS = {'sm_100a': {(4, 's'), (4, 'd'), (6, 's')},
-                'sm_90a': {(6, 's')}, 'sm_86': set()}
+#: Where `auto` takes the slot form of the elastic Taylor expansion, which
+#: mixes no intermediate (`AUTO_LANES_ONLY_UNMIXED`): the orders and precisions
+#: it won at, by target -- on GB200 at o4 and o6, on GH200 at none.
+TAYLOR_SLOTS = {'sm_100a': {(4, 's'), (4, 'd'), (6, 's'), (6, 'd')},
+                'sm_90a': set(), 'sm_86': set()}
 
 #: Why `auto` takes the per-element kernel of the corrector over o8's 120
 #: rows, on every NVIDIA target (`AUTO_LANES_ONLY_ROWS`).
@@ -715,14 +714,11 @@ def test_only_the_corrector_mixes_an_intermediate(kernel, system):
                          ids=AUTO_IDS)
 def test_auto_on_gb200_takes_the_slot_form_up_to_56_rows(kernel, system,
                                                          order, precision):
-    """GB200's measurements (Horizon 139553, 150529): the corrector and the
-    Taylor expansion in the slot form over the 20 and 56 rows of o4 and o6,
-    the corrector in F64 too, and per element over o8's 120 rows, where the
-    slot form ran slower -- whose rows held of a mixed intermediate (21 and 0
-    at o6) and register estimates do not part their wins from their losses.
-    The Taylor expansion at o6 in F64 per element: a launch of one round takes
-    4.2 us there and 9.6 in the slot form, which ran level at 262144
-    elements alone."""
+    """GB200's measurements (Horizon 139553, 151954): the corrector and the
+    elastic Taylor expansion in the slot form over the 20 and 56 rows of o4
+    and o6, in F64 too, and per element over o8's 120 rows, where the slot
+    form ran slower -- whose rows held of a mixed intermediate (21 and 0 at
+    o6) and register estimates do not part their wins from their losses."""
     form, why, group = _taken(kernel, system, order, precision, 'sm_100a')
     assert form == _picked(kernel, order, precision, 'sm_100a'), why
     if form == 'slots':
@@ -736,17 +732,44 @@ def test_auto_on_gb200_takes_the_slot_form_up_to_56_rows(kernel, system,
                          ids=AUTO_IDS)
 def test_elsewhere_auto_takes_them_where_they_won(arch, kernel, system,
                                                   order, precision):
-    """GH200's measurements (Vista 1243959), and per element where nothing
-    measured them: the corrector, which mixes an intermediate, as on GB200
-    on every NVIDIA target -- the slot form up to 56 rows, at o6 in F64 too,
-    the per-element kernel past them; the Taylor expansion, which mixes
-    none, in the slot form only where it won -- on GH200 at o6 in F32 -- and
-    per element elsewhere, as before classify took it
+    """GH200's measurements (Vista 1243959, 1263411), and per element where
+    nothing measured them: the corrector, which mixes an intermediate, as on
+    GB200 on every NVIDIA target -- the slot form up to 56 rows, at o6 in F64
+    too, the per-element kernel past them; the Taylor expansion, which mixes
+    none and won nowhere there, per element, as before classify took it
     (`AUTO_LANES_ONLY_UNMIXED`)."""
     form, why, _ = _taken(kernel, system, order, precision, arch)
     assert form == _picked(kernel, order, precision, arch), why
     if form == 'element':
         assert '(`AUTO_LANES_ONLY_' in why
+
+
+def _acoustic(d):
+    """The elastic Taylor expansion over the acoustic system's four
+    quantities: the two captures differ in the columns of their boxes
+    alone."""
+    for t in d['tensors']:
+        for box in (t['storage'].get(k) for k in ('shape', 'sizes')):
+            if box is not None and box[1:] == [9]:
+                box[1] = 4
+    for op in d['operations']:
+        for view in (*op['args'], op['result']):
+            if view['bbox'][1][1:] == [9]:
+                view['bbox'][1][1] = 4
+    return d
+
+
+def test_the_acoustic_taylor_expansion_at_o6_takes_the_slot_form_in_f32():
+    """Its four columns part it from the elastic one in F64
+    (`LanesOnlyWin.columns`): the slot form 1.02 times the per-element
+    kernel's time on GB200 where elastic it ran 0.90."""
+    for columns, precision, won in ((4, 's', True), (4, 'd', False),
+                                    (9, 'd', True)):
+        d = _description('bernstein', 6, precision, TAYLOR)
+        section = _section(_acoustic(d) if columns == 4 else d)
+        assert eg.output_columns(section) == columns
+        why = eg.lanes_only_decline(section, me._context('sm_100a', precision))
+        assert (why is None) == won, (columns, precision, why)
 
 
 def test_no_row_of_the_table_names_them():
@@ -774,8 +797,8 @@ def test_the_rows_hold_on_every_nvidia_target(arch):
     assert eg.lanes_only_decline(corrector, context) == PAST_THE_ROWS
     assert eg.lanes_only_decline(taylor, context) == (
         f'a section only the lanes forms take that mixes no intermediate, in '
-        f'F32 over 120 rows on {arch}: `auto` takes its slot form where it '
-        f'was measured to win alone (`AUTO_LANES_ONLY_UNMIXED`)')
+        f'F32 over 120 rows and 9 columns on {arch}: `auto` takes its slot '
+        f'form where it was measured to win alone (`AUTO_LANES_ONLY_UNMIXED`)')
 
 
 def test_the_measurements_hold_on_nvidia_alone():
@@ -788,15 +811,15 @@ def test_the_measurements_hold_on_nvidia_alone():
         assert eg.lanes_only_decline(section, context) is None
 
 
-@pytest.mark.parametrize('arch,o6', [('sm_100a', 'slots'),
-                                     ('sm_90a', 'element'),
-                                     ('sm_86', 'element')])
-def test_localfluxall_takes_its_own_rows_in_f64(arch, o6):
+@pytest.mark.parametrize('arch,o6,o8', [('sm_100a', 'slots', 'element'),
+                                        ('sm_90a', 'element', 'slots'),
+                                        ('sm_86', 'element', 'element')])
+def test_localfluxall_takes_its_own_rows_in_f64(arch, o6, o8):
     """localFluxAll copies into no intermediate and stores no operator
     sparse: the rows of its signature, the corrector's at o6, hold of it, and
-    nothing measured of the corrector -- at o6 the slot form on GB200 and the
-    per-element kernel elsewhere, at o8 the per-element kernel."""
-    for order, form in ((6, o6), (8, 'element')):
+    nothing measured of the corrector -- at o6 the slot form on GB200, at o8
+    on GH200, and the per-element kernel elsewhere."""
+    for order, form in ((6, o6), (8, o8)):
         section = eg.classify(sm._seissol('gpu_localFluxAll', order, 'd'))[0]
         assert eg.lanes_only(section) is None
         context = me._context(arch, 'd', multi_element='auto')
