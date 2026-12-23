@@ -129,6 +129,44 @@ def test_the_auto_reference_reads_a_synthesized_alpha():
                                             inputs["B"]))
 
 
+@pytest.mark.parametrize("trans_a,trans_b,product", [
+    (True, False, "bki,bkj->bij"),
+    (False, True, "bik,bjk->bij"),
+    (True, True, "bki,bjk->bij"),
+])
+def test_the_auto_reference_transposes_an_operand_once(trans_a, trans_b,
+                                                       product):
+    """`GemmDescr` states a transpose in `target`, which the kernel's loops
+    are built from, and repeats it in `permute` for the staging.  Applied
+    from both, `A^T B` with `A` 5 by 4 and `B` 5 by 6 contracts 4 with 5;
+    were they square, it would be `A B` and nothing would say so."""
+    import types
+
+    from harness.runner import _reference_for_case
+    from tensorforge.common.basic_types import Addressing
+    from tensorforge.common.matrix.boundingbox import BoundingBox
+    from tensorforge.common.matrix.tensor import SubTensor, Tensor
+    from tensorforge.generators.descriptions import GemmDescr
+
+    shapes = {"A": [5, 4] if trans_a else [4, 5],
+              "B": [6, 5] if trans_b else [5, 6], "C": [4, 6]}
+
+    def t(alias):
+        return SubTensor(Tensor(shapes[alias], Addressing.STRIDED,
+                                BoundingBox([0, 0], shapes[alias]),
+                                alias=alias, datatype=Datatype.F64))
+
+    case = types.SimpleNamespace(
+        DTYPE=Datatype.F64,
+        descr_list=lambda: [GemmDescr(trans_a, trans_b, a=t("A"), b=t("B"),
+                                      c=t("C"))])
+    rng = np.random.default_rng(3)
+    inputs = {name: rng.standard_normal((2, *shapes[name]))
+              for name in ("A", "B")}
+    got = _reference_for_case(case, inputs, np.zeros((2, 4, 6)))
+    assert np.allclose(got, np.einsum(product, inputs["A"], inputs["B"]))
+
+
 def test_elementwise_descr_constructs():
     """Every elementwise case builds its ElementwiseDescrs without a GPU.
 

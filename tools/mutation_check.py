@@ -11061,6 +11061,34 @@ GROUPS['zeroproduct'] = ('tests/test_zero_product.py -n 4', [
      sub(LEGALIZE, '  return bool(d.add) and any(\n', '  return any(\n', 1)),
 ])
 
+#: The cases' inputs and references, which only a machine with a GPU would
+#: otherwise notice, and the oracle run that holds the kernels to them.
+GROUPS['casereferences'] = (
+    'tests/test_case_references.py tests/test_kernels.py -n 4', [
+        ("a case's inputs drawn from a hash salted anew in every process",
+         sub(Path('tests/harness/runner.py'),
+             '    digest = hashlib.sha256(f"{name}\\0{arch}".encode()).digest()\n'
+             '    return int.from_bytes(digest[:4], "little")\n',
+             '    return abs(hash((name, arch))) & 0xFFFFFFFF\n', 1)),
+        ('an operand transposed by `target` and by `permute`',
+         sub(Path('tests/harness/runner.py'),
+             'permute=[list(range(len(t))) for t in d.target]',
+             'permute=d.permute', 1)),
+        ('a vector the batch shares read as one of each element',
+         sub(Path('tests/cases/lead_window_spans_two_blocks.py'),
+             '"bij,k->bijk", inputs["A"], inputs["v"][0]',
+             '"bij,bk->bijk", inputs["A"], inputs["v"].reshape(BATCH, -1)', 1)),
+        ('a destination added to looked for among the inputs',
+         sub(Path('tests/cases/lead_window_spans_two_blocks.py'),
+             'np.array(dest_in, copy=True)', 'np.array(inputs["D"])', 1)),
+        ('any result taken for the reference',
+         sub(Path('tests/harness/runner.py'),
+             '    return RunResult(ok, ', '    return RunResult(True, ', 1)),
+        ('one element of the batch run on the oracle',
+         sub(Path('tests/harness/oracle.py'),
+             'elements=batch', 'elements=1', 1)),
+    ])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.

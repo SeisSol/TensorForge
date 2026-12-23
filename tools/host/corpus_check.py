@@ -7,10 +7,14 @@ every build against NumPy and against the first.
     python3 corpus_check.py ../bench/data/viscoelastic-4-d-s1.json gpu_derivative
     python3 corpus_check.py ../bench/data/viscoelastic-4-d-s1.json \\
         --build merge_variants=1 --build merge_variants=1,rotate_slots=1
+    python3 corpus_check.py \\
+        ../bench/data/seissol63/cuda/elastic-4-s-s1.json.xz gpu_volume
 
 A build is a set of `Options`, comma-separated; without `--build`, the list
 is built written out (`merge_variants=0`) and merged (`merge_variants=1`).
-Without kernels, every kernel of the file.
+Without kernels, every kernel of the file.  A file ending in `.xz` is read
+through lzma, as the captures of current SeisSol are stored
+(`tools/bench/data/seissol63`).
 
 Each build runs on the host oracle (`tensorforge.reference.kernel_eval`, all
 lanes of the block, CUDA only), from the same memory: the oracle's seeded
@@ -28,6 +32,7 @@ status 1 where a build disagrees or the oracle cannot run it.
 """
 import argparse
 import json
+import lzma
 import re
 import sys
 import warnings
@@ -68,6 +73,13 @@ def parse_build(text):
         out[name] = declared[name].read(value.strip() if sep else '1',
                                         f'--build {name}')
     return out
+
+
+def read_corpus(path):
+    """What a corpus file holds: `config`, and `descriptions` by kernel."""
+    raw = Path(path).read_bytes()
+    return json.loads(lzma.decompress(raw) if Path(path).suffix == '.xz'
+                      else raw)
 
 
 def _slots(tensor):
@@ -256,7 +268,8 @@ def check(kernel, builds, out=sys.stdout):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('corpus', help='a corpus file, tools/bench/data/*.json')
+    ap.add_argument('corpus', help='a corpus file under tools/bench/data, '
+                                   '.json or .json.xz')
     ap.add_argument('kernels', nargs='*', help='kernel names; all by default')
     ap.add_argument('--build', action='append', default=[],
                     help='name=value,... for one build; repeatable')
@@ -264,7 +277,7 @@ def main():
     args = ap.parse_args()
     warnings.simplefilter('ignore')
 
-    blob = json.loads(Path(args.corpus).read_text())
+    blob = read_corpus(args.corpus)
     dtype = Datatype.F64 if blob['config']['precision'] == 'd' else Datatype.F32
     builds = [(text, parse_build(text))
               for text in (args.build or ['merge_variants=0',
