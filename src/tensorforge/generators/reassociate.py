@@ -28,6 +28,11 @@ product does not grow: the operator has no more rows in its box than X has.
 That last condition also keeps a chain from being taken twice the wrong way
 round: behind a face matrix, ``rDivM (U S)`` would become ``(rDivM U) S``,
 the small product back on 56 rows.
+
+Each of the two new products runs under the guard of the one it stands in for
+(`OperationDescription.condition`), and a pair is taken only where the later
+one's guard contains the earlier one's: in an element the earlier one leaves
+out, what the later one reads of T is another definition's.
 """
 
 from typing import List, Optional, Sequence
@@ -85,6 +90,11 @@ def _rows(view: SubTensor):
     return box.lower()[0], box.upper()[0]
 
 
+def _guard(d) -> set:
+    """The literals `d` runs under, all of which have to hold."""
+    return {literal.key() for literal in (d.condition or ())}
+
+
 def _pair(descrs: Sequence, i: int) -> Optional[int]:
     """The index of the product the product at `i` feeds, where the two may
     be reassociated."""
@@ -99,6 +109,8 @@ def _pair(descrs: Sequence, i: int) -> Optional[int]:
     second = descrs[j]
     if (not _is_matmul(second) or second.ops[1].tensor is not t
             or second.ops[0].tensor is t or second.dest.tensor is t):
+        return None
+    if not _guard(first) <= _guard(second):
         return None
     # What the second reads of T is what the first wrote, no more and no
     # less: a temporary written narrower than it is read back holds zeros
@@ -157,4 +169,6 @@ def reassociate(descrs: Sequence) -> List:
                                   add=(list(second.add_dims)
                                        if second.add_dims is not None
                                        else second.add))
+        out[i].condition = first.condition
+        out[j].condition = second.condition
     return out

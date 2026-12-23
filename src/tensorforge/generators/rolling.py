@@ -301,10 +301,10 @@ def _same_shape(family: Sequence) -> bool:
 
 
 def _laid_out(tensors: Sequence, first, plan: SectionPlan) -> BoundingBox:
-    """The box a store lays its buffer out over (`MultilinearBuilder.
-    _make_store`): all the list writes of the temporary where several
-    operations assemble it, and what the operation computes where one holds
-    all of it.
+    """The box a store lays its buffer out over that finds it without a layout
+    (`MultilinearBuilder._make_store`): all the list writes of the temporary
+    where several operations assemble it, and what the operation computes
+    where one holds all of it.
 
     `tensors` is what the store writes: a temporary ahead of a run, and in a
     run's body the ones all of its trips do, which the plan answers for
@@ -327,9 +327,13 @@ def _buffers_suffice(descrs, run, chunks, families, width) -> bool:
     serve some of those runs, at the price of holding them all through the
     loop; they are left written out.
 
-    And the buffers of a family have to be laid out over one box.  A store
-    lays its buffer out over what it writes, the one ahead of the run and the
-    one in its body each by itself, and the body reaches what either left.
+    And the buffers of a family have to be laid out over one box, as the store
+    ahead of the run and the one in its body would each do from what it
+    writes.  Where the body writes past what was filled ahead, its store lays
+    the buffers out anew, and the read of the filled one misses its cells.
+    Where it writes less, its store keeps the layout it finds
+    (`OperationBuilder._buffer_box`) and the run would be right; it is left
+    written out like the other.
     """
     played = (rotation.steps(descrs[:run.start])
               + [rotation.step(descr, trip) for trip, chunk in enumerate(chunks)

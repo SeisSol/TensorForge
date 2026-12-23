@@ -1,0 +1,274 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""Small lists of operations, stated twice: as the generator takes them and as
+NumPy computes them.
+
+    ops = Operations(flags='c')
+    ops.product('C', 'A', 'B', when='c')
+    ops.product('D', 'A', 'B', when='!c')
+    assert not ops.wrong('sm_90')
+
+`wrong` builds the list, runs the kernel on the host oracle
+(`tensorforge.reference.kernel_eval`) over a batch in which every combination
+of the conditions occurs, and says which tensors differ from NumPy's in which
+elements.  `tools/host/corpus_check.py` does the same for a recorded kernel
+and knows no conditions.
+
+A name in capitals is a matrix of `N` by `N` and one in small letters a vector
+of `N`, unless `shapes` says otherwise.  Everything is one per element of the
+batch.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import itertools
+
+import numpy as np
+
+from tensorforge.common.basic_types import Addressing, Datatype
+from tensorforge.common.context import Context, Options
+from tensorforge.common.matrix.boundingbox import BoundingBox
+from tensorforge.common.matrix.spp import ListSPP
+from tensorforge.common.matrix.tensor import SubTensor, Tensor
+from tensorforge.common.operation import MaxOperator, Operation
+from tensorforge.generators.descriptions import (ElementwiseDescr,
+                                                 GuardLiteral,
+                                                 MultilinearDescr,
+                                                 ReductionDescr)
+from tensorforge.generators.generator import Generator
+from tensorforge.reference import kernel_eval
+
+N = 8
+SEED = 3
+
+
+class Operations:
+    """`flags` are the conditions, one number an element, and `temporaries`
+    what the kernel keeps to itself; both by blanks.  `shapes` gives a name
+    another shape, `stored` the box of it that memory holds, as (lower,
+    upper), and `cells` the entries of it that memory holds, in the order it
+    holds them: the rest is zero."""
+
+    def __init__(self, flags='', temporaries='', shapes=None, stored=None,
+                 cells=None, datatype=Datatype.F64):
+        self.flags = flags.split()
+        self.temporaries = temporaries.split()
+        self.shapes = {**{f: () for f in self.flags}, **(shapes or {})}
+        self.stored = stored or {}
+        self.cells = cells or {}
+        self.datatype = datatype
+        self.tensors = {}
+        self.versions = dict.fromkeys(self.flags, 0)
+        self.descriptions = []
+        self.computed = []           # (what NumPy does, under which literals)
+
+    # -- the operations --------------------------------------------------- #
+
+    def product(self, dest, a, b, add=False, when='', at=None, of=None,
+                permuted=()):
+        """`dest[i, j] (+)= a[i, k] b[k, j]`, a vector being one column.
+        `at` = (first row, first column, rows, columns) writes that slice of
+        `dest` alone, and `of` reads that slice of `b` alone; `permuted`
+        names operands that are transposed, as `GemmDescr` says it."""
+        operands = [self._view(a), self._view(b, of)]
+        places = [[0, -1], [-1, 1][:operands[1].bbox.rank()]]
+        swapped = [name in permuted for name in (a, b)]
+        self._note(MultilinearDescr(
+            self._view(dest, at), operands,
+            [p[::-1] if s else p for p, s in zip(places, swapped)],
+            [[1, 0] if s else list(range(len(p)))
+             for p, s in zip(places, swapped)], add=add), when)
+
+        def compute(now):
+            left, right = now[a], now[b] if of is None else now[b][_window(of)]
+            left, right = [x.T if s else x
+                           for x, s in zip((left, right), swapped)]
+            self._put(now, dest, left @ right, add, at)
+        self.computed.append((compute, self._literals(when)))
+        self._written(dest)
+
+    def maximum(self, dest, a, b, when='', at=None):
+        """`dest = max(a, b)`, cell by cell."""
+        self._note(ElementwiseDescr(
+            Operation.MAX, self._view(dest, at),
+            [self._view(a, at), self._view(b, at)]), when)
+        self._compute(dest, lambda now: np.maximum(now[a], now[b]), when, at)
+
+    def largest(self, dest, a, when=''):
+        """`dest[i] = max over j of a[i, j]`."""
+        self._note(ReductionDescr(self._view(dest), self._view(a), [1],
+                                  MaxOperator()), when)
+        self._compute(dest, lambda now: now[a].max(axis=1), when)
+
+    def decide(self, flag, a, b, when=''):
+        """`flag = a > b`, of two numbers."""
+        self._note(ElementwiseDescr(Operation.GT, self._view(flag),
+                                    [self._view(a), self._view(b)]), when)
+        self._compute(flag, lambda now: np.array(float(now[a] > now[b])),
+                      when)
+
+    def _compute(self, dest, value, when, at=None):
+        def compute(now):
+            rows = value(now)
+            self._put(now, dest, rows if at is None else rows[_window(at)],
+                      False, at)
+        self.computed.append((compute, self._literals(when)))
+        self._written(dest)
+
+    def _note(self, descr, when):
+        descr.condition = [GuardLiteral(self._view(name), version, negated)
+                           for name, version, negated in self._literals(when)]
+        self.descriptions.append(descr)
+
+    def _literals(self, when):
+        return [(name.lstrip('!'), self.versions[name.lstrip('!')],
+                 name.startswith('!')) for name in when.split()]
+
+    def _written(self, dest):
+        if dest in self.versions:
+            self.versions[dest] += 1
+
+    def _shape(self, name):
+        return self.shapes.get(name, (N, N) if name.isupper() else (N,))
+
+    def _view(self, name, at=None):
+        shape = self._shape(name)
+        lower, upper = self.stored.get(name, ([0] * len(shape), shape))
+        if name not in self.tensors:
+            pattern = ({'spp': ListSPP(self.cells[name], list(shape))}
+                       if name in self.cells else {})
+            self.tensors[name] = Tensor(
+                list(shape), Addressing.STRIDED,
+                BoundingBox(list(lower), list(upper)), alias=name,
+                is_tmp=name in self.temporaries, **pattern,
+                datatype=(Datatype.BOOL if name in self.flags
+                          else self.datatype))
+        if at is not None:
+            row, column, rows, columns = at
+            return SubTensor(self.tensors[name],
+                             BoundingBox([0, 0], [rows, columns]),
+                             [row, column], sliced=True)
+        return SubTensor(self.tensors[name],
+                         BoundingBox(list(lower), list(upper)))
+
+    # -- NumPy ------------------------------------------------------------ #
+
+    def _put(self, now, dest, value, add, at):
+        if at is None:
+            whole = now[dest].copy() if add else np.zeros(self._shape(dest))
+            whole[tuple(slice(n) for n in value.shape)] += value
+            now[dest] = self._held(dest, whole)
+            return
+        here = _window(at)
+        value = value[:at[2], :at[3]]
+        now[dest] = now[dest].copy()
+        now[dest][here] = now[dest][here] + value if add else value
+
+    def _held(self, name, value):
+        """`value` as memory holds it: zero where it holds nothing."""
+        held = value if name not in self.stored and name not in self.cells \
+            else np.zeros(self._shape(name))
+        if name in self.stored:
+            box = tuple(slice(lo, hi) for lo, hi in zip(*self.stored[name]))
+            held[box] = value[box]
+        for cell in self.cells.get(name, ()):
+            held[cell] = value[cell]
+        return held
+
+    def expected(self, given):
+        """What the operations leave of the tensors `given` in one
+        element."""
+        now = dict(given)
+        now.update({name: np.zeros(self._shape(name))
+                    for name in self.temporaries})
+        for compute, literals in self.computed:
+            if all(bool(now[c]) != negated for c, _, negated in literals):
+                compute(now)
+        return now
+
+    # -- the kernel -------------------------------------------------------- #
+
+    def build(self, arch='sm_90', backend='cuda', **options):
+        generator = Generator(self.descriptions, Context(
+            arch=arch, backend=backend, fp_type=self.datatype,
+            options=Options(**options)))
+        with contextlib.redirect_stdout(io.StringIO()):
+            generator.generate()
+        return generator
+
+    def wrong(self, arch='sm_90', races=None, **options):
+        """name -> the elements of the batch in which the kernel leaves
+        something else in that tensor than NumPy does."""
+        generator = self.build(arch, **options)
+        given = [f for f in self.flags
+                 if f in self.tensors and f not in self.temporaries]
+        taken = list(itertools.product([1, 0], repeat=len(given)))
+        elements = max(2, len(taken))
+        flags = {f: [taken[e % len(taken)][k] for e in range(elements)]
+                 for k, f in enumerate(given)}
+        lanes, mults = kernel_eval.launch_geometry(generator.get_launcher())
+        names = {name: t.name for name, t in self.tensors.items()
+                 if name not in self.temporaries}
+        memory = kernel_eval.evaluate_wave(
+            generator.get_kernel(), lanes, seed=SEED, mults=mults, block=True,
+            elements=elements, globals_only=True, races=races,
+            preset={'flags0': [1] * elements,
+                    **{names[f]: flags[f] for f in given}})
+        start = kernel_eval.Slot(SEED)
+
+        def read(name, element, behind):
+            if name in flags and not behind:
+                return np.array(float(flags[name][element]))
+            tensor, whole = self.tensors[name], np.zeros(self._shape(name))
+            first = element * int(tensor.storage_volume())
+            for slot, cell in enumerate(_stored_cells(tensor)):
+                at = (names[name], first + slot)
+                before = (flags[name][element] if name in flags
+                          else start.read(*at))
+                whole[cell] = memory.get(at, before) if behind else before
+            return whole
+        out = {}
+        for element in range(elements):
+            want = self.expected({name: read(name, element, False)
+                                  for name in names})
+            for name in names:
+                largest = max(np.abs(want[name]).max(), 1e-30)
+                off = np.abs(read(name, element, True) - want[name]).max()
+                if not off <= 1e-10 * largest:
+                    out.setdefault(name, []).append(element)
+        return out
+
+
+def _window(at):
+    row, column, rows, columns = at
+    return slice(row, row + rows), slice(column, column + columns)
+
+
+def _stored_cells(tensor):
+    """The cells of `tensor` in the order memory holds them."""
+    sizes = tuple(int(n) for n in tensor.get_actual_shape())
+    if not sizes:
+        return [()]
+    lower = [int(n) for n in tensor.bbox.lower()]
+    order = tensor.storage_map()
+    return [tuple(lo + int(c) for lo, c in zip(
+        lower, np.unravel_index(int(at), sizes, order='F')))
+        for at in (range(int(np.prod(sizes))) if order is None else order)]
+
+
+def transfers(generator, tensor):
+    """The copies of `tensor` into shared memory that the kernel makes."""
+    from tensorforge.backend.instructions.memory.load import GlbToShrLoader
+
+    def walk(instructions):
+        for instruction in instructions:
+            if (isinstance(instruction, GlbToShrLoader)
+                    and instruction._tensor is tensor):
+                yield instruction
+            for region in instruction.regions():
+                yield from walk(region)
+    return [t for section in generator.built._sections
+            for t in walk(section.ir)]

@@ -205,7 +205,15 @@ class GlbToShrLoader(AbstractShrMemWrite, LoadInstruction):
     if self._permute is None:
       self._permute = [i for i in range(len(self._src.obj.shape))]
 
-    self._needs_reorder = self._permute != [i for i in range(len(self._src.obj.shape))]
+    #: Whether the copy walks the operand's box cell by cell, each cell to its
+    #: own place in the image, instead of copying its storage as it lies.
+    #: Never for a compressed operand: its image holds the stored entries in
+    #: memory's order, because that is where its readers look for them -- the
+    #: pattern says where an entry is in the one as in the other
+    #: (`Symbol.load`) -- whichever axis they transpose.
+    self._needs_reorder = (
+        self._tensor.is_dense()
+        and self._permute != [i for i in range(len(self._src.obj.shape))])
 
     self._get_bounding_box_dense()
 
@@ -503,13 +511,8 @@ class GlbToShrLoader(AbstractShrMemWrite, LoadInstruction):
       # cap the first loop index, we're still contiguous there
       if len(loop_indices) > 0:
         loop_indices = loop_indices[1:]
-
-      self._shm_volume = 1
-      for dsts in dst_shape:
-        self._shm_volume *= dsts
     else:
       loadsize = self._tensor.memory()
-      self._shm_volume = loadsize
       read_shape = list(src_real_shape)
       dst_shape = list(src_real_shape)
 
@@ -522,6 +525,23 @@ class GlbToShrLoader(AbstractShrMemWrite, LoadInstruction):
 
     self._loop_indices = loop_indices
     self._loadsize = loadsize
+    self._shm_volume = self._filled()
+
+  def _filled(self) -> int:
+    """How far the copy writes into its image, in elements, which is the room
+    the image is given.
+
+    The image's own shape where its cells are written each at its place --
+    walked one by one, run by run, or in rows with a pad behind them -- and
+    the length of the one run otherwise: the box as it lies, or the stored
+    entries of a compressed operand, which are fewer than its box has cells.
+    Read off what `gen_code_inner` goes by, so that the room follows a change
+    of the copy.
+    """
+    if (self._needs_reorder or self._loop_indices
+        or self._dst_shape != self._read_shape):
+      return self._dest.data_view.get_volume()
+    return self._loadsize
 
   def gen_code_inner(self, writer: Writer) -> None:
     allow_nontemporal = cache_hint(self._context, _hint_allowed(self))

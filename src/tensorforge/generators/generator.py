@@ -784,6 +784,14 @@ class _GuardGrouping:
   run ends where the conjunction changes, which keeps the emitted order the
   order the descriptor list states.  What an operation computes is stored
   behind it by its own build, and so under its guard.
+
+  So is what an operation stages.  A copy in shared memory stands for its
+  tensor from there on (`MultilinearBuilder._make_loader_and_symbol`), and
+  one made under a guard exists only in the elements that took it.  Within
+  the run that is every element there is; behind it the copy is forgotten,
+  and what reads the tensor next stages it again.  Under a guard that implies
+  this one the copy would still serve, which the literals alone rarely say: a
+  condition computed under another implies it without naming it.
   """
 
   def __init__(self, context, scopes, out):
@@ -793,6 +801,8 @@ class _GuardGrouping:
     self._key = None
     self._literals = []
     self._pending = []
+    #: What the scope bound where a guarded run began.
+    self._before = None
 
   @staticmethod
   def _key_of(descr):
@@ -817,7 +827,9 @@ class _GuardGrouping:
     if key != self._key:
       self.flush()
       self._key = key
-      self._literals = self._resolve(descr) if key is not None else []
+      if key is not None:
+        self._literals = self._resolve(descr)
+        self._before = self._scopes.bound()
 
   def add(self, descr, instrs) -> None:
     assert self._key == self._key_of(descr), \
@@ -831,9 +843,12 @@ class _GuardGrouping:
       else:
         self._out.append(GuardedRegion(self._context, self._literals,
                                        self._pending))
+    if self._key is not None:
+      self._scopes.forget_copies(self._before)
     self._key = None
     self._literals = []
     self._pending = []
+    self._before = None
 
 
 class MergeFallbackWarning(UserWarning):

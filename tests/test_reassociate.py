@@ -8,6 +8,8 @@ Checked on SeisSol's recorded kernels, where the pattern comes from: which
 pairs are taken, what the taken ones become, and which are left alone because
 the small product would grow.  That the rewritten lists compute the same is
 `tools/host/corpus_check.py`'s to say, against NumPy on the original list.
+The recorded kernels have no conditions; products under one are checked on
+small lists.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import io
 import pytest
 
 import seissol_suite as suite
+from small_lists import Operations
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.frontend.yateto import DescriptionReader
@@ -107,3 +110,40 @@ def test_a_temporary_written_narrower_than_it_is_read_is_left_alone():
     out = reassociate(descrs)
     assert all(a is b for a, b in zip(out, descrs)) and len(out) == len(descrs)
     assert all(isinstance(d, MultilinearDescr) for d in out)
+
+
+# -- products under a condition ------------------------------------------------ #
+
+def _operations():
+    """`W = X S` or `Y S`, and `D = F W`: `F` halves the rows."""
+    return Operations(flags='c d', temporaries='W', shapes={
+        **{name: (16, 4) for name in 'WXY'}, 'S': (4, 4), 'F': (8, 16),
+        'D': (8, 4)})
+
+
+@pytest.mark.parametrize('first,second,taken', [
+    ('', '', True), ('', 'c', True), ('c', 'c', True), ('c', 'c d', True),
+    ('c', '', False), ('c', '!c', False), ('c d', 'c', False)])
+def test_a_pair_keeps_its_conditions(first, second, taken):
+    """Each new product runs where the one it stands in for did, and where the
+    second may run without the first the two stay as they are: what it reads of
+    `W` there is not the first one's."""
+    ops = _operations()
+    ops.product('W', 'X', 'S', when=first)
+    ops.product('D', 'F', 'W', when=second)
+    after = reassociate(ops.descriptions)
+    assert [a is not b for a, b in zip(after, ops.descriptions)] == [taken] * 2
+    assert [d.condition for d in after] == [d.condition
+                                            for d in ops.descriptions]
+
+
+@pytest.mark.parametrize('when', ['', 'd'])
+def test_a_temporary_of_two_halves(when):
+    """One product where `c` holds and another where it does not.  The second
+    was taken for the only writer of what `D` reads, and lost its condition:
+    `D` was `F Y S` where `c` holds, too."""
+    ops = _operations()
+    ops.product('W', 'X', 'S', when=f'c {when}')
+    ops.product('W', 'Y', 'S', when=f'!c {when}')
+    ops.product('D', 'F', 'W', when=when)
+    assert ops.wrong('sm_90', reassociate_products=True) == {}

@@ -165,8 +165,8 @@ LISTS = {
     'a_part_ahead': (_chain(3, {'rows': 4}) + [('out', 'A', 'y3')], 1),
     'a_smaller_one_ahead': (_chain(3, {'rows': 4}, reads=5)
                             + [('out', 'A', 'y3')], 0),
-    # the trips lay their buffers out over the rows they clear, one of them
-    # the one that was filled ahead over more
+    # the trips clear fewer rows than were filled ahead of them, two boxes
+    # for one family (`test_a_body_that_writes_less_keeps_the_layout`)
     'a_larger_one_ahead': (_chain(3, rows=4, rest=True, reads=4)
                            + [('out', 'A', 'y3', {'reads': 5})], 0),
     # rows the operator has no column for are read by nobody
@@ -291,13 +291,23 @@ def test_buffers_laid_out_two_ways_are_refused(reserved_as_stored):
 
 
 @pytest.mark.parametrize('name', sorted(n for n, (_, runs) in LISTS.items()
-                                        if not runs))
+                                        if not runs
+                                        and n != 'a_larger_one_ahead'))
 def test_what_should_not_have_been_rolled_is_refused(name, monkeypatch):
     """The check does not lean on `rolling.roll` having left these lists
     written out."""
     monkeypatch.setattr(rolling, '_buffers_suffice', lambda *_: True)
     with pytest.raises(InternalError, match='a merged run turns temporaries'):
         _kernel(LISTS[name][0]).run({'merge_variants': True})
+
+
+def test_a_body_that_writes_less_keeps_the_layout(monkeypatch):
+    """The store ahead laid the buffer out over more rows than a trip clears,
+    and the trips' stores go where it has them.  Rolled all the same, the
+    list is right and the check has nothing to refuse."""
+    monkeypatch.setattr(rolling, '_buffers_suffice', lambda *_: True)
+    assert _wrong(_kernel(LISTS['a_larger_one_ahead'][0]),
+                  {'merge_variants': True}) == (0, 1)
 
 
 def test_by_default_what_is_refused_is_built_written_out(reserved_as_stored):

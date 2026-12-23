@@ -27,6 +27,13 @@ within a section orders.
 AMD's targets read such an operand across the lanes, from registers each
 operation loads for itself or where it lies, and store the tensor alone: the
 same kernels, the same numbers.
+
+The same holds of whatever writes the tensor: a pointwise operation and a
+reduction, which stored their result into the copy alone, and an operation
+that writes a part of it, whose cells have to land where the copy has them --
+in the tensor's coordinates, which are not the accumulator's where that part
+begins past the origin -- with the zeros an assignment owes past what it
+computes (`PARTS`).
 """
 
 from __future__ import annotations
@@ -45,6 +52,7 @@ from unittest import mock
 
 import pytest
 
+from small_lists import Operations
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.frontend.yateto import DescriptionReader
@@ -295,3 +303,129 @@ def test_the_explicit_vector_stores_the_tensor(capture):
         (description, dtype), alias = _captured(capture), 'Q'
     kernel, names = _built(description, dtype, 'pvc', 'esimd')
     assert _stores_to(kernel, names[alias])
+
+
+# -- other operations than a contraction ------------------------------------- #
+
+#: A slice: four rows from the third on, six columns from the second on.
+PART = (2, 1, 4, 6)
+
+
+def _by_a_pointwise_operation(ops):
+    ops.product('D', 'A', 'X')
+    ops.maximum('X', 'X', 'Y')
+    ops.product('E', 'A', 'X')
+
+
+def _by_a_pointwise_operation_last(ops):
+    ops.product('D', 'A', 'X')
+    ops.maximum('X', 'X', 'Y')
+
+
+def _by_a_pointwise_operation_in_a_slice(ops):
+    ops.product('D', 'A', 'X')
+    ops.maximum('X', 'X', 'Y', at=PART)
+    ops.product('E', 'A', 'X')
+
+
+def _by_a_reduction(ops):
+    ops.product('y', 'A', 'x')
+    ops.largest('x', 'B')
+    ops.product('z', 'A', 'x')
+
+
+ELEMENTWISE = [_by_a_pointwise_operation, _by_a_pointwise_operation_last,
+               _by_a_pointwise_operation_in_a_slice, _by_a_reduction]
+
+
+# -- and parts of a tensor --------------------------------------------------- #
+
+def _staged_and_written_over_a_slice(ops):
+    ops.product('D', 'F', 'X', of=PART)
+    ops.product('X', 'B', 'Y', at=PART)
+    ops.product('E', 'F', 'X', of=PART)
+
+
+def _staged_over_a_slice_and_written_whole(ops):
+    ops.product('D', 'F', 'X', of=PART)
+    ops.product('X', 'B', 'Y')
+    ops.product('E', 'A', 'X')
+
+
+def _staged_whole_and_written_over_a_slice(ops):
+    ops.product('D', 'A', 'X')
+    ops.product('X', 'B', 'Y', at=PART)
+    ops.product('E', 'A', 'X')
+
+
+def _written_in_fewer_rows_than_it_has(ops):
+    """`G` holds four rows, and the assignment owes `X` zeros in the rest."""
+    ops.product('D', 'A', 'X')
+    ops.product('X', 'G', 'Y')
+    ops.product('E', 'A', 'X')
+
+
+def _stored_over_a_box_of_its_own(ops):
+    ops.product('D', 'A', 'S')
+    ops.product('S', 'B', 'Y')
+    ops.product('E', 'A', 'S')
+
+
+def _a_temporary_over_a_slice(ops):
+    """`W` has its buffer alone, which its reader addresses as `W`."""
+    ops.product('W', 'B', 'Y', at=PART)
+    ops.product('E', 'F', 'W', of=PART)
+
+
+def _a_temporary_over_a_slice_by_a_pointwise_operation(ops):
+    ops.maximum('W', 'B', 'Y', at=PART)
+    ops.product('E', 'F', 'W', of=PART)
+
+
+PARTS = [_staged_and_written_over_a_slice,
+         _staged_over_a_slice_and_written_whole,
+         _staged_whole_and_written_over_a_slice,
+         _written_in_fewer_rows_than_it_has, _stored_over_a_box_of_its_own,
+         _a_temporary_over_a_slice,
+         _a_temporary_over_a_slice_by_a_pointwise_operation]
+
+
+def _operations(stated):
+    ops = Operations(temporaries='W', shapes={'F': (N, PART[2])},
+                     stored={'G': ([0, 0], [4, N]), 'S': ([1, 2], [7, 8])})
+    stated(ops)
+    return ops
+
+
+@pytest.mark.parametrize('stated', ELEMENTWISE + PARTS,
+                         ids=lambda f: f.__name__[1:])
+def test_what_is_written_is_what_the_tensor_and_its_readers_see(stated):
+    assert _operations(stated).wrong('sm_90') == {}
+
+
+@pytest.mark.parametrize('arch', ['sm_80', 'sm_100', 'sm_120'])
+@pytest.mark.parametrize('stated', [_by_a_pointwise_operation,
+                                    _staged_and_written_over_a_slice],
+                         ids=lambda f: f.__name__[1:])
+def test_so_it_is_on_the_other_parts(stated, arch):
+    assert _operations(stated).wrong(arch) == {}
+
+
+@pytest.mark.parametrize('options', [
+    {'tensor_cores': True, 'mma_fragment_ld': True}, {'stage_row_bytes': 128}],
+    ids=['rows a store pads', 'rows both pad'])
+def test_the_rest_of_the_copy_stays_where_its_transfer_put_it(options):
+    """A store that defines a buffer lays it out, and pads its rows for the
+    matrix instructions, which the transfer into a copy does not.  One that
+    writes a slice of a copy goes by the rows the copy has."""
+    ops = _operations(_staged_whole_and_written_over_a_slice)
+    assert ops.wrong('sm_90a', **options) == {}
+
+
+@pytest.mark.parametrize('stated,written', [
+    (_by_a_pointwise_operation, 'X'), (_by_a_reduction, 'x')],
+    ids=lambda v: v.__name__[1:] if callable(v) else v)
+def test_the_explicit_vector_stores_it_too(stated, written):
+    ops = _operations(stated)
+    kernel = ops.build('pvc', 'esimd').get_kernel()
+    assert _stores_to(kernel, ops.tensors[written].name)
