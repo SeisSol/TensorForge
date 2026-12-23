@@ -74,9 +74,11 @@ def test_a_stand_in_is_zero_where_every_member_is(monkeypatch):
 
 
 def test_the_merged_body_multiplies_less_than_the_box(monkeypatch):
-    """The same build with nothing skipped multiplies over every cell."""
-    skipped = _build(monkeypatch, "merge_variants=1").get_kernel()
-    whole = _build(monkeypatch,
-                   "merge_variants=1,skip_known_zeros=0").get_kernel()
+    """The same build with nothing skipped multiplies over every cell.  The
+    operators lie as they are described: of a packed one the zeros are not
+    stored, and a body without them has nothing left to skip."""
+    asked = "merge_variants=1,pack_operands=off"
+    skipped = _build(monkeypatch, asked).get_kernel()
+    whole = _build(monkeypatch, asked + ",skip_known_zeros=0").get_kernel()
     products = re.compile(r"\(v\d+_\w+ \* v\d+_\w+\)")
     assert len(products.findall(skipped)) < len(products.findall(whole))

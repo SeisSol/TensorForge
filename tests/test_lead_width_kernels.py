@@ -71,11 +71,15 @@ def chain(lo):
 
 
 def memory(descrs, width, monkeypatch):
+  """What the kernel leaves in global memory at a width.  The operands lie as
+  they are described: the two widths' memories are compared cell by cell, and
+  an operator packed for one of them would hold its numbers elsewhere."""
   deduce = lanes.deduce
   monkeypatch.setattr(lanes, 'deduce', lambda *a, **k: replace(
       deduce(*a, **k), lead_width=width))
-  gen = Generator(descrs, Context(arch='sm_90', backend='cuda', fp_type=F,
-                                  options=Options()))
+  gen = Generator(descrs, Context(
+      arch='sm_90', backend='cuda', fp_type=F,
+      options=Options(pack_operands='off', prepare_operands=False)))
   with contextlib.redirect_stdout(io.StringIO()):
     gen.generate()
   threads, mults = kernel_eval.launch_geometry(gen.get_launcher())
