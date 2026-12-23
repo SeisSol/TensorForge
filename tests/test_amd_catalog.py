@@ -180,9 +180,9 @@ def test_usable_tiles_come_widest_first():
 def test_unused_transposes_are_recorded_not_silently_dropped():
     """`DEFINED_TRANSPOSES` means what its name says.
 
-    Two of its entries belong to no tile. Trimming the set to only what the
-    catalog uses would make the check against `hip.h` pass by construction
-    and stop being a check at all.
+    Three of its entries belong to no tile. Trimming the set to only what
+    the catalog uses would make the check against `hip.h` pass by
+    construction and stop being a check at all.
     """
     used = {t.transpose for t in amd.MFMA_TILES} - {None}
     unused = amd.DEFINED_TRANSPOSES - used

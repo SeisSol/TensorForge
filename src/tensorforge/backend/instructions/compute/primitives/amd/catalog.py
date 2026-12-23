@@ -515,6 +515,15 @@ def lane_batched_ops(dtype, ctx):
 # arranges A, not something the instruction requires --- which is why it lives
 # here and not on `MatrixOp`.
 
+#: Operand arithmetic -> the runtime's out-parameter split into terms of it.
+#: A copy of a C++ fact, checked against the header the same way
+#: `DEFINED_TRANSPOSES` is: an emulated tile the runtime cannot feed is a call
+#: to an undeclared function, which is the same failure as a missing
+#: transpose and deserves the same guard.
+DEFINED_SPLITS = {
+    Datatype.BF16: 'tensorforge::splitFloatx4BF16',
+}
+
 #: Transposes `include/tensorforge_device/hip.h` actually defines.
 #: `tests/test_amd_catalog.py` checks this against the header, the same way
 #: the `fmacdpp` capabilities are checked --- the list is a copy of a C++ fact
@@ -525,17 +534,13 @@ def lane_batched_ops(dtype, ctx):
 #: 16-lane row rather than transposing a 16x16 tile, so they do not fit the
 #: `MfmaTile` shape.  Listing them anyway keeps this set meaning what its name
 #: says, which is what makes the check against the header a real check.
-#: Operand arithmetic -> the runtime's out-parameter split into terms of it.
-#: A copy of a C++ fact, checked against the header the same way
-#: `DEFINED_TRANSPOSES` is: an emulated tile the runtime cannot feed is a call
-#: to an undeclared function, which is the same failure as a missing
-#: transpose and deserves the same guard.
-DEFINED_SPLITS = {
-    Datatype.BF16: 'tensorforge::splitFloatx4BF16',
-}
-
+#:
+#: Neither does a tile name `transpose4x4b32Fused`: it is the exchange of
+#: `transpose4x4b32` in other instructions, and the emitter takes it in that
+#: one's place where it is asked for (`codegen.FUSED_TRANSPOSE4X4`).
 DEFINED_TRANSPOSES = frozenset({
     'tensorforge::transpose4x4b32',
+    'tensorforge::transpose4x4b32Fused',
     'tensorforge::transpose16x16b32',
     'tensorforge::transpose16x2',
     'tensorforge::transpose16x4',
