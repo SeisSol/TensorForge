@@ -441,6 +441,12 @@ GROUPS = {
         ('the phase model dropped, so a wide access reads as conflicting',
          sub(Path('tools/bank_conflicts.py'), '    per_phase = max(1, (BANKS * BANK_BYTES) // span)',
              '    per_phase = len(lanes)', 1)),
+        ('every lane sent down the first branch of a conditional',
+         sub(Path('tools/bank_conflicts.py'),
+             'node.body if self.visit(node.test) else node.orelse', 'node.body', 1)),
+        ('a conditional closed at the first colon, whoever it belongs to',
+         sub(Path('tools/bank_conflicts.py'),
+             "    while parts[closes] != ':' or owed:", "    while parts[closes] != ':':", 1)),
     ]),
 
     'ceiling': ('tests/test_tools.py::test_no_shared_access_costs_more_than_four_bank_cycles', [
@@ -3034,6 +3040,10 @@ GROUPS = {
              'def shuffle_swap(writer, v):\n'
              '    return f"__shfl_xor_sync(0xffffffff, {v}, 1)"\n\n'
              'def tfconvert(writer: Writer, variables):', 1)),
+        ('the callers that name the module not asked what they take',
+         sub(Path('tests/harness/reachability.py'),
+             '                    aliases.add(name.asname or name.name)\n',
+             '                    pass\n', 1)),
     ]),
 
     'fragmentbits': ('tests/test_fragment_order.py tests/test_nvidia_gate.py', [
@@ -11087,6 +11097,98 @@ GROUPS['casereferences'] = (
         ('one element of the batch run on the oracle',
          sub(Path('tests/harness/oracle.py'),
              'elements=batch', 'elements=1', 1)),
+    ])
+
+#: The list of known failures.  Its tests are asked with the list ignored
+#: (`--runxfail`): broken, it would excuse them as well.
+GROUPS['knownfailures'] = ('tests/test_known_failures.py --runxfail -n 4', [
+    ('a failure nobody listed excused',
+     sub(Path('tests/conftest.py'),
+         '        if name in known:\n'
+         '            item.add_marker(pytest.mark.xfail(reason=known[name],\n',
+         '        if True:\n'
+         '            item.add_marker(pytest.mark.xfail(reason="",\n', 1)),
+    ('a listed test that passes failing the run',
+     sub(Path('tests/conftest.py'),
+         '                                              strict=False))\n',
+         '                                              strict=True))\n', 1)),
+    ('the listed tests that passed not named',
+     sub(Path('tests/conftest.py'),
+         '    if not passed:\n        return\n', '    if True:\n        return\n', 1)),
+    ('the ids as pytest spells them, from wherever it was started',
+     sub(Path('tests/harness/known_failures.py'),
+         '    return "::".join([_file(root, name), *rest])\n',
+         '    return nodeid\n', 1)),
+    ('the last id under a reason kept alone',
+     sub(Path('tests/harness/known_failures.py'),
+         '        known[text], open_ = reason, False\n',
+         '        known, open_ = {text: reason}, False\n', 1)),
+    ('an id taken twice, the second reason silently',
+     sub(Path('tests/harness/known_failures.py'),
+         '        if text in known:\n', '        if False:\n', 1)),
+    ('the collected tests not remembered, so that no entry is missed',
+     sub(Path('tests/conftest.py'),
+         '    config.stash[COLLECTED] = set(ids)\n',
+         '    config.stash[COLLECTED] = set()\n', 1)),
+])
+
+#: That what a kernel reads from shared memory it has written, asked of the
+#: text of every lowering.
+GROUPS['sharedwindows'] = ('tests/test_shared_windows.py -n 4', [
+    ('a store taken for dead though loads read it',
+     sub(FORWARD, '               and all(id(flow.insts[r].stmt) in taken\n'
+                  '                       for r, _ in flow.readers.get(n, ()))\n',
+         '', 1)),
+    ('a window that is read counted as written',
+     sub(Path('tests/harness/windows.py'),
+         'if used and not any(written.search(line) for line in used):',
+         'if not used:', 1)),
+    ('a window compared with counted as written',
+     sub(Path('tests/harness/windows.py'),
+         '_START = r"(?:^|[;{)])\\s*"', '_START = r""', 1)),
+    ('a copy counted for the window it reads',
+     sub(Path('tests/harness/windows.py'),
+         r'\(\s*(?:\([^;()]*\)\s*)?&?\s*{window}\b")', r'\([^;]*{window}\b")', 1)),
+])
+
+#: That a compiler which is not there, or cannot say, leaves a test skipped and
+#: not failed.
+GROUPS['compilers'] = (
+    'tests/test_compilers_asked_for.py tests/test_syntax.py::'
+    'test_a_toolkit_older_than_the_runtime_s_header_is_not_an_answer', [
+    ('a name the environment gives taken for a program',
+     sub(Path('tests/harness/toolchain.py'),
+         'return shutil.which(named) if named else None', 'return named', 1)),
+    ('a toolkit that takes no kernel taken for a verdict on one',
+     sub(Path('tests/harness/syntax.py'),
+         '    if _NO_SUCH_HEADER in lowered:\n', '    if False:\n', 1)),
+])
+
+#: What the tests of staged operands and of the loop around them read off the
+#: text.
+GROUPS['stagedtext'] = (
+    'tests/test_flag_modes.py tests/test_preload_lead_origin.py '
+    'tests/test_preload_prologue.py tests/test_esimd_staging.py '
+    'tests/test_wrap_loads.py::test_pass_is_inert_when_disabled -n 4', [
+        ('a mask the caller promised checked for null',
+         sub(Path('src/tensorforge/backend/instructions/batch_loop.py'),
+             "        if self._flags is FlagMode.OPTIONAL:\n"
+             "            read = f'{flags} == nullptr ? 1 : {read}'\n",
+             "        if True:\n"
+             "            read = f'{flags} == nullptr ? 1 : {read}'\n", 1)),
+        ('the image a destination was staged in not found again',
+         sub(MLB, '    return (offset - shift - theta) % span == 0\n',
+             '    return False\n', 1)),
+        ("the operators' copies not waited for ahead of the barrier",
+         sub(GEN, '        load_ir += [LoadWait(instr) for instr in load_ir\n'
+                  '                    if isinstance(instr, GlbToShrLoader)]\n',
+             '', 1)),
+        ("every work-item filling the first one's share of a tile",
+         sub(LOAD, "        return f'({lexic.thread_idx_y} * {self._lanes})'\n",
+             "        return '0'\n", 1)),
+        ('the next element read ahead only where asked',
+         sub(TARGET, '    wrap_loads: bool = True\n',
+             '    wrap_loads: bool = False\n', 1)),
     ])
 
 

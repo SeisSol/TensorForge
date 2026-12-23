@@ -92,6 +92,16 @@ def test_the_bias_is_read_at_all(backend, arch):
     kernel that already spills.
     """
     source = _generate(backend, arch)
-    staged = re.findall(r"^\s*// (r\d+) = load\{g>r\}\(glb_\w+\);", source,
-                        re.MULTILINE)
-    assert len(staged) == 2, staged
+    # `m1[i,j]@{35..56}×{0..6} += t0[i,k]@... × m2[k,j]`, as the kernel's
+    # comment lists the operation.
+    bias, = re.findall(r"^\s*//\s+(m\d+)\[[\w,]+\]\S* \+= ", source,
+                       re.MULTILINE)
+    # An operand the loop reads an element ahead goes by two more names, in
+    # one image all the same.
+    images = {}
+    for register, operand in re.findall(
+            r"^\s*// (r\d+) = load\{g>r\}\((?:(?:wrap|peel)_)?glb_(m\d+)\);",
+            source, re.MULTILINE):
+        images.setdefault(operand, set()).add(register)
+    assert bias in images, images
+    assert all(len(registers) == 1 for registers in images.values()), images

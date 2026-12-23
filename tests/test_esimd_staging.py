@@ -156,19 +156,26 @@ _GUARD = re.compile(r'if \(item\.get_local_id\(1\) == (\d+)\) \{')
 #: Where the section prologue ends and the batch loop begins.
 _BATCH_LOOP = re.compile(r'for \(size_t \w+_batchId0')
 
+#: A window of the arena every multiplication has its own part of.
+_OWN_WINDOW = re.compile(r'SlmPtr<\w+> (\w+) = localShrMem\d+ \+')
+
 
 def _fill_writes(src, mults):
     """Which elements of each staged tile the prologue writes, and by whom.
 
     Reads the emitted fill back as one `(tile, element)` pair per element per
     work-item, so that a double write is a duplicate in this list rather than
-    something a reader has to spot.
+    something a reader has to spot.  A tile is `(name, None)` where the block
+    shares it, and `(name, y)` where work-item `y` has its own: the operands
+    of the first element, which the prologue stages ahead of the loop
+    (`pir.wrap`).  The same offsets appear once per work-item in those and
+    are meant to -- counting them as writes to one tile is counting `mults`
+    private tiles as if they were shared.
 
-    The prologue only.  Inside the batch loop every work-item stages its own
-    multiplication into its own window, so the same offsets appear once per
-    work-item there and are meant to -- counting those as writes to one tile
-    is counting `mults` private tiles as if they were shared.
+    The prologue only: the batch loop fills the private tiles again, an
+    element at a time.
     """
+    own = set(_OWN_WINDOW.findall(src))
     lines = src.splitlines()
     for i, raw in enumerate(lines):
         if _BATCH_LOOP.search(raw):
@@ -189,12 +196,13 @@ def _fill_writes(src, mults):
             expr = store.group(3).replace('item.get_local_id(1)', 'y')
             for y in (guard[-1:] or range(mults)):
                 base = eval(expr, {'__builtins__': {}}, {'y': y})  # noqa: S307
-                writes += [(name, base + k) for k in range(width)]
+                tile = (name, y if name in own else None)
+                writes += [(tile, base + k) for k in range(width)]
     return writes
 
 
 @pytest.mark.parametrize('name,tiles', [
-    ('addressing_none', {'glb_m1': 256}),
+    ('addressing_none', {'glb_m1': 256, 's0': 256}),
     ('local_flux', None),
 ])
 def test_the_preloaded_tile_is_written_exactly_once(name, tiles):
@@ -209,11 +217,15 @@ def test_the_preloaded_tile_is_written_exactly_once(name, tiles):
     mults = int(re.search(r'sycl::range<3> block \(\s*\d+\s*,\s*(\d+)',
                           gen.get_launcher()).group(1))
     writes = _fill_writes(gen.get_kernel(), mults)
-    assert writes, 'no staged fill found; the case no longer preloads'
 
     by_tile = {}
     for tile, element in writes:
         by_tile.setdefault(tile, []).append(element)
+    assert any(y is None for _, y in by_tile), (
+        'no staged fill found; the case no longer preloads')
+    for name in {name for name, y in by_tile if y is not None}:
+        assert {y for other, y in by_tile if other == name} == set(
+            range(mults)), f'{name}: not every work-item fills its own'
 
     for tile, elements in by_tile.items():
         assert len(elements) == len(set(elements)), (
@@ -223,7 +235,7 @@ def test_the_preloaded_tile_is_written_exactly_once(name, tiles):
             f'{tile}: the written elements are not the tile -- a gap, or a '
             f'run that does not start at zero')
         if tiles is not None:
-            assert len(elements) == tiles[tile]
+            assert len(elements) == tiles[tile[0]]
 
 
 def test_the_tail_is_a_width_and_not_a_lane_guard():

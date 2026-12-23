@@ -27,6 +27,34 @@ If no targets are found, all GPU-bound tests are skipped (with a clear
 reason); the host-only checks still run, so the harness itself stays
 covered.
 
+## Known failures
+
+A red run means a new failure. What is known to fail is listed in
+`known_failures.txt`, each test by its id and under the reason why it fails,
+and `conftest.py` expects it:
+
+* a listed test runs, and where it fails it counts as `xfailed` and does not
+  fail the run;
+* any other failure does;
+* a listed test that passes is named at the end of the run, under "known
+  failures that passed".  Its line goes with the change that made it pass.
+  It does not fail the run, as a test may fail for want of something that
+  only another machine lacks.
+
+`pytest --runxfail` sets the list aside and shows the listed failures in
+full.
+
+The list is for defects of TensorForge that nobody has fixed yet, with the
+place named, and for what the toolkit of a test machine cannot build.  A test
+whose expectation is out of date is corrected instead, and one that this
+machine cannot answer -- no GPU, no compiler -- skips itself and says why.  A
+test that runs on a device has an id for each device
+(`...-cuda-sm_86-dev0]`), and is listed for the one it fails on.
+
+`test_known_failures.py` holds the list to this, and to ids that exist.  A
+mistake in it could excuse those tests too, so the CI runs them first, with
+`--runxfail`.
+
 ## Golden snapshots
 
 `test_snapshots.py` freezes the generated source for every case on every

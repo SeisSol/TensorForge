@@ -22,6 +22,8 @@ from typing import List, Optional
 
 from tensorforge import toolchain
 
+from .toolchain import installed
+
 HERE = Path(__file__).resolve().parent
 TESTS = HERE.parent
 SHIM = TESTS / "shim" / "tensorforge_host.h"
@@ -233,9 +235,14 @@ DEVICE_ARCH = {
 #: against a `DEVICE_ARCH` entry is the case that reaches this.
 _NO_SUCH_TARGET = (
     "unsupported gpu architecture",          # nvcc
+    "is not defined for option 'gpu-architecture'",
     "unknown cuda gpu architecture",         # clang in CUDA mode
     "invalid target id",                     # clang/hipcc
 )
+
+#: And what a toolkit says that is older than a header the runtime's own
+#: includes (`tensorforge_device/cuda.h`): it takes no kernel at all.
+_NO_SUCH_HEADER = "cuda/ptx: no such file"
 
 
 #: Generated source the device front end is known to refuse, by
@@ -286,10 +293,9 @@ def device_front_end(backend: str) -> Optional[_DeviceFrontEnd]:
 
 
 def device_compiler(backend: str) -> Optional[str]:
-    fe = device_front_end(backend)
-    if fe is None:
+    if device_front_end(backend) is None:
         return None
-    return fe.compiler.find()
+    return installed(backend)
 
 
 def check_device_source(kernel: str, headers, backend: str,
@@ -330,4 +336,8 @@ def check_device_source(kernel: str, headers, backend: str,
     if any(msg in lowered for msg in _NO_SUCH_TARGET):
         return Result(path or Path("<generated>"), None,
                       reason=f"{fe.default} cannot target {arch or fe.arch}")
+    if _NO_SUCH_HEADER in lowered:
+        return Result(path or Path("<generated>"), None,
+                      reason=f"{fe.default} is older than <cuda/ptx>, which the "
+                             f"runtime's header includes")
     return Result(path or Path("<generated>"), r.returncode == 0, stderr)

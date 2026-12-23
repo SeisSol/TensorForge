@@ -474,7 +474,7 @@ def as_sums(monkeypatch):
 
 @pytest.mark.parametrize('groups', ['unrolled', 'loop'])
 def test_every_drain_and_meeting_as_a_sum_is_its_own(as_sums, groups):
-    """o8 under `bf16x6/2` on wgmma, two passes over N, D big drained every
+    """o8 under `6xbf16/2` on wgmma, two passes over N, D big drained every
     block, its drains and meetings as sums of the registers: each its own
     sum, as many as `test_hiorder_tile`'s `+=` count -- where by ids alone
     every drain took the first drain's sum, and the second pass's meeting
@@ -484,7 +484,7 @@ def test_every_drain_and_meeting_as_a_sum_is_its_own(as_sums, groups):
     gen = hot._kernel(8, 'sm_90a', matrix_groups=groups, **hot.BF2)
     section = gen.built._element_group.section
     tile = section.tile
-    assert (tile.split, tile.passes, tile.restart) == ('bf16x6/2', 2, 1)
+    assert (tile.split, tile.passes, tile.restart) == ('6xbf16/2', 2, 1)
     (step,) = [s for s in section.steps if s.lowering == 'wgmma']
     src = gen.get_kernel()
     sets = len(re.findall(r'\bfloat v\d+_cb\{\};', src))
@@ -496,7 +496,7 @@ def test_every_drain_and_meeting_as_a_sum_is_its_own(as_sums, groups):
 
 
 def test_the_drains_as_sums_compute_on_the_oracle(as_sums):
-    """o6 under `bf16x6/2` on wgmma, its blocks written out, D big drained
+    """o6 under `6xbf16/2` on wgmma, its blocks written out, D big drained
     after each, the drains as sums: right against NumPy -- the case step
     8'' failed (`test_6xbf16_of_two_accumulators_on_the_oracle[1-sm_90a]`),
     every drain but the first taking the first drain's sum."""
@@ -504,5 +504,5 @@ def test_the_drains_as_sums_compute_on_the_oracle(as_sums):
     gen, _ = hot._on_the_oracle('sm_90a', 6, 17, matrix_groups='unrolled',
                                 matrix_split_restart=1, **hot.BF2)
     tile = gen.built._element_group.section.tile
-    assert (tile.split, tile.restart, tile.groups) == ('bf16x6/2', 1,
+    assert (tile.split, tile.restart, tile.groups) == ('6xbf16/2', 1,
                                                        'unrolled')

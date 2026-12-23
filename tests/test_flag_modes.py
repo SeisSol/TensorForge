@@ -123,7 +123,7 @@ def test_required_mask_has_no_default_and_no_null_check():
     # guard converts the carried word instead, read from `flags0` without a
     # check all the same.
     assert re.search(r"const bool allowed = static_cast<bool>\("
-                     r"(flags0\[\w*batchId0\]|\w+_acc\d+)\);", kernel)
+                     r"(flags0\[\w*batchId0\]|\w+_flagWord)\);", kernel)
     assert "flags0[" in kernel
     assert "flags0 == nullptr" not in kernel
 

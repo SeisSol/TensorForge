@@ -33,6 +33,7 @@ from typing import List
 
 import pytest
 
+from harness import known_failures
 from harness.gpu_detect import detect_all
 from harness.toolchain import Target, discover_targets
 
@@ -189,6 +190,49 @@ def pytest_collection(session):
         f"  git checkout -- {' '.join(paths)}\n"
         f"  rm {MUTATION_LOCK}\n"
         "or re-run tools/mutation_check.py, which restores them itself.")
+
+
+#: Every test the run collected, spelled as the list of known failures spells
+#: it, `-k` and `-m` aside (`test_known_failures.py`).
+COLLECTED = pytest.StashKey[set]()
+
+#: The functions among them that have other ids elsewhere: a test that runs on
+#: a device has one for each device of the machine.
+VARYING = pytest.StashKey[set]()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config, items):
+    """A failure the list names is expected (`known_failures.txt`): the test
+    runs and does not fail the run.  Not strict, as a listed test may pass on
+    a machine that lacks what it fails with elsewhere; what passes is named at
+    the end instead.  Under xdist every worker marks what it collected."""
+    known = known_failures.read()
+    ids = [known_failures.listed_id(item.nodeid, config.rootpath)
+           for item in items]
+    config.stash[COLLECTED] = set(ids)
+    config.stash[VARYING] = {
+        name.split("[")[0] for item, name in zip(items, ids)
+        if "target" in getattr(item, "fixturenames", ())}
+    for item, name in zip(items, ids):
+        if name in known:
+            item.add_marker(pytest.mark.xfail(reason=known[name],
+                                              strict=False))
+
+
+def pytest_terminal_summary(terminalreporter, config):
+    """The listed tests that passed, so that they can be taken off the list."""
+    known = known_failures.read()
+    passed = {known_failures.listed_id(report.nodeid, config.rootpath)
+              for report in terminalreporter.stats.get("xpassed", ())}
+    passed &= set(known)
+    if not passed:
+        return
+    terminalreporter.section("known failures that passed")
+    terminalreporter.write_line(
+        "Take them off tests/known_failures.txt, unless they fail elsewhere:")
+    for name in sorted(passed):
+        terminalreporter.write_line(f"  {name}")
 
 
 def pytest_report_header(config):

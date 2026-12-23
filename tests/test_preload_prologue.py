@@ -80,8 +80,13 @@ def test_the_prologue_copies_asynchronously(arch):
 @pytest.mark.parametrize("arch", ["sm_86", "sm_120"])
 def test_the_copies_are_waited_for_before_the_barrier(arch):
     prologue = _prologue(_generate(arch)[0].get_kernel())
-    barrier = prologue.rindex('__syncthreads()')
-    last_copy = prologue.rindex('__pipeline_memcpy_async')
+    # The operators' copies: the first element's own operands are copied here
+    # too, behind the barrier, and are waited for where the body reads them.
+    copies = {m.group(1): m.start() for m in re.finditer(
+        r'__pipeline_memcpy_async\(&(glb_m\d+)\[', prologue)}
+    assert set(copies) == set(OPERATORS)
+    last_copy = max(copies.values())
+    barrier = prologue.index('__syncthreads()', last_copy)
     waits = [m.start() for m in re.finditer(r'__pipeline_wait_prior\(0\)',
                                             prologue)]
     assert any(last_copy < w < barrier for w in waits)

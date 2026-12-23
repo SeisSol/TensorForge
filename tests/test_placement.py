@@ -198,13 +198,14 @@ def test_without_a_budget_the_size_is_not_asked():
                                     image_bytes=1 << 20) is Placement.REGISTER
 
 
-def test_a_lane_share_keeps_the_second_large_operator_out():
+def test_a_lane_share_keeps_the_second_image_of_an_operation_out():
     """Under SPMD each image is a slice per lane, and several together are not.
 
-    `chain_five_multiplies` stages two 56 x 56 operators at 448 B a lane each;
-    gfx1150's lane file is 1 kB, and with both staged the kernel runs at 256
-    VGPR with 428 B of scratch.  With half the file for staged images the
-    second one is read in place, and nothing spills.
+    `chain_five_multiplies` multiplies a 56 x 56 operator with a 56 x 9 one,
+    448 and 72 B a lane, and another 56 x 56 one with the same after it;
+    gfx1150's lane file is 1 kB.  With half the file for staged images each
+    operator fits, and the narrow operand beside it is read in place.  An
+    operation's images go with it, so the second operator fits again.
     """
     import contextlib
     import importlib.util
@@ -231,8 +232,10 @@ def test_a_lane_share_keeps_the_second_large_operator_out():
                                     options=Options(
                                         preload_register_share=share)))
             gen.generate()
-        return set(re.findall(r'// r\d+ = load\{g>r\}\((glb_m[02])\)',
-                              gen.get_kernel()))
+        # An operand the loop reads an element ahead goes by other names too.
+        return set(re.findall(
+            r'// r\d+ = load\{g>r\}\((?:(?:wrap|peel)_)?glb_(m[0-2])\)',
+            gen.get_kernel()))
 
-    assert staged(0.0) == {'glb_m0', 'glb_m2'}
-    assert staged(0.5) == {'glb_m0'}
+    assert staged(0.0) == {'m0', 'm1', 'm2'}
+    assert staged(0.5) == {'m0', 'm2'}
