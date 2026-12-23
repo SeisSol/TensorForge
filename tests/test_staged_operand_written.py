@@ -289,6 +289,7 @@ def test_through_the_matrix_instructions(arch, description):
     assert '__builtin_amdgcn_mfma_f32' in kernel
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch', NVIDIA + AMD)
 def test_the_curvilinear_derivative(arch):
     """SeisSol's curvilinear derivative (nodal branch, order 4, single):

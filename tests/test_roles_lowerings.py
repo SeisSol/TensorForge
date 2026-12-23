@@ -36,15 +36,14 @@ none.
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
 import test_mbarrier_ring as tmr
-import test_named_barriers as tnb
 import test_roles as tr
+from harness import machine
 from tensorforge.backend.pir import engines, roles as pr
 from tensorforge.backend.pir.allocate import BLOCK, MULT, allocate
 from tensorforge.backend.pir.build import IRBuilder
@@ -304,6 +303,7 @@ def _hip_kernel(placed, ctx, threads):
             + ''.join(f'  {line}\n' for line in keep) + '}\n')
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx1250', 'gfx1251'])
 def test_the_roles_and_rings_of_gfx1250_compile(arch, tmp_path):
     """Read off the instructions: every role's object counted and the
@@ -311,9 +311,7 @@ def test_the_roles_and_rings_of_gfx1250_compile(arch, tmp_path):
     arrivals 64-bit LDS atomics, the waits LDS loads with a sleep between,
     and the objects asked of the dispatch."""
     _, placed, _, ctx = _hip_pipeline(arch=arch)
-    run = tnb._assemble(_hip_kernel(placed, ctx, 160), arch, tmp_path)
-    assert run.returncode == 0, run.stderr[-3000:]
-    asm = run.stdout
+    asm = machine.amd_assembly(_hip_kernel(placed, ctx, 160), arch, tmp_path)
     assert len(re.findall(r'\ts_barrier_init\b', asm)) == 3
     assert re.search(r'\ts_barrier_join\b', asm)
     assert re.search(r'\ts_barrier_signal\b', asm)
@@ -374,6 +372,7 @@ def _cdna_ring(arch):
     return b, ctx, ring, buf, out
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx90a', 'gfx942'])
 def test_the_rings_compile_for_cdna(arch, tmp_path):
     """The LDS counters on CDNA: 64-bit LDS atomics, LDS loads polled with
@@ -390,10 +389,9 @@ def test_the_rings_compile_for_cdna(arch, tmp_path):
                     'mul', INDEX, t, WIDTH), x))
             b.ring_release(ring, slot, b.op('eq', BOOL, x, 0, hint='first'))
     placed, _ = allocate(b.finish(), arenas={'shrMem': MULT, 'block': BLOCK})
-    run = tnb._assemble(_hip_kernel(placed, ctx, 128), arch, tmp_path)
-    assert run.returncode == 0, run.stderr[-3000:]
-    assert re.search(r'\tds_add_u64\b', run.stdout)
-    assert re.search(r'\ts_sleep 1\b', run.stdout)
+    asm = machine.amd_assembly(_hip_kernel(placed, ctx, 128), arch, tmp_path)
+    assert re.search(r'\tds_add_u64\b', asm)
+    assert re.search(r'\ts_sleep 1\b', asm)
 
 
 # -- PVC under ESIMD: named barriers ------------------------------------------- #
@@ -441,13 +439,13 @@ def test_the_signal_form_is_read_from_the_listing():
     assert named_barrier_signal_form('    nbarrier.wait 0x1:b\n') is None
 
 
+@pytest.mark.toolchain
 def test_the_igc_here_writes_the_gateway_message():
     """The toolchain of this machine asked for real -- where icpx and ocloc
     are on PATH."""
     from tensorforge import toolchain
-    if toolchain.COMPILERS['esimd'].find() is None or \
-            shutil.which('ocloc') is None:
-        pytest.skip('icpx (`TF_ICPX`) and ocloc not found')
+    machine.compiler('esimd')
+    machine.program('ocloc')
     assert toolchain.intel_named_barrier_signal() == 'gateway'
 
 
@@ -591,10 +589,8 @@ def _pvc_ir(tmp_path, value=''):
     IGC 1.0.15468 gets, whatever IGC is on PATH -- and IGC's last
     (`*_final.ll`).  Where icpx and ocloc are on PATH."""
     import os
-    from tensorforge import toolchain
-    icpx = toolchain.COMPILERS['esimd'].find()
-    if icpx is None or shutil.which('ocloc') is None:
-        pytest.skip('icpx (`TF_ICPX`) and ocloc not found')
+    icpx = machine.compiler('esimd')
+    machine.program('ocloc')
     source = tmp_path / 'ring.cpp'
     source.write_text(PVC_RING.replace('{value}', value))
     dump = tmp_path / 'dump'
@@ -621,6 +617,7 @@ def _nbarriers(ir):
                       r'\(([^)]*)\)', ir)
 
 
+@pytest.mark.toolchain
 def test_every_named_barrier_id_reaches_igc_as_a_constant(tmp_path):
     """The helpers built for PVC: every named barrier's id and count a
     constant in the IR IGC reads and in its last -- the ring's sides
@@ -631,6 +628,7 @@ def test_every_named_barrier_id_reaches_igc_as_a_constant(tmp_path):
         assert calls and not [c for c in calls if '%' in c], calls[:8]
 
 
+@pytest.mark.toolchain
 def test_a_named_barrier_id_of_a_value_is_seen(tmp_path):
     """The check's other side: a wait on a barrier whose id is a value, as
     the lowering wrote a ring's before, reaches IGC as a value -- what IGC

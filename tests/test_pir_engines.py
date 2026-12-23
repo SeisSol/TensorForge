@@ -22,6 +22,7 @@ import subprocess
 
 import pytest
 
+from harness import machine
 from tensorforge.backend.pir import engines
 from tensorforge.backend.pir.build import IRBuilder, barrier_stmt
 from tensorforge.backend.pir.core import (BOOL, INDEX, Effect, IRError,
@@ -610,23 +611,8 @@ def test_the_kernel_opens_with_the_setup_of_its_objects():
 # -- what a device compiler makes of it -------------------------------------- #
 
 def _assemble(source, arch, tmp_path):
-    from harness import syntax
-    from tensorforge import toolchain
-    hipcc = syntax.device_compiler('hip')
-    if hipcc is None:
-        pytest.skip('hipcc not found')
-    path = tmp_path / f'{arch}.hip'
-    path.write_text(source)
-    run = subprocess.run([hipcc, '-O3', '-std=c++17', f'--offload-arch={arch}',
-                          '-I', toolchain.include_dir(), '--cuda-device-only',
-                          '-S', '-o', '-', str(path)],
-                         capture_output=True, text=True, timeout=600)
-    if run.returncode and re.search(r'unsupported .*architecture|'
-                                    r'invalid offload arch', run.stderr):
-        pytest.skip(f'hipcc does not know {arch}')
-    assert run.returncode == 0, run.stderr[-3000:]
-    return [line.strip() for line in run.stdout.splitlines()
-            if line.startswith('\t') and not line.strip().startswith(';')]
+    return machine.instructions(
+        machine.amd_assembly(source, arch, tmp_path))
 
 
 def _kernel(lines, decls=()):
@@ -643,6 +629,7 @@ def _kernel(lines, decls=()):
             '  x[threadIdx.x] = a;\n}\n')
 
 
+@pytest.mark.toolchain
 def test_the_split_rendezvous_compiles_to_a_signal_and_a_meet(tmp_path):
     """gfx1250: the setup, then a signal alone for the arrive, and a signal
     and a wait for the wait on the named object."""
@@ -662,6 +649,7 @@ def test_the_split_rendezvous_compiles_to_a_signal_and_a_meet(tmp_path):
     assert 's_wait_asynccnt 0x1' in asm and 's_setprio 2' in asm
 
 
+@pytest.mark.toolchain
 def test_a_counter_wait_compiles_to_the_count(tmp_path):
     """gfx942: eight loads in flight, and the wait lets five stay."""
     target = _target('hip', 'gfx942')
@@ -670,14 +658,12 @@ def test_a_counter_wait_compiles_to_the_count(tmp_path):
     assert any(re.match(r's_waitcnt vmcnt\(5\)', ins) for ins in asm), asm
 
 
+@pytest.mark.toolchain
 def test_the_split_named_barrier_is_bar_arrive_and_bar_sync(tmp_path):
     """sm_86: the arrive is `barrier.arrive` and the wait `barrier.sync`,
     both on the multiplication's id and its count, and the counter wait on
     the commit groups is `cp.async.wait_group`."""
-    from harness import syntax
-    nvcc = syntax.device_compiler('cuda')
-    if nvcc is None:
-        pytest.skip('nvcc not found')
+    nvcc = machine.nvcc('sm_86')
     target = _target('cuda', 'sm_86')
     obj = _mult(target)
     body = (_lines(engines.arrive(obj), target)
@@ -1279,6 +1265,7 @@ def test_a_preloaded_operator_goes_through_the_dma_where_asked(name):
         assert 'global_load_lds' not in plain and 's_waitcnt' not in plain
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx90a', 'gfx942', 'gfx950'])
 def test_the_preload_compiles_to_the_dma_and_its_wait(arch, tmp_path):
     """Read off the instructions: the copies are the DMA's, and the wait
@@ -1296,6 +1283,7 @@ def test_the_preload_compiles_to_the_dma_and_its_wait(arch, tmp_path):
                for ins in asm[max(dma):barrier])
 
 
+@pytest.mark.toolchain
 def test_the_compiler_keeps_the_copies_and_the_count(tmp_path):
     """The body of three copies and a load into registers, compiled: the
     copies stay three, and the first wait is no laxer than written.  (Where

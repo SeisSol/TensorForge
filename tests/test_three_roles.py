@@ -30,6 +30,7 @@ import test_folded_star as tfs
 import test_multi_element as me
 import test_multi_element_async as tma
 import test_ring_object as tro
+from harness import machine
 from tensorforge.backend.pir.passes import verify
 from tensorforge.common.basic_types import Datatype
 from tensorforge.generators import element_group as eg
@@ -304,6 +305,7 @@ def test_b_held_for_two_blocks_on_the_oracle(slots, monkeypatch):
 
 # -- the build and the hardware ------------------------------------------------- #
 
+@pytest.mark.toolchain
 def test_the_build_reads_back(tmp_path):
     """Built for sm_100a: the products, the operator's bulk copies and the
     roles' barriers in the SASS, as many as the text has."""
@@ -381,7 +383,7 @@ def test_the_three_roles_compute_on_the_gpu(target, cache_root,
         pytest.skip('no GPU with tcgen05')
     from harness.runner import run_case
     special = dataclasses.replace(target, arch='sm_100a')
-    tma._nvcc_builds(special.arch)
+    machine.nvcc(special.arch)
     group = eg.plan(me._descrs('volume', 6, 's'), me._context(
         special.arch, 's', multi_element='force', **THREE))
     assert group is not None and group.section.roles == 'three'
@@ -410,7 +412,7 @@ def test_many_trips_of_the_three_roles_on_the_gpu(order, target, cache_root,
     from harness import driver_emit
     from harness.runner import execute
     special = dataclasses.replace(target, arch='sm_100a')
-    tma._nvcc_builds(special.arch)
+    machine.nvcc(special.arch)
     plain = {k: v for k, v in THREE.items() if k != 'matrix_roles'}
     builds = [me._generate(me._descrs('volume', order, 's'), me._context(
         special.arch, 's', multi_element='force', resident_grid=0.05,

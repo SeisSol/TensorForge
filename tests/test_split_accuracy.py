@@ -158,6 +158,7 @@ def _oracle_error(engine, order, split):
                         fixture.reference)
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('engine', sorted(ORACLE))
 @pytest.mark.parametrize('order', [4, 6])
 def test_each_split_and_two_accumulators_on_the_oracle(engine, order,
@@ -201,6 +202,7 @@ def test_6xbf16_of_one_accumulator_a_block_is_r1_s_class(order):
     assert terms.product_accuracy(restarted, 'nvidia') == 'relaxed'
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('order', [8, 10, 12])
 def test_one_accumulator_a_block_on_the_oracle(order, monkeypatch):
     """tcgen05's tile in `6xbf16/block` on the oracle with NVIDIA's model

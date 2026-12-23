@@ -27,6 +27,7 @@ import warnings
 import numpy as np
 import pytest
 
+from harness import machine
 from tensorforge.backend.instructions.compute.primitives.amd import (
     catalog, layouts, select, stacked)
 from tensorforge.backend.instructions.compute.strategy import Span, Strategy
@@ -39,7 +40,7 @@ from test_amd_oracle import _agrees
 from test_amd_oracle import _kernel as _dense
 from test_amd_stacked import (SimWriter, _case, _ctx, _no_write, _operands,
                               _Output, _random)
-from test_amd_wmma import EXCHANGE, _assemble
+from test_amd_wmma import EXCHANGE
 from test_form_choices import _seissol63
 
 WAVE, THREADS, MULTS, COLUMNS = 32, 16, 2, 8
@@ -273,6 +274,7 @@ def test_a_chain_adds_every_product_into_one_set_of_accumulators(route, arch,
 TOLERANCE = 1e-6
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize("arch", ARCHS)
 @pytest.mark.parametrize("lead,options", [
     (20, {}), (56, {}), (20, {"amd_matrix_k4_pad": True}),
@@ -413,6 +415,7 @@ def _too_early(isa, arch):
     return count, found
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize("arch", ["gfx1250", "gfx1251"])
 def test_nothing_meets_a_product_too_early(arch, tmp_path):
     """SeisSol's derivative at order 4, whose products read the sums of the
@@ -428,15 +431,17 @@ def test_nothing_meets_a_product_too_early(arch, tmp_path):
         gen.generate()
     src = '#include "tensorforge_device/hip.h"\n' + gen.get_kernel()
     assert "tensorforge::fmadpp16<" in src
-    count, found = _too_early(_assemble(src, arch, tmp_path), arch)
+    count, found = _too_early(machine.amd_assembly(src, arch, tmp_path, "-w"),
+                              arch)
     assert count == src.count("__builtin_amdgcn_wmma_f32_16x16x32_bf16(")
     assert not found, found[:3]
-    _, found = _too_early(_assemble(src.replace(
-        "tensorforge::fmadpp16<", "tensorforge::fmacdpp16<"), arch, tmp_path),
-        arch)
+    _, found = _too_early(machine.amd_assembly(src.replace(
+        "tensorforge::fmadpp16<", "tensorforge::fmacdpp16<"), arch, tmp_path,
+        "-w"), arch)
     assert found
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize("fused,want", [("true", (32, 0, 8)),
                                         ("false", (0, 32, 8))])
 @pytest.mark.parametrize("arch,run", [("gfx1201", 4), ("gfx1150", 4)])
@@ -444,8 +449,8 @@ def test_the_exchange_on_rdna(arch, run, fused, want, tmp_path):
     """Two instructions for every pair of registers and trade, a selection in
     one with its move or a masked move, and between the rows of the wave a
     lane permutation of each register."""
-    isa = _assemble(EXCHANGE % dict(T="float", run=run, fused=fused), arch,
-                    tmp_path)
+    isa = machine.amd_assembly(EXCHANGE % dict(T="float", run=run, fused=fused),
+                               arch, tmp_path, "-w")
     assert tuple(len(re.findall(rf"^\s+{name}\b", isa, re.M)) for name in (
         "v_cndmask_b32_e64_dpp", r"v_mov_b32(?:_e32)?_dpp",
         r"v_permlanex16_b32(?:_e64)?")) == want
@@ -469,6 +474,7 @@ __global__ void k(Vec *o, const float *x, const tensorforge::VectorT<float, 4> *
 '''
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize("arch,kind,count", [
     ("gfx1250", "__bf16", 16), ("gfx1201", "int16_t", 8),
     ("gfx1150", "int16_t", 16), ("gfx950", "__bf16", 8)])
@@ -479,11 +485,12 @@ def test_the_split_and_the_pack_build_for_their_target(arch, kind, count,
         values=", ".join(f"v[{i}]" for i in range(count)),
         quads=", ".join(f"q[4 * threadIdx.x + {i}]"
                         for i in range(count // 4)))
-    isa = _assemble(source, arch, tmp_path)
+    isa = machine.amd_assembly(source, arch, tmp_path, "-w")
     assert not re.search(r"^\s+s_swappc_b64", isa, re.M)
     assert _scratch(isa) == 0
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize("arch", ARCHS)
 @pytest.mark.parametrize("route", ["transpose", "shard"])
 def test_a_kernel_builds_for_its_target(route, arch, tmp_path):
@@ -498,12 +505,12 @@ def test_a_kernel_builds_for_its_target(route, arch, tmp_path):
     _, gen = _volume(arch, amd_matrix_k4=route,
                      amd_matrix_k4_pad=arch != "gfx1150")
     src = gen.get_kernel()
-    isa = _assemble(head + src, arch, tmp_path)
+    isa = machine.amd_assembly(head + src, arch, tmp_path, "-w")
     issues = len(re.findall(rf"__builtin_amdgcn_{name}\(", src))
     assert issues and len(re.findall(
         rf"^\s+v_wmma_f32_16x16x{OPS[arch].k}_bf16\b", isa, re.M)) == issues
     assert not re.search(r"^\s+s_swappc_b64", isa, re.M)
     _, plain = _volume(arch, amd_matrix_k4=False, amd_matrix_k4_emulate=False)
     assert "wmma" not in plain.get_kernel()
-    assert _scratch(isa) <= _scratch(_assemble(head + plain.get_kernel(),
-                                               arch, tmp_path))
+    assert _scratch(isa) <= _scratch(machine.amd_assembly(
+        head + plain.get_kernel(), arch, tmp_path, "-w"))

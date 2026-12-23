@@ -20,7 +20,8 @@ Six tools reach into generator internals -- `ir_opacity` patches
 `pir.optimize`, four censuses wrap builder methods and one reads what the
 wrap pass records -- and all six can break exactly this way when the thing
 they reach into changes shape.  So the check
-is the same for all of them: run it, and insist it still saw the corpus.
+is the same for all of them: run it over one case in ten, which is enough to
+see that, and insist that these generated and that it counted something.
 These are smoke tests, not assertions about the numbers.  Pinning the counts
 would mean re-recording them on every legitimate change, which is how a test
 gets deleted.
@@ -35,7 +36,7 @@ from pathlib import Path
 
 import pytest
 
-#: Each of these sweeps the whole corpus, so the file costs a couple of
+#: These generate a few hundred kernels between them, so the file costs some
 #: minutes.  Marked slow so a working run is one deselect away, and left in
 #: the default set because a diagnostic nobody runs is one nobody trusts.
 pytestmark = pytest.mark.slow
@@ -53,68 +54,74 @@ def _run(name, *args, timeout=900):
     return proc.stdout
 
 
-def test_ir_opacity_still_generates_the_corpus():
-    """The failure mode above: every case reported as not generating.
+def _census(tool, *targets):
+    """What a census says of one case in ten, all of which generated.
 
-    Every case generates on both targets the tool sweeps, so what it could
-    not generate is a defect: of its wrapper where everything is on the list,
-    of the generator where one case is.  Compared with the cases on disk, as
-    a sweep that found none would have no failure to report either.
+    The failure mode above is every case reported as not generating.  Each of
+    the cases generates on each target that is asked for here, so what a tool
+    could not generate is a defect: of its wrapper where everything is on the
+    list, of the generator where one case is.  Compared with the cases on
+    disk, as a sweep that found none would have no failure to report either.
     """
-    out = _run("ir_opacity.py", "--cases")
+    out = _run(tool, "--every", "10",
+               *(word for name in targets for word in ("--target", name)))
     m = re.search(r"corpus: (\d+) cases x (\d+) targets, (\d+) generated, "
                   r"(\d+) failed", out)
     assert m, f"the corpus summary line is gone:\n{out[-1500:]}"
-    cases, targets, generated, failed = (int(g) for g in m.groups())
+    cases, asked, generated, failed = (int(g) for g in m.groups())
 
     on_disk = len(list((ROOT / "tests" / "cases").rglob("*.py")))
-    assert (cases, targets) == (on_disk, 2), out[-1500:]
-    assert generated == cases * targets, (
-        f"the tool reports {failed} of {cases * targets} as not generating. "
+    assert cases == -(-on_disk // 10), out[-1500:]
+    assert generated == cases * asked, (
+        f"{tool} reports {failed} of {cases * asked} as not generating. "
         f"If the generator takes them, the tool has stopped measuring -- "
         f"check that its wrapper still matches the signature it wraps.\n"
         f"{out[-1500:]}")
+    return out
 
 
-def test_ir_opacity_attributes_what_it_counts():
+@pytest.fixture(scope="module")
+def opacity():
+    return _census("ir_opacity.py")
+
+
+def test_ir_opacity_attributes_what_it_counts(opacity):
     """A site table of one row means the attribution collapsed, which has its
     own way of going wrong: `_site` walks out of the builder frames, and a
     module moving can leave every node attributed to the same place."""
-    out = _run("ir_opacity.py", "--sites")
-    section = out.split("REACH CODEGEN", 1)
+    section = opacity.split("REACH CODEGEN", 1)
     assert len(section) == 2, "the site table is gone"
     rows = [ln for ln in section[1].splitlines()
             if re.match(r"^\S+\.py:\w+\s", ln)]
     assert len(rows) >= 3, f"only {len(rows)} distinct sites:\n{section[1]}"
 
 
-def test_no_site_label_is_ambiguous():
+def test_no_site_label_is_ambiguous(opacity):
     """A bare `__init__.py:gen_ir` can name two different files at once.  A
     label that does not identify a file is not attribution."""
-    out = _run("ir_opacity.py", "--sites")
-    labels = re.findall(r"^(\S+\.py:\w+)\s", out, re.M)
+    labels = re.findall(r"^(\S+\.py:\w+)\s", opacity, re.M)
     bare = [l for l in labels if l.startswith("__init__.py:")]
     assert not bare, f"ambiguous site labels: {sorted(set(bare))}"
 
 
-@pytest.mark.parametrize("tool,marker", [
-    ("layout_census.py", r"\bvalues\b"),
-    ("operand_layouts.py", r"\bmfma\b|\buntracked\b"),
-    ("wrap_census.py", r"transfers and loops over \d+ cases"),
-    ("buffer_spans.py", r"\bby kind\b|\bspan\b"),
-    ("overlap_census.py", r"\d+ B of \d+ B to separate them"),
+@pytest.mark.parametrize("tool,counted,targets", [
+    # A target of each kind that is written another way.
+    ("layout_census.py", r"distinct layouts produced: (\d+)",
+     ["hip/gfx90a", "hip/gfx942", "hip/gfx1100", "hip/gfx1251"]),
+    # The ones with MFMA.
+    ("operand_layouts.py", r"(\d+)  mfma A: ",
+     ["hip/gfx908", "hip/gfx90a", "hip/gfx942"]),
+    ("wrap_census.py", r"(\d+) transfers and loops over", []),
+    ("buffer_spans.py", r"(\d+) buffer occurrences", []),
+    ("overlap_census.py", r"(\d+) consecutive group pairs", []),
 ])
-def test_the_censuses_still_see_something(tool, marker):
+def test_the_censuses_still_see_something(tool, counted, targets):
     """Each reaches into the generator and would report an empty corpus if
-    what it reaches into were renamed, without any error to notice.
-
-    `operand_layouts.py` generates every case, the stacked ones included, and
-    takes seven to eleven minutes on its own; under a full parallel suite it ran
-    past 900 s, so the censuses get twice that."""
-    out = _run(tool, timeout=1800)
-    assert re.search(marker, out), f"{tool} produced nothing recognizable:\n{out[-800:]}"
-    numbers = [int(n) for n in re.findall(r"^\s*(\d+)\s", out, re.M)]
-    assert numbers and max(numbers) > 0, f"{tool} counted nothing:\n{out[-800:]}"
+    what it reaches into were renamed, without any error to notice."""
+    out = _census(tool, *targets)
+    found = re.search(counted, out)
+    assert found, f"{tool} produced nothing recognizable:\n{out[-800:]}"
+    assert int(found[1]) > 0, f"{tool} counted nothing:\n{out[-800:]}"
 
 
 def test_the_runner_agrees_with_the_suite():

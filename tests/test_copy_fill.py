@@ -24,13 +24,13 @@ the PTX statement says they write.
 from __future__ import annotations
 
 import re
-import shutil
 import struct
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from harness import machine
 from tensorforge import toolchain
 from tensorforge.backend.pir import engines, verify, walk
 from tensorforge.backend.pir.allocate import MULT, allocate
@@ -446,21 +446,15 @@ int main(int argc, char **argv) {{
 '''
 
 
-def _nvcc():
-    found = toolchain.COMPILERS['cuda'].find()
-    if not found or not shutil.which(found):
-        pytest.skip('nvcc not found')
-    return found
-
-
 def _build(elems, zfill, tmp_path, arch, product='cubin'):
     ctx, body, arena = _fill_body(elems, zfill)
     src = tmp_path / 'fill.cu'
     src.write_text(_cuda_source(_emit(body, ctx), arena, elems))
     nvcc = toolchain.COMPILERS['cuda']
     out = tmp_path / ('k.cubin' if product == 'cubin' else 'fill')
-    cmd = [_nvcc(), *nvcc.language_flags(), *nvcc.target_flags(arch),
-           '-I', str(INCLUDE), '-o', str(out), str(src)]
+    cmd = [machine.nvcc(arch), *nvcc.language_flags(),
+           *nvcc.target_flags(arch), '-I', str(INCLUDE), '-o', str(out),
+           str(src)]
     if product == 'cubin':
         cmd.insert(1, '-cubin')
     run = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
@@ -468,39 +462,19 @@ def _build(elems, zfill, tmp_path, arch, product='cubin'):
     return out
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('elems', [4, 1])
 def test_compiled_for_sm80_a_copy_that_fills_is_one_ldgsts(elems, tmp_path):
     """One `LDGSTS` a copy, the source ignored under a predicate, and no
     branch around it: the source size a register (`copyAsyncFill`)."""
-    tool = shutil.which('cuobjdump')
-    if tool is None:
-        pytest.skip('cuobjdump not found')
-    sass = subprocess.run([tool, '-sass', str(_build(elems, 0, tmp_path,
-                                                     'sm_80'))],
-                          capture_output=True, text=True,
-                          timeout=600).stdout
+    sass = machine.cuobjdump(_build(elems, 0, tmp_path, 'sm_80'))
     copies = re.findall(r'\bLDGSTS\.[^\n]*', sass)
     assert len(copies) == 1, copies
     assert re.search(r'\],\s*!?P\d\s*;', copies[0]), copies[0]
     assert 'BPT.TRAP' not in sass
 
 
-def _gpu():
-    tool = shutil.which('nvidia-smi')
-    if tool is None:
-        return None
-    try:
-        run = subprocess.run([tool, '--query-gpu=compute_cap',
-                              '--format=csv,noheader'], capture_output=True,
-                             text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    first = run.stdout.strip().splitlines()[:1]
-    if run.returncode or not first:
-        return None
-    return 'sm_' + first[0].strip().replace('.', '')
-
-
+@pytest.mark.gpu
 @pytest.mark.parametrize('elems,zfill', [(4, 0), (2, 0), (1, 0), (4, 1),
                                          (4, 3)])
 def test_gpu_reads_where_the_copy_holds_and_zeros_elsewhere(elems, zfill,
@@ -509,16 +483,12 @@ def test_gpu_reads_where_the_copy_holds_and_zeros_elsewhere(elems, zfill,
     less the zero-filled tail, and zeros for the others, whose source
     addresses lie a million elements past the operand -- read nowhere, or
     the run would fault."""
-    arch = _gpu()
-    if arch is None or int(arch[3:]) < 80:
-        pytest.skip('no GPU of sm_80 or newer')
-    exe = _build(elems, zfill, tmp_path, arch, product='binary')
+    gpu = machine.nvidia(80)
+    exe = _build(elems, zfill, tmp_path, gpu.arch, product='binary')
     values = [float(i + 1) for i in range(13 * elems)]
     (tmp_path / 'in.bin').write_bytes(struct.pack(f'<{len(values)}f',
                                                   *values))
-    run = subprocess.run([str(exe), str(tmp_path / 'in.bin'),
-                          str(tmp_path / 'out.bin')], capture_output=True,
-                         text=True, timeout=600)
+    run = gpu.run(exe, tmp_path / 'in.bin', tmp_path / 'out.bin')
     assert run.returncode == 0, run.stderr[-2000:]
     got = list(struct.unpack(f'<{32 * elems}f',
                              (tmp_path / 'out.bin').read_bytes()))

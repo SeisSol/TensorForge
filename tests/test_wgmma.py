@@ -32,13 +32,13 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import re
-import shutil
 import struct
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from harness import machine
 from tensorforge import toolchain
 from tensorforge.backend.instructions.compute.primitives import nvidia
 from tensorforge.backend.pir import engines
@@ -1169,43 +1169,13 @@ int main(int argc, char **argv) {{
 '''
 
 
-def _nvcc():
-    found = toolchain.COMPILERS['cuda'].find()
-    if not found or not shutil.which(found):
-        pytest.skip('nvcc not found')
-    return found
-
-
-#: The first CUDA release that builds each arch-specific target: an older
-#: toolkit refuses it ("Unsupported gpu architecture"), as x-wing0's CUDA
-#: 12.4 refuses sm_100a.
-ARCH_RELEASE = {'sm_90a': (12, 0), 'sm_100a': (12, 8)}
-
-
-def _nvcc_builds(arch):
-    """The toolkit's nvcc, or a skip where it builds no `arch`: the base
-    target missing from `nvcc --list-gpu-code`, or a release older than the
-    one that brought the arch-specific target (`ARCH_RELEASE`)."""
-    nvcc = _nvcc()
-    listed = subprocess.run([nvcc, '--list-gpu-code'], capture_output=True,
-                            text=True, timeout=60).stdout.split()
-    found = re.search(r'release (\d+)\.(\d+)', subprocess.run(
-        [nvcc, '--version'], capture_output=True, text=True,
-        timeout=60).stdout)
-    release = (int(found.group(1)), int(found.group(2))) if found else (0, 0)
-    if (arch.rstrip('af') not in listed
-            or release < ARCH_RELEASE.get(arch, (0, 0))):
-        pytest.skip(f'nvcc {release[0]}.{release[1]} builds no {arch}')
-    return nvcc
-
-
 def _build(case, tmp_path, flags, product='cubin'):
     ctx, body, arena = _wgmma_body(case)
     src = tmp_path / 'wgmma.cu'
     src.write_text(_cuda_source(case, _emit(body, ctx), arena))
     nvcc = toolchain.COMPILERS['cuda']
     out = tmp_path / ('k.cubin' if product == 'cubin' else 'wgmma')
-    cmd = [_nvcc_builds('sm_90a'), *nvcc.language_flags(), *flags,
+    cmd = [machine.nvcc('sm_90a'), *nvcc.language_flags(), *flags,
            '-I', str(INCLUDE), '-o', str(out), str(src)]
     if product == 'cubin':
         cmd.insert(1, '-cubin')
@@ -1214,16 +1184,7 @@ def _build(case, tmp_path, flags, product='cubin'):
     return out
 
 
-def _sass(cubin):
-    tool = shutil.which('cuobjdump')
-    if tool is None:
-        pytest.skip('cuobjdump not found')
-    run = subprocess.run([tool, '-sass', str(cubin)], capture_output=True,
-                         text=True, timeout=600)
-    assert run.returncode == 0, run.stderr
-    return run.stdout
-
-
+@pytest.mark.toolchain
 @pytest.mark.parametrize('name', sorted(CASES))
 def test_compiled_for_sm90a_each_product_is_one_hgmma(name, tmp_path):
     """Built as the toolchain builds an sm_90a target -- every body the GPU
@@ -1234,7 +1195,7 @@ def test_compiled_for_sm90a_each_product_is_one_hgmma(name, tmp_path):
     form = (f'HGMMA.64x{case.n}x{case.k // case.products}.F32.'
             f'{case.element.name}')
     flags = toolchain.COMPILERS['cuda'].target_flags('sm_90a')
-    sass = _sass(_build(case, tmp_path, flags))
+    sass = machine.cuobjdump(_build(case, tmp_path, flags))
     hgmma = re.findall(r'HGMMA\.\S+', sass)
     assert hgmma and all(h.startswith(form) for h in hgmma), hgmma
     assert len(hgmma) == case.products
@@ -1269,6 +1230,7 @@ def _ptx_expected(body):
     return out
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('name', sorted(CASES))
 def test_compiled_for_sm90a_the_ptx_issues_what_the_body_states(name,
                                                                 tmp_path):
@@ -1283,7 +1245,7 @@ def test_compiled_for_sm90a_the_ptx_issues_what_the_body_states(name,
     src.write_text(_cuda_source(case, _emit(body, ctx), arena))
     nvcc = toolchain.COMPILERS['cuda']
     out = tmp_path / 'k.ptx'
-    run = subprocess.run([_nvcc_builds('sm_90a'), '-ptx',
+    run = subprocess.run([machine.nvcc('sm_90a'), '-ptx',
                           *nvcc.language_flags(),
                           *nvcc.target_flags('sm_90a'), '-I', str(INCLUDE),
                           '-o', str(out), str(src)],
@@ -1293,6 +1255,7 @@ def test_compiled_for_sm90a_the_ptx_issues_what_the_body_states(name,
     assert got == _ptx_expected(body)
 
 
+@pytest.mark.toolchain
 def test_built_with_arch_sm90a_the_generic_ptx_traps_and_compiles(tmp_path):
     """`-arch=sm_90a` compiles the source for `compute_90` too: the guard
     leaves the products out there and the fence traps, so that build
@@ -1301,23 +1264,6 @@ def test_built_with_arch_sm90a_the_generic_ptx_traps_and_compiles(tmp_path):
 
 
 # -- on the hardware ---------------------------------------------------------- #
-
-def _gpu():
-    """The compute capability of the first visible GPU, as `sm_XY`."""
-    tool = shutil.which('nvidia-smi')
-    if tool is None:
-        return None
-    try:
-        run = subprocess.run([tool, '--query-gpu=compute_cap',
-                              '--format=csv,noheader'], capture_output=True,
-                             text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    first = run.stdout.strip().splitlines()[:1]
-    if run.returncode or not first:
-        return None
-    return 'sm_' + first[0].strip().replace('.', '')
-
 
 def _inputs(case, kind):
     """A and B, row-major: small integers, whose products and sums are
@@ -1338,6 +1284,7 @@ def _inputs(case, kind):
             struct.pack(f'<{len(bits)}H', *bits))
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize('kind', ['int', 'real'])
 @pytest.mark.parametrize('name', sorted(CASES))
 def test_gpu_on_sm90(name, kind, tmp_path):
@@ -1345,17 +1292,14 @@ def test_gpu_on_sm90(name, kind, tmp_path):
     products computed here: to the bit with integer operands, within FP32's
     rounding of the sums with the others (TF32 operands as the instruction
     reads them, `kernel_eval._tf32`)."""
-    if _gpu() != 'sm_90':
-        pytest.skip('no sm_90 GPU')
+    gpu = machine.nvidia(exactly='sm_90')
     case = CASES[name]
     exe = _build(case, tmp_path,
                  toolchain.COMPILERS['cuda'].target_flags('sm_90a'),
                  product='binary')
     values, raw = _inputs(case, kind)
     (tmp_path / 'in.bin').write_bytes(raw)
-    run = subprocess.run([str(exe), str(tmp_path / 'in.bin'),
-                          str(tmp_path / 'out.bin')], capture_output=True,
-                         text=True, timeout=600)
+    run = gpu.run(exe, tmp_path / 'in.bin', tmp_path / 'out.bin')
     assert run.returncode == 0, run.stderr[-2000:]
     raw = (tmp_path / 'out.bin').read_bytes()
     got = struct.unpack(f'<{64 * case.n}f', raw)

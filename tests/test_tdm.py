@@ -19,12 +19,12 @@ composable_kernel agree on.
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 from dataclasses import replace
 
 import pytest
 
+from harness import machine
 from tensorforge.backend import pir
 from tensorforge.backend.pir import INDEX, IRBuilder, IRError, MemSpace, Op
 from tensorforge.backend.pir import engines
@@ -121,6 +121,7 @@ def test_the_reference_is_llvm_s_test_of_a_2d_tile():
                   (128 >> 16) | (64 << 16), 128, 64, 0, 0]
 
 
+@pytest.mark.toolchain
 def test_the_header_packs_the_words_the_sources_agree_on(tmp_path):
     """`tensorDescriptorWords` as compiled for gfx1250: every word of both
     groups against the reference, in static assertions."""
@@ -557,6 +558,7 @@ def _isa(src, arch, tmp_path):
                      tmp_path)
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx1250', 'gfx1251'])
 def test_the_preload_compiles_to_one_tensor_load_its_wait_and_the_barrier(
         arch, tmp_path):
@@ -581,6 +583,7 @@ def test_the_preload_compiles_to_one_tensor_load_its_wait_and_the_barrier(
                    for ins in asm[loads[0]:barrier])
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx1250', 'gfx1251'])
 def test_the_compiler_keeps_the_copies_and_the_counts(arch, tmp_path):
     """Three tiles and their waits, compiled: three tensor loads, and each
@@ -599,6 +602,7 @@ def test_the_compiler_keeps_the_copies_and_the_counts(arch, tmp_path):
     assert counts == [2, 1, 0]
 
 
+@pytest.mark.toolchain
 def test_a_read_of_the_tile_is_not_answered_by_an_earlier_one(tmp_path):
     """clang 22 declares the copy and its wait to touch no memory a program
     names: without the fences, a read of an LDS address behind a copy into
@@ -629,13 +633,12 @@ def test_the_host_shim_takes_the_helpers():
     assert result.ok, result.errors()
 
 
+@pytest.mark.toolchain
 def test_clang_23_writes_the_copy_in_its_own_form(tmp_path):
     """clang 23 has no `_d2` form: one builtin of five groups, the first of
     unsigned words.  Compiled where a clang that knows gfx1250 is on PATH."""
     from tensorforge import toolchain
-    clang = shutil.which('clang++')
-    if clang is None:
-        pytest.skip('no clang++')
+    clang = machine.program('clang++')
     path = tmp_path / 'k.hip'
     path.write_text('#include "tensorforge_device/hip.h"\n'
                     + _generated('trip_prepared', 'gfx1250', **ON))
@@ -646,8 +649,8 @@ def test_clang_23_writes_the_copy_in_its_own_form(tmp_path):
                           str(path)], capture_output=True, text=True,
                          timeout=600)
     if run.returncode and re.search(r'unsupported|invalid offload arch|'
-                                    r'cannot find ROCm|cannot find HIP runtime|'
-                                    r'hip_runtime',
+                                    r'invalid target ID|cannot find ROCm|'
+                                    r'cannot find HIP runtime|hip_runtime',
                                     run.stderr):
         pytest.skip('this clang++ does not compile HIP for gfx1250')
     assert run.returncode == 0, run.stderr[-3000:]

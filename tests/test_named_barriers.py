@@ -22,10 +22,10 @@ objects the kernel descriptor asks the dispatch for.
 from __future__ import annotations
 
 import re
-import subprocess
 
 import pytest
 
+from harness import machine
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 
@@ -187,25 +187,6 @@ def test_a_block_of_one_multiplication_meets_at_the_block_barrier():
 
 # -- what the device compiler makes of it ------------------------------------ #
 
-def _assemble(source: str, arch: str, tmp_path):
-    from harness import syntax
-    from tensorforge import toolchain
-
-    hipcc = syntax.device_compiler('hip')
-    if hipcc is None:
-        pytest.skip('hipcc not found')
-    path = tmp_path / f'{arch}.hip'
-    path.write_text(source)
-    run = subprocess.run([hipcc, '-O3', '-std=c++17', f'--offload-arch={arch}',
-                          '-I', toolchain.include_dir(), '--cuda-device-only',
-                          '-S', '-o', '-', str(path)],
-                         capture_output=True, text=True, timeout=600)
-    if run.returncode and re.search(r'unsupported .*architecture|'
-                                    r'invalid offload arch', run.stderr):
-        pytest.skip(f'hipcc does not know {arch}')
-    return run
-
-
 #: An access of memory.  The exchanges between a wave's lanes are `ds_`
 #: instructions as well and reach none.
 _MEMORY = re.compile(r'ds_(?!swizzle|permute|bpermute)|global_|flat_|buffer_|'
@@ -233,6 +214,7 @@ def _count_in_m0(body, at):
     raise AssertionError(f'nothing sets {register} ahead of {body[at]}')
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx1250', 'gfx1251'])
 def test_the_compiled_kernel_counts_joins_and_meets(arch, tmp_path):
     """Read off the instructions: the count in `M0[22:16]`, the block's own
@@ -241,11 +223,10 @@ def test_the_compiled_kernel_counts_joins_and_meets(arch, tmp_path):
     access of memory between the two, and the objects asked of the dispatch
     -- in fours, so four of them are one."""
     gen = _fold(arch, 64)
-    run = _assemble('#include "tensorforge_device/hip.h"\n'
-                    + gen.get_kernel(), arch, tmp_path)
-    assert run.returncode == 0, run.stderr[-3000:]
-    body = [line.strip() for line in run.stdout.splitlines()
-            if line.startswith('\t') and not line.strip().startswith(';')]
+    text = machine.amd_assembly(
+        '#include "tensorforge_device/hip.h"\n' + gen.get_kernel(), arch,
+        tmp_path)
+    body = machine.instructions(text)
     init = body.index('s_barrier_init m0')
     assert _count_in_m0(body, init) == 2
     join = body.index('s_barrier_join m0')
@@ -261,21 +242,23 @@ def test_the_compiled_kernel_counts_joins_and_meets(arch, tmp_path):
         assert wait < following
         between = [ins for ins in body[i:wait] if _MEMORY.match(ins)]
         assert not between, between
-    assert re.search(r'\.amdhsa_named_barrier_count\s+1\b', run.stdout)
-    assert re.search(r'\.num_named_barrier,\s*4\b', run.stdout), (
+    assert re.search(r'\.amdhsa_named_barrier_count\s+1\b', text)
+    assert re.search(r'\.num_named_barrier,\s*4\b', text), (
         'one object a multiplication of the block')
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx942', 'gfx1200'])
 def test_the_helpers_refuse_a_target_without_objects(arch, tmp_path):
     """Where the dispatch allocates no object the instructions are no-ops:
     the header stops the compile instead of letting everyone through."""
-    run = _assemble('#include "tensorforge_device/hip.h"\n'
-                    '__global__ void k(float *x) {\n'
-                    '  __shared__ __amdgpu_named_workgroup_barrier_t b[2];\n'
-                    '  tensorforge::joinNamedBarrier<2>(&b[threadIdx.y]);\n'
-                    '  tensorforge::syncNamedBarrier(&b[threadIdx.y]);\n'
-                    '  x[threadIdx.x] = 1.f;\n'
-                    '}\n', arch, tmp_path)
+    run = machine.amd_compile(
+        '#include "tensorforge_device/hip.h"\n'
+        '__global__ void k(float *x) {\n'
+        '  __shared__ __amdgpu_named_workgroup_barrier_t b[2];\n'
+        '  tensorforge::joinNamedBarrier<2>(&b[threadIdx.y]);\n'
+        '  tensorforge::syncNamedBarrier(&b[threadIdx.y]);\n'
+        '  x[threadIdx.x] = 1.f;\n'
+        '}\n', arch, tmp_path)
     assert run.returncode != 0
     assert 'named barriers exist on gfx1250 and gfx1251 only' in run.stderr

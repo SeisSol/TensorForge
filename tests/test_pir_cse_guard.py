@@ -495,6 +495,7 @@ def test_every_drain_and_meeting_as_a_sum_is_its_own(as_sums, groups):
         drains + tile.passes)
 
 
+@pytest.mark.oracle
 def test_the_drains_as_sums_compute_on_the_oracle(as_sums):
     """o6 under `6xbf16/2` on wgmma, its blocks written out, D big drained
     after each, the drains as sums: right against NumPy -- the case step

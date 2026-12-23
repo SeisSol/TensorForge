@@ -106,6 +106,7 @@ def test_a_trip_reads_the_operator_from_registers_filled_a_trip_ahead(name):
         'the trip computes before it reads its slots')
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('name', ROLLED)
 def test_it_computes_what_the_operator_read_in_place_computes(name):
     """Over three elements of one multiplication, and with a mask holding

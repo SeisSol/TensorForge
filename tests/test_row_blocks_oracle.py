@@ -88,6 +88,7 @@ CASES = ([(order, precision, form) for form in ('d', 'mma')
          + [(order, 's', 'async') for order in rb.ORDERS])
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('order,precision,form', CASES,
                          ids=[f'o{o}-{p}-{f}' for o, p, f in CASES])
 def test_the_blocks_hold_the_stacked_product_to_the_bit(order, precision,

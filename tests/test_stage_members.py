@@ -182,6 +182,7 @@ def _written(src, geometry, elements=24):
     return {k: v for k, v in mem.items() if k[0] in outputs}
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('budget', [1024, 65536], ids=['part', 'whole'])
 def test_a_streamed_member_computes_what_the_global_one_does(budget):
     """Held in part or whole, the member read from the copy gives the very
@@ -222,6 +223,7 @@ def test_a_member_copied_in_passes_computes_what_the_global_one_does():
     assert found == []
 
 
+@pytest.mark.oracle
 def test_a_member_stored_past_its_box_is_held_to_its_storage():
     """A 48 x 48 member read by 32 lanes takes two lead slots a lane, stored
     as a pair and padded to 64 rows: 3072 floats where the box has 2304.
@@ -274,6 +276,7 @@ def _member_behind_a_product(size=24, **options):
     return gen.get_kernel(), ke.launch_geometry(gen.get_launcher()), report
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('lead', [0, 16], ids=['head', 'lead'])
 def test_a_split_copy_computes_what_the_global_member_does(lead):
     """Split (`split_member_copies`), the member's loads stand ahead of the

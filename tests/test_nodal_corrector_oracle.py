@@ -91,6 +91,7 @@ def _against_the_per_element_kernel(d, precision, form, **options):
             assert error <= tolerance, (alias, e, f'{form}-element', error)
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('system,order,precision,form', CASES,
                          ids=[f'{s}-o{o}{p}-{f}' for s, o, p, f in CASES])
 def test_the_corrector_against_the_per_element_kernel_on_the_oracle(
@@ -99,6 +100,7 @@ def test_the_corrector_against_the_per_element_kernel_on_the_oracle(
         corrector._description(system, order, precision), precision, form)
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('variant,precision,form,options', VARIANTS,
                          ids=[f'{v}-{p}-{f}' for v, p, f, _ in VARIANTS])
 def test_the_variants_against_the_per_element_kernel_on_the_oracle(

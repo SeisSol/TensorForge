@@ -30,6 +30,7 @@ import pytest
 import test_hiorder_tile as hot
 import test_multi_element as me
 import test_multi_element_async as tma
+from harness import machine
 from tensorforge.generators import element_group as eg
 
 #: wgmma's tile with I in chunks, where auto takes it whole at o8.
@@ -110,6 +111,7 @@ def test_the_kernel_lays_the_chunks_at_the_stride(arch, options):
     assert 'an element\'s chunk 1168 bytes from the next' in src
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch,options', [
     ('sm_100a', {'matrix_input_issue': 'elect'}),
     ('sm_100a', {'matrix_input_issue': 'lanes'}),
@@ -144,7 +146,7 @@ def test_the_stride_on_the_gpu(order, target, cache_root,
     from harness import driver_emit
     from harness.runner import execute
     special = dataclasses.replace(target, arch=target.arch + 'a')
-    tma._nvcc_builds(special.arch)
+    machine.nvcc(special.arch)
     chunks = WGMMA if special.arch == 'sm_90a' else {}
     builds = [me._generate(me._descrs('volume', order, 's'), me._context(
         special.arch, 's', multi_element='force', **hot.HIGH, **chunks,

@@ -34,6 +34,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from harness import machine
 from tensorforge.backend.instructions.compute.matmul import MatmulOperands
 from tensorforge.backend.instructions.compute.primitives import amd
 from tensorforge.backend.instructions.compute.primitives.amd import (
@@ -1137,14 +1138,13 @@ def _tile_kernel(shape, kernel="gpu_volume"):
     return ctx, gen
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize("shape", sorted(EMU_TILES))
 def test_a_kernel_issues_the_tile_and_builds_for_its_target(shape, tmp_path):
     """The generator takes the tile asked for into a kernel -- its builtin
     with the BF16 vectors it declares, the split of the width it carries --
     and hipcc builds it for the tile's target: the instruction in the ISA,
     no scratch.  Built, not run: there is no gfx942 or gfx950 here."""
-    import subprocess
-    from harness import syntax
     op = EMU_TILES[shape]
     arch, threads = TILE_TARGETS[shape]
     ctx, gen = _tile_kernel(shape)
@@ -1153,23 +1153,10 @@ def test_a_kernel_issues_the_tile_and_builds_for_its_target(shape, tmp_path):
     wide = op.registers is Datatype.BF16
     assert ("splitFloatx8BF16" in kernel) == wide
     assert ("tensorforge::VectorT<__bf16, 8>" in kernel) == wide
-    hipcc = syntax.device_compiler("hip")
-    if hipcc is None:
-        pytest.skip("hipcc not found")
-    from tensorforge import toolchain
     headers = list(ctx.target.headers()) + list(gen.get_helper_headers())
-    src = tmp_path / "tile.hip"
-    src.write_text("\n".join(f'#include "{h}"' for h in headers) + "\n"
-                   + kernel)
-    run = subprocess.run([hipcc, "-O3", "-std=c++17", "-w",
-                          f"--offload-arch={arch}", "-I",
-                          toolchain.include_dir(), "--cuda-device-only",
-                          "-S", "-o", "-", str(src)],
-                         capture_output=True, text=True, timeout=1200)
-    if run.returncode and "offload-arch" in run.stderr:
-        pytest.skip(f"hipcc does not know {arch}")
-    assert run.returncode == 0, run.stderr[-3000:]
-    isa = run.stdout
+    isa = machine.amd_assembly(
+        "\n".join(f'#include "{h}"' for h in headers) + "\n" + kernel, arch,
+        tmp_path, "-w")
     names = set(re.findall(r"\bv_mfma_\w+", isa))
     assert any(n.startswith(f"v_mfma_f32_{op.m}x{op.n}x{op.k}") for n in names), names
     scratch = [int(x) for x in re.findall(r"\.private_segment_fixed_size:\s*(\d+)", isa)]

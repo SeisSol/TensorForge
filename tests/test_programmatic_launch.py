@@ -24,17 +24,17 @@ import copy
 import importlib.util
 import io
 import json
-import os
 import re
-import shutil
 import subprocess
 import sys
 import warnings
 from pathlib import Path
 
+
 import pytest
 
 import seissol_suite
+from harness import machine
 from tensorforge import toolchain
 from tensorforge.backend.pir import engines, griddep
 from tensorforge.backend.pir.core import Access, Effect, MemSpace, Op, Stmt
@@ -406,30 +406,6 @@ def main_source(tag: str) -> str:
     return MAIN.replace('_pdl(', f'_{tag}(')
 
 
-def _nvcc():
-    found = toolchain.COMPILERS['cuda'].find()
-    if not found or not shutil.which(found):
-        pytest.skip('nvcc not found')
-    return found
-
-
-def _gpu():
-    """The first GPU's `sm_XY`, or None."""
-    tool = shutil.which('nvidia-smi')
-    if tool is None:
-        return None
-    try:
-        run = subprocess.run([tool, '--query-gpu=compute_cap',
-                              '--format=csv,noheader'], capture_output=True,
-                             text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    first = run.stdout.strip().splitlines()[:1]
-    if run.returncode or not first:
-        return None
-    return 'sm_' + first[0].strip().replace('.', '')
-
-
 def _sequence(arch, programmatic):
     """SeisSol's local flux through face 0 (elastic, order 3, F32) cut into
     its three multiplications, one launch each, the temporaries passed from
@@ -467,31 +443,30 @@ def _compile(nvcc, arch, sources, out, *flags):
 
 
 class TestCompiled:
+    @pytest.mark.toolchain
     def test_each_kernel_waits_once_and_each_launcher_launches_so(self, tmp_path):
         """nvcc for sm_90: one `griddepcontrol.wait` in each kernel's PTX, and
         the launchers call `cudaLaunchKernelEx`."""
-        nvcc = _nvcc()
+        nvcc = machine.nvcc('sm_90')
         gens, src = _sequence('sm_90', True)
         (tmp_path / 'seq.cu').write_text(src)
         obj = _compile(nvcc, 'sm_90', [tmp_path / 'seq.cu'], tmp_path / 'seq.o', '-c')
-        tool = shutil.which('cuobjdump') or str(Path(nvcc).parent / 'cuobjdump')
-        ptx = subprocess.run([tool, '-ptx', str(obj)], capture_output=True, text=True,
-                             timeout=600).stdout
+        ptx = machine.cuobjdump(obj, '-ptx')
         entries = re.split(r'\.entry\s', ptx)[1:]
         assert entries and len(entries) == len({g.get_base_name() for g in gens})
         assert [e.count('griddepcontrol.wait') for e in entries] == [1] * len(entries)
         assert b'cudaLaunchKernelExC' in obj.read_bytes()
 
+    @pytest.mark.gpu
     def test_on_the_gpu_as_plain_launches_on_a_stream_and_in_a_graph(self, tmp_path):
         """On the GPU present, of sm_90 or newer: the sequence three times
         over -- nine launches, each reading what the one before it wrote, the
         next round's first overwriting a temporary the round before read --
         on a stream and captured into a graph, launched so and plainly: every
         output the same, to the bit."""
-        arch = _gpu()
-        if arch is None or int(arch[3:]) < 90:
-            pytest.skip('no GPU of sm_90 or newer')
-        nvcc = _nvcc()
+        gpu = machine.nvidia(90)
+        arch = gpu.arch
+        nvcc = machine.nvcc(arch)
         (tmp_path / 'main.cu').write_text(main_source('pdl'))
         aux = INCLUDE / toolchain.COMPILERS['cuda'].aux
         outputs = {}
@@ -506,9 +481,7 @@ class TestCompiled:
             for how in ('stream', 'graph'):
                 dump = where / how
                 dump.mkdir()
-                run = subprocess.run([str(exe), '30011', '3', how], capture_output=True,
-                                     text=True, timeout=300,
-                                     env=dict(os.environ, TFB_DUMP=str(dump)))
+                run = gpu.run(exe, 30011, 3, how, timeout=300, TFB_DUMP=str(dump))
                 assert run.returncode == 0, run.stderr[-2000:]
                 outputs[programmatic, how] = (
                     run.stdout, {p.name: p.read_bytes() for p in dump.glob('*.bin')})

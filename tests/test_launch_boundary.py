@@ -19,21 +19,20 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
-import os
 import re
-import subprocess
 import warnings
 from pathlib import Path
 
 import pytest
 
+from harness import machine
 from tensorforge import toolchain
 from tensorforge.common.context import Context
 from tensorforge.common.options import Options
 from tensorforge.generators.generator import Generator
 
-from test_programmatic_launch import (INCLUDE, LAUNCH, WAIT, _compile, _gpu,
-                                      _nvcc, main_source)
+from test_programmatic_launch import (INCLUDE, LAUNCH, WAIT, _compile,
+                                      main_source)
 
 CASE = Path(__file__).resolve().parent / 'cases' / 'barrier' / 'barrier_two_gemms.py'
 
@@ -196,16 +195,16 @@ def _source(gen, tag):
         gen, 'cuda', tag, '\n'.join(f'#include "{h}"' for h in headers))
 
 
+@pytest.mark.gpu
 def test_gpu_two_launches_compute_what_the_cooperative_one_does(tmp_path):
     """On the GPU present: the barrier case at 50000 elements -- more than the
     grid holds, so that a block makes several trips -- three times over, as
     two launches and as one cooperative launch, on a stream; the two launches
     captured into a graph as well, and with programmatic launches from sm_90:
     D and E the same, to the bit."""
-    arch = _gpu()
-    if arch is None:
-        pytest.skip('no GPU')
-    nvcc = _nvcc()
+    gpu = machine.nvidia()
+    arch = gpu.arch
+    nvcc = machine.nvcc(arch)
     builds = {'cooperative': dict(cooperative_grid=True), 'launches': {}}
     if int(arch[3:]) >= 90:
         builds['programmatic'] = dict(programmatic_launch=True)
@@ -223,9 +222,7 @@ def test_gpu_two_launches_compute_what_the_cooperative_one_does(tmp_path):
         for how in ('stream',) if label == 'cooperative' else ('stream', 'graph'):
             dump = where / how
             dump.mkdir()
-            run = subprocess.run([str(exe), '50000', '3', how], capture_output=True,
-                                 text=True, timeout=300,
-                                 env=dict(os.environ, TFB_DUMP=str(dump)))
+            run = gpu.run(exe, 50000, 3, how, timeout=300, TFB_DUMP=str(dump))
             assert run.returncode == 0, run.stderr[-2000:]
             outputs[label, how] = (run.stdout,
                                    {p.name: p.read_bytes() for p in dump.glob('*.bin')})

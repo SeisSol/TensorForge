@@ -48,6 +48,7 @@ def _written(descrs):
     return masks
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('system,order,precision', CASES,
                          ids=[f'{s}-o{o}{p}' for s, o, p in CASES])
 def test_the_slot_form_against_the_per_element_kernel_on_the_oracle(

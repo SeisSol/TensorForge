@@ -21,7 +21,7 @@ from tensorforge.common.options import Options
 from tensorforge.generators.generator import Generator
 from tensorforge.reference.descriptors import multilinear_reference
 
-from . import driver_emit, layout, oracle
+from . import driver_emit, gpu_detect, layout, oracle
 from .buffers import device_buffer, host_array
 from .toolchain import BuildInputs, Target, build
 
@@ -320,19 +320,12 @@ def _launch(exe: Path, target: Target, ops, buffers: Dict[str, np.ndarray],
                 (in_dir / f"in_{op.kernel_name}.bin").write_bytes(
                     buffers[op.kernel_name].astype(layout.np_export_dtype(
                         elems[op.kernel_name])).tobytes())
-        env = os.environ.copy()
-        # Pin visible device so the index we pass actually lines up.
-        if target.vendor == "nvidia":
-            # nvidia-smi's index (`gpu_detect`): CUDA's own order puts the
-            # fastest device first.
-            env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-            env["CUDA_VISIBLE_DEVICES"] = str(target.device_index)
-        elif target.vendor == "amd":
-            env["HIP_VISIBLE_DEVICES"] = str(target.device_index)
+        # The only device the driver finds is the target's, as its device 0.
         proc = subprocess.run(
             [str(exe), str(in_dir), str(out_dir), str(batch), "0"],
             capture_output=True, text=True, timeout=timeout, check=False,
-            env=env)
+            env={**os.environ, **gpu_detect.only(target.vendor,
+                                                 target.device_index)})
         after = {}
         if proc.returncode == 0:
             for op in ops:

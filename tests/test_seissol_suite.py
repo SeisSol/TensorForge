@@ -205,29 +205,37 @@ def test_a_table_over_constants_holds_their_numbers():
         assert named <= declared, sorted(named - declared)
 
 
-def test_a_multiplication_that_does_not_fit_is_refused():
-    """One multiplication of the damage step can need more shared memory than
-    a block has.  Unrefused, the block would be sized to hold no
+def test_a_multiplication_that_does_not_fit_is_refused(monkeypatch):
+    """One multiplication can need more shared memory than a block has, as the
+    damage step does at order 8 in double without `merge_variants` and
+    `keep_own`.  Unrefused, the block would be sized to hold no
     multiplication at all -- height 0, the window never declared -- and the
     source would go out as if nothing had happened.
 
-    Without `merge_variants`, and without `keep_own` (a buffer every lane
-    reads only what it wrote stays in registers), the damage step reaches
-    that size: order 8 in double needs more per multiplication than the 99 KB
-    a block has, where by default the whole family fits -- so what the test
-    pins is the guard, not the order."""
-    from tensorforge.common.context import Options
+    Asked of a small kernel on a block made small, as the damage step takes
+    half an hour to get there: a block with room for one multiplication holds
+    it, and one a byte smaller is refused."""
     from tensorforge.common.exceptions import GenerationError
 
-    system = 'damage-nonlinearck'
-    gen = Generator(_read(system, f'{system}-o8-d', 'gpu_damageStep'),
-                    Context(arch='sm_86', backend='cuda', fp_type=Datatype.F64,
-                            options=Options(merge_variants=False,
-                                            keep_own=False)))
-    with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        with pytest.raises(GenerationError, match='shared memory'):
-            gen.generate()
+    def build(room=None):
+        context = Context(arch='sm_86', backend='cuda', fp_type=Datatype.F32)
+        with monkeypatch.context() as patch:
+            if room is not None:
+                patch.setattr(context.target.hw,
+                              'max_local_mem_size_per_block', room)
+            gen = Generator(_read('elastic-linearck', 'elastic-linearck-o2-s',
+                                  'gpu_volume'), context)
+            with contextlib.redirect_stdout(io.StringIO()):
+                gen.generate()
+        return gen._launch
+
+    launch = build()
+    one = launch.shared_bytes // launch.mults_per_block
+    assert launch.mults_per_block > 1 and one > 0
+    assert build(one).mults_per_block == 1
+    with pytest.raises(GenerationError, match=f'needs {one} B of shared '
+                                              f'memory .* has {one - 1} B'):
+        build(one - 1)
 
 
 def test_a_multiplication_wider_than_a_block_says_so():

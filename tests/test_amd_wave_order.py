@@ -24,12 +24,11 @@ import contextlib
 import importlib.util
 import io
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
 
-from harness import syntax
+from harness import machine
 from tensorforge.backend.pir import engines
 from tensorforge.backend.pir.build import barrier_stmt
 from tensorforge.backend.pir.core import Participants
@@ -222,24 +221,13 @@ __global__ void k(const double *__restrict__ x, const double *__restrict__ z,
 def _shared_accesses(arch, text, tmp_path):
     """`s` for a store and `l` for a load of shared memory, in the order of
     the machine code."""
-    hipcc = syntax.device_compiler('hip')
-    if hipcc is None:
-        pytest.skip('hipcc not found')
-    from tensorforge import toolchain
-    src = tmp_path / 'handed.hip'
-    src.write_text(text)
-    run = subprocess.run([hipcc, '-O3', '-std=c++17', f'--offload-arch={arch}',
-                          '-I', toolchain.include_dir(), '--cuda-device-only',
-                          '-S', '-o', '-', str(src)],
-                         capture_output=True, text=True, timeout=600)
-    if run.returncode and 'offload-arch' in run.stderr:
-        pytest.skip(f'hipcc does not know {arch}')
-    assert run.returncode == 0, run.stderr[-2000:]
+    assembly = machine.amd_assembly(text, arch, tmp_path)
     return ''.join('s' if m.group(1) in ('write', 'store') else 'l'
                    for m in re.finditer(r'^\s+ds_(write|store|read|load)',
-                                        run.stdout, re.M))
+                                        assembly, re.M))
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', TARGETS)
 def test_the_load_stands_behind_the_store_in_the_machine_code(arch, tmp_path):
     """The barrier as the registry spells it, between a store and a load of

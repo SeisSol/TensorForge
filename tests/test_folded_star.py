@@ -34,6 +34,7 @@ import pytest
 
 import test_multi_element as me
 import test_multi_element_async as tma
+from harness import machine
 from tensorforge.common.basic_types import Datatype
 from tensorforge.generators import element_group as eg
 
@@ -212,6 +213,7 @@ def _two_trips_at(order, shape, arch, monkeypatch, streamed, **options):
                  **options)
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 @pytest.mark.parametrize('order,streamed', [(4, False), (6, False),
                                             (6, True)],
@@ -270,6 +272,7 @@ def test_the_halves_over_two_trips_on_the_oracle(streamed, arch,
     assert eg.streamed(built.section) is streamed
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 def test_the_halves_give_d_bit_for_bit(arch, monkeypatch):
     """The star step's split is the one the engine's reader would make: with
@@ -284,6 +287,7 @@ def test_the_halves_give_d_bit_for_bit(arch, monkeypatch):
 
 # -- the build ------------------------------------------------------------------- #
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch,engine', [('sm_90a', 'HGMMA'),
                                          ('sm_100a', 'UTCHMMA')])
 def test_the_folded_build(arch, engine, tmp_path):
@@ -296,6 +300,7 @@ def test_the_folded_build(arch, engine, tmp_path):
     assert tma._count(sass, 'LDSM') == 0
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('ring', ['prepared', 'convert'])
 @pytest.mark.parametrize('order', [4, 6])
 def test_several_folded_steps_build(order, ring, tmp_path):
@@ -313,6 +318,7 @@ def test_several_folded_steps_build(order, ring, tmp_path):
     assert tma._count(sass, 'UTCHMMA') > 0
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('order', [4, 6])
 def test_several_folded_steps_on_the_oracle(order, monkeypatch):
     """The four folded steps of localFluxAll over two trips of a group with a
@@ -341,7 +347,7 @@ def test_the_star_computes_on_the_gpu(shape, order, star, target, cache_root,
         pytest.skip('no GPU with an asynchronous matrix engine')
     from harness.runner import run_case
     special = dataclasses.replace(target, arch=target.arch + 'a')
-    tma._nvcc_builds(special.arch)
+    machine.nvcc(special.arch)
     options = {**AUTO, 'matrix_star': star}
     group = eg.plan(me._descrs(shape, order, 's'), me._context(
         special.arch, 's', multi_element='force', **options))

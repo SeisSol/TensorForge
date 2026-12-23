@@ -16,7 +16,8 @@ is stopped at a short timeout with nothing of it left running.  And the
 baseline: each group's target runs once unmutated before its mutations; a
 target that fails there -- a timeout included -- makes the group VOID, none of
 its mutations made or run or counted, the group named in the closing line and
-the run failed, where every mutation would have read as caught.
+the run failed, where every mutation would have read as caught.  And the
+mutation itself: one that leaves a file no test can import is refused.
 """
 
 from __future__ import annotations
@@ -91,6 +92,35 @@ def test_a_run_that_tested_nothing_is_no_catch(tmp_path, monkeypatch):
     assert harness.run('group', 'tests', mutations) == (1, 3)
     assert victim.read_text() == 'x = 1\n'
     assert not (tmp_path / '.mutation-in-progress').exists()
+
+
+def test_a_mutation_that_leaves_no_python_is_refused(tmp_path):
+    """The one statement of a block deleted, or the line a block stands under:
+    the module cannot be imported, which fails every test that needs it."""
+    harness = _harness()
+    victim = tmp_path / 'victim.py'
+    victim.write_text('if LIMIT:\n'
+                      '    LIMIT = 2\n'
+                      '\n'
+                      '\n'
+                      'class Trip:\n'
+                      '    def stage(self, flag):\n'
+                      '        if flag:\n'
+                      '            self.wait()\n'
+                      '        self.read()\n')
+    for needed in ('            self.wait()\n', 'if LIMIT:\n'):
+        for mutation in (harness.sub(victim, needed, '', 1),
+                         harness.subs(victim, (needed, ''))):
+            with pytest.raises(AssertionError, match='leaves no Python'):
+                mutation()
+    for call in ('            self.wait()\n', '        self.read()\n'):
+        path, text = harness.sub(victim, call, call.replace('self.', 'other.'), 1)()
+        assert path == victim and 'other.' in text
+    # The text of another language is nobody's to parse here.
+    header = tmp_path / 'victim.h'
+    header.write_text('if (flag) {\n  wait();\n}\n')
+    assert harness.sub(header, '  wait();\n', '', 1)() == (
+        header, 'if (flag) {\n}\n')
 
 
 def test_a_hung_run_is_caught_and_named_apart(tmp_path, monkeypatch, capsys):

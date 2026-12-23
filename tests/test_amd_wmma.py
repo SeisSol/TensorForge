@@ -20,12 +20,12 @@ from __future__ import annotations
 import collections
 import dataclasses
 import re
-import subprocess
 import warnings
 
 import numpy as np
 import pytest
 
+from harness import machine
 from tensorforge.backend.instructions.compute.primitives import amd
 from tensorforge.backend.instructions.compute.primitives.amd import (
     catalog, layouts, select, stacked)
@@ -294,6 +294,7 @@ def test_the_emulator_s_layout_is_named_in_the_kernel():
 
 # -- whole kernels ----------------------------------------------------------- #
 
+@pytest.mark.oracle
 @pytest.mark.parametrize("dtype", TYPES)
 @pytest.mark.parametrize("lead", [20, 56])
 @pytest.mark.parametrize("options", [
@@ -400,25 +401,7 @@ def _from_assembly(isa):
     return re.findall(r"^\s+v_\w+_dpp\b[^\n]*\bfi:1\b[^\n]*", isa, re.M)
 
 
-def _assemble(source, arch, tmp_path):
-    from harness import syntax
-    from tensorforge import toolchain
-    hipcc = syntax.device_compiler("hip")
-    if hipcc is None:
-        pytest.skip("hipcc not found")
-    path = tmp_path / "wmma.hip"
-    path.write_text(source)
-    run = subprocess.run([hipcc, "-O3", "-std=c++17", "-w",
-                          f"--offload-arch={arch}", "-I",
-                          toolchain.include_dir(), "--cuda-device-only",
-                          "-S", "-o", "-", str(path)],
-                         capture_output=True, text=True, timeout=1200)
-    if run.returncode and "offload-arch" in run.stderr:
-        pytest.skip(f"hipcc does not know {arch}")
-    assert run.returncode == 0, run.stderr[-3000:]
-    return run.stdout
-
-
+@pytest.mark.toolchain
 @pytest.mark.parametrize("arch,T,run,fused,want", [
     # Two fused 4x4 transposes of eight selections, a masked move for each
     # half of the four trades of the banks of four and the four of the banks
@@ -433,7 +416,8 @@ def _assemble(source, arch, tmp_path):
 ])
 def test_the_exchange_is_what_the_design_counts(arch, T, run, fused, want,
                                                 tmp_path):
-    isa = _assemble(EXCHANGE % dict(T=T, run=run, fused=fused), arch, tmp_path)
+    isa = machine.amd_assembly(EXCHANGE % dict(T=T, run=run, fused=fused),
+                               arch, tmp_path, "-w")
     count = tuple(len(re.findall(rf"^\s+{name}", isa, re.M)) for name in (
         r"v_bitop3_b32_e64_dpp", r"v_mov_b(?:32|64)(?:_e32)?_dpp",
         r"v_permlane16_swap_b32"))
@@ -464,12 +448,14 @@ STEPS = [
 ]
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize("run", [2, 4])
 def test_every_move_of_the_exchange_writes_the_lanes_it_is_for(run, tmp_path):
     """The host oracle takes the exchange for a map and never sees the
     header's code.  Which registers meet is not asked here."""
-    isa = _assemble(EXCHANGE % dict(T="float", run=run, fused="true"),
-                    "gfx1250", tmp_path)
+    isa = machine.amd_assembly(
+        EXCHANGE % dict(T="float", run=run, fused="true"), "gfx1250", tmp_path,
+        "-w")
     found = collections.Counter()
     for line in isa.splitlines():
         what = re.match(r"\s+(v_bitop3_b32|v_mov_b32)\w*_dpp\b", line)
@@ -497,6 +483,7 @@ __global__ void k(%(T)s *o, const %(T)s *p) {
 '''
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize("arch", ["gfx1250", "gfx1251"])
 def test_the_chain_is_fused_without_assembly(arch, tmp_path):
     """Thirty-two products of two operands: an instruction each, the
@@ -507,7 +494,8 @@ def test_the_chain_is_fused_without_assembly(arch, tmp_path):
     lanes: products free to sink into that branch leave their moves behind."""
     body = "\n".join(f"  tensorforge::fmadpp16<{row}>(c{at}, a{at}, b{at});"
                      for row in range(16) for at in range(2))
-    isa = _assemble(CHAIN % dict(T="float", body=body), arch, tmp_path)
+    isa = machine.amd_assembly(CHAIN % dict(T="float", body=body), arch,
+                               tmp_path, "-w")
     products = re.findall(
         r"^\s+v_fma_f32_e64_dpp\s+v\d+, v\d+, (-?)v\d+, v\d+ "
         r"row_share:(\d+) ", isa, re.M)
@@ -518,6 +506,7 @@ def test_the_chain_is_fused_without_assembly(arch, tmp_path):
     assert not _from_assembly(isa)
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize("dtype", TYPES)
 @pytest.mark.parametrize("route", ["transpose", "shard"])
 def test_a_kernel_builds_for_its_target(route, dtype, tmp_path):
@@ -528,8 +517,8 @@ def test_a_kernel_builds_for_its_target(route, dtype, tmp_path):
             Datatype.F64: "stacked_volume_f64"}[dtype]
     _, src = _kernel(name, arch=arch, amd_matrix_k4=route,
                      amd_matrix_k4_pad=True)
-    isa = _assemble('#include "tensorforge_device/hip.h"\n' + src, arch,
-                    tmp_path)
+    isa = machine.amd_assembly('#include "tensorforge_device/hip.h"\n' + src,
+                               arch, tmp_path, "-w")
     issues = len(re.findall(rf"__builtin_amdgcn_{builtin}\(", src))
     assert issues and len(re.findall(rf"^\s+v_{builtin}\b", isa,
                                      re.M)) == issues

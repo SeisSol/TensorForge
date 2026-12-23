@@ -17,7 +17,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass
-from typing import List
+from typing import Dict, List
 
 
 @dataclass(frozen=True)
@@ -58,6 +58,18 @@ def _left(variable: str, index: int, uuid: str = "") -> bool:
     return any(entry == str(index)
                or (entry.startswith("GPU-") and uuid.startswith(entry))
                for entry in (e.strip() for e in value.split(",")))
+
+
+def only(vendor: str, index: int) -> Dict[str, str]:
+    """The variables under which a program finds the device detected as
+    `index`, and no other."""
+    if vendor == "nvidia":
+        # nvidia-smi's index: CUDA's own order puts the fastest device first.
+        return {"CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+                "CUDA_VISIBLE_DEVICES": str(index)}
+    if vendor == "amd":
+        return {"HIP_VISIBLE_DEVICES": str(index)}
+    return {}
 
 
 def detect_nvidia() -> List[DetectedGPU]:
@@ -102,7 +114,8 @@ def detect_amd() -> List[DetectedGPU]:
     indices in discovery order, which matches what ``HIP_VISIBLE_DEVICES``
     selects.
     """
-    out = _run(["rocminfo"], timeout=30.0)
+    out = _run([shutil.which("rocminfo") or "/opt/rocm/bin/rocminfo"],
+               timeout=30.0)
     if out is None:
         return []
 

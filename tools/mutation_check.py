@@ -54,6 +54,8 @@ confidence comes back.
     TF_MUTANT_TIMEOUT=900 python3 tools/mutation_check.py delegation
 """
 
+import ast
+import functools
 import os
 import re
 import shutil
@@ -259,8 +261,64 @@ def _failures(result, last=10):
     return named or lines[-last:] or ['(no output)']
 
 
+@functools.lru_cache(maxsize=None)
+def _statements(text):
+    """The statements of a Python file and those of its classes, as offsets of
+    their lines' start and end, a class's own behind it."""
+    lines = [0]
+    for line in text.split('\n'):
+        lines.append(lines[-1] + len(line) + 1)
+    found, blocks = [], [ast.parse(text)]
+    for block in blocks:
+        for part in block.body:
+            found.append((lines[part.lineno - 1], lines[part.end_lineno]))
+            if isinstance(part, ast.ClassDef):
+                blocks.append(part)
+    return found
+
+
+def _no_python(text, out, first, last):
+    """Where `out` is no Python, the file `text` changed from `first` to
+    `last`, or None.  The files are long and the mutations many: the smallest
+    statement around the change is read first (`_statements`), and the file
+    only where that is in error or there is none."""
+    around = [(start, end) for start, end in _statements(text)
+              if start < first and last <= end]
+    pieces = [out]
+    if around:
+        start, end = around[-1]
+        piece = out[start:len(out) - (len(text) - end)]
+        pieces.insert(0, 'if True:\n' + piece if piece[:1] == ' ' else piece)
+    for piece in pieces:
+        try:
+            ast.parse(piece)
+            return None
+        except SyntaxError as exc:
+            wrong = f'line {exc.lineno}: {exc.msg}'
+    return wrong
+
+
+def _applied(path, text, out, first, last):
+    """The mutation of `text` between `first` and `last` as (path, `out`),
+    where there is one to test: a file that is no Python any more fails every
+    test that imports it, whatever the test is about, and would read as
+    caught."""
+    if out == text:
+        raise AssertionError(
+            f'mutation did not apply to {path}: the code has moved, so '
+            f'this check is no longer testing anything')
+    wrong = (_no_python(text, out, first, last) if path.suffix == '.py'
+             else None)
+    if wrong:
+        raise AssertionError(
+            f'the mutation leaves no Python in {path} ({wrong}), so this '
+            f'check is no longer testing anything')
+    return path, out
+
+
 def sub(path, old, new, count=0):
-    """A mutation as (path, replacement-text), failing loudly if it no-ops.
+    """A mutation as (path, replacement-text), failing loudly if it no-ops
+    or leaves a file nothing can import (`_applied`).
 
     A mutation that does not apply silently reports its guard as working,
     which is the failure mode this whole file exists to avoid.
@@ -275,11 +333,8 @@ def sub(path, old, new, count=0):
                 f'no longer testing anything')
         text = path.read_text()
         out = text.replace(old, new) if not count else text.replace(old, new, count)
-        if out == text:
-            raise AssertionError(
-                f'mutation did not apply to {path}: the code has moved, so '
-                f'this check is no longer testing anything')
-        return path, out
+        last = text.find(old) if count == 1 else text.rfind(old)
+        return _applied(path, text, out, text.find(old), last + len(old))
     return make
 
 
@@ -318,15 +373,14 @@ def subs(path, *pairs):
             raise AssertionError(
                 f'{path} does not exist: the file has moved, so this check is '
                 f'no longer testing anything')
-        text = path.read_text()
+        text = out = path.read_text()
         for old, new in pairs:
-            out = text.replace(old, new, 1)
-            if out == text:
+            if old not in out:
                 raise AssertionError(
                     f'mutation did not apply to {path}: the code has moved, '
                     f'so this check is no longer testing anything')
-            text = out
-        return path, text
+            out = out.replace(old, new, 1)
+        return _applied(path, text, out, 0, len(text))
     return make
 
 GROUPS = {
@@ -639,11 +693,25 @@ GROUPS = {
     # The diagnostics themselves.  A broken `ir_opacity` reports the whole
     # corpus as failing to generate for as long as nobody re-derives its
     # number.
-    'tools': ('tests/test_tools.py::test_ir_opacity_still_generates_the_corpus', [
+    'tools': ('tests/test_tools.py::test_ir_opacity_attributes_what_it_counts', [
         ('the counting wrapper stops accepting what it wraps',
          sub(Path('tools/ir_opacity.py'),
              'def _counting_optimize(body, *args, **kwargs):',
              'def _counting_optimize(body):', 1)),
+    ]),
+
+    'censuses': ('tests/test_tools.py::test_the_censuses_still_see_something', [
+        ('a wrapper that does not take every argument of what it wraps',
+         sub(Path('tools/layout_census.py'),
+             'def value(self, *args, **kw):',
+             "def value(self, *args, hint='', uniform=False, layout=None):\n"
+             '    kw = dict(hint=hint, uniform=uniform, layout=layout)', 1)),
+        ('a census that finds no case',
+         sub(Path('tools/census.py'),
+             '    return found[::every]', '    return found[:0]', 1)),
+        ('a census of an instruction that is called otherwise by now',
+         sub(Path('tools/operand_layouts.py'),
+             "== 'mfma_f32_4x4x1f32'", "== 'mfma_4x4x1f32'", 1)),
     ]),
 
     'tools_sites': ('tests/test_tools.py::test_no_site_label_is_ambiguous', [
@@ -2341,7 +2409,8 @@ GROUPS = {
          sub(WRAP, '                if p.rotate and p.owns_pointer:\n                    bindings',
              '                if p.owns_pointer:\n                    bindings', 1)),
         ('a table of pointers read as one array',
-         sub(ORACLE, "        env.setdefault(name, PtrTable(mem, name))\n", '', 1)),
+         sub(ORACLE, '        env.setdefault(name, PtrTable(mem, name))\n',
+             '        env.setdefault(name, Ptr(mem, name))\n', 1)),
         ('the option not reaching the wrap',
          sub(ABSTR, '                           pointer_stage=options.pointer_stage,',
              '                           pointer_stage=False,', 1)),
@@ -4296,7 +4365,8 @@ GROUPS = {
                    "            # (`clears`, `cleared`): no element changes.\n"
                    "            return\n", '', 1)),
         ('a load of memory taken from no earlier load',
-         sub(FLOW, '                found += self._fetches(n, conds, taken)\n', '', 1)),
+         sub(FLOW, '                    found += self._fetches(n, conds, taken)\n',
+             '                    pass\n', 1)),
         ('an earlier load taken whatever write it found',
          sub(FLOW, '                    if (found.writer != r.writer\n'
                    '                            or not self._part(found, lane).certain):\n',
@@ -6229,7 +6299,7 @@ GROUPS = {
         ('a trip\'s staging written over the last trip\'s reads',
          sub(ME_SECTION, '            builder.barrier(Participants.BLOCK)\n'
                          '        tokens = []\n',
-             '        tokens = []\n', 1)),
+             '            pass\n        tokens = []\n', 1)),
         ('an accumulating step assigning',
          sub(ME_SECTION, '        if not step.assigns:\n', '        if False:\n', 1)),
         ('a buffer read at another height than staged',
@@ -6903,6 +6973,7 @@ GROUPS = {
                 'tests/test_wrap_ahead.py tests/test_relayout.py '
                 'tests/test_transfer_engines.py tests/test_block2d.py '
                 'tests/test_wmma.py tests/test_cache_policies.py '
+                'tests/test_amd_oracle.py::test_a_gather_of_an_expression_is_what_it_comes_to_in_that_lane '
                 'tests/test_multi_element.py::test_ldmatrix_is_a_declared_read_of_its_buffer', [
         ('the rows of a matrix on the lane bits of its words',
          sub(ENGINES, '    rows = (tuple(Bit(Place.LANE, 4 << k) for k in range(3))\n',
@@ -9063,9 +9134,11 @@ GROUPS = {
          sub(ME_SECTION, '    if TRIPS_KEY in bound:\n        trip.trips = b.op(',
              '    if False:\n        trip.trips = b.op(', 1)),
         ("the fetcher never claiming",
-         sub(ME_SECTION, '                scheduled[0].claim(b, lane0)\n', '', 1)),
+         sub(ME_SECTION, '                scheduled[0].claim(b, lane0)\n',
+             '                pass\n', 1)),
         ("the next tile never published",
-         sub(ME_SECTION, '                scheduled[0].publish(b, trips, scheduled[1], lane0)\n', '', 1)),
+         sub(ME_SECTION, '                scheduled[0].publish(b, trips, scheduled[1], lane0)\n',
+             '                pass\n', 1)),
         ("a block a tile under clc not launched",
          sub(GEN, '          num_blocks = tiles\n          if self._tile_schedule() == \'auto\' and bounded:\n',
              "          num_blocks = f'std::min(gridsize, {stacks})'\n"
@@ -9081,7 +9154,7 @@ GROUPS = {
          sub(ME_GROUP, "                        tile_schedule('tcgen05', context),\n",
              "                        'static',\n", 1)),
         ("the schedule's shared memory not counted",
-         sub(ME_GROUP, '        operators += SCHEDULE_BYTES // size\n', '', 1)),
+         sub(ME_GROUP, '        operators += SCHEDULE_BYTES // size\n', '        pass\n', 1)),
         ("a claim granted twice on the oracle",
          sub(ORACLE, '            if cta in cancelled or cta == block:\n',
              '            if cta == block:\n', 1)),
@@ -9114,7 +9187,8 @@ GROUPS = {
          sub(ME_GROUP, "        # Its passes over N (`tile_passes`).\n        return 'wgmma'\n",
              "        # Its passes over N (`tile_passes`).\n        return None\n", 1)),
         ("a pass's D not zeroed in the loop",
-         sub(ME_SECTION, '            for acc in accs:\n                b.assign(acc, b.const(0.0, fp))\n', '', 1)),
+         sub(ME_SECTION, '            for acc in accs:\n                b.assign(acc, b.const(0.0, fp))\n',
+             '            pass\n', 1)),
         ("the input slot given back behind every pass",
          sub(ME_SECTION, '                          done if last else None, accs,\n',
              '                          done, accs,\n', 1)),
@@ -11592,6 +11666,54 @@ GROUPS = {
     ]),
 }
 
+#: What a test is told of the machine.  Wrong, it is skipped where it could
+#: run, or launches where it must not, and either way the run is green.
+MACHINE = Path('tests/harness/machine.py')
+GPU_DETECT = Path('tests/harness/gpu_detect.py')
+CONFTEST = Path('tests/conftest.py')
+GROUPS['machine'] = ('tests/test_machine.py tests/test_gpu_detect.py', [
+    ('a test that asks without its marker served',
+     sub(MACHINE, '    if asking is None or any(', '    if True or any(', 1)),
+    ('the test that asks not named',
+     sub(CONFTEST, '    machine.asking = item\n', '    pass\n', 1)),
+    ('a test over the targets left without a marker',
+     sub(CONFTEST, '            item.add_marker(pytest.mark.gpu)\n',
+         '            pass\n', 1)),
+    ('the variable that leaves a run some of the devices not looked at',
+     sub(GPU_DETECT, '    if value is None:\n', '    if True:\n', 1)),
+    ('a program that finds every device',
+     sub(GPU_DETECT, '                "CUDA_VISIBLE_DEVICES": str(index)}\n',
+         '                }\n', 1)),
+    ("the device counted in CUDA's own order",
+     sub(GPU_DETECT, '        return {"CUDA_DEVICE_ORDER": "PCI_BUS_ID",\n',
+         '        return {\n', 1)),
+    ('the environment above the device a program was given',
+     sub(MACHINE,
+         '                **os.environ, **environment,\n'
+         '                **gpu_detect.only(self.gpu.vendor, self.gpu.index)})',
+         '                **gpu_detect.only(self.gpu.vendor, self.gpu.index),\n'
+         '                **os.environ, **environment})', 1)),
+    ('a device as old as was asked for passed over',
+     sub(MACHINE, 'int(gpu.arch[3:]) >= at_least',
+         'int(gpu.arch[3:]) > at_least', 1)),
+    ('the release of an nvcc not asked for',
+     sub(MACHINE, ' or release < needed:', ':', 1)),
+    ('a target refused to an nvcc that builds it',
+     sub(MACHINE, "'sm_90a': (12, 0)", "'sm_90a': (12, 8)", 1)),
+    ("an nvcc without the runtime's header handed out",
+     sub(MACHINE, "    if backend == 'cuda' and _nvcc", '    if False and _nvcc',
+         1)),
+    ('every error of nvcc taken for the missing header',
+     sub(MACHINE, '        return lacking in subprocess.run(',
+         "        return '#error' in subprocess.run(", 1)),
+    ('the first clang taken, whatever it builds for',
+     sub(MACHINE, '        if found is not None and subprocess.run(',
+         '        if found is not None or subprocess.run(', 1)),
+    ('every error of hipcc taken for an unknown target',
+     sub(MACHINE, '    if run.returncode and re.search(',
+         '    if run.returncode or re.search(', 1)),
+])
+
 
 LOCK = Path('.mutation-in-progress')
 
@@ -11644,6 +11766,23 @@ GROUPS['mutantbaseline'] = ('tests/test_mutation_harness.py', [
      sub(Path('tools/mutation_check.py'),
          '    return 0 if hit == total and not VOID_GROUPS else 1\n',
          '    return 0 if hit == total else 1\n', 1)),
+])
+
+#: A mutation is to leave a file that can be imported (`_applied`), whether
+#: it lies in a statement or takes the start of one away.
+GROUPS['mutantpython'] = ('tests/test_mutation_harness.py', [
+    ('a mutation that leaves no Python made',
+     sub(Path('tools/mutation_check.py'),
+         "    wrong = (_no_python(text, out, first, last) if path.suffix == '.py'\n",
+         "    wrong = (None if path.suffix == '.py'\n", 1)),
+    ('a change that no statement is around not read',
+     sub(Path('tools/mutation_check.py'),
+         '    pieces = [out]\n    if around:\n',
+         '    pieces = [out] if around else []\n    wrong = None\n    if around:\n', 1)),
+    ('a method read as if it stood at the margin',
+     sub(Path('tools/mutation_check.py'),
+         "        pieces.insert(0, 'if True:\\n' + piece if piece[:1] == ' ' else piece)\n",
+         '        pieces = [piece]\n', 1)),
 ])
 
 #: What a caller is told this TensorForge does, by name and backend

@@ -318,6 +318,7 @@ def test_a_preloaded_operator_goes_through_the_copy_where_asked(name):
     assert 'async_to_lds' not in plain and 's_wait_asynccnt' not in plain
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx1250', 'gfx1251'])
 def test_the_preload_compiles_to_the_copy_and_its_wait(arch, tmp_path):
     """Read off the instructions: the copies are the async ones, and the
@@ -334,6 +335,7 @@ def test_the_preload_compiles_to_the_copy_and_its_wait(arch, tmp_path):
                for ins in asm[max(copies):barrier])
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx1250', 'gfx1251'])
 def test_the_compiler_keeps_the_copies_and_the_counts(arch, tmp_path):
     """Three copies and their waits, compiled: three copies, and each wait
@@ -354,6 +356,7 @@ def test_the_compiler_keeps_the_copies_and_the_counts(arch, tmp_path):
     assert counts == [2, 1, 0]
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx1250', 'gfx1251'])
 def test_a_read_ahead_of_the_copy_is_issued_ahead_of_it(arch, tmp_path):
     """A lane reads its neighbor's place, which the neighbor's copy writes,

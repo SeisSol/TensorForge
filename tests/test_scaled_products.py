@@ -28,6 +28,7 @@ import numpy as np
 import pytest
 
 import test_multi_element as me
+from harness import machine
 from tensorforge.common.basic_types import Addressing
 from tensorforge.generators import element_group as eg
 
@@ -162,6 +163,7 @@ ORACLE = [('derivative', 4, 's', 'sm_90', SLOTS),
           ('volume', 4, 's', 'sm_90', LANES)]
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('by_value', [False, True],
                          ids=['numbers', 'by-value'])
 @pytest.mark.parametrize(
@@ -242,6 +244,7 @@ def _output(gen, tensors):
                         for d in outer.operations()))
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('by_value', [False, True],
                          ids=['numbers', 'by-value'])
 @pytest.mark.parametrize(
@@ -307,9 +310,8 @@ def test_the_scaled_tile_computes_on_the_gpu(order, by_value, target,
     if target.backend != 'cuda' or target.arch not in ('sm_90', 'sm_100'):
         pytest.skip('no GPU with wgmma or tcgen05')
     import dataclasses
-    import test_multi_element_async as tma
     special = dataclasses.replace(target, arch=target.arch + 'a')
-    tma._nvcc_builds(special.arch)
+    machine.nvcc(special.arch)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         result = run_case(_volume_case(order, by_value), special, cache_root,

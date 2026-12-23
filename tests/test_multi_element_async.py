@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import dataclasses
 import re
-import shutil
 import subprocess
 import types
 import warnings
@@ -29,6 +28,7 @@ from pathlib import Path
 import pytest
 
 import test_multi_element as me
+from harness import machine
 from tensorforge import toolchain
 from tensorforge.common.basic_types import Datatype
 from tensorforge.generators import element_group as eg
@@ -391,6 +391,7 @@ def test_the_tensor_memory_and_the_mbarrier_are_the_blocks():
 
 # -- the host oracle ------------------------------------------------------------ #
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 @pytest.mark.parametrize('shape', ['volume', 'chain', 'reuse', 'assign',
                                    'window'])
@@ -425,6 +426,7 @@ def test_every_element_of_two_trips_with_own_barriers_on_the_oracle(
                enable_sync_block_opt=False)
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('pending', [1, 2])
 @pytest.mark.parametrize('shape', ['volume', 'chain', 'reuse', 'assign',
                                    'window'])
@@ -524,29 +526,8 @@ def _two_trips(shape, arch, monkeypatch, streamed=False, group=4, count=7,
 
 # -- the build ------------------------------------------------------------------ #
 
-#: The first CUDA release that builds each arch-specific target.
-ARCH_RELEASE = {'sm_90a': (12, 0), 'sm_100a': (12, 8)}
-
-
-def _nvcc_builds(arch):
-    found = toolchain.COMPILERS['cuda'].find()
-    if not found or not shutil.which(found):
-        pytest.skip('nvcc not found')
-    listed = subprocess.run([found, '--list-gpu-code'], capture_output=True,
-                            text=True, timeout=60).stdout.split()
-    version = re.search(r'release (\d+)\.(\d+)', subprocess.run(
-        [found, '--version'], capture_output=True, text=True,
-        timeout=60).stdout)
-    release = (int(version.group(1)), int(version.group(2))) if version \
-        else (0, 0)
-    if (arch.rstrip('af') not in listed
-            or release < ARCH_RELEASE.get(arch, (0, 0))):
-        pytest.skip(f'nvcc {release[0]}.{release[1]} builds no {arch}')
-    return found
-
-
 def _sass(arch, tmp_path, shape='volume', order=6, **options):
-    nvcc = _nvcc_builds(arch)
+    nvcc = machine.nvcc(arch)
     gen = _kernel(arch, shape, order, 's', **options)
     context = me._context(arch, 's', multi_element='force',
                           **{**AUTO, **options})
@@ -562,23 +543,21 @@ def _sass(arch, tmp_path, shape='volume', order=6, **options):
                           '-c', str(src), '-o', str(obj)],
                          capture_output=True, text=True, timeout=1200)
     assert run.returncode == 0, run.stderr[-4000:]
-    tool = shutil.which('cuobjdump')
-    if tool is None:
-        pytest.skip('cuobjdump not found')
-    return subprocess.run([tool, '-sass', str(obj)], capture_output=True,
-                          text=True, timeout=600).stdout
+    return machine.cuobjdump(obj)
 
 
 def _count(sass, op):
     return len(re.findall(rf'\b{re.escape(op)}\b', sass))
 
 
+@pytest.mark.toolchain
 def test_compiled_for_sm90a_each_product_is_one_hgmma(tmp_path):
     sass = _sass('sm_90a', tmp_path)
     assert _count(sass, 'HGMMA') == 45 and _count(sass, 'LDSM') == 15
     assert _count(sass, 'HMMA') == 0
 
 
+@pytest.mark.toolchain
 def test_compiled_for_sm100a_each_product_is_one_utchmma(tmp_path):
     sass = _sass('sm_100a', tmp_path)
     assert _count(sass, 'UTCHMMA') == 45 and _count(sass, 'UTCBAR') == 1
@@ -603,7 +582,7 @@ def test_the_section_computes_on_the_gpu(shape, order, target, cache_root,
         pytest.skip('no GPU with an asynchronous matrix engine')
     from harness.runner import run_case
     special = dataclasses.replace(target, arch=target.arch + 'a')
-    _nvcc_builds(special.arch)
+    machine.nvcc(special.arch)
     group = eg.plan(me._descrs(shape, order, 's'), me._context(
         special.arch, 's', multi_element='force', **AUTO))
     assert group is not None
@@ -638,7 +617,7 @@ def test_the_pipelined_steps_compute_on_the_gpu(shape, target, cache_root,
     from harness import driver_emit
     from harness.runner import execute, run_case
     special = dataclasses.replace(target, arch='sm_90a')
-    _nvcc_builds(special.arch)
+    machine.nvcc(special.arch)
     case = types.SimpleNamespace(
         NAME=f'multi_element_pipelined_{shape}_o6s',
         DTYPE=Datatype.F32, BATCH=4099, TOL=me._normwise(),
@@ -754,6 +733,7 @@ def test_the_ring_reads_a_chunk_ahead(arch, instruction, monkeypatch):
     assert ahead == 2 * total // 15
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
 @pytest.mark.parametrize('shape', ['volume', 'reuse', 'assign', 'window'])
 def test_the_ring_computes_on_the_oracle(shape, arch, monkeypatch):
@@ -772,6 +752,7 @@ def test_the_ring_over_two_trips_on_the_oracle(shape, arch, monkeypatch):
     _two_trips(shape, arch, monkeypatch, streamed=True)
 
 
+@pytest.mark.toolchain
 def test_compiled_pipelined_each_product_is_one_hgmma_and_the_wait_keeps_one(
         tmp_path):
     """ptxas keeps the pipeline: 45 HGMMA, the steps' waits leave one
@@ -782,6 +763,7 @@ def test_compiled_pipelined_each_product_is_one_hgmma_and_the_wait_keeps_one(
     assert sorted(waits) == ['0x0'] + ['0x1'] * 14
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch,instruction', [('sm_90a', 'HGMMA'),
                                               ('sm_100a', 'UTCHMMA')])
 def test_compiled_o8_streams_b_and_issues_each_product_once(arch, instruction,
@@ -803,7 +785,7 @@ def test_the_ring_computes_on_the_gpu(shape, target, cache_root,
         pytest.skip('no GPU with an asynchronous matrix engine')
     from harness.runner import run_case
     special = dataclasses.replace(target, arch=target.arch + 'a')
-    _nvcc_builds(special.arch)
+    machine.nvcc(special.arch)
     _streaming(monkeypatch, special.arch, shape)
     group = eg.plan(me._descrs(shape, 6, 's'), me._context(
         special.arch, 's', multi_element='force', **AUTO))

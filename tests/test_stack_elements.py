@@ -203,6 +203,7 @@ def test_the_traversal_visits_stacks():
     assert set(stacks.values()) == {None, 2}, stacks
 
 
+@pytest.mark.oracle
 def test_with_two_stages_a_stack_computes_what_its_elements_compute():
     """The copies for the next stack issued a whole trip ahead into a second
     stage, each element's through its own pointer for that stack."""

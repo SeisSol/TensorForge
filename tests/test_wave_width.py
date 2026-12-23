@@ -19,11 +19,14 @@ HIP installation (`TF_HIP_INCLUDE`, a path list, or `$ROCM_PATH/include`).
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from harness import machine
+
+pytestmark = pytest.mark.toolchain
 
 INCLUDE = Path(__file__).resolve().parent.parent / 'src' / 'tensorforge' / 'include'
 
@@ -38,20 +41,6 @@ def _hip_includes():
     return None
 
 
-def _clang():
-    for name in ('clang++', 'clang'):
-        path = shutil.which(name)
-        if path is None:
-            continue
-        probe = subprocess.run(
-            [path, '-x', 'hip', '--offload-arch=gfx942', '--offload-device-only',
-             '-nogpulib', '-nogpuinc', '-S', '-o', '-', '-'],
-            input='', capture_output=True, text=True, timeout=60)
-        if probe.returncode == 0:
-            return path
-    return None
-
-
 def _wrapper(clang):
     """clang's own HIP runtime wrapper, which `-nogpuinc` leaves out."""
     res = subprocess.run([clang, '-print-resource-dir'], capture_output=True,
@@ -62,9 +51,7 @@ def _wrapper(clang):
 
 @pytest.fixture(scope='module')
 def compile_hip(tmp_path_factory):
-    clang = _clang()
-    if clang is None:
-        pytest.skip('no clang that compiles HIP device code for AMDGPU')
+    clang = machine.amd_clang()
     includes = _hip_includes()
     if includes is None:
         pytest.skip('no HIP headers (TF_HIP_INCLUDE or $ROCM_PATH/include)')

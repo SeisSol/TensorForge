@@ -21,9 +21,7 @@ for sm_100a.
 
 from __future__ import annotations
 
-import functools
 import re
-import shutil
 import subprocess
 import types
 from pathlib import Path
@@ -32,6 +30,7 @@ import pytest
 import yaml
 
 import test_multi_element_async as tma
+from harness import machine
 from tensorforge import toolchain
 from tensorforge.backend.pir.build import IRBuilder
 from tensorforge.backend.pir.core import IRError
@@ -305,38 +304,6 @@ def test_the_harness_keys_a_build_with_the_checks_apart(monkeypatch):
 
 # -- with nvcc --------------------------------------------------------------- #
 
-#: The release that brought the family-specific targets, of parts an older
-#: nvcc already lists (CUDA 12.8 has sm_100 and no sm_100f).
-FAMILY_RELEASE = (12, 9)
-
-
-@functools.lru_cache(maxsize=None)
-def _toolkit():
-    found = toolchain.COMPILERS['cuda'].find()
-    if not found or not shutil.which(found):
-        return None, (), (0, 0)
-    listed = subprocess.run([found, '--list-gpu-code'], capture_output=True,
-                            text=True, timeout=60).stdout.split()
-    version = re.search(r'release (\d+)\.(\d+)', subprocess.run(
-        [found, '--version'], capture_output=True, text=True,
-        timeout=60).stdout)
-    release = (int(version.group(1)), int(version.group(2))) if version \
-        else (0, 0)
-    return found, tuple(listed), release
-
-
-def _nvcc_for(arch):
-    """The toolkit's nvcc, or a skip where it builds no `arch`: the part not
-    in `nvcc --list-gpu-code`, or a family target older than its release."""
-    nvcc, listed, release = _toolkit()
-    if nvcc is None:
-        pytest.skip('nvcc not found')
-    if (arch.rstrip('af') not in listed
-            or (arch.endswith('f') and release < FAMILY_RELEASE)):
-        pytest.skip(f'nvcc {release[0]}.{release[1]} builds no {arch}')
-    return nvcc
-
-
 #: What the device pass of `cuda.h` decides for a target, checked against
 #: what its description says, by the preprocessor alone.
 _GUARD = '''#include "tensorforge_device/cuda.h"
@@ -351,6 +318,7 @@ _GUARD = '''#include "tensorforge_device/cuda.h"
 '''
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', SPECIFIC + ('sm_90a', 'sm_100', 'sm_107',
                                              'sm_120'))
 def test_cuda_h_takes_each_target_as_described(arch, tmp_path, no_checks):
@@ -358,7 +326,7 @@ def test_cuda_h_takes_each_target_as_described(arch, tmp_path, no_checks):
     -- nvcc names an `f` target by `__CUDA_ARCH_FAMILY_SPECIFIC__` alone --
     and, where a matrix engine reads descriptors, their start address in as
     many bits as the description states: 15 on sm_107a and sm_107f."""
-    nvcc = _nvcc_for(arch)
+    nvcc = machine.nvcc(arch)
     target = Target(arch, 'cuda')
     engine = target.tcgen05() or target.wgmma()
     bits = target.hw.matrix_descriptor_address_bits if engine else None
@@ -382,6 +350,7 @@ __global__ void descriptor(unsigned long long *out, int i) {
 '''
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', SPECIFIC + ('sm_90a',))
 def test_the_descriptor_fills_the_field_the_description_states(arch,
                                                                tmp_path,
@@ -390,7 +359,7 @@ def test_the_descriptor_fills_the_field_the_description_states(arch,
     bits in the PTX of `tensorforge::matrixDescriptor` -- 15 on sm_107a and
     sm_107f, where an opted-into block reaches past 256 kB -- whether nvcc
     writes the mask or a field extraction."""
-    nvcc = _nvcc_for(arch)
+    nvcc = machine.nvcc(arch)
     bits = Target(arch, 'cuda').hw.matrix_descriptor_address_bits
     src = tmp_path / 'descriptor.cu'
     src.write_text(_DESCRIPTOR)
@@ -422,13 +391,14 @@ def test_the_family_writes_sm100as_tile(arch):
     assert _text(arch) == _text('sm_100a')
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['sm_103a', 'sm_107a', 'sm_110a',
                                   'sm_100f'])
 def test_ptxas_builds_the_o4_volume_tile(arch, tmp_path):
     """Compiled for each: one UTCHMMA a product of the source -- the guard
     holds, so no product is left out -- and the tensor memory allocated and
     freed."""
-    _nvcc_for(arch)
+    machine.nvcc(arch)
     src = tma._kernel(arch, 'volume', 4, 's').get_kernel()
     sass = tma._sass(arch, tmp_path, 'volume', 4)
     products = src.count('tcgen05.mma.cta_group')

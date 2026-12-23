@@ -9,12 +9,12 @@ tile's mixer pool runs on.  Every kernel without a region runs as before."""
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from harness import machine
 from tensorforge.reference import kernel_eval as ke
 
 INCLUDE = Path(__file__).resolve().parents[1] / 'src' / 'tensorforge' / 'include'
@@ -202,12 +202,11 @@ def test_a_region_every_lane_enters():
         _run(src)
 
 
+@pytest.mark.toolchain
 def test_the_helpers_build(tmp_path):
     """`warpsApart` and `ticketTake` built for sm_100a: a kernel taking
     tickets in a region compiles."""
-    nvcc = shutil.which('nvcc')
-    if nvcc is None:
-        pytest.skip('nvcc not found')
+    nvcc = machine.nvcc('sm_100a')
     src = tmp_path / 'pool.cu'
     src.write_text(
         '#include "tensorforge_device/cuda.h"\n'
@@ -224,7 +223,4 @@ def test_the_helpers_build(tmp_path):
                           str(tmp_path / 'pool.o'), '-I', str(INCLUDE),
                           str(src)], capture_output=True, text=True,
                          timeout=600)
-    if run.returncode and 'sm_100a' in run.stderr and 'not defined' in \
-            run.stderr:
-        pytest.skip('nvcc builds no sm_100a')
     assert run.returncode == 0, run.stderr[-2000:]

@@ -230,6 +230,7 @@ ORACLE = [('elastic', 4, 's', 'slots'), ('elastic', 6, 's', 'slots'),
 TOLERANCE = {'s': 1e-6, 'd': 1e-12}
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize('system,order,precision,form', ORACLE,
                          ids=[f'{s}-o{o}{p}-{f}' for s, o, p, f in ORACLE])
 def test_the_form_against_the_per_element_kernel_on_the_oracle(

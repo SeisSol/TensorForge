@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from harness import machine
 from tensorforge.backend.instructions.compute.primitives.amd import dpp_block
 from tensorforge.backend.pir.build import IRBuilder
 from tensorforge.backend.pir.core import ScalarType
@@ -316,29 +317,15 @@ __global__ void k(float *o, double *p) {
 '''
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx90a', 'gfx942'])
 def test_on_gfx9_every_dpp_asm_waits_behind_itself(arch, tmp_path):
     """`hip.h`'s own DPP assembly -- the single fused FMAs and the fused quad
     transpose -- ends in a wait on gfx9, as a block where the kernel issues a
     matrix instruction does: `hip.h` cannot tell whether it does.  hipcc's
     listing has an `s_nop` right behind the last DPP instruction of each."""
-    import subprocess
-    from harness import syntax
-    from tensorforge import toolchain
-    hipcc = syntax.device_compiler('hip')
-    if hipcc is None:
-        pytest.skip('hipcc not found')
-    src = tmp_path / 'dpp.hip'
-    src.write_text(SNIPPET)
-    run = subprocess.run([hipcc, '-O3', '-std=c++17', f'--offload-arch={arch}',
-                          '-I', toolchain.include_dir(), '--cuda-device-only',
-                          '-S', '-o', '-', str(src)],
-                         capture_output=True, text=True, timeout=600)
-    if run.returncode and 'offload-arch' in run.stderr:
-        pytest.skip(f'hipcc does not know {arch}')
-    assert run.returncode == 0, run.stderr[-2000:]
-    body = [l.strip() for l in run.stdout.splitlines()
-            if l.startswith('\t') and not l.strip().startswith(';')]
+    body = machine.instructions(
+        machine.amd_assembly(SNIPPET, arch, tmp_path))
     # Wherever a run of DPP instructions ends -- the next one neither DPP nor
     # the mask move between the transpose's pairs -- a wait follows.
     ends = [i for i, line in enumerate(body[:-1]) if '_dpp' in line
@@ -367,6 +354,7 @@ extern "C" __global__ void k_readlane(float *o, int *r) {
 """
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch, lane_read', [('gfx90a', 0), ('gfx942', 1),
                                              ('gfx950', 1)])
 def test_the_compiler_waits_behind_assembly_for_what_reads_it(arch, lane_read,
@@ -377,23 +365,11 @@ def test_the_compiler_waits_behind_assembly_for_what_reads_it(arch, lane_read,
     gfx94x and later) as it does behind a VALU instruction -- it counts any
     writer there.  Only an MFMA it waits for behind a VALU instruction alone,
     which is why a block waits behind itself in a kernel that issues one."""
-    import subprocess
-    from harness import syntax
-    hipcc = syntax.device_compiler('hip')
-    if hipcc is None:
-        pytest.skip('hipcc not found')
-    src = tmp_path / 'hazard.hip'
-    src.write_text(HAZARD_SNIPPET)
-    run = subprocess.run([hipcc, '-O3', '-std=c++17', f'--offload-arch={arch}',
-                          '--cuda-device-only', '-S', '-o', '-', str(src)],
-                         capture_output=True, text=True, timeout=600)
-    if run.returncode and 'offload-arch' in run.stderr:
-        pytest.skip(f'hipcc does not know {arch}')
-    assert run.returncode == 0, run.stderr[-2000:]
+    isa = machine.amd_assembly(HAZARD_SNIPPET, arch, tmp_path)
 
     def behind_write(kernel):
         """The wait states between the assembly's write and its reader."""
-        text = run.stdout.split(f'{kernel}:', 1)[1].split('s_endpgm', 1)[0]
+        text = isa.split(f'{kernel}:', 1)[1].split('s_endpgm', 1)[0]
         body = [l.strip() for l in text.splitlines()
                 if l.startswith('\t') and not l.strip().startswith(('.', ';'))]
         start = next(i for i, l in enumerate(body) if l.startswith('v_mul_f32'))

@@ -33,7 +33,7 @@ from pathlib import Path
 
 import pytest
 
-from harness import UNSUPPORTED, syntax
+from harness import UNSUPPORTED, machine, syntax
 
 pytestmark = pytest.mark.skipif(
     syntax.compiler() is None,
@@ -281,6 +281,7 @@ def _device_cases():
     return out
 
 
+@pytest.mark.toolchain
 @pytest.mark.slow
 @pytest.mark.parametrize("dev_case,backend", _device_cases())
 def test_generated_kernel_survives_the_device_front_end(dev_case, backend):
@@ -302,8 +303,7 @@ def test_generated_kernel_survives_the_device_front_end(dev_case, backend):
     from tensorforge.generators.generator import Generator
 
     fe = syntax.device_front_end(backend)
-    if syntax.device_compiler(backend) is None:
-        pytest.skip(f"{fe.default} not found; set ${fe.env}")
+    machine.compiler(backend)
     known = syntax.device_known_bad(dev_case.NAME, backend)
     if known:
         pytest.xfail(known)

@@ -680,6 +680,7 @@ def oracle_target(request, monkeypatch):
     return backend, arch
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize("options", OPTIONS, ids=OPTION_IDS)
 def test_inputs_through_a_list_that_repeats_and_skips(options, oracle_target):
     """The inputs through a list naming some cells twice and others never;
@@ -691,6 +692,7 @@ def test_inputs_through_a_list_that_repeats_and_skips(options, oracle_target):
     assert _worst(INPUTS, repeats, backend, arch, **options) < 1e-6
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize("options", [
     dict(enable_multibuffer=True, move_distance=2),
     dict(enable_multibuffer=True, move_distance=2, pointer_stage=False),
@@ -710,6 +712,7 @@ def test_two_staged_pointers_through_a_list_that_repeats(options,
     assert _worst(STAGED, repeats, backend, arch, **options) < 1e-6
 
 
+@pytest.mark.oracle
 @pytest.mark.parametrize("options", OPTIONS, ids=OPTION_IDS)
 @pytest.mark.parametrize("addressings", [OWN, OWN_POINTER],
                          ids=["own", "own-pointer"])

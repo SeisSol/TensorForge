@@ -19,11 +19,11 @@ its instructions, and the reference interpreter.
 from __future__ import annotations
 
 import re
-import subprocess
 from dataclasses import replace
 
 import pytest
 
+from harness import machine
 from tensorforge.backend import pir
 from tensorforge.backend.pir import INDEX, IRBuilder, MemSpace, Op
 from tensorforge.backend.pir.buffers import buffer_base, verify_buffer
@@ -284,25 +284,11 @@ def test_gfx1250_s_copy_into_the_lds_is_no_lds_dma():
 
 
 def _assemble(source, arch, tmp_path):
-    from harness import syntax
-    from tensorforge import toolchain
-    hipcc = syntax.device_compiler('hip')
-    if hipcc is None:
-        pytest.skip('hipcc not found')
-    path = tmp_path / f'{arch}.hip'
-    path.write_text('#include "tensorforge_device/hip.h"\n' + source)
-    run = subprocess.run([hipcc, '-O3', '-std=c++17', f'--offload-arch={arch}',
-                          '-I', toolchain.include_dir(), '--cuda-device-only',
-                          '-S', '-o', '-', str(path)],
-                         capture_output=True, text=True, timeout=600)
-    if run.returncode and re.search(r'unsupported .*architecture|'
-                                    r'invalid offload arch', run.stderr):
-        pytest.skip(f'hipcc does not know {arch}')
-    assert run.returncode == 0, run.stderr[-3000:]
-    return [line.strip() for line in run.stdout.splitlines()
-            if line.startswith('\t') and not line.strip().startswith(';')]
+    return machine.instructions(machine.amd_assembly(
+        '#include "tensorforge_device/hip.h"\n' + source, arch, tmp_path))
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx90a', 'gfx942', 'gfx950'])
 def test_the_preload_compiles_to_buffer_loads_into_the_lds(arch, tmp_path):
     """Read off the instructions: the copies are `buffer_load_dword ...
@@ -323,6 +309,7 @@ def test_the_preload_compiles_to_buffer_loads_into_the_lds(arch, tmp_path):
     assert not any(ins.startswith('ds_read') for ins in asm[copies[0]:barrier])
 
 
+@pytest.mark.toolchain
 def test_the_compiler_keeps_the_copies_and_the_counts(tmp_path):
     """Two copies and their waits, compiled for gfx942: two buffer loads
     into the LDS, and each wait kept as written -- the compiler places none

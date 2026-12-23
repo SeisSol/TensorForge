@@ -19,11 +19,11 @@ header -- but a drift between the two fails here.
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
 
+from harness import machine
 from tensorforge.backend.instructions.compute.primitives import amd
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
@@ -211,32 +211,20 @@ def test_the_table_gives_a_block_the_lds_of_a_work_group(arch):
     assert hw.max_local_mem_size_per_block == LDS_A_BLOCK[arch]
 
 
+@pytest.mark.toolchain
 @pytest.mark.parametrize("arch", LDS_A_BLOCK)
 def test_the_compiler_takes_a_block_with_all_of_it_and_no_more(arch, tmp_path):
-    from harness import syntax
-    hipcc = syntax.device_compiler("hip")
-    if hipcc is None:
-        pytest.skip("hipcc not found")
-
     def compiled(nbytes):
-        path = tmp_path / f"{arch}-{nbytes}.hip"
-        path.write_text(
+        return machine.amd_compile(
             '#include "hip/hip_runtime.h"\n'
             '__global__ void k(int *x) {\n'
             f'  __shared__ int lds[{nbytes // 4}];\n'
             '  lds[x[threadIdx.x]] = 1;\n'
             '  __syncthreads();\n'
             '  x[threadIdx.x] = lds[threadIdx.x];\n'
-            '}\n')
-        return subprocess.run(
-            [hipcc, "-O3", f"--offload-arch={arch}", "--cuda-device-only",
-             "-S", "-o", "-", str(path)],
-            capture_output=True, text=True, timeout=600)
+            '}\n', arch, tmp_path)
 
     whole = compiled(LDS_A_BLOCK[arch])
-    if whole.returncode and re.search(r"unsupported .*architecture|"
-                                      r"invalid offload arch", whole.stderr):
-        pytest.skip(f"hipcc does not know {arch}")
     assert whole.returncode == 0, whole.stderr[-2000:]
     more = compiled(LDS_A_BLOCK[arch] + 4)
     assert more.returncode and "exceeds limit" in more.stderr, (
