@@ -11547,6 +11547,23 @@ GROUPS['amdformula'] = ('tests/test_amd_layouts.py -n 4', [
          '        return None\n    return Provenance.FORMULA\n', 1)),
 ])
 
+#: A kernel handed over as terms: whoever wrote the call never learns how the
+#: kernel wants its operands stored, so none may be given an order of its own
+#: or a packing, whatever the environment asks for.
+GROUPS['termstorage'] = ('tests/test_term_interface.py', [
+    ('a kernel of terms built as if its caller collected the storage',
+     sub(YATETO, 'tensors, Options(**AS_DESCRIBED))', 'tensors)', 1)),
+    ('an operand of such a kernel given the order its reader wants',
+     sub(YATETO, "{'prepare_operands': False, 'pack_operands': 'off'}",
+         "{'pack_operands': 'off'}", 1)),
+    ('an operand of such a kernel packed',
+     sub(YATETO, "{'prepare_operands': False, 'pack_operands': 'off'}",
+         "{'prepare_operands': False}", 1)),
+    ("the caller's options dropped on the way to the build",
+     sub(YATETO, '                      options=self._options)\n',
+         '                      options=None)\n', 1)),
+])
+
 #: The cases' inputs and references, which only a machine with a GPU would
 #: otherwise notice, and the oracle run that holds the kernels to them.
 GROUPS['casereferences'] = (
