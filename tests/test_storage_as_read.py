@@ -36,6 +36,7 @@ import warnings
 
 import pytest
 
+from harness.compare import normwise
 from tensorforge.analysis import antiunify, families
 from tensorforge.analysis.icache import code_bytes
 from tensorforge.backend.instructions import abstract_instruction
@@ -56,7 +57,7 @@ import test_form_dispatch as fd
 import test_row_blocks as rb
 import test_wrap_outputs_check as woc
 from test_merged_rotation import HOST, _wrong
-from test_mma_oracle import TOLERANCE, _normwise
+from test_mma_oracle import TOLERANCE
 
 ARCH = 'sm_90'
 
@@ -325,7 +326,7 @@ def test_the_list_written_out_reads_an_operator_as_the_run_stores_it(
 def test_the_list_written_out_computes_with_the_order_of_the_run(one_operator):
     kernel = one_operator('sm_90')
     got, runs = kernel.run({'tensor_cores': True, 'prepare_operands': True})
-    errors = _normwise(got, kernel.expected())
+    errors = normwise(got, kernel.expected())
     assert runs == 0
     assert len(errors) == 5 and max(errors.values()) <= TOLERANCE['s']
 

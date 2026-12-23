@@ -30,6 +30,7 @@ import test_hiorder_tile as hot
 import test_multi_element as me
 import test_multi_element_async as tma
 from harness import machine
+from harness.compare import furthest
 
 #: The asynchronous engines, B prepared (`test_folded_star.AUTO`).
 AUTO = {'matrix_engine': 'auto', 'matrix_ring': 'prepared'}
@@ -106,8 +107,7 @@ def test_tcgen05_s_folded_star_named_on_the_oracle():
         **options, 'matrix_star_sums': 'named'})
     plain, _ = me._oracle_outputs('volume', 's', 'sm_100a', options)
     assert [key for key in want if got[key] != plain[key]] == []
-    scale = max(abs(v) for v in want.values())
-    assert max(abs(got[key] - want[key]) for key in want) <= 1e-6 * scale
+    assert furthest((got[key], want[key]) for key in want) <= 1e-6
 
 
 def _star_loop(sass: str) -> list:

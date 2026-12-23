@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from harness import UNSUPPORTED
+from harness.compare import apart
 from tensorforge.backend.instructions.memory.load import GlbToRegLoader
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
@@ -1090,7 +1091,7 @@ def test_elementwise_reads_a_slice_at_its_offset(backend, arch):
             a, b = before.read(ia, idx), before.read(i, idx)
             want = a + b if c < case.CUT else max(a, b)
             got = mem.get((ia, idx))
-            if got is None or abs(got - want) > 1e-9:
+            if got is None or apart(got, want) > 1e-9:
                 wrong.append((r, c))
     assert not wrong, (f"{len(wrong)} entries of IA are wrong, first "
                        f"{wrong[:4]}")
@@ -1128,7 +1129,7 @@ def test_reduction_reads_a_slice_at_its_offset(backend, arch):
         got = mem.get((names["D"], r))
         want = (before.read(names["A"], r + 64 * 17)
                 + before.read(names["A"], r + 64 * 18))
-        if got is None or abs(got - want) > 1e-9:
+        if got is None or apart(got, want) > 1e-9:
             wrong.append(r)
     assert not wrong, f"rows {wrong[:8]} summed the wrong columns"
 
@@ -1154,7 +1155,7 @@ def test_a_term_of_scalars_alone_is_their_product(backend, arch):
     for r in range(case.M):
         want = before.read(b, r) + case.A * case.B
         got = mem.get((out, r))
-        if got is None or abs(got - want) > 1e-6 * max(1.0, abs(want)):
+        if got is None or apart(got, want) > 1e-6 * max(1.0, abs(want)):
             wrong.append((r, got, want))
     assert not wrong, f"{len(wrong)} entries of O are wrong, first {wrong[:3]}"
 
@@ -1223,7 +1224,7 @@ def test_a_window_past_the_first_block_pairs_each_step_with_its_row(backend,
                        * before.read(names["B"], k + j * depth)
                        for k in range(depth))
             got = mem.get((names["C"], i + j * rows))
-            if got is None or abs(got - want) > 1e-6 * max(1.0, abs(want)):
+            if got is None or apart(got, want) > 1e-6 * max(1.0, abs(want)):
                 wrong.append((i, j, got, want))
     assert not wrong, f"{len(wrong)} entries of C are wrong, first {wrong[:3]}"
 

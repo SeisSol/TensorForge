@@ -59,6 +59,7 @@ from unittest import mock
 import pytest
 
 from small_lists import Operations
+from harness.compare import apart
 from tensorforge.backend.instructions.ptr_manip import VariantLoop
 from tensorforge.backend.symbol import SymbolType
 from tensorforge.common.basic_types import Datatype
@@ -206,7 +207,7 @@ def _right(description, dtype, arch, only=None, **options):
     for alias in sorted({a for a, _ in want if only in (None, a)}):
         keys = [k for k in want if k[0] == alias]
         scale = max(abs(want[k]) for k in keys) or 1.0
-        wrong = [k for k in keys if abs(got[k] - want[k]) > 1e-9 * scale]
+        wrong = [k for k in keys if apart(got[k], want[k]) > 1e-9 * scale]
         assert not wrong, (alias, len(wrong), len(keys), wrong[:3])
 
 

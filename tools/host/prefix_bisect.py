@@ -13,9 +13,11 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'tests')]
 
 import lockstep as lanes
+from harness.compare import apart
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.matrix.boundingbox import BoundingBox
@@ -102,7 +104,7 @@ def evaluate(descrs, upto, backend="cuda", arch="sm_86", seed=1):
             continue
         got = lanes.read(mem, rename[name], shapes[name], sto)
         exp = arrays[name]
-        worst = max(worst, float((np.abs(got - exp)
+        worst = max(worst, float((apart(got, exp)
                                   / np.maximum(np.abs(exp), 1e-9)).max()))
     return worst
 

@@ -39,6 +39,7 @@ from pathlib import Path
 import pytest
 
 from harness import machine
+from harness.compare import apart
 from tensorforge import toolchain
 from tensorforge.backend.instructions.compute.primitives import nvidia
 from tensorforge.backend.pir import engines
@@ -695,7 +696,7 @@ def test_a_body_comes_through_the_pipeline_with_its_products_in_place(name):
     assert [s.op for s, _ in walk(out) if s.op in kept] == [
         s.op for s, _ in walk(body) if s.op in kept]
     got, want = _run_oracle(case, _oracle_source(_emit(out, ctx)))
-    assert max(abs(g - w) / max(1.0, abs(w)) for g, w in zip(got, want)) \
+    assert max(apart(g, w) / max(1.0, abs(w)) for g, w in zip(got, want)) \
         < 1e-12
 
 
@@ -995,7 +996,7 @@ def test_the_oracle_multiplies_as_the_ptx_lays_the_operands_out(name):
     layouts the descriptors state (`engines.descriptor_offset`), and read D
     by the fragment layout.  The two agree on every product."""
     got, want = _run_oracle(CASES[name])
-    worst = max(abs(g - w) / max(1.0, abs(w)) for g, w in zip(got, want))
+    worst = max(apart(g, w) / max(1.0, abs(w)) for g, w in zip(got, want))
     assert worst < 1e-12, worst
 
 
@@ -1311,6 +1312,6 @@ def test_gpu_on_sm90(name, kind, tmp_path):
     scale = max(abs(w) for w in want) or 1.0
     bound = 0.0 if kind == 'int' else 1e-5 * scale
     bad = [(i // case.n, i % case.n, g, w)
-           for i, (g, w) in enumerate(zip(got, want)) if abs(g - w) > bound]
+           for i, (g, w) in enumerate(zip(got, want)) if apart(g, w) > bound]
     assert not bad, (f'{len(bad)} of {len(want)} elements of D differ '
                      f'(row, column, got, want): {bad[:6]}')

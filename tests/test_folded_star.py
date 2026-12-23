@@ -35,6 +35,7 @@ import pytest
 import test_multi_element as me
 import test_multi_element_async as tma
 from harness import machine
+from harness.compare import furthest
 from tensorforge.common.basic_types import Datatype
 from tensorforge.generators import element_group as eg
 
@@ -281,8 +282,7 @@ def test_the_halves_give_d_bit_for_bit(arch, monkeypatch):
                                    {**AUTO, 'matrix_star': 'halves'})
     plain, _ = me._oracle_outputs('volume', 's', arch, AUTO)
     assert [key for key in want if got[key] != plain[key]] == []
-    scale = max(abs(v) for v in want.values())
-    assert max(abs(got[key] - want[key]) for key in want) <= 1e-6 * scale
+    assert furthest((got[key], want[key]) for key in want) <= 1e-6
 
 
 # -- the build ------------------------------------------------------------------- #

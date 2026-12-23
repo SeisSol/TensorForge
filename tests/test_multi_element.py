@@ -35,6 +35,7 @@ from pathlib import Path
 import pytest
 
 from harness import machine
+from harness.compare import furthest, normwise
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.options import Options
@@ -2009,9 +2010,7 @@ def test_a_grid_aligned_to_the_tiles_computes_on_the_oracle(shape,
         got, _ = kernel.run({'multi_element': 'force'})
     want = kernel.expected()
     assert written and written <= stored, sorted(written - stored)
-    assert all(math.isfinite(got[key]) for key in want)
-    scale = max(abs(v) for v in want.values())
-    assert max(abs(got[key] - want[key]) for key in want) <= 1e-6 * scale
+    assert furthest((got[key], want[key]) for key in want) <= 1e-6
 
 
 @pytest.mark.parametrize('shape,precision,pitched,ldmatrix', [
@@ -2545,24 +2544,14 @@ def _host():
 
 def _oracle_errors(shape, precision, arch, options):
     """The kernel run by the host interpreter against NumPy: each output's
-    error, normwise -- infinite where a cell of it is no finite number,
-    which Python's `max` would pass over unless it came first."""
+    error, normwise."""
     host = _host()
     kernel = host.Kernel(DESCRIPTIONS[shape](6, precision), _dtype(precision),
                          arch)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         got, _ = kernel.run({'multi_element': 'force', **options})
-    want = kernel.expected()
-    errors = {}
-    for alias in {alias for alias, _ in want}:
-        keys = [key for key in want if key[0] == alias]
-        scale = max(abs(want[key]) for key in keys) or 1.0
-        if not all(math.isfinite(got[key]) for key in keys):
-            errors[alias] = math.inf
-            continue
-        errors[alias] = max(abs(got[key] - want[key]) for key in keys) / scale
-    return errors
+    return normwise(got, kernel.expected())
 
 
 @pytest.mark.oracle
@@ -2618,12 +2607,8 @@ def test_a_number_in_the_padding_reaches_no_result(monkeypatch):
         got, _ = kernel.run({'multi_element': 'force'})
     want = kernel.expected()
     assert max(abs(want[key]) for key in want) > 1e15
-    assert all(math.isfinite(got[key]) for key in want)
-    for alias in {alias for alias, _ in want}:
-        keys = [key for key in want if key[0] == alias]
-        scale = max(abs(want[key]) for key in keys)
-        error = max(abs(got[key] - want[key]) for key in keys) / scale
-        assert error <= 1e-6, (alias, error)
+    errors = normwise(got, want)
+    assert max(errors.values()) <= 1e-6, errors
 
 
 def _oracle_outputs(shape, precision, arch, options, order=6):
@@ -2669,10 +2654,8 @@ def test_a_in_halves_gives_d_bit_for_bit(shape, arch, halves, monkeypatch):
     _no_halves(monkeypatch)
     assert eg.halves(eg.plan(_descrs(shape, 6, 's'), context).section) == 0
     plain, _ = _oracle_outputs(shape, 's', arch, {})
-    assert all(math.isfinite(got[key]) for key in want)
     assert [key for key in want if got[key] != plain[key]] == []
-    scale = max(abs(v) for v in want.values())
-    assert max(abs(got[key] - want[key]) for key in want) <= 1e-6 * scale
+    assert furthest((got[key], want[key]) for key in want) <= 1e-6
 
 
 def test_the_trip_reads_no_shared_memory_it_did_not_write(monkeypatch):
@@ -2697,9 +2680,7 @@ def test_the_trip_reads_no_shared_memory_it_did_not_write(monkeypatch):
     monkeypatch.setattr(kernel_eval.Slot, 'read', sentinel)
     got, want = _oracle_outputs('volume', 's', 'sm_90', {}, order=4)
     assert not unwritten, sorted(unwritten)[:8]
-    assert all(math.isfinite(got[key]) for key in want)
-    scale = max(abs(v) for v in want.values())
-    assert max(abs(got[key] - want[key]) for key in want) <= 1e-6 * scale
+    assert furthest((got[key], want[key]) for key in want) <= 1e-6
 
 
 #: The oracle's seed for its fill of memory (`kernel_eval.Slot`).

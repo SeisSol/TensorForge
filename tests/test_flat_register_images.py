@@ -49,6 +49,7 @@ import numpy as np
 import pytest
 
 import test_multi_element as me
+from harness.compare import furthest
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.spp import ListSPP
@@ -230,8 +231,8 @@ def _on_the_oracle(kind, arch, precision='s', backend='hip'):
 
 
 def _worst(got, want):
-    return max(float(np.abs(got[e] - want[e]).max()
-                     / (np.abs(want[e]).max() or 1.0)) for e in range(COUNT))
+    return max(furthest(zip(got[e].flat, want[e].flat))
+               for e in range(COUNT))
 
 
 @pytest.mark.parametrize('arch,precision', [(a, 's') for a in AMD]

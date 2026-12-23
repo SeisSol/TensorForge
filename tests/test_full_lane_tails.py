@@ -27,6 +27,7 @@ import numpy as np
 import pytest
 
 from harness import UNSUPPORTED
+from harness.compare import apart
 from tensorforge.backend.instructions.compute.multilinear import (
     MultilinearInstruction)
 from tensorforge.backend.symbol import SymbolType
@@ -332,7 +333,7 @@ def test_what_a_window_leaves_out_adds_nothing_to_the_destination(shape,
         want = kernel.expected()
     assert runs == (0 if build == 'written out' else 1)
     wrong = sorted(key for key, value in want.items()
-                   if abs(got[key] - value) > 1e-9 * max(1.0, abs(value)))
+                   if apart(got[key], value) > 1e-9 * max(1.0, abs(value)))
     assert not wrong, wrong[:8]
 
 

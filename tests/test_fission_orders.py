@@ -14,6 +14,7 @@ value of `dQ(2)` wrong on sm_100 and sm_120.  Each section is now told which
 of its operands another one reads (`Tensor.read_elsewhere`).
 """
 
+from harness.compare import apart
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.helper import generate_tmp_matrix
@@ -159,10 +160,7 @@ def _oracle_errors(descrs, numbers, want):
         name = ops[alias].kernel_name
         got = np.array([mem[(name, i)] for i in range(w.size)]
                        ).reshape(w.shape, order='F')
-        # NaN where a cell is no number, which the callers' `max` over the
-        # outputs would pass over unless it came first: infinite instead.
-        error = float(np.abs(got - w).max())
-        errors[alias] = error if np.isfinite(error) else float('inf')
+        errors[alias] = float(apart(got, w).max())
     return errors
 
 

@@ -40,8 +40,10 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'tests')]
 
+from harness.compare import relative  # noqa: E402
 from tensorforge.common.basic_types import Addressing, Datatype  # noqa: E402
 from tensorforge.common.context import Context, Options  # noqa: E402
 from tensorforge.common.options import registry  # noqa: E402
@@ -222,8 +224,7 @@ def _compare(got, want):
     """(slots, disagreeing, worst relative deviation, where)."""
     bad, worst, where = 0, 0.0, None
     for key, w in want.items():
-        g = got[key]
-        rel = abs(g - w) / max(abs(g), abs(w), 1e-30) if g != w else 0.0
+        rel = relative(got[key], w)
         if rel > TOLERANCE:
             bad += 1
         if rel > worst:

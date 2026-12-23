@@ -25,6 +25,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from harness.compare import apart
 from tensorforge.backend.instructions.builders import multilinear_builder
 from tensorforge.backend.symbol import SymbolType
 from tensorforge.common.basic_types import Addressing, Datatype
@@ -111,7 +112,7 @@ def _worst(descrs):
             got = mem.get((t.name, slot))
             if got is None:
                 got = fill.read(t.name, slot)
-            worst = max(worst, abs(got - arrays[alias][cell]))
+            worst = max(worst, apart(got, arrays[alias][cell]))
     return worst
 
 

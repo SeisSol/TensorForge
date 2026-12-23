@@ -20,13 +20,13 @@ from __future__ import annotations
 import importlib.util
 import json
 import lzma
-import math
 import warnings
 from pathlib import Path
 
 import pytest
 
 import test_row_blocks as rb
+from harness.compare import normwise
 from tensorforge.generators import element_group as eg
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -71,18 +71,6 @@ def _runs(order, precision, options):
     return got, got_stacked, blocked
 
 
-def _normwise(got, want):
-    out = {}
-    for alias in {alias for alias, _ in want}:
-        keys = [key for key in want if key[0] == alias]
-        scale = max(abs(want[key]) for key in keys) or 1.0
-        if not all(math.isfinite(got[key]) for key in keys):
-            out[alias] = math.inf
-            continue
-        out[alias] = max(abs(got[key] - want[key]) for key in keys) / scale
-    return out
-
-
 CASES = ([(order, precision, form) for form in ('d', 'mma')
           for precision in ('s', 'd') for order in rb.ORDERS]
          + [(order, 's', 'async') for order in rb.ORDERS])
@@ -110,7 +98,7 @@ def test_the_blocks_hold_the_stacked_product_to_the_bit(order, precision,
         if value != other:
             differ.append((slot, value, other))
     assert not differ, differ[:4]
-    for alias, error in _normwise(got, kernel.expected()).items():
+    for alias, error in normwise(got, kernel.expected()).items():
         assert error <= TOLERANCE[precision], (alias, error)
 
 
@@ -124,7 +112,7 @@ def test_the_lanes_forms_asked_for_fall_back_and_compute(fma):
     group = eg.plan(descrs, rb._context(**options))
     assert group is not None and group.lanes is None
     got, kernel = _run(4, 's', options)
-    for alias, error in _normwise(got, kernel.expected()).items():
+    for alias, error in normwise(got, kernel.expected()).items():
         assert error <= TOLERANCE['s'], (alias, error)
 
 

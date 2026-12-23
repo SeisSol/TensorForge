@@ -40,6 +40,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.compare import relative
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.frontend.yateto import DescriptionReader
@@ -175,7 +176,7 @@ def test_a_merged_recurrence_computes_what_numpy_does(recurrence):
     assert runs == 1
     assert want and set(got) == set(want)
     bad = {k: (got[k], w) for k, w in want.items()
-           if abs(got[k] - w) > 1e-9 * max(abs(got[k]), abs(w), 1e-30)}
+           if relative(got[k], w) > 1e-9}
     assert not bad, f'{len(bad)} of {len(want)} differ, e.g. ' \
                     f'{sorted(bad.items())[:2]}'
 

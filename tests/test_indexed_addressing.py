@@ -28,6 +28,7 @@ import re
 import numpy as np
 import pytest
 
+from harness.compare import apart
 from tensorforge.common.basic_types import (RUNTIME, Addressing, Datatype,
                                             ElementAddressing,
                                             element_addressing, indexed,
@@ -492,7 +493,7 @@ def _oracle(addressings, indices, scalars, elements, backend="cuda",
                 @ matrix(*where(tensors["B"], e), seed.read))
         got = matrix(*where(tensors["C"], e),
                      lambda base, at: mem.get((base, at), np.nan))
-        worst = max(worst, float(np.max(np.abs(got - want))
+        worst = max(worst, float(np.max(apart(got, want))
                                  / np.max(np.abs(want))))
     return worst
 

@@ -37,6 +37,7 @@ import re
 import numpy as np
 import pytest
 
+from harness.compare import apart
 from tensorforge.common.basic_types import (RUNTIME, Addressing, Datatype,
                                             indexed, indexed_pointer,
                                             pointer_based, strided)
@@ -617,7 +618,7 @@ def _worst(addressings, indices, backend="cuda", arch="sm_86", **options):
         want = sum(a @ matrix(*_where(tensors[name], e, indices, SCALARS),
                               seed.read)
                    for name in "BD" if name in tensors)
-        worst = max(worst, float(np.max(np.abs(got - want))
+        worst = max(worst, float(np.max(apart(got, want))
                                  / np.max(np.abs(want))))
     return worst
 

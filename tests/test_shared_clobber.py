@@ -35,6 +35,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.compare import apart
 from tensorforge.backend.instructions.allocate import RegisterAlloc
 from tensorforge.backend.instructions.ptr_manip import VariantLoop
 from tensorforge.backend.pir import allocate
@@ -97,13 +98,13 @@ def clobbers(descrs, backend, arch, fp=Datatype.F32, **options):
     no bytes at all."""
     packed = _generate(descrs(), backend, arch, fp, **options)
     with _no_sharing():
-        apart = _generate(descrs(), backend, arch, fp, **options)
+        separate = _generate(descrs(), backend, arch, fp, **options)
     shared = lambda g: sum(s.shr_mem_obj.get_size_per_mult() or 0
                            for s in g._sections)
-    assert shared(apart) >= shared(packed)
-    want, got = _numbers(apart), _numbers(packed)
+    assert shared(separate) >= shared(packed)
+    want, got = _numbers(separate), _numbers(packed)
     return sorted(k for k in set(want) | set(got)
-                  if abs(want.get(k, 0.0) - got.get(k, 0.0)) > 1e-4)
+                  if apart(got.get(k, 0.0), want.get(k, 0.0)) > 1e-4)
 
 
 def unwritten_registers(gen):
@@ -279,8 +280,9 @@ def test_a_slice_after_another_temporary_keeps_the_rest(backend, arch):
     gen = _generate(slice_after_gap(), backend, arch)
     sizes = [s.shr_mem_obj.get_size_per_mult() for s in gen._sections]
     with _no_sharing():
-        apart = _generate(slice_after_gap(), backend, arch)
-    assert sizes != [s.shr_mem_obj.get_size_per_mult() for s in apart._sections]
+        separate = _generate(slice_after_gap(), backend, arch)
+    assert sizes != [s.shr_mem_obj.get_size_per_mult()
+                     for s in separate._sections]
     assert clobbers(slice_after_gap, backend, arch) == []
 
 
