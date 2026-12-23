@@ -72,47 +72,60 @@ def test_a_matrix_instruction_narrower_than_its_wave_runs_in_step(
 class Kernel:
     """A generated kernel and what a block of it leaves on the host oracle."""
 
-    def __init__(self, descrs, arch, datatype, lanes):
-        gen = Generator(descrs, Context(arch=arch, backend='hip',
-                                        fp_type=datatype,
-                                        options=Options(lanes_per_mult=lanes)))
+    def __init__(self, descrs, arch, datatype, lanes, backend='hip',
+                 **options):
+        gen = Generator(descrs, Context(
+            arch=arch, backend=backend, fp_type=datatype,
+            options=Options(lanes_per_mult=lanes, **options)))
         with warnings.catch_warnings(), \
                 contextlib.redirect_stdout(io.StringIO()):
             warnings.simplefilter('ignore')
             gen.generate()
+        self.generator = gen
         self.text = gen.get_kernel()
         self.wave = gen._context.target.hw.vec_unit_length
         self.lanes, self.mults = ke.launch_geometry(gen.get_launcher())
         self.tensors = {
             t.alias: t for outer in gen.descr_list
             for op in outer.operations() for t in (
-                getattr(m, 'tensor', m) for m in op.matrix_list())
+                getattr(m, 'tensor', m)
+                for m in [*op.matrix_list(), *op.condition_reads()])
             if not t.is_tmp}
         self.memory = None
 
-    def run(self, elements, flags):
+    def run(self, elements, flags, **conditions):
+        """One block over `elements` elements: `flags` is their mask, and
+        `conditions` has what each decides, by the alias of the operand."""
         self.memory = ke.evaluate_wave(
             self.text, self.lanes, seed=SEED, mults=self.mults, block=True,
             elements=elements, globals_only=True, wave=self.wave,
-            preset={'flags0': flags})
+            preset={'flags0': flags, **{self.tensors[alias].name: list(values)
+                                        for alias, values
+                                        in conditions.items()}})
 
     def array(self, alias, element, after=True):
-        """An element's operand, behind the run or ahead of it."""
+        """An element's operand, behind the run or ahead of it -- one the
+        batch shares whatever the element."""
         tensor, untouched = self.tensors[alias], ke.Slot(SEED)
         shape = tuple(int(x) for x in tensor.shape)
-        size = int(np.prod(shape))
-        out = np.empty(size)
-        for slot in range(size):
-            key = (tensor.name, element * size + slot)
-            out[slot] = (self.memory[key] if after and key in self.memory
-                         else untouched.read(*key))
+        cells = tensor.storage_map() or range(int(np.prod(shape)))
+        first = (0 if tensor.addressing == Addressing.NONE
+                 else element * len(cells))
+        out = np.empty(int(np.prod(shape)))
+        for slot, cell in enumerate(cells):
+            key = (tensor.name, first + slot)
+            if cell >= 0:
+                out[cell] = (self.memory[key] if after and key in self.memory
+                             else untouched.read(*key))
         return out.reshape(shape, order='F')
 
 
-def _own(shape, alias, datatype):
-    return SubTensor(Tensor(list(shape), Addressing.STRIDED,
-                            BoundingBox([0, 0], list(shape)), alias=alias,
-                            datatype=datatype))
+def operand(shape, alias, datatype, addressing=Addressing.STRIDED):
+    """A dense operand, the element's own unless `addressing` says the
+    batch shares it."""
+    return SubTensor(Tensor(list(shape), addressing,
+                            BoundingBox([0] * len(shape), list(shape)),
+                            alias=alias, datatype=datatype))
 
 
 @pytest.mark.parametrize('datatype', [Datatype.F32, Datatype.F64],
@@ -124,13 +137,13 @@ def test_a_flag_holds_back_its_own_element_only(arch, lanes, datatype):
     single precision, the DPP chain in double.  Three elements more than the
     block has multiplications, so that some rows of a wave are past the end
     as well."""
-    a, b = (_own(shape, alias, datatype) for shape, alias in
+    a, b = (operand(shape, alias, datatype) for shape, alias in
             (((ROWS[lanes], 3), 'A'), ((3, 3), 'B')))
     kernel = Kernel(
         [GemmDescr(False, False, a, b,
-                   _own((ROWS[lanes], 3), 'C', datatype)),
+                   operand((ROWS[lanes], 3), 'C', datatype)),
          GemmDescr(False, False, a, b,
-                   _own((ROWS[lanes], 3), 'D', datatype), beta=1.0)],
+                   operand((ROWS[lanes], 3), 'D', datatype), beta=1.0)],
         arch, datatype, lanes)
     matrix = datatype is Datatype.F32
     assert kernel.lanes == lanes
@@ -154,14 +167,10 @@ def test_a_product_the_nest_computes_keeps_each_element_its_own_loop(arch):
     """`C = a b^T` from two vectors of the element's own.  `b` lies in
     registers along the output's columns, where no fragment finds it: the
     matrix path is planned, the nest emitted, and nothing is the wave's."""
-    def vector(size, alias):
-        return SubTensor(Tensor([size], Addressing.STRIDED,
-                                BoundingBox([0], [size]), alias=alias,
-                                datatype=Datatype.F32))
+    c, a, b = (operand(shape, alias, Datatype.F32) for shape, alias in
+               (((20, 9), 'C'), ((20,), 'a'), ((9,), 'b')))
     kernel = Kernel(
-        [MultilinearDescr(_own((20, 9), 'C', Datatype.F32),
-                          [vector(20, 'a'), vector(9, 'b')], [[0], [1]],
-                          [[0], [0]], False)],
+        [MultilinearDescr(c, [a, b], [[0], [1]], [[0], [0]], False)],
         arch, Datatype.F32, 32)
     assert kernel.lanes == 32 < kernel.wave
     assert '__builtin_amdgcn_mfma_' not in kernel.text

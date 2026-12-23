@@ -19,7 +19,7 @@ from __future__ import annotations
 from typing import Any, Iterable, List, Optional, Sequence
 
 from tensorforge.backend.instructions.abstract_instruction import (
-    AbstractInstruction, Uniformity)
+    AbstractInstruction, Uniformity, reached_apart)
 from tensorforge.backend.pir.core import Effect
 from tensorforge.backend.symbol import SymbolType
 from tensorforge.common.ordered import OrderedSet
@@ -205,7 +205,7 @@ def verify(instrs: Sequence[AbstractInstruction],
 
         # -- 3b. a wave-collective instruction asks the same of its region
         conv = instr.convergence_scope()
-        if conv is not None and conv > max_barrier_scope:
+        if reached_apart(conv, max_barrier_scope):
             diags.append(Diagnostic(
                 'error', index,
                 f'{type(instr).__name__} is issued by the whole wave together '

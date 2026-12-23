@@ -31,7 +31,16 @@ class GuardedRegion(AbstractInstruction):
     #: `(symbol, negated)` per literal, in the order yateto stated them.
     self._literals = list(literals)
     self._region = list(region)
+    self._confine_region()
     self._is_ready = True
+
+  def _confine_region(self) -> None:
+    """Tell the body that each multiplication decides for itself whether to
+    enter it (`uniform_scope`), before anything in it is planned: a product
+    is then computed by an arrangement that one can run without its
+    neighbors in the wave."""
+    for instr in self._region:
+      instr.confine(self.uniform_scope())
 
   # -- structure --------------------------------------------------------- #
 
@@ -44,6 +53,7 @@ class GuardedRegion(AbstractInstruction):
   def replace_region(self, index: int, instrs) -> None:
     assert index == 0, f'GuardedRegion has one region, not {index + 1}'
     self._region = list(instrs)
+    self._confine_region()
 
   def uniform_scope(self) -> Uniformity:
     """How far the guard's decision is uniform.

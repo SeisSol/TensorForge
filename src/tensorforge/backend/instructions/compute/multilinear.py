@@ -12,9 +12,9 @@ from tensorforge.common.operation import ReductionOperator
 from typing import Union, List, Tuple
 from tensorforge.common.basic_types import (Addressing, Datatype, Residence,
                                             is_floating)
-from tensorforge.backend.pir.core import INDEX, MemSpace, base_elem
+from tensorforge.backend.pir.core import INDEX, MemSpace, Uniformity, base_elem
 from tensorforge.backend.instructions.abstract_instruction import (
-    PTXAS_NEED, _explicit_simd)
+    PTXAS_NEED, _explicit_simd, reached_apart)
 
 from tensorforge.common.matrix.tensor import Tensor
 from tensorforge.common.matrix import packing as packing_mod
@@ -356,6 +356,10 @@ class MultilinearInstruction(ComputeInstruction):
         #: of (`dchain.DChain`), set by `dchain.link`; None for a product on
         #: its own.
         self._dchain = None
+        #: How far the threads enter the region around the product together
+        #: (`confine`), and whether anybody has asked for its plan yet.
+        self._confined = Uniformity.GRID
+        self._planned = False
         #: The steps of the rolled reduction the body being written covers,
         #: `(lo, hi)` in the loop's coordinates, while `_nonleading_dim`
         #: writes one segment of it (`_k_segments`); None otherwise.
@@ -3341,14 +3345,35 @@ class MultilinearInstruction(ComputeInstruction):
         module = _vendor_module(self._context)
         if module is None or not is_contraction(len(self._ops)):
             return None
-        ask = module.convergence
+        return self._asked_in_step(module, self._plan())
+
+    def _asked_in_step(self, module, plan):
+        """How far the threads have to run `plan` in step, as the target's
+        `module` says of its arrangements (`MatrixPaths.convergence`)."""
         shape = self._shape()
         n = self._output_extent()
-        levels = [level for level in (ask(span.strategy, shape, n,
-                                          self._context)
-                                      for span in self._plan())
+        levels = [level for level in (module.convergence(span.strategy, shape,
+                                                         n, self._context)
+                                      for span in plan)
                   if level is not None]
         return max(levels) if levels else None
+
+    def confine(self, scope) -> None:
+        """Leave the arrangements to the plan that the threads of `scope`
+        can run without the others (`_plan`).
+
+        Before the plan is asked for the first time: the operands may be
+        stored for the arrangement it names (`settle_storage`), and the
+        batch loop's traversal is chosen for it.
+        """
+        if scope >= self._confined:
+            return
+        if self._planned:
+            raise InternalError(
+                f'{self} was planned before the region around it said that '
+                f'only the threads of a {scope.name.lower()} enter it '
+                f'together')
+        self._confined = scope
 
     def _window_declines(self) -> bool:
         """Whether the output's window is one the matrix paths cannot place.
@@ -3396,9 +3421,11 @@ class MultilinearInstruction(ComputeInstruction):
         the answer has to be the same for both: a traversal driven for one
         arrangement and an emission of another is a matrix instruction some
         lanes of the warp do not reach.  Everything it reads is fixed by
-        `_analyze`, so deriving it twice cannot disagree with itself the way
-        two stored copies can.
+        `_analyze` and by the region around the product (`confine`), so
+        deriving it twice cannot disagree with itself the way two stored
+        copies can.
         """
+        self._planned = True
         n = self._output_extent()
         module = _vendor_module(self._context)
         if module is None or not is_contraction(len(self._ops)):
@@ -3453,18 +3480,23 @@ class MultilinearInstruction(ComputeInstruction):
                for nk in self._opdim_to_nks[0]):
             return whole(Strategy.GENERIC, n)
         shape = self._shape()
-        chosen = choose_strategy(
-            legal_strategies(module.strategies(shape, self._context)),
-            module.ORDER)
-        if chosen is Strategy.GENERIC:
-            return whole(Strategy.GENERIC, n)
-        plan = module.plan(chosen, shape, n, self._context)
-        if not covers(plan, n):
-            raise InternalError(
-                f'{self._context.target.hw.vendor} planned '
-                f'{plan} for {n} columns, which does not compute each of them '
-                f'exactly once')
-        return plan
+        legal = legal_strategies(module.strategies(shape, self._context))
+        while True:
+            chosen = choose_strategy(legal, module.ORDER)
+            if chosen is Strategy.GENERIC:
+                return whole(Strategy.GENERIC, n)
+            plan = module.plan(chosen, shape, n, self._context)
+            if not covers(plan, n):
+                raise InternalError(
+                    f'{self._context.target.hw.vendor} planned '
+                    f'{plan} for {n} columns, which does not compute each of '
+                    f'them exactly once')
+            # A wave's instruction where the region is entered by one
+            # multiplication without its neighbors: the next arrangement.
+            if not reached_apart(self._asked_in_step(module, plan),
+                                 self._confined):
+                return plan
+            legal -= {chosen}
 
     def _nonleading_dim_test(self, writer: Writer):
         # if len(self._ks) == 0 and len(self._ops) == 1:

@@ -272,7 +272,9 @@ class MatrixPaths(Protocol):
         """How far the threads have to run in step for `strategy` over
         `shape`, as a `Uniformity`, or None where it asks nothing.  Over the
         `n` columns `plan` lays out, since which instruction runs can depend
-        on them."""
+        on them.  Where the region around the product is entered together
+        less far than that, the plan takes the next arrangement of `ORDER`
+        (`MultilinearInstruction.confine`)."""
 
     def order_before_packing(self, shape: ComputeShape, ctx) -> bool:
         """Whether an operand this target offers an order is better stored
