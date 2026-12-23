@@ -11262,6 +11262,25 @@ GROUPS['casereferences'] = (
              'elements=batch', 'elements=1', 1)),
     ])
 
+#: The barrier objects of multiplications wider than a wave: the prologue and
+#: the rendezvous as the compiler builds them.  The header's need `hipcc`:
+#: without one the tests that read the machine code are skipped.
+GROUPS['namedbarriers'] = ('tests/test_named_barriers.py -n 4', [
+    ('the objects given a count of one wave',
+     sub(HIP, '  __builtin_amdgcn_s_barrier_init(barrier, Waves);\n',
+         '  __builtin_amdgcn_s_barrier_init(barrier, 1);\n', 1)),
+    ('the objects joined ahead of the block\'s barrier',
+     sub(HIP, '  __syncthreads();\n  __builtin_amdgcn_s_barrier_join(barrier);\n',
+         '  __builtin_amdgcn_s_barrier_join(barrier);\n  __syncthreads();\n', 1)),
+    ('a rendezvous without its signal',
+     sub(HIP, '  __builtin_amdgcn_s_barrier_signal_var(barrier, 0);\n'
+              '  __builtin_amdgcn_s_barrier_wait(1);\n',
+         '  __builtin_amdgcn_s_barrier_wait(1);\n', 1)),
+    ('the count in lanes',
+     sub(HIP_LEXIC, 'joinNamedBarrier<{num_threads // wave}>(',
+         'joinNamedBarrier<{num_threads}>(', 1)),
+])
+
 #: What the hardware table says an AMD part has.
 GROUPS['amdtable'] = ('tests/test_amd_caps.py -n 4', [
     ('the cache beside gfx1250\'s LDS given to a block as well',

@@ -204,12 +204,40 @@ def _assemble(source: str, arch: str, tmp_path):
     return run
 
 
+#: An access of memory.  The exchanges between a wave's lanes are `ds_`
+#: instructions as well and reach none.
+_MEMORY = re.compile(r'ds_(?!swizzle|permute|bpermute)|global_|flat_|buffer_|'
+                     r'scratch_')
+
+
+def _count_in_m0(body, at):
+    """The waves M0 counts at `body[at]`, in its bits 22:16: the number that
+    is ORed with the object's.  The compiler does it in M0 itself, `s_or_b32
+    m0, 0x20000, ...`, or in a register it moves there -- clang 24 in a vector
+    register, `v_or_b32_e32`, read back from the first lane."""
+    register = 'm0'
+    for ins in reversed(body[:at]):
+        name, _, operands = ins.split(';')[0].strip().partition(' ')
+        to, *read = [x.strip() for x in operands.split(',')]
+        if to != register:
+            continue
+        if name in ('s_mov_b32', 'v_mov_b32_e32', 'v_readfirstlane_b32'):
+            register, = read
+            continue
+        assert name in ('s_or_b32', 'v_or_b32_e32', 'v_or_b32_e64'), ins
+        number, = [int(x, 0) for x in read if re.fullmatch(r'0x[0-9a-f]+', x)]
+        assert number % (1 << 16) == 0, ins
+        return number >> 16
+    raise AssertionError(f'nothing sets {register} ahead of {body[at]}')
+
+
 @pytest.mark.parametrize('arch', ['gfx1250', 'gfx1251'])
 def test_the_compiled_kernel_counts_joins_and_meets(arch, tmp_path):
     """Read off the instructions: the count in `M0[22:16]`, the block's own
     barrier between the counts and the joins and nowhere else, a signal of
-    an object followed by a wait on the joined one per rendezvous, and the
-    objects asked of the dispatch -- in fours, so four of them are one."""
+    an object followed by a wait on the joined one per rendezvous with no
+    access of memory between the two, and the objects asked of the dispatch
+    -- in fours, so four of them are one."""
     gen = _fold(arch, 64)
     run = _assemble('#include "tensorforge_device/hip.h"\n'
                     + gen.get_kernel(), arch, tmp_path)
@@ -217,16 +245,20 @@ def test_the_compiled_kernel_counts_joins_and_meets(arch, tmp_path):
     body = [line.strip() for line in run.stdout.splitlines()
             if line.startswith('\t') and not line.strip().startswith(';')]
     init = body.index('s_barrier_init m0')
-    counts = [ins for ins in body[:init] if ins.startswith('s_or_b32 m0')]
-    assert counts and counts[-1].startswith('s_or_b32 m0, 0x20000'), (
-        'two waves, in bits 22:16 of M0')
+    assert _count_in_m0(body, init) == 2
     join = body.index('s_barrier_join m0')
     assert init < body.index('s_barrier_signal -1') < body.index(
         's_barrier_wait -1') < join
     assert body.count('s_barrier_signal -1') == 1
     signals = [i for i, ins in enumerate(body) if ins == 's_barrier_signal m0']
     assert signals and all(i > join for i in signals)
-    assert all(body[i + 1] == 's_barrier_wait 1' for i in signals)
+    # clang 24 puts arithmetic between a signal and its wait, which is what
+    # they are two instructions for.
+    for i, following in zip(signals, signals[1:] + [len(body)]):
+        wait = body.index('s_barrier_wait 1', i)
+        assert wait < following
+        between = [ins for ins in body[i:wait] if _MEMORY.match(ins)]
+        assert not between, between
     assert re.search(r'\.amdhsa_named_barrier_count\s+1\b', run.stdout)
     assert re.search(r'\.num_named_barrier,\s*4\b', run.stdout), (
         'one object a multiplication of the block')
