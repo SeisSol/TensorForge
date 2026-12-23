@@ -25,9 +25,13 @@ from pathlib import Path
 
 import pytest
 
-from harness import driver_bench
+from harness import driver_bench, driver_emit
 from harness.driver_emit import collect_operands, launcher_call_expr
+from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
+from tensorforge.common.matrix.boundingbox import BoundingBox
+from tensorforge.common.matrix.tensor import SubTensor, Tensor
+from tensorforge.generators import elementwise as ew
 from tensorforge.generators.generator import Generator
 
 HERE = Path(__file__).resolve().parent
@@ -210,6 +214,32 @@ def test_a_sparse_operand_is_allocated_at_its_storage_volume():
     for op in sparse:
         assert f"(size_t){op.storage_volume}u" in tu
         assert f"DEV_MALLOC(d_{op.kernel_name}, (size_t){op.volume}u" not in tu
+
+
+@pytest.mark.parametrize("datatype,size", [(Datatype.I32, 4),
+                                           (Datatype.I64, 8)],
+                         ids=["i32", "i64"])
+def test_a_tensor_of_integers_has_a_buffer_of_its_element_s_size(datatype,
+                                                                 size):
+    """SeisSol's plasticity in one kernel counts its steps in integers of 32
+    bits beside tensors of floats or doubles; both drivers knew the size of
+    the latter alone, and the kernel was the one of a build no check and no
+    measurement ran."""
+    whole = BoundingBox([0], [16])
+    dest, src = (SubTensor(Tensor([16], Addressing.STRIDED, whole, alias=name,
+                                  datatype=datatype)) for name in "BA")
+    ctx = Context(arch="sm_80", backend="cuda", fp_type=Datatype.F64)
+    gen = Generator([ew.abs(dest, src)], ctx)
+    with contextlib.redirect_stdout(io.StringIO()):
+        gen.generate()
+    tu = driver_bench.emit_workload_tu(gen, "cuda", "integers", "")
+    names = [op.kernel_name for op in collect_operands(gen)
+             if not op.is_scalar]
+    assert len(names) == 2
+    for name in names:
+        assert f"DEV_MALLOC(d_{name}, (size_t)16u * batch * {size});" in tu
+    checked = driver_emit.emit(gen, "cuda", default_batch=4)
+    assert f"(size_t)16u * batch * {size}" in checked
 
 
 def test_the_driver_declares_exactly_what_it_is_given():

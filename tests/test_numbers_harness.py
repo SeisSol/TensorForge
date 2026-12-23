@@ -30,6 +30,7 @@ from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import Operation
 from tensorforge.generators import element_group
 from tensorforge.generators.descriptions import (ElementwiseDescr,
+                                                 GuardLiteral,
                                                  MultilinearDescr)
 from tensorforge.reference import kernel_eval
 
@@ -139,6 +140,79 @@ def test_what_has_no_meaning_is_refused_before_anything_ran():
         evaluate.evaluate([ElementwiseDescr(Operation.COPY, Y, [X]),
                            ElementwiseDescr(Operation.ERF, Y, [Y])], arrays)
     assert np.array_equal(arrays['y'], before)
+
+
+def _under(operation, *literals):
+    """`operation` under a guard: `(condition, version, negated)` each."""
+    operation.condition = [
+        GuardLiteral(SubTensor(condition), version, negated)
+        for condition, version, negated in literals]
+    return operation
+
+
+def _guards():
+    """`c = a > b`, which the second and the third of three elements hold,
+    and `d = b > a`, which the first one does."""
+    a, b = _tensor('a'), _tensor('b')
+    arrays = {'a': np.array([[1.], [2.], [3.]]),
+              'b': np.array([[2.], [1.], [2.]]),
+              'x': _random(3, 5), 'y': _random(3, 5) + 1}
+    more, less = (lambda dest, two=two: ElementwiseDescr(
+        Operation.GT, SubTensor(dest), list(map(SubTensor, two)))
+        for two in ((a, b), (b, a)))
+    return arrays, more, less
+
+
+@pytest.mark.parametrize('negated,runs', [
+    (False, [False, True, True]), (True, [True, False, False])])
+def test_an_operation_is_left_out_where_its_guard_does_not_hold(negated, runs):
+    """`y = x` with `x` known to be zero past its second row: where the guard
+    does not hold the zeros stay away as well."""
+    arrays, more, _ = _guards()
+    rows, c = BoundingBox([0], [2]), _tensor('c', tmp=True)
+    want = arrays['y'].copy()
+    want[runs] = 0
+    want[runs, :2] = arrays['x'][runs, :2]
+    X, Y = (SubTensor(_tensor(name, 5), rows) for name in 'xy')
+    evaluate.evaluate([more(c), _under(_product(Y, X, target=[[0]]),
+                                       (c, 1, negated))], arrays)
+    assert np.array_equal(arrays['y'], want)
+
+
+def test_an_operation_under_two_guards_runs_where_both_hold():
+    arrays, more, less = _guards()
+    c, d = _tensor('c', tmp=True), _tensor('d', tmp=True)
+    X, Y = SubTensor(_tensor('x', 5)), SubTensor(_tensor('y', 5))
+    for negated, runs in ((False, []), (True, [1, 2])):
+        want = arrays['y'].copy()
+        want[runs] = arrays['x'][runs]
+        evaluate.evaluate([more(c), less(d), _under(
+            _product(Y, X, target=[[0]]), (c, 1, False), (d, 1, negated))],
+            arrays)
+        assert np.array_equal(arrays['y'], want)
+
+
+def test_a_guard_asks_for_the_condition_as_it_is_by_then():
+    """`y = x` where `c`, whose second value is the other one's opposite.
+    Under the first value again, with the second in its place, the operation
+    is refused: what it would be judged by is gone."""
+    arrays, more, less = _guards()
+    c = _tensor('c', tmp=True)
+    X, Y = SubTensor(_tensor('x', 5)), SubTensor(_tensor('y', 5))
+    want = arrays['y'].copy()
+    want[0] = -arrays['x'][0]
+    want[1:] = arrays['x'][1:]
+
+    def twice(version):
+        return [more(c), _under(_product(Y, X, target=[[0]]), (c, 1, False)),
+                less(c), _under(ElementwiseDescr(Operation.NEG, Y, [X]),
+                                (c, version, False))]
+    before = arrays['y'].copy()
+    with pytest.raises(evaluate.Unevaluable, match='c as it was before'):
+        evaluate.evaluate(twice(1), arrays)
+    assert np.array_equal(arrays['y'], before)
+    evaluate.evaluate(twice(2), arrays)
+    assert np.array_equal(arrays['y'], want)
 
 
 # -- the comparison -----------------------------------------------------------

@@ -11959,6 +11959,33 @@ GROUPS['numbersharness'] = ('tests/test_numbers_harness.py -n 4', [
      sub(NUMBERS, "'layout', 'oracle', ", "'layout', ", 1)),
 ])
 
+#: The same of an operation under a guard, and of a kernel that finds its
+#: elements by the numbers of their cells.
+GROUPS['numbersguard'] = (
+    'tests/test_numbers_harness.py::test_an_operation_is_left_out_where_its_'
+    'guard_does_not_hold '
+    'tests/test_numbers_harness.py::test_an_operation_under_two_guards_runs_'
+    'where_both_hold '
+    'tests/test_numbers_harness.py::test_a_guard_asks_for_the_condition_as_it_'
+    'is_by_then '
+    'tests/test_plasticity_numbers.py::test_a_cell_is_found_by_its_number', [
+        ('an operation computed whatever its guard says',
+         sub(EVALUATE, 'return _guarded(d, step) if d.guarded() else step',
+             'return step', 1)),
+        ('a condition that must not hold taken for one that must',
+         sub(EVALUATE, 'bool(arrays[name].flat[0]) is not negated\n',
+             'bool(arrays[name].flat[0])\n', 1)),
+        ('one condition of a guard asked',
+         sub(EVALUATE, 'for literal in d.condition]',
+             'for literal in d.condition[:1]]', 1)),
+        ('a guard asked of what its condition holds instead',
+         sub(EVALUATE, '            if value in over:\n',
+             '            if False:\n', 1)),
+        ('a cell numbered as its element is',
+         sub(SUBJECT, "_rng('cells', batch).permutation(2 * batch)[:batch]",
+             'np.arange(batch)', 1)),
+    ])
+
 #: And what it finds: defects that leave the code compiling and the numbers
 #: of SeisSol's kernels wrong.  A few quick kernels of the ones in every run.
 NO_ZEROS = ('the zeros of an assignment not written',
