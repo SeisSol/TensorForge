@@ -94,6 +94,25 @@ def test_any_other_failure_does(tmp_path, workers):
     assert "FAILED test_sample.py::test_other" in out, out
 
 
+_DEVICES = """
+import pytest
+
+@pytest.mark.parametrize("where", [
+    "cuda-sm_86-dev0", "cuda-sm_86-dev1-o4", "cuda-sm_86-dev12", "cuda-sm_90-dev0"])
+def test_on(where):
+    assert not where
+"""
+
+
+def test_a_device_is_listed_for_all_of_its_architecture(tmp_path):
+    """One GPU here and four there, each with an id of its own."""
+    code, out = session(tmp_path, _DEVICES, known=(
+        "Its compiler.\n    test_sample.py::test_on[cuda-sm_86-dev0]\n"
+        "    test_sample.py::test_on[cuda-sm_86-o4]\n"))
+    assert code == 1 and "1 failed, 3 xfailed" in out, out
+    assert "FAILED test_sample.py::test_on[cuda-sm_90-dev0]" in out, out
+
+
 def test_a_reason_stands_over_the_ids_below_it(tmp_path):
     path = tmp_path / "list.txt"
     path.write_text(_LIST + "\nAnother.\n    test_b.py::test_x\n")
@@ -109,6 +128,8 @@ def test_a_reason_stands_over_the_ids_below_it(tmp_path):
     ("Why.\n    test_a.py::test_x\nAnd.\n    test_a.py::test_x\n",
      "is listed twice"),
     ("Why.\n    test_a.py::test_x\nNothing below.\n", "no test stands under"),
+    ("Why.\n    test_a.py::test_x[hip-gfx942-dev0]\nAnd.\n"
+     "    test_a.py::test_x[hip-gfx942-dev1]\n", "is listed twice"),
 ])
 def test_an_entry_that_says_nothing_is_refused(tmp_path, text, said):
     path = tmp_path / "list.txt"
@@ -147,6 +168,6 @@ def test_an_id_without_a_test_is_seen():
     collected = {"test_a.py::test_x[1]", "test_b.py::test_y",
                  "test_b.py::test_z[no-target]"}
     listed = ["test_a.py::test_x[1]", "test_a.py::test_x[2]",
-              "test_b.py::test_z[cuda-sm_86-dev0]", "test_c.py::test_z"]
+              "test_b.py::test_z[cuda-sm_86]", "test_c.py::test_z"]
     assert _without_a_test(listed, collected, {"test_b.py::test_z"}) == [
         "test_a.py::test_x[2]"]
