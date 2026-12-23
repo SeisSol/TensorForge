@@ -3812,7 +3812,32 @@ GROUPS = {
     # reads no zero there.
     'beside': ('tests/test_full_lane_tails.py::test_what_a_window_leaves_out_adds_nothing_to_the_destination '
                'tests/test_full_lane_tails.py::test_an_operand_reads_zero_past_its_window_where_nothing_lies_there '
+               'tests/test_full_lane_tails.py::test_only_the_first_operand_is_stored_in_an_order_of_the_kernel_s '
+               'tests/test_full_lane_tails.py::test_the_numbers_an_operator_has_past_the_window_are_looked_for '
                'tests/test_full_lane_tails.py::test_the_lanes_beside_a_window_computed_on_every_lane_are_told', [
+        ('the numbers an operator has past the window left out of sight',
+         sub(MULTILINEAR, '            return op != 0 or not self._numbers_past(axis)\n',
+             '            return True\n', 1)),
+        ('the numbers past the window asked of every operand',
+         sub(MULTILINEAR, '            return op != 0 or not self._numbers_past(axis)\n',
+             '            return not self._numbers_past(axis)\n', 1)),
+        ('the numbers past the window looked for in columns the window does not read',
+         sub(MULTILINEAR, '            numbers[tuple(slice(a, b) for a, b in zip(first, end))]))\n',
+             '            numbers[first[axis]:end[axis]]))\n', 1)),
+        ('an operator of unknown numbers taken for zero past the window',
+         sub(MULTILINEAR, '        return numbers is None or bool(np.any(\n',
+             '        return numbers is not None and bool(np.any(\n', 1)),
+        ('an operand of an element\'s own taken for one the host stores',
+         sub(MULTILINEAR, '                or obj.addressing is not Addressing.NONE\n'
+                          '                or not obj.is_dense()\n'
+                          '                or not (_copies(obj) or self._context.get_user_options()\n',
+             '                or not obj.is_dense()\n'
+             '                or not (_copies(obj) or self._context.get_user_options()\n', 1)),
+        ('a copy the file defines taken for one that keeps its order',
+         sub(MULTILINEAR, '                or not (_copies(obj) or self._context.get_user_options()\n'
+                          '                        .prepare_operands)):\n',
+             '                or not self._context.get_user_options()\n'
+             '                        .prepare_operands):\n', 1)),
         ('a register image taken to hold zeros past rows it does not end with',
          sub(MULTILINEAR, '        return sym.data_view.get_bbox().upper()[axis] <= end\n',
              '        return True\n', 1)),

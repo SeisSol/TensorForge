@@ -4088,26 +4088,62 @@ class MultilinearInstruction(ComputeInstruction):
             if i >= len(self._ns) or not self._full_lane_tail(i, *self._ns[i]):
                 continue
             past = any(i in target and not self._zero_past(op, target.index(i))
-                       for op, target in zip(self._ops, self._target))
+                       for op, target in enumerate(self._target))
             out[i] = (True, past)
         return out
 
-    @staticmethod
-    def _zero_past(region, axis) -> bool:
-        """Does the operand `region` read a zero past its rows along its
-        `axis`?  Memory does: a read there is held off the lanes past the
-        rows (`LeadIndex.valid`).  A register image where its own rows end
+    def _zero_past(self, op, axis) -> bool:
+        """Does operand `op` read a zero past its rows along its `axis`?
+
+        Memory does where a read is held off the lanes past the rows
+        (`LeadIndex.valid`), and where it is not, if zeros are what lies
+        there (`_numbers_past`).  A register image where its own rows end
         there, and whose producer said that it holds a zero past them
         (`zero_past`: a staging, or a multiplication that leaves those lanes
         alone or wrote zeros there); not where it holds rows past the
         window."""
+        region = self._ops[op]
         sym = region.symbol
         if sym.stype not in (SymbolType.Register, SymbolType.Scratch):
-            return True
+            return op != 0 or not self._numbers_past(axis)
         if not getattr(sym, 'zero_past', False):
             return False
         end = region.offset[axis] + region.bbox.upper()[axis]
         return sym.data_view.get_bbox().upper()[axis] <= end
+
+    def _numbers_past(self, axis) -> bool:
+        """May the lanes past the rows this multiplication reads of its first
+        operand find numbers of the operand's there?
+
+        Where the operand is stored in an order of the reader's, the SIMT
+        interleave or a matrix instruction's fragments: every lane reads a
+        vector or a fragment whole, and those past the rows whatever rows the
+        operand has there.  How it is stored is settled when the stream is
+        final (`settle_storage`) and this is asked before.  So what counts is
+        whether it could be stored so, and then the numbers: past the window
+        an operator of SeisSol's has none in the columns the window reads, or
+        no rows at all.  Numbers nobody told us are numbers."""
+        obj = getattr(self._ops[0].symbol, 'obj', None)
+        if (not isinstance(obj, Tensor)
+                or obj.addressing is not Addressing.NONE
+                or not obj.is_dense()
+                or not (_copies(obj) or self._context.get_user_options()
+                        .prepare_operands)):
+            return False
+        region = self._ops[0]
+        first = [int(at) + int(low) for at, low in zip(
+            region.offset, region.bbox.lower())]
+        end = [int(at) + int(high) for at, high in zip(
+            region.offset, region.bbox.upper())]
+        span = self._num_threads * self._lead_width
+        last = self._ns[self._target[0][axis]][1]
+        first[axis] = end[axis]
+        end[axis] = min(end[axis] + -last % span, int(obj.bbox.upper()[axis]))
+        if first[axis] >= end[axis]:
+            return False
+        numbers = self._zero_pattern(obj)
+        return numbers is None or bool(np.any(
+            numbers[tuple(slice(a, b) for a, b in zip(first, end))]))
 
     def defs(self):
         if self._dchain is not None:

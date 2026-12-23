@@ -30,7 +30,7 @@ from harness import UNSUPPORTED
 from tensorforge.backend.instructions.compute.multilinear import (
     MultilinearInstruction)
 from tensorforge.backend.symbol import SymbolType
-from tensorforge.common.basic_types import Addressing, Datatype
+from tensorforge.common.basic_types import Addressing, Datatype, Residence
 from tensorforge.common.context import Context, Options
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
@@ -256,7 +256,9 @@ def _beside(shape):
     whose image holds rows 56..63 of `T` in the lanes past the window.
     `before`: `R (+)= T[8:56] C_f`, `T` of 56 rows, rows 0..7 in the lanes
     before it.  `operator`: `R (+)= A_f[8:56] B`, the operator read from
-    global memory, which the lanes before the window read whole.  The
+    global memory, which the lanes before the window read whole.
+    `interleaved`: `R (+)= A_f[0:40] B`, the operator of 64 rows stored two of
+    a lane's side by side, which the lanes past the window read whole.  The
     operators carry numbers, so that every build reads the same matrices
     whatever order it stores them in."""
     rng = np.random.default_rng(5)
@@ -273,12 +275,14 @@ def _beside(shape):
     b = tensor([64, 9], 'B', Addressing.PTR_BASED, box=[56, 9])
     r = tensor([64, 9], 'R', Addressing.PTR_BASED)
     out = []
-    if shape == 'operator':
+    if shape in ('operator', 'interleaved'):
+        rows, first, end = ((56, head, 56) if shape == 'operator'
+                            else (64, 0, 40))
         for f in range(4):
-            a = tensor([56, 56], f'A{f}', Addressing.NONE)
+            a = tensor([rows, 56], f'A{f}', Addressing.NONE)
             out.append(MultilinearDescr(
                 dest=SubTensor(r),
-                ops=[SubTensor(a, BoundingBox([head, 0], [56, 56])),
+                ops=[SubTensor(a, BoundingBox([first, 0], [end, 56])),
                      SubTensor(b)], add=f > 0, **GEMM))
         return out
     rows = 64 if shape == 'past' else 56
@@ -309,10 +313,11 @@ BUILDS = {'written out': dict(merge_variants=False),
 
 
 @pytest.mark.parametrize('build', list(BUILDS))
-@pytest.mark.parametrize('shape', ['past', 'before', 'operator'])
+@pytest.mark.parametrize('shape', ['past', 'before', 'operator',
+                                   'interleaved'])
 def test_what_a_window_leaves_out_adds_nothing_to_the_destination(shape,
                                                                    build):
-    """`R`'s rows outside the 56 its products compute are zeros, on the host
+    """`R`'s rows outside those its products compute are zeros, on the host
     oracle against NumPy, which zero-fills an assignment's whole box.  The
     window computes on every lane, and the lanes beside it hold what the
     products there come to -- rows of `T`, or of the operator read whole --
@@ -340,37 +345,106 @@ def _operand(stype, image, window, zero_past=True):
                            bbox=BoundingBox([window[0], 0], [window[1], 9]))
 
 
-@pytest.mark.parametrize('stype,image,zero_past,reads_zero', [
-    (SymbolType.SharedMem, (0, 64), None, True),
-    (SymbolType.Register, (0, 56), True, True),
-    (SymbolType.Register, (0, 64), True, False),
-    (SymbolType.Register, (0, 56), False, False),
-], ids=['memory', 'an image ending with the window',
+def _multiplication(*operands, every_lane=True, numbers=False):
+    """What `_beside` asks of a multiplication over 56 rows; `numbers`: the
+    first operand's memory holds some past them."""
+    this = SimpleNamespace(
+        _lead_dims=[0], _ns=[(0, 56), (0, 9)], _ops=list(operands),
+        _target=[[0, -1], [0, 1]][:len(operands)],
+        _full_lane_tail=lambda i, lo, hi: every_lane,
+        _numbers_past=lambda axis: numbers)
+    this._zero_past = lambda op, axis: MultilinearInstruction._zero_past(
+        this, op, axis)
+    return this
+
+
+@pytest.mark.parametrize('stype,image,zero_past,numbers,reads_zero', [
+    (SymbolType.SharedMem, (0, 64), None, False, True),
+    (SymbolType.Global, (0, 64), None, True, False),
+    (SymbolType.Register, (0, 56), True, False, True),
+    (SymbolType.Register, (0, 64), True, False, False),
+    (SymbolType.Register, (0, 56), False, False, False),
+], ids=['memory', 'memory read whole', 'an image ending with the window',
         'an image with rows past it', 'an image nobody vouched for'])
 def test_an_operand_reads_zero_past_its_window_where_nothing_lies_there(
-        stype, image, zero_past, reads_zero):
-    """Rows 0..55 read: memory holds the read to them, an image of the 56 rows
-    holds the zeros its producer said it does past them, and one of 64 holds
-    rows 56..63 there (`MultilinearInstruction._zero_past`)."""
+        stype, image, zero_past, numbers, reads_zero):
+    """Rows 0..55 read: memory holds the read to them or has zeros past them,
+    an image of the 56 rows holds the zeros its producer said it does past
+    them, and one of 64 holds rows 56..63 there
+    (`MultilinearInstruction._zero_past`)."""
     region = _operand(stype, image, (0, 56), zero_past)
-    assert MultilinearInstruction._zero_past(region, 0) is reads_zero
+    this = _multiplication(region, numbers=numbers)
+    assert this._zero_past(0, 0) is reads_zero
+
+
+def test_only_the_first_operand_is_stored_in_an_order_of_the_kernel_s():
+    """The numbers past the window are asked of the first operand alone."""
+    region = _operand(SymbolType.Global, (0, 64), (0, 56), None)
+    assert _multiplication(region, region, numbers=True)._zero_past(1, 0)
 
 
 def test_the_lanes_beside_a_window_computed_on_every_lane_are_told():
     """`_beside`: nothing where the window keeps to its rows; where it
     computes on every lane, the lanes before it, and those past it where an
     operand holds rows there."""
-    def instruction(every_lane, image):
-        return SimpleNamespace(
-            _lead_dims=[0], _ns=[(0, 56), (0, 9)],
-            _ops=[_operand(SymbolType.Register, image, (0, 56))],
-            _target=[[0, -1]],
-            _full_lane_tail=lambda i, lo, hi: every_lane,
-            _zero_past=MultilinearInstruction._zero_past)
-    beside = MultilinearInstruction._beside
-    assert beside(instruction(False, (0, 64))) == {}
-    assert beside(instruction(True, (0, 56))) == {0: (True, False)}
-    assert beside(instruction(True, (0, 64))) == {0: (True, True)}
+    def beside(every_lane, image):
+        return MultilinearInstruction._beside(_multiplication(
+            _operand(SymbolType.Register, image, (0, 56)),
+            every_lane=every_lane))
+    assert beside(False, (0, 64)) == {}
+    assert beside(True, (0, 56)) == {0: (True, False)}
+    assert beside(True, (0, 64)) == {0: (True, True)}
+
+
+def _operator(numbers, box=(64, 5), addressing=Addressing.NONE):
+    return Tensor([64, 5], addressing, BoundingBox([0, 0], list(box)),
+                  alias='A', datatype=Datatype.F64, data=numbers)
+
+
+def _read(tensor, options=(), columns=(0, 3)):
+    """`tensor[0:40, columns]` as the first operand of a product on 32
+    lanes."""
+    context = Context(arch='sm_86', backend='cuda', fp_type=Datatype.F64,
+                      options=Options(**dict(options)))
+    lo, hi = columns
+    return SimpleNamespace(
+        _context=context, _num_threads=32, _lead_width=1,
+        _ns=[(0, 40), (0, 9)], _target=[[0, -1], [-1, 1]],
+        _zero_pattern=MultilinearInstruction._zero_pattern,
+        _ops=[SimpleNamespace(symbol=SimpleNamespace(obj=tensor),
+                              offset=[0, lo],
+                              bbox=BoundingBox([0, 0], [40, hi - lo]))])
+
+
+def test_the_numbers_an_operator_has_past_the_window_are_looked_for():
+    """`_numbers_past`: a number in rows 40..63 of the columns the product
+    reads, or numbers nobody told; not one in another column, none where the
+    operator's box ends with the window, and not where the operand is an
+    element's own or the host leaves it in its order, since every read of it
+    is then held to the rows.  A copy the file defines is ordered whatever
+    the host does (`_offer_order`)."""
+    def past(*args, **kwargs):
+        return MultilinearInstruction._numbers_past(_read(*args, **kwargs), 0)
+
+    def with_one_at(row, column):
+        numbers = np.zeros((64, 5))
+        numbers[:40] = 1.0
+        numbers[row, column] = 2.0
+        return numbers
+    assert past(_operator(with_one_at(40, 0)))
+    assert past(_operator(with_one_at(63, 2)))
+    assert past(_operator(with_one_at(63, 3)), columns=(1, 4))
+    assert past(_operator(None))
+    assert not past(_operator(with_one_at(39, 0)))
+    assert not past(_operator(with_one_at(63, 3)))
+    assert not past(_operator(with_one_at(63, 0)), columns=(1, 4))
+    assert not past(_operator(with_one_at(63, 0), box=(40, 5)))
+    assert not past(_operator(None, addressing=Addressing.STRIDED))
+    left = dict(options=dict(prepare_operands=False))
+    assert not past(_operator(with_one_at(40, 0)), **left)
+    copy = _operator(with_one_at(40, 0))
+    copy.residence = Residence.MODULE
+    assert past(copy, **left)
 
 
 # -- `Options.register_tails`: the tail of a transfer into registers ---------------- #

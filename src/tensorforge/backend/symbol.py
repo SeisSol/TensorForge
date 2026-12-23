@@ -1683,9 +1683,11 @@ class Symbol:
 
     The index is the tensor's: storage counts from the box's corner, so a
     slicing shift and the box's start are subtracted -- whole slots on the
-    rows, any number of columns.  A ragged last slot, and the lanes past a
-    full-lane tail's `valid`, read the order's padding, which is zero and
-    stored: the vector never leaves the buffer.
+    rows, any number of columns.  A ragged last slot reads the order's
+    padding, which is zero and stored: the vector never leaves the buffer.
+    The lanes past a full-lane tail's `valid` read that as well, or the rows
+    the operand has there, zeros or not: whoever writes the result further
+    than the window keeps them out (`MultilinearInstruction._numbers_past`).
 
     A window's head (`first`, the lanes before the window's first row) reads
     rows of the same column that are not the window's.  The vector is read
