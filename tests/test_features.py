@@ -10,48 +10,46 @@ does not, and its plasticity as one kernel, which reads the stress and
 writes it at its end, where such a write reaches the tensor
 (`staged_writes`) and as a chain of kernels where it may not.  It asks by
 name and device backend before it generates.  What is checked here: that
-both are answered yes under CUDA, where their kernels are checked, and no
-under every other backend -- ESIMD refuses `row_blocks` and nobody has
-compared the numbers of its staged writes, HIP and SYCL are not checked
-yet; that a name this TensorForge does not know is answered no; and that
-under every backend answered yes the feature is there: SeisSol's statement
-of the traces generates with its output in blocks, and a tensor read staged
-and written later is NumPy's.
+each is answered yes under the backends its kernels were checked under
+(`CHECKED`) and no under every other -- ESIMD refuses `row_blocks` and
+nobody has compared the numbers of its staged writes, HIP and AdaptiveCpp
+are not checked yet; that a name this TensorForge does not know is answered
+no; and that under every backend answered yes the feature is there:
+SeisSol's statement of the traces generates with its output in blocks, and
+a tensor read and written later is NumPy's.
 """
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
 import tensorforge
+from sycl_oracle import deviations
 from test_row_blocks import (ORDERS, QUANTITIES, _context, _description,
                              _generate, _read)
-from test_staged_operand_written import F64, READ_THEN_ADDED, _right
+from test_staged_operand_written import READ_THEN_ADDED
 
 #: The device backends a kernel is generated for, by the names a caller
 #: passes, the aliases among them.
 BACKENDS = ('cuda', 'hip', 'oneapi', 'acpp', 'esimd', 'hipsycl', 'dpcpp')
 
-#: The features, each checked under CUDA alone.
-NAMES = ('row_blocks', 'staged_writes')
+#: The features, and the backends each one's kernels were checked under.
+CHECKED = {'row_blocks': {'cuda'}, 'staged_writes': {'cuda', 'oneapi'}}
 
 #: An architecture of each backend a feature is answered yes for.
-ARCHS = {'cuda': 'sm_90a'}
+ARCHS = {'cuda': 'sm_90a', 'oneapi': 'pvc'}
 
 
 def test_every_feature_is_asked_for_here():
-    assert sorted(tensorforge.FEATURES) == sorted(NAMES)
+    assert sorted(tensorforge.FEATURES) == sorted(CHECKED)
 
 
-@pytest.mark.parametrize('name', NAMES)
-def test_a_feature_is_answered_yes_under_cuda(name):
-    assert tensorforge.supports(name, 'cuda') is True
-
-
-@pytest.mark.parametrize('backend', [b for b in BACKENDS if b != 'cuda'])
-@pytest.mark.parametrize('name', NAMES)
-def test_a_feature_is_answered_no_where_it_is_not_checked(name, backend):
-    assert tensorforge.supports(name, backend) is False
+@pytest.mark.parametrize('backend', BACKENDS)
+@pytest.mark.parametrize('name', sorted(CHECKED))
+def test_a_feature_is_answered_yes_where_it_was_checked(name, backend):
+    assert tensorforge.supports(name, backend) is (backend in CHECKED[name])
 
 
 @pytest.mark.parametrize('name', ['', 'row_block', 'ROW_BLOCKS', 'blocks',
@@ -78,6 +76,10 @@ def test_where_row_blocks_is_answered_yes_the_traces_come_out_in_blocks(
                          sorted(tensorforge.FEATURES['staged_writes']))
 def test_where_staged_writes_is_answered_yes_the_write_reaches_the_tensor(
         backend):
-    """`T = A X`, which reads `X` staged, then `X += B T`: `X` is NumPy's on
-    the host oracle, not as it went in."""
-    _right(READ_THEN_ADDED, F64, ARCHS[backend])
+    """`T = A X`, which reads `X` staged under CUDA, then `X += B T`: `X` is
+    NumPy's on the host oracle, not as it went in."""
+    built, numpys = (_read(copy.deepcopy(READ_THEN_ADDED))[0]
+                     for _ in range(2))
+    worst = deviations(numpys, _generate(
+        built, _context(ARCHS[backend], 'd', backend)))
+    assert set(worst) == {'X'} and worst['X'] < 1e-13, worst
