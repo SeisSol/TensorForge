@@ -583,14 +583,14 @@ def test_a_shared_temporary_read_by_broadcast_is_read_where_it_is():
 
 
 def test_what_came_of_a_broadcast_is_pinned_through_its_slot():
-    """`values._Guards` follows a value through its slot of shared memory
+    """`values._Loose` follows a value through its slot of shared memory
     (`spilled`): what came of a cross-lane read, spilled and loaded back
     into a lane guard, is pinned as it is without the slot -- IGC 2.41.5
     computed the order-6 dense `localFluxAll` wrong with the slots and 27 of
     its 45 pins gone."""
     from tensorforge.backend.pir.budget import spill_shared
     from tensorforge.backend.pir.core import BOOL
-    from tensorforge.backend.pir.values import pin_crosslane_sources
+    from tensorforge.backend.pir.values import PIN, pin_crosslane_sources
     b = IRBuilder(fptype=Datatype.F32, arena='shrMem')
     src = b.alloc(Datatype.F32, (64,), MemSpace.GLOBAL, hint='src')
     out = b.alloc(Datatype.F32, (64,), MemSpace.GLOBAL, hint='out')
@@ -613,5 +613,5 @@ def test_what_came_of_a_broadcast_is_pinned_through_its_slot():
                            shared=4 * 16 * 4, threads=16, arena='shrMem')
     assert spilled is not body
     pins = [s for s in walk_stmts(pin_crosslane_sources(spilled))
-            if s.op == Op.RAWSTMT and 'asm' in (s.text or '')]
+            if s.text == PIN]
     assert pins

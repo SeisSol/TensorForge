@@ -78,6 +78,9 @@ class SyclLexic(Lexic):
     #: as it sets the split above: the call is declared in the header that
     #: holds the split broadcast, so either one needs it included.
     self.dpas = False
+    #: Whether a body may pin what comes of a cross-lane read
+    #: (`Options.crosslane_pins`, `tensorforge::pin`), which the context sets.
+    self.pins = False
 
   @staticmethod
   def kernel_name_class(func_name: str) -> str:
@@ -426,14 +429,16 @@ class SyclLexic(Lexic):
       # extension; AdaptiveCpp has neither the header nor the property.
       headers = ['sycl/sycl.hpp',
                  'sycl/ext/intel/experimental/grf_size_properties.hpp']
-      if ((self.split_broadcast or self.dpas or self.block_runs
-           or self.block2d or self.element_blocks)
-          and self._sub_groups is not None):
+      if (self.pins or
+          ((self.split_broadcast or self.dpas or self.block_runs
+            or self.block2d or self.element_blocks)
+           and self._sub_groups is not None)):
         # `tensorforge::split_broadcast`, which `broadcast` writes,
         # `tensorforge::dpasTF32`, which the matrix path does,
         # `tensorforge::subGroupRun`, which a run reads through,
-        # `tensorforge::subGroupBlock2d`, a 2D block, and
-        # `tensorforge::elementBlock2d`, an element's.
+        # `tensorforge::subGroupBlock2d`, a 2D block,
+        # `tensorforge::elementBlock2d`, an element's, and
+        # `tensorforge::pin`, what enters a lane guard.
         headers.append('tensorforge_device/sycl_spmd.h')
       return headers
     return ['sycl/sycl.hpp']

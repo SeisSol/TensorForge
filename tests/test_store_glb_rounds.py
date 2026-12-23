@@ -189,6 +189,18 @@ def test_the_revisions_are_the_window_loads(monkeypatch):
 
 
 _GLB_STORE = re.compile(r'(glb_\w+)\[\((v\d+_lead)\b[^\]]*\] = ([^;\n]*);')
+_ADDRESS = re.compile(r'int32_t (v\d+_a) = (v\d+_lead\b[^;\n]*);')
+
+
+def _glb_stores(text):
+    """The stores into global arrays, in the kernel's order: the array, the
+    round's lead and what is stored.  Where a pin stands between a value's load
+    and its store (`pir.values.pin_crosslane_sources`), the address has a name,
+    which is looked up."""
+    held = dict(_ADDRESS.findall(text))
+    return list(_GLB_STORE.finditer(re.sub(
+        r'\[(v\d+_a)\]', lambda m: f'[({held.get(m.group(1), m.group(1))})]',
+        text)))
 
 
 def zeros_after_data(text):
@@ -196,7 +208,7 @@ def zeros_after_data(text):
     data, in the kernel's order: (array, the round's lead).  A zero written
     there last is what stays."""
     out, data = set(), set()
-    for m in _GLB_STORE.finditer(text):
+    for m in _glb_stores(text):
         where = (m.group(1), m.group(2))
         if m.group(3).strip() == '0.0f':
             if where in data:
@@ -240,7 +252,7 @@ def test_a_last_write_zeroes_its_round_before_its_data(monkeypatch):
     round must come ahead of the data: after it, they would be what stays."""
     text = _slice_from_row_1()
     block = text[text.index('store{r>g}'):]
-    stores = list(_GLB_STORE.finditer(block))
+    stores = _glb_stores(block)
     zeros = [m.start() for m in stores if m.group(3).strip() == '0.0f']
     data = [m.start() for m in stores if m.group(3).strip() != '0.0f']
     assert zeros and data and max(zeros) < min(data)

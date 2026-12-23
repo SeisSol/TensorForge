@@ -539,8 +539,8 @@ def test_a_transfer_inside_a_region_keeps_its_lanes():
     descrs[-1].condition = [GuardLiteral(flag)]
     kernel = _generate(descrs, sycl_dpas=True, **ON).get_kernel()
     (then, _), = _bodies(kernel)
-    guard = re.search(r'bool (v\d+_data) = glb_m\d+\[0\];\s*if \(\1\) ',
-                      then)
+    guard = re.search(r'bool (v\d+_data) = glb_m\d+\[0\];\s*'
+                      r'(?:tensorforge::pin\(\w+\);\s*)*if \(\1\) ', then)
     start, end = _block(then, guard.end())
     assert READ.search(then[:guard.start()])
     assert 'glb_m2 = store{r>g}' in then[start:end]
@@ -744,6 +744,7 @@ def test_the_header_comes_with_element_blocks():
     lex = ctx.target.lexic
     assert lex.element_blocks is True
     lex.split_broadcast = lex.dpas = lex.block_runs = lex.block2d = False
+    lex.pins = False
     assert 'tensorforge_device/sycl_spmd.h' in ctx.target.headers()
     lex.element_blocks = False
     assert 'tensorforge_device/sycl_spmd.h' not in ctx.target.headers()

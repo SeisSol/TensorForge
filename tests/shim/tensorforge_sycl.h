@@ -306,6 +306,11 @@ inline T split_broadcast(const sycl::sub_group &group, T value, int lane) {
   return out;
 }
 
+// `tensorforge_device/sycl_spmd.h`: what holds a value where it stands, ahead
+// of a lane guard (`pir.values.pin_crosslane_sources`).  That it is handed
+// something it can write to.
+template <typename T> inline void pin(T &) {}
+
 // `tensorforge_device/sycl_spmd.h`: a run's sub-group block read
 // (`Options.spmd_block_runs`).  Its signature; which lane gets what is the
 // device's.

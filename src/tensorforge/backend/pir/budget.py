@@ -840,7 +840,7 @@ def _spill(body: Tuple[Stmt, ...], spilled: Dict[int, _Spilled],
 
     def volatile(stmts, c):
         # Which value an access to a slot is of (`spilled`), for what reads
-        # through the slots (`values._Guards`).  And made where they stand: a
+        # through the slots (`values._Loose`).  And made where they stand: a
         # compiler that took the load back from the store, or from the load
         # of the gap before, would keep the register the slot is for -- IGC
         # 2.41.5 kept 1665 of the order-8 dense `volume`'s 5245 loads back

@@ -35,6 +35,10 @@ class Context:
       self.target.lexic.split_broadcast = self._options.sycl_split_broadcast
     if hasattr(self.target.lexic, 'block_runs'):
       self.target.lexic.block_runs = bool(self._options.spmd_block_runs)
+    if hasattr(self.target.lexic, 'pins'):
+      from tensorforge.backend.instructions.abstract_instruction import (
+          _pin_crosslane)
+      self.target.lexic.pins = bool(_pin_crosslane(self))
     if hasattr(self.target.lexic, 'dpas'):
       from tensorforge.backend.instructions.compute.primitives import intel_spmd
       self.target.lexic.dpas = intel_spmd.asked(self._options.sycl_dpas)

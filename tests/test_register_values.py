@@ -304,11 +304,11 @@ def test_where_a_select_is_not_wanted_a_predicated_block_stays_memory():
 
 
 def test_what_another_lane_reads_is_pinned_where_it_enters_a_guard():
-    """`pin_crosslane_sources`: what comes of a cross-lane read is handed to
-    an empty volatile asm where it enters a lane guard -- the last value
-    outside the guard every use of which keeps to some lanes -- and nowhere
-    where a lane outside the guard uses it as well."""
-    from tensorforge.backend.pir.values import pin_crosslane_sources
+    """`pin_crosslane_sources`: what comes of a cross-lane read is handed
+    through a volatile asm where it enters a lane guard -- the value the
+    guarded statement reads, not what that is computed from -- and nowhere
+    where no guard is (`test_crosslane_pins`)."""
+    from tensorforge.backend.pir.values import PIN, pin_crosslane_sources
 
     def build(guarded):
         b = _builder()
@@ -328,22 +328,20 @@ def test_what_another_lane_reads_is_pinned_where_it_enters_a_guard():
 
     s, body = build(True)
     order = list(walk_stmts(body))
-    pins = [i for i, st in enumerate(order)
-            if st.op == Op.RAWSTMT and 'asm' in (st.text or '')]
+    pins = [i for i, st in enumerate(order) if st.text == PIN]
     assert len(pins) == 1
     assert order[pins[0]].args == (s,)
     assert order[pins[0] - 1].target[0] is s
-    assert '__asm__ volatile("" :: "r"(' in _spmd(body, 'pvc', 'oneapi')
+    assert 'tensorforge::pin(' in _spmd(body, 'pvc', 'oneapi')
     _, body = build(False)
-    assert not [st for st in walk_stmts(body)
-                if st.op == Op.RAWSTMT and 'asm' in (st.text or '')]
+    assert not [st for st in walk_stmts(body) if st.text == PIN]
 
 
 def test_a_pin_stands_ahead_of_the_guarded_read_or_behind_the_value():
     """`where`: right ahead of the first statement that reads the value under
     a guard (`use`), so that IGC may compute it as late as that, or right
     behind its definition (`definition`)."""
-    from tensorforge.backend.pir.values import pin_crosslane_sources
+    from tensorforge.backend.pir.values import PIN, pin_crosslane_sources
 
     def build(where):
         b = _builder()
@@ -363,8 +361,7 @@ def test_a_pin_stands_ahead_of_the_guarded_read_or_behind_the_value():
     for where, before, after in (('use', Op.STORE, Op.STORE),
                                  ('definition', 'add', 'mul')):
         s, order = build(where)
-        pins = [i for i, st in enumerate(order)
-                if st.op == Op.RAWSTMT and 'asm' in (st.text or '')]
+        pins = [i for i, st in enumerate(order) if st.text == PIN]
         assert len(pins) == 1 and order[pins[0]].args == (s,)
         assert order[pins[0] - 1].op == before, where
         assert order[pins[0] + 1].op == after, where
@@ -426,10 +423,9 @@ def test_a_register_store_whose_guard_keeps_nothing_read_writes_every_lane():
 
 def test_on_intel_under_spmd_values_pin_what_another_lane_reads():
     oneapi = _kernel('add_true_f64', 'oneapi', register_values=True)
-    assert '__asm__ volatile' in oneapi
-    assert '__asm__ volatile' not in _kernel('add_true_f64', 'oneapi')
-    assert '__asm__ volatile' not in _kernel('add_true_f64', 'esimd',
-                                             register_values=True)
+    assert 'tensorforge::pin(' in oneapi
+    assert 'tensorforge::pin(' not in _kernel('add_true_f64', 'esimd',
+                                              register_values=True)
 
 
 def test_on_intel_under_spmd_no_block_is_a_select():
