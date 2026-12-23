@@ -4151,6 +4151,41 @@ GROUPS = {
              '        if False:\n'
              '            # Taken for no operand', 1)),
     ]),
+    # A window of shared memory is one buffer, whatever the copy into it and
+    # the reads of it name it by; and a read window keeps its copy.
+    'windows': ('tests/test_flow.py tests/test_forward.py '
+                'tests/test_generic.py tests/test_windows_filled.py -n 4', [
+        ('a window told apart by the value and the symbol that name it',
+         sub(FLOW, '        if a.space is MemSpace.SHARED and isinstance(a.base, Value):\n',
+             '        if False:\n', 1)),
+        ('a pointer into a window taken for the window',
+         sub(FLOW, '            if isinstance(binding, Value) and binding.id != a.base.id:\n',
+             '            if False:\n', 1)),
+        ('a window a run of a loop declares taken for the next run\'s',
+         sub(FLOW, '            binding = a.base\n',
+             '            return (a.space, id(a.base), None, ())\n', 1)),
+        ('a buffer one half of a condition defines empty of the other half\'s stores',
+         sub(FLOW, '                    self._define(a.space, id(a.base), conds)\n',
+             '                    self._reset(a.space, id(a.base), None)\n', 1)),
+        ('an unplaced store of the other half gone with what a half defines',
+         sub(FLOW, '            smeared[:] = [n for n in smeared\n'
+                   '                          if not self.insts[n].conds >= conds]\n',
+             '            smeared[:] = []\n', 1)),
+        ('what a half stored before it defines the buffer kept',
+         sub(FLOW, '            table[where] = [w for w in table[where] if not w.conds >= conds]\n',
+             '            pass\n', 1)),
+        ('an unplaced store of the same half kept',
+         sub(FLOW, '            smeared[:] = [n for n in smeared\n'
+                   '                          if not self.insts[n].conds >= conds]\n',
+             '            pass\n', 1)),
+        ('a read window left without its copy by the stores dropped alone',
+         sub(FORWARD, '    _check_filled(flow.body, body)\n', '', 1)),
+        ('a read window left without its copy by a round of the forward',
+         sub(FORWARD, '        _check_filled(self.flow.body, body)\n', '', 1)),
+        ('the mark ahead of a copy taken for one that fills the window',
+         sub(FORWARD, '            if s.op in (Op.ALLOC, Op.MARK):\n                continue\n',
+             '            if s.op == Op.ALLOC:\n                continue\n', 1)),
+    ]),
     # A load taken from where its own lane's store took the value, a store
     # nothing reads dropped, and the masks taken to hold for it.
     'forward': ('tests/test_forward.py', [

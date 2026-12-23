@@ -20,6 +20,7 @@ from tensorforge.backend.pir.core import (BOOL, INDEX, SIZE, BufferType,
                                           Effect, MemSpace, Op, ScalarType,
                                           Uniformity, walk_stmts)
 from tensorforge.backend.pir.flow import INITIAL, Flow, TooLarge
+from tensorforge.backend.symbol import Symbol, SymbolType
 from tensorforge.common.basic_types import Datatype
 
 F32 = Datatype.F32
@@ -583,6 +584,136 @@ def test_a_buffer_defined_anew_holds_nothing_of_before():
     f = t.flow()
     load, = _stmts(f, Op.LOAD, MemSpace.SHARED)
     assert all(r.writer == INITIAL for r in _reaches(f, load))
+
+
+def _window(t):
+    """A window of the multiplication's shared memory: the value that
+    declares it, which the transfers into it name, and the symbol that
+    stands for it, which the reads of it name."""
+    window = t.b.alloc(F32, (LANES,), MemSpace.SHARED, hint='s', extern='s0',
+                       arena='shrMem')
+    symbol = Symbol('s0', SymbolType.SharedMem, None)
+    symbol.set_pir_buffer(t.b, window)
+    return window, symbol
+
+
+def _anywhere(t):
+    """An index the body says nothing about."""
+    return t.b.extern_value('n', INDEX, uniform=Uniformity.MULT, hint='n')
+
+
+@pytest.mark.parametrize('known', [True, False], ids=['placed', 'unplaced'])
+@pytest.mark.parametrize('space', [MemSpace.SHARED, MemSpace.REGISTER],
+                         ids=['shared', 'registers'])
+def test_a_half_that_defines_a_buffer_leaves_the_store_of_the_other(space,
+                                                                   known):
+    """`if (c) s = 1` and `if (!c) s = 1`, each saying that it defines the
+    buffer: a read behind the two finds the store of either, the first one's
+    also where nothing knows which element it wrote."""
+    t = Body()
+    b = t.b
+    shared = space is MemSpace.SHARED
+    s, at = (_window(t)[0], t.lane) if shared else (t.registers('r0'), 0)
+    for half, index in (('if (c)', at if known else _anywhere(t)),
+                        ('if (!c)', at)):
+        with b.Block(half):
+            b.mark('defines', s)
+            b.store(s, 1.0, index)
+    b.store(t.p, b.load(s, at), t.lane)
+    f = t.flow()
+    load, = _stmts(f, Op.LOAD, space)
+    found = [r.maybe for r in _reaches(f, load)]
+    first, second = _stmts(f, Op.STORE, space)
+    for store in (first, second):
+        assert found and all(set(f.executions(store)) <= m for m in found)
+
+
+def test_and_ends_what_its_own_half_stored():
+    """What a half stored before it defines the buffer no read finds, in the
+    half or behind it."""
+    t = Body()
+    b = t.b
+    s, _ = _window(t)
+    with b.Block('if (c)'):
+        b.store(s, 1.0, t.lane)
+        b.store(s, 1.0, _anywhere(t))
+        b.mark('defines', s)
+        b.store(t.p, b.load(s, t.lane), t.lane)
+    b.store(t.p, b.load(s, t.lane), t.lane)
+    f = t.flow()
+    loads = _stmts(f, Op.LOAD, MemSpace.SHARED)
+    assert len(loads) == 2
+    assert all(r.writer == INITIAL and not r.maybe
+               for load in loads for r in _reaches(f, load))
+
+
+@pytest.mark.parametrize('read', [0, 1], ids=['by-value', 'by-symbol'])
+@pytest.mark.parametrize('stored', [0, 1], ids=['value', 'symbol'])
+def test_a_window_is_one_buffer_by_its_value_and_by_its_symbol(stored, read):
+    """Whichever of the two a store names and whichever a load: the load
+    reads the store."""
+    t = Body()
+    b = t.b
+    names = _window(t)
+    b.store(names[stored], 1.0, t.lane)
+    b.store(t.p, b.load(names[read], t.lane), t.lane)
+    f = t.flow()
+    load, = _stmts(f, Op.LOAD, MemSpace.SHARED)
+    store, = _stmts(f, Op.STORE, MemSpace.SHARED)
+    (r,) = _reaches(f, load)
+    assert f.insts[r.writer].stmt is store
+    assert r.own and r.certain and r.mask == f.full
+
+
+@pytest.mark.parametrize('counted', [True, False],
+                         ids=['counted', 'uncounted'])
+def test_a_window_a_loop_declares_is_another_buffer_every_trip(counted):
+    """Declared in the loop, a window holds nothing of the trip before; read
+    by its symbol as well.  Neither does it in a loop whose trips are not
+    known, which is run once as any of its runs."""
+    t = Body()
+    b = t.b
+    trips = 2 if counted else b.extern_value(
+        'numElements', SIZE, uniform=Uniformity.GRID, hint='n')
+    with b.for_(0, trips, 1, rolled=True):
+        window, symbol = _window(t)
+        b.store(t.p, b.load(symbol, t.lane), t.lane)
+        b.store(window, 1.0, t.lane)
+    f = t.flow()
+    load, = _stmts(f, Op.LOAD, MemSpace.SHARED)
+    assert all(r.writer == INITIAL and not r.maybe
+               for r in _reaches(f, load))
+
+
+@pytest.mark.parametrize('through', ['load', 'store'])
+def test_a_pointer_into_a_window_reaches_all_of_it(through):
+    """`at = &s0[8]` points somewhere into the window: a load through it may
+    read what any store of the window wrote, and a load of the window what a
+    store through it did."""
+    t = Body()
+    b = t.b
+    window, _ = _window(t)
+    b.store(window, 1.0, t.lane)
+    at = b.decl_expr('float *const at', '&{0}[8]',
+                     BufferType(F32, (LANES - 8,), MemSpace.SHARED), window,
+                     args=(window,), kind=Effect.NONE, space=MemSpace.SHARED,
+                     hint='at', extern='at')
+    low = b.op('lt', BOOL, t.lane, LANES - 8, hint='low')
+    with b.if_(low):
+        if through == 'load':
+            b.store(t.p, b.load(at, t.lane), t.lane)
+        else:
+            b.store(at, 2.0, t.lane)
+    if through == 'store':
+        b.store(t.p, b.load(window, t.lane), t.lane)
+    f = t.flow()
+    load, = _stmts(f, Op.LOAD, MemSpace.SHARED)
+    store = _stmts(f, Op.STORE, MemSpace.SHARED)[0]
+    if through == 'load':
+        assert not any(f.reach.get(n) for n in f.executions(load))
+        assert set(f.executions(store)) <= f.escaped
+    else:
+        assert not any(r.certain for r in _reaches(f, load))
 
 
 def test_a_binding_a_loop_computes_is_another_buffer_every_trip():

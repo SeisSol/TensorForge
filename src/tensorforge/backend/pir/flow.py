@@ -618,9 +618,11 @@ class Flow:
         return kept_masks(self.body, self.defs, self._own)
 
     def binding(self, base) -> Any:
-        """The value a buffer of memory is reached through: `base` itself
-        where it is one, the value its symbol's name binds where it is a
-        symbol -- a store names the symbol, a load the value."""
+        """The pointer an access of memory goes through: `base` itself where
+        it is a value, the one declared under its name where it is a symbol
+        -- a store names the symbol, a load the value.  A window of shared
+        memory is no pointer, and which one an access reaches `_buffer`
+        tells."""
         if isinstance(base, Value):
             return base
         name = getattr(base, 'name', None)
@@ -896,7 +898,7 @@ class Flow:
             n = self._new(s, env, mask, conds)
             for a in s.accesses:
                 if a.base is not None:
-                    self._reset(a.space, id(a.base), None)
+                    self._define(a.space, id(a.base), conds)
             return
         if s.op == Op.MARK and s.attr('mark') != 'zeros':
             # What a later pass is told about the order of the writes
@@ -1234,6 +1236,25 @@ class Flow:
             self._fresh.pop(base, None)
         self._smeared.pop((space, base), None)
 
+    def _define(self, space, base: int, conds) -> None:
+        """What a buffer holds is wanted no more where the conditions `conds`
+        hold: the writes made under them go.  One that runs where they do not
+        stays what a read behind the branch may find -- a temporary each half
+        of a condition defines holds for every element what its own half
+        wrote."""
+        if not conds:
+            self._reset(space, base, None)
+            return
+        held, table = ((self._cells_of, self._reg)
+                       if space is MemSpace.REGISTER
+                       else (self._blocks_of, self._mem))
+        for where in held.get((space, base), ()):
+            table[where] = [w for w in table[where] if not w.conds >= conds]
+        smeared = self._smeared.get((space, base))
+        if smeared:
+            smeared[:] = [n for n in smeared
+                          if not self.insts[n].conds >= conds]
+
     def _place(self, s: Stmt, env, mask):
         """`[(mask, cell, kind)]` for the elements `s` touches, or None where
         they cannot be told."""
@@ -1470,14 +1491,29 @@ class Flow:
     def _buffer(self, a, binding, env) -> Optional[Tuple]:
         """The identity of the buffer an access lands in.
 
-        A register array is its allocation.  Memory is the buffer and the
-        binding it is read through, at the trips of the loops the binding is
-        computed in: a binding a loop computes points somewhere else every
-        trip -- a table's member, the next element.
+        A register array is its allocation.  So is a window of shared memory
+        the body declares, at the trips of the loops it is declared in.  The
+        transfer that fills it names it by the value it is declared as, a
+        read of it by its symbol (`GlbToShrLoader._write_hop`,
+        `Symbol.load`), and both are recorded against that value
+        (`IRBuilder.alias_root`): told apart by what they name, the transfer
+        would have no reader, and its stores would go as dead.  A value that
+        is not the window's points into it at a place nothing here knows, and
+        an access through one is placed nowhere.
+
+        Other memory is the buffer and the binding it is read through, at
+        the trips of the loops the binding is computed in: a binding a loop
+        computes points somewhere else every trip -- a table's member, the
+        next element.
         """
         if a.space is MemSpace.REGISTER:
             return (a.space, id(a.base))
-        binding = self.binding(binding)
+        if a.space is MemSpace.SHARED and isinstance(a.base, Value):
+            if isinstance(binding, Value) and binding.id != a.base.id:
+                return None
+            binding = a.base
+        else:
+            binding = self.binding(binding)
         if not isinstance(binding, Value):
             return (a.space, id(a.base), None, ())
         d = self.defs.get(binding.id)

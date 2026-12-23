@@ -20,13 +20,15 @@ import io
 
 import pytest
 
-from tensorforge.backend.pir import IRBuilder, verify
+from tensorforge.backend.pir import IRBuilder, forward, verify
 from tensorforge.backend.pir.core import (BOOL, INDEX, SCALAR_LAYOUT, SIZE,
-                                          Access, BufferType, Effect, LaneAxis,
-                                          MemSpace, Op, RegisterLayout,
-                                          ScalarType, Uniformity, walk_stmts)
+                                          Access, BufferType, Effect, IRError,
+                                          LaneAxis, MemSpace, Op,
+                                          RegisterLayout, ScalarType,
+                                          Uniformity, walk_stmts)
 from tensorforge.backend.pir.flow import Flow
 from tensorforge.backend.pir.forward import drop_dead_stores, forward_memory
+from tensorforge.backend.symbol import Symbol, SymbolType
 from tensorforge.common.basic_types import Datatype
 
 F32 = Datatype.F32
@@ -319,6 +321,46 @@ def test_a_store_into_the_arena_nothing_reads_goes():
     b.store(s, 1.0, t.lane)
     out = drop_dead_stores(t.b.finish(), threads=LANES, arena='shrMem')
     assert not _stores(out, MemSpace.SHARED, s)
+
+
+def _staged(t):
+    """An operand copied into a window of shared memory, a lane an element,
+    and read there by the next lane: the copy names the window by the value
+    that declares it, the read by the symbol that stands for it."""
+    b = t.b
+    s = b.alloc(F32, (LANES,), MemSpace.SHARED, hint='s', extern='s0',
+                arena='shrMem')
+    symbol = Symbol('s0', SymbolType.SharedMem, None)
+    symbol.set_pir_buffer(b, s)
+    nxt = b.op('rem', INDEX, b.op('add', INDEX, t.lane, 1), LANES, hint='n')
+    b.mark('defines', s)
+    b.store(s, b.load(t.q, t.lane), t.lane)
+    b.store(t.p, b.load(symbol, nxt), t.lane)
+    return s
+
+
+def test_a_copy_read_through_its_windows_symbol_stays():
+    t = Body()
+    s = _staged(t)
+    assert _stores(t.run(), MemSpace.SHARED, s)
+    assert _stores(drop_dead_stores(t.body, threads=LANES, arena='shrMem'),
+                   MemSpace.SHARED, s)
+
+
+@pytest.mark.parametrize('dropping', ['stores', 'loads and stores'])
+def test_a_read_window_that_loses_its_copy_is_refused(dropping, monkeypatch):
+    """Should the flow ever find no reader for a copy the body reads, the
+    pass says so: the kernel would read what nothing wrote.  The mark that
+    says the copy defines the window is a claim and writes nothing."""
+    t = Body()
+    s = _staged(t)
+    monkeypatch.setattr(forward, '_dead_stores', lambda flow, taken, kept: {
+        id(x) for x in _stores(flow.body, MemSpace.SHARED, s)})
+    with pytest.raises(IRError, match='shared memory the body reads'):
+        if dropping == 'stores':
+            drop_dead_stores(t.b.finish(), threads=LANES, arena='shrMem')
+        else:
+            t.run()
 
 
 def test_a_value_stored_is_read_as_the_value():

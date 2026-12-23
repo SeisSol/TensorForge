@@ -226,19 +226,31 @@ def _view(view) -> dict:
             'is_tmp': bool(view.tensor.is_tmp)}
 
 
-def deviations(descrs, gen, races=None) -> dict:
+def furthest(found) -> float:
+    """The largest difference in `found`, pairs of what was computed and what
+    is wanted, over the largest number wanted.  What is not a number is as far
+    off as can be: `max` keeps a NaN where it is the first alone and passes
+    over it anywhere else."""
+    got, want = np.array(found, dtype=float).T
+    apart = np.abs(got - want)
+    return float(np.where(np.isnan(apart), np.inf, apart).max()
+                 / (np.abs(want).max() or 1.0))
+
+
+def deviations(descrs, gen, races=None, holds=None) -> dict:
     """The first element of `gen`'s kernel -- CUDA's, HIP's or an SPMD SYCL
     one -- on the host oracle, against NumPy's evaluation of its products,
     `descrs`: for every tensor written but a temporary, by alias, the largest
     difference over the largest number NumPy has there.  `races` as
-    `kernel_eval.evaluate_wave` takes it."""
+    `kernel_eval.evaluate_wave` takes it; `holds` says of each condition a
+    product stands under, by the alias of its tensor, whether it holds."""
     tensors, slots = {}, {}
     for d in descrs:
         for m in d.matrix_list():
             tensors.setdefault(m.tensor.alias, m.tensor)
     for d in gen.descr_list:
         for op in d.operations():
-            for m in op.matrix_list():
+            for m in [*op.matrix_list(), *op.condition_reads()]:
                 slots.setdefault(m.tensor.alias, m.tensor)
     pointers = (Addressing.PTR_BASED, Addressing.INDEXED_POINTER)
     memory = {alias: f'{t.name}@0' if t.addressing.kind in pointers else t.name
@@ -254,7 +266,12 @@ def deviations(descrs, gen, races=None) -> dict:
         for slot, cell in _cells(slots[alias]).items():
             arrays[alias][cell] = (fill.read(memory[alias], slot)
                                    if stored is None else stored[slot])
+    for alias, value in (holds or {}).items():
+        preset[memory[alias]] = [float(value)]
     for d in descrs:
+        if any(holds[c.tensor.tensor.alias] == c.negated
+               for c in d.condition or ()):
+            continue
         reference.apply({
             'dest': _view(d.writes()), 'add': bool(d.add),
             'ops': [None if o is None else _view(o) for o in d.ops],
@@ -273,6 +290,5 @@ def deviations(descrs, gen, races=None) -> dict:
                                   fill.read(memory[alias], slot))),
                   float(np.reshape(arrays[alias][cell], -1)[0]))
                  for slot, cell in _cells(slots[alias]).items()]
-        scale = max(abs(want) for _, want in found) or 1.0
-        worst[alias] = max(abs(got - want) for got, want in found) / scale
+        worst[alias] = furthest(found)
     return worst

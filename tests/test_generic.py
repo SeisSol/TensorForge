@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from sycl_oracle import deviations
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.target import Target
@@ -68,3 +69,16 @@ def test_no_lane_reads_the_values_of_another(name):
                         Context(arch=arch, backend='acpp', fp_type=case.DTYPE))
         gen.generate()
         assert bool(CROSS_LANE.search(gen.get_kernel())) is crossing, arch
+
+
+@pytest.mark.parametrize('name', ['chain', 'f64', 'addressing_ptr_based'])
+def test_a_multiplication_reads_the_operands_it_staged(name):
+    """The numbers, on the host oracle: the one lane copies an operand into
+    shared memory and reads it there for every element of the product."""
+    case = _case(name)
+    gen = Generator(case.descr_list(),
+                    Context(arch='generic', backend='acpp', fp_type=case.DTYPE))
+    gen.generate()
+    assert 'localShrMem0' in gen.get_kernel()
+    worst = deviations(case.descr_list(), gen)
+    assert worst and max(worst.values()) < 1e-5, worst
