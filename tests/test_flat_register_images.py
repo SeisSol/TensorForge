@@ -29,7 +29,16 @@ lanes, the gather's case, or the identity's first rows, the diagonal's.  The
 AMD builds run on the host oracle, whose DPP multiply-adds
 (`kernel_eval._dpp`) are checked here against `hip.h`'s definitions, against
 NumPy and against the CUDA build; NVIDIA holds no such image (`T` is staged
-in shared memory there).  CPU only.
+in shared memory there).
+
+And the chain's own walk (`amd.codegen._scalar_chain`).  A flat image holds
+every entry its operand stores, and a product may take a part of them: a
+window of the contraction, some of the columns.  The entry a lane holds is
+then not the count of the products before it, and where the window starts
+inside a block of lanes the pattern is not the block's either.  SeisSol's
+viscoelastic derivative in one kernel multiplies the anelastic columns of
+`dQ` with `ET[9:27, :]` so, and every AMD target took each entry of `ET` into
+a wrong column.  CPU only.
 """
 
 from __future__ import annotations
@@ -240,6 +249,87 @@ def test_the_selection_computes_on_the_oracle(arch, precision):
 def test_the_identity_computes_on_the_oracle(arch):
     got, want = _on_the_oracle('identity', arch)
     assert _worst(got, want) <= TOLERANCE
+
+
+# -- AMD: a product over a part of the stored entries ----------------------- #
+
+#: SeisSol's `ET`, as its nodal branch stores it: what the three mechanisms of
+#: a viscoelastic material, rows 9 to 26, add to the elastic quantities, and
+#: their own decay on the diagonal.
+SOURCE = ([(9 + 6 * m + i, j) for j in range(3) for m in range(3)
+           for i in range(3)]
+          + [(9 + 6 * m + j, j) for j in range(3, 6) for m in range(3)]
+          + [(j, j) for j in range(9, 27)])
+
+#: `C = A B` with `B` stored sparse and each element's own: its entries, its
+#: shape, the steps of the contraction and the columns the product takes, and
+#: the alignment in bytes the operand is promised to have.
+PARTS = {
+    # `dQ[:, 9:27] ET[9:27, :]`: every entry, from step 9 on
+    'source': (SOURCE, (27, 27), (9, 27), (0, 27), 0),
+    # the velocity block's rows, whose nine entries are stored last
+    'steps': (ENTRIES, (9, 9), (6, 9), (0, 9), 0),
+    # its columns
+    'columns': (ENTRIES, (9, 9), (0, 9), (6, 9), 0),
+    # every entry from the first step on, copied several a lane
+    'aligned': (SOURCE + ENTRIES, (27, 27), (0, 27), (0, 27), 16),
+}
+
+
+def _part(name, rows, precision):
+    entries, shape, (k0, k1), (c0, c1), alignment = PARTS[name]
+    entries = sorted(entries, key=lambda entry: entry[::-1])
+    dtype = me._dtype(precision)
+
+    def tensor(alias, shape, **stored):
+        return Tensor(list(shape), Addressing.PTR_BASED,
+                      BoundingBox([0, 0], list(shape)), alias=alias,
+                      datatype=dtype, **stored)
+
+    a = tensor('A', (rows, shape[0]))
+    b = tensor('B', shape, spp=ListSPP(entries, list(shape)),
+               alignment=alignment)
+    c = tensor('C', (rows, shape[1]))
+    return [GemmDescr(False, False,
+                      SubTensor(a, BoundingBox([0, k0], [rows, k1])),
+                      SubTensor(b, BoundingBox([k0, c0], [k1, c1])),
+                      SubTensor(c, BoundingBox([0, c0], [rows, c1])),
+                      alpha=1.0, beta=0.0)]
+
+
+@pytest.mark.parametrize('arch,precision',
+                         [(a, 's') for a in AMD]
+                         + [(a, 'd') for a in ('gfx942', 'gfx1201',
+                                               'gfx1251')])
+@pytest.mark.parametrize('rows', [56, 16])
+@pytest.mark.parametrize('name', sorted(PARTS))
+def test_a_part_of_the_stored_entries_computes_on_the_oracle(name, rows, arch,
+                                                             precision):
+    """Each product takes the entry at its step and column, whichever lane
+    of whichever slot holds it: over 56 rows, two registers a lane at 32
+    lanes, and over 16 at 16 lanes."""
+    _, shape, (k0, k1), (c0, c1), _ = PARTS[name]
+    gen = me._generate(_part(name, rows, precision),
+                       me._context(arch, precision, backend='hip'))
+    tensors, inputs, _, after = me._on_the_oracle(gen, COUNT)
+    want = np.zeros((COUNT, rows, shape[1]))
+    want[:, :, c0:c1] = np.einsum('eik,ekj->eij', inputs['A'][:, :, k0:k1],
+                                  inputs['B'][:, k0:k1, c0:c1])
+    assert np.abs(want[:, :, c0:c1]).max() > 0
+    assert _worst(after(tensors['C']), want) <= TOLERANCE
+
+
+def test_an_aligned_operand_is_copied_several_entries_a_lane():
+    """What the case `aligned` is about: 99 entries promised on sixteen bytes
+    go into 16 lanes four a lane, then two, then one, each run into as many
+    slots; without the promise one at a time."""
+    def widths(name):
+        gen = me._generate(_part(name, 16, 's'),
+                           me._context('gfx942', 's', backend='hip'))
+        return {int(w) for w in re.findall(r'VectorT<float, (\d)>',
+                                           gen.get_kernel())}
+    assert widths('aligned') == {2, 4}
+    assert widths('source') == set()
 
 
 # -- the oracle's DPP multiply-adds, against hip.h -------------------------- #

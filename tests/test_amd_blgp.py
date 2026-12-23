@@ -124,10 +124,12 @@ def test_the_multiplications_handing_it_on_run_in_step():
     assert (amd.convergence(Strategy.MATRIX, shape, 9, ctx)
             is Uniformity.MULTGROUP)
     assert amd.convergence(Strategy.DPP, shape, 9, ctx) is None
-    # Nine columns take the 4-wide tile, which asks nothing of its own.
+    # With nothing to hand on as well: the instruction is the wave's
+    # (`test_amd_wave_in_step.py`).
     per_element = ComputeShape(threads=32, accumulator=Datatype.F32,
                                sparse=False, explicit_simd=False)
-    assert amd.convergence(Strategy.MATRIX, per_element, 9, ctx) is None
+    assert (amd.convergence(Strategy.MATRIX, per_element, 9, ctx)
+            is Uniformity.MULTGROUP)
 
 
 @pytest.mark.parametrize('arch', ['gfx942', 'gfx90a'])
@@ -161,8 +163,5 @@ def test_four_multiplications_take_a_quarter_of_the_wave_each():
 
 def test_without_the_switch_every_multiplication_reads_every_step(monkeypatch):
     monkeypatch.setattr(amd, 'B_DUPLICATION', False)
-    # Without the members of the merged faces staged: those group the block
-    # too (`stage_members`), for a reason of their own.
     src = _kernel('local_flux', 'gfx942', stage_members=False)
     assert _blgps(src) and set(_blgps(src)) == {0}
-    assert 'batchIdGroup0' not in src

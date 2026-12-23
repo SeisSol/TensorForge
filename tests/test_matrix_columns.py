@@ -87,22 +87,22 @@ def test_an_asked_width_is_taken_for_every_product_it_serves(columns, asked,
 
 
 @pytest.mark.parametrize('lanes', [16, 32])
-def test_the_wide_tile_drives_the_wave_together(lanes):
+def test_both_tiles_drive_the_wave_together(lanes):
     """The 16-wide tile spreads each block's output over the whole wave, and a
     multiplication narrower than it gathers its columns out of its
     neighbors' lanes, so the neighbors take the same trips through the batch
     loop (`amd.convergence`).  In a loop of their own, those past the end
     had left: on MI300A, sixteen lanes and two elements gave columns 8 to 15
-    zero.  An element's own A, so that no `blgp` asks it instead; the 4-wide
-    tile keeps a block's output in its lanes and asks nothing."""
+    zero.  The 4-wide tile keeps a block's output in its lanes, but writes
+    those of a neighbor its flag holds back as well.  An element's own A, so
+    that no `blgp` asks it instead."""
     owned = Addressing.STRIDED
-    src = _kernel(9, a=owned, lanes=lanes, matrix_columns=16)
-    assert SIXTEEN in src and 'batchIdGroup0' in src
-    src = _kernel(9, a=owned, lanes=lanes, matrix_columns=4)
-    assert FOUR in src and 'batchIdGroup0' not in src
-    # A whole wave is one multiplication, with no neighbor to wait for.
-    src = _kernel(9, a=owned, lanes=64, matrix_columns=16)
-    assert SIXTEEN in src and 'batchIdGroup0' not in src
+    for columns, tile in ((16, SIXTEEN), (4, FOUR)):
+        src = _kernel(9, a=owned, lanes=lanes, matrix_columns=columns)
+        assert tile in src and 'batchIdGroup0' in src
+        # A whole wave is one multiplication, with no neighbor to wait for.
+        src = _kernel(9, a=owned, lanes=64, matrix_columns=columns)
+        assert tile in src and 'batchIdGroup0' not in src
 
 
 def test_a_width_the_scheme_has_no_entry_of_leaves_the_count():

@@ -261,7 +261,11 @@
   # 512 and spilled beyond it (local_flux, 16 lanes).  The budget is what a
   # kernel here can actually have, inherited by gfx1251.
   max_reg_per_thread: 2kB
-  max_local_mem_size_per_block: 384kB # WGP(?) mode. With L1 together: 448 kiB
+  # CDNA 5 ISA, 3.3.4: a work-group may have up to 320 kB of the LDS, which is
+  # all of a WGP's; the 64 kB of cache in the same memory (11.1) are apart.
+  # LLVM has the same limit (`FeatureAddressableLocalMemorySize327680`), and
+  # clang 24 refuses a kernel past it.  Inherited by gfx1251.
+  max_local_mem_size_per_block: 320kB
   # CDNA 5 ISA, 5.6.2 and 5.6.5: a work-group may allocate up to 16 named
   # barriers (IDs 1-16, besides its own barrier at -1), in groups of four out
   # of a pool of 64 per WGP; their member counts are in waves.  The kernel

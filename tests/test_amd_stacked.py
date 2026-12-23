@@ -858,8 +858,8 @@ def test_every_tile_of_the_table_stacks(shape):
     """The 16-wide tiles lay D out as the F32 tile does (the quarter major),
     the 32-wide ones in an order of their own -- row ``(s & 3) + 4 q + 8 (s
     >> 2)`` in slot `s` of half `q` (`TABLE`, `d_rows`); A and B agree on the
-    steps of every lane quarter and slot, gfx950's on derived fragments
-    (`layouts.Provenance.DERIVED`), which is all the sum needs of them."""
+    steps of every lane quarter and slot, gfx950's by the guide's formulas
+    (`layouts.Provenance.FORMULA`), which is all the sum needs of them."""
     op = EMU_TILES[shape]
     order = stacked.stacking(op)
     if op.n == 16:
@@ -872,7 +872,7 @@ def test_every_tile_of_the_table_stacks(shape):
     assert op.registers is (Datatype.BF16 if op.feature == "gfx950-insts"
                             else Datatype.I16)
     if op.feature == "gfx950-insts":
-        assert layouts.provenance(op, "A") is layouts.Provenance.DERIVED
+        assert layouts.provenance(op, "A") is layouts.Provenance.FORMULA
     assert stacked.fits(op, op.n)
 
 

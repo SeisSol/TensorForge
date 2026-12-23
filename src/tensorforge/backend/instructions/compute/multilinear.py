@@ -3239,7 +3239,9 @@ class MultilinearInstruction(ComputeInstruction):
                                                     self._lead_width),
                             a_uniform=self._a_uniform(),
                             b_shared=self._b_shard_readable(),
-                            a_wave=self._a_wave_stride() is not None)
+                            a_wave=self._a_wave_stride() is not None,
+                            b_readable=(len(self._ops) < 2 or
+                                        self._lane_readable_by_reduction(1)))
 
     def _a_wave_stride(self):
         """The stride of `A`'s contraction axis where step `k + p` is `p`
@@ -3614,9 +3616,21 @@ class MultilinearInstruction(ComputeInstruction):
 
             if self._second_operand_is_sparse():
                 def sparse(k, j):
-                    if self._ops[1].symbol.obj and not self._ops[1].symbol.obj.is_dense():
-                        return self._ops[1].symbol.obj.linear_index(unwindOp(0, j, k, 1, True)) is not None
-                    return True
+                    """`MatmulOperands.sparse`: an element's place in the
+                    storage's order, which is its place in the flat run --
+                    unless the copy into the registers read several elements
+                    a lane at once.  Those stand in as many slots of the lane
+                    that read them (`Symbol._linear_image_load`)."""
+                    symbol = self._ops[1].symbol
+                    at = symbol.obj.linear_index(unwindOp(0, j, k, 1, True))
+                    if at is None:
+                        return None
+                    threads = self._num_threads
+                    for first, width in symbol.linear_runs or ():
+                        if first <= at < first + threads * width:
+                            lane, slot = divmod(int(at) - first, width)
+                            return first + slot * threads + lane
+                    return int(at)
             else:
                 sparse = None
 

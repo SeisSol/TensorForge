@@ -23,12 +23,14 @@ element positions.  Nothing forces those to agree.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import pytest
 
 from tensorforge.backend.instructions.compute.primitives.amd import (
     catalog, layouts)
+from tensorforge.common.basic_types import Datatype
 
 LAYOUTS = Path(__file__).parent / "data" / "amd_matrix_layouts.json"
 
@@ -289,21 +291,63 @@ def test_the_accumulator_has_no_rule_and_the_families_disagree():
 # what is derived, and what deliberately is not
 # --------------------------------------------------------------------------- #
 
-def test_gfx950_gets_a_full_row_from_the_cdna_precedent():
-    """CDNA 4's additions are CDNA MFMAs, so CDNA is the precedent.
+def _guide_input(op, first, k, block):
+    """A[b,i,k] and B[b,k,j] (`first` the index that is not `k`), as the
+    guide's 7.1.4.1 places them: `(item, lane)`."""
+    held = op.k // (64 // (op.m * op.blocks))
+    return k % held, first + op.m * (block + op.blocks * (k // held))
 
-    For A and B by rule; for D because every measured CDNA MFMA at that shape
-    with an F32 accumulator agrees, across `mai-insts`, `gfx90a-insts` and
-    `xf32-insts`. A unanimous precedent across three subtarget features is a
-    different kind of claim from an extrapolation across an architecture.
+
+def _guide_output(op, i, j, block):
+    """D[b,i,j] as the guide's 7.1.4.2 places it, in its letters."""
+    H = 1 if op.d.dtype is Datatype.F64 else 4
+    B_I = math.ceil(64 / (op.n * op.m / H))
+    M_I = (64 // B_I) // op.n
+    G = op.m // (H * M_I)
+    return (i % H + H * (i // (H * M_I) + G * (block // B_I)),
+            j + op.n * ((i // H) % M_I + M_I * (block % B_I)))
+
+
+@pytest.mark.parametrize("op", [o for o in catalog.MATRIX_OPS
+                                if o.call is catalog.Call.MFMA
+                                and o.builtin != "mfma_f64_4x4x4f64"],
+                         ids=lambda op: op.builtin)
+def test_every_mfma_lies_where_the_cdna4_guide_s_formulas_say(op):
+    """"Input layout" and "Output layout" (AMD Instinct CDNA4 instruction set
+    architecture, 7.1.4.1 and 7.1.4.2; CDNA3's guide has the same text): one
+    placement for every MFMA.  A second source for the rows the calculator
+    gives, and the one for gfx950's, which it does not reach.
+
+    `mfma_f64_4x4x4f64`, the one MFMA with several blocks and several rows of
+    a block in one register of D, is left out: there AMD's two accounts
+    disagree.  The guide's formula puts row `i` of block `b` in the lanes
+    from `4 i + 16 b` on, the calculator, and the table here with it, in
+    those from `16 i + 4 b` on."""
+    for block in range(op.blocks):
+        for i in range(op.m):
+            for k in range(op.k):
+                want = _guide_input(op, i, k, block)
+                assert layouts.position(op, "A", i, k, block) == want
+                assert layouts.position(op, "B", k, i, block) == want
+            for j in range(op.n):
+                assert (layouts.position(op, "D", i, j, block)
+                        == _guide_output(op, i, j, block))
+
+
+def test_gfx950_s_rows_are_the_guide_s_formulas():
+    """The calculator does not reach CDNA 4's additions, the guide's formulas
+    do (`layouts._formula`; the test above).  D is the CDNA tile's of the same
+    shape; of K a lane holds eight consecutive steps, which the guide's table
+    of `V_MFMA_F32_16X16X32_BF16` spells out: 0 to 7 in lanes 0 to 15, 8 to
+    15 in the next sixteen.
     """
     gfx950 = [o for o in catalog.MATRIX_OPS if o.feature == "gfx950-insts"]
     assert len(gfx950) == 4
     for op in gfx950:
         assert layouts.covers(op), op.builtin
-        assert not layouts.established(op), "derived, and it should say so"
+        assert layouts.established(op), "stated by the guide"
         for which in "ABD":
-            assert layouts.provenance(op, which) is layouts.Provenance.DERIVED
+            assert layouts.provenance(op, which) is layouts.Provenance.FORMULA
 
     wide = next(o for o in gfx950 if o.builtin == "mfma_f32_16x16x32_bf16")
     narrow = next(o for o in MEASURED
@@ -312,6 +356,29 @@ def test_gfx950_gets_a_full_row_from_the_cdna_precedent():
         for j in range(16):
             assert (layouts.position(wide, "D", i, j)
                     == layouts.position(narrow, "D", i, j))
+    for lane in range(64):
+        assert [layouts.element_at(wide, "A", slot, lane)
+                for slot in range(8)] == [
+            (0, lane % 16, 8 * (lane // 16) + slot) for slot in range(8)]
+
+
+def test_the_formulas_reproduce_the_calculator_s_cdna_rows():
+    """`layouts._formula` against AMD's calculator, bit by bit: every CDNA row
+    it gives but one operand, the D of `mfma_f64_4x4x4f64` (the test of the
+    formulas themselves says how the two differ)."""
+    checked = 0
+    for op in catalog.MATRIX_OPS:
+        if op.call is not catalog.Call.MFMA or op.builtin not in (
+                layouts.FRAGMENT_BITS):
+            assert op.feature == "gfx950-insts" or (
+                layouts._formula(op) is None)
+            continue
+        want, got = layouts.FRAGMENT_BITS[op.builtin], layouts._formula(op)
+        assert got[:6] == want[:6], op.builtin
+        if op.builtin != "mfma_f64_4x4x4f64":
+            assert got[6:] == want[6:], op.builtin
+        checked += 1
+    assert checked == 24
 
 
 def test_gfx1251s_fp64_wmma_gets_no_accumulator_because_nothing_says_where():
@@ -567,9 +634,10 @@ def test_a_third_term_is_the_contraction_coming_back_to_the_slots():
 
     `k` takes the low slot bits, then the lane rows, then returns to the
     higher slots -- and that return is the third term. So it appears exactly
-    when `k` outruns `granule * rows`, which is every wide-K instruction:
-    gfx950's, RDNA 4's, gfx1250's. The narrow ones next to them, at the same
-    shape, need two.
+    when `k` outruns `granule * rows`: RDNA 4's and gfx1250's wide-K
+    instructions. The narrow ones next to them, at the same shape, need two
+    -- and so do gfx950's wide ones: an MFMA keeps the steps a lane holds
+    consecutive, whatever their number (the CDNA guides' formulas).
 
     Two instructions fix the statement between them. RDNA 3 holds its operand
     twice over, so there is no lane row to hop through and all four bits of
@@ -594,7 +662,8 @@ def test_a_third_term_is_the_contraction_coming_back_to_the_slots():
         # element per eight bytes, so there is no run to leave. There has to
         # be a lane row to hop through -- RDNA 3 holds its operand twice over
         # and has none. And `k` has to outrun both, or it never returns.
-        return granule > 1 and rows > 1 and op.k > granule * rows
+        return (granule > 1 and rows > 1 and op.k > granule * rows
+                and op.call is not catalog.Call.MFMA)
 
     for op in catalog.MATRIX_OPS:
         for which in "AB":
@@ -604,12 +673,11 @@ def test_a_third_term_is_the_contraction_coming_back_to_the_slots():
             three = len(layouts.index_terms(op, which, axis)) == 3
             assert three == returns_to_slots(op, which), op.builtin
 
-    wide = next(o for o in catalog.MATRIX_OPS
-                if o.builtin == "mfma_f32_16x16x32_bf16")
-    narrow = next(o for o in catalog.MATRIX_OPS
-                  if o.builtin == "mfma_f32_16x16x16bf16_1k")
-    assert len(layouts.index_terms(wide, "A", "second")) == 3
-    assert len(layouts.index_terms(narrow, "A", "second")) == 2
+    for name, terms in (("wmma_f32_16x16x32_bf16", 3),
+                        ("mfma_f32_16x16x32_bf16", 2),
+                        ("mfma_f32_16x16x16bf16_1k", 2)):
+        op = next(o for o in catalog.MATRIX_OPS if o.builtin == name)
+        assert len(layouts.index_terms(op, "A", "second")) == terms, name
 
 
 def test_the_bf16_tile_reads_its_contraction_out_of_one_register():
