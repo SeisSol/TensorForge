@@ -11228,6 +11228,21 @@ GROUPS['features'] = ('tests/test_features.py', [
          '    return feature in FEATURES\n', 1)),
 ])
 
+#: What an option holds of a value the caller passed: a switch passed as a
+#: number, and a number where the option counts.
+GROUPS['optionvalues'] = ('tests/test_options.py', [
+    ('a switch passed as a number left one',
+     sub(OPTIONS, '    if type(value) is int and self.is_switch():\n',
+         '    if False:\n', 1)),
+    ('every number taken for a switch',
+     sub(OPTIONS, '    if type(value) is int and self.is_switch():\n'
+                  '      return self.read(str(value), self.name)\n',
+         '    if type(value) is int:\n      return bool(value)\n', 1)),
+    ('a number that is neither on nor off taken for on',
+     sub(OPTIONS, '      return self.read(str(value), self.name)\n',
+         '      return bool(value)\n', 1)),
+])
+
 #: A merged run's in-place recurrences and its guards (SeisSol's LSW friction
 #: kernel): the slot a trip reads through the table it writes through claimed
 #: read -- at the head of the run, where the allocator and the flow see it,

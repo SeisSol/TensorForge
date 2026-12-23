@@ -91,6 +91,30 @@ def test_the_caller_beats_the_default():
   assert _resolved(move_distance=3).move_distance == 3
 
 
+#: The options that read `1` as on, some of which can be something else too.
+SWITCHES = [name for name, entry in opt.registry().items()
+            if entry.parse in (opt.parse_bool, opt.parse_optional_bool,
+                               opt.parse_bool_or_auto, opt.parse_matrix_k4)]
+
+
+@pytest.mark.parametrize('name', SWITCHES)
+def test_a_switch_passed_as_a_number_is_the_switch(name):
+  """And not a number equal to it, which is another value where the generator
+  asks `is True`: `merge_variants=1` merged nothing and said nothing."""
+  for number, switch in ((1, True), (0, False)):
+    assert getattr(_resolved(**{name: number}), name) is switch
+
+
+def test_a_number_that_is_neither_on_nor_off_is_refused_by_name():
+  with pytest.raises(ValueError, match='merge_variants.*boolean'):
+    Options(merge_variants=2)
+
+
+def test_a_number_stays_one_where_the_option_counts():
+  value = _resolved(move_distance=1).move_distance
+  assert value == 1 and value is not True
+
+
 def test_the_general_variable_reaches_every_option(monkeypatch):
   monkeypatch.setenv(opt.OPTIONS_ENV, 'enable_wrap_loads=1,move_distance=2')
   resolved = _resolved()

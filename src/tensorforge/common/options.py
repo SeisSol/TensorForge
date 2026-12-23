@@ -738,12 +738,30 @@ class Opt:
       return self.default
     return self.rule(target)
 
-  def check(self, value: Any) -> None:
+  def is_switch(self) -> bool:
+    """Whether the option reads `1` as on, whatever else it can be."""
+    try:
+      return self.parse is not None and isinstance(self.parse('1'), bool)
+    except ValueError:
+      return False
+
+  def take(self, value: Any) -> Any:
+    """`value` as the option holds it, passed by a caller.
+
+    A switch passed as a number is the switch, as the same text is in
+    `TF_OPTIONS`.  Left a number it would equal it, and so name the same
+    configuration, and not be it where the value is asked for by identity:
+    `merge_variants=1` was neither `'auto'` nor `True`, merged nothing and
+    said nothing.
+    """
     if value is UNSET:
       raise ValueError(f'option {self.name!r}: pass a value or omit the option')
     if value is None and self.default is not None:
       raise ValueError(
           f'option {self.name!r} has no value None; omit it to take the default')
+    if type(value) is int and self.is_switch():
+      return self.read(str(value), self.name)
+    return value
 
   def read(self, text: str, source: str) -> Any:
     if self.parse is None:
@@ -821,9 +839,8 @@ class Options:
     unknown = sorted(set(asked) - set(_REGISTRY))
     if unknown:
       raise ValueError(f'unknown option(s) {unknown}; declared are {sorted(_REGISTRY)}')
-    for name, value in asked.items():
-      _REGISTRY[name].check(value)
-    self._asked = tuple(sorted(asked.items()))
+    self._asked = tuple(sorted(
+        (name, _REGISTRY[name].take(value)) for name, value in asked.items()))
 
   def asked(self) -> Dict[str, Any]:
     return dict(self._asked)
