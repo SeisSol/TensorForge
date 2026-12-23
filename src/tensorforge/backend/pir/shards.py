@@ -782,13 +782,28 @@ def _rest(shards: List[_Shard], held: List[_Shard], free: int, align: int,
     """What `held` leaves out of the static operands, copied in by the block
     for every element a use at a time, into one room of `free` elements.
 
-    A use of an operand is a run of its loads that no load of another static
-    operand comes between, in the order of the batch loop's body -- one
-    product, typically, the next reading another operator.  Its shards are
-    copied in ahead of the statement of the body its first load stands in,
-    together with those of the other operands' uses that start there, as
-    many as fit (`_choose`); each use's copy overwrites the one before, so
-    the room is as large as the largest use rather than all of them.
+    A use of an operand is a run of its loads, in the order of the batch
+    loop's body -- one product, typically, the next reading another
+    operator.  Its shards are copied in ahead of the statement of the body
+    its first load stands in, together with those of the other operands'
+    uses that start there, as many as fit (`_choose`); each copy overwrites
+    the one before, so the room is as large as the largest use rather than
+    all of them.
+
+    Two things end a use, so that the operand's next load starts another: a
+    load of another static operand between that load and the one before, and
+    a use of another operand that starts at the statement that load stands
+    in, whose copy goes over this one's and is made for both.  The loop of a
+    merged run is such a statement: it reads the operators of all its
+    products.  Two such loops in a row that read the same operators share
+    one copy of each, since no use starts at the second.
+
+    So every load reads what the last copy ahead of it left in the room, for
+    whichever operand that was made, and its own operand is part of it.  One
+    that is read ahead of a copy and behind it, but not at its statement, has
+    a load of the operand copied in there between the two, and starts a use
+    at the second.  The second rule therefore never makes a start that calls
+    for a further one.
 
     An operator past the block's shared memory is otherwise read from global
     memory by every multiplication of the block, each a load in its own
@@ -820,18 +835,26 @@ def _rest(shards: List[_Shard], held: List[_Shard], free: int, align: int,
         for load in shard.loads:
             if id(load.stmt) in where:
                 loads.setdefault(load.buffer.id, []).append(load)
-    starts: Dict[int, List[_Load]] = {}
+    # The statements a copy is made ahead of: where an operand starts a use for
+    # a load of another in between, or is read first.
+    begins = set()
     for key, mine in loads.items():
         cut = sorted(p for k, ps in reads.items() if k != key for p in ps)
         mine.sort(key=lambda x: where[id(x.stmt)])
-        first = mine[0]
-        for before, load in zip(mine, mine[1:]):
-            a, b = where[id(before.stmt)], where[id(load.stmt)]
+        places = [where[id(x.stmt)] for x in mine]
+        begins.add(places[0])
+        for a, b in zip(places, places[1:]):
             k = bisect.bisect_right(cut, a)
             if k < len(cut) and cut[k] < b:
-                first = load
-            starts.setdefault(where[id(first.stmt)], []).append(load)
-        starts.setdefault(where[id(mine[0].stmt)], []).append(mine[0])
+                begins.add(b)
+    # Every load reads the last of these copies ahead of it, whichever operand
+    # it was that starts a use there.
+    order = sorted(begins)
+    starts: Dict[int, List[_Load]] = {}
+    for mine in loads.values():
+        for load in mine:
+            n = order[bisect.bisect_right(order, where[id(load.stmt)]) - 1]
+            starts.setdefault(n, []).append(load)
     out: List[_Shard] = []
     for n in sorted(starts):
         for shard in _choose(_shards(starts[n]), free, align):

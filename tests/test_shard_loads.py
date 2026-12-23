@@ -18,9 +18,11 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import itertools
 import re
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,9 +30,12 @@ from tensorforge.backend.pir import shards as S
 from tensorforge.backend.pir.build import IRBuilder
 from tensorforge.backend.pir.core import (INDEX, SIZE, BufferType, Effect,
                                           MemSpace, Uniformity)
-from tensorforge.common.basic_types import Datatype
+from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
+from tensorforge.common.matrix.boundingbox import BoundingBox
+from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.options import Options
+from tensorforge.generators.descriptions import GemmDescr
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.lanes import LaneConfig
 from tensorforge.reference import kernel_eval as ke
@@ -55,13 +60,17 @@ def _build(stem: str, arch: str = 'sm_86', backend: str = 'cuda',
     """The kernel, its launcher's geometry, and -- where asked for -- what
     the pass reports."""
     mod = _module(stem)
+    return _generated(mod.descr_list(), arch, backend, report,
+                      getattr(mod, 'DTYPE', None), options,
+                      attrs=getattr(mod, 'ATTRS', None), lanes=lanes)
+
+
+def _generated(descrs, arch, backend, report, fp_type, options, **how):
     if report is not None:
         options['ir_debug'] = 'report'
-    ctx = Context(arch=arch, backend=backend,
-                  fp_type=getattr(mod, 'DTYPE', None),
+    ctx = Context(arch=arch, backend=backend, fp_type=fp_type,
                   options=Options(**options))
-    gen = Generator(mod.descr_list(), ctx, attrs=getattr(mod, 'ATTRS', None),
-                    lanes=lanes)
+    gen = Generator(descrs, ctx, **how)
     out = io.StringIO()
     with warnings.catch_warnings(), contextlib.redirect_stdout(out):
         warnings.simplefilter('ignore')
@@ -254,6 +263,18 @@ def _in_turn(**options):
     return src, geometry, report
 
 
+def _room(lines):
+    """Where the room is filled -- each time the barrier ahead of the copy,
+    which is the stores between two -- and the lines that read it."""
+    room = next(filter(None, map(ROOM.search, lines))).group(1)
+    syncs = [k for k, line in enumerate(lines) if _SYNC.search(line)]
+    stores = [k for k, line in enumerate(lines)
+              if re.search(rf'\b{room}\[[^]]*\] = ', line)]
+    reads = [k for k, line in enumerate(lines)
+             if re.search(rf'\b{room}\[', line) and k not in stores]
+    return sorted({max(j for j in syncs if j < k) for k in stores}), reads
+
+
 def test_what_does_not_fit_is_copied_in_a_use_at_a_time():
     """`P` is read, then `Q`, then `P` again: two uses of `P`, one of `Q`,
     and what the kernel computes over several trips of the batch loop, with
@@ -335,17 +356,126 @@ def test_a_use_is_fenced_on_both_sides(side):
 
     assert races(src) == []
     lines = src.split('\n')
-    room = ROOM.search(src).group(1)
-    syncs = [k for k, line in enumerate(lines) if _SYNC.search(line)]
-    stores = [k for k, line in enumerate(lines)
-              if re.search(rf'\b{room}\[[^]]*\] = ', line)]
-    # A copy is the stores between two barriers.
-    copies = sorted({max(j for j in syncs if j < k) for k in stores})
-    assert len(copies) >= 2, 'one use only'
-    ahead = copies[1]
-    barrier = ahead if side == 'ahead' else min(j for j in syncs if j > ahead)
+    filled, _ = _room(lines)
+    assert len(filled) >= 2, 'one use only'
+    ahead = filled[1]
+    barrier = ahead if side == 'ahead' else min(
+        k for k, line in enumerate(lines) if k > ahead and _SYNC.search(line))
     without = '\n'.join(line for k, line in enumerate(lines) if k != barrier)
     assert races(without)
+
+
+def _rounds(*runs, **options):
+    """`N = P X` and `Y = Q N` with batch-constant `P` and `Q`, for every
+    `(count, columns)` that many times over as many columns.  Once, the two
+    products are statements of the batch loop's body; more often, they are a
+    merged run, whose loop is one statement that reads both operators."""
+    def box(alias, rows, cols, addressing=Addressing.STRIDED):
+        return SubTensor(Tensor([rows, cols], addressing,
+                                BoundingBox([0, 0], [rows, cols]),
+                                alias=alias, datatype=Datatype.F32))
+
+    p = box('P', 12, 8, Addressing.NONE)
+    q = box('Q', 8, 12, Addressing.NONE)
+    descrs = []
+    for g, (count, cols) in enumerate(runs):
+        for k in range(count):
+            n = box(f'N{g}{k}', 12, cols)
+            descrs += [GemmDescr(False, False, p, box(f'X{g}{k}', 8, cols), n,
+                                 alpha=1.0, beta=0.0),
+                       GemmDescr(False, False, q, n, box(f'Y{g}{k}', 8, cols),
+                                 alpha=1.0, beta=0.0)]
+    return _generated(descrs, 'sm_86', 'cuda', None, Datatype.F32,
+                      {'merge_variants': True, **options})
+
+
+#: 256 bytes held for the whole loop and a room of as many, where each
+#: operator of `_rounds` is 384: the room takes what is left of `P` and some
+#: of `Q`, or more of `Q` alone.
+TIGHT = {'preload_shards': True, 'preload_shard_budget': 512,
+         'stream_shards': 0.5}
+
+#: The loop of a merged run.
+RUN = re.compile(r'\bfor \(int32_t batchIdv\d+ = 0; ')
+
+
+def test_a_merged_run_finds_every_operator_it_reads_in_the_room():
+    """`P`, then `Q`, then a run that reads both.  No other operator is read
+    between `Q`'s own product and the run, but `P` is copied in again ahead
+    of the run, over what `Q`'s copy left -- so `Q` is as well."""
+    plain, plain_at = _rounds((1, 2), (3, 4), preload_shards=False)
+    src, at = _rounds((1, 2), (3, 4), **TIGHT)
+    lines = src.split('\n')
+    (run,) = [k for k, line in enumerate(lines) if RUN.search(line)]
+    filled, reads = _room(lines)
+    assert len(filled) == 3 and max(filled) < run < max(reads)
+    assert _written(src, at, elements=16) == _written(plain, plain_at,
+                                                      elements=16)
+
+
+def test_two_merged_runs_in_a_row_read_one_copy():
+    """Both runs read both operators, and nothing goes over them between the
+    first and the second: the room is filled once, ahead of the first."""
+    plain, plain_at = _rounds((3, 4), (3, 3), preload_shards=False)
+    src, at = _rounds((3, 4), (3, 3), **TIGHT)
+    lines = src.split('\n')
+    first, second = [k for k, line in enumerate(lines) if RUN.search(line)]
+    filled, reads = _room(lines)
+    assert len(filled) == 1 and filled[0] < first
+    assert any(first < k < second for k in reads) and max(reads) > second
+    assert _written(src, at, elements=16) == _written(plain, plain_at,
+                                                      elements=16)
+
+
+class _Statement:
+    """What `_rest` walks: a statement, and those `inside` it."""
+
+    def __init__(self, *inside):
+        self.regions = (SimpleNamespace(body=inside),) if inside else ()
+        self._flat = None
+
+
+def _filled(reads, free):
+    """What `_rest` makes of a batch loop whose statement `n` reads the
+    operands `reads[n]`, eight elements of each: the operands it copies in
+    ahead of each statement, and the statement ahead of which the copy
+    stands that a load, by its operand and its own statement, reads."""
+    operands = {name: _Buffer(name) for name in sorted(set().union(*reads))}
+    body, loads, which = [], [], {}
+    for n, names in enumerate(reads):
+        inside = {name: _Statement() for name in sorted(names)}
+        body.append(_Statement(*inside.values()))
+        for name, stmt in inside.items():
+            which[id(stmt)] = name, n
+            loads.append(S._Load(stmt=stmt, buffer=operands[name], lo=0, hi=7,
+                                 cover=0, position=len(loads)))
+    place = {id(stmt): n for n, stmt in enumerate(body)}
+    copied, read = {}, {}
+    for shard in S._rest(S._shards(loads), [], free, 4, SimpleNamespace(
+            regions=(SimpleNamespace(body=tuple(body)),))):
+        at = place[id(shard.use)]
+        copied.setdefault(at, set()).add(shard.buffer.id)
+        read.update({which[id(load.stmt)]: at for load in shard.loads})
+    return copied, read
+
+
+@pytest.mark.parametrize('free', [64, 8], ids=['room for all', 'for one'])
+def test_a_load_reads_what_the_last_copy_ahead_of_it_left(free):
+    """Four statements that read three operands in every way there is.  The
+    room is one set of cells, and what a load finds there is the last copy
+    ahead of it, whichever operand that was made for.  And nothing is copied
+    in twice: a statement that reads no more than the one ahead of it finds
+    it all there."""
+    some = [frozenset(names) for n in range(4)
+            for names in itertools.combinations('PQR', n)]
+    for reads in itertools.product(some, repeat=4):
+        copied, read = _filled(reads, free)
+        assert free == 8 or len(read) == sum(map(len, reads))
+        for (name, n), at in read.items():
+            assert at == max(k for k in copied if k <= n), (reads, name, n)
+        for n, names in copied.items():
+            assert names <= reads[n], (reads, n)
+            assert n == 0 or not reads[n] <= reads[n - 1], (reads, n)
 
 
 # --------------------------------------------------------------------------- #
