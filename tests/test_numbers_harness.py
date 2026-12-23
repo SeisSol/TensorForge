@@ -224,11 +224,11 @@ def _subject(config, kernel):
                    Datatype.F64 if config.endswith('d') else Datatype.F32)
 
 
-def _volume():
+def _volume(**options):
     """The volume integral at order 2: `Q += ...` over three elements by two
     multiplications of a block.  The kernel, and its name for `Q`."""
     subject = _subject('o2-d', 'gpu_volume')
-    gen = subject.build('sm_90', 'cuda')
+    gen = subject.build('sm_90', 'cuda', **options)
     names = {op.alias: op.kernel_name
              for op in driver_emit.collect_operands(gen)}
     return subject, gen, names
@@ -345,7 +345,7 @@ def test_a_constant_stored_otherwise_than_the_kernel_reads_it_is_noticed():
     """The kernel is as it was, and the host is told another layout: the
     numbers come from where the build says they are, not from where the
     text would find them."""
-    subject, gen, names = _volume()
+    subject, gen, names = _volume(pack_reads='held')
     constant, = (symbol.obj for symbol in
                  gen.built._scopes.get_global_scope().values()
                  if symbol.name == names['kDivM(2)'])

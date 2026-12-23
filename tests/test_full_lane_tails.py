@@ -440,8 +440,10 @@ def test_the_numbers_an_operator_has_past_the_window_are_looked_for():
     assert not past(_operator(with_one_at(63, 0)), columns=(1, 4))
     assert not past(_operator(with_one_at(63, 0), box=(40, 5)))
     assert not past(_operator(None, addressing=Addressing.STRIDED))
-    left = dict(options=dict(prepare_operands=False))
+    left = dict(options=dict(prepare_operands=False, pack_reads='block'))
     assert not past(_operator(with_one_at(40, 0)), **left)
+    assert past(_operator(with_one_at(40, 0)), options=dict(
+        prepare_operands=False, pack_reads='vector'))
     copy = _operator(with_one_at(40, 0))
     copy.residence = Residence.MODULE
     assert past(copy, **left)

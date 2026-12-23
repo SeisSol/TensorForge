@@ -57,11 +57,13 @@ KINDS = ('rows', 'runs', 'bits')
 #: reduction rolls, naming `runs` stores *more* than naming `rows` for
 #: exactly that reason.
 #:
-#: Level 0 is `runs`, not `rows`.  `runs` costs nothing measurable -- on
+#: Level 0 is `runs`, not `rows`.  `runs` costs no more than `rows` -- on
 #: sm_120 it came out -0.71 % against a control of -0.63 % -- and over
 #: `elastic-linearck` at order 6 it stores 12027 elements where `rows`
-#: stores 17766.  `bits` is a level further out because it is the one form
-#: that does cost: +3.7 % against the same control, and +15 % registers.
+#: stores 17766.  What either costs is the predicate on its reads, which
+#: `Options.pack_reads` can do without.  `bits` is a level further out
+#: because it costs more: +3.7 % against the same control, and +15 %
+#: registers.
 def fit_kinds(level: int = 0) -> Tuple[str, ...]:
     top = min(1 + max(int(level), 0), len(KINDS) - 1)
     return tuple(reversed(KINDS[:top + 1]))
@@ -86,13 +88,14 @@ class Packing:
     """
 
     __slots__ = ('kind', 'rows', 'columns', 'starts', 'lengths', 'offsets',
-                 'words', 'elements', 'granule')
+                 'words', 'elements', 'granule', 'phase', 'groups')
 
     def __init__(self, kind: str, rows: int, columns: int,
                  starts: Sequence[int], lengths: Sequence[int],
                  offsets: Sequence[int],
                  words: Union[Sequence[int], None] = None,
-                 granule: int = 1):
+                 granule: int = 1, phase: int = 0,
+                 groups: Union[Sequence[int], None] = None):
         if kind not in KINDS:
             raise ValueError(f'unknown packing {kind!r}; one of {KINDS}')
         self.kind = kind
@@ -114,14 +117,19 @@ class Packing:
             raise ValueError(
                 'a bitset slot is a population count, so a lane\'s adjacent '
                 'rows are not adjacent slots; it has no granule but one')
+        #: Rows from the start of a granule to the box's first one: a run is a
+        #: whole number of granules of the reader's, whose lanes may be on
+        #: another row when the box begins.
+        self.phase = int(phase)
         self.rows = int(rows)
         self.columns = int(columns)
         self.starts = tuple(int(x) for x in starts)
         self.lengths = tuple(int(x) for x in lengths)
         self.offsets = tuple(int(x) for x in offsets)
         self.words = None if words is None else tuple(int(x) for x in words)
-        if any(x % self.granule for x in self.starts + self.lengths
-               + self.offsets):
+        if (any((x + self.phase) % self.granule for x in self.starts)
+                or any(x % self.granule
+                       for x in self.lengths + self.offsets)):
             raise ValueError(
                 f'a packing at granule {self.granule} has every start, '
                 f'length and offset a whole number of it')
@@ -129,6 +137,19 @@ class Packing:
                 == self.columns):
             raise ValueError('a packing says start, length and offset for '
                              'every column')
+        #: How many granules of a column lie side by side, a column each, or
+        #: None where they lie one behind the other.  Row `l` of the `g`
+        #: granules of a group are `g` adjacent slots then, the first of them
+        #: a multiple of `g`, which one vector load gives the lane that holds
+        #: these rows.
+        self.groups = None if groups is None else tuple(int(x) for x in groups)
+        if self.groups is not None and (
+                kind != 'runs' or len(self.groups) != self.columns
+                or any(g < 1 or self.granule % g or n % (g * self.granule)
+                       for g, n in zip(self.groups, self.lengths))):
+            raise ValueError('groups are for runs, one a column that divides '
+                             'the granule, and a run is a whole number of its '
+                             'own')
         if (self.words is None) != (kind != 'bits'):
             raise ValueError('a bitset packing carries one word per column, '
                              'and the other two carry none')
@@ -149,7 +170,8 @@ class Packing:
         and a read needs no per-column number at all, which is the one case
         where a column the kernel computes rather than knows is addressable.
         """
-        if self.kind == 'bits' or not self.columns:
+        if (self.kind == 'bits' or not self.columns
+                or self.groups is not None):
             return False
         if len(set(self.starts)) != 1 or len(set(self.lengths)) != 1:
             return False
@@ -169,6 +191,11 @@ class Packing:
         start, length = self.starts[column], self.lengths[column]
         if not start <= row < start + length:
             return -1
+        if self.groups is not None:
+            step, lane = divmod(row - start, self.granule)
+            many = self.groups[column]
+            return (self.offsets[column] + step // many * many * self.granule
+                    + lane * many + step % many)
         if self.kind != 'bits':
             return self.offsets[column] + row - start
         word = self.words[column]
@@ -230,14 +257,18 @@ class Packing:
 
     def order(self) -> Tuple[int, ...]:
         """`Tensor.storage_order` for this packing: the box cell each slot
-        holds, in F-order over ``(rows, columns)``."""
-        out = [-1] * self.elements
+        holds, in F-order over ``(rows, columns)``, and ``-1`` for a slot of
+        none, where a run is rounded out past the box's ends."""
+        out, beyond = [-1] * self.elements, 0
         for c in range(self.columns):
             for r in range(self.starts[c], self.starts[c] + self.lengths[c]):
+                if not 0 <= r < self.rows:
+                    beyond += 1
+                    continue
                 s = self.slot(r, c)
                 if s >= 0:
                     out[s] = r + self.rows * c
-        if any(s < 0 for s in out):
+        if sum(s < 0 for s in out) != beyond:
             raise ValueError(f'{self.kind} packing left a slot unfilled')
         return tuple(out)
 
@@ -253,11 +284,14 @@ class Packing:
                 and self.lengths == other.lengths
                 and self.offsets == other.offsets
                 and self.words == other.words
-                and self.granule == other.granule)
+                and self.granule == other.granule
+                and self.phase == other.phase
+                and self.groups == other.groups)
 
     def __hash__(self):
         return hash((self.kind, self.rows, self.columns, self.starts,
-                     self.lengths, self.offsets, self.words, self.granule))
+                     self.lengths, self.offsets, self.words, self.granule,
+                     self.phase, self.groups))
 
 
 def _mask(tensor) -> Union[np.ndarray, None]:
@@ -302,8 +336,9 @@ def pack(tensor, kind: str, granule: int = 1) -> Union[Packing, None]:
     return pack_union((tensor,), kind, granule)
 
 
-def pack_union(tensors: Sequence, kind: str,
-               granule: int = 1) -> Union[Packing, None]:
+def pack_union(tensors: Sequence, kind: str, granule: int = 1,
+               grow: bool = False, phase: int = 0,
+               widest: int = 1) -> Union[Packing, None]:
     """One packing for several operands at once, holding every cell any of
     them fills.
 
@@ -318,6 +353,14 @@ def pack_union(tensors: Sequence, kind: str,
     member fills is zero in all of them, so leaving it out leaves out a zero.
     It costs whatever the members disagree about, which for `localFluxAll`
     is the difference between 1600 slots and 951.
+
+    `grow` takes a form that stores more than the box as well: runs of whole
+    lane blocks are longer than a column of a box whose rows fill none, and
+    are read without a predicate for it.
+
+    `widest` lets up to that many granules of a run lie side by side, for a
+    load that takes them as one vector (`Packing.groups`): as many as give the
+    column the fewest loads, and of those the fewest.
     """
     if kind not in KINDS:
         raise ValueError(f'unknown packing {kind!r}; one of {KINDS}')
@@ -333,7 +376,7 @@ def pack_union(tensors: Sequence, kind: str,
     # Asked repeatedly and answered from the operand alone: the generator
     # weighs all three forms against the block's shared memory before it
     # offers one, and does it again on every rebuild of the section.
-    cache, key = None, (kind, granule)
+    cache, key = None, (kind, granule, grow, phase, widest)
     if len(tensors) == 1:
         cache = getattr(tensors[0], '_packings', None)
         if cache is None:
@@ -362,27 +405,34 @@ def pack_union(tensors: Sequence, kind: str,
     def run_of(nz):
         """The rows `nz` spans, rounded out to whole granules."""
         if not len(nz):
-            return 0, 0
-        start = (int(nz[0]) // granule) * granule
-        stop = -(-(int(nz[-1]) + 1) // granule) * granule
-        return start, stop - start
+            return -phase, 0
+        start = ((int(nz[0]) + phase) // granule) * granule
+        stop = -(-(int(nz[-1]) + 1 + phase) // granule) * granule
+        return start - phase, stop - start
 
     if kind == 'rows':
         first, span = run_of(np.flatnonzero(mask.any(axis=1)))
         packing = Packing('rows', rows, columns, [first] * columns,
                           [span] * columns,
                           [span * c for c in range(columns)],
-                          granule=granule)
+                          granule=granule, phase=phase)
     elif kind == 'runs':
-        starts, lengths, offsets, at = [], [], [], 0
+        starts, lengths, offsets, groups, at = [], [], [], [], 0
         for c in range(columns):
             start, length = run_of(np.flatnonzero(mask[:, c]))
+            blocks = length // granule
+            many = min((w for w in (1, 2, 4, 8, 16)
+                        if w <= widest and granule % w == 0),
+                       key=lambda w: (-(-blocks // w), w))
+            length = -(-blocks // many) * many * granule
             starts.append(start)
             lengths.append(length)
             offsets.append(at)
+            groups.append(many)
             at += length
         packing = Packing('runs', rows, columns, starts, lengths, offsets,
-                          granule=granule)
+                          granule=granule, phase=phase,
+                          groups=groups if max(groups) > 1 else None)
     else:
         starts, lengths, offsets, words, at = [], [], [], [], 0
         for c in range(columns):
@@ -399,7 +449,11 @@ def pack_union(tensors: Sequence, kind: str,
             at += len(nz)
         packing = Packing('bits', rows, columns, starts, lengths, offsets,
                           words)
-    found = packing if packing.elements < rows * columns else None
+    box = (packing.kind != 'bits' and packing.groups is None
+           and not any(packing.starts)
+           and all(length == rows for length in packing.lengths))
+    found = (packing if packing.elements < rows * columns or grow and not box
+             else None)
     if cache is not None:
         cache[key] = found
     return found

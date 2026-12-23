@@ -99,6 +99,7 @@ PVC_TABLE = Path('src/tensorforge/generators/pvc_table.py')
 INTEL_SPMD = Path('src/tensorforge/backend/instructions/compute/primitives/intel_spmd.py')
 KPARAMS = Path('src/tensorforge/generators/kernel_params.py')
 OPTIONS = Path('src/tensorforge/common/options.py')
+PACKING = Path('src/tensorforge/common/matrix/packing.py')
 PTR = Path('src/tensorforge/backend/instructions/ptr_manip.py')
 EXPORT = Path('tools/seissol_export.py')
 INTEROP = Path('src/tensorforge/interop.py')
@@ -3982,14 +3983,12 @@ GROUPS = {
         ('an operand of an element\'s own taken for one the host stores',
          sub(MULTILINEAR, '                or obj.addressing is not Addressing.NONE\n'
                           '                or not obj.is_dense()\n'
-                          '                or not (_copies(obj) or self._context.get_user_options()\n',
+                          '                or not (_copies(obj) or asked.prepare_operands\n',
              '                or not obj.is_dense()\n'
-             '                or not (_copies(obj) or self._context.get_user_options()\n', 1)),
+             '                or not (_copies(obj) or asked.prepare_operands\n', 1)),
         ('a copy the file defines taken for one that keeps its order',
-         sub(MULTILINEAR, '                or not (_copies(obj) or self._context.get_user_options()\n'
-                          '                        .prepare_operands)):\n',
-             '                or not self._context.get_user_options()\n'
-             '                        .prepare_operands):\n', 1)),
+         sub(MULTILINEAR, '                or not (_copies(obj) or asked.prepare_operands\n',
+             '                or not (asked.prepare_operands\n', 1)),
         ('a register image taken to hold zeros past rows it does not end with',
          sub(MULTILINEAR, '        return sym.data_view.get_bbox().upper()[axis] <= end\n',
              '        return True\n', 1)),
@@ -11554,6 +11553,62 @@ GROUPS = {
                      "                for lane, value in sums.items():\n"
                      "                    regs[lane][c] = value\n",
              "                    regs[lane][c] = regs[lane][c] + regs[source][a] * regs[lane][b]\n", 1)),
+    ]),
+    # Packed columns rounded out to whole blocks of the reader's lanes (`Options.pack_reads`): which rows a block is,
+    # what of an operand a lane may read with nothing asked, and where a dense one ends.
+    'packreads': ('tests/test_operand_packing.py tests/test_fission_orders.py -n 4', [
+        ("blocks side by side of an operand another section reads",
+         sub(MULTILINEAR, "        beside = reads == 'vector' and len(phases) == 1 and not any(\n"
+                          "            getattr(m, 'read_elsewhere', False) for m in (a_obj,) + members)\n",
+             "        beside = reads == 'vector' and len(phases) == 1\n", 1)),
+        ("blocks side by side for readers whose lanes start in different rows",
+         sub(MULTILINEAR, "        beside = reads == 'vector' and len(phases) == 1 and not any(\n",
+             "        beside = reads == 'vector' and not any(\n", 1)),
+        ("a lane past the window taken to read a zero",
+         sub(SYM, "    if not members or not all(m.has_values() for m in members):\n      return False\n",
+             "    return True\n", 1)),
+        ("the first member of a merged run asked for all",
+         sub(SYM, "                   for m in members for row in range(low, high))\n",
+             "                   for m in members[:1] for row in range(low, high))\n", 1)),
+        ("the blocks counted from the box's first row",
+         sub(MULTILINEAR, "                    phase=(lower[0] - self._eff_offset(0, 0)) % threads,\n",
+             "                    phase=0,\n", 1)),
+        ("a form larger than the box left alone",
+         sub(MULTILINEAR, "                    members, name, threads, grow=True,\n",
+             "                    members, name, threads,\n", 1)),
+        ("a run cut to the box",
+         sub(PACKING, "        stop = -(-(int(nz[-1]) + 1 + phase) // granule) * granule\n",
+             "        stop = min(-(-(int(nz[-1]) + 1 + phase) // granule) * granule,\n"
+             "                   (rows + phase) // granule * granule)\n", 1)),
+        ("a slot of no row given the row it would be",
+         sub(PACKING, "                if not 0 <= r < self.rows:\n"
+                      "                    beyond += 1\n"
+                      "                    continue\n",
+             "", 1)),
+        ("a dense box read past its last row",
+         sub(SYM, "    if (high > int(self.obj.bbox.upper()[0])\n            or not", "    if (not", 1)),
+        ("whole blocks read as any run is, held off the lanes outside",
+         sub(SYM, "    whole = (packing.granule % (block * wide) == 0\n"
+                  "             and (head, tail) == (0, block))\n",
+             "    whole = False\n", 1)),
+        ("the blocks of a column never side by side",
+         sub(MULTILINEAR, "size() if beside else 1)\n", "size() if False else 1)\n", 1)),
+        ("as many blocks side by side as a load takes, needed or not",
+         sub(PACKING, "                       key=lambda w: (-(-blocks // w), w))\n",
+             "                       key=lambda w: -w)\n", 1)),
+        ("a vector that starts off its boundary where the lanes are no multiple of it",
+         sub(PACKING, "                        if w <= widest and granule % w == 0),\n",
+             "                        if w <= widest),\n", 1)),
+        ("the first block of a lane taken for each of its rows",
+         sub(SYM, "      value = writer.extract(value, step % many, hint='p')\n",
+             "      value = writer.extract(value, 0, hint='p')\n", 1)),
+        ("the first load of a column taken for every block",
+         sub(SYM, "    behind = packing.offsets[column] + step // many * many * lanes\n",
+             "    behind = packing.offsets[column]\n", 1)),
+        ("a lane past the window taken to read a zero of blocks side by side",
+         sub(MULTILINEAR, "                or not (_copies(obj) or asked.prepare_operands\n"
+                          "                        or asked.pack_reads == 'vector')):\n",
+             "                or not (_copies(obj) or asked.prepare_operands)):\n", 1)),
     ]),
 }
 

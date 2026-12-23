@@ -96,12 +96,13 @@ def test_the_sections_each_operand_is_read_in():
 # The interleave and the packing across the runs, on the host oracle
 # --------------------------------------------------------------------------- #
 
-def _cross(form: str, y_first: bool):
+def _cross(form: str, y_first: bool, own_operator: bool = False):
     """``Y = E A`` and ``X = A (B C)``, cut between them in the order given:
-    ``A`` the B operand of one run and the A operand of the other.  Dense
-    for the interleave (`_offer_simt_order`); a band with its numbers known
-    for the packing (`_offer_packing`), which only an operand with numbers
-    is offered."""
+    ``A`` the B operand of one run and the A operand of the other, or, with
+    ``own_operator``, of ``X`` alone and ``Y`` reads its numbers in ``A2``.
+    Dense for the interleave (`_offer_simt_order`); a band with its numbers
+    known for the packing (`_offer_packing`), which only an operand with
+    numbers is offered."""
     import numpy as np
     n = 56
     rng = np.random.default_rng(1)
@@ -111,13 +112,14 @@ def _cross(form: str, y_first: bool):
         for c in range(n):
             vals[c:min(n - 1, c + 9) + 1, c] = band.uniform(
                 0.5, 1.5, size=min(n - 1, c + 9) + 1 - c)
-        a = SubTensor(Tensor([n, n], Addressing.NONE,
-                             BoundingBox([0, 0], [n, n]),
-                             alias="A", datatype=DTYPE, data=vals))
+        a, a2 = (SubTensor(Tensor([n, n], Addressing.NONE,
+                                  BoundingBox([0, 0], [n, n]),
+                                  alias=alias, datatype=DTYPE, data=vals))
+                 for alias in ("A", "A2"))
     else:
         vals = rng.standard_normal((n, n))
-        a = _t(n, n, "A", Addressing.NONE)
-    numbers = {'A': vals, 'B': rng.standard_normal((n, 9)),
+        a, a2 = (_t(n, n, alias, Addressing.NONE) for alias in ("A", "A2"))
+    numbers = {'A': vals, 'A2': vals, 'B': rng.standard_normal((n, 9)),
                'C': rng.standard_normal((9, 9)),
                'E': rng.standard_normal((9, n))}
     b, c = _t(n, 9, "B"), _t(9, 9, "C")
@@ -126,21 +128,21 @@ def _cross(form: str, y_first: bool):
     xs = [GemmDescr(trans_a=False, trans_b=False, a=b, b=c, c=t1),
           GemmDescr(trans_a=False, trans_b=False, a=a, b=t1, c=x,
                     alpha=1.0, beta=0.0)]
-    ys = [GemmDescr(trans_a=False, trans_b=False, a=e, b=a, c=y,
-                    alpha=1.0, beta=0.0)]
+    ys = [GemmDescr(trans_a=False, trans_b=False, a=e,
+                    b=a2 if own_operator else a, c=y, alpha=1.0, beta=0.0)]
     want = {'X': vals @ (numbers['B'] @ numbers['C']),
             'Y': numbers['E'] @ vals}
     return (ys + xs if y_first else xs + ys), numbers, want, a.tensor
 
 
-def _oracle_errors(descrs, numbers, want):
+def _oracle_errors(descrs, numbers, want, **options):
     import numpy as np
     from harness.driver_emit import collect_operands
     from tensorforge.reference import kernel_eval as ke
     gen = Generator(descrs, Context(arch='sm_90', backend='cuda',
                                     fp_type=DTYPE,
                                     options=Options(tensor_cores=False,
-                                                    fission=2)))
+                                                    fission=2, **options)))
     gen.generate()
     lanes, mults = ke.launch_geometry(gen.get_launcher())
     preset, ops = {}, {}
@@ -178,11 +180,25 @@ def test_a_run_built_first_reads_an_operand_plain_and_the_next_one_stores_it_so(
 
 def test_a_packing_the_first_run_lays_is_read_by_the_next_one():
     """The other way round the packing stays: `Y` built after `X` reads the
-    packed `A` as a second reader in one run does."""
-    descrs, numbers, want, a = _cross('packing', y_first=False)
-    errors = _oracle_errors(descrs, numbers, want)
+    packed `A` as a second reader in one run does, whatever way the first
+    run reads it.  Whole blocks of the lanes lie one behind the other then
+    and never side by side: `Y` names each row of `A` by its number."""
+    for reads in ('held', 'block', 'vector'):
+        descrs, numbers, want, a = _cross('packing', y_first=False)
+        errors = _oracle_errors(descrs, numbers, want, pack_reads=reads)
+        assert max(errors.values()) < 1e-9, (reads, errors)
+        assert a.packing is not None and a.packing.groups is None, reads
+        assert (a.packing.granule > 1) == (reads != 'held'), reads
+
+
+def test_blocks_lie_side_by_side_where_one_run_reads_them():
+    """The control: with `Y` reading a tensor of its own, `X` alone reads
+    `A` and takes its rows as vectors."""
+    descrs, numbers, want, a = _cross('packing', y_first=False,
+                                      own_operator=True)
+    errors = _oracle_errors(descrs, numbers, want, pack_reads='vector')
     assert max(errors.values()) < 1e-9, errors
-    assert a.packing is not None
+    assert a.packing is not None and a.packing.groups is not None
 
 
 def test_no_interleave_over_an_operand_another_run_reads():

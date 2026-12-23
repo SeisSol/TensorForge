@@ -77,6 +77,14 @@ PATTERNS = {'alike': lambda c, i: c,
 # --- the lists, as yateto describes them ------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def columns_of_their_own_length(monkeypatch):
+    """What this file is about is operators stored each in its own way: a
+    column ends where its numbers do, whatever the target's default
+    (`Options.pack_reads`)."""
+    monkeypatch.setenv('TF_PACK_READS', 'held')
+
+
 def _tensor(name, box, values=None, shape=None):
     return {'name': name, 'addressing': 'n&+o&' if values is None else '&',
             'residence': 'memory', 'datatype': 'f64',

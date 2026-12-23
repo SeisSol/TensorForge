@@ -532,8 +532,8 @@ def test_a_programmatic_launch_launches_both_kernels_so():
 def test_the_per_element_kernel_stores_every_operand_as_the_form():
     """Built per element, packing and the operators' interleave off: the
     slot form takes the operators' nonzeros as literals and stores none
-    packed, and the host fills one buffer per operand -- where d, built
-    alone, packs the lift (`traceLift`)."""
+    in an order of its own, and the host fills one buffer per operand --
+    where d, built alone, puts the lift (`traceLift`) in one."""
     gen = _built(CORRECTOR, 'elastic')
     twin = gen.built._small
     asked = twin._context.get_asked_options().asked()
@@ -544,7 +544,7 @@ def test_the_per_element_kernel_stores_every_operand_as_the_form():
     assert lift['traceLift(0)'].storage_order is None
     d = _built(CORRECTOR, 'elastic', options=(('programmatic_launch', True),))
     alone = {t.alias: t for t, _ in d.built._stored_operands().values()}
-    assert alone['traceLift(0)'].packing is not None
+    assert alone['traceLift(0)'].storage_order is not None
 
 
 def test_a_per_element_kernel_stored_otherwise_is_refused(monkeypatch):
