@@ -16,7 +16,8 @@ what a register holds there instead.
 `Demand.lanes` follows the uses of a value (`flow.Flow`): through
 arithmetic, which reads the lanes its result is read in; through a store
 into registers, to the loads that read what it wrote (`Flow.readers`), lane
-by lane; through the primitives of `_READS`, to the lane each takes, and
+by lane -- a promise that it wrote zeros (`IRBuilder.promise_zero`) reads
+them; through the primitives of `_READS`, to the lane each takes, and
 through SYCL's broadcasts under SPMD (`_sycl`), which read one lane of the
 work-item's block, or of its sub-group.  Anything else -- a store to memory,
 an address, a condition, a call or a text it does not know, a value text may
@@ -221,6 +222,11 @@ class Demand:
             found = True
             for r, m in flow.readers.get(n, ()):
                 x = flow.insts[r].stmt
+                if x.op == Op.MARK:
+                    # A promise of a zero in those lanes: what is stored
+                    # there has to be one.
+                    out |= m
+                    continue
                 if (x.op != Op.LOAD or len(x.target) != 1 or len(x.accesses) != 1
                         or x.accesses[0].space is not MemSpace.REGISTER):
                     # Anything but a load back: an access the flow cannot

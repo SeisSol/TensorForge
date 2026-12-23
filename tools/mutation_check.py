@@ -4014,8 +4014,9 @@ GROUPS = {
              '                return lo_i <= start < hi_i\n', 1)),
     ]),
     # What a multiplication's register image holds outside its rows, said
-    # to the passes, and gone before the emitter.
-    'promises': ('tests/test_promised_zeros.py tests/test_forward.py', [
+    # to the passes, which keep it true, and gone before the emitter.
+    'promises': ('tests/test_promised_zeros.py tests/test_forward.py '
+                 'tests/test_flow.py -n 4', [
         ('no promise behind a multiplication',
          sub(MLB, '    promise = self._promised_zeros(compute)\n',
              '    promise = None\n', 1)),
@@ -4028,6 +4029,28 @@ GROUPS = {
         ('a promise taken for a write nobody can place',
          sub(FLOW, '        elif s.op in (Op.STORE, Op.MARK) and len(s.accesses) == 1:\n',
              '        elif s.op == Op.STORE and len(s.accesses) == 1:\n', 1)),
+        ('a promise taken for a store that puts the zero there itself',
+         sub(FLOW, '        if s.op == Op.MARK:\n'
+                   '            # A promise of a zero: the stores ahead put it there.\n'
+                   '            read = written\n', '', 1)),
+        ('the lanes a promise speaks of taken for unread',
+         sub(DEMAND, '                    out |= m\n                    continue\n',
+             '                    continue\n', 1)),
+        ('a store dropped though a zero promised of it is read',
+         sub(FORWARD, '                        left.append(r)\n', '', 1)),
+        ('a store kept for the promise that speaks of it',
+         sub(FORWARD, '                if x.op == Op.MARK:\n'
+                      '                    if r not in asked:\n'
+                      '                        asked.add(r)\n'
+                      '                        left.append(r)\n'
+                      '                elif id(x) not in taken:\n',
+             '                if id(x) not in taken:\n', 1)),
+        ('a promise left behind by the store it speaks of',
+         sub(FORWARD, '                      dead | _said_of(self.flow, dead))\n',
+             '                      dead)\n', 1)),
+        ('a promise left behind where only the stores are looked at',
+         sub(FORWARD, '    body = _strip(body, dead | _said_of(flow, dead))\n',
+             '    body = _strip(body, dead)\n', 1)),
     ]),
     # What a window computed on every lane leaves beside it stays out of the
     # destination's box: before the window always, past it where an operand
@@ -12302,9 +12325,7 @@ GROUPS['knownfailures'] = ('tests/test_known_failures.py --runxfail -n 4', [
 #: text of every lowering.
 GROUPS['sharedwindows'] = ('tests/test_shared_windows.py -n 4', [
     ('a store taken for dead though loads read it',
-     sub(FORWARD, '               and all(id(flow.insts[r].stmt) in taken\n'
-                  '                       for r, _ in flow.readers.get(n, ()))\n',
-         '', 1)),
+     sub(FORWARD, '               and not read(n)\n', '', 1)),
     ('a window that is read counted as written',
      sub(Path('tests/harness/windows.py'),
          'if used and not any(written.search(line) for line in used):',

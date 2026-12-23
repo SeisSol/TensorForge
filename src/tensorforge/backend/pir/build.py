@@ -1893,8 +1893,12 @@ class IRBuilder:
         (`MultilinearBuilder._promised_zeros`).  A load of the element there
         reads that zero (`flow.Flow` takes the promise for a store of it), so
         a load the forward pass takes from the image does not have to tell
-        those lanes apart (`pir.forward`).  Ordered against the buffer's
-        accesses by declaring a write of it, and against nothing else."""
+        those lanes apart (`pir.forward`).  The zero is there because the
+        contraction's operands read zeros in those lanes, and the promise
+        reads what the contraction stored: nothing may put another number
+        into them as long as it stands (`demand.Demand`).  Ordered against
+        the buffer's accesses by declaring a write of it, and against nothing
+        else."""
         base, indices = self._unstacked(base, indices)
         space = (base.type.space if isinstance(base, Value)
                  and isinstance(base.type, BufferType)

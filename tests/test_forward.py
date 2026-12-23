@@ -1379,6 +1379,83 @@ def test_a_predicated_load_of_a_promised_image_reads_it_on_every_lane():
                              and x.predicate is not None]
 
 
+def _numbers(t):
+    """A register that holds, on every lane, a number no pass knows."""
+    r = t.registers('r0', 1)
+    t.b.store(r, t.b.op('mul', REAL, 2.0, t.b.load(t.p, t.lane)), 0)
+    return r
+
+
+def _read_back(t, r, name, stored=LANES):
+    """The slot of `r` handed to the next product: stored by the lanes below
+    row `stored`, and loaded back by those below row 10 into the registers
+    `name`, which are declared with zeros."""
+    b = t.b
+    s = b.alloc(F32, (LANES,), MemSpace.SHARED, hint=f's_{name}',
+                extern=f's_{name}', arena='shrMem')
+    with b.if_(b.op('lt', BOOL, t.lane, stored, hint='g')):
+        b.store(s, b.load(r, 0), t.lane)
+    back = t.registers(name, 1)
+    with b.if_(b.op('lt', BOOL, t.lane, 10, hint='g')):
+        b.store(back, b.load(s, t.lane), 0)
+    return back
+
+
+def _product_of(t, held, name):
+    """Three times the slot of `held`, on every lane, into the registers
+    `name`; and what a product says whose operand holds zeros past row 10:
+    that `name` holds zeros there."""
+    b = t.b
+    u = t.registers(name, 1)
+    b.store(u, b.op('mul', REAL, 3.0, b.load(held, 0)), 0)
+    b.promise_zero(u, 0, predicate=b.op('ge', BOOL, t.lane, 10, hint='o'))
+    return u
+
+
+def test_the_zeros_a_promise_stands_on_stay_zeros():
+    """`Z = B X; T = Z[0:10] R; Y = T S`: the second product reads the first
+    ten rows of `Z` and zeros past them, and promises zeros past them of its
+    own result, which the third reads on every lane.  What the third reads
+    past row 10 is the promise's zero -- so that nothing but the promise
+    reads those lanes of what the second one computes, and through it of the
+    zeros it multiplies.  They stay: one select, of the second product's
+    operand, and none of the third's."""
+    t = Body()
+    b = t.b
+    u = _product_of(t, _read_back(t, _numbers(t), 'r1'), 'r2')
+    b.store(t.p, b.load(_read_back(t, u, 'r3', stored=10), 0), t.lane)
+    out = t.run()
+    assert not _loads(out, MemSpace.SHARED)
+    assert len(_selects(out)) == 1
+
+
+def test_a_store_a_promise_alone_reads_goes_and_the_promise_with_it():
+    """Nothing reads what the product computes, and nothing the zeros it
+    promises: both go, in a round over the loads as well as where the stores
+    nothing reads are all that is looked for."""
+    t = Body()
+    u = _product_of(t, _numbers(t), 'r1')
+    t.b.store(t.p, 1.0, t.lane)
+    out = t.run()
+    for body in (out, drop_dead_stores(t.body, threads=LANES,
+                                       arena='shrMem')):
+        assert not _stores(body, MemSpace.REGISTER, u)
+        assert not [x for x in walk_stmts(body) if x.op == Op.MARK]
+
+
+def test_a_store_stays_where_a_zero_promised_of_it_is_read():
+    """The lanes past row 10 alone read `u`, and find the zeros its product
+    promises: no load reads what the store left there, but the zeros are the
+    store's."""
+    t = Body()
+    b = t.b
+    u = _product_of(t, _read_back(t, _numbers(t), 'r1'), 'r2')
+    with b.if_(b.op('ge', BOOL, t.lane, 10, hint='o')):
+        b.store(t.p, b.load(u, 0, extern='named'), t.lane)
+    out = t.run()
+    assert _stores(out, MemSpace.REGISTER, u)
+
+
 def test_the_marks_around_a_clearing_store_write_nothing():
     """`mark clears` and `mark cleared` tell the barrier placement about the
     order of the writes (`pir.barriers`) and change no element: what the
