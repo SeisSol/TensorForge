@@ -1225,9 +1225,12 @@ class Races:
     through the body all the same where the loop is a group's: with another
     element's pointers, storing nothing, what it computes dropped.  What it
     loads is not held against that element's stores.  Which lanes those are
-    is said by the mask they store under (`_MASK`).  Without one each
-    multiplication has an element of its own (`lanes`), and what loads
-    another's has none.  Nor is a load held against a store where a lane
+    is said by the mask they store under (`_MASK`).  Of the first group of
+    rows, which is loaded ahead of the loop, it says so only where that is
+    the lane's own: where its own starts past the end, the batch's first
+    takes its place, and the lane never enters the loop (`_FIRST`).  Without
+    a mask each multiplication has an element of its own (`lanes`), and what
+    loads another's has none.  Nor is a load held against a store where a lane
     drops it at once: one taken out of its guard (`split_predicated_load`),
     by the lanes outside, which load the first cell instead, and of a vector
     the numbers that nothing reads, which came along with the lane's own.
@@ -1288,6 +1291,10 @@ class Races:
                        r'batchIdActive\d+) =')
     #: A tensor of the first or the next one.
     _AHEAD = re.compile(r'\b(peel_|wrap_)glb_m\d')
+    #: The first group of a loop over groups of rows, and whether it is the
+    #: lane's own or the batch's (`BatchLoop._first_group`).
+    _FIRST = re.compile(r'size_t \w*batchIdGroup\d+First = '
+                        r'\((?P<own>.+?)\) \? ')
     #: A load taken out of its guard, which its address still asks.
     _SPLIT = re.compile(r'_pre = .*?\[(.+?) \? \(.*\) : \(0\)')
     #: The load of a vector, and nothing else.
@@ -1412,6 +1419,8 @@ class Races:
         self.lanes = lanes
         #: The lanes that have none, by what the mask is ahead of (`mask`).
         self._without: Dict[str, set] = {}
+        #: The lanes whose first group of rows is another's (`first`).
+        self._past = set()
         #: The kernel, and by name the vectors it reads number by number, with
         #: the numbers it reads (`parts_of`).
         self._text = text
@@ -1493,9 +1502,12 @@ class Races:
 
     def statement_kind(self, stmt: str) -> Optional[str]:
         """`'barrier'`, `'fence'`, `'arrive'`, `'commit'`, `'wait'`,
-        `'vmcnt'`, `'asynccnt'`, `'tensorcnt'`, `'mask'` or None."""
+        `'vmcnt'`, `'asynccnt'`, `'tensorcnt'`, `'mask'`, `'first'` or
+        None."""
         if self._MASK.match(stmt):
             return 'mask'
+        if self._FIRST.match(stmt):
+            return 'first'
         if self._WAVE_FENCE.match(stmt):
             return 'fence'
         if self._WAIT_TENSOR.match(stmt):
@@ -1722,6 +1734,11 @@ class Races:
             (without.discard if it.env[said.group('name')]
              else without.add)(it.lane)
 
+    def first(self, stmt: str, lanes: List['Interp']) -> None:
+        """`stmt` told each of `lanes` its first group of rows."""
+        own = self._FIRST.match(stmt).group('own')
+        self._past.update(it.lane for it in lanes if not it.ev(own))
+
     def guard_of(self, stmt: str) -> Optional[str]:
         """The guard that the load `stmt` was taken out of, or None."""
         found = '_pre = ' in stmt and self._SPLIT.search(stmt)
@@ -1753,8 +1770,9 @@ class Races:
         if not self._without:
             return False
         ahead = self._AHEAD.search(self.statement)
-        return self.lane in self._without.get(
-            ahead.group(1) if ahead else '', ())
+        which = ahead.group(1) if ahead else ''
+        return (self.lane in self._without.get(which, ())
+                or which == 'peel_' and self.lane in self._past)
 
     def _dropped(self, slot, other: int) -> bool:
         """Whether the lane at hand and `other`, one of which loads `slot` and
@@ -2612,26 +2630,6 @@ class Interp:
                         f'defined it -- it was masked off there')
         return peer.env[name]
 
-    def _shuffled(self, name, lane):
-        """`_readlane` for a shuffle, whose source lane has to take part: a
-        lane the mask holds off hands nothing over -- a DPP move and
-        `ds_bpermute` read zero from it, `__shfl_sync` leaves the result
-        undefined -- where `v_readlane` reads the register whatever the
-        mask.  A broadcast under a guard its source lane does not pass is
-        such a read, and aborts."""
-        lane, lock = int(lane), self.lockstep
-        if lock is not None and 0 <= lane < len(self.peers):
-            present = lock.wave_cache.get('present')
-            if present is None:
-                present = lock.wave_cache['present'] = {
-                    it.lane for it in lock.current}
-            if self.peers[lane].lane not in present:
-                what = name if isinstance(name, str) \
-                    else _WAVE_TEXTS[int(name)]
-                raise Abort(f'a shuffle of {what!r} reads lane {lane}, which '
-                            f'does not execute it')
-        return self._readlane(name, lane)
-
     def _reduce(self, op: str, block: int, subblock: int, key: int):
         """`tensorforge::reduction<ReductionOperation<T, op>, block,
         subblock, T>(text)`, the text `key` names, for this lane: the fold
@@ -2777,6 +2775,11 @@ class Interp:
             src = (L // Block) * Block
                   + ((Subblock * Lane + L % Subblock) % Block)
 
+        `L` is the lane's place in the warp or the wave, so a segment wider
+        than the multiplication reaches the lanes of the next one (`_moved`):
+        two multiplications of a wave of AMD's that hold half of an operator
+        each read both halves.
+
         Without this the narrow extents -- the ones whose operand broadcast
         takes the template form -- would have no numerical coverage at all:
         every such case would abort, and an abort that a caller turns into a
@@ -2790,10 +2793,9 @@ class Interp:
             if name not in self.env:
                 raise Abort(f'broadcast({name!r}): not defined in this lane')
             return self.env[name]
-        me = self.env['threadIdx'].x
-        src = (me // block) * block + ((subblock * lane + me % subblock)
-                                       % block)
-        return self._shuffled(name, src)
+        me = self.lane
+        return self._moved(name, me // block * block
+                           + (subblock * lane + me % subblock) % block)
 
     def _gather(self, name: str, block: int, lane):
         """`tensorforge::gather<Block>(name, lane)` for this lane: lane
@@ -2813,12 +2815,17 @@ class Interp:
             raise Abort(f'{what}<{block}> over a wave of {self.wave}')
 
     def _moved(self, name, lane: int):
-        """What lane `lane` of the block hands a move of `hip.h`.  A DPP or a
-        lane instruction reads the wave's lanes, whichever multiplication
-        they compute for: a narrow one reaches into the others' -- on purpose
-        where an MFMA of several blocks leaves each of them a part of every
-        other's result (`amd.reorder`).  The lane has to take part, as
-        `_shuffled` asks."""
+        """What lane `lane` of the block hands a move or a shuffle.  Either
+        reads the lanes of the warp or the wave, whichever multiplication they
+        compute for: a narrow one reaches into the others' -- on purpose where
+        an MFMA of several blocks leaves each of them a part of every other's
+        result (`amd.reorder`).
+
+        The lane has to take part.  One the mask holds off hands nothing over
+        -- a DPP move and `ds_bpermute` read zero from it, `__shfl_sync`
+        leaves the result undefined -- where `v_readlane` reads the register
+        whatever the mask (`_readlane`).  A broadcast under a guard its source
+        lane does not pass is such a read, and aborts."""
         lock = self.lockstep
         if lock is None:
             raise Abort(f'a move of {name!r} outside a lockstep run')
@@ -2862,7 +2869,7 @@ class Interp:
     def _exchange(self, stmt: str, tile: _Tile, outs, ins) -> None:
         """A tile exchange of `hip.h` (`_tile_statement`): every output from
         what the lanes hold before it, in place or not.  Every lane it reads
-        has to take part, as a DPP instruction asks (`_shuffled`); the runs
+        has to take part, as a DPP instruction asks (`_moved`); the runs
         of four and sixteen lanes are the wave's."""
         lock = self.lockstep
         if lock is None:
@@ -5183,6 +5190,8 @@ class Lockstep:
         tracker.outside = False
         if kind == 'mask':
             tracker.mask(stmt, lanes)
+        elif kind == 'first':
+            tracker.first(stmt, lanes)
 
     def _meetings(self, stmt: str, lanes: List['Interp']):
         """The rendezvous one barrier statement is, as `(present, waited,

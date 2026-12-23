@@ -454,6 +454,30 @@ def test_what_is_loaded_ahead_is_for_the_element_ahead(ahead, which):
                        pointer) == (set() if none else pairs), pointer
 
 
+@pytest.mark.parametrize('elements', [1, 2])
+@pytest.mark.parametrize('pointer', ['peel_glb_m0', 'wrap_glb_m0'])
+def test_a_group_past_the_end_has_no_first_element(pointer, elements):
+    """Both multiplications have a loop over groups of one row, and each loads
+    a row of its first group ahead of it.  The second's is past the end of a
+    batch of one: the batch's first takes its place, under a mask that says
+    this one is there.  What is loaded for the next element is the lane's
+    own, whatever the first group was."""
+    own = 'threadIdx.y + blockDim.y * (blockIdx.x)'
+    ahead = pointer[:5]
+    body = (f'size_t v1_batchIdGroup0First = ({own} < numElements0) ? {own} '
+            ': 0u;\n'
+            + _mask('v1_batchIdGroup0First < numElements0', ahead)
+            + 'float v = POINTER[threadIdx.x];\n'
+            + f'for (size_t v2_batchIdGroup0 = {own}; v2_batchIdGroup0 < '
+              'numElements0; v2_batchIdGroup0 += (gridDim.x * blockDim.y)) {\n'
+            + _mask('v2_batchIdGroup0 < numElements0')
+            + 'if (threadIdx.y == 0) {\n  glb_m0[threadIdx.x] = v;\n}\n}\n')
+    past = elements == 1 and ahead == 'peel_'
+    assert _masked(body, pointer, mults=2, block=True, elements=elements) \
+        == (set() if past else {('WAR', lane, lane + 32)
+                                for lane in range(32)})
+
+
 @pytest.mark.parametrize('memory', ['&m0[0]', 's0'])
 @pytest.mark.parametrize('address', [
     '(v1_g ? ((threadIdx.x + 1)) : (0))',

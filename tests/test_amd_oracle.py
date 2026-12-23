@@ -256,6 +256,21 @@ def test_a_gather_names_a_lane_of_the_wave():
         l // 32 * 32 + (5 * l + 3) % 32 for l in range(64)]
 
 
+@pytest.mark.parametrize('lanes,mults', [(64, 1), (32, 2), (16, 4), (8, 8)])
+@pytest.mark.parametrize('block,run', [(64, 32), (64, 16), (32, 16), (32, 1),
+                                       (16, 1)])
+def test_a_broadcast_shares_the_lanes_of_the_wave(block, run, lanes, mults):
+    """`broadcast<64, 32, 1>` hands every lane what the upper half of the
+    wave holds, whichever multiplications the two halves compute for."""
+    count = block // run
+    lines = ['float v = m0[me];'] + [
+        f'm1[{64 * k} + me] = tensorforge::broadcast<{block}, {run}, {k}>(v);'
+        for k in range(count)]
+    got = _run(lines, range(64), lanes, mults)
+    assert got == {64 * k + l: l // block * block + run * k + l % run
+                   for k in range(count) for l in range(64)}
+
+
 def test_a_gather_of_an_expression_is_what_it_comes_to_in_that_lane():
     """The emitter inlines a selection of registers into the call: the lane
     that is named selects, not the one that asks."""

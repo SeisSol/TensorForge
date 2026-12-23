@@ -11550,6 +11550,12 @@ GROUPS['amdoracle'] = ('tests/test_amd_oracle.py -n 4', [
                  "        if lane not in lanes:\n",
          "                                                for it in self.peers}\n"
          "        if lane not in lanes:\n", 1)),
+    ('a broadcast that knows its own multiplication only',
+     sub(ORACLE, "        me = self.lane\n        return self._moved(name, me "
+                 "// block * block\n",
+         "        me = self.env['threadIdx'].x\n"
+         "        return self._moved(name, self.lane - me "
+         "+ me // block * block\n", 1)),
     ('a gather of a selection taken for a name',
      sub(ORACLE, "        if re.fullmatch(r'\\w+', text):\n",
          "        if gathered is not None or re.fullmatch(r'\\w+', text):\n",
@@ -11558,8 +11564,10 @@ GROUPS['amdoracle'] = ('tests/test_amd_oracle.py -n 4', [
      sub(ORACLE, '                           self.lane // block * block + int(lane) % block)\n',
          "                           self.lane - self.env['threadIdx'].x + int(lane) % block)\n", 1)),
     ('a shuffle from a lane held off taken for a value',
-     sub(ORACLE, '            if self.peers[lane].lane not in present:\n',
-         '            if False:\n', 1)),
+     sub(ORACLE, "                                                for it in lock.current}\n"
+                 "        if lane not in lanes:\n",
+         "                                                for it in lock.interps}\n"
+         "        if lane not in lanes:\n", 1)),
     ('a multiply-add over more lanes than the multiplication starts with',
      sub(ORACLE, "                if (self.lane - self.env['threadIdx'].x) % step:\n",
          '                if False:\n', 1)),
@@ -12100,6 +12108,7 @@ GROUPS['globalraces'] = (' '.join(
         'a_lane_without_an_element_drops_what_it_loads',
         'the_mask_is_asked_in_every_trip',
         'what_is_loaded_ahead_is_for_the_element_ahead',
+        'a_group_past_the_end_has_no_first_element',
         'a_load_taken_out_of_its_guard_is_dropped_outside',
         'what_nothing_reads_of_a_vector_is_dropped',
         'what_is_loaded_behind_such_a_vector_counts',
@@ -12160,7 +12169,9 @@ GROUPS['globalraces'] = (' '.join(
          'own = lanes', 1)),
     ('the mask of a lane without an element not asked',
      sub(ORACLE, "        if kind == 'mask':\n"
-                 '            tracker.mask(stmt, lanes)\n', '', 1)),
+                 '            tracker.mask(stmt, lanes)\n'
+                 "        elif kind == 'first':\n",
+         "        if kind == 'first':\n", 1)),
     ('a lane without an element that never gets one',
      sub(ORACLE, "            (without.discard if it.env[said.group('name')]\n"
                  '             else without.add)(it.lane)\n',
@@ -12168,6 +12179,12 @@ GROUPS['globalraces'] = (' '.join(
          '                without.add(it.lane)\n', 1)),
     ('what is loaded ahead taken for the element at hand',
      sub(ORACLE, "ahead.group(1) if ahead else ''", "''", 1)),
+    ('the first group of a loop taken for the own of every lane',
+     sub(ORACLE, "or which == 'peel_' and self.lane in self._past)",
+         'or False)', 1)),
+    ('a lane without a first group taken for one without a next',
+     sub(ORACLE, "or which == 'peel_' and self.lane in self._past)",
+         'or which and self.lane in self._past)', 1)),
     ("the next round of a run taken for the next element",
      sub(ORACLE, r"r'\b(peel_|wrap_)glb_m\d'", r"r'\b(peel_|wrap_)glb_'", 1)),
     ('what a lane loads outside its guard held against the stores',
