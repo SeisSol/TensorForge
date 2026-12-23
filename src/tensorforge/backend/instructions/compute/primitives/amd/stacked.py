@@ -92,7 +92,7 @@ from tensorforge.common.basic_types import Datatype
 
 from ... import bitlayout
 from ...strategy import Span, Strategy, whole
-from .catalog import MATRIX_OPS
+from .catalog import MATRIX_OPS, Call
 from .layouts import element_at, established, position, provenance
 
 #: The instructions the scheme issues, by the type it accumulates in: the
@@ -104,12 +104,17 @@ from .layouts import element_at, established, position, provenance
 INSTRUCTIONS = {Datatype.F64: ('mfma_f64_16x16x4f64', 'wmma_f64_16x16x4_f64'),
                 Datatype.F32: ('mfma_f32_16x16x4f32', 'wmma_f32_16x16x4_f32')}
 
-#: The instruction an emulated product issues, by the type it accumulates in
+#: The instructions an emulated product issues, by the type it accumulates in
 #: (`Options.amd_matrix_k4_emulate`): BF16 terms of both operands into the F32
-#: accumulator, sixteen steps an issue, four a lane, and D the F32 tile's
-#: (`stacking`).  The one taken where no tile is asked for
+#: accumulator.  A target has one of them: CDNA an MFMA of sixteen steps an
+#: issue, four a lane; gfx125x a WMMA of thirty-two, sixteen a lane; RDNA 4
+#: one of sixteen, eight a lane; RDNA 3 one of sixteen, all of them in every
+#: lane (`steps_a_lane`).  Taken where no tile is asked for
 #: (`Options.amd_matrix_k4_emulate_tile`).
-EMULATED = {Datatype.F32: 'mfma_f32_16x16x16bf16_1k'}
+EMULATED = {Datatype.F32: ('mfma_f32_16x16x16bf16_1k',
+                           'wmma_f32_16x16x32_bf16',
+                           'wmma_f32_16x16x16_bf16_w32_gfx12',
+                           'wmma_f32_16x16x16_bf16_w32')}
 
 #: The stacked emulated table: every BF16 instruction an emulated product may
 #: issue, by the type it accumulates in and the shape
@@ -119,12 +124,15 @@ EMULATED = {Datatype.F32: 'mfma_f32_16x16x16bf16_1k'}
 #: columns -- four steps a lane in `short` vectors; gfx950's -- `16x16x32`
 #: and `32x32x16`, the same M, N and D at twice the K -- eight steps a lane in
 #: `__bf16` vectors (`catalog.MatrixOp.registers`).  The 32-wide tiles' D
-#: holds its M rows in an order of its own (`TABLE`).
+#: holds its M rows in an order of its own (`TABLE`).  The WMMAs are
+#: `EMULATED`'s, two multiplications a wave and eight columns an issue.
 EMULATED_TILES = {Datatype.F32: {
-    '16x16x16': 'mfma_f32_16x16x16bf16_1k',
-    '32x32x8': 'mfma_f32_32x32x8bf16_1k',
-    '16x16x32': 'mfma_f32_16x16x32_bf16',
-    '32x32x16': 'mfma_f32_32x32x16_bf16',
+    '16x16x16': ('mfma_f32_16x16x16bf16_1k',
+                 'wmma_f32_16x16x16_bf16_w32_gfx12',
+                 'wmma_f32_16x16x16_bf16_w32'),
+    '32x32x8': ('mfma_f32_32x32x8bf16_1k',),
+    '16x16x32': ('mfma_f32_16x16x32_bf16', 'wmma_f32_16x16x32_bf16'),
+    '32x32x16': ('mfma_f32_32x32x16_bf16',),
 }}
 
 #: The BF16 terms an F32 operand is split into, which cover its significand.
@@ -136,6 +144,15 @@ BF16_TERMS = 3
 #: issues a step (`_emit_vectors`).
 BF16X6 = terms.plan('6xbf16', terms.Form(Datatype.BF16, BF16_TERMS),
                     terms.Form(Datatype.BF16, BF16_TERMS))
+
+#: The same six products on the WMMAs of RDNA 3 and 4, under a name of their
+#: own: how those units round a sum nobody measured, and it is not as CDNA's
+#: do.  On a gfx1150 the sum of `1 * 1` and `0 * -0` came out one unit in the
+#: last place low (`tests/test_wmma.py`, the F16 twin).  So the plan has no
+#: class in `terms.ACCURACY` and counts as `relaxed`: a kernel that asks for
+#: it says in its comment that it is below `Options.accuracy`.  gfx125x's WMMA
+#: goes with CDNA's MFMAs, whose rounding to nearest its guide states alike.
+BF16X6_RDNA = terms.plan('6xbf16/rdna', BF16X6.a, BF16X6.b)
 
 #: The two orders in which an instruction lays M out over the quarters of the
 #: wave and the slots of a lane in D (`stacking`): the quarter minor, ``m = q
@@ -200,7 +217,9 @@ def stacking(op) -> Optional[str]:
     quarters of `n` lanes, `L` a lane of the wave:
 
     * A: lane `L` holds row ``L % n`` of A, at steps of the contraction that
-      depend on its quarter and slot alone, each step in one of them;
+      depend on its quarter and slot alone, each step in one of them -- or,
+      where the wave holds the operands more than once
+      (`MatrixOp.replication`: RDNA 3), in as many;
     * B: lane `L` holds the operator's row ``L % n`` -- B's column -- at the
       very steps A's lane holds in each slot;
     * D: ``D[m][n']`` sits in slot `s` of lane ``n' + n q``, for ``m = q + 4
@@ -224,8 +243,7 @@ def stacking(op) -> Optional[str]:
     if (op.blocks != 1 or op.m != quarter or op.wave % quarter
             or op.k % count or op.m % count):
         return None
-    # The steps a lane carries: one, or a k-vector of them (the BF16 tile).
-    vector = op.k // count
+    vector = steps_a_lane(op)
     slots = op.m // count
     steps = {}
     for lane in range(op.wave):
@@ -240,7 +258,8 @@ def stacking(op) -> Optional[str]:
                 return None
             if steps.setdefault((lane // quarter, s), step) != step:
                 return None
-    if sorted(steps.values()) != list(range(op.k)):
+    if sorted(steps.values()) != sorted(list(range(op.k))
+                                        * op.replication('a')):
         return None
     for order in (QUARTER_MINOR, QUARTER_MAJOR):
         if all(position(op, 'D', stacked_row(order, q, s, count, slots), n)
@@ -275,7 +294,21 @@ def d_rows(op):
 def steps_a_lane(op) -> int:
     """The steps of the contraction a lane holds of an issue of `op`: one, or
     the length of its k-vector."""
-    return op.k // (op.wave // op.n)
+    return op.a.per_lane
+
+
+def shares(op) -> int:
+    """The quarters of the wave that hold steps of their own in an issue of
+    `op`: all of them, or one -- where every lane holds every step, RDNA 3's
+    WMMA, whose halves both hold the operands whole."""
+    return op.wave // op.n // op.replication('a')
+
+
+def emulation(op):
+    """The term plan of a product on the BF16 instruction `op`: the six
+    products of three terms a side, on RDNA's WMMAs by the name their rounding
+    goes under (`BF16X6_RDNA`)."""
+    return BF16X6_RDNA if op.call is Call.WMMA else BF16X6
 
 
 def fits(op, threads: int) -> bool:
@@ -404,23 +437,21 @@ def emulated_tile(ctx) -> Optional[str]:
     return asked
 
 
-def _emulated_name(threads: int, accumulator, ctx) -> Optional[str]:
-    """The BF16 instruction an emulated product of `threads` lanes issues:
-    `EMULATED`'s at sixteen lanes where no tile is asked for; the asked
-    tile where its N is the lanes; under `auto` the one of the largest K the
-    target has whose N is."""
+def _emulated_names(threads: int, accumulator, ctx) -> tuple:
+    """The BF16 instructions an emulated product of `threads` lanes may
+    issue: `EMULATED`'s at sixteen lanes where no tile is asked for; the
+    asked tile's where its N is the lanes; under `auto` the one of the
+    largest K the target has whose N is."""
     asked = emulated_tile(ctx)
     if asked is None:
-        return EMULATED[accumulator] if threads == LANES[0] else None
+        return EMULATED[accumulator] if threads == LANES[0] else ()
     table = EMULATED_TILES[accumulator]
-    ops = {o.builtin: o for o in MATRIX_OPS if o.builtin in table.values()}
-    if asked != 'auto':
-        op = ops.get(table[asked])
-        return op.builtin if op is not None and op.n == threads else None
-    fitting = sorted((o for o in ops.values() if o.n == threads
-                      and o.available_for(accumulator, ctx)),
+    names = (table[asked] if asked != 'auto'
+             else tuple(n for tile in table.values() for n in tile))
+    fitting = sorted((o for o in MATRIX_OPS if o.builtin in names
+                      and o.n == threads and o.available_for(accumulator, ctx)),
                      key=lambda o: -o.k)
-    return fitting[0].builtin if fitting else None
+    return tuple(o.builtin for o in fitting[:1])
 
 
 def instruction(threads: int, accumulator, ctx):
@@ -428,12 +459,12 @@ def instruction(threads: int, accumulator, ctx):
     for the accumulator, available on the target, and stacking at this lane
     count (`stacking`).  F32 emulated in BF16 terms takes `EMULATED`'s, at
     sixteen lanes, or the tile `Options.amd_matrix_k4_emulate_tile` asks
-    for at the lanes its N is (`_emulated_name`)."""
+    for at the lanes its N is (`_emulated_names`)."""
     if requested(ctx) is None or threads not in LANES:
         return None
     names = INSTRUCTIONS.get(accumulator, ())
     if emulated(ctx) and accumulator in EMULATED:
-        names = (_emulated_name(threads, accumulator, ctx),)
+        names = _emulated_names(threads, accumulator, ctx)
     op = next((o for o in MATRIX_OPS if o.builtin in names
                and o.available_for(accumulator, ctx)), None)
     return op if op is not None and fits(op, threads) else None
@@ -867,26 +898,27 @@ def _emit_vectors(writer, ops, ctx, span, op, mults, width) -> bool:
     split on the host is two 16-byte reads a term (`_prepared_terms`).  The
     instruction pairs A's and B's slots of a lane quarter whatever steps they
     hold, so the steps' places are the emitter's to choose, alike in both.
+    RDNA 3's WMMA holds all sixteen steps in every lane of either half: slot
+    `i` is step `i` there, whatever the lane's quarter (`shares`).
 
-    In BF16 both are split into three terms each
-    (`tensorforge::splitFloatx4BF16`, `splitFloatx8BF16` into `__bf16`
-    vectors), and six term products -- the pairs whose order of magnitude
-    reaches F32's, smallest first (`split.products`, `BF16X6`) -- add into
-    the F32 accumulator.  The operator's steps are one read each at the tile's
-    rows (`MatmulOperands.A_lanes`).
+    In BF16 both are split into three terms each (`codegen.BF16_SPLITTERS`),
+    and six term products -- the pairs whose order of magnitude reaches F32's,
+    smallest first (`split.products`, `emulation`) -- add into the F32
+    accumulator.  The operator's steps are one read each at the tile's rows
+    (`MatmulOperands.A_lanes`).
 
     A 32-wide tile's D holds sixteen columns of each element in the order
     `d_rows` reads off the table (`lane_cell`, `TABLE`)."""
     from tensorforge.backend.pir.core import BOOL, INDEX, ScalarType
-    from .codegen import SPLIT_BF16, SPLIT_BF16_X8
+    from .codegen import BF16_SPLITTERS
     C, chain = ops.C, ops.chain
     threads, M, K, kx = ops.threads, ops.lead_slots, ops.k, ops.kx
-    count = op.wave // op.n
+    count, share = op.wave // op.n, shares(op)
     vector = steps_a_lane(op)
     run = min(QUAD, vector)
     # Multiplied as it is, or in BF16 terms.
-    plan = None if op.a.dtype is op.d.dtype else BF16X6
-    if plan is not None and vector not in (QUAD, 2 * QUAD):
+    plan = None if op.a.dtype is op.d.dtype else emulation(op)
+    if plan is not None and vector not in BF16_SPLITTERS:
         return False
     # The operator as the host split it (`amd.prepared_order`): k-quads of
     # its three terms; else read by row and step, and split here.
@@ -896,7 +928,6 @@ def _emit_vectors(writer, ops, ctx, span, op, mults, width) -> bool:
     ftype = ScalarType(ops.accumulator)
     acctype = ScalarType(ops.accumulator, op.d.per_lane)
     vectype = ScalarType(op.registers, vector)
-    splitter = SPLIT_BF16 if vector == QUAD else SPLIT_BF16_X8
     zero = writer.const(0.0, ftype)
     t = writer.thread_id('x')
     p = writer.op('rem', INDEX, writer.thread_id('y'), mults, hint='m')
@@ -908,12 +939,13 @@ def _emit_vectors(writer, ops, ctx, span, op, mults, width) -> bool:
     # run of every quarter's steps before the vector's next.
     offsets = [writer.op('add', INDEX,
                          writer.op('mul', INDEX, q, run, hint='ko'),
-                         i % run, hint='ko') for i in range(vector)]
-    bases = [run * count * (i // run) for i in range(vector)]
+                         i % run, hint='ko') if share > 1 else i % run
+               for i in range(vector)]
+    bases = [run * share * (i // run) for i in range(vector)]
 
     def step(r, i):
         """The step of an issue slot `i` of quarter `r` holds."""
-        return run * r + i % run + bases[i]
+        return run * (r % share) + i % run + bases[i]
 
     def known_zero(rt, s0):
         lo, hi = max(0, s0 - kx), min(K, s0 + op.k - kx)
@@ -926,7 +958,8 @@ def _emit_vectors(writer, ops, ctx, span, op, mults, width) -> bool:
             return [writer.pack(vectype, *values, hint=hint)]
         out = [writer.declare(vectype, hint=hint)
                for _ in range(BF16_TERMS)]
-        writer.call_stmt(splitter, *out, *values, writes=tuple(out))
+        writer.call_stmt(BF16_SPLITTERS[vector], *out, *values,
+                         writes=tuple(out))
         return out
 
     if chain is not None and chain.phase in ('open', 'close'):
@@ -947,13 +980,16 @@ def _emit_vectors(writer, ops, ctx, span, op, mults, width) -> bool:
         contraction."""
         values = []
         for i, offset in enumerate(offsets):
+            # Quarters whose step falls outside take a zero.
+            outside = [r for r in range(count)
+                       if not kx <= s0 + step(r, i) < K + kx]
+            if len(outside) == count:
+                values.append(zero)
+                continue
             got = source(c0, s0 + bases[i], min(width, span.stop - c0),
                          offset=offset, slot=i % run)
             if got is None:
                 return None
-            # Quarters whose step falls outside take a zero.
-            outside = [r for r in range(count)
-                       if not kx <= s0 + step(r, i) < K + kx]
             for r in outside:
                 got = writer.op('select', ftype,
                                 writer.op('eq', BOOL, q, r, hint='g'),
@@ -963,8 +999,7 @@ def _emit_vectors(writer, ops, ctx, span, op, mults, width) -> bool:
 
     def operator_fragments(rt, s0):
         if prepared:
-            return _prepared_terms(writer, ops, lanes, rt, s0 - kx, vector,
-                                   count, op)
+            return _prepared_terms(writer, ops, lanes, rt, s0 - kx, op)
         values = []
         for offset, base in zip(offsets, bases):
             got = _operator_lanes(writer, ops, lanes, rt, s0 - kx + base,
@@ -1016,44 +1051,47 @@ def _emit_vectors(writer, ops, ctx, span, op, mults, width) -> bool:
     return True
 
 
-def _prepared_terms(writer, ops, lanes, rt, r0, vector, count, op):
+def _prepared_terms(writer, ops, lanes, rt, r0, op):
     """The emulated tile's B out of the operator the host split
     (`amd.prepared_order`): the quad of the lane's quarter -- ``r0 / 4 + q``
     of tile `rt` -- in each of the three terms' planes, one read a term,
-    packed to BF16 (`tensorforge::packBF16x4`).  A quad past either end of the
+    packed to BF16 (`codegen.bf16_packer`).  A quad past either end of the
     contraction reads the nearest one: the element's fragment is zero
-    there.  Where a lane carries two quads (gfx950's tiles), the second is
-    ``r0 / 4 + count + q``, a read of its own, and the two pack together
-    (`tensorforge::packBF16x8`)."""
+    there.  Where a lane carries several quads (`steps_a_lane`), the next is
+    as many further on as quarters hold quads of their own (`shares`), a read
+    each, and they pack together."""
     from tensorforge.backend.pir.core import INDEX, ScalarType
-    from .codegen import PACK_BF16, PACK_BF16_X8
+    from .codegen import bf16_packer
     threads, slots = ops.threads, ops.lead_slots
     quads = -(-ops.k // QUAD)
+    vector, share = steps_a_lane(op), shares(op)
     reads = []
     for g in range(vector // QUAD):
-        first = r0 // QUAD + count * g
-        shift = writer.op('mul', INDEX, lanes.q, slots, hint='r')
-        if first < 0 or first + count > quads:
-            # The quarters' quads clamped into the operand: `first + q` in
-            # `[0, quads)`.
-            quad = writer.op('min', INDEX,
-                             writer.op('max', INDEX,
-                                       writer.op('add', INDEX, lanes.q, first,
-                                                 hint='r'), 0, hint='r'),
-                             quads - 1, hint='r')
-            shift = writer.op('mul', INDEX, quad, slots, hint='r')
-            first = 0
+        first = r0 // QUAD + share * g
+        if share == 1:
+            # The same quad in every quarter.
+            first, shift = min(max(first, 0), quads - 1), None
+        else:
+            shift = writer.op('mul', INDEX, lanes.q, slots, hint='r')
+            if first < 0 or first + share > quads:
+                # The quarters' quads clamped into the operand: `first + q`
+                # in `[0, quads)`.
+                quad = writer.op('min', INDEX,
+                                 writer.op('max', INDEX,
+                                           writer.op('add', INDEX, lanes.q,
+                                                     first, hint='r'), 0,
+                                           hint='r'),
+                                 quads - 1, hint='r')
+                shift = writer.op('mul', INDEX, quad, slots, hint='r')
+                first = 0
         got = ops.A_slot(writer, (first * slots + rt) * threads * QUAD,
                          parts=BF16_TERMS, shift=shift, width=QUAD)
         if not got:
             return None
         reads.append(got)
     termtype = ScalarType(op.registers, vector)
-    if len(reads) == 1:
-        return [writer.call(PACK_BF16, termtype, part, hint='bt')
-                for part in reads[0]]
-    return [writer.call(PACK_BF16_X8, termtype, lo, hi, hint='bt')
-            for lo, hi in zip(*reads)]
+    return [writer.call(bf16_packer(op.registers, vector), termtype, *parts,
+                        hint='bt') for parts in zip(*reads)]
 
 
 def _operator_lanes(writer, ops, lanes, rt, r0, offset=None, span=4):
@@ -1267,7 +1305,7 @@ def a_source(writer, ops, ctx, op, width, lanes):
     if route == 'shard':
         return None
     if exchanges(op):
-        return _traded(writer, ops, ctx, op, width)
+        return _traded(writer, ops, ctx, op, width, lanes)
     return _gathered(writer, ops, op, width, lanes)
 
 
@@ -1386,14 +1424,17 @@ def _gathered(writer, ops, op, width, lanes):
 def exchanges(op) -> bool:
     """Whether `tensorforge::stackColumns` (`hip.h`) hands a multiplication's
     registers over to `op`'s A: a wave of 32 in two halves, eight columns an
-    issue in the lanes' order (`QUARTER_MAJOR`), and two or four steps side by
-    side in a lane."""
-    return (op.wave == 32 and stacking(op) == QUARTER_MAJOR
-            and op.m // (op.wave // op.n) == EXCHANGED
-            and min(QUAD, steps_a_lane(op)) in (2, 4))
+    issue, two or four steps side by side in a lane, and the lanes in the
+    order the exchange leaves the columns in (`QUARTER_MAJOR`) -- or in any
+    order, where a gather a step has to hand every lane every step behind it
+    (`shares`)."""
+    return (op.wave == 32 and op.m // (op.wave // op.n) == EXCHANGED
+            and min(QUAD, steps_a_lane(op)) in (2, 4)
+            and (stacking(op) == QUARTER_MAJOR
+                 or stacking(op) is not None and shares(op) == 1))
 
 
-def _traded(writer, ops, ctx, op, width):
+def _traded(writer, ops, ctx, op, width, lanes):
     """The `transpose` route on a wave of 32: A out of the registers the
     operand is held in, eight at a time.
 
@@ -1404,17 +1445,29 @@ def _traded(writer, ops, ctx, op, width):
     (`lane_cell`): register `i` holds, in half `q`, position ``2 run (i / run)
     + run q + i % run`` of the block, `run` steps side by side in neighboring
     registers.  So an exchange serves the sixteen steps of a block -- four
-    issues of the F32 and F64 WMMAs, and half a BF16 one of gfx125x --, and a
-    fragment afterwards is a register.
+    issues of the F32 and F64 WMMAs, one of RDNA 4's BF16 one and half a one
+    of gfx125x's --, and a fragment afterwards is a register.
+
+    Where every lane holds every step (`shares`), a half has only its own
+    behind the exchange, and RDNA 3's D wants the element in the low bit of
+    `t` where the exchange left it in the high one.  A gather a step does
+    both: out of the half that holds it, lane ``8 e + c`` for the element and
+    the column `t` names.
 
     Every lane of the wave gives and takes, those of a multiplication past
     the end of the batch too: an op that stays outside every lane's guard, as
     a lane gather does (`passes.converge_crosslane`).
     """
-    from tensorforge.backend.pir.core import ScalarType
+    from tensorforge.backend.pir.core import INDEX, ScalarType
     ftype = ScalarType(ops.accumulator)
     count = op.wave // op.n
     run = min(QUAD, steps_a_lane(op))
+    everywhere = shares(op) == 1
+    if everywhere:
+        element, column = lane_cell(writer, op, ops.threads, lanes.t)
+        home = writer.op('add', INDEX,
+                         writer.op('mul', INDEX, element, width, hint='e'),
+                         column, hint='src')
     options = ctx.get_user_options()
     fused = bool(getattr(options, 'amd_fused_transpose', False))
     callee = f'tensorforge::stackColumns<{run}, {"true" if fused else "false"}>'
@@ -1438,5 +1491,14 @@ def _traded(writer, ops, ctx, op, width):
         if (c0, block) not in blocks:
             blocks[(c0, block)] = exchange(c0, block, columns)
         got = blocks[(c0, block)]
-        return got[at // (run * count) * run + slot] if got else None
+        if not got:
+            return None
+        held = got[at // (run * count) * run + slot]
+        if not everywhere:
+            return held
+        half = at // run % count
+        return writer.rawexpr(
+            f'tensorforge::gather<{op.wave}>({{0}}, {{1}})', held,
+            writer.op('add', INDEX, home, op.n * half, hint='src'),
+            type_=ftype, hint='ga', pure=True, movable=True, crosslane=True)
     return fragment

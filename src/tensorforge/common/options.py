@@ -114,7 +114,8 @@ def parse_matrix_k4(text: str):
 
 #: The tiles `Options.amd_matrix_k4_emulate_tile` names, by their shape:
 #: gfx90a's and gfx942's `16x16x16bf16_1k` and `32x32x8bf16_1k`, gfx950's
-#: `16x16x32_bf16` and `32x32x16_bf16` (`stacked.EMULATED_TILES`).
+#: `16x16x32_bf16` and `32x32x16_bf16`, and the WMMAs of the 16-wide shapes,
+#: RDNA's `16x16x16` and gfx125x's `16x16x32` (`stacked.EMULATED_TILES`).
 EMULATE_TILES = ('16x16x16', '32x32x8', '16x16x32', '32x32x16')
 
 
@@ -2384,7 +2385,9 @@ declare('amd_fused_transpose',
             '(`stacked._traded`), there as `v_bitop3_b32` that the compiler '
             'writes: sixteen of them for eight registers instead of sixteen '
             'moves and sixteen selections, the other exchanges of the eight '
-            'as they are.  Counted in the machine code and not run.  On by '
+            'as they are.  On RDNA 3 and 4 the assembly again, for all but the '
+            'exchange between the rows of a wave: 32 instructions for eight '
+            'registers.  Counted in the machine code and not run.  On by '
             'default on AMD (`Preferences.amd_fused_transpose`); no other path '
             'reads it.')
 
@@ -2474,7 +2477,24 @@ declare('amd_matrix_k4_emulate',
             'the `volume` +13 % at order 4, +45 % at order 6 and +74 % at '
             'order 8 against the fastest F32 build -- the BF16 instruction '
             'does six times the F32 one\'s work an issue, and six products '
-            'and the splits take that back.')
+            'and the splits take that back.\n'
+            'On gfx1250, gfx1251, RDNA 4 and RDNA 3 the instruction is their '
+            'BF16 WMMA, `v_wmma_f32_16x16x32_bf16` or `v_wmma_f32_16x16x16_'
+            'bf16`: two multiplications a wave and eight columns an issue, a '
+            'lane holding sixteen steps of it, on RDNA 4 eight.  Six products '
+            'come to 2.7 times the rate of packed FMAs on gfx1250 and 1.3 '
+            'times on gfx1251 by LLVM\'s scheduling model.  On RDNA they are '
+            'slower than dual-issued FMAs, by AMD\'s matrix instruction '
+            'calculator at two thirds of their rate on RDNA 4 and one third '
+            'on RDNA 3: the path is there for completeness.  Not to be asked '
+            'for in double precision, which it does not split: on gfx1251 it '
+            'still takes the chain out of assembly, for the instructions that '
+            'run beside a BF16 WMMA (`select.fused_callee`), and that costs '
+            'doubles registers.  How RDNA\'s '
+            'units round a sum is not measured, and RDNA 3\'s is not IEEE\'s, '
+            'so a kernel there says in its comment that it is below '
+            '`accuracy=ffma`.  Checked against NumPy on the host oracle and '
+            'compiled; not run on hardware.')
 
 declare('amd_matrix_k4_emulate_tile',
         default=None,
@@ -2482,12 +2502,14 @@ declare('amd_matrix_k4_emulate_tile',
         doc='Under `amd_matrix_k4_emulate`, the BF16 instruction the emulated '
             'tile issues (`stacked.EMULATED_TILES`): unset, '
             '`v_mfma_f32_16x16x16bf16_1k` at sixteen lanes a multiplication, '
-            'as before; `16x16x16` and `32x32x8` gfx90a\'s and gfx942\'s '
-            '(`_1k`), `16x16x32` and `32x32x16` gfx950\'s (`v8bf16` operands, '
-            'eight steps a lane); `auto` the widest K the target has at the '
-            'lanes a multiplication takes.  A 16-wide tile serves sixteen '
-            'lanes, four multiplications a wave and four columns an issue; a '
-            '32-wide one thirty-two lanes, two multiplications and sixteen '
+            'or the target\'s WMMA; `16x16x16` and `32x32x8` gfx90a\'s and '
+            'gfx942\'s (`_1k`), the first RDNA\'s WMMA too; `16x16x32` and '
+            '`32x32x16` gfx950\'s (`v8bf16` operands, eight steps a lane), '
+            'the first gfx1250\'s and gfx1251\'s WMMA too; `auto` the widest '
+            'K the target has at the lanes a multiplication takes.  A 16-wide '
+            'tile serves sixteen lanes, four multiplications a wave and four '
+            'columns an issue -- in a wave of 32 two and eight --; a 32-wide '
+            'one thirty-two lanes, two multiplications and sixteen '
             'columns an issue -- columns past the last whole tile go into one '
             'padded with zeros where `amd_matrix_k4_pad` asks, through the DPP '
             'chain otherwise.  Every tile is the F32 tile\'s M order of D for '

@@ -40,6 +40,7 @@ from tensorforge.backend.instructions.compute.primitives.amd import (
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.helper import generate_tmp_matrix
+from tensorforge.common.matrix import forms
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.generators.descriptions import GemmDescr
@@ -366,11 +367,13 @@ def _registers(op, which, matrix, held):
     return regs
 
 
-def _product(op, modifiers=(0, 0, 0), guard=None, seed=0, off=0, stay=None):
+def _product(op, modifiers=(0, 0, 0), guard=None, seed=0, off=0, stay=None,
+             spoil=None):
     """An instruction's D on the oracle, lane by lane, and the A, B and C it
     was given -- small integers, which every format holds, A's plus `off`.
     Under the condition `guard`, or in a loop the lanes for which `stay` does
-    not hold have left."""
+    not hold have left.  `spoil`: one register, `(operand, lane, slot)`, that
+    holds another number than its element."""
     rng = np.random.RandomState(seed)
     a = rng.randint(-9, 10, (op.blocks, op.m, op.k)) + off
     b = rng.randint(-9, 10, (op.blocks, op.k, op.n))
@@ -379,7 +382,10 @@ def _product(op, modifiers=(0, 0, 0), guard=None, seed=0, off=0, stay=None):
     for name, which, matrix, frag in (('a', 'A', a, op.a), ('b', 'B', b, op.b),
                                       ('c', 'D', c, op.d)):
         n, base = frag.per_lane, len(held)
-        held += list(_registers(op, which, matrix, n).ravel())
+        registers = _registers(op, which, matrix, n)
+        if spoil is not None and spoil[0] == which:
+            registers[spoil[1:]] += 1
+        held += list(registers.ravel())
         values = [f'm0[{base + k} + {n} * me]' for k in range(n)]
         lines.append(f'float {name} = {values[0]};' if n == 1 else
                      f'tensorforge::VectorT<float, {n}> {name} = '
@@ -532,6 +538,18 @@ def test_a_wmma_takes_the_whole_wave(builtin):
         _product(_op(builtin), guard='me != 7')
 
 
+@pytest.mark.parametrize('which', 'AB')
+@pytest.mark.parametrize('lane', [3, 19])
+def test_an_operand_the_wave_holds_twice_is_one_operand(which, lane):
+    """RDNA 3's WMMA takes A and B in either half of the wave, and no document
+    says which half's a lane multiplies: a kernel that hands it two different
+    ones has no result."""
+    op = _op('wmma_f32_16x16x16_bf16_w32')
+    assert op.replication('a') == op.replication('b') == 2
+    with pytest.raises(ke.Abort, match=f'one element of {which} twice'):
+        _product(op, spoil=(which, lane, 5))
+
+
 def test_what_nobody_modeled_does_not_run():
     """XF32 rounds in a format of its own, a WMMA that negates its C is no
     plain product, and a builtin the catalog has no row for has no layout."""
@@ -568,30 +586,51 @@ def _bf16(value):
     return struct.unpack('<f', struct.pack('<I', (bits >> 16) + up << 16))[0]
 
 
-def test_the_split_and_the_pack_of_bf16():
+@pytest.mark.parametrize('count,kind', [
+    (4, '__bf16'), (8, '__bf16'), (8, 'int16_t'), (16, '__bf16'),
+    (16, 'int16_t')])
+def test_the_split_and_the_pack_of_bf16(count, kind):
     """`splitFloatx4BF16` hands back three terms a value, each the nearest
-    BF16 of what the terms before it left; `packBF16x4` the upper halves."""
+    BF16 of what the terms before it left; `packBF16x4` the upper halves.  So
+    do the ones for eight and sixteen values, which take their floats a quad
+    after the other -- in `__bf16`, or in the `short` registers RDNA's
+    builtins have for it, which hold the same numbers here."""
     rng = np.random.RandomState(3)
+    size = 64 * count
     held = [float(np.float32(x)) for x in
-            rng.standard_normal(256) * 10.0 ** rng.randint(-6, 7, 256)]
-    lines = [f'float v{k} = m0[{64 * k} + me];' for k in range(4)]
-    lines += [f'tensorforge::VectorT<__bf16, 4> t{t}{{}};' for t in range(3)]
-    lines.append('tensorforge::splitFloatx4BF16(t0, t1, t2, v0, v1, v2, v3);')
-    lines += [f'm1[{256 * t + 64 * k} + me] = t{t}[{k}];'
-              for t in range(3) for k in range(4)]
-    lines.append('tensorforge::VectorT<float, 4> q = {v0, v1, v2, v3};')
-    lines.append('tensorforge::VectorT<__bf16, 4> p = '
-                 'tensorforge::packBF16x4(q);')
-    lines += [f'm1[{768 + 64 * k} + me] = p[{k}];' for k in range(4)]
+            rng.standard_normal(size) * 10.0 ** rng.randint(-6, 7, size)]
+    names = [f'v{k}' for k in range(count)]
+    lines = [f'float v{k} = m0[{64 * k} + me];' for k in range(count)]
+    lines += [f'tensorforge::VectorT<{kind}, {count}> t{t}{{}};'
+              for t in range(3)]
+    lines.append(f'tensorforge::splitFloatx{count}BF16(t0, t1, t2, '
+                 f'{", ".join(names)});')
+    lines += [f'm1[{size * t + 64 * k} + me] = t{t}[{k}];'
+              for t in range(3) for k in range(count)]
+    lines += [f'tensorforge::VectorT<float, 4> q{q} = '
+              f'{{{", ".join(names[4 * q:4 * q + 4])}}};'
+              for q in range(count // 4)]
+    pack = f'packBF16x{count}' + (f'<{kind}>' if kind != '__bf16' else '')
+    lines.append(f'tensorforge::VectorT<{kind}, {count}> p = tensorforge::'
+                 f'{pack}({", ".join(f"q{q}" for q in range(count // 4))});')
+    lines += [f'm1[{3 * size + 64 * k} + me] = p[{k}];' for k in range(count)]
     got = _run(lines, held)
     for at, value in enumerate(held):
         rest = value
         for t in range(3):
-            assert got[256 * t + at] == _bf16(rest), (at, t)
-            rest = float(np.float32(rest - got[256 * t + at]))
+            assert got[size * t + at] == _bf16(rest), (at, t)
+            rest = float(np.float32(rest - got[size * t + at]))
         bits, = struct.unpack('<I', struct.pack('<f', value))
-        assert got[768 + at] == struct.unpack(
+        assert got[3 * size + at] == struct.unpack(
             '<f', struct.pack('<I', bits & 0xffff0000))[0]
+
+
+def test_a_pack_is_as_wide_as_its_name():
+    with pytest.raises(ke.Abort, match='packBF16x16 of 8 terms'):
+        _run(['float v = m0[me];',
+              'tensorforge::VectorT<float, 4> q = {v, v, v, v};',
+              'tensorforge::VectorT<__bf16, 16> p = '
+              'tensorforge::packBF16x16(q, q);', 'm1[me] = p[0];'], range(64))
 
 
 def test_a_bf16_instruction_takes_bf16_numbers_only():
@@ -657,14 +696,27 @@ def _kernel(arch, datatype, lead, **options):
     return gen, tensors
 
 
-def _agrees(gen, tensors):
+def _agrees(gen, tensors, tolerance=1e-12):
     """Whether one block computes what NumPy does, for every element of its
-    multiplications."""
+    multiplications, to `tolerance` of the largest value.  An operator stored
+    in parts (`Tensor.storage_parts`) is one for all of them, split as the
+    host splits it."""
     text = gen.get_kernel()
     lanes, mults = ke.launch_geometry(gen.get_launcher())
     fill = ke.Slot(5)
+    numbers, preset = {}, {}
+    for t in tensors.values():
+        if t.storage_parts == 1:
+            continue
+        size = t.storage_elements()
+        whole = np.array([fill.read(t.name, slot) for slot in range(size)],
+                         np.float32)
+        numbers.update(((t.name, slot), float(x))
+                       for slot, x in enumerate(whole))
+        preset[t.name] = [float(x) for x in forms.stored(
+            t.storage_parts).store(whole, size if t.storage_planar else 0)]
     mem = ke.evaluate_wave(text, lanes, seed=5, mults=mults, block=True,
-                           elements=mults, globals_only=True,
+                           elements=mults, globals_only=True, preset=preset,
                            wave=gen._context.target.hw.vec_unit_length)
 
     def array(alias, element, read):
@@ -683,12 +735,14 @@ def _agrees(gen, tensors):
 
     for element in range(mults):
         def before(alias):
-            return array(alias, element, lambda key: fill.read(*key))
+            return array(alias, element, lambda key: (
+                numbers[key] if key in numbers else fill.read(*key)))
         want = before('Q')
         for d in range(3):
             want = want + before(f'K{d}') @ (before('I') @ before(f'star{d}'))
         got = array('Q', element, mem.__getitem__)
-        assert np.abs(got - want).max() <= 1e-12 * np.abs(want).max(), element
+        assert (np.abs(got - want).max()
+                <= tolerance * np.abs(want).max()), element
 
 
 @pytest.mark.parametrize('arch,datatype,lead,parts', [

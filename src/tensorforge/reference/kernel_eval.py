@@ -269,11 +269,11 @@ _SPLIT_BF16 = re.compile(
     r'^tensorforge::splitFloatBF16x3\s*\(\s*(?P<hi>\w+)\s*,\s*(?P<mid>\w+)'
     r'\s*,\s*(?P<lo>\w+)\s*,(?P<values>.+)\)$')
 
-#: `tensorforge::splitFloatx{4,8}BF16(t0, t1, t2, v0, ...)` (`hip.h`): the
-#: three BF16 terms of four or eight values, a vector each, written through
+#: `tensorforge::splitFloatx{4,8,16}BF16(t0, t1, t2, v0, ...)` (`hip.h`): the
+#: three BF16 terms of as many values, a vector each, written through
 #: references.
 _SPLIT_BF16_VECTORS = re.compile(
-    r'^tensorforge::splitFloatx(?P<count>[48])BF16\s*\((?P<args>.+)\)$')
+    r'^tensorforge::splitFloatx(?P<count>4|8|16)BF16\s*\((?P<args>.+)\)$')
 
 #: `tensorforge::ldmatrixX{n}(r0, ..., base, index)` (`cuda.h`): `n` (1, 2
 #: or 4) 8x8 matrices of a warp's rows in shared memory, written through
@@ -431,6 +431,15 @@ def _bf16_rne(value: float) -> int:
     if (bits >> 23) & 0xFF == 0xFF:
         return (bits >> 16) | (0x40 if bits & 0x7FFFFF else 0)
     return ((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16) & 0xFFFF
+
+
+def _pack_bf16(count: int, *quads: Sequence[float]) -> 'Vec':
+    """`tensorforge::packBF16x<count>`: the upper halves of the floats in
+    `quads`, in their order."""
+    out = Vec(_bf16(v) for quad in quads for v in quad)
+    if len(out) != count:
+        raise Abort(f'packBF16x{count} of {len(out)} terms')
+    return out
 
 
 def _split_bf16x3(value: float) -> Tuple[int, int, int]:
@@ -832,10 +841,12 @@ class _MatrixModel(NamedTuple):
     """One of AMD's matrix instructions under its modifiers: its row of the
     catalog (`amd.catalog.MatrixOp`), and by lane and register of D the
     products summed there, one a step of K, each `((register, lane) of A,
-    (register, lane) of B)`."""
+    (register, lane) of B)`.  `copies`: every register an operand holds an
+    element in once more, `(operand, (register, lane), the first such)`."""
     op: Any
     terms: Tuple[Tuple[Tuple[Tuple[Tuple[int, int], Tuple[int, int]], ...],
                        ...], ...]
+    copies: Tuple[Tuple[int, Tuple[int, int], Tuple[int, int]], ...] = ()
 
 
 #: The lane whose B lane `l` of an MFMA is given, by BLGP ("AMD Instinct
@@ -898,7 +909,15 @@ def _matrix_model(name: str, cbsz: int, abid: int, blgp: int) -> _MatrixModel:
                 sums.append((a, (b_slot, _BLGP[blgp](b_lane))))
             mine.append(tuple(sums))
         terms.append(tuple(mine))
-    return _MatrixModel(op, tuple(terms))
+    copies = []
+    for at, which in enumerate('AB'):
+        for lane in range(op.wave):
+            for slot in range((op.a, op.b)[at].per_lane):
+                block, *element = layouts.element_at(op, which, slot, lane)
+                first = layouts.position(op, which, *element, block)
+                if first != (slot, lane):
+                    copies.append((at, (slot, lane), first))
+    return _MatrixModel(op, tuple(terms), tuple(copies))
 
 
 @functools.lru_cache(maxsize=None)
@@ -2069,9 +2088,11 @@ def _py(expr: str) -> str:
     # (const double *)glb_m3 : ...` -- the pointer itself.
     e = re.sub(r'\(\s*(?:const\s+)?(?:float|double)\s*(?:const\s*)?\*\s*\)\s*',
                '', e)
-    # `packBF16x4(v)` and `packBF16x8(lo, hi)`: the upper halves of floats
-    # as a vector of BF16 (`hip.h`), here of the numbers they are.
-    e = re.sub(r'\btensorforge::packBF16x[48]\s*\(', 'PACKBF16(', e)
+    # `packBF16x4(v)`, `packBF16x8(lo, hi)` and `packBF16x16`: the upper halves
+    # of floats as a vector of BF16 (`hip.h`), here of the numbers they are,
+    # whatever type its elements have.
+    e = re.sub(r'\btensorforge::packBF16x(4|8|16)\s*(?:<\s*\w+\s*>\s*)?\(',
+               r'PACKBF16(\1, ', e)
     # A vector value-initialized inside an expression -- the zero a guarded
     # wide read selects where its guard fails, `g ? *(VectorT<float, 4>*)&p[i]
     # : tensorforge::VectorT<float, 4>{}` -- is that many zeros; with numbers
@@ -2269,8 +2290,7 @@ class Interp:
         self.env['SWAP'] = self._swap
         self.env['MERGE'] = self._merge
         self.env['MATRIX'] = self._matrix
-        self.env['PACKBF16'] = lambda *quads: Vec(
-            _bf16(v) for quad in quads for v in quad)
+        self.env['PACKBF16'] = _pack_bf16
         self.env['__popc'] = lambda word: (int(word) & 0xffffffff).bit_count()
         self.env['WAVE_UNIFORM'] = self._wave_uniform
         self.env['ELECT'] = self._elect
@@ -2625,7 +2645,8 @@ class Interp:
         its registers happen to hold: a product that reads one aborts, and
         one that does not is as good as in a whole wave.  A WMMA wants the
         whole wave ("CDNA5" instruction set architecture, 7.12: "EXEC must be
-        set to all 1's").
+        set to all 1's").  RDNA 3's holds A and B once in either half of it,
+        and which copy a lane multiplies is said nowhere: they have to agree.
 
         Summed in double precision in the order of K, from C on: a check of
         which elements meet, not of how the hardware rounds."""
@@ -2634,7 +2655,8 @@ class Interp:
         lock = self.lockstep
         if lock is None:
             raise Abort(f'{name} outside a lockstep run')
-        (op, terms), operands = _matrix_arguments(name, _WAVE_TEXTS[int(key)])
+        (op, terms, copies), operands = _matrix_arguments(
+            name, _WAVE_TEXTS[int(key)])
         wave = self.lane // op.wave
         result = lock.wave_cache.get(('matrix', wave, name, key))
         if result is None:
@@ -2650,6 +2672,12 @@ class Interp:
                 raise Abort(f'{name} under a condition that holds off lane '
                             f'{off[0]} of its wave, whose registers it '
                             f'writes as well')
+            for at, (slot, lane), (first, where) in copies:
+                one, other = held[lane][at][slot], held[where][at][first]
+                if one != other and (one == one or other == other):
+                    raise Abort(f'{name} is given one element of '
+                                f'{"AB"[at]} twice and not the same: {one} in '
+                                f'lane {lane}, {other} in lane {where}')
             result = {}
             for lane, (_, _, start) in held.items():
                 sums = []
@@ -4225,8 +4253,8 @@ class Interp:
             return
         sb = _SPLIT_BF16_VECTORS.match(stmt)
         if sb:
-            # `hip.h`'s split of four or eight values: a vector a term, here
-            # of the BF16 numbers.
+            # `hip.h`'s split of four, eight or sixteen values: a vector a
+            # term, here of the BF16 numbers.
             args = [a.strip() for a in _top_level(sb.group('args'), ',')]
             if len(args) != 3 + int(sb.group('count')):
                 raise Abort(f'a BF16 split of {len(args) - 3} values: '

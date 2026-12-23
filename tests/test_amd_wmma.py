@@ -159,12 +159,14 @@ def test_the_emitted_program_computes_every_element(rows, depth, kx, route,
                                   route=route)
     np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-12)
     assert writer.gathers == 0
-    issues = -(-(depth + kx) // 4)
     if route == "shard":
         # Two steps a lane and so two reads a fragment, behind one
-        # rendezvous.
+        # rendezvous; no read where neither half's step is one of the
+        # contraction's.
         assert writer.barriers == 1 and writer.exchanges == 0
-        assert writer.shard_reads == 2 * issues
+        assert writer.shard_reads == sum(
+            any(kx <= first + 2 * half + slot < depth + kx for half in range(2))
+            for first in range(0, depth + kx, 4) for slot in range(2))
     else:
         # One exchange a tile of columns and sixteen steps.
         assert writer.exchanges == -(-(depth + kx) // 16)

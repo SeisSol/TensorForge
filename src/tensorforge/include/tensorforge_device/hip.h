@@ -1423,16 +1423,60 @@ __device__ __forceinline__ void transpose4x4b32Fused(T &w1, T &w2, T &w3, T &w4,
 #endif
 }
 
+// A selection fused with a rotation of the row, in the VOP3 form (`CM4STR3`):
+// lane `l` of `c` is lane `l - cnt` of `a`, or `b`'s own where the mask is set.
+#define CMRSTR3(cnt, c, a, b, m)                                               \
+  "v_cndmask_b32_e64_dpp " c ", " a ", " b ", " m                              \
+  " row_ror:" STR(cnt) " row_mask:0xf bank_mask:0xf bound_ctrl:1 fi:1"
+
 /// Registers `a` and `b` trade the bit of their number that tells them apart
 /// for the bit of weight `Distance`, 4 or 8, of the lane's: where the lane has
 /// it set, `a` takes what `b` holds `Distance` lanes back, and where not, `b`
 /// takes what `a` holds `Distance` lanes ahead.  One of the later stages of
-/// `transpose16x16b32`.  A masked move each, which overwrites its own source
-/// and so costs a pair a copy.
-template <int Distance, typename T>
+/// `transpose16x16b32`.
+///
+/// `Fused` writes each rotation with its selection as one instruction on RDNA,
+/// as `transpose4x4b32Fused` does and behind the same wait.  The masked moves
+/// that stand for them elsewhere overwrite their own source, which costs a
+/// pair a copy -- on gfx125x too, whose waves have more registers than an
+/// operand of inline assembly can name.
+template <int Distance, bool Fused, typename T>
 __device__ __forceinline__ void tradeBanks(T &a, T &b) {
   static_assert(Distance == 4 || Distance == 8, "a bank of a row, or two");
   static_assert(sizeof(T) == 4, "a 32-bit lane exchange");
+#if (defined(__GFX11__) || defined(__GFX12__)) && !defined(__gfx1250__) &&     \
+    !defined(__gfx1251__)
+  if constexpr (Fused) {
+    static_assert(WaveSize == 32, "wave32 masks");
+    const uint32_t clear = Distance == 4 ? 0x0f0f0f0fU : 0x00ff00ffU;
+    const uint32_t set = ~clear;
+    T x, y;
+    // clang-format off
+    if constexpr (Distance == 4) {
+      asm(
+#ifdef __GFX12__
+          "s_wait_alu 0xfffe \n\t"
+#endif
+          CMRSTR3(4, "%[x]", "%[b]", "%[a]", "%[clear]") "\n\t"
+          CMRSTR3(12, "%[y]", "%[a]", "%[b]", "%[set]")
+          : [x] "=&v" (x), [y] "=&v" (y)
+          : [clear] "s" (clear), [set] "s" (set), [a] "v" (a), [b] "v" (b));
+    } else {
+      asm(
+#ifdef __GFX12__
+          "s_wait_alu 0xfffe \n\t"
+#endif
+          CMRSTR3(8, "%[x]", "%[b]", "%[a]", "%[clear]") "\n\t"
+          CMRSTR3(8, "%[y]", "%[a]", "%[b]", "%[set]")
+          : [x] "=&v" (x), [y] "=&v" (y)
+          : [clear] "s" (clear), [set] "s" (set), [a] "v" (a), [b] "v" (b));
+    }
+    // clang-format on
+    a = x;
+    b = y;
+    return;
+  }
+#endif
   constexpr int Banks = Distance == 4 ? 0b1010 : 0b1100;
   const T x = dppUpdate<0x120 + Distance, 0b1111, Banks, true>(b, a);
   const T y = dppUpdate<0x130 - Distance, 0b1111, 0b1111 & ~Banks, true>(a, b);
@@ -1511,13 +1555,13 @@ stackColumns(T &w0, T &w1, T &w2, T &w3, T &w4, T &w5, T &w6, T &w7, T v0, T v1,
     }
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
-      tradeBanks<4>(r[j], r[j + 4]);
+      tradeBanks<4, Fused>(r[j], r[j + 4]);
     }
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
       const int k = j % 2 + j / 2 * Near;
       tradeRows(r[k], r[k + Far]);
-      tradeBanks<8>(r[k], r[k + Far]);
+      tradeBanks<8, Fused>(r[k], r[k + Far]);
       out[j].ints[i] = r[k];
       out[j + 4].ints[i] = r[k + Far];
     }
@@ -1893,43 +1937,114 @@ packBF16x4(VectorT<float, 4> terms) {
                             VectorT<unsigned, 2>{low, high});
 }
 
-/// Eight floats as three BF16 terms each, the k-vectors gfx950's BF16 matrix
-/// instructions take (`mfma_f32_16x16x32_bf16`, `mfma_f32_32x32x16_bf16`):
-/// `__bf16` vectors -- LLVM's `V8y` --, where gfx90a's `_1k` ones take
-/// `short` vectors (`splitFloatx4BF16`).  Each term rounded to nearest even
-/// and the remainder carried, as `splitFloatBF16` does: the three sum to the
-/// value exactly.
+/// `Count` floats as three BF16 terms each, a vector of `T` a term: the
+/// k-vectors of the matrix instructions whose lanes hold more than a quad of
+/// steps.  Each term rounded to nearest even and the remainder carried, as
+/// `splitFloatBF16` does: the three sum to the value exactly.
+///
+/// Two floats at a time, because `v_cvt_pk_bf16_f32` (gfx950, gfx125x) rounds
+/// two.  Taken one at a time, the compiler rounds each float for its remainder
+/// and both once more for the pair the term's vector is made of.
+template <typename T, int Count>
+__device__ __forceinline__ void
+splitFloatsBF16(VectorT<T, Count> &t0, VectorT<T, Count> &t1,
+                VectorT<T, Count> &t2, const float (&in)[Count]) {
+  static_assert(Count % 2 == 0, "the split takes pairs");
+  using Floats = VectorT<float, 2>;
+  using Rounded = VectorT<__bf16, 2>;
+#pragma unroll
+  for (int e = 0; e < Count; e += 2) {
+    const Floats r0{in[e], in[e + 1]};
+    const Rounded a = __builtin_convertvector(r0, Rounded);
+    const Floats r1 = r0 - __builtin_convertvector(a, Floats);
+    const Rounded b = __builtin_convertvector(r1, Rounded);
+    const Floats r2 = r1 - __builtin_convertvector(b, Floats);
+    const Rounded c = __builtin_convertvector(r2, Rounded);
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+      t0[e + h] = __builtin_bit_cast(VectorT<T, 2>, a)[h];
+      t1[e + h] = __builtin_bit_cast(VectorT<T, 2>, b)[h];
+      t2[e + h] = __builtin_bit_cast(VectorT<T, 2>, c)[h];
+    }
+  }
+}
+
+/// Eight floats, in the vectors gfx950's BF16 matrix instructions take
+/// (`mfma_f32_16x16x32_bf16`, `mfma_f32_32x32x16_bf16`): `__bf16` ones --
+/// LLVM's `V8y` --, where gfx90a's `_1k` ones take `short` vectors
+/// (`splitFloatx4BF16`) ...
 __device__ __forceinline__ void
 splitFloatx8BF16(VectorT<__bf16, 8> &t0, VectorT<__bf16, 8> &t1,
                  VectorT<__bf16, 8> &t2, float i0, float i1, float i2, float i3,
                  float i4, float i5, float i6, float i7) {
-  const float in[8] = {i0, i1, i2, i3, i4, i5, i6, i7};
-#pragma unroll
-  for (int e = 0; e < 8; ++e) {
-    const __bf16 a = static_cast<__bf16>(in[e]);
-    const float r1 = in[e] - static_cast<float>(a);
-    const __bf16 b = static_cast<__bf16>(r1);
-    const float r2 = r1 - static_cast<float>(b);
-    t0[e] = a;
-    t1[e] = b;
-    t2[e] = static_cast<__bf16>(r2);
-  }
+  splitFloatsBF16<__bf16, 8>(t0, t1, t2, {i0, i1, i2, i3, i4, i5, i6, i7});
+}
+
+/// ... and in the `short` ones of RDNA 4's WMMA
+/// (`wmma_f32_16x16x16_bf16_w32_gfx12`).
+__device__ __forceinline__ void
+splitFloatx8BF16(VectorT<std::int16_t, 8> &t0, VectorT<std::int16_t, 8> &t1,
+                 VectorT<std::int16_t, 8> &t2, float i0, float i1, float i2,
+                 float i3, float i4, float i5, float i6, float i7) {
+  splitFloatsBF16<std::int16_t, 8>(t0, t1, t2,
+                                   {i0, i1, i2, i3, i4, i5, i6, i7});
+}
+
+/// Sixteen, in the vectors of gfx125x's WMMA (`wmma_f32_16x16x32_bf16`) ...
+__device__ __forceinline__ void
+splitFloatx16BF16(VectorT<__bf16, 16> &t0, VectorT<__bf16, 16> &t1,
+                  VectorT<__bf16, 16> &t2, float i0, float i1, float i2,
+                  float i3, float i4, float i5, float i6, float i7, float i8,
+                  float i9, float i10, float i11, float i12, float i13,
+                  float i14, float i15) {
+  splitFloatsBF16<__bf16, 16>(
+      t0, t1, t2,
+      {i0, i1, i2, i3, i4, i5, i6, i7, i8, i9, i10, i11, i12, i13, i14, i15});
+}
+
+/// ... and of RDNA 3's (`wmma_f32_16x16x16_bf16_w32`).
+__device__ __forceinline__ void
+splitFloatx16BF16(VectorT<std::int16_t, 16> &t0, VectorT<std::int16_t, 16> &t1,
+                  VectorT<std::int16_t, 16> &t2, float i0, float i1, float i2,
+                  float i3, float i4, float i5, float i6, float i7, float i8,
+                  float i9, float i10, float i11, float i12, float i13,
+                  float i14, float i15) {
+  splitFloatsBF16<std::int16_t, 16>(
+      t0, t1, t2,
+      {i0, i1, i2, i3, i4, i5, i6, i7, i8, i9, i10, i11, i12, i13, i14, i15});
 }
 
 /// Two quads of BF16 values stored as floats -- the terms `prepare.split_bf16`
 /// writes, read as two 16-byte k-quads (`amd.quad_order`) -- as the k-vector
-/// of eight gfx950's BF16 matrix instructions take: the upper half of each,
-/// two to a register, `lo`'s first.  Four `v_perm`, nothing converted.
-__device__ __forceinline__ VectorT<__bf16, 8> packBF16x8(VectorT<float, 4> lo,
-                                                         VectorT<float, 4> hi) {
+/// of eight gfx950's BF16 matrix instructions take, or with `short` elements
+/// RDNA 4's: the upper half of each, two to a register, `lo`'s first.  Four
+/// `v_perm`, nothing converted.
+template <typename T = __bf16>
+__device__ __forceinline__ VectorT<T, 8> packBF16x8(VectorT<float, 4> lo,
+                                                    VectorT<float, 4> hi) {
   const auto a = __builtin_bit_cast(VectorT<unsigned, 4>, lo);
   const auto b = __builtin_bit_cast(VectorT<unsigned, 4>, hi);
   return __builtin_bit_cast(
-      VectorT<__bf16, 8>,
+      VectorT<T, 8>,
       VectorT<unsigned, 4>{__builtin_amdgcn_perm(a[1], a[0], 0x07060302u),
                            __builtin_amdgcn_perm(a[3], a[2], 0x07060302u),
                            __builtin_amdgcn_perm(b[1], b[0], 0x07060302u),
                            __builtin_amdgcn_perm(b[3], b[2], 0x07060302u)});
+}
+
+/// Four quads as the k-vector of sixteen gfx125x's BF16 WMMA takes, or with
+/// `short` elements RDNA 3's.
+template <typename T = __bf16>
+__device__ __forceinline__ VectorT<T, 16>
+packBF16x16(VectorT<float, 4> q0, VectorT<float, 4> q1, VectorT<float, 4> q2,
+            VectorT<float, 4> q3) {
+  const auto lo =
+      __builtin_bit_cast(VectorT<unsigned, 4>, packBF16x8<T>(q0, q1));
+  const auto hi =
+      __builtin_bit_cast(VectorT<unsigned, 4>, packBF16x8<T>(q2, q3));
+  return __builtin_bit_cast(VectorT<T, 16>,
+                            VectorT<unsigned, 8>{lo[0], lo[1], lo[2], lo[3],
+                                                 hi[0], hi[1], hi[2], hi[3]});
 }
 
 __device__ __forceinline__ std::tuple<_Float16, _Float16>

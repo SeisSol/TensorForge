@@ -57,10 +57,13 @@ OPS = {Datatype.F64: OP, Datatype.F32: F32_OP}
 BF16_OP = next(o for o in catalog.MATRIX_OPS
                if o.builtin == "mfma_f32_16x16x16bf16_1k")
 
-#: The stacked emulated table (`stacked.EMULATED_TILES`), by shape, and the
-#: target and lanes a multiplication each is checked at.
-EMU_TILES = {shape: next(o for o in catalog.MATRIX_OPS if o.builtin == name)
-             for shape, name in stacked.EMULATED_TILES[Datatype.F32].items()}
+#: CDNA's instructions of the stacked emulated table (`stacked.
+#: EMULATED_TILES`), by shape, and the target and lanes a multiplication each
+#: is checked at.  The WMMAs of the 16-wide shapes are
+#: `test_amd_wmma_bf16.py`'s.
+EMU_TILES = {shape: next(o for o in catalog.MATRIX_OPS if o.builtin in names
+                         and o.call is catalog.Call.MFMA)
+             for shape, names in stacked.EMULATED_TILES[Datatype.F32].items()}
 TILE_TARGETS = {"16x16x16": ("gfx942", 16), "32x32x8": ("gfx942", 32),
                 "16x16x32": ("gfx950", 16), "32x32x16": ("gfx950", 32)}
 ORDERS = {Datatype.F64: stacked.QUARTER_MINOR,
@@ -69,10 +72,9 @@ TYPES = [Datatype.F64, Datatype.F32]
 
 #: Every instruction the scheme issues.
 ISSUED = [o for o in catalog.MATRIX_OPS if o.builtin in {
-    *(n for names in stacked.INSTRUCTIONS.values() for n in names),
-    *stacked.EMULATED.values(),
-    *(n for table in stacked.EMULATED_TILES.values()
-      for n in table.values())}]
+    name for table in (stacked.INSTRUCTIONS, stacked.EMULATED,
+                       *stacked.EMULATED_TILES.values())
+    for names in table.values() for name in names}]
 
 CASES = Path(__file__).parent / "cases"
 MFMA = re.compile(r"__builtin_amdgcn_mfma_f64_16x16x4f64\(")
@@ -291,13 +293,12 @@ class SimWriter:
     def call_stmt(self, callee, *args, writes=(), **kw):
         # The runtime split of four floats into three BF16 terms each,
         # rounded to nearest even as `static_cast<__bf16>` does, the terms
-        # kept as the floats they stand for -- or of eight, for gfx950's
-        # tiles (`splitFloatx8BF16`).
-        width = {"tensorforge::splitFloatx4BF16": 4,
-                 "tensorforge::splitFloatx8BF16": 8}.get(callee)
-        assert width is not None, callee
+        # kept as the floats they stand for -- or of the eight or sixteen a
+        # lane of a wider tile holds.
+        m = re.fullmatch(r"tensorforge::splitFloatx(4|8|16)BF16", callee)
+        assert m, f"the simulator has no {callee!r}"
         outs, values = args[:3], args[3:]
-        assert len(values) == width and len(writes) == 3
+        assert len(values) == int(m.group(1)) and len(writes) == 3
         self.splits += 1
         rest = np.stack([np.asarray(v, dtype=np.float32) for v in values],
                         axis=1)
@@ -319,14 +320,28 @@ class SimWriter:
         return self._issue(op, a[0], b[0], c[0])
 
     def call(self, callee, type_, *args, **kw):
-        if callee == "tensorforge::packBF16x4":
-            # Terms the host split, stored as the floats they stand for.
-            return np.asarray(args[0])
-        if callee == "tensorforge::packBF16x8":
-            # Two quads of them, the first's four steps first.
-            return np.concatenate([np.asarray(args[0]), np.asarray(args[1])],
-                                  axis=1)
-        raise AssertionError(f"the simulator has no {callee!r}")
+        # Terms the host split, stored as the floats they stand for: a quad
+        # of steps a read, packed in the order they are given, as `__bf16`
+        # where the name does not say `int16_t`.
+        m = re.fullmatch(r"tensorforge::packBF16x(4|8|16)(<int16_t>)?", callee)
+        assert m, f"the simulator has no {callee!r}"
+        assert len(args) == int(m.group(1)) // 4 == type_.length // 4
+        assert type_.base is (Datatype.I16 if m.group(2) or len(args) == 1
+                              else Datatype.BF16)
+        return np.concatenate([np.asarray(x) for x in args], axis=1)
+
+    @staticmethod
+    def _copies(op, which, held, matrix):
+        """An operand the wave holds more than once (`MatrixOp.replication`:
+        RDNA 3) has to be the same in every copy: nothing says which of them
+        a lane of the instruction reads."""
+        if op.replication(which.lower()) == 1:
+            return
+        for lane in range(op.wave):
+            for slot in range(held.shape[1]):
+                _, first, second = layouts.element_at(op, which, slot, lane)
+                np.testing.assert_equal(held[lane, slot],
+                                        matrix[first, second])
 
     def _issue(self, op, a, b, c):
         assert self.issued in (None, op), "two instructions in one product"
@@ -344,6 +359,8 @@ class SimWriter:
             for n in range(op.n):
                 slot, lane = layouts.position(op, "B", k, n)
                 bmat[k, n] = b[lane, slot] if b.ndim == 2 else b[lane]
+        self._copies(op, "A", a, amat)
+        self._copies(op, "B", b, bmat)
         for m in range(op.m):
             for n in range(op.n):
                 slot, lane = layouts.position(op, "D", m, n)
@@ -441,7 +458,7 @@ def _operands(op_rows, elements, kx, columns, zero_known=True, wave=True,
                            "before the wave met"
         w.shard_reads += 1
         e = mult + np.asarray(mults_)
-        step = k + np.asarray(rows_)
+        step = k + np.broadcast_to(np.asarray(rows_), (size,))
         col = j + np.asarray(columns_)
         assert ((0 <= e) & (e < mults)).all()
         assert ((0 <= step) & (step < depth)).all()
@@ -1328,11 +1345,17 @@ def test_the_multiplications_of_a_wave_run_in_step():
         Uniformity.MULTGROUP
 
 
-def _kernel(name, arch="gfx942", threads=16, **options):
+def _case(name):
+    """The module of case `name` under `tests/cases`."""
     path = next(CASES.rglob(f"{name}.py"))
     spec = importlib.util.spec_from_file_location("tf_stacked__" + name, path)
     case = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(case)
+    return case
+
+
+def _kernel(name, arch="gfx942", threads=16, **options):
+    case = _case(name)
     asked = dict(getattr(case, "OPTIONS", {}))
     asked.update(options)
     with warnings.catch_warnings(), contextlib.redirect_stdout(io.StringIO()):

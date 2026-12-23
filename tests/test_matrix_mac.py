@@ -359,7 +359,7 @@ def test_d_is_as_uniform_as_the_fragments():
 @pytest.mark.parametrize('op', [MFMA4, MFMA64] + [
     next(o for o in catalog.MATRIX_OPS if o.builtin == name)
     for name in ('mfma_f32_16x16x1f32', 'mfma_f32_16x16x4f32',
-                 stacked.EMULATED[Datatype.F32])], ids=lambda o: o.builtin)
+                 'mfma_f32_16x16x16bf16_1k')], ids=lambda o: o.builtin)
 def test_it_writes_what_the_builtin_call_wrote(op):
     """The declaration of D, its type spelled by the target's lexic, and the
     builtin with the fragments and the modifiers: the text of the call the
@@ -408,11 +408,10 @@ def test_every_mfma_the_paths_issue_is_priced():
     from tensorforge.analysis.pipeline import MFMA_CLOCKS
     issued = ({t.op.builtin for t in catalog.MFMA_TILES
                if t.block in catalog.LANE_BATCHED_BLOCKS}
-              | {name for names in stacked.INSTRUCTIONS.values()
-                 for name in names if name.startswith('mfma_')}
-              | set(stacked.EMULATED.values())
-              | {name for table in stacked.EMULATED_TILES.values()
-                 for name in table.values()})
+              | {name for table in (stacked.INSTRUCTIONS, stacked.EMULATED,
+                                    *stacked.EMULATED_TILES.values())
+                 for names in table.values() for name in names
+                 if name.startswith('mfma_')})
     for name in issued:
         assert engines.mfma_category(name)[len('mfma.'):] in MFMA_CLOCKS, name
 
@@ -462,9 +461,9 @@ def test_a_layout_no_document_states_is_not_the_vendors():
     assert None not in catalog.vendor_layouts(op)
 
 
-def test_an_emulated_product_states_its_bf16_operands():
-    op = next(o for o in catalog.MATRIX_OPS
-              if o.builtin == stacked.EMULATED[Datatype.F32])
+@pytest.mark.parametrize('name', stacked.EMULATED[Datatype.F32])
+def test_an_emulated_product_states_its_bf16_operands(name):
+    op = next(o for o in catalog.MATRIX_OPS if o.builtin == name)
     b, *_ = _mfma(op, modifiers=(0, 0, 0))
     assert _stmt(b.finish()).attr('types') == (
         Datatype.BF16, Datatype.BF16, Datatype.F32, Datatype.F32)
