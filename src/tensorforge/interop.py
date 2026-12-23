@@ -35,12 +35,13 @@ def use_fusedgemm_cost():
 #:     writes it later: the write reaches the tensor's own memory also
 #:     where the read before it went through a copy in shared memory.
 #:     A TensorForge without it leaves such a tensor as it went in, and
-#:     says nothing.  Checked under CUDA, and under oneAPI, which reads
-#:     such an operand where it is; the explicit-SIMD backend has the
-#:     change, but no check of its numbers; HIP and AdaptiveCpp read it
-#:     where it is as well and are not checked yet.
+#:     says nothing.  Checked under CUDA, and under HIP and oneAPI, which
+#:     read such an operand where it is or from the lanes that loaded it;
+#:     the explicit-SIMD backend has the change, but no check of its
+#:     numbers; AdaptiveCpp reads it where it is as well and is not
+#:     checked yet.
 FEATURES = {'row_blocks': frozenset({'cuda'}),
-            'staged_writes': frozenset({'cuda', 'oneapi'})}
+            'staged_writes': frozenset({'cuda', 'hip', 'oneapi'})}
 
 def supports(feature, backend):
     """Whether this TensorForge does `feature` (a name of FEATURES) for the

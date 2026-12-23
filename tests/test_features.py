@@ -12,11 +12,12 @@ writes it at its end, where such a write reaches the tensor
 name and device backend before it generates.  What is checked here: that
 each is answered yes under the backends its kernels were checked under
 (`CHECKED`) and no under every other -- ESIMD refuses `row_blocks` and
-nobody has compared the numbers of its staged writes, HIP and AdaptiveCpp
-are not checked yet; that a name this TensorForge does not know is answered
-no; and that under every backend answered yes the feature is there:
-SeisSol's statement of the traces generates with its output in blocks, and
-a tensor read and written later is NumPy's.
+nobody has compared the numbers of its staged writes, HIP is not checked
+for `row_blocks` yet and AdaptiveCpp for neither; that a name this
+TensorForge does not know is answered no; and that under every backend
+answered yes the feature is there: SeisSol's statement of the traces
+generates with its output in blocks, and a tensor read and written later is
+NumPy's.
 """
 
 from __future__ import annotations
@@ -36,10 +37,11 @@ from test_staged_operand_written import READ_THEN_ADDED
 BACKENDS = ('cuda', 'hip', 'oneapi', 'acpp', 'esimd', 'hipsycl', 'dpcpp')
 
 #: The features, and the backends each one's kernels were checked under.
-CHECKED = {'row_blocks': {'cuda'}, 'staged_writes': {'cuda', 'oneapi'}}
+CHECKED = {'row_blocks': {'cuda'},
+           'staged_writes': {'cuda', 'hip', 'oneapi'}}
 
 #: An architecture of each backend a feature is answered yes for.
-ARCHS = {'cuda': 'sm_90a', 'oneapi': 'pvc'}
+ARCHS = {'cuda': 'sm_90a', 'hip': 'gfx942', 'oneapi': 'pvc'}
 
 
 def test_every_feature_is_asked_for_here():
