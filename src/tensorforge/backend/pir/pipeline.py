@@ -18,6 +18,10 @@ behind and which it needs is declared once, on the pass, and checked by
                delivers it, and a pass registered behind the scheduler is
                refused at the end of the run rather than emitted with stale
                counts.
+``pinned``     what comes of a cross-lane read is pinned ahead of every lane
+               guard it enters, where the target asks for that
+               (`pin_crosslane_sources`).  Delivered on the same terms: a
+               guard added behind the pass would be one it has not seen.
 
 Under `ir_debug` the body is verified after every pass, and a finding is
 reported with the name of the pass that introduced it; with `dump` in the
@@ -45,6 +49,7 @@ from .prefetch import prefetch_hints
 from .rows import group_rows
 from .shards import shard_loads
 from .trips import trip_reads, trip_shards
+from .values import check_crosslane_pins, pin_crosslane_sources
 from .wrap import wrap_loads
 from .passes import (converge_crosslane, cse, dce, flatten_scopes, fold,
                      if_convert, licm, load_cse, verify)
@@ -133,6 +138,17 @@ class ScheduleAsync(Pass):
         pc.body, found = schedule_async(pc.body)
         pc.diagnostics.extend(found)
         pc.put('scheduled', True)
+
+
+class CheckPins(Pass):
+    """Refuse a body in which what comes of a cross-lane read enters a lane
+    guard unpinned (`values.check_crosslane_pins`)."""
+
+    name = 'check-pins'
+    requires = ('pinned',)
+
+    def run(self, pc: BodyContext) -> None:
+        check_crosslane_pins(pc.body, where=pc.where)
 
 
 class PlaceBuffers(Pass):
@@ -592,7 +608,8 @@ def standard_pipeline(debug: str = '',
                       forward: Optional[Forward] = None,
                       early_forward: Optional[Forward] = None,
                       own: Optional[KeepOwn] = None,
-                      blocks: Optional[RegisterBlocks] = None) -> PassManager:
+                      blocks: Optional[RegisterBlocks] = None,
+                      pin_crosslane: str = '') -> PassManager:
     """The passes every body goes through, in their order.
 
     ``fold`` runs first: it turns expressions into constants and removes
@@ -749,8 +766,16 @@ def standard_pipeline(debug: str = '',
     ``schedule_async`` runs last on purpose: the wait counts depend on the
     final issue order, so anything that may still move statements has to have
     happened already.
+
+    ``pin-crosslane``, where asked for, is the one pass behind it, and moves
+    nothing: it hands what comes of a cross-lane read through an asm ahead
+    of the lane guard it enters (`values.pin_crosslane_sources`).  It
+    takes the guards as they come out, whatever put them there, so a pass
+    that adds one has to run ahead of it.  ``pinned`` is delivered like
+    ``scheduled``, and ``check-pins`` refuses a body with a value left out.
     """
-    pm = PassManager(debug=debug, delivers=('scheduled',))
+    pm = PassManager(debug=debug, delivers=(
+        ('scheduled', 'pinned') if pin_crosslane else ('scheduled',)))
     if move is not None:
         pm.add(move)
     pm.add(Rewrite('flatten', flatten_scopes, provides=('flat',)))
@@ -829,12 +854,15 @@ def standard_pipeline(debug: str = '',
     if barriers is not None:
         pm.add(barriers)
     pm.add(ScheduleAsync())
-    if blocks is not None:
+    if pin_crosslane:
         # Last: nothing behind it moves a statement, and what it adds reads a
         # value without adding a use any pass would need to know of.
-        pm.add(Rewrite('pin-crosslane', blocks.pin,
-                       preserves=('flat', 'scheduled'),
-                       when=lambda pc: pc.register_values))
+        pm.add(Rewrite('pin-crosslane',
+                       lambda body: pin_crosslane_sources(body,
+                                                          pin_crosslane),
+                       provides=('pinned',),
+                       preserves=('flat', 'scheduled')))
+        pm.add(CheckPins())
     return pm
 
 
@@ -887,9 +915,9 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
     ``folded_crosslane``; ``predicated_values`` False keeps a block an
     access under a predicate reaches as it is rather than a select
     (`RegisterBlocks.select_predicated`); ``pin_crosslane`` says where what
-    another lane reads is pinned once the blocks are values -- ahead of its
-    guarded read, `use`, or behind its definition -- or '' for nowhere
-    (`RegisterBlocks.pin_crosslane`); the lanes of ``forward`` are what the
+    comes of a cross-lane read is pinned that enters a lane guard -- ahead of
+    the guard, `use`, or behind its definition -- or '' for nowhere
+    (`values.pin_crosslane_sources`); the lanes of ``forward`` are what the
     stores into registers no read needs guarded are found over
     (`RegisterBlocks.unguard`);
     ``where`` names what built the body in the findings `debug` reports.
@@ -918,7 +946,7 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
               if scratch is not None else None)
     standard_pipeline(debug, wrap, place, barriers, move, prefetch,
                       shards, rows, carry, atomics, forward,
-                      early_forward, own, blocks).run(pc)
+                      early_forward, own, blocks, pin_crosslane).run(pc)
     if diagnostics is not None:
         diagnostics.extend(pc.diagnostics)
     return pc.body

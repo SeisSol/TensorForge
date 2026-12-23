@@ -227,6 +227,99 @@ def test_the_listing_reader_tells_a_retry_and_no_chains():
     assert (got['mad_chained'], got['chain_share']) == (0, 0.0)
 
 
+_VISA = """\
+.version 4.2
+.kernel "_ZTS32kernel_kernel_0123456789abcdef_k"
+.function "_main_0"
+_main_0:
+.decl V0032 v_type=G type=d num_elts=16 align=wordx32 alias=<%r0, 0>
+.decl V0034 v_type=G type=uq num_elts=1 align=qword
+.decl V0040 v_type=G type=f num_elts=16 align=wordx32
+.decl V0041 v_type=G type=f num_elts=16 align=wordx32
+.decl V0042 v_type=G type=d num_elts=16 align=wordx32 alias=<V0041, 0>
+.decl V0043 v_type=G type=f num_elts=16 align=wordx32
+.decl V0044 v_type=G type=d num_elts=16 align=wordx32 alias=<V0043, 0>
+.decl P1 v_type=P num_elts=16
+.input V0034 offset=288 size=8
+    lsc_load.ugm (M1, 16)  V0040:d32  flat[V0034]:a64                            /// $1
+    cmp.lt (M1, 16) P1 V0032(0,0)<1;1,0> 0x3:d                                   /// $2
+    mov (M1, 16) V0042(0,0)<1> V0032(0,0)<1;1,0>                                 /// $3
+    (!P1) goto (M1, 16) _0_001                                                   /// $4
+    mad (M1, 16) V0040(0,0)<1> V0040(0,0)<1;1,0> V0041(0,0)<1;1,0> V0043(0,0)<1;1,0> /// $5
+_0_001:
+    lsc_store.ugm (M1, 16)  flat[V0034]:a64  V0040:d32                           /// $6
+    ret (M1, 1)                                                                  /// $7
+"""
+
+
+def test_the_registers_nothing_writes():
+    """What the `mad` adds is read and never written.  What the load hands
+    back is, a register written under another name, and an argument; a
+    register of the hardware's is no variable of the kernel's."""
+    unwritten = _igc_listing().unwritten
+    assert unwritten(_VISA) == ['V0043']
+    mended = _VISA.replace(
+        '    (!P1) goto', '    mov (M1, 16) V0044(0,0)<1> 0x0:d\n    (!P1) goto')
+    assert mended != _VISA and unwritten(mended) == []
+    # The data of a store, an address and a predicate are read as well.
+    assert unwritten(_without(mended, 1, 5)) == ['V0040']
+    assert unwritten(_without(mended, 2)) == ['P1']
+    assert unwritten(mended.replace('.input V0034 offset=288 size=8\n', '')
+                     ) == ['V0034']
+
+
+def _without(visa, *steps):
+    """`visa` less the instructions of these numbers."""
+    ends = tuple(f'/// ${step}' for step in steps)
+    return '\n'.join(l for l in visa.split('\n') if not l.endswith(ends))
+
+
+def test_a_branch_that_decides_nothing_reads_no_predicate():
+    """IGC leaves branches behind whose arms are both empty, on a predicate
+    nothing writes.  Where an arm holds an instruction the lanes differ by the
+    predicate."""
+    unwritten = _igc_listing().unwritten
+    visa = _without(_VISA.replace('V0043(', 'V0041('), 2)
+    assert unwritten(visa) == ['P1']
+    assert unwritten(_without(visa, 5)) == []
+    # As it writes them: the way ahead jumps, the other falls through.
+    arms = ('_0_002:\n    goto (M1, 1) _0_003    /// $8\n_0_001:\n'
+            '_0_003:\n')
+    both = _without(visa, 5).replace('_0_001:\n', arms)
+    assert '_0_003' in both and unwritten(both) == []
+    one = visa.replace('_0_001:\n', arms)
+    assert '_0_003' in one and unwritten(one) == ['P1']
+    # What some lanes jump over is in the arm of the others.
+    inner = visa.replace('.decl P1 ', '.decl P2 v_type=P num_elts=16\n.decl P1 ')
+    inner = inner.replace('    (!P1) goto', '    setp (M1_NM, 16) P2 0x5:ud    /// $8\n'
+                          '    (!P1) goto')
+    inner = inner.replace('    mad (', '    (P2) goto (M1, 16) _0_001    /// $9\n'
+                          '    mad (')
+    assert inner.count('P2') == 3 and unwritten(inner) == ['P1']
+    # A loop with nothing in it comes to an end here as well.
+    assert unwritten(both.replace('goto (M1, 1) _0_003', 'goto (M1, 1) _0_002')
+                     ) == ['P1']
+
+
+def test_a_dump_with_a_register_nothing_writes_fails_the_check(tmp_path,
+                                                               capsys):
+    main = _igc_listing().main
+    listing = tmp_path / 'OCL_asm0_simd16_entry_0001.asm'
+    listing.write_text(_LISTING)
+    visa = listing.with_suffix('.visaasm')
+    # No vISA text beside the listing: nothing says the kernel is whole.
+    assert main([str(tmp_path)]) == 0 and main(['--check', str(tmp_path)]) == 1
+    assert capsys.readouterr().out.count('"unwritten": null') == 2
+    visa.write_text(_VISA)
+    assert main(['--check', str(tmp_path)]) == 1
+    assert '"unwritten": ["V0043"]' in capsys.readouterr().out
+    visa.write_text(_VISA.replace('V0043(', 'V0041('))
+    assert main(['--check', str(tmp_path)]) == 0
+    assert capsys.readouterr().out == ''
+    assert main([str(tmp_path)]) == 0
+    assert '"unwritten": []' in capsys.readouterr().out
+
+
 # --------------------------------------------------------------------------
 # The anchor on a small case: off by default, what it writes
 # --------------------------------------------------------------------------

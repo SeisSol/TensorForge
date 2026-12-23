@@ -28,6 +28,7 @@ from . import block_reads, engines
 from .core import (BufferType, Effect, IRError, MemSpace, Op, Operand,
                    Participants, Qual, ScalarType, Stmt, TokenType, Uniformity,
                    Value, base_elem, def_use, retires, walk_stmts)
+from .values import PIN
 
 _ATOM = __import__('re').compile(r'^(?:[A-Za-z_][A-Za-z0-9_.:]*|\d[\w.]*)$')
 
@@ -209,8 +210,8 @@ def _split_issues(s) -> int:
     return max(1, 2 * blocks - 1)
 
 
-#: Calls that constrain the compiler and lay nothing down (`pin` is an empty
-#: `asm volatile` holding a value in a register).
+#: Calls that constrain the compiler and lay nothing down, or a move at most
+#: (`pin` hands a value through an `asm volatile`).
 _NO_CODE_CALL = re.compile(r'(^|::)(pin|keep|opaque)$')
 
 #: Raw text that stores into memory: an atomic, or an assignment to a global
@@ -1142,7 +1143,9 @@ class Emitter:
         `split` puts the work in a statement of its own and selects over its
         result, which computes the same thing and reads differently to a
         compiler that carries the predicate backwards --- see
-        `split_predicated_load`, the only caller that asks for it.
+        `split_predicated_load`, the only caller that asks for it.  A
+        statement that pins what it selects from (`pinned`) hands that
+        through an asm in between (`values.pin_crosslane_sources`).
 
         An access through the buffer engine has its predicate in `expr`
         already (`_buffer_access`).
@@ -1155,6 +1158,8 @@ class Emitter:
             if split:
                 raw = f'{name or self.name(v)}_pre'
                 self.writer(f'{self.ctype(v.type, v)} {raw} = {expr};')
+                if s.attr('pinned'):
+                    self.writer(PIN.format(raw))
                 expr = f'{self.operand(s.predicate)} ? ({raw}) : ({other})'
                 self.writer(f'{self.ctype(v.type, v)} {name or self.name(v)} = {expr};')
                 self.bind(v, name or self.name(v))
@@ -1929,9 +1934,11 @@ class Emitter:
             # Clamp the address and hoist the load out of the select, where the
             # target asks for it: the read then happens in every lane, at an
             # address the predicate keeps in bounds, and the predicate decides
-            # only the value.  `split_predicated_load` says why.
+            # only the value.  `split_predicated_load` says why.  What is
+            # pinned ahead of the select has to stand ahead of it.
             split = (s.predicate is not None and _folds_predicate(s)
-                     and self._split_predicated_load())
+                     and (self._split_predicated_load()
+                          or bool(s.attr('pinned'))))
             if split and not self._in_registers(s):
                 # Memory only.  A register image has no address to keep in
                 # bounds, and a clamped subscript is one that varies by lane:

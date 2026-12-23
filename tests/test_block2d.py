@@ -363,7 +363,7 @@ def test_the_header_comes_with_a_2d_block():
     builder of one says (`SyclLexic.block2d`)."""
     _, ctx = _spmd(lambda b: _read(b))
     lex = ctx.target.lexic
-    lex.split_broadcast = lex.dpas = lex.block_runs = False
+    lex.split_broadcast = lex.dpas = lex.block_runs = lex.pins = False
     assert 'tensorforge_device/sycl_spmd.h' not in ctx.target.headers()
     lex.block2d = True
     assert 'tensorforge_device/sycl_spmd.h' in ctx.target.headers()

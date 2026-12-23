@@ -41,13 +41,14 @@ uses: which column is live where, and across what (`passes.pressure`).
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .blocks import _JUMPS, _Body, _comment, _is_buffer, _width
-from .core import (SCALAR_LAYOUT, Effect, LaneAxis, MemSpace, Op, Operand,
-                   Region, RegisterLayout, ScalarType, Stmt, Uniformity, Value,
-                   walk, walk_stmts)
+from .core import (BOOL, SCALAR_LAYOUT, Effect, IRError, LaneAxis, MemSpace,
+                   Op, Operand, Region, RegisterLayout, ScalarType, Stmt,
+                   Uniformity, Value, walk, walk_stmts)
 
 
 class _Block:
@@ -569,228 +570,455 @@ def _unread_beside(flow, demand, n: int, reads) -> bool:
     return True
 
 
-#: An empty asm the value goes into: no instruction, but a use of the value
-#: right where it is defined (`pin_crosslane_sources`).
-_PIN = '__asm__ volatile("" :: "r"({0}));'
+#: What pins a value (`tensorforge_device/sycl_spmd.h`): an asm it goes through,
+#: a copy to the compiler.  Every lane has the value where that stands, and what
+#: reads it behind that reads what came out of the asm, which the compiler can
+#: neither compute later nor compute again (`pin_crosslane_sources`).
+PIN = 'tensorforge::pin({0});'
+
+#: Raw text that may read its operands in some of the lanes only.
+_CONDITIONAL = re.compile(r'\?|&&|\|\||\bif\b')
 
 
-class _Guards:
-    """Which statements run under a lane guard -- in an `if` on a
-    lane-dependent condition, or under a predicate -- and which values keep to
-    some lanes only (`kept`): every use of the value under a guard, an arm of
-    a select on a lane-dependent condition, a store into a register buffer
-    every load of which keeps to some lanes -- IGC sees through register
-    buffers -- or a statement whose results all keep to some lanes in turn.
-    A value with no use, a yield out of anything but a lane-guarded `if`, a
-    store or raw text outside a guard all count as every lane's.  And which
-    values come of a cross-lane read (`crossed`), through register buffers
-    alike.
+def _per_lane(x) -> bool:
+    return isinstance(x, Value) and x.uniformity <= Uniformity.LANE
 
-    The slots a register spills to in shared memory (`budget.spill_shared`)
-    count as register buffers: a lane stores there what it loads back, and
-    what came of a cross-lane read and enters a guard by way of a slot needs
-    the pin as much.  Not followed so, the order-6 dense `localFluxAll` with
-    a slot tier lost 27 of its 45 pins, and computed wrong on the Max 1550
-    by what `valselnone` did (job 561196)."""
 
-    def __init__(self, body: Tuple[Stmt, ...]):
-        self.guarded: Dict[int, bool] = {}
-        #: The shared buffers each lane keeps its own slots in, by value id.
-        self.own: Set[int] = {
-            s.target[0].id for s in walk_stmts(body)
-            if s.op == Op.ALLOC and s.target and s.attr('own')}
+def _reads_lanes(s: Stmt) -> bool:
+    """Does `s` read the registers of other lanes?"""
+    return bool(s.attr('crosslane')) or s.op == Op.RELAYOUT
 
-        def lane_dependent(x) -> bool:
-            return isinstance(x, Value) and x.uniformity <= Uniformity.LANE
-        self.lane_dependent = lane_dependent
 
-        def mark(stmts, inside: bool):
-            for st in stmts:
-                g = inside or st.predicate is not None
-                self.guarded[id(st)] = g
-                for r in st.regions:
-                    arm = g or (st.op == Op.IF and st.args
-                                and lane_dependent(st.args[0]))
-                    mark(r.body, arm)
-        mark(body, False)
-        self.uses: Dict[int, List[Tuple[Stmt, int]]] = {}
-        self.order = list(walk_stmts(body))
-        self.loads: Dict[int, List[Stmt]] = {}
-        stores: Dict[int, List[Stmt]] = {}
-        for st in self.order:
-            for k, a in enumerate(st.args):
-                if isinstance(a, Value):
-                    self.uses.setdefault(a.id, []).append((st, k))
-            if st.predicate is not None:
-                self.uses.setdefault(st.predicate.id, []).append((st, -1))
-            if self.register(st):
-                (self.loads if st.op == Op.LOAD else stores).setdefault(
-                    self.buffer(st), []).append(st)
-        self.kept: Set[int] = set()
-        for st in reversed(self.order):
-            for t in st.target:
-                us = self.uses.get(t.id, ())
-                if us and all(self.keeps(u, k) for u, k in us):
-                    self.kept.add(t.id)
-        self.crossed: Set[int] = set()
-        filled: Set[int] = set()
-        for _ in range(2):
-            for st in self.order:
-                hit = bool(st.attr('crosslane')) or any(
-                    v.id in self.crossed for v in st.operands())
-                if st.op == Op.LOAD and self.register(st):
-                    hit = hit or self.buffer(st) in filled
-                if st.op == Op.STORE and self.register(st) and len(
-                        st.args) > 1 and isinstance(st.args[1], Value):
-                    if st.args[1].id in self.crossed:
-                        filled.add(self.buffer(st))
-                if hit:
-                    self.crossed.update(t.id for t in st.target)
+def _pinned(s: Stmt) -> Optional[Value]:
+    """The value `s` pins, or None where it is no pin."""
+    return s.args[0] if s.op == Op.RAWSTMT and s.text == PIN else None
 
-    def register(self, st: Stmt) -> bool:
-        if st.op not in (Op.LOAD, Op.STORE) or not st.accesses:
+
+class _Fact:
+    """What a walk of `_Loose` asks of a statement, once."""
+
+    __slots__ = ('splits', 'under', 'arms', 'crosses', 'fills', 'takes',
+                 'written')
+
+    def __init__(self, s: Stmt, own: Set[int], entry_uniformity):
+        #: Whether some lanes skip its regions.  An element's mask splits no
+        #: multiplication, and a lane reads no other multiplication's lanes.
+        self.splits = (bool(s.regions) and s.attr('guard') != 'element'
+                       and entry_uniformity(s) <= Uniformity.LANE)
+        #: Whether some lanes only read its operands.
+        self.under = bool(
+            (s.op != Op.YIELD and _per_lane(s.predicate))
+            or (self.splits and s.op != Op.IF)
+            or (s.text and s.op in (Op.RAWEXPR, Op.RAWSTMT)
+                and _CONDITIONAL.search(s.text)))
+        #: Whether some lanes only read all but the first of them.
+        self.arms = (s.op in ('select', 'and', 'or')
+                     and _per_lane(s.args[0]))
+        self.crosses = _reads_lanes(s)
+        #: The register buffers it writes and reads, and the declared values
+        #: it assigns to or adds into.
+        self.fills, self.takes, self.written = [], [], []
+        for a in s.accesses:
+            if a.space is MemSpace.REGISTER and isinstance(a.base, Value) \
+                    and isinstance(a.base.type, ScalarType):
+                if a.writes:
+                    self.written.append(a.base.id)
+            elif a.space is MemSpace.REGISTER or (
+                    a.space is MemSpace.SHARED and isinstance(a.base, Value)
+                    and a.base.id in own):
+                # In the slots a register spills to, the value spilled there:
+                # others hold the same slot before and after.
+                spilled = s.attr('spilled')
+                key = (('slot', spilled) if spilled is not None
+                       else a.base.id if isinstance(a.base, Value)
+                       else ('at', id(a.base)))
+                (self.fills if a.writes else self.takes).append(key)
+
+
+class _Loose:
+    """Walks over a body, in the order it runs, for what the lanes of a guard
+    may compute from the registers of others.
+
+    What comes of a cross-lane read is loose: the compiler may compute it
+    anywhere between that and its use, and reads the other lane's register
+    where it does.  It is followed through all that is computed from it,
+    through the results and the arguments of branches and loops, through
+    values written in place, and through register buffers, which IGC sees
+    through -- a buffer whole: which load takes what a store wrote is not
+    asked.  The slots a register spills to in shared memory
+    (`budget.spill_shared`) count as register buffers: a lane stores there
+    what it loads back.  A pin ends it: what comes out of one is computed
+    nowhere else.
+
+    `meet(value, statement)` is called where some lanes only read a loose
+    value that was made ahead of what tells them apart:
+
+    * in a region the lanes do not agree on entering
+      (`passes._entry_uniformity`), or by the store that puts it into a
+      register buffer, where that is loaded in such a region;
+    * under a predicate of the lane's, around which the emitter writes an
+      `if` or a conditional expression, and in raw text with a condition in
+      it;
+    * as an arm of a select, or on the right of `&&` and `||`, where the
+      lanes do not agree on the condition;
+    * by a load under such a predicate from a register buffer, a select over
+      what that holds: `meet(None, load)`.
+
+    A select over names is no branch as it is written, and becomes part of
+    one all the same: behind a branch on its condition, or in a loop the
+    compiler has taken the condition out of, it is what either arm hands on,
+    and what nothing but the select reads is computed in the arm.
+
+    `partial` lists the cross-lane reads that only some lanes make.  No pin
+    helps one: it stands in the arm itself."""
+
+    def __init__(self, body: Tuple[Stmt, ...], meet=None):
+        from .passes import _entry_uniformity
+        self.body = body
+        self.meet = meet
+        #: The values pinned right ahead of a statement, by its `id`, and the
+        #: loads that pin what they select from.
+        self.placed: Dict[int, List[Value]] = {}
+        self.loads: Set[int] = set()
+        order = walk_stmts(body)
+        own = {s.target[0].id for s in order
+               if s.op == Op.ALLOC and s.target and s.attr('own')}
+        self.facts = {id(s): _Fact(s, own, _entry_uniformity) for s in order}
+        #: The values that are written in place, by id.
+        self.mutable = {t.id for s in order if s.op == Op.DECLARE
+                        for t in s.target}
+        #: How many guards stand around the innermost load of a buffer.
+        self.loaded: Dict = {}
+
+        def look(stmts, guards: int):
+            for s in stmts:
+                fact = self.facts[id(s)]
+                if guards:
+                    for key in fact.takes:
+                        self.loaded[key] = max(self.loaded.get(key, 0),
+                                               guards)
+                for r in s.regions:
+                    look(r.body, guards + fact.splits)
+        look(body, 0)
+
+    def walk(self) -> bool:
+        """Walk the body once.  Has a loose value been met?"""
+        self.loose: Set[int] = set()
+        #: The register buffers that hold one.
+        self.filled: Set = set()
+        #: By a value's id: how many guards stand around its definition, how
+        #: many statements, and what follows it there.
+        self.made: Dict[int, int] = {}
+        self.level: Dict[int, int] = {}
+        self.behind: Dict[int, Optional[Stmt]] = {}
+        #: The statement the walk is at, behind the ones around it.
+        self.path: List[Stmt] = []
+        #: What of `placed` and `loads` found something loose.
+        self.needed: Set = set()
+        #: The cross-lane reads some lanes do not make.
+        self.partial: List[Stmt] = []
+        self.met = False
+        self._list(self.body, 0)
+        return self.met
+
+    def place(self, v: Value, where: str) -> Stmt:
+        """The statement a pin of `v` goes ahead of, met where the walk is:
+        the first of `v`'s own list that takes it into a guard (`use`), or
+        the one behind its definition (`definition`).  Of a value written in
+        place, the one that opens the guard: each write makes it another."""
+        around = self.path[self.level.get(v.id, 0):]
+        if v.id in self.mutable:
+            return next((s for s in around if self.facts[id(s)].splits),
+                        around[-1])
+        if where == 'definition':
+            return self.behind.get(v.id) or around[0]
+        return around[0]
+
+    def _met(self, v: Optional[Value], s: Stmt) -> None:
+        self.met = True
+        self.meet(v, s)
+
+    def _held(self, v: Value) -> None:
+        """A pin takes `v` and hands it on."""
+        self.loose.discard(v.id)
+
+    def _comes(self, s: Stmt) -> bool:
+        """Do the operands of `s` make what it computes loose?"""
+        return any(v.id in self.loose for v in s.operands())
+
+    def _read(self, v, s: Stmt, guards: int) -> None:
+        """`v` is read by `s` under `guards` guards."""
+        if (isinstance(v, Value) and v.id in self.loose
+                and self.made.get(v.id, 0) < guards):
+            self._met(v, s)
+            self.loose.discard(v.id)
+
+    def _list(self, stmts: Tuple[Stmt, ...], guards: int) -> List[int]:
+        """Walk one list under `guards` guards; the ids it defines."""
+        defined: List[int] = []
+        for j, s in enumerate(stmts):
+            self.path.append(s)
+            for v in self.placed.get(id(s), ()):
+                if v.id in self.loose:
+                    self.needed.add((id(s), v.id))
+                    self._held(v)
+            loose = self._statement(s, self.facts[id(s)], guards)
+            self.path.pop()
+            for t, hit in zip(s.target, loose):
+                (self.loose.add if hit else self.loose.discard)(t.id)
+                self.made[t.id] = guards
+                self.level[t.id] = len(self.path)
+                self.behind[t.id] = stmts[j + 1] if j + 1 < len(stmts) else None
+                defined.append(t.id)
+        return defined
+
+    def _statement(self, s: Stmt, fact: _Fact, guards: int) -> List[bool]:
+        """Walk `s`; whether each of its results is loose."""
+        pinned = _pinned(s)
+        if pinned is not None:
+            self._held(pinned)
+            return []
+        under = guards + fact.under
+        if fact.crosses and under:
+            self.partial.append(s)
+        for key in fact.fills:
+            under = max(under, self.loaded.get(key, 0))
+        for i, v in enumerate(s.args):
+            self._read(v, s, under + (fact.arms and i > 0))
+        self._read(s.predicate, s, guards)
+        self._read(s.attr('other'), s, under)
+        hit = self._comes(s)
+        if any(key in self.filled for key in fact.takes):
+            if s.op != Op.LOAD or not _per_lane(s.predicate):
+                hit = True
+            elif id(s) in self.loads:
+                self.needed.add((id(s), None))
+            elif not s.attr('pinned'):
+                self._met(None, s)
+        if hit:
+            self.filled.update(fact.fills)
+            self.loose.update(fact.written)
+        if not s.regions:
+            return [hit or fact.crosses] * len(s.target)
+        if s.op == Op.IF:
+            return self._branch(s, guards + fact.splits)
+        return self._loop(s, guards + fact.splits)
+
+    def _region(self, r: Region, guards: int, args: Sequence[bool]
+                ) -> List[bool]:
+        """Walk the region `r` of the statement the walk is at, its arguments
+        loose as `args` says; whether each value it yields is."""
+        for v, hit in zip(r.args, args):
+            (self.loose.add if hit else self.loose.discard)(v.id)
+            self.made[v.id] = guards
+            self.level[v.id] = len(self.path)
+            self.behind[v.id] = r.body[0] if r.body else None
+        defined = self._list(r.body, guards)
+        handed = [isinstance(v, Value) and v.id in self.loose
+                  for v in r.yielded]
+        # Nothing behind the region reads what it defines.
+        self.loose.difference_update(defined, (v.id for v in r.args))
+        return handed
+
+    def _branch(self, s: Stmt, guards: int) -> List[bool]:
+        before = self.loose, self.filled
+        ends, handed = ([before] if len(s.regions) < 2 else []), []
+        for r in s.regions:
+            self.loose, self.filled = set(before[0]), set(before[1])
+            handed.append(self._region(r, guards, ()))
+            ends.append((self.loose, self.filled))
+        self.loose = set().union(*(loose for loose, _ in ends))
+        self.filled = set().union(*(filled for _, filled in ends))
+        return [any(h[i] for h in handed if i < len(h))
+                for i in range(len(s.target))]
+
+    def _loop(self, s: Stmt, guards: int) -> List[bool]:
+        """A loop, or a block of raw text that may be one: walked until a trip
+        adds nothing to what the next one starts from."""
+        given = [isinstance(a, Value) and a.id in self.loose for a in s.args]
+        region = s.regions[0]
+        # Argument by argument where each has its own; else all as one.
+        apart = (s.op == Op.FOR and len(s.regions) == 1
+                 and len(region.args) - 1 == len(s.args) - 3
+                 == len(s.target) == len(region.yielded))
+        args = ([any(given[:3])] + given[3:] if apart
+                else [any(given)] * max(len(r.args) for r in s.regions))
+        loose, filled = self.loose, self.filled
+        while True:
+            self.loose, self.filled = set(loose), set(filled)
+            after = list(args)
+            for r in s.regions:
+                handed = self._region(r, guards, args)
+                if apart:
+                    after[1:] = [a or h for a, h in zip(after[1:], handed)]
+                elif any(handed):
+                    after = [True] * len(after)
+            if (self.loose <= loose and self.filled <= filled
+                    and after == args):
+                break
+            loose, filled, args = (loose | self.loose, filled | self.filled,
+                                   after)
+        self.loose, self.filled = loose, filled
+        return args[1:] if apart else [any(args)] * len(s.target)
+
+
+class _Gathered(_Loose):
+    """The same walk over a body that has its pins, for what is computed from
+    more than one of them: that is loose here as well.
+
+    IGC moves what only a guarded statement reads into the guard, with all it
+    is computed from, but for an asm, which stays where it is.  A sum whose
+    terms are pinned one by one, the arms of a select in each, goes there
+    without them, and every one holds a register until then.  In the sum over
+    a diagonal operator that sam(oa)^2 has, 200 did: 36 KB of spills and 4.4
+    times the time on the Max 1550.  Pinned itself the sum stays ahead of the
+    guard and takes each term up where it is made, and nothing spills.
+
+    A condition is none of these: a pin takes numbers."""
+
+    def walk(self) -> bool:
+        #: By a value's id: the one pin it is computed from.
+        self.only: Dict[int, int] = {}
+        return super().walk()
+
+    def _held(self, v: Value) -> None:
+        super()._held(v)
+        self.only[v.id] = v.id
+
+    def _comes(self, s: Stmt) -> bool:
+        if any(t.type == BOOL for t in s.target):
             return False
-        a = st.accesses[0]
-        return (a.space is MemSpace.REGISTER
-                or (a.space is MemSpace.SHARED and isinstance(a.base, Value)
-                    and a.base.id in self.own))
-
-    @staticmethod
-    def buffer(st: Stmt):
-        """What a register access is to: its buffer -- or, in the slots a
-        register spills to, the value spilled there (`spilled`), which other
-        values hold the same slot before and after."""
-        spilled = st.attr('spilled')
-        return ('slot', spilled) if spilled is not None else id(st.args[0])
-
-    def held_back(self, u: Stmt, k: int) -> bool:
-        """Whether the use `u` (operand `k`) is one a guard keeps to some
-        lanes: under the guard, a select's arm, or a store into a register
-        buffer read only so."""
-        if self.guarded.get(id(u)):
+        pins = {self.only[v.id] for v in s.operands() if v.id in self.only}
+        if s.attr('pinned'):
+            pins.add(s.target[0].id)
+        if super()._comes(s) or len(pins) > 1:
             return True
-        if (u.op == 'select' and k in (1, 2) and u.args
-                and self.lane_dependent(u.args[0])):
-            return True
-        return (u.op == Op.STORE and k == 1 and self.register(u)
-                and all(x.id in self.kept for ld in self.loads.get(
-                    self.buffer(u), ()) for x in ld.target))
+        if pins and not s.regions:
+            self.only.update((t.id, min(pins)) for t in s.target)
+        return False
 
-    def keeps(self, u: Stmt, k: int) -> bool:
-        if self.held_back(u, k):
-            return True
-        return bool(u.target) and u.op not in (Op.STORE, Op.YIELD) and all(
-            x.id in self.kept for x in u.target)
-
-
-def _lane_kept(body: Tuple[Stmt, ...]) -> Set[int]:
-    """The values every use of which keeps to some lanes (`_Guards.kept`)."""
-    return _Guards(body).kept
+    def _region(self, r: Region, guards: int, args: Sequence[bool]
+                ) -> List[bool]:
+        handed = super()._region(r, guards, args)
+        if self.path[-1].op != Op.FOR:
+            return handed
+        # What a loop hands on may have a pin of every trip in it.
+        return [hit or isinstance(v, Value) and v.id in self.only
+                for v, hit in zip(r.yielded, handed)]
 
 
-def pin_crosslane_sources(body: Tuple[Stmt, ...], at_risk: bool = True,
+def pin_crosslane_sources(body: Tuple[Stmt, ...],
                           where: str = 'use') -> Tuple[Stmt, ...]:
-    """`body` with the result of every cross-lane read handed to an empty
-    volatile asm right where it is read (`blocks.RegisterBlocks.
-    pin_crosslane`): the read then stays where it stands, with every lane
-    taking part.
+    """`body` with every value that comes of a cross-lane read handed through
+    a volatile asm (`PIN`) ahead of the lane guard it enters (`_Loose`).
 
-    IGC 2.40.13 to 2.42.6 moves a sub-group broadcast whose result is used
-    only under a lane guard into the guard, and there the lanes the guard
-    leaves out read 0.  Measured on the Max 1550, as the right value less
-    exactly the products broadcast from those lanes: with the blocks as
-    values, the order-6 dense derivative's dQ(1), first column, rows 32 to 34
-    under `lane < 3`, less lanes 3 to 15 of one direction (to 1e-13); the
-    single-precision `localFluxAll`'s Q, first column, rows 48 to 55 under
-    `lane < 8`, less lanes 8 to 15 of one face (F32's last digit); with every
-    load that pays put back, the derivative's dQ(4) under `lane < 4`.
-    Whether the guard is a select or a branch around a store does not
-    matter; as written the kernel escapes only because what it reads goes
-    through arrays a loop indexes, which reach IGC later.  The asm emits
-    nothing, but it is not free -- every cross-lane read pinned cost the
-    order-6 dense `localFluxAll`, all loads that pay put back, 21 % more
-    instructions on IGC 2.41.5 -- so `at_risk` pins only where what came of
-    a cross-lane read enters a guard: the last value outside it every use of
-    which keeps to some lanes (`_Guards`), which holds all it is computed
-    from outside too.
+    IGC reads a lane of another register (`sycl::group_broadcast` of a
+    constant lane) as a scalar region of the register that holds it, and does
+    so where the value is used: a sum of such products that only a guarded
+    statement reads is computed in the arm of the branch.  The arms of a
+    branch run one after the other, each for its lanes, and the register
+    allocator lets them share registers, as one lane runs only one of them.
+    A scalar region is no lane's own read, though.  Where the arm laid out
+    first writes the register the other one reads a lane of -- the zero a
+    value has in the lanes a guard leaves out, an address, anything -- the
+    read finds that instead.  IGC 2.40.13, 2.41.5, 2.42.6 and 2.42.14 do so,
+    with their optimizer and, up to 2.41.5, without, and the driver 1.3.27642
+    as well.
 
-    `where` the asm stands: right behind the value (`definition`), or right
-    ahead of the first statement of its list that reads it under a guard
-    (`use`), so that IGC may compute it as late as that -- behind the value
-    where nothing of its list reads it so.  The two were a line apart in
-    SeisSol's kernels, and their listings and times the same on the Max 1550
-    (order-6 dense `derivative` as values, -12.3 and -13.3 %, job 561193).
-    Nor do the pins cost what they first seemed to: without them IGC 2.41.5
-    spilled as much or more (the order-6 dense `localFluxAll`, every load
-    that pays put back, 14656 B against 4672); what the order-8 sparse
-    `derivative` lost with them came of its predicated blocks staying memory
-    (`Options.register_selects`).
-    """
-    sources = {}
-    if at_risk:
-        # Where what came of a cross-lane read enters a guard: the last value
-        # outside it, every use of which keeps to some lanes.  Pinned there,
-        # it and all it is computed from stay outside.
-        g = _Guards(body)
-        for st in g.order:
-            if g.guarded.get(id(st)) or st.op == Op.LOAD:
-                continue
-            for t in st.target:
-                if (t.id in g.kept and t.id in g.crossed
-                        and isinstance(t.type, ScalarType)
-                        and any(g.held_back(u, k)
-                                for u, k in g.uses.get(t.id, ()))):
-                    sources.setdefault(t.id, t)
-    else:
-        for s in walk_stmts(body):
-            if s.attr('crosslane'):
-                for t in s.target:
-                    if isinstance(t.type, ScalarType):
-                        sources.setdefault(t.id, t)
-    if not sources:
+    On the Max 1550 a sum over two reduced axes came out up to 18 % off that
+    way, SeisSol's F32 `volume` of orders 3 and 5 as well; and with the
+    register blocks as values (`Options.register_values`) the order-6 dense
+    derivative's dQ(1) came out as the right value less exactly the products
+    broadcast from the lanes the guard leaves out.
+
+    Every lane has to have what goes through the asm, so it is computed ahead
+    of the guard with all it is computed from; and what the guarded statement
+    reads is the asm's result, so nothing of it is computed again inside --
+    a broadcast that is read under the guard itself, which the asm as a mere
+    use of the value leaves in the arm.  What the arms write then does not
+    matter: neither of them reads another lane.  A pin is a move at most, and
+    makes a register with a number a lane of a broadcast, which is one number
+    until then.
+
+    `where` it stands: right ahead of the first statement of the value's list
+    that takes it into a guard (`use`), so that IGC may compute it as late as
+    that, or right behind the value (`definition`).  The two were a line apart
+    in SeisSol's kernels, and their listings and times the same on the Max
+    1550 (order-6 dense `derivative` as values, -12.3 and -13.3 %, job
+    561193).  A load under a predicate pins what it takes from the buffer
+    itself, ahead of the select over it (`pinned`).
+
+    What a guard takes and several pins feed gets one more, for the registers'
+    sake alone (`_Gathered`)."""
+    if not any(_reads_lanes(s) for s in walk_stmts(body)):
         return body
-    pinned = set()
+    return _with_pins(_Gathered, _with_pins(_Loose, body, where), where)
 
-    def pin(v: Value) -> Stmt:
-        pinned.add(v.id)
-        return Stmt(op=Op.RAWSTMT, target=(), args=(v,), text=_PIN,
-                    pure=False, movable=False, effect=Effect.UNKNOWN,
-                    accesses=(), attrs=(('fmt', True),))
 
-    # The statements that read a source under a guard, with the sources each
-    # reads so.
-    held: Dict[int, List[int]] = {}
-    if at_risk and where == 'use':
-        for tid in sources:
-            for u, k in g.uses.get(tid, ()):
-                if g.held_back(u, k):
-                    held.setdefault(id(u), []).append(tid)
+def _with_pins(follow, body: Tuple[Stmt, ...], where: str
+               ) -> Tuple[Stmt, ...]:
+    """`body` with a pin for each value the walk `follow` meets."""
+    walk = follow(body)
+
+    def meet(v: Optional[Value], s: Stmt) -> None:
+        if v is None:
+            walk.loads.add(id(s))
+            return
+        at = walk.placed.setdefault(id(walk.place(v, where)), [])
+        if v not in at:
+            at.append(v)
+    walk.meet = meet
+    placed = 0
+    while walk.walk():
+        # Once more with the pins where they are: one placed ahead of a loop
+        # may leave another nothing to do, and that is dropped.
+        before, placed = placed, len(walk.loads) + sum(
+            len(at) for at in walk.placed.values())
+        if placed == before:
+            raise IRError('a value enters a lane guard behind its own pin')
+    if not walk.needed:
+        return body
 
     def rewrite(stmts: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
-        # Per source, the first statement of the list that holds a read of
-        # it under a guard: the asm goes right ahead of it.
-        first: Dict[int, int] = {}
-        if held:
-            for j, s in enumerate(stmts):
-                for x in walk_stmts((s,)):
-                    for tid in held.get(id(x), ()):
-                        first.setdefault(tid, j)
-        ahead: Dict[int, List[Value]] = {}
         out: List[Stmt] = []
-        for j, s in enumerate(stmts):
-            for v in ahead.pop(j, ()):
-                out.append(pin(v))
+        for s in stmts:
+            out.extend(Stmt(op=Op.RAWSTMT, target=(), args=(v,), text=PIN,
+                            pure=False, movable=False, effect=Effect.UNKNOWN,
+                            accesses=(), attrs=(('fmt', True),))
+                       for v in walk.placed.get(id(s), ())
+                       if (id(s), v.id) in walk.needed)
+            pinned = (id(s), None) in walk.needed
             if s.regions:
                 s = replace(s, regions=tuple(replace(r, body=rewrite(r.body))
                                              for r in s.regions))
-            out.append(s)
-            for t in s.target:
-                if t.id in sources and t.id not in pinned:
-                    at = first.get(t.id)
-                    if at is not None and at > j:
-                        ahead.setdefault(at, []).append(t)
-                    else:
-                        out.append(pin(t))
+            out.append(s.with_attr('pinned', True) if pinned else s)
         return tuple(out)
 
     return rewrite(body)
+
+
+def check_crosslane_pins(body: Tuple[Stmt, ...], where: str = '') -> None:
+    """Raise where a value that comes of a cross-lane read enters a lane guard
+    unpinned (`pin_crosslane_sources`): IGC may compute it in the lanes of the
+    guard alone, from registers the other arm has written, and the kernel
+    would be wrong without a word.  And where the read itself stands in a
+    guard, which `passes.converge_crosslane` takes out of one wherever it can.
+    `where` names what built the body."""
+    if not any(_reads_lanes(s) for s in walk_stmts(body)):
+        return
+    named = where + ': ' if where else ''
+
+    def refuse(v: Optional[Value], s: Stmt) -> None:
+        what = (f'{v!r}' if v is not None else
+                f'what {s.target[0]!r} is selected from')
+        raise IRError(f'{named}{what} comes of a cross-lane read and enters a '
+                      f'lane guard with `{s.op}`, and nothing pins it ahead: '
+                      f'IGC may compute it in the lanes of the guard alone, '
+                      f'from registers the other lanes have overwritten')
+    walk = _Loose(body, refuse)
+    walk.walk()
+    if walk.partial:
+        s = walk.partial[0]
+        raise IRError(f'{named}{s.target[0] if s.target else s.op!r} is read '
+                      f'across the lanes by some of them only: the others '
+                      f'may have overwritten by then what it reads')

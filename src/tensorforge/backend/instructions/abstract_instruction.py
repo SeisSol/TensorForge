@@ -76,10 +76,9 @@ def _predicated_values(context) -> bool:
   1e-13 over 32 elements); with loads put back, dQ(3)'s first column less
   exactly those from lanes 10 to 15 under `lane < 10` (1.5e-8).  The source
   is defined, and right under the CPU emulator with every local poisoned and
-  the sanitizers on; as written, the block an array and its store a branch,
-  IGC has computed it right on every version.  `Options.register_selects`
-  says otherwise: what feeds the broadcast is pinned there as well
-  (`_pin_crosslane`), which a select's arm needs as much as a branch.
+  the sanitizers on.  `Options.register_selects` says otherwise: what feeds
+  the broadcast is pinned there as well (`_pin_crosslane`), which a select's
+  arm needs as much as a branch.
   """
   asked = context.get_user_options().register_selects
   if asked != 'auto':
@@ -94,16 +93,32 @@ def _intel_spmd(context) -> bool:
           and str(target.hw.vendor).lower() == 'intel')
 
 
+#: The NEO revisions whose IGC does without the pins, where
+#: `Options.crosslane_pins` `auto` leaves them out.  None: without them IGC
+#: 2.41.5 (39758) and the 1.0.15468 of the Max 1550's driver compute kernels
+#: of SeisSol's wrong, and 2.42.6 (40196), which has those right, smaller ones
+#: that sum over a staged operand.
+UNPINNED_REVISIONS: Tuple[str, ...] = ()
+
+
 def _pin_crosslane(context) -> str:
-  """Where, with the blocks as values, a value another lane reads is pinned
-  (`pir.values.pin_crosslane_sources`, `Options.crosslane_pins`), or '' for
-  nowhere: DPC++'s SPMD lowering on Intel, where IGC computes it only in the
-  lanes a guard downstream keeps -- the guard a select or a branch around a
-  store alike (`_predicated_values` takes away only the first)."""
+  """Where what comes of a cross-lane read is pinned ahead of a lane guard it
+  enters (`pir.values.pin_crosslane_sources`, `Options.crosslane_pins`), or
+  '' for nowhere: DPC++'s SPMD lowering on Intel, where IGC computes it in the
+  lanes of the guard alone, from registers the other lanes may have
+  overwritten -- the guard a select or a branch around a store alike.  With
+  `auto` it is `use`, except for an IGC that does without
+  (`UNPINNED_REVISIONS`); one that nothing says the version of, as that of a
+  JIT build, gets them.  AdaptiveCpp hands IGC the same reads on that device,
+  and has no pins: whether its SPIR-V takes the asm has not been tried."""
   if (not _intel_spmd(context)
           or getattr(context.target, 'backend', '') != 'oneapi'):
     return ''
   where = context.get_user_options().crosslane_pins
+  if where == 'auto':
+    from tensorforge.toolchain import intel_neo_revision
+    revision = (intel_neo_revision() or '').split('.')[0]
+    where = 'none' if revision in UNPINNED_REVISIONS else 'use'
   return '' if where == 'none' else where
 
 

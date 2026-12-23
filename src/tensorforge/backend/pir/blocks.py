@@ -785,10 +785,10 @@ class RegisterBlocks:
         #: a store a select between what it stores and what the block held
         #: (`abstract_instruction._predicated_values`).
         self.select_predicated = select_predicated
-        #: Where a value another lane reads is pinned once the blocks are
-        #: values -- `use` or `definition` -- or '' for nowhere
-        #: (`values.pin_crosslane_sources`,
-        #: `abstract_instruction._pin_crosslane`).
+        #: Where what comes of a cross-lane read is pinned ahead of the guard
+        #: it enters -- `use` or `definition` -- or '' for nowhere, by a pass
+        #: of its own (`values.pin_crosslane_sources`,
+        #: `abstract_instruction._pin_crosslane`): what `unguard` asks.
         self.pin_crosslane = pin_crosslane
         #: `(threads, arena, sub_group)` of the multiplication, which the
         #: flow of the body is run over (`unguard`), or None.
@@ -904,13 +904,3 @@ class RegisterBlocks:
             self.reverted = True
             return self.whole
         return out
-
-    def pin(self, body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
-        """`body` with what another lane reads pinned where it is defined
-        (`values.pin_crosslane_sources`), where the target asks for it and
-        the blocks are values -- not a body `remat` handed back whole, which
-        is the default's."""
-        from .values import pin_crosslane_sources
-        if not self.pin_crosslane or self.reverted:
-            return body
-        return pin_crosslane_sources(body, where=self.pin_crosslane)

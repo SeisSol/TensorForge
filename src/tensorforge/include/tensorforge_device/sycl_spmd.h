@@ -756,6 +756,58 @@ inline T split_broadcast(const sycl::sub_group &group, T value, int lane) {
   return out;
 }
 
+/// `x` held where this stands, in every lane: what reads it behind this reads
+/// the register filled here, which the compiler can neither fill later nor
+/// compute again (`pir.values.pin_crosslane_sources`).  The value goes through
+/// an asm, and IGC copies it into the register the asm gives back.
+///
+/// Its form is one that IGC 1.0.15468 (the driver 1.3.27642), 2.41.5 and
+/// 2.42.6 all make that copy for:
+///
+/// - The text is a blank and not empty.  An asm with an empty text is left out
+///   ahead of the copy, and what comes out of it is then a register nothing
+///   writes, unless the two happened to be given the same one: never where `x`
+///   is the same in all lanes, as a broadcast is, nor where it is read again
+///   behind the asm.  SeisSol's derivatives of orders 5 to 7 had NaN in them
+///   that way on the Max 1550.
+/// - The second asm, which is left out, reads what the first one took.  Where
+///   nothing does, IGC takes the first for a write of a part of a variable and
+///   gives the two one (`DeSSA::CoalesceInsertElements`).  A select between
+///   two pins then writes the variable it reads, and 1.0.15468 loses the lanes
+///   it is to leave alone: by the listings, rows 1 to 15 of SeisSol's F32
+///   `volume` of orders 5 to 7.
+/// - "rw" is a register with a value a lane.  IGC refuses "r" in an asm that
+///   has a text; the host's compiler does not know "rw", and its pass needs no
+///   asm.
+///
+/// Neither a second output nor an instruction in the text does as well: IGC
+/// 2.41.5 crashes on the one, and the other the OpenCL CPU device cannot read.
+///
+/// IGC takes nothing wider than 8 bytes through an asm, so a vector goes
+/// element by element.  A bool is refused: where a sub-group's lie in one
+/// register, a bit a lane, as on the OpenCL CPU device, a lane reads its
+/// neighbors' behind the asm.
+template <typename T> inline void pin(T &x) {
+  static_assert(!std::is_same_v<T, bool>, "a pin takes a number");
+#if defined(__SYCL_DEVICE_ONLY__)
+  if constexpr (sizeof(T) <= 8) {
+    const T taken = x;
+    __asm__ volatile(" " : "+rw"(x));
+    __asm__ volatile("" : : "rw"(taken));
+  } else {
+    using Element = std::decay_t<decltype(x[0])>;
+#pragma unroll
+    for (int k = 0; k < static_cast<int>(sizeof(T) / sizeof(Element)); ++k) {
+      Element element = x[k];
+      pin(element);
+      x[k] = element;
+    }
+  }
+#else
+  (void)x;
+#endif
+}
+
 } // namespace tensorforge
 
 #endif // SEISSOL_TENSORFORGE_INCLUDE_TENSORFORGE_DEVICE_SYCL_SPMD_H_

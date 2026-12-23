@@ -150,7 +150,7 @@ REGISTER_SPILL = ('off', 'remat', 'shared')
 
 
 def parse_crosslane_pins(text: str) -> str:
-  """`use`, `definition` or `none` (`Options.crosslane_pins`)."""
+  """`auto`, `use`, `definition` or `none` (`Options.crosslane_pins`)."""
   value = text.strip().lower()
   if value not in CROSSLANE_PINS:
     raise ValueError(f'expected one of {CROSSLANE_PINS}, got {text!r}')
@@ -158,7 +158,7 @@ def parse_crosslane_pins(text: str) -> str:
 
 
 #: What `Options.crosslane_pins` takes.
-CROSSLANE_PINS = ('use', 'definition', 'none')
+CROSSLANE_PINS = ('auto', 'use', 'definition', 'none')
 
 
 def parse_dpp_waits(text: str) -> str:
@@ -1679,16 +1679,23 @@ declare('register_unguard',
             'sparse `derivative` as values from +23 to +12 %.'),
 
 declare('crosslane_pins',
-        default='use',
+        default='auto',
         env='TF_CROSSLANE_PINS',
         parse=parse_crosslane_pins,
-        doc='Where, with `register_values` under DPC++\'s SPMD lowering on '
-            'Intel, a value that comes of a cross-lane read and enters a lane '
-            'guard is pinned by an empty volatile asm: right ahead of the '
-            'first statement that reads it under the guard (`use`), right '
-            'behind its definition (`definition`), or nowhere (`none`, which '
-            'IGC 2.40.13 to 2.42.6 computes wrong: `pir.values.'
-            'pin_crosslane_sources`).  For measuring what the pins cost.')
+        doc='Where, under DPC++\'s SPMD lowering on Intel, a value that comes '
+            'of a cross-lane read and enters a lane guard, a select as well '
+            'as a branch, is handed through a volatile asm '
+            '(`tensorforge::pin`), so that every lane computes '
+            'it: right ahead of the first statement that '
+            'takes it into the guard (`use`), right behind its definition '
+            '(`definition`), or nowhere (`none`).  Without it the compiler '
+            'computes the value in the lanes of the guard alone, and reads '
+            'the other lanes from registers they may have overwritten: IGC '
+            '2.40.13 to 2.42.14 do so in some kernels (`pir.values.'
+            'pin_crosslane_sources`).  `auto` is `use`, unless the `ocloc` on '
+            'PATH has an IGC that does without (`abstract_instruction.'
+            'UNPINNED_REVISIONS`, none so far).  `none` is for measuring what '
+            'the pins cost.')
 
 declare('preload_partial',
         default=False,
