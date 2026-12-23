@@ -185,22 +185,9 @@ class Defect:
     archs: Tuple[str, ...]
 
 
-_ANOTHER_S_PACKING = Defect(
-    'The kernel reads its operators in the packing the merged variants '
-    'share, and the host stores them in the one a build that was dropped had '
-    'for each: `Generator._take_over` puts the storage of a build back that '
-    'took over another itself and recorded none.',
-    r'\d+ of \d+ cells differ from .*; wrong: Q, Qane, Qext',
-    ('sm_90', 'sm_100', 'sm_120'))
-
 #: The builds that do not pass today.  Expected to fail, and strictly: the
 #: change that repairs one fails here until its entry is taken out.
-KNOWN: Mapping[Asked, Defect] = {
-    **{('viscoacoustic-linearckanelastic',
-        f'viscoacoustic-linearckanelastic-o6-{precision}',
-        'gpu_fluxLocalAll', 'default'): _ANOTHER_S_PACKING
-       for precision in 'ds'},
-}
+KNOWN: Mapping[Asked, Defect] = {}
 
 
 class AsKnown(AssertionError):

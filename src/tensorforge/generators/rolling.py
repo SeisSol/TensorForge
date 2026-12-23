@@ -42,7 +42,8 @@ from dataclasses import dataclass
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from tensorforge.analysis import rotation
-from tensorforge.analysis.antiunify import instantiate, substitute
+from tensorforge.analysis.antiunify import (STORAGE_FIELDS, instantiate,
+                                            substitute)
 from tensorforge.analysis.dependence import (Carried, binding_period,
                                              carried, escapes, shifts)
 from tensorforge.analysis.families import find_repeats
@@ -572,18 +573,21 @@ def _stand_in(view, name: str):
                    datatype=source.datatype,
                    alignment=getattr(source, 'alignment', 0))
     clone.direction = source.direction
+    clone.is_variant = True
     # The body reads every member through the stand-in, so the stand-in has to
     # read what the members store: an operand held as two TF32 halves per
-    # element read as one scalar is a wrong kernel, not a slow one.  The
-    # members agree on it -- `is_similar` compares it -- so the first speaks
-    # for all.  The order is not copied: `_offer_order` decides it later, for
-    # the stand-in and its members together.
-    clone.storage_parts = getattr(source, 'storage_parts', 1)
+    # element read as one scalar is a wrong kernel, not a slow one, and so is
+    # a stack of face traces, stored in blocks of rows, written as one matrix.
+    # The members agree on it -- `operand_key` compares it -- so the first
+    # speaks for all.  What a build stores a constant as on top of it is
+    # decided for the stand-in and its members together
+    # (`MultilinearInstruction.settle_storage`).
+    for field in STORAGE_FIELDS:
+        setattr(clone, field, getattr(source, field))
     # And a stack of elements as its members hold it (`stacking.factor`):
     # its last axis picks a pointer, where it would otherwise be an offset.
     if getattr(source, 'stack', 1) > 1:
       clone.stack = source.stack
-    clone.is_variant = True
     return SubTensor(clone, view.bbox, list(view.offset),
                      getattr(view, 'sliced', False))
 

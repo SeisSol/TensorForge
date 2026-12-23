@@ -8,6 +8,7 @@ import functools
 import hashlib
 import re
 from tensorforge.analysis import rotation
+from tensorforge.analysis.antiunify import STORAGE_FIELDS
 from tensorforge.generators.descriptions import OperationDescription, MultilinearDescr, ElementwiseDescr, RegionDescription, ReductionDescr
 from tensorforge.generators.rolling import ForDescr, roll
 from tensorforge.common.context import Context
@@ -136,10 +137,7 @@ def _explicit_simd_lowering(context) -> bool:
 #: reads to lay it out: the order and its siblings on `Tensor`.  The builds of
 #: one list share its tensors, so a build taken over states them again
 #: (`Generator._restore_storage`).
-_STORAGE_FIELDS = ('storage_parts', 'storage_planar', 'storage_order',
-                   'simt_interleave', 'slot_major', 'storage_surface',
-                   'packing', 'packing_table', 'packing_table_param',
-                   'row_blocks')
+_STORAGE_FIELDS = STORAGE_FIELDS
 
 
 def _store_as(stored: Dict[int, tuple]) -> None:
@@ -152,6 +150,23 @@ def _store_as(stored: Dict[int, tuple]) -> None:
     tensor.packing = None
     for field, value in zip(_STORAGE_FIELDS, state):
       setattr(tensor, field, value)
+
+
+def _stored_apart(read: tuple, stored: tuple) -> List[str]:
+  """The `_STORAGE_FIELDS` in which a buffer stored as `stored` differs from
+  the one a text goes by that reads it as `read`.
+
+  The order a packing or an interleave comes with is the buffer's alone
+  where it is read through a merged run's stand-in: the body addresses the
+  packing, and the stand-in is offered no order beside it
+  (`MultilinearInstruction._offer_packing`, `_offer_simt_order`)."""
+  state = dict(zip(_STORAGE_FIELDS, read))
+  addressed = (state['packing'] is not None
+               or state['simt_interleave'] is not None)
+  return [field for field, value in zip(_STORAGE_FIELDS, stored)
+          if state[field] != value
+          and not (field == 'storage_order' and state[field] is None
+                   and addressed)]
 
 
 def _outputs_never(context: Context) -> Context:
@@ -506,6 +521,24 @@ def sections_writing(sections) -> Dict[int, tuple]:
   return out
 
 
+def read_by_names(descrs) -> Dict[int, set]:
+  """Per operand, by id, what a kernel that emits the merged runs of `descrs`
+  as loops reads it under, by id too: the operand itself where an operation
+  names it, and the stand-in of every run it is a member of."""
+  out: Dict[int, set] = {}
+  for descr in descrs:
+    # A run's one body, over its stand-ins: `operations` states every
+    # iteration, over the members.
+    operations = (descr.decompose()[0] if isinstance(descr, ForDescr)
+                  else descr.operations())
+    for op in operations:
+      for view in list(op.reads()) + list(op.condition_reads()):
+        name = getattr(view, 'tensor', view)
+        for tensor in getattr(name, 'variant_members', ()) or (name,):
+          out.setdefault(id(tensor), set()).add(id(name))
+  return out
+
+
 def fission_cuts(descrs) -> List[int]:
   """The indices `i` of `descrs` before which a list may be cut into two
   runs of the batch without a buffer of its own: no temporary (`is_tmp`)
@@ -733,6 +766,10 @@ class Section:
     #: (`Generator._place_section`), and what of them its body holds.
     self.shards: Optional[int] = None
     self.shard_report: List[str] = []
+    #: Each operand the section's operations name, by id, with its
+    #: `_STORAGE_FIELDS` as the body was built from them: what the addresses
+    #: in it are right for (`Generator._check_storage`).
+    self.stored: Dict[int, tuple] = {}
 
 class _Unsettled(Exception):
   """A section whose body read a launch its own layout did not lead to,
@@ -1366,6 +1403,28 @@ class Generator:
       other._emit_loops = emit_loops
     return other
 
+  def _build_beside(self, other: 'Generator') -> None:
+    """Build `other`, a sibling (`_sibling`), and leave the operands stored
+    as they were.
+
+    The builds of one list share the caller's tensors, and each states its
+    storage on them: orders, packings, and through a merged run's stand-in
+    its members'.  Found there, a storage is the caller's to a build, which
+    goes by it -- but not through a stand-in, which says what its members
+    said when it was made (`rolling._stand_in`): its body read the members
+    plain that the build before had packed, and wrong.  So did SeisSol's
+    `localFluxAll` with its face variants merged (the lanes rule's pick on
+    PVC at orders 6 to 8), NaN behind the probe of `fission='auto'`, and so
+    would a list some of whose runs are merged, behind the one written out
+    (`_merge_by_written_out`).  The build that turns out to be the kernel
+    states its storage again (`_take_over`).
+    """
+    before = self._operand_storage(self._given, self._descr_list)
+    try:
+      other.generate()
+    finally:
+      _store_as(before)
+
   def generate(self):
     self._check_addressing()
     # `row_packing` where no matrix module could take it (`rowpack.check`).
@@ -1405,6 +1464,7 @@ class Generator:
       if self._check_outputs():
         # built, by the twin without the reads ahead
         built = None
+      self._check_storage()
     finally:
       self._defer_announce = deferred
     if self._checks_outputs:
@@ -1479,6 +1539,11 @@ class Generator:
                    for launch in range(len(gen._launch_groups())))
 
     try:
+      if self._storage_asked is not None:
+        # Not as the build beside it stored them: from where it started, and
+        # so before a merged run's stand-ins are made, which take over what
+        # their members say (`rolling._stand_in`).
+        _store_as(self._storage_asked)
       twin = final._sibling(merge_within=final._merge_within,
                             emit_loops=final._emit_loops,
                             context=_outputs_never(final._context))
@@ -1486,9 +1551,6 @@ class Generator:
                                 if final._name_pinned else None)
       twin._fission_pieces = final._fission_pieces
       twin._fission_at = final._fission_at
-      if self._storage_asked is not None:
-        # Not as the build beside it stored them: from where it started.
-        _store_as(self._storage_asked)
       twin.generate()
       taken = score.resources(
           tuning.Build(_OUTPUTS_TAKEN, final, final._context),
@@ -1717,6 +1779,16 @@ class Generator:
     list is built written out to find it (`_merge_by_written_out`) -- 24 % of
     those kernels, against every one of them otherwise.
 
+    Written out, the list starts from what the probe stored.  An order is
+    offered for the one operation that reads a constant
+    (`MultilinearInstruction._offer_order`), and there that is a run's body.
+    It holds for every trip of the run, which are the products that read the
+    constant in the list written out, and all of them: what is read under
+    another name as well the probe stores nothing for (`read_by_names`).  On
+    its own the list would leave a constant plain that several of its
+    products read, as SeisSol's order-4 `projectToDR` in single precision
+    does on gfx942, with four columns of it in one load by the probe's order.
+
     Nothing to decide where nothing repeats or where the target states no
     instruction cache.  And nothing merged where merging fails: a default is
     not entitled to break a kernel that builds without it.  Where the probe
@@ -1749,11 +1821,12 @@ class Generator:
       self._merge_note = refused
       return False
 
+    given = self._operand_storage(self._given, self._descr_list)
     probe = self._sibling(merge_within=Generator.EVERY_RUN)
     try:
       probe.generate()
     except Exception:
-      return self._merge_by_written_out()
+      return self._merge_by_written_out(given)
     budget = opts.merge_icache_fraction * capacity
     above = code_bytes(probe.metrics.written_code_units, hw)
     below = code_bytes(probe.metrics.code_units, hw)
@@ -1763,7 +1836,7 @@ class Generator:
     if (below > budget
             and len(self._runs_to_merge(budget, below)) == len(everything)):
       return self._take_over(probe)
-    return self._merge_by_written_out(merged=probe)
+    return self._merge_by_written_out(given, merged=probe)
 
   def _keep_written_out(self) -> bool:
     """Leave this generator to build the list as given, after a probe.
@@ -1778,9 +1851,17 @@ class Generator:
 
   def _take_over(self, other: 'Generator') -> bool:
     """Hand the build to `other`, built, with the operands named and stored
-    as its build named and stored them (`_keep_written_out`,
-    `_restore_storage`), and register its name."""
+    as the build named and stored them (`_keep_written_out`,
+    `_restore_storage`), and register its name.
+
+    As the generator did that built it, which need not be `other`: a probe
+    of the merge decision may have handed its own build on, to the kernel
+    `fission='auto'` built whole (`_take_over_whole`), and then holds no
+    storage to state.  SeisSol's order-6 `fluxLocalAll` of the
+    viscoacoustic anelastic system on sm_90 came out wrong in every value
+    that way, its operators stored as the list written out had left them."""
     self._hand_over(other)
+    other = self.built
     other._name_operands(other._descr_list)
     other._restore_storage()
     self._announce()
@@ -1849,15 +1930,15 @@ class Generator:
   def _restore_storage(self) -> None:
     """Store the operands again as this build stored them.
 
-    The probes of the merge decision share the caller's tensors, and the one
-    built last states its storage on them.  The list written out is built
-    after the merged probe, and packs each member of a run by its own numbers
-    where the merged build packed them alike (`pack_union`): taking the
-    merged probe over then left a kernel reading every member through one
-    packing and a host laying each out by another.  SeisSol's order-6
-    `localFluxAll` on gfx942 at 32 lanes, without matrix cores, came out
-    wrong in every value that way -- face operators of 196 and 616 slots read
-    as 812.
+    The builds of one list share the caller's tensors, and what the host
+    lays out is what they say in the end: not this build's storage once
+    another was built, or the caller's was put back (`_build_beside`).  The
+    list written out, say, packs each member of a run by its own numbers
+    where the merged build packed them alike (`pack_union`): a merged kernel
+    taken over after it read every member through one packing where the host
+    laid each out by another.  SeisSol's order-6 `localFluxAll` on gfx942 at
+    32 lanes, without matrix cores, came out wrong in every value that way --
+    face operators of 196 and 616 slots read as 812.
     """
     _store_as(self._storage)
 
@@ -1876,6 +1957,51 @@ class Generator:
             stored[id(tensor)] = (tensor, tuple(
                 getattr(tensor, field) for field in _STORAGE_FIELDS))
     return stored
+
+  def _reads_stand_ins(self) -> bool:
+    """Whether this build's text reads the members of a merged run through
+    the run's stand-ins: where a run is emitted as a loop, and not expanded
+    into its iterations (`_emit_ir`, `_emit_element_group`)."""
+    return self._emit_loops and self._element_group is None
+
+  def _check_storage(self) -> None:
+    """Refuse a kernel whose text reads an operand otherwise than the host is
+    told to store it.
+
+    Neither shows it.  A body spells the addresses an operand's
+    `_STORAGE_FIELDS` give it while it is built, and the host fills the
+    buffer by what the tensor says once the kernel is there
+    (`Tensor.storage_map`, the frontend's `layout_offerings`).  In between,
+    every build of the list states a storage of its own on the same tensors
+    (`_build_beside`), the kernel may be another generator's (`_take_over`),
+    and a merged run's body goes by a stand-in, a tensor apart from the
+    members the host stores (`MultilinearInstruction._offer_packing`).
+
+    So each section keeps what its body was built by (`Section.stored`), and
+    that is held against the tensors here, a stand-in's and the box it is
+    addressed over against its members': whatever was built, taken over or
+    put back on the way.  The kernel small batches run goes by copies of the
+    operands: its own generator holds it to those, and `_adoption` those to
+    the operands.
+    """
+    built = self.built
+    through = built._reads_stand_ins()
+    for index, section in enumerate(built._sections):
+      for tensor, read in section.stored.values():
+        members = getattr(tensor, 'variant_members', ())
+        if members and not through:
+          continue
+        for buffer in members or (tensor,):
+          apart = _stored_apart(read, tuple(getattr(buffer, field)
+                                            for field in _STORAGE_FIELDS))
+          if buffer.get_bbox() != tensor.get_bbox():
+            apart.append('bbox')
+          if apart:
+            raise InternalError(
+                f'section {index} reads {buffer.alias or buffer.name}'
+                f'{" as a member of a merged run" if members else ""} stored '
+                f'otherwise than the host is told to store it '
+                f'({", ".join(apart)})')
 
   def _hand_over(self, other: 'Generator') -> None:
     """Make `other` the generator that builds this one's kernel (`built`).
@@ -1901,7 +2027,8 @@ class Generator:
     return roll(list(self._given), min_count=opts.merge_min_count,
                 max_arity=opts.merge_max_arity, fit_within=budget, size=share)
 
-  def _merge_by_written_out(self, merged: Optional['Generator'] = None) -> bool:
+  def _merge_by_written_out(self, given: Dict[int, tuple],
+                            merged: Optional['Generator'] = None) -> bool:
     """The merge decision from the list written out.
 
     The written-out build is the kernel where it fits: this generator takes
@@ -1910,6 +2037,10 @@ class Generator:
     operand tables (`register_param_table`), which name symbols of its own.
     Past the budget, the runs it takes are built; `merged`, a build of every
     run, is taken over where that is what they are.
+
+    Each starts from what the probe stored (`_auto_merge`).  `given` is how
+    the operands were stored ahead of it (`_operand_storage`): where the list
+    starts again that does not build on that.
     """
     from tensorforge.analysis.cost import list_cost
     from tensorforge.analysis.icache import code_bytes
@@ -1917,8 +2048,9 @@ class Generator:
     hw = self._context.target.hw
     probe = self._sibling()
     try:
-      probe.generate()
+      self._build_beside(probe)
     except Exception:
+      _store_as(given)
       return self._keep_written_out()
     size = code_bytes(probe.metrics.code_units, hw)
     budget = opts.merge_icache_fraction * hw.icache_size
@@ -1940,7 +2072,7 @@ class Generator:
     # was; taken over whole where it succeeds, rather than built again.
     rebuilt = self._sibling(merge_within=(budget, share))
     try:
-      rebuilt.generate()
+      self._build_beside(rebuilt)
     except Exception as error:
       import warnings
       warnings.warn(
@@ -1997,6 +2129,15 @@ class Generator:
     # stored then (`Tensor.read_before`).
     reading = sections_reading(descrlist)
     writing = sections_writing(descrlist)
+    # Nor can an offer ask the readers an operand has under another name: it
+    # looks at those of its own symbol, and a merged run reads its members
+    # through a stand-in's.  Two runs over the same operators, or a run and a
+    # product that stands alone, would each store them for itself, the one
+    # asked last over the others.  So what is read under two names counts as
+    # read elsewhere, before and behind, and stays as the caller stored it.
+    names = (read_by_names(self._descr_list) if self._reads_stand_ins()
+             else {})
+    shared = {key for key, under in names.items() if len(under) > 1}
     by_section = (len(descrlist) > 1 and
                   self._context.get_user_options().preload_by_section)
     # The operands' storage before any section stores them, for a build
@@ -2006,8 +2147,10 @@ class Generator:
     for position, (codesection, lastbarrier, lastblock) in enumerate(
         zip(descrlist, barrier, blocks)):
       for tensor, where in reading.values():
-        tensor.read_elsewhere = bool(where - {position})
-        tensor.read_before = any(w < position for w in where)
+        tensor.read_elsewhere = (bool(where - {position})
+                                 or id(tensor) in shared)
+        tensor.read_before = (any(w < position for w in where)
+                              or id(tensor) in shared)
       # And which of them a section built before it wrote: what an
       # accumulation reads from one is the kernel's own, not an output the
       # caller hands in (`MultilinearBuilder._output_ahead`).
@@ -2153,6 +2296,7 @@ class Generator:
 
       while scopecnt < self._scopes.get_num_scopes():
         self._scopes.remove_scope()
+      self._section.stored = self._operand_storage(codesection)
       self._sections += [self._section]
 
     if by_section and self._mults_cap is None:
@@ -2303,21 +2447,12 @@ class Generator:
       if list_cost(self._given).flops < FISSION_PROBE_FLOPS:
         return False
     from tensorforge.analysis.icache import code_bytes
-    # The probe shares the caller's tensors and states its storage on them:
-    # orders, packings, and through a merged run's stand-in its members'.
-    # This build decides its own, from where the probe started.  Left as the
-    # probe stored them, SeisSol's `localFluxAll` with its face variants
-    # merged (the lanes rule's pick on PVC at orders 6 to 8) read its
-    # operators through the probe's layout and came out NaN.
-    before = self._operand_storage(self._given, self._descr_list)
     probe = self._sibling()
     probe._fission_pieces = 0
     try:
-      probe.generate()
+      self._build_beside(probe)
     except Exception:                         # noqa: BLE001
       return False
-    finally:
-      _store_as(before)
     self._fission_pieces = fission_pieces(
         code_bytes(probe.metrics.code_units, hw), hw)
     # The probe named the shared operands for the list it built; this
@@ -2367,7 +2502,6 @@ class Generator:
     cuts = [i for i in cuts if 0.02 < share[i] < 0.98]
     if not cuts:
       return False
-    before = self._operand_storage(self._given, self._descr_list)
     probe = self._sibling(merge_within=self._merge_within)
     probe._fission_pieces = 0
     try:
@@ -2375,11 +2509,9 @@ class Generator:
       # says its own (`_warn_icache`, `_take_over_whole`).
       with warnings.catch_warnings():
         warnings.simplefilter('ignore', ICacheBudgetWarning)
-        probe.generate()
+        self._build_beside(probe)
     except Exception:                         # noqa: BLE001
       return False
-    finally:
-      _store_as(before)
     whole = code_bytes(probe.metrics.code_units, hw)
     if not whole or whole <= capacity:
       return self._take_over_whole(probe)
@@ -2398,12 +2530,10 @@ class Generator:
     try:
       with warnings.catch_warnings():
         warnings.simplefilter('ignore', ICacheBudgetWarning)
-        segments.generate()
+        self._build_beside(segments)
       units = segments.metrics.section_code_units or []
     except Exception:                         # noqa: BLE001
       units = []
-    finally:
-      _store_as(before)
     if len(units) != len(cuts) + 1:
       return self._take_over_whole(probe)
     plan = plan_fission(
@@ -6426,11 +6556,13 @@ class Generator:
                                          host=True))
     return f'void launcher_{self._base_kernel_name}({str_params})'
 
+  @_of_the_build
   def get_target_headers(self) -> List[str]:
     """The target's headers (`Target.headers`) for the context this kernel
-    is built with: the PVC table's where a row chose (`pvc_table.apply`),
-    whose DPAS or lanes form may need a header the caller's context does not
-    name.  A translation unit takes these and `get_helper_headers`."""
+    is built with: the PVC table's where a row chose (`pvc_table.apply`), the
+    tuner's where it picked (`_autotune`), whose DPAS or lanes form may need
+    a header the caller's context does not name.  A translation unit takes
+    these and `get_helper_headers`."""
     return self._context.target.headers()
 
   @_of_the_build
