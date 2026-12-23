@@ -992,6 +992,32 @@ GROUPS = {
          sub(GEN, '      allowed = cap // max(1, min(limits)) - taken', '      allowed = cap - taken', 1)),
     ]),
 
+    # The room (`shards._rest`): one set of cells for the copies of all
+    # operands, each over the one before, whichever operand that was for; and
+    # a copy only where something has gone over the last or may have.
+    'room': (
+        'tests/test_shard_loads.py::test_a_load_reads_what_the_last_copy_ahead_of_it_left '
+        'tests/test_shard_loads.py::test_a_merged_run_finds_every_operator_it_reads_in_the_room '
+        'tests/test_shard_loads.py::test_two_merged_runs_in_a_row_read_one_copy', [
+        ('a use going on where another operand is copied in',
+         sub(SHARDS, '    for mine in loads.values():\n'
+                     '        for load in mine:\n'
+                     '            n = order[bisect.bisect_right(order, where[id(load.stmt)]) - 1]\n',
+             '    for key, mine in loads.items():\n'
+             '        cut = {p for k, ps in reads.items() if k != key for p in ps}\n'
+             '        n = last = where[id(mine[0].stmt)]\n'
+             '        for load in mine:\n'
+             '            at = where[id(load.stmt)]\n'
+             '            n = at if any(last < p < at for p in cut) else n\n'
+             '            last = at\n', 1)),
+        ('a use ended by a load beside its own next one',
+         sub(SHARDS, '            if k < len(cut) and cut[k] < b:\n',
+             '            if k < len(cut) and cut[k] <= b:\n', 1)),
+        ('a use going on past the load of another operand',
+         sub(SHARDS, '            if k < len(cut) and cut[k] < b:\n',
+             '            if False:\n', 1)),
+    ]),
+
     # The host oracle runs the block: every multiplication's threads take
     # their share of what the block copies, and an integer quotient is one.
     'oracleblock': ('tests/test_oracle_block.py', [
