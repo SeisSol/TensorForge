@@ -440,14 +440,18 @@ def test_the_oracle_is_told_how_many_lanes_a_wave_has(monkeypatch):
 
 
 def test_every_known_defect_is_one_of_a_kernel_and_asked_for_in_every_run():
-    """One kernel for each, or nobody would be told that it is repaired."""
+    """One kernel for each, on a target it was seen on, or nobody would be
+    told that it is repaired."""
     import test_seissol_numbers as numbers
     for system, config, kernel, build in numbers.KNOWN:
         assert kernel in suite.kernels(system, config), (config, kernel)
         assert build in numbers.BUILDS
+    every_run = [(asked, numbers.ARCH) for asked in numbers.EVERY_RUN]
+    every_run += [(asked, numbers.WAVES[0]) for asked in numbers.WITHIN_A_WAVE
+                  if numbers._id(asked) in numbers._QUICK]
     assert set(numbers.KNOWN.values()) <= {
-        numbers.KNOWN[asked] for asked in numbers.EVERY_RUN
-        if asked in numbers.KNOWN}
+        numbers.KNOWN[asked] for asked, arch in every_run
+        if asked in numbers.KNOWN and arch in numbers.KNOWN[asked].archs}
 
 
 def test_a_known_defect_has_to_be_there_and_excuses_nothing_else(monkeypatch):
