@@ -371,7 +371,7 @@ def run_case_on_host(case, arch: str = "sm_86", batch: int = 5) -> RunResult:
         prepared, after[prepared.sink.kernel_name], batch))
     if races:
         result.passed = False
-        result.detail = f"unordered shared memory accesses: {races[:3]}"
+        result.detail = f"unordered accesses: {races[:3]}"
     return result
 
 

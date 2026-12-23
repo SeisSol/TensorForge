@@ -83,8 +83,9 @@ elastic and viscoelastic kernels), builds it, runs the build from random
 numbers and holds every cell of every tensor it can reach against NumPy's
 evaluation of the description (`harness/subject.py`, `harness/evaluate.py`).
 An output holds numbers before the kernel, so a forgotten zero, a dropped
-accumulation and a store beside its box show; so does an access to shared
-memory that no barrier orders, where the numbers happen to be right.
+accumulation and a store beside its box show; so does an access to memory the
+lanes share, a tensor in global memory among it, that no barrier orders, where
+the numbers happen to be right.
 
 There are three tiers:
 
@@ -116,6 +117,11 @@ seen on and what the test says of such a kernel. Exactly that is expected,
 and strictly. Another output wrong fails, and so does the kernel once it is
 repaired, until its entry is taken out. Each defect of the generator in `KNOWN`
 has a kernel in every run.
+
+`UNTOLD` is a class of its own: kernels for AMD's GPUs, right by their numbers,
+whose lanes hand something on in shared memory within one wave without a word
+to the compiler. They have a test of their own, expected to fail and strictly
+as well. Every run looks at five of them, `--seissol` at all 52.
 
 `test_numbers_harness.py` holds the comparison itself to kernels that were
 altered to be wrong.

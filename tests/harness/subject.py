@@ -92,7 +92,8 @@ class Verdict:
     where: str = ''
     #: The outputs with a wrong cell, and the inputs that changed.
     tensors: List[str] = field(default_factory=list)
-    #: Accesses to shared memory that nothing orders (`kernel_eval.Races`).
+    #: Accesses to shared memory, or to a tensor, by two lanes that nothing
+    #: orders (`kernel_eval.Races`).
     races: List[str] = field(default_factory=list)
 
     @property
@@ -108,8 +109,8 @@ class Verdict:
         if self.tensors:
             parts.append(f'wrong: {", ".join(self.tensors)}')
         if self.races:
-            parts.append(f'{len(self.races)} accesses to shared memory that '
-                         f'nothing orders, {self.races[0]} first')
+            parts.append(f'{len(self.races)} accesses that nothing orders, '
+                         f'{self.races[0]} first')
         return '; '.join(parts) or f'{self.cells} cells right'
 
 

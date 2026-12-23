@@ -183,6 +183,9 @@ class Defect:
     says: str
     #: The architectures it was seen on.
     archs: Tuple[str, ...]
+    #: What the oracle asks and a device does not: whether two accesses are
+    #: ordered.  The numbers may well be right.
+    of_the_oracle: bool = False
 
 
 #: The builds that do not pass today.  Expected to fail, and strictly: the
@@ -190,14 +193,49 @@ class Defect:
 KNOWN: Mapping[Asked, Defect] = {}
 
 
+#: AMD's, where the lanes of a wave go through the program together.
+WAVES = ('gfx942', 'hip')
+
+#: Not in `KNOWN`, since the numbers of these kernels are right: on `WAVES`
+#: the lanes of one wave hand something on in shared memory, and the text has
+#: no word of it.  The hardware keeps what a wave does in order, and so no
+#: instruction is owed; but the compiler sees one lane, to which the store and
+#: the load are at different addresses, and has to be told not to swap them:
+#: `__builtin_amdgcn_fence(__ATOMIC_ACQ_REL, "wavefront", "local")`.  By
+#: system and configurations, the kernels.
+_UNTOLD: Mapping[Tuple[str, str], str] = {
+    ('damage-nonlinearck', 'o3-d o3-s o4-d o4-s o5-d o5-s o6-d o6-s'):
+        'gpu_damageFluxSolver gpu_stateToTransport',
+    ('seissol63/cuda',
+     'elastic-3-d-s8 elastic-3-s-s8 elastic-4-d-s8 elastic-4-s-s8'):
+        'gpu_fsgFlux[0] gpu_fsgFlux[1] gpu_fsgFlux[2] gpu_fsgFlux[3]',
+    ('seissol63/cuda', 'elastic-3-d-s8 elastic-3-s-s8 elastic-4-d-s8 '
+                       'elastic-4-s-s1 elastic-4-s-s8'):
+        'gpu_fsgKernel[0] gpu_fsgKernel[1] gpu_fsgKernel[2] gpu_fsgKernel[3]',
+}
+UNTOLD: List[Asked] = [
+    (system, name if system in suite.CURRENT else f'{system}-{name}', kernel,
+     'default')
+    for (system, names), kernels in _UNTOLD.items()
+    for name in names.split() for kernel in kernels.split()]
+
+#: Those every run looks at, the quickest of each kind.
+_QUICK = ('damage-nonlinearck-o3-s-gpu_damageFluxSolver-default',
+          'damage-nonlinearck-o3-s-gpu_stateToTransport-default',
+          'seissol63/cuda/elastic-3-s-s8-gpu_fsgFlux[0]-default',
+          'seissol63/cuda/elastic-3-s-s8-gpu_fsgKernel[0]-default',
+          'seissol63/cuda/elastic-4-s-s1-gpu_fsgKernel[0]-default')
+
+
 class AsKnown(AssertionError):
     """A build does not pass, in the way `KNOWN` has it."""
 
 
-def _expect(node, asked: Asked, arch: str) -> None:
+def _expect(node, asked: Asked, arch: str, on_a_device=False) -> None:
     """Mark a test whose build is `KNOWN` not to pass on `arch`."""
     defect = KNOWN.get(asked)
-    if defect is not None and arch in defect.archs:
+    if (defect is not None and arch in defect.archs
+            and not (on_a_device and defect.of_the_oracle)):
         node.add_marker(pytest.mark.xfail(reason=defect.why, strict=True,
                                           raises=AsKnown))
 
@@ -225,6 +263,11 @@ def _id(asked: Asked) -> str:
 
 
 def pytest_generate_tests(metafunc):
+    if 'untold' in metafunc.fixturenames:
+        untold = [asked for asked in UNTOLD
+                  if metafunc.config.getoption('--seissol')
+                  or _id(asked) in _QUICK]
+        metafunc.parametrize('untold', untold, ids=map(_id, untold))
     if 'asked' not in metafunc.fixturenames:
         return
     asked = (list(_all()) if metafunc.config.getoption('--seissol')
@@ -301,7 +344,8 @@ def _laid_out(gen) -> str:
     return str(driver_emit.collect_operands(gen))
 
 
-def _outcome(asked: Asked, ledger: ledgers.Ledger) -> dict:
+def _outcome(asked: Asked, ledger: ledgers.Ledger, arch: str = ARCH,
+             backend: str = BACKEND) -> dict:
     """What a build comes to on the oracle (`said`), and what that took.
 
     Looked up before anything is built under the code, and before anything
@@ -312,18 +356,20 @@ def _outcome(asked: Asked, ledger: ledgers.Ledger) -> dict:
     build = BUILDS[how]
     description = suite.digest(system, config, name)
     everything, judges = _code()
-    keys = [ledgers.digest(description, BACKEND, ARCH, build, everything)]
+    keys = [ledgers.digest(description, backend, arch, build, everything)]
     known = ledger.get(keys[0])
     if known is not None:
         return known
     start = time.time()
     subject = _subject(system, config, name, build.batch, 'total')
-    gen = _built(subject, ARCH, BACKEND, build)
+    gen = _built(subject, arch, backend, build)
     if gen is None:
         said = NOT_TAKEN
     else:
+        # A wave's lanes are counted by the target, and not in the text.
         keys.append(ledgers.digest(
             description, judges, build.mults, build.batch, build.grouped,
+            gen._context.target.hw.vec_unit_length,
             _said_by(gen.get_kernel()), _said_by(gen.get_launcher()),
             _laid_out(gen)))
         known = ledger.get(keys[1])
@@ -343,6 +389,19 @@ def test_a_kernel_computes_what_its_description_says(asked, ledger, request):
     _hold(asked, said)
 
 
+@pytest.mark.xfail(strict=True, raises=AsKnown, reason=(
+    'The generator writes nothing where the lanes of a wave hand something on '
+    '(`HipLexic.sync_simd`).'))
+def test_the_compiler_is_told_what_a_wave_hands_on(untold, ledger):
+    """The change that writes it fails here until the mark is taken away, and
+    then the test holds it."""
+    said = _outcome(untold, ledger, *WAVES)['said']
+    if re.fullmatch(r'\d+ accesses that nothing orders, RAW on shared slot '
+                    r'\d+: .*', said, re.S):
+        raise AsKnown(said)
+    assert said == 'right', said
+
+
 #: Enough elements for several blocks at once, and a last group that is not
 #: full, whatever the launch makes of them.
 ON_A_DEVICE = 67
@@ -351,7 +410,7 @@ ON_A_DEVICE = 67
 @pytest.mark.gpu
 def test_a_kernel_computes_it_on_the_device(asked, target, cache_root,
                                             tensorforge_include, request):
-    _expect(request.node, asked, target.arch)
+    _expect(request.node, asked, target.arch, on_a_device=True)
     system, config, name, how = asked
     build = BUILDS[how]
     subject = _subject(system, config, name, ON_A_DEVICE, 'as they are')

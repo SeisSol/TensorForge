@@ -352,6 +352,19 @@ def test_a_lane_may_evaluate_what_the_harness_grants_it(monkeypatch):
         subject.on_host(gen)
 
 
+def test_the_oracle_is_told_how_many_lanes_a_wave_has(monkeypatch):
+    """Which the text does not say, and the masks of a merge of AMD's and a
+    fence at a wave's scope count on."""
+    told = []
+    run = kernel_eval.evaluate_wave
+    monkeypatch.setattr(kernel_eval, 'evaluate_wave', lambda *args, **how: (
+        told.append(how['wave']), run(*args, **how))[1])
+    subject = _subject('o2-d', 'gpu_volume')
+    for arch, lanes in (('gfx942', 64), ('gfx1150', 32)):
+        assert subject.on_host(subject.build(arch, 'hip'), mults=2).cells
+        assert told.pop() == lanes
+
+
 def test_every_known_defect_is_one_of_a_kernel_and_asked_for_in_every_run():
     """One kernel for each, or nobody would be told that it is repaired."""
     import test_seissol_numbers as numbers
@@ -459,14 +472,17 @@ def test_the_digest_of_files_is_of_their_contents_and_names(tmp_path):
 
 
 class _Built:
-    """As much of a build as `_outcome` looks at: its text."""
+    """As much of a build as `_outcome` looks at: its text, and how many
+    lanes a wave of its target has."""
 
     #: The slot form (`element_group.plan_form`).
     _element_group = SimpleNamespace(section=SimpleNamespace(tile=None),
                                      lanes=SimpleNamespace(mapping='slots'))
 
-    def __init__(self, text, did):
+    def __init__(self, text, did, lanes):
         self._text, self._did = text, did
+        self._context = SimpleNamespace(target=SimpleNamespace(
+            hw=SimpleNamespace(vec_unit_length=lanes)))
 
     @property
     def built(self):
@@ -485,19 +501,19 @@ class _Built:
 @pytest.fixture
 def seissol(monkeypatch):
     """`test_seissol_numbers` with the build and the oracle's run replaced:
-    `did` says what was asked for, `text` is the kernel, `layout` how the
-    host stores what it reads, `code` the digests of what it was built and
-    judged by."""
+    `did` says what was asked for, `text` is the kernel, `lanes` those of a
+    wave, `layout` how the host stores what it reads, `code` the digests of
+    what it was built and judged by."""
     import test_seissol_numbers as numbers
 
     class Seissol:
         did, text, said, code = [], 'text', 'right', ('all', 'judges')
-        layout, form = 'packed', 'slots'
+        lanes, layout, form = 32, 'packed', 'slots'
         asked = ('elastic-linearck', 'elastic-linearck-o3-s', 'gpu_volume',
                  'default')
 
         def generator(self, *args, **options):
-            return _Built(self.text, self.did)
+            return _Built(self.text, self.did, self.lanes)
 
         def judged(self, *args):
             self.did.append('ran')
@@ -572,6 +588,16 @@ def test_the_same_text_over_another_layout_is_another_kernel(seissol,
     path = tmp_path / 'results'
     seissol.outcome(Ledger(path))
     seissol.code, seissol.layout = ('changed', 'judges'), 'packed otherwise'
+    seissol.said = 'wrong'
+    assert seissol.outcome(Ledger(path)) == ('wrong', ['built', 'ran'])
+
+
+def test_the_same_text_for_another_wave_is_another_kernel(seissol, tmp_path):
+    """What the lanes of one wave hand on needs no instruction, and the text
+    does not say how many they are."""
+    path = tmp_path / 'results'
+    seissol.outcome(Ledger(path))
+    seissol.code, seissol.lanes = ('changed', 'judges'), 64
     seissol.said = 'wrong'
     assert seissol.outcome(Ledger(path)) == ('wrong', ['built', 'ran'])
 

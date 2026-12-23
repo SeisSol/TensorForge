@@ -46,8 +46,8 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
     name.
 
     `buffers` are the operands' device buffers before the run, as the driver
-    reads them from its files.  `races` collects the accesses to shared
-    memory that no barrier orders (`kernel_eval.Races`).  `mults` gives the
+    reads them from its files.  `races` collects the accesses of two lanes
+    that no barrier orders (`kernel_eval.Races`).  `mults` gives the
     block another number of multiplications than the launcher, for a kernel
     that takes the number from the block it runs in: fewer lanes to
     interpret, over the same elements.  Raises `kernel_eval.Abort` where the
@@ -78,7 +78,8 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
     memory = kernel_eval.evaluate_wave(
         kernel, lanes, globals_only=True, preset=preset,
         mults=mults or launched, block=True, elements=batch, races=races,
-        scalars=scalars, limit=limit)
+        scalars=scalars, wave=gen._context.target.hw.vec_unit_length,
+        limit=limit)
     after = {name: np.array(flat) for name, flat in buffers.items()}
     for buffer, name, start, end in parts:
         after[buffer][start:end] = [memory[name, slot]

@@ -5777,12 +5777,12 @@ GROUPS = {
          sub(EMIT, "            if cls == 'all' and self._reductions:\n",
              '            if False:\n', 1)),
         ('the interpreter writing the box over the tensor',
-         sub(ORACLE, '                dst[at] = dst[at] + value\n',
+         sub(ORACLE, '                self._add(dst, at, value)\n',
              '                dst[at] = value\n', 1)),
         ('the interpreter letting the box go at the issue',
-         sub(ORACLE, '                dst[at] = dst[at] + value\n        tracker = self.mem.tracker\n'
+         sub(ORACLE, '                self._add(dst, at, value)\n        tracker = self.mem.tracker\n'
                      '        if tracker is not None:\n            tracker.reduce_issue(tracker.lane, slots)\n',
-             '                dst[at] = dst[at] + value\n        tracker = self.mem.tracker\n'
+             '                self._add(dst, at, value)\n        tracker = self.mem.tracker\n'
              '        if tracker is not None:\n            pass\n', 1)),
         ('the interpreter taking a write over a box read',
          sub(ORACLE, '        if slot in self._reduce_flight:\n',
@@ -7414,9 +7414,9 @@ GROUPS = {
         # tma's mutations of the interpreter's and the emitter's reductions,
         # on the bulk reduction's own lines.
         ("the interpreter letting a bulk reduction's run go at the issue",
-         sub(ORACLE, '            dst[di + k] = dst[di + k] + value\n        tracker = self.mem.tracker\n'
+         sub(ORACLE, '            self._add(dst, di + k, value)\n        tracker = self.mem.tracker\n'
                      '        if tracker is not None:\n            tracker.reduce_issue(tracker.lane, slots)\n',
-             '            dst[di + k] = dst[di + k] + value\n        tracker = self.mem.tracker\n'
+             '            self._add(dst, di + k, value)\n        tracker = self.mem.tracker\n'
              '        if tracker is not None:\n            pass\n', 1)),
         ('the wait for a bulk reduction dropped with the copies',
          sub(EMIT, "                and s.attr('engine') not in ('tdm',) + engines.REDUCE_ENGINES\n",
@@ -11891,6 +11891,9 @@ GROUPS['numbersharness'] = ('tests/test_numbers_harness.py -n 4', [
          'in (min(whole, mults or whole),):\n', 1)),
     ('a build filed under its text alone',
      sub(NUMBERS, '            _laid_out(gen)))\n', "            ''))\n", 1)),
+    ('a build filed without the lanes of a wave',
+     sub(NUMBERS, '            gen._context.target.hw.vec_unit_length,\n',
+         '', 1)),
     ('an outcome kept when the generator changed',
      sub(NUMBERS, 'build, everything)]', 'build)]', 1)),
     ('an outcome kept when the comparison changed',
@@ -12017,6 +12020,164 @@ GROUPS['samebits'] = (' '.join('tests/test_races.py::test_' + name for name in (
     ("the caller's limit kept from a lane alone",
      sub(ORACLE, 'interp = Interp(mem, env, limit)\n    interp.run',
          'interp = Interp(mem, env)\n    interp.run', 1)),
+])
+
+#: The tensors in global memory, which the race tracker watches as it does
+#: shared memory, the fence of a wave's lanes, and atomic additions
+#: (`kernel_eval.Races`).
+GROUPS['globalraces'] = (' '.join(
+    ['tests/test_races.py::test_' + name for name in (
+        'every_memory_the_lanes_share_is_watched',
+        'what_a_lane_has_to_itself_is_not_watched',
+        'a_barrier_orders_both_memories',
+        'a_race_in_global_memory_names_the_cell_and_both_lines',
+        'a_line_that_reads_two_tensors_is_reported_for_each',
+        'what_another_multiplication_loads_of_a_tensor_it_drops',
+        'a_multiplication_is_as_wide_as_the_launch_has_it',
+        'a_lane_without_an_element_drops_what_it_loads',
+        'the_mask_is_asked_in_every_trip',
+        'what_is_loaded_ahead_is_for_the_element_ahead',
+        'a_load_taken_out_of_its_guard_is_dropped_outside',
+        'what_nothing_reads_of_a_vector_is_dropped',
+        'what_is_loaded_behind_such_a_vector_counts',
+        'warps_that_share_the_elements_hand_rows_to_each_other',
+        'within_a_wave_a_fence_of_the_compiler_is_the_barrier',
+        'a_fence_orders_the_memory_it_names',
+        'nothing_else_is_one',
+        'a_fence_waits_for_nobody_and_orders_those_that_reach_it',
+        'atomic_additions_need_no_order_among_each_other',
+        'each_of_them_needs_it_with_what_is_no_addition',
+        'what_is_no_addition_needs_it_with_them',
+        'an_addition_behind_a_store_lies_behind_it',
+        'lanes_that_read_their_own_rows_need_no_barrier',
+        'a_barrier_missing_in_global_memory_is_reported',
+        'a_slot_without_an_element_reads_the_rows_of_the_first',
+        'lanes_beyond_the_rows_load_the_first_cell_for_nothing')]
+    + ['tests/test_multi_element.py::'
+       'test_a_row_of_the_next_warp_that_comes_along_is_not_read',
+       'tests/test_numbers_harness.py::'
+       'test_the_oracle_is_told_how_many_lanes_a_wave_has']), [
+    ('the tensors in global memory not watched',
+     sub(ORACLE, '        return key if known else None\n',
+         '        return None\n', 1)),
+    ('the entries of a table of pointers not watched',
+     sub(ORACLE, r"_TENSOR = re.compile(r'm\d+(?:@\d+)?')",
+         r"_TENSOR = re.compile(r'm\d+')", 1)),
+    ("a lane's own array taken for a tensor by its name",
+     sub(ORACLE, 'bool(self._TENSOR.fullmatch(base))',
+         'bool(self._TENSOR.match(base))', 1)),
+    ('a race that does not say what lies behind it',
+     sub(ORACLE, '                               self._said[when]))',
+         "                               ''))", 1)),
+    ('one report for all the tensors a line reads',
+     sub(ORACLE, 'key = (kind, buffer, self.statement, lane, other)',
+         'key = (kind, self.statement, lane, other)', 1)),
+    ('what another multiplication drops held against the stores',
+     sub(ORACLE, 'return (self.lanes is not None and isinstance(slot, tuple)',
+         'return (False and isinstance(slot, tuple)', 1)),
+    ("the same ahead of two stores of one number",
+     sub(ORACLE, '            for other, when in seen.items():\n'
+                 '                if not (self._ordered(slot, other, when)\n'
+                 '                        or self._dropped(slot, other)):',
+         '            for other, when in seen.items():\n'
+         '                if not self._ordered(slot, other, when):', 1)),
+    ("another multiplication's loads of shared memory let pass",
+     sub(ORACLE, 'return (self.lanes is not None and isinstance(slot, tuple)',
+         'return (self.lanes is not None', 1)),
+    ('all the lanes of a block taken for one multiplication',
+     sub(ORACLE, '        mem.tracker = Races(lanes=own, text=body)\n    try:',
+         '        mem.tracker = Races(text=body)\n    try:', 1)),
+    ('those of every block but the first as well',
+     sub(ORACLE, '                mem.tracker = Races(lanes=own, text=body)\n'
+                 '            groups = []',
+         '                mem.tracker = Races(text=body)\n'
+         '            groups = []', 1)),
+    ('the elements that the warps of a block share taken for their own',
+     sub(ORACLE, 'own = None if Races._MASK.search(body) else lanes',
+         'own = lanes', 1)),
+    ('the mask of a lane without an element not asked',
+     sub(ORACLE, "        if kind == 'mask':\n"
+                 '            tracker.mask(stmt, lanes)\n', '', 1)),
+    ('a lane without an element that never gets one',
+     sub(ORACLE, "            (without.discard if it.env[said.group('name')]\n"
+                 '             else without.add)(it.lane)\n',
+         "            if not it.env[said.group('name')]:\n"
+         '                without.add(it.lane)\n', 1)),
+    ('what is loaded ahead taken for the element at hand',
+     sub(ORACLE, "ahead.group(1) if ahead else ''", "''", 1)),
+    ("the next round of a run taken for the next element",
+     sub(ORACLE, r"r'\b(peel_|wrap_)glb_m\d'", r"r'\b(peel_|wrap_)glb_'", 1)),
+    ('what a lane loads outside its guard held against the stores',
+     sub(ORACLE, 'tracker.outside = guard is not None and not it.ev(guard)',
+         'tracker.outside = False', 1)),
+    ('a load taken out of its guard let pass inside it as well',
+     sub(ORACLE, 'tracker.outside = guard is not None and not it.ev(guard)',
+         'tracker.outside = guard is not None', 1)),
+    ('what nothing reads of a vector held against the stores',
+     sub(ORACLE, 'tracker.unread = k not in tracker.parts',
+         'tracker.unread = False', 1)),
+    ('a number that the kernel reads taken for one that nothing reads',
+     sub(ORACLE, 'tracker.unread = k not in tracker.parts',
+         'tracker.unread = True', 1)),
+    ('a number of a vector that is also used whole let pass',
+     sub(ORACLE, 'if at.count(None) == 1}', 'if at}', 1)),
+    ('a number of one vector dropped in the next as well',
+     sub(ORACLE, '        tracker.unread = False\n        return Vec(loaded)',
+         '        return Vec(loaded)', 1)),
+    ('what a lane without an element loads of shared memory let pass',
+     sub(ORACLE, 'if isinstance(slot, tuple) and self._for_none():',
+         'if self._for_none():', 1)),
+    ('a release alone taken for a hand-over',
+     sub(ORACLE, '__ATOMIC_(?:ACQ_REL|SEQ_CST)', '__ATOMIC_(?:ACQ_REL|'
+                 'SEQ_CST|RELEASE)', 1)),
+    ('an acquire alone taken for a hand-over',
+     sub(ORACLE, '__ATOMIC_(?:ACQ_REL|SEQ_CST)', '__ATOMIC_(?:ACQ_REL|'
+                 'SEQ_CST|ACQUIRE)', 1)),
+    ('a fence at any scope taken for one of a wave',
+     sub(ORACLE, '"wavefront"(?P<of>', '"\\w+"(?P<of>', 1)),
+    ('a fence that waits for the lanes that do not reach it',
+     sub(ORACLE, "            return 'fence'\n", "            return 'barrier'"
+                 "\n", 1)),
+    ('the lanes of all waves ordered by the fence of one',
+     sub(ORACLE, '                tracker.fence([it.lane for it in lanes\n'
+                 '                               if it.lane // it.wave == wave]'
+                 ', stmt)',
+         '                tracker.fence([it.lane for it in lanes], stmt)', 1)),
+    ('a wave of 64 lanes on every target',
+     sub(ORACLE, '            for wave in sorted({it.lane // it.wave for it in '
+                 'lanes}):\n                tracker.fence([it.lane for it in '
+                 'lanes\n                               if it.lane // it.wave '
+                 '== wave], stmt)',
+         '            for wave in sorted({it.lane // 64 for it in lanes}):\n'
+         '                tracker.fence([it.lane for it in lanes\n'
+         '                               if it.lane // 64 == wave], stmt)', 1)),
+    ('a fence of one memory taken for one of all',
+     sub(ORACLE, '        for met in ([self._fenced.setdefault(kind, {}) for '
+                 'kind in kinds]\n                    or [self._met]):',
+         '        for met in [self._met]:', 1)),
+    ('a fence of one memory that orders nothing',
+     sub(ORACLE, "        met = self._fenced.get('global' if isinstance(slot, "
+                 "tuple)\n                               else 'local')\n",
+         '        met = None\n', 1)),
+    ('the two memories of a fence mixed up',
+     sub(ORACLE, "self._fenced.get('global' if isinstance(slot, tuple)\n"
+                 "                               else 'local')",
+         "self._fenced.get('local' if isinstance(slot, tuple)\n"
+         "                               else 'global')", 1)),
+    ('an atomic addition taken for a load and a store',
+     sub(ORACLE, '            tracker.adding = True\n',
+         '            tracker.adding = False\n', 1)),
+    ('a store behind additions taken for one more of them',
+     sub(ORACLE, 'same = self.adding and slot in self._added',
+         'same = slot in self._added', 1)),
+    ('the additions ahead of a store remembered behind it',
+     sub(ORACLE, '            (self._added.add if self.adding else '
+                 'self._added.discard)(slot)\n',
+         '            if self.adding:\n                self._added.add(slot)\n',
+         1)),
+    ("a wave's lanes kept from the oracle",
+     sub(Path('tests/harness/oracle.py'),
+         'wave=gen._context.target.hw.vec_unit_length', 'wave=64', 1)),
 ])
 
 

@@ -1112,14 +1112,16 @@ class Slot:
     def __init__(self, seed: int = 0):
         self.data: Dict[Tuple[str, int], float] = {}
         self.seed = seed
-        #: Watches the accesses to shared memory, where one is asked for
-        #: (`evaluate_wave`, `races`).
+        #: Watches the accesses to the memory the lanes share, where one is
+        #: asked for (`evaluate_wave`, `races`).
         self.tracker: Optional['Races'] = None
 
     def read(self, base: str, idx: int) -> float:
         key = (base, int(idx))
-        if self.tracker is not None and base == Races.SHARED:
-            self.tracker.read(key[1])
+        if self.tracker is not None:
+            slot = self.tracker.slot_of(key)
+            if slot is not None:
+                self.tracker.read(slot)
         if key not in self.data:
             h = hashlib.blake2b(f'{self.seed}:{base}:{idx}'.encode(),
                                 digest_size=8).digest()
@@ -1140,8 +1142,10 @@ class Slot:
             # A store reads the register it stores (`_InFlight`).
             value._refuse()
         key = (base, int(idx))
-        if self.tracker is not None and base == Races.SHARED:
-            self.tracker.write(key[1], self.data.get(key), value)
+        if self.tracker is not None:
+            slot = self.tracker.slot_of(key)
+            if slot is not None:
+                self.tracker.write(slot, self.data.get(key), value)
         self.data[key] = value
 
 
@@ -1156,14 +1160,19 @@ def _same_bits(a, b) -> bool:
 
 
 class Race(NamedTuple):
-    """Two accesses to one slot of shared memory with nothing ordering them,
-    or a barrier that not everyone it waits for reaches.
+    """Two accesses to one slot of shared memory, or to one cell of a tensor
+    in global memory, with nothing ordering them; or a barrier that not
+    everyone it waits for reaches.
 
     `kind` is what the later access does against the earlier one: `RAW`, a
     read of what another lane wrote; `WAR`, a write over what another lane
     read; `WAW`, two lanes writing one slot; `FLIGHT`, an access to a slot an
     asynchronous copy is still landing in, by any lane, the issuing one
     included -- the copy is only done at the wait that retires it.
+
+    `statement` is the later access, `behind` the earlier one where it is
+    known.  `buffer` is the tensor by the kernel's name for it, `slot` the
+    element of it, or the arena of shared memory.
 
     `ARRIVAL` and `COUNT` are a barrier's, and `slot` is -1 for both.
     `ARRIVAL`: `lane` is one the barrier waits for and that does not execute
@@ -1178,6 +1187,8 @@ class Race(NamedTuple):
     lane: int
     other: int
     statement: str
+    buffer: str = 'shr'
+    behind: str = ''
 
     def __str__(self) -> str:
         if self.kind == 'ARRIVAL':
@@ -1186,13 +1197,16 @@ class Race(NamedTuple):
         if self.kind == 'COUNT':
             return (f'COUNT: `{self.statement}` counts {self.other} threads, '
                     f'and the warps of its lanes hold {self.lane}')
-        return (f'{self.kind} on shared slot {self.slot}: lane {self.lane} '
-                f'against lane {self.other} at `{self.statement}`')
+        where = (f'shared slot {self.slot}' if self.buffer == Races.SHARED
+                 else f'{self.buffer}[{self.slot}] in global memory')
+        behind = f', behind `{self.behind}`' if self.behind else ''
+        return (f'{self.kind} on {where}: lane {self.lane} against lane '
+                f'{self.other} at `{self.statement}`{behind}')
 
 
 class Races:
-    """Which accesses to shared memory a barrier separates, and which it
-    does not.
+    """Which accesses to the memory the lanes share a barrier separates, and
+    which it does not.
 
     Barrier intervals: two accesses of one slot by two lanes, at least one of
     them a write, are ordered exactly when both lanes took part in a barrier
@@ -1200,12 +1214,31 @@ class Races:
     barrier never changes a value here -- the reader always finds the write
     done.  What this does is say where the hardware would not have.
 
+    The slots are those of shared memory and the cells of the tensors in
+    global memory.  A tensor that a kernel stores and reads again goes from
+    lane to lane there as well, where the two accesses do not agree whose a
+    row is: stored with lane `l` at row `l` and read at row `16 + l`, say.
+    To the compiler, which sees one thread, the two addresses are a constant
+    apart and never meet, and it may take the load ahead of the store.
+
+    Such a tensor is an element's, and a lane that has no element goes
+    through the body all the same where the loop is a group's: with another
+    element's pointers, storing nothing, what it computes dropped.  What it
+    loads is not held against that element's stores.  Which lanes those are
+    is said by the mask they store under (`_MASK`).  Without one each
+    multiplication has an element of its own (`lanes`), and what loads
+    another's has none.  Nor is a load held against a store where a lane
+    drops it at once: one taken out of its guard (`split_predicated_load`),
+    by the lanes outside, which load the first cell instead, and of a vector
+    the numbers that nothing reads, which came along with the lane's own.
+
     Stores that give a slot the same bits are no race among each other, as
     it holds them whichever lands last: a scalar that every lane computes
-    and stores into one word.  Everything else is asked of each of them.  A
-    read lies behind them all, and so does a store of other bits; and they
-    all lie behind what the first of them replaced.  Of a copy the bits are
-    not looked at.
+    and stores into one word.  Neither are atomic additions, in whatever
+    order they arrive (`adding`).  Everything else is asked of each of them.
+    A read lies behind them all, and so does any other store; and they all
+    lie behind what the first of them replaced.  Of a copy the bits are not
+    looked at.
 
     An asynchronous copy writes its destination when the wait that retires it
     runs, not when it is issued: `__pipeline_commit` closes the lane's open
@@ -1217,6 +1250,10 @@ class Races:
     statement, in `vmcnt`: `__builtin_amdgcn_s_waitcnt` completes all but the
     wave's `n` youngest, and so does a `__syncthreads`, whose fence drains the
     counter -- the only barrier that does.
+
+    Of a copy only the destination is followed that long.  Its source counts
+    as read where the copy is issued, and nobody asks whether a store over
+    it waited for the copy.
 
     Only the lanes the run drives are seen -- one multiplication, on one
     block -- so what is checked is the multiplication's own synchronization,
@@ -1231,10 +1268,32 @@ class Races:
     together here.  And every lane the barrier meets has to execute it: the
     lockstep run goes on without the ones a branch or a loop left behind,
     the hardware waits for them (`ARRIVAL`).
+
+    The lanes of one wave of AMD's go through a program together, each
+    access of them all behind the one before.  Between them a barrier is no
+    instruction but still something to say, as the compiler is free to turn
+    the two accesses around: a fence at the wave's scope (`_WAVE_FENCE`).
+    It orders the lanes that go through it, waits for none, and speaks of
+    all memory or of the kind it names.  Nothing else counts as one.
     """
 
     #: The base the shared arena is modeled under (`_base_env`).
     SHARED = 'shr'
+    #: And those of the tensors in global memory: the parameter's name, or
+    #: one entry of a table of pointers (`PtrTable`).
+    _TENSOR = re.compile(r'm\d+(?:@\d+)?')
+    #: Whether a lane has an element (`BatchLoop._active`): in this trip, or
+    #: the first or the next one that `pir.wrap` loads for ahead.
+    _MASK = re.compile(r'\bconst bool (?P<name>(?P<ahead>peel_|wrap_|)'
+                       r'batchIdActive\d+) =')
+    #: A tensor of the first or the next one.
+    _AHEAD = re.compile(r'\b(peel_|wrap_)glb_m\d')
+    #: A load taken out of its guard, which its address still asks.
+    _SPLIT = re.compile(r'_pre = .*?\[(.+?) \? \(.*\) : \(0\)')
+    #: The load of a vector, and nothing else.
+    _VECTOR = re.compile(
+        r'(?P<type>[\w:]+(?:<[^<>]*>)?) (?P<name>\w+) = '
+        r'\*\((?:const )?(?P=type)\*\)&\w+\[[^\[\]]*\];')
 
     #: A barrier: everything the target spells as one for the lanes of a
     #: multiplication or the block -- the launch-control hand-off among
@@ -1255,6 +1314,12 @@ class Races:
         r'|^tensorforge::arriveNamedBarrier\b')
     _COMMIT = re.compile(r'^__pipeline_commit\s*\(\s*\)$')
     _WAIT = re.compile(r'^__pipeline_wait_prior\s*\(\s*(\d+)\s*\)$')
+    #: The fence of a wave's lanes, with the kinds of memory it is for, all
+    #: of them where it names none.  A release or an acquire alone lets one
+    #: of the two accesses pass.
+    _WAVE_FENCE = re.compile(
+        r'^__builtin_amdgcn_fence\s*\(\s*__ATOMIC_(?:ACQ_REL|SEQ_CST)\s*,'
+        r'\s*"wavefront"(?P<of>(?:\s*,\s*"\w+")*)\s*\)$')
     #: A wait on gfx9's counters, the immediate `s_waitcnt` takes.
     _WAITCNT = re.compile(r'^__builtin_amdgcn_s_waitcnt\s*\(\s*(\d+)\s*\)$')
     #: The barrier whose fence drains `vmcnt` on AMD: HIP's `__syncthreads`
@@ -1336,11 +1401,21 @@ class Races:
         warps of the lanes it meets hold `threads`."""
         self._report('COUNT', -1, counted, lane=threads)
 
-    def __init__(self, limit: int = 64):
+    def __init__(self, limit: int = 64, lanes: Optional[int] = None,
+                 text: str = ''):
         self.time = 0
         self.lane = 0
         self.statement = ''
         self.limit = limit
+        #: How many lanes a multiplication has, where each has an element of
+        #: its own; None where a mask says which lanes have one.
+        self.lanes = lanes
+        #: The lanes that have none, by what the mask is ahead of (`mask`).
+        self._without: Dict[str, set] = {}
+        #: The kernel, and by name the vectors it reads number by number, with
+        #: the numbers it reads (`parts_of`).
+        self._text = text
+        self._parts: Optional[Dict[str, set]] = None
         self.found: List[Race] = []
         self._seen = set()
         #: slot -> the stores of what it holds, `(lane, when)`: the last
@@ -1351,15 +1426,31 @@ class Races:
         #: of it (`lane -> when`).  No entry where the last was a copy.
         self._before: Dict[int, Tuple[Tuple[Tuple[int, int], ...],
                                       Dict[int, int]]] = {}
-        #: (lane, other) -> the time of the last barrier both took part in
+        #: The slots whose stores in `_writes` are atomic additions.
+        self._added = set()
         #: lane -> other -> the time up to which what `other` did is
-        #: ordered ahead of what `lane` does from now on.
+        #: ordered ahead of what `lane` does from now on: in any memory, and
+        #: by a fence of one kind of it (`fence`), under its name.
         self._met: Dict[int, Dict[int, int]] = {}
+        self._fenced: Dict[str, Dict[int, Dict[int, int]]] = {}
+        #: The statements by the time they ran at.
+        self._said: List[str] = ['']
+        #: base -> whether it is a tensor in global memory (`slot_of`).
+        self._tensors: Dict[str, bool] = {}
         self._flight: Dict[int, int] = {}
         self._open: Dict[int, set] = {}
         self._groups: Dict[int, List[set]] = {}
         #: Set while an asynchronous copy writes, so its slots go in flight.
         self.issuing = False
+        #: Set while an atomic addition reads its slot and writes it.
+        self.adding = False
+        #: Set while the lane at hand drops what it loads (`guard_of`).
+        self.outside = False
+        #: The numbers of the vector being loaded that the kernel reads, where
+        #: it does not read them all (`parts_of`), and whether the one at hand
+        #: is none of them.
+        self.parts: Optional[set] = None
+        self.unread = False
         #: The cursor a bulk copy writing right now goes through, if one is.
         self.bulk: Optional[str] = None
         #: slot -> (cursor, when) of the bulk copy in flight into it, and
@@ -1388,9 +1479,25 @@ class Races:
         #: wave's and not a lane's.
         self._dma_wave: Dict[int, int] = {}
 
+    def slot_of(self, key: Tuple[str, int]):
+        """What `key` of the interpreter's memory is here: a slot of shared
+        memory by its number, a cell of a tensor in global memory as `key`
+        has it, and None for what a lane has to itself."""
+        base = key[0]
+        if base == self.SHARED:
+            return key[1]
+        known = self._tensors.get(base)
+        if known is None:
+            known = self._tensors[base] = bool(self._TENSOR.fullmatch(base))
+        return key if known else None
+
     def statement_kind(self, stmt: str) -> Optional[str]:
-        """`'barrier'`, `'arrive'`, `'commit'`, `'wait'`, `'vmcnt'`,
-        `'asynccnt'`, `'tensorcnt'` or None."""
+        """`'barrier'`, `'fence'`, `'arrive'`, `'commit'`, `'wait'`,
+        `'vmcnt'`, `'asynccnt'`, `'tensorcnt'`, `'mask'` or None."""
+        if self._MASK.match(stmt):
+            return 'mask'
+        if self._WAVE_FENCE.match(stmt):
+            return 'fence'
         if self._WAIT_TENSOR.match(stmt):
             return 'tensorcnt'
         if self._ARRIVE.match(stmt):
@@ -1473,18 +1580,33 @@ class Races:
     def tick(self, stmt: str) -> None:
         self.time += 1
         self.statement = stmt
+        self._said.append(stmt)
 
     def barrier(self, lanes: List[int],
                 arrived: Optional[Dict[int, int]] = None) -> None:
         """`lanes` meet: each is ordered behind what every other did so far
         -- and behind what a lane that only arrived (`arrived`, lane -> when)
         did up to its arrival, which waits for none of them."""
+        self._meet(self._met, lanes)
         for a in lanes:
-            row = self._met.setdefault(a, {})
-            for b in lanes:
-                row[b] = self.time
+            row = self._met[a]
             for b, when in (arrived or {}).items():
                 row[b] = max(row.get(b, -1), when)
+
+    def _meet(self, met: Dict[int, Dict[int, int]], lanes: List[int]) -> None:
+        for a in lanes:
+            row = met.setdefault(a, {})
+            for b in lanes:
+                row[b] = self.time
+
+    def fence(self, lanes: List[int], stmt: str) -> None:
+        """`lanes`, all of one wave, go through the fence `stmt`: each is
+        ordered behind what every other did so far, in the kinds of memory
+        the fence names or in all."""
+        kinds = re.findall(r'\w+', self._WAVE_FENCE.match(stmt).group('of'))
+        for met in ([self._fenced.setdefault(kind, {}) for kind in kinds]
+                    or [self._met]):
+            self._meet(met, lanes)
 
     def release(self, lane: int) -> Tuple[int, Dict[int, int],
                                            Dict[str, int]]:
@@ -1539,6 +1661,7 @@ class Races:
         self._writes[slot] = ((lane, self.time),)
         self._reads.pop(slot, None)
         self._before.pop(slot, None)
+        self._added.discard(slot)
 
     def reduce_issue(self, lane: int, slots) -> None:
         """`lane` issued a reduction of the box in `slots`, closed into a
@@ -1581,8 +1704,65 @@ class Races:
         self._reads.setdefault(slot, {})[self.lane] = self.time
         return True
 
-    def _ordered(self, lane: int, other: int, when: int) -> bool:
-        return lane == other or self._met.get(lane, {}).get(other, -1) > when
+    def _ordered(self, slot, other: int, when: int) -> bool:
+        """Whether what the lane at hand does to `slot` now lies behind what
+        `other` did to it at `when`."""
+        lane = self.lane
+        if lane == other or self._met.get(lane, {}).get(other, -1) > when:
+            return True
+        met = self._fenced.get('global' if isinstance(slot, tuple)
+                               else 'local')
+        return met is not None and met.get(lane, {}).get(other, -1) > when
+
+    def mask(self, stmt: str, lanes: List['Interp']) -> None:
+        """`stmt` told each of `lanes` whether it has an element."""
+        said = self._MASK.match(stmt)
+        without = self._without.setdefault(said.group('ahead'), set())
+        for it in lanes:
+            (without.discard if it.env[said.group('name')]
+             else without.add)(it.lane)
+
+    def guard_of(self, stmt: str) -> Optional[str]:
+        """The guard that the load `stmt` was taken out of, or None."""
+        found = '_pre = ' in stmt and self._SPLIT.search(stmt)
+        if not found:
+            return None
+        guard = found.group(1)
+        return guard[1:] if guard.count('(') > guard.count(')') else guard
+
+    def parts_of(self, stmt: str) -> Optional[set]:
+        """Which numbers of the vector that `stmt` loads the kernel reads;
+        None where `stmt` is no such load, or the vector is used whole."""
+        found = '*)&' in stmt and self._VECTOR.match(stmt + ';')
+        if not found:
+            return None
+        if self._parts is None:
+            said = {m.group('name'): []
+                    for m in self._VECTOR.finditer(self._text)}
+            for m in re.finditer(r'\b(\w+)\b(?:\[(\d+)\])?', self._text):
+                if m.group(1) in said:
+                    said[m.group(1)].append(m.group(2))
+            # Without a number the name stands where it is declared.
+            self._parts = {name: {int(k) for k in at if k is not None}
+                           for name, at in said.items() if at.count(None) == 1}
+        return self._parts.get(found.group('name'))
+
+    def _for_none(self) -> bool:
+        """Whether what the lane at hand loads of a tensor now is for an
+        element it does not have (`mask`)."""
+        if not self._without:
+            return False
+        ahead = self._AHEAD.search(self.statement)
+        return self.lane in self._without.get(
+            ahead.group(1) if ahead else '', ())
+
+    def _dropped(self, slot, other: int) -> bool:
+        """Whether the lane at hand and `other`, one of which loads `slot` and
+        the other stores into it, are of two multiplications with an element
+        each and the slot a cell of a tensor: the one that loads it is past
+        the last element."""
+        return (self.lanes is not None and isinstance(slot, tuple)
+                and self.lane // self.lanes != other // self.lanes)
 
     def _landed_for(self, cursor: str, lane: int, when: int) -> bool:
         """Whether what a bulk copy through `cursor` wrote at `when` has
@@ -1590,16 +1770,23 @@ class Races:
         that had (`met`)."""
         return self._landed.get(lane, {}).get(cursor, -1) > when
 
-    def _report(self, kind: str, slot: int, other: int,
-                lane: Optional[int] = None) -> None:
+    def _report(self, kind: str, slot, other: int,
+                lane: Optional[int] = None, when: int = 0) -> None:
         lane = self.lane if lane is None else lane
-        key = (kind, self.statement, lane, other)
+        buffer, at = slot if isinstance(slot, tuple) else (self.SHARED, slot)
+        key = (kind, buffer, self.statement, lane, other)
         if key in self._seen or len(self.found) >= self.limit:
             return
         self._seen.add(key)
-        self.found.append(Race(kind, slot, lane, other, self.statement))
+        self.found.append(Race(kind, at, lane, other, self.statement, buffer,
+                               self._said[when]))
 
-    def read(self, slot: int) -> None:
+    def read(self, slot) -> None:
+        if self.adding or self.outside or self.unread:
+            # Half of an access that is one (`write`), or a load dropped.
+            return
+        if isinstance(slot, tuple) and self._for_none():
+            return
         if self._bulk_read(slot):
             return
         if slot in self._flight:
@@ -1607,13 +1794,14 @@ class Races:
         if slot in self._dma_flight:
             self._report('FLIGHT', slot, self._dma_flight[slot][2])
         for other, when in reversed(self._writes.get(slot, ())):
-            if not self._ordered(self.lane, other, when):
+            if not (self._ordered(slot, other, when)
+                    or self._dropped(slot, other)):
                 if not self._own_wave(slot):
-                    self._report('RAW', slot, other)
+                    self._report('RAW', slot, other, when=when)
                 break
         self._reads.setdefault(slot, {})[self.lane] = self.time
 
-    def write(self, slot: int, was=None, value=None) -> None:
+    def write(self, slot, was=None, value=None) -> None:
         """A store of `value` into `slot`, which held `was`."""
         if slot in self._reduce_flight:
             # Over a box the accelerator may still be reading.
@@ -1630,26 +1818,31 @@ class Races:
             self._report('FLIGHT', slot, self._dma_flight[slot][2])
         stores = self._writes.get(slot, ())
         apart = tuple(store for store in stores
-                      if not self._ordered(self.lane, *store))
+                      if not self._ordered(slot, *store))
         if apart and self._own_wave(slot):
             apart = ()
-        same = (slot in self._before and not self.issuing
-                and self.dma is None and self.bulk is None
-                and _same_bits(was, value))
+        if self.adding or slot in self._added:
+            same = self.adding and slot in self._added
+        else:
+            same = (slot in self._before and not self.issuing
+                    and self.dma is None and self.bulk is None
+                    and _same_bits(was, value))
         if apart and not same:
-            self._report('WAW', slot, apart[-1][0])
+            self._report('WAW', slot, apart[-1][0], when=apart[-1][1])
         elif apart:
-            # One more of the same bits.
+            # One more of the same bits, or one more addition.
             replaced, seen = self._before[slot]
             for other, when in replaced:
-                if not self._ordered(self.lane, other, when):
-                    self._report('WAW', slot, other)
+                if not self._ordered(slot, other, when):
+                    self._report('WAW', slot, other, when=when)
             for other, when in seen.items():
-                if not self._ordered(self.lane, other, when):
-                    self._report('WAR', slot, other)
+                if not (self._ordered(slot, other, when)
+                        or self._dropped(slot, other)):
+                    self._report('WAR', slot, other, when=when)
         for other, when in self._reads.get(slot, {}).items():
-            if not self._ordered(self.lane, other, when):
-                self._report('WAR', slot, other)
+            if not (self._ordered(slot, other, when)
+                    or self._dropped(slot, other)):
+                self._report('WAR', slot, other, when=when)
         if self.issuing:
             self._flight[slot] = self.lane
             self._open.setdefault(self.lane, set()).add(slot)
@@ -1669,11 +1862,13 @@ class Races:
             self._writes.pop(slot, None)
             self._reads.pop(slot, None)
             self._before.pop(slot, None)
+            self._added.discard(slot)
             return
         reads = self._reads.pop(slot, {})
         if not same:
             self._before[slot] = (stores, reads)
             apart = ()
+            (self._added.add if self.adding else self._added.discard)(slot)
         self._writes[slot] = (*apart, (self.lane, self.time))
 
 
@@ -2364,7 +2559,7 @@ class Interp:
         self.env['TILENEXT'] = self._tile_next
         self.env['TMEMADDR'] = lambda base, column: (
             int(base) + ((32 * ((self.lane // 32) % 4)) << 16) + int(column))
-        self.env['VLOAD'] = lambda n, p, i: Vec(p[i + k] for k in range(n))
+        self.env['VLOAD'] = self._vector
         for fn in ('min', 'max', 'abs'):
             self.env[fn] = __builtins__[fn] if isinstance(__builtins__, dict) \
                 else getattr(__builtins__, fn)
@@ -4013,6 +4208,30 @@ class Interp:
             yield (sum(w * t for w, t in zip(where, tmap.strides))
                    if inside else None), address // width
 
+    def _vector(self, count: int, src: Ptr, at: int) -> Vec:
+        """The `count` numbers from `src[at]` on, in one load."""
+        tracker = self.mem.tracker
+        if tracker is None or tracker.parts is None:
+            return Vec(src[at + k] for k in range(count))
+        loaded = []
+        for k in range(count):
+            tracker.unread = k not in tracker.parts
+            loaded.append(src[at + k])
+        tracker.unread = False
+        return Vec(loaded)
+
+    def _add(self, dst: Ptr, at: int, value) -> None:
+        """An atomic addition into `dst[at]`: one access, that needs no order
+        with another of its kind (`Races.adding`)."""
+        tracker = self.mem.tracker
+        if tracker is not None:
+            tracker.adding = True
+        try:
+            dst[at] = (dst[at] or 0.0) + value
+        finally:
+            if tracker is not None:
+                tracker.adding = False
+
     def _tma_reduce(self, tr, stmt: str) -> None:
         """A box of shared memory added into the tensor of a map (PTX ISA,
         "cp.reduce.async.bulk.tensor", `.add`), by the lane that reaches it
@@ -4042,7 +4261,7 @@ class Interp:
             value = arena[slot]
             slots.append(slot)
             if at is not None:
-                dst[at] = dst[at] + value
+                self._add(dst, at, value)
         tracker = self.mem.tracker
         if tracker is not None:
             tracker.reduce_issue(tracker.lane, slots)
@@ -4076,7 +4295,7 @@ class Interp:
         for k in range(nbytes // width):
             value = arena[src.off + si + k]
             slots.append(src.off + si + k)
-            dst[di + k] = dst[di + k] + value
+            self._add(dst, di + k, value)
         tracker = self.mem.tracker
         if tracker is not None:
             tracker.reduce_issue(tracker.lane, slots)
@@ -4593,9 +4812,7 @@ class Interp:
             # correct answer whenever exactly one lane arrives, which is
             # precisely the case that is never in doubt.
             base, index, value = am.group('base'), am.group('idx'), am.group('val')
-            ptr = self.env[base]
-            slot = self.ev(index)
-            ptr[slot] = (ptr[slot] or 0.0) + self.ev(value)
+            self._add(self.env[base], self.ev(index), self.ev(value))
             return
         if stmt.startswith('extern ') or stmt.startswith('__shared__'):
             return                      # the shared arena, modeled as a base
@@ -4929,7 +5146,7 @@ class Lockstep:
             # reaches it land first, and the barrier orders them.
             waves = sorted({it.lane // Races.DMA_WAVE for it in lanes})
             if sum(tracker.vmcnt(w, 0) for w in waves):
-                tracker.time += 1
+                tracker.tick(stmt)
         if kind == 'vmcnt':
             keep = tracker.vmcnt_of(stmt)
             for wave in sorted({it.lane // Races.DMA_WAVE for it in lanes}):
@@ -4942,6 +5159,10 @@ class Lockstep:
             keep = tracker.tensorcnt_of(stmt)
             for wave in sorted({it.lane // Races.TENSOR_WAVE for it in lanes}):
                 tracker.tensorcnt(wave, keep)
+        if kind == 'fence':
+            for wave in sorted({it.lane // it.wave for it in lanes}):
+                tracker.fence([it.lane for it in lanes
+                               if it.lane // it.wave == wave], stmt)
         if kind == 'barrier':
             for present, waited, arrived in self._meetings(stmt, lanes):
                 tracker.barrier([it.lane for it in present], arrived)
@@ -4949,13 +5170,19 @@ class Lockstep:
                            if it not in present and it.lane not in arrived]
                 if missing:
                     tracker.arrival(missing[0], len(present))
+        guard = tracker.guard_of(stmt)
+        tracker.parts = tracker.parts_of(stmt)
         for it in lanes:
             tracker.lane = it.lane
             if kind == 'commit':
                 tracker.commit(it.lane)
             elif kind == 'wait':
                 tracker.wait(it.lane, stmt)
+            tracker.outside = guard is not None and not it.ev(guard)
             it.assign(stmt)
+        tracker.outside = False
+        if kind == 'mask':
+            tracker.mask(stmt, lanes)
 
     def _meetings(self, stmt: str, lanes: List['Interp']):
         """The rendezvous one barrier statement is, as `(present, waited,
@@ -5207,8 +5434,9 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
     `lanes` is the kernel's own, from `launch_geometry`, not a round number:
     see there for what a surplus lane does with the copies modeled.
 
-    `races`, a list, collects the accesses to shared memory that no barrier
-    orders (`Races`).  `elements` is the element count the kernel is handed:
+    `races`, a list, collects the accesses to shared memory and to the
+    tensors in global memory that no barrier orders (`Races`).  `elements`
+    is the element count the kernel is handed:
     with one block of one multiplication the batch loop then visits each of
     them in turn, which is what carries a write across its back edge.
     `launches` are the CTA ids a launch-control queue hands the block after
@@ -5231,7 +5459,8 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
     identity without one (`Indices`).
 
     `wave` is how many lanes a wave of the target has, which nothing in the
-    text says and the masks of AMD's DPP merges count (`Interp._merge`).
+    text says: the masks of AMD's DPP merges count it (`Interp._merge`), and
+    a fence at a wave's scope orders as many (`Races.fence`).
 
     `limit` is how many expressions a lane may evaluate before the run is
     given up (`Abort`), for a kernel that needs more than the default grants.
@@ -5248,8 +5477,11 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
     mem = Slot(seed)
     if preset:
         _fill(mem, preset)
+    # Whether a multiplication has an element of its own, or a mask says
+    # which lanes have one (`Races`).
+    own = None if Races._MASK.search(body) else lanes
     if races is not None:
-        mem.tracker = Races()
+        mem.tracker = Races(lanes=own, text=body)
     try:
         for cta in range(grid):
             if cta in getattr(mem, 'tile_cancelled', ()):
@@ -5260,7 +5492,7 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
                 # Each block its own shared memory and its own copies in
                 # flight: no access of one block orders or meets another's.
                 races.extend(mem.tracker.found)
-                mem.tracker = Races()
+                mem.tracker = Races(lanes=own, text=body)
             groups = []
             for mult in range(mults if block else 1):
                 group = []

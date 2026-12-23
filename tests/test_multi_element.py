@@ -2826,6 +2826,37 @@ def test_every_element_of_two_trips_on_the_oracle(shape, order, precision,
         assert error <= tolerance, (e, error)
 
 
+def test_a_row_of_the_next_warp_that_comes_along_is_not_read(monkeypatch):
+    """The warps of the lanes form part an output's rows at any row, and one
+    load takes two.  Of the pair they share each reads its own, and the
+    other one is no access (`kernel_eval.Races.parts_of`): the next warp may
+    store it at any time.  A kernel that reads that one instead takes a row
+    from another warp, with nothing that orders the two."""
+    from tensorforge.reference import kernel_eval
+    monkeypatch.setitem(eg.LANE_COLUMNS, 'nvidia', 3)
+    monkeypatch.setattr(eg, 'LANE_REGISTERS', 255)
+    gen = _generate(_descrs('volume', 4, 'd'), _context('sm_90', 'd', **LANES))
+    lanes, mults = kernel_eval.launch_geometry(gen.get_launcher())
+    text = gen.get_kernel()
+
+    def races(text):
+        found = []
+        kernel_eval.evaluate_wave(text, lanes, seed=SEED, mults=mults,
+                                  block=True, elements=lanes, races=found)
+        return found
+    assert races(text) == []
+    pairs = re.findall(r'(v\d+_e) = \*\(tensorforge::VectorT<double, 2>\*\)'
+                       r'&glb_m2\[', text)
+    halves = [v for v in pairs if len(re.findall(rf'{v}\[', text)) == 1]
+    assert halves
+    for v in halves:
+        text = text.replace(f'{v}[0]', f'{v}[one]').replace(
+            f'{v}[1]', f'{v}[0]').replace(f'{v}[one]', f'{v}[1]')
+    found = races(text)
+    assert found and {r.buffer.split('@')[0] for r in found} == {'m2'}, found
+    assert all(r.lane // lanes != r.other // lanes for r in found), found
+
+
 def _padding_cells(gen):
     """Each dense element tensor's padding, by alias: a mask over its
     stored box, true at the cells no operation's box holds -- the rows
