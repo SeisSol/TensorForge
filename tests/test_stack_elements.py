@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.compare import apart
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.exceptions import GenerationError
@@ -110,7 +111,7 @@ def _differ(got, want):
     for key in set(got) | set(want):
         a = got[key] if key in got else initial.read(*key)
         b = want[key] if key in want else initial.read(*key)
-        if abs(a - b) > 1e-4 * max(1.0, abs(b)):
+        if apart(a, b) > 1e-4 * max(1.0, abs(b)):
             out.append(key)
     return sorted(out)
 

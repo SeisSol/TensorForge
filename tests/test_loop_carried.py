@@ -36,6 +36,7 @@ from tensorforge.common.options import Options
 from tensorforge.common.target import Target
 from tensorforge.generators.generator import Generator
 from tensorforge.reference import kernel_eval
+from harness.compare import apart
 from harness.placement import placed
 
 
@@ -200,7 +201,7 @@ def test_a_staged_flux_keeps_the_next_elements_copy_in_flight():
     want = kernel_eval.evaluate_wave(plain, lanes, seed=5, globals_only=True,
                                      elements=3, preset=preset)
     assert got.keys() == want.keys()
-    assert max(abs(got[k] - want[k]) for k in want) < 1e-5
+    assert max(apart(got[k], want[k]) for k in want) < 1e-5
 
 
 def test_a_loop_carries_a_rolling_pointer():

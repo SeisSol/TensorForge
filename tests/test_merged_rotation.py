@@ -34,6 +34,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.compare import relative
 from tensorforge.analysis import rotation
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
@@ -199,8 +200,7 @@ def _wrong(kernel, options):
     got, runs = kernel.run(options)
     assert want and set(got) == set(want)
     assert any(want.values())
-    return sum(abs(got[k] - w) > 1e-9 * max(abs(got[k]), abs(w), 1e-30)
-               for k, w in want.items()), runs
+    return sum(relative(got[k], w) > 1e-9 for k, w in want.items()), runs
 
 
 @pytest.mark.parametrize('merge', [True, False])

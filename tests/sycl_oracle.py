@@ -21,6 +21,7 @@ import re
 
 import numpy as np
 
+from harness.compare import furthest
 from tensorforge.common.basic_types import Addressing
 from tensorforge.reference import descriptors as reference
 from tensorforge.reference.kernel_eval import (
@@ -232,17 +233,6 @@ def _view(view) -> dict:
             'offset': [int(n) for n in view.offset],
             'tbbox': box(view.tensor.bbox), 'sliced': bool(view.sliced),
             'is_tmp': bool(view.tensor.is_tmp)}
-
-
-def furthest(found) -> float:
-    """The largest difference in `found`, pairs of what was computed and what
-    is wanted, over the largest number wanted.  What is not a number is as far
-    off as can be: `max` keeps a NaN where it is the first alone and passes
-    over it anywhere else."""
-    got, want = np.array(found, dtype=float).T
-    apart = np.abs(got - want)
-    return float(np.where(np.isnan(apart), np.inf, apart).max()
-                 / (np.abs(want).max() or 1.0))
 
 
 def deviations(descrs, gen, races=None, holds=None) -> dict:

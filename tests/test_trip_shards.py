@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.compare import apart
 from tensorforge.backend.pir import verify
 from tensorforge.backend.pir.build import IRBuilder
 from tensorforge.backend.pir.core import (INDEX, BOOL, BufferType, Effect,
@@ -134,7 +135,7 @@ def test_it_computes_what_the_operator_read_in_place_computes(name, extra):
             assert races == [], races
         plain, staged = mems
         assert staged.keys() == plain.keys()
-        assert max(abs(staged[k] - plain[k]) for k in plain) < 1e-5
+        assert max(apart(staged[k], plain[k]) for k in plain) < 1e-5
 
 
 @pytest.mark.oracle
@@ -155,7 +156,7 @@ def test_a_multiplication_wider_than_a_warp_meets_on_its_named_barrier():
     got = ke.evaluate_wave(src, lanes, seed=7, globals_only=True, elements=2)
     want = ke.evaluate_wave(plain, lanes, seed=7, globals_only=True,
                             elements=2)
-    assert max(abs(got[k] - want[k]) for k in want) < 1e-5
+    assert max(apart(got[k], want[k]) for k in want) < 1e-5
 
 
 @pytest.mark.parametrize('where', ['hip/gfx942', 'cuda/sm_70'])

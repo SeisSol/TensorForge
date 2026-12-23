@@ -12422,6 +12422,43 @@ GROUPS['numbersguard'] = (
              'np.arange(batch)', 1)),
     ])
 
+#: How far a number is from the one wanted, where a test or a tool of the
+#: host oracle asks for itself, and one that asks past a NaN again.
+COMPARE = Path('tests/harness/compare.py')
+CORPUS_CHECK = Path('tools/host/corpus_check.py')
+GROUPS['distances'] = (
+    'tests/test_compare.py tests/test_host_reference.py', [
+        ('what is not a number as far off as it says',
+         sub(COMPARE, '    off = np.where(np.isnan(off), inf, off)\n',
+             '    off = np.asarray(off)\n', 1)),
+        ('an infinite number over itself',
+         sub(COMPARE, 'return off if off == inf else off / max(',
+             'return off / max(', 1)),
+        ('the first distance for the largest',
+         sub(COMPARE, 'apart(got, want).max())', 'apart(got, want)[0])', 1)),
+        ('the largest number wanted not asked for',
+         sub(COMPARE, ' / float(np.abs(want).max() or 1.0)', '', 1)),
+        ('a cell nobody has taken for right',
+         sub(COMPARE, '.append((got[key], value))',
+             '.append((got.get(key, value), value))', 1)),
+        ('every output against the largest number of all',
+         sub(COMPARE, 'found.setdefault(key[0], [])',
+             "found.setdefault('', [])", 1)),
+        ('a test that takes a maximum by hand',
+         sub(Path('tests/test_trip_shards.py'),
+             'max(apart(got[k], want[k]) for k in want)',
+             'max(abs(got[k] - want[k]) for k in want)', 1)),
+        ('the corpus check comparing by hand',
+         sub(CORPUS_CHECK, 'rel = relative(got[key], w)\n',
+             'rel = abs(got[key] - w) / max(abs(w), 1e-30)\n', 1)),
+        ('the bisection comparing by hand',
+         sub(Path('tools/host/prefix_bisect.py'), 'float((apart(got, exp)\n',
+             'float((np.abs(np.subtract(got, exp))\n', 1)),
+        ('the check of a dump comparing by hand',
+         sub(Path('tools/host/validate_dump.py'), 'float((apart(got, exp) /',
+             'float((np.abs(np.subtract(got, exp)) /', 1)),
+    ])
+
 #: And what it finds: defects that leave the code compiling and the numbers
 #: of SeisSol's kernels wrong.  A few quick kernels of the ones in every run.
 NO_ZEROS = ('the zeros of an assignment not written',

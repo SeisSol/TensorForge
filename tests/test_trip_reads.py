@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.compare import apart
 from tensorforge.backend.pir import verify, walk
 from tensorforge.backend.pir.build import IRBuilder
 from tensorforge.backend.pir.core import (INDEX, SIZE, BufferType, Effect,
@@ -122,7 +123,7 @@ def test_it_computes_what_the_operator_read_in_place_computes(name):
             assert races == [], races
         plain, gathered = mems
         assert gathered.keys() == plain.keys()
-        worst = max(abs(gathered[k] - plain[k]) for k in plain)
+        worst = max(apart(gathered[k], plain[k]) for k in plain)
         assert worst < 1e-5, (name, preset, worst)
 
 
@@ -137,7 +138,7 @@ def test_with_a_second_stage_as_well():
     plain = ke.evaluate_wave(plain_src, lanes, seed=7, globals_only=True,
                              elements=3)
     assert races == []
-    assert max(abs(gathered[k] - plain[k]) for k in plain) < 1e-5
+    assert max(apart(gathered[k], plain[k]) for k in plain) < 1e-5
 
 
 def test_without_the_wrap_nothing_is_gathered():

@@ -35,6 +35,7 @@ from pathlib import Path
 import pytest
 
 from harness import gpu_detect, machine
+from harness.compare import apart
 from tensorforge import toolchain
 from tensorforge.backend.pir import engines
 from tensorforge.backend.pir.allocate import MULT, allocate
@@ -826,7 +827,7 @@ def test_the_oracle_multiplies_as_the_ptx_lays_the_operands_out(name):
     on its own (`Interp._tcgen05_mma`); the bodies stage by the layouts the
     descriptors state and load D by the warps' quarters."""
     got, want = _run_oracle(CASES[name])
-    worst = max(abs(g - w) / max(1.0, abs(w)) for g, w in zip(got, want))
+    worst = max(apart(g, w) / max(1.0, abs(w)) for g, w in zip(got, want))
     assert worst < 1e-12, worst
 
 
@@ -880,7 +881,7 @@ def test_the_oracle_reads_6xbf16_s_words_two_terms_a_slot(name):
     case over BF16 elements gives over the same numbers."""
     case = WORD_CASES[name]
     got, want = _run_oracle(case)
-    worst = max(abs(g - w) / max(1.0, abs(w)) for g, w in zip(got, want))
+    worst = max(apart(g, w) / max(1.0, abs(w)) for g, w in zip(got, want))
     assert worst < 1e-12, worst
     twin, _ = _run_oracle(dataclasses.replace(case, words=False))
     assert got == twin
@@ -1335,6 +1336,6 @@ def test_gpu_on_sm100(name, kind, tmp_path):
     scale = max(abs(w) for w in want) or 1.0
     bound = 0.0 if kind == 'int' else 1e-5 * scale
     bad = [(i // case.n, i % case.n, g, w)
-           for i, (g, w) in enumerate(zip(got, want)) if abs(g - w) > bound]
+           for i, (g, w) in enumerate(zip(got, want)) if apart(g, w) > bound]
     assert not bad, (f'{len(bad)} of {len(want)} elements of D differ '
                      f'(row, column, got, want): {bad[:6]}')

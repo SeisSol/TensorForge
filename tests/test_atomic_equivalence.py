@@ -37,6 +37,7 @@ from dataclasses import replace
 
 import pytest
 
+from harness.compare import apart
 from tensorforge.common import target
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
@@ -146,7 +147,7 @@ def test_the_atomic_path_computes_what_the_plain_one_does(kind, m):
     b = evaluate_wave(atomic, lanes, seed=SEED, globals_only=True,
                       preset={'m0': 0.0})
     bad = {k for k in set(a) | set(b)
-           if abs((a.get(k) or 0.0) - (b.get(k) or 0.0)) > TOL}
+           if apart(a.get(k) or 0.0, b.get(k) or 0.0) > TOL}
     assert not bad, (
         f'{len(bad)} slots differ; e.g. '
         + ', '.join(f'{k}: plain={a.get(k)!r} atomic={b.get(k)!r}'

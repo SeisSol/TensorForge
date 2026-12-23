@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.compare import normwise
 from tensorforge.common.basic_types import Datatype
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -57,20 +58,6 @@ def _volume(precision):
     return fx.description(system, f'{system}-o6-{precision}', 'gpu_volume')
 
 
-def _normwise(got, want):
-    """The largest deviation per output, against its largest magnitude --
-    infinite where a cell is not a number, which `max` would pass over."""
-    out = {}
-    for alias in {alias for alias, _ in want}:
-        keys = [key for key in want if key[0] == alias]
-        scale = max(abs(want[key]) for key in keys) or 1.0
-        if any(got[key] != got[key] for key in keys):
-            out[alias] = float('inf')
-            continue
-        out[alias] = max(abs(got[key] - want[key]) for key in keys) / scale
-    return out
-
-
 def _source(description, precision, arch, **options):
     """The kernel a build of `description` emits."""
     import contextlib
@@ -98,7 +85,7 @@ def test_the_matrix_path_computes_on_the_oracle(arch, precision):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         got, _ = kernel.run({'tensor_cores': True})
-    for alias, error in _normwise(got, kernel.expected()).items():
+    for alias, error in normwise(got, kernel.expected()).items():
         assert error <= TOLERANCE[precision], (alias, error)
 
 
@@ -120,7 +107,7 @@ def test_a_window_that_starts_inside_a_slot_is_walked_to_its_end(window):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         got, _ = kernel.run({'tensor_cores': True})
-    for alias, error in _normwise(got, kernel.expected()).items():
+    for alias, error in normwise(got, kernel.expected()).items():
         assert error <= TOLERANCE['d'], (alias, error)
 
 
@@ -145,7 +132,7 @@ def test_the_matrix_path_reads_no_shared_memory_it_did_not_write(precision,
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         got, _ = kernel.run({'tensor_cores': True})
-    for alias, error in _normwise(got, kernel.expected()).items():
+    for alias, error in normwise(got, kernel.expected()).items():
         assert error <= TOLERANCE[precision], (alias, error)
 
 
@@ -167,5 +154,5 @@ def test_a_dropped_correction_term_is_seen():
             got, _ = kernel.run({'tensor_cores': True})
     finally:
         nvidia.MMAInstr.products = real
-    errors = _normwise(got, kernel.expected())
+    errors = normwise(got, kernel.expected())
     assert max(errors.values()) > 100 * TOLERANCE['s'], errors

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import pytest
 
+from harness.compare import apart
 from tensorforge.backend.instructions.memory.vectorize import (
     lead_threads_and_width, lead_vector_width)
 from tensorforge.backend.symbol import LeadIndex, LeadLoop
@@ -494,7 +495,7 @@ def _wrong_lead_indices(monkeypatch, M, N, width, **kw):
     except Abort as exc:
         pytest.skip(f'host interpreter cannot evaluate this shape: {exc}')
     return sorted({i % M for i, (a, b) in enumerate(zip(scalar, wide))
-                   if abs(a - b) > 1e-4})
+                   if apart(a, b) > 1e-4})
 
 
 def _slot_stride(extent, threads, width):

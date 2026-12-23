@@ -123,6 +123,32 @@ def test_a_temporary_reassigned_from_a_narrower_product(read_between):
     assert bisect.evaluate(rows, len(rows)) < 1e-6
 
 
+@pytest.mark.parametrize("cell", [0, 3])
+def test_a_cell_that_is_no_number_is_wrong_wherever_it_lies(cell, monkeypatch):
+    """Neither tool calls a kernel right that leaves a NaN."""
+    import lockstep
+    read = lockstep.read
+
+    def lost(*args):
+        got = np.array(read(*args), dtype=float)
+        got[cell] = np.nan
+        return got
+
+    monkeypatch.setattr(lockstep, "read", lost)
+    rows = _reassigned(False)
+    assert _load("prefix_bisect").evaluate(rows, len(rows)) == np.inf
+
+    validate = _load("validate_dump")
+    whole = ((0,), (4,))
+    monkeypatch.setattr(validate.reference, "load", lambda *_: [
+        _copy(_view("m0", whole), _view("m1", whole))])
+    for step in ("extract", "flatten_batching"):
+        monkeypatch.setattr(lockstep, step, lambda *_: "")
+    monkeypatch.setattr(lockstep, "run", lambda *_: None)
+    read = lambda *_: np.zeros(4)
+    assert validate.check("", "", "") == (np.inf, [("m0", np.inf)])
+
+
 def test_the_lane_count_is_the_kernels_own():
     lockstep = _load("lockstep")
     src = ('    // tensorforge-meta: {"launch":{"threads_per_mult":4},'

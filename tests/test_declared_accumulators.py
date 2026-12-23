@@ -47,6 +47,7 @@ import warnings
 
 import pytest
 
+from harness.compare import apart
 from tensorforge.backend.pir import IRBuilder, verify
 from tensorforge.backend.pir.core import (INDEX, SIZE, BufferType, Effect,
                                           MemSpace, Op, ScalarType,
@@ -326,7 +327,7 @@ def _right(name, arch, **options):
     want = kernel.expected()
     got = _on_the_oracle(kernel, arch, **options)
     scale = max(abs(w) for w in want.values())
-    wrong = [k for k in want if abs(got[k] - want[k]) > 1e-9 * scale]
+    wrong = [k for k in want if apart(got[k], want[k]) > 1e-9 * scale]
     assert not wrong, (len(wrong), len(want), wrong[:4])
 
 

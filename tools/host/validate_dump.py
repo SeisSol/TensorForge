@@ -20,9 +20,11 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'tests')]
 
 import lockstep
+from harness.compare import apart
 from tensorforge.reference import descriptors as reference
 
 
@@ -57,7 +59,7 @@ def check(dump, descriptors, kernel, seed=1, nonzero_dest=True):
             continue
         got = lockstep.read(mem, name, shapes[name], storage)
         exp = arrays[name]
-        rel = float((np.abs(got - exp) / np.maximum(np.abs(exp), 1e-9)).max())
+        rel = float((apart(got, exp) / np.maximum(np.abs(exp), 1e-9)).max())
         worst = max(worst, rel)
         detail.append((name, rel))
     return worst, detail

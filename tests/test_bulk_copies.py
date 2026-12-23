@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from harness.compare import apart
 from tensorforge.backend.pir import walk
 from tensorforge.backend.pir.allocate import MULT, allocate
 from tensorforge.backend.pir.asyncmem import schedule_async
@@ -76,7 +77,7 @@ def _product(mod, mem, elements):
                        for j in range(n)] for i in range(k)])
         got = np.array([[mem.get(('m0', e * m * n + i + j * m), 0.0) or 0.0
                          for j in range(n)] for i in range(m)])
-        worst = max(worst, float(np.max(np.abs(a @ b - got))))
+        worst = max(worst, float(np.max(apart(got, a @ b))))
     return worst
 
 

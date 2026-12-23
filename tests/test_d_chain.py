@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.compare import normwise
 from tensorforge.common.basic_types import Datatype
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -89,20 +90,6 @@ def _two_products(precision, windows, between=False):
 def _kernel(description, precision, arch='sm_90'):
     dtype = Datatype.F64 if precision == 'd' else Datatype.F32
     return HOST.Kernel(description, dtype, arch)
-
-
-def _normwise(got, want):
-    """The largest deviation per output, against its largest magnitude --
-    infinite where a cell is not a number."""
-    out = {}
-    for alias in {alias for alias, _ in want}:
-        keys = [key for key in want if key[0] == alias]
-        scale = max(abs(want[key]) for key in keys) or 1.0
-        if any(got[key] != got[key] for key in keys):
-            out[alias] = float('inf')
-            continue
-        out[alias] = max(abs(got[key] - want[key]) for key in keys) / scale
-    return out
 
 
 def _run(kernel, options):
@@ -177,9 +164,9 @@ def test_the_chained_volume_computes_on_the_oracle(arch, precision):
     kernel = _kernel(_volume(precision), precision, arch)
     want = kernel.expected()
     chained = _run(kernel, CHAIN)
-    for alias, error in _normwise(chained, want).items():
+    for alias, error in normwise(chained, want).items():
         assert error <= TOLERANCE[precision], (alias, error)
-    for alias, error in _normwise(chained, _run(kernel, PLAIN)).items():
+    for alias, error in normwise(chained, _run(kernel, PLAIN)).items():
         assert error <= SAME, (alias, error)
 
 
@@ -196,7 +183,7 @@ def test_two_products_of_different_windows_chain(precision, windows):
     assert chains == [2]
     kernel = _kernel(description, precision)
     got = _run(kernel, CHAIN)
-    for alias, error in _normwise(got, kernel.expected()).items():
+    for alias, error in normwise(got, kernel.expected()).items():
         assert error <= TOLERANCE[precision], (alias, error)
 
 
@@ -211,7 +198,7 @@ def test_a_window_narrower_than_its_operator_does_not_join(first):
     assert sorted(chains) == [1, 1]
     kernel = _kernel(description, 'd')
     got = _run(kernel, CHAIN)
-    for alias, error in _normwise(got, kernel.expected()).items():
+    for alias, error in normwise(got, kernel.expected()).items():
         assert error <= TOLERANCE['d'], (alias, error)
 
 
@@ -224,7 +211,7 @@ def test_a_read_of_the_output_between_ends_the_chain():
     assert sorted(chains) == [1, 1]
     kernel = _kernel(description, 'd')
     got = _run(kernel, CHAIN)
-    for alias, error in _normwise(got, kernel.expected()).items():
+    for alias, error in normwise(got, kernel.expected()).items():
         assert error <= TOLERANCE['d'], (alias, error)
 
 
