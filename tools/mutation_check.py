@@ -11120,15 +11120,22 @@ GROUPS['mutantbaseline'] = ('tests/test_mutation_harness.py', [
 ])
 
 #: What a caller is told this TensorForge does, by name and backend
-#: (`interop.supports`): SeisSol generates its face traces by the answer, so a
-#: yes where the kernels are not checked, or a no where they are, changes
-#: what it generates.
+#: (`interop.supports`): SeisSol generates its face traces and its plasticity
+#: by the answer, so a yes where the kernels are not checked, or a no where
+#: they are, changes what it generates.
 GROUPS['features'] = ('tests/test_features.py', [
     ('row_blocks answered no under every backend',
-     sub(INTEROP, "FEATURES = {'row_blocks': frozenset({'cuda'})}",
-         "FEATURES = {'row_blocks': frozenset()}", 1)),
+     sub(INTEROP, "FEATURES = {'row_blocks': frozenset({'cuda'}),",
+         "FEATURES = {'row_blocks': frozenset(),", 1)),
     ('row_blocks answered yes under ESIMD, which refuses it',
-     sub(INTEROP, "frozenset({'cuda'})", "frozenset({'cuda', 'esimd'})", 1)),
+     sub(INTEROP, "{'row_blocks': frozenset({'cuda'})",
+         "{'row_blocks': frozenset({'cuda', 'esimd'})", 1)),
+    ('staged_writes answered no under every backend',
+     sub(INTEROP, "'staged_writes': frozenset({'cuda'})",
+         "'staged_writes': frozenset()", 1)),
+    ('staged_writes answered yes under ESIMD, where nobody compared its numbers',
+     sub(INTEROP, "'staged_writes': frozenset({'cuda'})",
+         "'staged_writes': frozenset({'cuda', 'esimd'})", 1)),
     ('any name answered yes under CUDA',
      sub(INTEROP, '    return backend in FEATURES.get(feature, ())\n',
          "    return backend == 'cuda'\n", 1)),
