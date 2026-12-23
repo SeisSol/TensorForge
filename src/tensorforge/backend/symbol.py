@@ -8,7 +8,8 @@ import contextlib
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from functools import reduce
 from tensorforge.common.context import Context
-from tensorforge.common.basic_types import Datatype, ElementAddressing
+from tensorforge.common.basic_types import (Addressing, Datatype,
+                                            ElementAddressing)
 from tensorforge.common.exceptions import GenerationError, InternalError
 from .writer import Writer
 from . import elementmask
@@ -1978,8 +1979,18 @@ class Symbol:
           f'inside a lane\'s own run of rows')
     head = min(max(-(-(start - origin) // wide), 0), block)
     tail = min(max(-(-(start + length - origin) // wide), 0), block)
+    whole = (packing.granule % (block * wide) == 0
+             and (head, tail) == (0, block))
+    if whole and (li.valid is None or self._zero_rows(
+        index, lower[0] + origin + wide * li.valid,
+        lower[0] + origin + wide * block)):
+      # The lanes' slots are all this column's, and those past the window
+      # hold zeros: the operand's own, or what its run is rounded out with.
+      return [LeadIndex(base, block, li._stride, width=wide,
+                        offset=shift + packing.offsets[column] - start)] + [
+                            lower[d] for d in range(1, len(index))]
     unstored = _cuts_kept_lanes(head, tail, li.first, li.valid, block)
-    if li.first:
+    if li.first and not whole:
       head = max(head, li.first)
     if li.valid is not None:
       tail = min(tail, li.valid)
@@ -1999,6 +2010,132 @@ class Symbol:
                            valid=valid, pad=False, first=first,
                            unstored=unstored)
     return [lead_index] + [lower[d] for d in range(1, len(index))]
+
+  def _grouped_load(self, writer, context, index, nontemp):
+    """The rows a lane reads of a column stored in whole blocks of the lanes,
+    several of them side by side (`Packing.groups`), or None where the column
+    has none there.
+
+    What `_interleaved_load` is to an operand stored whole: the lane's rows of
+    a group in one aligned vector, which the other reads of the group share.
+    Every lane reads, those outside the window numbers of the same column if
+    it has any there: the multiplication keeps them out of what it computes
+    (`MultilinearInstruction._numbers_past`)."""
+    from tensorforge.backend.pir.core import ScalarType
+    packing = self.obj.packing
+    lower = [int(x) for x in self.data_view.get_dim_offsets()]
+    lead = unwrap_lead(index[0])
+    column = self._named_column(index)
+    base = None if lead is None else lead[0].nonlead()
+    if (column is None or lead is None or lead[0]._value is not None
+            or lead[0].width != 1 or lead[0]._block != packing.granule
+            or not isinstance(base, (int, np.integer))):
+      raise InternalError(
+          f'{self.name}: rows stored side by side are read at a named slot '
+          f'and column, one a lane over {packing.granule} lanes, not at '
+          f'{index!r}')
+    li, shift = lead
+    lanes, size = li._block, self.get_fptype().size()
+    row = lanes * int(base) + shift - lower[0]
+    at = row - packing.starts[column]
+    if not 0 <= at < packing.lengths[column]:
+      return None
+    if at % lanes:
+      raise InternalError(
+          f'{self.name}: lane 0 reads row {row} of the box, inside a block '
+          f'of the lanes')
+    step, many = at // lanes, packing.groups[column]
+    addr = writer.lane_offset(lanes, li._stride, hint='lane')
+    if many > 1:
+      addr = writer.op('mul', INDEX, addr, many, hint='a')
+    behind = packing.offsets[column] + step // many * many * lanes
+    if behind:
+      addr = writer.op('add', INDEX, addr, behind, hint='a')
+    value = writer.load(self, addr,
+                        type_=(ScalarType(self.get_fptype(), many) if many > 1
+                               else ScalarType(self.get_fptype())),
+                        hint='data', align=many * size if many > 1 else None,
+                        layout=layout_of(index, self.num_threads),
+                        nontemporal=nontemp)
+    if many > 1:
+      value = writer.extract(value, step % many, hint='p')
+    return value
+
+  def _named_column(self, index):
+    """The packing's number of the column `index` names (`Packing`), or None
+    where the kernel computes it."""
+    column, extent = 0, 1
+    lower = [int(x) for x in self.data_view.get_dim_offsets()]
+    for d, size in enumerate(self.data_view.shape):
+      if not d:
+        continue
+      value, shifted = index[d], 0
+      while isinstance(value, VarOffset):
+        shifted += value.offset
+        value = value.variable
+      if isinstance(value, Immediate):
+        value = value._value
+      if not isinstance(value, (int, np.integer)):
+        return None
+      column += (int(value) + shifted - lower[d]) * extent
+      extent *= int(size)
+    return column
+
+  def _zero_rows(self, index, low: int, high: int) -> bool:
+    """Whether this operand's own numbers are zero in the rows `[low, high)`
+    of the column `index` names, those past its box among them; of a merged
+    run's operand, those of every member."""
+    members = self._stored_as()
+    if not members or not all(m.has_values() for m in members):
+      return False
+    column = []
+    for value in index[1:]:
+      shifted = 0
+      while isinstance(value, VarOffset):
+        shifted += value.offset
+        value = value.variable
+      if isinstance(value, Immediate):
+        value = value._value
+      if not isinstance(value, (int, np.integer)):
+        return False
+      column.append(int(value) + shifted)
+    low = max(low, int(self.obj.bbox.lower()[0]))
+    high = min(high, int(self.obj.bbox.upper()[0]))
+    return not any(m.nonzero_pattern.is_nz((row, *column))
+                   for m in members for row in range(low, high))
+
+  def _stored_as(self):
+    """The tensors a read of this symbol may find in memory: its own, or one
+    of those a merged run's stand-in stands for."""
+    if getattr(self.obj, 'is_variant', False):
+      return tuple(getattr(self.obj, 'variant_members', ()))
+    return (self.obj,)
+
+  def _whole_index(self, context, index):
+    """`index`, held off no lane past the window where a dense operand of the
+    batch's has the room for all of them (`Options.pack_reads`): those lanes
+    read rows of the same column that hold zeros, as the predicate would have
+    given them.  Lanes ahead of the window stay held off."""
+    lead = unwrap_lead(index[0]) if index else None
+    if (lead is None or lead[0].valid is None
+            or context.get_user_options().pack_reads == 'held'
+            or self.stype not in (SymbolType.Global, SymbolType.Batch)
+            or self.obj.addressing is not Addressing.NONE
+            or not self.obj.is_dense()
+            or any(m.storage_order is not None for m in self._stored_as())
+            or self.data_view.get_dim_strides()[0] != 1):
+      return index
+    li, shift = lead
+    base, wide = li.nonlead(), li.width
+    if li._value is not None or not isinstance(base, (int, np.integer)):
+      return index
+    low = wide * li._block * int(base) + shift
+    high = low + wide * li._block
+    if (high > int(self.obj.bbox.upper()[0])
+            or not self._zero_rows(index, low + wide * li.valid, high)):
+      return index
+    return [LeadIndex(base, li._block, li._stride, width=wide, offset=shift,
+                      first=li.first), *index[1:]]
 
   def _packed_row(self, index, packing, column, computed, row, lower):
     """A read of a packed operand at a row every lane takes alike.
@@ -4024,10 +4161,21 @@ class Symbol:
               and (self.stype in (SymbolType.Global, SymbolType.Batch)
                    or (self.stype is SymbolType.SharedMem
                        and getattr(self, 'verbatim', False)))):
+        if self.obj.packing.groups is not None:
+          if (variable is not None or bc_index is not None or parts != 1
+                  or part or shift is not None):
+            raise InternalError(
+                f'{self.name}: rows stored side by side are read as values, '
+                f'one a lane')
+          return self._grouped_load(writer, context, read_index,
+                                    nontemp and self.stype
+                                    is not SymbolType.SharedMem)
         read_index = self._packed_index(writer, context, read_index)
         if read_index is None:
           # A row the packing does not store (`_packed_row`): zero.
           return None
+      elif variable is None and bc_index is None and parts == 1:
+        read_index = self._whole_index(context, read_index)
 
       if variable is None and self.stype in (
               SymbolType.Register, SymbolType.Scratch, SymbolType.SharedMem,

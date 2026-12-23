@@ -2895,19 +2895,18 @@ class MultilinearInstruction(ComputeInstruction):
         # column it cannot fold into an address.  SeisSol's order-8
         # derivative is the case -- one unrolled reader offering `runs` to
         # five readers of which the later ones roll.
-        rolled = any(
-            user._reduction_is_rolled()
-            for user in (self,) + tuple(
-                u for u in sym.get_user_list()
-                if isinstance(u, MultilinearInstruction) and u is not self))
+        readers = (self,) + tuple(
+            u for u in sym.get_user_list()
+            if isinstance(u, MultilinearInstruction) and u is not self)
+        rolled = any(user._reduction_is_rolled() for user in readers)
         # And by default not at all where one rolls (`Options.pack_rolled`).
-        # Folded away, a packed read is free -- its numbers are immediates and
-        # its lane range a constant.  In a real loop every one of them is
-        # paid a trip: the column's numbers read from a table, the range
-        # compared, the read held off the lanes outside it, and the operand
-        # out of the interleave, which would have read a lane's rows as one
-        # vector.  SeisSol elastic at order 8 on sm_120, dense against
-        # packed: localFluxAll and derivative -12 to -13 %.
+        # Where the column is a constant, so are a packed read's numbers and
+        # its lane range.  In a real loop every one of them is paid a trip:
+        # the column's numbers read from a table, the range compared, the
+        # read held off the lanes outside it, and the operand out of the
+        # interleave, which would have read a lane's rows as one vector.
+        # SeisSol elastic at order 8 on sm_120, dense against packed:
+        # localFluxAll and derivative -12 to -13 %.
         if rolled and not self._context.get_user_options().pack_rolled:
             return
         # With `pack_tables` the per-column numbers are read at run time
@@ -2926,13 +2925,48 @@ class MultilinearInstruction(ComputeInstruction):
         # stand-in's body addresses whichever member the counter names, so
         # two members packed differently would read one another's slots
         # (`packing.pack_union`).
+        # How a run is read (`Options.pack_reads`): held off the lanes outside
+        # it, or, rounded out to whole blocks of the reader's lanes, on every
+        # lane.  In global memory alone: an image in shared memory is packed
+        # to fit there, by the size the prologue counted
+        # (`Generator._pack_estimate`).  Not where a loop hands the column
+        # over, whose address asks for the lanes either way, nor where a lane
+        # takes several rows at once, whose blocks are longer than a column.
+        reads = self._context.get_user_options().pack_reads
+        if reads not in ('held', 'block', 'vector'):
+            raise GenerationError(
+                f'pack_reads={reads!r}: held, block or vector')
+        whole = (reads != 'held' and not rolled and grain == 1
+                 and sym.stype is not SymbolType.SharedMem)
+        if whole and kind in ('fit', 'auto'):
+            # A box of whole blocks with none to leave out stays as it is,
+            # and is read the same way (`Symbol._whole_index`).
+            kinds = ('runs',)
+        # The rows ahead of the box in the block of the lanes that holds its
+        # first one: a reader's lanes start with its window.
+        phases = {(lower[0] - user._eff_offset(0, 0)) % threads
+                  for user in readers}
+        # Blocks side by side only where every reader takes whole ones: with
+        # the lanes on the same rows, and none in another section (`Tensor.
+        # read_elsewhere`), the rule of `_offer_simt_order`, which may start
+        # its lanes elsewhere or name a row by its number.
+        # `Symbol._grouped_load` can address neither.  One behind the other
+        # the blocks are a run as any (`Symbol._packed_index`).
+        beside = reads == 'vector' and len(phases) == 1 and not any(
+            getattr(m, 'read_elsewhere', False) for m in (a_obj,) + members)
         chosen = None
         for name in kinds:
             if name == 'bits' and (grain != 1
                                    or not self._bitset_fits(a_obj, shape[0],
                                                             threads)):
                 continue
-            chosen = packing_mod.pack_union(members, name, grain)
+            if whole and name != 'bits':
+                chosen = packing_mod.pack_union(
+                    members, name, threads, grow=True,
+                    phase=(lower[0] - self._eff_offset(0, 0)) % threads,
+                    widest=16 // a_obj.datatype.size() if beside else 1)
+            else:
+                chosen = packing_mod.pack_union(members, name, grain)
             if (chosen is not None and rolled and not chosen.uniform
                     and not tables):
                 chosen = None
@@ -4243,19 +4277,21 @@ class MultilinearInstruction(ComputeInstruction):
         operand find numbers of the operand's there?
 
         Where the operand is stored in an order of the reader's, the SIMT
-        interleave or a matrix instruction's fragments: every lane reads a
-        vector or a fragment whole, and those past the rows whatever rows the
-        operand has there.  How it is stored is settled when the stream is
-        final (`settle_storage`) and this is asked before.  So what counts is
+        interleave, a packing whose blocks lie side by side (`pack_reads`) or
+        a matrix instruction's fragments: every lane reads a vector or a
+        fragment whole, and those past the rows whatever rows the operand has
+        there.  How it is stored is settled when the stream is final
+        (`settle_storage`) and this is asked before.  So what counts is
         whether it could be stored so, and then the numbers: past the window
         an operator of SeisSol's has none in the columns the window reads, or
         no rows at all.  Numbers nobody told us are numbers."""
         obj = getattr(self._ops[0].symbol, 'obj', None)
+        asked = self._context.get_user_options()
         if (not isinstance(obj, Tensor)
                 or obj.addressing is not Addressing.NONE
                 or not obj.is_dense()
-                or not (_copies(obj) or self._context.get_user_options()
-                        .prepare_operands)):
+                or not (_copies(obj) or asked.prepare_operands
+                        or asked.pack_reads == 'vector')):
             return False
         region = self._ops[0]
         first = [int(at) + int(low) for at, low in zip(

@@ -132,6 +132,7 @@ class Preferences:
     pin_loads: Union[int, str] = 0
     #: and the rest under their own names.
     preload_globals: bool = False
+    pack_reads: str = 'held'
     preload_shards: bool = False
     stream_shards: float = 0.0
     stage_members: bool = False
@@ -218,6 +219,9 @@ PREFERENCES = {
         # reduction of 120, rolled -- gathered took `neighboringFlux` from
         # 98 to 42 ns an element and `localFlux` from 90 to 42.
         ell_gather=64,
+        # A load under a predicate is three instructions, and such loads wait
+        # for one another (`Options.pack_reads`).
+        pack_reads='vector',
         tune_matrix_path=True,
         # ptxas held to the body's order where it would spill, by the
         # estimate or -- under `autotune=lanes` -- by ptxas's own report

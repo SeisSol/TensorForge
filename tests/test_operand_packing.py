@@ -174,7 +174,8 @@ def test_a_merged_build_taken_over_stores_its_members_as_it_reads_them():
     descrs, members = _faces()
     gen = Generator(descrs, Context(arch="sm_120", backend="cuda",
                                     fp_type=Datatype.F32,
-                                    options=Options(pack_operands="runs")))
+                                    options=Options(pack_operands="runs",
+                                                    pack_reads="held")))
     merged = gen._sibling(merge_within=Generator.EVERY_RUN)
     merged.generate()
     alike = [t.storage_elements() for t in members]
@@ -287,7 +288,7 @@ def test_off_offers_no_packing():
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_offer_shrinks_the_buffer_and_the_order_says_how(kind):
     values = _band(rows=24, cols=7)
-    _, t = _generated(values, kind)
+    _, t = _generated(values, kind, pack_reads="held")
     assert t.packing is not None and t.packing.kind == kind
     assert t.storage_elements() == t.packing.elements < values.size
     assert len(t.storage_values()) == t.packing.elements
@@ -308,7 +309,7 @@ def test_a_read_outside_the_run_is_held_off_its_lanes():
     element before the run is the previous column's number, not a zero."""
     values = np.zeros((32, 6))
     values[5:21, :] = 1.5
-    gen, t = _generated(values, "rows")
+    gen, t = _generated(values, "rows", pack_reads="held")
     src = gen.get_kernel()
     assert t.packing.starts[0] == 5 and t.packing.lengths[0] == 16
     assert "_lead >= 5" in src.replace("(", "").replace(")", "")
@@ -842,3 +843,310 @@ def test_a_window_the_matrix_paths_decline_is_not_stored_for_them():
     a = next(s.obj for s in gen.built._scopes.get_global_scope().values()
              if getattr(s.obj, 'alias', None) == 'A')
     assert getattr(a, 'packing', None) is not None
+
+
+# ---------------------------------------------------------------------------
+# How a run is read (`Options.pack_reads`)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("granule,phase", [(8, 0), (8, 3), (32, 0), (32, 5)])
+def test_a_run_of_whole_lane_blocks_holds_every_value_once(granule, phase):
+    """The reader's lane blocks are the unit, and the box may begin `phase`
+    rows into one: a run ends where they do, on either side past the box
+    where they reach past it, and a slot of no row holds a zero."""
+    values = _band()
+    rows = values.shape[0]
+    p = pack_union((_tensor(values),), "runs", granule, grow=True,
+                   phase=phase)
+    assert all((start + phase) % granule == 0 for start in p.starts)
+    assert all(length % granule == 0 for length in p.lengths)
+    order = p.order()
+    assert len(order) == p.elements == sum(p.lengths)
+    kept = {cell: slot for slot, cell in enumerate(order) if cell >= 0}
+    assert len(kept) == sum(cell >= 0 for cell in order)
+    assert set(np.flatnonzero(values.ravel(order="F"))) <= set(kept)
+    for cell, slot in kept.items():
+        assert p.slot(cell % rows, cell // rows) == slot
+
+
+@pytest.mark.parametrize("granule,phase,widest", [
+    (8, 0, 2), (8, 3, 4), (6, 0, 4), (32, 0, 4), (32, 5, 2)])
+def test_blocks_side_by_side_are_what_a_lane_reads_in_one_load(granule, phase,
+                                                               widest):
+    """A column takes as few loads as `widest` granules in one allow, and no
+    more slots than these.  What a lane reads in one is adjacent and starts
+    on a boundary of the vector, which six lanes have for two values and not
+    for four."""
+    values = _band(rows=100, cols=9, runs=[
+        (0, 3), (5, 30), (30, 33), (2, 70), (36, 99), (12, 12), (0, 99),
+        (64, 90), (7, 60)])
+    p = pack_union((_tensor(values),), "runs", granule, grow=True,
+                   phase=phase, widest=widest)
+    single = pack_union((_tensor(values),), "runs", granule, grow=True,
+                        phase=phase)
+    assert single.groups is None and max(p.groups) == (
+        2 if granule == 6 else widest)
+    order = p.order()
+    assert set(np.flatnonzero(values.ravel(order="F"))) <= set(order)
+    kept = [cell for cell in order if cell >= 0]
+    assert len(set(kept)) == len(kept)
+    for c in range(p.columns):
+        blocks, many = single.lengths[c] // granule, p.groups[c]
+        most = 2 if granule == 6 else widest
+        loads = p.lengths[c] // granule // many
+        assert loads == -(-blocks // most)
+        assert many == 1 or loads < -(-blocks // (many // 2))
+        for block in range(0, loads * many, many):
+            for lane in range(granule):
+                slots = [p.slot(p.starts[c] + (block + s) * granule + lane, c)
+                         for s in range(many)]
+                assert slots == list(range(slots[0], slots[0] + many))
+                assert slots[0] % many == 0
+
+
+def test_a_form_larger_than_the_box_is_taken_where_that_is_asked_for():
+    """Whole blocks of eight over a box of nine rows: every column runs
+    across two.  And never one that is the box itself."""
+    t = _tensor(_band(rows=9, cols=4, runs=[(6, 8)] * 4))
+    assert pack_union((t,), "runs", 8) is None
+    assert pack_union((t,), "runs", 8, grow=True).elements == 64
+    full = _tensor(np.ones((16, 4)))
+    assert pack_union((full,), "runs", 8, grow=True) is None
+
+
+def _multiplied(values, window=None, first=0, datatype=Datatype.F64,
+                whole=False, **options):
+    """`C = A B` over the rows `window` of `A`, whose box begins in row
+    `first`: the conditional loads of `A`, all of them, and whether the host
+    oracle finds NumPy's numbers.  For several `values` `C += A B` with each;
+    `whole`: every row of `C` takes the sum, which has nothing outside the
+    window."""
+    import contextlib
+    import io
+
+    from harness import evaluate
+    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.reference import kernel_eval
+
+    several = isinstance(values, list)
+    numbers = dict(zip((f"A{i}" for i in range(len(values))), values)
+                   ) if several else {"A": values}
+    rows, cols = next(iter(numbers.values())).shape
+    low, high = window or (first, rows)
+
+    def products():
+        operators = [Tensor([rows, cols], Addressing.NONE,
+                            BoundingBox([first, 0], [rows, cols]),
+                            alias=alias, datatype=datatype, data=stored)
+                     for alias, stored in numbers.items()]
+        b, c = (Tensor(shape, Addressing.STRIDED,
+                       BoundingBox([0, 0], shape), alias=alias,
+                       datatype=datatype)
+                for alias, shape in (("B", [cols, 5]), ("C", [rows, 5])))
+        return [MultilinearDescr(
+            SubTensor(c) if whole
+            else SubTensor(c, BoundingBox([low, 0], [high, 5])),
+            [SubTensor(a, BoundingBox([low, 0], [high, cols])), SubTensor(b)],
+            [[0, -1], [-1, 1]], [[0, 1], [0, 1]], add=several or whole)
+            for a in operators], operators, (b, c)
+
+    descrs, operators, (b, c) = products()
+    gen = Generator(descrs, Context(arch="sm_100a", backend="cuda",
+                                    fp_type=datatype,
+                                    options=Options(**options)))
+    with contextlib.redirect_stdout(io.StringIO()):
+        gen.generate()
+    text = gen.get_kernel()
+    lanes, mults = kernel_eval.launch_geometry(gen.get_launcher())
+    memory = kernel_eval.evaluate_wave(
+        text, lanes, seed=5, globals_only=True, mults=mults,
+        preset={a.name: [float(v) for v in a.storage_values()]
+                for a in operators})
+    seed = kernel_eval.Slot(5)
+    arrays = {t.alias: np.array([seed.read(t.name, i) for i in range(
+        int(np.prod(t.shape)))]).reshape((1, *t.shape), order="F")
+        for t in (b, c)}
+    got = arrays["C"][0].copy()
+    for i in range(got.size):
+        cell = np.unravel_index(i, got.shape, order="F")
+        got[cell] = memory.get((c.name, i), got[cell])
+    arrays.update((alias, stored[None].copy())
+                  for alias, stored in numbers.items())
+    evaluate.evaluate(products()[0], arrays)
+    # by its own name, or by that of the loop which stands for all of them
+    name = "glb_(?:" + "|".join([a.name for a in operators] + [r"v\d+"]) + ")"
+    held = len(re.findall(rf"\? \({name}\[", text))
+    close = 1e-12 if datatype is Datatype.F64 else 1e-5
+    return (held, len(re.findall(rf"\b{name}\[", text)),
+            np.allclose(got, arrays["C"][0], rtol=close, atol=close))
+
+
+#: 41 rows, more than the 32 lanes: runs within a lane block and across two.
+RUNS = [(0, 3), (5, 30), (30, 33), (2, 40), (36, 40), (12, 12), (31, 31)]
+
+
+def test_a_run_of_whole_lane_blocks_is_read_without_a_condition():
+    """A run that ends where it ends holds the lanes outside it off; one
+    rounded out to the reader's blocks has a slot for each of them."""
+    values = _band(rows=41, cols=7, runs=RUNS)
+    held, loads, right = _multiplied(values, pack_reads="held")
+    assert held and right
+    held, loads, right = _multiplied(values, pack_reads="block")
+    assert loads and not held and right
+
+
+@pytest.mark.parametrize("rows,datatype,block,vector", [
+    (41, Datatype.F64, 9, 7), (120, Datatype.F64, 19, 11),
+    (120, Datatype.F32, 19, 7)])
+def test_several_blocks_of_a_column_are_one_load(rows, datatype, block,
+                                                 vector):
+    """Two values of double precision or four of single, a lane's rows in the
+    blocks of a column side by side: what one load takes where `block` takes
+    one a block."""
+    runs = RUNS if rows == 41 else [
+        (0, 3), (5, 30), (30, 33), (2, 119), (36, 119), (0, 119), (0, 119)]
+    values = _band(rows=rows, cols=7, runs=runs)
+    for reads, count in (("block", block), ("vector", vector)):
+        held, loads, right = _multiplied(values, datatype=datatype,
+                                         pack_reads=reads)
+        assert (held, loads, right) == (0, count, True), reads
+
+
+@pytest.mark.parametrize("reads", ["block", "vector"])
+@pytest.mark.parametrize("first", [1, 9])
+def test_the_blocks_are_the_reader_s_where_the_box_begins_inside_one(first,
+                                                                     reads):
+    """SeisSol's `kDivM` begins in row 1, and what reads it from row 0 on."""
+    values = _band(rows=41, cols=7, runs=RUNS)
+    values[:first] = 0
+    held, loads, right = _multiplied(values, first=first, pack_reads=reads)
+    assert loads and not held and right
+
+
+@pytest.mark.parametrize("window", [(0, 40), (9, 64), (9, 40), (40, 64)])
+def test_side_by_side_what_the_window_leaves_out_is_no_number(window):
+    """The product covers the rows `window` of 64, the operand has numbers in
+    all of them, and the other rows of the result stay as they are.  A lane
+    reads its two rows of a column in one load, also where one is outside, and
+    the epilogue does not take that one for a zero (`_numbers_past`), whether
+    the interleave is on offer or not."""
+    values = _band(rows=64, cols=7, runs=[(c, 57 + c) for c in range(7)])
+    for prepared in (False, True):
+        held, loads, right = _multiplied(
+            values, window, whole=True, pack_reads="vector",
+            prepare_operands=prepared)
+        assert loads and right
+
+
+@pytest.mark.parametrize("starts,together", [((9, 9), True), ((9, 41), True),
+                                             ((9, 0), False),
+                                             ((0, 9), False)])
+def test_two_slices_of_an_operator_lie_side_by_side_for_the_same_lanes(
+        starts, together):
+    """`C0 += A[s0:, :] B0` and `C1 += A[s1:, :] B1`: lane 0 has row `s0` of
+    the one and row `s1` of the other.  Whole blocks of the first are none of
+    the second unless the two are whole blocks apart, and where they are not
+    they lie one behind the other, held off the lanes outside."""
+    import contextlib
+    import io
+
+    from harness import evaluate
+    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.reference import kernel_eval
+
+    values = _band(rows=64, cols=7, runs=[(c, 57 + c) for c in range(7)])
+
+    def products():
+        a = Tensor([64, 7], Addressing.NONE, BoundingBox([0, 0], [64, 7]),
+                   alias="A", datatype=Datatype.F64, data=values)
+        descrs, tensors = [], []
+        for n, start in enumerate(starts):
+            rows = 64 - start
+            b, c = (Tensor(shape, Addressing.STRIDED,
+                           BoundingBox([0, 0], shape), alias=f"{name}{n}",
+                           datatype=Datatype.F64)
+                    for name, shape in (("B", [7, 5]), ("C", [rows, 5])))
+            descrs.append(MultilinearDescr(
+                SubTensor(c),
+                [SubTensor(a, BoundingBox([0, 0], [rows, 7]), [start, 0],
+                           sliced=True), SubTensor(b)],
+                [[0, -1], [-1, 1]], [[0, 1], [0, 1]], add=True))
+            tensors += [b, c]
+        return descrs, a, tensors
+
+    descrs, a, tensors = products()
+    gen = Generator(descrs, Context(arch="sm_100a", backend="cuda",
+                                    fp_type=Datatype.F64,
+                                    options=Options(pack_reads="vector")))
+    with contextlib.redirect_stdout(io.StringIO()):
+        gen.generate()
+    lanes, mults = kernel_eval.launch_geometry(gen.get_launcher())
+    memory = kernel_eval.evaluate_wave(
+        gen.get_kernel(), lanes, seed=5, globals_only=True, mults=mults,
+        preset={a.name: [float(v) for v in a.storage_values()]})
+    seed = kernel_eval.Slot(5)
+    before = {t.alias: np.array([seed.read(t.name, i) for i in range(
+        int(np.prod(t.shape)))]).reshape((1, *t.shape), order="F")
+        for t in tensors}
+    want = {**{name: x.copy() for name, x in before.items()},
+            "A": values[None].copy()}
+    evaluate.evaluate(products()[0], want)
+    for t in tensors:
+        got = before[t.alias][0].copy()
+        for i in range(got.size):
+            cell = np.unravel_index(i, got.shape, order="F")
+            got[cell] = memory.get((t.name, i), got[cell])
+        assert np.allclose(got, want[t.alias][0], rtol=1e-12, atol=1e-12)
+    assert (a.packing.groups is not None) == together
+
+
+@pytest.mark.parametrize("packed", ["fit", "off"])
+def test_what_the_window_leaves_out_is_read_as_zero(packed):
+    """The product stops at row 20, and the operand has numbers in the rows
+    past it: a lane there has to come by the zero it is said to have, packed
+    or not.  Where its own numbers are zero there it reads them."""
+    options = dict(pack_operands=packed, prepare_operands=False,
+                   pack_reads="block")
+    values = _band(rows=64, cols=7, runs=[(c, 45 + c) for c in range(7)])
+    held, loads, right = _multiplied(values, (0, 20), **options)
+    assert held == loads and right
+    values[20:] = 0
+    held, loads, right = _multiplied(values, (0, 20), **options)
+    assert loads and not held and right
+
+
+@pytest.mark.parametrize("rows,first", [(41, 0), (64, 9)])
+def test_a_dense_box_has_no_row_past_its_ends(rows, first):
+    """Not packed, an operand has the rows of its box and no more: past them
+    lie the next column's, which a lane without a row there may not take."""
+    values = _band(rows=rows, cols=7, runs=[(first, rows - 1)] * 7)
+    held, loads, right = _multiplied(
+        values, first=first, pack_operands="off", prepare_operands=False,
+        pack_reads="block")
+    assert held and loads and right
+
+
+@pytest.mark.parametrize("last", [39, 45])
+def test_a_merged_run_s_columns_lie_side_by_side_in_every_operator(last):
+    """The same loop with the blocks of a column in one load."""
+    operators = [_band(rows=64, cols=7, seed=f, runs=[
+        (c if c < 4 else 29 + c, stop) for c in range(7)])
+        for f, stop in enumerate((39, 39, 39, last))]
+    held, loads, right = _multiplied(operators, (0, 40), merge_variants=True,
+                                     pack_reads="vector")
+    assert loads and right
+
+
+@pytest.mark.parametrize("last", [39, 45])
+def test_a_merged_run_asks_every_operator_for_its_zeros(last):
+    """The loop reads four operators through one name, over rows 0 to 39 of
+    64, three of their columns stored from row 32 on.  The lanes past those
+    rows read zeros where none of the four has a number there, and have to be
+    held off where one has."""
+    operators = [_band(rows=64, cols=7, seed=f, runs=[
+        (c if c < 4 else 29 + c, stop) for c in range(7)])
+        for f, stop in enumerate((39, 39, 39, last))]
+    held, loads, right = _multiplied(operators, (0, 40), merge_variants=True,
+                                     pack_reads="block")
+    assert loads and right
+    assert bool(held) == (last >= 40)
