@@ -3257,11 +3257,13 @@ def _derivative_case(order, precision, output, options, batch=4099,
                      name='multi_element_lanes'):
     """The harness's case of the derivative, compared at `output` -- the
     time integral or an order's derivative: the factors the driver's 0.5
-    (`driver_emit.collect_operands`), an output nothing gives the kernel
-    zero, as the driver hands it over.  The rows grow by orders of magnitude
-    from an order to the next, up to 1e9 at o6, and a row's rounding with
-    them: each row is held to its size over the batch, 1e-5 of it in F32
-    and 1e-13 in F64 -- the GPUs' worst is 2e-7 and 6e-16."""
+    (`driver_emit.collect_operands`), and the rows of the output past its
+    order's window as the kernel found them, as the forms with several
+    elements to a multiplication leave them (`element_group.classify`).  The
+    rows grow by orders of magnitude from an order to the next, up to 1e9 at
+    o6, and a row's rounding with them: each row is held to its size over the
+    batch, 1e-5 of it in F32 and 1e-13 in F64 -- the GPUs' worst is 2e-7 and
+    6e-16."""
     import numpy as np
     descrs = _descrs('derivative', order, precision)
     outputs, scalars = {}, {}
@@ -3278,7 +3280,7 @@ def _derivative_case(order, precision, output, options, batch=4099,
     every = _reference_all(descrs)
 
     def reference(inputs, dest_in):
-        given = dict(inputs)
+        given = {output: dest_in, **inputs}
         for alias, t in outputs.items():
             if alias not in given:
                 given[alias] = np.zeros((len(dest_in),) + tuple(

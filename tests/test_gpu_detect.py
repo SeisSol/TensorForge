@@ -1,7 +1,10 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""`gpu_detect.detect_intel` against what `sycl-ls` actually prints."""
+"""`gpu_detect` against what `sycl-ls`, `nvidia-smi` and `rocminfo` actually
+print, and against what the environment leaves of it."""
+
+import pytest
 
 from harness import gpu_detect
 
@@ -29,10 +32,34 @@ To see device ids, use the --ignore-device-selectors CLI option.
 [level_zero:gpu] Intel(R) oneAPI Unified Runtime over Level-Zero, Intel(R) Data Center GPU Max 1550 12.60.7 [1.3.27642]
 """
 
+# nvidia-smi lists every device, whatever CUDA_VISIBLE_DEVICES says.
+FOUR_NVIDIA = """\
+0, 8.6, NVIDIA GeForce RTX 3080, GPU-00000000-aaaa-0000-0000-000000000000
+1, 8.6, NVIDIA GeForce RTX 3080, GPU-11111111-aaaa-0000-0000-000000000000
+2, 8.6, NVIDIA GeForce RTX 3080, GPU-22222222-aaaa-0000-0000-000000000000
+3, 9.0, NVIDIA GH200 480GB, GPU-33333333-aaaa-0000-0000-000000000000
+"""
 
-def _detect(monkeypatch, text):
+# The lines `rocminfo` prints of a host's agents that are read here.
+TWO_AMD = """\
+Agent 1
+  Name:                    AMD EPYC 7763 64-Core Processor
+  Marketing Name:          AMD EPYC 7763 64-Core Processor
+  Device Type:             CPU
+Agent 2
+  Name:                    gfx90a
+  Marketing Name:          AMD Instinct MI210
+  Device Type:             GPU
+Agent 3
+  Name:                    gfx942
+  Marketing Name:          AMD Instinct MI300A
+  Device Type:             GPU
+"""
+
+
+def _detect(monkeypatch, text, vendor="intel"):
     monkeypatch.setattr(gpu_detect, "_run", lambda cmd, timeout=5.0: text)
-    return gpu_detect.detect_intel()
+    return getattr(gpu_detect, f"detect_{vendor}")()
 
 
 def test_a_trailing_version_does_not_hide_the_device(monkeypatch):
@@ -55,3 +82,27 @@ def test_a_device_selector_leaves_the_selected_device(monkeypatch):
     gpus = _detect(monkeypatch, FILTERED)
     assert [(g.arch, g.index) for g in gpus] == [("pvc", 0)]
     assert gpus[0].name.startswith("Intel(R) Data Center GPU Max 1550")
+
+
+@pytest.mark.parametrize("vendor,text,variable,archs", [
+    ("nvidia", FOUR_NVIDIA, "CUDA_VISIBLE_DEVICES",
+     ["sm_86", "sm_86", "sm_86", "sm_90"]),
+    ("amd", TWO_AMD, "HIP_VISIBLE_DEVICES", ["gfx90a", "gfx942"]),
+])
+def test_a_run_keeps_to_the_devices_the_environment_leaves(
+        monkeypatch, vendor, text, variable, archs):
+    """The suite launches on every device found here: on a machine others work
+    on, those are the ones the variable names, by the index a launch sets."""
+    monkeypatch.delenv(variable, raising=False)
+    assert [g.arch for g in _detect(monkeypatch, text, vendor)] == archs
+    monkeypatch.setenv(variable, "1")
+    assert [(g.index, g.arch) for g in _detect(monkeypatch, text, vendor)] == [
+        (1, archs[1])]
+    monkeypatch.setenv(variable, "")
+    assert _detect(monkeypatch, text, vendor) == []
+
+
+def test_a_device_is_left_by_its_uuid_too(monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-33333333, 0")
+    assert [g.index for g in _detect(monkeypatch, FOUR_NVIDIA, "nvidia")] == [
+        0, 3]

@@ -1,0 +1,213 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""A description's operations in NumPy, element by element.
+
+`tensorforge.reference.descriptors.apply` evaluates a product the way yateto
+means it -- the boxes of its operands intersected, an assignment defining the
+whole of its destination, zeros included.  This runs a whole list of
+operations by it and adds the kinds SeisSol's damage model sends besides:
+operations applied cell by cell, comparisons, selections and reductions.
+"""
+
+from __future__ import annotations
+
+from typing import Callable, Dict, Mapping
+
+import numpy as np
+
+from tensorforge.common.operation import Operation
+from tensorforge.generators.descriptions import (BarrierDescription,
+                                                 ElementwiseDescr,
+                                                 MultilinearDescr,
+                                                 ReductionDescr)
+from tensorforge.reference import descriptors
+
+
+class Unevaluable(Exception):
+    """An operation this has no meaning for, named."""
+
+
+#: What the operations of a description come to.  Each is the function of its
+#: name, and only on a device: see `TOTAL`.
+FUNCTIONS: Mapping[Operation, Callable] = {
+    Operation.COPY: np.copy,
+    Operation.NEG: np.negative,
+    Operation.ABS: np.abs,
+    Operation.SQRT: np.sqrt,
+    Operation.EXP: np.exp,
+    Operation.LOG: np.log,
+    Operation.SIN: np.sin,
+    Operation.COS: np.cos,
+    Operation.TANH: np.tanh,
+    Operation.ADD: np.add,
+    Operation.SUB: np.subtract,
+    Operation.MUL: np.multiply,
+    Operation.DIV: np.divide,
+    Operation.POW: np.power,
+    # The maximum of a number and NaN is the number, as `fmax` has it.
+    Operation.MIN: np.fmin,
+    Operation.MAX: np.fmax,
+    Operation.NOT: np.logical_not,
+    Operation.AND: np.logical_and,
+    Operation.OR: np.logical_or,
+    Operation.XOR: np.logical_xor,
+    Operation.EQ: np.equal,
+    Operation.NEQ: np.not_equal,
+    Operation.LT: np.less,
+    Operation.LE: np.less_equal,
+    Operation.GT: np.greater,
+    Operation.GE: np.greater_equal,
+    # yateto's operand order: yes, no, condition.
+    Operation.SELECT: lambda yes, no, condition: np.where(
+        np.asarray(condition, dtype=bool), yes, no),
+}
+
+#: The same as the host oracle has them (`kernel_eval.Interp`): a root, a
+#: logarithm and a power defined for every operand, so that a kernel run from
+#: arbitrary numbers leaves none that compares equal to nothing.
+TOTAL: Mapping[Operation, Callable] = {
+    **FUNCTIONS,
+    Operation.SQRT: lambda x: np.sqrt(np.abs(x)),
+    Operation.LOG: lambda x: np.log(np.abs(x) + 1e-9),
+    Operation.POW: lambda a, b: np.power(np.abs(a), b),
+}
+
+_FOLDS = {
+    Operation.ADD: np.add, Operation.MUL: np.multiply,
+    Operation.MIN: np.fmin, Operation.MAX: np.fmax,
+    Operation.AND: np.logical_and, Operation.OR: np.logical_or,
+    Operation.XOR: np.logical_xor,
+}
+
+
+def _row(view) -> dict:
+    """A view as `descriptors.apply` takes it, under its tensor's alias."""
+    return {'name': view.tensor.alias,
+            'bbox': [[int(x) for x in view.bbox.lower()],
+                     [int(x) for x in view.bbox.upper()]],
+            'offset': [int(x) for x in view.offset],
+            'tbbox': [[int(x) for x in view.tensor.bbox.lower()],
+                      [int(x) for x in view.tensor.bbox.upper()]],
+            'sliced': bool(getattr(view, 'sliced', False)),
+            'is_tmp': bool(view.tensor.is_tmp)}
+
+
+def _cells(row: dict) -> tuple:
+    """The part of its tensor a view is, as an index of the array."""
+    lower, upper = row['bbox']
+    return tuple(slice(lo + o, hi + o)
+                 for lo, hi, o in zip(lower, upper, row['offset']))
+
+
+def _product(d: MultilinearDescr):
+    row = {'dest': _row(d.dest), 'ops': [_row(o) for o in d.ops],
+           'target': [[int(i) for i in t] for t in d.target],
+           'add': bool(d.add)}
+    # `apply` contracts by `target`; a permutation of an operand's own would
+    # be a second statement about the same axes.
+    if any(list(p) != sorted(p) for p in d.permute):
+        raise Unevaluable('a permuted operand')
+    return lambda arrays: descriptors.apply(row, arrays)
+
+
+def _assign(dest: dict, value, arrays) -> None:
+    """`=`: the whole of what the destination names, zero where the
+    operation computes nothing (`descriptors.promised_box`)."""
+    target = arrays[dest['name']]
+    box = descriptors.promised_box({'dest': dest, 'add': False})
+    target[tuple(slice(lo, hi) for lo, hi in zip(*box))] = 0
+    target[_cells(dest)] = value
+
+
+def _elementwise(d: ElementwiseDescr, functions):
+    if not d.legal():
+        raise Unevaluable(f'{d.op.name} with axes, a factor or a sum of its '
+                          f'own')
+    if d.op not in functions:
+        raise Unevaluable(f'the operation {d.op.name}')
+    function, dest = functions[d.op], _row(d.dest)
+    sources = [_row(s) if hasattr(s, 'tensor') else float(s) for s in d.srcs]
+
+    def run(arrays):
+        _assign(dest, function(*(
+            s if isinstance(s, float) else arrays[s['name']][_cells(s)]
+            for s in sources)), arrays)
+    return run
+
+
+def _reduction(d: ReductionDescr):
+    if not d.legal():
+        raise Unevaluable('a reduction with a factor or a sum of its own')
+    fold = _FOLDS.get(d.op.operation())
+    if fold is None:
+        raise Unevaluable(f'a reduction by {d.op}')
+    dest, source, axes = _row(d.dest), _row(d.var), tuple(d.dims)
+
+    def run(arrays):
+        value = fold.reduce(arrays[source['name']][_cells(source)], axis=axes)
+        # A full reduction may land in a buffer of one entry.
+        _assign(dest, np.reshape(value, [
+            hi - lo for lo, hi in zip(*dest['bbox'])]), arrays)
+    return run
+
+
+def _operation(d, functions):
+    if d.guarded():
+        raise Unevaluable('an operation under a guard')
+    if isinstance(d, MultilinearDescr):
+        return _product(d)
+    if isinstance(d, ElementwiseDescr):
+        return _elementwise(d, functions)
+    if isinstance(d, ReductionDescr):
+        return _reduction(d)
+    raise Unevaluable(f'a {type(d).__name__}')
+
+
+def extent(tensor) -> tuple:
+    """The shape of the array that holds a tensor: one without axes is an
+    array of one number, a view of which can be written through."""
+    return tuple(int(n) for n in tensor.shape) or (1,)
+
+
+def _temporaries(ops) -> Dict[str, tuple]:
+    """The shapes of the temporaries' arrays: what the operations name of
+    each, which is not always what the tensor is declared to be.  SeisSol's
+    damage model has one declared as quadrature points by strains that is
+    written and read as strains by quadrature points."""
+    shapes: Dict[str, tuple] = {}
+    for op in ops:
+        for view in op.matrix_list():
+            if not view.tensor.is_tmp:
+                continue
+            named = [int(hi) + int(o)
+                     for hi, o in zip(view.bbox.upper(), view.offset)] or [1]
+            shapes[view.tensor.alias] = tuple(map(max, zip(
+                shapes.get(view.tensor.alias, extent(view.tensor)), named)))
+    return shapes
+
+
+def evaluate(descrs, arrays: Dict[str, np.ndarray],
+             functions: Mapping[Operation, Callable] = FUNCTIONS) -> None:
+    """Run the operations of `descrs` on `arrays`, in place.
+
+    `arrays` holds every tensor that is not a temporary by alias, over its
+    whole index space, the elements first: `(batch, *shape)`, or `(1, *shape)`
+    for one the batch shares.  Raises `Unevaluable` before anything ran where
+    the list holds an operation without a meaning here.
+    """
+    steps = [(op, _operation(op, functions)) for d in descrs
+             for op in d.operations()
+             if not isinstance(op, BarrierDescription)]
+    temporaries = _temporaries(op for op, _ in steps)
+    batch = max((len(a) for a in arrays.values()), default=0)
+    for e in range(batch):
+        element = {alias: a[e if len(a) > 1 else 0]
+                   for alias, a in arrays.items()}
+        element.update((alias, np.zeros(shape))
+                       for alias, shape in temporaries.items())
+        # A selection has both of its sides computed, and the one it leaves
+        # out may be beyond every number.
+        with np.errstate(all='ignore'):
+            for _, step in steps:
+                step(element)

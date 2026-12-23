@@ -50,7 +50,7 @@ def descr_list():
 
 
 def reference(inputs, dest_in):
-    out = np.array(dest_in, copy=True)
+    out = np.zeros_like(dest_in)     # `=` defines the whole tensor
     out[:, :ROWS, :] = np.einsum("bik,bjk->bij", inputs["M0"][:, :ROWS, :],
                                  inputs["T"][:, OFF:OFF + W, OFF:OFF + W])
     return out

@@ -31,7 +31,7 @@ def descr_list():
 
 
 def reference(inputs, dest_in):
-    out = np.array(dest_in, copy=True)
+    out = np.zeros_like(dest_in)     # `=` defines the whole tensor
     out[:, :20, :] = np.einsum("Bik,bkj->bij", inputs["A"][:, :20, 1:33],
                                    inputs["B"][:, 1:33, :])
     return out

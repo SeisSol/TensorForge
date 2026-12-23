@@ -17,12 +17,12 @@ import numpy as np
 
 from tensorforge.common.basic_types import Addressing
 from tensorforge.common.context import Context
-from tensorforge.common.matrix import prepare
 from tensorforge.common.options import Options
 from tensorforge.generators.generator import Generator
 from tensorforge.reference.descriptors import multilinear_reference
 
 from . import driver_emit, layout, oracle
+from .buffers import device_buffer, host_array
 from .toolchain import BuildInputs, Target, build
 
 
@@ -119,39 +119,6 @@ def _reference_for_case(case, inputs: Dict[str, np.ndarray],
         target=d.target, permute=[list(range(len(t))) for t in d.target],
         add=d.add, operands=operand_arrays, dest_in=dest_in,
     )
-
-
-# ----------------------------------------------------------------------
-# Device layout of an operand with an address of its own
-# ----------------------------------------------------------------------
-
-def _laid_out(op) -> bool:
-    """Whether the operand's device buffer is not the batch one element
-    after another: an indexed kind, or a stride or an offset of its own."""
-    per = op.storage_volume or op.volume
-    if op.is_scalar or op.addressing == "none":
-        return False
-    return (op.addressing in ("indexed", "indexed_pointer") or op.offset != 0
-            or (op.addressing == "strided" and op.stride != per))
-
-
-def _scatter(flat: np.ndarray, op, batch: int, indices) -> np.ndarray:
-    """The batch, one element after another, put where the device buffer
-    holds each element (`driver_emit.device_layout`).  Elements naming one
-    cell hold the same numbers, so which of them lands last is moot."""
-    per = op.storage_volume or op.volume
-    length, starts = driver_emit.device_layout(op, batch, indices)
-    out = np.zeros(length, dtype=flat.dtype)
-    for e, start in enumerate(starts):
-        out[start:start + per] = flat[e * per:(e + 1) * per]
-    return out
-
-
-def _gather(buffer: np.ndarray, op, batch: int, indices) -> np.ndarray:
-    """The inverse of `_scatter`: each element's data, one after another."""
-    per = op.storage_volume or op.volume
-    _, starts = driver_emit.device_layout(op, batch, indices)
-    return np.concatenate([buffer[start:start + per] for start in starts])
 
 
 # ----------------------------------------------------------------------
@@ -258,12 +225,14 @@ def _prepare(case, gen: Generator, arch: str, batch: int) -> Prepared:
         # other (batch, *shape) operands without special-casing.
         op_batch = 1 if op.addressing == "none" else batch
         if op.is_sink and not op.is_source:
-            # pure output: init to zero so reference can read a defined C_in
-            view, flat = layout.zeros_batch(op.shape, op_batch, odt)
+            # Numbers in a pure output as well: an accumulation that drops what
+            # was there, an assignment that forgets its zeros and a store
+            # outside the box all agree with a reference that starts from zero.
+            view, _ = layout.make_batch(rng, op.shape, op_batch, odt)
             if op is sink_op:
                 dest_in_view = np.array(view, copy=True)   # snapshot pre-kernel
         elif op.is_source and not op.is_sink:
-            view, flat = layout.make_batch(rng, op.shape, op_batch, odt)
+            view, _ = layout.make_batch(rng, op.shape, op_batch, odt)
             if key in input_transform:
                 view[...] = input_transform[key](np.asarray(view)).astype(
                     layout.np_dtype(odt), copy=False)
@@ -276,45 +245,14 @@ def _prepare(case, gen: Generator, arch: str, batch: int) -> Prepared:
             inputs_by_alias[key] = np.array(view, copy=True)
         else:
             # SOURCESINK: acts as both input and initial accumulator (beta!=0).
-            view, flat = layout.make_batch(rng, op.shape, op_batch, odt)
+            view, _ = layout.make_batch(rng, op.shape, op_batch, odt)
             if key in input_transform:
                 view[...] = input_transform[key](np.asarray(view)).astype(
                     layout.np_dtype(odt), copy=False)
             inputs_by_alias[key] = np.array(view, copy=True)
             if op is sink_op:
                 dest_in_view = np.array(view, copy=True)
-        if op.pack_index is not None:
-            # The kernel addresses this operand compressed, so the buffer it
-            # reads is not the dense view the reference works on.  They stop
-            # aliasing here: the view stays dense for the reference, the flat
-            # buffer carries only the stored cells.
-            flat = layout.pack(view, np.asarray(op.pack_index), odt)
-        if op.storage_parts == 2:
-            # The same seam, one step further on: `pack` changed which cells
-            # the buffer holds, this changes how many scalars each of them
-            # takes.  Both are invisible to `reference()`, which read its copy
-            # of `view` above -- the tensor is the same matrix either way, and
-            # only the kernel's reading of it differs.
-            flat = layout.split_tf32(
-                flat, odt, planar=(op.storage_volume // 2
-                                  if op.storage_planar else 0))
-        elif op.storage_parts == prepare.BF16_PARTS:
-            # Three: the BF16 terms an emulated F32 product reads prepared
-            # (`amd.prepared_order`), planar as the fragment order stores them.
-            flat = layout.split_bf16(
-                flat, odt, planar=(op.storage_volume // prepare.BF16_PARTS
-                                   if op.storage_planar else 0))
-        elif op.storage_parts != 1:
-            raise NotImplementedError(
-                f"{op.kernel_name}: no host-side preparation for "
-                f"storage_parts={op.storage_parts}; the generator asked for a "
-                f"form the harness cannot write, which would ship a buffer of "
-                f"the right size and the wrong contents")
-        if _laid_out(op):
-            # Into the device layout the operand's address states: by its
-            # stride and offset, by its entry of the index list.
-            flat = _scatter(flat, op, batch, indices)
-        flats[op.kernel_name] = flat
+        flats[op.kernel_name] = device_buffer(op, view, odt, batch, indices)
 
     expected = _reference_for_case(case, inputs_by_alias, dest_in_view)
     # A case whose output's size is not known ahead -- a chain of products
@@ -329,12 +267,7 @@ def _prepare(case, gen: Generator, arch: str, batch: int) -> Prepared:
 def _view_of_sink(prepared: Prepared, buffer: np.ndarray,
                   batch: int) -> np.ndarray:
     """The compared operand's device buffer as `(batch, *shape)`."""
-    op = prepared.sink
-    if _laid_out(op):
-        buffer = _gather(buffer, op, batch, prepared.indices)
-    if op.pack_index is not None:
-        return layout.unpack(buffer, np.asarray(op.pack_index), op.shape, batch)
-    return layout.view_of(buffer, op.shape, batch)
+    return host_array(prepared.sink, buffer, batch, prepared.indices)
 
 
 def _verdict(prepared: Prepared, got: np.ndarray) -> RunResult:
@@ -344,6 +277,72 @@ def _verdict(prepared: Prepared, got: np.ndarray) -> RunResult:
                      rtol=prepared.rtol, atol=prepared.atol)
     return RunResult(ok, float(abs_err.max()), float((abs_err / denom).max()),
                      "" if ok else "mismatch")
+
+
+# ----------------------------------------------------------------------
+# A kernel and its driver on a device
+# ----------------------------------------------------------------------
+
+def _program(gen, target: Target, cache_root: Path, tensorforge_include: Path,
+             batch: int, scalars=None) -> Path:
+    """`gen`'s kernel with the correctness driver around it, built or taken
+    from the cache.  `scalars` names values of scalars passed at run time."""
+    # The generator's target headers: the PVC table may build it with options
+    # of its own (`pvc_table`), whose headers the context does not name.
+    headers = [*gen.get_target_headers(), *gen.get_helper_headers()]
+    return build(BuildInputs(
+        workdir=cache_root,
+        includes_src="".join(f'#include "{header}"\n' for header in headers),
+        kernel_src=gen.get_kernel(),
+        header_src=gen.get_header(),
+        launcher_src=gen.get_launcher(),
+        driver_src=driver_emit.emit(gen, target.backend, default_batch=batch,
+                                    scalars=scalars),
+        target=target,
+        tensorforge_include=tensorforge_include,
+    ), cache_root)
+
+
+def _launch(exe: Path, target: Target, ops, buffers: Dict[str, np.ndarray],
+            elems: Dict[str, object], batch: int, indices, timeout: float):
+    """One run of the driver: `(process, after)`, `after` the device buffer
+    of every output by kernel name, none where the driver failed."""
+    # A directory of the run's own, separate from the cache of the builds.
+    with tempfile.TemporaryDirectory(prefix="tf_run_") as tmp:
+        in_dir, out_dir = Path(tmp) / "in", Path(tmp) / "out"
+        in_dir.mkdir()
+        out_dir.mkdir()
+        if indices is not None and driver_emit.reads_index_list(ops):
+            (in_dir / "in_elementIndices.bin").write_bytes(
+                np.asarray(indices).astype(np.uint32).tobytes())
+        for op in ops:
+            if not op.is_scalar:
+                (in_dir / f"in_{op.kernel_name}.bin").write_bytes(
+                    buffers[op.kernel_name].astype(layout.np_export_dtype(
+                        elems[op.kernel_name])).tobytes())
+        env = os.environ.copy()
+        # Pin visible device so the index we pass actually lines up.
+        if target.vendor == "nvidia":
+            # nvidia-smi's index (`gpu_detect`): CUDA's own order puts the
+            # fastest device first.
+            env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+            env["CUDA_VISIBLE_DEVICES"] = str(target.device_index)
+        elif target.vendor == "amd":
+            env["HIP_VISIBLE_DEVICES"] = str(target.device_index)
+        proc = subprocess.run(
+            [str(exe), str(in_dir), str(out_dir), str(batch), "0"],
+            capture_output=True, text=True, timeout=timeout, check=False,
+            env=env)
+        after = {}
+        if proc.returncode == 0:
+            for op in ops:
+                if op.is_sink and not op.is_scalar:
+                    elem = elems[op.kernel_name]
+                    after[op.kernel_name] = np.frombuffer(
+                        (out_dir / f"out_{op.kernel_name}.bin").read_bytes(),
+                        dtype=layout.np_export_dtype(elem)).astype(
+                            layout.np_dtype(elem))
+        return proc, after
 
 
 # ----------------------------------------------------------------------
@@ -387,204 +386,90 @@ def run_case(case, target: Target, cache_root: Path,
     """
     batch = int(getattr(case, "BATCH", 8))
     gen = _generate(case, target.arch, target.backend)
-
-    # Build or fetch cached executable.  The scalars passed by value the
-    # case names (`SCALARS`, by alias), the driver's 0.5 for the others.
-    driver_src = driver_emit.emit(gen, target.backend, default_batch=batch,
-                                  scalars=getattr(case, "SCALARS", None))
-
-    # The generator's target headers: the PVC table may build it with options
-    # of its own (`pvc_table`), whose headers the case's context does not name.
-    includes_src = "\n".join(f'#include "{header}"' for header in gen.get_target_headers()) + "\n"
-    includes_src += "\n".join(f'#include "{header}"' for header in gen.get_helper_headers())
-
-    bi = BuildInputs(
-        workdir=cache_root,
-        includes_src=includes_src,
-        kernel_src=gen.get_kernel(),
-        header_src=gen.get_header(),
-        launcher_src=gen.get_launcher(),
-        driver_src=driver_src,
-        target=target,
-        tensorforge_include=tensorforge_include,
-    )
-    exe = build(bi, cache_root)
-
+    # The scalars passed by value the case names (`SCALARS`, by alias), the
+    # driver's 0.5 for the others.
+    exe = _program(gen, target, cache_root, tensorforge_include, batch,
+                   scalars=getattr(case, "SCALARS", None))
     try:
         prepared = _prepare(case, gen, target.arch, batch)
     except CaseError as e:
         return RunResult(False, float("inf"), float("inf"), str(e))
 
-    # Lay out a per-run work directory (separate from compile cache).
-    with tempfile.TemporaryDirectory(prefix=f"tf_run_{case.NAME}_") as tmp:
-        tmp = Path(tmp)
-        in_dir = tmp / "in"; in_dir.mkdir()
-        out_dir = tmp / "out"; out_dir.mkdir()
-        if prepared.indices is not None:
-            (in_dir / "in_elementIndices.bin").write_bytes(
-                prepared.indices.astype(np.uint32).tobytes())
-        for op in prepared.ops:
-            if op.is_source and not op.is_scalar:
-                elem = prepared.elems[op.kernel_name]
-                (in_dir / f"in_{op.kernel_name}.bin").write_bytes(
-                    prepared.flats[op.kernel_name].astype(
-                        layout.np_export_dtype(elem)).tobytes()
-                )
-            # SINK that is also SOURCE (beta != 0): the kernel needs the
-            # initial C on device, so dump it under the input name too.
-            # A GemmDescr with beta != 0 sets SOURCESINK direction, which
-            # already takes the is_source branch above.
+    detail_dir = cache_root / "_failures" / f"{case.NAME}-{target.id}"
+    try:
+        proc, after = _launch(exe, target, prepared.ops, prepared.flats,
+                              prepared.elems, batch, prepared.indices,
+                              runtime_timeout)
+    except subprocess.TimeoutExpired:
+        return RunResult(False, float("nan"), float("nan"),
+                         f"timeout after {runtime_timeout}s")
+    if proc.returncode != 0:
+        detail_dir.mkdir(parents=True, exist_ok=True)
+        (detail_dir / "stderr.txt").write_text(proc.stderr)
+        (detail_dir / "stdout.txt").write_text(proc.stdout)
+        return RunResult(False, float("nan"), float("nan"),
+                         f"driver exit {proc.returncode}; see {detail_dir}")
 
-        env = os.environ.copy()
-        # Pin visible device so the index we pass actually lines up.
-        if target.vendor == "nvidia":
-            env["CUDA_VISIBLE_DEVICES"] = str(target.device_index)
-        elif target.vendor == "amd":
-            env["HIP_VISIBLE_DEVICES"] = str(target.device_index)
-
-        try:
-            proc = subprocess.run(
-                [str(exe), str(in_dir), str(out_dir), str(batch), "0"],
-                capture_output=True, text=True, timeout=runtime_timeout,
-                check=False, env=env,
-            )
-        except subprocess.TimeoutExpired:
-            return RunResult(False, float("nan"), float("nan"),
-                             f"timeout after {runtime_timeout}s")
-
-        if proc.returncode != 0:
-            detail_dir = cache_root / "_failures" / f"{case.NAME}-{target.id}"
-            detail_dir.mkdir(parents=True, exist_ok=True)
-            (detail_dir / "stderr.txt").write_text(proc.stderr)
-            (detail_dir / "stdout.txt").write_text(proc.stdout)
-            return RunResult(False, float("nan"), float("nan"),
-                             f"driver exit {proc.returncode}; see {detail_dir}")
-
-        # Read back the chosen output buffer.
-        sink = prepared.sink.kernel_name
-        got_bytes = (out_dir / f"out_{sink}.bin").read_bytes()
-        elem = prepared.elems[sink]
-        got_flat = np.frombuffer(got_bytes, dtype=layout.np_export_dtype(elem)).astype(layout.np_dtype(elem))
-        got_view = _view_of_sink(prepared, got_flat, batch)
-
-        result = _verdict(prepared, got_view)
-        if not result.passed:
-            detail_dir = cache_root / "_failures" / f"{case.NAME}-{target.id}"
-            detail_dir.mkdir(parents=True, exist_ok=True)
-            np.save(detail_dir / "expected.npy", prepared.expected)
-            np.save(detail_dir / "got.npy", np.asarray(got_view))
-            (detail_dir / "kernel.cpp").write_text(gen.get_kernel())
-            result.detail = f"mismatch; see {detail_dir}"
-        return result
+    got_view = _view_of_sink(prepared, after[prepared.sink.kernel_name], batch)
+    result = _verdict(prepared, got_view)
+    if not result.passed:
+        detail_dir.mkdir(parents=True, exist_ok=True)
+        np.save(detail_dir / "expected.npy", prepared.expected)
+        np.save(detail_dir / "got.npy", np.asarray(got_view))
+        (detail_dir / "kernel.cpp").write_text(gen.get_kernel())
+        result.detail = f"mismatch; see {detail_dir}"
+    return result
 
 
 # ----------------------------------------------------------------------
-# One kernel over given inputs, for a comparison between two builds
+# One kernel over given inputs
 # ----------------------------------------------------------------------
 
 def execute(gen, target: Target, cache_root: Path, tensorforge_include: Path,
             batch: int, inputs: Dict[str, np.ndarray], indices=None,
-            runtime_timeout: float = 60.0) -> Dict[str, np.ndarray]:
+            runtime_timeout: float = 60.0,
+            scalars: Optional[Dict[str, float]] = None
+            ) -> Dict[str, np.ndarray]:
     """Build `gen`'s kernel with the correctness driver, run it once over
     `batch` elements, and return what it wrote: every sink's `(batch,
     *shape)` array, by alias.
 
-    For a comparison of two builds of one computation rather than of a build
-    with a reference -- the same operands addressed two ways, where the one
-    that already holds is the reference.  `inputs` gives each source its
-    batch, `(batch, *shape)` by alias, as `run_case` hands it to a reference;
-    a batch-constant one is `(1, *shape)`.  A sink that is not given starts
-    at zero.  `indices` is the launch's index list where the kernel reads
-    one; elements naming one cell have to be given the same numbers.
+    For a comparison of two builds of one computation -- the same operands
+    addressed two ways, where the one that already holds is the reference --
+    or of a build with a reference of the caller's own.  `inputs` gives each
+    source its batch, `(batch, *shape)` by alias, as `run_case` hands it to a
+    reference; a batch-constant one is `(1, *shape)`.  An output given there
+    starts from those numbers, one that is not from zero.  `indices` is the
+    launch's index list where the kernel reads one; elements naming one cell
+    have to be given the same numbers.  `scalars` are the values of scalars
+    passed at run time, by alias.
     """
-    ctx = gen._context
-    driver_src = driver_emit.emit(gen, target.backend, default_batch=batch)
-    includes_src = "\n".join(f'#include "{header}"'
-                             for header in ctx.target.headers()) + "\n"
-    includes_src += "\n".join(f'#include "{header}"'
-                              for header in gen.get_helper_headers())
-    exe = build(BuildInputs(
-        workdir=cache_root, includes_src=includes_src,
-        kernel_src=gen.get_kernel(), header_src=gen.get_header(),
-        launcher_src=gen.get_launcher(), driver_src=driver_src,
-        target=target, tensorforge_include=tensorforge_include), cache_root)
-    ops = driver_emit.collect_operands(gen)
+    exe = _program(gen, target, cache_root, tensorforge_include, batch,
+                   scalars)
+    ops = driver_emit.collect_operands(gen, scalars)
     if driver_emit.reads_index_list(ops) and indices is None:
         raise ValueError("the kernel reads an index list and none is given")
-    flats, elems = {}, {}
+    buffers, elems = {}, {}
     for op in ops:
         if op.is_scalar:
             continue
         key = op.alias or op.kernel_name
-        odt = layout.datatype_of(op.ctype, ctx.fp_type)
+        odt = layout.datatype_of(op.ctype, gen._context.fp_type)
         elems[op.kernel_name] = odt
-        op_batch = 1 if op.addressing == "none" else batch
         given = inputs.get(key)
         if given is None:
             if op.is_source:
                 raise ValueError(f"no input for {key}")
-            given = np.zeros((op_batch, *op.shape))
-        given = np.asarray(given, dtype=layout.np_dtype(odt))
-        flat = np.concatenate([np.asarray(given[b]).ravel(order="F")
-                               for b in range(op_batch)])
-        # Stored as the kernel reads it, as `run_case` stores it: packed,
-        # then split into the parts a prepared operand takes.
-        if op.pack_index is not None:
-            flat = layout.pack(given, np.asarray(op.pack_index), odt)
-        if op.storage_parts == 2:
-            flat = layout.split_tf32(
-                flat, odt, planar=(op.storage_volume // 2
-                                   if op.storage_planar else 0))
-        elif op.storage_parts == prepare.BF16_PARTS:
-            flat = layout.split_bf16(
-                flat, odt, planar=(op.storage_volume // prepare.BF16_PARTS
-                                   if op.storage_planar else 0))
-        elif op.storage_parts != 1:
-            raise NotImplementedError(
-                f"{key}: no host-side preparation for storage_parts="
-                f"{op.storage_parts}")
-        if _laid_out(op):
-            flat = _scatter(flat, op, batch, indices)
-        flats[op.kernel_name] = flat
-    with tempfile.TemporaryDirectory(prefix="tf_exec_") as tmp:
-        tmp = Path(tmp)
-        in_dir = tmp / "in"; in_dir.mkdir()
-        out_dir = tmp / "out"; out_dir.mkdir()
-        if indices is not None and driver_emit.reads_index_list(ops):
-            (in_dir / "in_elementIndices.bin").write_bytes(
-                np.asarray(indices).astype(np.uint32).tobytes())
-        for op in ops:
-            if op.is_scalar or not op.is_source:
-                continue
-            (in_dir / f"in_{op.kernel_name}.bin").write_bytes(
-                flats[op.kernel_name].astype(
-                    layout.np_export_dtype(elems[op.kernel_name])).tobytes())
-        env = os.environ.copy()
-        if target.vendor == "nvidia":
-            env["CUDA_VISIBLE_DEVICES"] = str(target.device_index)
-        elif target.vendor == "amd":
-            env["HIP_VISIBLE_DEVICES"] = str(target.device_index)
-        proc = subprocess.run([str(exe), str(in_dir), str(out_dir), str(batch),
-                               "0"], capture_output=True, text=True,
-                              timeout=runtime_timeout, check=False, env=env)
-        if proc.returncode != 0:
-            raise RuntimeError(f"driver exit {proc.returncode}: "
-                               f"{proc.stderr[-2000:]}")
-        out = {}
-        for op in ops:
-            if op.is_scalar or not op.is_sink:
-                continue
-            elem = elems[op.kernel_name]
-            got = np.frombuffer(
-                (out_dir / f"out_{op.kernel_name}.bin").read_bytes(),
-                dtype=layout.np_export_dtype(elem)).astype(
-                    layout.np_dtype(elem))
-            if _laid_out(op):
-                got = _gather(got, op, batch, indices)
-            if op.pack_index is not None:
-                view = layout.unpack(got, np.asarray(op.pack_index),
-                                     op.shape, batch)
-            else:
-                view = layout.view_of(got, op.shape, batch)
-            out[op.alias or op.kernel_name] = np.array(view)
-    return out
+            given = np.zeros((1 if op.addressing == "none" else batch,
+                              *op.shape))
+        buffers[op.kernel_name] = device_buffer(
+            op, np.asarray(given, dtype=layout.np_dtype(odt)), odt, batch,
+            indices)
+    proc, after = _launch(exe, target, ops, buffers, elems, batch, indices,
+                          runtime_timeout)
+    if proc.returncode != 0:
+        raise RuntimeError(f"driver exit {proc.returncode}: "
+                           f"{proc.stderr[-2000:]}")
+    return {op.alias or op.kernel_name: np.array(host_array(
+                op, after[op.kernel_name], batch, indices))
+            for op in ops if op.kernel_name in after}

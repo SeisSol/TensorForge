@@ -39,15 +39,19 @@ def _blocks(op, length: int, indices):
 
 def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
         indices: Optional[np.ndarray] = None,
-        races: Optional[List] = None) -> Dict[str, np.ndarray]:
+        races: Optional[List] = None,
+        mults: Optional[int] = None) -> Dict[str, np.ndarray]:
     """The kernel of `gen` over `batch` elements, on one block of its
     launcher's shape: what it leaves in every operand's buffer, by kernel
     name.
 
     `buffers` are the operands' device buffers before the run, as the driver
     reads them from its files.  `races` collects the accesses to shared
-    memory that no barrier orders (`kernel_eval.Races`).  Raises
-    `kernel_eval.Abort` where the kernel leaves the oracle's subset.
+    memory that no barrier orders (`kernel_eval.Races`).  `mults` gives the
+    block another number of multiplications than the launcher, for a kernel
+    that takes the number from the block it runs in: fewer lanes to
+    interpret, over the same elements.  Raises `kernel_eval.Abort` where the
+    kernel leaves the oracle's subset.
     """
     kernel = gen.get_kernel()
     preset, scalars, parts = {}, {}, []
@@ -69,10 +73,11 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
         # Every element enabled, as the driver's mask has them.
         for name in set(re.findall(r"\bflags\d+\b", kernel)):
             preset[name] = [1] * batch
-    lanes, mults = kernel_eval.launch_geometry(gen.get_launcher())
+    lanes, launched = kernel_eval.launch_geometry(gen.get_launcher())
     memory = kernel_eval.evaluate_wave(
-        kernel, lanes, globals_only=True, preset=preset, mults=mults,
-        block=True, elements=batch, races=races, scalars=scalars)
+        kernel, lanes, globals_only=True, preset=preset,
+        mults=mults or launched, block=True, elements=batch, races=races,
+        scalars=scalars)
     after = {name: np.array(flat) for name, flat in buffers.items()}
     for buffer, name, start, end in parts:
         after[buffer][start:end] = [memory[name, slot]

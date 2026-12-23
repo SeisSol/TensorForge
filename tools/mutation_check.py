@@ -11191,6 +11191,140 @@ GROUPS['stagedtext'] = (
              '    wrap_loads: bool = False\n', 1)),
     ])
 
+#: What holds SeisSol's kernels against NumPy.  Broken, it would find every
+#: one of them right, or excuse the ones that are not.
+NUMBERS = Path('tests/test_seissol_numbers.py')
+EVALUATE = Path('tests/harness/evaluate.py')
+SUBJECT = Path('tests/harness/subject.py')
+LEDGER = Path('tests/harness/ledger.py')
+GROUPS['numbersharness'] = ('tests/test_numbers_harness.py -n 4', [
+    ('what an assignment computes nothing of left as it was',
+     sub(EVALUATE, '    target[tuple(slice(lo, hi) for lo, hi in zip(*box))] '
+                   '= 0\n', '', 1)),
+    ("every element computed from the first one's numbers",
+     sub(EVALUATE, 'a[e if len(a) > 1 else 0]', 'a[0]', 1)),
+    ('a temporary as large as it is declared, whatever is stored in it',
+     sub(EVALUATE, 'extent(view.tensor)), named)))',
+         'extent(view.tensor)),)))', 1)),
+    ('a temporary kept from one element to the next',
+     sub(EVALUATE, '        element.update((alias, np.zeros(shape))\n',
+         "        element.update((alias, evaluate.__dict__.setdefault(\n"
+         "            f'{alias}{shape}', np.zeros(shape)))\n", 1)),
+    ('an input that changed not looked at',
+     sub(SUBJECT, '            if op.alias not in self.written and '
+                  'not np.array_equal(\n'
+                  '                    memory[op.kernel_name], '
+                  'buffers[op.kernel_name]):\n',
+         '            if False:\n', 1)),
+    ('an access that nothing orders let pass where the numbers are right',
+     sub(SUBJECT, 'not self.wrong and not self.tensors and not self.races',
+         'not self.wrong and not self.tensors', 1)),
+    ('the outputs zero before the kernel',
+     sub(SUBJECT, 'box = self._numbers(alias, t)\n',
+         'box = self._numbers(alias, t) * (\n'
+         '                alias not in self.written)\n', 1)),
+    ('the elements of a batch all the same',
+     sub(SUBJECT, '        cells = tensor.storage_map()\n',
+         '        out[:] = out[:1]\n'
+         '        cells = tensor.storage_map()\n', 1)),
+    ('a factor of one',
+     sub(SUBJECT, '        return float(_rng(alias).integers(300, 900)) '
+                  '/ 1024\n', '        return 1.0\n', 1)),
+    ('the same value for every factor',
+     sub(SUBJECT, '_rng(alias).integers(300, 900)',
+         "_rng('a').integers(300, 900)", 1)),
+    ('what a group may leave as it was allowed to every kernel',
+     sub(SUBJECT, '            if padding_kept:\n',
+         '            if True:\n', 1)),
+    ('a group allowed to leave any cell as it was',
+     sub(SUBJECT, 'kept = self.padding[alias] & (got == self.before[alias])',
+         'kept = got == self.before[alias]', 1)),
+    ('a kernel judged by a part of its block that is wrong',
+     sub(SUBJECT, 'in sorted({min(whole, mults or whole), whole}):\n',
+         'in (min(whole, mults or whole),):\n', 1)),
+    ('a build filed under its text alone',
+     sub(NUMBERS, '            _laid_out(gen)))\n', "            ''))\n", 1)),
+    ('an outcome kept when the generator changed',
+     sub(NUMBERS, 'build, everything)]', 'build)]', 1)),
+    ('an outcome kept when the comparison changed',
+     sub(NUMBERS, 'description, judges, build.mults',
+         'description, build.mults', 1)),
+    ("the repair of a known defect let pass",
+     sub(NUMBERS, 'strict=True,', 'strict=False,', 1)),
+    ('a known defect taken for the reason of any failure',
+     sub(NUMBERS, 'defect is not None and re.fullmatch(defect.says, said, '
+                  're.S)', "defect is not None and said != 'right'", 1)),
+    ('what the oracle cannot judge expected of a device as well',
+     sub(NUMBERS, '\n            and not (on_a_device and '
+                  'defect.of_the_oracle)):', '):', 1)),
+    ('an outcome filed under the first of its keys',
+     sub(LEDGER, "        for key in entry['keys']:\n",
+         "        for key in entry['keys'][:1]:\n", 1)),
+    ('a file renamed taken for no change',
+     sub(LEDGER, "            whole.update(f'{path.relative_to(root.parent)}"
+                 "\\0'.encode())\n", '', 1)),
+    ('a file asked for alone not looked at',
+     sub(LEDGER, " if root.is_dir() else [root]", '', 1)),
+    ('a cell without a number the measure of the others',
+     sub(SUBJECT, 'np.abs(numbers[np.isfinite(numbers)])',
+         'np.abs(numbers)', 1)),
+    ('what judges a kernel left out of what its outcome depends on',
+     sub(NUMBERS, "'layout', 'oracle', ", "'layout', ", 1)),
+])
+
+#: And what it finds: defects that leave the code compiling and the numbers
+#: of SeisSol's kernels wrong.  A few quick kernels of the ones in every run.
+NO_ZEROS = ('the zeros of an assignment not written',
+            sub(STORE, '    if src_bbox.rank() == 0:\n'
+                       '      return\n'
+                       '    gaps = [', '    return\n    gaps = [', 1))
+GROUPS['seissolnumbers'] = (' '.join(
+    'tests/test_seissol_numbers.py::test_a_kernel_computes_what_its_'
+    f'description_says[{kernel}]' for kernel in (
+        'acoustic-linearck-o3-s-gpu_volume-default',
+        'acoustic-linearck-o6-d-gpu_derivativeTaylorExpansion-default',
+        'elastic-linearck-o5-d-gpu_volume-slots',
+        'poroelastic-stp-o3-d-gpu_localFluxAll-default',
+        'seissol63/oneapi/viscoelastic-3-d-s1-gpu_volumeExt-default',
+        'viscoacoustic-linearck-o5-d-gpu_localFluxAll-default')) + ' -n 4', [
+    NO_ZEROS,
+    ('two buffers of a multiplication in the same bytes',
+     sub(ALLOC, '        taken = sorted((placed[n], placed[n] + by_bit[n].size)',
+         '        taken = sorted((placed[n], placed[n]) ', 1)),
+    ('what an operand holds for the next element read from this one',
+     sub(WRAP, '        tail_copy.given(l.k, l.next)\n',
+         '        tail_copy.given(l.k, l.k)\n', 1)),
+    ('the first operand of a merged run taken in another order',
+     sub(Path('src/tensorforge/generators/rolling.py'),
+         '        variants.append(Variant(stand_in, tuple(column)))\n',
+         '        variants.append(Variant(stand_in, tuple(\n'
+         '            column if index else reversed(column))))\n', 1)),
+    ('a read of what another lane wrote not waited for',
+     sub(BARRIERS, '            for hit in hits:\n                needed = True',
+         '            for hit in ():\n                needed = True', 1)),
+    ('an entry of another lane read from the lane itself in the slot form',
+     sub(ME_SECTION,
+         '                    self.brought(tensor, row, -1), '
+         'self.source(term),\n',
+         '                    self.brought(tensor, row, -1), self.lane,\n', 1)),
+])
+
+#: The same asked of every kernel (`--seissol`), here of one configuration.
+GROUPS['seissolall'] = (
+    'tests/test_seissol_numbers.py --seissol -m not(gpu) -n 4 '
+    '-k viscoacoustic-linearckanelastic-o3-d', [NO_ZEROS])
+
+#: And on a device, for what the oracle does not see: the launch, the
+#: compiler and the header.  Without a GPU the tests skip, and the mutants
+#: survive.
+GROUPS['seissoldevice'] = (
+    'tests/test_seissol_numbers.py -m gpu -k gpu_volume', [
+        NO_ZEROS,
+        ('shared memory for half of the block',
+         sub(GEN, "      writer(f'config.sharedMemBytes = {shmemsize};')\n",
+             "      writer(f'config.sharedMemBytes = {shmemsize} / 2;')\n", 1)),
+    ])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.

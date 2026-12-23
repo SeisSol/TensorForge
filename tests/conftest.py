@@ -146,9 +146,16 @@ def pytest_addoption(parser):
              "transition is a regression, not an update")
     parser.addoption(
         "--seissol", action="store_true", default=False,
-        help="build every recorded SeisSol kernel (fixtures/seissol) on every "
-             "target; hours. Without it a sample is built and everything is "
-             "read")
+        help="every recorded SeisSol kernel: built for every target "
+             "(test_seissol_suite.py), and run on the host oracle against "
+             "NumPy, orders 3 to 6 (test_seissol_numbers.py); hours. Without "
+             "it a sample is built and run, and everything is read")
+    parser.addoption(
+        "--seissol-results", metavar="FILE", default=None,
+        help="keep in FILE what each kernel on the host oracle came to, and "
+             "take from it what is there already: a run that was stopped goes "
+             "on, and after a change of the generator only the kernels whose "
+             "code changed run again")
 
 
 # `tools/mutation_check.py` writes this while a source file is deliberately
@@ -197,7 +204,8 @@ def pytest_collection(session):
 COLLECTED = pytest.StashKey[set]()
 
 #: The functions among them that have other ids elsewhere: a test that runs on
-#: a device has one for each device of the machine.
+#: a device has one for each device of the machine, and one of SeisSol's
+#: kernels (`asked`) one for each the run was asked for.
 VARYING = pytest.StashKey[set]()
 
 
@@ -213,7 +221,7 @@ def pytest_collection_modifyitems(config, items):
     config.stash[COLLECTED] = set(ids)
     config.stash[VARYING] = {
         name.split("[")[0] for item, name in zip(items, ids)
-        if "target" in getattr(item, "fixturenames", ())}
+        if {"target", "asked"}.intersection(getattr(item, "fixturenames", ()))}
     for item, name in zip(items, ids):
         if name in known:
             item.add_marker(pytest.mark.xfail(reason=known[name],

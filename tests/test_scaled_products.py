@@ -339,7 +339,7 @@ def _derivative_case(order, precision, output, by_value):
     every = me._reference_all(descrs)
 
     def reference(inputs, dest_in):
-        given = dict(inputs)
+        given = {output: dest_in, **inputs}
         for alias, t in outputs.items():
             if alias not in given:
                 given[alias] = np.zeros((len(dest_in),) + tuple(
