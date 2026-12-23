@@ -11262,6 +11262,14 @@ GROUPS['casereferences'] = (
              'elements=batch', 'elements=1', 1)),
     ])
 
+#: What the hardware table says an AMD part has.
+GROUPS['amdtable'] = ('tests/test_amd_caps.py -n 4', [
+    ('the cache beside gfx1250\'s LDS given to a block as well',
+     sub(Path('src/tensorforge/common/vm/hw_descr_db.yml'),
+         '  max_local_mem_size_per_block: 320kB\n',
+         '  max_local_mem_size_per_block: 384kB\n', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.
