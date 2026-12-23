@@ -105,6 +105,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from tensorforge.backend.pir import terms
 from tensorforge.common.basic_types import Addressing, Datatype
+from tensorforge.common.matrix.tensor import SubTensor
 
 #: The largest extent of a `SMALL` operand along either axis: an element's
 #: own matrix wider than this is no operator over its quantities.
@@ -643,6 +644,10 @@ class GroupSection:
     #: warpgroups over dense rows and producer warps, no warp an element's --
     #: and on tcgen05 the three roles' (`roles`); None elsewhere.
     tile: Optional['TileRows'] = None
+    #: Whether an output's products were handed over as a sum an
+    #: intermediate gathers, which the output takes once (`_gathered`): the
+    #: value it held is added last then, whatever the form.
+    gathered: bool = False
 
     @property
     def chained(self) -> bool:
@@ -955,13 +960,8 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
             # Into an intermediate, a copy is a value the lanes forms compute
             # where it is read (`Cones`), as the nodal branch's corrector
             # forms its jump, `faceTraces - R faceTracesNeighbor`; out of one
-            # into an element's tensor it would be a phase's copy of what no
-            # memory holds.
-            if first.tensor.is_tmp and not op.dest.tensor.is_tmp:
-                return None, (f'operation {n} copies the intermediate '
-                              f'{first.tensor.alias} into '
-                              f'{op.dest.tensor.alias}: an intermediate is '
-                              f'copied into an intermediate alone')
+            # into an element's tensor it is the end of a sum (`_gathered`),
+            # or would be a phase's copy of what no memory holds.
             why = ((not first.tensor.is_tmp
                     and claim(first.tensor, Role.GROUP))
                    or (not op.dest.tensor.is_tmp
@@ -1071,6 +1071,12 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
         products.append(Product(op, kind, first, second, op.dest, op.add,
                                 scalar=factor))
 
+    # The sums an intermediate gathers for an element's tensor, as products
+    # into that tensor; `at`, the operation each product is of.
+    products, at, why = _gathered(products)
+    if why:
+        return None, why
+    gathered = len(at) < len(ops)
     # An element's own tensor the section writes and reads: every write
     # ahead of every read, and read only where written -- an output read back
     # whole by a later phase (`GroupSection.phases`), the order before as
@@ -1106,7 +1112,7 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
             rows, cols = _range(sub, 0), _range(sub, 1)
             if not any(_covers(r, rows) and _covers(c, cols)
                        for r, c in spans_of[id(t)]):
-                return None, (f'operation {n} reads {t.alias} where '
+                return None, (f'operation {at[n]} reads {t.alias} where '
                               f'nothing wrote it')
             rereads = True
     chained = rereads or any(p.kind is Kind.SCALE and not p.dest.tensor.is_tmp
@@ -1123,23 +1129,110 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
                 continue
             spans = assigned.get(id(t))
             if spans is None:
-                return None, (f'operation {n} reads {t.alias} before '
+                return None, (f'operation {at[n]} reads {t.alias} before '
                               f'anything writes it')
             rows, cols = _range(sub, 0), _range(sub, 1)
             if not any(_covers(r, rows) and _covers(c, cols)
                        for r, c in spans):
-                return None, (f'operation {n} reads {t.alias} where '
+                return None, (f'operation {at[n]} reads {t.alias} where '
                               f'nothing wrote it')
         t = p.dest.tensor
         if t.is_tmp:
             if p.add and id(t) not in assigned:
-                return None, (f'operation {n} adds into {t.alias}, which '
-                              f'nothing assigned')
+                return None, (f'operation {at[n]} adds into {t.alias}, '
+                              f'which nothing assigned')
             assigned.setdefault(id(t), []).append(
                 (_range(p.dest, 0), _range(p.dest, 1)))
     if updated:
         products = _raised_first(products)
-    return _section(_steps(products), dtype), ''
+    section = _section(_steps(products), dtype)
+    if gathered:
+        section = dataclasses.replace(section, gathered=True)
+    return section, ''
+
+
+def _gathered(products: Sequence[Product]
+              ) -> Tuple[List[Product], List[int], str]:
+    """`products` with each sum an intermediate gathers for an element's
+    tensor taken as products into that tensor -- `T = A0 X0; T += A1 X1; ...;
+    Q += T` as `Q += A0 X0; Q += A1 X1; ...` -- and the operation each is of;
+    and why an intermediate copied into an element's tensor is no such sum,
+    or ''.
+
+    The nodal branch's corrector hands its four faces over so, to have their
+    contributions, which nearly cancel, summed before the cell's much larger
+    value takes them: in F32 a wave drifts otherwise, face after face
+    rounded to that value.  A step's products are summed before its output
+    takes them in every form of the layout -- the slot form's columns start
+    from zero, a matrix tiling's D and a warp's outputs are whole when they
+    are added, and the lanes form's columns are where the section says so
+    (`GroupSection.gathered`) -- so that the sum's products are one step into
+    the output, and the intermediate is nothing the section holds.
+
+    Of products alone, all of one kind and one step (`_steps`): the copy
+    unscaled and the intermediate's one reader, nothing touching the output
+    between the first product and the copy, and every product within the
+    window the copy takes; an assigning copy's first product over all of the
+    output, which it then assigns."""
+    out: List[Tuple[int, Product]] = list(enumerate(products))
+    for n, copy in enumerate(products):
+        if (copy.kind is not Kind.SCALE or not copy.first.tensor.is_tmp
+                or copy.dest.tensor.is_tmp):
+            continue
+        held, dest = copy.first.tensor, copy.dest.tensor
+        refused = (f'operation {n} copies the intermediate {held.alias} into '
+                   f'{dest.alias}: an intermediate is copied into an '
+                   f'intermediate alone, but at the end of a sum of products '
+                   f'it gathers -- ')
+        begins = [m for m in range(n) if products[m].dest.tensor is held
+                  and not products[m].add]
+        if not begins:
+            return [], [], f'{refused}nothing assigns it before'
+        first = begins[-1]
+        behind = next((m for m in range(n + 1, len(products))
+                       if products[m].dest.tensor is held
+                       and not products[m].add), len(products))
+        members = [m for m in range(first, n)
+                   if products[m].dest.tensor is held]
+        window = [_range(copy.first, axis) for axis in (0, 1)]
+        why = ''
+        if copy.second is not None:
+            why = 'the copy is scaled'
+        elif (len({products[m].kind for m in members}) > 1
+              or products[first].kind is Kind.SCALE):
+            why = 'it is more than products of one kind'
+        for m in range(first, behind):
+            q = products[m]
+            if m != n and any(sub.tensor is held for sub in q.operands):
+                why = why or f'operation {m} reads it too'
+            if m > n and q.dest.tensor is held:
+                why = why or f'operation {m} adds into it behind the copy'
+            if first <= m < n and (q.dest.tensor is dest or any(
+                    sub.tensor is dest for sub in q.operands)):
+                why = why or (f'operation {m} touches {dest.alias} before '
+                              f'the copy')
+        if not why and not all(
+                _covers(window[axis], _range(products[m].dest, axis))
+                for m in members for axis in (0, 1)):
+            why = 'the copy leaves cells of it'
+        if not why and not copy.add and not (_whole(copy.dest) and all(
+                _range(products[first].dest, axis) == window[axis]
+                for axis in (0, 1))):
+            why = f'its first product leaves cells of {dest.alias}'
+        if why:
+            return [], [], refused + why
+        taken = {m: dataclasses.replace(
+            products[m], dest=SubTensor(dest, products[m].dest.bbox),
+            add=copy.add or m != first) for m in members}
+        out = [(m, taken.get(m, p)) for m, p in out if m != n]
+        # What a later product writes over closes the step that reads it
+        # (`_steps`), and the forms other than the lanes' add step by step.
+        steps = [s for s in _steps([p for _, p in out])
+                 if any(p is q for p in s.products for q in taken.values())]
+        if len(steps) > 1:
+            return [], [], (f'{refused}its products read an intermediate '
+                            f'written anew between them')
+    return [p for _, p in out], [m for m, _ in out], ''
 
 
 def _raised_first(products: Sequence[Product]) -> List[Product]:
@@ -8084,7 +8177,14 @@ FORM_WORDS = {'tile': 'high-order tile', 'slots': 'slot form',
 
 def plan(descrs: Sequence, context,
          masked: bool = False) -> Optional[ElementGroup]:
-    """The section's multi-element plan, or None: where
+    """The section's multi-element plan, or None (`planned`)."""
+    return planned(descrs, context, masked)[0]
+
+
+def planned(descrs: Sequence, context,
+            masked: bool = False) -> Tuple[Optional[ElementGroup], str]:
+    """The section's multi-element plan, or None and why there is none, ''
+    where the options ask for none: where
     `Options.multi_element` is `force`, every product classifies and the
     fill rule finds a group; where `auto`, the group `auto_plan` takes the
     section in -- the form `FORM_CHOICES` names, the slot form on NVIDIA,
@@ -8105,36 +8205,38 @@ def plan(descrs: Sequence, context,
     mode = context.get_user_options().multi_element
     asked = tile_asked(context) == 'high'
     if mode not in ('force', 'auto') and not asked:
-        return None
-    section, _ = classify(descrs)
+        return None, ''
+    section, why = classify(descrs)
     if section is None:
-        return None
+        return None, why
     if mode != 'force':
         declined = ''
         if asked:
             group, declined = fill(section, context, form='tile')
             if group is not None or mode != 'auto':
-                return group
+                return group, declined
         if masked:
-            return None
-        group, _ = auto_plan(section, context, declined if asked else None)
+            return None, ('the launch takes a mask of its elements, which the '
+                          'per-element kernel passes over')
+        group, why = auto_plan(section, context, declined if asked else None)
         if group is not None and asked:
             # Why the tile the options asked for was not taken, for the
             # kernel's comment (`tile_notes`).
             group = dataclasses.replace(group, tile_note=declined)
-        return group
-    group, _ = fill(section, context)
+        return group, why
+    group, why = fill(section, context)
     if (group is not None and group.section.tile is None
             and tile_asked(context) == 'high'):
         # Why the high-order tile the options asked for was not taken, for
         # the kernel's comment (`tile_notes`).
         budget = (context.target.hw.max_local_mem_size_per_block
                   - SHARED_RESERVE)
-        _, why = (tile_plan(section, context, budget) if group.lanes is None
-                  else (None, 'the lanes form was asked for'))
-        group = dataclasses.replace(group, tile_note=why or
+        _, declined = (tile_plan(section, context, budget)
+                       if group.lanes is None
+                       else (None, 'the lanes form was asked for'))
+        group = dataclasses.replace(group, tile_note=declined or
                                     'the plan took another layout')
-    return group
+    return group, why
 
 
 __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
@@ -8193,6 +8295,7 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'lane_registers',
            'lane_values', 'lanes_plan', 'lower', 'matrix_enabled',
            'matrix_shape', 'nonzero_terms', 'operator_nonzeros', 'plan',
+           'planned',
            'PRODUCER_SLOTS', 'PRODUCER_WARPS', 'bulk_input', 'bulk_rows',
            'chunk_volume', 'prepared', 'prepared_table',
            'producer_refusal', 'register_budgets', 'ring_asked', 'star_asked',

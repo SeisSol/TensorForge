@@ -13,7 +13,12 @@ variant in the form, and with the options, its own case reaches, so that
 a defect of one path fails a case no other defect fails
 (`mutation_check`'s group nodalslots).  Within rounding: the slot
 form sums in an order of its own.  Compared are the cells the description
-writes (`test_nodal_predictor_oracle._written`).  CPU only.
+writes (`test_nodal_predictor_oracle._written`).
+
+The faces summed in an intermediate that the cell takes once are held
+apart (`mutation_check`'s group gathered): the cell's value far larger than
+the sum, the sum exact, in every form that computes it, to the last bit.
+CPU only.
 """
 
 from __future__ import annotations
@@ -99,3 +104,76 @@ def test_the_variants_against_the_per_element_kernel_on_the_oracle(
     _against_the_per_element_kernel(
         corrector._variant(variant, 'elastic', 4, precision), precision,
         form, **options)
+
+
+#: The sums the cell takes once (`test_nodal_corrector._summed`), by the form
+#: that computes them: the corrector and its jump alone in the slot form, the
+#: jump in the lanes form, the reflection lifted alone in the warp form and
+#: on the matrix engine, and each per element; and the sum assigned.
+SUMS = [('summed', 'slots'), ('summed-jump', 'slots'),
+        ('summed-jump', 'lanes'), ('summed-assigned', 'slots'),
+        ('summed-jump-assigned', 'lanes'), ('summed-plain', 'warp'),
+        ('summed-plain', 'matrix'), ('summed', 'element'),
+        ('summed-plain', 'element')]
+
+SUM_FORMS = {'slots': (corrector.SLOTS, 'slots'),
+             'lanes': (corrector.LANES, 'lanes'),
+             'warp': (dict(corrector.WARP, tensor_cores=False), 'group'),
+             'matrix': (dict(corrector.WARP, tensor_cores=True), 'group'),
+             'element': ({}, 'element')}
+
+#: What the cell holds before the kernel: a double's neighbors are 8 apart
+#: there, and a face's contribution is lost in part where it is added alone.
+LARGE = 2.0 ** 55
+
+
+@pytest.mark.parametrize('variant,form', SUMS,
+                         ids=[f'{v}-{f}' for v, f in SUMS])
+def test_the_cell_takes_a_sum_whole(variant, form, monkeypatch):
+    """The faces' contributions summed before the cell's large value takes
+    them, in every form: with small integers in every operand the sum is
+    exact, and the cell its value plus that sum, rounded once.  Added face
+    after face it would be rounded four times, which moves most cells --
+    what the branch sums the faces for.  A cell the sum is assigned to is
+    the sum alone."""
+    import numpy as np
+    from tensorforge.reference import kernel_eval
+    d = corrector._variant(variant, 'elastic', 4, 'd')
+    for t in d['tensors']:
+        if t['residence'] == 'memory' and t['values'] is not None:
+            for entry in t['values']['data']:
+                entry[1] = float(np.sign(entry[1]) * (1 + round(entry[1]) % 2))
+    options, expected = SUM_FORMS[form]
+    built = me._generate(corrector._read(d), me._context('sm_90', 'd',
+                                                         **options))
+    group = built.built._element_group
+    assert eg.plan_form(group) == expected
+    if group is not None and group.lanes is None:
+        assert eg.tiled(group.section) == (form == 'matrix')
+    cell, = {op.dest.tensor.name for descr in built.descr_list
+             for op in descr.operations()
+             if op.dest.tensor.alias == 'Q'}
+    fill = kernel_eval.Slot.read
+
+    def read(self, base, idx):
+        fresh = (base, int(idx)) not in self.data
+        value = fill(self, base, idx)
+        if fresh and '@' in base:
+            value = LARGE if base.startswith(f'{cell}@') else float(
+                round(value / 5))
+            self.data[(base, int(idx))] = value
+        return value
+
+    monkeypatch.setattr(kernel_eval.Slot, 'read', read)
+    count = (1 if group is None else group.elements) + 3
+    tensors, inputs, scalars, after = me._on_the_oracle(built, count)
+    mask = npo._written(corrector._read(d))['Q']
+    assert (inputs['Q'][:, mask] == LARGE).all()
+    # The sum itself, exact in a double: the cell from zero.
+    total = me._reference_all(corrector._read(d))(
+        dict(inputs, Q=np.zeros_like(inputs['Q'])), scalars)['Q'][:, mask]
+    assert (total == np.round(total)).all() and np.abs(total).max() < 2 ** 20
+    got = after(tensors['Q'])[:, mask]
+    held = 0.0 if variant.endswith('assigned') else LARGE
+    assert (got == held + total).all()
+    assert (total % 8 != 0).mean() > 0.5

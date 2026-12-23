@@ -11187,6 +11187,76 @@ GROUPS['zeroproduct'] = ('tests/test_zero_product.py -n 4', [
 ])
 
 
+#: A sum an intermediate gathers and the cell takes once (the nodal branch's
+#: corrector, its four faces): products into the cell, summed before the
+#: value it held in every form, and what is no such sum refused with what is
+#: in the way; and the reason in the comment of a kernel built per element.
+GROUPS['gathered'] = (
+    ' '.join(f'tests/test_nodal_corrector.py::{t}' for t in (
+        'test_a_sum_the_cell_takes_once_is_the_same_section',
+        'test_a_sum_the_cell_is_assigned_assigns_it',
+        'test_what_is_no_sum_the_cell_takes_once',
+        'test_a_refusal_behind_a_sum_names_the_operation_handed_over',
+        'test_a_kernel_built_per_element_says_why'))
+    + ' tests/test_nodal_corrector_oracle.py::'
+      'test_the_cell_takes_a_sum_whole -n 4', [
+        ('the copy taken for the sum of its products where it is scaled',
+         sub(ME_GROUP, '        if copy.second is not None:\n'
+                       "            why = 'the copy is scaled'\n        elif (",
+             '        if (', 1)),
+        ('a sum of products of two kinds taken',
+         sub(ME_GROUP, '        elif (len({products[m].kind for m in members}) > 1\n'
+                       '              or products[first].kind is Kind.SCALE):\n',
+             '        elif False:\n', 1)),
+        ('an intermediate something else reads taken for the sum alone',
+         sub(ME_GROUP, '            if m != n and any(sub.tensor is held for sub in q.operands):\n',
+             '            if False:\n', 1)),
+        ('an intermediate added into behind the copy taken',
+         sub(ME_GROUP, '            if m > n and q.dest.tensor is held:\n', '            if False:\n', 1)),
+        ('the cell written between the sum and its copy',
+         sub(ME_GROUP, '            if first <= m < n and (q.dest.tensor is dest or any(\n',
+             '            if False and (q.dest.tensor is dest or any(\n', 1)),
+        ('a copy of a part of the sum taken for all of it',
+         sub(ME_GROUP, "        if not why and not all(\n"
+                       "                _covers(window[axis], _range(products[m].dest, axis))\n",
+             "        if False and not all(\n"
+             "                _covers(window[axis], _range(products[m].dest, axis))\n", 1)),
+        ('a part of the cell assigned for all of it',
+         sub(ME_GROUP, '        if not why and not copy.add and not (_whole(copy.dest) and all(\n',
+             '        if False and not (_whole(copy.dest) and all(\n', 1)),
+        ('a sum of more than one step taken',
+         sub(ME_GROUP, '        if len(steps) > 1:\n', '        if False:\n', 1)),
+        ('a sum nothing begins taken from the first operation on',
+         sub(ME_GROUP, "        if not begins:\n"
+                       "            return [], [], f'{refused}nothing assigns it before'\n"
+                       "        first = begins[-1]\n",
+             '        first = begins[-1] if begins else 0\n', 1)),
+        ("the sum's first product assigning the cell the sum is added to",
+         sub(ME_GROUP, '            add=copy.add or m != first) for m in members}\n',
+             '            add=products[m].add) for m in members}\n', 1)),
+        ("the sum's first product added to the cell the sum is assigned to",
+         sub(ME_GROUP, '            add=copy.add or m != first) for m in members}\n',
+             '            add=True) for m in members}\n', 1)),
+        ('the sum left in the section unmarked',
+         sub(ME_GROUP, '    gathered = len(at) < len(ops)\n', '    gathered = False\n', 1)),
+        ("a refusal's operation counted without the copies",
+         sub(ME_GROUP, "                return None, (f'operation {at[n]} adds into {t.alias}, '\n",
+             "                return None, (f'operation {n} adds into {t.alias}, '\n", 1)),
+        ("the lanes form's columns started from the cell's value",
+         sub(ME_SECTION, '    late = trip.section.gathered and not steps[0].assigns\n', '    late = False\n', 1)),
+        ("the lanes form adding the cell's value to a sum it is assigned",
+         sub(ME_SECTION, '    late = trip.section.gathered and not steps[0].assigns\n',
+             '    late = trip.section.gathered\n', 1)),
+        ("the kernel's comment without the reason",
+         sub(GEN, '    elif self._group_refusal:\n', '    elif False:\n', 1)),
+        ('the reason asked once a build has packed its operands',
+         sub(GEN, '    self._ask_refusal()\n', '', 1)),
+        ('a reason written where the options ask for no layout',
+         sub(ME_GROUP, "    if mode not in ('force', 'auto') and not asked:\n        return None, ''\n",
+             "    if mode not in ('force', 'auto') and not asked:\n        return None, 'not asked for'\n", 1)),
+    ])
+
+
 def _recover():
     """Undo a run that was killed before its `finally` could run.
 

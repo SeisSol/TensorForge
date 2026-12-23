@@ -6383,7 +6383,10 @@ def _column(trip) -> None:
     """The output's columns of the pass at the warp's rows: the rows its
     steps write read once where they accumulate -- every row where the
     first assigns -- each step added in turn (`LOWERINGS`), and written
-    back through the lane's pointers under its mask, column by column."""
+    back through the lane's pointers under its mask, column by column.
+
+    A sum the output takes once (`element_group.GroupSection.gathered`)
+    starts from zero, the output's rows read and added behind it."""
     b = trip.builder
     cones = trip.cones
     steps = cones.outputs
@@ -6404,14 +6407,25 @@ def _column(trip) -> None:
         write = sorted(touched)
     slots = range(len(trip.cols))
     trip.tiles, trip.acc = {}, {}
+    late = trip.section.gathered and not steps[0].assigns
     for j in slots:
         trip.slot = j
         for i in write:
-            trip.acc[(i, j)] = (None if steps[0].assigns
+            trip.acc[(i, j)] = (None if steps[0].assigns or late
                                 else trip.own(tensor, i, trip.col))
     trip.tiles, trip.slot = {}, 0
     for step in steps:
         LOWERINGS[step.lowering](trip, step)
+    if late:
+        trip.tiles = {}
+        for j in slots:
+            trip.slot = j
+            for i in write:
+                old = trip.own(tensor, i, trip.col)
+                part = trip.acc[(i, j)]
+                trip.acc[(i, j)] = (old if part is None else b.op(
+                    'add', trip.fp, old, part, hint='q'))
+        trip.tiles, trip.slot = {}, 0
     # What is written under the lane's mask, held where it is computed, where
     # the target says how (`Lexic.opaque_value`), a walk holds a column an
     # operator step computes -- the flux kernels' faces -- and the numbers

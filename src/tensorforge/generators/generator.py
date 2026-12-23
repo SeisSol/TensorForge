@@ -1052,6 +1052,9 @@ class Generator:
     #: The kernel's multi-element plan (`element_group.plan`), decided with
     #: the lane geometry; None where it keeps one element a multiplication.
     self._element_group: Optional[element_group.ElementGroup] = None
+    #: Why there is no plan where the options ask for one, for the kernel's
+    #: comment -- '' elsewhere, None before it is asked (`_ask_refusal`).
+    self._group_refusal: Optional[str] = None
     #: Whether this build measures each body's peak register footprint
     #: (`BuildMetrics.pressure`): a liveness walk per body, which only a
     #: caller searching over configurations reads.
@@ -1357,6 +1360,7 @@ class Generator:
     other._tuned = self._tuned
     other._small_pick = self._small_pick
     other._element_twin = self._element_twin
+    other._group_refusal = self._group_refusal
     if emit_loops is not None:
       other._emit_loops = emit_loops
     return other
@@ -1375,6 +1379,7 @@ class Generator:
     # Copies for the per-element kernel `Options.form_dispatch` may build
     # beside this one, before any build stores its order on the tensors.
     self._hold_element_twin()
+    self._ask_refusal()
     # The name is announced once, for the build that is the kernel: after
     # the compiler confirmed or refused the reads ahead (`_check_outputs`).
     deferred, self._defer_announce = self._defer_announce, self._checks_outputs
@@ -2285,7 +2290,7 @@ class Generator:
       # (`element_group.plan`), and a piece would be a section of its own --
       # the high-order tile's, asked for, under `off` too.
       flat = [op for descr in self._descr_list for op in descr.operations()]
-      if self._group_plan(flat, self._context) is not None:
+      if self._group_plan(flat, self._context)[0] is not None:
         return False
     if str(hw.vendor).lower() == 'nvidia':
       return self._decide_by_fetch(hw)
@@ -4563,11 +4568,21 @@ class Generator:
         f'{self._generate_launcher_proto(with_defaults=True)};\n')
 
   def _group_plan(self, flat, context):
-    """The multi-element layout's plan of the operations
-    (`element_group.plan`), told whether the launch takes a mask of its
-    elements that its caller has to give."""
-    return element_group.plan(flat, context,
-                              masked=self._flags is FlagMode.REQUIRED)
+    """The multi-element layout's plan of the operations, or None and why
+    there is none (`element_group.planned`), told whether the launch takes a
+    mask of its elements that its caller has to give."""
+    return element_group.planned(flat, context,
+                                 masked=self._flags is FlagMode.REQUIRED)
+
+  def _ask_refusal(self) -> None:
+    """Why the multi-element layout declines the caller's list, for the
+    kernel's comment: asked before any build stores its order on the tensors
+    -- a per-element probe packs its operands, and the plan of the build
+    behind it would name that.  Not again where a build beside this one
+    asked (`_sibling`)."""
+    if self._group_refusal is None:
+      flat = [op for descr in self._given for op in descr.operations()]
+      self._group_refusal = self._group_plan(flat, self._context)[1]
 
   def _lanes_take(self, context) -> bool:
     """Whether the multi-element layout takes the description as yateto
@@ -4586,7 +4601,7 @@ class Generator:
           and element_group.tile_asked(context) != 'high'):
       return False
     flat = [op for descr in self._descr_list for op in descr.operations()]
-    group = self._group_plan(flat, context)
+    group, _ = self._group_plan(flat, context)
     if group is None:
       return False
     return group.lanes is not None or options.multi_element != 'force'
@@ -4608,7 +4623,8 @@ class Generator:
     # Over the expansion: lane geometry follows from the operations, and a
     # descriptor that stands for several is not one of them.
     flat = [op for descr in self._descr_list for op in descr.operations()]
-    self._element_group = self._group_plan(flat, self._context)
+    self._element_group, why = self._group_plan(flat, self._context)
+    self._group_refusal = self._group_refusal or why
     if self._element_group is not None:
       warp = self._element_group.threads
       self._num_threads = self._num_active_threads = warp
@@ -5998,6 +6014,8 @@ class Generator:
         writer(f'// tile: {note}')
       if self._element_group.form_note:
         writer(f'// multi_element=auto: {self._element_group.form_note}')
+    elif self._group_refusal:
+      writer(f'// per element: {self._group_refusal}')
     groups = self._launch_groups()
     if len(groups) > 1:
       writer(f'// launches: {len(groups)}, cut at the grid barriers, one after '
