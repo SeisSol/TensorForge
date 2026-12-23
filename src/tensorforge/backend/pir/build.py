@@ -1571,11 +1571,22 @@ class IRBuilder:
         # what makes it a lane index is the layout, not the spelling -- and
         # said in an attribute, for a pass that evaluates it lane by lane
         # (`shards._Indices`), which reads no text.
-        return self.rawexpr(
+        #
+        # One vector for all that ask in reach, as the lane number is one
+        # value elsewhere (`op`): what is compared with it is shared then,
+        # too -- a diagonal's weight is a chain of comparisons, the same for
+        # every column of the other operand.
+        key = _cons_key('lanes', INDEX, (int(block), int(stride)))
+        shared = self._shared(key)
+        if shared is not None:
+            return shared
+        v = self.rawexpr(
             f'{self._simd_spelling(block)}(0, 1)',
             type_=INDEX, hint=hint, pure=True, movable=True,
             layout=RegisterLayout((LaneAxis(block, stride),)),
             attrs=(('lanes', block),))
+        self._share(key, v)
+        return v
 
     def _simd_spelling(self, block: int) -> str:
         lex = self.context.target.lexic

@@ -665,6 +665,40 @@ class LeadIndex:
     return first, first + wide
 
   def build(self, writer, context: Context):
+    """The element an access at this index starts at.
+
+    Not the row a lane is at, which is `row`: the two are one number under
+    SPMD only.
+    """
+    if self._vaddr is not None:
+      # Already the element, lane and all; only the slicing offset is left.
+      return self._shift(writer, self._vaddr)
+    # The lane's share of this dimension, asked of the builder rather than
+    # spelled out here.  Written inline, `(tid/stride) % block` would be the
+    # SPMD answer written down as though it were the only one there is.  It
+    # is not: an explicitly vectorized lowering holds the whole dimension in
+    # one register and contributes nothing to the address, and the
+    # difference belongs where the model is known.
+    return self._element(writer, 'lane_offset')
+
+  def row(self, writer, context: Context):
+    """The element of the dimension each lane is at, to compare with.
+
+    Under SPMD the number `build` gives.  Under an explicit vector the lanes
+    are one work-item's register, `build` gives the first lane's element, and
+    a comparison with it answers for every lane what holds for the first.
+    This is a vector there, one element a lane, and a comparison with it a
+    mask.
+    """
+    if self._vaddr is not None:
+      raise InternalError(
+          'a computed address says where a lane\'s element is stored, not '
+          'which element it is')
+    return self._element(writer, 'lane_index')
+
+  def _element(self, writer, lanes: str):
+    """The slot's elements with the lanes' part of it, `lanes` being the
+    builder's method that answers for that part."""
     # The *raw* slot, not `build_nonlead`'s.  The two are different views of
     # the same number and scaling is what separates them: `build_nonlead`
     # answers in register floats, where a slot spans `width` of them, while
@@ -678,18 +712,9 @@ class LeadIndex:
     # appears the moment a lane holds two, which is exactly what register
     # blocking does -- the destination would be written at eight of sixteen
     # rows per column and one column too far.
-    if self._vaddr is not None:
-      # Already the element, lane and all; only the slicing offset is left.
-      return self._shift(writer, self._vaddr)
     nl = self._nonlead if self._value is None else self._value
     if self._block > 1:
-      # The lane's share of this dimension, asked of the builder rather than
-      # spelled out here.  Written inline, `(tid/stride) % block` would be the
-      # SPMD answer written down as though it were the only one there is.  It
-      # is not: an explicitly vectorized lowering holds the whole dimension in
-      # one register and contributes nothing to the address, and the
-      # difference belongs where the model is known.
-      lane = writer.lane_offset(self._block, self._stride, hint='lane')
+      lane = getattr(writer, lanes)(self._block, self._stride, hint='lane')
       addr = writer.op('add', INDEX, lane,
                        writer.op('mul', INDEX, nl, self._block, hint='lead'),
                        hint='lead')
@@ -2751,7 +2776,7 @@ class Symbol:
     fp = ScalarType(self.get_fptype())
     lead = index[leadidx]
     offset = self.data_view.get_dim_offsets()[leadidx]
-    idxvar = writer.op('sub', INDEX, lead.build(writer, context), offset,
+    idxvar = writer.op('sub', INDEX, lead.row(writer, context), offset,
                        hint='idx')
     rows = range(self.data_view.get_dim_size(leadidx))
     held = lead.elements()
@@ -2772,6 +2797,17 @@ class Symbol:
                         hint='masked')
     runIdx[leadidx] = 0
     return wrote
+
+  @staticmethod
+  def _lanes_in_rows(writer, context: Context, lead, offset, first, end):
+    """Which lanes are at a row from `first` up to `end`, both counted from
+    the view's first row `offset`: by the row each lane is at, not by the one
+    the address starts at (`LeadIndex.row`)."""
+    at = writer.op('sub', INDEX, lead.row(writer, context), offset,
+                   hint='idx')
+    cond1 = writer.op('ge', BOOL, at, first)
+    cond2 = writer.op('lt', BOOL, at, end)
+    return writer.op('and', BOOL, cond1, cond2, hint='cond')
 
   def encode_values(self, pos, runIdx, writer, context: Context, index: List[Union[str, int, Immediate, Variable, LeadIndex]], nontemp, leadidx):
     wrote = None
@@ -2876,10 +2912,6 @@ class Symbol:
                                           layout=layout_of(index, self.num_threads))
                 # writer.access_stmt(f'{variable} = {self.name}[{validx}];', self, Effect.READ)
               elif rngE > bndS and rngS < bndE:
-                cond1 = writer.op('ge', BOOL, idxvar, rngS)
-                cond2 = writer.op('lt', BOOL, idxvar, rngE)
-                cond = writer.op('and', BOOL, cond1, cond2, hint='cond')
-
                 # A run that only clips the lane block is a choice per lane,
                 # and how it is spelled decides what it costs.  An if/else
                 # branches, and on a band operand that comes to 144 more
@@ -2900,6 +2932,8 @@ class Symbol:
                           if hasattr(self.obj, 'storage_volume')
                           else getattr(self.obj, 'size', None))
                 if volume is not None and 0 <= lo and hi < volume:
+                  cond = self._lanes_in_rows(writer, context, lead, offset,
+                                             rngS, rngE)
                   local_load = writer.load(self, validx, type_=ScalarType(self.get_fptype()), hint='data',
                                           layout=layout_of(index, self.num_threads))
                   other = (wrote if wrote is not None
@@ -2907,18 +2941,29 @@ class Symbol:
                   wrote = writer.op('select', ScalarType(self.get_fptype()),
                                     cond, local_load, other, hint='masked')
                 elif getattr(writer, '_explicit_simd', lambda: False)():
-                  # Under explicit SIMD the condition is a lane mask, and there
-                  # is no branch on a mask: the if/else below would leave a
-                  # result the emitter has no layout for. A predicated load is
-                  # the masked read itself -- a lane the mask leaves out issues
-                  # no access, so the bounds that ruled out the select above do
-                  # not arise.
-                  other = (wrote if wrote is not None
-                           else writer.const(0.0, ScalarType(self.get_fptype())))
-                  wrote = writer.load(self, validx, type_=ScalarType(self.get_fptype()), hint='data',
-                                      predicate=cond, other=other,
-                                      layout=layout_of(index, self.num_threads))
+                  # The lanes are one vector there and the condition is a mask,
+                  # on which nothing branches.  The vector is read as far as the
+                  # run goes, zeros elsewhere, as at the ends of a window
+                  # (`_valid_access`): the lanes of the run are known here.
+                  if held is None:
+                    raise GenerationError(
+                        f'{self.name}: rows {rngS} to {rngE - 1} are stored in '
+                        f'one run and would be read a block at a time, in a '
+                        f'loop over the blocks, past the end of what is '
+                        f'stored. The explicit vector has no read for that.')
+                  local_load = writer.load(self, validx, type_=ScalarType(self.get_fptype()), hint='data',
+                                          head=max(rngS - bndS, 0),
+                                          valid=min(rngE - bndS, lead._block),
+                                          layout=layout_of(index, self.num_threads))
+                  if wrote is not None:
+                    cond = self._lanes_in_rows(writer, context, lead, offset,
+                                               rngS, rngE)
+                    local_load = writer.op('select', ScalarType(self.get_fptype()),
+                                           cond, local_load, wrote, hint='masked')
+                  wrote = local_load
                 else:
+                  cond = self._lanes_in_rows(writer, context, lead, offset,
+                                             rngS, rngE)
                   sel = writer.if_else(cond, (ScalarType(self.get_fptype()),))
 
                   with sel.then():

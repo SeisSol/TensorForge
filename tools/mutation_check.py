@@ -4017,6 +4017,55 @@ GROUPS = {
          sub(FORWARD, '            if s.op in (Op.ALLOC, Op.MARK):\n                continue\n',
              '            if s.op == Op.ALLOC:\n                continue\n', 1)),
     ]),
+    # Under the explicit vector, what depends on the row is compared with the
+    # row each lane is at, and a run of rows is read as far as it goes.
+    'esimdrows': ('tests/test_esimd_rows.py -n 4', [
+        ('the row taken for the element the address starts at',
+         sub(SYM, "    return self._element(writer, 'lane_index')\n",
+             "    return self._element(writer, 'lane_offset')\n", 1)),
+        ('an address computed ahead taken for a row',
+         sub(SYM, '    if self._vaddr is not None:\n      raise InternalError(\n'
+                  "          'a computed address says where",
+             '    if False:\n      raise InternalError(\n'
+             "          'a computed address says where", 1)),
+        ('a diagonal\'s weight chosen by the address',
+         sub(MULTILINEAR, 'row = kval.row(writer, self._context)',
+             'row = kval.build(writer, self._context)', 1)),
+        ('a number in the code chosen by the address',
+         sub(SYM, "    idxvar = writer.op('sub', INDEX, lead.row(writer, context), offset,\n",
+             "    idxvar = writer.op('sub', INDEX, lead.build(writer, context), offset,\n", 1)),
+        ('the rows of a sparse column asked of the address',
+         sub(SYM, "    at = writer.op('sub', INDEX, lead.row(writer, context), offset,\n",
+             "    at = writer.op('sub', INDEX, lead.build(writer, context), offset,\n", 1)),
+        ('a run read from the first lane of the vector',
+         sub(SYM, '                                          head=max(rngS - bndS, 0),\n',
+             '                                          head=0,\n', 1)),
+        ('a run read to the last lane of the vector',
+         sub(SYM, '                                          valid=min(rngE - bndS, lead._block),\n',
+             '                                          valid=lead._block,\n', 1)),
+        ('a run that leaves out what an earlier one read',
+         sub(SYM, '                  if wrote is not None:\n'
+                  '                    cond = self._lanes_in_rows(',
+             '                  if False:\n'
+             '                    cond = self._lanes_in_rows(', 1)),
+        ('a run read past its end in a loop over the vectors',
+         sub(SYM, '                  if held is None:\n'
+                  '                    raise GenerationError(\n',
+             '                  if False:\n'
+             '                    raise GenerationError(\n', 1)),
+        ('a weight of its own for every column of the other factor',
+         sub(BUILD, '        self._share(key, v)\n        return v\n\n'
+                    '    def _simd_spelling(',
+             '        return v\n\n    def _simd_spelling(', 1)),
+        ('one element read from memory merged under a mask',
+         sub(Path('src/tensorforge/backend/pir/emit_esimd.py'),
+             "            if (getattr(s, 'op', None) in (Op.LOAD, Op.LOAD_ASYNC)\n"
+             '                    and v.layout is not None and v.distributed):\n',
+             '            if False:\n', 1)),
+        ('a run of registers read from their first',
+         sub(Path('src/tensorforge/backend/pir/emit_esimd.py'),
+             '            lo = head or 0\n', '            lo = 0\n', 1)),
+    ]),
     # A load taken from where its own lane's store took the value, a store
     # nothing reads dropped, and the masks taken to hold for it.
     'forward': ('tests/test_forward.py', [

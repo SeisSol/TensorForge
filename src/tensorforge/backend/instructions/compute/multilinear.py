@@ -1670,7 +1670,7 @@ class MultilinearInstruction(ComputeInstruction):
                                                  idxs[1], False)
                     if b is None:
                         return
-                    row = kval.build(writer, self._context)
+                    row = kval.row(writer, self._context)
                     prods.append(self._diagonal_term(writer, row, b,
                                                      diagonal))
                     continue

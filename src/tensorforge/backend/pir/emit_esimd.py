@@ -206,12 +206,28 @@ class EsimdEmitter(Emitter):
         """
         pred = getattr(s, 'predicate', None)
         if self._masked(pred, v):
+            if (getattr(s, 'op', None) in (Op.LOAD, Op.LOAD_ASYNC)
+                    and v.layout is not None and v.distributed):
+                raise self._no_masked_read(v)
             other = s.attr('other')
             other = (self.operand(other) if other is not None
                      else self.zero(v.type))
             self._merge(v, pred, expr, other, name)
             return
         return self._declare_unpredicated(v, expr, s, name)
+
+    @staticmethod
+    def _no_masked_read(v: Value) -> IRError:
+        """A read of a vector that a mask holds off some of its lanes.
+
+        Its address is that of the first lane, and what stands there is one
+        element: merged under the mask it would be in every lane.  The lanes
+        a read may touch are a run, said with `head` and `valid`
+        (`Symbol.encode_values`)."""
+        return IRError(
+            f'{v!r} is read under a lane mask, and the explicit vector reads '
+            f'a run of lanes or all of them: state the run (`head`, `valid`), '
+            f'or read the vector and select from it')
 
     def splat(self, v: Value, literal: str, value) -> str:
         """A constant spread over the lanes, or a vector of slots, is the
@@ -748,14 +764,19 @@ class EsimdEmitter(Emitter):
         named = s.attr('extern')
         nm = named or self.name(v)
         part = self._valid_width(s, v) if w > 1 else None
+        head = self._head_width(s, v) if w > 1 else None
         if w == 1:
             self.writer(f'{self.ctype(v.type, v)} {nm} = {self.base_name(buf)}[{addr}];')
-        elif part is not None:
-            # A full-lane tail: the lanes up to `valid`, zeros past them, as
-            # a load of memory gives them.
+        elif part is not None or head is not None:
+            # A full-lane tail, or a window's head: the lanes from `head` up
+            # to `valid`, zeros elsewhere, as a load of memory gives them.
+            lo = head or 0
+            n = (w if part is None else part) - lo
             self.writer(f'{self.ctype(v.type, v)} {nm}({self.zero(v.type)});')
-            self.writer(f'{nm}.template select<{part}, 1>(0) = '
-                        f'{self.base_name(buf)}.template select<{part}, 1>({addr});')
+            if n > 0:
+                at = addr if not lo else f'({addr}) + {lo}'
+                self.writer(f'{nm}.template select<{n}, 1>({lo}) = '
+                            f'{self.base_name(buf)}.template select<{n}, 1>({at});')
         else:
             self.writer(f'{self.ctype(v.type, v)} {nm}({self.base_name(buf)}'
                         f'.template select<{w}, 1>({addr}));')
