@@ -35,7 +35,10 @@ from tensorforge.generators.generator import Generator
 CASES = Path(__file__).parent / "cases"
 
 # Four products in a row with register transfers between them on both
-# backends; the shape the ADER derivative chain has.
+# backends; the shape the ADER derivative chain has.  On gfx90a a matrix
+# instruction multiplies in every lane of the wave, whatever the lanes' masks
+# say, so the multiplications of a wave traverse the batch in step, a group of
+# rows a trip.
 CHAIN = "chain_five.py"
 
 
@@ -55,9 +58,10 @@ def _generate(case_file: str, backend: str, arch: str, **opts) -> str:
 def _loop_start(lines) -> int:
     # `batchId0` is the induction value's *hint*, not its name, since the
     # addresses in the body take the index as an operand -- so the emitter
-    # puts the value id in front of it.
+    # puts the value id in front of it.  Of a group of rows the index is the
+    # first one's, `batchIdGroup0`.
     return next(i for i, l in enumerate(lines)
-                if re.search(r"for \(size_t \w*batchId0\b", l))
+                if re.search(r"for \(size_t \w*batchId(Group)?0\b", l))
 
 
 def _wrapped_buffers(kernel: str):
@@ -73,8 +77,13 @@ def _wrapped_buffers(kernel: str):
 # ---------------------------------------------------------------------- #
 
 #: What the pass adds: the pointers of the next element and of the peel ahead
-#: of the loop, and the flag words the loop carries.
-_OF_THE_PASS = ('wrap_glb_', 'peel_glb_', 'flagWord')
+#: of the loop, and what says whether the two are switched on -- the flag
+#: words the loop carries, or, over groups of rows, the lane's own row asked.
+_OF_THE_PASS = {
+    'cuda': ('wrap_glb_', 'peel_glb_', 'flagWord'),
+    'hip': ('wrap_glb_', 'peel_glb_', 'wrap_batchIdActive0',
+            'peel_batchIdActive0'),
+}
 
 
 @pytest.mark.parametrize("backend,arch", [("hip", "gfx90a"), ("cuda", "sm_86")])
@@ -82,9 +91,10 @@ def test_pass_is_inert_when_disabled(backend, arch):
     """It is on by default on both, so a build without it is one that asks:
     nothing the pass adds is left in it, and the default holds all of it."""
     off = _generate(CHAIN, backend, arch, enable_wrap_loads=False)
-    assert not [name for name in _OF_THE_PASS if name in off]
+    assert not [name for names in _OF_THE_PASS.values() for name in names
+                if name in off]
     default = _generate(CHAIN, backend, arch)
-    assert all(name in default for name in _OF_THE_PASS)
+    assert all(name in default for name in _OF_THE_PASS[backend])
     assert default == _generate(CHAIN, backend, arch, enable_wrap_loads=True)
 
 
@@ -113,8 +123,11 @@ def test_wrapped_declaration_leaves_the_loop(backend, arch):
 
 @pytest.mark.parametrize("backend,arch", [("hip", "gfx90a"), ("cuda", "sm_86")])
 def test_peeled_and_wrapped_transfers_use_the_right_element(backend, arch):
+    """On the loop over the elements: AMD's too, where one multiplication
+    fills the wave."""
+    lanes = {"lanes_per_mult": 64} if backend == "hip" else {}
     kernel = _generate(CHAIN, backend, arch,
-                       enable_wrap_loads=True, move_distance=1)
+                       enable_wrap_loads=True, move_distance=1, **lanes)
     # `= (cast)&m1[...]` on a backend whose pointers carry an address space:
     # the address is generic and the declaration is not, so the cast is part
     # of the binding rather than an artifact of one vendor's spelling.
@@ -142,6 +155,28 @@ def test_peeled_and_wrapped_transfers_use_the_right_element(backend, arch):
     wrap_values = {v for a in wrapped for v in re.findall(named, a)}
     assert len(peel_values) == 1 and len(wrap_values) == 1, (peeled, wrapped)
     assert not peel_values & wrap_values, (peeled, wrapped)
+
+
+def test_a_wave_in_step_peels_and_wraps_the_rows_of_its_own_lanes():
+    """Over groups of rows a lane peels its row of the first group and wraps
+    the same row of the next one, where that row is an element of the batch
+    that is switched on.  Where it is not, the address is the first one's of
+    the group, which is an element for certain."""
+    kernel = _generate(CHAIN, "hip", "gfx90a",
+                       enable_wrap_loads=True, move_distance=1)
+    for kind, group in (('peel', 'batchIdGroup0First'), ('wrap', 'groupNext')):
+        indices = re.findall(
+            rf'{kind}_glb_\w+ = (?:\([^)]*\))?&\w+\[([^\]]+)\]', kernel)
+        assert indices, f'no pointer of the {kind} emitted'
+        for index in indices:
+            active, row, first = re.match(
+                r'\((\w+) \? (\w+) : (\w+)\) \* ', index).groups()
+            assert active == f'{kind}_batchIdActive0'
+            assert re.fullmatch(rf'v\d+_{group}', first), index
+            assert re.search(rf'size_t {row} = {first} \+ v\d+_batchIdLane0;',
+                             kernel), index
+            assert re.search(rf'const bool {active} = {row} < numElements0 && '
+                             rf'.*flags0\[{row}\]', kernel), index
 
 
 @pytest.mark.parametrize("d", [1, 2, 4, 8])

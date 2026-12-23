@@ -76,8 +76,12 @@ def test_nothing_declares_an_index_nothing_reads(backend, arch):
 @pytest.mark.parametrize("backend,arch", [("cuda", "sm_86"), ("hip", "gfx90a")])
 def test_the_peel_and_the_loop_name_different_first_elements(backend, arch):
     """Ahead of the loop `batchId1` is the clamped start, inside it the
-    clamped successor: two values with one hint."""
-    gen = _generator("chain_five.py", backend, arch, enable_wrap_loads=True)
+    clamped successor: two values with one hint.  On AMD where one
+    multiplication fills the wave: those of a wave in step go over groups of
+    rows, whose first and next one have hints of their own."""
+    lanes = {"lanes_per_mult": 64} if backend == "hip" else {}
+    gen = _generator("chain_five.py", backend, arch, enable_wrap_loads=True,
+                     **lanes)
     gen.generate()
     lines = gen.get_kernel().splitlines()
     loop = next(i for i, l in enumerate(lines)
