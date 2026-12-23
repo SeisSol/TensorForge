@@ -477,7 +477,7 @@ AUTO_CASES = [
     ('gpu_volume', 4, 's', 'sm_90a', True), ('gpu_volume', 6, 'd', 'sm_90a',
                                              True),
     ('gpu_derivative', 6, 's', 'sm_90a', True),
-    ('gpu_derivative', 6, 'd', 'sm_90a', False),
+    ('gpu_derivative', 6, 'd', 'sm_90a', True),
     ('gpu_derivative/sparse', 6, 'd', 'sm_90a', True),
     ('gpu_derivative', 6, 'd', 'sm_100a', True),
     ('gpu_localFlux[0]', 4, 'd', 'sm_90a', True),
@@ -485,7 +485,7 @@ AUTO_CASES = [
     ('gpu_localFlux[0]', 6, 'd', 'sm_100a', False),
     ('gpu_localFlux[0]', 6, 's', 'sm_80', False),
     ('gpu_localFluxAll', 6, 's', 'sm_90a', True),
-    ('gpu_localFluxAll', 6, 'd', 'sm_100a', False),
+    ('gpu_localFluxAll', 6, 'd', 'sm_100a', True),
     ('gpu_localFluxAll', 6, 'd', 'sm_120', False),
     ('gpu_derivative', 4, 's', 'sm_120', False),
     ('gpu_derivative/sparse', 4, 's', 'sm_120', False),
@@ -502,10 +502,9 @@ def test_auto_takes_the_slot_form_on_nvidia_where_it_pays(
         kernel, order, precision, arch, taken):
     """`multi_element=auto` on CUDA: the slot form -- the group `force`
     takes in it -- where no row of `FORM_CHOICES` declines the section,
-    and no plan, the per-element kernel, where a row does: localFlux at
-    o6 on every target, localFluxAll at o6 in F64 too, the derivative at o6
-    in F64 with its stars dense on sm_90 alone -- with them sparse the slot
-    form -- and at o4 in F32 on sm_120 alone."""
+    and no plan, the per-element kernel, where a row does: localFlux at o6
+    on every target, localFluxAll in two factors at o6 in F64 but on GB200,
+    and the derivative at o4 in F32 on sm_120."""
     descrs = _seissol(kernel, order, precision)
     group = eg.plan(descrs, me._context(arch, precision, **AUTO))
     section = eg.classify(descrs)[0]
@@ -519,7 +518,8 @@ def test_auto_takes_the_slot_form_on_nvidia_where_it_pays(
         assert group is None
         lanes, why = eg.auto_takes(section, me._context(arch, precision,
                                                         **AUTO))
-        assert lanes is None and ('slower' in why or 'no faster' in why)
+        assert lanes is None and re.search(
+            r"slower|no faster|\dx the per-element kernel's time", why)
 
 
 def test_auto_takes_no_other_form_on_nvidia():

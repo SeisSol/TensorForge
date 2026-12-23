@@ -10,17 +10,18 @@ SeisSol's DR fluxes, nodalFlux and localFluxNodal, have neighboringFlux's,
 their operator a sixth to a half of its, and ran fastest in other forms than
 its rows name, both ways (Horizon 133292, Vista 1216364).  What is checked
 here: the keyed rows are the kernels the jobs measured, each stating its own
-kernel's work, and each such kernel takes its row on the row's targets;
-`auto`'s forms of the DR fluxes, the plasticity's conversions and the DR's
-addVelocity on the nodal branch -- the seissol63 set's, of the same operators
--- beside neighboringFlux's and localFlux's; a section past a keyed row takes
-a later row of its signature; the span's ends are inside it.  CPU only: the
-plans.
+kernel's work, and each such kernel takes its row on the row's targets, by its
+columns and its nonzeros where these part the rows of one work; `auto`'s forms
+of the DR fluxes, the plasticity's conversions and the DR's addVelocity on the
+nodal branch -- the seissol63 set's, of the same operators -- beside
+neighboringFlux's and localFlux's; a section past a keyed row takes a later
+row of its signature; the span's ends are inside it.  CPU only: the plans.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
 
 import pytest
 
@@ -29,9 +30,10 @@ import test_multi_element as me
 from tensorforge.generators import element_group as eg
 
 AUTO = {'multi_element': 'auto'}
-#: The NVIDIA targets a row without architectures holds on.
+#: The NVIDIA targets a row without architectures holds on; GB200's and
+#: GH200's, which the jobs ran on.
 NVIDIA = ('sm_80', 'sm_90a', 'sm_100a', 'sm_120')
-ARCH_OF = {'sm_90': 'sm_90a', 'sm_100': 'sm_100a'}
+GB200, GH200 = ('sm_100a',), ('sm_90a',)
 
 
 def _section(descrs):
@@ -44,48 +46,68 @@ def _keyed():
     return [row for row in eg.FORM_CHOICES if row.work is not None]
 
 
-def _precision(tag):
-    return 'd' if '-d-' in tag else 's'
+def _face(rows):
+    """The signature of a premultiplied flux over a face, neighboringFlux's,
+    `rows` rows of its output."""
+    return False, 1, 1, rows, False
 
 
-#: (signature, work, kernels): each row that states the operator work it
-#: measured, and the kernels the jobs measured it on -- `('kernel', name,
-#: order)`, `test_form_choices._kernel`'s, or `('s63', capture, name)`, the
-#: seissol63 set's, of the nodal branch's operators.
+def _fluxes(faces, order, precisions='s', system='elastic'):
+    """neighboringFlux[`faces`] of SeisSol's master, premultiplied
+    (`test_form_choices._master`)."""
+    return [('master', f'gpu_neighboringFlux[{face}]', order, precision,
+             system) for precision in precisions for face in faces]
+
+
+def _nodal(kernel, *tags):
+    """`kernel` of the seissol63 set's captures `tags`, of the nodal branch's
+    operators."""
+    return [('seissol63', tag, kernel) for tag in tags]
+
+
+#: Each row that states the operator work it measured, in the table's order:
+#: its signature and work, the kernels the jobs measured it on, and the
+#: architectures these take it on -- a row of every one, those no earlier row
+#: takes them on.
 KEYED = [
-    ((False, 1, 1, 56, False), 3136,
-     [('kernel', 'gpu_neighboringFluxPre[0]', 6)]),
-    ((False, 1, 1, 56, False), 1176,
-     [('s63', 'elastic-6-s-s1', 'gpu_localFluxNodal[0]'),
-      ('s63', 'elastic-6-d-s1', 'gpu_localFluxNodal[0]')]),
-    ((False, 1, 1, 56, False), 1848,
-     [('s63', 'elastic-6-d-s1', 'gpu_nodalFlux[0]')]),
-    ((False, 1, 1, 120, False), 7320,
-     [('s63', 'elastic-8-s-s1', 'gpu_nodalFlux[0]')]),
+    (_face(56), 3136, _fluxes((0, 5, 11), 6, system='acoustic'),
+     GB200 + GH200),
+    (_face(56), 3136, _fluxes((0,), 6), GB200),
+    (_face(56), 3136, _fluxes((1, 5, 11), 6), GB200),
+    (_face(84), 7056, _fluxes((0,), 7, 'sd'), GB200),
+    (_face(84), 7056, _fluxes((11,), 7), GB200),
+    (_face(84), 7056, _fluxes((5,), 7), GB200),
+    (_face(84), 7056, _fluxes((0, 11), 7), GH200),
+    (_face(120), 14400, _fluxes((0, 1, 11), 8, system='acoustic'), GB200),
+    (_face(120), 14400, _fluxes((0, 1), 8), GB200),
+    (_face(120), 14400, _fluxes((11,), 8), GB200),
+    (_face(120), 14400, _fluxes((0,), 8, 'd')
+     + _fluxes((0,), 8, 'd', 'acoustic'), GB200),
+    (_face(120), 14400, _fluxes((1,), 8, 'd')
+     + _fluxes((1,), 8, 'd', 'acoustic'), GB200),
+    (_face(120), 14400, _fluxes((0, 11), 8, system='acoustic'), GH200),
+    (_face(56), 3136, _fluxes((0,), 6), ('sm_80', 'sm_90a', 'sm_120')),
+    (_face(56), 1176, _nodal('gpu_localFluxNodal[0]', 'elastic-6-s-s1',
+                             'elastic-6-d-s1'), NVIDIA),
+    (_face(56), 1848, _nodal('gpu_nodalFlux[0]', 'elastic-6-d-s1'), NVIDIA),
+    (_face(120), 7320, _nodal('gpu_nodalFlux[0]', 'elastic-8-s-s1'), GH200),
     ((False, 0, 1, 56, False), 4424,
-     [('s63', 'elastic-6-d-s1', 'gpu_plConvertToModal')]),
+     _nodal('gpu_plConvertToModal', 'elastic-6-d-s1'), NVIDIA),
     ((True, 0, 1, 79, False), 4424,
-     [('s63', 'elastic-6-s-s1', 'gpu_plConvertToNodal')]),
+     _nodal('gpu_plConvertToNodal', 'elastic-6-s-s1', 'elastic-6-d-s1'),
+     NVIDIA),
     ((True, 0, 1, 24, False), 480,
-     [('s63', 'elastic-4-s-s1', 'gpu_plConvertToNodal')]),
+     _nodal('gpu_plConvertToNodal', 'elastic-4-s-s1'), GH200),
     ((False, 0, 1, 36, False), 4320,
-     [('s63', 'elastic-8-d-s1', 'gpu_addVelocity[0]')])]
+     _nodal('gpu_addVelocity[0]', 'elastic-8-d-s1'), NVIDIA)]
 
 
-def _kernels(entry):
-    """`(name, section, precision)` of each kernel a `KEYED` entry names."""
-    out = []
-    for kind, *key in entry[2]:
-        if kind == 'kernel':
-            name, order = key
-            out.append((f'{name} o{order}s',
-                        _section(tfc._kernel(name, order, 's')), 's'))
-        else:
-            tag, name = key
-            out.append((f'{tag} {name}',
-                        _section(tfc._seissol63(tag, name)),
-                        _precision(tag)))
-    return out
+@functools.lru_cache(maxsize=None)
+def _measured(kind, *key):
+    """`(section, precision)` of a kernel a `KEYED` entry names."""
+    if kind == 'master':
+        return _section(tfc._master(*key)), key[2]
+    return _section(tfc._seissol63(*key)), 'd' if '-d-' in key[0] else 's'
 
 
 @pytest.mark.parametrize('kernel,order,work', [
@@ -102,28 +124,28 @@ def test_operator_work_sums_the_operator_boxes(kernel, order, work):
 
 
 def test_the_keyed_rows_are_the_kernels_the_jobs_measured():
-    """The rows that state their work are `KEYED`'s, and each states the
-    work of the kernels it names, of its signature."""
-    assert sorted((r.signature, r.work) for r in _keyed()) == sorted(
-        (sig, work) for sig, work, _ in KEYED)
-    for entry in KEYED:
-        for name, section, _ in _kernels(entry):
-            assert eg.slot_signature(section) == entry[0], name
-            assert eg.operator_work(section) == entry[1], name
+    """The rows that state their work are `KEYED`'s, in its order, and each
+    states the work of the kernels it names, of its signature."""
+    assert [(r.signature, r.work) for r in _keyed()] == [
+        (signature, work) for signature, work, _, _ in KEYED]
+    for signature, work, kernels, _ in KEYED:
+        for kernel in kernels:
+            section, _ = _measured(*kernel)
+            assert eg.slot_signature(section) == signature, kernel
+            assert eg.operator_work(section) == work, kernel
 
 
 def test_every_kernel_a_keyed_row_measured_takes_it():
     """Each kernel a keyed row names takes the row, at its element type, on
-    each architecture of the row -- every NVIDIA target for a row of none."""
-    for entry in KEYED:
-        row = next(r for r in _keyed()
-                   if (r.signature, r.work) == entry[:2])
-        archs = ([ARCH_OF[a] for a in row.archs] if row.archs else NVIDIA)
-        for name, section, precision in _kernels(entry):
-            assert section.dtype in row.dtypes, name
+    the architectures `KEYED` gives it, which are the row's."""
+    for row, (_, _, kernels, archs) in zip(_keyed(), KEYED):
+        assert row.archs is None or all(
+            any(arch.startswith(a) for a in row.archs) for arch in archs)
+        for kernel in kernels:
+            section, precision = _measured(*kernel)
             for arch in archs:
                 assert eg.form_choice(section, me._context(
-                    arch, precision)) is row, (name, arch)
+                    arch, precision)) is row, (kernel, arch)
 
 
 #: (capture, kernel, precision, arch, form): `auto` on SeisSol's kernels of
@@ -184,7 +206,8 @@ def test_the_span_holds_its_ends_and_past_it_a_later_row(monkeypatch):
     without the key -- and not `auto`'s rule outright."""
     section = _section(tfc._seissol63('elastic-6-s-s1', 'gpu_nodalFlux[0]'))
     work = eg.operator_work(section)
-    row = next(r for r in _keyed() if r.signature[3] == 56)
+    row = next(r for r in _keyed()
+               if r.signature == _face(56) and r.archs is None)
     context = me._context('sm_90a', 's')
 
     def table(*rows):

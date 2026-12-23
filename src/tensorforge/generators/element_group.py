@@ -5159,13 +5159,32 @@ def lane_values(context) -> str:
                            {}).get(context.fp_type, 'memory')
 
 
+#: The most nonzeros of an operator the lanes form takes as literals where
+#: `Options.inline_constants` caps them and is not asked below the target's
+#: own (`lane_literal_cap`): past its 4096 on NVIDIA, for SeisSol's
+#: premultiplied fluxes at o7 and o8, whose operators hold up to 6996 nonzeros
+#: in localFluxAll and up to 12482 in neighboringFlux.  At 8192 the slot form
+#: of localFluxAll at o8 ran, against the faster of the two per-element
+#: kernels, in 0.72 elastic and 0.87 acoustic of its time in F64 and 0.92 and
+#: 0.54 in F32 on GB200 (Horizon 150378, 150379), 0.64 and 0.91 in F64 and 1.12
+#: and 0.76 in F32 on GH200 (Vista 1260957, 1260958, 1261136), and that of
+#: neighboringFlux[5] at o7, 6090 nonzeros, in 0.95 and 0.66 in F64 and 1.11
+#: and 0.69 in F32 on GB200 (Horizon 150915): where it pays is
+#: `FORM_CHOICES`' to say.
+LANE_LITERAL_CAP = 8192
+
+
 def lane_literal_cap(context) -> Optional[int]:
     """The most nonzeros of an operator the lanes form takes as literals on
-    the context's target, None for all of them (`LANE_LITERALS`,
-    `Options.inline_constants`)."""
+    the context's target, None for all of them (`LANE_LITERALS`):
+    `Options.inline_constants`, and at least `LANE_LITERAL_CAP` where it is
+    not asked below the target's own."""
     if getattr(context.target.hw, 'vendor', None) in LANE_LITERALS:
         return None
-    return context.get_user_options().inline_constants
+    asked = context.get_user_options().inline_constants
+    if asked < context.target.prefs.inline_constants:
+        return asked
+    return max(asked, LANE_LITERAL_CAP)
 
 
 def lane_holds(context) -> bool:
@@ -5295,14 +5314,17 @@ class Lanes:
 def operator_nonzeros(product: Product) -> Dict[int, List[Tuple[int, float]]]:
     """An operator product's nonzeros in its window by row, `(k, value)`:
     the pattern the operator's own (`Tensor.nonzero_pattern`), the values
-    the description's."""
+    the description's -- NaN where it gives the operator none, whose pattern
+    is what it stores: such a section has rows and products all the same
+    (`slot_signature`), and no lanes form takes it (`_lanes_plan`,
+    `_slots_plan`)."""
     import numpy as np
     tensor = product.first.tensor
-    data = np.asarray(tensor.get_values())
+    data = np.asarray(tensor.get_values()) if tensor.has_values() else None
     pattern = tensor.nonzero_pattern
     (r0, r1), (k0, k1) = product.rows, product.depth
-    return {i: [(k, float(data[i, k])) for k in range(k0, k1)
-                if pattern.is_nz((i, k))]
+    return {i: [(k, float('nan') if data is None else float(data[i, k]))
+                for k in range(k0, k1) if pattern.is_nz((i, k))]
             for i in range(r0, r1)}
 
 
@@ -6638,20 +6660,22 @@ AUTO_LANES_ONLY_ROWS = 56
 #: that mixes no intermediate -- the Bernstein basis' Taylor expansion, its
 #: Horner sums copied into intermediates and raised in degree, no mixing
 #: product -- by architecture, as a prefix of the target's (`sm_100` takes
-#: `sm_100a`): the element types and the range of its output's rows at which
-#: the slot form was measured to win; per element on every other target and
+#: `sm_100a`), and element type: the range of its output's rows at which the
+#: slot form was measured to win; per element on every other target and
 #: at every other size, as before classify took such a section.  With no
 #: mixing to hold in registers the slot form spares the per-element kernel
 #: no staging, and that kernel's reads of an element won on GH200: the slot
 #: form ran in 0.66-0.85 of d's time over 20 and 56 rows on GB200 (Horizon
-#: 139553; 0.971 at o6 in F64, a tie), on GH200 (Vista 1243959) in 0.916
-#: at o6 in F32 alone -- 1.28x and 1.22x at o4, 1.41x at o6 in F64 -- and on
-#: the A5000 (sm_86, rp2's dry run, one round) 1.59x at o6 in F32; over 120
-#: rows 1.14x-2.83x on both GPUs.
-AUTO_LANES_ONLY_UNMIXED: Dict[str, Tuple[Tuple[Datatype, ...],
-                                         Tuple[int, int]]] = {
-    'sm_100': ((Datatype.F32, Datatype.F64), (1, AUTO_LANES_ONLY_ROWS)),
-    'sm_90': ((Datatype.F32,), (56, 56)),
+#: 139553), on GH200 (Vista 1243959) in 0.916 at o6 in F32 alone -- 1.28x
+#: and 1.22x at o4, 1.41x at o6 in F64 -- and on the A5000 (sm_86, rp2's dry
+#: run, one round) 1.59x at o6 in F32; over 120 rows 1.14x-2.83x on both
+#: GPUs.  Not at o6 in F64 on GB200, where it ran 0.96 of the per-element
+#: kernel's time elastic and 1.06 acoustic at 262144 elements and up to 2.3
+#: and 3.8 times it at small batches (Horizon 150529).
+AUTO_LANES_ONLY_UNMIXED: Dict[str, Dict[Datatype, Tuple[int, int]]] = {
+    'sm_100': {Datatype.F32: (1, AUTO_LANES_ONLY_ROWS),
+               Datatype.F64: (1, 35)},
+    'sm_90': {Datatype.F32: (56, 56)},
 }
 
 #: Where `auto` takes the slot form of a section only the lanes forms take
@@ -6659,17 +6683,27 @@ AUTO_LANES_ONLY_UNMIXED: Dict[str, Tuple[Tuple[Datatype, ...],
 #: into it (`read_then_added`) -- the Bernstein basis' predictor,
 #: gpu_derivative, which the phases by data flow (`_feeding`) and the copy
 #: after the raise (`_raised_first`) let the slot form take -- by
-#: architecture, as a prefix of the target's: the element types and the
-#: range of its output's rows at which the slot form was measured to win.
+#: architecture, as a prefix of the target's, and element type: the range
+#: of its output's rows at which the slot form was measured to win.
 #: On GB200 at o6 in F32 (Horizon 140606) it ran in 0.954 and 0.707 of the
 #: per-element kernel's time, elastic and acoustic, the order SeisSol hands
 #: over phased by data flow, and in 0.938 and 0.684 with the copy after the
 #: raise -- at 262144 elements; per element on every other target, order
-#: and element type, as before the slot form took it.
-AUTO_LANES_ONLY_ADDED: Dict[str, Tuple[Tuple[Datatype, ...],
-                                       Tuple[int, int]]] = {
-    'sm_100': ((Datatype.F32,), (56, 56)),
+#: and element type, as before the slot form took it.  In F64 at o6 on GB200
+#: it ran 0.94 and 0.98 of the per-element kernel's time at 262144 elements
+#: and up to 2.0 and 3.7 times it at small batches (Horizon 150529): per
+#: element, whose time a launch was 1.02 and 1.01 times the faster kernel's
+#: on the mean over 64 to 65536 elements.
+AUTO_LANES_ONLY_ADDED: Dict[str, Dict[Datatype, Tuple[int, int]]] = {
+    'sm_100': {Datatype.F32: (56, 56)},
 }
+
+
+#: The columns of an output a row of `FORM_CHOICES` or `DISPATCH_CHOICES` may
+#: hold for alone (`FormChoice.columns`, `output_columns`), the least and the
+#: most: an acoustic element's four quantities; an elastic one's nine and more,
+#: up to the lanes of a warp.
+FEW, MANY = (1, 4), (5, 32)
 
 
 @dataclass(frozen=True)
@@ -6687,7 +6721,12 @@ class FormChoice:
     in the same job; None for `auto`'s rule.  `work`: the operator work an
     element of the kernel the row measured (`operator_work`), where the row
     holds for sections of about that size alone -- within `WORK_SPAN` of it
-    either way; None for every size."""
+    either way; None for every size.  `numbers`: the most nonzeros its
+    operators hold together (`operator_numbers`), where the row holds for
+    operators that sparse alone; None for any.  The slot form takes every
+    nonzero as a multiply-add, the per-element kernel most operators dense.
+    `columns`: the least and the most columns of its output
+    (`output_columns`) the row holds for, `FEW` or `MANY`; None for any."""
     #: Chained or not, its mixing products, its operator products, the
     #: rows of its output, and an operand of its mixing stored sparse or
     #: not (`slot_signature`).
@@ -6700,6 +6739,8 @@ class FormChoice:
     why: str
     fallback: Optional[str] = None
     work: Optional[int] = None
+    numbers: Optional[int] = None
+    columns: Optional[Tuple[int, int]] = None
 
 
 #: The forms of the table (`FormChoice.form`, `FormChoice.fallback`).
@@ -6738,6 +6779,205 @@ WORK_SPAN = 1.5
 #: types, None or the architectures, the form, in `why` the times and the
 #: jobs that measured them, and the fallback where the form is the tile.
 FORM_CHOICES: Tuple[FormChoice, ...] = (
+    # SeisSol's fluxes as its master exports them (December 2026): the slot
+    # form against the faster of the two per-element kernels, the operands
+    # packed and not, elastic (`MANY` columns, nine) and acoustic (`FEW`,
+    # four) at o4 to o8 -- the premultiplied matrices without the rounding's
+    # entries, in F64 the sums scaled for short numbers
+    # (`Options.short_literals`).  Ahead of the older rows of the same
+    # signatures, which hold for what these leave.
+    #
+    # localFluxAll premultiplied: four faces, a mixing product and an
+    # operator product each.  At o6 its operators hold 3836 nonzeros, with
+    # the rounding's entries 7063.
+    FormChoice((False, 4, 4, 56, False), (Datatype.F32,), TILE_ARCHS, 'tile',
+               'localFluxAll premultiplied at o6 in F32: the slot form 0.72 '
+               'of the per-element kernel\'s time on GB200 and 0.67 on GH200, '
+               'acoustic 0.34 and 0.38 (Horizon 150377, Vista 1261133); the '
+               'tile 0.33 and 0.56 (Horizon 117336, Vista 1189236)',
+               'slots', numbers=5000),
+    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), ('sm_100',), 'slots',
+               'localFluxAll premultiplied at o6 in F64 on GB200: the slot '
+               'form 0.71 of the per-element kernel\'s time, acoustic 0.19 '
+               '(Horizon 150377)', numbers=5000),
+    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), ('sm_90',), 'slots',
+               'localFluxAll premultiplied at o6 in F64 on GH200, acoustic: '
+               'the slot form 0.45 of the per-element kernel\'s time; elastic '
+               '0.94 at 262144 elements, past 50,000 alone (Vista 1261133)',
+               numbers=5000, columns=FEW),
+    FormChoice((False, 4, 4, 84, False), (Datatype.F64,), ('sm_90',),
+               'element',
+               'localFluxAll premultiplied at o7 in F64 on GH200: the slot '
+               'form 1.26x the per-element kernel\'s time (Vista 1261134), '
+               'where it ran 0.64 on GB200 (Horizon 150378) and acoustic 0.81 '
+               'here (Vista 1261136)', columns=MANY),
+    FormChoice((False, 4, 4, 120, False), (Datatype.F32,), ('sm_100',),
+               'tile',
+               'localFluxAll premultiplied at o8 in F32 on GB200, up to 6996 '
+               'nonzeros an operator (`LANE_LITERAL_CAP`): the slot form 0.92 '
+               'of the per-element kernel\'s time, acoustic 0.54 (Horizon '
+               '150915); the tile 0.22 (Horizon 117336)', 'slots'),
+    FormChoice((False, 4, 4, 120, False), (Datatype.F32,), ('sm_90',), 'tile',
+               'localFluxAll premultiplied at o8 in F32 on GH200, acoustic: '
+               'the slot form 0.76 of the per-element kernel\'s time (Vista '
+               '1261136); elastic the tile 0.57 (Vista 1189236)', 'slots',
+               columns=FEW),
+    # localFluxAll with its matrices in two factors: four faces, a mixing
+    # product and two operator products each.
+    FormChoice((False, 4, 8, 20, False), (Datatype.F64,), ('sm_90',),
+               'element',
+               'localFluxAll in two factors at o4 in F64 on GH200: the slot '
+               'form 1.23x the per-element kernel\'s time (Vista 1261134), '
+               'where it ran 0.79 on GB200 (Horizon 150378) and acoustic 0.32 '
+               'here (Vista 1261136)', columns=MANY),
+    FormChoice((False, 4, 8, 56, False), (Datatype.F64,), ('sm_100',),
+               'slots',
+               'localFluxAll in two factors at o6 in F64 on GB200: the slot '
+               'form 0.73 of the per-element kernel\'s time, acoustic 0.38 '
+               '(Horizon 150377)'),
+    FormChoice((False, 4, 8, 56, False), (Datatype.F64,), ('sm_90',), 'slots',
+               'localFluxAll in two factors at o6 in F64 on GH200, acoustic: '
+               'the slot form 0.45 of the per-element kernel\'s time; elastic '
+               '1.03x (Vista 1261133)', columns=FEW),
+    FormChoice((False, 4, 8, 84, False), (Datatype.F32,), None, 'element',
+               'localFluxAll in two factors at o7 in F32: the slot form 0.99 '
+               'of the per-element kernel\'s time at 262144 elements on GB200 '
+               'and up to 2.8 times it at small batches, 1.97x on GH200 '
+               '(Horizon 150378, 150469, Vista 1261134); acoustic 0.53 on '
+               'GB200 (Horizon 150379)', columns=MANY),
+    FormChoice((False, 4, 8, 84, False), (Datatype.F32,), ('sm_90',),
+               'element',
+               'localFluxAll in two factors at o7 in F32 on GH200, acoustic: '
+               'the slot form 1.09x the per-element kernel\'s time (Vista '
+               '1261136)'),
+    FormChoice((False, 4, 8, 84, False), (Datatype.F64,), ('sm_90',),
+               'element',
+               'localFluxAll in two factors at o7 in F64 on GH200: the slot '
+               'form 1.57x the per-element kernel\'s time (Vista 1261134), '
+               'where it ran 0.64 on GB200 (Horizon 150378) and acoustic 0.86 '
+               'here (Vista 1261136)', columns=MANY),
+    FormChoice((False, 4, 8, 120, False), (Datatype.F32, Datatype.F64), None,
+               'element',
+               'localFluxAll in two factors at o8: the slot form 1.04x the '
+               'per-element kernel\'s time on GB200 in F32 and in F64, on '
+               'GH200 1.87x and 0.92 (Horizon 150378, Vista 1261134); acoustic '
+               '0.62 and 0.88 on GB200 (Horizon 150379)', columns=MANY),
+    FormChoice((False, 4, 8, 120, False), (Datatype.F32, Datatype.F64),
+               ('sm_90',), 'element',
+               'localFluxAll in two factors at o8 on GH200, acoustic: the slot '
+               'form 1.09x the per-element kernel\'s time in F32 and 1.03x in '
+               'F64 (Vista 1261136)'),
+    # neighboringFlux premultiplied, a face: one mixing product, one operator
+    # product of 552 (`[0]`) to 2698 nonzeros at o6, 1074 to 6090 at o7 and
+    # 1936 to 12482 at o8.
+    FormChoice((False, 1, 1, 56, False), (Datatype.F32,), TILE_ARCHS, 'slots',
+               'neighboringFlux premultiplied at o6 in F32, acoustic: the slot '
+               'form 0.48-0.82 of the per-element kernel\'s time on GB200 and '
+               '0.71-0.81 on GH200 (Horizon 150377, Vista 1261133)',
+               work=3136, columns=FEW),
+    FormChoice((False, 1, 1, 56, False), (Datatype.F32,), ('sm_100',),
+               'element',
+               'neighboringFlux[0] premultiplied at o6 in F32 on GB200, 552 '
+               'nonzeros: the slot form 1.03x the per-element kernel\'s time '
+               '(Horizon 150377)', work=3136, numbers=600),
+    FormChoice((False, 1, 1, 56, False), (Datatype.F32,), ('sm_100',), 'slots',
+               'neighboringFlux premultiplied at o6 in F32 on GB200, 686 '
+               'nonzeros and more: the slot form 0.76-0.84 of the per-element '
+               'kernel\'s time (Horizon 150377), where it ran 0.94-1.08 on '
+               'GH200 (Vista 1261133)', work=3136),
+    FormChoice((False, 1, 1, 84, False), (Datatype.F32, Datatype.F64),
+               ('sm_100',), 'element',
+               'neighboringFlux[0] premultiplied at o7 on GB200, 1074 '
+               'nonzeros: the slot form 1.20x the per-element kernel\'s time '
+               'in F32 and 1.11x in F64, where [11], 3444 nonzeros, ran 0.89 '
+               'and 0.71 (Horizon 150378) and both acoustic 0.57-0.77 (Horizon '
+               '150379)', work=7056, numbers=1200, columns=MANY),
+    FormChoice((False, 1, 1, 84, False), (Datatype.F32,), ('sm_100',), 'slots',
+               'neighboringFlux premultiplied at o7 in F32 on GB200, 1344 to '
+               '4342 nonzeros: the slot form of [11], 3444 of them, 0.89 of '
+               'the per-element kernel\'s time (Horizon 150378)', numbers=4400,
+               work=7056, columns=MANY),
+    FormChoice((False, 1, 1, 84, False), (Datatype.F32,), ('sm_100',),
+               'element',
+               'neighboringFlux premultiplied at o7 in F32 on GB200, 4955 '
+               'nonzeros and more: the slot form of [5], 6090 of them, 1.11x '
+               'the per-element kernel\'s time, acoustic 0.69, in F64 0.95 '
+               '(Horizon 150915)', work=7056,
+               columns=MANY),
+    FormChoice((False, 1, 1, 84, False), (Datatype.F32,), ('sm_90',),
+               'element',
+               'neighboringFlux premultiplied at o7 in F32 on GH200: the slot '
+               'form 0.99-1.03 of the per-element kernel\'s time (Vista '
+               '1261134); acoustic 0.69-0.83 (Vista 1261136)', work=7056,
+               columns=MANY),
+    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),
+               'tile',
+               'neighboringFlux premultiplied at o8 in F32 on GB200, acoustic: '
+               'the slot form 0.35-0.65 of the per-element kernel\'s time, up '
+               'to 6996 nonzeros (Horizon 150379, 150915)', 'slots',
+               work=14400, columns=FEW),
+    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),
+               'tile',
+               'neighboringFlux premultiplied at o8 in F32 on GB200, 1936 and '
+               '2430 nonzeros: the slot form of [0] 0.92 and of [1] 0.49 of '
+               'the per-element kernel\'s time (Horizon 150378, 150915); the '
+               'tile of [0] 0.706 (Horizon 117336)', 'slots',
+               work=14400, numbers=4400),
+    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),
+               'tile',
+               'neighboringFlux premultiplied at o8 in F32 on GB200, 6996 '
+               'nonzeros and more: the slot form of [11] 1.37x the per-element '
+               'kernel\'s time (Horizon 150915); the tile of [0] 0.706 '
+               '(Horizon 117336)', 'element', work=14400),
+    FormChoice((False, 1, 1, 120, False), (Datatype.F64,), ('sm_100',),
+               'element',
+               'neighboringFlux[0] premultiplied at o8 in F64 on GB200, 1936 '
+               'nonzeros: the slot form 1.15x the per-element kernel\'s time, '
+               'acoustic 1.03x (Horizon 150378, 150379)', work=14400,
+               numbers=2000),
+    FormChoice((False, 1, 1, 120, False), (Datatype.F64,), ('sm_100',),
+               'slots',
+               'neighboringFlux[1] premultiplied at o8 in F64 on GB200, 2430 '
+               'nonzeros: the slot form 0.63 of the per-element kernel\'s time, '
+               'acoustic 0.73 (Horizon 150915); [11], 6996 nonzeros, 1.00x and '
+               '1.31x (Horizon 150378, 150379)', work=14400, numbers=4400),
+    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_90',),
+               'slots',
+               'neighboringFlux premultiplied at o8 in F32 on GH200, acoustic: '
+               'the slot form of [0] 0.81 and of [11] 0.79 of the per-element '
+               'kernel\'s time (Vista 1261136), elastic 1.02x and 1.91x (Vista '
+               '1261134)', work=14400, columns=FEW),
+    # neighboringFlux with its matrix in two factors, a face: one mixing
+    # product and two operator products, 248 to 1608 nonzeros at o6.
+    FormChoice((False, 1, 2, 56, False), (Datatype.F32, Datatype.F64),
+               ('sm_100',), 'slots',
+               'neighboringFlux in two factors at o6 on GB200, acoustic: the '
+               'slot form 0.38-0.87 of the per-element kernel\'s time in F32 '
+               'and 0.61-0.90 in F64 (Horizon 150377)', columns=FEW),
+    FormChoice((False, 1, 2, 56, False), (Datatype.F32,), TILE_ARCHS,
+               'element',
+               'neighboringFlux[0] in two factors at o6 in F32, 248 nonzeros: '
+               'the slot form 1.28x the per-element kernel\'s time on GB200 '
+               'and 1.07x on GH200, acoustic 1.04x there (Horizon 150377, '
+               'Vista 1261133)', numbers=600),
+    FormChoice((False, 1, 2, 56, False), (Datatype.F32,), TILE_ARCHS, 'slots',
+               'neighboringFlux in two factors at o6 in F32, 864 nonzeros and '
+               'more: the slot form 0.64-0.88 of the per-element kernel\'s '
+               'time on GB200 and 0.76-1.00 on GH200, acoustic 0.55-0.72 there '
+               '(Horizon 150377, Vista 1261133)'),
+    FormChoice((False, 1, 2, 84, False), (Datatype.F32, Datatype.F64), None,
+               'element',
+               'neighboringFlux in two factors at o7: the slot form 1.22-1.38x '
+               'the per-element kernel\'s time in F32 and 0.94-1.70 in F64 on '
+               'GB200, 1.14-1.37x and 1.28-1.57x on GH200 (Horizon 150378, '
+               'Vista 1261134); acoustic 0.67-0.89 on GB200 and 0.85-1.12 on '
+               'GH200 (Horizon 150379, Vista 1261136)', columns=MANY),
+    FormChoice((False, 1, 2, 120, False), (Datatype.F32,), ('sm_100',),
+               'slots',
+               'neighboringFlux in two factors at o8 in F32 on GB200, '
+               'acoustic: the slot form 0.70-0.87 of the per-element kernel\'s '
+               'time (Horizon 150379), elastic 0.89-1.26 (Horizon 150378)',
+               columns=FEW),
     # localFlux, a face: a mixing product and two operator products.
     FormChoice((False, 1, 2, 56, False), (Datatype.F32, Datatype.F64), None,
                'element',
@@ -6745,26 +6985,30 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'its best placement and grid against d: on GH200 1.07x in F32 '
                'and 1.21x in F64 (Vista 1161223), on GB200 1.22x and 1.19x '
                '(Horizon 102368) -- nine shuffles a row of the 56 rows of I it '
-               'mixes, and five idle lanes of 32, against the element form'),
+               'mixes, and five idle lanes of 32, against the element form.  '
+               'neighboringFlux in two factors, the same signature, in F64: '
+               '0.98-1.32x on GB200 and 1.15-1.30x on GH200 (Horizon 150377, '
+               'Vista 1261133)'),
     FormChoice((False, 1, 2, 120, False), (Datatype.F32, Datatype.F64), None,
                'element',
                'localFlux at o8 ran slower in the slot form than per element: '
                'on GH200 1.18x in F32 and 2.03x in F64 (Vista 1173095), on '
-               'GB200 1.16x and 1.81x (Horizon 108215)'),
+               'GB200 1.16x and 1.81x (Horizon 108215).  neighboringFlux in '
+               'two factors, the same signature: 0.89-1.26x in F32 and '
+               '1.46-4.16x in F64 on GB200, 1.09-1.36x and 2.41x on GH200 '
+               '(Horizon 150378, Vista 1261134)'),
     # localFluxAll, four faces.
     FormChoice((False, 4, 8, 56, False), (Datatype.F64,), None, 'element',
-               'localFluxAll at o6 in F64 ran slower in the slot form than per '
-               'element, its best placement and grid against d: on GH200 '
-               '2.08x, 904 B of spill (Vista 1161223), on GB200 1.04x '
-               '(Horizon 102368)'),
-    # The time derivative, an order a phase, its stars stored dense.
-    FormChoice((True, 15, 15, 56, False), (Datatype.F64,), ('sm_90',),
-               'element',
-               'the derivative at o6 in F64 with its stars dense ran no faster '
-               'in the slot form than per element on GH200, its best placement '
-               'and grid against d: 1.01x (Vista 1161223 and 1167207) -- where '
-               'it was 0.78x on GB200 (Horizon 102368), and 0.83x on GH200 '
-               'with the stars sparse'),
+               'localFluxAll in two factors at o6 in F64 ran no faster in the '
+               'slot form than per element on GH200: 1.03x (Vista 1261133), '
+               '2.08x before its sums were scaled for short numbers (Vista '
+               '1161223)'),
+    # The time derivative, an order a phase, its stars stored dense.  In F64
+    # `auto`'s rule, the slot form, as for the volume at o8 -- no faster than
+    # d before its sums were scaled for short numbers
+    # (`Options.short_literals`), and since then the derivative 0.57 of d's
+    # time at o6 on GH200, 0.81 and 0.70 at o8 on GB200 and GH200, the
+    # volume at o8 0.76 and 0.63 (Horizon 150321, Vista 1260958).
     FormChoice((True, 21, 21, 120, False), (Datatype.F32,), None, 'element',
                'the derivative at o8 in F32 with its stars dense ran slower '
                'in the slot form than per element: 1.25x on GH200 (Vista '
@@ -6782,12 +7026,6 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'ran 1.25x (Vista 1173095); where on GB200 the slot form ran '
                '0.87x d\'s time, 37.42 against 43.26 ns an element (Horizon '
                '116133), which keeps it'),
-    FormChoice((True, 21, 21, 120, False), (Datatype.F64,), ('sm_100',),
-               'element',
-               'the derivative at o8 in F64 with its stars dense ran no '
-               'faster in the slot form than per element on GB200: 1.01x '
-               '(Horizon 108215) -- where it ran 0.97x on GH200 (Vista '
-               '1173095), which keeps it, at 1752 B of stack'),
     # On sm_120, the derivative at o4 with its stars dense and sparse.
     FormChoice((True, 9, 9, 20, False), (Datatype.F32,), ('sm_120',),
                'element',
@@ -6832,10 +7070,6 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'time on GH200 (Vista 1169572) and 0.10 on GB200 (Horizon '
                '107520); the slot form refuses it, kDivM past its literals',
                'element'),
-    FormChoice((False, 3, 3, 120, False), (Datatype.F64,), None, 'element',
-               'the volume at o8 in F64 with its stars dense ran no faster in '
-               'the slot form than per element: 0.99x on GH200 at 1168 B of '
-               'stack (Vista 1173095), 1.03x on GB200 (Horizon 108215)'),
     # The volume, its stars sparse as SeisSol's GPU builds store them.
     FormChoice((False, 3, 3, 20, True), (Datatype.F32,), TILE_ARCHS, 'slots',
                'the volume at o4 with its stars sparse: the slot form 0.50 of '
@@ -6876,12 +7110,11 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'twins the tile 0.50 and 0.60, its faces written out, the slot '
                'form 1.29x and 1.54x (Horizon 108215, Vista 1173095)',
                'element'),
-    FormChoice((False, 4, 4, 120, False), (Datatype.F32,), TILE_ARCHS, 'tile',
-               'localFluxAll premultiplied at o8, SeisSol\'s own kernel: the '
-               'tile 0.22 of d\'s time on GB200 and 0.57 on GH200; the slot '
-               'form declines (Horizon 117336, Vista 1189236); on the twins '
-               '0.45 and 0.57, its faces written out (Horizon 108215, Vista '
-               '1173095)',
+    FormChoice((False, 4, 4, 120, False), (Datatype.F32,), ('sm_90',), 'tile',
+               'localFluxAll premultiplied at o8 on GH200, SeisSol\'s own '
+               'kernel: the tile 0.57 of d\'s time (Vista 1189236), the slot '
+               'form 1.12x (Vista 1261134); on the twin the tile 0.57, its '
+               'faces written out (Vista 1173095)',
                'element'),
     FormChoice((False, 4, 4, 220, False), (Datatype.F32,), TILE_ARCHS, 'tile',
                'localFluxAll premultiplied at o10: the tile 0.34 of d\'s time '
@@ -6893,8 +7126,9 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'on GH200 and 0.066 on GB200, its faces written out; the slot '
                'form refuses (Vista 1173095, Horizon 108215)',
                'element'),
-    # neighboringFlux premultiplied, a face: one mixing product, one
-    # operator product -- too little work a trip for the tile on GH200.
+    # neighboringFlux premultiplied, where the rows ahead leave it: one
+    # mixing product and one operator product a face, too little work a trip
+    # for the tile on GH200.
     # Measured at an operator work of 3136 an element (56 x 56), and held
     # within WORK_SPAN of it: not SeisSol's DR fluxes at o6.  nodalFlux
     # (1848) takes `auto`'s rule, the slot form, 0.892 of d's time on GB200
@@ -6978,7 +7212,10 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
     FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'element',
                'localFluxAll premultiplied at o6 in F64 ran slower in the slot '
                'form than per element: 1.11x on GB200 and 2.16x on GH200 '
-               '(Horizon 117336, Vista 1189236)'),
+               '(Horizon 117336, Vista 1189236); with its sums scaled for '
+               'short numbers and without the rounding\'s entries, elastic on '
+               'GH200, 0.94 at 262144 elements and up to 2.1x at small '
+               'batches (Vista 1261133)'),
     FormChoice((False, 1, 1, 120, False), (Datatype.F64,), None, 'element',
                'neighboringFlux premultiplied at o8 in F64 ran slower in the '
                'slot form than per element: 1.73x on GB200 and 1.98x on GH200 '
@@ -6991,10 +7228,12 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'plConvertToModal at o6 in F64 (56 x 79): the slot form 1.791x '
                'd\'s time on GB200 and 3.061x on GH200, where in F32 it ran '
                '0.789 and 0.825 (Horizon 133292, Vista 1216364)', work=4424),
-    FormChoice((True, 0, 1, 79, False), (Datatype.F32,), None, 'element',
-               'plConvertToNodal at o6 in F32 (79 x 56): the slot form 1.246x '
-               'd\'s time on GB200 and 1.773x on GH200 (Horizon 133292, Vista '
-               '1216364)', work=4424),
+    FormChoice((True, 0, 1, 79, False), (Datatype.F32, Datatype.F64), None,
+               'element',
+               'plConvertToNodal at o6 (79 x 56): the slot form 1.246x d\'s '
+               'time in F32 on GB200 and 1.773x on GH200 (Horizon 133292, '
+               'Vista 1216364), 1.73x in F64 on GB200 (Horizon 150529)',
+               work=4424),
     FormChoice((True, 0, 1, 24, False), (Datatype.F32,), ('sm_90',),
                'element',
                'plConvertToNodal at o4 in F32 (24 x 20) on GH200: the slot form '
@@ -7197,6 +7436,17 @@ def operator_work(section: GroupSection) -> int:
                for p in section.products if p.kind is Kind.OPERATOR)
 
 
+def operator_numbers(section: GroupSection) -> int:
+    """The nonzeros the operator products of `section` hold together, in
+    their windows: the multiply-adds a column of the slot form.  What a row
+    of `FORM_CHOICES` that holds for sparse operators alone is keyed by
+    (`FormChoice.numbers`): localFluxAll premultiplied at o6 holds 3836, and
+    7063 with the products' rounding in the place of their zeros."""
+    return sum(len(row) for p in section.products
+               if p.kind is Kind.OPERATOR
+               for row in operator_nonzeros(p).values())
+
+
 def lanes_only_nvidia(section: GroupSection, context) -> bool:
     """Whether `section` is one only the lanes forms take (`lanes_only`) on
     a target of `auto`'s table (`AUTO_SLOT_TARGETS`): no row of
@@ -7245,9 +7495,8 @@ def lanes_only_decline(section: GroupSection, context) -> Optional[str]:
          f' and reads {added.alias}, then adds into it'))
     arch = str(getattr(context.target.hw, 'model', ''))
     won = next((won for prefix, won in table.items()
-                if arch.startswith(prefix)), None)
-    if (won is not None and section.dtype in won[0]
-            and won[1][0] <= rows <= won[1][1]):
+                if arch.startswith(prefix)), {}).get(section.dtype)
+    if won is not None and won[0] <= rows <= won[1]:
         return None
     return (f'a section only the lanes forms take that mixes no '
             f'intermediate{what}, in {section.dtype.name} over {rows} rows '
@@ -7258,10 +7507,12 @@ def lanes_only_decline(section: GroupSection, context) -> Optional[str]:
 def form_choice(section: GroupSection, context) -> Optional[FormChoice]:
     """The first row of `FORM_CHOICES` that names the form of `section` on
     the context's target -- its signature, its element type, the target's
-    architecture among the row's, and, where the row states the operator
-    work it measured, the section's own within `WORK_SPAN` of that
-    (`operator_work`) -- or None.  The table is NVIDIA's
-    (`AUTO_SLOT_TARGETS`): elsewhere `auto`'s rule is the vendor's own
+    architecture among the row's, where the row states the operator work it
+    measured, the section's own within `WORK_SPAN` of that
+    (`operator_work`), where it states the columns it holds for, the
+    output's among them (`output_columns`), and where it states the most
+    nonzeros, no more of them (`operator_numbers`) -- or None.  The table is
+    NVIDIA's (`AUTO_SLOT_TARGETS`): elsewhere `auto`'s rule is the vendor's own
     (`AUTO_LANES`).  None too for a section only the lanes forms take
     (`lanes_only_nvidia`): the table's rows measured none, its own
     measurements decide (`lanes_only_decline`)."""
@@ -7272,7 +7523,7 @@ def form_choice(section: GroupSection, context) -> Optional[FormChoice]:
     if lanes_only_nvidia(section, context):
         return None
     signature = slot_signature(section)
-    work = None
+    work = numbers = None
     for entry in FORM_CHOICES:
         if (entry.signature == signature and section.dtype in entry.dtypes
                 and (entry.archs is None
@@ -7281,6 +7532,15 @@ def form_choice(section: GroupSection, context) -> Optional[FormChoice]:
                 work = operator_work(section) if work is None else work
                 if not (entry.work / WORK_SPAN <= work
                         <= entry.work * WORK_SPAN):
+                    continue
+            if entry.columns is not None and not (
+                    entry.columns[0] <= output_columns(section)
+                    <= entry.columns[1]):
+                continue
+            if entry.numbers is not None:
+                numbers = (operator_numbers(section) if numbers is None
+                           else numbers)
+                if numbers > entry.numbers:
                     continue
             return entry
     return None
@@ -7300,106 +7560,213 @@ def slot_decline(section: GroupSection, context) -> Optional[FormChoice]:
 class DispatchChoice:
     """A kind of section whose multi-element form `Options.multi_element`
     `auto` takes ran slower than the per-element kernel at small batches
-    and faster at large ones: the launcher runs the per-element kernel
-    below `below` elements a launch -- the count the launcher is handed,
-    faces for a face kernel -- and the form from there on
-    (`Options.form_dispatch`, `dispatch_choice`).  Keyed as `FORM_CHOICES`
-    is -- the section's `slot_signature`, its element types, the
-    architectures by prefix, and the operator work within `WORK_SPAN`
-    where `work` states it -- and besides by the output's columns
-    (`output_columns`: the quantities, nine elastic and four acoustic,
-    whose thresholds differ), by whether only the lanes forms take the
-    section (`lanes_only`: the corrector, not localFluxAll of its
-    signature) and by the form `auto` took (`plan_form`).  `why`: the
-    measurement and how `below` follows from it (`DISPATCH_CHOICES`)."""
-    signature: Tuple[bool, int, int, int, bool]
-    columns: int
-    lanes_only: bool
+    and faster at large ones: the launcher runs the per-element kernel up to
+    `rounds` rounds of it -- as many times the elements, faces for a face
+    kernel, of the blocks the device holds of it at once -- and the form
+    past them (`Options.form_dispatch`, `dispatch_choice`).  In rounds, not
+    in elements: a launch lasts as many turns as its grid takes over the
+    batch, so the per-element kernel's time steps there, the form is the
+    shorter launch from one of those steps on, and a device with fewer
+    multiprocessors reaches the step at fewer elements.  `rounds` 0: the
+    form at every batch, and no second kernel.
+
+    `signature` as `FORM_CHOICES` keys a section (`slot_signature`), None
+    for any value of a part of it.  Besides, where the row states them: the
+    section's columns (`columns`, `FEW` or `MANY` of `output_columns`), the
+    most rows of its output (`rows`), whether only the lanes forms take it
+    (`lanes_only`: the corrector, not localFluxAll of its signature), and
+    its operator work within `WORK_SPAN` of `work`.  Always: its element
+    type, the architectures by prefix, and the form `auto` took
+    (`plan_form`).  `why`: the kernels measured, and what the row's rounds
+    cost them (`DISPATCH_CHOICES`)."""
+    signature: Tuple[Optional[bool], Optional[int], Optional[int],
+                     Optional[int], Optional[bool]]
     dtypes: Tuple[Datatype, ...]
     archs: Tuple[str, ...]
     form: str
-    below: int
+    rounds: int
     why: str
+    columns: Optional[Tuple[int, int]] = None
+    rows: Optional[int] = None
+    lanes_only: Optional[bool] = None
     work: Optional[int] = None
 
 
+#: Both element types, of a row of `DISPATCH_CHOICES`.
+_F32_F64 = (Datatype.F32, Datatype.F64)
+
 #: Where `Options.form_dispatch` builds the per-element kernel beside the
-#: multi-element form `auto` takes, and the batch below which the launcher
-#: runs it: the first row that matches (`dispatch_choice`); nowhere else.
-#: A row from a dense sweep of the batch on GB200 at o6 in F32 under
-#: programmatic launch (Horizon 141985): the per-element kernel the dispatch
-#: builds (d0: `generator.ELEMENT_OPTIONS`) and the form, each timed a launch
-#: at every point; `below` is the largest power of two at or below the batch
-#: where their times a launch are equal, interpolated linearly in the batch
-#: between the two points around the last change of sign -- from there on
-#: the form was faster at every point.  Both kernels' times step with their
-#: waves (d0's: 1216 elements on the correctors and predictors, 1824 faces on
-#: nodalFlux), which a power of two does not follow: each row's `why`
-#: names the band where the dispatch ran more than the noise over the faster
-#: kernel.  The rows hold for every section of their kind, as
-#: `FORM_CHOICES`' do: no feature of a section parts the Bernstein basis'
-#: corrector and nodalFlux from the nodal branch's standard ones, whose
-#: crossovers the same sweep put at 1217 (the corrector, elastic), 2433
-#: (acoustic) and 20561 (nodalFlux, elastic) -- the same powers of two.
+#: multi-element form `auto` takes, and up to how many rounds of it the
+#: launcher runs it: the first row that matches (`dispatch_choice`); nowhere
+#: else.  Measured on GB200 under programmatic launch, SeisSol's kernels
+#: elastic and acoustic, F32 and F64 -- its master's volume, derivative and
+#: fluxes at o4 to o8 (Horizon 150468-150470), the nodal branch's in both
+#: bases at o6 (150529): the per-element kernel the dispatch builds (d0:
+#: `generator.ELEMENT_OPTIONS`) and the form, launches one after another by
+#: the wall clock -- an event there resolves 2 us, as long as the shortest
+#: launch lasts --, at the powers of two from 64 to 65536 elements and on
+#: both sides of the edges of d0's first rounds, 1216 to 5472 elements each.
+#:
+#: Each `why` says what the row leaves: the dispatch's time over the faster
+#: kernel's, the geometric mean of a kernel's batches, from the least to the
+#: most of the kernels the row covers, and the form's alone.  Over the 154
+#: kernels of the master whose form is the faster one at 65536 elements the
+#: rows leave 1.018, the form alone 1.144, d0 alone 1.328, one round for
+#: every kernel 1.039 and the best rounds of each 1.003.  Nothing else a
+#: section says parts them further: the crossing follows the time of a
+#: round of d0 against the form's first, and an estimate of the two from the
+#: work and the memory missed them by more than half.
 DISPATCH_CHOICES: Tuple[DispatchChoice, ...] = (
-    # The corrector, gpu_faceCorrectors: four faces, a mixing and two
-    # operator products each.
-    DispatchChoice((False, 4, 8, 56, False), 9, True, (Datatype.F32,),
-                   ('sm_100',), 'slots', 1024,
-                   'the Bernstein basis\' corrector, elastic, at o6 in F32 on '
-                   'GB200 under programmatic launch, the slot form against the '
-                   'per-element kernel the dispatch builds, the time a launch '
-                   '(Horizon 141985): 14.86 against 12.79 us at 1216 elements '
-                   'and 14.90 against 17.32 at 1217, equal at 1216; 1024 the '
-                   'largest power of two at or below it; the dispatch over the '
-                   'faster kernel at 1024 to 1216, at most 1.168x',
-                   work=6468),
-    DispatchChoice((False, 4, 8, 56, False), 4, True, (Datatype.F32,),
-                   ('sm_100',), 'slots', 2048,
-                   'the Bernstein basis\' corrector, acoustic, at o6 in F32 on '
-                   'GB200 under programmatic launch, the slot form against the '
-                   'per-element kernel the dispatch builds, the time a launch '
-                   '(Horizon 141985): 14.65 against 12.70 us at 2432 elements '
-                   'and 14.72 against 14.79 at 2433, equal at 2433; 2048 the '
-                   'largest power of two at or below it; the dispatch over the '
-                   'faster kernel at 2048 to 2432, at most 1.159x',
-                   work=6468),
+    # The nodal branch's corrector, gpu_faceCorrectors: four faces, a mixing
+    # and two operator products each, a section only the lanes forms take.
+    DispatchChoice((False, 4, 8, None, False), _F32_F64, ('sm_100',),
+                   'slots', 2,
+                   'the acoustic corrector at o6 on GB200 leaves 1.00, the '
+                   'form alone 1.19-1.23 (Horizon 150529)',
+                   columns=FEW, lanes_only=True),
+    DispatchChoice((False, 4, 8, None, False), (Datatype.F32,), ('sm_100',),
+                   'slots', 1,
+                   'the elastic corrector at o6 in F32 on GB200 leaves 1.00, '
+                   'the form alone 1.05-1.08 (Horizon 150529)',
+                   lanes_only=True),
+    DispatchChoice((False, 4, 8, None, False), (Datatype.F64,), ('sm_100',),
+                   'slots', 0,
+                   'the elastic corrector at o6 in F64 on GB200: the form was '
+                   'the faster kernel at every batch in the Bernstein basis, '
+                   '15.3 against 19.4 us at 64 elements, and leaves 1.05 in '
+                   'the modal one (Horizon 150529)', lanes_only=True),
     # nodalFlux, a DR face's flux: one mixing and one operator product, 56 x
     # 33 = 1848 of operator work at o6 -- not localFluxNodal (1176) nor
     # neighboringFlux (3136) of its signature.
-    DispatchChoice((False, 1, 1, 56, False), 9, False, (Datatype.F32,),
-                   ('sm_100',), 'slots', 16384,
-                   'the Bernstein basis\' nodalFlux[0], elastic, at o6 in F32 '
-                   'on GB200 under programmatic launch, its faces a launch, the '
-                   'slot form against the per-element kernel the dispatch '
-                   'builds (Horizon 141985): 47.38 against 47.37 us at 20480 '
-                   'faces and 51.79 against 54.02 at 22528, equal at 20481; '
-                   '16384 the largest power of two at or below it; the '
-                   'dispatch over the faster kernel only at 12288 (1.052x), '
-                   'where it ran that kernel', work=1848),
+    DispatchChoice((False, 1, 1, 56, False), (Datatype.F32,), ('sm_100',),
+                   'slots', 4,
+                   'the acoustic nodalFlux at o6 in F32 on GB200 leaves 1.00, '
+                   'the form alone 1.22-1.30 (Horizon 150529)',
+                   columns=FEW, work=1848),
+    DispatchChoice((False, 1, 1, 56, False), (Datatype.F32,), ('sm_100',),
+                   'slots', 10,
+                   'the elastic nodalFlux at o6 in F32 on GB200 leaves 1.00, '
+                   'the form alone 1.29-1.33 (Horizon 150529)', work=1848),
     # The Bernstein basis' predictor, gpu_derivative, in the slot form by
     # the phases by data flow and the copy after the raise
-    # (`AUTO_LANES_ONLY_ADDED`), swept as `auto` builds it.
-    DispatchChoice((True, 15, 25, 56, True), 9, True, (Datatype.F32,),
-                   ('sm_100',), 'slots', 8192,
-                   'the Bernstein basis\' predictor, elastic, at o6 in F32 on '
-                   'GB200 under programmatic launch, the slot form against the '
-                   'per-element kernel the dispatch builds, the time a launch '
-                   '(Horizon 141985): 86.42 against 85.88 us at 9728 elements '
-                   'and 87.28 against 93.88 at 10240, equal at 9767; 8192 the '
-                   'largest power of two at or below it; the dispatch over the '
-                   'faster kernel at 6144, 6656, 7168 and 8192, at most 1.060x '
-                   'at 7168', work=14310),
-    DispatchChoice((True, 15, 25, 56, True), 4, True, (Datatype.F32,),
-                   ('sm_100',), 'slots', 8192,
-                   'the Bernstein basis\' predictor, acoustic, at o6 in F32 on '
-                   'GB200 under programmatic launch, the slot form against the '
-                   'per-element kernel the dispatch builds, the time a launch '
-                   '(Horizon 141985): 55.89 against 54.04 us at 14592 elements '
-                   'and 55.86 against 55.99 at 14593, equal at 14593; 8192 the '
-                   'largest power of two at or below it; the dispatch over the '
-                   'faster kernel at 64, 4864, 10240 to 12288 and 14592, at '
-                   'most 1.208x at 10240', work=14310),
+    # (`AUTO_LANES_ONLY_ADDED`), and its Taylor expansion.
+    DispatchChoice((True, 15, 25, 56, True), (Datatype.F32,), ('sm_100',),
+                   'slots', 3,
+                   'the Bernstein basis\' acoustic predictor at o6 in F32 on '
+                   'GB200 leaves 1.00, the form alone 1.26 (Horizon 150529)',
+                   columns=FEW),
+    DispatchChoice((True, 15, 25, 56, True), (Datatype.F32,), ('sm_100',),
+                   'slots', 4,
+                   'the Bernstein basis\' elastic predictor at o6 in F32 on '
+                   'GB200 leaves 1.02, the form alone 1.11 (Horizon 150529)'),
+    DispatchChoice((True, 0, 5, 56, False), (Datatype.F32,), ('sm_100',),
+                   'slots', 7,
+                   'the Bernstein basis\' acoustic Taylor expansion at o6 in '
+                   'F32 on GB200 leaves 1.00, the form alone 1.22 (Horizon '
+                   '150529)', columns=FEW),
+    DispatchChoice((True, 0, 5, 56, False), (Datatype.F32,), ('sm_100',),
+                   'slots', 5,
+                   'the Bernstein basis\' elastic Taylor expansion at o6 in '
+                   'F32 on GB200 leaves 1.00, the form alone 1.18 (Horizon '
+                   '150529)'),
+    # plConvertToModal, the plasticity's conversion: one operator product.
+    DispatchChoice((False, 0, 1, 56, False), (Datatype.F32,), ('sm_100',),
+                   'slots', 3,
+                   'plConvertToModal at o6 in F32 on GB200 leaves 1.00, the '
+                   'form alone 1.27 (Horizon 150529)', work=4424),
+    # The derivative, an order a phase, and the nodal branch's predictor in
+    # the modal basis.
+    DispatchChoice((True, None, None, None, None), _F32_F64, ('sm_100',),
+                   'slots', 2,
+                   'the acoustic derivative at o4 to o8 on GB200 leaves '
+                   '1.00-1.04, the form alone 1.11-1.38 (Horizon 150468, '
+                   '150470)', columns=FEW),
+    DispatchChoice((True, None, None, None, None), _F32_F64, ('sm_100',),
+                   'slots', 1,
+                   'the elastic derivative at o4 to o6 on GB200 leaves 1.00, '
+                   'the form alone 1.01-1.04 (Horizon 150468, 150469)',
+                   rows=56),
+    DispatchChoice((True, None, None, None, None), _F32_F64, ('sm_100',),
+                   'slots', 0,
+                   'the elastic derivative at o7 and o8 on GB200: the form '
+                   'alone leaves 1.00-1.01, one round 1.01-1.09 (Horizon '
+                   '150469)'),
+    # The volume.
+    DispatchChoice((False, 3, 3, None, None), _F32_F64, ('sm_100',),
+                   'slots', 1,
+                   'the acoustic volume at o4 to o8 on GB200 leaves 1.00-1.03, '
+                   'the form alone 1.02-1.27 (Horizon 150468, 150470)',
+                   columns=FEW),
+    DispatchChoice((False, 3, 3, None, None), _F32_F64, ('sm_100',),
+                   'slots', 0,
+                   'the elastic volume at o4 to o8 on GB200: the form alone '
+                   'leaves 1.00-1.03, one round 1.00-1.12 (Horizon 150468, '
+                   '150469)'),
+    # localFluxAll, its matrices premultiplied and in two factors.
+    DispatchChoice((False, 4, None, None, False), _F32_F64, ('sm_100',),
+                   'slots', 1,
+                   'the acoustic localFluxAll at o4 to o6 on GB200 leaves '
+                   '1.00-1.09, the form alone 1.00-1.16 (Horizon 150468, '
+                   '150470)', columns=FEW, rows=56),
+    DispatchChoice((False, 4, None, None, False), _F32_F64, ('sm_100',),
+                   'slots', 2,
+                   'the acoustic localFluxAll at o7 and o8 on GB200 leaves '
+                   '1.00-1.02, the form alone 1.23-1.45 (Horizon 150470)',
+                   columns=FEW),
+    DispatchChoice((False, 4, None, None, False), _F32_F64, ('sm_100',),
+                   'slots', 0,
+                   'the elastic localFluxAll at o4 and o5 on GB200: the form '
+                   'alone leaves 1.00-1.07, one round 1.00-1.11 (Horizon '
+                   '150469)', rows=35),
+    DispatchChoice((False, 4, None, None, False), _F32_F64, ('sm_100',),
+                   'slots', 1,
+                   'the elastic localFluxAll at o6 and o7 on GB200 leaves '
+                   '1.00-1.03, the form alone 1.06-1.23 (Horizon 150468, '
+                   '150469)', rows=84),
+    DispatchChoice((False, 4, None, None, False), (Datatype.F32,), ('sm_100',),
+                   'slots', 2,
+                   'the elastic localFluxAll at o8 in F32 on GB200, '
+                   'premultiplied, leaves 1.01, the form alone 1.20 (Horizon '
+                   '150915)'),
+    DispatchChoice((False, 4, None, None, False), _F32_F64, ('sm_100',),
+                   'slots', 0,
+                   'the elastic localFluxAll at o8 in F64 on GB200, '
+                   'premultiplied: the form was the faster kernel at every '
+                   'batch, one round leaves 1.13 (Horizon 150469)'),
+    # neighboringFlux, a face, its matrix premultiplied and in two factors.
+    DispatchChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),
+                   'slots', 2,
+                   'neighboringFlux premultiplied at o8 in F32 on GB200, up to '
+                   '6996 nonzeros, leaves 1.00-1.07, the form alone 1.03-1.33 '
+                   '(Horizon 150469, 150470, 150915)', work=14400),
+    DispatchChoice((False, 1, 1, 120, False), (Datatype.F64,), ('sm_100',),
+                   'slots', 1,
+                   'neighboringFlux[1] premultiplied at o8 in F64 on GB200, '
+                   'whose per-element kernel takes twice [0]\'s time, leaves '
+                   '1.07 elastic, where the form was the faster kernel at '
+                   'every batch, and 1.00 acoustic, the form alone 1.08 '
+                   '(Horizon 150915)', work=14400),
+    DispatchChoice((False, 1, None, None, False), _F32_F64, ('sm_100',),
+                   'slots', 1,
+                   'neighboringFlux at o4 and o5 on GB200 leaves 1.00-1.06, '
+                   'the form alone 1.01-1.24 (Horizon 150469, 150470)',
+                   rows=35),
+    DispatchChoice((False, 1, None, None, False), _F32_F64, ('sm_100',),
+                   'slots', 3,
+                   'the acoustic neighboringFlux at o6 to o8 on GB200 leaves '
+                   '1.01-1.04, the form alone 1.16-1.47 (Horizon 150468, '
+                   '150470)', columns=FEW),
+    DispatchChoice((False, 1, None, None, False), _F32_F64, ('sm_100',),
+                   'slots', 4,
+                   'the elastic neighboringFlux at o6 to o8 on GB200 leaves '
+                   '1.01-1.07, the form alone 1.04-1.48 (Horizon 150468, '
+                   '150469)'),
+    # Any other kernel.
+    DispatchChoice((None, None, None, None, None), _F32_F64, ('sm_100',),
+                   'slots', 1,
+                   'one round for every kernel of the master on GB200 leaves '
+                   '1.04 on their mean, the form alone 1.14 (Horizon '
+                   '150468-150470)'),
 )
 
 
@@ -7426,10 +7793,11 @@ def dispatch_rows(context) -> Tuple[DispatchChoice, ...]:
 def dispatch_choice(section: GroupSection, context,
                     form: Optional[str] = None) -> Optional[DispatchChoice]:
     """The first row of `DISPATCH_CHOICES` that names `section` on the
-    context's target (`dispatch_rows`): its signature, its output's
-    columns, whether only the lanes forms take it, its element type, its
-    operator work within `WORK_SPAN` of a row's that states one, and the
-    form `auto` took (`plan_form`) -- or None.  `form` None leaves the form
+    context's target (`dispatch_rows`): its element type, the form `auto`
+    took (`plan_form`), what the row states of its signature, its output's
+    columns and rows, whether only the lanes forms take it, its operator
+    work within `WORK_SPAN` of the row's -- or None, and where that row
+    gives the form every batch (`rounds` 0).  `form` None leaves the form
     out: what a generator asks before it builds, to know whether to keep a
     copy of the description for the per-element kernel."""
     rows = [entry for entry in dispatch_rows(context)
@@ -7442,13 +7810,20 @@ def dispatch_choice(section: GroupSection, context,
     only = lanes_only(section) is not None
     work = operator_work(section)
     for entry in rows:
-        if (entry.signature != signature or entry.columns != columns
-                or entry.lanes_only != only):
+        if any(want is not None and want != have
+               for want, have in zip(entry.signature, signature)):
+            continue
+        if entry.columns is not None and not (
+                entry.columns[0] <= columns <= entry.columns[1]):
+            continue
+        if entry.rows is not None and signature[3] > entry.rows:
+            continue
+        if entry.lanes_only is not None and entry.lanes_only != only:
             continue
         if entry.work is not None and not (
                 entry.work / WORK_SPAN <= work <= entry.work * WORK_SPAN):
             continue
-        return entry
+        return entry if entry.rounds else None
     return None
 
 
@@ -7707,7 +8082,8 @@ FORM_WORDS = {'tile': 'high-order tile', 'slots': 'slot form',
               'element': 'per-element kernel'}
 
 
-def plan(descrs: Sequence, context) -> Optional[ElementGroup]:
+def plan(descrs: Sequence, context,
+         masked: bool = False) -> Optional[ElementGroup]:
     """The section's multi-element plan, or None: where
     `Options.multi_element` is `force`, every product classifies and the
     fill rule finds a group; where `auto`, the group `auto_plan` takes the
@@ -7715,7 +8091,17 @@ def plan(descrs: Sequence, context) -> Optional[ElementGroup]:
     the lanes form elsewhere.  The high-order tile where the options ask
     for it (`Options.matrix_tile` `high`) and the section takes it, under
     `off` and `auto` as under `force`: where it does not, `off` builds per
-    element and `auto` follows its table."""
+    element and `auto` follows its table.
+
+    `masked`: the launch takes a mask of the elements it computes, which its
+    caller has to give (`FlagMode.REQUIRED`).  `auto` builds per element then:
+    that kernel passes over an element the mask leaves out, where a group
+    computes each of its elements and holds back the store alone.  SeisSol's
+    plConvertToModal runs over every cell of a cluster, its mask the few that
+    yield in the step: at o6 in F32 on GB200 the slot form takes 1.5 ns a cell
+    whatever the mask says, the per-element kernel 2.4 ns with every cell in it
+    (Horizon 150529).
+    """
     mode = context.get_user_options().multi_element
     asked = tile_asked(context) == 'high'
     if mode not in ('force', 'auto') and not asked:
@@ -7729,6 +8115,8 @@ def plan(descrs: Sequence, context) -> Optional[ElementGroup]:
             group, declined = fill(section, context, form='tile')
             if group is not None or mode != 'auto':
                 return group
+        if masked:
+            return None
         group, _ = auto_plan(section, context, declined if asked else None)
         if group is not None and asked:
             # Why the tile the options asked for was not taken, for the
@@ -7801,7 +8189,8 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'engine_elements', 'fill', 'fma_form', 'halvable', 'halves',
            'kept_tiles',
            'lane_anchors', 'lane_columns', 'lane_elements', 'lane_holds',
-           'lane_grf', 'lane_literal_cap', 'lane_literals', 'lane_registers',
+           'lane_grf', 'LANE_LITERAL_CAP', 'lane_literal_cap', 'lane_literals',
+           'lane_registers',
            'lane_values', 'lanes_plan', 'lower', 'matrix_enabled',
            'matrix_shape', 'nonzero_terms', 'operator_nonzeros', 'plan',
            'PRODUCER_SLOTS', 'PRODUCER_WARPS', 'bulk_input', 'bulk_rows',
@@ -7828,4 +8217,5 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'phase_refusal', 'AUTO_LANES_ONLY_ROWS', 'AUTO_LANES_ONLY_UNMIXED',
            'lanes_only_nvidia', 'mixes_intermediate', 'lanes_only_decline',
            'DispatchChoice', 'DISPATCH_CHOICES', 'output_columns',
-           'dispatch_rows', 'dispatch_choice', 'AUTO_LANES_ONLY_ADDED']
+           'dispatch_rows', 'dispatch_choice', 'AUTO_LANES_ONLY_ADDED',
+           'FEW', 'MANY']

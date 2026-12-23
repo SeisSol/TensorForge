@@ -457,8 +457,9 @@ AUTO_IDS = [f'{s}-o{o}{p}' for _, s, o, p in AUTO_CASES]
 
 #: Where `auto` takes the slot form of the Taylor expansion, which mixes no
 #: intermediate (`AUTO_LANES_ONLY_UNMIXED`): the orders and precisions it
-#: won at -- on GB200 at o4 and o6, on GH200 at o6 in F32 -- by target.
-TAYLOR_SLOTS = {'sm_100a': {(4, 's'), (4, 'd'), (6, 's'), (6, 'd')},
+#: won at -- on GB200 at o4 and at o6 in F32 (in F64 at o6 it won at large
+#: batches alone, Horizon 150529), on GH200 at o6 in F32 -- by target.
+TAYLOR_SLOTS = {'sm_100a': {(4, 's'), (4, 'd'), (6, 's')},
                 'sm_90a': {(6, 's')}, 'sm_86': set()}
 
 #: Why `auto` takes the per-element kernel of the corrector over o8's 120
@@ -522,11 +523,14 @@ def test_only_the_corrector_mixes_an_intermediate(kernel, system):
                          ids=AUTO_IDS)
 def test_auto_on_gb200_takes_the_slot_form_up_to_56_rows(kernel, system,
                                                          order, precision):
-    """GB200's measurements (Horizon 139553): the corrector and the Taylor
-    expansion in the slot form over the 20 and 56 rows of o4 and o6, in F64
-    too, and per element over o8's 120 rows, where the slot form ran slower
-    -- whose rows held of a mixed intermediate (21 and 0 at o6) and register
-    estimates do not part their wins from their losses."""
+    """GB200's measurements (Horizon 139553, 150529): the corrector and the
+    Taylor expansion in the slot form over the 20 and 56 rows of o4 and o6,
+    the corrector in F64 too, and per element over o8's 120 rows, where the
+    slot form ran slower -- whose rows held of a mixed intermediate (21 and 0
+    at o6) and register estimates do not part their wins from their losses.
+    The Taylor expansion at o6 in F64 per element: a launch of one round takes
+    4.2 us there and 9.6 in the slot form, which ran level at 262144
+    elements alone."""
     form, why, group = _taken(kernel, system, order, precision, 'sm_100a')
     assert form == _picked(kernel, order, precision, 'sm_100a'), why
     if form == 'slots':
@@ -592,22 +596,22 @@ def test_the_measurements_hold_on_nvidia_alone():
         assert eg.lanes_only_decline(section, context) is None
 
 
-@pytest.mark.parametrize('arch', ['sm_100a', 'sm_90a', 'sm_86'])
-def test_localfluxall_keeps_its_row_at_o6_in_f64(arch):
+@pytest.mark.parametrize('arch,o6', [('sm_100a', 'slots'),
+                                     ('sm_90a', 'element'),
+                                     ('sm_86', 'element')])
+def test_localfluxall_takes_its_own_rows_in_f64(arch, o6):
     """localFluxAll copies into no intermediate and stores no operator
-    sparse: its row at o6 in F64 holds on GB200 as everywhere -- the
-    per-element kernel -- and at o8 `auto`'s rule, the slot form."""
-    for order in (6, 8):
+    sparse: the rows of its signature, the corrector's at o6, hold of it, and
+    nothing measured of the corrector -- at o6 the slot form on GB200 and the
+    per-element kernel elsewhere, at o8 the per-element kernel."""
+    for order, form in ((6, o6), (8, 'element')):
         section = eg.classify(sm._seissol('gpu_localFluxAll', order, 'd'))[0]
         assert eg.lanes_only(section) is None
         context = me._context(arch, 'd', multi_element='auto')
         row = eg.form_choice(section, context)
         group, why = eg.auto_plan(section, context)
-        if order == 6:
-            assert row is eg.FORM_CHOICES[2]
-            assert group is None and why == row.why
-        else:
-            assert row is None and eg.plan_form(group) == 'slots', why
+        assert row.form == form == eg.plan_form(group), why
+        assert group is not None or why == row.why
 
 
 def test_a_copy_into_an_intermediate_chains_no_section():
