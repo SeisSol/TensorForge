@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import subprocess
 import textwrap
 from dataclasses import dataclass
@@ -47,10 +48,18 @@ class Target:
 _probe_cache: Dict[Tuple[str, str], bool] = {}
 
 
-def _compiler_for(backend: str) -> Optional[str]:
-    """The binary for ``backend``, where one is installed (`toolchain`)."""
+def installed(backend: str) -> Optional[str]:
+    """The compiler for ``backend``, where there is a program to run.
+
+    `toolchain.Compiler.find` hands back a path the environment names as it
+    stands, so that a wrong one shows in the error of the build that uses it.
+    A test asks something else, whether this machine can answer at all: a
+    name that leads to no program is a machine without the compiler, and
+    what needs one is skipped there rather than failed.
+    """
     entry = toolchain.COMPILERS.get(backend)
-    return entry.find() if entry is not None else None
+    named = entry.find() if entry is not None else None
+    return shutil.which(named) if named else None
 
 
 def _sycl_aot_flags(arch: str) -> List[str]:
@@ -74,7 +83,7 @@ def _probe_compile(backend: str, arch: str, scratch: Path) -> bool:
     if key in _probe_cache:
         return _probe_cache[key]
 
-    cc = _compiler_for(backend)
+    cc = installed(backend)
     if cc is None:
         _probe_cache[key] = False
         return False
@@ -258,7 +267,7 @@ def build(b: BuildInputs, cache_root: Path) -> Path:
 
 
 def _compile_cuda(b: BuildInputs, kernel: Path, driver: Path, exe: Path) -> None:
-    cc = _compiler_for("cuda")
+    cc = installed("cuda")
     if cc is None:
         raise RuntimeError("nvcc not found")
 
@@ -278,7 +287,7 @@ def _compile_cuda(b: BuildInputs, kernel: Path, driver: Path, exe: Path) -> None
 
 
 def _compile_hip(b: BuildInputs, kernel: Path, driver: Path, exe: Path) -> None:
-    cc = _compiler_for("hip")
+    cc = installed("hip")
     if cc is None:
         raise RuntimeError("hipcc not found")
 
@@ -307,7 +316,7 @@ def _compile_sycl(b: BuildInputs, kernel: Path, driver: Path, exe: Path) -> None
     ``-fsycl-targets=...``; we don't enforce that here, leaving it to
     runtime device selection.
     """
-    cc = _compiler_for(b.target.backend)
+    cc = installed(b.target.backend)
     if cc is None:
         raise RuntimeError(f"{b.target.backend} compiler not found")
 

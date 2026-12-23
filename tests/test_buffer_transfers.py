@@ -45,12 +45,17 @@ def _context(backend='hip', arch='gfx942', **options):
                    options=Options(**options) if options else None)
 
 
-def _operand(name, by_value=False):
-    """What the accesses through a binding are recorded against: the
-    operand's symbol, of which the pass reads only whether the kernel takes
-    its numbers rather than its address."""
-    return SimpleNamespace(name=name, obj=SimpleNamespace(
-        passed_by_value=by_value))
+class _Named:
+    """A symbol: what the accesses through a binding are recorded against, or
+    what an access names in place of its binding.  The pass reads only whether
+    the kernel takes its numbers rather than its address.  A class and not a
+    `SimpleNamespace`, as the passes keep symbols in sets."""
+    stype = None
+    datatype = F32
+
+    def __init__(self, name, by_value=False):
+        self.name = name
+        self.obj = SimpleNamespace(passed_by_value=by_value)
 
 
 def _binding(builder, name, index, extent=64, writable=False, by_value=False,
@@ -61,7 +66,7 @@ def _binding(builder, name, index, extent=64, writable=False, by_value=False,
     return builder.decl_expr(
         f'const float *const glb_{name}', f'&{name}[{{0}} * {extent}]',
         BufferType(F32, (extent,), space, readonly=not writable),
-        _operand(name, by_value), space=space, args=(index,),
+        _Named(name, by_value), space=space, args=(index,),
         extern=f'glb_{name}')
 
 
@@ -200,7 +205,7 @@ def test_what_the_engine_does_not_spell_stays_global():
     b.load(src, lane, type_=ScalarType(Datatype.F64))     # converted
     half = BufferType(Datatype.F16, (64,), MemSpace.GLOBAL, readonly=True)
     small = b.decl_expr('const half *const glb_h', '&h[{0}]', half,
-                        _operand('h'), args=(element,), extern='glb_h')
+                        _Named('h'), args=(element,), extern='glb_h')
     b.load(small, lane)                                    # 2 bytes
     shared = _binding(b, 's', element, space=MemSpace.SHARED)
     b.load(shared, lane)                                   # not global
@@ -230,8 +235,7 @@ def test_an_access_through_the_symbol_takes_the_binding_of_its_name():
     b = IRBuilder(fptype=F32, context=_context())
     element = b.extern_value('batchId0', SIZE)
     _binding(b, 'm0', element, writable=True)
-    symbol = SimpleNamespace(name='glb_m0', obj=SimpleNamespace(
-        passed_by_value=False), stype=None, datatype=F32)
+    symbol = _Named('glb_m0')
     lane = b.thread_id('x')
     b.store(symbol, b.const(1.0), lane, space=MemSpace.GLOBAL)
     with b.If(b.op('lt', BOOL, lane, 9)):

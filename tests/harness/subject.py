@@ -1,0 +1,311 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""A kernel's description, the numbers it starts from and what NumPy makes of
+them: the measure of every build of it.
+
+A description says what the kernel computes, whatever the generator makes of
+it.  So a build is not compared with a recorded text but run, on the host
+oracle or on a device, and every cell of every tensor it can reach is held
+against the description's own arithmetic (`harness.evaluate`):
+
+* the outputs hold numbers before the kernel.  An accumulation that drops
+  what was there, an assignment that forgets its zeros and a store outside
+  its box all show;
+* a constant holds the description's numbers, an element's tensor numbers of
+  its own for every element, so a kernel that reads another element's is
+  off;
+* a scalar passed at run time has a value of its own, never one, so a factor
+  forgotten or taken for another shows.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import hashlib
+import io
+import warnings
+from dataclasses import dataclass, field
+from typing import Dict, List, Mapping, Optional
+
+import numpy as np
+
+from tensorforge.common.basic_types import Addressing, Datatype
+from tensorforge.common.context import Context
+from tensorforge.common.options import Options
+from tensorforge.frontend.yateto import DescriptionReader
+from tensorforge.generators.descriptions import BarrierDescription
+from tensorforge.generators.generator import Generator
+from tensorforge.reference import kernel_eval
+
+from . import driver_emit, evaluate, layout, oracle, runner
+from .buffers import device_buffer, host_array
+
+#: How far a cell may be off, relative to itself, on the oracle: it computes
+#: in double precision whatever the kernel's type is, as NumPy does here.
+HOST_TOLERANCE = 1e-9
+
+#: And what rounding leaves where a sum cancels, relative to the largest
+#: number of the tensor.
+HOST_ROUNDING = 1e-13
+
+#: On a device, relative to the largest number of the tensor: a cell where a
+#: sum cancels keeps the rounding of its terms.
+DEVICE_TOLERANCE = {Datatype.F32: 1e-5, Datatype.F64: 1e-12}
+
+
+def _rng(*parts) -> np.random.Generator:
+    """Numbers that depend on what they are for and on nothing else."""
+    digest = hashlib.sha256('\0'.join(map(str, parts)).encode()).digest()
+    return np.random.default_rng(int.from_bytes(digest[:8], 'little'))
+
+
+def _largest(numbers: np.ndarray) -> float:
+    """The largest of the cells that hold a number.  A flux of SeisSol's
+    damage model takes roots, of a negative number where the numbers it is
+    given here come to one."""
+    return np.abs(numbers[np.isfinite(numbers)]).max(initial=0)
+
+
+def generated(gen: Generator) -> Generator:
+    """`gen` with its kernel, and nothing said about it."""
+    with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        gen.generate()
+    return gen
+
+
+@dataclass
+class Verdict:
+    """How a build's results compare with the description's."""
+    cells: int = 0
+    wrong: int = 0
+    #: The largest deviation relative to the largest number of its tensor,
+    #: and where it is.
+    worst: float = 0.0
+    where: str = ''
+    #: The outputs with a wrong cell, and the inputs that changed.
+    tensors: List[str] = field(default_factory=list)
+    #: Accesses to shared memory that nothing orders (`kernel_eval.Races`).
+    races: List[str] = field(default_factory=list)
+
+    @property
+    def right(self) -> bool:
+        return not self.wrong and not self.tensors and not self.races
+
+    def __str__(self) -> str:
+        parts = []
+        if self.wrong:
+            parts.append(f'{self.wrong} of {self.cells} cells differ from '
+                         f'NumPy, by up to {self.worst:.2g} of the largest '
+                         f'number of the tensor, at {self.where}')
+        if self.tensors:
+            parts.append(f'wrong: {", ".join(self.tensors)}')
+        if self.races:
+            parts.append(f'{len(self.races)} accesses to shared memory that '
+                         f'nothing orders, {self.races[0]} first')
+        return '; '.join(parts) or f'{self.cells} cells right'
+
+
+class Subject:
+    """One description over `batch` elements."""
+
+    def __init__(self, description: dict, datatype: Datatype, batch: int = 3,
+                 functions: Mapping = evaluate.TOTAL):
+        self._description = description
+        self.datatype = datatype
+        self.batch = batch
+        descrs = self.descrs()
+        #: Alias -> tensor, every one that is not a temporary.
+        self.tensors = {}
+        self.written = set()
+        views = {}
+        for d in descrs:
+            for op in d.operations():
+                if isinstance(op, BarrierDescription):
+                    continue
+                for view in op.matrix_list():
+                    if not view.tensor.is_tmp:
+                        self.tensors.setdefault(view.tensor.alias, view.tensor)
+                        views.setdefault(view.tensor.alias, []).append(view)
+                if not op.writes().tensor.is_tmp:
+                    self.written.add(op.writes().tensor.alias)
+        #: A scalar's value, by alias: the description's, or one of its own.
+        self.scalars: Dict[str, float] = {}
+        #: Alias -> `(batch, *box)`, or `(1, *box)` for what the batch shares.
+        self.before: Dict[str, np.ndarray] = {}
+        arrays = {}
+        for alias, t in self.tensors.items():
+            if t.addressing.kind is Addressing.SCALAR:
+                self.scalars[alias] = self._scalar(alias, t)
+                arrays[alias] = np.full((1, 1), self.scalars[alias])
+                continue
+            self.before[alias] = box = self._numbers(alias, t)
+            arrays[alias] = whole = np.zeros((len(box), *evaluate.extent(t)))
+            whole[(slice(None), *self._box(t))] = box
+        evaluate.evaluate(descrs, arrays, functions)
+        #: The outputs' boxes as NumPy leaves them.
+        self.expected = {}
+        #: The cells of an output that no operation names in the box it gives
+        #: the tensor: the rows a matrix is padded with.
+        self.padding = {}
+        for alias in self.written:
+            box = self._box(self.tensors[alias])
+            self.expected[alias] = arrays[alias][(slice(None), *box)]
+            named = np.zeros(arrays[alias].shape[1:], dtype=bool)
+            for view in views[alias]:
+                named[tuple(slice(int(lo) + int(o), int(hi) + int(o))
+                            for lo, hi, o in zip(view.bbox.lower(),
+                                                 view.bbox.upper(),
+                                                 view.offset))] = True
+            self.padding[alias] = ~named[box]
+
+    def descrs(self) -> list:
+        """A fresh list each time: a build writes into what it is handed."""
+        return DescriptionReader(None, {}).read(
+            copy.deepcopy(self._description))[0]
+
+    @staticmethod
+    def _box(tensor) -> tuple:
+        return tuple(slice(int(lo), int(hi)) for lo, hi in
+                     zip(tensor.bbox.lower(), tensor.bbox.upper()))
+
+    @staticmethod
+    def _scalar(alias, tensor) -> float:
+        if tensor.has_values():
+            return float(np.asarray(tensor.get_values()).reshape(-1)[0])
+        # Exact in single precision, and with enough of them that two
+        # factors of a kernel are hardly ever the same.
+        return float(_rng(alias).integers(300, 900)) / 1024
+
+    def _numbers(self, alias, tensor) -> np.ndarray:
+        """What the tensor's box holds before the kernel."""
+        shared = tensor.addressing.kind is Addressing.NONE
+        shape = tuple(int(n) for n in tensor.get_actual_shape()) or (1,)
+        if shared and tensor.has_values():
+            values = np.asarray(tensor.get_values(), dtype=np.float64)
+            return values[self._box(tensor)].reshape(1, *shape)
+        out = _rng(alias, shape).standard_normal(
+            (1 if shared else self.batch, *shape)).astype(
+                layout.np_dtype(tensor.datatype)).astype(np.float64)
+        cells = tensor.storage_map()
+        if cells is not None:
+            # A cell that is not stored is a zero no memory holds.
+            stored = np.zeros(int(np.prod(shape)), dtype=bool)
+            stored[[int(c) for c in cells if c is not None and c >= 0]] = True
+            out[:, ~stored.reshape(shape, order='F')] = 0
+        return out
+
+    # -- builds ---------------------------------------------------------------
+
+    def generator(self, arch: str, backend: str, **options) -> Generator:
+        """A build of the description, still to be generated."""
+        return Generator(self.descrs(), Context(
+            arch=arch, backend=backend, fp_type=self.datatype,
+            options=Options(**options)))
+
+    def build(self, arch: str, backend: str, **options) -> Generator:
+        return generated(self.generator(arch, backend, **options))
+
+    def on_host(self, gen: Generator, mults: Optional[int] = None,
+                padding_kept: bool = False) -> Verdict:
+        """`gen`'s kernel on the host oracle, on one block of `mults`
+        multiplications (the launcher's number, where none is given).
+
+        `padding_kept` lets a cell of an output's padding hold what it held
+        before, where the description's `=` would have a zero of it."""
+        operands = driver_emit.collect_operands(gen, self.scalars)
+        ops = [op for op in operands if not op.is_scalar]
+        buffers = {op.kernel_name: device_buffer(
+                       op, self.before[op.alias], self._held(op), self.batch)
+                   for op in ops}
+        races: List = []
+        memory = oracle.run(gen, operands, buffers, self.batch, races=races,
+                            mults=mults)
+        verdict = Verdict(races=[str(r) for r in races])
+        for op in ops:
+            if op.alias not in self.written and not np.array_equal(
+                    memory[op.kernel_name], buffers[op.kernel_name]):
+                verdict.tensors.append(f'{op.alias}, an input, changed')
+        self._judge(verdict,
+                    {op.alias: host_array(op, memory[op.kernel_name],
+                                          self.batch)
+                     for op in ops if op.alias in self.written},
+                    lambda want: HOST_TOLERANCE * np.abs(want)
+                    + HOST_ROUNDING * _largest(want),
+                    padding_kept)
+        return verdict
+
+    def judged(self, gen: Generator, mults: Optional[int] = None,
+               padding_kept: bool = False) -> str:
+        """What the oracle has to say of `gen`'s kernel: `right`, or what is
+        not.
+
+        It runs on `mults` multiplications of the block, and where it does
+        not come out right there, on all that the launch has.  A copy that
+        the block shares is made by all of it, and a part of them leaves a
+        part out; and of the statements the oracle grants a lane, the
+        elements that one multiplication takes in turn use up more."""
+        whole = kernel_eval.launch_geometry(gen.get_launcher())[1]
+        for some in sorted({min(whole, mults or whole), whole}):
+            try:
+                verdict = self.on_host(gen, some, padding_kept)
+            except kernel_eval.Abort as left:
+                said = f'the oracle cannot run it: {left}'
+                continue
+            if verdict.right:
+                return 'right'
+            said = str(verdict)
+        return said
+
+    def _held(self, op):
+        """The type an operand's numbers are handed to the oracle in: double,
+        as it computes, so that a constant is the same number in the buffer
+        and as a literal of the code -- but where the numbers are stored in
+        parts of single precision."""
+        held = layout.datatype_of(op.ctype, self.datatype)
+        return (Datatype.F64 if held is Datatype.F32 and op.storage_parts == 1
+                else held)
+
+    def on_device(self, gen: Generator, target, cache_root,
+                  tensorforge_include, padding_kept: bool = False,
+                  timeout: float = 120.0) -> Verdict:
+        """`gen`'s kernel built for `target` and run there."""
+        verdict = Verdict()
+        self._judge(verdict, runner.execute(
+                        gen, target, cache_root, tensorforge_include,
+                        self.batch, self.before, scalars=self.scalars,
+                        runtime_timeout=timeout),
+                    lambda want: DEVICE_TOLERANCE[self.datatype]
+                    * _largest(want),
+                    padding_kept)
+        return verdict
+
+    def _judge(self, verdict: Verdict, after: Mapping[str, np.ndarray],
+               within, padding_kept: bool) -> None:
+        """Hold what a kernel left in the outputs, by alias, against the
+        description's; `within` gives how far a cell may be off."""
+        for alias in sorted(self.written):
+            if alias not in after:
+                verdict.tensors.append(f'{alias}, which no operand is')
+                continue
+            want = self.expected[alias]
+            got = np.asarray(after[alias], dtype=np.float64).reshape(want.shape)
+            if padding_kept:
+                kept = self.padding[alias] & (got == self.before[alias])
+                want = np.where(kept, self.before[alias], want)
+            off = np.abs(got - want)
+            # What is not a number on both sides agrees; on one, it does not.
+            off = np.where(np.isnan(got) & np.isnan(want), 0, off)
+            wrong = ~(off <= within(want))
+            verdict.cells += want.size
+            verdict.wrong += int(wrong.sum())
+            if wrong.any():
+                verdict.tensors.append(alias)
+            scale = _largest(want) or 1.0
+            rel = np.where(np.isnan(off), np.inf, off) / scale
+            if rel.size and rel.max() > verdict.worst:
+                verdict.worst = float(rel.max())
+                at = np.unravel_index(int(rel.argmax()), rel.shape)
+                verdict.where = f'{alias}{[int(i) for i in at]}'

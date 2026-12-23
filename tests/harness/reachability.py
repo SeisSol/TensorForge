@@ -51,6 +51,36 @@ def protocol_members(protocol) -> List[str]:
     return sorted(names)
 
 
+def taken_by_others(package: Path, module: str) -> List[str]:
+    """The names the rest of a package reads off its module `module`.
+
+    `from ...<module> import name`, and `<module>.name` where the module was
+    imported by name.  Read from the source rather than listed, so a caller
+    that is added makes what it calls an entry, and one that is removed takes
+    it back.
+    """
+    taken: Set[str] = set()
+    for path in sorted(package.rglob("*.py")):
+        if path.stem == module:
+            continue
+        tree = ast.parse(path.read_text())
+        aliases = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            for name in node.names:
+                if (node.module or "").split(".")[-1] == module:
+                    taken.add(name.name)
+                elif name.name == module:
+                    aliases.add(name.asname or name.name)
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Attribute)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id in aliases):
+                taken.add(node.attr)
+    return sorted(taken)
+
+
 def reachable(defs: Dict[str, List[ast.AST]],
               entries: Sequence[str]) -> Set[str]:
     live = {n: v[-1] for n, v in defs.items()}

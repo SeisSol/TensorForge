@@ -11,6 +11,8 @@ and that a body is finished once on its way to the emitter.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from tensorforge.backend.instructions import abstract_instruction
@@ -140,6 +142,10 @@ class _Target:
 
 class _Context:
     target = _Target()
+
+    @staticmethod
+    def get_user_options():
+        return SimpleNamespace(amd_moved_broadcast=False)
 
 
 @pytest.mark.parametrize('materialized', [False, True])

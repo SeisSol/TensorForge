@@ -130,6 +130,24 @@ def test_a_cast_store_is_not_counted_as_a_load():
     assert kinds == ["store"], kinds
 
 
+@pytest.mark.parametrize("expr,want,why", [
+    ("(threadIdx.x < 8) ? threadIdx.x + 1 : threadIdx.x * 32", 24,
+     "eight lanes walk a row past bank 0, and 24 read 24 addresses of it"),
+    ("(threadIdx.x < 8) ? 3 : (threadIdx.x < 16) ? 35 : threadIdx.x", 2,
+     "a chain of two: eight lanes read word 3 and the next eight word 35, "
+     "one bank, and the rest a bank each"),
+    ("(threadIdx.x < 16) ? (threadIdx.x < 8) ? 3 : 35 : threadIdx.x", 2,
+     "the same three addresses, the inner choice ahead of the outer's colon"),
+    ("((threadIdx.x >= 16) ? (threadIdx.x - 16) * 2 : threadIdx.x) + 1", 1,
+     "inside a sum: both halves of the wave stay in one row of 32 words"),
+])
+def test_a_conditional_address_is_each_lanes_own_branch(expr, want, why):
+    """A copy that reads its rows from two places spells the address as a
+    conditional on the lane.  Neither side of the `?` is the address of the
+    whole wave, and refusing it would leave the access uncounted."""
+    assert bc.ways(expr, 4, 1) == want, why
+
+
 def test_an_address_that_is_not_static_is_reported_not_guessed():
     with pytest.raises(bc.Unresolved):
         bc.ways("someRuntimeValue + threadIdx.x", 4, 1)

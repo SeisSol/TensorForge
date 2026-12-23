@@ -72,11 +72,20 @@ def _wrapped_buffers(kernel: str):
 # the transform
 # ---------------------------------------------------------------------- #
 
+#: What the pass adds: the pointers of the next element and of the peel ahead
+#: of the loop, and the flag words the loop carries.
+_OF_THE_PASS = ('wrap_glb_', 'peel_glb_', 'flagWord')
+
+
 @pytest.mark.parametrize("backend,arch", [("hip", "gfx90a"), ("cuda", "sm_86")])
 def test_pass_is_inert_when_disabled(backend, arch):
+    """It is on by default on both, so a build without it is one that asks:
+    nothing the pass adds is left in it, and the default holds all of it."""
     off = _generate(CHAIN, backend, arch, enable_wrap_loads=False)
+    assert not [name for name in _OF_THE_PASS if name in off]
     default = _generate(CHAIN, backend, arch)
-    assert off == default
+    assert all(name in default for name in _OF_THE_PASS)
+    assert default == _generate(CHAIN, backend, arch, enable_wrap_loads=True)
 
 
 @pytest.mark.parametrize("backend,arch", [("hip", "gfx90a"), ("cuda", "sm_86")])

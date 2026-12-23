@@ -126,13 +126,49 @@ class Unresolved(Exception):
     pass
 
 
+def _conditionals(expr: str) -> str:
+    """`c ? a : b` as Python writes it, `a if c else b`.
+
+    The operator binds weaker than anything else in an index, so what is left
+    of the first `?` of a level is the condition, and the `:` that closes it
+    is the first one no later `?` of that level asks for.  A group in
+    parentheses is a level of its own.
+    """
+    parts = []          # this level's characters, a whole group as one part
+    at = 0
+    while at < len(expr):
+        if expr[at] != '(':
+            parts.append(expr[at])
+            at += 1
+            continue
+        depth, end = 1, at + 1
+        while depth:
+            depth += {'(': 1, ')': -1}.get(expr[end], 0)
+            end += 1
+        parts.append(f'({_conditionals(expr[at + 1:end - 1])})')
+        at = end
+    if '?' not in parts:
+        return ''.join(parts)
+    asks = parts.index('?')
+    closes, owed = asks + 1, 0
+    while parts[closes] != ':' or owed:
+        owed += {'?': 1, ':': -1}.get(parts[closes], 0)
+        closes += 1
+    then, other = (_conditionals(''.join(p)) for p in
+                   (parts[asks + 1:closes], parts[closes + 1:]))
+    return f"(({then}) if ({''.join(parts[:asks])}) else ({other}))"
+
+
 def _to_python(expr: str) -> str:
     """The C++ index expression as Python, with integer division.
 
-    Index arithmetic is integral throughout, so `/` is `//`.  Nothing else in
-    the subset that reaches here -- `+ - * % ^ & | << >>`, parens, integer
-    literals, `threadIdx.x` -- differs between the two languages.
+    Index arithmetic is integral throughout, so `/` is `//`, and the
+    conditional is written the other way round (`_conditionals`).  Nothing
+    else in the subset that reaches here -- `+ - * % ^ & | << >>`,
+    comparisons, parens, integer literals, `threadIdx.x` -- differs between
+    the two languages.
     """
+    expr = _conditionals(expr)
     expr = expr.replace('threadIdx.x', 'tid')
     # Uniform within a warp, so they shift every lane's address equally and
     # leave the bank pattern alone.  `threadIdx.y` indexes the warp inside the
@@ -185,8 +221,20 @@ class _Lane(ast.NodeVisitor):
             raise Unresolved(type(node.op).__name__)
         return f(self.visit(node.left), self.visit(node.right))
 
+    _CMP = {ast.Lt: lambda a, b: a < b, ast.LtE: lambda a, b: a <= b,
+            ast.Gt: lambda a, b: a > b, ast.GtE: lambda a, b: a >= b,
+            ast.Eq: lambda a, b: a == b, ast.NotEq: lambda a, b: a != b}
+
+    def visit_Compare(self, node):
+        f = self._CMP.get(type(node.ops[0]))
+        if f is None or len(node.ops) > 1:
+            raise Unresolved('comparison')
+        return f(self.visit(node.left), self.visit(node.comparators[0]))
+
     def visit_IfExp(self, node):
-        raise Unresolved('conditional')
+        """The branch this lane takes: lanes on either side of the condition
+        read addresses of different forms."""
+        return self.visit(node.body if self.visit(node.test) else node.orelse)
 
     def generic_visit(self, node):
         raise Unresolved(type(node).__name__)

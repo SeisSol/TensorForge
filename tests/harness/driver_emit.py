@@ -611,20 +611,13 @@ def emit(generator, backend: str, default_batch: int, scalars=None) -> str:
             f"    void* h_{op.kernel_name} = std::malloc({total_expr});\n"
             f"    if (!h_{op.kernel_name}) die(\"host alloc\");"
         )
-        if op.is_sink and not op.is_source:
-            # Zero, which is what `runner.py` hands the reference as `dest_in`.
-            # A destination added to (`add=True`) is read by the kernel and
-            # still only a sink by its direction, so no file fills it, and an
-            # allocation the heap recycles from the runtime's start-up holds
-            # whatever was there: a case read 1e305 and NaN on one machine and
-            # passed on another, where the buffer was mapped fresh.
-            allocs_host.append(
-                f"    std::memset(h_{op.kernel_name}, 0, {total_expr});")
-        if op.is_source:
-            reads.append(
-                f"    std::snprintf(path, sizeof(path), \"%s/in_{op.kernel_name}.bin\", in_dir);\n"
-                f"    read_bin(path, h_{op.kernel_name}, {total_expr});"
-            )
+        # An output's too: what a destination holds before the kernel is part
+        # of the result where the kernel adds to it (`add=True`, still only a
+        # sink by its direction) and where it writes a part of it alone.
+        reads.append(
+            f"    std::snprintf(path, sizeof(path), \"%s/in_{op.kernel_name}.bin\", in_dir);\n"
+            f"    read_bin(path, h_{op.kernel_name}, {total_expr});"
+        )
         allocs_dev.append(
             f"    {op.ctype}* d_{op.kernel_name} = nullptr;\n"
             f"    DEV_MALLOC(d_{op.kernel_name}, {total_expr});"

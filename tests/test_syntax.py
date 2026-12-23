@@ -374,6 +374,14 @@ def test_the_f128_source_does_not_depend_on_the_target():
         syntax.device_arch(case.NAME, "cuda"))
 
 
+def _asked_of_a_compiler_that_says(message, tmp_path):
+    fake = tmp_path / "nvcc"
+    fake.write_text(f'#!/bin/sh\necho "{message}" 1>&2\nexit 1\n')
+    fake.chmod(0o755)
+    return syntax.check_device_source("__global__ void k() {}", [], "cuda",
+                                      arch="sm_120", cc=str(fake))
+
+
 def test_a_target_the_front_end_does_not_know_is_not_an_answer(tmp_path):
     """An entry in `DEVICE_ARCH` can outrun the toolchain that reads it.
 
@@ -383,15 +391,20 @@ def test_a_target_the_front_end_does_not_know_is_not_an_answer(tmp_path):
     with it, so it is reported as no answer and the case skips --- the same
     way an absent compiler does.
     """
-    fake = tmp_path / "nvcc"
-    fake.write_text(
-        "#!/bin/sh\n"
-        "echo \"nvcc fatal   : Unsupported gpu architecture 'compute_120'\""
-        " 1>&2\n"
-        "exit 1\n")
-    fake.chmod(0o755)
+    for said in ("Unsupported gpu architecture 'compute_120'",
+                 "Value 'sm_120' is not defined for option 'gpu-architecture'"):
+        result = _asked_of_a_compiler_that_says(f"nvcc fatal   : {said}",
+                                                tmp_path)
+        assert result.ok is None
+        assert "sm_120" in result.reason
 
-    result = syntax.check_device_source("__global__ void k() {}", [], "cuda",
-                                        arch="sm_120", cc=str(fake))
+
+def test_a_toolkit_older_than_the_runtime_s_header_is_not_an_answer(tmp_path):
+    """`cuda.h` includes `<cuda/ptx>`, which a toolkit such as the one Ubuntu
+    24.04 packages (12.0) does not have.  It compiles no kernel at all, so
+    that says nothing about one."""
+    result = _asked_of_a_compiler_that_says(
+        "cuda.h:14:10: fatal error: cuda/ptx: No such file or directory",
+        tmp_path)
     assert result.ok is None
-    assert "sm_120" in result.reason
+    assert "cuda/ptx" in result.reason

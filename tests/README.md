@@ -27,6 +27,34 @@ If no targets are found, all GPU-bound tests are skipped (with a clear
 reason); the host-only checks still run, so the harness itself stays
 covered.
 
+## Known failures
+
+A red run means a new failure. What is known to fail is listed in
+`known_failures.txt`, each test by its id and under the reason why it fails,
+and `conftest.py` expects it:
+
+* a listed test runs, and where it fails it counts as `xfailed` and does not
+  fail the run;
+* any other failure does;
+* a listed test that passes is named at the end of the run, under "known
+  failures that passed".  Its line goes with the change that made it pass.
+  It does not fail the run, as a test may fail for want of something that
+  only another machine lacks.
+
+`pytest --runxfail` sets the list aside and shows the listed failures in
+full.
+
+The list is for defects of TensorForge that nobody has fixed yet, with the
+place named, and for what the toolkit of a test machine cannot build.  A test
+whose expectation is out of date is corrected instead, and one that this
+machine cannot answer -- no GPU, no compiler -- skips itself and says why.  A
+test that runs on a device has an id for each device
+(`...-cuda-sm_86-dev0]`), and is listed for the one it fails on.
+
+`test_known_failures.py` holds the list to this, and to ids that exist.  A
+mistake in it could excuse those tests too, so the CI runs them first, with
+`--runxfail`.
+
 ## Golden snapshots
 
 `test_snapshots.py` freezes the generated source for every case on every
@@ -45,6 +73,52 @@ Cases that fail to generate are snapshotted too, as `FAILED: <Exception>`.
 Losing or gaining such a failure is as interesting as a shifted line.
 `test_no_orphaned_snapshots` catches the other direction: a snapshot with no
 case behind it means a case was renamed and quietly stopped being covered.
+
+## SeisSol's kernels
+
+`test_seissol_numbers.py` asks whether the kernels of SeisSol compute what
+their descriptions say. It takes a description as yateto sent it (the two
+stores `seissol_suite.py` reads: nine equation systems, and a later SeisSol's
+elastic and viscoelastic kernels), builds it, runs the build from random
+numbers and holds every cell of every tensor it can reach against NumPy's
+evaluation of the description (`harness/subject.py`, `harness/evaluate.py`).
+An output holds numbers before the kernel, so a forgotten zero, a dropped
+accumulation and a store beside its box show; so does an access to shared
+memory that no barrier orders, where the numbers happen to be right.
+
+There are three tiers:
+
+| Tier       | Command                                                           | What runs                                                          | Cost                                      |
+|------------|-------------------------------------------------------------------|--------------------------------------------------------------------|-------------------------------------------|
+| every run  | `pytest`                                                          | 75 builds (`_OF_THE_STEP`), on the host oracle                     | 5.5 min on 4 cores                        |
+| on request | `pytest test_seissol_numbers.py --seissol --seissol-results FILE` | all 19,824 kernels of orders 3 to 6 in three builds, on the oracle | 60 core-hours the first time              |
+| with a GPU | `pytest test_seissol_numbers.py -m gpu`                           | the builds of every run, compiled and run on each device           | 18 min on an RTX 3080 (1 to 66 s a build) |
+
+* *Every run* takes the kernels of a time step, of each system the smallest
+  order that has the forms of code of the larger ones, by measured time, as
+  the defaults build it, and in part with every run of products written out
+  (`merge_variants=False`) and in the slots of the multi-element form. They
+  show 370 of the 416 forms of a line of code that all kernels of the step
+  have at orders 3 to 6. It leaves out the other kernels and orders, the
+  second precision of most, and every target but `sm_90`.
+* *On request* leaves out orders 2, 7 and 8 and the other targets. It takes
+  hours: `-n` splits it, and `FILE` keeps what each build came to. Started
+  again with the same file it goes on where it was stopped, and after a change
+  of the generator it runs only the kernels whose code or whose operands'
+  layout changed; the builds are made anew. `-k` keeps to a system
+  (`-k viscoelastic-linearck-o5`).
+* *With a GPU* the compiler, the launch, the rounding and the device have
+  their say, on 67 elements. `--seissol -m gpu` takes every kernel there.
+
+A kernel that is known not to pass is in `KNOWN` of the test file and not in
+`known_failures.txt`: the entry names the defect, the architectures it was
+seen on and what the test says of such a kernel. Exactly that is expected,
+and strictly. Another output wrong fails, and so does the kernel once it is
+repaired, until its entry is taken out. Each defect of the generator in `KNOWN`
+has a kernel in every run.
+
+`test_numbers_harness.py` holds the comparison itself to kernels that were
+altered to be wrong.
 
 ## What this suite covers
 
@@ -131,6 +205,12 @@ the NumPy reference automatically — you only need to set `alias=` on
 each operand. For anything more exotic (chains, fused operations,
 custom epilogues), define `reference(inputs, dest_in)` returning the
 expected `(batch, *shape)` array.
+
+`dest_in` is what the output held before the launch: random numbers, also
+where the kernel only writes it. An assignment to a tensor as a whole (a
+`SubTensor` with no offset that is not `sliced`) defines all of the tensor's
+box: where the operation computes a part of it, the rest becomes zero. An
+assignment to a slice, and any `+=`, leaves the rest as it was.
 
 Optional module-level knobs the harness recognizes:
 
@@ -318,9 +398,9 @@ point used by SeisSol. The in-repo suite carries one host-only smoke
 (`test_yateto_frontend_imports_and_constructs`) that imports
 `YatetoFrontend` and constructs an instance — enough to catch
 interface drift in `tensorforge.interface` that would break SeisSol's
-import path. End-to-end tests that actually
-feed yateto-emitted descriptions are out of scope for this suite;
-SeisSol's CI is the right place for those.
+import path. The descriptions it hands over are in
+`test_seissol_numbers.py` ("SeisSol's kernels" above); that SeisSol calls the
+kernels rightly is for SeisSol's CI.
 
 ### Cases that target a single feature
 

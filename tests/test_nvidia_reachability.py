@@ -20,9 +20,8 @@ not repairable in the sense the AMD `unused.py` entries are.  It carries no
 known defect to fix; it is code that has never run once, and it is deleted
 rather than kept.
 
-So the allow-list here is empty, and that is the point: an entry would mean
-someone decided a specific thing is worth keeping unreachable, with a reason
-attached.
+So an entry of the allow-list means that someone decided a specific thing is
+worth keeping unreachable, with a reason attached.
 """
 
 from __future__ import annotations
@@ -34,8 +33,8 @@ import pytest
 from harness import reachability
 from tensorforge.backend.instructions.compute.strategy import MatrixPaths
 
-PRIMITIVES = (Path(__file__).parent.parent / "src" / "tensorforge" / "backend" /
-              "instructions" / "compute" / "primitives")
+SOURCE = Path(__file__).parent.parent / "src" / "tensorforge"
+PRIMITIVES = (SOURCE / "backend" / "instructions" / "compute" / "primitives")
 
 MODULES = ["nvidia"]
 
@@ -50,17 +49,19 @@ MODULES = ["nvidia"]
 #: step, while the batch loop is built -- before any body, and of the target
 #: rather than the plan, since `mma.sync` is `.aligned` and another target's
 #: matrix path is not.
-ENTRIES = reachability.protocol_members(MatrixPaths)
+PROTOCOL = reachability.protocol_members(MatrixPaths)
+
+#: And what the rest of the package takes from the module by name: the tiles
+#: over several elements state wgmma's fragment layouts on their products and
+#: split F32 into BF16 words, and the generator and the tuner ask for the
+#: target and for the types the path is on for.
+CALLED = reachability.taken_by_others(SOURCE, "nvidia")
+
+ENTRIES = PROTOCOL + CALLED
 
 # Unreachable on purpose.  Each entry needs a reason that says why deleting
 # it would be worse than keeping it.
 KEPT_UNREACHABLE: dict = {
-    # The layouts PTX states for wgmma's fragments, which a product states
-    # on its op (`IRBuilder.wgmma`'s `layouts`): no path issues wgmma until
-    # the matrix tiling takes it on sm_90a (engines phase 3b, part 4), and
-    # `tests/test_wgmma.py` holds them to PTX's maps meanwhile.
-    'wgmma_a_fragment_bits': 'the A layout of wgmma, for the tiling on sm_90a',
-    'wgmma_d_fragment_bits': 'the D layout of wgmma, for the tiling on sm_90a',
     # mma.sync's D read as the next product's A with no instruction, its K
     # relabeled (`engines.relabeling`): the hand-off between the orders of
     # the derivative's tiling, which no path takes yet; `tests/
@@ -77,8 +78,16 @@ def analysis():
 
 def test_entry_points_exist(analysis):
     defs, _ = analysis
-    missing = [e for e in ENTRIES if e not in defs]
+    missing = [e for e in PROTOCOL if e not in defs]
     assert not missing, f"multilinear.py calls these: {missing}"
+
+
+def test_the_callers_outside_the_dispatch_are_found():
+    """An entry list read from the source is empty as soon as the reading
+    stops matching how the module is imported, and everything only its other
+    callers reach would then ask for an entry of the allow-list.  One name a
+    caller reads off the module, and one it imports from it."""
+    assert {'wgmma_d_fragment_bits', 'sm_of'} <= set(CALLED)
 
 
 def test_no_name_is_defined_twice(analysis):

@@ -41,6 +41,14 @@ jobs:
       - name: install
         run: python -m pip install -e '.[test]'
 
+      # The list of known failures excuses what it names.  Its own tests go
+      # first, with nothing excused, as a mistake in it would excuse them too.
+      - name: known failures
+        working-directory: tests
+        run: python -m pytest -q --runxfail test_known_failures.py
+
+      # Red for a failure that is not in tests/known_failures.txt; what is
+      # listed there and passed is named at the end of the log.
       - name: test
         working-directory: tests
-        run: python -m pytest -q -ra -n auto
+        run: python -m pytest -q -n auto

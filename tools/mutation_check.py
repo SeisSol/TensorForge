@@ -441,6 +441,12 @@ GROUPS = {
         ('the phase model dropped, so a wide access reads as conflicting',
          sub(Path('tools/bank_conflicts.py'), '    per_phase = max(1, (BANKS * BANK_BYTES) // span)',
              '    per_phase = len(lanes)', 1)),
+        ('every lane sent down the first branch of a conditional',
+         sub(Path('tools/bank_conflicts.py'),
+             'node.body if self.visit(node.test) else node.orelse', 'node.body', 1)),
+        ('a conditional closed at the first colon, whoever it belongs to',
+         sub(Path('tools/bank_conflicts.py'),
+             "    while parts[closes] != ':' or owed:", "    while parts[closes] != ':':", 1)),
     ]),
 
     'ceiling': ('tests/test_tools.py::test_no_shared_access_costs_more_than_four_bank_cycles', [
@@ -3089,6 +3095,10 @@ GROUPS = {
              'def shuffle_swap(writer, v):\n'
              '    return f"__shfl_xor_sync(0xffffffff, {v}, 1)"\n\n'
              'def tfconvert(writer: Writer, variables):', 1)),
+        ('the callers that name the module not asked what they take',
+         sub(Path('tests/harness/reachability.py'),
+             '                    aliases.add(name.asname or name.name)\n',
+             '                    pass\n', 1)),
     ]),
 
     'fragmentbits': ('tests/test_fragment_order.py tests/test_nvidia_gate.py', [
@@ -11374,6 +11384,232 @@ GROUPS['amdflat'] = ('tests/test_flat_register_images.py -n 4', [
          '                            slot, lane = divmod(int(at) - first, threads)\n',
          1)),
 ])
+
+#: The list of known failures.  Its tests are asked with the list ignored
+#: (`--runxfail`): broken, it would excuse them as well.
+GROUPS['knownfailures'] = ('tests/test_known_failures.py --runxfail -n 4', [
+    ('a failure nobody listed excused',
+     sub(Path('tests/conftest.py'),
+         '        if name in known:\n'
+         '            item.add_marker(pytest.mark.xfail(reason=known[name],\n',
+         '        if True:\n'
+         '            item.add_marker(pytest.mark.xfail(reason="",\n', 1)),
+    ('a listed test that passes failing the run',
+     sub(Path('tests/conftest.py'),
+         '                                              strict=False))\n',
+         '                                              strict=True))\n', 1)),
+    ('the listed tests that passed not named',
+     sub(Path('tests/conftest.py'),
+         '    if not passed:\n        return\n', '    if True:\n        return\n', 1)),
+    ('the ids as pytest spells them, from wherever it was started',
+     sub(Path('tests/harness/known_failures.py'),
+         '    return "::".join([_file(root, name), *rest])\n',
+         '    return nodeid\n', 1)),
+    ('the last id under a reason kept alone',
+     sub(Path('tests/harness/known_failures.py'),
+         '        known[text], open_ = reason, False\n',
+         '        known, open_ = {text: reason}, False\n', 1)),
+    ('an id taken twice, the second reason silently',
+     sub(Path('tests/harness/known_failures.py'),
+         '        if text in known:\n', '        if False:\n', 1)),
+    ('the collected tests not remembered, so that no entry is missed',
+     sub(Path('tests/conftest.py'),
+         '    config.stash[COLLECTED] = set(ids)\n',
+         '    config.stash[COLLECTED] = set()\n', 1)),
+])
+
+#: That what a kernel reads from shared memory it has written, asked of the
+#: text of every lowering.
+GROUPS['sharedwindows'] = ('tests/test_shared_windows.py -n 4', [
+    ('a store taken for dead though loads read it',
+     sub(FORWARD, '               and all(id(flow.insts[r].stmt) in taken\n'
+                  '                       for r, _ in flow.readers.get(n, ()))\n',
+         '', 1)),
+    ('a window that is read counted as written',
+     sub(Path('tests/harness/windows.py'),
+         'if used and not any(written.search(line) for line in used):',
+         'if not used:', 1)),
+    ('a window compared with counted as written',
+     sub(Path('tests/harness/windows.py'),
+         '_START = r"(?:^|[;{)])\\s*"', '_START = r""', 1)),
+    ('a copy counted for the window it reads',
+     sub(Path('tests/harness/windows.py'),
+         r'\(\s*(?:\([^;()]*\)\s*)?&?\s*{window}\b")', r'\([^;]*{window}\b")', 1)),
+])
+
+#: That a compiler which is not there, or cannot say, leaves a test skipped and
+#: not failed.
+GROUPS['compilers'] = (
+    'tests/test_compilers_asked_for.py tests/test_syntax.py::'
+    'test_a_toolkit_older_than_the_runtime_s_header_is_not_an_answer', [
+    ('a name the environment gives taken for a program',
+     sub(Path('tests/harness/toolchain.py'),
+         'return shutil.which(named) if named else None', 'return named', 1)),
+    ('a toolkit that takes no kernel taken for a verdict on one',
+     sub(Path('tests/harness/syntax.py'),
+         '    if _NO_SUCH_HEADER in lowered:\n', '    if False:\n', 1)),
+])
+
+#: What the tests of staged operands and of the loop around them read off the
+#: text.
+GROUPS['stagedtext'] = (
+    'tests/test_flag_modes.py tests/test_preload_lead_origin.py '
+    'tests/test_preload_prologue.py tests/test_esimd_staging.py '
+    'tests/test_wrap_loads.py::test_pass_is_inert_when_disabled -n 4', [
+        ('a mask the caller promised checked for null',
+         sub(Path('src/tensorforge/backend/instructions/batch_loop.py'),
+             "        if self._flags is FlagMode.OPTIONAL:\n"
+             "            read = f'{flags} == nullptr ? 1 : {read}'\n",
+             "        if True:\n"
+             "            read = f'{flags} == nullptr ? 1 : {read}'\n", 1)),
+        ('the image a destination was staged in not found again',
+         sub(MLB, '    return (offset - shift - theta) % span == 0\n',
+             '    return False\n', 1)),
+        ("the operators' copies not waited for ahead of the barrier",
+         sub(GEN, '        load_ir += [LoadWait(instr) for instr in load_ir\n'
+                  '                    if isinstance(instr, GlbToShrLoader)]\n',
+             '', 1)),
+        ("every work-item filling the first one's share of a tile",
+         sub(LOAD, "        return f'({lexic.thread_idx_y} * {self._lanes})'\n",
+             "        return '0'\n", 1)),
+        ('the next element read ahead only where asked',
+         sub(TARGET, '    wrap_loads: bool = True\n',
+             '    wrap_loads: bool = False\n', 1)),
+    ])
+
+#: What holds SeisSol's kernels against NumPy.  Broken, it would find every
+#: one of them right, or excuse the ones that are not.
+NUMBERS = Path('tests/test_seissol_numbers.py')
+EVALUATE = Path('tests/harness/evaluate.py')
+SUBJECT = Path('tests/harness/subject.py')
+LEDGER = Path('tests/harness/ledger.py')
+GROUPS['numbersharness'] = ('tests/test_numbers_harness.py -n 4', [
+    ('what an assignment computes nothing of left as it was',
+     sub(EVALUATE, '    target[tuple(slice(lo, hi) for lo, hi in zip(*box))] '
+                   '= 0\n', '', 1)),
+    ("every element computed from the first one's numbers",
+     sub(EVALUATE, 'a[e if len(a) > 1 else 0]', 'a[0]', 1)),
+    ('a temporary as large as it is declared, whatever is stored in it',
+     sub(EVALUATE, 'extent(view.tensor)), named)))',
+         'extent(view.tensor)),)))', 1)),
+    ('a temporary kept from one element to the next',
+     sub(EVALUATE, '        element.update((alias, np.zeros(shape))\n',
+         "        element.update((alias, evaluate.__dict__.setdefault(\n"
+         "            f'{alias}{shape}', np.zeros(shape)))\n", 1)),
+    ('an input that changed not looked at',
+     sub(SUBJECT, '            if op.alias not in self.written and '
+                  'not np.array_equal(\n'
+                  '                    memory[op.kernel_name], '
+                  'buffers[op.kernel_name]):\n',
+         '            if False:\n', 1)),
+    ('an access that nothing orders let pass where the numbers are right',
+     sub(SUBJECT, 'not self.wrong and not self.tensors and not self.races',
+         'not self.wrong and not self.tensors', 1)),
+    ('the outputs zero before the kernel',
+     sub(SUBJECT, 'box = self._numbers(alias, t)\n',
+         'box = self._numbers(alias, t) * (\n'
+         '                alias not in self.written)\n', 1)),
+    ('the elements of a batch all the same',
+     sub(SUBJECT, '        cells = tensor.storage_map()\n',
+         '        out[:] = out[:1]\n'
+         '        cells = tensor.storage_map()\n', 1)),
+    ('a factor of one',
+     sub(SUBJECT, '        return float(_rng(alias).integers(300, 900)) '
+                  '/ 1024\n', '        return 1.0\n', 1)),
+    ('the same value for every factor',
+     sub(SUBJECT, '_rng(alias).integers(300, 900)',
+         "_rng('a').integers(300, 900)", 1)),
+    ('what a group may leave as it was allowed to every kernel',
+     sub(SUBJECT, '            if padding_kept:\n',
+         '            if True:\n', 1)),
+    ('a group allowed to leave any cell as it was',
+     sub(SUBJECT, 'kept = self.padding[alias] & (got == self.before[alias])',
+         'kept = got == self.before[alias]', 1)),
+    ('a kernel judged by a part of its block that is wrong',
+     sub(SUBJECT, 'in sorted({min(whole, mults or whole), whole}):\n',
+         'in (min(whole, mults or whole),):\n', 1)),
+    ('a build filed under its text alone',
+     sub(NUMBERS, '            _laid_out(gen)))\n', "            ''))\n", 1)),
+    ('an outcome kept when the generator changed',
+     sub(NUMBERS, 'build, everything)]', 'build)]', 1)),
+    ('an outcome kept when the comparison changed',
+     sub(NUMBERS, 'description, judges, build.mults',
+         'description, build.mults', 1)),
+    ("the repair of a known defect let pass",
+     sub(NUMBERS, 'strict=True,', 'strict=False,', 1)),
+    ('a known defect taken for the reason of any failure',
+     sub(NUMBERS, 'defect is not None and re.fullmatch(defect.says, said, '
+                  're.S)', "defect is not None and said != 'right'", 1)),
+    ('what the oracle cannot judge expected of a device as well',
+     sub(NUMBERS, '\n            and not (on_a_device and '
+                  'defect.of_the_oracle)):', '):', 1)),
+    ('an outcome filed under the first of its keys',
+     sub(LEDGER, "        for key in entry['keys']:\n",
+         "        for key in entry['keys'][:1]:\n", 1)),
+    ('a file renamed taken for no change',
+     sub(LEDGER, "            whole.update(f'{path.relative_to(root.parent)}"
+                 "\\0'.encode())\n", '', 1)),
+    ('a file asked for alone not looked at',
+     sub(LEDGER, " if root.is_dir() else [root]", '', 1)),
+    ('a cell without a number the measure of the others',
+     sub(SUBJECT, 'np.abs(numbers[np.isfinite(numbers)])',
+         'np.abs(numbers)', 1)),
+    ('what judges a kernel left out of what its outcome depends on',
+     sub(NUMBERS, "'layout', 'oracle', ", "'layout', ", 1)),
+])
+
+#: And what it finds: defects that leave the code compiling and the numbers
+#: of SeisSol's kernels wrong.  A few quick kernels of the ones in every run.
+NO_ZEROS = ('the zeros of an assignment not written',
+            sub(STORE, '    if src_bbox.rank() == 0:\n'
+                       '      return\n'
+                       '    gaps = [', '    return\n    gaps = [', 1))
+GROUPS['seissolnumbers'] = (' '.join(
+    'tests/test_seissol_numbers.py::test_a_kernel_computes_what_its_'
+    f'description_says[{kernel}]' for kernel in (
+        'acoustic-linearck-o3-s-gpu_volume-default',
+        'acoustic-linearck-o6-d-gpu_derivativeTaylorExpansion-default',
+        'elastic-linearck-o5-d-gpu_volume-slots',
+        'poroelastic-stp-o3-d-gpu_localFluxAll-default',
+        'seissol63/oneapi/viscoelastic-3-d-s1-gpu_volumeExt-default',
+        'viscoacoustic-linearck-o5-d-gpu_localFluxAll-default')) + ' -n 4', [
+    NO_ZEROS,
+    ('two buffers of a multiplication in the same bytes',
+     sub(ALLOC, '        taken = sorted((placed[n], placed[n] + by_bit[n].size)',
+         '        taken = sorted((placed[n], placed[n]) ', 1)),
+    ('what an operand holds for the next element read from this one',
+     sub(WRAP, '        tail_copy.given(l.k, l.next)\n',
+         '        tail_copy.given(l.k, l.k)\n', 1)),
+    ('the first operand of a merged run taken in another order',
+     sub(Path('src/tensorforge/generators/rolling.py'),
+         '        variants.append(Variant(stand_in, tuple(column)))\n',
+         '        variants.append(Variant(stand_in, tuple(\n'
+         '            column if index else reversed(column))))\n', 1)),
+    ('a read of what another lane wrote not waited for',
+     sub(BARRIERS, '            for hit in hits:\n                needed = True',
+         '            for hit in ():\n                needed = True', 1)),
+    ('an entry of another lane read from the lane itself in the slot form',
+     sub(ME_SECTION,
+         '                    self.brought(tensor, row, -1), '
+         'self.source(term),\n',
+         '                    self.brought(tensor, row, -1), self.lane,\n', 1)),
+])
+
+#: The same asked of every kernel (`--seissol`), here of one configuration.
+GROUPS['seissolall'] = (
+    'tests/test_seissol_numbers.py --seissol -m not(gpu) -n 4 '
+    '-k viscoacoustic-linearckanelastic-o3-d', [NO_ZEROS])
+
+#: And on a device, for what the oracle does not see: the launch, the
+#: compiler and the header.  Without a GPU the tests skip, and the mutants
+#: survive.
+GROUPS['seissoldevice'] = (
+    'tests/test_seissol_numbers.py -m gpu -k gpu_volume', [
+        NO_ZEROS,
+        ('shared memory for half of the block',
+         sub(GEN, "      writer(f'config.sharedMemBytes = {shmemsize};')\n",
+             "      writer(f'config.sharedMemBytes = {shmemsize} / 2;')\n", 1)),
+    ])
 
 
 def _recover():

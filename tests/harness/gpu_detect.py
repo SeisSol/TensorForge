@@ -43,15 +43,33 @@ def _run(cmd: List[str], timeout: float = 30.0) -> str | None:
     return out.stdout
 
 
+def _left(variable: str, index: int, uuid: str = "") -> bool:
+    """Whether `variable` leaves a program the device, by its index or, for
+    NVIDIA, by the beginning of its UUID.
+
+    That is how a run is kept to some of the devices of a machine others work
+    on.  The tools asked here list all of them all the same, and a launch sets
+    the variable to the device it is for (`runner`), so a run that did not
+    look would take every device there is.
+    """
+    value = os.environ.get(variable)
+    if value is None:
+        return True
+    return any(entry == str(index)
+               or (entry.startswith("GPU-") and uuid.startswith(entry))
+               for entry in (e.strip() for e in value.split(",")))
+
+
 def detect_nvidia() -> List[DetectedGPU]:
-    """Return NVIDIA GPUs via ``nvidia-smi``.
+    """Return the NVIDIA GPUs ``CUDA_VISIBLE_DEVICES`` leaves, via
+    ``nvidia-smi``, whose index a device has here.
 
     Compute capability ``X.Y`` maps to arch string ``sm_XY`` — the same
     form used in ``hw_descr_db.yml`` and passed to ``nvcc -arch=``.
     """
     out = _run(
         ["nvidia-smi",
-         "--query-gpu=index,compute_cap,name",
+         "--query-gpu=index,compute_cap,name,uuid",
          "--format=csv,noheader,nounits"]
     )
     if out is None:
@@ -60,7 +78,7 @@ def detect_nvidia() -> List[DetectedGPU]:
     gpus: List[DetectedGPU] = []
     for line in out.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
-        if len(parts) < 3:
+        if len(parts) < 4:
             continue
         try:
             idx = int(parts[0])
@@ -68,7 +86,7 @@ def detect_nvidia() -> List[DetectedGPU]:
             continue
         cc = parts[1]                      # e.g. "8.6"
         name = parts[2]
-        if "." not in cc:
+        if "." not in cc or not _left("CUDA_VISIBLE_DEVICES", idx, parts[3]):
             continue
         major, minor = cc.split(".", 1)
         arch = f"sm_{major}{minor}"
@@ -77,7 +95,7 @@ def detect_nvidia() -> List[DetectedGPU]:
 
 
 def detect_amd() -> List[DetectedGPU]:
-    """Return AMD GPUs via ``rocminfo``.
+    """Return the AMD GPUs ``HIP_VISIBLE_DEVICES`` leaves, via ``rocminfo``.
 
     Parses the ``Name:`` line of each ``HSA Agent`` whose Device Type is
     GPU. ROCm indexing is trickier than CUDA's — we assign sequential
@@ -110,7 +128,7 @@ def detect_amd() -> List[DetectedGPU]:
             val = line.split(":", 1)[1].strip()
             if val.startswith("gfx"):
                 current_name = val
-    return gpus
+    return [gpu for gpu in gpus if _left("HIP_VISIBLE_DEVICES", gpu.index)]
 
 
 def detect_intel() -> List[DetectedGPU]:

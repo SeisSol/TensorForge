@@ -99,7 +99,7 @@ def test_wrapped_kernel_is_well_formed(name, backend, arch, config):
         # name nothing declares, and a skip here is the same hole one level
         # in.
         try:
-            _generate(mod, backend, arch, {})
+            _generate(mod, backend, arch, dict(enable_wrap_loads=False))
         except UNSUPPORTED:
             pytest.skip(f"does not generate either way: {type(exc).__name__}")
         raise AssertionError(

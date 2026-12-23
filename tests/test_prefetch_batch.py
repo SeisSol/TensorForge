@@ -19,6 +19,8 @@ a region several other passes also rewrite.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from tensorforge.backend.instructions.batch_loop import LoopMode
@@ -177,17 +179,25 @@ def test_esimd_spells_it_through_the_helper():
             or 'tensorforge::prefetchRunsL2<' in src), src
 
 
-def test_the_hint_sits_at_the_head_of_the_body():
-    """Ahead of the first binding, so the whole iteration is cover.
+@pytest.mark.parametrize('wrap', [False, True])
+def test_the_hint_sits_at_the_head_of_the_body(wrap):
+    """Ahead of the first binding of the element the body is on, so the whole
+    iteration is cover.
 
     And outside the flag guard, ahead of it.  Inside, a masked element would
     issue no hint for its successor.  Outside is safe: the address is a
     clamped index into the pointer array, and nothing dereferences what it
     asks for.
+
+    Not ahead of what the wrap puts at the head: the bindings of the next
+    element (`wrap_glb_m1`), which read the entries of the operands it moved
+    themselves -- the hint for those comes too late to be one.
     """
-    src = _kernel(Addressing.PTR_BASED, enable_prefetch=True).splitlines()
+    src = _kernel(Addressing.PTR_BASED, enable_prefetch=True,
+                  enable_wrap_loads=wrap).splitlines()
     first_hint = next(n for n, ln in enumerate(src)
                       if 'tensorforge::prefetch' in ln)
-    first_binding = next(n for n, ln in enumerate(src) if 'glb_m' in ln)
+    first_binding = next(n for n, ln in enumerate(src)
+                         if re.search(r'\bglb_m\d+ =', ln))
     guard = next(n for n, ln in enumerate(src) if 'if (allowed)' in ln)
     assert first_hint < guard and first_hint < first_binding
