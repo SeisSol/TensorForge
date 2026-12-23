@@ -57,6 +57,10 @@ HOST_ROUNDING = 1e-13
 #: 1.25 million.
 HOST_LIMIT = 2500000
 
+#: What `Subject.judged` says of a kernel the oracle has no words for, ahead
+#: of what it stopped at.
+NOT_READ = 'the oracle does not read it: '
+
 #: On a device, relative to the largest number of the tensor: a cell where a
 #: sum cancels keeps the rounding of its terms.
 DEVICE_TOLERANCE = {Datatype.F32: 1e-5, Datatype.F64: 1e-12}
@@ -252,7 +256,7 @@ class Subject:
     def judged(self, gen: Generator, mults: Optional[int] = None,
                padding_kept: bool = False) -> str:
         """What the oracle has to say of `gen`'s kernel: `right`, or what is
-        not.
+        not, or that it is `NOT_READ`.
 
         It runs on `mults` multiplications of the block, and where it does
         not come out right there, on all that the launch has: a copy that
@@ -262,6 +266,8 @@ class Subject:
         for some in sorted({min(whole, mults or whole), whole}):
             try:
                 verdict = self.on_host(gen, some, padding_kept)
+            except oracle.Unread as left:
+                return f'{NOT_READ}{left}'
             except kernel_eval.Abort as left:
                 said = f'the oracle cannot run it: {left}'
                 continue

@@ -132,16 +132,21 @@ There are three tiers:
   show 370 of the 416 forms of a line of code that all kernels of the step
   have at orders 3 to 6. It leaves out the other kernels and orders, the
   second precision of most, and every target but `sm_90`.
-* *On request* leaves out orders 2, 7 and 8 and the other targets too: what
-  goes wrong in code that only those get, such as AMD's copies of an operator
-  a use at a time (`stream_shards`), shows in neither. It takes hours: `-n`
-  splits it, and `FILE` keeps what each build came to. Started again with the
-  same file it goes on where it was stopped, and after a change of the
-  generator it runs only the kernels whose code or whose operands' layout
-  changed; the builds are made anew. `-k` keeps to a system
-  (`-k viscoelastic-linearck-o5`).
+* *On request* leaves out orders 2, 7 and 8. It takes hours: `-n` splits it,
+  and `FILE` keeps what each build came to. Started again with the same file it
+  goes on where it was stopped, and after a change of the generator it runs
+  only the kernels whose code or whose operands' layout changed; the builds are
+  made anew. `-k` keeps to a system (`-k viscoelastic-linearck-o5`).
 * *With a GPU* the compiler, the launch, the rounding and the device have
   their say, on 67 elements. `--seissol -m gpu` takes every kernel there.
+
+The two tiers on the oracle build for `sm_90`. What only another target gets,
+such as AMD's copies of an operator a use at a time (`stream_shards`), is not
+in them. `--seissol-target hip/gfx942` builds for an architecture of `cuda`,
+`hip` or `oneapi` instead, and `FILE` serves several targets. A SYCL kernel is
+put into the words of the oracle first (`sycl_oracle.py`). Where the oracle has
+none, for DPAS and for block reads, the kernel is skipped, and the end of the
+output says at what. Intel's explicit vector (`esimd`) is not read at all.
 
 A kernel that is known not to pass is in `KNOWN` of the test file and not in
 `known_failures.txt`: the entry names the defect, the architectures it was
@@ -155,7 +160,8 @@ one wave read what others of it have stored in shared memory. The numbers do
 not show whether the compiler is told to keep the two in order; the oracle's
 race check does. Every run looks at five of them, `--seissol` at all 52. Four
 of those are in `KNOWN`: their lanes read past the rows of an operator, into
-the window behind it, for rows that are not stored.
+the window behind it, for rows that are not stored. So do twelve that only
+`--seissol-target hip/gfx942` builds, from what was recorded for Intel.
 
 `test_plasticity_numbers.py` asks the same of the plasticity in one kernel, as
 SeisSol's nodal branch has it, which is in neither store. It has what their

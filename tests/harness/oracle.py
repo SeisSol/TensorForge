@@ -18,8 +18,13 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
+import sycl_oracle                                # beside this package
 from tensorforge.common.basic_types import FlagMode
 from tensorforge.reference import kernel_eval
+
+
+class Unread(kernel_eval.Abort):
+    """The oracle has no words for something in a SYCL kernel."""
 
 
 def _blocks(op, length: int, indices):
@@ -52,7 +57,8 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
     that takes the number from the block it runs in: fewer lanes to
     interpret, over the same elements.  Raises `kernel_eval.Abort` where the
     kernel leaves the oracle's subset, or a lane evaluates more than `limit`
-    expressions.
+    expressions, and `Unread` where a SYCL kernel cannot be put into its words
+    (`sycl_oracle.restated`).
     """
     kernel = gen.get_kernel()
     preset, scalars, parts = {}, {}, []
@@ -75,11 +81,19 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
         for name in set(re.findall(r"\bflags\d+\b", kernel)):
             preset[name] = [1] * batch
     lanes, launched = kernel_eval.launch_geometry(gen.get_launcher())
+    if "sycl::queue" in kernel:
+        try:
+            kernel = sycl_oracle.restated(kernel, lanes)
+        except kernel_eval.Abort as left:
+            raise Unread(*left.args) from left
+        # How many lanes a sub-group has stands in this text.
+        how = {}
+    else:
+        how = dict(wave=gen._context.target.hw.vec_unit_length)
     memory = kernel_eval.evaluate_wave(
         kernel, lanes, globals_only=True, preset=preset,
         mults=mults or launched, block=True, elements=batch, races=races,
-        scalars=scalars, wave=gen._context.target.hw.vec_unit_length,
-        limit=limit)
+        scalars=scalars, limit=limit, **how)
     after = {name: np.array(flat) for name, flat in buffers.items()}
     for buffer, name, start, end in parts:
         after[buffer][start:end] = [memory[name, slot]

@@ -24,12 +24,13 @@ are skipped with a clear reason — ``pytest`` itself still runs (and
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import importlib.util
 import json
 import os
 from pathlib import Path
-from typing import List
+from typing import List, Tuple
 
 import pytest
 
@@ -134,6 +135,15 @@ def pytest_configure(config):
     os.environ[TARGETS_ENV] = targets_to_json(_discover_targets_session(config))
 
 
+def seissol_target(named: str) -> Tuple[str, str]:
+    """The architecture and the backend of `hip/gfx942`."""
+    backend, _, arch = named.partition("/")
+    if backend not in ("cuda", "hip", "oneapi") or not arch:
+        raise argparse.ArgumentTypeError(
+            f"{named!r} is no architecture of cuda, hip or oneapi")
+    return arch, backend
+
+
 def pytest_addoption(parser):
     parser.addoption(
         "--snapshot-update", action="store_true", default=False,
@@ -156,6 +166,11 @@ def pytest_addoption(parser):
              "take from it what is there already: a run that was stopped goes "
              "on, and after a change of the generator only the kernels whose "
              "code changed run again")
+    parser.addoption(
+        "--seissol-target", metavar="BACKEND/ARCH", type=seissol_target,
+        help="build the kernels that test_seissol_numbers.py runs on the host "
+             "oracle for this architecture of cuda, hip or oneapi and not for "
+             "cuda/sm_90")
 
 
 # `tools/mutation_check.py` writes this while a source file is deliberately

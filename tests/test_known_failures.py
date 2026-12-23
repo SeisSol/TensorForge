@@ -52,7 +52,8 @@ def session(where, sample, *arguments, known="", above=False):
     tests = where / "tests"
     shutil.copytree(HERE / "harness", tests / "harness",
                     ignore=shutil.ignore_patterns("__pycache__"))
-    for name in ("conftest.py", "pytest.ini"):
+    # The harness imports the last one from beside it.
+    for name in ("conftest.py", "pytest.ini", "sycl_oracle.py"):
         shutil.copy(HERE / name, tests / name)
     (tests / "known_failures.txt").write_text(known)
     (tests / "test_sample.py").write_text(sample)

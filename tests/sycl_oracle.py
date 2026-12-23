@@ -189,10 +189,18 @@ def restated(src: str, lanes: int) -> str:
     for said, words in _WORDS:
         body = body.replace(said, words)
     body = _MATH.sub('std::', body)
+    # A cast to a type of numbers, which the oracle computes in double
+    # precision whatever it is, and one of an index to a type without a sign,
+    # which none of them has.
+    body = re.sub(r'\b(?:float|double)\(', '(', body).replace('(size_t)', '')
     body = re.sub(r'\bsycl::vec<', 'tensorforge::VectorT<', body)
-    left = re.search(r'.*(?:\bsycl::|\bitem\.).*', body)
+    # The word alone, and then its line: a pattern of the whole line would be
+    # tried from each of its characters, and the line with a kernel's metadata
+    # can have half a million.
+    left = re.search(r'\bsycl::|\bitem\.', body)
     if left is not None:
-        raise Abort(f'not translated: {left.group(0).strip()!r}')
+        line = body[body.rfind('\n', 0, left.start()) + 1:].partition('\n')[0]
+        raise Abort(f'not translated: {line.strip()!r}')
     arena = re.search(r'accessor<(\w+), 1[^;]*> totalShrMem', src[:opened])
     window = (f'{arena.group(1)}* totalShrMem = totalShrMemPtr;\n'
               if arena else '')

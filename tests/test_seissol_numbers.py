@@ -12,7 +12,8 @@ three tiers (`tests/README.md`):
   stepping, from each equation system of both stores (`seissol_suite`);
 * `--seissol` takes every kernel of orders 3 to 6, on the oracle.  That is
   hours: split it with xdist, and give it a file (`--seissol-results`) to go
-  on from when it was stopped or when the code changed;
+  on from when it was stopped or when the code changed.  `--seissol-target`
+  builds what runs on the oracle for another target;
 * a machine with a GPU and its compiler also runs the kernels asked for on the
   device, where the compiler, the rounding and the hardware have their say.
 """
@@ -31,7 +32,7 @@ import pytest
 import conftest                                   # same directory as this file
 import seissol_suite as suite
 from harness import driver_emit, evaluate, ledger as ledgers
-from harness.subject import Subject, generated
+from harness.subject import NOT_READ, Subject, generated
 from tensorforge.common.basic_types import Datatype
 from tensorforge.generators import element_group
 
@@ -63,7 +64,8 @@ BUILDS = {
                    mults=None, batch=4, grouped=True),
 }
 
-#: What the kernels on the oracle are built for.
+#: What the kernels on the oracle are built for, where the run names nothing
+#: else (`--seissol-target`).
 ARCH, BACKEND = 'sm_90', 'cuda'
 
 #: `(system, configuration, kernel, build)`
@@ -191,18 +193,22 @@ class Defect:
 #: The builds that do not pass today.  Expected to fail, and strictly: the
 #: change that repairs one fails here until its entry is taken out.
 KNOWN: Mapping[Asked, Defect] = {
-    ('seissol63/cuda', 'elastic-4-s-s1', f'gpu_fsgKernel[{face}]', 'default'):
-        Defect(
-            why='All 32 lanes read the last column of an operator with 16 '
-                'rows, and those past its rows find the window behind it '
-                'there, which other lanes write.  Slots 320 to 335 of 832: '
-                'the address stays in the arena.  What they compute of it is '
-                'in rows that are not stored, so no number depends on it and '
-                'nothing is owed.',
-            says=r'48 accesses that nothing orders, RAW on shared slot 320: '
-                 r'.*',
-            archs=('gfx942',), of_the_oracle=True)
-    for face in range(4)}
+    (system, config, f'gpu_fsgKernel[{face}]', 'default'): Defect(
+        why='All 32 lanes read the last column of an operator with 16 rows, '
+            'or 24 at order 6, and those past its rows find the window behind '
+            'it there, which other lanes write.  Slots 320 to 335 of 832, or '
+            '1344 to 1351 of 2880: the address stays in the arena.  What they '
+            'compute of it is in rows that are not stored, so no number '
+            'depends on it and nothing is owed.',
+        says=r'(48 accesses that nothing orders, RAW on shared slot 320|'
+             r'24 accesses that nothing orders, RAW on shared slot 1344): .*',
+        archs=('gfx942',), of_the_oracle=True)
+    for system, configs in (
+        ('seissol63/cuda', ('elastic-4-s-s1',)),
+        # Recorded for Intel; `--seissol-target` builds them for AMD as well.
+        ('seissol63/oneapi', ('elastic-4-s-s1', 'elastic-6-s-s1',
+                              'viscoelastic-6-s-s1')))
+    for config in configs for face in range(4)}
 
 
 #: AMD's, where the lanes of a wave go through the program together.
@@ -296,6 +302,12 @@ def ledger(request) -> ledgers.Ledger:
     return ledgers.Ledger(Path(path).resolve() if path else None)
 
 
+@pytest.fixture(scope='session')
+def built_for(request) -> Tuple[str, str]:
+    """The architecture and the backend of the kernels on the oracle."""
+    return request.config.getoption('--seissol-target') or (ARCH, BACKEND)
+
+
 #: What of the harness has a part in what the oracle says of a kernel.
 #: `subject` imports `runner` as well, which has a device's part.
 JUDGES = ('buffers', 'driver_emit', 'evaluate', 'layout', 'oracle', 'subject')
@@ -305,7 +317,8 @@ JUDGES = ('buffers', 'driver_emit', 'evaluate', 'layout', 'oracle', 'subject')
 def _code() -> Tuple[str, str]:
     """Digests of what an outcome depends on: the generator with what judges
     a kernel once it is written, and that part by itself."""
-    harness = [HERE / 'harness' / f'{name}.py' for name in JUDGES]
+    harness = [HERE / 'sycl_oracle.py',
+               *(HERE / 'harness' / f'{name}.py' for name in JUDGES)]
     return (ledgers.digest_of_files([SRC, *harness]),
             ledgers.digest_of_files([SRC / 'reference', SRC / 'frontend',
                                      SRC / 'common', *harness]))
@@ -392,10 +405,14 @@ def _outcome(asked: Asked, ledger: ledgers.Ledger, arch: str = ARCH,
     return outcome
 
 
-def test_a_kernel_computes_what_its_description_says(asked, ledger, request):
-    _expect(request.node, asked, ARCH)
-    said = _outcome(asked, ledger)['said']
-    if said == NOT_TAKEN and asked not in EVERY_RUN:
+def test_a_kernel_computes_what_its_description_says(asked, built_for, ledger,
+                                                     request):
+    _expect(request.node, asked, built_for[0])
+    said = _outcome(asked, ledger, *built_for)['said']
+    # The every-run tier is made of what `ARCH` has a form for.
+    if (said == NOT_TAKEN and (asked not in EVERY_RUN
+                               or built_for != (ARCH, BACKEND))
+            or said.startswith(NOT_READ)):
         pytest.skip(said)
     _hold(asked, said)
 

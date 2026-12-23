@@ -12357,6 +12357,17 @@ GROUPS['numbersharness'] = ('tests/test_numbers_harness.py -n 4', [
     ('an outcome kept when the comparison changed',
      sub(NUMBERS, 'description, judges, build.mults',
          'description, build.mults', 1)),
+    ('a SYCL kernel filed without what reads it',
+     sub(NUMBERS, "[HERE / 'sycl_oracle.py',", '[', 1)),
+    ('the kernels of another target built for sm_90',
+     sub(NUMBERS, '_outcome(asked, ledger, *built_for)',
+         '_outcome(asked, ledger)', 1)),
+    ('a form that the target asked for lacks taken for a failure',
+     sub(NUMBERS, '                               or built_for != (ARCH, BACKEND))'
+                  '\n', '                               )\n', 1)),
+    ('a word that the oracle does not know taken for a failure',
+     sub(SUBJECT, '            except oracle.Unread as left:\n'
+                  "                return f'{NOT_READ}{left}'\n", '', 1)),
     ("the repair of a known defect let pass",
      sub(NUMBERS, 'strict=True,', 'strict=False,', 1)),
     ('a known defect taken for the reason of any failure',
