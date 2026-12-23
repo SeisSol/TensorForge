@@ -6,12 +6,13 @@
 `pir.barriers` reads the order the accesses ended up in and puts a barrier in
 front of the first statement that needs one: a read of shared memory written
 since the last barrier, a write over bytes read since then -- the buffer's own
-or another one the allocation put on the same bytes -- a store on either side
-of a clearing store, a value one lane stores for all of them, and in global
-memory a cell that is one lane's in one access and another's in the next, by
-the tensor's name or through the pointer of a merged run.  These pin
-each rule on the smallest body that shows it, the place it goes, and what it
-does not do: put a barrier where nothing is outstanding.
+or another one the allocation put on the same bytes -- a write over bytes
+another buffer was written on, a store on either side of a clearing store, a
+value one lane stores for all of them, and in global memory a cell that is one
+lane's in one access and another's in the next, by the tensor's name or
+through the pointer of a merged run.  These pin each rule on the smallest body
+that shows it, the place it goes, and what it does not do: put a barrier where
+nothing is outstanding.
 """
 
 from __future__ import annotations
@@ -143,6 +144,61 @@ def test_two_stores_need_nothing_by_themselves():
     b.store(buf, b.const(1.0), lane)
     b.store(buf, b.const(2.0), lane)
     assert _barriers(_place(b.finish())) == []
+
+
+def test_a_write_over_bytes_another_buffer_was_written_on_waits():
+    """What the first buffer holds is read by nobody, so no read has put a
+    barrier behind its store, and the bytes are the second one's by then: a
+    lane late with the first store would put it over what the second holds.
+    """
+    b = _builder()
+    lane = b.thread_id('x')
+    a = b.alloc(Datatype.F32, (32,), MemSpace.SHARED, hint='a', offset=0)
+    c = b.alloc(Datatype.F32, (32,), MemSpace.SHARED, hint='c', offset=16)
+    b.store(a, b.const(1.0), lane)
+    b.store(c, b.const(2.0), lane)
+    out = _place(b.finish())
+    assert len(_barriers(out)) == 1
+    assert _between(out, _is(Op.STORE), _is(Op.STORE))
+
+
+def test_a_write_beside_what_another_buffer_was_written_on_needs_nothing():
+    b = _builder()
+    lane = b.thread_id('x')
+    a = b.alloc(Datatype.F32, (32,), MemSpace.SHARED, hint='a', offset=0)
+    c = b.alloc(Datatype.F32, (32,), MemSpace.SHARED, hint='c', offset=32)
+    b.store(a, b.const(1.0), lane)
+    b.store(c, b.const(2.0), lane)
+    assert _barriers(_place(b.finish())) == []
+
+
+def test_two_windows_of_one_buffer_are_one_buffer():
+    """The cells they share are the cells something reads in between, as for
+    two stores through one window."""
+    b = _builder()
+    lane = b.thread_id('x')
+    owner = object()
+    for offset in (0, 16):
+        w = b.alloc(Datatype.F32, (32,), MemSpace.SHARED, hint='w',
+                    offset=offset, identity=owner)
+        b.store(w, b.const(1.0), lane)
+    assert _barriers(_place(b.finish())) == []
+
+
+def test_a_buffer_whose_windows_do_not_agree_sits_anywhere():
+    """What the store went through is one of them, and its key the buffer's:
+    the other's bytes may be the ones it wrote."""
+    b = _builder()
+    lane = b.thread_id('x')
+    owner = object()
+    near = b.alloc(Datatype.F32, (32,), MemSpace.SHARED, hint='near',
+                   offset=0, identity=owner)
+    b.alloc(Datatype.F32, (32,), MemSpace.SHARED, hint='far', offset=64,
+            identity=owner)
+    c = b.alloc(Datatype.F32, (32,), MemSpace.SHARED, hint='c', offset=64)
+    b.store(near, b.const(1.0), lane)
+    b.store(c, b.const(2.0), lane)
+    assert len(_barriers(_place(b.finish()))) == 1
 
 
 def test_a_store_after_a_clearing_store_waits():

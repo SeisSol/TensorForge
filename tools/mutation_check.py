@@ -12299,6 +12299,102 @@ GROUPS['asread'] = (
          '  def get_target_headers', 1)),
 ])
 
+#: The copies of operands in shared memory that a guarded run makes, given up
+#: where it ends.
+SCOPES = Path('src/tensorforge/backend/scopes.py')
+GROUPS['guardedcopies'] = ('tests/test_guarded_copies.py -n 4', [
+    ('a copy some elements made kept for all of them',
+     sub(GEN, '      self._scopes.forget_copies(self._before)\n',
+         '      pass\n', 1)),
+    ('every element\'s copy given up with the guarded ones',
+     sub(SCOPES, '                if before.get(obj) is not symbol\n'
+                 '                and any(obj in table for table in outer)]:\n',
+         '                if any(obj in table for table in outer)]:\n', 1)),
+    ('a temporary\'s buffer given up like a copy',
+     sub(SCOPES, '                if before.get(obj) is not symbol\n'
+                 '                and any(obj in table for table in outer)]:\n',
+         '                if before.get(obj) is not symbol]:\n', 1)),
+    ('what the scope binds now looked up at the end of the run',
+     sub(SCOPES, '    return dict(self._inv_tables[-1].items())\n',
+         '    return self._inv_tables[-1]\n', 1)),
+])
+
+#: A write over bytes that another buffer was written on.
+GROUPS['writtenbytes'] = ('tests/test_pir_barriers.py', [
+    ('bytes written over what another buffer was stored in',
+     sub(BARRIERS, '                if (other != key and here is not None '
+                   'and there is not None\n',
+         '                if (False and here is not None '
+         'and there is not None\n', 1)),
+    ('two stores into one buffer kept apart',
+     sub(BARRIERS, '                if (other != key and here is not None '
+                   'and there is not None\n',
+         '                if (here is not None and there is not None\n', 1)),
+    ('a buffer of several windows taken to sit in the first',
+     sub(BARRIERS, '                self.places[key] = (ext[0], None, None)\n',
+         '                pass\n', 1)),
+])
+
+#: What an operation writes over the copy of a tensor, and a part of a
+#: temporary, beside the group `stagedcopy`'s whole writes and slices.
+GROUPS['copywrites'] = ('tests/test_staged_operand_written.py -n 4', [
+    ('a pointwise result left in the copy',
+     sub(OPB, '        for make in (self._home_store, self._memory_store):\n',
+         '        for make in (self._home_store,):\n', 1)),
+    ('a pointwise result in the copy as if it began at the origin',
+     sub(OPB, '            dest_bbox=dest.storage_box(),\n'
+              '            dest_offset=dest.offset)\n', '            )\n', 1)),
+    ('a slice in a copy laid out for the slices alone',
+     sub(MLB, 'dest_bbox=self._buffer_box(dest_symbol, self._dest_obj, False),\n',
+         'dest_bbox=self._plan.dest_union(self._dest_obj.tensor),\n', 1)),
+    ('the zeros an assignment owes left out of the copy',
+     sub(MLB, '    zero_box = (None if self._dest_obj.tensor.is_tmp\n'
+              '                else self._assignment_zero_box())\n',
+         '    zero_box = None\n', 1)),
+    ('a part of a buffer addressed from its own origin',
+     sub(MLB, '      return own, offset\n    return box, offset\n',
+         '      return own, offset\n    return box, [0] * own.rank()\n', 1)),
+    ('a buffer laid out from the origin of the part written first',
+     sub(MLB, '    if view is None:\n      return own, offset\n',
+         '    if view is None:\n'
+         '      return self._temp_regs.data_view.get_bbox(), [0] * own.rank()\n',
+         1)),
+    ('a copy laid out anew by a store into a part of it',
+     sub(STORE, '    if dest.data_view is None or '
+                'dest.data_view.get_bbox() != buffer_bbox:\n',
+         '    if True:\n', 1)),
+])
+
+#: The room of a copy, by the kind of copy.
+GROUPS['stageroom'] = ('tests/test_stage_room.py -n 4', [
+    ('a compressed operand copied cell by cell where it is transposed',
+     sub(LOAD, '        self._tensor.is_dense()\n        and self._permute',
+         '        self._permute', 1)),
+    ('the room of one run for rows with a pad behind them',
+     sub(LOAD, '        or self._dst_shape != self._read_shape):\n',
+         '        ):\n', 1)),
+    ('the room of the box for the stored entries',
+     sub(LOAD, '      return self._dest.data_view.get_volume()\n'
+               '    return self._loadsize\n',
+         '      return self._dest.data_view.get_volume()\n'
+         '    return self._dest.data_view.get_volume()\n', 1)),
+])
+
+#: Two products under conditions, taken for one another's.
+REASSOCIATE = Path('src/tensorforge/generators/reassociate.py')
+GROUPS['guardedpairs'] = ('tests/test_reassociate.py -n 4', [
+    ('a pair taken whatever its conditions',
+     sub(REASSOCIATE, '    if not _guard(first) <= _guard(second):\n'
+                      '        return None\n', '', 1)),
+    ('a pair refused unless both run under the same',
+     sub(REASSOCIATE, '    if not _guard(first) <= _guard(second):\n',
+         '    if _guard(first) != _guard(second):\n', 1)),
+    ('the first product run in every element',
+     sub(REASSOCIATE, '        out[i].condition = first.condition\n', '', 1)),
+    ('the second product run in every element',
+     sub(REASSOCIATE, '        out[j].condition = second.condition\n', '', 1)),
+])
+
 #: A product under a guard: told how far its region is entered together before
 #: it is planned, and planned for the first arrangement of its target that
 #: those threads can run without their neighbors in the wave.

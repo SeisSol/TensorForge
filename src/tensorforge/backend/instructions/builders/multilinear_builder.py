@@ -1235,7 +1235,8 @@ class MultilinearBuilder(OperationBuilder):
       if dest_symbol.stype == SymbolType.SharedMem:
         if self._plan.written_in_slices(self._dest_obj.tensor):
           # assembled from several writes: this slice lands in its place in
-          # the buffer, which is laid out for all of them
+          # the buffer, which is laid out for all of them -- or, a copy of
+          # the caller's memory, over all of that
           zero_box = self._assignment_zero_box()
           self._instructions.append(StoreRegToShr(context=self._context,
                                                   src=self._temp_regs,
@@ -1243,7 +1244,7 @@ class MultilinearBuilder(OperationBuilder):
                                                   shr_mem=self._shr_mem,
                                                   num_threads=self._num_threads,
                                                   lead_width=self._lead_width,
-                                                  dest_bbox=self._plan.dest_union(self._dest_obj.tensor),
+                                                  dest_bbox=self._buffer_box(dest_symbol, self._dest_obj, False),
                                                   dest_offset=self._store_offset(),
                                                   clear=zero_box is not None,
                                                   clear_within=zero_box))
@@ -1289,25 +1290,10 @@ class MultilinearBuilder(OperationBuilder):
         return
       self._instructions.append(self._store_whole(dest_symbol))
 
-  def _home_symbol(self, copy):
-    """The binding in global memory of the destination's tensor that
-    `copy`, a shared copy the scope holds over it, stands for; None for a
-    temporary, whose buffer is all it has, and for a tensor bound nowhere
-    else."""
-    tensor = self._dest_obj.tensor
-    if tensor.is_tmp:
-      return None
-    for table in reversed(self._scopes.all()):
-      symbol = table.get(tensor)
-      if (symbol is not None and symbol is not copy
-              and symbol.stype == SymbolType.Global):
-        return symbol
-    return None
-
   def _store_home(self, copy):
     """The result into the tensor's own storage, behind its store into
     `copy` (`_make_store`), where the copy stands for one."""
-    home = self._home_symbol(copy)
+    home = self._home_symbol(self._dest_obj.tensor, copy)
     if home is None:
       return
     self._instructions.append(StoreRegToGlb(context=self._context,
@@ -1321,8 +1307,16 @@ class MultilinearBuilder(OperationBuilder):
 
   def _store_whole(self, dest_symbol):
     """The store of a shared buffer one write defines whole: the
-    accumulator, in the buffer as laid out (`_in_buffer`)."""
-    box, offset = self._in_buffer(dest_symbol) or (None, None)
+    accumulator, in its place in the buffer (`_in_buffer`).
+
+    A copy of the caller's memory holds more than what this section reads and
+    writes of the tensor, and more than the accumulator, which `_analyze` may
+    have narrowed: what an assignment owes past it as zeros
+    (`_assignment_zero_box`) goes into the copy too.  A temporary that is
+    read there is cleared by its first store (`SectionPlan.zero_first`)."""
+    box, offset = self._in_buffer(dest_symbol)
+    zero_box = (None if self._dest_obj.tensor.is_tmp
+                else self._assignment_zero_box())
     return StoreRegToShr(context=self._context,
                          src=self._temp_regs,
                          dest=dest_symbol,
@@ -1330,35 +1324,40 @@ class MultilinearBuilder(OperationBuilder):
                          num_threads=self._num_threads,
                          lead_width=self._lead_width,
                          dest_bbox=box,
-                         dest_offset=offset)
+                         dest_offset=offset,
+                         clear=zero_box is not None,
+                         clear_within=zero_box)
 
   def _in_buffer(self, dest_symbol):
     """Where the accumulator lands in its shared buffer: the box the buffer
-    is laid out over and the accumulator's place in it, or None.
+    is laid out over, and the accumulator's shift against it.
 
-    The buffer as its first store laid it out (`StoreRegToShr`), where that
-    holds every cell of the accumulator.  An accumulation onto what the
-    buffer holds computes the rows its product reaches and leaves the rest
-    to the buffer: SeisSol's `projectToDR` adds a derivative of ten rows
-    onto a sum of twenty.  Laid out over its own box, its store would
-    re-stride every access of the buffer, the earlier stores' among them,
-    to those rows.  None where the buffer has no layout yet, the
-    accumulator does not fit in it, or the accumulator is shifted against
-    its tensor (`_store_offset`), as a buffer laid out here is not: the
-    store lays the buffer out over the accumulator.
+    Both in the tensor's coordinates, in which every reader finds its cells:
+    a slice of a temporary sits where the slice is, not where the
+    accumulator's own origin would put it (`_store_offset`).
+
+    The buffer as its first store or its load laid it out, where that holds
+    every cell of the accumulator.  An accumulation onto what the buffer
+    holds computes the rows its product reaches and leaves the rest to the
+    buffer: SeisSol's `projectToDR` adds a derivative of ten rows onto a sum
+    of twenty.  Laid out over its own box, its store would re-stride every
+    access of the buffer, the earlier stores' among them, to those rows.
+    Where the buffer has no layout yet, or does not hold the accumulator, the
+    store lays it out over the accumulator.
     """
-    if any(self._store_offset()):
-      return None
+    offset = self._store_offset()
+    own = self._temp_regs.data_view.get_bbox()
+    own = BoundingBox([l + o for l, o in zip(own.lower(), offset)],
+                      [u + o for u, o in zip(own.upper(), offset)])
     view = dest_symbol.data_view
     if view is None:
-      return None
+      return own, offset
     box = view.get_bbox()
-    own = self._temp_regs.data_view.get_bbox()
     if box.rank() != own.rank() or any(
         ol < bl or ou > bu for ol, ou, bl, bu in zip(
             own.lower(), own.upper(), box.lower(), box.upper())):
-      return None
-    return box, [0] * own.rank()
+      return own, offset
+    return box, offset
 
   def _insert_sync_block(self):
     """A barrier around the shared traffic, where nothing later will derive one.

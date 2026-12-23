@@ -225,9 +225,15 @@ class StoreRegToShr(AbstractShrMemWrite):
     self._clear = clear
     if clear and (clear_within is None or _contains(clear_within, buffer_bbox)):
       self._partial = False
-    dest.data_view = DataView(_padded_row(buffer_bbox.sizes(), context),
-                              permute=None,
-                              bbox=buffer_bbox)
+    # A buffer that is laid out over that box already stays as it is.  The
+    # copy of a tensor of the caller's was laid out by the transfer that made
+    # it (`GlbToShrLoader`), which does not pad its rows as `_padded_row`
+    # does: not at all under an explicit vector, and never to a fragment of
+    # the matrix instructions.
+    if dest.data_view is None or dest.data_view.get_bbox() != buffer_bbox:
+      dest.data_view = DataView(_padded_row(buffer_bbox.sizes(), context),
+                                permute=None,
+                                bbox=buffer_bbox)
 
     self._dest: Symbol = dest
     self._src: Symbol = src#.clone()

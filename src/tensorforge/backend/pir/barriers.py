@@ -26,6 +26,11 @@ they assume the worst about lanes -- what one lane writes, another reads:
   The wait is no such write: whatever reads the buffer between the issue and
   the wait reads a copy in flight, and no barrier in front of the wait would
   change that.
+* **a write over bytes another buffer was written on** since the last
+  barrier.  A store that is read has a barrier behind it for that; one that
+  nothing reads -- into the shared copy of an operand that is updated and not
+  read again -- has none, and the bytes are the next buffer's by then: a lane
+  late with the store puts it over what that one holds.
 * **a store over a clearing store**, and a clearing store over a store: the
   zeros an assignment owes go out on the clearing nest's lanes, and a store
   into the same buffer on either side of them writes some of those cells from
@@ -492,6 +497,13 @@ class _Pass:
                  own=frozenset(), meets=None, runs=_NO_RUNS):
         self.extents = extents
         self.identity = identity
+        #: Where each shared buffer sits, by its key; anywhere in its arena
+        #: where the windows onto it do not agree.
+        self.places: Dict[Any, Tuple] = {}
+        for vid, ext in extents.items():
+            key = identity.get(vid, ('v', vid))
+            if self.places.setdefault(key, ext) != ext:
+                self.places[key] = (ext[0], None, None)
         #: The buffers every lane reads only what it wrote itself, by value
         #: id (`own_buffers`): no hand-over, nothing to meet for.
         self.own = own
@@ -632,6 +644,13 @@ class _Pass:
                 if _overlap(ext, rext):
                     needed = True
                     block = block or root == BLOCK
+            here = self.places.get(key)
+            for other, (_, where) in state.writes.items():
+                there = self.places.get(other)
+                if (other != key and here is not None and there is not None
+                        and _overlap(here, there)):
+                    needed = True
+                    block = block or BLOCK in (root, where)
         return needed, handoff, block
 
     def _clears(self, s: Stmt, state: _State) -> Tuple[bool, bool, bool]:

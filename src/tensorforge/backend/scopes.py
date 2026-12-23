@@ -79,6 +79,28 @@ class Scopes:
   def get_global_scope(self):
     return self._inv_tables[Scopes.GLOBAL_SCOPE]
 
+  def bound(self) -> dict:
+    """What the innermost scope binds now (`forget_copies`)."""
+    return dict(self._inv_tables[-1].items())
+
+  def forget_copies(self, before: dict) -> None:
+    """Take back what the innermost scope has bound since `before` (`bound`)
+    over a binding further out.
+
+    A copy of a caller's tensor is bound over the binding of its storage in
+    memory, and stands for the tensor from there on.  Where only some
+    elements made the copy, it does so for those alone: what follows reads
+    memory again, which holds the value in every element.  A temporary has
+    its buffer and no other binding.  That one says where the value is kept
+    and not that it was computed, and it stays.
+    """
+    inner = self._inv_tables[-1]
+    outer = self._inv_tables[:-1]
+    for obj in [obj for obj, symbol in inner.items()
+                if before.get(obj) is not symbol
+                and any(obj in table for table in outer)]:
+      inner.pop(obj)
+
   def add_scope(self):
     self._inv_tables.append(InverseSymbolTable())
 
