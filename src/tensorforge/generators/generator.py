@@ -5491,6 +5491,18 @@ class Generator:
             if getattr(v, 'tensor', None) is not None}
     read |= {id(d.writes().tensor) for d in body
              if d.writes() is not None and getattr(d, 'add', False)}
+    # The tables take their members as the scope has them.  What the run
+    # writes through one goes where the table says, and by the name of the
+    # hole: a copy that an operation ahead of the run staged of the tensor
+    # would take the result, and nothing would say that the caller's memory is
+    # owed it as well (`OperationBuilder._home_symbol`).  So these are read
+    # and written in memory, by the run and by what is behind it.
+    targets = {id(view.tensor) for variant in variants
+               if id(variant.stand_in.tensor) in written
+               for view in variant.members}
+    self._scopes.forget_copies(
+        {obj: symbol for obj, symbol in self._scopes.bound().items()
+         if id(obj) not in targets})
     counter = f'{GeneralLexicon.BATCH_ID_NAME}v{len(self._section.ir)}'
     tables, region = self._bind_holes(variants, written, counter, read)
     for descr in body:

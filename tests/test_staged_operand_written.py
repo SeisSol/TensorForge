@@ -34,6 +34,12 @@ that writes a part of it, whose cells have to land where the copy has them --
 in the tensor's coordinates, which are not the accumulator's where that part
 begins past the origin -- with the zeros an assignment owes past what it
 computes (`PARTS`).
+
+And of a merged run, which writes through a pointer that a table picks for the
+trip (`RUNS`).  The table took the copy of a tensor staged ahead of the run
+for the tensor, and an operand that a trip staged for itself had its copy
+bound in the place of that pointer.  The result stayed in shared memory
+either way.
 """
 
 from __future__ import annotations
@@ -53,6 +59,8 @@ from unittest import mock
 import pytest
 
 from small_lists import Operations
+from tensorforge.backend.instructions.ptr_manip import VariantLoop
+from tensorforge.backend.symbol import SymbolType
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.frontend.yateto import DescriptionReader
@@ -429,3 +437,105 @@ def test_the_explicit_vector_stores_it_too(stated, written):
     ops = _operations(stated)
     kernel = ops.build('pvc', 'esimd').get_kernel()
     assert _stores_to(kernel, ops.tensors[written].name)
+
+
+# -- and by a merged run ------------------------------------------------------ #
+
+def _a_run_writes_it(ops):
+    """The first operation stages `Z`.  The three behind it differ in their
+    operands alone: a loop, which writes `Z`, `V` and `D` through the pointer
+    that a table picks for the trip."""
+    ops.product('U', 'A', 'Z', add=True)
+    ops.product('Z', 'B', 'X')
+    ops.product('V', 'B', 'U')
+    ops.product('D', 'A', 'V')
+
+
+def _a_run_adds_to_it(ops):
+    ops.product('U', 'A', 'Z')
+    ops.product('Z', 'B', 'X', add=True)
+    ops.product('V', 'B', 'U', add=True)
+    ops.product('D', 'A', 'V', add=True)
+
+
+def _a_run_writes_it_and_it_is_read_again(ops):
+    _a_run_writes_it(ops)
+    ops.product('E', 'A', 'Z', add=True)
+
+
+def _a_run_reads_it_and_writes_it(ops):
+    """The first trip reads `Z` and the second writes it."""
+    ops.product('U', 'A', 'Z', add=True)
+    ops.product('V', 'B', 'Z')
+    ops.product('Z', 'B', 'X')
+    ops.product('D', 'A', 'V')
+
+
+def _a_run_of_pointwise_operations_writes_it(ops):
+    ops.product('U', 'A', 'Z', add=True)
+    ops.maximum('Z', 'X', 'Y')
+    ops.maximum('V', 'X', 'U')
+    ops.maximum('D', 'U', 'Y')
+
+
+def _a_trip_adds_to_what_it_has_read(ops):
+    """Every trip stages the operand its pointer is at, and adds to it."""
+    for dest, own, other in ('UZX', 'EVY', 'RDX'):
+        ops.product(dest, 'A', own)
+        ops.product(own, 'B', other, add=True)
+
+
+def _a_trip_replaces_what_it_has_read(ops):
+    for dest, own, other in ('UZX', 'EVY', 'RDX'):
+        ops.product(dest, 'A', own)
+        ops.maximum(own, own, other)
+
+
+RUNS = [_a_run_writes_it, _a_run_adds_to_it,
+        _a_run_writes_it_and_it_is_read_again, _a_run_reads_it_and_writes_it,
+        _a_run_of_pointwise_operations_writes_it,
+        _a_trip_adds_to_what_it_has_read, _a_trip_replaces_what_it_has_read]
+
+
+def _loop(generator):
+    """The merged run of the kernel's section."""
+    section, = generator.built._sections
+    loop, = [i for i in section.ir if isinstance(i, VariantLoop)]
+    return loop
+
+
+@pytest.mark.parametrize('arch', ['sm_90', 'sm_120'])
+@pytest.mark.parametrize('stated', RUNS, ids=lambda f: f.__name__[1:])
+def test_what_a_merged_run_writes_reaches_the_tensors(stated, arch):
+    """And in time for whoever reads them next, a later trip among them."""
+    assert _loop(_operations(stated).build(arch, merge_variants=True))
+    races = []
+    assert _operations(stated).wrong(arch, races=races,
+                                     merge_variants=True) == {}
+    assert races == []
+
+
+def test_a_run_reads_the_copy_of_what_it_does_not_write():
+    """The first trip finds `Z` where the operation ahead of the run staged
+    it."""
+    ops = Operations()
+    ops.product('U', 'A', 'Z', add=True)
+    ops.product('V', 'B', 'Z')
+    ops.product('D', 'B', 'X')
+    ops.product('E', 'A', 'V')
+    loop = _loop(ops.build(merge_variants=True))
+    assert [m.stype for table in loop.tables for m in table.reachable()
+            if m.obj is ops.tensors['Z']] == [SymbolType.SharedMem]
+
+
+@pytest.mark.parametrize('stated', RUNS, ids=lambda f: f.__name__[1:])
+def test_what_a_merged_run_of_the_explicit_vector_writes(stated):
+    """The kernel stores through the pointer a trip picks, and what a table
+    picks from is the caller's memory."""
+    kernel = _operations(stated).build(
+        'pvc', 'esimd', merge_variants=True).get_kernel()
+    assert not re.search(r'Table = .*\bs\d+\b', kernel)
+    written = re.findall(r'^ *double \*const (v\d+)Table = ', kernel, re.M)
+    assert written
+    for hole in written:
+        assert _stores_to(kernel, f'glb_{hole}')

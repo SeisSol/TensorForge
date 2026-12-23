@@ -12819,8 +12819,11 @@ GROUPS['writtenbytes'] = ('tests/test_pir_barriers.py', [
          '                pass\n', 1)),
 ])
 
-#: What an operation writes over the copy of a tensor, and a part of a
-#: temporary, beside the group `stagedcopy`'s whole writes and slices.
+#: What an operation writes over the copy of a tensor, a merged run too, and a
+#: part of a temporary, beside the group `stagedcopy`'s whole writes and
+#: slices.
+POINTERS = Path(
+    'src/tensorforge/backend/instructions/builders/ptr_manip_builder.py')
 GROUPS['copywrites'] = ('tests/test_staged_operand_written.py -n 4', [
     ('a pointwise result left in the copy',
      sub(OPB, '        for make in (self._home_store, self._memory_store):\n',
@@ -12847,6 +12850,19 @@ GROUPS['copywrites'] = ('tests/test_staged_operand_written.py -n 4', [
      sub(STORE, '    if dest.data_view is None or '
                 'dest.data_view.get_bbox() != buffer_bbox:\n',
          '    if True:\n', 1)),
+    ('a copy in the table of what a merged run writes',
+     sub(GEN, '    self._scopes.forget_copies(\n'
+              '        {obj: symbol for obj, symbol in self._scopes.bound()'
+              '.items()\n'
+              '         if id(obj) not in targets})\n', '', 1)),
+    ('a copy that a merged run only reads given up with those it writes',
+     sub(GEN, '               if id(variant.stand_in.tensor) in written\n', '',
+         1)),
+    ('a merged run\'s pointer bound where a trip binds its copy',
+     sub(POINTERS, '    self._scopes.add_symbol(dest, out=int(table is not None\n'
+                   '                                          and dstype == '
+                   'SymbolType.Global))\n',
+         '    self._scopes.add_symbol(dest)\n', 1)),
 ])
 
 #: The room of a copy, by the kind of copy.

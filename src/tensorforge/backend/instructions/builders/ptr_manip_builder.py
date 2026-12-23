@@ -64,7 +64,13 @@ class GetElementPtrBuilder(AbstractBuilder):
                                 owner=src.obj)
     else:
       dest.data_view = DataView(shape=src.obj.shape, permute=None)
-    self._scopes.add_symbol(dest)
+    # The pointer a merged run picks from its table is opened in the body, and
+    # is one to a caller's tensor like those opened ahead of it.  So it is
+    # bound where they are, one scope out: a copy a trip stages of what it
+    # reaches is bound over it, not in its place, and the store of a result
+    # finds it behind the copy (`OperationBuilder._home_symbol`).
+    self._scopes.add_symbol(dest, out=int(table is not None
+                                          and dstype == SymbolType.Global))
 
     if src.stype != SymbolType.Data:
       self._instructions.append(GetElementPtr(self._context, src, dest,
