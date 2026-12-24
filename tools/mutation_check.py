@@ -2505,6 +2505,22 @@ GROUPS = {
          sub(MLB, '    if self._adds_atomically(dest_symbol):\n      # Where',
              '    if self._policy.atomic_accumulation:\n      # Where', 1)),
     ]),
+
+    # What the vendor paths read of a product and what they do not: one
+    # contraction axis, and the lead the first factor's only output axis.
+    'vendoraxes': ('tests/test_vendor_path_axes.py '
+                   'tests/test_stack_elements.py::'
+                   'test_on_amd_an_operand_an_element_owns_keeps_its_product_'
+                   'in_the_nest', [
+        ('a first factor with an output column handed to a vendor path',
+         sub(MULTILINEAR, "        if any(nk.startswith('n') and nk != 'n0'\n"
+                          '               for nk in self._opdim_to_nks[0]):\n'
+                          '            return whole(Strategy.GENERIC, n)\n',
+             '', 1)),
+        ('two contraction axes read as one',
+         sub(MULTILINEAR, '        if len(self._ks) > 1:\n'
+                          '            return False\n', '', 1)),
+    ]),
 }
 
 
