@@ -2548,10 +2548,11 @@ def _compiled(expr: str):
 
 
 #: The statements `Interp.assign` found to be a plain binding, sum or store:
-#: the target, the index into it, the value, and whether it is added.  Which
-#: branch such a statement takes depends on its text alone, and every lane
-#: and every trip of a loop runs it again.
-_PLAIN: Dict[str, Tuple[str, Optional[str], str, bool]] = {}
+#: the target, the index into it, the value -- none for a declaration without
+#: one -- and whether it is added.  Which branch such a statement takes
+#: depends on its text alone, and every lane and every trip of a loop runs it
+#: again.
+_PLAIN: Dict[str, Tuple[str, Optional[str], Optional[str], bool]] = {}
 
 #: How many texts of statements or expressions stay read from one run to the
 #: next.  A run of the space-time predictor of order 6 reads 130,000, which
@@ -4473,11 +4474,12 @@ class Interp:
             if tracker is not None:
                 tracker.bulk = None
 
-    def _plain(self, target: str, at: Optional[str], value: str,
+    def _plain(self, target: str, at: Optional[str], value: Optional[str],
                adds: bool, stmt: str) -> None:
         """`target = value`, `target[at] = value` or either with `+=`: the
-        value before the index, as every form of it evaluates them."""
-        result = self.ev(value)
+        value before the index, as every form of it evaluates them.  Zero
+        where a declaration names none."""
+        result = self.ev(value) if value else 0.0
         if at is not None:
             base, index = self.env[target], self.ev(at)
             base[index] = base[index] + result if adds else result
@@ -4839,7 +4841,7 @@ class Interp:
             zero = _VEC_ZERO.match(stmt)
             if zero:
                 init = zero.group('type') + '{}'
-            if init and not m.group('ptr'):
+            if not m.group('ptr'):
                 _PLAIN[text] = name, None, init, False
             self.env[name] = self.ev(init) if init else 0.0
             return

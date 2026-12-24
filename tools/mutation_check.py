@@ -1380,6 +1380,15 @@ GROUPS = {
          sub(ORACLE, '        vars(lane).clear()\n', '', 1)),
         ('a lane that runs alone left to the collector',
          sub(ORACLE, '        _let_go([interp])\n', '', 1)),
+        ('a declaration without a value read by every lane',
+         sub(ORACLE, "            if not m.group('ptr'):\n"
+             '                _PLAIN[text]',
+             "            if init and not m.group('ptr'):\n"
+             '                _PLAIN[text]', 1)),
+        ('a declaration without a value that leaves what the trip before set',
+         sub(ORACLE, '        result = self.ev(value) if value else 0.0\n',
+             '        result = (self.ev(value) if value\n'
+             '                  else self.env.get(target, 0.0))\n', 1)),
     ]),
 
     # A lane-varying value claims no layout it does not have: an untracked

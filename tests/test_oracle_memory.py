@@ -59,6 +59,22 @@ def test_what_was_read_of_the_texts_is_dropped_whole_or_not_at_all(
     assert bool(ke._compiled.cache_info().currsize) is bool(kept)
 
 
+def test_a_declaration_without_a_value_is_read_once_and_zero_in_every_trip():
+    """The oracle gives a variable nobody set a zero, whichever lane or trip
+    comes to it, and takes its declaration apart for the first of them."""
+    given = [1.0 + lane for lane in range(32)]
+    mem = ke.evaluate_wave('\n'.join([
+        '__global__ void kernel(const float * m0, float * m1) {',
+        'for (int32_t trip = 0; trip < 3; ++trip) {',
+        'float unset;',
+        'unset += m0[threadIdx.x];',
+        'm1[trip * 32 + threadIdx.x] = unset;',
+        '}',
+        '}']), 32, globals_only=True, preset={'m0': given})
+    assert [mem['m1', slot] for slot in range(96)] == given * 3
+    assert ke._PLAIN['float unset'] == ('unset', None, None, False)
+
+
 def test_a_run_leaves_no_lane_behind():
     """What a lane names holds the lane, and the lane its names.  Nobody asks
     for them any more behind the run, but only the collector would find that
