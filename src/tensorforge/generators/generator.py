@@ -3288,7 +3288,7 @@ class Generator:
     body, _ = placed
     self._check_layout(body, index)
     self._check_barriers(body, index)
-    body = self._single_mult_barriers(body)
+    body = self._stopped_at_end(self._single_mult_barriers(body))
     self._section.overrun = self._overrun(body)
     self._section.body = self._with_arena(self._section, body)
     return True
@@ -3442,6 +3442,25 @@ class Generator:
         {'x': self._num_threads, 'y': obj.get_mults_per_block()},
         self._context.fp_type.size(), self._context.module_tables,
         simd=_explicit_simd_lowering(self._context))
+
+  def _stopped_at_end(self, body):
+    """`body` with the lanes past the rows of a batch-constant operand stopped
+    where they would read global memory behind it (`pir.reach.stop_at_end`).
+
+    Of the finished body, which says what of the operand the block's shared
+    memory holds: where the columns that fit are the first ones, the lanes
+    read the last one from the caller's memory, and behind an operand without
+    row padding there is nothing of it left to read."""
+    if _explicit_simd_lowering(self._context):
+      return body
+    from tensorforge.backend.pir.reach import stop_at_end
+    return stop_at_end(
+        body, self._operand_extents(),
+        {'x': self._num_threads,
+         'y': self._section.shr_mem_obj.get_mults_per_block()},
+        lambda: pir.IRBuilder(fptype=self._context.fp_type,
+                              context=self._context, alloc=self._names),
+        self._context.module_tables)
 
   def _check_barriers(self, body, index: int) -> None:
     """Refuse a block of more multiplications than the target meets apart,

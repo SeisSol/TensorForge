@@ -14632,6 +14632,31 @@ GROUPS['sharedrun'] = ('tests/test_sparse_layout.py -n 4', [
          '                        writer, self._context, var, k)\n', 1)),
 ])
 
+# No lane reads global memory behind an operator (`pir.reach.stop_at_end`).
+GROUPS['pastend'] = ('tests/test_global_reach.py -n 4', [
+    ('the lanes past the rows not stopped',
+     sub(GEN, 'self._stopped_at_end(self._single_mult_barriers(body))',
+         'self._single_mult_barriers(body)', 1)),
+    ('the lanes stopped one number behind the last',
+     sub(REACH, "at, end - 1, hint='a')", "at, end, hint='a')", 1)),
+    ('the lanes stopped one number ahead of the last',
+     sub(REACH, "at, end - 1, hint='a')", "at, end - 2, hint='a')", 1)),
+    ('the lanes stopped that a condition holds to the rows',
+     sub(REACH, '        if reached is None or reached[1] + width <= end:\n',
+         '        if reached is None:\n', 1)),
+    ('the numbers of a wide load behind its first not counted',
+     sub(REACH, '        if reached is None or reached[1] + width <= end:\n',
+         '        if reached is None or reached[1] < end:\n', 1)),
+    ('the numbers of a wide load all read where its first is',
+     sub(REACH, "b.op('add', INDEX, index, n, hint='a') if n else index",
+         'index', 1)),
+    ('the alignment of a wide load claimed for each of its numbers',
+     sub(REACH, "if width == 1 or k != 'align')))", ')))', 1)),
+    ('a member of a run stopped where the longest ends',
+     sub(REACH, 'end = (min(members) if members',
+         'end = (max(members) if members', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.
