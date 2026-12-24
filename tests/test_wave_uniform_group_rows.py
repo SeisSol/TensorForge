@@ -217,8 +217,8 @@ def test_the_oracle_reads_a_value_of_one_multiplication():
     the multiplication's own value."""
     mem = ke.evaluate_wave(ORACLE_KERNEL.replace('LANES', '32'), 32, mults=2,
                            block=True)
-    assert mem[('m0', 0)] == 0 + 10
-    assert mem[('m0', 32 + 5)] == 1 + 20
+    assert [mem['m0', lane] for lane in range(64)] == [
+        0 + 10] * 32 + [1 + 20] * 32
 
 
 # -- the header ------------------------------------------------------------------ #

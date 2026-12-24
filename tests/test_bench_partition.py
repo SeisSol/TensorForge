@@ -231,31 +231,61 @@ def test_only_an_export_is_cut():
 # The check before a configuration is timed
 # ----------------------------------------------------------------------
 
-def test_a_build_that_computes_something_else_is_not_timed(monkeypatch):
-    workload = _workload('elastic-4-d-s1.json', 'gpu_volume')
-    checksums = {'baseline': 1.0, 'chains': 1.0 + 1e-13, 'ops': 1.5}
+DEVICE = bench_run.Device(suite.TargetSpec('cuda', 'sm_80'), 'nvidia', 0,
+                          'device')
+ARGS = type('Args', (), {'check_batch': 64, 'timeout': 60.0})()
+
+
+def _built(workload, programs):
+    """A unit for each configuration of `programs`, built into its path."""
     built = []
-    for label in checksums:
+    for label, exe in programs.items():
         unit = _unit(label, workload)
         record = bench_build.WorkloadBuild(name=workload.name, origin='',
                                            obj=Path('x.o'))
-        built.append((unit, bench_build.UnitBuild(unit, Path(label),
-                                                  [record])))
+        built.append((unit, bench_build.UnitBuild(unit, exe, [record])))
+    return built
+
+
+def _by_config(built):
+    """What `check_units` says of each configuration."""
+    verdicts = bench_run.check_units(built, DEVICE, ARGS)
+    configs = {unit.label: unit.config.label for unit, _ in built}
+    return {configs[key[0]]: v for key, v in verdicts.items()}, verdicts
+
+
+def test_a_build_that_computes_something_else_is_not_timed(monkeypatch):
+    workload = _workload('elastic-4-d-s1.json', 'gpu_volume')
+    checksums = {'baseline': 1.0, 'chains': 1.0 + 1e-13, 'ops': 1.5}
+    built = _built(workload, {label: Path(label) for label in checksums})
 
     def check(exe, name, batch, device, timeout):
         return {'checksum': checksums[str(exe)], 'magnitude': 2.0}
 
     monkeypatch.setattr(bench_run, 'check_binary', check)
-    args = type('Args', (), {'check_batch': 64, 'timeout': 1.0})()
-    device = bench_run.Device(suite.TargetSpec('cuda', 'sm_80'), 'nvidia', 0,
-                              'device')
-    verdicts = bench_run.check_units(built, device, args)
-    configs = {unit.label: unit.config.label for unit, _ in built}
-    by_config = {configs[key[0]]: v for key, v in verdicts.items()}
+    by_config, verdicts = _by_config(built)
     assert by_config['baseline']['check'] == 'reference'
     assert not by_config['chains']['failed']
     assert by_config['ops']['failed']
     assert 'differs from baseline' in by_config['ops']['check']
     unit, unit_build = built[-1]
-    rows = bench_run.measure(unit_build, device, [workload], args, verdicts)
+    rows = bench_run.measure(unit_build, DEVICE, [workload], ARGS, verdicts)
     assert len(rows) == 1 and 'differs from baseline' in rows[0]['error']
+
+
+@pytest.mark.parametrize('word', ['nan', '-nan', 'inf'])
+def test_a_checksum_that_is_no_number_fails_its_build_alone(word, tmp_path):
+    """C prints words that JSON does not have."""
+    workload = _workload('elastic-4-d-s1.json', 'gpu_volume')
+    programs = {}
+    for label, number in (('baseline', '1.0'), ('chains', word),
+                          ('ops', '1.0')):
+        programs[label] = tmp_path / label
+        programs[label].write_text(
+            '#!/bin/sh\n'
+            f'echo \'{{"checksum": {number}, "magnitude": 2.0}}\'\n')
+        programs[label].chmod(0o755)
+    by_config, _ = _by_config(_built(workload, programs))
+    assert [by_config[label]['failed'] for label in programs] == [
+        False, True, False]
+    assert f'"checksum": {word}' in by_config['chains']['check']

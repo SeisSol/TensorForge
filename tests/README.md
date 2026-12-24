@@ -515,7 +515,8 @@ produces uncompilable C++ before it reaches a hardware runner.
 * A comparison of a kernel's numbers written by hand: take the functions of
   `harness/compare.py`. `max(abs(got - want) ...)` and
   `abs(got - want) > tolerance` pass over a NaN, and that is what a test reads
-  where the kernel wrote nothing.
+  where the kernel wrote nothing. `tools/host/blind_tests.py <file>` names the
+  tests that pass whatever the kernel computes.
 * New backend: add a probe + compile recipe in `harness/toolchain.py`,
   plus a preamble in `harness/driver_emit.py`. The driver template is
   otherwise shared.

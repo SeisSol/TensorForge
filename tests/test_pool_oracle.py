@@ -86,9 +86,14 @@ def _run(src: str, schedule=None, seed: int = 0):
 
 
 def _owners(mem, tickets=12):
-    """The warp each ticket went to, and how many each warp took."""
-    owners = [mem.get(('m0', t * 32)) for t in range(tickets)]
-    taken = [mem.get(('m0', 400 + w * 32)) for w in range(WARPS)]
+    """The warp each ticket went to, and how many each warp took, by what
+    every lane of a warp says."""
+    def said(at):
+        by_lane = {mem.get(('m0', at + lane)) for lane in range(32)}
+        assert len(by_lane) == 1, by_lane
+        return by_lane.pop()
+    owners = [said(t * 32) for t in range(tickets)]
+    taken = [said(400 + w * 32) for w in range(WARPS)]
     assert None not in owners and set(owners) <= set(range(WARPS))
     assert taken == [owners.count(w) for w in range(WARPS)]
     return owners
@@ -101,8 +106,6 @@ def test_every_ticket_once_in_the_warps_order():
     mem, races = _run(TICKETS)
     assert races == []
     assert _owners(mem) == [t % WARPS for t in range(12)]
-    assert all(mem.get(('m0', t * 32 + lane)) == t % WARPS
-               for t in range(12) for lane in range(32))
 
 
 def test_the_schedule_seeds_the_warps_turns():
@@ -119,6 +122,17 @@ def test_the_schedule_seeds_the_warps_turns():
     assert tuple(_owners(again)) == orders[3]
 
 
+def _handed_on(mem):
+    """Whether each ticket of a chain left the sum of `m1`'s columns up to
+    its own."""
+    fill, total = ke.Slot(0), [0.0] * 32
+    for t in range(3):
+        for lane in range(32):
+            total[lane] += fill.read('m1', t * 32 + lane)
+            assert mem.get(('m0', t * 32 + lane)) == pytest.approx(
+                total[lane], rel=1e-6)
+
+
 @pytest.mark.parametrize('schedule', [None, 1, 2, 5])
 def test_a_hand_off_chain_between_the_warps_of_a_region(schedule):
     """Three tickets handing a sum on through shared memory and mbarriers:
@@ -127,12 +141,7 @@ def test_a_hand_off_chain_between_the_warps_of_a_region(schedule):
     schedule."""
     mem, races = _run(_chain('tensorforge::warpsApart()'), schedule)
     assert races == []
-    fill, total = ke.Slot(0), [0.0] * 32
-    for t in range(3):
-        for lane in range(32):
-            total[lane] += fill.read('m1', t * 32 + lane)
-            assert mem.get(('m0', t * 32 + lane)) == pytest.approx(
-                total[lane], rel=1e-6)
+    _handed_on(mem)
 
 
 def test_the_chain_hangs_where_the_warps_run_together():
@@ -151,7 +160,7 @@ def test_a_region_through_a_variable():
         '  bool apart = tensorforge::warpsApart();\n  if (apart) {\n')
     mem, races = _run(src, schedule=2)
     assert races == []
-    assert mem.get(('m0', 2 * 32)) is not None
+    _handed_on(mem)
 
 
 def test_a_race_between_the_warps_of_a_region_is_found():

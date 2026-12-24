@@ -84,21 +84,26 @@ def run(name, arch):
     return read
 
 
+def root(value):
+    """The square root as the oracle takes it: of a number's size, since a
+    pseudo-random input may be negative."""
+    return abs(value) ** 0.5
+
+
 @pytest.mark.parametrize("arch", ARCHS)
 def test_a_temporary_assigned_from_a_narrower_operand_is_zero_around_it(arch):
     # M(temp) = b0 ; M = sqrt(b1) ; out = M
     read = run("pointwise_temporary_reassigned_from_narrower", arch)
-    out = read("out", 4)
-    # entry 0 is the square root of a pseudo-random, maybe negative, input
-    assert np.allclose(out[1:], 0.0), out
+    assert np.allclose(read("out", 4),
+                       [root(read("b1", 1)[0]), 0.0, 0.0, 0.0])
 
 
 @pytest.mark.parametrize("arch", ARCHS)
 def test_an_output_assigned_from_a_narrower_operand_is_zero_around_it(arch):
     # M(global) = b0 ; M = sqrt(b1)
     read = run("pointwise_output_reassigned_from_narrower", arch)
-    m = read("M", 4)
-    assert np.allclose(m[1:], 0.0), m
+    assert np.allclose(read("M", 4),
+                       [root(read("b1", 1)[0]), 0.0, 0.0, 0.0])
 
 
 @pytest.mark.parametrize("name,alias", [

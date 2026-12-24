@@ -194,8 +194,8 @@ def test_a_masked_merge_counts_the_rows_of_the_wave():
     held = [1.0 + l for l in range(64)]
     for wave in (32, 64):
         got = _run(lines, held, wave=wave)
-        assert [l for l in range(64) if got[l]] == [
-            l for l in range(64) if l % wave < 16]
+        assert [got[l] for l in range(64)] == [
+            held[l] if l % wave < 16 else 0.0 for l in range(64)]
 
 
 def test_a_merge_by_lane_takes_the_lanes_of_its_mask():

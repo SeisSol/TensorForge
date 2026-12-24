@@ -76,6 +76,7 @@ at --- small enough to read the generated code for, and to turn into a test.
 | `read_before_write.py` | Per descriptor, in program order: which regions does a kernel read that nothing wrote first? |
 | `lockstep.py` | The lane-parallel runner for a kernel cut out of a generated file. |
 | `corpus_check.py` | Build kernels of a `tools/bench/data` corpus file under several sets of options, run each build on the host and compare it with NumPy and with the first build. No SeisSol needed. |
+| `blind_tests.py` | Run tests of `tests/` with every number spoiled that the interpreter hands back, and name those that pass all the same. |
 
 `check_structure.py` is the cheap one --- it takes a dump and nothing else, and
 is worth running on any new generation:
@@ -105,6 +106,24 @@ follow --- a permuted operand, an elementwise operation.  The memory is the
 oracle's seeded fill, which is a function of the slot alone, with the
 operators' own numbers where the description has them; an output starts from
 that fill too, so a `+=` that loses what was there shows.
+
+## Tests that cannot see a wrong number
+
+A comparison may hold whatever the kernel computes: no NaN is larger than a
+tolerance, and in a cell that nobody looks at nothing is wrong.
+`blind_tests.py` takes the arguments of pytest and makes every number of the
+oracle a NaN before a test gets it:
+
+    python3 blind_tests.py test_races.py test_wgmma.py
+
+    === passed with spoiled numbers ===
+        2  test_races.py::test_...
+    2 tests
+
+A test named there asked for numbers and did not miss them.  It may be about
+races, or about what the oracle refuses; one that compares the numbers is
+wrong.  `--by shift` moves them instead, and `--by last` moves one cell alone,
+the last that the kernel stored a number other than zero in.
 
 ## Assignments, slices and accumulations
 

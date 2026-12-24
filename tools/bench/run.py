@@ -139,7 +139,12 @@ def _invoke(exe: Path, args: List[str], device: Device,
     for line in proc.stdout.splitlines():
         line = line.strip()
         if line.startswith('{'):
-            return json.loads(line)
+            try:
+                return json.loads(line)
+            except json.JSONDecodeError:
+                # A checksum that is no number: C prints it as `nan` or
+                # `inf`, and JSON has neither word.
+                return {'error': f'no measurement: {line}'}
     return {'error': 'the driver printed no measurement'}
 
 
