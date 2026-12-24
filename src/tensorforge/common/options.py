@@ -2584,19 +2584,6 @@ declare('amd_matrix_k4_pipeline',
             '+1 % at 1 and +28 % at 2.  Read where a lane holds one step of '
             'an issue, as with CDNA\'s F32 and F64 instructions.')
 
-declare('amd_moved_broadcast',
-        default=False,
-        parse=parse_bool,
-        doc='On CDNA (gfx90a, gfx942, gfx950), take the row share of a DPP '
-            'product as a move of its own -- `movdpp16`, a builtin -- and '
-            'plain FMAs behind it, where the moved value feeds four products '
-            'or more (`select.MATERIALIZE_FROM`), instead of the modifier on '
-            'every FMA.  The fused form is inline assembly there, one wait in '
-            'front of every block, and nothing can be scheduled into a block: '
-            'four steps of three 56x56 by 56x9 products on MI300A took 40.1 ns '
-            'an element fused in double precision and 28.1 with the moves (one '
-            'per product and row), 26.3 against 21.3 in single.')
-
 declare('amd_row_lookahead',
         default=-1,
         env='TF_AMD_ROW_LOOKAHEAD',
@@ -2610,17 +2597,6 @@ declare('amd_row_lookahead',
             '(`codegen.AUTO_LOOKAHEAD`): two rows on CDNA at 32 lanes in double '
             'precision, where MI300A measured -8 to -11 % at order 8 and no '
             'kernel slower, none elsewhere.')
-
-declare('amd_moved_pins',
-        default=False,
-        parse=parse_bool,
-        doc='With `amd_moved_broadcast`, pin the accumulators of the column '
-            'order\'s chain (`hfma`) after every row of products, as the row '
-            'order does (`_fused_rows`): a row\'s FMAs ahead of the next row\'s '
-            'moves, and each accumulator in a VGPR at its pin.  Moved, SeisSol\'s '
-            'order-6 `localFluxAll` in double precision at 16 lanes spilled '
-            '812 B on gfx942 and ran four times as long: LLVM had the moves '
-            'ahead and the accumulators in AGPRs.')
 
 declare('amd_dpp_waits',
         default='needed',

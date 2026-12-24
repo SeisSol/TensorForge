@@ -145,7 +145,7 @@ class _Context:
 
     @staticmethod
     def get_user_options():
-        return SimpleNamespace(amd_moved_broadcast=False)
+        return SimpleNamespace()
 
 
 @pytest.mark.parametrize('materialized', [False, True])
