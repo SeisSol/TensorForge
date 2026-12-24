@@ -4085,7 +4085,8 @@ GROUPS = {
         ('a statement on a chain changed for some of its runs',
          sub(ATOMICS, '            if set(flow.by_stmt.get(stmt, ())) - seen:', '            if False:', 1)),
         ('a type the target cannot add made atomic',
-         sub(ATOMICS, '        if not supported(s.args[1]):', '        if False:', 1)),
+         sub(ATOMICS, '        for s in stores if not supported(s.args[1])}\n',
+             '        for s in stores if False}\n', 1)),
         ('the image carried over a loop left with its bias',
          sub(ATOMICS, '                self.zeroed.add(id(bias))\n', '', 1)),
         ('a guard spelled in text dropped from what a statement stands under',
@@ -14793,6 +14794,30 @@ GROUPS['shardsasked'] = (
      sub(GEN, '    self._names.skip(built.since, built.until)\n', '', 1)),
     ('what is said of the operands not held lost',
      sub(GEN, '      said += section.shard_report\n', '', 1)),
+])
+
+#: That a flow runs only for a pass that has a statement to ask it about.
+GROUPS['flowsasked'] = (
+    'tests/test_generation_work.py tests/test_accumulate_atomically.py '
+    'tests/test_sink.py -n 4', [
+    ('the flow run where the target adds none of the types atomically',
+     sub(ATOMICS, '    if len(reasons) == len(stores):\n',
+         '    if False:\n', 1)),
+    ('a type the target cannot add taken for the type of every store',
+     sub(ATOMICS, '    if len(reasons) == len(stores):\n',
+         '    if reasons:\n', 1)),
+    ('why a store stays not said where the flow is not run',
+     sub(ATOMICS, '        _say_stays(report, stores, reasons)\n'
+                  '        return body\n', '        return body\n', 1)),
+    ('the flow run for a body that stores no number',
+     sub(SINK, '    if not any(x.op == Op.STORE and sink.number_store(x)\n'
+               '               for x in walk_stmts(body)):\n',
+         '    if False:\n', 1)),
+    ('a body with a number to sink left for the values it stores as well',
+     sub(SINK, '    if not any(x.op == Op.STORE and sink.number_store(x)\n'
+               '               for x in walk_stmts(body)):\n',
+         '    if not all(sink.number_store(x) for x in walk_stmts(body)\n'
+         '               if x.op == Op.STORE):\n', 1)),
 ])
 
 

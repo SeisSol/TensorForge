@@ -26,6 +26,7 @@ from tensorforge.analysis import cost
 from tensorforge.backend.instructions import abstract_instruction as ai
 from tensorforge.backend.instructions.abstract_instruction import (
     AbstractInstruction, _LatestBuild)
+from tensorforge.backend.pir import atomics, sink
 from tensorforge.backend.writer import VarAlloc
 from tensorforge.common.context import Context, Options
 from tensorforge.generators import generator as generators
@@ -72,6 +73,13 @@ def collector():
         gc.disable()
 
 
+def _set_to(after, *older):
+    """Makes the collector's setting and returns it as this Python reads it
+    back: from 3.14 on the third number is zero, whatever it was given."""
+    gc.set_threshold(after, *older)
+    return gc.get_threshold()
+
+
 def _within_a_build(monkeypatch, fails=False):
     """Generates a kernel and returns the collector's settings its builds
     ran under, and how often it started during one.  With `fails`, the build
@@ -110,9 +118,9 @@ def test_the_collector_does_not_start_while_a_kernel_is_built(monkeypatch,
     the collector finds nothing: it started tens of thousands of times for one
     of SeisSol's kernels over 32 simulations, 40 % of its time."""
     gc.enable()
-    gc.set_threshold(700, 10, 10)
+    _, *older = _set_to(700, 10, 10)
     settings, started = _within_a_build(monkeypatch)
-    assert settings == {(generators.COLLECT_AFTER, 10, 10)}
+    assert settings == {(generators.COLLECT_AFTER, *older)}
     assert started == 0
 
 
@@ -122,9 +130,9 @@ def test_the_collector_is_as_it_was_behind_a_build(monkeypatch, collector,
     """The setting is the process's, which goes on to do something else --
     whether the kernel was built or not."""
     gc.enable()
-    gc.set_threshold(701, 11, 12)
+    setting = _set_to(701, 11, 12)
     _within_a_build(monkeypatch, fails)
-    assert gc.get_threshold() == (701, 11, 12)
+    assert gc.get_threshold() == setting
     assert gc.isenabled()
 
 
@@ -132,10 +140,10 @@ def test_the_collector_is_as_it_was_behind_a_build(monkeypatch, collector,
 def test_a_rarer_collector_of_the_callers_own_stays(monkeypatch, collector,
                                                     after):
     """Zero is off."""
-    gc.set_threshold(after, 10, 10)
+    setting = _set_to(after, 10, 10)
     settings, _ = _within_a_build(monkeypatch)
-    assert settings == {(after, 10, 10)}
-    assert gc.get_threshold() == (after, 10, 10)
+    assert settings == {setting}
+    assert gc.get_threshold() == setting
 
 
 # -- what an operation costs ------------------------------------------------- #
@@ -157,6 +165,28 @@ def test_no_decision_of_a_build_walks_an_iteration_space(monkeypatch):
     assert generator.built is not generator, 'nothing was merged'
     assert len(weighed) > 2
     assert not walked
+
+
+# -- flows nothing hangs on -------------------------------------------------- #
+
+@pytest.mark.parametrize('module, name, arch, runs', [
+    (atomics, 'add_true', 'gfx942', True),
+    # Which adds no float in global memory atomically.
+    (atomics, 'add_true', 'gfx906', False),
+    # Zeros go into the columns next to the ones it writes.
+    (sink, 'sliced_write', 'gfx942', True),
+    (sink, 'square_notrans', 'gfx942', False)])
+def test_a_flow_runs_where_its_pass_has_something_to_change(
+        monkeypatch, module, name, arch, runs):
+    """What every lane reads and writes in every trip (`flow.Flow`) is most
+    of what a pass over a body costs that asks it, and whether there is a
+    statement the pass is about is seen without it."""
+    ran = []
+    flow = module.Flow
+    monkeypatch.setattr(module, 'Flow', lambda *a, **k: (
+        ran.append(1), flow(*a, **k))[1])
+    _generate(_generator(name, arch, 'hip'))
+    assert bool(ran) == runs
 
 
 # -- builds whose outcome is known ------------------------------------------- #
