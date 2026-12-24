@@ -22,6 +22,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from small_lists import Operations
 from test_amd_blgp import _kernel_at
 
 from tensorforge.common.basic_types import Addressing, Datatype
@@ -241,6 +242,65 @@ def test_a_member_stored_past_its_box_is_held_to_its_storage():
     assert want and set(want) == set(got)
     for key in want:
         assert np.array_equal(np.asarray(got[key]), np.asarray(want[key]))
+
+
+def _run_beside_a_constant(datatype, rows, steps, columns):
+    """`Y += P F`, then `Y += A_d F S_d` three times over: `P` and the `A_d`
+    are operators of `rows` x `steps`, all else the element's own."""
+    operators = ('P', 'A0', 'A1', 'A2')
+    ops = Operations(datatype=datatype, constants=' '.join(operators), shapes={
+        **dict.fromkeys(operators, (rows, steps)),
+        **dict.fromkeys(('S0', 'S1', 'S2'), (columns, columns)),
+        'F': (steps, columns), 'Y': (rows, columns)})
+    ops.product('Y', 'P', 'F', add=True)
+    for d in range(3):
+        ops.chained('Y', f'A{d}', 'F', f'S{d}', add=True)
+    return ops
+
+
+@pytest.mark.oracle
+@pytest.mark.parametrize('datatype', [Datatype.F64, Datatype.F32],
+                         ids=['f64', 'f32'])
+@pytest.mark.parametrize('rows, steps, columns', [(33, 1, 1), (56, 4, 3)])
+@pytest.mark.parametrize('arch', ['sm_86', 'sm_90', 'sm_100', 'gfx90a',
+                                  'gfx942', 'gfx1150', 'gfx1250'])
+def test_a_member_beside_a_staged_constant_is_held_to_its_storage(
+        arch, rows, steps, columns, datatype):
+    """`P` is copied in ahead of the batch loop, and beside such a constant
+    the table of the merged run names the kernel's parameters and no
+    bindings: all the shards know of its members' storage is the type of the
+    stand-in's binding.  The nest stores them interleaved and padded to whole
+    rounds of its 32 lanes, 64 places a column.  The stand-in has no such
+    order, and typed at its own length, the box of 33 rows, a trip copied 33
+    places and read 64."""
+    options = dict(merge_variants=True, stage_members=True,
+                   preload_globals=True)
+    ops = _run_beside_a_constant(datatype, rows, steps, columns)
+    kernel = ops.build(arch, 'hip' if arch.startswith('gfx') else 'cuda',
+                       **options).get_kernel()
+    assert SHARD.search(kernel), 'no member streamed; nothing to test'
+    assert ops.tensors['A0'].storage_volume() == 64 * steps
+    # A list of its own: the one above holds its members' order by now.
+    ops = _run_beside_a_constant(datatype, rows, steps, columns)
+    assert not ops.wrong(arch, **options)
+
+
+@pytest.mark.oracle
+@pytest.mark.parametrize('datatype', [Datatype.F64, Datatype.F32],
+                         ids=['f64', 'f32'])
+@pytest.mark.parametrize('arch', ['gfx90a', 'gfx942', 'gfx1150', 'gfx1250'])
+def test_a_resource_over_a_member_ends_where_its_storage_does(arch, datatype):
+    """The same members read in place, through a buffer resource
+    (`Options.buffer_transfers`), whose size is the type of the binding as
+    well.  Past its end the engine reads zeros, and it ended at the box."""
+    options = dict(merge_variants=True, stage_members=False,
+                   buffer_transfers=True)
+    ops = _run_beside_a_constant(datatype, 33, 1, 1)
+    kernel = ops.build(arch, 'hip', **options).get_kernel()
+    sizes = re.findall(r'bufferResource\(glb_v\d+, (\d+)\)', kernel)
+    assert sizes == [str(64 * datatype.size())], sizes
+    ops = _run_beside_a_constant(datatype, 33, 1, 1)
+    assert not ops.wrong(arch, **options)
 
 
 def _member_behind_a_product(size=24, **options):
