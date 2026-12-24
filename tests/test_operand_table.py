@@ -132,6 +132,30 @@ def test_without_a_table_nothing_changes():
     assert 'tbl' not in _binding(src)
 
 
+def test_the_table_s_pointer_reaches_what_its_largest_member_stores():
+    """A run of reads is merged up to the end of what the pointer reaches
+    (`GetElementPtr._extent`), and a sparse member stores fewer numbers than
+    its box has cells: up to the box, the last read would take what lies
+    behind the operand."""
+    from tensorforge.backend.symbol import DataView
+    from tensorforge.common.matrix.spp import ListSPP
+
+    def sparse(name, count):
+        entries = [(i, i) for i in range(count)]
+        obj = Tensor([56, 56], Addressing.NONE, BoundingBox([0, 0], [56, 56]),
+                     alias=name, datatype=Datatype.F32,
+                     spp=ListSPP(entries, [56, 56]))
+        return Symbol(name=name, stype=SymbolType.Batch, obj=obj)
+
+    def reach(*members):
+        return DeclareOperandTable(context(), 'tbl', members, Addressing.NONE,
+                                   form=TableForm.ARRAY)._extent()
+    assert reach(sparse('m3', 40), sparse('m5', 56)) == 56
+    dense = symbol('m7', Addressing.NONE, (9, 9))
+    dense.data_view = DataView([9, 9], None)
+    assert reach(sparse('m3', 40), dense) == 81
+
+
 # --- the loop the tables are for --------------------------------------------
 
 

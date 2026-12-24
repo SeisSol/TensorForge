@@ -243,6 +243,19 @@ def test_without_a_wave_the_middle_rung_is_skipped():
     assert isinstance(route[0], staging.Transfer)
 
 
+def test_a_target_that_names_no_moves_of_its_own_is_given_the_trip():
+    """What a target puts between two layouts is the target's to hand in; one
+    that hands in nothing, or no exchange out of smaller moves, gets the
+    answer that every target has."""
+    from tensorforge.backend.instructions.compute import routes
+    have, want = relayout.nest_shared(8, 64), relayout.transposed(8, 64)
+    indices = _indices(8, 64)
+    trip = staging.staged(have, want, indices)
+    for rungs in (None, routes.Rungs()):
+        assert routes.reach(have, want, 8, indices, wave=64,
+                            rungs=rungs) == trip
+
+
 # -- the packed case is not a case -------------------------------------- #
 
 def _packed(ext, threads):

@@ -465,6 +465,17 @@ def test_a_permutation_inside_the_lanes_is_no_transpose():
     assert bitlayout.is_exchange(bitlayout.displacement(have, want)) is None
 
 
+def test_slots_and_lanes_permuted_alike_are_no_exchange():
+    """No bit changes sides here, and yet the weights pair up as those of an
+    exchange do: weight 1 of the slots goes to 2 and 2 to 1, and so in the
+    lanes."""
+    have = BitLayout(((Bit(Place.SLOT, 1), Bit(Place.SLOT, 2)),
+                      (Bit(Place.LANE, 1), Bit(Place.LANE, 2))))
+    want = BitLayout(((Bit(Place.SLOT, 2), Bit(Place.SLOT, 1)),
+                      (Bit(Place.LANE, 2), Bit(Place.LANE, 1))))
+    assert bitlayout.is_exchange(bitlayout.displacement(have, want)) is None
+
+
 def test_an_unpaired_move_is_no_exchange():
     """A bit leaving the slots with nothing coming back is not what a
     transpose does -- it would leave two elements in one place."""

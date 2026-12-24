@@ -1051,16 +1051,15 @@ def _unnamed(gen):
     return re.sub(r'kernel_[0-9a-f]{16}|// options:.*', '', gen.get_kernel())
 
 
-@pytest.fixture(scope='module')
-def between():
+def _between(contributions):
     """Two fractions of the instruction cache that put the budget between the
-    bounds the merged build gives of the four contributions written out
+    bounds the merged build gives of the contributions written out
     (`Generator._auto_merge`): one they fit, one they do not.  Measured, for
     a fraction written down here goes stale with every change of the code
     they lay down."""
     from tensorforge.analysis.icache import code_bytes
-    written = _with_option(_flux(), merge_variants=False)
-    merged = _with_option(_flux(), merge_variants=True).built
+    written = _with_option(contributions(), merge_variants=False)
+    merged = _with_option(contributions(), merge_variants=True).built
     hw = written._context.target.hw
     below, size, above = (code_bytes(units, hw) for units in (
         merged.metrics.code_units, written.metrics.code_units,
@@ -1068,6 +1067,11 @@ def between():
     assert below < size < above < hw.icache_size
     return {'fits': (size + above) / 2 / hw.icache_size,
             'over': (below + size) / 2 / hw.icache_size}
+
+
+@pytest.fixture(scope='module')
+def between():
+    return _between(_flux)
 
 
 def test_a_kernel_under_the_upper_bound_is_built_as_given(monkeypatch):
@@ -1127,6 +1131,21 @@ def test_between_the_bounds_the_written_out_size_decides(
     assert len(builds) == 2
     assert _unnamed(gen) == _unnamed(_with_option(_flux(),
                                                   merge_variants=merged))
+
+
+def test_a_build_taken_over_leaves_the_operands_named_as_it_spells_them():
+    """The merged build comes first, and the list written out behind it, on
+    the same tensors: it calls the temporary behind the run otherwise.  The
+    merged one is the kernel, and what is asked of the operands afterwards
+    gets the names of its text (`Generator._take_over`)."""
+    descrs = _flux_through_scratch()
+    gen = _with_option(
+        descrs,
+        merge_icache_fraction=_between(_flux_through_scratch)['over'])
+    assert _merged(gen)
+    dest, left, right = (view.tensor.name
+                         for view in descrs[-1].matrix_list())
+    assert f'{dest}[i,j] = {left}[i,k] × {right}[k,j]' in gen.get_kernel()
 
 
 def test_a_generator_that_hands_its_build_on_keeps_none_of_its_own():
@@ -1602,13 +1621,15 @@ def test_what_a_run_stored_is_waited_for_where_another_lane_reads_it(first,
 
 
 def test_a_window_the_loop_fills_is_declared_ahead_of_it():
-    """A barrier in the run -- a multiplication wider than a warp meets on one
-    of its own -- keeps the staging of what every iteration shares in the
-    body (`pir.move`), and the operation behind the loop reads the staged
-    copy: its window is declared ahead of the header, or the name would be
-    scoped to the loop (`VariantLoop._declare_windows_early`)."""
+    """What every iteration shares is staged in the body, and the operation
+    behind the loop reads the staged copy: its window is declared ahead of
+    the header, or the name would be scoped to the loop
+    (`VariantLoop._declare_windows_early`).  With the transfers left where
+    they are built: `pir.move` and `pir.wrap` take the staging out of the
+    loop, and its window along."""
     import re
-    gen = _merged_build(roll(_staged()), lanes_per_mult=64)
+    gen = _merged_build(roll(_staged()), enable_move_loads=False,
+                        enable_wrap_loads=False)
     _, loop, behind = _around_the_loop(gen)
     staged = [i.get_dest() for i in loop.region
               if type(i).__name__ == 'GlbToShrLoader'

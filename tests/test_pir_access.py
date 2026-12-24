@@ -77,15 +77,16 @@ def test_a_register_store_takes_its_address_as_an_operand(backend, arch):
     """`r1[v560_n1] = v563_data;` --- the loop variable directly.
 
     With the address pinned, the same store would read `r1[v564_a]` with
-    `v564_a = v560_n1` above it: a copy that exists because a string cannot
-    hold a value, only a name.
+    `v564_a = 0 + v560_n1` above it: arithmetic nothing may fold, for a name,
+    because a string cannot hold a value.
     """
     src = _generate("accumulate_chain", backend, arch)
     stores = re.findall(r'^\s*(r\d+)\[([^\]]+)\] = (v\d+_\w+);\s*$', src, re.M)
     assert stores, "expected register stores in this case"
-    # No store may address through a name that is a bare copy of another.
+    # No store may address through a name that is a bare copy of another, a
+    # zero added to it or not.
     copies = {m.group(1) for m in re.finditer(
-        r'^\s*int32_t (v\d+_a) = (v\d+_\w+);\s*$', src, re.M)}
+        r'^\s*int32_t (v\d+_a) = (?:0 \+ )?v\d+_\w+;\s*$', src, re.M)}
     through_copy = [s for s in stores if s[1] in copies]
     assert not through_copy, f'stores addressing through a copy: {through_copy}'
 
@@ -192,8 +193,10 @@ def test_one_address_serves_every_access_at_that_index(case_name):
 # the deliberate exceptions
 # ---------------------------------------------------------------------- #
 
-def test_a_scalar_load_gains_no_subscript():
-    """`float v_data = alpha;`, never `alpha[0]`.
+@pytest.mark.parametrize("name", [None, "a"], ids=["value", "named"])
+def test_a_scalar_load_gains_no_subscript(name):
+    """`float v_data = alpha;`, never `alpha[0]` -- nor where the load is
+    asked for under a name of its caller's.
 
     A scalar's `access` returns the bare name, so `Op.LOAD` would build a
     subscript out of an empty index list. `[0]` on a scalar is not a slower
@@ -219,7 +222,7 @@ def test_a_scalar_load_gains_no_subscript():
 
     ctx = Context(arch="sm_86", backend="cuda", fp_type=Datatype.F32)
     builder = IRBuilder(fptype=Datatype.F32, context=ctx)
-    assert sym.load(builder, ctx, None, [0], False) is not None
+    assert sym.load(builder, ctx, name, [0], False) is not None
 
     writer = Writer()
     pir_emit(builder.finish(), writer, Target("sm_86", "cuda"))

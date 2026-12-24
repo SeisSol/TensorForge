@@ -404,7 +404,10 @@ def test_a_buffer_written_by_something_else_in_the_loop_keeps_its_transfer():
         t.use(r0, trip.induction)
         t.b.store(r0, 0.0, 1)
     t.finish()
-    assert _inside(_loop(t.moved()), r0)
+    loop = _loop(t.moved())
+    # By what the transfer reads: the store writes the buffer as well.
+    assert any(a.base == 'm0' for x in walk_stmts(loop.regions[0].body)
+               for a in x.accesses)
 
 
 def _trip_loop(body):
@@ -683,3 +686,38 @@ def test_a_capped_transfer_stays_above_a_write_of_what_it_reads():
     write = next(i for i, s in enumerate(capped) if s.op is Op.STORE
                  and any(a.base == 'm0' and a.writes for a in s.accesses))
     assert _first_write(capped, r0) == write - 1
+
+
+@pytest.mark.parametrize('kind', ['shared', 'register'])
+def test_a_barrier_stops_a_capped_shared_transfer_and_not_a_register_one(
+        kind):
+    """Down as well as up: the threads that meet at a barrier may read what
+    was copied into shared memory above it, and a register array is its
+    thread's own."""
+    from tensorforge.backend.pir.move import cap_cover
+    t = Body()
+    b = t.b
+    m0 = t.binding('m0')
+    if kind == 'shared':
+        buf = b.alloc(F32, (64,), MemSpace.SHARED, hint='s0', extern='s0')
+        b.mark('defines', buf)
+        lane = b.thread_id('x')
+        token = b.copy_async(buf, m0, dst_index=(lane,), src_index=(lane,))
+    else:
+        buf = t.register(m0, 'r0')
+    for n in range(10):
+        b.store(t.out, float(n), 16 + n)
+    barrier = b.barrier(Participants.MULT, threads=32)
+    for n in range(20):
+        b.store(t.out, float(n), 26 + n)
+    if kind == 'shared':
+        b.wait(token)
+    t.use(buf)
+    t.finish()
+    capped = cap_cover(t.body, 5)
+    verify(capped)
+    if kind == 'shared':
+        copy = next(i for i, s in enumerate(capped) if s.op is Op.COPY_ASYNC)
+        assert copy == _at(capped, barrier) - 1
+    else:
+        assert _first_write(capped, buf) > _at(capped, barrier)

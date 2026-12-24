@@ -33,6 +33,7 @@ from tensorforge.backend.pir.engines import ResourceType
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 
+from test_buffer_transfers import _Named
 from test_pir_engines import _Commented, _dma_kernel, _generated
 
 F32 = Datatype.F32
@@ -114,6 +115,18 @@ def test_a_predicated_copy_keeps_the_global_form():
     guarded = replace(copy, predicate=lead.target[0])
     assert buffer_base(guarded) is None
     assert buffer_base(copy) is not None
+
+
+def test_a_copy_through_the_symbol_takes_the_binding_of_its_name():
+    """A copy may name its source by the operand's symbol: it reads through
+    what the name is declared as where it stands, and keeps the global form
+    where nothing in scope declares it."""
+    _, body = _dma_body(copies=1)
+    copy = _copies(body)[0]
+    dst, source, *rest = copy.args
+    spelled = replace(copy, args=(dst, _Named('m1'), *rest))
+    assert buffer_base(spelled, {'m1': source}) is source
+    assert buffer_base(spelled, {'m0': source}) is None
 
 
 @pytest.mark.parametrize('change', [

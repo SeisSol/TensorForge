@@ -2543,15 +2543,17 @@ def _host():
 
 
 def _oracle_errors(shape, precision, arch, options):
-    """The kernel run by the host interpreter against NumPy: each output's
-    error, normwise."""
-    host = _host()
-    kernel = host.Kernel(DESCRIPTIONS[shape](6, precision), _dtype(precision),
-                         arch)
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        got, _ = kernel.run({'multi_element': 'force', **options})
-    return normwise(got, kernel.expected())
+    """The kernel run by the host interpreter against NumPy, over a whole
+    group of elements: each output's error, normwise.  The first element
+    alone says little of the group: its columns are in the first tiles of
+    D, and other warps walk the others."""
+    gen = _generate(_descrs(shape, 6, precision), _context(
+        arch, precision, **{'multi_element': 'force', **options}))
+    tensors, inputs, scalars, after = _on_the_oracle(
+        gen, gen.built._element_group.elements)
+    want = _reference_all(_descrs(shape, 6, precision))(inputs, scalars)
+    return {alias: furthest(zip(after(tensors[alias]).flat, box.flat))
+            for alias, box in want.items()}
 
 
 @pytest.mark.oracle
@@ -2573,7 +2575,9 @@ def test_the_section_computes_on_the_oracle(shape, options, precision,
 @pytest.mark.parametrize('shape', ['volume', 'assign'])
 def test_sm_80s_shape_computes_on_the_oracle(shape):
     """F64 on sm_80, `m8n8k4`: two cells of D a lane, each added into the
-    output from the accumulators, or stored where the step assigns."""
+    output from the accumulators, or stored where the step assigns.  The
+    volume's nine M tiles go in units of four and of five, five at a time:
+    what a warp multiplies past the end of a unit is not its to add."""
     for alias, error in _oracle_errors(shape, 'd', 'sm_80', {}).items():
         assert error <= 1e-12, (alias, error)
 
