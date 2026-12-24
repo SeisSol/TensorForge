@@ -12,6 +12,9 @@ finished body goes (`pir.reach`), what the launch asks for
 oracle, which has the end of the block's memory from the launcher
 (`kernel_eval.Stray`).  Every test that judges a kernel by its numbers asks
 the last one as well (`harness`, `small_lists`).
+
+Ahead of the block's first buffer nothing is either, and there the placement
+leaves the room (`Generator._settle`).
 """
 
 from __future__ import annotations
@@ -63,10 +66,10 @@ class _Body:
     def times(self, a, b):
         return self.b.op('mul', INDEX, a, b, hint='i')
 
-    def overrun(self, end, **more) -> reach.Overrun:
+    def overrun(self, end, mine=MINE, **more) -> reach.Overrun:
         return reach.overrun(
             self.b.finish(),
-            {self.BLOCK: (0, 0), self.MULT: (self.MINE, self.STRIDE)}, end,
+            {self.BLOCK: (0, 0), self.MULT: (mine, self.STRIDE)}, end,
             {'x': LANES, 'y': MULTS}, self.fptype.size(), **more)
 
 
@@ -203,6 +206,47 @@ def test_the_elements_of_one_load_and_of_another_type_count_in_bytes():
     assert body.overrun(LANES // 2).elements == 1
 
 
+def test_a_vector_that_starts_ahead_of_the_operand():
+    """Four rows a lane, and the operand's first is the second of them: the
+    first lane reads an element ahead of it, unless a condition holds it
+    back."""
+    for held in (False, True):
+        body = _Body(Datatype.F32)
+        a = body.buffer(4 * LANES)
+        at = body.plus(body.times(body.lane, 4), -1)
+        others = body.b.op('ge', BOOL, body.lane, 1, hint='g')
+        body.b.load(a, at, type_=ScalarType(Datatype.F32, 4),
+                    predicate=others if held else None)
+        assert body.overrun(4 * LANES) == reach.Overrun(0, ahead=not held)
+
+
+def test_what_is_ahead_of_the_block_is_the_first_multiplication_s():
+    """Its own buffer where the block has none, by six elements: two of them
+    ahead of a block that starts with its arena.  In another's it is the
+    memory of the one before."""
+    body = _Body()
+    body.b.load(body.buffer(40, offset=4, arena=body.MULT),
+                body.plus(body.lane, -6))
+    end = MULTS * body.STRIDE
+    assert body.overrun(end, mine=0) == reach.Overrun(0, ahead=2)
+    assert body.overrun(end + 2, mine=2) == reach.Overrun(0)
+
+
+def test_what_is_ahead_of_a_ring_is_ahead_of_its_first_stage():
+    body = _Body()
+    a = body.buffer(40, offset='2 + ({0}) * 40', stages=3,
+                    stage=body.b.const(1, INDEX))
+    body.b.load(a, body.plus(body.lane, -5))
+    assert body.overrun(2 + 120) == reach.Overrun(0, ahead=3)
+
+
+def test_half_an_element_ahead_is_one_to_leave_room_for():
+    body = _Body(Datatype.F64)
+    narrow = body.buffer(40, elem=Datatype.F32)
+    body.b.load(narrow, body.plus(body.lane, -1))
+    assert body.overrun(20) == reach.Overrun(0, ahead=1)
+
+
 def test_a_store_past_the_end_is_not_the_launch_s_to_mend():
     body = _Body()
     body.b.store(body.buffer(20), body.b.const(1.0), body.lane)
@@ -309,6 +353,42 @@ def test_the_shards_of_an_operand_leave_room_for_it(monkeypatch):
                                              * launch.mults_per_block))
     shards = 4 * section.shr_mem_obj.get_global_size()
     assert blocks(launch.shared_bytes) == blocks(launch.shared_bytes - shards)
+
+
+@pytest.mark.parametrize('datatype', [Datatype.F64, Datatype.F32],
+                         ids=lambda t: t.name.lower())
+@pytest.mark.parametrize('arch', ['gfx90a', 'gfx942', 'gfx950', 'gfx1100',
+                                  'gfx1201', 'gfx1250', 'gfx1251'])
+def test_a_block_has_room_for_the_lanes_ahead_of_an_operator(arch, datatype):
+    """At the defaults: the operator's first row is the product's fourth, and
+    the lanes of the three before it read the operator's copy as well, ahead
+    of the first of the block's buffers.  Where it starts with the product
+    there is nothing to leave room for."""
+    for first in (0, 3):
+        ops = Operations(constants='A', datatype=datatype,
+                         shapes={'A': (20, 20), 'Z': (20, 8), 'X': (20, 8)},
+                         stored={'A': ([first, 0], [12, 20])})
+        ops.product('X', 'A', 'Z', add=True)
+        assert ops.wrong(arch) == {}
+        assert ops.build(arch, 'hip').built._sections[0].front == first
+
+
+@pytest.mark.parametrize('arch,asked', [
+    ('gfx942', {}), ('gfx1250', {}), ('sm_90', {'preload_globals': True}),
+    ('sm_90a', {'preload_shards': True})], ids=str)
+def test_a_block_has_room_ahead_of_its_first_buffer(arch, asked):
+    """An operator whose first row is the third of a lane's four
+    (`Options.lead_vectorize`), read from the vector's start: AMD's copy of
+    it, NVIDIA's, and its shards, each the first of the block's buffers."""
+    for first, room in ((0, 0), (2, 2)):
+        ops = Operations(constants='A', datatype=Datatype.F32, alignment=16,
+                         shapes={'A': (12, 12), 'Z': (12, 8), 'X': (12, 8)},
+                         stored={'A': ([first, 0], [9, 12])})
+        ops.product('X', 'A', 'Z', add=True)
+        assert ops.wrong(arch, lead_vectorize=True, **asked) == {}
+        gen = ops.build(arch, 'hip' if arch.startswith('gfx') else 'cuda',
+                        lead_vectorize=True, **asked).built
+        assert gen._sections[0].front == room
 
 
 #: Kernels of a time step whose lanes read past the end of the block's

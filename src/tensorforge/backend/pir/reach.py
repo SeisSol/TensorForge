@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""How far past the end of a block's shared memory do the reads of a body go?
+"""How far out of a block's shared memory do the reads of a body go?
 
 A lane holds a row, and a read of a column that nothing holds to the rows goes
 over every lane of the multiplication, the ones past the last row as well:
@@ -12,6 +12,14 @@ multiplication there is none, and then the launch has to ask for as much more
 as they read.  Past what it asks for lies another block's memory, or none at
 all: a zero on AMD's CDNA 2 to 4 (ISA guides, 3.6.1), and on RDNA 4 and CDNA 5
 a memory violation, which is an exception (3.3.5.1 and 3.3.4.1).
+
+Ahead of its start it is the same memory.  Where the first row that an operand
+stores is not the product's, the lanes ahead of it read there all the same:
+AMD's matrix instructions take a value from every lane and its exchange chain
+reads the operator over all of them, and a lane that holds several rows as a
+vector (`Options.lead_vectorize`) reads all of it.  The block's first buffer
+has nothing ahead of it, so the placement leaves that much room (`allocate`,
+`front`).
 
 `overrun` reads the addresses back off the finished body, as `shards` does for
 the operators: the thread's indices, the counters of the loops around a load
@@ -40,7 +48,7 @@ from .shards import _BIN, _Indices, _NotStatic
 
 @dataclass(frozen=True)
 class Overrun:
-    """What a body reads of shared memory past the end of its block's."""
+    """What a body reads of shared memory outside its block's."""
 
     #: Elements of the arena past its end, 0 where every read ends in it.
     elements: int
@@ -48,6 +56,8 @@ class Overrun:
     reads: Tuple[Tuple[str, int], ...] = ()
     #: How many reads of shared memory state no address.
     unread: int = 0
+    #: Elements ahead of the start of the arena.
+    ahead: int = 0
 
 
 class _Addresses(_Indices):
@@ -112,7 +122,8 @@ class _Addresses(_Indices):
 class _Window:
     """Where a buffer lies, in bytes: from where in the first multiplication's
     arena on, how much further on in the next one's, and how large its
-    elements are.  Of a ring of stages the last."""
+    elements are.  Of a ring of stages the last, and `first` the first."""
+    first: int
     start: int
     stride: int
     size: int
@@ -123,7 +134,8 @@ def overrun(body: Sequence[Stmt], arenas: Mapping[str, Tuple[int, int]],
             end: int, threads: Mapping[str, int], unit: int,
             tables: Optional[Mapping[str, Sequence[int]]] = None,
             simd: bool = False) -> Overrun:
-    """What `body` reads past the `end` elements of its block's shared memory.
+    """What `body` reads outside the `end` elements of its block's shared
+    memory.
 
     `arenas` says of each arena its buffers are windows of where the first
     multiplication's starts and how much further on the next one's does --
@@ -142,7 +154,7 @@ def overrun(body: Sequence[Stmt], arenas: Mapping[str, Tuple[int, int]],
             known[s.induction.id] = (min(trips[0], trips[-1]),
                                      max(trips[0], trips[-1]))
     found: Dict[str, int] = {}
-    unread = 0
+    unread = ahead = 0
     for s, parents in stmts:
         base = _read(s, windows)
         if base is None:
@@ -155,21 +167,26 @@ def overrun(body: Sequence[Stmt], arenas: Mapping[str, Tuple[int, int]],
         if simd and _lanes(index) == 1:
             width *= s.attr('valid') or _lanes(s.target[0])
         room = end * unit - width * window.size
-        highest = _interval(index, indices, threads, known)
-        if highest is not None and (
-                window.start + (threads['y'] - 1) * window.stride
-                + highest[1] * window.size <= room):
+        between = _interval(index, indices, threads, known)
+        if between is not None and (
+                window.first + between[0] * window.size >= 0
+                and window.start + (threads['y'] - 1) * window.stride
+                + between[1] * window.size <= room):
             continue
         try:
-            farthest = _farthest(s, index, parents, indices, window, threads)
+            ends = _ends(s, index, parents, indices, window, threads)
         except _NotStatic:
             unread += 1
             continue
-        if farthest is not None and farthest > room:
+        if ends is None:
+            continue
+        nearest, farthest = ends
+        ahead = max(ahead, -(nearest // unit))
+        if farthest > room:
             found[window.name] = max(found.get(window.name, 0),
                                      -(-(farthest - room) // unit))
     return Overrun(max(found.values(), default=0),
-                   tuple(sorted(found.items())), unread)
+                   tuple(sorted(found.items())), unread, ahead)
 
 
 #: The statements around one, each with the number of the region it is in.
@@ -199,9 +216,12 @@ def _windows(stmts, arenas, unit: int) -> Dict[int, _Window]:
             # `base + ({0}) * size`, a stage of a ring (`allocate._offset_of`).
             base, _, step = offset.partition(' + ({0}) * ')
             offset = int(base) + (s.attr('stages') - 1) * int(step)
+        else:
+            base = offset
         start, stride = arenas[s.attr('arena')]
         elem = getattr(value.type.elem, 'base', value.type.elem)
-        out[value.id] = _Window((start + int(offset)) * unit, stride * unit,
+        out[value.id] = _Window((start + int(base)) * unit,
+                                (start + int(offset)) * unit, stride * unit,
                                 elem.size(), value.hint or str(value))
     return out
 
@@ -275,12 +295,13 @@ def _interval(x, indices: _Addresses, threads: Mapping[str, int],
     return out
 
 
-def _farthest(s: Stmt, index, parents: _Parents, indices: _Addresses,
-              window: _Window, threads: Mapping[str, int]) -> Optional[int]:
-    """Where the farthest element starts that `s` reads at `index` of
-    `window`, in bytes, over the lanes, the multiplications and the trips
-    that reach it; None where none does.  A condition that cannot be read
-    holds nothing back."""
+def _ends(s: Stmt, index, parents: _Parents, indices: _Addresses,
+          window: _Window, threads: Mapping[str, int]
+          ) -> Optional[Tuple[int, int]]:
+    """Where the nearest and the farthest element start that `s` reads at
+    `index` of `window`, in bytes, over the lanes, the multiplications and
+    the trips that reach it; None where none does.  A condition that cannot
+    be read holds nothing back."""
     leaves = indices.leaves(index)
     loops = {p.induction.id: _trips(p) for p, _ in parents if _trips(p)}
     conditions = [(p.cond, not arm) for p, arm in parents if p.op == Op.IF]
@@ -311,8 +332,11 @@ def _farthest(s: Stmt, index, parents: _Parents, indices: _Addresses,
         reached = [i for i, *here in zip(each(index, env, memo, fixed), *held)
                    if all(here)]
         if reached:
-            top = (window.start
+            near = (window.first + env.get('y', 0) * window.stride
+                    + min(reached) * window.size)
+            far = (window.start
                    + env.get('y', threads['y'] - 1) * window.stride
                    + max(reached) * window.size)
-            out = top if out is None else max(out, top)
+            out = ((near, far) if out is None
+                   else (min(out[0], near), max(out[1], far)))
     return out

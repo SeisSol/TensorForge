@@ -5028,8 +5028,8 @@ declare('lead_vectorize',
             'checks that the numbers still come out right; it cannot check that '
             'they come out faster.  An operand whose first stored row lies '
             'inside a lane\'s vector is read from the start of that vector, so '
-            'up to a width less one elements ahead of the operand, which may be '
-            'ahead of its buffer.')
+            'up to a width less one elements ahead of the operand -- in global '
+            'memory ahead of the tensor the caller handed over.')
 
 declare('lead_blocking',
         default=1,

@@ -1613,11 +1613,11 @@ GROUPS = {
     # fences a write over the bytes a dead buffer was read from.
     'blockshare': ('tests/test_block_buffer_sharing.py tests/test_pir_allocate.py', [
         ('the option never reaches the allocator',
-         sub(GEN, '        share_block=self._share_block_buffers())',
-             '        share_block=False)', 1)),
+         sub(GEN, '        share_block=self._share_block_buffers(), ',
+             '        share_block=False, ', 1)),
         ('the pass drops what it was asked',
-         sub(PIPE, '                                        share_block=self._share_block)',
-             '                                        share_block=False)', 1)),
+         sub(PIPE, '                                        share_block=self._share_block,',
+             '                                        share_block=False,', 1)),
         ('shared without the barrier placement that fences the bytes',
          sub(GEN, '    return bool(options.share_block_buffers\n                and options.enable_sync_block_opt)',
              '    return bool(options.share_block_buffers)', 1)),
@@ -13887,11 +13887,11 @@ GROUPS['sharedreach'] = ('tests/test_shared_reach.py -n 4', [
      sub(REACH, 'return self._tables.get(named.group(1)) if named else None',
          'return None', 1)),
     ('every number of a table taken for one that is asked for',
-     sub(REACH, '            farthest = _farthest(s, index, parents, indices, '
-         'window, threads)\n',
-         '            farthest = (window.start + highest[1] * window.size\n'
-         '                        if highest else _farthest(\n'
-         '                            s, index, parents, indices, window, '
+     sub(REACH, '            ends = _ends(s, index, parents, indices, window, '
+         'threads)\n',
+         '            ends = ((0, window.start + between[1] * window.size)\n'
+         '                    if between else _ends(\n'
+         '                        s, index, parents, indices, window, '
          'threads))\n', 1)),
     ('the last trips of a loop left out',
      sub(REACH, '                                     max(trips[0], '
@@ -13944,6 +13944,36 @@ GROUPS['sharedreach'] = ('tests/test_shared_reach.py -n 4', [
     ('a case that leaves its memory passed',
      sub(Path('tests/harness/runner.py'), '    if strays:\n',
          '    if False:\n', 1)),
+])
+
+# The block has room ahead of its first buffer for what a lane's vector
+# reads there (`pir.reach`, `pir.allocate`).
+GROUPS['roomahead'] = (
+    'tests/test_shared_reach.py tests/test_pir_allocate.py -k ahead -n 4', [
+    ('no room ahead of the first buffer',
+     sub(GEN, '      ahead = self._reach(body).ahead\n',
+         '      ahead = 0\n', 1)),
+    ('the shards placed without it',
+     sub(GEN, '      ahead = self._reach(body).ahead\n',
+         '      ahead = 0 if shards else self._reach(body).ahead\n', 1)),
+    ('a read whose interval ends in the memory not asked where it starts',
+     sub(REACH, '                window.first + between[0] * window.size >= 0\n'
+         '                and ', '                ', 1)),
+    ('the last multiplication asked for the first',
+     sub(REACH, "env.get('y', 0)", "env.get('y', threads['y'] - 1)", 1)),
+    ('the last stage of a ring asked for the first',
+     sub(REACH, '_Window((start + int(base)) * unit,',
+         '_Window((start + int(offset)) * unit,', 1)),
+    ('a part of an element ahead of the start dropped',
+     sub(REACH, '-(nearest // unit)', '-nearest // unit', 1)),
+    ('the room not aligned where the block has no buffer',
+     sub(ALLOC, '_aligned(front, max(1, block_align))', 'front', 1)),
+    ('the room given to buffers back to back alone',
+     sub(ALLOC, ' live, offsets,\n            end_block)',
+         ' live, offsets)', 1)),
+    ('a buffer on the end of the room and off its own alignment',
+     sub(ALLOC, '        at = _aligned(front, b.align)\n',
+         '        at = front\n', 1)),
 ])
 
 

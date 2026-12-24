@@ -448,9 +448,9 @@ def _block(b, hint, n, **kw):
                    arena='block', **kw)
 
 
-def _blocks(body, share_block=True):
+def _blocks(body, share_block=True, **kw):
     return _layout(body, arenas={ARENA: MULT, 'block': BLOCK}, align=4,
-                   block_align=4, share_block=share_block)
+                   block_align=4, share_block=share_block, **kw)
 
 
 def test_the_block_s_buffers_share_bytes_where_asked():
@@ -559,6 +559,27 @@ def test_a_block_buffer_nothing_touches_takes_no_room():
     _burst(b, used, lane)
     _, layout, offsets = _blocks(b.finish())
     assert offsets['used'] == 0 and layout.block == 4
+
+
+@pytest.mark.parametrize('share_block', [False, True])
+def test_the_block_s_buffers_start_behind_the_room_ahead_of_them(share_block):
+    """What a lane reads ahead of the first (`pir.reach`): each on its own
+    alignment still, and a multiplication's from its arena's beginning.  A
+    block with no buffer of its own is the room alone, and the first
+    multiplication's arena is behind it."""
+    b = _builder()
+    lane = b.thread_id('x')
+    mine = b.alloc(Datatype.F32, (12,), MemSpace.SHARED, hint='mine')
+    ours = (_block(b, 'first', 10, place_align=8), _block(b, 'second', 6))
+    for buf in (mine, *ours):
+        b.store(buf, b.const(1.0), lane)
+    for buf in (mine, *ours):
+        b.load(buf, lane, hint='d')
+    _, layout, offsets = _blocks(b.finish(), share_block, front=3)
+    assert offsets == {'mine': 0, 'first': 8, 'second': 20}
+    assert (layout.per_mult, layout.block) == (12, 26)
+    _, layout, _ = _blocks((), share_block, front=3)
+    assert (layout.per_mult, layout.block) == (0, 4)
 
 
 def test_the_barriers_behind_fence_a_write_over_bytes_another_buffer_was_read_from():
