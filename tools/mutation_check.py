@@ -4106,7 +4106,8 @@ GROUPS = {
          sub(MULTILINEAR, '                or not (_copies(obj) or asked.prepare_operands\n',
              '                or not (asked.prepare_operands\n', 1)),
         ('a register image taken to hold zeros past rows it does not end with',
-         sub(MULTILINEAR, '        return sym.data_view.get_bbox().upper()[axis] <= end\n',
+         sub(MULTILINEAR, '        return (sym.data_view.get_bbox().upper()[axis]\n'
+                          '                <= self._end_of_rows(op, axis))\n',
              '        return True\n', 1)),
         ('an image nobody vouched for taken to hold zeros past its rows',
          sub(MULTILINEAR, "        if not getattr(sym, 'zero_past', False):\n"
@@ -4255,6 +4256,12 @@ GROUPS = {
         ('a dimension\'s index compared with the tensor\'s number',
          sub(SYM, "            cond = writer.op('eq', BOOL, idxvar, i, hint='cond')\n\n",
              "            cond = writer.op('eq', BOOL, idxvar, runIdx[pos], hint='cond')\n\n", 1)),
+        ('the rows behind the data looked up as well',
+         sub(SYM, '    return min(end, held[0] + lead.valid * lead.width)\n',
+             '    return end\n', 1)),
+        ('the lanes with data counted from the operand\'s first row',
+         sub(SYM, '    return min(end, held[0] + lead.valid * lead.width)\n',
+             '    return min(end, lead.valid * lead.width)\n', 1)),
         ('nothing stored handed to the image as no value',
          sub(LOAD, '        value = self._src.load_or_zero(\n'
                    '            writer, self._context,\n',
@@ -11066,6 +11073,22 @@ GROUPS = {
          sub(STORE, "  return revision is not None and revision.split('.')[0] in UNGUARD_REVISIONS\n",
              "  return revision is not None and revision.split('.')[0] == '39758'\n", 1)),
     ]),
+    # A store into global memory writes the ragged end of its rows whole, with
+    # zeros past the data (`StoreRegToGlb._pad_writable`), where every row of
+    # the rounds it writes whole is its own.
+    'wholetails': (
+        'tests/test_full_lane_tails.py::test_a_tail_is_written_whole_where_its_rounds_are_all_the_store_s '
+        'tests/test_full_lane_tails.py::test_the_rows_before_a_slice_stay_as_they_were -n 4', [
+            ('the rows before a slice written with it',
+             sub(STORE, '    return (dest_bbox.lower()[0] <= lo // threads * threads\n',
+                 '    return (dest_bbox.lower()[0] <= lo\n', 1)),
+            ('the round a slice begins in taken for the first',
+             sub(STORE, '    return (dest_bbox.lower()[0] <= lo // threads * threads\n',
+                 '    return (dest_bbox.lower()[0] <= 0\n', 1)),
+            ('the rows behind a slice written with it',
+             sub(STORE, '            and dest_bbox.upper()[0] >= slot_end)\n',
+                 '            and dest_bbox.upper()[0] >= hi)\n', 1)),
+        ]),
     # Where a gathered product reads its tables (`Options.ell_tables`): held across the batch loop where a lane's
     # entries fit its registers and the body holds them by the estimate, read where used where they do not --
     # SeisSol's premultiplied neighboringFlux[4] at order 8, 259 entries a lane, 1344 B of stack held;
@@ -13678,6 +13701,30 @@ GROUPS['pastrows'] = (
         ('the rows of a block of vectors counted as its lanes',
          sub(EPILOGUE, '                end = start + var._block * width\n',
              '                end = start + var._block\n', 1)),
+        ('the rows a window offers taken for the ones the product reads',
+         sub(MULTILINEAR,
+             '        return int(end + self._eff_offset(op, axis))\n',
+             '        region = self._ops[op]\n'
+             '        return int(region.offset[axis] '
+             '+ region.bbox.upper()[axis])\n', 1)),
+        ('the rows of a slice counted from the first of its image',
+         sub(MULTILINEAR,
+             '        return int(end + self._eff_offset(op, axis))\n',
+             '        return int(end)\n', 1)),
+        ('a step of the sum taken for a row of the result',
+         sub(MULTILINEAR,
+             '        _, end = (self._ns[index] if index >= 0\n'
+             '                  else self._ks[-index - 1])\n',
+             '        _, end = self._ns[index]\n', 1)),
+        ('the numbers of an operator looked for behind its window alone',
+         sub(MULTILINEAR,
+             '        first[axis] = self._end_of_rows(0, axis)\n',
+             '        first[axis] = end[axis]\n', 1)),
+        ('the cells an operand has past the product\'s rows read',
+         sub(SYM, '          size = self._data_end(\n'
+                  '              index[leadidx],\n'
+                  '              offset + self.data_view.get_dim_size(leadidx)) - offset\n',
+             '          size = self.data_view.get_dim_size(leadidx)\n', 1)),
     ])
 
 # A packed tensor that is both operands of a product is read by its rows and by

@@ -9,8 +9,9 @@ wave and only its memory accesses are held to the lanes that hold data
 16 + 8, into a 32-wide one issued once.  Held here: that it is on unless
 turned off, what it changes where it applies, that it does not apply where
 the lanes past the window are another slice's rows (a lead origin shift, or
-an accumulator image larger than the window), and that what it computes
-beside the window stays out of a destination larger than the window.
+an accumulator image larger than the window), that what it computes beside
+the window stays out of a destination larger than the window, and that a
+store which writes the end of a slice whole leaves the rows before it alone.
 """
 
 from __future__ import annotations
@@ -28,8 +29,10 @@ import pytest
 
 from harness import UNSUPPORTED
 from harness.compare import apart
+from small_lists import Operations
 from tensorforge.backend.instructions.compute.multilinear import (
     MultilinearInstruction)
+from tensorforge.backend.instructions.memory.store import StoreRegToGlb
 from tensorforge.backend.symbol import SymbolType
 from tensorforge.common.basic_types import Addressing, Datatype, Residence
 from tensorforge.common.context import Context, Options
@@ -234,6 +237,68 @@ def test_a_window_ending_inside_the_data_keeps_its_narrow_write():
     assert '_pad' not in on
 
 
+@pytest.mark.parametrize('data,promised,whole', [
+    ((0, 20), (0, 32), True),
+    ((4, 20), (0, 32), True),       # rows 0 to 3 are owed zeros as well
+    ((4, 20), (4, 32), False),      # they are another's
+    ((4, 20), (1, 32), False),      # row 0 is
+    ((36, 40), (32, 64), True),
+    ((36, 40), (36, 64), False),
+    ((36, 70), (32, 96), True),
+    ((36, 70), (36, 96), False),    # rows 32 to 35 are, two rounds ahead
+    ((0, 20), (0, 31), False),      # row 31 is
+    ((0, 32), (0, 64), False),      # nothing is written in part
+], ids=lambda v: str(v) if isinstance(v, bool) else f'{v[0]} to {v[1]}')
+def test_a_tail_is_written_whole_where_its_rounds_are_all_the_store_s(
+        data, promised, whole):
+    """`_pad_writable` on 32 lanes: rows `data` written, zeros promised over
+    the rest of `promised`."""
+    this = SimpleNamespace(
+        _context=Context(arch='sm_90', backend='cuda', fp_type=Datatype.F64,
+                         options=Options()),
+        _zero_fill=True, _lead_width=1, _num_threads=32)
+    assert StoreRegToGlb._pad_writable(
+        this, *(BoundingBox([lo, 0], [hi, 9])
+                for lo, hi in (data, promised))) is whole
+
+
+def _of_eight_rows(ops):
+    """Eight lanes, in which the slice begins in the middle."""
+    ops.product('Z', 'X', 'R', at=(4, 0, 4, 4), rows=3)
+    ops.product('Y', 'B', 'S')
+
+
+def _behind_a_product(ops):
+    ops.product('Y', 'B', 'S')
+    ops.product('Z', 'X', 'R', at=(4, 0, 4, 4), rows=3)
+
+
+def _in_place(ops):
+    ops.product('Z', 'Z', 'R', at=(4, 0, 4, 4), rows=3)
+    ops.product('Y', 'B', 'S')
+
+
+def _of_forty_rows(ops):
+    """The second round of 32 lanes: rows 32 to 35 are another's."""
+    ops.product('W', 'V', 'R', at=(36, 0, 28, 4), rows=20)
+    ops.product('U', 'V', 'S')
+
+
+@pytest.mark.parametrize('datatype', [Datatype.F64, Datatype.F32],
+                         ids=lambda t: t.name.lower())
+@pytest.mark.parametrize('arch', ['sm_90', 'sm_120', 'gfx942', 'gfx1250'])
+@pytest.mark.parametrize('stated', [
+    _of_eight_rows, _behind_a_product, _in_place, _of_forty_rows],
+    ids=lambda f: f.__name__.strip('_'))
+def test_the_rows_before_a_slice_stay_as_they_were(stated, arch, datatype):
+    """`Z[4:8, 0:4] = X[0:3] R`: row 7 is owed a zero, which goes with the
+    data, and rows 0 to 3 are nobody's here."""
+    ops = Operations(datatype=datatype,
+                     shapes={name: (64, 8) for name in 'UVW'})
+    stated(ops)
+    assert ops.wrong(arch) == {}
+
+
 # --------------------------------------------------------------------------- #
 # what a window leaves out
 # --------------------------------------------------------------------------- #
@@ -362,6 +427,9 @@ def _multiplication(*operands, every_lane=True, numbers=False, path=False,
         _numbers_past=lambda axis: numbers)
     this._zero_past = lambda op, axis: MultilinearInstruction._zero_past(
         this, op, axis)
+    this._eff_offset = lambda op, axis: operands[op].offset[axis]
+    this._end_of_rows = lambda op, axis: MultilinearInstruction._end_of_rows(
+        this, op, axis)
     return this
 
 
@@ -452,11 +520,40 @@ def test_a_diagonal_s_weight_is_a_number_past_the_rows_where_all_share_it(
     """`_diagonal_past`: `C[i, j] = w_i B[i, j]` over 56 rows, in a sum of
     `rows` steps.  In registers `B` holds the rows `image`, from memory it is
     read in the lanes of the 56 alone."""
-    this = _multiplication(_operand(SymbolType.Data, (0, 56), (0, 56)),
-                           _operand(stype, image, (0, rows)))
-    this._ks = [(0, rows)]
-    this._opdim_to_nks = [['n0', 'k0'], ['k0', 'n1']]
+    this = _diagonal(_operand(stype, image, (0, rows)), rows)
     assert MultilinearInstruction._diagonal_past(this, diagonal) is number
+
+
+def _diagonal(operand, steps):
+    """`C[i, j] = w_i B[i, j]` over 56 rows, in a sum of `steps` steps."""
+    this = _multiplication(_operand(SymbolType.Data, (0, 56), (0, 56)),
+                           operand)
+    this._ks = [(0, steps)]
+    this._target = [[0, -1], [-1, 1]]
+    this._opdim_to_nks = [['n0', 'k0'], ['k0', 'n1']]
+    return this
+
+
+def test_rows_a_window_offers_past_the_product_s_are_numbers():
+    """`T[0:56] = B X` with 64 rows of `B` in its window, and in its image:
+    the lanes past the 56 hold rows 56 to 63 (`_end_of_rows`).  So they do
+    where the product is a diagonal's, which takes rows of `B` for the steps
+    of the sum."""
+    image = _operand(SymbolType.Register, (0, 64), (0, 64))
+    assert not _multiplication(image)._zero_past(0, 0)
+    this = _diagonal(image, 56)
+    assert not this._zero_past(1, 0)
+    assert MultilinearInstruction._diagonal_past(this, [2.5, 2.5])
+
+
+@pytest.mark.parametrize('end,reads_zero', [(88, True), (89, False)])
+def test_a_slice_of_an_image_is_followed_by_the_image_s_next_row(
+        end, reads_zero):
+    """Rows 32 to 87 read of an image that begins with them, and ends with
+    them or not."""
+    region = _operand(SymbolType.Register, (32, end), (0, 56))
+    region.offset = [32, 0]
+    assert _multiplication(region)._zero_past(0, 0) is reads_zero
 
 
 def _operator(numbers, box=(64, 5), addressing=Addressing.NONE):
@@ -464,28 +561,33 @@ def _operator(numbers, box=(64, 5), addressing=Addressing.NONE):
                   alias='A', datatype=Datatype.F64, data=numbers)
 
 
-def _read(tensor, options=(), columns=(0, 3)):
-    """`tensor[0:40, columns]` as the first operand of a product on 32
-    lanes."""
+def _read(tensor, options=(), columns=(0, 3), window=40):
+    """`tensor[0:window, columns]` as the first operand of a product of 40
+    rows on 32 lanes."""
     context = Context(arch='sm_86', backend='cuda', fp_type=Datatype.F64,
                       options=Options(**dict(options)))
     lo, hi = columns
-    return SimpleNamespace(
+    this = SimpleNamespace(
         _context=context, _num_threads=32, _lead_width=1,
         _ns=[(0, 40), (0, 9)], _target=[[0, -1], [-1, 1]],
         _zero_pattern=MultilinearInstruction._zero_pattern,
         _ops=[SimpleNamespace(symbol=SimpleNamespace(obj=tensor),
                               offset=[0, lo],
-                              bbox=BoundingBox([0, 0], [40, hi - lo]))])
+                              bbox=BoundingBox([0, 0], [window, hi - lo]))])
+    this._eff_offset = lambda op, axis: this._ops[op].offset[axis]
+    this._end_of_rows = lambda op, axis: MultilinearInstruction._end_of_rows(
+        this, op, axis)
+    return this
 
 
 def test_the_numbers_an_operator_has_past_the_window_are_looked_for():
     """`_numbers_past`: a number in rows 40..63 of the columns the product
-    reads, or numbers nobody told; not one in another column, none where the
-    operator's box ends with the window, and not where the operand is an
-    element's own or the host leaves it in its order, since every read of it
-    is then held to the rows.  A copy the file defines is ordered whatever
-    the host does (`_offer_order`)."""
+    reads, whether or not the operand's window ends with the product, or
+    numbers nobody told; not one in another column, none where the operator's
+    box ends with the window, and not where the operand is an element's own or
+    the host leaves it in its order, since every read of it is then held to
+    the rows.  A copy the file defines is ordered whatever the host does
+    (`_offer_order`)."""
     def past(*args, **kwargs):
         return MultilinearInstruction._numbers_past(_read(*args, **kwargs), 0)
 
@@ -497,6 +599,8 @@ def test_the_numbers_an_operator_has_past_the_window_are_looked_for():
     assert past(_operator(with_one_at(40, 0)))
     assert past(_operator(with_one_at(63, 2)))
     assert past(_operator(with_one_at(63, 3)), columns=(1, 4))
+    assert past(_operator(with_one_at(40, 0)), window=64)
+    assert not past(_operator(with_one_at(39, 0)), window=64)
     assert past(_operator(None))
     assert not past(_operator(with_one_at(39, 0)))
     assert not past(_operator(with_one_at(63, 3)))
