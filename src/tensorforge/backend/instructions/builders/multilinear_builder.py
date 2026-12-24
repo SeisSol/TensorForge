@@ -665,6 +665,21 @@ class MultilinearBuilder(OperationBuilder):
     offset[0] = shift
     return SymbolView(dest_symbol, BoundingBox(lower, upper), offset)
 
+  def _adds_atomically(self, dest_symbol) -> bool:
+    """Whether what an accumulation adds onto `dest_symbol` in global memory
+    goes out as an atomic update: the vendor prefers one, and the target has
+    the instruction for this type at this width.
+
+    Both ends of an accumulation follow this.  `_get_target_symbol` hands out
+    no bias, since the update finds the old value in memory, and `_make_store`
+    emits the update.  Asked of the preference alone, the first left the old
+    value out on every AMD target; the second asks for the instruction, and
+    where there is none it stored the product over what nobody had read.
+    """
+    return (self._policy.atomic_accumulation
+            and self._context.target.native_atomic(
+                None, dest_symbol.get_fptype(), self._lead_width))
+
   def _get_target_symbol(self, prev=False, next=False):
     dest_symbol = self._scopes.get_symbol(self._dest_obj.tensor)
     if dest_symbol is None:
@@ -679,13 +694,15 @@ class MultilinearBuilder(OperationBuilder):
     if dest_symbol.name in self._residency:
       return self._residency.get(dest_symbol.name).image
     elif (self._policy.atomic_accumulation and prev
-          and (next or dest_symbol.stype == SymbolType.Global)):
+          and (next or (dest_symbol.stype == SymbolType.Global
+                        and self._adds_atomically(dest_symbol)))):
       # the atomic store adds onto what global memory holds; a buffer of the
-      # section's own is stored plainly, so its old value has to be read
+      # section's own is stored plainly, so its old value has to be read, and
+      # so has that of global memory on a target without the instruction
       return None
     elif (self._policy.preload_operands_into_registers
           and dest_symbol.stype == SymbolType.Global
-          and not self._policy.atomic_accumulation and not next):
+          and not self._adds_atomically(dest_symbol) and not next):
       view = self._dest_preload_view(dest_symbol)
       symbol, load_op = self._make_loader_and_symbol_reg(view, False)
       self._residency.record_preload(
@@ -696,7 +713,7 @@ class MultilinearBuilder(OperationBuilder):
       return symbol.symbol
     elif (self._policy.preload_operands_into_shared
           and dest_symbol.stype == SymbolType.Global
-          and not self._policy.atomic_accumulation and not next):
+          and not self._adds_atomically(dest_symbol) and not next):
       view = self._dest_preload_view(dest_symbol)
       symbol, load_op = self._make_loader_and_symbol(view, None)
       self._residency.record_preload(
@@ -717,10 +734,10 @@ class MultilinearBuilder(OperationBuilder):
     all accumulate, the first included, so that none of them has to be built
     beside the loop to leave the destination resident.  A global destination
     is loaded into registers where the policy preloads one
-    (`_get_target_symbol`).  Where the policy adds atomically, the first build
-    takes no bias and defers an atomic update of what it computed, so the
-    start of the chain is zeros owed to that update -- a register array
-    starts as zeros.
+    (`_get_target_symbol`).  Where the sum goes out as an atomic update
+    (`_adds_atomically`), the first build takes no bias and defers the update
+    of what it computed, so the start of the chain is zeros owed to it -- a
+    register array starts as zeros.
 
     Only where the build keeps its result resident in turn (`_make_store`),
     which is what lets the next iteration add onto it: a destination
@@ -730,8 +747,7 @@ class MultilinearBuilder(OperationBuilder):
     from the image ahead of the loop instead, every iteration would add its
     term to the same start and only the last would be kept.
 
-    False, with nothing recorded, for anything else: a destination in shared
-    memory, an atomic update the target does not have.
+    False, with nothing recorded, for a destination in shared memory.
     """
     self._reset()
     self._descr = descr
@@ -744,12 +760,7 @@ class MultilinearBuilder(OperationBuilder):
       return False
     if dest_symbol.name in self._residency:
       return self._target_image_fits(dest_symbol.name)
-    if self._policy.atomic_accumulation:
-      supported = self._context.target.native_atomic(
-          None, dest_symbol.get_fptype(), self._lead_width)
-      if not result_is_atomic(accumulating=True, pending_is_atomic=True,
-                              supported=supported, policy=self._policy):
-        return False
+    if self._adds_atomically(dest_symbol):
       # Where `_get_target_symbol` would load it: the same view, the same
       # image, so that `_target_image_fits` takes it as it takes a preload.
       view = self._dest_preload_view(dest_symbol)

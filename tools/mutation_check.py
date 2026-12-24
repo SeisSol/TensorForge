@@ -1216,8 +1216,8 @@ GROUPS = {
          sub(GEN, '          or any(self._residency_key(v) == key for v in first.reads())):',
              '          or False):', 1)),
         ('the atomic chain started from a load',
-         sub(MLB, '    if self._policy.atomic_accumulation:\n      supported = self._context.target.native_atomic(',
-             '    if False:\n      supported = self._context.target.native_atomic(', 1)),
+         sub(MLB, '    if self._adds_atomically(dest_symbol):\n      # Where',
+             '    if False:\n      # Where', 1)),
         ('the windows a run fills declared in its body',
          sub(PTR, '    self._declare_windows_early(writer, self._region, cleared)\n', '', 1)),
         ('what a run defines not defined behind it',
@@ -2482,6 +2482,28 @@ GROUPS = {
         ('an image a product filled past its rows taken for zeros there',
          sub(MULTILINEAR, '            self._dest.filled_past = any(past for _, past in beside.values())\n',
              '', 1)),
+    ]),
+
+    # An accumulation whose target has no atomic add reads what it adds onto,
+    # and one whose target has it does not.
+    'keptsums': ('tests/test_accumulate_targets.py', [
+        ('an atomic add preferred taken for one the target has',
+         sub(MLB, '    return (self._policy.atomic_accumulation\n'
+                  '            and self._context.target.native_atomic(\n'
+                  '                None, dest_symbol.get_fptype(), self._lead_width))\n',
+             '    return self._policy.atomic_accumulation\n', 1)),
+        ('the old value left out where nothing adds onto it',
+         sub(MLB, '          and (next or (dest_symbol.stype == SymbolType.Global\n'
+                  '                        and self._adds_atomically(dest_symbol)))):\n',
+             '          and (next or dest_symbol.stype == SymbolType.Global)):\n', 1)),
+        ('the old value read and added onto as well',
+         sub(MLB, '    return (self._policy.atomic_accumulation\n'
+                  '            and self._context.target.native_atomic(\n',
+             '    return (False\n'
+             '            and self._context.target.native_atomic(\n', 1)),
+        ('a merged run begun at zeros no atomic add is owed',
+         sub(MLB, '    if self._adds_atomically(dest_symbol):\n      # Where',
+             '    if self._policy.atomic_accumulation:\n      # Where', 1)),
     ]),
 }
 
