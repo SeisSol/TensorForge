@@ -27,6 +27,8 @@ where the caller left the choice to it.  What a wrong answer would come from:
   does not name, or not reaching the one it does;
 * a column taken for the driver's compiler that costs the reference IGC, or
   the one kernel that compiler computes wrong read in blocks left without it;
+* a kernel read otherwise than in blocks that gains nothing by it for the two
+  compilers together, or whose caller said how its operands are read;
 * a form below the accuracy class asked for; DPAS's split under
   `ffma-strict`;
 * an explicit `sycl_dpas` built under IGC 2.41;
@@ -73,6 +75,9 @@ RUNS_ROW = (S63 + 'elastic-7-s-s1', 'gpu_neighboringFlux[0]')       # dpas, anch
 WINDOW_ROW = (S63 + 'elastic-7-s-s1', 'gpu_localFluxAll')           # dpas, window loads unguarded
 ANCHOR_ROW = (S63 + 'viscoelastic-4-s-s1', 'gpu_derivative')        # fma, anchor (over DPAS)
 DPAS_WINDOW_ROW = (S63 + 'viscoelastic-7-s-s1', 'gpu_volumeExt')    # dpas, its window; window unguarded
+HELD_ROW = (S63 + 'elastic-6-d-s1', 'gpu_derivative')               # fma F64, packed operands held
+HELD_ANCHOR_ROW = (S63 + 'elastic-5-d-s1', 'gpu_volume')            # fma F64, anchor and held
+HELD_DPAS_ROW = (S63 + 'elastic-6-s-s1', 'gpu_derivative')          # dpas, its window; anchor and held
 #: And one without: the fixture store's, laid out for NVIDIA.
 NO_ROW = ('elastic-linearck-o4-s', 'gpu_derivativeTaylorExpansion')
 
@@ -88,7 +93,7 @@ def _quiet_environment(monkeypatch):
     """The options a row sets and the switches it reads, from no variable."""
     for var in ('TF_OPTIONS', 'TF_SYCL_DPAS', 'TF_MULTI_ELEMENT', 'TF_SYCL_LANE_ANCHOR',
                 'TF_SPMD_BLOCK_RUNS', 'TF_UNGUARD_WINDOW_LOADS', 'TF_FISSION', 'TF_FISSION_CUT',
-                'TF_AUTOTUNE', 'TF_PVC_TABLE', 'TF_ACCURACY'):
+                'TF_PACK_READS', 'TF_AUTOTUNE', 'TF_PVC_TABLE', 'TF_ACCURACY'):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -528,6 +533,8 @@ def _row(**kw):
     (_row(evidence='569159 dp 0.73'), 'device check'),
     (_row(form='fma', lane_anchor=True, dpas_window=True), 'DPAS window'),
     (_row(form='fma', window=1), 'not a bool'),
+    (_row(form='fma', pack_reads='block'), 'not held'),
+    (_row(form='fma', pack_reads=True), 'not held'),
     (_row(form='fma', fission='by_flops'), 'fission'),
     (_row(form='fma', dtype='F64', fission='window_rereads'), 'never timed'),
     (_row(form='fma', fission='window_rereads', fission_variant=True), 'fallback'),
@@ -573,17 +580,19 @@ def test_the_order_5_elastic_neighbor_flux_is_the_rules_case():
     assert ': dp x0.908 [0.916]' in row.evidence
 
 
-#: The jobs that timed the kernels read in blocks, the lane anchor beside none: under IGC 2.42.6 and under the driver's.
-ANCHOR_JOBS = 'SNG2 581727 and 581728'
+#: The jobs that timed packed operands `held` and read in blocks, the lane anchor beside none: under IGC 2.42.6 and
+#: under the driver's.
+READS_JOBS = 'SNG2 581727 and 581728'
 
 
-def _anchor_ratios(evidence):
-    """What the anchor takes of the time read in blocks, by floors and by
-    medians: under IGC 2.42.6, None where DPAS computes the kernel there, and
-    under the driver's compiler."""
+def _ratios(evidence, said):
+    """The times the evidence has behind `said`, over those of what stands
+    against it, by floors and by medians: under IGC 2.42.6, None where DPAS
+    computes the kernel there, and under the driver's compiler."""
     ratio = r'x([\d.]+) \[([\d.]+)\] under IGC '
+    part = evidence.partition(said)[2].partition(';')[0]
     return [found and tuple(float(v) for v in found.groups())
-            for found in (re.search(ratio + igc, evidence) for igc in (r'2\.42\.6 ', r'1\.0\.15468 '))]
+            for found in (re.search(ratio + igc, part) for igc in (r'2\.42\.6\b', r'1\.0\.15468\b'))]
 
 
 def test_the_rows_as_they_stand():
@@ -591,21 +600,22 @@ def test_the_rows_as_they_stand():
     captures, `tools/bench/data/seissol63/oneapi`) under IGC 2.42.6, the
     reference IGC, by the cap63 jobs (SNG2 570314: the kernels whose key or
     storage changed; 570315: those padded otherwise alone), every
-    configuration of a kernel in one job; or it asks for the lane anchor by
-    the jobs that timed it under both compilers (`ANCHOR_JOBS`).  Nothing is
-    provisional.  Each row's build wins by its own evidence both ways the
-    rule asks (`choose`).  DPAS and the lanes form only in single precision; a
+    configuration of a kernel in one job; or it has its columns by the jobs
+    that timed the ways to read a packed operand under both compilers
+    (`READS_JOBS`), the lane anchor, `held` or both.  Nothing is provisional.
+    Each row's build wins by its own evidence both ways the rule asks
+    (`choose`).  DPAS and the lanes form only in single precision; a
     DPAS row names its device check, and its fallback takes no cut; a cut
     only in single precision, on the elastic derivative, the cut the job
     timed; and no row takes the variant's cut."""
     rows = pvc_table.ROWS
     assert rows and all('IGC 2.42.6' in r.evidence and 'seissol63 oneapi' in r.evidence for r in rows)
     assert all(r.kernel.startswith('bench:seissol63/oneapi/') for r in rows)
-    assert all(sum(job in r.evidence for job in ('SNG2 570314', 'SNG2 570315', ANCHOR_JOBS)) == 1 for r in rows)
+    assert all(r.evidence.startswith(('SNG2 570314', 'SNG2 570315', READS_JOBS)) for r in rows)
     assert not any('provisional' in r.evidence or 'IGC 2.41.5' in r.evidence for r in rows)
     for r in rows:
-        if ANCHOR_JOBS in r.evidence:
-            assert (r.form, r.fma_options()) == ('fma', {'sycl_lane_anchor': True}), r.kernel
+        if r.evidence.startswith(READS_JOBS):
+            assert r.form == 'fma' and set(r.fma_options()) <= {'sycl_lane_anchor', 'pack_reads'}, r.kernel
         else:
             x, xm = (float(v) for v in re.search(r'batch \d+: \w+ x([\d.]+) \[([\d.]+)\]', r.evidence).groups())
             assert x <= pvc_table.WIN and xm <= pvc_table.WIN, r.kernel
@@ -626,14 +636,65 @@ def test_the_rows_as_they_stand():
 def test_the_anchor_for_the_drivers_compiler_costs_the_reference_nothing():
     """A row takes the lane anchor for IGC 1.0.15468, the driver's own, where
     the kernel gains 5 % by it both ways (`WIN`) and loses nothing past the
-    noise under IGC 2.42.6 (`NOISE`), or has another text there: DPAS."""
-    rows = [r for r in pvc_table.ROWS if '581728' in r.evidence]
+    noise under IGC 2.42.6 (`NOISE`), or has another text there: DPAS.  Two
+    kernels take it by that rule with their operands `held`."""
+    rows = [r for r in pvc_table.ROWS if 'read in blocks' in r.evidence]
     assert {r.form for r in rows} == {'fma', 'dpas'}
     for r in rows:
-        reference, drivers = _anchor_ratios(r.evidence)
+        reference, drivers = _ratios(r.evidence, 'read in blocks')
         assert r.lane_anchor and max(drivers) <= pvc_table.WIN, r.kernel
         assert (reference is None) == (r.form == 'dpas'), r.kernel
         assert reference is None or max(reference) <= pvc_table.NOISE, r.kernel
+    rows = [r for r in pvc_table.ROWS if 'held with a over held' in r.evidence]
+    assert len(rows) == 2
+    for r in rows:
+        both = re.search(r'held with a over held x([\d.]+) \[([\d.]+)\] and x([\d.]+) \[([\d.]+)\]$', r.evidence)
+        reference, drivers = (tuple(float(v) for v in both.groups()[i:i + 2]) for i in (0, 2))
+        assert (r.form, r.lane_anchor, r.pack_reads) == ('fma', True, 'held'), r.kernel
+        assert max(reference) <= pvc_table.NOISE and max(drivers) <= pvc_table.WIN, r.kernel
+
+
+def test_a_kernel_is_held_where_that_is_faster_for_both_compilers_together():
+    """One text serves both: a row says `held` where that takes less than 0.95
+    (`WIN`) of the time in blocks, the ratios of IGC 2.42.6 and of the driver's
+    compiler multiplied, by floors and by medians.  Where DPAS computes the
+    kernel under 2.42.6 the text is the same there, and the driver's ratio
+    speaks alone."""
+    rows = [r for r in pvc_table.ROWS if r.pack_reads is not None]
+    assert rows == [r for r in pvc_table.ROWS if 'held over blocks' in r.evidence] and len(rows) == 13
+    for r in rows:
+        reference, drivers = _ratios(r.evidence, 'held over blocks')
+        assert (reference is None) == (r.form == 'dpas'), r.kernel
+        for one, other in zip(drivers, reference or (1.0, 1.0)):
+            assert one * other < pvc_table.WIN, r.kernel
+
+
+@pytest.mark.parametrize('which, probe, options, reads', [
+    (HELD_ROW, IGC_242, {'pack_reads': 'held'}, 'held'),
+    (HELD_ROW, NO_OCLOC, {'pack_reads': 'held'}, 'held'),
+    (HELD_ANCHOR_ROW, IGC_1X, {'sycl_lane_anchor': True, 'pack_reads': 'held'}, 'held'),
+    (HELD_DPAS_ROW, IGC_1X, {'sycl_lane_anchor': True, 'pack_reads': 'held'}, 'held'),
+    (HELD_DPAS_ROW, IGC_242, {'sycl_dpas': True, 'unguard_window_loads': True}, 'held'),
+    (FMA_ROW, NO_OCLOC, {'sycl_lane_anchor': True}, 'block'),
+])
+def test_a_row_says_how_its_kernels_operands_are_read(igc, which, probe, options, reads):
+    """On the FMA path alone: beside DPAS they are `held` whatever the row
+    says (`symbol.pack_reads`)."""
+    from tensorforge.backend.symbol import pack_reads
+    igc(probe)
+    context, note = pvc_table.apply(_descrs(*which), _ctx(_dtype(which[0])))
+    assert context.get_asked_options().asked() == options
+    assert pack_reads(context) == reads
+    assert ('pack_reads=held' in note) == ('pack_reads' in options)
+
+
+def test_a_held_row_is_the_text_with_held_operands(igc):
+    igc(NO_OCLOC)
+
+    def body(**options):
+        _, text = _kernel(HELD_ROW, **options)
+        return [line for line in text.splitlines() if not line.strip().startswith('//') and 'kernel_' not in line]
+    assert body() == body(pvc_table=False, pack_reads='held') != body(pack_reads='block')
 
 
 @pytest.mark.parametrize('probe', [IGC_242, IGC_1X, NO_OCLOC])
@@ -650,12 +711,24 @@ def test_the_order_8_derivative_is_read_in_blocks_with_the_anchor_alone(igc, pro
     assert 'wrong without' in note
 
 
-def test_how_operands_are_read_is_no_choice_of_the_tables(igc):
-    """A caller who asks for it keeps the kernel's row."""
+@pytest.mark.parametrize('by', ['keyword', 'environment'])
+@pytest.mark.parametrize('which, reads, options', [
+    (FMA_ROW, 'held', {'sycl_lane_anchor': True}),
+    (HELD_ANCHOR_ROW, 'block', {'sycl_lane_anchor': True}),
+    (HELD_ROW, 'block', {}),
+])
+def test_a_caller_says_how_operands_are_read_and_keeps_the_row(igc, monkeypatch, which, reads, options, by):
+    """The row's word on it gives way and its other columns stay
+    (`pvc_table.CALLERS_OWN`)."""
+    from tensorforge.backend.symbol import pack_reads
     igc(NO_OCLOC)
-    context, note = pvc_table.apply(_descrs(*FMA_ROW), _ctx(Datatype.F64, pack_reads='held'))
-    assert context.get_asked_options().asked() == {'pack_reads': 'held', 'sycl_lane_anchor': True}
-    assert note is not None
+    asked = {'pack_reads': reads} if by == 'keyword' else {}
+    if by == 'environment':
+        monkeypatch.setenv('TF_PACK_READS', reads)
+    context, note = pvc_table.apply(_descrs(*which), _ctx(Datatype.F64, **asked))
+    assert pack_reads(context) == reads
+    assert context.get_asked_options().asked() == {**asked, **options}
+    assert note is not None and 'pack_reads' not in note
 
 
 def _row_of(which):

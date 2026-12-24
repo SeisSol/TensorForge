@@ -11265,8 +11265,8 @@ GROUPS = {
          sub(PVC_TABLE, "            options = {'sycl_dpas': True}\n",
              "            options = {'sycl_dpas': True, **row.fma_options()}\n", 1)),
         ('the FMA columns dropped where DPAS falls back',
-         sub(PVC_TABLE, "    options = row.fma_options()\n    return options, _note(row, 'the FMA path'",
-             "    options = {}\n    return options, _note(row, 'the FMA path'", 1)),
+         sub(PVC_TABLE, "    options = {option: value for option, value in row.fma_options().items()\n"
+                        "               if option not in own}\n", "    options = {}\n", 1)),
         ('the accuracy class not asked',
          sub(PVC_TABLE, '        elif not terms.admits(asked, level, split=True):\n', '        elif False:\n', 1)),
         ('DPAS in double precision allowed',
@@ -12227,6 +12227,31 @@ GROUPS = {
              "under IGC 1.0.15468 (NEO 27642), wrong without',\n           block_runs=True),\n", 1)),
         ("a row whose anchor costs the reference IGC",
          sub(PVC_TABLE, "'a x1.001 [1.004] under IGC 2.42.6", "'a x1.001 [1.044] under IGC 2.42.6", 1)),
+    ]),
+    # The table's column that keeps a kernel's packed operands `held` where both compilers together are faster so, and
+    # the caller's word on it, which leaves the row's other columns.
+    'heldrows': ('tests/test_pvc_table.py::test_the_table_refuses_what_it_cannot_mean '
+                 'tests/test_pvc_table.py::test_the_anchor_for_the_drivers_compiler_costs_the_reference_nothing '
+                 'tests/test_pvc_table.py::test_a_kernel_is_held_where_that_is_faster_for_both_compilers_together '
+                 'tests/test_pvc_table.py::test_a_row_says_how_its_kernels_operands_are_read '
+                 'tests/test_pvc_table.py::test_a_held_row_is_the_text_with_held_operands '
+                 'tests/test_pvc_table.py::test_a_caller_says_how_operands_are_read_and_keeps_the_row', [
+        ("the column passed over",
+         sub(PVC_TABLE, "               if option not in own}\n",
+             "               if option not in own and option not in CALLERS_OWN}\n", 1)),
+        ("no row for a caller who says how operands are read",
+         sub(PVC_TABLE, "CALLERS_OWN: Tuple[str, ...] = ('pack_reads',)\n", "CALLERS_OWN: Tuple[str, ...] = ()\n", 1)),
+        ("the row's word before the caller's",
+         sub(PVC_TABLE, "               if option not in own}\n", "               }\n", 1)),
+        ("a row that says another way than held",
+         sub(PVC_TABLE, "        if row.pack_reads not in (None, 'held'):\n", "        if False:\n", 1)),
+        ("a kernel held that the two compilers together lose by",
+         sub(PVC_TABLE, "'held over blocks x0.922 [0.929] under", "'held over blocks x0.922 [0.959] under", 1)),
+        ("a measured row without the column",
+         sub(PVC_TABLE, "           lane_anchor=True, dpas_window=True, pack_reads='held'),\n",
+             "           lane_anchor=True, dpas_window=True),\n", 1)),
+        ("the anchor with held operands where it costs the reference IGC",
+         sub(PVC_TABLE, "held with a over held x1.008 [1.007]", "held with a over held x1.018 [1.007]", 1)),
     ]),
     # `Options.ceiling_dispatch`: the kernel's body a second time under launch bounds that leave a thread fewer
     # registers, which bounds and for which kernels, and the launcher that takes that function past three rounds.
