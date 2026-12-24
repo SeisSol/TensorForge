@@ -184,7 +184,10 @@ def test_an_arch_hipcc_does_not_know_is_a_skip(asked_by, stand_in, tmp_path,
 
 def test_what_hipcc_refuses_otherwise_is_a_failure(asked_by, stand_in,
                                                    tmp_path):
-    stand_in('hip', 'echo "error: expected expression" 1>&2; exit 1')
+    """Behind the compiler's words hipcc writes the command, whatever the
+    error was."""
+    stand_in('hip', 'echo "error: expected expression" 1>&2; '
+                    'echo "failed to execute:clang++ $*" 1>&2; exit 1')
     asked_by('toolchain')
     with served(), pytest.raises(AssertionError, match='expected expression'):
         machine.amd_assembly('', 'gfx90a', tmp_path)

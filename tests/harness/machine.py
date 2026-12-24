@@ -144,8 +144,11 @@ def amd_compile(source: str, arch: str, where: Path,
         [hipcc, '-O3', '-std=c++17', f'--offload-arch={arch}', '-I',
          toolchain.include_dir(), *flags, '--cuda-device-only', '-S', '-o',
          '-', str(path)], capture_output=True, text=True, timeout=1200)
+    # In the compiler's own words: hipcc repeats the command that failed, and
+    # that names the target.
+    said = re.sub(r'(?m)^failed to execute:.*$', '', run.stderr)
     if run.returncode and re.search(r'offload[- ]arch|unsupported .*arch|'
-                                    r'invalid target ID', run.stderr):
+                                    r'invalid target ID', said):
         pytest.skip(f'hipcc does not know {arch}')
     return run
 

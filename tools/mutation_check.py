@@ -11934,6 +11934,9 @@ GROUPS['machine'] = ('tests/test_machine.py tests/test_gpu_detect.py', [
     ('every error of hipcc taken for an unknown target',
      sub(MACHINE, '    if run.returncode and re.search(',
          '    if run.returncode or re.search(', 1)),
+    ("the command that hipcc repeats read as the compiler's words",
+     sub(MACHINE, "r'invalid target ID', said)",
+         "r'invalid target ID', run.stderr)", 1)),
 ])
 
 
