@@ -4014,21 +4014,33 @@ class MultilinearInstruction(ComputeInstruction):
                 asking for it is what has the body built again with the
                 answer.  The rows and the columns are the operand's own
                 strides on top, the whole addend one run-time shift on the
-                address of `(k, j)` (`Symbol.load`).
+                address of `(k, j)` (`Symbol.load`).  Where the operand's
+                cells are permuted against bank conflicts, the index inside
+                a copy is, and the distance is added behind that.  Of a
+                constant of the batch the block has one copy, the same for
+                all of them.
                 """
-                stride = self._ask_mult_stride()
-                if stride is None:
-                    return None
-                # The multiplications of a wave read each other's copies at
-                # once: the arenas are staggered for it.
-                wave = self._context.target.hw.vec_unit_length
-                self._neighbor_arenas = max(
-                    self.neighbor_arenas(),
-                    wave // self._num_threads if self._num_threads else 0)
                 strides = self._ops[1].symbol.data_view.get_dim_strides()
+                terms = [(rows, strides[0]), (columns, strides[1])]
+                away = None
+                if (self._ops[1].symbol.obj.addressing
+                        is not Addressing.NONE):
+                    stride = self._ask_mult_stride()
+                    if stride is None:
+                        return None
+                    if writer.swizzle_of(self._ops[1].symbol) is None:
+                        terms.append((mults, stride))
+                    else:
+                        away = writer.op('mul', INDEX, mults, stride,
+                                         hint='sh')
+                    # The multiplications of a wave read each other's copies
+                    # at once: the arenas are staggered for it.
+                    wave = self._context.target.hw.vec_unit_length
+                    self._neighbor_arenas = max(
+                        self.neighbor_arenas(),
+                        wave // self._num_threads if self._num_threads else 0)
                 shift = None
-                for value, step in ((rows, strides[0]), (columns, strides[1]),
-                                    (mults, stride)):
+                for value, step in terms:
                     term = (value if step == 1 else
                             writer.op('mul', INDEX, value, step, hint='sh'))
                     shift = (term if shift is None else
@@ -4036,7 +4048,8 @@ class MultilinearInstruction(ComputeInstruction):
                 with writer.speculative() as spec:
                     res = self._ops[1].symbol.load(
                         writer, self._context, None,
-                        unwindOp(0, j, k, 1, True), False, shift=shift)
+                        unwindOp(0, j, k, 1, True), False, shift=shift,
+                        away=away)
                     if not res:
                         spec.discard()
                 return res

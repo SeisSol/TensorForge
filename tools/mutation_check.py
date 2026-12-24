@@ -13979,6 +13979,26 @@ GROUPS['roomahead'] = (
          '        at = front\n', 1)),
 ])
 
+# The multiplications of a wave read a constant of the batch in the one
+# copy the block has of it (`MatmulOperands.B_shard`).
+GROUPS['onecopy'] = ('tests/test_amd_stacked.py -k the_wave_reads -n 4', [
+    ('a constant looked for in the arena of another multiplication',
+     sub(MULTILINEAR, '                if (self._ops[1].symbol.obj.addressing\n'
+         '                        is not Addressing.NONE):\n',
+         '                if True:\n', 1)),
+    ('every multiplication\'s own copy read in the arena of the lane\'s',
+     sub(MULTILINEAR, '                if (self._ops[1].symbol.obj.addressing\n'
+         '                        is not Addressing.NONE):\n',
+         '                if False:\n', 1)),
+    ('the distance to another copy permuted with the index',
+     sub(MULTILINEAR, '                    if writer.swizzle_of(self._ops[1].symbol) is None:\n',
+         '                    if True:\n', 1)),
+    ('the distance behind the permutation left out of the read',
+     sub(SYM,
+         '                              nontemporal=nontemp, cells=cells, shift=away,\n',
+         '                              nontemporal=nontemp, cells=cells,\n', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.

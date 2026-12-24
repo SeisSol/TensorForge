@@ -35,6 +35,7 @@ import numpy as np
 import pytest
 
 from harness import machine
+from small_lists import Operations
 from tensorforge.backend.instructions.compute.matmul import MatmulOperands
 from tensorforge.backend.instructions.compute.primitives import amd
 from tensorforge.backend.instructions.compute.primitives.amd import (
@@ -1514,6 +1515,58 @@ def test_the_shard_reads_the_temporary_where_its_producer_stored_it():
     assert not re.search(r"\bs\d+\[", gathered)
     assert "tensorforge::gather<64>" in gathered
     assert len(MFMA.findall(gathered)) == len(MFMA.findall(shard))
+
+
+WAVES = [("gfx90a", Datatype.F64, "mfma_f64_16x16x4f64"),
+         ("gfx942", Datatype.F64, "mfma_f64_16x16x4f64"),
+         ("gfx942", Datatype.F32, "mfma_f32_16x16x4f32"),
+         ("gfx1250", Datatype.F32, "wmma_f32_16x16x4_f32"),
+         ("gfx1251", Datatype.F64, "wmma_f64_16x16x4_f64")]
+
+
+@pytest.mark.parametrize("arch,datatype,issue", WAVES)
+def test_the_wave_reads_the_one_copy_of_a_constant(arch, datatype, issue):
+    """`Y = A X` with an `X` that the batch shares as it does `A`: a copy of
+    each for the whole block, and none a multiplication away, as another's
+    copy of an operand of its own is."""
+    def product(constants):
+        ops = Operations(constants=constants, datatype=datatype,
+                         shapes={k: (16, 16) for k in "AXYZ"},
+                         temporaries="X" if constants == "A" else "")
+        if constants == "A":
+            ops.product("X", "Z", "Z")
+        ops.product("Y", "A", "X")
+        return ops
+    asked = dict(tensor_cores=True, amd_matrix_k4=True)
+    for constants in ("A X", "A"):
+        kernel = product(constants).build(arch, "hip", **asked).get_kernel()
+        assert issue in kernel
+        assert product(constants).wrong(arch, **asked) == {}
+
+
+@pytest.mark.parametrize("arch,datatype,issue", WAVES)
+@pytest.mark.parametrize("swizzle", ["off", "volume"])
+def test_the_wave_reads_every_copy_of_a_temporary(swizzle, arch, datatype,
+                                                  issue):
+    """`X`, which two products read, lies in shared memory once for each
+    multiplication, and a fragment of the tile holds numbers of all of the
+    wave's.  Where its cells are permuted against bank conflicts
+    (`Options.swizzle`), they are by the index inside a copy: the distance
+    between two copies is no part of what is permuted."""
+    def products():
+        ops = Operations(constants="A B", datatype=datatype, temporaries="X",
+                         shapes={k: (16, 16) for k in "ABWXYZ"})
+        ops.product("X", "B", "Z")
+        ops.product("Y", "A", "X")
+        ops.product("W", "B", "X")
+        return ops
+    asked = dict(tensor_cores=True, amd_matrix_k4="shard", swizzle=swizzle)
+    kernel = products().build(arch, "hip", **asked).get_kernel()
+    assert issue in kernel
+    stored = re.findall(r"^ *s0\[(.*)\] = ", kernel, re.M)
+    assert stored
+    assert all(("^" in at) == (swizzle == "volume") for at in stored)
+    assert products().wrong(arch, **asked) == {}
 
 
 @pytest.mark.parametrize("arch,threads,options", [
