@@ -16,6 +16,8 @@ import contextlib
 import io
 import re
 
+import pytest
+
 from tensorforge.backend.instructions.builders.multilinear_builder import _contracts
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
@@ -25,6 +27,8 @@ from tensorforge.generators.descriptions import MultilinearDescr
 from tensorforge.generators.generator import Generator
 
 M = 16
+
+pytestmark = pytest.mark.usefixtures('one_function')
 
 
 def tensor(shape, alias):

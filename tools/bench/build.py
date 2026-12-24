@@ -52,7 +52,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[2]
 for extra in (ROOT / 'src', ROOT / 'tests', ROOT / 'tools'):
@@ -102,7 +102,14 @@ class Compiler:
     def aux(self) -> str:
         return self.entry.aux
 
-    def parse(self, log: str) -> Dict[str, int]:
+    def parse(self, log: str, functions: Sequence[str] = ()
+              ) -> Dict[str, int]:
+        """What the compiler said about `functions`, or about all of the file
+        where it names none of them: a file holds others besides the
+        workload's own -- the kernel of a small batch, the function of a
+        large one, whose registers and spills are not its figures."""
+        if self.entry.backend == 'cuda':
+            log = toolchain.ptxas_entries(log, tuple(functions)) or log
         return toolchain.report_fields(self.entry.backend, log)
 
     def compile_flags(self, arch: str) -> List[str]:
@@ -172,6 +179,9 @@ class WorkloadBuild:
     #: it (`Config.partition`).
     launches: int = 1
     kernels: List[str] = field(default_factory=list)
+    #: The functions those are in the file (`Generator.entry_functions`),
+    #: which the compiler's report is read for; none where that is all of it.
+    functions: List[str] = field(default_factory=list)
     error: str = ''
 
     def cost_fields(self) -> Dict[str, Optional[float]]:
@@ -375,6 +385,8 @@ def generate(workload: Workload, unit: BuildUnit) -> Tuple[Optional[str],
     record.generate_s = time.perf_counter() - started
     record.launches = len(gens)
     record.kernels = [f'kernel_{gen.get_base_name()}' for gen in gens]
+    record.functions = [name for gen in gens
+                        for name in gen.entry_functions()]
     # What it was built at, which with nothing asked for is what the generator
     # deduced or the tuner picked -- the widest launch's, for several.
     record.lanes = max(gen.lanes.num_threads for gen in gens)
@@ -500,7 +512,8 @@ def build(unit: BuildUnit, cache: Path = CACHE,
             tag = driver_bench.slug(record.name)
             log = out / f'{tag}.remarks'
             if log.exists():
-                record.static = compiler.parse(log.read_text())
+                record.static = compiler.parse(log.read_text(),
+                                               record.functions)
                 record.obj = out / f'{tag}.o'
                 _restore_compile_cost(record, out / f'{tag}.cost.json')
             elif not record.error:
@@ -533,7 +546,7 @@ def build(unit: BuildUnit, cache: Path = CACHE,
                 record.error = message
                 continue
             record.obj = obj
-            record.static = compiler.parse(message)
+            record.static = compiler.parse(message, record.functions)
             # Seconds of one translation unit while others compile beside
             # it: what the workload costs a build, not the build's wall time.
             record.compile_s = seconds

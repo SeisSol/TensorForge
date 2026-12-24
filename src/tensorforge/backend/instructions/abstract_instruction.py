@@ -682,9 +682,19 @@ def shared_spill_bytes(context, lanes: Optional[int] = None) -> int:
   return 0
 
 
-def _pin_every(context, body, num_threads) -> int:
+def registers_needed(context, body, num_threads: Optional[int] = None
+                     ) -> float:
+  """The registers a lane ptxas is expected to need for `body` to spill
+  nothing: `PTXAS_NEED` over what the body holds live at its peak, counted in
+  its own order (`body_pressure`)."""
+  total, _ = body_pressure(context, body, False, num_threads)
+  return PTXAS_NEED[0] + PTXAS_NEED[1] * total / 4
+
+
+def _pin_every(context, body, num_threads, need: Optional[float] = None
+               ) -> int:
   """Every how many loads the emitter fences the body (`Options.pin_loads`),
-  0 for none.
+  0 for none.  `need`, where given, is the body's `registers_needed`.
 
   Where the target has a fence (`Lexic.pin_fence`): on CUDA `__syncwarp()`,
   and only for multiplications over whole warps -- one narrower shares its
@@ -717,8 +727,8 @@ def _pin_every(context, body, num_threads) -> int:
   budget = getattr(target.hw, 'max_reg_per_thread', None)
   if budget is None:
     return 0
-  total, _ = body_pressure(context, body, False, num_threads)
-  need = PTXAS_NEED[0] + PTXAS_NEED[1] * total / 4
+  if need is None:
+    need = registers_needed(context, body, num_threads)
   return PIN_EVERY if need > budget / 4 - PIN_MARGIN else 0
 
 
@@ -1293,17 +1303,18 @@ class AbstractInstruction(ABC):
 
   @staticmethod
   def _emit_shared_body(context, writer, body, metrics=None,
-                        num_threads=None) -> None:
+                        num_threads=None, need=None) -> None:
     """Write `body`, counting into `metrics` (`common.metrics.BuildMetrics`)
     where it is given: what the emitter lays down, and the body's register
     footprint where the build asked for it.  `num_threads` is how many lanes
-    a multiplication is spread over."""
+    a multiplication is spread over, `need` the body's `registers_needed`
+    where the caller asked already."""
     _check_register_budget(body, _explicit_simd(context), context,
                            'shared body')
     if metrics is not None and metrics.pressure:
       _record_pressure(metrics, context, body, _explicit_simd(context),
                        num_threads)
-    context.pin_loads = _pin_every(context, body, num_threads)
+    context.pin_loads = _pin_every(context, body, num_threads, need)
     # The lanes of the multiplication, for what the emitter decides by them
     # (`Emitter._spmd_run_lanes`).
     context.mult_lanes = num_threads

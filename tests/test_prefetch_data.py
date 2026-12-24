@@ -79,7 +79,7 @@ def test_esimd_asks_for_the_pointers_in_one_message():
     assert src.count('tensorforge::prefetchL2(') == 0
 
 
-def test_cuda_asks_each_line_once_round_the_lanes():
+def test_cuda_asks_each_line_once_round_the_lanes(one_function):
     """A `prefetch.global.L2` names the 128-byte line holding its address:
     16 lines for 504 floats and 3 for each of 81.  The 32 lanes of a
     multiplication go round them, lane `j` asking for line `j`: one hint an

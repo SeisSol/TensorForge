@@ -102,6 +102,7 @@ INTEL_SPMD = Path('src/tensorforge/backend/instructions/compute/primitives/intel
 KPARAMS = Path('src/tensorforge/generators/kernel_params.py')
 OPTIONS = Path('src/tensorforge/common/options.py')
 PACKING = Path('src/tensorforge/common/matrix/packing.py')
+CEILING = Path('src/tensorforge/generators/ceiling.py')
 PTR = Path('src/tensorforge/backend/instructions/ptr_manip.py')
 EXPORT = Path('tools/seissol_export.py')
 INTEROP = Path('src/tensorforge/interop.py')
@@ -2585,9 +2586,9 @@ GROUPS = {
                   '                                if final._name_pinned else None)\n',
              '      twin._base_kernel_name = final._base_kernel_name\n', 1)),
         ('the check reading every entry of the file',
-         sub(GEN, '      return tuple(name + gen._launch_suffix(launch)\n'
-                  '                   for launch in range(len(gen._launch_groups())))\n',
-             '      return None\n', 1)),
+         sub(GEN, '    return tuple(name + self._launch_suffix(launch)\n'
+                  '                 for launch in range(len(self._launch_groups())))\n',
+             '    return None\n', 1)),
         ('an entry read by a name it holds',
          sub(Path('src/tensorforge/toolchain.py'),
              "        if _source_name(m.group('name')) in names:\n",
@@ -7425,7 +7426,8 @@ GROUPS = {
              '      CHECK_ERR;\n'
              '      cudaOccupancyMaxActiveBlocksPerMultiprocessor(', 1)),
         ('the first kernel launched with no shared memory allowed by the launcher',
-         sub(GEN, "      writer(lexic.set_shmem_size(kernel_name, 'config.sharedMemBytes'))\n",
+         sub(GEN, "      if self._ceiling is None:\n"
+                  "        writer(lexic.set_shmem_size(kernel_name, 'config.sharedMemBytes'))\n",
              '', 1)),
         ('the launch after the cut launched with no shared memory allowed by the launcher',
          sub(GEN, "          writer(lexic.set_shmem_size(kernel_name + suffix,\n"
@@ -11438,8 +11440,10 @@ GROUPS = {
          sub(GEN, "    if why is None and twin._one_round(twin._launch.cooperative):\n",
              "    if False:\n", 1)),
         ("launch_config reporting the form's launch where the per-element kernel runs",
-         sub(GEN, "      if self._small is not None:\n        counts = [f'{GeneralLexicon.NUM_ELEMENTS}{i}'\n",
-             "      if False:\n        counts = [f'{GeneralLexicon.NUM_ELEMENTS}{i}'\n", 1)),
+         sub(GEN, "      if self._small is not None:\n        with writer.If(self._dispatch_test(counts)):\n"
+                  "          writer(f'return launch_config_",
+             "      if False:\n        with writer.If(self._dispatch_test(counts)):\n"
+             "          writer(f'return launch_config_", 1)),
         ("`off` building the per-element kernel too",
          sub(GEN, "        or self._small_pick is not None or opts.form_dispatch != 'auto'\n",
              "        or self._small_pick is not None or False\n", 1)),
@@ -11741,6 +11745,103 @@ GROUPS = {
          sub(MULTILINEAR, "                or not (_copies(obj) or asked.prepare_operands\n"
                           "                        or asked.pack_reads == 'vector')):\n",
              "                or not (_copies(obj) or asked.prepare_operands)):\n", 1)),
+    ]),
+    # `Options.ceiling_dispatch`: the kernel's body a second time under launch bounds that leave a thread fewer
+    # registers, which bounds and for which kernels, and the launcher that takes that function past three rounds.
+    'ceilingdispatch': ('tests/test_ceiling_dispatch.py -n 4', [
+        ("the emptiest part's warps taken for every part's",
+         sub(CEILING, "    held = -(-blocks * _warps(hw, threads) // PARTS)\n",
+             "    held = max(1, blocks * _warps(hw, threads) // PARTS)\n", 1)),
+        ("registers given out one by one",
+         sub(CEILING, "a_lane // held // 8 * 8)\n", "a_lane // held)\n", 1)),
+        ("more registers than a thread can name",
+         sub(CEILING, "    return min(hw.max_reg_per_thread // 4, a_lane // held // 8 * 8)\n",
+             "    return a_lane // held // 8 * 8\n", 1)),
+        ("the margin above the need instead of below it",
+         sub(CEILING, "        if blocks is not None or left >= need - MARGIN:\n",
+             "        if blocks is not None or left >= need + MARGIN:\n", 1)),
+        ("a ceiling for a body smaller than any measured",
+         sub(CEILING, "    if blocks is None and need < LEAST:\n", "    if False:\n", 1)),
+        ("more blocks than the shared memory has room for",
+         sub(CEILING, "    if held is not None:\n        most = min(most, held)\n", "", 1)),
+        ("a second function with every register the first one has",
+         sub(CEILING, "            return (None if left >= hw.max_reg_per_thread // 4\n"
+                      "                    else Ceiling(count, left))\n",
+             "            return Ceiling(count, left)\n", 1)),
+        ("a transfer's loop taken for a rolled one",
+         sub(CEILING, " and s.attr('unroll') is not True\n", "\n", 1)),
+        ("a loop ahead of the one over the batch taken for the element's",
+         sub(CEILING, "               if loop.attr('next') is not None or loop.attr('batch')\n",
+             "", 1)),
+        ("a loop over the batch written as text not looked into",
+         sub(CEILING, "               if loop.attr('next') is not None or loop.attr('batch')\n",
+             "               if loop.attr('next') is not None\n", 1)),
+        ("a body with a loop inside given a second function",
+         sub(GEN, "    if any(ceiling.rolled(section.body) for section in self._sections):\n",
+             "    if False:\n", 1)),
+        ("a bound the caller asked for passed over",
+         sub(GEN, "    if options.min_blocks_per_sm != 1:\n", "    if False:\n", 1)),
+        ("a second function where it was measured to lose",
+         sub(GEN, "        and not str(target.hw.model).startswith(ceiling.ARCHS)):\n",
+             "        and False):\n", 1)),
+        ("a number of blocks asked for in vain where the rule does not hold",
+         sub(GEN, "    if (options.ceiling_dispatch == 'auto'\n"
+                  "        and not str(target.hw.model).startswith(ceiling.ARCHS)):\n",
+             "    if not str(target.hw.model).startswith(ceiling.ARCHS):\n", 1)),
+        ("a form of several elements given a second function",
+         sub(GEN, "    if self._element_group is not None:\n      return 'a multi-element form'\n",
+             "", 1)),
+        ("a grid that is not the device's counted in rounds of it",
+         sub(GEN, "    if (not self._launch.persistent or options.resident_grid > 0\n"
+                  "        or self._one_round(self._launch.cooperative)):\n",
+             "    if False:\n", 1)),
+        ("a candidate of a search built with a second function",
+         sub(GEN, "    gen._checks_outputs = False\n    gen._may_ceiling = False\n",
+             "    gen._checks_outputs = False\n", 1)),
+        ("the twin of small batches given a second function",
+         sub(GEN, "      twin._may_ceiling = False\n", "", 1)),
+        ("the second function under the bounds of the first",
+         sub(GEN, "      min_blocks = self._ceiling.blocks\n", "      pass\n", 1)),
+        ("the last element of the third round handed to the second function",
+         sub(GEN, "          writer(f'from = static_cast<std::size_t>({elements}) * smCount * '\n"
+                  "                 f'held + 1;')\n",
+             "          writer(f'from = static_cast<std::size_t>({elements}) * smCount * '\n"
+             "                 f'held;')\n", 1)),
+        ("the ceiling's rounds counted in blocks, not in their elements",
+         sub(GEN, "    elements = (ceiling.ROUNDS * launch.mults_per_block\n"
+                  "                * max(1, self._stack))\n",
+             "    elements = ceiling.ROUNDS * max(1, self._stack)\n", 1)),
+        ("a second function launched that the compiler spilled for",
+         sub(GEN, "        with writer.If(f'heldLarge > held && localLarge <= local + '\n"
+                  "                       f'{ceiling.SPILL}'):\n",
+             "        with writer.If('heldLarge > held'):\n", 1)),
+        ("a second function launched of which an SM holds no more",
+         sub(GEN, "        with writer.If(f'heldLarge > held && localLarge <= local + '\n",
+             "        with writer.If(f'localLarge <= local + '\n", 1)),
+        ("the first function launched behind the second",
+         sub(GEN, "          writer(f'{call(large_name, \"grid\", \"block\", \"config.sharedMemBytes\")};')\n"
+                  "          writer('CHECK_ERR;')\n"
+                  "          writer('return;')\n",
+             "          writer(f'{call(large_name, \"grid\", \"block\", \"config.sharedMemBytes\")};')\n"
+             "          writer('CHECK_ERR;')\n", 1)),
+        ("the second function over the grid of the first",
+         sub(GEN, "      if self._ceiling is not None and not large:\n        with writer.If(self._large_test(counts)):\n",
+             "      if False:\n        with writer.If(self._large_test(counts)):\n", 1)),
+        ("the option in the line of the options",
+         sub(OPTIONS, "        parse=parse_ceiling_dispatch,\n        codegen=False,\n",
+             "        parse=parse_ceiling_dispatch,\n        codegen=True,\n", 1)),
+        ("the oracle reading the names of every kernel of the file",
+         sub(ORACLE, "    return src if head < 0 or behind < 0 else src[:behind]\n",
+             "    return src\n", 1)),
+    ]),
+    # The same where the tuner has picked a kernel for large batches and one for small ones, each a single function.
+    'ceilingtuned': ('tests/test_batch_dispatch.py::'
+                     'test_the_launcher_hands_small_batches_to_the_second_kernel', [
+        ("a kernel the tuner picked given a second function",
+         sub(GEN, "    if self._tuned is not None or self._small is not None:\n"
+                  "      return 'the tuner picked its kernels'\n", "", 1)),
+        ("the tuner's kernel of small batches given a second function",
+         sub(GEN, "      small._may_ceiling = False\n", "", 1)),
     ]),
 }
 

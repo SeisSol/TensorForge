@@ -999,7 +999,7 @@ def test_a_run_of_whole_lane_blocks_is_read_without_a_condition():
     (41, Datatype.F64, 9, 7), (120, Datatype.F64, 19, 11),
     (120, Datatype.F32, 19, 7)])
 def test_several_blocks_of_a_column_are_one_load(rows, datatype, block,
-                                                 vector):
+                                                 vector, one_function):
     """Two values of double precision or four of single, a lane's rows in the
     blocks of a column side by side: what one load takes where `block` takes
     one a block."""

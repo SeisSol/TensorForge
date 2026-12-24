@@ -353,7 +353,7 @@ def test_where_no_load_goes_the_values_stay_unless_nothing_closes():
     assert 0 < IMAGES_BELOW < 0.5
 
 
-def test_within_the_budget_igc_keeps_the_values():
+def test_within_the_budget_igc_keeps_the_values(one_function):
     """The budget SYCL's SPMD lowering gives on Intel keeps the values where
     the body is within it (`Budget.fallback`): the kernel is the one
     `register_values` builds.  Elsewhere the images stay whole, and it is

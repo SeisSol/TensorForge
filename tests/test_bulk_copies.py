@@ -92,7 +92,7 @@ def test_off_by_default():
 
 
 @pytest.mark.parametrize('name', ALIGNED)
-def test_the_window_is_one_copy_its_threads_wait_for(name):
+def test_the_window_is_one_copy_its_threads_wait_for(name, one_function):
     """The whole window in one copy of its bytes, the cursor armed ahead of
     everything with a barrier behind it, and every wait one on the cursor:
     no group, no commit."""

@@ -394,7 +394,7 @@ def _build(descrs, **opts):
     return gen.get_kernel()
 
 
-def test_an_output_the_kernel_wrote_before_asks_nothing():
+def test_an_output_the_kernel_wrote_before_asks_nothing(one_function):
     """Cut into two batches, the second accumulates into what the first
     wrote: no read ahead under `always` -- the kernel's own intermediate, not
     what the caller hands in -- where the accumulation alone takes it."""

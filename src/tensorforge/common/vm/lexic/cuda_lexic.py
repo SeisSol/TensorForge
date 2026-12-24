@@ -62,6 +62,25 @@ class CudaLexic(Lexic):
       CHECK_ERR;
     }}"""
 
+  def function_room(self, blocks, local, func_name, block, shmem):
+    """Statements that leave in `blocks`, an `int` they declare, how many
+    blocks of `func_name` an SM holds at once -- its dynamic shared memory
+    allowed first, as in `get_launch_size` -- and in `local`, a
+    `std::size_t`, the bytes of local memory a thread of it takes: what the
+    compiler spilled is in it."""
+    return f"""int {blocks} = 0;
+    std::size_t {local} = 0;
+    {{
+      cudaFuncAttributes attributes;
+      cudaFuncSetAttribute({func_name}, cudaFuncAttributeMaxDynamicSharedMemorySize, {shmem});
+      CHECK_ERR;
+      cudaOccupancyMaxActiveBlocksPerMultiprocessor(&{blocks}, {func_name}, {block}.x * {block}.y * {block}.z, {shmem});
+      CHECK_ERR;
+      cudaFuncGetAttributes(&attributes, {func_name});
+      CHECK_ERR;
+      {local} = attributes.localSizeBytes;
+    }}"""
+
   def set_shmem_size(self, func_name, shmem):
     return f"""static bool shmemsizeset = false;
     if (!shmemsizeset) {{

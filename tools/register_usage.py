@@ -60,7 +60,7 @@ sys.path.insert(0, str(ROOT / 'src'))
 
 import tensorforge.backend.pir as pir  # noqa: E402
 from tensorforge import toolchain  # noqa: E402
-from tensorforge.common.context import Context  # noqa: E402
+from tensorforge.common.context import Context, Options  # noqa: E402
 from tensorforge.generators import lanes  # noqa: E402
 from tensorforge.generators.generator import Generator  # noqa: E402
 
@@ -139,9 +139,12 @@ def generate(mod, arch: str, ceiling: Optional[int],
     import tensorforge.backend.instructions.abstract_instruction as ai
     pir.emit, ai.pir.emit = hook, hook
     try:
+        # One function a kernel: what a second one is given
+        # (`Options.ceiling_dispatch`) is not what the body takes.
         ctx = Context(arch=arch,
                       backend=(backend or BACKENDS['hip']).generator_backend,
-                      fp_type=getattr(mod, 'DTYPE', None))
+                      fp_type=getattr(mod, 'DTYPE', None),
+                      options=Options(ceiling_dispatch='off'))
         config = lanes.deduce(mod.descr_list(), ctx, ceiling=ceiling)
         gen = Generator(mod.descr_list(), ctx, lanes=config)
         with contextlib.redirect_stdout(io.StringIO()):
