@@ -30,6 +30,9 @@ from tensorforge.backend.instructions.compute.primitives import nvidia
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
+
 ATOM_TYPE = Datatype.F32
 
 

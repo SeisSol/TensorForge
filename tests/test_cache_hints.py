@@ -23,6 +23,9 @@ from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.generators.generator import Generator
 
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
+
 
 def _kernel(kernel, **options):
     import seissol_suite as fx

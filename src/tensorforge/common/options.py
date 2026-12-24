@@ -3738,8 +3738,20 @@ declare('tensor_cores',
             'search over configurations has to -- flipping the module '
             'constant changes it for every build in the process.')
 
+#: The architectures, by prefix, on which `multi_element` is `auto` where
+#: nobody asks for anything: those the forms were measured on.
+MULTI_ELEMENT_ARCHS = ('sm_90', 'sm_100')
+
+
+def _multi_element_rule(target) -> str:
+  """`multi_element` where nobody asks: `auto` under CUDA on the
+  architectures the forms were measured on, `off` elsewhere."""
+  measured = str(target.hw.model).startswith(MULTI_ELEMENT_ARCHS)
+  return 'auto' if target.backend == 'cuda' and measured else 'off'
+
+
 declare('multi_element',
-        default='off',
+        rule=_multi_element_rule,
         env='TF_MULTI_ELEMENT',
         parse=parse_multi_element,
         doc='Lay a kernel out over groups of elements rather than one element '
@@ -3747,8 +3759,8 @@ declare('multi_element',
             'layout, `generators.element_group`): a block of E warps, one a '
             'multiplication, takes E consecutive elements together, stages '
             'their operands side by side in shared memory and the '
-            'batch-constant operator once for the block.  `off`, the '
-            'default, never -- but the high-order tile where it is asked for '
+            'batch-constant operator once for the block.  `off` never -- but '
+            'the high-order tile where it is asked for '
             '(`matrix_tile`); `force` wherever the fill rule finds a plan; '
             '`auto` in the form measured to pay (`element_group.auto_plan`), '
             'and per element where the launch has to be handed a mask of the '
@@ -3767,8 +3779,16 @@ declare('multi_element',
             'unmeasured ones included: the volume at o8 on sm_80 and sm_120, '
             'say.  On Intel under SPMD at F32 the lanes form, where its plan '
             'holds the output in one row range (`element_group.AUTO_LANES`); '
-            'nothing elsewhere.  Off by default, so that a kernel no job has '
-            'measured reaches only a build that asks for `auto`.')
+            'nothing elsewhere.\n'
+            '`auto` is the default under CUDA on GH200 and GB200 '
+            '(`MULTI_ELEMENT_ARCHS`).  152 of SeisSol\'s kernels, elastic and '
+            'acoustic, orders 4 to 8, single and double precision, took under '
+            'it 0.80 of the per-element kernels\' time at 4096 elements and '
+            '0.61 at 262144 on GB200, in geometric mean, and 0.84 and 0.75 on '
+            'GH200; up to 1024 elements, where the launcher takes the '
+            'per-element kernel (`form_dispatch`), 0.99 to 1.02 (Horizon '
+            '154133, Vista 1266441).  `off` elsewhere, so that a form no job '
+            'has measured reaches only a build that asks for it.')
 
 declare('multi_element_fma',
         default='auto',

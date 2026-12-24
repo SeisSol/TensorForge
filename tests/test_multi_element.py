@@ -998,9 +998,21 @@ def test_force_takes_the_layout_where_off_does_not():
     assert auto is not None and auto.lanes.mapping is not None
 
 
-def test_the_option_is_off_by_default():
-    from tensorforge.common.options import registry
-    assert registry()['multi_element'].default == 'off'
+@pytest.mark.parametrize('arch,backend,asked', [
+    ('sm_90a', 'cuda', 'auto'), ('sm_100a', 'cuda', 'auto'),
+    ('sm_86', 'cuda', 'off'), ('sm_80', 'cuda', 'off'),
+    ('sm_120', 'cuda', 'off'), ('sm_103a', 'cuda', 'off'),
+    ('sm_90a', 'acpp', 'off'), ('gfx942', 'hip', 'off'),
+    ('pvc', 'oneapi', 'off')])
+def test_the_forms_are_the_default_where_they_were_measured(
+        arch, backend, asked, monkeypatch):
+    from tensorforge.common.options import Options
+    from tensorforge.common.target import Target
+    monkeypatch.delenv('TF_MULTI_ELEMENT', raising=False)
+    monkeypatch.delenv('TF_OPTIONS', raising=False)
+    options = Options().resolve(Target(arch, backend))
+    assert options.multi_element == asked
+    assert 'multi_element' not in options.delta()
 
 
 # -- the lanes form ----------------------------------------------------------- #
@@ -2520,8 +2532,10 @@ def test_the_lanes_forms_fmas_stand_where_they_are(backend, arch, spelled):
 
 @pytest.mark.parametrize('shape', ['volume', 'chain'])
 def test_off_is_the_kernel_without_the_option(shape):
-    """Byte for byte: the switch off builds what the default builds."""
-    assert _kernel(shape=shape, multi_element='off') == _kernel(shape=shape)
+    """Byte for byte: the switch off builds what the default builds where
+    the forms were not measured."""
+    assert (_kernel('sm_86', shape=shape, multi_element='off')
+            == _kernel('sm_86', shape=shape))
 
 
 def test_a_refused_plan_builds_the_default_kernel():

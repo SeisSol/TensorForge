@@ -32,6 +32,9 @@ from tensorforge.generators.generator import Generator
 
 from test_launch_boundary import _barrier, _function, _module
 
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
+
 SET = 'cudaFuncSetAttribute({kernel}, cudaFuncAttributeMaxDynamicSharedMemorySize, '
 QUERY = 'cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocksPerSM, {kernel}, '
 

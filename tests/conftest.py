@@ -338,6 +338,18 @@ def one_function(monkeypatch):
     monkeypatch.setenv("TF_CEILING_DISPATCH", "off")
 
 
+@pytest.fixture
+def per_element(monkeypatch):
+    """Kernels over one element a multiplication, for a test that reads that
+    form's text or what is decided for it.  Under CUDA on sm_90 and sm_100 a
+    caller who asks for nothing gets the form that was measured to be the
+    faster one (`Options.multi_element` `auto`), over a group of elements in
+    many a kernel.  Asked for by the tests that need it alone, or by a file
+    that is about the per-element form; all others build what a caller
+    gets."""
+    monkeypatch.setenv("TF_MULTI_ELEMENT", "off")
+
+
 @pytest.fixture(scope="session")
 def cache_root() -> Path:
     _CACHE_ROOT.mkdir(parents=True, exist_ok=True)

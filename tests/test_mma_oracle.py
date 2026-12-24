@@ -30,6 +30,9 @@ import pytest
 from harness.compare import normwise
 from tensorforge.common.basic_types import Datatype
 
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
+
 ROOT = Path(__file__).resolve().parent.parent
 
 #: Normwise, by precision: 3xTF32 and FP64.

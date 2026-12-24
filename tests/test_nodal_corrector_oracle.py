@@ -30,6 +30,9 @@ import test_nodal_corrector as corrector
 import test_nodal_predictor_oracle as npo
 from tensorforge.generators import element_group as eg
 
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
+
 #: Normwise, an element's output against NumPy's, by precision.
 TOLERANCE = {'s': 1e-6, 'd': 1e-12}
 

@@ -679,6 +679,7 @@ def test_the_lane_batched_emulation_names_its_plan_as_its_class_reads_it():
 
 
 @pytest.mark.parametrize('arch', ['sm_86', 'sm_90a'])
+@pytest.mark.usefixtures('per_element')
 def test_each_product_of_a_lone_chain_takes_its_own_accumulator(arch):
     """Where a step has a single chain -- the warp's two multiplications
     stacked along N into one tile (`nvidia._stacked`) -- each of 3xTF32's

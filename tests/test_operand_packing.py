@@ -29,6 +29,9 @@ from tensorforge.common.options import Options
 from tensorforge.generators.descriptions import GemmDescr
 from tensorforge.generators.generator import Generator
 
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
+
 
 def _tensor(values, alias="A"):
     values = np.asarray(values, dtype=float)

@@ -37,6 +37,9 @@ from tensorforge.common.options import parse_ceiling_dispatch
 from tensorforge.generators import ceiling
 from tensorforge.reference import kernel_eval
 
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
+
 #: The kernels: (kernel, order, architecture) of SeisSol's elastic ones in
 #: single precision, and the blocks an SM and the registers a thread of the
 #: second function, None where there is none: the derivative of order 4 needs
@@ -367,7 +370,8 @@ def _launches(gen, where):
 
 @pytest.fixture(scope='module')
 def launched(tmp_path_factory):
-    return _launches(_built(programmatic_launch=True),
+    # Built ahead of `per_element`, which holds for a test's own time.
+    return _launches(_built(programmatic_launch=True, multi_element='off'),
                      tmp_path_factory.mktemp('launched'))
 
 

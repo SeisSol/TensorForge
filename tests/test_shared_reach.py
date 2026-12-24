@@ -38,6 +38,9 @@ from tensorforge.common.options import Options
 from tensorforge.generators.generator import Generator
 from tensorforge.reference import kernel_eval
 
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
+
 # --------------------------------------------------------------------------- #
 # How far a body reads
 # --------------------------------------------------------------------------- #

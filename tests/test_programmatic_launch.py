@@ -49,7 +49,7 @@ WAIT = 'tensorforge::gridDependencyWait();'
 LAUNCH = 'tensorforge::launchProgrammatic('
 CASES = Path(__file__).resolve().parent / 'cases'
 
-pytestmark = pytest.mark.usefixtures('one_function')
+pytestmark = pytest.mark.usefixtures('one_function', 'per_element')
 
 
 def _description(kernel, invariant=()):
