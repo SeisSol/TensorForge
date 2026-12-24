@@ -142,6 +142,8 @@ ENTRIES = Path('src/tensorforge/backend/pir/entries.py')
 WRITER = Path('src/tensorforge/backend/writer.py')
 IGC_LISTING = Path('tools/igc_listing.py')
 TENSOR = Path('src/tensorforge/common/matrix/tensor.py')
+SPP = Path('src/tensorforge/common/matrix/spp.py')
+BOX = Path('src/tensorforge/common/matrix/boundingbox.py')
 LANES = Path('src/tensorforge/generators/lanes.py')
 YATETO = Path('src/tensorforge/frontend/yateto.py')
 ANTIUNIFY = Path('src/tensorforge/analysis/antiunify.py')
@@ -14803,6 +14805,36 @@ GROUPS['pastend'] = ('tests/test_global_reach.py -n 4', [
     ('a member of a run stopped where the longest ends',
      sub(REACH, 'end = (min(members) if members',
          'end = (max(members) if members', 1)),
+])
+
+# A kernel does not depend on whose integers describe it.
+GROUPS['plainints'] = ('tests/test_plain_integers.py -n 4', [
+    ("the entries of a mask counted in numpy's integers",
+     sub(SPP, 'int(np.count_nonzero(self.mask))',
+         'np.count_nonzero(self.mask)', 1, 'MaskSPP')),
+    ("the entries of a list counted in numpy's integers",
+     sub(SPP, 'int(np.count_nonzero(self.indexmask))',
+         'np.count_nonzero(self.indexmask)', 1)),
+    ("the entries of a mask numbered in numpy's integers",
+     sub(SPP, 'preindex = int(self.indexmask[tupleindex])',
+         'preindex = self.indexmask[tupleindex]', 1, 'MaskSPP')),
+    ("the entries of a list numbered in numpy's integers",
+     sub(SPP, 'preindex = int(self.indexmask[tupleindex])',
+         'preindex = self.indexmask[tupleindex]', 1, 'ListSPP')),
+    ("a mask that answers with numpy's truth",
+     sub(SPP, 'return bool(all(', 'return (all(', 1, 'MaskSPP')),
+    ("a list that answers with numpy's truth",
+     sub(SPP, 'return bool(all(', 'return (all(', 1, 'ListSPP')),
+    ("a box that begins at the caller's integers",
+     sub(BOX, 'tuple(map(index, lower))', 'tuple(lower)', 1)),
+    ("a box that ends at the caller's integers",
+     sub(BOX, 'tuple(map(index, upper))', 'tuple(upper)', 1)),
+    ('a box rounded to whole numbers',
+     sub(BOX, 'tuple(map(index, upper))', 'tuple(map(int, upper))', 1)),
+    ("a shape in the caller's integers",
+     sub(TENSOR, 'tuple(map(index, shape))', 'tuple(shape)', 1)),
+    ("the offset of a part in the caller's integers",
+     sub(TENSOR, 'list(map(index, offset))', 'list(offset)', 1)),
 ])
 
 

@@ -33,7 +33,7 @@ from small_lists import Operations
 from tensorforge.backend.pir.core import LaneAxis, RegisterLayout
 from tensorforge.backend.symbol import Symbol, SymbolType
 from tensorforge.common.basic_types import Datatype
-from tensorforge.common.context import Context
+from tensorforge.common.context import Context, Options
 from tensorforge.generators.generator import Generator
 
 CASES = Path(__file__).resolve().parent / "cases"
@@ -62,12 +62,15 @@ _WRITE = re.compile(r"^\s*(?P<reg>r\d+)\[(?P<slot>\d+)\]\s*=\s*(?P<tmp>v\d+\w*)\
 
 
 def _generate(case: str, arch: str = "gfx90a"):
+    """With the fill, whoever reads the image: forwarded, a load of it reads
+    the memory the fill copied (`Options.forward_memory`)."""
     path = CASES / case
     spec = importlib.util.spec_from_file_location(path.stem, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     ctx = Context(arch=arch, backend="hip",
-                  fp_type=getattr(mod, "DTYPE", None) or Datatype.F32)
+                  fp_type=getattr(mod, "DTYPE", None) or Datatype.F32,
+                  options=Options(forward_memory=False))
     gen = Generator(mod.descr_list(), ctx)
     gen.generate()
     return gen.get_kernel()

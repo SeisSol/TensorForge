@@ -1,13 +1,17 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
+from operator import index
 from typing import List
 
 class BoundingBox:
     def __init__(self, lower: List[int], upper: List[int]):
         assert len(lower) == len(upper)
-        self._lower = tuple(lower)
-        self._upper = tuple(upper)
+        # Python's own integers, whatever the caller counted with: numpy's
+        # print their type from numpy 2 on, and a kernel is named after its
+        # text.
+        self._lower = tuple(map(index, lower))
+        self._upper = tuple(map(index, upper))
 
     def intersect(self, other):
         return BoundingBox(
