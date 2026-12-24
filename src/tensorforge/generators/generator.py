@@ -4770,10 +4770,10 @@ class Generator:
     # most that a section of the launch runs over.
     heads = dict.fromkeys(self._sections[i].count_index
                           for i in self._launch_groups()[launch_index])
-    counts = [stacking.count(head, self._stack) for head in heads]
+    each = [stacking.count(head, self._stack) for head in heads]
     if self._stack > 1:
-      counts = [f'static_cast<size_t>{count}' for count in counts]
-    stacks = functools.reduce('std::max({}, {})'.format, counts)
+      each = [f'static_cast<size_t>{count}' for count in each]
+    stacks = functools.reduce('std::max({}, {})'.format, each)
     # The blocks they fill, and no launch has more: a block past them finds
     # no element and has to be started all the same.  On an RTX 3080 the
     # fluxes over the neighbors' faces of 1024 cells took twice the time with
