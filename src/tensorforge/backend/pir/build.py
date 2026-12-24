@@ -34,6 +34,7 @@ from .core import (BOOL, INDEX, SCALAR_LAYOUT, Access, BufferType, CellLanes,
                    base_elem, base_space, Uniformity, SIZE, StackedAddress,
                    collect_accesses)
 from . import engines
+from .repeats import Repeats
 from .roles import Role, RoleSplit, SplitHandle
 from .transfers import tagged
 
@@ -340,6 +341,13 @@ class IRBuilder:
         self._version: Dict[int, int] = {}
         #: The number of the latest read a loop's body recorded (`_carry`).
         self._carry_seq = 0
+        #: Moves on wherever building the same thing once more may add other
+        #: statements than the last time, though all it found is in reach: a
+        #: value written in place (`_wrote`) and arithmetic over one
+        #: (`_versioned`), another operation (`begin_operation`), a part of
+        #: the body taken back (`_rollback`), something noted outside it
+        #: (`on_rollback`).
+        self._epoch = 0
         self._fptype = fptype
         self.context = context
         # token id -> the accesses its copy performs, so that `wait` can carry
@@ -405,6 +413,7 @@ class IRBuilder:
         # Kept apart or not, a load says which operation asked for it
         # (`asked_by`).
         self._joined += 1
+        self._epoch += 1
 
     # -- values ------------------------------------------------------------ #
 
@@ -456,6 +465,17 @@ class IRBuilder:
             return shared()
         self._objects -= 1
         return self._objects
+
+    def last_number(self) -> int:
+        """The last number a value got, in this body or in one that numbers
+        with it."""
+        return (self._counter if self._alloc is None
+                else self._alloc.last_number())
+
+    def repeats(self) -> Repeats:
+        """What a nest written out into this body asks for again and again
+        (`repeats.Repeats`)."""
+        return Repeats(self)
 
     def scratch(self) -> 'IRBuilder':
         """A builder for statements a pass splices into this body once it is
@@ -547,7 +567,15 @@ class IRBuilder:
         for a in accesses:
             if (a.space is MemSpace.REGISTER and a.writes
                     and isinstance(a.base, Value)):
-                self._version[a.base.id] = self._version.get(a.base.id, 0) + 1
+                written = self._version.get(a.base.id, 0)
+                self._version[a.base.id] = written + 1
+                if not written or not isinstance(a.base.type, BufferType):
+                    # Arithmetic over the value is another one from here on.
+                    # An image is loaded from and stored to, which is shared
+                    # nowhere, and a nest stores into its own at every step:
+                    # from its first write on, what is computed from its
+                    # pointer says so itself (`_versioned`).
+                    self._epoch += 1
 
     # -- sharing of pure results ------------------------------------------- #
     #
@@ -606,6 +634,9 @@ class IRBuilder:
         parts = key[2]
         if not any(isinstance(p, int) and p in version for p in parts):
             return key
+        # Behind the next write it is another read, also of an image, whose
+        # writes alone say nothing (`_wrote`).
+        self._epoch += 1
         return (key[0], key[1],
                 tuple((p, version[p]) if isinstance(p, int) and p in version
                       else p for p in parts), key[3])
@@ -3573,6 +3604,7 @@ class IRBuilder:
     def _rollback(self, scope, mark, counter, names, depth, undo_mark=0,
                   objects=(0, None), writes=None):
         del scope.body[mark:]
+        self._epoch += 1
         # Whatever the attempt shared points into the part of the body that
         # just went away, so it may not be handed to the next caller.
         scope.avail = {k: e for k, e in scope.avail.items() if e[1] < mark}
@@ -3619,6 +3651,7 @@ class IRBuilder:
         place that cannot see any of it.
         """
         self._undo.append(undo)
+        self._epoch += 1
 
     # -- text-based Writer interface --------------------------------------- #
 

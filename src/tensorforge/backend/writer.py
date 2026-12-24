@@ -25,6 +25,10 @@ class VarAlloc:
         self.counter += 1
         return self.counter
 
+    def last_number(self):
+        """The last index handed out."""
+        return self.counter
+
     def next_object_index(self):
         """Hand out an object's number: negative, counting down from -1."""
         self.objects -= 1

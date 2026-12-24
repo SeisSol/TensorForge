@@ -128,6 +128,7 @@ CARRY = Path('src/tensorforge/backend/pir/carry.py')
 ATOMICS = Path('src/tensorforge/backend/pir/atomics.py')
 FORWARD = Path('src/tensorforge/backend/pir/forward.py')
 FLOW = Path('src/tensorforge/backend/pir/flow.py')
+REPEATS = Path('src/tensorforge/backend/pir/repeats.py')
 IMMEDIATES = Path('src/tensorforge/backend/pir/immediates.py')
 SINK = Path('src/tensorforge/backend/pir/sink.py')
 DEMAND = Path('src/tensorforge/backend/pir/demand.py')
@@ -1614,8 +1615,8 @@ GROUPS = {
          sub(CORE, '        return element // self.block',
              '        return element // (self.block * self.stride)')),
         ('LeadIndex.layout drops the stride',
-         sub(SYM, 'return RegisterLayout((LaneAxis(self._block, self._stride),))',
-             'return RegisterLayout((LaneAxis(self._block, 1),))')),
+         sub(SYM, 'return _one_axis(self._block, self._stride)',
+             'return _one_axis(self._block, 1)')),
         ('holders unions instead of intersecting',
          sub(CORE, '            out &= set(axis.holders(i, threads))',
              '            out |= set(axis.holders(i, threads))')),
@@ -14854,6 +14855,167 @@ GROUPS['flowtrips'] = ('tests/test_flow.py -n 4', [
      sub(FLOW, '                if self._registers_too '
                'or isinstance(read[0][1], _Cells):\n',
          '                if True:\n', 1)),
+])
+
+#: That a nest's repeated accesses are copied where a copy is what building
+#: them once more adds, and only there (`pir.repeats`).
+GROUPS['repeats'] = ('tests/test_repeats.py -n 4', [
+    ('what a nest asks for again built every time',
+     sub(REPEATS, '        if made.steps is None:\n', '        if True:\n', 1)),
+    ('a copy written behind a change of what it goes by',
+     sub(REPEATS, '        if made.epoch != writer._epoch:\n'
+                  '            return False\n', '', 1)),
+    ('a copy written in a loop opened since',
+     sub(REPEATS, '            if scope.loop:\n'
+                  '                return False\n', '', 1)),
+    ('a copy written behind the scope of the first',
+     sub(REPEATS, '                return False\n        return False\n',
+         '                return False\n        return True\n', 1)),
+    ('what the first adds besides taken for what it adds each time',
+     sub(REPEATS, 'if made.tries < 2\n', 'if made.tries < 1\n', 1)),
+    ('one transfer written again under its tag',
+     sub(REPEATS, '        if (writer._next_transfer != tags\n'
+                  '                or [t.id', '        if ([t.id', 1)),
+    ('a number that no statement shows left out',
+     sub(REPEATS, '        if (writer._next_transfer != tags\n'
+                  '                or [t.id for s in added for t in s.target]\n'
+                  '                != list(range(last + 1, '
+                  'writer.last_number() + 1))):\n',
+         '        if writer._next_transfer != tags:\n', 1)),
+    ('what the asker computed from the value it hands over taken as ahead',
+     sub(REPEATS, '            return (not isinstance(x, Value) '
+                  'or x.id <= newest\n                    or x.id in found)\n',
+         '            return (not isinstance(x, Value) or x.id in found\n'
+         '                    or x.id <= last and x.id not in places)\n', 1)),
+    ('the value handed over the first time written every time',
+     subs(REPEATS, ('        newest = last if given is None else '
+                    'given.id - 1\n', '        newest = last\n'),
+          ('        places = {} if given is None else {given.id: _GIVEN}\n',
+           '        places = {}\n'))),
+    ('arithmetic the builder shares written again',
+     sub(REPEATS, '            if (len(s.target) == 1 '
+                  'and s.target[0].id in shared\n'
+                  '                    and all([same(x) for x in s.args])):\n',
+         '            if False:\n', 1)),
+    ('arithmetic over what is read anew taken for shared',
+     sub(REPEATS, '            if (len(s.target) == 1 '
+                  'and s.target[0].id in shared\n'
+                  '                    and all([same(x) for x in s.args])):\n',
+         '            if len(s.target) == 1 and s.target[0].id in shared:\n',
+         1)),
+    ('a tuple of values handed back as the first gave it',
+     sub(REPEATS, '        if out is not None and not isinstance(out, Value):\n'
+                  '            return out\n', '', 1)),
+    ('the value handed over handed back as one of its own',
+     sub(REPEATS, '        if place == _GIVEN:\n            return out\n', '',
+         1)),
+    ('a guard written again without what it holds',
+     sub(REPEATS, '            if (s.op not in _COPIED '
+                  'or not same(s.predicate)\n',
+         '            if (not same(s.predicate)\n', 1)),
+    ('a predicate of its own kept from the first',
+     sub(REPEATS, '            if (s.op not in _COPIED '
+                  'or not same(s.predicate)\n',
+         '            if (s.op not in _COPIED\n', 1)),
+    ('an operand that is another each time kept from the first',
+     sub(REPEATS, '                    or not all([same(x) or x.id in places '
+                  'for x in s.args])\n', '', 1)),
+    ('an access through a pointer of its own kept from the first',
+     sub(REPEATS, '                    or not all([same(a.base) '
+                  'for a in s.accesses])\n', '', 1)),
+    ('a value named in an attribute kept from the first',
+     sub(REPEATS, '                    or not all([same(x) for _, v in s.attrs\n'
+                  '                                for x in _named(v)])\n', '',
+         1)),
+    ('a declared name declared again',
+     sub(REPEATS, "                    or any([name == 'extern' "
+                  "for name, _ in s.attrs])\n", '', 1)),
+    ('a value named in text kept from the first',
+     sub(REPEATS, '                    or (s.text is not None\n'
+                  '                        and any([name in s.text '
+                  'for name in names]))):\n', '                    ):\n', 1)),
+    ('arithmetic the asker may have done as well done again',
+     sub(REPEATS, '                    and not {at for _, at in own} '
+                  '- {_GIVEN, place}):\n', '                    and False):\n',
+         1)),
+    ('arithmetic over what it hands back done again',
+     sub(REPEATS, '                    and not {at for _, at in own} '
+                  '- {_GIVEN, place}):\n',
+         '                    and not {at for _, at in own} - {_GIVEN}):\n',
+         1)),
+    ('a value of another kind written as the first was',
+     sub(REPEATS, '        if given is not None and _said(given) '
+                  '!= made.given:\n            return build()\n', '', 1)),
+    ('a value written in place not told of',
+     sub(BUILD, '                if not written or not '
+                'isinstance(a.base.type, BufferType):\n',
+         '                if (not written\n'
+         '                        and isinstance(a.base.type, BufferType)):\n',
+         1)),
+    ('the first write of an image not told of',
+     sub(BUILD, '                if not written or not '
+                'isinstance(a.base.type, BufferType):\n',
+         '                if not isinstance(a.base.type, BufferType):\n', 1)),
+    ('arithmetic over an image between two writes taken for one',
+     sub(BUILD, '        # writes alone say nothing (`_wrote`).\n'
+                '        self._epoch += 1\n',
+         '        # writes alone say nothing (`_wrote`).\n', 1)),
+    ('what another operation reads taken for the read of the one before',
+     sub(BUILD, '        self._joined += 1\n        self._epoch += 1\n',
+         '        self._joined += 1\n', 1)),
+    ('what an attempt taken back computed taken to be there',
+     sub(BUILD, '        del scope.body[mark:]\n        self._epoch += 1\n',
+         '        del scope.body[mark:]\n', 1)),
+    ('what is noted outside the body not told of',
+     sub(BUILD, '        self._undo.append(undo)\n        self._epoch += 1\n',
+         '        self._undo.append(undo)\n', 1)),
+    ('a body of another width taken for this one',
+     sub(MULTILINEAR, '                return ((*what, width, '
+                      '*[names[at] for at in places])\n',
+         '                return ((*what, *[names[at] for at in places])\n',
+         1)),
+    ('the steps of one body taken for one another',
+     sub(MULTILINEAR, '                cells = [cell(places, i, c)\n',
+         '                cells = [cell(places, i)\n', 1)),
+    ('an operand taken for another one read at the same index',
+     sub(MULTILINEAR, '                cells = [cell(places, i, c)\n',
+         '                cells = [cell(places, c)\n', 1)),
+    ('a partial sum read as the output is',
+     sub(MULTILINEAR, "            value = again(cell(written_at, 'load', "
+                      "turn),\n",
+         "            value = again(cell(written_at, 'load'),\n", 1)),
+    ('a partial sum written where the output is',
+     sub(MULTILINEAR, "            again(cell(written_at, 'store', turn),\n",
+         "            again(cell(written_at, 'store'),\n", 1)),
+    ('the sum of the first step written at every step',
+     sub(MULTILINEAR, '                  lambda: image.store(writer, '
+                      'self._context, total, ns, False),\n'
+                      '                  given=total)\n',
+         '                  lambda: image.store(writer, self._context, total, '
+         'ns, False))\n', 1)),
+    ('a pack read for another body taken for the one of this',
+     sub(MULTILINEAR, '                    v = again(None if (i, c) in packs '
+                      'else at,\n',
+         '                    v = again(at,\n', 1)),
+    ('whether a cell is zero asked every time it is read',
+     sub(MULTILINEAR, '            if cell not in zeros:\n',
+         '            if True:\n', 1)),
+    ('a cell the image does not hold taken for one it does',
+     sub(SYM, '    return x._key() + (x._unstored,)\n',
+         '    return x._key()\n', 1)),
+    ('one element of a distributed dimension taken for the number',
+     sub(SYM, '    return (int(x),)\n', '    return int(x)\n', 1)),
+    ('a layout noted at every store',
+     sub(SYM, '    if layout is None or layout == self.layout:\n'
+              '      return\n    if writer is not None and hasattr(writer, '
+              "'on_rollback'):\n",
+         '    if layout is None:\n'
+         "      return\n    if writer is not None and hasattr(writer, "
+         "'on_rollback'):\n", 1)),
+    ("a layout of numpy's integers taken for one of Python's",
+     sub(SYM, '@lru_cache(maxsize=None, typed=True)\n'
+              'def _one_axis(', '@lru_cache(maxsize=None)\n'
+              'def _one_axis(', 1)),
 ])
 
 

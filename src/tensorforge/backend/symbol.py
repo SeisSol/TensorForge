@@ -6,7 +6,7 @@ from typing import List, Optional, Union
 from copy import deepcopy
 import contextlib
 from tensorforge.common.matrix.boundingbox import BoundingBox
-from functools import reduce
+from functools import lru_cache, reduce
 from tensorforge.common.context import Context
 from tensorforge.common.basic_types import (Addressing, Datatype,
                                             ElementAddressing)
@@ -409,6 +409,14 @@ def _linear_addr(context: Context, index, vec, limit=None) -> str:
   return f'{index} + (({lane}) < {span} ? ({lane}) : {span} - {vec})'
 
 
+@lru_cache(maxsize=None, typed=True)
+def _one_axis(block: int, stride: int) -> RegisterLayout:
+  """The layout of one dimension spread over the lanes.  One object for all
+  that ask: a body names a handful of them, in every access it makes.  Apart
+  for numpy's integers, which a comment spells in their own way."""
+  return RegisterLayout((LaneAxis(block, stride),))
+
+
 class LeadIndex:
   """An index into a dimension that is spread across the lanes of a wave.
 
@@ -532,7 +540,7 @@ class LeadIndex:
     Deliberately drops `nonlead` and `value`: those say *which* element, not
     *how the dimension is distributed*.
     """
-    return RegisterLayout((LaneAxis(self._block, self._stride),))
+    return _one_axis(self._block, self._stride)
 
   def same_layout(self, other) -> bool:
     """Do the two indices address the same distribution?
@@ -826,6 +834,24 @@ def add_offset(x, offset):
   else:
     return VarOffset(x, offset)
 
+def index_key(x):
+  """What the accesses of a nest go by in a value `x` of one of its loops, to
+  know the same one again (`pir.repeats`), or None where that is not known.
+
+  A number of the generator's own and the same number as an `Immediate` are
+  two: the first names one element of a distributed dimension
+  (`LeadLoop._peel`), and is read from the lane that holds it.
+  """
+  if isinstance(x, Immediate):
+    return x._value
+  if isinstance(x, LeadIndex):
+    return x._key() + (x._unstored,)
+  if isinstance(x, (int, np.integer)):
+    return (int(x),)
+  if isinstance(x, Variable):
+    return 'loop', x._name, x._value
+  return None
+
 def layout_of(index, num_threads=None):
   """The register layout a loaded value ends up with, from its index list.
 
@@ -991,7 +1017,8 @@ def unwrap_lead(index):
     # itself rather than off a wrapper.  The index handed back is the one
     # *without* it applied, because the register callers convert the shift to
     # slots and would otherwise count it twice.
-    return index.with_offset(0), shift + index.offset()
+    own = index.offset()
+    return index.with_offset(0) if own else index, shift + own
   return None
 
 
@@ -3479,9 +3506,10 @@ class Symbol:
 
     The claim is registered for undo, because it belongs to the fill that
     makes it true -- a speculative attempt that gets discarded emitted no
-    fill.
+    fill.  One noted already is not noted again: a nest stores into its image
+    once a step, and says so once.
     """
-    if layout is None:
+    if layout is None or layout == self.layout:
       return
     if writer is not None and hasattr(writer, 'on_rollback'):
       previous = self.layout
