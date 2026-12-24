@@ -42,8 +42,9 @@ from tensorforge.analysis.icache import code_bytes
 from tensorforge.backend.instructions import abstract_instruction
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
-from tensorforge.common.exceptions import InternalError
+from tensorforge.common.exceptions import GenerationError, InternalError
 from tensorforge.common.matrix.packing import Packing
+from tensorforge.common.matrix.spp import BoundingBoxSPP
 from tensorforge.frontend.yateto import DescriptionReader
 from tensorforge.generators import generator as generator_mod
 from tensorforge.generators import rolling
@@ -56,6 +57,7 @@ import seissol_suite
 import test_form_dispatch as fd
 import test_row_blocks as rb
 import test_wrap_outputs_check as woc
+from small_lists import N, Operations
 from test_merged_rotation import HOST, _wrong
 from test_mma_oracle import TOLERANCE
 
@@ -668,6 +670,72 @@ def test_a_run_over_members_of_different_boxes_is_refused(monkeypatch):
     for name in ('destination', 'operator', 'source'):
         _refused(_kernel(products, 'alike', STORED[name]),
                  {'merge_variants': True}, 'bbox')
+
+
+# --- what is written ---------------------------------------------------------
+
+#: Three to five cells a column, the others zero.
+BAND = [(i, j) for j in range(N) for i in range(N) if abs(i - j) <= 2]
+
+
+def _added(ops):
+    ops.product('Y', 'T', 'B', add=True)
+
+
+def _a_slice(ops):
+    ops.product('Y', 'T', 'B', at=(1, 1, 5, 4))
+
+
+#: Each reads the temporary `T` and leaves something in `Y`.
+RESULTS = {'a_product': lambda ops: ops.product('Y', 'T', 'B'),
+           'a_sum': _added, 'a_slice': _a_slice,
+           'a_maximum': lambda ops: ops.maximum('Y', 'T', 'B')}
+
+
+def _written(result='a_product', **kwargs):
+    """`T = A X`, and a result `Y` of it."""
+    ops = Operations(temporaries='T', **kwargs)
+    ops.product('T', 'A', 'X')
+    RESULTS[result](ops)
+    return ops
+
+
+@pytest.mark.parametrize('arch, backend', [
+    ('sm_90', 'cuda'), ('gfx942', 'hip'), ('pvc', 'oneapi')])
+@pytest.mark.parametrize('name, result', [
+    *(('Y', result) for result in sorted(RESULTS)), ('T', 'a_product')])
+def test_no_result_goes_into_a_tensor_stored_by_some_cells(name, result,
+                                                           arch, backend):
+    """The caller's and the kernel's own."""
+    with pytest.raises(GenerationError, match=(
+            f'^{name}: a result cannot go into a tensor that is stored by '
+            f'{len(BAND)} of its cells alone')):
+        _written(result, cells={name: BAND}).build(arch, backend=backend)
+
+
+@pytest.mark.parametrize('field, value, how', [
+    ('storage_order', tuple(reversed(range(N * N))), 'in an order of its own'),
+    ('storage_parts', 2, 'with 2 numbers an element'),
+    ('packing', Packing('rows', N, N, [0] * N, [N] * N,
+                        [N * c for c in range(N)]), 'packed')])
+def test_no_result_goes_into_a_tensor_stored_for_a_reader(field, value, how):
+    ops = _written()
+    setattr(ops.tensors['Y'], field, value)
+    with pytest.raises(GenerationError, match=(
+            f'^Y: a result cannot go into a tensor that is stored {how};')):
+        ops.build()
+
+
+@pytest.mark.parametrize('arch', ['sm_90', 'gfx942'])
+def test_a_pattern_that_is_the_box_is_stored_as_the_box(arch):
+    """The rows 2 to 6 of `Y` by the pattern as by the box, and the cells of
+    an operand by the pattern alone."""
+    ops = _written(stored={'Y': ([2, 0], [7, N])}, cells={'X': BAND})
+    tensor = ops.tensors['Y']
+    tensor.spp = BoundingBoxSPP(tensor.get_bbox())
+    assert not tensor.is_dense() and tensor.stored_otherwise() is None
+    assert ops.tensors['X'].stored_otherwise() is not None
+    assert ops.wrong(arch) == {}
 
 
 # --- what the kernel's own context says --------------------------------------

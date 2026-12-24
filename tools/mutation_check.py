@@ -13235,6 +13235,33 @@ GROUPS['asread'] = (
          '  def get_target_headers', 1)),
 ])
 
+#: A result for a tensor that is not stored as the cells of its box, refused
+#: before anything is built (`Generator._check_destinations`).
+GROUPS['resultsstored'] = (
+    'tests/test_storage_as_read.py -k stored -n 4', [
+    ('a result written whatever it is stored as',
+     sub(GEN, '    self._check_destinations()\n', '', 1)),
+    ('a temporary taken to be stored as its box',
+     sub(GEN, '        how = None if tensor is None else '
+              'tensor.stored_otherwise()\n',
+         '        how = (None if tensor is None or tensor.is_tmp\n'
+         '               else tensor.stored_otherwise())\n', 1)),
+    ('a packed result written as the box',
+     sub(TENSOR, "            return 'packed'\n", '            return None\n', 1)),
+    ('an order of the host\'s not looked at',
+     sub(TENSOR, "            return 'in an order of its own'\n",
+         '            return None\n', 1)),
+    ('an element in parts written as one number',
+     sub(TENSOR, '        if self.storage_parts != 1:\n'
+                 "            return f'with {self.storage_parts} numbers an element'\n",
+         '', 1)),
+    ('a pattern refused though it is the box',
+     sub(TENSOR, '        if (not self.is_dense()\n'
+                 '                and self.storage_map()\n'
+                 '                != tuple(range(int(self.get_actual_volume())))):\n',
+         '        if not self.is_dense():\n', 1)),
+])
+
 #: The copies of operands in shared memory that a guarded run makes, given up
 #: where it ends.
 SCOPES = Path('src/tensorforge/backend/scopes.py')

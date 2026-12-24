@@ -1452,6 +1452,7 @@ class Generator:
 
   def generate(self):
     self._check_addressing()
+    self._check_destinations()
     # `row_packing` where no matrix module could take it (`rowpack.check`).
     from tensorforge.backend.instructions.compute import rowpack
     rowpack.check(self._context)
@@ -1657,6 +1658,29 @@ class Generator:
               f'{tensor.alias or tensor.name}: {addressing} addressing on '
               f'{self._context.target.backend}, whose lowering has no index '
               f'list and no address parameters; CUDA, HIP and SYCL have them')
+
+  def _check_destinations(self) -> None:
+    """Refuse, by name, a result for a tensor that is stored otherwise than
+    as the cells of its box (`Tensor.stored_otherwise`).
+
+    A store goes to the place its element has in the box, whatever else the
+    tensor says of itself.  Built, `Y = A X` with a `Y` stored by its
+    non-zeros wrote the whole box over them: numbers in the places of
+    others, and the last ones behind the end of the batch's element.  So did
+    a temporary with a pattern, which is read by it.  Nothing states such a
+    result so far, and an order is offered to operands alone
+    (`MultilinearInstruction`).
+    """
+    for descr in self._descr_list:
+      for operation in descr.operations():
+        tensor = getattr(operation.writes(), 'tensor', None)
+        how = None if tensor is None else tensor.stored_otherwise()
+        if how is not None:
+          raise GenerationError(
+              f'{tensor.alias or tensor.name}: a result cannot go into a '
+              f'tensor that is stored {how}; the kernel writes the cells of '
+              f'its box {tensor.get_bbox()}, one number each, one after '
+              f'another')
 
   def _check_index_list(self) -> None:
     """One index list per launch, and so one element count: refuse a kernel

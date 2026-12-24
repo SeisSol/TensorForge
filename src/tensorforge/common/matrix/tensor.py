@@ -512,6 +512,28 @@ class Tensor:
                 f'the pattern and the index map disagree')
         return tuple(slots)
 
+    def stored_otherwise(self):
+        """In words, how the tensor is stored where it is not as the cells of
+        its box, one number each, one after another in F-order; None where it
+        is.
+
+        That is where a store puts an element (`Symbol.build_address`); every
+        other way to store a tensor is one of the reads.  Not `row_blocks`,
+        an order the kernel writes, nor a pattern that holds every cell of
+        the box in its place (`BoundingBoxSPP`).
+        """
+        if self.packing is not None:
+            return 'packed'
+        if self._storage_order is not None:
+            return 'in an order of its own'
+        if self.storage_parts != 1:
+            return f'with {self.storage_parts} numbers an element'
+        if (not self.is_dense()
+                and self.storage_map()
+                != tuple(range(int(self.get_actual_volume())))):
+            return f'by {self.memory()} of its cells alone'
+        return None
+
     def storage_values(self):
         """The numbers the tensor carries, slot by slot as it is stored.
 
