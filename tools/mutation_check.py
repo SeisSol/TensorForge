@@ -2620,8 +2620,8 @@ GROUPS = {
          sub(GEN, '        tensor.written_before = any(w < position for w in where)\n',
              '        tensor.written_before = False\n', 1)),
         ('the block taken for its lanes',
-         sub(GEN, '        block_threads=self._num_threads * (obj.get_mults_per_block() or 1))',
-             '        block_threads=self._num_threads)', 1)),
+         sub(GEN, '        block_threads=self._num_threads * (obj.get_mults_per_block() or 1),',
+             '        block_threads=self._num_threads,', 1)),
     ]),
 
     # `wrap_outputs='auto'` confirmed by the target's compiler: the twin
@@ -14760,6 +14760,39 @@ GROUPS['probekept'] = (
          '    return self._take_over_whole(probe)\n', 1)),
     ('a probe that leaves out what the row of the PVC table says',
      sub(GEN, '    other._pvc_note = self._pvc_note\n', '', 1)),
+])
+
+#: That a section is placed again for the shards of its operands only where
+#: it may hold one, and is otherwise what it would have been.
+GROUPS['shardsasked'] = (
+    'tests/test_generation_work.py tests/test_shard_loads.py -n 4', [
+    ('a section that holds no shard built for one all the same',
+     sub(GEN, '    if budget and not self._holds_no_shard(budget):\n',
+         '    if budget:\n', 1)),
+    ('a section that would hold a shard left without',
+     sub(GEN, '      if pir.holds_shards(body, **spec):\n'
+              '        return False\n', '', 1)),
+    ('the first body a build optimized asked alone',
+     sub(GEN, '    for body in built.bodies:\n',
+         '    for body in built.bodies[:1]:\n', 1)),
+    ('a build that kept no body taken for one that holds nothing',
+     sub(GEN, '    if (built is None or not built.bodies\n',
+         '    if (built is None\n', 1)),
+    ('a window the build decided not asked for',
+     sub(GEN, '    if (built is None or not built.bodies\n'
+              '        or built.decided != '
+              'self._context.swizzle_decisions):\n',
+         '    if built is None or not built.bodies:\n', 1)),
+    ('another block than the one built for taken for it',
+     sub(GEN, '    if (built.mults != mults\n        and output_price(',
+         '    if (False\n        and output_price(', 1)),
+    ('a build for another block thrown away where nothing is weighed by it',
+     sub(GEN, '    if (built.mults != mults\n        and output_price(',
+         '    if (built.mults != mults\n        or output_price(', 1)),
+    ('a placement left out that takes no numbers',
+     sub(GEN, '    self._names.skip(built.since, built.until)\n', '', 1)),
+    ('what is said of the operands not held lost',
+     sub(GEN, '      said += section.shard_report\n', '', 1)),
 ])
 
 

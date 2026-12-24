@@ -768,6 +768,26 @@ def crossing_elements(descrs, cut: int) -> int:
   return sum(int(t.storage_volume()) for i, t in written.items() if i in read)
 
 
+@dataclasses.dataclass
+class _Unsharded:
+  """A build of a section's body without shards, as far as it tells what the
+  same one with shards comes to (`Generator._holds_no_shard`)."""
+
+  #: The bodies it optimized, each as it stood where the shards are taken
+  #: (`pir.KeepUnsharded`).
+  bodies: List[tuple]
+  #: How many multiplications share the block it was made for.
+  mults: Optional[int]
+  #: The windows' permutations decided ahead of it
+  #: (`Context.swizzle_decisions`): a body is written once more for each it
+  #: decided itself, which the build behind it is not.
+  decided: dict
+  #: From where to where its values were numbered (`VarAlloc.mark`); the
+  #: second is None until it is made.
+  since: tuple
+  until: Optional[tuple] = None
+
+
 class Section:
   def __init__(self):
     # `global_ir` and `ir` are what the builders author: the section prologue
@@ -814,6 +834,8 @@ class Section:
     #: (`Generator._place_section`), and what of them its body holds.
     self.shards: Optional[int] = None
     self.shard_report: List[str] = []
+    #: The latest build of its body, while it is placed.
+    self.unsharded: Optional[_Unsharded] = None
     #: How many elements past the end of its block's shared memory the body
     #: reads (`Generator._overrun`): what the launch asks for on top.
     self.overrun = 0
@@ -3307,7 +3329,8 @@ class Generator:
     block (`_shard_budget`), and the section is placed again with them.  That
     budget is settled before the second placement and nothing in it changes
     it, so the launch it leads to settles as the first did.  Where it does
-    not after all, or holds no shard, the placement without them stands.
+    not after all, or holds no shard, the placement without them stands; where
+    the first one tells that it would not (`_holds_no_shard`), none is made.
     """
     obj = self._section.shr_mem_obj
     self._section.front = 0
@@ -3323,7 +3346,7 @@ class Generator:
     if placed is None:
       return False
     budget = self._shard_budget(placed[0])
-    if budget:
+    if budget and not self._holds_no_shard(budget):
       try:
         held = self._settle(index, budget)
       except _Unsettled:
@@ -3333,6 +3356,7 @@ class Generator:
         placed = held
       else:
         self._restore(placed[1])
+    self._section.unsharded = None
     body, _ = placed
     self._check_layout(body, index)
     self._check_barriers(body, index)
@@ -3375,6 +3399,57 @@ class Generator:
     self._deduce_mults_per_block()
     self._set_threadconfig()
 
+  def _holds_no_shard(self, budget: int) -> bool:
+    """Whether the section, built once more with `budget` elements for the
+    shards of its batch-constant operands, would hold none: it would come out
+    as it is, under other names, and be thrown away for the placement without
+    (`_place_section`).
+
+    Up to where the shards are taken the two builds are one, and behind it as
+    well where nothing is held: so the bodies the last build optimized are
+    asked, as they stood there (`_Unsharded`).  Not told where that build was
+    made for another block than its layout led to and an output's read is
+    priced by the block (`abstract_instruction.output_price`) -- whatever
+    else a body reads of it, `_settle` has asked --, or where it decided a
+    window's permutation, with which the next one starts.
+
+    What is named behind the build left out is named as if it had been made
+    (`VarAlloc.skip`)."""
+    from tensorforge.backend.instructions.abstract_instruction import (
+        output_price)
+    section, built = self._section, self._section.unsharded
+    if (built is None or not built.bodies
+        or built.decided != self._context.swizzle_decisions):
+      return False
+    mults = section.shr_mem_obj.get_mults_per_block()
+    if (built.mults != mults
+        and output_price(self._context, self._num_threads,
+                         self._num_threads * (mults or 1)) is not None):
+      return False
+    section.shards = budget
+    spec = self._shard_spec(section)
+    section.shards = None
+    said: List[str] = []
+    for body in built.bodies:
+      # The report is the last body's (`AbstractInstruction.optimized_body`).
+      del section.shard_report[:]
+      if pir.holds_shards(body, **spec):
+        return False
+      said += section.shard_report
+    if self._context.get_user_options().ir_debug:
+      for line in said:
+        print(f'shards: {line}')
+    self._names.skip(built.since, built.until)
+    return True
+
+  def _asks_for_shards(self) -> bool:
+    """Whether the section may hold shards of its batch-constant operands:
+    where the option asks for them, or its merged runs copy their members in
+    a trip at a time -- and not under the explicit vector (`_shard_budget`)."""
+    return bool((self._context.get_user_options().preload_shards
+                 or self._section.streams)
+                and not _explicit_simd_lowering(self._context))
+
   def _shard_budget(self, body) -> int:
     """The shared memory, in elements, the shards of the section's
     batch-constant operands may take; 0 where it holds none.
@@ -3399,8 +3474,7 @@ class Generator:
     thread's (`_lane_mapping`).
     """
     options = self._context.get_user_options()
-    if (not (options.preload_shards or self._section.streams)
-        or _explicit_simd_lowering(self._context)):
+    if not self._asks_for_shards():
       return 0
     hw = self._context.target.hw
     layout = MultLayout(self._num_threads, hw.vec_unit_length)
@@ -3716,6 +3790,11 @@ class Generator:
         unit=self._context.fp_type.size(),
         share_block=self._share_block_buffers(), front=section.front)
     unfenced: List[str] = []
+    built = section.unsharded = None
+    if not section.shards and self._asks_for_shards():
+      built = section.unsharded = _Unsharded(
+          [], obj.get_mults_per_block(),
+          dict(self._context.swizzle_decisions), self._names.mark())
     body = AbstractInstruction.optimized_body(
         self._context, self._names,
         lambda body: self._emit_section(body, index, section),
@@ -3724,7 +3803,10 @@ class Generator:
         metrics=self._metrics, shards=self._shard_spec(section),
         trips=self._trip_spec(), carry=self._carry_spec(section),
         lanes=self._num_threads,
-        block_threads=self._num_threads * (obj.get_mults_per_block() or 1))
+        block_threads=self._num_threads * (obj.get_mults_per_block() or 1),
+        unsharded=None if built is None else built.bodies)
+    if built is not None:
+      built.until = self._names.mark()
     if unfenced:
       # Shared accesses the threads of a multiplication meet at, in a region
       # no barrier may enter: emitted anyway, the kernel races.  A

@@ -18,12 +18,15 @@ import importlib.util
 import io
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from tensorforge.analysis import cost
+from tensorforge.backend.instructions import abstract_instruction as ai
 from tensorforge.backend.instructions.abstract_instruction import (
     AbstractInstruction, _LatestBuild)
+from tensorforge.backend.writer import VarAlloc
 from tensorforge.common.context import Context, Options
 from tensorforge.generators import generator as generators
 from tensorforge.generators.descriptions import GridBarrierDescr
@@ -234,3 +237,60 @@ def test_a_kernel_left_whole_is_built_once(monkeypatch, optimized, arch,
     assert whole.built is not whole, 'nothing was probed'
     assert len(whole.built._sections) == 1
     assert len(optimized) == 2 * once
+
+
+# `local_flux` stages all of its operators, and the others have none.
+@pytest.mark.parametrize('name', ['square_notrans', 'local_flux',
+                                  'barrier_two_gemms'])
+def test_a_section_that_holds_no_shard_is_not_built_for_one(
+        monkeypatch, optimized, name):
+    """What the section placed without shards tells of the one with them is
+    enough where that holds none (`Generator._holds_no_shard`), and the names
+    are what they are behind a build of it."""
+    _generate(_generator(name, 'gfx942', 'hip', preload_shards=False))
+    without = len(optimized)
+    del optimized[:]
+    asked = _generate(_generator(name, 'gfx942', 'hip'))
+    assert len(optimized) == without
+    del optimized[:]
+    monkeypatch.setattr(Generator, '_holds_no_shard',
+                        lambda self, budget: False)
+    built = _generate(_generator(name, 'gfx942', 'hip'))
+    assert len(optimized) > without, 'no shard was asked for'
+    assert asked.get_kernel() == built.get_kernel()
+    assert asked.get_launcher() == built.get_launcher()
+
+
+@pytest.mark.parametrize('build, tells', [
+    (dict(), True), (dict(bodies=()), False),
+    # A body the build optimized and did not keep would have been kept, or
+    # not, for what it holds: every one of them is asked.
+    (dict(holds='first'), False), (dict(holds='second'), False),
+    # Written once more for a window it decided: the next build is not.
+    (dict(decided={'window': 'xor'}), False),
+    # Made for another block, which only a priced output is weighed by.
+    (dict(mults=8), True), (dict(mults=8, priced=True), False)])
+def test_a_placement_tells_what_the_next_one_holds(monkeypatch, build, tells):
+    """Where the two would be one build up to the shards; and only where it
+    tells, numbers go for the one left out."""
+    monkeypatch.setattr(generators.pir, 'holds_shards',
+                        lambda body, budget: body == build.get('holds'))
+    monkeypatch.setattr(ai, 'output_price', lambda context, lanes, threads:
+                        (lambda *_: None) if build.get('priced') else None)
+    names = VarAlloc()
+    names.counter = 100
+    section = SimpleNamespace(
+        shards=None, shard_report=[],
+        shr_mem_obj=SimpleNamespace(get_mults_per_block=lambda: 4),
+        unsharded=generators._Unsharded(
+            build.get('bodies', ('first', 'second')), build.get('mults', 4),
+            decided={}, since=(60, 0), until=(90, -1)))
+    this = SimpleNamespace(
+        _section=section, _names=names, _num_threads=32,
+        _context=SimpleNamespace(
+            swizzle_decisions=build.get('decided', {}),
+            get_user_options=lambda: SimpleNamespace(ir_debug='')),
+        _shard_spec=lambda section: {'budget': section.shards})
+    assert Generator._holds_no_shard(this, 512) == tells
+    assert names.mark() == ((130, -1) if tells else (100, 0))
+    assert section.shards is None

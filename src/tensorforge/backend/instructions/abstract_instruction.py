@@ -1131,7 +1131,8 @@ class AbstractInstruction(ABC):
   @classmethod
   def optimized_body(cls, context, names, fill, arena=None, place=None,
                      barriers=None, metrics=None, shards=None, trips=None,
-                     carry=None, lanes=None, block_threads=None):
+                     carry=None, lanes=None, block_threads=None,
+                     unsharded: Optional[List] = None):
     """`fill(builder)` as one body, through the pipeline, ready to emit.
 
     The half of `build_shared_body` that needs no writer: `names` is the
@@ -1149,7 +1150,9 @@ class AbstractInstruction(ABC):
     `shards` is what `pir.ShardLoads` takes besides the body, where the
     batch-constant operands are held in shared memory a shard at a time --
     with a `report` list, where it has one, that ends up holding what the
-    pass reported for the body returned.  `trips` is what `trips.trip_shards`
+    pass reported for the body returned.  Where none are to be held,
+    `unsharded` takes every body the build optimizes as that pass would have
+    met it (`pir.KeepUnsharded`).  `trips` is what `trips.trip_shards`
     takes besides the body, where a counted loop's reads are copied into the
     multiplication's shared memory a shard a trip (`Options.trip_shards`).
     `carry` is what `carry.carry_trips` takes besides the body, where what
@@ -1178,7 +1181,7 @@ class AbstractInstruction(ABC):
             lambda builder, body: cls._optimize_shared_body(
                 context, builder, body, place, barriers, metrics, shards,
                 trips, carry, lanes=lanes, block_threads=block_threads,
-                handed_on=latest.handed_on),
+                handed_on=latest.handed_on, unsharded=unsharded),
             lanes, block_threads, metrics)),
         lanes=lanes, operations=latest)
     return body
@@ -1192,7 +1195,8 @@ class AbstractInstruction(ABC):
   def _optimize_shared_body(context, builder, body, place=None, barriers=None,
                             metrics=None, shards=None, trips=None, carry=None,
                             lanes=None, block_threads=None,
-                            handed_on: Optional[List] = None):
+                            handed_on: Optional[List] = None,
+                            unsharded: Optional[List] = None):
     """A shared body through the pipeline, with the transfers issued ahead
     where that is asked for: within their statement list, and across the
     batch loop's back edge.
@@ -1201,7 +1205,7 @@ class AbstractInstruction(ABC):
     (`pir.standard_pipeline`), and the statements the second adds are built
     by a builder numbering its values from the one that built this body.
     `handed_on` takes the loads one operation of the body takes over from
-    another (`pir.load_cse`).
+    another (`pir.load_cse`), `unsharded` the body ahead of its shards.
     """
     options = context.get_user_options()
     move = wrap = prefetch = held = rows = None
@@ -1263,6 +1267,8 @@ class AbstractInstruction(ABC):
       # A body built again reports afresh.
       del kept[:]
       held = pir.ShardLoads(builder.scratch, spec, report=kept)
+    elif unsharded is not None:
+      held = pir.KeepUnsharded(unsharded)
     carried = None
     carries: list = []
     if carry is not None and options.carry_trips:

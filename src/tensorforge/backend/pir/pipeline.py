@@ -31,7 +31,7 @@ option each pass's output is printed as well.
 from __future__ import annotations
 
 from functools import partial
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple, Union
 
 from tensorforge.backend.passmanager import Pass, PassContext, PassManager
 
@@ -603,6 +603,24 @@ class ShardLoads(Pass):
                               **self._spec)
 
 
+class KeepUnsharded(Pass):
+    """Keep the body as it stands where `ShardLoads` takes it, in `kept`:
+    what tells whoever placed it without shards whether it would hold any
+    (`shards.holds_shards`), which ahead of this the body does not depend on.
+    It stands in that pass's place and changes nothing.
+    """
+
+    name = 'unsharded'
+    requires = ('flat',)
+    preserves = ('flat',)
+
+    def __init__(self, kept: List[Tuple[Stmt, ...]]):
+        self._kept = kept
+
+    def run(self, pc: BodyContext) -> None:
+        self._kept.append(pc.body)
+
+
 class GroupRows(Pass):
     """Read each multiplication's row of a group as the wave's, with what
     reads memory through it (`rows.group_rows`).
@@ -633,7 +651,7 @@ def standard_pipeline(debug: str = '',
                       barriers: Optional[PlaceBarriers] = None,
                       move: Optional[MoveLoads] = None,
                       prefetch: Optional[Prefetch] = None,
-                      shards: Optional[ShardLoads] = None,
+                      shards: Union[ShardLoads, KeepUnsharded, None] = None,
                       rows: Optional[GroupRows] = None,
                       carry: Optional[CarryTrips] = None,
                       atomics: Optional[Atomics] = None,
@@ -740,7 +758,8 @@ def standard_pipeline(debug: str = '',
 
     ``shards``, where asked for, runs behind the cleanup: it moves the loads
     of the batch-constant operands that remain to shared memory, as much of
-    them as the budget it is handed admits (`ShardLoads`).
+    them as the budget it is handed admits (`ShardLoads`), or only keeps the
+    body it would ask (`KeepUnsharded`).
 
     ``forward``, where asked for, runs behind the wrap and its cleanup: a
     load that reads what its own lane stored reads it where the store took
@@ -927,7 +946,7 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
              place: Optional[PlaceBuffers] = None,
              barriers: Optional[PlaceBarriers] = None,
              prefetch: Optional[Prefetch] = None,
-             shards: Optional[ShardLoads] = None,
+             shards: Union[ShardLoads, KeepUnsharded, None] = None,
              rows: Optional[GroupRows] = None,
              carry: Optional[CarryTrips] = None,
              atomics: Optional[Atomics] = None,
