@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import io
 
+import numpy as np
 import pytest
 
 import seissol_suite as suite
@@ -34,9 +35,9 @@ from tensorforge.generators.reassociate import reassociate
 SYSTEM = 'elastic-linearck'
 
 
-def _descrs(config, kernel):
+def _descrs(config, kernel, system=SYSTEM):
     return DescriptionReader(None, {}).read(
-        suite.description(SYSTEM, config, kernel))[0]
+        suite.description(system, config, kernel))[0]
 
 
 def _shapes(d):
@@ -65,6 +66,15 @@ def test_the_volume_is_left_alone_where_the_small_product_would_grow():
     """yateto cuts I to the 35 rows kDivM contracts over, and kDivM has 53
     in its box: the small product would run over more rows."""
     before = _descrs('elastic-linearck-o6-d', 'gpu_volume')
+    assert all(a is b for a, b in zip(before, reassociate(before)))
+
+
+def test_two_operators_are_not_multiplied_in_every_element():
+    """The neighbor's trace is stated as ``fP (rT I)``, 21 rows of 56 and
+    nine columns of data: ``fP rT`` would have 56."""
+    before = _descrs('viscoelastic-linearck-o6-d', 'gpu_neighboringFlux[0]',
+                     'viscoelastic-linearck')
+    assert [d.ops[1].tensor.alias for d in before[:2]] == ['I', '_tmp0']
     assert all(a is b for a, b in zip(before, reassociate(before)))
 
 
@@ -163,9 +173,10 @@ PARTS = {'the first rows': ((0, 0), (10, 4)),
 
 
 def _chain(**about):
+    """`W = X S`, `D = F W`, with two columns in `X`: the other order has fewer
+    multiplications whatever of `W` is stored."""
     ops = Operations(temporaries='W', **about, shapes={
-        **{name: (16, 4) for name in 'WX'}, 'S': (4, 4), 'F': (8, 16),
-        'D': (8, 4)})
+        'W': (16, 4), 'X': (16, 2), 'S': (2, 4), 'F': (8, 16), 'D': (8, 4)})
     ops.product('W', 'X', 'S')
     ops.product('D', 'F', 'W')
     return ops
@@ -187,12 +198,11 @@ def test_a_chain_of_two_operators_with_a_window(arch, datatype):
     expansion shortens its terms: by default `D D` was summed over all rows
     of `D`."""
     ops = Operations(temporaries='T U', constants='D', datatype=datatype,
-                     shapes={**{name: (20, 3) for name in 'TUYZ'},
-                             'D': (20, 20), 'E': (3, 3)})
+                     shapes=dict.fromkeys('DETUYZ', (12, 12)))
     ops.product('T', 'D', 'Z')
-    ops.product('U', 'D', 'T', rows=12)
+    ops.product('U', 'D', 'T', rows=6)
     ops.product('Y', 'U', 'E', add=True)
-    _over(ops, 0, 'T', 16)
+    _over(ops, 0, 'T', 8)
     assert ops.wrong(arch) == {}
 
 
@@ -214,9 +224,9 @@ def _over(ops, at, name, rows):
     ({}, True), *[({'W': box}, False) for box in PARTS.values()],
     # The sum takes no more rows than `W` has, or the result no more columns.
     ({'W': ((0, 0), (10, 4)), 'F': ((0, 0), (8, 10))}, True),
-    ({'W': ((0, 0), (10, 4)), 'X': ((0, 0), (10, 4))}, True),
+    ({'W': ((0, 0), (10, 4)), 'X': ((0, 0), (10, 2))}, True),
     ({'W': ((0, 0), (16, 3)), 'D': ((0, 0), (8, 3))}, True),
-    ({'W': ((0, 0), (16, 3)), 'S': ((0, 0), (4, 3))}, True)])
+    ({'W': ((0, 0), (16, 3)), 'S': ((0, 0), (2, 3))}, True)])
 def test_what_the_two_products_run_over(stored, taken):
     ops = _chain(stored=stored)
     after = reassociate(ops.descriptions)
@@ -232,3 +242,41 @@ def test_a_temporary_stored_by_its_cells_is_refused(arch):
     with pytest.raises(GenerationError, match='W: a result cannot go into'):
         ops.build(arch, 'hip' if arch.startswith('gfx') else 'cuda',
                   reassociate_products=True)
+
+
+# -- the order with fewer multiplications ------------------------------------- #
+
+def _one_a_row(rows, columns):
+    out = np.zeros((rows, columns))
+    out[np.arange(rows), np.arange(rows) % columns] = 1.0 + np.arange(rows)
+    return out
+
+
+@pytest.mark.parametrize('rows,steps,known,stored,taken', [
+    (8, 4, '', {}, True),                   # 768 as given, 640 the other way
+    (16, 4, '', {}, True),                  # 1280, 1280
+    (8, 16, '', {}, False),                 # 1536, 2560
+    # One number in each row of `F`, and of `X`.
+    (8, 16, 'F', {}, True),                 # 1056, 640
+    (8, 4, 'F X', {}, False),               # 96, 136
+    # Four of the 16 columns of `F`, or rows of `S`, or columns of `X` too.
+    (8, 16, '', {'F': ((0, 0), (8, 4))}, True),                  # 1152, 1024
+    (8, 16, '', {'S': ((0, 0), (4, 4))}, False),                 # 768, 2176
+    (8, 16, '', {'S': ((0, 0), (4, 4)),
+                 'X': ((0, 0), (16, 4))}, True)])                # 768, 640
+def test_the_order_with_fewer_multiplications(rows, steps, known, stored,
+                                              taken):
+    """`W = X S`, `D = F W`: `F` of `rows` rows and 16 columns, `X` of
+    `steps` columns and `S` of four.  What comes in place of `W`, `F X`, has
+    the columns of `X`."""
+    shapes = {'W': (16, 4), 'X': (16, steps), 'S': (steps, 4),
+              'F': (rows, 16), 'D': (rows, 4)}
+    ops = Operations(temporaries='W', constants=known, shapes=shapes,
+                     stored=stored, numbers={
+                         name: _one_a_row(*shapes[name])
+                         for name in known.split()})
+    ops.product('W', 'X', 'S')
+    ops.product('D', 'F', 'W')
+    after = reassociate(ops.descriptions)
+    assert [a is not b for a, b in zip(after, ops.descriptions)] == [taken] * 2
+    assert ops.wrong('gfx942') == {}

@@ -13731,7 +13731,8 @@ GROUPS['stageroom'] = ('tests/test_stage_room.py -n 4', [
 ])
 
 #: Two products under conditions, taken for one another's, or with a temporary
-#: between them that holds less than the rewritten ones run over.
+#: between them that holds less than the rewritten ones run over, or put into
+#: the order with more multiplications.
 REASSOCIATE = Path('src/tensorforge/generators/reassociate.py')
 GROUPS['guardedpairs'] = ('tests/test_reassociate.py -n 4', [
     ('a pair taken whatever its conditions',
@@ -13759,6 +13760,23 @@ GROUPS['guardedpairs'] = ('tests/test_reassociate.py -n 4', [
      sub(REASSOCIATE, '_columns(s),\n                       '
                       '_columns(second.dest))',
          '_columns(s),\n                       _columns(s))', 1)),
+    ('a pair rewritten into more multiplications',
+     sub(REASSOCIATE, '    if _needs_more(first, second):\n'
+                      '        return None\n', '', 1)),
+    ('a pair with as many multiplications either way left alone',
+     sub(REASSOCIATE, '    return rewritten > given\n',
+         '    return rewritten >= given\n', 1)),
+    ('the zeros an operand is known to have counted',
+     sub(REASSOCIATE, '    if mask is not None:\n',
+         '    if False:\n', 1)),
+    ('the small product left out of the count',
+     sub(REASSOCIATE, '                 + _work(full(out, inner),\n'
+                      '                         _numbers(s, inner,\n'
+                      '                                  _common(_columns(s), '
+                      '_columns(d)))))\n', '                 )\n', 1)),
+    ('the rows of the element counted that the operator has no columns for',
+     sub(REASSOCIATE, '    steps = _common(_columns(a), _rows(x))\n',
+         '    steps = _rows(x)\n', 1)),
 ])
 
 #: A contraction whose boxes leave an index nothing to run over.
