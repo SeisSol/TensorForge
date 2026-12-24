@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .core import (BufferType, MemSpace, Op, Operand, Stmt, Value, XorSwizzle,
-                   walk, walk_stmts)
+                   in_first_arm, walk, walk_stmts)
 
 #: Bytes one bank serves per cycle.  The count of banks is a property of the
 #: target and comes from `hw_descr.shmem_banks`; the width does not vary
@@ -191,9 +191,9 @@ def ways(addresses: Sequence[int], base_bytes: int, width: int = 1,
     return worst
 
 
-def _active(parents: Sequence[Stmt], defs: Dict[int, Stmt],
+def _active(stmt: Stmt, parents: Tuple[Stmt, ...], defs: Dict[int, Stmt],
             tables: Optional[Dict[str, Sequence[int]]] = None) -> List[int]:
-    """Which lanes reach an access under the guards enclosing it.
+    """Which lanes reach `stmt`, an access, under the guards enclosing it.
 
     The staging steps here are guarded to a quarter or a half of the wave, and
     counting inactive lanes into a bank is how a diagnostic earns a reputation
@@ -201,16 +201,18 @@ def _active(parents: Sequence[Stmt], defs: Dict[int, Stmt],
     are 1-way.
 
     `walk` yields the enclosing statements, and an `Op.IF` predicate is an
-    ordinary value: the same evaluator answers it per lane.  A predicate this
-    cannot read leaves the lane set whole, which over-reports rather than
-    under-reports.
+    ordinary value: the same evaluator answers it per lane.  The lanes it
+    leaves out run the second arm.  A predicate this cannot read leaves the
+    lane set whole, which over-reports rather than under-reports.
     """
     lanes = list(range(LANES))
-    for parent in parents:
+    for parent, inner in zip(parents, parents[1:] + (stmt,)):
         if parent.op is not Op.IF:
             continue
+        holds = in_first_arm(parent, inner)
         try:
-            lanes = [t for t in lanes if evaluate(parent.cond, t, defs, 0, tables)]
+            lanes = [t for t in lanes
+                     if bool(evaluate(parent.cond, t, defs, 0, tables)) == holds]
         except NotStatic:
             continue
     return lanes or list(range(LANES))
@@ -232,7 +234,7 @@ def analyze(body: Sequence[Stmt], banks: int = 32) -> Tuple[List[Access], int]:
             if not isinstance(t, BufferType):
                 continue
             index = stmt.args[-1] if stmt.args else None
-            lanes = _active(parents, defs)
+            lanes = _active(stmt, parents, defs)
             try:
                 addrs = [evaluate(index, i, defs) for i in lanes]
             except NotStatic:
@@ -289,7 +291,7 @@ def recommend(body: Sequence[Stmt], banks: int = 32):
             if not isinstance(t, BufferType):
                 continue
             index = stmt.args[-1] if stmt.args else None
-            lanes = _active(parents, defs)
+            lanes = _active(stmt, parents, defs)
             try:
                 addrs = [evaluate(index, i, defs) for i in lanes]
             except NotStatic:
@@ -524,7 +526,8 @@ def propose(body: Sequence[Stmt], lanes: int = LANES, banks: int = 32,
                 # fold.
                 f['accesses'].append((None, width, runs, k == 1))
                 continue
-            active = [t for t in _active(parents, defs, tables) if t < span]
+            active = [t for t in _active(stmt, parents, defs, tables)
+                      if t < span]
             try:
                 addrs = [evaluate(index, t, defs, 0, tables) for t in active]
             except NotStatic as e:

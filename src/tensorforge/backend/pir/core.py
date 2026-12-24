@@ -1532,6 +1532,14 @@ def walk(body: Tuple[Stmt, ...],
             yield from walk(r.body, parents + (s,))
 
 
+def in_first_arm(branch: Stmt, inner: Stmt) -> bool:
+    """Does `inner`, a statement right inside `branch`, stand in the arm its
+    condition selects?  In the other one it runs where the condition does not
+    hold.  `walk` names the statements around another, not the arm."""
+    return (len(branch.regions) == 1
+            or any(s is inner for s in branch.regions[0].body))
+
+
 def walk_stmts(body: Tuple[Stmt, ...]) -> List[Stmt]:
     """Pre-order traversal of the statements alone, as a list.
 
