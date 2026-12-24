@@ -358,10 +358,11 @@ FISSION_PAST = 1.5
 FISSION_CODE = {'intel': 340_000}
 
 #: Flops below which a list is not built whole to decide `fission='auto'`
-#: by `FISSION_CODE`: the probe doubles the generation, and no kernel that
-#: crossed the threshold had fewer than 389088 (whose code was 357960
-#: bytes); the densest code per flop, the order-4 `derivative`, would need
-#: 117000 to reach it.
+#: by `FISSION_CODE` but built at once: no kernel that crossed the threshold
+#: had fewer than 389088 (whose code was 357960 bytes); the densest code per
+#: flop, the order-4 `derivative`, would need 117000 to reach it.  Above, a
+#: kernel that is cut is built behind its probe, one left whole is the
+#: probe's.
 FISSION_PROBE_FLOPS = 100_000
 
 
@@ -1468,6 +1469,9 @@ class Generator:
     other._checks_outputs = False
     other._announce_identity = False
     other._base_kernel_name = self._base_kernel_name
+    # Built with the options of the PVC table's row, it finds them asked for
+    # and takes no row itself, nor what the row says (`pvc_table.apply`).
+    other._pvc_note = self._pvc_note
     other._tuned = self._tuned
     other._small_pick = self._small_pick
     other._element_twin = self._element_twin
@@ -2523,9 +2527,10 @@ class Generator:
   def _decide_fission(self) -> bool:
     """`fission='auto'`: the pieces this kernel is cut into
     (`fission_pieces`), from the code a build of it whole lays down -- a
-    sibling's, so that this generator builds once, cut or not.  Nothing to
-    decide on a part `FISSION_PIECE` does not name, or where a list cannot
-    be cut at all.  On NVIDIA by the fetch it saves (`_decide_by_fetch`).
+    sibling's, taken over where the kernel stays whole, so that it is built
+    once then.  Nothing to decide on a part `FISSION_PIECE` does not name,
+    or where a list cannot be cut at all.  On NVIDIA by the fetch it saves
+    (`_decide_by_fetch`).
 
     True where this generator took the probe's build over -- the kernel
     whole, built once -- and False where it builds its own."""
@@ -2562,6 +2567,8 @@ class Generator:
       return False
     self._fission_pieces = fission_pieces(
         code_bytes(probe.metrics.code_units, hw), hw)
+    if self._fission_pieces <= 1:
+      return self._take_over_whole(probe)
     # The probe named the shared operands for the list it built; this
     # generator builds its own (`_keep_written_out`).
     self._name_operands(self._descr_list)
@@ -2661,12 +2668,12 @@ class Generator:
     return False
 
   def _take_over_whole(self, probe: 'Generator') -> bool:
-    """The kernel as `probe` built it (`_decide_by_fetch`) -- whole, or cut
-    where it was the build that measured the runs and the plan cuts at all of
-    them -- rather than built again; unless this generator's build would
-    differ from it, as `_auto_merge` takes its probes over: where it was told
-    to emit loops, or was handed operand tables, which name symbols of its
-    own."""
+    """The kernel as `probe` built it (`_decide_fission`,
+    `_decide_by_fetch`) -- whole, or cut where it was the build that measured
+    the runs and the plan cuts at all of them -- rather than built again;
+    unless this generator's build would differ from it, as `_auto_merge`
+    takes its probes over: where it was told to emit loops, or was handed
+    operand tables, which name symbols of its own."""
     if (self._emit_loops != probe._emit_loops or self._param_tables
             or len(probe._descr_list) != len(self._descr_list)):
       self._name_operands(self._descr_list)

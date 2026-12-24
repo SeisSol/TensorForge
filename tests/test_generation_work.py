@@ -218,3 +218,19 @@ def test_a_build_left_out_moves_no_name(monkeypatch, optimized, name, arch,
     assert len(optimized) - fewer == 2 * (fewer - again)
     assert left_out.get_kernel() == built.get_kernel()
     assert left_out.get_launcher() == built.get_launcher()
+
+
+@pytest.mark.parametrize('arch, backend', [('pvc', 'oneapi'),
+                                           ('gfx90a', 'hip')])
+def test_a_kernel_left_whole_is_built_once(monkeypatch, optimized, arch,
+                                           backend):
+    """The build whose code decides whether `fission='auto'` cuts a kernel is
+    the kernel where it does not (`Generator._decide_fission`)."""
+    monkeypatch.setattr(generators, 'FISSION_PROBE_FLOPS', 0)
+    _generate(_generator('fission_chain', arch, backend, fission=0))
+    once = len(optimized)
+    whole = _generate(_generator('fission_chain', arch, backend,
+                                 fission='auto'))
+    assert whole.built is not whole, 'nothing was probed'
+    assert len(whole.built._sections) == 1
+    assert len(optimized) == 2 * once

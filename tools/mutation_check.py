@@ -14747,6 +14747,21 @@ GROUPS['buildsleftout'] = (
      sub(WRITER, '        self.objects += until[1] - since[1]\n', '', 1)),
 ])
 
+#: That the build `fission='auto'` reads the code of is the kernel where it is
+#: not cut, and only there, and says what the kernel would.
+GROUPS['probekept'] = (
+    'tests/test_fission_probe_storage.py tests/test_generation_work.py -n 4', [
+    ('a kernel left whole built again behind its probe',
+     sub(GEN, '    if self._fission_pieces <= 1:\n'
+              '      return self._take_over_whole(probe)\n', '', 1)),
+    ('a kernel that is cut taken as its probe built it',
+     sub(GEN, '    if self._fission_pieces <= 1:\n'
+              '      return self._take_over_whole(probe)\n',
+         '    return self._take_over_whole(probe)\n', 1)),
+    ('a probe that leaves out what the row of the PVC table says',
+     sub(GEN, '    other._pvc_note = self._pvc_note\n', '', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.
