@@ -31,10 +31,13 @@ def _placed(op) -> bool:
 def _scatter(flat: np.ndarray, op, batch: int, indices) -> np.ndarray:
     """The batch, one element after another, put where the device buffer
     holds each element (`driver_emit.device_layout`).  Elements naming one
-    cell hold the same numbers, so which of them lands last is moot."""
+    cell hold the same numbers, so which of them lands last is moot.  Beside
+    the elements there are numbers as well: a zero there would hide that a
+    kernel adds it to a sum."""
     per = op.storage_volume or op.volume
     length, starts = driver_emit.device_layout(op, batch, indices)
-    out = np.zeros(length, dtype=flat.dtype)
+    out = np.random.default_rng(length).standard_normal(length).astype(
+        flat.dtype)
     for e, start in enumerate(starts):
         out[start:start + per] = flat[e * per:(e + 1) * per]
     return out

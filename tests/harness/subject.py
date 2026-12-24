@@ -18,7 +18,9 @@ against the description's own arithmetic (`harness.evaluate`):
 * a scalar passed at run time has a value of its own, never one, so a factor
   forgotten or taken for another shows;
 * a kernel that finds its elements by the numbers of their cells is handed a
-  list of cells in no order and with others between them.
+  list of cells in no order and with others between them;
+* a store beside the elements' cells, which no tensor shows, is looked for on
+  the oracle (`oracle.Outside`).
 """
 
 from __future__ import annotations
@@ -102,7 +104,8 @@ class Verdict:
     #: orders (`kernel_eval.Races`).
     races: List[str] = field(default_factory=list)
     #: Accesses to shared memory that the launch does not ask for
-    #: (`kernel_eval.Stray`).
+    #: (`kernel_eval.Stray`), and stores to cells of a tensor that are no
+    #: element's (`oracle.Outside`).
     strays: List[str] = field(default_factory=list)
 
     @property
@@ -121,8 +124,9 @@ class Verdict:
             parts.append(f'{len(self.races)} accesses that nothing orders, '
                          f'{self.races[0]} first')
         if self.strays:
-            parts.append(f'{len(self.strays)} statements outside the shared '
-                         f'memory of the block, {self.strays[0]} first')
+            parts.append('outside the memory of the launch in '
+                         f'{len(self.strays)} places, the first: '
+                         f'{self.strays[0]}')
         return '; '.join(parts) or f'{self.cells} cells right'
 
 

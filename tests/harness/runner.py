@@ -368,7 +368,8 @@ def run_case_on_host(case, arch: str = "sm_86", batch: int = 5) -> RunResult:
         result.detail = f"unordered accesses: {races[:3]}"
     if strays:
         result.passed = False
-        result.detail = f"outside the block's shared memory: {strays[:3]}"
+        result.detail = ("outside the memory of the launch: "
+                         + "; ".join(map(str, strays[:3])))
     return result
 
 

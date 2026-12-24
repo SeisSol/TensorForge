@@ -323,6 +323,59 @@ def test_an_input_written_to_is_noticed():
     assert 'star(1), an input, changed' in subject.on_host(gen, 2).tensors
 
 
+@pytest.mark.parametrize('store', (
+    'glb_Q[72 + threadIdx.x]', 'glb_Q[-1 - threadIdx.x]',
+    'none[threadIdx.x]'), ids=(
+        'past the end', 'ahead of the start', 'of an element there is not'))
+def test_a_store_that_no_tensor_shows_is_noticed(store):
+    """The three elements have nine columns of eight rows each, and those are
+    right."""
+    subject, gen, names = _volume()
+    text, times = re.subn(
+        rf'^ *double \*const __restrict__ glb_{names["Q"]} = .*;$',
+        rf'\g<0>\ndouble *const none = &{names["Q"]}[threadIdx.y + 3][0];\n'
+        rf'{store.replace("Q", names["Q"])} = 0.0;',
+        gen.get_kernel(), count=1, flags=re.M)
+    assert times == 1
+    gen.get_kernel = lambda: text
+    verdict = subject.on_host(gen, mults=2)
+    assert not verdict.wrong and not verdict.tensors and not verdict.races
+    assert not verdict.right
+    assert re.search(r'is stored to at \d+ cells that are no element\'s',
+                     str(verdict))
+
+
+def _apart():
+    """A product whose output has its elements 300 cells apart, 256 cells
+    each, from the eighth on, and its kernel."""
+    case = next(c for c in conftest._discover_cases()
+                if c.NAME == 'gemm_addressing_indexed')
+    return case, runner._generate(case, 'sm_86', 'cuda')
+
+
+def test_a_store_between_two_elements_is_noticed(monkeypatch):
+    case, gen = _apart()
+    monkeypatch.setattr(runner, '_generate', lambda *a: gen)
+    assert runner.run_case_on_host(case).passed
+    text, times = re.subn(r'^ *float \*const __restrict__ (glb_m0) = .*;$',
+                          r'\g<0>\n\1[256 + threadIdx.x] = 0.0f;',
+                          gen.get_kernel(), flags=re.M)
+    assert times == 1
+    gen.get_kernel = lambda: text
+    result = runner.run_case_on_host(case)
+    assert not result.passed
+    assert 'm0 is stored to at 80 cells' in result.detail
+    assert result.detail.endswith('the first 264')
+
+
+def test_between_two_elements_there_are_numbers():
+    """A kernel that takes one for an element's adds it to a sum."""
+    case, gen = _apart()
+    prepared = runner._prepare(case, gen, 'sm_86', 5)
+    assert prepared.flats['m0'].size > 5 * 256
+    assert all(flat.all() for flat in prepared.flats.values())
+
+
 @pytest.mark.parametrize('off,wrong', [(1e-13, []), (1e-3, ['Q'])])
 @pytest.mark.parametrize('none,instead', [
     (np.nan, 0.), (np.inf, 0.), (np.inf, -np.inf)])
