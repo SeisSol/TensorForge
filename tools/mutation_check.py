@@ -13235,6 +13235,33 @@ GROUPS['asread'] = (
          '  def get_target_headers', 1)),
 ])
 
+#: A result for a tensor that is not stored as the cells of its box, refused
+#: before anything is built (`Generator._check_destinations`).
+GROUPS['resultsstored'] = (
+    'tests/test_storage_as_read.py -k stored -n 4', [
+    ('a result written whatever it is stored as',
+     sub(GEN, '    self._check_destinations()\n', '', 1)),
+    ('a temporary taken to be stored as its box',
+     sub(GEN, '        how = None if tensor is None else '
+              'tensor.stored_otherwise()\n',
+         '        how = (None if tensor is None or tensor.is_tmp\n'
+         '               else tensor.stored_otherwise())\n', 1)),
+    ('a packed result written as the box',
+     sub(TENSOR, "            return 'packed'\n", '            return None\n', 1)),
+    ('an order of the host\'s not looked at',
+     sub(TENSOR, "            return 'in an order of its own'\n",
+         '            return None\n', 1)),
+    ('an element in parts written as one number',
+     sub(TENSOR, '        if self.storage_parts != 1:\n'
+                 "            return f'with {self.storage_parts} numbers an element'\n",
+         '', 1)),
+    ('a pattern refused though it is the box',
+     sub(TENSOR, '        if (not self.is_dense()\n'
+                 '                and self.storage_map()\n'
+                 '                != tuple(range(int(self.get_actual_volume())))):\n',
+         '        if not self.is_dense():\n', 1)),
+])
+
 #: The copies of operands in shared memory that a guarded run makes, given up
 #: where it ends.
 SCOPES = Path('src/tensorforge/backend/scopes.py')
@@ -13345,6 +13372,71 @@ GROUPS['guardedpairs'] = ('tests/test_reassociate.py -n 4', [
      sub(REASSOCIATE, '        out[i].condition = first.condition\n', '', 1)),
     ('the second product run in every element',
      sub(REASSOCIATE, '        out[j].condition = second.condition\n', '', 1)),
+])
+
+#: A contraction whose boxes leave an index nothing to run over.
+POINTWISE = Path(
+    'src/tensorforge/backend/instructions/builders/pointwise_builders.py')
+DESCRIPTIONS = Path('src/tensorforge/generators/descriptions.py')
+GROUPS['boxesapart'] = (
+    'tests/test_boxes_apart.py tests/test_zero_product.py -n 4', [
+    ('a contraction that sums nothing built over the range it leaves',
+     sub(GEN, '        (ZeroBuilder.accepts, ZeroBuilder(*common)),\n', '', 1)),
+    ('boxes that touch taken to meet',
+     sub(DESCRIPTIONS, 'any(lo >= hi for lo, hi in ranges.values())',
+         'any(lo > hi for lo, hi in ranges.values())', 1)),
+    ('an operand of a sum of nothing taken for read',
+     sub(DESCRIPTIONS, '    if self.sums_nothing():\n'
+                       '      return {}, dest.storage_box()\n',
+         '    if self.sums_nothing():\n'
+         '      return ({op.tensor: op.storage_box() for op in self.ops},\n'
+         '              dest.storage_box())\n', 1)),
+    ('zeros written where a sum of nothing is added',
+     sub(POINTWISE, '        if descr.add and self._scopes.get_symbol('
+                    'dest.tensor) is not None:\n',
+         '        if False:\n', 1)),
+    ('the zeros kept to the rows the view states',
+     sub(POINTWISE, ' dest.owed_zeros() or dest.storage_box()))\n',
+         ' dest.storage_box()))\n', 1)),
+])
+
+#: The zeros a temporary holds in the elements that did not write it.
+PLAN = Path('src/tensorforge/backend/section_plan.py')
+GROUPS['guardedtemporaries'] = (
+    'tests/test_guarded_temporaries.py tests/test_section_plan.py -n 4', [
+    ('a write under a condition taken to happen in every element',
+     sub(PLAN, '        return frozenset(literal.key() for literal in '
+               'descr.condition or ())\n', '        return frozenset()\n', 1)),
+    ('a condition the use stands under taken for open',
+     sub(PLAN, '                for tensor, version, negated in under}\n',
+         '                for tensor, version, negated in ()}\n', 1)),
+    ('a condition and its opposite taken for one',
+     sub(PLAN, '                   if all(fell[tensor, version] == negated\n',
+         '                   if all(fell[tensor, version]\n', 1)),
+    ('one way for the conditions to fall looked at',
+     sub(PLAN, 'itertools.product((False, True), repeat=len(left))',
+         'itertools.product((False,), repeat=len(left))', 1)),
+    ('of too many conditions every write counted',
+     sub(PLAN, '            yield [one for one in writes if one[1] <= under]\n',
+         '            yield list(writes)\n', 1)),
+    ('the zeros left to a store that some elements do not run',
+     sub(PLAN, '                self._zero_ahead.add(key)\n',
+         '                self._zero_first.add(key)\n', 1)),
+    ('the zeros never left to the first store',
+     sub(PLAN, '            if ran and ran[0] is defined[0]:\n',
+         '            if False:\n', 1)),
+    ('a condition the kernel decides taken for decided everywhere',
+     sub(PLAN, "            if getattr(getattr(flag, 'tensor', None), "
+               "'is_tmp', False):\n", '            if False:\n', 1)),
+    ('the zeros ahead over what the first store writes alone',
+     sub(GEN, 'build(zeros_over(dest.tensor, plan.dest_union(dest.tensor)))',
+         'build(zeros_over(dest.tensor, dest.storage_box()))', 1)),
+    ('the zeros ahead not written',
+     sub(GEN, '          build(zeros_over(dest.tensor, '
+              'plan.dest_union(dest.tensor)))\n', '          pass\n', 1)),
+    ('the buffer of zeros laid out for the store behind them',
+     sub(PLAN, '        if key in self._zero_first or key in self._zero_ahead:\n',
+         '        if key in self._zero_first:\n', 1)),
 ])
 
 #: A product under a guard: told how far its region is entered together before
@@ -13737,12 +13829,6 @@ GROUPS['readtwice'] = ('tests/test_operand_read_twice.py -n 4', [
     ('how a copy is filled not noted',
      sub(MLB, ', list(shift),\n                flat=linearize)',
          ', list(shift))', 1)),
-    ('a block laid out for a product without a column or a row',
-     sub(MULTILINEAR, 'for lo, hi in (*self._ns, *self._ks)):',
-         'for lo, hi in self._ks):', 1)),
-    ('a block laid out for a product without a step',
-     sub(MULTILINEAR, 'for lo, hi in (*self._ns, *self._ks)):',
-         'for lo, hi in self._ns):', 1)),
 ])
 
 # The launch asks for what the lanes read past the block's last buffer

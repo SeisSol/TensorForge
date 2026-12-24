@@ -38,7 +38,8 @@ from tensorforge.backend.instructions.abstract_instruction import AbstractInstru
 from tensorforge.backend.instructions.builders.loader_builder import GlobalLoaderBuilder
 from tensorforge.backend.instructions.builders.multilinear_builder import MultilinearBuilder
 from tensorforge.backend.instructions.builders.pointwise_builders import (
-    ElementwiseBuilder, ReductionBuilder, ScalarBuilder)
+    ElementwiseBuilder, ReductionBuilder, ScalarBuilder, ZeroBuilder,
+    zeros_over)
 from tensorforge.backend.instructions.builders.ptr_manip_builder import GetElementPtrBuilder
 from tensorforge.backend.instructions.builders.allocator_builder import ShrMemAllocBuilder
 from tensorforge.backend.instructions.control.conditional import GuardedRegion
@@ -1451,6 +1452,7 @@ class Generator:
 
   def generate(self):
     self._check_addressing()
+    self._check_destinations()
     # `row_packing` where no matrix module could take it (`rowpack.check`).
     from tensorforge.backend.instructions.compute import rowpack
     rowpack.check(self._context)
@@ -1656,6 +1658,29 @@ class Generator:
               f'{tensor.alias or tensor.name}: {addressing} addressing on '
               f'{self._context.target.backend}, whose lowering has no index '
               f'list and no address parameters; CUDA, HIP and SYCL have them')
+
+  def _check_destinations(self) -> None:
+    """Refuse, by name, a result for a tensor that is stored otherwise than
+    as the cells of its box (`Tensor.stored_otherwise`).
+
+    A store goes to the place its element has in the box, whatever else the
+    tensor says of itself.  Built, `Y = A X` with a `Y` stored by its
+    non-zeros wrote the whole box over them: numbers in the places of
+    others, and the last ones behind the end of the batch's element.  So did
+    a temporary with a pattern, which is read by it.  Nothing states such a
+    result so far, and an order is offered to operands alone
+    (`MultilinearInstruction`).
+    """
+    for descr in self._descr_list:
+      for operation in descr.operations():
+        tensor = getattr(operation.writes(), 'tensor', None)
+        how = None if tensor is None else tensor.stored_otherwise()
+        if how is not None:
+          raise GenerationError(
+              f'{tensor.alias or tensor.name}: a result cannot go into a '
+              f'tensor that is stored {how}; the kernel writes the cells of '
+              f'its box {tensor.get_bbox()}, one number each, one after '
+              f'another')
 
   def _check_index_list(self) -> None:
     """One index list per launch, and so one element count: refuse a kernel
@@ -5471,8 +5496,10 @@ class Generator:
               self._num_threads, plan, temporaries,
               self._lead_width)
     builders = [
-        # a type, or a test: a contraction without destination axes is a
+        # a type, or a test: a contraction that sums nothing is zeros and no
+        # multiplication, and one without destination axes is a
         # `MultilinearDescr` the multilinear path cannot distribute
+        (ZeroBuilder.accepts, ZeroBuilder(*common)),
         (ScalarBuilder.accepts, ScalarBuilder(*common)),
         (MultilinearDescr, MultilinearBuilder(*common)),
         (ElementwiseDescr, ElementwiseBuilder(*common)),
@@ -5490,20 +5517,29 @@ class Generator:
     # each: the condition is then read once, and a body that is skipped is
     # skipped as a whole.
     guard = _GuardGrouping(self._context, self._scopes, self._section.ir)
+
+    def build(descr):
+      guard.begin(descr)
+      for kind, builder in builders:
+        if (isinstance(descr, kind) if isinstance(kind, type) else kind(descr)):
+          builder.build(descr)
+          guard.add(descr, builder.get_instructions())
+          return
+      raise InternalError(f'{type(descr)} has no registered builder.')
+
     for outer in descr_list:
       if isinstance(outer, ForDescr) and self._emit_loops:
         guard.flush()
         self._emit_closed_loop(outer, builders)
         continue
       for descr in outer.operations():
-        guard.begin(descr)
-        for kind, builder in builders:
-          if (isinstance(descr, kind) if isinstance(kind, type) else kind(descr)):
-            builder.build(descr)
-            guard.add(descr, builder.get_instructions())
-            break
-        else:
-          raise InternalError(f'{type(descr)} has no registered builder.')
+        dest = descr.writes()
+        if (dest is not None and plan.zero_ahead(dest.tensor)
+            and self._scopes.get_symbol(dest.tensor) is None):
+          # The first write of a temporary which not every element runs, and
+          # an element that does not reads cells nothing it runs defines.
+          build(zeros_over(dest.tensor, plan.dest_union(dest.tensor)))
+        build(descr)
 
     guard.flush()
     self._check_rotation(descr_list)

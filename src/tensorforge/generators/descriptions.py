@@ -241,21 +241,10 @@ class MultilinearDescr(OperationDescription):
   def writes(self):
     return self.dest
 
-  def effective_boxes(self):
-    """The intersection `MultilinearInstruction._analyze` will perform.
-
-    A declared operand box is an upper bound on what that operand contributes:
-    `_analyze` intersects the boxes of everything sharing a target index, and
-    the destination's, and iterates only that.  So an accumulation onto the
-    whole destination from an operand spanning half of it writes half, and a
-    read declared over the whole tensor from such an operand reads half.
-
-    Comparing declared reads against actual writes therefore compares two
-    different things, and the elastic ADER kernels are where that bites:
-    `t += Q_face * c` declares the whole tensor on every term while each term
-    covers only the rows its own face touches.  Replaying the intersection
-    here is what makes both sides the same kind of statement.
-    """
+  def _ranges(self):
+    """What the boxes of the operands and of the destination leave of every
+    index, `{index: (lower, upper)}`; None where a shape does not line up
+    with the indices stated for it."""
     ranges = {}
 
     def narrow(t, lo, hi):
@@ -274,9 +263,46 @@ class MultilinearDescr(OperationDescription):
         narrow(t, op.bbox.lower()[j], op.bbox.upper()[j])
     for j in range(dest.bbox.rank()):
       narrow(j, dest.bbox.lower()[j], dest.bbox.upper()[j])
+    return ranges
+
+  def sums_nothing(self) -> bool:
+    """Is there an index this contraction has nothing to run over?
+
+    A box marks where an operand can be non-zero.  Where the boxes that share
+    an index do not meet -- row 1 of a result from an operator stored from
+    row 2 on -- every product has a zero factor: an assignment writes zeros,
+    an accumulation changes nothing.  It is built as that (`ZeroBuilder`),
+    not over a range that ends before it begins."""
+    ranges = self._ranges()
+    return ranges is not None and any(lo >= hi for lo, hi in ranges.values())
+
+  def effective_boxes(self):
+    """The intersection `MultilinearInstruction._analyze` will perform.
+
+    A declared operand box is an upper bound on what that operand contributes:
+    `_analyze` intersects the boxes of everything sharing a target index, and
+    the destination's, and iterates only that.  So an accumulation onto the
+    whole destination from an operand spanning half of it writes half, and a
+    read declared over the whole tensor from such an operand reads half.
+
+    Comparing declared reads against actual writes therefore compares two
+    different things, and the elastic ADER kernels are where that bites:
+    `t += Q_face * c` declares the whole tensor on every term while each term
+    covers only the rows its own face touches.  Replaying the intersection
+    here is what makes both sides the same kind of statement.
+
+    One that sums nothing (`sums_nothing`) reads none of its operands, and
+    writes the box it declares.
+    """
+    ranges = self._ranges()
+    if ranges is None:
+      return None
+    dest = self.dest
+    if self.sums_nothing():
+      return {}, dest.storage_box()
 
     reads = {}
-    for op, target in zip(ops, targets):
+    for op, target in zip(self.ops, self.target):
       tensor = getattr(op, 'tensor', None)
       if tensor is None:
         continue
