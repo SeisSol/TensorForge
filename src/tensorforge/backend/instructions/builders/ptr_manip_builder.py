@@ -47,8 +47,10 @@ class GetElementPtrBuilder(AbstractBuilder):
 
     if dstype == SymbolType.SharedMem:
       # The window is the slot's, and every slot of a family has the same
-      # one (`_rotate_members` refuses a family that disagrees on a shape),
-      # so the pointer the table hands over addresses what the slot did.
+      # one: `_rotate_members` lays out those it reserves as the one written
+      # ahead of the run, which the members' common shape alone would not
+      # give.  So the pointer the table hands over addresses what the slot
+      # did.
       dest.data_view = src.data_view
       # And none of its own: this names storage the slots hold, so the pass
       # that gives every shared symbol a window (`_declare_buffers`) would
