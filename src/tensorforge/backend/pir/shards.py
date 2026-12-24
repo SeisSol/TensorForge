@@ -54,7 +54,7 @@ from tensorforge.common.basic_types import Datatype
 
 from .core import (BOOL, INDEX, Access, BufferType, Effect, MemSpace, Op,
                    Participants, ScalarType, Stmt, Uniformity, Value,
-                   accesses_conflict, walk_stmts)
+                   accesses_conflict, in_first_arm, walk_stmts)
 from .engines import GLOBAL_POLICY
 from .transfers import executed
 
@@ -684,30 +684,33 @@ def _span(stmt: Stmt, parents: Tuple[Stmt, ...], indices: _Indices,
     if 'x' not in leaves:
         return None
     loops: Dict[int, Sequence[int]] = {}
-    conditions: List = [stmt.predicate] if stmt.predicate is not None else []
-    for p in parents:
+    conditions: List[Tuple[Any, bool]] = []     # each with what it has to be
+    if stmt.predicate is not None:
+        conditions.append((stmt.predicate, True))
+    for p, inner in zip(parents, parents[1:] + (stmt,)):
         if p.op is Op.IF:
-            conditions.append(p.args[0])
+            conditions.append((p.cond, in_first_arm(p, inner)))
         elif p.op is Op.FOR and p.regions[0].args[0].id != batch:
             lo, hi, step = p.loop_bounds
             if all(isinstance(x, int) for x in (lo, hi, step)) and step:
                 loops[p.regions[0].args[0].id] = range(lo, hi, step)
     trips = any(leaf in loops for leaf in leaves)
     readable = []
-    for c in conditions:
+    for c, holds in conditions:
         try:
             reach = indices.leaves(c)
         except _NotStatic:
             continue
         if batch not in reach and all(
                 isinstance(r, str) or r in loops for r in reach):
-            readable.append(c)
+            readable.append((c, holds))
             leaves = leaves | reach
     width = getattr(stmt.target[0].type, 'length', None) or 1
     lo = hi = None
     for env in indices.domain(leaves, loops):
         memo: Dict[int, int] = {}
-        if not all(indices.evaluate(c, env, memo) for c in readable):
+        if not all(bool(indices.evaluate(c, env, memo)) == holds
+                   for c, holds in readable):
             continue
         i = indices.evaluate(index, env, memo)
         lo = i if lo is None else min(lo, i)

@@ -88,6 +88,22 @@ def test_a_guard_narrows_the_lanes():
     assert access.lanes == 8 and access.ways == 1
 
 
+def test_the_second_arm_is_the_other_lanes():
+    """Lanes 0 to 7 in the first arm of a branch, the other 24 in the
+    second."""
+    b = builder()
+    tile = b.alloc(Datatype.F32, (128,), MemSpace.SHARED, hint='s')
+    tid = b.thread_id('x')
+    branch = b.if_else(b.op('lt', BOOL, tid, 8, hint='g'), ())
+    with branch.then():
+        b.load(tile, tid, hint='v')
+    with branch.otherwise():
+        b.load(tile, b.op('add', INDEX, tid, 32, hint='a'), hint='v')
+    accesses, unresolved = banks.analyze(b.finish())
+    assert unresolved == 0
+    assert [a.lanes for a in accesses] == [8, 24]
+
+
 def test_a_vector_store_takes_its_width_from_the_value():
     """A load produces the value and a store consumes it, so which operand
     carries the width depends on the direction.

@@ -28,8 +28,8 @@ import pytest
 
 from tensorforge.backend.pir import shards as S
 from tensorforge.backend.pir.build import IRBuilder
-from tensorforge.backend.pir.core import (INDEX, SIZE, BufferType, Effect,
-                                          MemSpace, Uniformity)
+from tensorforge.backend.pir.core import (BOOL, INDEX, SIZE, BufferType,
+                                          Effect, MemSpace, Uniformity)
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.matrix.boundingbox import BoundingBox
@@ -482,11 +482,13 @@ def test_a_load_reads_what_the_last_copy_ahead_of_it_left(free):
 # What a load to hold is
 # --------------------------------------------------------------------------- #
 
-def _section(index='lane', written=False, trips=0):
+def _section(index='lane', written=False, trips=0, below=None):
     """A batch loop reading a batch-constant operand bound ahead of it, at
     `index`: the lane's own element, every lane the same one, or one of the
     element's own; `written` stores to the operand in the loop as well, and
-    `trips` reads it in a counted loop too, a lane block every trip."""
+    `trips` reads it in a counted loop too, a lane block every trip.  With
+    `below` the lanes from that one on read eight elements further, in the
+    second arm of a branch."""
     b = IRBuilder(fptype=Datatype.F32, arena='shrMem')
 
     def binding(name, base, args=(), writable=False, offset=''):
@@ -506,7 +508,15 @@ def _section(index='lane', written=False, trips=0):
         lane = b.thread_id('x')
         at = {'lane': lane, 'uniform': 3,
               'element': b.op('rem', INDEX, f.induction, 64)}[index]
-        b.store(out, b.load(operand, at, hint='a'), lane)
+        if below is None:
+            b.store(out, b.load(operand, at, hint='a'), lane)
+        else:
+            branch = b.if_else(b.op('lt', BOOL, lane, below, hint='g'), ())
+            with branch.then():
+                b.store(out, b.load(operand, at, hint='a'), lane)
+            with branch.otherwise():
+                at = b.op('add', INDEX, lane, 8, hint='i')
+                b.store(out, b.load(operand, at, hint='a'), lane)
         if written:
             b.store(binding('glb_w', 'm1', writable=True), 0.0, lane)
         if trips:
@@ -547,6 +557,16 @@ def test_a_load_over_the_trips_of_a_loop_takes_no_lane_block_with_it():
     S.shard_loads(body, b.scratch, arena='totalShrMem', align=4, budget=40,
                   mults=2, threads=32, fptype=Datatype.F32, report=report)
     assert report[-1] == '+ v0_glb_m1: 1 of 2 shard(s), 32 of 96 element(s)'
+
+
+def test_the_second_arm_of_a_branch_is_read_by_the_lanes_left_out():
+    """Lanes 0 to 7 read their own elements, lanes 8 to 31 eight further:
+    elements 0 to 7 and 16 to 39."""
+    b, body = _section(below=8)
+    report = []
+    S.shard_loads(body, b.scratch, arena='totalShrMem', align=4, budget=1024,
+                  mults=2, threads=32, fptype=Datatype.F32, report=report)
+    assert report[-1] == '+ v0_glb_m1: 2 of 2 shard(s), 32 of 32 element(s)'
 
 
 # --------------------------------------------------------------------------- #
