@@ -4,7 +4,7 @@
 import math
 from . import ComputeInstruction
 from tensorforge.common.matrix.boundingbox import BoundingBox
-from tensorforge.backend.symbol import slots_for, VecIndex, SymbolType, add_offset, pack_reads, Symbol, SymbolView, DataView, Loop, LeadLoop, write_loops, LeadIndex, Immediate, passed_by_value
+from tensorforge.backend.symbol import slots_for, VecIndex, SymbolType, add_offset, index_key, pack_reads, Symbol, SymbolView, DataView, Loop, LeadLoop, write_loops, LeadIndex, Immediate, passed_by_value
 from tensorforge.common.exceptions import InternalError, GenerationError
 from tensorforge.backend.writer import Writer
 from tensorforge.common.context import Context
@@ -1633,6 +1633,24 @@ class MultilinearInstruction(ComputeInstruction):
         #: Steps folded into each output so far, which deals the next one to
         #: a partial sum (`Options.fma_partial_sums`).
         dealt = {}
+        # A cell of an operand is read once for every output it goes into, and
+        # one of the image once for every step (`pir.repeats`).
+        again = writer.repeats()
+        #: `_known_zero` of the cells asked about, by what their reads go by.
+        zeros = {}
+        #: Where the values each operand is read at stand among the loops',
+        #: and the ones an output is written at.
+        read_at = [[loopmap[nk] for nk in nks] for nks in self._opdim_to_nks]
+        written_at = [loopmap[f'n{i}'] for i, _ in enumerate(self._ns)]
+        ftypes = {}
+
+        def known_zero(i, cell, index):
+            """`_known_zero`, asked once a cell."""
+            if cell is None:
+                return self._known_zero(i, index(i))
+            if cell not in zeros:
+                zeros[cell] = self._known_zero(i, index(i))
+            return zeros[cell]
 
         def nonlead_writer(varlist):
             """Fully structured: loads hand back values, products and the
@@ -1649,10 +1667,22 @@ class MultilinearInstruction(ComputeInstruction):
             # the instruction's field instead would make the peeled body build
             # a vector type over a scalar element -- a splat of the tail and a
             # wide store past the end of it.
-            width = lead_width_of(
-                [varlist[loopmap[f'n{i}']] for i, _ in enumerate(self._ns)])
-            ftype = (ScalarType(self._idest.get_fptype()) if width == 1
-                     else ScalarType(self._idest.get_fptype(), width))
+            ns = [varlist[at] for at in written_at]
+            width = lead_width_of(ns)
+            if width not in ftypes:
+                ftypes[width] = (
+                    ScalarType(self._idest.get_fptype()) if width == 1
+                    else ScalarType(self._idest.get_fptype(), width))
+            ftype = ftypes[width]
+            names = [index_key(x) for x in varlist]
+            named = None not in names
+
+            def cell(places, *what):
+                """What `what` goes by here, an access at the loops' values in
+                `places` by a body `width` wide."""
+                return ((*what, width, *[names[at] for at in places])
+                        if named else None)
+
             if diagonal is not None:
                 # The reduction step a lane reads is the row it holds.
                 steps, kslot = [varlist[loopmap['n0']]], 'k0'
@@ -1693,12 +1723,27 @@ class MultilinearInstruction(ComputeInstruction):
                         return
                     prods.append(term)
                     continue
-                idxs = [[add_offset(varlist[loopmap[nk]]
-                                    if nk != kslot else kval,
-                                    self._eff_offset(i, j))
-                         for j, nk in enumerate(self._opdim_to_nks[i])]
-                        for i in range(len(self._ops))]
-                if any(self._known_zero(i, idx) for i, idx in enumerate(idxs)):
+
+                def index(i):
+                    """Where this step reads operand `i`."""
+                    return [add_offset(varlist[loopmap[nk]]
+                                       if nk != kslot else kval,
+                                       self._eff_offset(i, j))
+                            for j, nk in enumerate(self._opdim_to_nks[i])]
+
+                def read(i):
+                    """What this step reads of operand `i`, or None where that
+                    is zero and there is no data."""
+                    v = packs.get((i, c))
+                    if v is None:
+                        v = self._ops[i].symbol.load(
+                            writer, self._context, None, index(i), False)
+                    return None if v is None else self._splat(writer, ftype, v)
+
+                cells = [cell(places, i, c)
+                         for i, places in enumerate(read_at)]
+                if any(known_zero(i, at, index)
+                       for i, at in enumerate(cells)):
                     # A factor the description says is zero at every cell
                     # this step reads: no load, and no product to add.
                     continue
@@ -1707,23 +1752,19 @@ class MultilinearInstruction(ComputeInstruction):
                     # The lane's one product, its weight from the numbers
                     # (`_diagonal_term`); the first operand is not read.
                     b = self._ops[1].symbol.load(writer, self._context, None,
-                                                 idxs[1], False)
+                                                 index(1), False)
                     if b is None:
                         return
                     row = kval.row(writer, self._context)
                     prods.append(self._diagonal_term(writer, row, b,
                                                      diagonal))
                     continue
-                for i, op in enumerate(self._ops):
-                    if (i, c) in packs:
-                        v = packs[(i, c)]
-                    else:
-                        v = op.symbol.load(writer, self._context, None,
-                                           idxs[i], False)
+                for i, at in enumerate(cells):
+                    v = again(None if (i, c) in packs else at,
+                              lambda: read(i))
                     if v is None:
-                        # zero; no data
                         return
-                    terms.append(self._splat(writer, ftype, v))
+                    terms.append(v)
                 if len(terms) == 0:
                     # also zero
                     return
@@ -1738,8 +1779,7 @@ class MultilinearInstruction(ComputeInstruction):
                 prods.append(term)
             if not prods:
                 return
-            ns = [varlist[loopmap[f'n{i}']] for i, _ in enumerate(self._ns)]
-            image = self._vdest
+            image, turn = self._vdest, 0
             if partials:
                 # In turn over the steps this output has, not over the step
                 # numbers: a step whose product is known to be zero is left
@@ -1751,7 +1791,9 @@ class MultilinearInstruction(ComputeInstruction):
                 turn %= len(partials) + 1
                 if turn:
                     image = partials[turn - 1]
-            value = image.load(writer, self._context, None, ns, False)
+            value = again(cell(written_at, 'load', turn),
+                          lambda: image.load(writer, self._context, None, ns,
+                                             False))
             if value is None:
                 assert False
             # Folded into the destination one product at a time, and the
@@ -1774,7 +1816,9 @@ class MultilinearInstruction(ComputeInstruction):
                     continue
                 total = self._emit_binop(writer, ftype, self._sumOperation,
                                          total, term, attrs=acc_attrs)
-            image.store(writer, self._context, total, ns, False)
+            again(cell(written_at, 'store', turn),
+                  lambda: image.store(writer, self._context, total, ns, False),
+                  given=total)
 
         groups = (self._interleave_groups(loopstack, n_from)
                   if acc_attrs else None)

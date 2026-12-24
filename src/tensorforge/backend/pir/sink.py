@@ -40,12 +40,16 @@ def sink_numbers(body: Tuple[Stmt, ...], *, threads: int,
     """`body` with its stores of numbers nothing reads at the end of their
     lists (see the module).  A body too large for the flow is left as it
     is."""
+    sink = _Sink(body)
+    if not any(x.op == Op.STORE and sink.number_store(x)
+               for x in walk_stmts(body)):
+        # Nothing to sink, and the flow is nearly all this pass costs.
+        return body
     try:
-        flow = Flow(body, threads, arena, masks=True, before=False,
-                    simd=simd)
+        sink.flow = Flow(body, threads, arena, masks=True, before=False,
+                         simd=simd)
     except TooLarge:
         return body
-    sink = _Sink(flow)
     out = sink.list(tuple(body))
     if report is not None and sink.moved:
         report.append(f'sink: {len(sink.moved)} stores of numbers go to the '
@@ -55,10 +59,12 @@ def sink_numbers(body: Tuple[Stmt, ...], *, threads: int,
 
 class _Sink:
 
-    def __init__(self, flow: Flow):
-        self.flow = flow
+    def __init__(self, body: Tuple[Stmt, ...]):
+        #: Who reads what a store writes, and what a statement touches: run
+        #: where there is a number to sink.
+        self.flow: Optional[Flow] = None
         self.consts: Set[int] = {
-            s.target[0].id for s in walk_stmts(flow.body)
+            s.target[0].id for s in walk_stmts(body)
             if s.op == Op.CONST and s.target}
         self.moved: Set[int] = set()
         self._cells: Dict[int, Optional[Set[Tuple]]] = {}
@@ -95,7 +101,7 @@ class _Sink:
         stores: List[Stmt] = []
         for x in walk_stmts((s,)):
             if x.op == Op.STORE:
-                if not self._number_store(x):
+                if not self.number_store(x):
                     return None
                 stores.append(x)
             elif x.op in (Op.IF, Op.FOR):
@@ -120,7 +126,8 @@ class _Sink:
                 cells.update(c for _, c in self.flow.cells_of(n))
         return cells
 
-    def _number_store(self, x: Stmt) -> bool:
+    def number_store(self, x: Stmt) -> bool:
+        """Is the store `x` one of a number, into global memory?"""
         if len(x.accesses) != 1:
             return False
         a = x.accesses[0]

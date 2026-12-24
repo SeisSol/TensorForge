@@ -105,6 +105,13 @@ def accumulate_atomically(body: Tuple[Stmt, ...], *, threads: int,
     stores = [s for s in walk_stmts(body) if _candidate(s)]
     if not stores:
         return body
+    reasons: Dict[int, str] = {
+        id(s): 'the target adds no such value atomically'
+        for s in stores if not supported(s.args[1])}
+    if len(reasons) == len(stores):
+        # Whatever the flow finds of them; it is most of what the pass costs.
+        _say_stays(report, stores, reasons)
+        return body
     try:
         flow = Flow(body, threads, arena, masks=True)
     except TooLarge as why:
@@ -112,10 +119,8 @@ def accumulate_atomically(body: Tuple[Stmt, ...], *, threads: int,
             report.append(f'atomics: {why}; every store stays')
         return body
     chains: Dict[int, List[_Chain]] = {}
-    reasons: Dict[int, str] = {}
     for s in stores:
-        if not supported(s.args[1]):
-            reasons[id(s)] = 'the target adds no such value atomically'
+        if id(s) in reasons:
             continue
         try:
             chains[id(s)] = _chains(flow, s)
@@ -131,10 +136,9 @@ def accumulate_atomically(body: Tuple[Stmt, ...], *, threads: int,
             chains.pop(sid, None)
     atomic = {sid for sid in alive if sid not in plan.silent}
     silent = set(plan.silent)
+    _say_stays(report, stores, reasons)
     if report is not None:
         names = {id(s): s for s in stores}
-        for sid, why in sorted(reasons.items(), key=lambda kv: _where(names[kv[0]])):
-            report.append(f'atomics: {_where(names[sid])} stays: {why}')
         for sid in sorted(atomic | silent, key=lambda k: _where(names[k])):
             what = 'goes, it stores what it loaded' if sid in silent \
                 else 'adds atomically'
@@ -142,6 +146,18 @@ def accumulate_atomically(body: Tuple[Stmt, ...], *, threads: int,
     if not atomic and not silent:
         return body
     return _rewrite(body, plan, atomic)
+
+
+def _say_stays(report: Optional[List[str]], stores: Sequence[Stmt],
+               reasons: Dict[int, str]) -> None:
+    """Report the ones of `stores` that stay as they are, by `reasons`: why,
+    by the statement's id."""
+    if report is None:
+        return
+    names = {id(s): s for s in stores}
+    for sid, why in sorted(reasons.items(),
+                           key=lambda kv: _where(names[kv[0]])):
+        report.append(f'atomics: {_where(names[sid])} stays: {why}')
 
 
 def _candidate(s: Stmt) -> bool:

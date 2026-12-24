@@ -186,7 +186,8 @@ class Acc:
 
     def run(self, supported=True, carried=False):
         """The pass over the body -- over what the carry made of it first,
-        with `carried`, as the pipeline runs them."""
+        with `carried`, as the pipeline runs them.  `supported` answers for
+        every value, or is what is asked of each."""
         self.report = []
         body = self.body
         if carried:
@@ -194,7 +195,8 @@ class Acc:
                                report=self.report)
             verify(body)
         out = accumulate_atomically(body, threads=LANES, arena='shrMem',
-                                    supported=lambda v: supported,
+                                    supported=supported if callable(supported)
+                                    else lambda v: supported,
                                     report=self.report)
         out = dce(fold(out))
         verify(out)
@@ -350,6 +352,20 @@ def test_a_type_the_target_cannot_add_atomically_keeps_it():
     out = acc.run(supported=False)
     assert not _atomic(out)
     assert any('adds no such value' in line for line in acc.report)
+
+
+def test_a_type_the_target_cannot_add_keeps_the_stores_of_its_own():
+    """The accumulation is one of a type the target does add, whatever the
+    store into the other output is of."""
+    acc = Acc(preread=True)
+    other, = [s for s in walk_stmts(acc.body) if s.op == Op.STORE
+              and s.accesses[0].space is MemSpace.GLOBAL
+              and s.args[0] is not acc.q]
+    out = acc.run(supported=lambda v: v is not other.args[1])
+    assert len(_atomic(out)) == 1, acc.report
+    assert not [s for s in _atomic(out) if s.args[0] is not acc.q]
+    assert len([line for line in acc.report
+                if 'adds no such value' in line]) == 1
 
 
 def test_a_store_under_a_guard_its_load_is_not_under_is_added():
