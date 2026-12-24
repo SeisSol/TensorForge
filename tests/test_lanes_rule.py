@@ -109,9 +109,9 @@ def _counting(table):
     return count
 
 
-def _origin(descr_factory, context):
+def _origin(descr_factory, context, trial):
     origin = tuning.start(descr_factory(), context)
-    first = tuning.build(descr_factory, context, origin, Generator.trial)
+    first = tuning.build(descr_factory, context, origin, trial)
     assert first.ok
     return origin, first
 
@@ -137,47 +137,47 @@ def test_a_count_the_caller_fixed_leaves_only_merging():
     assert {_key(c) for c in cands} == {(16, False), (16, True)}
 
 
-def test_the_fewest_instructions_inside_the_guard_win(monkeypatch):
+def test_the_fewest_instructions_inside_the_guard_win(monkeypatch, trial):
     """Eight lanes unmerged count the fewest, but spill where the default
     does not: out.  Sixteen unmerged is next and spills nothing: taken."""
     ctx = _context()
     descr_factory = _local_flux()
-    origin, first = _origin(descr_factory, ctx)
+    origin, first = _origin(descr_factory, ctx, trial)
     counts = {(32, None): 1000, (32, True): 1000, (32, False): 900,
               (16, True): 950, (16, False): 700, (8, True): 800,
               (8, False): 500, (64, True): 1500, (64, False): 1400}
     monkeypatch.setattr(tuning, 'executed_instructions', _counting(counts))
     scorer = TableScorer({(8, False): 300})
     pick = tuning.lanes_rule(descr_factory, ctx, scorer, origin, first,
-                             generate=Generator.trial)
+                             generate=trial)
     assert _key(pick) == (16, False)
 
 
-def test_the_compiler_is_asked_no_further_than_the_bound(monkeypatch):
+def test_the_compiler_is_asked_no_further_than_the_bound(monkeypatch, trial):
     """By count: the default, then 16 unmerged (taken, nothing spilled at a
     count of 700), and then 32 unmerged at 900 is past that cost -- nothing
     after it is asked about."""
     ctx = _context()
     descr_factory = _local_flux()
-    origin, first = _origin(descr_factory, ctx)
+    origin, first = _origin(descr_factory, ctx, trial)
     counts = {(32, None): 1000, (32, True): 1000, (32, False): 900,
               (16, True): 950, (16, False): 700, (8, True): 1200,
               (8, False): 1100, (64, True): 1500, (64, False): 1400}
     monkeypatch.setattr(tuning, 'executed_instructions', _counting(counts))
     scorer = TableScorer({})
     tuning.lanes_rule(descr_factory, ctx, scorer, origin, first,
-                      generate=Generator.trial)
+                      generate=trial)
     assert scorer.asked == [(32, None), (16, False)]
 
 
-def test_spilling_is_priced_where_the_default_spills(monkeypatch):
+def test_spilling_is_priced_where_the_default_spills(monkeypatch, trial):
     """A default that spills lets candidates spill as much: then the count
     alone would take 16 lanes unmerged, and the price of its spilling puts 64
     unmerged, which spills nothing, ahead -- order-8 `localFluxAll` in double
     precision on A100, 131 % between the two."""
     ctx = _context()
     descr_factory = _local_flux()
-    origin, first = _origin(descr_factory, ctx)
+    origin, first = _origin(descr_factory, ctx, trial)
     counts = {(32, None): 30000, (32, True): 30000, (32, False): 20000,
               (16, True): 26000, (16, False): 15000, (8, True): 22000,
               (8, False): 14000, (64, True): 38000, (64, False): 22000}
@@ -186,26 +186,26 @@ def test_spilling_is_priced_where_the_default_spills(monkeypatch):
               (8, False): 9000, (64, True): 0, (64, False): 0}
     monkeypatch.setattr(tuning, 'executed_instructions', _counting(counts))
     pick = tuning.lanes_rule(descr_factory, ctx, TableScorer(spills), origin,
-                             first, generate=Generator.trial)
+                             first, generate=trial)
     assert _key(pick) == (64, False)
 
 
-def test_a_move_within_the_margin_keeps_the_default(monkeypatch):
+def test_a_move_within_the_margin_keeps_the_default(monkeypatch, trial):
     ctx = _context()
     descr_factory = _local_flux()
-    origin, first = _origin(descr_factory, ctx)
+    origin, first = _origin(descr_factory, ctx, trial)
     counts = {(32, None): 1000, (32, True): 1000, (32, False): 980,
               (16, True): 1100, (16, False): 1100, (8, True): 1200,
               (8, False): 1200, (64, True): 1500, (64, False): 1400}
     monkeypatch.setattr(tuning, 'executed_instructions', _counting(counts))
     pick = tuning.lanes_rule(descr_factory, ctx, TableScorer({}), origin,
-                             first, generate=Generator.trial)
+                             first, generate=trial)
     assert pick == origin
 
 
 @pytest.mark.parametrize('arch,taken', [('sm_90', False), ('sm_120', True)])
-def test_code_past_the_cache_costs_what_the_part_measured(monkeypatch, arch,
-                                                          taken):
+def test_code_past_the_cache_costs_what_the_part_measured(
+        monkeypatch, trial, arch, taken):
     """32 lanes unmerged count 30 % fewer instructions and are 256 kB of
     code, half of it past the cache: on GH200, whose probe ran three times
     slower past it, that is no move; on sm_120, at 2.05, it is.  Order-8
@@ -213,7 +213,7 @@ def test_code_past_the_cache_costs_what_the_part_measured(monkeypatch, arch,
     on GH200 and 10 % faster on sm_120."""
     ctx = _context(arch)
     descr_factory = _local_flux()
-    origin, first = _origin(descr_factory, ctx)
+    origin, first = _origin(descr_factory, ctx, trial)
     counts = {(32, None): 1000, (32, True): 1000, (32, False): 700,
               (16, True): 1200, (16, False): 1200, (8, True): 1300,
               (8, False): 1300, (64, True): 1500, (64, False): 1500}
@@ -221,12 +221,12 @@ def test_code_past_the_cache_costs_what_the_part_measured(monkeypatch, arch,
     scorer = TableScorer({}, code={(32, None): 60 * 1024,
                                    (32, False): 256 * 1024})
     pick = tuning.lanes_rule(descr_factory, ctx, scorer, origin, first,
-                             generate=Generator.trial)
+                             generate=trial)
     assert (_key(pick) == (32, False)) == taken
     assert pick == origin or taken
 
 
-def test_the_emitters_count_follows_the_trips():
+def test_the_emitters_count_follows_the_trips(trial):
     """What the rule ranks by is executed, not listed: merged, the four faces
     are one body run four times, and the count says about as much as the
     faces written out -- the listing of the merged body would say a quarter."""
@@ -234,9 +234,9 @@ def test_the_emitters_count_follows_the_trips():
     descr_factory = _local_flux()
     lanes = tuning.start(descr_factory(), ctx).lanes
     merged = tuning.build(descr_factory, ctx, tuning.Candidate(lanes=lanes)
-                          .set('merge_variants', True), Generator.trial)
+                          .set('merge_variants', True), trial)
     written = tuning.build(descr_factory, ctx, tuning.Candidate(lanes=lanes)
-                           .set('merge_variants', False), Generator.trial)
+                           .set('merge_variants', False), trial)
     m, w = (tuning.executed_instructions(merged),
             tuning.executed_instructions(written))
     assert m and w and 0.5 < m / w < 2.0
@@ -275,13 +275,13 @@ def _bounds(table):
     return bound
 
 
-def test_amd_ranks_by_the_pipe_bound(monkeypatch):
+def test_amd_ranks_by_the_pipe_bound(monkeypatch, trial):
     """Eight lanes count the fewest instructions and sixteen merged have the
     lowest bound: on AMD the bound decides.  Order-6 `volume` in single
     precision on MI300A, where eight lanes run 58 % behind sixteen."""
     ctx = _amd()
     descr_factory = _local_flux()
-    origin, first = _origin(descr_factory, ctx)
+    origin, first = _origin(descr_factory, ctx, trial)
     counts = {(32, None): 1160, (32, True): 1160, (32, False): 1150,
               (16, True): 920, (16, False): 930, (8, True): 740,
               (8, False): 744, (64, True): 1250, (64, False): 1260}
@@ -291,34 +291,35 @@ def test_amd_ranks_by_the_pipe_bound(monkeypatch):
     monkeypatch.setattr(tuning, 'executed_instructions', _counting(counts))
     monkeypatch.setattr(tuning, 'pipe_bound', _bounds(bounds))
     pick = tuning.lanes_rule(descr_factory, ctx, TableScorer({}), origin,
-                             first, generate=Generator.trial)
+                             first, generate=trial)
     assert _key(pick) == (16, True)
     nvidia = _context()
-    origin, first = _origin(descr_factory, nvidia)
+    origin, first = _origin(descr_factory, nvidia, trial)
     pick = tuning.lanes_rule(descr_factory, nvidia, TableScorer({}), origin,
-                             first, generate=Generator.trial)
+                             first, generate=trial)
     assert _key(pick) == (8, True)
 
 
-def test_on_amd_the_spilling_goes_into_the_bound(monkeypatch):
+def test_on_amd_the_spilling_goes_into_the_bound(monkeypatch, trial):
     """The default spills, so the guard admits a candidate that spills too;
     its spilling raises its bound past one that spills nothing, and the
     compiler is asked in the order of the bounds without it."""
     ctx = _amd()
     descr_factory = _local_flux()
-    origin, first = _origin(descr_factory, ctx)
+    origin, first = _origin(descr_factory, ctx, trial)
     bounds = {(32, None): 1200, (32, True): 1200, (32, False): 1190,
               (16, True): 950, (16, False): 900, (8, True): 1300,
               (8, False): 1300, (64, True): 1500, (64, False): 1500}
     scorer = TableScorer({(32, None): 100, (16, False): 140})
     monkeypatch.setattr(tuning, 'pipe_bound', _bounds(bounds))
     pick = tuning.lanes_rule(descr_factory, ctx, scorer, origin, first,
-                             generate=Generator.trial)
+                             generate=trial)
     assert _key(pick) == (16, True)
     assert scorer.asked[:3] == [(32, None), (16, False), (16, True)]
 
 
-def test_where_the_default_spills_on_amd_a_clean_build_comes_first(monkeypatch):
+def test_where_the_default_spills_on_amd_a_clean_build_comes_first(
+        monkeypatch, trial):
     """Order-8 `derivative` in single precision on MI300A: 32 lanes spill
     1340 B, which the bound charges 8 %, sixteen spill past the guard, and 64
     spill nothing at an 18 % higher count -- and run 38 % ahead of 32.
@@ -333,17 +334,17 @@ def test_where_the_default_spills_on_amd_a_clean_build_comes_first(monkeypatch):
               (8, False): 7476}
     monkeypatch.setattr(tuning, 'pipe_bound', _bounds(bounds))
     ctx = _amd()
-    origin, first = _origin(descr_factory, ctx)
+    origin, first = _origin(descr_factory, ctx, trial)
     scorer = TableScorer(spills)
     pick = tuning.lanes_rule(descr_factory, ctx, scorer, origin, first,
-                             generate=Generator.trial)
+                             generate=trial)
     assert _key(pick)[0] == 64
     # Eight lanes in single precision are out on AMD before anything is
     # asked (`AMD_SINGLE_NARROWEST`).
     assert {k[0] for k in scorer.asked} == {16, 32, 64}
     monkeypatch.setattr(tuning, 'CLEAN_FIRST', False)
     pick = tuning.lanes_rule(descr_factory, ctx, TableScorer(spills), origin,
-                             first, generate=Generator.trial)
+                             first, generate=trial)
     assert _key(pick)[0] == 32
     # On NVIDIA the price of the spilling decides: 64 lanes counting more
     # than 32 lanes' price stay out, clean or not.
@@ -352,13 +353,14 @@ def test_where_the_default_spills_on_amd_a_clean_build_comes_first(monkeypatch):
     counts[(64, True)] = counts[(64, False)] = 40000
     monkeypatch.setattr(tuning, 'executed_instructions', _counting(counts))
     nvidia = _context()
-    origin, first = _origin(descr_factory, nvidia)
+    origin, first = _origin(descr_factory, nvidia, trial)
     pick = tuning.lanes_rule(descr_factory, nvidia, TableScorer(spills),
-                             origin, first, generate=Generator.trial)
+                             origin, first, generate=trial)
     assert _key(pick)[0] == 32
 
 
-def test_at_one_wave_on_cdna_every_instruction_takes_a_turn(monkeypatch):
+def test_at_one_wave_on_cdna_every_instruction_takes_a_turn(
+        monkeypatch, trial):
     """Viscoelastic order-4 `fluxLocalAll` in double precision on MI300A:
     every build of up to 32 lanes holds one wave a SIMD, and sixteen merged
     lanes are 3 % below the default's bound -- inside the margin -- and 13 %
@@ -378,20 +380,20 @@ def test_at_one_wave_on_cdna_every_instruction_takes_a_turn(monkeypatch):
     monkeypatch.setattr(tuning, 'pipe_bound', _bounds(bounds))
     monkeypatch.setattr(tuning, 'executed_instructions', _counting(counts))
     ctx = _amd()
-    origin, first = _origin(descr_factory, ctx)
+    origin, first = _origin(descr_factory, ctx, trial)
     pick = tuning.lanes_rule(descr_factory, ctx,
                              TableScorer(spills, waves=waves), origin, first,
-                             generate=Generator.trial)
+                             generate=trial)
     assert _key(pick) == (16, True)
     monkeypatch.setattr(tuning, 'ISSUE_PER_WAVE', ())
     pick = tuning.lanes_rule(descr_factory, ctx,
                              TableScorer(spills, waves=waves), origin, first,
-                             generate=Generator.trial)
+                             generate=trial)
     assert _key(pick) == (32, None)
 
 
 def test_where_nothing_up_to_the_extent_is_clean_the_wave_is_asked(
-        monkeypatch):
+        monkeypatch, trial):
     """Viscoelastic order-4 `derivative` in double precision on MI300A
     spreads 20 rows: every candidate up to 32 lanes spills, and 64 -- one
     multiplication a wave, past the extent -- spills nothing and runs 30 %
@@ -399,7 +401,7 @@ def test_where_nothing_up_to_the_extent_is_clean_the_wave_is_asked(
     the extent is clean, the wave is not asked about."""
     descr_factory = _local_flux(m=20)
     ctx = _amd()
-    origin, first = _origin(descr_factory, ctx)
+    origin, first = _origin(descr_factory, ctx, trial)
     bounds = {(32, None): 3666, (32, True): 3666, (32, False): 3469,
               (16, True): 3325, (16, False): 2895, (8, True): 3901,
               (8, False): 3433, (64, True): 7331, (64, False): 6937}
@@ -409,23 +411,23 @@ def test_where_nothing_up_to_the_extent_is_clean_the_wave_is_asked(
     monkeypatch.setattr(tuning, 'pipe_bound', _bounds(bounds))
     scorer = TableScorer(spills)
     pick = tuning.lanes_rule(descr_factory, ctx, scorer, origin, first,
-                             generate=Generator.trial)
+                             generate=trial)
     assert _key(pick) == (64, False)
     assert {(64, False), (64, True)} <= set(scorer.asked)
     clean = dict(spills)
     clean[(16, True)] = 0
     scorer = TableScorer(clean)
     pick = tuning.lanes_rule(descr_factory, ctx, scorer, origin, first,
-                             generate=Generator.trial)
+                             generate=trial)
     assert _key(pick) == (16, True)
     assert not {k for k in scorer.asked if k[0] == 64}
     monkeypatch.setattr(tuning, 'CLEAN_WAVE', False)
     pick = tuning.lanes_rule(descr_factory, ctx, TableScorer(spills), origin,
-                             first, generate=Generator.trial)
+                             first, generate=trial)
     assert _key(pick)[0] == 32
 
 
-def test_a_wave_mostly_idle_is_not_asked_about():
+def test_a_wave_mostly_idle_is_not_asked_about(trial):
     """Ten rows -- order 3 -- leave 54 of a 64-lane wave idle: what keeps such
     a build out of scratch is scalar registers parked in vector ones, and on
     MI300A it ran 20 to 72 % behind the spilling default
@@ -434,7 +436,7 @@ def test_a_wave_mostly_idle_is_not_asked_about():
     ctx = _amd()
     for rows, asked in ((10, False), (20, True)):
         descr_factory = _local_flux(m=rows)
-        origin, _ = _origin(descr_factory, ctx)
+        origin, _ = _origin(descr_factory, ctx, trial)
         have = [origin.set('lanes', lane_config.LaneConfig(16, rows, 1))]
         wave = tuning._whole_wave(descr_factory(), ctx, origin, have)
         assert bool(wave) is asked
@@ -484,7 +486,7 @@ def test_under_dpcpp_the_walk_starts_at_the_sixteen_lanes_it_builds():
     assert {_key(c)[0] for c in cands} == {16, 32, 64}
 
 
-def test_under_dpcpp_the_rule_ranks_by_the_count(monkeypatch):
+def test_under_dpcpp_the_rule_ranks_by_the_count(monkeypatch, trial):
     """Sixteen lanes spill where 32 do not, and the price of it moves the
     kernel: order-6 `neighboringFlux` in single precision on the Max 1550,
     11.8 kB of IGC spill at sixteen lanes and none at 32, 8 % faster at 32.
@@ -492,7 +494,7 @@ def test_under_dpcpp_the_rule_ranks_by_the_count(monkeypatch):
     price."""
     ctx = _pvc(lanes_split_floor=False)
     descr_factory = _local_flux()
-    origin, first = _origin(descr_factory, ctx)
+    origin, first = _origin(descr_factory, ctx, trial)
     assert _key(origin)[0] == 16
     counts = {(16, None): 3618, (16, True): 3618, (16, False): 3618,
               (32, True): 4945, (32, False): 4945, (64, True): 8475,
@@ -501,11 +503,11 @@ def test_under_dpcpp_the_rule_ranks_by_the_count(monkeypatch):
     scorer = TableScorer({(16, None): 11776, (16, True): 11776,
                           (16, False): 11776})
     pick = tuning.lanes_rule(descr_factory, ctx, scorer, origin, first,
-                             generate=Generator.trial)
+                             generate=trial)
     assert _key(pick)[0] == 32
 
 
-def test_on_mi210_fewer_waves_stretch_the_bound(monkeypatch):
+def test_on_mi210_fewer_waves_stretch_the_bound(monkeypatch, trial):
     """The same bounds as on MI300A, where sixteen merged lanes win; on MI210
     a build at one wave a SIMD is charged eight times its bound and one at
     two four times, which made 64 lanes at two waves win -- but where the
@@ -530,18 +532,18 @@ def test_on_mi210_fewer_waves_stretch_the_bound(monkeypatch):
     for arch, code in (('gfx942', across), ('gfx90a', fits),
                        ('gfx90a', across)):
         ctx = _amd(arch)
-        origin, first = _origin(descr_factory, ctx)
+        origin, first = _origin(descr_factory, ctx, trial)
         picks[arch, code is fits] = _key(tuning.lanes_rule(
             descr_factory, ctx, TableScorer(spills, code=code, waves=waves),
-            origin, first, generate=Generator.trial))[0]
+            origin, first, generate=trial))[0]
     assert picks == {('gfx942', False): 16, ('gfx90a', True): 16,
                      ('gfx90a', False): 32}
     spilled = {**spills, (32, None): 600, (32, True): 600, (32, False): 600}
     ctx = _amd('gfx90a')
-    origin, first = _origin(descr_factory, ctx)
+    origin, first = _origin(descr_factory, ctx, trial)
     assert _key(tuning.lanes_rule(
         descr_factory, ctx, TableScorer(spilled, waves=waves), origin, first,
-        generate=Generator.trial))[0] == 64
+        generate=trial))[0] == 64
 
 
 def test_an_amd_part_nobody_measured_keeps_its_default(monkeypatch):
@@ -586,92 +588,95 @@ def _default_ahead(result):
             + (8000 if cand.get('merge_variants') is not None else 0))
 
 
-def _pin_tuned(monkeypatch, spills, fixed=None, code=None, scale=1, **opts):
+@pytest.fixture
+def pin_tuned(monkeypatch, trial):
     """`autotune=lanes` with `PinScorer(spills, code)` for the compiler and
     the default ahead (`_default_ahead`, its counts `scale` times)."""
-    scorer = PinScorer(spills, code)
-    monkeypatch.setattr(tuning.CompiledScore, 'available',
-                        lambda self, context: True)
-    monkeypatch.setattr(tuning.CompiledScore, 'resources',
-                        lambda self, result: scorer.resources(result))
-    monkeypatch.setattr(tuning, 'executed_instructions',
-                        lambda result: scale * _default_ahead(result))
-    pick = tuning.autotune(_local_flux(), _context(autotune='lanes', **opts),
-                           mode='lanes', fixed=fixed, generate=Generator.trial)
-    return pick, scorer
+    def pin_tuned(spills, fixed=None, code=None, scale=1, **opts):
+        scorer = PinScorer(spills, code)
+        monkeypatch.setattr(tuning.CompiledScore, 'available',
+                            lambda self, context: True)
+        monkeypatch.setattr(tuning.CompiledScore, 'resources',
+                            lambda self, result: scorer.resources(result))
+        monkeypatch.setattr(tuning, 'executed_instructions',
+                            lambda result: scale * _default_ahead(result))
+        pick = tuning.autotune(
+            _local_flux(), _context(autotune='lanes', **opts), mode='lanes',
+            fixed=fixed, generate=trial)
+        return pick, scorer
+    return pin_tuned
 
 
-def test_under_the_lanes_rule_ptxas_decides_the_pin(monkeypatch):
+def test_under_the_lanes_rule_ptxas_decides_the_pin(pin_tuned):
     """`pin_loads='auto'`: the default built unpinned, and pinned too where
     ptxas spills `PIN_SPILL` bytes or more -- viscoelastic order-6
     `derivative` in single precision on GB200, 7308 B stored and loaded,
     148 B pinned, and 71 % faster pinned."""
-    pick, scorer = _pin_tuned(monkeypatch, {(32, 0): 7308, (32, 32): 148},
-                              pin_loads='auto')
+    pick, scorer = pin_tuned({(32, 0): 7308, (32, 32): 148},
+                             pin_loads='auto')
     assert pick.lanes.num_threads == 32 and pick.get('pin_loads') == 32
     assert pick.get('pin_shared') is None, (
         'fenced on every load where its twin costs no less')
     assert scorer.asked == [(32, 0), (32, 32), (32, 32, 'global')]
 
 
-def test_the_global_twin_is_taken_where_it_costs_less(monkeypatch):
+def test_the_global_twin_is_taken_where_it_costs_less(pin_tuned):
     """SeisSol's order-8 elastic `localFluxAll` in double on GH200: fenced
     on every load 147 kB of code and 424 B spilled, on global loads only 100
     kB and 660 B, and 28 % faster (`PIN_GLOBAL_TWIN`); counted at the
     23 456 instructions an element executes there."""
-    pick, scorer = _pin_tuned(
-        monkeypatch, {(32, 0): 2000, (32, 32): 424, (32, 32, 'global'): 660},
+    pick, scorer = pin_tuned(
+        {(32, 0): 2000, (32, 32): 424, (32, 32, 'global'): 660},
         code={(32, 32): 300 * 1024, (32, 32, 'global'): 100 * 1024},
         scale=23.456, pin_loads='auto')
     assert pick.get('pin_loads') == 32 and pick.get('pin_shared') is False
 
 
-def test_the_full_pin_stays_where_the_global_twin_spills(monkeypatch):
+def test_the_full_pin_stays_where_the_global_twin_spills(pin_tuned):
     """The viscoelastic order-4 derivative in double: unfenced, the compiler
     hoists the shared loads into 2924 B of spill, fenced on every load it
     spills 192, and runs 0.6 times as long for it."""
-    pick, scorer = _pin_tuned(
-        monkeypatch, {(32, 0): 6000, (32, 32): 192, (32, 32, 'global'): 2924},
+    pick, scorer = pin_tuned(
+        {(32, 0): 6000, (32, 32): 192, (32, 32, 'global'): 2924},
         code={(32, 32): 84 * 1024, (32, 32, 'global'): 55 * 1024},
         scale=8.264, pin_loads='auto')
     assert pick.get('pin_loads') == 32 and pick.get('pin_shared') is None
 
 
-def test_no_global_twin_where_shared_loads_count_for_nothing(monkeypatch):
-    pick, scorer = _pin_tuned(monkeypatch, {(32, 0): 7308, (32, 32): 148},
-                              pin_loads='auto', pin_shared=False)
+def test_no_global_twin_where_shared_loads_count_for_nothing(pin_tuned):
+    pick, scorer = pin_tuned({(32, 0): 7308, (32, 32): 148},
+                             pin_loads='auto', pin_shared=False)
     assert scorer.asked == [(32, 0), (32, 32)]
 
 
-def test_a_small_spill_is_left_unpinned(monkeypatch):
+def test_a_small_spill_is_left_unpinned(pin_tuned):
     """Elastic order-6 `derivative` in single precision on GB200: 148 B
     stored and loaded, 8 B pinned and 90 % slower for it.  With the
     threshold set for the stores alone the rule pinned it on sm_120, and
     the kernel ran 39 % behind the default.  Pinned is not even built."""
-    pick, scorer = _pin_tuned(monkeypatch, {(32, 0): 148, (32, 32): 8},
-                              pin_loads='auto')
+    pick, scorer = pin_tuned({(32, 0): 148, (32, 32): 8},
+                             pin_loads='auto')
     assert pick.get('pin_loads') == 0 and scorer.asked == [(32, 0)]
 
 
-def test_a_pin_that_keeps_the_spilling_is_not_taken(monkeypatch):
-    pick, scorer = _pin_tuned(monkeypatch, {(32, 0): 800, (32, 32): 600},
-                              pin_loads='auto')
+def test_a_pin_that_keeps_the_spilling_is_not_taken(pin_tuned):
+    pick, scorer = pin_tuned({(32, 0): 800, (32, 32): 600},
+                             pin_loads='auto')
     assert pick.get('pin_loads') == 0
     assert scorer.asked[:2] == [(32, 0), (32, 32)]
 
 
-def test_the_pin_is_the_compilers_only_under_auto_and_whole_warps(
-        monkeypatch):
+def test_the_pin_is_the_compilers_only_under_auto_and_whole_warps(pin_tuned):
     """Off where 0 is asked (on NVIDIA 'auto' is the default,
     `Preferences.pin_loads`); and sixteen lanes share a warp with another
     multiplication, whose loop can end a trip earlier."""
-    pick, scorer = _pin_tuned(monkeypatch, {(32, 0): 3840}, pin_loads=0)
+    pick, scorer = pin_tuned({(32, 0): 3840}, pin_loads=0)
     assert not pick.get('pin_loads')
     assert scorer.asked[0] == (32, 0)
     assert all(pin == 0 for _, pin in scorer.asked)
     sixteen = lane_config.LaneConfig(16, 40, 1)
-    pick, scorer = _pin_tuned(monkeypatch, {(16, 0): 3840},
-                              fixed={'lanes': sixteen}, pin_loads='auto')
+    pick, scorer = pin_tuned({(16, 0): 3840},
+                             fixed={'lanes': sixteen}, pin_loads='auto')
     assert pick.get('pin_loads') == 0
     assert all(pin == 0 for _, pin in scorer.asked)
 
@@ -709,7 +714,7 @@ def _needs(table):
 
 
 def test_the_band_leaves_the_compiler_out_where_the_estimate_settles(
-        monkeypatch):
+        monkeypatch, trial):
     """Far below the register file a candidate spills nothing, far above it
     the registers past it, without the compiler (`ASK_BAND`): asked are only
     the candidates within the band the walk reaches -- the default at 240
@@ -719,7 +724,7 @@ def test_the_band_leaves_the_compiler_out_where_the_estimate_settles(
     No pin: what the compiler would pin is asked about pinned as well."""
     ctx = _context(pin_loads=0, lanes_band=True)
     descr_factory = _local_flux()
-    origin, first = _origin(descr_factory, ctx)
+    origin, first = _origin(descr_factory, ctx, trial)
     counts = {(32, None): 1000, (32, True): 1000, (32, False): 900,
               (16, True): 950, (16, False): 700, (8, True): 800,
               (8, False): 500, (64, True): 1500, (64, False): 1400}
@@ -730,31 +735,32 @@ def test_the_band_leaves_the_compiler_out_where_the_estimate_settles(
     monkeypatch.setattr(tuning, '_estimated_need', _needs(needs))
     scorer = TableScorer({(32, None): 300})
     pick = tuning.lanes_rule(descr_factory, ctx, scorer, origin, first,
-                             generate=Generator.trial)
+                             generate=trial)
     assert _key(pick) == (16, False)
     assert scorer.asked == [(32, None), (16, False)]
 
 
-def test_a_rolled_candidate_near_the_band_is_asked(monkeypatch):
+def test_a_rolled_candidate_near_the_band_is_asked(monkeypatch, trial):
     """Where the operations keep a loop -- a merged run, a rolled chain --
     the estimate errs both ways, and the compiler is asked from
     `ASK_LOOPS` below the file up."""
     ctx = _context()
     descr_factory = _local_flux()
-    origin, first = _origin(descr_factory, ctx)
+    origin, first = _origin(descr_factory, ctx, trial)
     monkeypatch.setattr(tuning, '_estimated_need', lambda result: 200)
     assert tuning._settled(first) is not None
     monkeypatch.setattr(tuning, '_rolled', lambda result: True)
     assert tuning._settled(first) is None
 
 
-def test_a_candidate_the_band_settles_is_pinned_by_the_estimate(monkeypatch):
+def test_a_candidate_the_band_settles_is_pinned_by_the_estimate(
+        monkeypatch, trial):
     """Under `pin_loads='auto'` the compiler decides the pin of what it was
     asked about (`PIN_SPILL`); a candidate the estimate settled comes out
     with the estimate's pin, `'auto'` (`PIN_MARGIN`)."""
     ctx = _context(pin_loads='auto', lanes_band=True)
     descr_factory = _local_flux()
-    origin, first = _origin(descr_factory, ctx)
+    origin, first = _origin(descr_factory, ctx, trial)
     counts = {(32, None): 1000, (32, True): 1000, (32, False): 900,
               (16, True): 950, (16, False): 700, (8, True): 800,
               (8, False): 500, (64, True): 1500, (64, False): 1400}
@@ -762,7 +768,7 @@ def test_a_candidate_the_band_settles_is_pinned_by_the_estimate(monkeypatch):
     monkeypatch.setattr(tuning, '_estimated_need', lambda result: 120)
     scorer = TableScorer({})
     pick = tuning.lanes_rule(descr_factory, ctx, scorer, origin, first,
-                             generate=Generator.trial)
+                             generate=trial)
     assert scorer.asked == []
     assert _key(pick) == (8, False)
     assert pick.get('pin_loads') == 'auto'
@@ -780,7 +786,7 @@ def test_the_walk_picks_alike_one_at_a_time_and_several_at_once(monkeypatch,
         tuning._PICKS.clear()
         ctx = _context(pin_loads=pin, autotune_jobs=jobs)
         descr_factory = _local_flux()
-        origin, first = _origin(descr_factory, ctx)
+        origin, first = _origin(descr_factory, ctx, Generator.trial)
         counts = {(32, None): 1000, (32, True): 1000, (32, False): 900,
                   (16, True): 950, (16, False): 700, (8, True): 800,
                   (8, False): 500, (64, True): 1500, (64, False): 1400}
@@ -885,28 +891,30 @@ def _paced(monkeypatch, intensity, pins_by_estimate=True):
                         lambda result: pins_by_estimate)
 
 
-def test_a_kernel_its_loads_pace_keeps_the_default_pin(monkeypatch):
+def test_a_kernel_its_loads_pace_keeps_the_default_pin(monkeypatch, pin_tuned):
     """Viscoelastic order-6 `neighbor` in double, 0.13 flop/B on GH200:
     nothing spilled either way, the same 8.1 GB moved, and pinned it runs at
     3.5 TB/s where unpinned it ran at 2.3 (`PIN_PACED_INTENSITY`)."""
     _paced(monkeypatch, 0.13)
-    pick, scorer = _pin_tuned(monkeypatch, {(32, 0): 0, (32, 32): 0},
-                              pin_loads='auto')
+    pick, scorer = pin_tuned({(32, 0): 0, (32, 32): 0},
+                             pin_loads='auto')
     assert pick.get('pin_loads') == 32
     assert (32, 32) in scorer.asked
 
 
-def test_a_paced_kernel_the_default_leaves_unpinned_stays_so(monkeypatch):
+def test_a_paced_kernel_the_default_leaves_unpinned_stays_so(
+        monkeypatch, pin_tuned):
     _paced(monkeypatch, 0.13, pins_by_estimate=False)
-    pick, _ = _pin_tuned(monkeypatch, {(32, 0): 0, (32, 32): 0},
-                         pin_loads='auto')
+    pick, _ = pin_tuned({(32, 0): 0, (32, 32): 0},
+                        pin_loads='auto')
     assert pick.get('pin_loads') == 0
 
 
-def test_an_arithmetic_kernel_is_left_unpinned_below_the_spill(monkeypatch):
+def test_an_arithmetic_kernel_is_left_unpinned_below_the_spill(
+        monkeypatch, pin_tuned):
     """4 to 15 flop/B: there the unpinned candidate ran faster (elastic
     order-6 `volume` -14 %, viscoelastic order-6 `fluxLocalAll` -20 %)."""
     _paced(monkeypatch, 5.85)
-    pick, scorer = _pin_tuned(monkeypatch, {(32, 0): 148, (32, 32): 8},
-                              pin_loads='auto')
+    pick, scorer = pin_tuned({(32, 0): 148, (32, 32): 8},
+                             pin_loads='auto')
     assert pick.get('pin_loads') == 0 and scorer.asked == [(32, 0)]

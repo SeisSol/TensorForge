@@ -1361,6 +1361,36 @@ GROUPS = {
          sub(ORACLE, '        return a - b * _cdiv(a, b)\n', '        return a % b\n', 1)),
     ]),
 
+    # What the host oracle holds behind a run: nothing of its lanes, and of
+    # what it read of the texts all or nothing.
+    'oraclememory': ('tests/test_oracle_memory.py', [
+        ('what was read of the texts held for good',
+         sub(ORACLE, '_compiled.cache_info().currsize) <= KEPT:',
+             '_compiled.cache_info().currsize) >= 0:', 1)),
+        ('the translations held, and the texts they name dropped',
+         sub(ORACLE, '    for read in (_compiled, _dpp_statement,',
+             '    for read in (_dpp_statement,', 1)),
+        ('the texts dropped, and the numbers they go by held',
+         sub(ORACLE, '    for kept in (_PLAIN, _WAVE_TEXTS, _WAVE_KEYS):',
+             '    for kept in (_PLAIN, _WAVE_TEXTS):', 1)),
+        ('the lanes of a block left to the collector',
+         sub(ORACLE, '                _let_go(interps)\n',
+             '                pass\n', 1)),
+        ('the names of a lane cleared, and the lane left to the others',
+         sub(ORACLE, '        vars(lane).clear()\n', '', 1)),
+        ('a lane that runs alone left to the collector',
+         sub(ORACLE, '        _let_go([interp])\n', '', 1)),
+        ('a declaration without a value read by every lane',
+         sub(ORACLE, "            if not m.group('ptr'):\n"
+             '                _PLAIN[text]',
+             "            if init and not m.group('ptr'):\n"
+             '                _PLAIN[text]', 1)),
+        ('a declaration without a value that leaves what the trip before set',
+         sub(ORACLE, '        result = self.ev(value) if value else 0.0\n',
+             '        result = (self.ev(value) if value\n'
+             '                  else self.env.get(target, 0.0))\n', 1)),
+    ]),
+
     # A lane-varying value claims no layout it does not have: an untracked
     # operand the lanes differ in leaves the join untracked, and so does a
     # loop the lanes count from starts of their own.
@@ -12979,6 +13009,41 @@ GROUPS['amdflat'] = ('tests/test_flat_register_images.py -n 4', [
          1)),
 ])
 
+#: What a large test leaves behind in its process.
+GROUPS['clearing'] = ('tests/test_machine.py', [
+    ('what a large test leaves kept',
+     sub(MACHINE, '        if held() > self.held + LEFT:\n',
+         '        if False:\n', 1)),
+    ('what is free kept by the allocator',
+     sub(MACHINE, '                trim(0)\n', '                pass\n', 1)),
+])
+
+#: How many processes `-n auto` starts.  One too many and the system kills
+#: one, or the machine no longer answers: the run ends without a result.
+GROUPS['workers'] = ('tests/test_machine.py', [
+    ('a worker a core, whatever memory there is',
+     sub(MACHINE, 'min(_cores(root), _memory(root) // WORKER)',
+         '_cores(root)', 1)),
+    ('no worker where there is memory for none',
+     sub(MACHINE, 'return max(1, min(_cores(root), _memory(root) // WORKER))',
+         'return min(_cores(root), _memory(root) // WORKER)', 1)),
+    ('the memory of the machine for that of the container',
+     sub(MACHINE, '            memory = min(memory, int(limit) - taken + cached)\n',
+         '            pass\n', 1)),
+    ('files that were read counted as memory taken',
+     sub(MACHINE, 'int(limit) - taken + cached', 'int(limit) - taken', 1)),
+    ('what a container holds already not counted',
+     sub(MACHINE, 'int(limit) - taken + cached', 'int(limit)', 1)),
+    ('the innermost limit alone',
+     sub(MACHINE, '            while group != top:\n',
+         '            while False:\n', 1)),
+    ('the cores of the machine for those of the container',
+     sub(MACHINE, "        if quota != 'max':\n", '        if False:\n', 1)),
+    ("xdist's own variable overruled",
+     sub(CONFTEST, '    if os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):\n',
+         '    if False:\n', 1)),
+])
+
 #: The list of known failures.  Its tests are asked with the list ignored
 #: (`--runxfail`): broken, it would excuse them as well.
 GROUPS['knownfailures'] = ('tests/test_known_failures.py --runxfail -n 4', [
@@ -13016,6 +13081,26 @@ GROUPS['knownfailures'] = ('tests/test_known_failures.py --runxfail -n 4', [
      sub(Path('tests/conftest.py'),
          '    config.stash[COLLECTED] = set(ids)\n',
          '    config.stash[COLLECTED] = set()\n', 1)),
+])
+
+#: The parts of a run (`--part`): a test in none of them is one that no
+#: machine runs.
+GROUPS['parts'] = ('tests/test_known_failures.py --runxfail -n 4', [
+    ('the first part whichever is asked for',
+     sub(CONFTEST, 'here if turn % n == k - 1 else', 'here if turn % n == 0 else',
+         1)),
+    ('the parts dealt out ahead of what `-k` leaves',
+     subs(CONFTEST, ('    yield\n    k, n = config', '    k, n = config'),
+          ('        config.hook.pytest_deselected(items=left)\n',
+           '        config.hook.pytest_deselected(items=left)\n    yield\n'))),
+    ('a part behind the last one, which runs nothing',
+     sub(CONFTEST, '1 <= int(k) <= int(n)', '1 <= int(k)', 1)),
+    ('tests that share their builds dealt out one by one',
+     sub(CONFTEST, '        return str(item.path)\n',
+         '        return item.nodeid\n', 1)),
+    ('what a part leaves out not said',
+     sub(CONFTEST, '        config.hook.pytest_deselected(items=left)\n', '',
+         1)),
 ])
 
 #: That what a kernel reads from shared memory it has written, asked of the
@@ -13424,8 +13509,8 @@ GROUPS['samebits'] = (' '.join('tests/test_races.py::test_' + name for name in (
                  'interp.wave', 'interp = Interp(mem, env)\n'
          '                    interp.wave', 1)),
     ("the caller's limit kept from a lane alone",
-     sub(ORACLE, 'interp = Interp(mem, env, limit)\n    interp.run',
-         'interp = Interp(mem, env)\n    interp.run', 1)),
+     sub(ORACLE, 'interp = Interp(mem, env, limit)\n    try:',
+         'interp = Interp(mem, env)\n    try:', 1)),
 ])
 
 #: The tensors in global memory, which the race tracker watches as it does

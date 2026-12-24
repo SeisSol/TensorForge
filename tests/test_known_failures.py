@@ -14,6 +14,7 @@ list as it is.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -111,6 +112,75 @@ def test_a_device_is_listed_for_all_of_its_architecture(tmp_path):
         "    test_sample.py::test_on[cuda-sm_86-o4]\n"))
     assert code == 1 and "1 failed, 3 xfailed" in out, out
     assert "FAILED test_sample.py::test_on[cuda-sm_90-dev0]" in out, out
+
+
+_MANY = """
+import pytest
+
+@pytest.mark.parametrize("n", range(7))
+def test_many(n):
+    pass
+
+def test_other():
+    pass
+"""
+
+
+@pytest.mark.parametrize("asked", [(), ("-k", "0 or 3 or 6"), ("-n", "2")],
+                         ids=["all", "some", "workers"])
+def test_the_parts_of_a_run_are_the_whole(tmp_path, asked):
+    """Each test in one part and no more, of those that were asked for, and
+    as many in each."""
+    whole = [f"test_many[{n}]" for n in range(7)] + ["test_other"]
+    if "-k" in asked:
+        whole = [name for name in whole if name[-2] in "036"]
+    ran = []
+    for k in (1, 2, 3):
+        code, out = session(tmp_path / str(k), _MANY, "-v", "--part", f"{k}/3",
+                            *asked)
+        assert code == 0, out
+        ran.append(re.findall(r"PASSED.*(test_\w+(?:\[\d\])?)"
+                              if "-n" in asked
+                              else r"(test_\w+(?:\[\d\])?) PASSED", out))
+        # Under xdist only the workers know.
+        assert "-n" in asked or f"{8 - len(ran[-1])} deselected" in out, out
+    assert sorted(sum(ran, [])) == sorted(whole), ran
+    assert max(map(len, ran)) - min(map(len, ran)) <= 1, ran
+
+
+_SHARING = """
+import pytest
+
+def test_first():
+    pass
+
+@pytest.mark.parametrize("n", range(4))
+def test_many(n, trial):
+    pass
+
+@pytest.mark.parametrize("n", range(4))
+def test_other(n):
+    pass
+"""
+
+
+def test_tests_that_share_their_builds_are_in_one_part(tmp_path):
+    """The four of `trial` take one turn, and those behind them the next."""
+    ran = []
+    for k in (1, 2):
+        code, out = session(tmp_path / str(k), _SHARING, "-v", "--part",
+                            f"{k}/2")
+        assert code == 0, out
+        ran.append(re.findall(r"(test_\w+(?:\[\d\])?) PASSED", out))
+    many = [f"test_many[{n}]" for n in range(4)]
+    assert ran == [["test_first", "test_other[0]", "test_other[2]"],
+                   [*many, "test_other[1]", "test_other[3]"]]
+
+
+@pytest.mark.parametrize("named", ["0/3", "4/3", "3", "a/b", "1/3/5", "/3"])
+def test_a_part_that_is_none_is_refused(tmp_path, named):
+    code, out = session(tmp_path, _MANY, "--part", named)
+    assert code == 4 and "is no part of a whole" in out, out
 
 
 def test_a_reason_stands_over_the_ids_below_it(tmp_path):
