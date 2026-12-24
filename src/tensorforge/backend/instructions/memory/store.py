@@ -970,8 +970,9 @@ class ReserveShrMem(AbstractShrMemWrite):
   empty user list.
 
   So the rotation introduces them, which is the one thing that does know
-  their size: it is the family's shape, and the family has one by
-  construction (`rolling._rotatable` refuses otherwise).  Nothing is
+  how they are laid out: as the family's buffer that the prologue stores
+  into, over the rows it writes there and not over the family's shape,
+  since the loop's body addresses all of them alike (`bbox`).  Nothing is
   emitted for it beyond the window -- `gen_code_inner` writes no statement
   -- and the loop then stores through the table as it would through any
   buffer.
