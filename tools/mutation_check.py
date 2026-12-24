@@ -2616,6 +2616,48 @@ GROUPS = {
          sub(GEN, '    if len(offset) == 0 or self._wave_in_step():\n',
              '    if len(offset) == 0:\n')),
     ]),
+
+    # The fused DPP FMAs of gfx9: assembly the compiler keeps no wait for.
+    'dppblock': ('tests/test_dpp_block.py', [
+        ('a call that does not wait for its broadcast source',
+         sub(HIP, '#define DPPWAIT "s_nop 1\\n\\t"\n',
+             '#define DPPWAIT ""\n')),
+        ('a call that does not wait behind itself',
+         sub(HIP, '#define DPPDONE "\\n\\ts_nop 1"\n',
+             '#define DPPDONE ""\n')),
+        ('a block that does not wait for its first source',
+         sub(PKG / 'dpp_block.py', '    lines = [WAIT]\n',
+             '    lines = []\n')),
+        ('a block that does not wait behind itself',
+         sub(PKG / 'dpp_block.py', '    lines.append(WAIT_AFTER)\n', '')),
+        ('an accumulator that may share its register with a source',
+         sub(PKG / 'dpp_block.py', '"+&v"', '"+v"')),
+        ('a broadcast of what the block itself wrote',
+         sub(PKG / 'dpp_block.py',
+             '           and body[end].predicate is None and '
+             'member(body[end]) is not None\n'
+             '           and _key(body[end].args[1]) not in written):\n',
+             '           and body[end].predicate is None and '
+             'member(body[end]) is not None):\n')),
+        ('a guarded product written without its guard',
+         sub(PKG / 'dpp_block.py',
+             '           and body[end].predicate is None and '
+             'member(body[end]) is not None\n',
+             '           and member(body[end]) is not None\n')),
+        ('a block of any length',
+         sub(PKG / 'dpp_block.py',
+             'while (end < len(body) and end - start < MAX_RUN\n',
+             'while (end < len(body)\n')),
+        ('blocks before CDNA2, whose row broadcast is spelled otherwise',
+         sub(PKG / 'dpp_block.py', '    return number >= 0x90a\n',
+             '    return True\n')),
+        ('the products of a block left out of the figures',
+         sub(EMIT, '            self._record_code(s.op)\n'
+                   '            self._record_mix(s)\n'
+                   '        self._record_code_units(1)\n',
+             '            self._record_code(s.op)\n'
+             '        self._record_code_units(1)\n')),
+    ]),
 }
 
 

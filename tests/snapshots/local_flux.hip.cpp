@@ -1,5 +1,5 @@
 // === base name ===
-kernel_6cafc6a58a110c2b
+kernel_a4c028c7ae57d328
 
 // === header ===
 #ifndef TENSORFORGE_LAUNCH_TYPES
@@ -27,9 +27,9 @@ struct LaunchConfig {
 };
 } // namespace tensorforge
 #endif
-inline constexpr tensorforge::LaunchInfo launch_info_kernel_6cafc6a58a110c2b = {{32, 8, 1}, 32, 56, 1, 8, 12544, false, true, 1};
-tensorforge::LaunchConfig launch_config_kernel_6cafc6a58a110c2b(size_t numElements0, void* streamPtr = nullptr);
-void launcher_kernel_6cafc6a58a110c2b(const float * m0, const float ** m1, size_t m1_extraOffset, float ** m2, size_t m2_extraOffset, const float ** m3, size_t m3_extraOffset, const float * m4, const float ** m5, size_t m5_extraOffset, const float * m6, const float ** m7, size_t m7_extraOffset, const float * m8, const float ** m9, size_t m9_extraOffset, size_t numElements0, unsigned * flags0 = nullptr, void* streamPtr = nullptr);
+inline constexpr tensorforge::LaunchInfo launch_info_kernel_a4c028c7ae57d328 = {{32, 8, 1}, 32, 56, 1, 8, 12544, false, true, 1};
+tensorforge::LaunchConfig launch_config_kernel_a4c028c7ae57d328(size_t numElements0, void* streamPtr = nullptr);
+void launcher_kernel_a4c028c7ae57d328(const float * m0, const float ** m1, size_t m1_extraOffset, float ** m2, size_t m2_extraOffset, const float ** m3, size_t m3_extraOffset, const float * m4, const float ** m5, size_t m5_extraOffset, const float * m6, const float ** m7, size_t m7_extraOffset, const float * m8, const float ** m9, size_t m9_extraOffset, size_t numElements0, unsigned * flags0 = nullptr, void* streamPtr = nullptr);
 
 
 // === launcher ===
@@ -58,7 +58,7 @@ struct LaunchConfig {
 };
 } // namespace tensorforge
 #endif
-tensorforge::LaunchConfig launch_config_kernel_6cafc6a58a110c2b(size_t numElements0, void* streamPtr) {
+tensorforge::LaunchConfig launch_config_kernel_a4c028c7ae57d328(size_t numElements0, void* streamPtr) {
   (void)numElements0;
   (void)streamPtr;
   dim3 block (32, 8, 1);
@@ -67,14 +67,14 @@ tensorforge::LaunchConfig launch_config_kernel_6cafc6a58a110c2b(size_t numElemen
         int device, smCount, blocksPerSM;
         CHECK_RES(hipGetDevice(&device));
         CHECK_RES(hipDeviceGetAttribute(&smCount, hipDeviceAttributeMultiprocessorCount, device));
-        CHECK_RES(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocksPerSM, kernel_kernel_6cafc6a58a110c2b, block.x * block.y * block.z, 3136 * sizeof(float)));
+        CHECK_RES(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocksPerSM, kernel_kernel_a4c028c7ae57d328, block.x * block.y * block.z, 3136 * sizeof(float)));
         CHECK_ERR;
         int gfxMajor = 0;
         CHECK_RES(hipDeviceGetAttribute(&gfxMajor, hipDeviceAttributeComputeCapabilityMajor, device));
         if (gfxMajor >= 10 && (3136 * sizeof(float)) > 0) {
           int ldsPerMP = 0, blocksNoLds = 0;
           CHECK_RES(hipDeviceGetAttribute(&ldsPerMP, hipDeviceAttributeMaxSharedMemoryPerMultiprocessor, device));
-          CHECK_RES(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocksNoLds, kernel_kernel_6cafc6a58a110c2b, block.x * block.y * block.z, 0));
+          CHECK_RES(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocksNoLds, kernel_kernel_a4c028c7ae57d328, block.x * block.y * block.z, 0));
           const int blocksByLds = static_cast<int>((2 * static_cast<std::size_t>(ldsPerMP)) / (3136 * sizeof(float)));
           blocksPerSM = std::max(blocksPerSM, std::min(blocksNoLds, blocksByLds));
         }
@@ -97,13 +97,13 @@ tensorforge::LaunchConfig launch_config_kernel_6cafc6a58a110c2b(size_t numElemen
   config.cooperative = false;
   return config;
 }
-void launcher_kernel_6cafc6a58a110c2b(const float * m0, const float ** m1, size_t m1_extraOffset, float ** m2, size_t m2_extraOffset, const float ** m3, size_t m3_extraOffset, const float * m4, const float ** m5, size_t m5_extraOffset, const float * m6, const float ** m7, size_t m7_extraOffset, const float * m8, const float ** m9, size_t m9_extraOffset, size_t numElements0, unsigned * flags0, void* streamPtr) {
-  const tensorforge::LaunchConfig config = launch_config_kernel_6cafc6a58a110c2b(numElements0, streamPtr);
+void launcher_kernel_a4c028c7ae57d328(const float * m0, const float ** m1, size_t m1_extraOffset, float ** m2, size_t m2_extraOffset, const float ** m3, size_t m3_extraOffset, const float * m4, const float ** m5, size_t m5_extraOffset, const float * m6, const float ** m7, size_t m7_extraOffset, const float * m8, const float ** m9, size_t m9_extraOffset, size_t numElements0, unsigned * flags0, void* streamPtr) {
+  const tensorforge::LaunchConfig config = launch_config_kernel_a4c028c7ae57d328(numElements0, streamPtr);
   dim3 block (config.block[0], config.block[1], config.block[2]);
   dim3 grid (config.grid[0], config.grid[1], config.grid[2]);
   static bool shmemsizeset = false;
       if (!shmemsizeset) {
-        CHECK_RES(hipFuncSetAttribute(reinterpret_cast<const void*>(&kernel_kernel_6cafc6a58a110c2b), hipFuncAttributeMaxDynamicSharedMemorySize, config.sharedMemBytes));
+        CHECK_RES(hipFuncSetAttribute(reinterpret_cast<const void*>(&kernel_kernel_a4c028c7ae57d328), hipFuncAttributeMaxDynamicSharedMemorySize, config.sharedMemBytes));
         CHECK_ERR;
         shmemsizeset = true;
       }
@@ -114,7 +114,7 @@ void launcher_kernel_6cafc6a58a110c2b(const float * m0, const float ** m1, size_
   tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace> m6Arg = (tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace>)m6;
   tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace> m8Arg = (tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace>)m8;
   tensorforge::SpacePtr<unsigned, tensorforge::GlobalMemspace> flags0Arg = (tensorforge::SpacePtr<unsigned, tensorforge::GlobalMemspace>)flags0;
-  hipLaunchKernelGGL(kernel_kernel_6cafc6a58a110c2b, grid, block, config.sharedMemBytes, stream, m0Arg, m1, m1_extraOffset, m2, m2_extraOffset, m3, m3_extraOffset, m4Arg, m5, m5_extraOffset, m6Arg, m7, m7_extraOffset, m8Arg, m9, m9_extraOffset, numElements0, flags0Arg);
+  hipLaunchKernelGGL(kernel_kernel_a4c028c7ae57d328, grid, block, config.sharedMemBytes, stream, m0Arg, m1, m1_extraOffset, m2, m2_extraOffset, m3, m3_extraOffset, m4Arg, m5, m5_extraOffset, m6Arg, m7, m7_extraOffset, m8Arg, m9, m9_extraOffset, numElements0, flags0Arg);
   CHECK_ERR;
 }
 
@@ -122,7 +122,7 @@ void launcher_kernel_6cafc6a58a110c2b(const float * m0, const float ** m1, size_
 // === kernel ===
 __global__ void 
 __launch_bounds__(256)
- kernel_kernel_6cafc6a58a110c2b(tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace> m0, const float ** m1, size_t m1_extraOffset, float ** m2, size_t m2_extraOffset, const float ** m3, size_t m3_extraOffset, tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace> m4, const float ** m5, size_t m5_extraOffset, tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace> m6, const float ** m7, size_t m7_extraOffset, tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace> m8, const float ** m9, size_t m9_extraOffset, size_t numElements0, tensorforge::SpacePtr<unsigned, tensorforge::GlobalMemspace> flags0) {
+ kernel_kernel_a4c028c7ae57d328(tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace> m0, const float ** m1, size_t m1_extraOffset, float ** m2, size_t m2_extraOffset, const float ** m3, size_t m3_extraOffset, tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace> m4, const float ** m5, size_t m5_extraOffset, tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace> m6, const float ** m7, size_t m7_extraOffset, tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace> m8, const float ** m9, size_t m9_extraOffset, size_t numElements0, tensorforge::SpacePtr<unsigned, tensorforge::GlobalMemspace> flags0) {
   extern __shared__ char totalShrMemPtr[];
    {
     using namespace tensorforge::literals;
@@ -896,121 +896,141 @@ __launch_bounds__(256)
         float v807_data = r0[16];
         float v808_data = r0[17];
         float v809_bc = tensorforge::broadcast<32, 16, 0>(v807_data);
-        tensorforge::fmacdpp16<0>(v805_acc, v809_bc, v580_data);
-        tensorforge::fmacdpp16<0>(v806_acc, v809_bc, v584_data);
-        tensorforge::fmacdpp16<1>(v805_acc, v809_bc, v586_data);
-        tensorforge::fmacdpp16<1>(v806_acc, v809_bc, v588_data);
-        tensorforge::fmacdpp16<2>(v805_acc, v809_bc, v590_data);
-        tensorforge::fmacdpp16<2>(v806_acc, v809_bc, v592_data);
-        tensorforge::fmacdpp16<3>(v805_acc, v809_bc, v594_data);
-        tensorforge::fmacdpp16<3>(v806_acc, v809_bc, v596_data);
-        tensorforge::fmacdpp16<4>(v805_acc, v809_bc, v598_data);
-        tensorforge::fmacdpp16<4>(v806_acc, v809_bc, v600_data);
-        tensorforge::fmacdpp16<5>(v805_acc, v809_bc, v602_data);
-        tensorforge::fmacdpp16<5>(v806_acc, v809_bc, v604_data);
-        tensorforge::fmacdpp16<6>(v805_acc, v809_bc, v606_data);
-        tensorforge::fmacdpp16<6>(v806_acc, v809_bc, v608_data);
-        tensorforge::fmacdpp16<7>(v805_acc, v809_bc, v610_data);
-        tensorforge::fmacdpp16<7>(v806_acc, v809_bc, v612_data);
-        tensorforge::fmacdpp16<8>(v805_acc, v809_bc, v614_data);
-        tensorforge::fmacdpp16<8>(v806_acc, v809_bc, v616_data);
-        tensorforge::fmacdpp16<9>(v805_acc, v809_bc, v618_data);
-        tensorforge::fmacdpp16<9>(v806_acc, v809_bc, v620_data);
-        tensorforge::fmacdpp16<10>(v805_acc, v809_bc, v622_data);
-        tensorforge::fmacdpp16<10>(v806_acc, v809_bc, v624_data);
-        tensorforge::fmacdpp16<11>(v805_acc, v809_bc, v626_data);
-        tensorforge::fmacdpp16<11>(v806_acc, v809_bc, v628_data);
-        tensorforge::fmacdpp16<12>(v805_acc, v809_bc, v630_data);
-        tensorforge::fmacdpp16<12>(v806_acc, v809_bc, v632_data);
-        tensorforge::fmacdpp16<13>(v805_acc, v809_bc, v634_data);
-        tensorforge::fmacdpp16<13>(v806_acc, v809_bc, v636_data);
-        tensorforge::fmacdpp16<14>(v805_acc, v809_bc, v638_data);
-        tensorforge::fmacdpp16<14>(v806_acc, v809_bc, v640_data);
-        tensorforge::fmacdpp16<15>(v805_acc, v809_bc, v642_data);
-        tensorforge::fmacdpp16<15>(v806_acc, v809_bc, v644_data);
+        asm("s_nop 1\n\t"
+        "v_fmac_f32_dpp %0, %2, %3 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %4 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %5 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %6 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %7 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %8 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %9 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %10 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %11 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %12 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %13 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %14 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %15 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %16 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %17 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %18 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %19 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %20 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %21 row_newbcast:9 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %22 row_newbcast:9 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %23 row_newbcast:10 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %24 row_newbcast:10 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %25 row_newbcast:11 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %26 row_newbcast:11 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %27 row_newbcast:12 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %28 row_newbcast:12 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %29 row_newbcast:13 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %30 row_newbcast:13 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %31 row_newbcast:14 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %32 row_newbcast:14 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %33 row_newbcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %34 row_newbcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "s_nop 1\n\t"
+        : "+&v"(v805_acc), "+&v"(v806_acc)
+        : "v"(v809_bc), "v"(v580_data), "v"(v584_data), "v"(v586_data), "v"(v588_data), "v"(v590_data), "v"(v592_data), "v"(v594_data), "v"(v596_data), "v"(v598_data), "v"(v600_data), "v"(v602_data), "v"(v604_data), "v"(v606_data), "v"(v608_data), "v"(v610_data), "v"(v612_data), "v"(v614_data), "v"(v616_data), "v"(v618_data), "v"(v620_data), "v"(v622_data), "v"(v624_data), "v"(v626_data), "v"(v628_data), "v"(v630_data), "v"(v632_data), "v"(v634_data), "v"(v636_data), "v"(v638_data), "v"(v640_data), "v"(v642_data), "v"(v644_data)
+        );
         float v810_bc = tensorforge::broadcast<32, 16, 1>(v807_data);
-        tensorforge::fmacdpp16<0>(v805_acc, v810_bc, v646_data);
-        tensorforge::fmacdpp16<0>(v806_acc, v810_bc, v648_data);
-        tensorforge::fmacdpp16<1>(v805_acc, v810_bc, v650_data);
-        tensorforge::fmacdpp16<1>(v806_acc, v810_bc, v652_data);
-        tensorforge::fmacdpp16<2>(v805_acc, v810_bc, v654_data);
-        tensorforge::fmacdpp16<2>(v806_acc, v810_bc, v656_data);
-        tensorforge::fmacdpp16<3>(v805_acc, v810_bc, v658_data);
-        tensorforge::fmacdpp16<3>(v806_acc, v810_bc, v660_data);
-        tensorforge::fmacdpp16<4>(v805_acc, v810_bc, v662_data);
-        tensorforge::fmacdpp16<4>(v806_acc, v810_bc, v664_data);
-        tensorforge::fmacdpp16<5>(v805_acc, v810_bc, v666_data);
-        tensorforge::fmacdpp16<5>(v806_acc, v810_bc, v668_data);
-        tensorforge::fmacdpp16<6>(v805_acc, v810_bc, v670_data);
-        tensorforge::fmacdpp16<6>(v806_acc, v810_bc, v672_data);
-        tensorforge::fmacdpp16<7>(v805_acc, v810_bc, v674_data);
-        tensorforge::fmacdpp16<7>(v806_acc, v810_bc, v676_data);
-        tensorforge::fmacdpp16<8>(v805_acc, v810_bc, v678_data);
-        tensorforge::fmacdpp16<8>(v806_acc, v810_bc, v680_data);
-        tensorforge::fmacdpp16<9>(v805_acc, v810_bc, v682_data);
-        tensorforge::fmacdpp16<9>(v806_acc, v810_bc, v684_data);
-        tensorforge::fmacdpp16<10>(v805_acc, v810_bc, v686_data);
-        tensorforge::fmacdpp16<10>(v806_acc, v810_bc, v688_data);
-        tensorforge::fmacdpp16<11>(v805_acc, v810_bc, v690_data);
-        tensorforge::fmacdpp16<11>(v806_acc, v810_bc, v692_data);
-        tensorforge::fmacdpp16<12>(v805_acc, v810_bc, v694_data);
-        tensorforge::fmacdpp16<12>(v806_acc, v810_bc, v696_data);
-        tensorforge::fmacdpp16<13>(v805_acc, v810_bc, v698_data);
-        tensorforge::fmacdpp16<13>(v806_acc, v810_bc, v700_data);
-        tensorforge::fmacdpp16<14>(v805_acc, v810_bc, v702_data);
-        tensorforge::fmacdpp16<14>(v806_acc, v810_bc, v704_data);
-        tensorforge::fmacdpp16<15>(v805_acc, v810_bc, v706_data);
-        tensorforge::fmacdpp16<15>(v806_acc, v810_bc, v708_data);
+        asm("s_nop 1\n\t"
+        "v_fmac_f32_dpp %0, %2, %3 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %4 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %5 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %6 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %7 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %8 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %9 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %10 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %11 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %12 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %13 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %14 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %15 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %16 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %17 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %18 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %19 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %20 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %21 row_newbcast:9 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %22 row_newbcast:9 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %23 row_newbcast:10 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %24 row_newbcast:10 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %25 row_newbcast:11 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %26 row_newbcast:11 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %27 row_newbcast:12 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %28 row_newbcast:12 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %29 row_newbcast:13 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %30 row_newbcast:13 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %31 row_newbcast:14 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %32 row_newbcast:14 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %33 row_newbcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %34 row_newbcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "s_nop 1\n\t"
+        : "+&v"(v805_acc), "+&v"(v806_acc)
+        : "v"(v810_bc), "v"(v646_data), "v"(v648_data), "v"(v650_data), "v"(v652_data), "v"(v654_data), "v"(v656_data), "v"(v658_data), "v"(v660_data), "v"(v662_data), "v"(v664_data), "v"(v666_data), "v"(v668_data), "v"(v670_data), "v"(v672_data), "v"(v674_data), "v"(v676_data), "v"(v678_data), "v"(v680_data), "v"(v682_data), "v"(v684_data), "v"(v686_data), "v"(v688_data), "v"(v690_data), "v"(v692_data), "v"(v694_data), "v"(v696_data), "v"(v698_data), "v"(v700_data), "v"(v702_data), "v"(v704_data), "v"(v706_data), "v"(v708_data)
+        );
         float v811_bc = tensorforge::broadcast<32, 16, 0>(v808_data);
-        tensorforge::fmacdpp16<0>(v805_acc, v811_bc, v710_data);
-        tensorforge::fmacdpp16<0>(v806_acc, v811_bc, v712_data);
-        tensorforge::fmacdpp16<1>(v805_acc, v811_bc, v714_data);
-        tensorforge::fmacdpp16<1>(v806_acc, v811_bc, v716_data);
-        tensorforge::fmacdpp16<2>(v805_acc, v811_bc, v718_data);
-        tensorforge::fmacdpp16<2>(v806_acc, v811_bc, v720_data);
-        tensorforge::fmacdpp16<3>(v805_acc, v811_bc, v722_data);
-        tensorforge::fmacdpp16<3>(v806_acc, v811_bc, v724_data);
-        tensorforge::fmacdpp16<4>(v805_acc, v811_bc, v726_data);
-        tensorforge::fmacdpp16<4>(v806_acc, v811_bc, v728_data);
-        tensorforge::fmacdpp16<5>(v805_acc, v811_bc, v730_data);
-        tensorforge::fmacdpp16<5>(v806_acc, v811_bc, v732_data);
-        tensorforge::fmacdpp16<6>(v805_acc, v811_bc, v734_data);
-        tensorforge::fmacdpp16<6>(v806_acc, v811_bc, v736_data);
-        tensorforge::fmacdpp16<7>(v805_acc, v811_bc, v738_data);
-        tensorforge::fmacdpp16<7>(v806_acc, v811_bc, v740_data);
-        tensorforge::fmacdpp16<8>(v805_acc, v811_bc, v742_data);
-        tensorforge::fmacdpp16<8>(v806_acc, v811_bc, v744_data);
-        tensorforge::fmacdpp16<9>(v805_acc, v811_bc, v746_data);
-        tensorforge::fmacdpp16<9>(v806_acc, v811_bc, v748_data);
-        tensorforge::fmacdpp16<10>(v805_acc, v811_bc, v750_data);
-        tensorforge::fmacdpp16<10>(v806_acc, v811_bc, v752_data);
-        tensorforge::fmacdpp16<11>(v805_acc, v811_bc, v754_data);
-        tensorforge::fmacdpp16<11>(v806_acc, v811_bc, v756_data);
-        tensorforge::fmacdpp16<12>(v805_acc, v811_bc, v758_data);
-        tensorforge::fmacdpp16<12>(v806_acc, v811_bc, v760_data);
-        tensorforge::fmacdpp16<13>(v805_acc, v811_bc, v762_data);
-        tensorforge::fmacdpp16<13>(v806_acc, v811_bc, v764_data);
-        tensorforge::fmacdpp16<14>(v805_acc, v811_bc, v766_data);
-        tensorforge::fmacdpp16<14>(v806_acc, v811_bc, v768_data);
-        tensorforge::fmacdpp16<15>(v805_acc, v811_bc, v770_data);
-        tensorforge::fmacdpp16<15>(v806_acc, v811_bc, v772_data);
+        asm("s_nop 1\n\t"
+        "v_fmac_f32_dpp %0, %2, %3 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %4 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %5 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %6 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %7 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %8 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %9 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %10 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %11 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %12 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %13 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %14 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %15 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %16 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %17 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %18 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %19 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %20 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %21 row_newbcast:9 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %22 row_newbcast:9 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %23 row_newbcast:10 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %24 row_newbcast:10 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %25 row_newbcast:11 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %26 row_newbcast:11 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %27 row_newbcast:12 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %28 row_newbcast:12 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %29 row_newbcast:13 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %30 row_newbcast:13 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %31 row_newbcast:14 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %32 row_newbcast:14 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %33 row_newbcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %34 row_newbcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "s_nop 1\n\t"
+        : "+&v"(v805_acc), "+&v"(v806_acc)
+        : "v"(v811_bc), "v"(v710_data), "v"(v712_data), "v"(v714_data), "v"(v716_data), "v"(v718_data), "v"(v720_data), "v"(v722_data), "v"(v724_data), "v"(v726_data), "v"(v728_data), "v"(v730_data), "v"(v732_data), "v"(v734_data), "v"(v736_data), "v"(v738_data), "v"(v740_data), "v"(v742_data), "v"(v744_data), "v"(v746_data), "v"(v748_data), "v"(v750_data), "v"(v752_data), "v"(v754_data), "v"(v756_data), "v"(v758_data), "v"(v760_data), "v"(v762_data), "v"(v764_data), "v"(v766_data), "v"(v768_data), "v"(v770_data), "v"(v772_data)
+        );
         float v812_bc = tensorforge::broadcast<32, 16, 1>(v808_data);
-        tensorforge::fmacdpp16<0>(v805_acc, v812_bc, v774_data);
-        tensorforge::fmacdpp16<0>(v806_acc, v812_bc, v776_data);
-        tensorforge::fmacdpp16<1>(v805_acc, v812_bc, v778_data);
-        tensorforge::fmacdpp16<1>(v806_acc, v812_bc, v780_data);
-        tensorforge::fmacdpp16<2>(v805_acc, v812_bc, v782_data);
-        tensorforge::fmacdpp16<2>(v806_acc, v812_bc, v784_data);
-        tensorforge::fmacdpp16<3>(v805_acc, v812_bc, v786_data);
-        tensorforge::fmacdpp16<3>(v806_acc, v812_bc, v788_data);
-        tensorforge::fmacdpp16<4>(v805_acc, v812_bc, v790_data);
-        tensorforge::fmacdpp16<4>(v806_acc, v812_bc, v792_data);
-        tensorforge::fmacdpp16<5>(v805_acc, v812_bc, v794_data);
-        tensorforge::fmacdpp16<5>(v806_acc, v812_bc, v796_data);
-        tensorforge::fmacdpp16<6>(v805_acc, v812_bc, v798_data);
-        tensorforge::fmacdpp16<6>(v806_acc, v812_bc, v800_data);
-        tensorforge::fmacdpp16<7>(v805_acc, v812_bc, v802_data);
-        tensorforge::fmacdpp16<7>(v806_acc, v812_bc, v804_data);
+        asm("s_nop 1\n\t"
+        "v_fmac_f32_dpp %0, %2, %3 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %4 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %5 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %6 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %7 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %8 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %9 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %10 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %11 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %12 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %13 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %14 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %15 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %16 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %17 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %18 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "s_nop 1\n\t"
+        : "+&v"(v805_acc), "+&v"(v806_acc)
+        : "v"(v812_bc), "v"(v774_data), "v"(v776_data), "v"(v778_data), "v"(v780_data), "v"(v782_data), "v"(v784_data), "v"(v786_data), "v"(v788_data), "v"(v790_data), "v"(v792_data), "v"(v794_data), "v"(v796_data), "v"(v798_data), "v"(v800_data), "v"(v802_data), "v"(v804_data)
+        );
         r1[16] = v805_acc;
         r1[17] = v806_acc;
         float r3[18]{};
@@ -1112,24 +1132,29 @@ __launch_bounds__(256)
         float v954_acc{};
         float v955_data = r2[8];
         float v956_bc = tensorforge::broadcast<32, 16, 0>(v955_data);
-        tensorforge::fmacdpp16<0>(v953_acc, v956_bc, v832_data);
-        tensorforge::fmacdpp16<0>(v954_acc, v956_bc, v856_data);
-        tensorforge::fmacdpp16<1>(v953_acc, v956_bc, v833_data);
-        tensorforge::fmacdpp16<1>(v954_acc, v956_bc, v857_data);
-        tensorforge::fmacdpp16<2>(v953_acc, v956_bc, v834_data);
-        tensorforge::fmacdpp16<2>(v954_acc, v956_bc, v858_data);
-        tensorforge::fmacdpp16<3>(v953_acc, v956_bc, v835_data);
-        tensorforge::fmacdpp16<3>(v954_acc, v956_bc, v859_data);
-        tensorforge::fmacdpp16<4>(v953_acc, v956_bc, v840_data);
-        tensorforge::fmacdpp16<4>(v954_acc, v956_bc, v864_data);
-        tensorforge::fmacdpp16<5>(v953_acc, v956_bc, v841_data);
-        tensorforge::fmacdpp16<5>(v954_acc, v956_bc, v865_data);
-        tensorforge::fmacdpp16<6>(v953_acc, v956_bc, v842_data);
-        tensorforge::fmacdpp16<6>(v954_acc, v956_bc, v866_data);
-        tensorforge::fmacdpp16<7>(v953_acc, v956_bc, v843_data);
-        tensorforge::fmacdpp16<7>(v954_acc, v956_bc, v867_data);
-        tensorforge::fmacdpp16<8>(v953_acc, v956_bc, v848_data);
-        tensorforge::fmacdpp16<8>(v954_acc, v956_bc, v872_data);
+        asm("s_nop 1\n\t"
+        "v_fmac_f32_dpp %0, %2, %3 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %4 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %5 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %6 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %7 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %8 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %9 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %10 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %11 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %12 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %13 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %14 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %15 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %16 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %17 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %18 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %2, %19 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %1, %2, %20 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "s_nop 1\n\t"
+        : "+&v"(v953_acc), "+&v"(v954_acc)
+        : "v"(v956_bc), "v"(v832_data), "v"(v856_data), "v"(v833_data), "v"(v857_data), "v"(v834_data), "v"(v858_data), "v"(v835_data), "v"(v859_data), "v"(v840_data), "v"(v864_data), "v"(v841_data), "v"(v865_data), "v"(v842_data), "v"(v866_data), "v"(v843_data), "v"(v867_data), "v"(v848_data), "v"(v872_data)
+        );
         r3[16] = v953_acc;
         r3[17] = v954_acc;
         float r4[18]{};
@@ -1713,118 +1738,138 @@ __launch_bounds__(256)
           float v1773_bc = tensorforge::broadcast<64, 32, 1>(v1768_data);
           float v1774_acc{};
           float v1775_acc{};
-          tensorforge::fmacdpp16<0>(v1774_acc, v809_bc, (tensorforge::broadcast<64, 32, 0>(v1492_data)));
-          tensorforge::fmacdpp16<0>(v1775_acc, v809_bc, v1499_bc);
-          tensorforge::fmacdpp16<1>(v1774_acc, v809_bc, v1501_bc);
-          tensorforge::fmacdpp16<1>(v1775_acc, v809_bc, v1503_bc);
-          tensorforge::fmacdpp16<2>(v1774_acc, v809_bc, v1506_bc);
-          tensorforge::fmacdpp16<2>(v1775_acc, v809_bc, v1509_bc);
-          tensorforge::fmacdpp16<3>(v1774_acc, v809_bc, v1511_bc);
-          tensorforge::fmacdpp16<3>(v1775_acc, v809_bc, v1513_bc);
-          tensorforge::fmacdpp16<4>(v1774_acc, v809_bc, v1516_bc);
-          tensorforge::fmacdpp16<4>(v1775_acc, v809_bc, v1519_bc);
-          tensorforge::fmacdpp16<5>(v1774_acc, v809_bc, v1521_bc);
-          tensorforge::fmacdpp16<5>(v1775_acc, v809_bc, v1523_bc);
-          tensorforge::fmacdpp16<6>(v1774_acc, v809_bc, v1526_bc);
-          tensorforge::fmacdpp16<6>(v1775_acc, v809_bc, v1529_bc);
-          tensorforge::fmacdpp16<7>(v1774_acc, v809_bc, v1531_bc);
-          tensorforge::fmacdpp16<7>(v1775_acc, v809_bc, v1533_bc);
-          tensorforge::fmacdpp16<8>(v1774_acc, v809_bc, v1536_bc);
-          tensorforge::fmacdpp16<8>(v1775_acc, v809_bc, v1539_bc);
-          tensorforge::fmacdpp16<9>(v1774_acc, v809_bc, v1541_bc);
-          tensorforge::fmacdpp16<9>(v1775_acc, v809_bc, v1543_bc);
-          tensorforge::fmacdpp16<10>(v1774_acc, v809_bc, v1546_bc);
-          tensorforge::fmacdpp16<10>(v1775_acc, v809_bc, v1549_bc);
-          tensorforge::fmacdpp16<11>(v1774_acc, v809_bc, v1551_bc);
-          tensorforge::fmacdpp16<11>(v1775_acc, v809_bc, v1553_bc);
-          tensorforge::fmacdpp16<12>(v1774_acc, v809_bc, v1556_bc);
-          tensorforge::fmacdpp16<12>(v1775_acc, v809_bc, v1559_bc);
-          tensorforge::fmacdpp16<13>(v1774_acc, v809_bc, v1561_bc);
-          tensorforge::fmacdpp16<13>(v1775_acc, v809_bc, v1563_bc);
-          tensorforge::fmacdpp16<14>(v1774_acc, v809_bc, v1566_bc);
-          tensorforge::fmacdpp16<14>(v1775_acc, v809_bc, v1569_bc);
-          tensorforge::fmacdpp16<15>(v1774_acc, v809_bc, v1571_bc);
-          tensorforge::fmacdpp16<15>(v1775_acc, v809_bc, v1573_bc);
-          tensorforge::fmacdpp16<0>(v1774_acc, v810_bc, v1576_bc);
-          tensorforge::fmacdpp16<0>(v1775_acc, v810_bc, v1579_bc);
-          tensorforge::fmacdpp16<1>(v1774_acc, v810_bc, v1581_bc);
-          tensorforge::fmacdpp16<1>(v1775_acc, v810_bc, v1583_bc);
-          tensorforge::fmacdpp16<2>(v1774_acc, v810_bc, v1586_bc);
-          tensorforge::fmacdpp16<2>(v1775_acc, v810_bc, v1589_bc);
-          tensorforge::fmacdpp16<3>(v1774_acc, v810_bc, v1591_bc);
-          tensorforge::fmacdpp16<3>(v1775_acc, v810_bc, v1593_bc);
-          tensorforge::fmacdpp16<4>(v1774_acc, v810_bc, v1596_bc);
-          tensorforge::fmacdpp16<4>(v1775_acc, v810_bc, v1599_bc);
-          tensorforge::fmacdpp16<5>(v1774_acc, v810_bc, v1601_bc);
-          tensorforge::fmacdpp16<5>(v1775_acc, v810_bc, v1603_bc);
-          tensorforge::fmacdpp16<6>(v1774_acc, v810_bc, v1606_bc);
-          tensorforge::fmacdpp16<6>(v1775_acc, v810_bc, v1609_bc);
-          tensorforge::fmacdpp16<7>(v1774_acc, v810_bc, v1611_bc);
-          tensorforge::fmacdpp16<7>(v1775_acc, v810_bc, v1613_bc);
-          tensorforge::fmacdpp16<8>(v1774_acc, v810_bc, v1616_bc);
-          tensorforge::fmacdpp16<8>(v1775_acc, v810_bc, v1619_bc);
-          tensorforge::fmacdpp16<9>(v1774_acc, v810_bc, v1621_bc);
-          tensorforge::fmacdpp16<9>(v1775_acc, v810_bc, v1623_bc);
-          tensorforge::fmacdpp16<10>(v1774_acc, v810_bc, v1626_bc);
-          tensorforge::fmacdpp16<10>(v1775_acc, v810_bc, v1629_bc);
-          tensorforge::fmacdpp16<11>(v1774_acc, v810_bc, v1631_bc);
-          tensorforge::fmacdpp16<11>(v1775_acc, v810_bc, v1633_bc);
-          tensorforge::fmacdpp16<12>(v1774_acc, v810_bc, v1636_bc);
-          tensorforge::fmacdpp16<12>(v1775_acc, v810_bc, v1639_bc);
-          tensorforge::fmacdpp16<13>(v1774_acc, v810_bc, v1641_bc);
-          tensorforge::fmacdpp16<13>(v1775_acc, v810_bc, v1643_bc);
-          tensorforge::fmacdpp16<14>(v1774_acc, v810_bc, v1646_bc);
-          tensorforge::fmacdpp16<14>(v1775_acc, v810_bc, v1649_bc);
-          tensorforge::fmacdpp16<15>(v1774_acc, v810_bc, v1651_bc);
-          tensorforge::fmacdpp16<15>(v1775_acc, v810_bc, v1653_bc);
-          tensorforge::fmacdpp16<0>(v1774_acc, v811_bc, v1656_bc);
-          tensorforge::fmacdpp16<0>(v1775_acc, v811_bc, v1659_bc);
-          tensorforge::fmacdpp16<1>(v1774_acc, v811_bc, v1661_bc);
-          tensorforge::fmacdpp16<1>(v1775_acc, v811_bc, v1663_bc);
-          tensorforge::fmacdpp16<2>(v1774_acc, v811_bc, v1666_bc);
-          tensorforge::fmacdpp16<2>(v1775_acc, v811_bc, v1669_bc);
-          tensorforge::fmacdpp16<3>(v1774_acc, v811_bc, v1671_bc);
-          tensorforge::fmacdpp16<3>(v1775_acc, v811_bc, v1673_bc);
-          tensorforge::fmacdpp16<4>(v1774_acc, v811_bc, v1676_bc);
-          tensorforge::fmacdpp16<4>(v1775_acc, v811_bc, v1679_bc);
-          tensorforge::fmacdpp16<5>(v1774_acc, v811_bc, v1681_bc);
-          tensorforge::fmacdpp16<5>(v1775_acc, v811_bc, v1683_bc);
-          tensorforge::fmacdpp16<6>(v1774_acc, v811_bc, v1686_bc);
-          tensorforge::fmacdpp16<6>(v1775_acc, v811_bc, v1689_bc);
-          tensorforge::fmacdpp16<7>(v1774_acc, v811_bc, v1691_bc);
-          tensorforge::fmacdpp16<7>(v1775_acc, v811_bc, v1693_bc);
-          tensorforge::fmacdpp16<8>(v1774_acc, v811_bc, v1696_bc);
-          tensorforge::fmacdpp16<8>(v1775_acc, v811_bc, v1699_bc);
-          tensorforge::fmacdpp16<9>(v1774_acc, v811_bc, v1701_bc);
-          tensorforge::fmacdpp16<9>(v1775_acc, v811_bc, v1703_bc);
-          tensorforge::fmacdpp16<10>(v1774_acc, v811_bc, v1706_bc);
-          tensorforge::fmacdpp16<10>(v1775_acc, v811_bc, v1709_bc);
-          tensorforge::fmacdpp16<11>(v1774_acc, v811_bc, v1711_bc);
-          tensorforge::fmacdpp16<11>(v1775_acc, v811_bc, v1713_bc);
-          tensorforge::fmacdpp16<12>(v1774_acc, v811_bc, v1716_bc);
-          tensorforge::fmacdpp16<12>(v1775_acc, v811_bc, v1719_bc);
-          tensorforge::fmacdpp16<13>(v1774_acc, v811_bc, v1721_bc);
-          tensorforge::fmacdpp16<13>(v1775_acc, v811_bc, v1723_bc);
-          tensorforge::fmacdpp16<14>(v1774_acc, v811_bc, v1726_bc);
-          tensorforge::fmacdpp16<14>(v1775_acc, v811_bc, v1729_bc);
-          tensorforge::fmacdpp16<15>(v1774_acc, v811_bc, v1731_bc);
-          tensorforge::fmacdpp16<15>(v1775_acc, v811_bc, v1733_bc);
-          tensorforge::fmacdpp16<0>(v1774_acc, v812_bc, v1736_bc);
-          tensorforge::fmacdpp16<0>(v1775_acc, v812_bc, v1739_bc);
-          tensorforge::fmacdpp16<1>(v1774_acc, v812_bc, v1741_bc);
-          tensorforge::fmacdpp16<1>(v1775_acc, v812_bc, v1743_bc);
-          tensorforge::fmacdpp16<2>(v1774_acc, v812_bc, v1746_bc);
-          tensorforge::fmacdpp16<2>(v1775_acc, v812_bc, v1749_bc);
-          tensorforge::fmacdpp16<3>(v1774_acc, v812_bc, v1751_bc);
-          tensorforge::fmacdpp16<3>(v1775_acc, v812_bc, v1753_bc);
-          tensorforge::fmacdpp16<4>(v1774_acc, v812_bc, v1756_bc);
-          tensorforge::fmacdpp16<4>(v1775_acc, v812_bc, v1759_bc);
-          tensorforge::fmacdpp16<5>(v1774_acc, v812_bc, v1761_bc);
-          tensorforge::fmacdpp16<5>(v1775_acc, v812_bc, v1763_bc);
-          tensorforge::fmacdpp16<6>(v1774_acc, v812_bc, v1766_bc);
-          tensorforge::fmacdpp16<6>(v1775_acc, v812_bc, v1769_bc);
-          tensorforge::fmacdpp16<7>(v1774_acc, v812_bc, v1771_bc);
-          tensorforge::fmacdpp16<7>(v1775_acc, v812_bc, v1773_bc);
+          asm("s_nop 1\n\t"
+          "v_fmac_f32_dpp %0, %2, %3 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %4 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %5 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %6 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %7 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %8 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %9 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %10 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %11 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %12 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %13 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %14 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %15 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %16 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %17 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %18 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %19 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %20 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %21 row_newbcast:9 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %22 row_newbcast:9 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %23 row_newbcast:10 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %24 row_newbcast:10 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %25 row_newbcast:11 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %26 row_newbcast:11 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %27 row_newbcast:12 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %28 row_newbcast:12 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %29 row_newbcast:13 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %30 row_newbcast:13 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %31 row_newbcast:14 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %32 row_newbcast:14 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %33 row_newbcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %34 row_newbcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "s_nop 1\n\t"
+          : "+&v"(v1774_acc), "+&v"(v1775_acc)
+          : "v"(v809_bc), "v"((tensorforge::broadcast<64, 32, 0>(v1492_data))), "v"(v1499_bc), "v"(v1501_bc), "v"(v1503_bc), "v"(v1506_bc), "v"(v1509_bc), "v"(v1511_bc), "v"(v1513_bc), "v"(v1516_bc), "v"(v1519_bc), "v"(v1521_bc), "v"(v1523_bc), "v"(v1526_bc), "v"(v1529_bc), "v"(v1531_bc), "v"(v1533_bc), "v"(v1536_bc), "v"(v1539_bc), "v"(v1541_bc), "v"(v1543_bc), "v"(v1546_bc), "v"(v1549_bc), "v"(v1551_bc), "v"(v1553_bc), "v"(v1556_bc), "v"(v1559_bc), "v"(v1561_bc), "v"(v1563_bc), "v"(v1566_bc), "v"(v1569_bc), "v"(v1571_bc), "v"(v1573_bc)
+          );
+          asm("s_nop 1\n\t"
+          "v_fmac_f32_dpp %0, %2, %3 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %4 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %5 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %6 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %7 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %8 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %9 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %10 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %11 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %12 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %13 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %14 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %15 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %16 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %17 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %18 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %19 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %20 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %21 row_newbcast:9 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %22 row_newbcast:9 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %23 row_newbcast:10 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %24 row_newbcast:10 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %25 row_newbcast:11 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %26 row_newbcast:11 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %27 row_newbcast:12 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %28 row_newbcast:12 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %29 row_newbcast:13 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %30 row_newbcast:13 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %31 row_newbcast:14 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %32 row_newbcast:14 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %33 row_newbcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %34 row_newbcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "s_nop 1\n\t"
+          : "+&v"(v1774_acc), "+&v"(v1775_acc)
+          : "v"(v810_bc), "v"(v1576_bc), "v"(v1579_bc), "v"(v1581_bc), "v"(v1583_bc), "v"(v1586_bc), "v"(v1589_bc), "v"(v1591_bc), "v"(v1593_bc), "v"(v1596_bc), "v"(v1599_bc), "v"(v1601_bc), "v"(v1603_bc), "v"(v1606_bc), "v"(v1609_bc), "v"(v1611_bc), "v"(v1613_bc), "v"(v1616_bc), "v"(v1619_bc), "v"(v1621_bc), "v"(v1623_bc), "v"(v1626_bc), "v"(v1629_bc), "v"(v1631_bc), "v"(v1633_bc), "v"(v1636_bc), "v"(v1639_bc), "v"(v1641_bc), "v"(v1643_bc), "v"(v1646_bc), "v"(v1649_bc), "v"(v1651_bc), "v"(v1653_bc)
+          );
+          asm("s_nop 1\n\t"
+          "v_fmac_f32_dpp %0, %2, %3 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %4 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %5 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %6 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %7 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %8 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %9 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %10 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %11 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %12 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %13 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %14 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %15 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %16 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %17 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %18 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %19 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %20 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %21 row_newbcast:9 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %22 row_newbcast:9 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %23 row_newbcast:10 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %24 row_newbcast:10 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %25 row_newbcast:11 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %26 row_newbcast:11 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %27 row_newbcast:12 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %28 row_newbcast:12 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %29 row_newbcast:13 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %30 row_newbcast:13 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %31 row_newbcast:14 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %32 row_newbcast:14 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %33 row_newbcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %34 row_newbcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "s_nop 1\n\t"
+          : "+&v"(v1774_acc), "+&v"(v1775_acc)
+          : "v"(v811_bc), "v"(v1656_bc), "v"(v1659_bc), "v"(v1661_bc), "v"(v1663_bc), "v"(v1666_bc), "v"(v1669_bc), "v"(v1671_bc), "v"(v1673_bc), "v"(v1676_bc), "v"(v1679_bc), "v"(v1681_bc), "v"(v1683_bc), "v"(v1686_bc), "v"(v1689_bc), "v"(v1691_bc), "v"(v1693_bc), "v"(v1696_bc), "v"(v1699_bc), "v"(v1701_bc), "v"(v1703_bc), "v"(v1706_bc), "v"(v1709_bc), "v"(v1711_bc), "v"(v1713_bc), "v"(v1716_bc), "v"(v1719_bc), "v"(v1721_bc), "v"(v1723_bc), "v"(v1726_bc), "v"(v1729_bc), "v"(v1731_bc), "v"(v1733_bc)
+          );
+          asm("s_nop 1\n\t"
+          "v_fmac_f32_dpp %0, %2, %3 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %4 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %5 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %6 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %7 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %8 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %9 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %10 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %11 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %12 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %13 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %14 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %15 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %16 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %17 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %18 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "s_nop 1\n\t"
+          : "+&v"(v1774_acc), "+&v"(v1775_acc)
+          : "v"(v812_bc), "v"(v1736_bc), "v"(v1739_bc), "v"(v1741_bc), "v"(v1743_bc), "v"(v1746_bc), "v"(v1749_bc), "v"(v1751_bc), "v"(v1753_bc), "v"(v1756_bc), "v"(v1759_bc), "v"(v1761_bc), "v"(v1763_bc), "v"(v1766_bc), "v"(v1769_bc), "v"(v1771_bc), "v"(v1773_bc)
+          );
           ir4[16] = v1774_acc;
           ir4[17] = v1775_acc;
           // r4 = ir4
@@ -1944,24 +1989,29 @@ __launch_bounds__(256)
           float v1932_acc{};
           float v1933_data = r5[8];
           float v1934_bc = tensorforge::broadcast<32, 16, 0>(v1933_data);
-          tensorforge::fmacdpp16<0>(v1931_acc, v1934_bc, v1810_data);
-          tensorforge::fmacdpp16<0>(v1932_acc, v1934_bc, v1834_data);
-          tensorforge::fmacdpp16<1>(v1931_acc, v1934_bc, v1811_data);
-          tensorforge::fmacdpp16<1>(v1932_acc, v1934_bc, v1835_data);
-          tensorforge::fmacdpp16<2>(v1931_acc, v1934_bc, v1812_data);
-          tensorforge::fmacdpp16<2>(v1932_acc, v1934_bc, v1836_data);
-          tensorforge::fmacdpp16<3>(v1931_acc, v1934_bc, v1813_data);
-          tensorforge::fmacdpp16<3>(v1932_acc, v1934_bc, v1837_data);
-          tensorforge::fmacdpp16<4>(v1931_acc, v1934_bc, v1818_data);
-          tensorforge::fmacdpp16<4>(v1932_acc, v1934_bc, v1842_data);
-          tensorforge::fmacdpp16<5>(v1931_acc, v1934_bc, v1819_data);
-          tensorforge::fmacdpp16<5>(v1932_acc, v1934_bc, v1843_data);
-          tensorforge::fmacdpp16<6>(v1931_acc, v1934_bc, v1820_data);
-          tensorforge::fmacdpp16<6>(v1932_acc, v1934_bc, v1844_data);
-          tensorforge::fmacdpp16<7>(v1931_acc, v1934_bc, v1821_data);
-          tensorforge::fmacdpp16<7>(v1932_acc, v1934_bc, v1845_data);
-          tensorforge::fmacdpp16<8>(v1931_acc, v1934_bc, v1826_data);
-          tensorforge::fmacdpp16<8>(v1932_acc, v1934_bc, v1850_data);
+          asm("s_nop 1\n\t"
+          "v_fmac_f32_dpp %0, %2, %3 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %4 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %5 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %6 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %7 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %8 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %9 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %10 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %11 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %12 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %13 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %14 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %15 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %16 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %17 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %18 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %0, %2, %19 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "v_fmac_f32_dpp %1, %2, %20 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          "s_nop 1\n\t"
+          : "+&v"(v1931_acc), "+&v"(v1932_acc)
+          : "v"(v1934_bc), "v"(v1810_data), "v"(v1834_data), "v"(v1811_data), "v"(v1835_data), "v"(v1812_data), "v"(v1836_data), "v"(v1813_data), "v"(v1837_data), "v"(v1818_data), "v"(v1842_data), "v"(v1819_data), "v"(v1843_data), "v"(v1820_data), "v"(v1844_data), "v"(v1821_data), "v"(v1845_data), "v"(v1826_data), "v"(v1850_data)
+          );
           ir6[16] = v1931_acc;
           ir6[17] = v1932_acc;
           // r3 = ir6 + r3

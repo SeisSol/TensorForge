@@ -1,5 +1,5 @@
 // === base name ===
-kernel_5b1c8b73ba2717be
+kernel_5909b255ccb02cbb
 
 // === header ===
 #ifndef TENSORFORGE_LAUNCH_TYPES
@@ -27,9 +27,9 @@ struct LaunchConfig {
 };
 } // namespace tensorforge
 #endif
-inline constexpr tensorforge::LaunchInfo launch_info_kernel_5b1c8b73ba2717be = {{16, 16, 1}, 16, 16, 1, 16, 2304, false, true, 1};
-tensorforge::LaunchConfig launch_config_kernel_5b1c8b73ba2717be(size_t numElements0, void* streamPtr = nullptr);
-void launcher_kernel_5b1c8b73ba2717be(float * m0, size_t m0_extraOffset, const float * m1, const float * m2, size_t m2_extraOffset, size_t numElements0, unsigned * flags0 = nullptr, void* streamPtr = nullptr);
+inline constexpr tensorforge::LaunchInfo launch_info_kernel_5909b255ccb02cbb = {{16, 16, 1}, 16, 16, 1, 16, 2304, false, true, 1};
+tensorforge::LaunchConfig launch_config_kernel_5909b255ccb02cbb(size_t numElements0, void* streamPtr = nullptr);
+void launcher_kernel_5909b255ccb02cbb(float * m0, size_t m0_extraOffset, const float * m1, const float * m2, size_t m2_extraOffset, size_t numElements0, unsigned * flags0 = nullptr, void* streamPtr = nullptr);
 
 
 // === launcher ===
@@ -58,7 +58,7 @@ struct LaunchConfig {
 };
 } // namespace tensorforge
 #endif
-tensorforge::LaunchConfig launch_config_kernel_5b1c8b73ba2717be(size_t numElements0, void* streamPtr) {
+tensorforge::LaunchConfig launch_config_kernel_5909b255ccb02cbb(size_t numElements0, void* streamPtr) {
   (void)numElements0;
   (void)streamPtr;
   dim3 block (16, 16, 1);
@@ -67,14 +67,14 @@ tensorforge::LaunchConfig launch_config_kernel_5b1c8b73ba2717be(size_t numElemen
         int device, smCount, blocksPerSM;
         CHECK_RES(hipGetDevice(&device));
         CHECK_RES(hipDeviceGetAttribute(&smCount, hipDeviceAttributeMultiprocessorCount, device));
-        CHECK_RES(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocksPerSM, kernel_kernel_5b1c8b73ba2717be, block.x * block.y * block.z, 576 * sizeof(float)));
+        CHECK_RES(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocksPerSM, kernel_kernel_5909b255ccb02cbb, block.x * block.y * block.z, 576 * sizeof(float)));
         CHECK_ERR;
         int gfxMajor = 0;
         CHECK_RES(hipDeviceGetAttribute(&gfxMajor, hipDeviceAttributeComputeCapabilityMajor, device));
         if (gfxMajor >= 10 && (576 * sizeof(float)) > 0) {
           int ldsPerMP = 0, blocksNoLds = 0;
           CHECK_RES(hipDeviceGetAttribute(&ldsPerMP, hipDeviceAttributeMaxSharedMemoryPerMultiprocessor, device));
-          CHECK_RES(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocksNoLds, kernel_kernel_5b1c8b73ba2717be, block.x * block.y * block.z, 0));
+          CHECK_RES(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocksNoLds, kernel_kernel_5909b255ccb02cbb, block.x * block.y * block.z, 0));
           const int blocksByLds = static_cast<int>((2 * static_cast<std::size_t>(ldsPerMP)) / (576 * sizeof(float)));
           blocksPerSM = std::max(blocksPerSM, std::min(blocksNoLds, blocksByLds));
         }
@@ -97,13 +97,13 @@ tensorforge::LaunchConfig launch_config_kernel_5b1c8b73ba2717be(size_t numElemen
   config.cooperative = false;
   return config;
 }
-void launcher_kernel_5b1c8b73ba2717be(float * m0, size_t m0_extraOffset, const float * m1, const float * m2, size_t m2_extraOffset, size_t numElements0, unsigned * flags0, void* streamPtr) {
-  const tensorforge::LaunchConfig config = launch_config_kernel_5b1c8b73ba2717be(numElements0, streamPtr);
+void launcher_kernel_5909b255ccb02cbb(float * m0, size_t m0_extraOffset, const float * m1, const float * m2, size_t m2_extraOffset, size_t numElements0, unsigned * flags0, void* streamPtr) {
+  const tensorforge::LaunchConfig config = launch_config_kernel_5909b255ccb02cbb(numElements0, streamPtr);
   dim3 block (config.block[0], config.block[1], config.block[2]);
   dim3 grid (config.grid[0], config.grid[1], config.grid[2]);
   static bool shmemsizeset = false;
       if (!shmemsizeset) {
-        CHECK_RES(hipFuncSetAttribute(reinterpret_cast<const void*>(&kernel_kernel_5b1c8b73ba2717be), hipFuncAttributeMaxDynamicSharedMemorySize, config.sharedMemBytes));
+        CHECK_RES(hipFuncSetAttribute(reinterpret_cast<const void*>(&kernel_kernel_5909b255ccb02cbb), hipFuncAttributeMaxDynamicSharedMemorySize, config.sharedMemBytes));
         CHECK_ERR;
         shmemsizeset = true;
       }
@@ -113,7 +113,7 @@ void launcher_kernel_5b1c8b73ba2717be(float * m0, size_t m0_extraOffset, const f
   tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace> m1Arg = (tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace>)m1;
   tensorforge::SpacePtr<const float, tensorforge::GlobalMemspace> m2Arg = (tensorforge::SpacePtr<const float, tensorforge::GlobalMemspace>)m2;
   tensorforge::SpacePtr<unsigned, tensorforge::GlobalMemspace> flags0Arg = (tensorforge::SpacePtr<unsigned, tensorforge::GlobalMemspace>)flags0;
-  hipLaunchKernelGGL(kernel_kernel_5b1c8b73ba2717be, grid, block, config.sharedMemBytes, stream, m0Arg, m0_extraOffset, m1Arg, m2Arg, m2_extraOffset, numElements0, flags0Arg);
+  hipLaunchKernelGGL(kernel_kernel_5909b255ccb02cbb, grid, block, config.sharedMemBytes, stream, m0Arg, m0_extraOffset, m1Arg, m2Arg, m2_extraOffset, numElements0, flags0Arg);
   CHECK_ERR;
 }
 
@@ -121,7 +121,7 @@ void launcher_kernel_5b1c8b73ba2717be(float * m0, size_t m0_extraOffset, const f
 // === kernel ===
 __global__ void 
 __launch_bounds__(256)
- kernel_kernel_5b1c8b73ba2717be(tensorforge::SpacePtr<float, tensorforge::GlobalMemspace> m0, size_t m0_extraOffset, tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace> m1, tensorforge::SpacePtr<const float, tensorforge::GlobalMemspace> m2, size_t m2_extraOffset, size_t numElements0, tensorforge::SpacePtr<unsigned, tensorforge::GlobalMemspace> flags0) {
+ kernel_kernel_5909b255ccb02cbb(tensorforge::SpacePtr<float, tensorforge::GlobalMemspace> m0, size_t m0_extraOffset, tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace> m1, tensorforge::SpacePtr<const float, tensorforge::GlobalMemspace> m2, size_t m2_extraOffset, size_t numElements0, tensorforge::SpacePtr<unsigned, tensorforge::GlobalMemspace> flags0) {
   extern __shared__ char totalShrMemPtr[];
    {
     using namespace tensorforge::literals;
@@ -331,23 +331,28 @@ __launch_bounds__(256)
           float v242_data = v46_g ? (__builtin_nontemporal_load(&wrap_glb_m2[(v43_lead + (v239_i1 * 17))])) : (0.0f);
           r0[(1 + (v239_i1 * 2))] = v242_data;
         }
-        tensorforge::fmacdpp16<0>(v193_acc, v194_data, v160_data);
-        tensorforge::fmacdpp16<1>(v193_acc, v194_data, v162_data);
-        tensorforge::fmacdpp16<2>(v193_acc, v194_data, v164_data);
-        tensorforge::fmacdpp16<3>(v193_acc, v194_data, v166_data);
-        tensorforge::fmacdpp16<4>(v193_acc, v194_data, v168_data);
-        tensorforge::fmacdpp16<5>(v193_acc, v194_data, v170_data);
-        tensorforge::fmacdpp16<6>(v193_acc, v194_data, v172_data);
-        tensorforge::fmacdpp16<7>(v193_acc, v194_data, v174_data);
-        tensorforge::fmacdpp16<8>(v193_acc, v194_data, v176_data);
-        tensorforge::fmacdpp16<9>(v193_acc, v194_data, v178_data);
-        tensorforge::fmacdpp16<10>(v193_acc, v194_data, v180_data);
-        tensorforge::fmacdpp16<11>(v193_acc, v194_data, v182_data);
-        tensorforge::fmacdpp16<12>(v193_acc, v194_data, v184_data);
-        tensorforge::fmacdpp16<13>(v193_acc, v194_data, v186_data);
-        tensorforge::fmacdpp16<14>(v193_acc, v194_data, v188_data);
-        tensorforge::fmacdpp16<15>(v193_acc, v194_data, v190_data);
-        tensorforge::fmacdpp16<0>(v193_acc, v195_data, v98_data);
+        asm("s_nop 1\n\t"
+        "v_fmac_f32_dpp %0, %1, %2 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %1, %3 row_newbcast:1 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %1, %4 row_newbcast:2 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %1, %5 row_newbcast:3 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %1, %6 row_newbcast:4 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %1, %7 row_newbcast:5 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %1, %8 row_newbcast:6 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %1, %9 row_newbcast:7 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %1, %10 row_newbcast:8 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %1, %11 row_newbcast:9 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %1, %12 row_newbcast:10 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %1, %13 row_newbcast:11 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %1, %14 row_newbcast:12 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %1, %15 row_newbcast:13 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %1, %16 row_newbcast:14 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %1, %17 row_newbcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "v_fmac_f32_dpp %0, %18, %19 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+        "s_nop 1\n\t"
+        : "+&v"(v193_acc)
+        : "v"(v194_data), "v"(v160_data), "v"(v162_data), "v"(v164_data), "v"(v166_data), "v"(v168_data), "v"(v170_data), "v"(v172_data), "v"(v174_data), "v"(v176_data), "v"(v178_data), "v"(v180_data), "v"(v182_data), "v"(v184_data), "v"(v186_data), "v"(v188_data), "v"(v190_data), "v"(v195_data), "v"(v98_data)
+        );
         r1[8] = v193_acc;
         // glb_m0 = store{r>g}(r1);
         #pragma unroll

@@ -27,6 +27,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import io
+import re
 
 import pytest
 
@@ -72,7 +73,9 @@ def _built(description, arch='gfx942'):
 
 
 def _vendor_calls(src):
-    return src.count('fmacdpp') + src.count('mfma') + src.count('movdpp')
+    """What the vendor paths write; on gfx9 the fused DPP FMAs stand in blocks
+    of assembly (`amd.dpp_block`)."""
+    return len(re.findall(r'fmacdpp|v_fmac_f(?:32|64)_dpp|mfma|movdpp', src))
 
 
 def test_two_contraction_axes_take_the_nest():
