@@ -851,11 +851,21 @@ class GetElementPtr(AbstractInstruction):
     extent is the one the operand would have answered: its storage where it
     is stored in an order of its own, compressed where it is sparse, its view
     otherwise.
+
+    A merged run's stand-in is stored nowhere.  It is bound to the member a
+    trip has, and reaches as far as the longest of them is stored: an order
+    of their own is stated on the members alone, the stand-in has the
+    addressing of it and the box (`_offer_simt_order`).  At the length of the
+    box, a copy of the member in shared memory (`pir.shards`) and a resource
+    over it (`pir.buffers`) ended ahead of what the loads read.
     """
     obj = self._dest.obj
-    if (getattr(obj, 'storage_order', None) is not None
-        or not getattr(obj, 'is_dense', lambda: True)()):
-      return int(obj.storage_volume())
+    stored = [int(tensor.storage_volume())
+              for tensor in (obj, *getattr(obj, 'variant_members', ()))
+              if getattr(tensor, 'storage_order', None) is not None
+              or not getattr(tensor, 'is_dense', lambda: True)()]
+    if stored:
+      return max(stored)
     view = self._dest.data_view
     shape = getattr(view, 'shape', None) if view is not None else None
     extent = 1

@@ -23,6 +23,7 @@ batch, but for the constants, which every element reads alike.
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import itertools
 
@@ -106,6 +107,18 @@ class Operations:
             self._put(now, dest, product, add, at)
         self.computed.append((compute, self._literals(when)))
         self._written(dest)
+
+    def chained(self, dest, *factors, add=False):
+        """`dest (+)= A B C`: the product of the matrices `factors`, as many
+        as there are, in one operation."""
+        places = [[-n, -n - 1] for n in range(len(factors))]
+        places[0][0], places[-1][1] = 0, 1
+        self._note(MultilinearDescr(
+            self._view(dest), [self._view(name) for name in factors],
+            places, [[0, 1] for _ in factors], add=add), '')
+        self._compute(dest, lambda now: functools.reduce(
+            np.matmul, [now[name] for name in factors])
+            + (now[dest] if add else 0), '')
 
     def maximum(self, dest, a, b, when='', at=None):
         """`dest = max(a, b)`, cell by cell."""

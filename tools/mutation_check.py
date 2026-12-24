@@ -2759,10 +2759,15 @@ GROUPS = {
     # A merged run's members streamed through the shards: the copy written
     # out pass by pass, the lanes past the end of its last pass back on their
     # first, and the shards as long as the members are stored, not as their
-    # box.
+    # box or the stand-in's.
     'members': ('tests/test_stage_members.py', [
         ("a member's storage taken for its box",
-         sub(GEN, '                extents=self._operand_extents(),\n', '', 1)),
+         sub(PTR, "              if getattr(tensor, 'storage_order', None) is not None\n"
+                  "              or not getattr(tensor, 'is_dense', lambda: True)()]\n",
+             "              if not getattr(tensor, 'is_dense', lambda: True)()]\n", 1)),
+        ("a stand-in's storage taken for its members'",
+         sub(PTR, "              for tensor in (obj, *getattr(obj, 'variant_members', ()))\n",
+             '              for tensor in (obj,)\n', 1)),
         ('the last pass reaching past the end of the copy',
          sub(SHARDS, "            u = b.op('select', INDEX, b.op('lt', BOOL, u, units, hint='s'),\n"
                      "                     u, flat, hint='s')\n", '            pass\n', 1)),
@@ -3186,8 +3191,8 @@ GROUPS = {
              '                    _buffer(a.base) in written\n', 1)),
         ('a compressed operand asked for over its view',
          sub(Path('src/tensorforge/backend/instructions/ptr_manip.py'),
-             "        or not getattr(obj, 'is_dense', lambda: True)()):",
-             "        or False):", 1, within='GetElementPtr._extent')),
+             "              or not getattr(tensor, 'is_dense', lambda: True)()]\n",
+             "              or False]\n", 1, within='GetElementPtr._extent')),
     ]),
 
     'equiv': ('tests/test_access_equiv.py', [
