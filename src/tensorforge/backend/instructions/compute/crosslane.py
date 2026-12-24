@@ -132,7 +132,7 @@ class CrossLaneFold:
         writer.barrier('mult', threads=self._num_threads)
         with writer.if_(writer.op('eq', BOOL, lane, 0, hint='w')):
             writer.store(slots, total, wave)
-        writer.barrier('mult', threads=self._num_threads, handoff=True)
+        writer.barrier('mult', threads=self._num_threads)
         out = None
         for i in range(waves):
             part = writer.load(slots, writer.const(i, INDEX), hint='fold')

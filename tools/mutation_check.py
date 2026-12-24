@@ -3565,11 +3565,6 @@ GROUPS = {
         ('a clearing store after a store not met',
          sub(BARRIERS, "        if s.attr('mark') == 'clears':",
              "        if False:", 1)),
-        # A write is handed off as a one-lane store or as a level's rows;
-        # only the first is dropped.
-        ('a one-lane store not handed off',
-         sub(BARRIERS, '            out.writes[key] = (key in self.handoff or ext is _LEVEL, root)',
-             '            out.writes[key] = (ext is _LEVEL, root)', 1)),
         ('the back edge not followed',
          sub(BARRIERS, '            for _ in range(8):', '            for _ in range(1):', 1)),
         ('a barrier already there not counted',
@@ -3676,8 +3671,6 @@ GROUPS = {
         ('a pointer bound to one element on every trip taken for the next one\'s',
          sub(BARRIERS, '            if not (named or any(isinstance(v, Value) and v.id in moving\n',
              '            if not (True or any(isinstance(v, Value) and v.id in moving\n', 1)),
-        ('a barrier that leaves the compiler free on one wave',
-         sub(BARRIERS, '            needed = handoff = True\n', '            needed = True\n', 1)),
         ('the rows a slice begins with left out',
          sub(SYM, '                             int(moved - lower) % (li._block * li.width)))\n',
              '                             int(-lower) % (li._block * li.width)))\n', 1)),
@@ -8643,8 +8636,8 @@ GROUPS = {
                      '                    else role_level\n',
              '                inner_role = reachable_at\n', 1)),
         ("every role's hazards met on the first role's barrier",
-         sub(BARRIERS, '            def make(handoff, block, role=role):\n',
-             '            def make(handoff, block, role=s.attr(\'roles\')[0]):\n', 1)),
+         sub(BARRIERS, '            def make(block, role=role):\n',
+             '            def make(block, role=s.attr(\'roles\')[0]):\n', 1)),
         ("the accesses across the roles of the first role's writes alone",
          sub(BARRIERS, '        for i, (_, writes_a) in enumerate(roles):\n',
              '        for i, (_, writes_a) in enumerate(roles[:1]):\n', 1)),
@@ -13683,10 +13676,8 @@ GROUPS['amdfence'] = (
          sub(ENGINES, '    if not text and env.lexic is not None:\n'
                       '        text = env.lexic.handoff_fence() or text\n',
              '', 1)),
-        ('the fence kept to the barriers that carry a one-lane store',
+        ('the fence kept to a wait of its own',
          sub(ENGINES, '    return _meeting(object_of(s), env)\n',
-             "    if s.attr('handoff'):\n"
-             '        return _meeting(object_of(s), env)\n'
              '    text = _combined(object_of(s), env)\n'
              '    return Lowered(() if text is None else (text,))\n', 1)),
         ('a wait spelled as nothing kept from the compiler',

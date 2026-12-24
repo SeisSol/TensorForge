@@ -256,11 +256,11 @@ class SimWriter:
         assert kind is FenceKind.SCHEDULE and group is not None, (kind, group)
         self.raw.append(group)
 
-    def barrier(self, participants="block", threads=None, handoff=False):
+    def barrier(self, participants="block", threads=None):
         # The rendezvous the shard route owes the wave: in the simulator the
         # lanes run in step anyway, so what is checked is that it is asked
         # for, of the wave, before any read (`shard_reads`).
-        assert participants == "wave" and threads == self.threads and handoff
+        assert participants == "wave" and threads == self.threads
         self.barriers += 1
 
     def rawexpr(self, text, *args, **kw):

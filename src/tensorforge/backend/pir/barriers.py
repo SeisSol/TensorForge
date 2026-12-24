@@ -49,28 +49,27 @@ they assume the worst about lanes -- what one lane writes, another reads:
   one of them does not say, the cells they share are as a rule the cells
   something reads in between, and that read is the reason.
 * **a one-lane store**: a value without axes, stored into shared memory by
-  its owner lane and read back by all of them.  The barrier is marked as one
-  that carries such a store (`handoff`).
+  its owner lane and read back by all of them.
 * **a merged run's level, read after it was written**: the members of a
   run's tables in global memory (`AliasClass`), which one trip writes and the
   next reads -- a chain's next level.  A row is stored by the lane that holds
-  it and read by whichever lane's copy it falls in; read after write only, as
-  a handoff, since a read of one level and a write of the next are different
-  members of the one family.  Fetched for the next trip behind the write
-  (`pir.wrap`) and nothing between, SeisSol's viscoelastic derivative at 128
-  lanes on the matrix path read its next order stale a column at a time: the
-  warps past the rows have nothing to store and reach the copy first.
+  it and read by whichever lane's copy it falls in; read after write only,
+  since a read of one level and a write of the next are different members of
+  the one family.  Fetched for the next trip behind the write (`pir.wrap`)
+  and nothing between, SeisSol's viscoelastic derivative at 128 lanes on the
+  matrix path read its next order stale a column at a time: the warps past
+  the rows have nothing to store and reach the copy first.
 * **a cell of global memory two lanes are at**: a tensor the body writes
   there and reads again, where the two accesses do not agree whose a cell is
   (`Access.cells`, `core.one_lane`) -- rows each lane reads 16 further on
   than it stored them, a row stored by its lane and read by all, a value
-  without axes its owner stored.  Read after
-  write and write after read, as a handoff, and between the accesses that
-  disagree alone: where a lane reads what it stored itself, the order of its
-  own program is all it takes.  Within one wave no lane is ahead of another,
-  and the barrier is owed all the same: to one lane its two addresses differ
-  by a constant and never meet, so the compiler may take the load above the
-  store.  ptxas did (CUDA 12.4, sm_86) in SeisSol's poroelastic space-time
+  without axes its owner stored.  Read after write and write after read, and
+  between the accesses that disagree alone: where a lane reads what it stored
+  itself, the order of its own program is all it takes.  Within one wave no
+  lane is ahead of another, and the barrier is owed all the same: to one lane
+  its two addresses differ by a constant and never meet, so the compiler may
+  take the load above the store.
+  ptxas did (CUDA 12.4, sm_86) in SeisSol's poroelastic space-time
   predictor of order 6 in single precision, which stores the rows of one
   degree and reads them, 16 lanes on, for the degree below: the read found
   the rows as they were before, and the lowest 20 rows of the result were
@@ -187,14 +186,14 @@ class Arena:
 class _State:
     """What is outstanding since the last barrier.
 
-    ``writes``: buffer key -> (whether one lane wrote it, its root);
+    ``writes``: buffer key -> its root;
     ``cleared``: buffer key -> root, for what a clearing store wrote;
     ``reads``: buffer key -> where the buffer sits;
     ``cells``: the accesses at whose cells other lanes are too, by their keys
     in `meeting_cells`.
     """
 
-    writes: Dict[Any, Tuple[bool, str]]
+    writes: Dict[Any, str]
     cleared: Dict[Any, str]
     reads: Dict[Any, Tuple]
     cells: FrozenSet[Tuple] = frozenset()
@@ -236,9 +235,7 @@ class _State:
 
     def merge(self, other: '_State') -> '_State':
         writes = dict(self.writes)
-        for k, (handoff, root) in other.writes.items():
-            mine = writes.get(k)
-            writes[k] = (handoff or (mine is not None and mine[0]), root)
+        writes.update(other.writes)
         cleared = dict(self.cleared)
         cleared.update(other.cleared)
         reads = dict(self.reads)
@@ -246,8 +243,7 @@ class _State:
         return _State(writes, cleared, reads, self.cells | other.cells)
 
     def covers(self, other: '_State') -> bool:
-        return (all(k in self.writes and (self.writes[k][0] or not h)
-                    for k, (h, _) in other.writes.items())
+        return (set(other.writes) <= set(self.writes)
                 and set(other.cleared) <= set(self.cleared)
                 and set(other.reads) <= set(self.reads)
                 and other.cells <= self.cells)
@@ -259,7 +255,7 @@ class _State:
         multiplication of the block is at that."""
         if scope >= Uniformity.BLOCK:
             return _State.empty()
-        return _State({k: v for k, v in self.writes.items() if v[1] == BLOCK},
+        return _State({k: v for k, v in self.writes.items() if v == BLOCK},
                       {k: v for k, v in self.cleared.items() if v == BLOCK},
                       {k: v for k, v in self.reads.items() if v[0] == BLOCK})
 
@@ -517,7 +513,7 @@ class _Pass:
     `id` while the walks run.
     """
 
-    def __init__(self, extents, identity, handoff, make_barrier, arrival,
+    def __init__(self, extents, identity, make_barrier, arrival,
                  own=frozenset(), meets=None, runs=_NO_RUNS):
         self.extents = extents
         self.identity = identity
@@ -531,7 +527,6 @@ class _Pass:
         #: The buffers every lane reads only what it wrote itself, by value
         #: id (`own_buffers`): no hand-over, nothing to meet for.
         self.own = own
-        self.handoff = handoff
         self.make_barrier = make_barrier
         self.arrival = arrival
         #: The accesses that meet another one at a cell in two lanes, by key,
@@ -631,15 +626,15 @@ class _Pass:
                 reads.append(entry)
         return reads, writes
 
-    def conflict(self, s: Stmt, state: _State) -> Tuple[bool, bool, bool]:
-        """`(needed, handoff, block)` for a statement without regions."""
+    def conflict(self, s: Stmt, state: _State) -> Tuple[bool, bool]:
+        """`(needed, block)` for a statement without regions."""
         if s.op == Op.MARK:
             return self._clears(s, state)
         reads, writes = self.accesses(s)
-        needed = handoff = block = False
+        needed = block = False
         if state.cells and any(not self.meets[k].isdisjoint(state.cells)
                                for k in self.cells(s)):
-            needed = handoff = True
+            needed = True
         for key, _, root in reads:
             if key == _OPAQUE:
                 hits = list(state.writes.values())
@@ -649,10 +644,9 @@ class _Pass:
                         if h is not None]
             for hit in hits:
                 needed = True
-                handoff = handoff or hit[0]
-                block = block or hit[1] == BLOCK
+                block = block or hit == BLOCK
         if retires(s):
-            return needed, handoff, block
+            return needed, block
         for key, ext, root in writes:
             if ext is _LEVEL:
                 # A level is fenced against its reads alone.
@@ -669,15 +663,15 @@ class _Pass:
                     needed = True
                     block = block or root == BLOCK
             here = self.places.get(key)
-            for other, (_, where) in state.writes.items():
+            for other, where in state.writes.items():
                 there = self.places.get(other)
                 if (other != key and here is not None and there is not None
                         and _overlap(here, there)):
                     needed = True
                     block = block or BLOCK in (root, where)
-        return needed, handoff, block
+        return needed, block
 
-    def _clears(self, s: Stmt, state: _State) -> Tuple[bool, bool, bool]:
+    def _clears(self, s: Stmt, state: _State) -> Tuple[bool, bool]:
         """A clearing store waits for every store into its buffer since the
         last barrier."""
         needed = block = False
@@ -689,8 +683,8 @@ class _Pass:
                             state.writes.get(_OPAQUE)):
                     if hit is not None:
                         needed = True
-                        block = block or hit[1] == BLOCK
-        return needed, False, block
+                        block = block or hit == BLOCK
+        return needed, block
 
     def transfer(self, s: Stmt, state: _State) -> _State:
         """`state` past a statement without regions."""
@@ -716,17 +710,15 @@ class _Pass:
             writes = []
         out = state.copy()
         for key, ext, root in writes:
-            # A level's rows go from the lane that stores them to others: a
-            # handoff, which a rendezvous spelled as nothing still fences.
-            out.writes[key] = (key in self.handoff or ext is _LEVEL, root)
+            out.writes[key] = root
         for key, ext, root in reads:
             if ext is not _LEVEL:
                 out.reads[key] = ext
         out.cells |= cells
         return out
 
-    def barrier(self, handoff: bool, block: bool, state: _State):
-        stmt = self.make_barrier(handoff, block)
+    def barrier(self, block: bool, state: _State):
+        stmt = self.make_barrier(block)
         return stmt, state.fence(settles(stmt) or (
             Uniformity.BLOCK if block else self.arrival))
 
@@ -734,9 +726,9 @@ class _Pass:
 
     def entry_conflict(self, s: Stmt, state: _State):
         """Whether something inside `s` meets what was outstanding before it,
-        ahead of any barrier inside that settles it: `(needed, handoff,
-        block)`.  Only what came before counts -- a hazard among the
-        statements inside is the inside's to meet."""
+        ahead of any barrier inside that settles it: `(needed, block)`.
+        Only what came before counts -- a hazard among the statements inside
+        is the inside's to meet."""
         key = (id(s), state.frozen())
         hit = self._entries.get(key)
         if hit is None:
@@ -744,7 +736,7 @@ class _Pass:
         return hit[1]
 
     def _entry_conflict(self, s: Stmt, state: _State):
-        found = [False, False, False]
+        found = [False, False]
 
         def visit(body, st) -> Optional[_State]:
             for inner in body:
@@ -765,11 +757,10 @@ class _Pass:
                     if st.is_empty():
                         return None
                     continue
-                n, h, b = self.conflict(inner, st)
+                n, b = self.conflict(inner, st)
                 if n:
                     found[0] = True
-                    found[1] = found[1] or h
-                    found[2] = found[2] or b
+                    found[1] = found[1] or b
             return st
 
         for r in s.regions:
@@ -827,9 +818,9 @@ class _Pass:
                 continue
             if not s.regions:
                 if settles(s) is None:
-                    needed, handoff, block = self.conflict(s, state)
+                    needed, block = self.conflict(s, state)
                     if needed:
-                        stmt, state = self.barrier(handoff, block, state)
+                        stmt, state = self.barrier(block, state)
                         out.append(stmt)
                 state = self.transfer(s, state)
                 out.append(s)
@@ -839,11 +830,11 @@ class _Pass:
                 unfenced |= missed
                 out.append(s)
                 continue
-            needed, handoff, block = self.entry_conflict(s, state)
+            needed, block = self.entry_conflict(s, state)
             inner = min(level, _entry_uniformity(s))
             if inner < self.arrival:
                 if needed:
-                    stmt, state = self.barrier(handoff, block, state)
+                    stmt, state = self.barrier(block, state)
                     out.append(stmt)
                 state, missed = self.summary(s, state)
                 unfenced |= missed
@@ -859,7 +850,7 @@ class _Pass:
             # place the entry is -- or in front of it, once, where meeting it
             # inside would take a barrier of its own.
             inside, after, missed_inside = self.place_region(s, state, inner)
-            stmt, fenced = self.barrier(handoff, block, state)
+            stmt, fenced = self.barrier(block, state)
             outside, behind, missed_outside = self.place_region(s, fenced,
                                                                 inner)
             if _count(inside) <= _count(outside):
@@ -887,7 +878,7 @@ class _Pass:
         from .engines import barrier as barrier_of, object_of, sync_object
         from .core import Participants
         from .roles import rebuild, regions as role_regions
-        wave = object_of(self.make_barrier(False, True)).wave
+        wave = object_of(self.make_barrier(True)).wave
         outer = self.make_barrier
         regions, ends = [], []
         unfenced: FrozenSet[int] = frozenset()
@@ -895,10 +886,9 @@ class _Pass:
             # Every hazard met on the role's barrier: a multiplication's
             # may span the roles, and only the role's is sure to reach its
             # threads alone.
-            def make(handoff, block, role=role):
+            def make(block, role=role):
                 return barrier_of(sync_object(Participants.ROLE, wave,
-                                              role.threads, role.ident),
-                                  handoff=handoff)
+                                              role.threads, role.ident))
             self.make_barrier = make
             try:
                 body, end, missed = self.place(r.body, state.copy(), level)
@@ -1022,19 +1012,15 @@ def handed_buffers(body: Sequence[Stmt]) -> FrozenSet[int]:
 
 
 def place_barriers(body: Tuple[Stmt, ...], *, arena: Arena,
-                   make_barrier: Callable[[bool, bool], Stmt],
-                   arrival: Uniformity,
-                   handoff: FrozenSet = frozenset(), lanes: int = 1,
+                   make_barrier: Callable[[bool], Stmt],
+                   arrival: Uniformity, lanes: int = 1,
                    report: Optional[List[str]] = None) -> Tuple[Stmt, ...]:
     """`body` with a barrier wherever the threads of a multiplication have to
     meet before an access.
 
-    ``make_barrier(handoff, block)`` builds one: whether it also carries a
-    one-lane store across, and whether it has to reach the whole block.
-    ``arrival`` is who a multiplication's barrier waits for, which is how
-    uniformly a block has to be entered for one to sit in it.  ``handoff``
-    are the buffers in shared memory one lane stores and all of them read, by
-    identity.
+    ``make_barrier(block)`` builds one: whether it has to reach the whole
+    block.  ``arrival`` is who a multiplication's barrier waits for, which is
+    how uniformly a block has to be entered for one to sit in it.
     ``lanes`` is how many threads of the multiplication one element's data is
     spread over: with one of them, no cell of it is ever another thread's
     (`meeting_cells`).
@@ -1049,8 +1035,7 @@ def place_barriers(body: Tuple[Stmt, ...], *, arena: Arena,
             return _key(base, identity)
         runs = _runs(body, key)
         meets = meeting_cells(body, key, lanes, runs)
-    work = _Pass(arena.extents(body), identity,
-                 {('o', id(h)) for h in handoff}, make_barrier, arrival,
+    work = _Pass(arena.extents(body), identity, make_barrier, arrival,
                  own_buffers(body) | handed_buffers(body), meets,
                  runs if meets else _NO_RUNS)
     out, _, unfenced = work.place(tuple(body), _State.empty(), Uniformity.GRID)

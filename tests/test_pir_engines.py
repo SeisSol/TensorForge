@@ -70,8 +70,8 @@ def test_every_engine_op_is_a_name_pir_knows():
 
 def _built():
     obj = engines.sync_object(Participants.MULT, 32, 64)
-    return [engines.barrier(obj), engines.barrier(obj, handoff=True),
-            engines.sync_init(obj, objects=4), engines.arrive(obj),
+    return [engines.barrier(obj), engines.sync_init(obj, objects=4),
+            engines.arrive(obj),
             engines.wait_phase(obj), engines.fence_stmt(FenceKind.SCHEDULE),
             engines.fence_stmt('memory', scope=SyncScope.WARP),
             engines.fence_stmt(FenceKind.SCHEDULE, group=(8, 1, 0)),
@@ -245,25 +245,24 @@ def _lexic_barrier(target, who, threads):
 
 @pytest.mark.parametrize('backend,arch', TARGETS)
 def test_a_barrier_is_written_as_the_lexic_wrote_it(backend, arch):
-    """Every participant set, width and hand-off, against the lexic: the
-    combined form on an object is the instruction the barrier was, a wait for
-    its phase is the same, and the hand-off changes neither."""
+    """Every participant set and width against the lexic: the combined form
+    on an object is the instruction the barrier was, and a wait for its phase
+    is the same."""
     target = _target(backend, arch)
     wave = target.hw.vec_unit_length
     for who in BARRIER_SETS:
         for threads in (None, wave // 4, wave // 2, wave, 2 * wave,
                         3 * wave // 2, 4 * wave):
-            for handoff in (False, True):
-                stmt = barrier_stmt(who, wave, threads, handoff)
-                try:
-                    want = _lexic_barrier(target, who, threads)
-                except (IRError, NotImplementedError) as exc:
-                    with pytest.raises(type(exc)):
-                        _lines(stmt, target)
-                    continue
-                assert _lines(stmt, target) == want, (who, threads, handoff)
-                assert _lines(engines.wait_phase(engines.object_of(stmt)),
-                              target) == want
+            stmt = barrier_stmt(who, wave, threads)
+            try:
+                want = _lexic_barrier(target, who, threads)
+            except (IRError, NotImplementedError) as exc:
+                with pytest.raises(type(exc)):
+                    _lines(stmt, target)
+                continue
+            assert _lines(stmt, target) == want, (who, threads)
+            assert _lines(engines.wait_phase(engines.object_of(stmt)),
+                          target) == want
 
 
 def test_without_a_target_a_barrier_is_the_block_s():
