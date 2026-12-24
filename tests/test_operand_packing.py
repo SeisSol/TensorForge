@@ -17,8 +17,11 @@ import re
 import numpy as np
 import pytest
 
+from tensorforge import toolchain
+from tensorforge.backend.symbol import pack_reads
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
+from tensorforge.common.exceptions import GenerationError
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.packing import KINDS, Packing, pack, pack_union
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
@@ -1150,3 +1153,88 @@ def test_a_merged_run_asks_every_operator_for_its_zeros(last):
                                      pack_reads="block")
     assert loads and right
     assert bool(held) == (last >= 40)
+
+
+# ---------------------------------------------------------------------------
+# And where nobody asks (`symbol.pack_reads`)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("arch,backend,options,reads", [
+    ("pvc", "oneapi", {}, "block"),
+    ("pvc", "oneapi", {"sycl_dpas": "auto"}, "block"),
+    ("pvc", "oneapi", {"sycl_dpas": True}, "held"),
+    ("pvc", "esimd", {}, "held"),
+    ("pvc", "acpp", {}, "held"),
+    ("gfx942", "hip", {}, "held"),
+    ("sm_100a", "cuda", {}, "vector"),
+    ("sm_86", "acpp", {}, "vector"),
+])
+def test_how_a_run_is_read_where_nobody_asks(arch, backend, options, reads):
+    """In whole blocks under DPC++'s SPMD lowering for Intel, where that was
+    measured to be faster, and not beside DPAS, where it was slower.  The
+    device's other lowerings were not measured, and what holds for Intel alone
+    leaves another vendor's choice as it is.  A default is not part of a
+    kernel's name."""
+    settled = Context(arch=arch, backend=backend, fp_type=Datatype.F32,
+                      options=Options(**options))
+    assert pack_reads(settled) == reads
+    assert "pack_reads" not in settled.get_user_options().delta()
+
+
+@pytest.mark.parametrize("reads", ["held", "block", "vector"])
+@pytest.mark.parametrize("dpas", [False, True])
+def test_a_run_is_read_as_the_caller_asks(reads, dpas):
+    settled = Context(arch="pvc", backend="oneapi", fp_type=Datatype.F32,
+                      options=Options(pack_reads=reads, sycl_dpas=dpas))
+    assert pack_reads(settled) == reads
+
+
+def test_a_way_to_read_a_run_that_does_not_exist_is_refused():
+    settled = Context(arch="pvc", backend="oneapi", fp_type=Datatype.F32,
+                      options=Options(pack_reads="blocks"))
+    with pytest.raises(GenerationError, match="auto or one of held, block"):
+        pack_reads(settled)
+
+
+@pytest.mark.parametrize("datatype", [Datatype.F32, Datatype.F64])
+@pytest.mark.parametrize("options,held", [
+    ({}, False), ({"pack_reads": "held"}, True), ({"sycl_dpas": True}, True)])
+def test_the_max_1550_reads_whole_blocks_unasked(options, held, datatype,
+                                                 monkeypatch):
+    """The operand of `C = A B` packed in runs, on the host oracle against
+    NumPy: by default no read of it stands under a condition.  A build that
+    asks for DPAS reads as before, here an operand of seven columns, too few
+    for DPAS to take the product."""
+    import contextlib
+    import io
+
+    import sycl_oracle
+    from tensorforge.generators.descriptions import MultilinearDescr
+
+    # what the generator writes does not depend on the machine's `ocloc`
+    monkeypatch.setattr(toolchain, "intel_dpas_tf32", lambda *a, **k: None)
+    monkeypatch.setattr(toolchain, "intel_neo_revision", lambda *a, **k: None)
+    values = _band(rows=41, cols=7, runs=RUNS)
+
+    def product():
+        a = Tensor([41, 7], Addressing.NONE, BoundingBox([0, 0], [41, 7]),
+                   alias="A", datatype=datatype, data=values)
+        b, c = (Tensor(shape, Addressing.STRIDED,
+                       BoundingBox([0, 0], shape), alias=alias,
+                       datatype=datatype)
+                for alias, shape in (("B", [7, 5]), ("C", [41, 5])))
+        return a, [MultilinearDescr(SubTensor(c), [SubTensor(a), SubTensor(b)],
+                                    [[0, -1], [-1, 1]], [[0, 1], [0, 1]])]
+
+    a, descrs = product()
+    gen = Generator(descrs, Context(arch="pvc", backend="oneapi",
+                                    fp_type=datatype,
+                                    options=Options(**options)))
+    with contextlib.redirect_stdout(io.StringIO()):
+        gen.generate()
+    reads = [line for line in gen.get_kernel().splitlines()
+             if f"glb_{a.name}[" in line]
+    assert a.packing.kind == "runs" and reads
+    assert any("?" in line for line in reads) == held
+    close = 1e-12 if datatype is Datatype.F64 else 1e-5
+    assert sycl_oracle.deviations(product()[1], gen)["C"] < close

@@ -12195,8 +12195,38 @@ GROUPS = {
              "    behind = packing.offsets[column]\n", 1)),
         ("a lane past the window taken to read a zero of blocks side by side",
          sub(MULTILINEAR, "                or not (_copies(obj) or asked.prepare_operands\n"
-                          "                        or asked.pack_reads == 'vector')):\n",
+                          "                        or pack_reads(self._context) == 'vector')):\n",
              "                or not (_copies(obj) or asked.prepare_operands)):\n", 1)),
+    ]),
+    # How the rows are read where nobody asks (`symbol.pack_reads`): in whole blocks under DPC++'s SPMD lowering for
+    # Intel alone and not beside DPAS, and which rows of the PVC table take the lane anchor for that.
+    'packreadsauto': ('tests/test_operand_packing.py::test_how_a_run_is_read_where_nobody_asks '
+                      'tests/test_operand_packing.py::test_a_run_is_read_as_the_caller_asks '
+                      'tests/test_operand_packing.py::test_a_way_to_read_a_run_that_does_not_exist_is_refused '
+                      'tests/test_operand_packing.py::test_the_max_1550_reads_whole_blocks_unasked '
+                      'tests/test_pvc_table.py::test_the_rows_as_they_stand '
+                      'tests/test_pvc_table.py::test_the_anchor_for_the_drivers_compiler_costs_the_reference_nothing '
+                      'tests/test_pvc_table.py::test_the_order_8_derivative_is_read_in_blocks_with_the_anchor_alone', [
+        ("held off the lanes on Intel too",
+         sub(TARGET, "        pack_reads='auto',\n", "", 1)),
+        ("in blocks beside DPAS as well",
+         sub(SYM, "    return 'held' if intel_spmd.enabled(context) else 'block'\n", "    return 'block'\n", 1)),
+        ("in blocks under AdaptiveCpp as well",
+         sub(TARGET, "'spmd_block_runs', 'pack_reads')\n", "'spmd_block_runs')\n", 1)),
+        ("another vendor's choice gone where the lowering is not DPC++'s",
+         sub(TARGET, "        if self.hw.vendor == 'intel' and self.backend != 'oneapi':\n",
+             "        if self.backend != 'oneapi':\n", 1)),
+        ("in blocks under the explicit vector as well",
+         sub(TARGET, "spmd_block_runs=False, pack_reads='held')\n", "spmd_block_runs=False)\n", 1)),
+        ("what the caller asked passed over",
+         sub(SYM, "  if reads == 'auto':\n", "  if True:\n", 1)),
+        ("a way to read that does not exist taken for one",
+         sub(SYM, "  if reads not in PACK_READS:\n", "  if False:\n", 1)),
+        ("the order-8 derivative without the anchor",
+         sub(PVC_TABLE, "under IGC 1.0.15468 (NEO 27642), wrong without',\n           lane_anchor=True),\n",
+             "under IGC 1.0.15468 (NEO 27642), wrong without',\n           block_runs=True),\n", 1)),
+        ("a row whose anchor costs the reference IGC",
+         sub(PVC_TABLE, "'a x1.001 [1.004] under IGC 2.42.6", "'a x1.001 [1.044] under IGC 2.42.6", 1)),
     ]),
     # `Options.ceiling_dispatch`: the kernel's body a second time under launch bounds that leave a thread fewer
     # registers, which bounds and for which kernels, and the launcher that takes that function past three rounds.

@@ -4,7 +4,7 @@
 import math
 from . import ComputeInstruction
 from tensorforge.common.matrix.boundingbox import BoundingBox
-from tensorforge.backend.symbol import slots_for, VecIndex, SymbolType, add_offset, Symbol, SymbolView, DataView, Loop, LeadLoop, write_loops, LeadIndex, Immediate, passed_by_value
+from tensorforge.backend.symbol import slots_for, VecIndex, SymbolType, add_offset, pack_reads, Symbol, SymbolView, DataView, Loop, LeadLoop, write_loops, LeadIndex, Immediate, passed_by_value
 from tensorforge.common.exceptions import InternalError, GenerationError
 from tensorforge.backend.writer import Writer
 from tensorforge.common.context import Context
@@ -2932,10 +2932,7 @@ class MultilinearInstruction(ComputeInstruction):
         # (`Generator._pack_estimate`).  Not where a loop hands the column
         # over, whose address asks for the lanes either way, nor where a lane
         # takes several rows at once, whose blocks are longer than a column.
-        reads = self._context.get_user_options().pack_reads
-        if reads not in ('held', 'block', 'vector'):
-            raise GenerationError(
-                f'pack_reads={reads!r}: held, block or vector')
+        reads = pack_reads(self._context)
         whole = (reads != 'held' and not rolled and grain == 1
                  and sym.stype is not SymbolType.SharedMem)
         if whole and kind in ('fit', 'auto'):
@@ -4319,7 +4316,7 @@ class MultilinearInstruction(ComputeInstruction):
                 or obj.addressing is not Addressing.NONE
                 or not obj.is_dense()
                 or not (_copies(obj) or asked.prepare_operands
-                        or asked.pack_reads == 'vector')):
+                        or pack_reads(self._context) == 'vector')):
             return False
         region = self._ops[0]
         first = [int(at) + int(low) for at, low in zip(
