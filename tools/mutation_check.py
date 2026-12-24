@@ -2892,8 +2892,8 @@ GROUPS = {
         ('a merged run\'s members read through one element\'s pointers',
          sub(PTR, "        args.append(pointers[_e])", "        args.append(pointers[0])", 1)),
         ('the grid sized by the elements',
-         sub(GEN, "    stacks = stacking.count(head, self._stack)\n",
-             "    stacks = stacking.count(head, 1)\n", 1)),
+         sub(GEN, "    each = [stacking.count(head, self._stack) for head in heads]\n",
+             "    each = [stacking.count(head, 1) for head in heads]\n", 1)),
         ('the first stack clamped by the element count',
          sub(GEN, "        stacking.count(self._count_index(index), self._stack), SIZE,",
              "        stacking.count(self._count_index(index), 1), SIZE,", 1)),
@@ -7675,8 +7675,8 @@ GROUPS = {
          sub(GEN, '                          for i in self._launch_groups()[launch_index])\n',
              '                          for i in self._launch_groups()[launch_index][:1])\n', 1)),
         ('a launch sized by its shortest section',
-         sub(GEN, "    stacks = functools.reduce('std::max({}, {})'.format, counts)\n",
-             "    stacks = functools.reduce('std::min({}, {})'.format, counts)\n", 1)),
+         sub(GEN, "    stacks = functools.reduce('std::max({}, {})'.format, each)\n",
+             "    stacks = functools.reduce('std::min({}, {})'.format, each)\n", 1)),
     ]),
     # A kernel's dynamic shared memory allowed before the occupancy query that
     # sizes its grid (`cuda_lexic.get_launch_size`) and before its launch
