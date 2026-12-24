@@ -1492,6 +1492,26 @@ GROUPS = {
              "        if True:\n            yield")),
     ]),
 
+    # A block takes its group whole, and never more than it can have.
+    'groupfits': ('tests/test_mult_groups.py', [
+        ('a group past the shared memory of a block',
+         sub(GEN, '      fits = (fits and asked <= '
+                  'hw.max_local_mem_size_per_block\n',
+             '      fits = (fits\n')),
+        ('a group measured by one of its multiplications',
+         sub(GEN, '      asked = ((global_size + num_mults_per_block * '
+                  'size_per_mult)\n',
+             '      asked = ((global_size + size_per_mult)\n')),
+        ('a group past the threads of a block',
+         sub(GEN, '              and num_mults_per_block * self._num_threads\n'
+                  '              <= hw.max_threads_per_block)\n',
+             '              )\n')),
+        ("a group refused in one multiplication's words",
+         sub(GEN, '    if group > 1 and asked <= cap and '
+                  'self._num_threads <= threads:\n',
+             '    if False:\n')),
+    ]),
+
     'staging': ('tests/test_staging.py', [
         ('a vector bit left where it is',
          sub(Path('src/tensorforge/backend/instructions/compute/bitlayout.py'),
