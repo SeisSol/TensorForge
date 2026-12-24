@@ -15,9 +15,11 @@ sub-group block read where `Options.spmd_block_runs` asks for one.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 
+from tensorforge import toolchain
 from tensorforge.backend.pir import block_reads
 from tensorforge.backend.pir.build import IRBuilder
 from tensorforge.backend.pir.core import (BOOL, INDEX, SCALAR_LAYOUT, LaneAxis,
@@ -222,6 +224,23 @@ def test_no_spmd_run_where_not_asked_or_not_the_sub_group(lanes, reads,
     spare, so its lane is no sub-group's; and lanes nobody stated."""
     src, _ = _spmd_src(lanes, reads, **options)
     assert 'subGroupRun' not in src, src
+
+
+def test_an_older_release_reads_a_run_with_the_sub_group_s_own_load():
+    """DPC++ has `group_load` from 2025.0 on, which is libsycl 8, and the
+    2024.2 of SeisSol's CI has not: what names the extension stands behind
+    the release's number.  Not behind the extension's own macro, which
+    2025.2, 2026.0 and 2026.2 leave undefined."""
+    header = (Path(toolchain.include_dir()) / 'tensorforge_device'
+              / 'sycl_spmd.h').read_text()
+    body = re.search(r'\bsubGroupRun\([^{]*\{(.*?)\n\}\n', header, re.S)[1]
+    newer, older = re.search(
+        r'#if __LIBSYCL_MAJOR_VERSION >= 8\n(.*?)#else\n(.*?)#endif', body,
+        re.S).groups()
+    extension = ('group_load', 'data_placement_striped', 'full_group')
+    assert all(name in newer for name in extension), newer
+    assert not any(name in body.replace(newer, '') for name in extension), body
+    assert 'group.load<N>(global)' in older, older
 
 
 def test_an_spmd_run_is_the_default_under_oneapi():

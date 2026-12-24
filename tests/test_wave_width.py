@@ -60,13 +60,9 @@ def compile_hip(tmp_path_factory):
         pytest.skip('no __clang_hip_runtime_wrapper.h in clang\'s resource dir')
     root = tmp_path_factory.mktemp('wave_width')
 
-    def run(arch, body):
-        source = root / f'{arch}_{abs(hash(body))}.hip'
-        source.write_text('#include "tensorforge_device/hip.h"\n'
-                          'extern "C" __global__ void k(float *out, '
-                          'const float *in, bool *flag) {\n'
-                          '  const unsigned i = threadIdx.x + blockDim.x * '
-                          'threadIdx.y;\n' + body + '\n}\n')
+    def build(arch, text):
+        source = root / f'{arch}_{abs(hash(text))}.hip'
+        source.write_text(text)
         return subprocess.run(
             [clang, '-x', 'hip', f'--offload-arch={arch}',
              '--offload-device-only', '-nogpulib', '-nogpuinc', '-O3',
@@ -74,6 +70,18 @@ def compile_hip(tmp_path_factory):
              str(wrapper), *[f'-I{d}' for d in includes], f'-I{INCLUDE}',
              str(source), '-o', '-'],
             capture_output=True, text=True, timeout=300)
+
+    # The clang on the path need not be the one of the HIP installation, and
+    # an older one does not take its headers.
+    if build('gfx942', '#include "hip/hip_runtime.h"\n').returncode != 0:
+        pytest.skip('this clang does not compile these HIP headers')
+
+    def run(arch, body):
+        return build(arch, '#include "tensorforge_device/hip.h"\n'
+                           'extern "C" __global__ void k(float *out, '
+                           'const float *in, bool *flag) {\n'
+                           '  const unsigned i = threadIdx.x + blockDim.x * '
+                           'threadIdx.y;\n' + body + '\n}\n')
     return run
 
 

@@ -1597,8 +1597,11 @@ stackColumns(T &w0, T &w1, T &w2, T &w3, T &w4, T &w5, T &w6, T &w7, T v0, T v1,
 // right for gfx90a, gfx942, gfx950, gfx1100, gfx1151, gfx1201 and gfx1250.
 //
 // Behind the platform: the resource type is AMDGPU's, and the host pass of
-// an AMD compile knows it as well.
-#if defined(__HIP_PLATFORM_AMD__)
+// an AMD compile knows it as well.  And behind the compiler: the clang 18 of
+// ROCm 6.2 has neither the type nor the builtin that makes one, and has to
+// read this header for the kernels that use none of it.
+#if defined(__HIP_PLATFORM_AMD__) &&                                           \
+    __has_builtin(__builtin_amdgcn_make_buffer_rsrc)
 
 using BufferResource = __amdgpu_buffer_rsrc_t;
 
@@ -1798,7 +1801,7 @@ bufferLoadLds(BufferResource resource, LdsPointer lds, std::int32_t index) {
 #endif
 }
 
-#endif // __HIP_PLATFORM_AMD__
+#endif // __HIP_PLATFORM_AMD__, buffer resources
 
 // Tensor copies (`pir.tensors`, `Options.amd_tensor_copies`).
 //
