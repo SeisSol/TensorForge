@@ -3803,7 +3803,9 @@ class MultilinearInstruction(ComputeInstruction):
                 # an operand without a definition point has no def-use edge
                 # back to the read that produced it.
                 if sparse:
-                    res = self._ops[1].symbol.load_linear(writer, self._context, var, k)
+                    res = self._ops[1].symbol.load_linear(
+                        writer, self._context, var, k,
+                        threads=self._num_threads)
                     return res if var is None else True
                 with writer.speculative() as spec:
                     res = self._ops[1].symbol.load(writer, self._context, var, unwindOp(0, j, k, 1, False), False)

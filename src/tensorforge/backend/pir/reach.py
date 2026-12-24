@@ -142,7 +142,8 @@ def overrun(body: Sequence[Stmt], arenas: Mapping[str, Tuple[int, int]],
     nothing, for the one the whole block shares.  `threads` is how many lanes
     a multiplication has (`x`) and how many multiplications a block (`y`),
     and `unit` how many bytes an element of the arenas has.  `simd`: the lanes
-    are a vector's, and one load is one message for all of them.
+    are a vector's, and one load is one message for all of them, or for those
+    it says it fills.
     """
     stmts = _with_parents(body)
     windows = _windows(stmts, arenas, unit)
@@ -164,15 +165,19 @@ def overrun(body: Sequence[Stmt], arenas: Mapping[str, Tuple[int, int]],
         if index is None:
             unread += 1
             continue
+        skipped = 0
         if simd and _lanes(index) == 1:
             # One message from one address on: the lanes' elements lie one
-            # behind the other, or begin as far apart as it says.
+            # behind the other, or begin as far apart as it says, and those of
+            # the lanes ahead of a window's start are left out.
             lanes = s.attr('valid') or _lanes(s.target[0])
-            width += (lanes - 1) * s.attr('spacing', width)
+            apart = s.attr('spacing', width)
+            skipped = (s.attr('head') or 0) * apart
+            width += (lanes - 1) * apart
         room = end * unit - width * window.size
         between = _interval(index, indices, threads, known)
         if between is not None and (
-                window.first + between[0] * window.size >= 0
+                window.first + (between[0] + skipped) * window.size >= 0
                 and window.start + (threads['y'] - 1) * window.stride
                 + between[1] * window.size <= room):
             continue
@@ -184,7 +189,7 @@ def overrun(body: Sequence[Stmt], arenas: Mapping[str, Tuple[int, int]],
         if ends is None:
             continue
         nearest, farthest = ends
-        ahead = max(ahead, -(nearest // unit))
+        ahead = max(ahead, -((nearest + skipped * window.size) // unit))
         if farthest > room:
             found[window.name] = max(found.get(window.name, 0),
                                      -(-(farthest - room) // unit))
@@ -319,9 +324,10 @@ def _ends(s: Stmt, index, parents: _Parents, indices: _Addresses,
         if all(isinstance(leaf, str) or leaf in loops for leaf in of):
             asked.append((condition, met))
             leaves = leaves | of
-    # Under the explicit vector a transfer says how many of its lanes it
-    # fills (`Symbol._valid_access`).
-    lanes = tuple(range(min(s.attr('valid') or threads['x'], threads['x']))
+    # Under the explicit vector a transfer says which of its lanes it fills
+    # (`Symbol._valid_access`).
+    lanes = tuple(range(s.attr('head') or 0,
+                        min(s.attr('valid') or threads['x'], threads['x']))
                   if 'x' in leaves else (0,))
 
     def each(operand, env, memo, fixed):

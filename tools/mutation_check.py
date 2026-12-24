@@ -14091,11 +14091,10 @@ GROUPS['sharedreach'] = ('tests/test_shared_reach.py -n 4', [
      sub(REACH, "lanes = s.attr('valid') or _lanes(s.target[0])",
          'lanes = _lanes(s.target[0])', 1)),
     ('the lanes of a spaced message taken for neighbors',
-     sub(REACH, "(lanes - 1) * s.attr('spacing', width)",
-         '(lanes - 1) * width', 1)),
+     sub(REACH, '(lanes - 1) * apart', '(lanes - 1) * width', 1)),
     ('the lanes counted that a gather does not fill',
-     sub(REACH, "range(min(s.attr('valid') or threads['x'], threads['x']))",
-         "range(threads['x'])", 1)),
+     sub(REACH, "min(s.attr('valid') or threads['x'], threads['x'])",
+         "threads['x']", 1)),
     ('a part of an element past the end dropped',
      sub(REACH, '-(-(farthest - room) // unit)',
          '(farthest - room) // unit', 1)),
@@ -14143,15 +14142,24 @@ GROUPS['roomahead'] = (
      sub(GEN, '      ahead = self._reach(body).ahead\n',
          '      ahead = 0 if shards else self._reach(body).ahead\n', 1)),
     ('a read whose interval ends in the memory not asked where it starts',
-     sub(REACH, '                window.first + between[0] * window.size >= 0\n'
-         '                and ', '                ', 1)),
+     sub(REACH, '                window.first + (between[0] + skipped)'
+         ' * window.size >= 0\n                and ', '                ', 1)),
     ('the last multiplication asked for the first',
      sub(REACH, "env.get('y', 0)", "env.get('y', threads['y'] - 1)", 1)),
     ('the last stage of a ring asked for the first',
      sub(REACH, '_Window((start + int(base)) * unit,',
          '_Window((start + int(offset)) * unit,', 1)),
     ('a part of an element ahead of the start dropped',
-     sub(REACH, '-(nearest // unit)', '-nearest // unit', 1)),
+     sub(REACH, '-((nearest + skipped * window.size) // unit)',
+         '-(nearest + skipped * window.size) // unit', 1)),
+    ('the lanes a message leaves out taken for lanes that read',
+     sub(REACH, "skipped = (s.attr('head') or 0) * apart", 'skipped = 0', 1)),
+    ('the lanes a message leaves out next to each other where they are not',
+     sub(REACH, "(s.attr('head') or 0) * apart", "(s.attr('head') or 0)", 1)),
+    ('the lanes a gathering message leaves out taken for lanes that read',
+     sub(REACH, "range(s.attr('head') or 0,", 'range(0,', 1)),
+    ('what a message leaves out forgotten where the interval does not end it',
+     sub(REACH, '(nearest + skipped * window.size)', 'nearest', 1)),
     ('the room not aligned where the block has no buffer',
      sub(ALLOC, '_aligned(front, max(1, block_align))', 'front', 1)),
     ('the room given to buffers back to back alone',
@@ -14180,6 +14188,20 @@ GROUPS['onecopy'] = ('tests/test_amd_stacked.py -k the_wave_reads -n 4', [
      sub(SYM,
          '                              nontemporal=nontemp, cells=cells, shift=away,\n',
          '                              nontemporal=nontemp, cells=cells,\n', 1)),
+])
+
+# A packed operand's copy in shared memory is on the lanes that read it.
+GROUPS['sharedrun'] = ('tests/test_sparse_layout.py -n 4', [
+    ('a copy in shared memory on the lanes that filled it',
+     sub(SYM, 'self.stype not in (SymbolType.Global, SymbolType.SharedMem)',
+         'self.stype is not SymbolType.Global', 1)),
+    ('a run that starts inside a slot claimed as one that does not',
+     sub(SYM, '        or not isinstance(index, int) or index % (threads * vec)'
+         ' != 0):\n', '        or not isinstance(index, int)):\n', 1)),
+    ('the chain silent about how many lanes read the operand',
+     sub(MULTILINEAR, '                        writer, self._context, var, k,\n'
+         '                        threads=self._num_threads)\n',
+         '                        writer, self._context, var, k)\n', 1)),
 ])
 
 

@@ -3276,18 +3276,18 @@ class Symbol:
     register image, and the read leaves the very distribution the fill then
     records for its destination -- lane `t` holds `index + t * vec` onward,
     `LaneAxis(threads, 1)` -- so the loader, which knows `threads`, passes it,
-    and the claim is made under the same condition as the fill's.
+    and the claim is made under the same condition as the fill's.  A copy in
+    shared memory is read the same way, by the lanes of a multiplication,
+    whichever lanes filled it: the whole block's for a constant of the batch.
 
     `None` for a global read would cost precision under SPMD and be an
     IRError under ESIMD: a declaration cannot be written without the
     distribution (`damageCellIntegral` at k_roll 4, 16 lanes, lead_vectorize).
     """
-    if self.layout is not None or threads is None:
+    if (threads is None
+        or self.stype not in (SymbolType.Global, SymbolType.SharedMem)
+        or not isinstance(index, int) or index % (threads * vec) != 0):
       return self.layout
-    if self.stype != SymbolType.Global:
-      return self.layout
-    if not isinstance(index, int) or index % (threads * vec) != 0:
-      return None
     from tensorforge.backend.pir.core import LaneAxis, RegisterLayout
     return RegisterLayout((LaneAxis(threads, 1),))
 
