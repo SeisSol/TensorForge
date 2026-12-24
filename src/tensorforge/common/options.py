@@ -602,18 +602,6 @@ def parse_matrix_input_ahead(text: str) -> str:
   return value
 
 
-#: What `Options.matrix_pool` takes.
-MATRIX_POOLS = ('off', 'on')
-
-
-def parse_matrix_pool(text: str) -> str:
-  """`off` or `on` (`Options.matrix_pool`)."""
-  value = str(text).strip().lower()
-  if value not in MATRIX_POOLS:
-    raise ValueError(f'expected one of {MATRIX_POOLS}, got {text!r}')
-  return value
-
-
 #: What `Options.matrix_handoffs` takes.
 MATRIX_HANDOFFS = ('two', 'one')
 
@@ -4544,25 +4532,6 @@ declare('matrix_input_ahead',
             'the next trip\'s pointer loads and bulk copies find their lines '
             'nearer.  Declined where the tiles go by claims (`tile_schedule`), '
             'whose next tile no stride says.')
-
-declare('matrix_pool',
-        default='off',
-        env='TF_MATRIX_POOL',
-        parse=parse_matrix_pool,
-        doc='Whether the high-order tile on tcgen05 mixes A in a pool '
-            '(`matrix_tile` `high`, `element_group.TileRows.pool`): `off`, '
-            'the default, the star bands a block each in turn '
-            '(`matrix_bands`), the epilogue warpgroup waiting for D; `on` '
-            'asks for the bands\' warps and the epilogue\'s mixing alike, '
-            'each taking the trip\'s blocks by tickets of its quarter of '
-            'tensor memory\'s lanes (`multi_element._Pool`) -- and is '
-            'declined everywhere since P3 (Horizon 107909, a GB200; '
-            '`element_group.POOL_P3`): wrong under perturbed timing at o6 '
-            'and o10, A\'s slots numbered per trip, so that a quarter\'s '
-            'mixers alias slot 0 where a trip has 1 mod 4 blocks; and no '
-            'faster at o8, 6.17 ns an element against the bands\' 6.01, the '
-            'mma warp\'s issue path the limit.  The kernel is then the '
-            'bands\', the comment saying why.')
 
 declare('matrix_handoffs',
         default='two',

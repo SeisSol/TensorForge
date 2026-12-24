@@ -478,8 +478,7 @@ def test_tcgen05_s_kernel_text():
 
 # -- the oracle ------------------------------------------------------------------ #
 
-def _on_the_oracle(arch, order, count, grid=1, launches=(), schedule=None,
-                   **options):
+def _on_the_oracle(arch, order, count, grid=1, launches=(), **options):
     """Every element of `count` against NumPy on the host oracle, the
     group's trips over them -- the last one's elements past the batch
     masked -- and no access a ring, a role's barrier or a wait does not
@@ -532,7 +531,7 @@ def _on_the_oracle(arch, order, count, grid=1, launches=(), schedule=None,
         mem = kernel_eval.evaluate_wave(
             gen.get_kernel(), lanes, seed=me.SEED, globals_only=True,
             mults=mults, block=True, preset=preset, elements=count,
-            races=races, grid=grid, launches=launches, schedule=schedule)
+            races=races, grid=grid, launches=launches)
     assert not races, races[:3]
     got = memory(output, lambda e, s: mem.get((f'{output.name}@{e}', s),
                                               fill.read(f'{output.name}@{e}',
@@ -3335,13 +3334,11 @@ def test_the_wait_forms_build(form, tmp_path):
 #: warp waiting by try_wait with a suspend-time hint and by test_wait; and
 #: I's bulk copies by the lane elect.sync picks, in chunks and whole, and
 #: the next trip's I asked of L2 a trip ahead, alone and with it; and the
-#: mixer pool asked for, I in chunks and whole -- declined since P3, the
-#: bands' kernel (`element_group.POOL_P3`); and the tile in 6xBF16
-#: (`Options.matrix_split`) as the options leave it, its blocks written out
-#: and in one loop, I whole and in chunks; and into two accumulators
-#: (`6xbf16/2`) so, and with D big drained every two blocks or never; and
-#: of one accumulator a block (`6xbf16/block`, tcgen05's alone), D in
-#: halves and whole, I whole and in chunks.
+#: tile in 6xBF16 (`Options.matrix_split`) as the options leave it, its
+#: blocks written out and in one loop, I whole and in chunks; and into two
+#: accumulators (`6xbf16/2`) so, and with D big drained every two blocks or
+#: never; and of one accumulator a block (`6xbf16/block`, tcgen05's alone),
+#: D in halves and whole, I whole and in chunks.
 GPU_VARIANTS = {'': {}, 'unrolled': {'matrix_groups': 'unrolled'},
                 'loop': {'matrix_groups': 'loop'},
                 'whole': {'matrix_input_chunks': 'whole'},
@@ -3368,9 +3365,6 @@ GPU_VARIANTS = {'': {}, 'unrolled': {'matrix_groups': 'unrolled'},
                 'ahead': {'matrix_input_ahead': 'l2'},
                 'ie-ahead': {'matrix_input_issue': 'elect',
                              'matrix_input_ahead': 'l2'},
-                'pool': {'matrix_pool': 'on'},
-                'pool-whole': {'matrix_pool': 'on',
-                               'matrix_input_chunks': 'whole'},
                 **{name: {'matrix_split': '6xbf16', **more}
                    for name, more in (
                        ('bf', {}),
@@ -3396,8 +3390,7 @@ GPU_VARIANTS = {'': {}, 'unrolled': {'matrix_groups': 'unrolled'},
 #: gpu`): wgmma's tile has no bands, adds D a cell or a row a reduction,
 #: and its products are the warpgroup's, whose warps fill their own A.
 TCGEN05_VARIANTS = ('b3', 'red', 'box', 'elect', 'constant', 'trip',
-                    'trip-ec', 'one', 'one-ec', 'one-ec-s', 'one-ec-t',
-                    'pool', 'pool-whole')
+                    'trip-ec', 'one', 'one-ec', 'one-ec-s', 'one-ec-t')
 
 
 @pytest.mark.parametrize('variant', sorted(GPU_VARIANTS))
@@ -3455,7 +3448,7 @@ def test_the_tile_computes_on_the_gpu(order, variant, target, cache_root,
                                      'elect', 'constant', 'trip', 'trip-ec',
                                      'one', 'one-ec', 'one-ec-s', 'one-ec-t',
                                      'ie', 'ie-whole', 'ahead', 'ie-ahead',
-                                     'il', 'pool', 'pool-whole'])
+                                     'il'])
 @pytest.mark.parametrize('order', [6, 8])
 def test_many_trips_of_the_tile_on_the_gpu(order, variant, target, cache_root,
                                            tensorforge_include):
