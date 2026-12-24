@@ -6896,15 +6896,12 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'acoustic 0.34 and 0.38 (Horizon 150377, Vista 1261133); the '
                'tile 0.33 and 0.56 (Horizon 117336, Vista 1189236)',
                'slots', numbers=5000),
-    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), ('sm_100',), 'slots',
-               'localFluxAll premultiplied at o6 in F64 on GB200: the slot '
-               'form 0.71 of the per-element kernel\'s time, acoustic 0.19 '
-               '(Horizon 150377)', numbers=5000),
-    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), ('sm_90',), 'slots',
-               'localFluxAll premultiplied at o6 in F64 on GH200, acoustic: '
-               'the slot form 0.45 of the per-element kernel\'s time; elastic '
-               '0.94 at 262144 elements, past 50,000 alone (Vista 1261133)',
-               numbers=5000, columns=FEW),
+    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), TILE_ARCHS, 'slots',
+               'localFluxAll premultiplied at o6 in F64: the slot form 0.65 '
+               'of the per-element kernel\'s time on GB200 and 0.83-0.87 on '
+               'GH200 past 65536 elements (Horizon 152949, Vista 1264881), '
+               'acoustic 0.19 and 0.45 (Horizon 150377, Vista 1261133)',
+               numbers=5000),
     FormChoice((False, 4, 4, 84, False), (Datatype.F64,), ('sm_90',),
                'element',
                'localFluxAll premultiplied at o7 in F64 on GH200: the slot '
@@ -6967,30 +6964,58 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'the slot form 1.04x the per-element kernel\'s time (Vista '
                '1263411)'),
     # neighboringFlux premultiplied, a face: one mixing product, one operator
-    # product of 552 (`[0]`) to 2698 nonzeros at o6, 1074 to 6090 at o7 and
-    # 1936 to 12482 at o8.
+    # product.  Each of the sixteen relations of a face to its neighbor's is a
+    # kernel of its own, its operator from 104 (`[0]`) to 338 nonzeros at o4,
+    # 257 to 1045 at o5, 552 to 2698 at o6, 1074 to 6090 at o7 and 1936 to
+    # 12482 at o8.  The rows that name Horizon 153171 rest on the eight
+    # relations whose numbers differ, each at 65536 elements and more, against
+    # the per-element kernel with its operator packed
+    # (`Options.pack_operands`), which won back much of what the slot form had
+    # gained over the dense one.
+    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), TILE_ARCHS,
+               'element',
+               'neighboringFlux premultiplied at o4 in F64: the slot form '
+               '0.92-1.03 of the per-element kernel\'s time on GB200 and '
+               '0.95-1.05 on GH200, and at smaller batches, behind eight '
+               'rounds of that kernel, 1.02-1.09 and 1.04-1.07 of the fastest '
+               'form\'s, the per-element kernel alone 1.00-1.01 (Horizon '
+               '153171, 153183, Vista 1265158, 1265720); acoustic 0.51-0.58 '
+               'and 0.89-0.92', work=400, columns=MANY),
+    FormChoice((False, 1, 1, 35, False), (Datatype.F64,), ('sm_90',),
+               'element',
+               'neighboringFlux[0] premultiplied at o5 in F64 on GH200, 257 '
+               'nonzeros: the slot form 1.03x the per-element kernel\'s time, '
+               'acoustic 1.13x, where [1], 315 of them, ran 0.90 and 0.64 '
+               '(Vista 1265720)', work=1225, numbers=300),
+    FormChoice((False, 1, 1, 56, False), (Datatype.F32, Datatype.F64),
+               ('sm_90',), 'element',
+               'neighboringFlux[0] premultiplied at o6 on GH200, 552 '
+               'nonzeros: the slot form 1.12x the per-element kernel\'s time '
+               'in F32 and 1.36x in F64, acoustic 1.07x and 1.12x (Vista '
+               '1265720)', work=3136, numbers=600),
+    FormChoice((False, 1, 1, 56, False), (Datatype.F32, Datatype.F64),
+               ('sm_100',), 'element',
+               'neighboringFlux[0] premultiplied at o6 on GB200, 552 '
+               'nonzeros: the slot form 1.39x the per-element kernel\'s time '
+               'in F32 and 1.23x in F64, acoustic 0.71 and 0.70 (Horizon '
+               '153171)', work=3136, numbers=600, columns=MANY),
     FormChoice((False, 1, 1, 56, False), (Datatype.F32,), TILE_ARCHS, 'slots',
                'neighboringFlux premultiplied at o6 in F32, acoustic: the slot '
-               'form 0.48-0.82 of the per-element kernel\'s time on GB200 and '
-               '0.71-0.81 on GH200 (Horizon 150377, Vista 1261133)',
-               work=3136, columns=FEW),
-    FormChoice((False, 1, 1, 56, False), (Datatype.F32,), ('sm_100',),
-               'element',
-               'neighboringFlux[0] premultiplied at o6 in F32 on GB200, 552 '
-               'nonzeros: the slot form 1.38x the per-element kernel\'s time '
-               '(Horizon 151954), where it ran 0.85 on GH200 (Vista 1263411)',
-               work=3136, numbers=600),
+               'form 0.63-0.83 of the per-element kernel\'s time on GB200 and '
+               '0.74-0.93 on GH200, 686 nonzeros and more (Horizon 153171, '
+               '153183, Vista 1265158, 1265720)', work=3136, columns=FEW),
     FormChoice((False, 1, 1, 56, False), (Datatype.F32,), TILE_ARCHS, 'slots',
-               'neighboringFlux premultiplied at o6 in F32: the slot form '
-               '0.73-0.92 of the per-element kernel\'s time on GB200, 686 '
-               'nonzeros and more, and 0.85-1.01 on GH200, [0]\'s 552 too '
-               '(Horizon 151954, Vista 1263411)', work=3136),
-    FormChoice((False, 1, 1, 56, False), (Datatype.F64,), TILE_ARCHS,
+               'neighboringFlux[1] premultiplied at o6 in F32, 686 nonzeros: '
+               'the slot form 0.92 of the per-element kernel\'s time on GB200 '
+               'and 0.91 on GH200 (Horizon 153171, Vista 1265720)', work=3136,
+               numbers=1000),
+    FormChoice((False, 1, 1, 56, False), (Datatype.F32,), TILE_ARCHS,
                'element',
-               'neighboringFlux[0] premultiplied at o6 in F64, 552 nonzeros: '
-               'the slot form 1.23x the per-element kernel\'s time on GB200 '
-               'and 1.36x on GH200, acoustic 0.69 and 1.11x (Horizon 151954, '
-               'Vista 1263411)', work=3136, numbers=600, columns=MANY),
+               'neighboringFlux premultiplied at o6 in F32, 1540 nonzeros and '
+               'more: the slot form 1.17-1.29x the per-element kernel\'s time '
+               'on GB200 and 1.05-1.19x on GH200 (Horizon 153171, 153183, '
+               'Vista 1265158, 1265720), of the dense one 0.73-0.88 and '
+               '0.85-1.01 (Horizon 151954, Vista 1263411)', work=3136),
     FormChoice((False, 1, 1, 56, False), (Datatype.F64,), TILE_ARCHS, 'slots',
                'neighboringFlux[1] premultiplied at o6 in F64, 686 nonzeros: '
                'the slot form 0.83 of the per-element kernel\'s time on GB200 '
@@ -7023,12 +7048,22 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'the per-element kernel\'s time, acoustic 0.69, in F64 0.95 '
                '(Horizon 150915)', work=7056,
                columns=MANY),
+    FormChoice((False, 1, 1, 84, False), (Datatype.F32,), ('sm_90',), 'slots',
+               'neighboringFlux[1] premultiplied at o7 in F32 on GH200, 1344 '
+               'nonzeros: the slot form 0.80 of the per-element kernel\'s time '
+               '(Vista 1265720)', work=7056, numbers=1400, columns=MANY),
     FormChoice((False, 1, 1, 84, False), (Datatype.F32,), ('sm_90',),
                'element',
-               'neighboringFlux premultiplied at o7 in F32 on GH200: the slot '
-               'form 0.99-1.03 of the per-element kernel\'s time (Vista '
-               '1261134); acoustic 0.69-0.83 (Vista 1261136)', work=7056,
-               columns=MANY),
+               'neighboringFlux premultiplied at o7 in F32 on GH200, 3444 '
+               'nonzeros and more: the slot form 1.03-1.25x the per-element '
+               'kernel\'s time (Vista 1265158, 1265720); acoustic 0.70-0.78',
+               work=7056, columns=MANY),
+    FormChoice((False, 1, 1, 84, False), (Datatype.F64,), ('sm_90',),
+               'element',
+               'neighboringFlux[0] premultiplied at o7 in F64 on GH200, '
+               'acoustic, 1074 nonzeros: the slot form 1.14x the per-element '
+               'kernel\'s time, where [1], 1344 of them, ran 0.58 (Vista '
+               '1265720)', work=7056, numbers=1200, columns=FEW),
     FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_100',),
                'tile',
                'neighboringFlux premultiplied at o8 in F32 on GB200, acoustic: '
@@ -7063,35 +7098,82 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                '1.35x and 1.29x (Horizon 151954, Vista 1263411)', work=14400,
                numbers=4400),
     FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_90',),
-               'slots',
-               'neighboringFlux premultiplied at o8 in F32 on GH200, 1936 and '
-               '2430 nonzeros: the slot form of [0] 1.09x and of [1] 0.56 of '
-               'the per-element kernel\'s time, [11], 6996 of them, 1.95x '
-               '(Vista 1263411)', work=14400, numbers=4400),
+               'element',
+               'neighboringFlux[0] premultiplied at o8 in F32 on GH200, 1936 '
+               'nonzeros: the slot form 1.10x the per-element kernel\'s time, '
+               'acoustic 0.84 (Vista 1265720)', work=14400, numbers=2000,
+               columns=MANY),
     FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_90',),
                'slots',
-               'neighboringFlux premultiplied at o8 in F32 on GH200, acoustic: '
-               'the slot form of [0] 0.81 and of [11] 0.79 of the per-element '
-               'kernel\'s time (Vista 1261136), elastic 1.02x and 1.91x (Vista '
-               '1261134)', work=14400, columns=FEW),
+               'neighboringFlux[1] premultiplied at o8 in F32 on GH200, 2430 '
+               'nonzeros: the slot form 0.56 of the per-element kernel\'s '
+               'time, [11], 6996 of them, 1.93x (Vista 1265158, 1265720)',
+               work=14400, numbers=4400),
+    FormChoice((False, 1, 1, 120, False), (Datatype.F32,), ('sm_90',),
+               'slots',
+               'neighboringFlux premultiplied at o8 in F32 on GH200, acoustic, '
+               'up to 6996 nonzeros: the slot form 0.47-0.84 of the '
+               'per-element kernel\'s time, of [6], 7820 of them, 1.87x (Vista '
+               '1265158, 1265720, 1265780)', work=14400, numbers=7000,
+               columns=FEW),
     # neighboringFlux with its matrix in two factors, a face: one mixing
-    # product and two operator products, 248 to 1608 nonzeros at o6.
+    # product and two operator products.  Three relations hold the fewest
+    # nonzeros, [0], [4] and [12] -- 70, 70 and 145 against 162 to 284 at o4,
+    # 248, 252 and 728 against 860 to 1608 at o6 -- and [0] and [12] lost
+    # where the others won.
+    FormChoice((False, 1, 2, 20, False), (Datatype.F64,), ('sm_90',),
+               'element',
+               'neighboringFlux in two factors at o4 in F64 on GH200, up to '
+               '145 nonzeros: the slot form of [0] 0.98 and of [12] 1.05x the '
+               'per-element kernel\'s time, acoustic 1.14x and 1.11x (Vista '
+               '1265158, 1265720)', numbers=150),
+    FormChoice((False, 1, 2, 35, False), (Datatype.F64,), ('sm_90',),
+               'element',
+               'neighboringFlux in two factors at o5 in F64 on GH200, up to '
+               '466 nonzeros: the slot form 1.01-1.03x the per-element '
+               'kernel\'s time, acoustic 1.04-1.16x, where 618 of them and '
+               'more ran 0.86-0.88 and 0.82-0.83 (Vista 1265158, 1265720)',
+               numbers=500),
+    FormChoice((False, 1, 2, 35, False), (Datatype.F64,), ('sm_100',),
+               'element',
+               'neighboringFlux in two factors at o5 in F64 on GB200, up to '
+               '344 nonzeros: the slot form of [0] 0.97 and of [12] 1.12x the '
+               'per-element kernel\'s time, acoustic 0.62 and 0.82 (Horizon '
+               '153171, 153183)', numbers=380, columns=MANY),
+    FormChoice((False, 1, 2, 56, False), (Datatype.F64,), ('sm_100',),
+               'element',
+               'neighboringFlux in two factors at o6 in F64 on GB200, '
+               'acoustic, up to 728 nonzeros: the slot form of [0] 0.94 and '
+               'of [12] 1.24x the per-element kernel\'s time, and at smaller '
+               'batches, behind three rounds of that kernel, 1.15x and 1.21x '
+               'the fastest form\'s (Horizon 153171, 153183)',
+               numbers=800, columns=FEW),
     FormChoice((False, 1, 2, 56, False), (Datatype.F32, Datatype.F64),
                ('sm_100',), 'slots',
                'neighboringFlux in two factors at o6 on GB200, acoustic: the '
-               'slot form 0.38-0.87 of the per-element kernel\'s time in F32 '
-               'and 0.61-0.90 in F64 (Horizon 150377)', columns=FEW),
+               'slot form 0.62-0.94 of the per-element kernel\'s time in F32, '
+               'and 0.76-0.81 in F64 from 864 nonzeros on (Horizon 153171, '
+               '153183)', columns=FEW),
     FormChoice((False, 1, 2, 56, False), (Datatype.F32,), TILE_ARCHS,
                'element',
-               'neighboringFlux[0] in two factors at o6 in F32, 248 nonzeros: '
-               'the slot form 1.28x the per-element kernel\'s time on GB200 '
-               'and 1.07x on GH200, acoustic 1.04x there (Horizon 150377, '
-               'Vista 1261133)', numbers=600),
-    FormChoice((False, 1, 2, 56, False), (Datatype.F32,), TILE_ARCHS, 'slots',
-               'neighboringFlux in two factors at o6 in F32, 864 nonzeros and '
-               'more: the slot form 0.64-0.88 of the per-element kernel\'s '
-               'time on GB200 and 0.76-1.00 on GH200, acoustic 0.55-0.72 there '
-               '(Horizon 150377, Vista 1261133)'),
+               'neighboringFlux in two factors at o6 in F32, up to 728 '
+               'nonzeros: the slot form of [0] 1.53x and of [12] 1.58x the '
+               'per-element kernel\'s time on GB200 and 1.14x and 1.12x on '
+               'GH200, acoustic 1.06x and 1.07x there (Horizon 153171, '
+               '153183, Vista 1265158, 1265720)', numbers=800),
+    FormChoice((False, 1, 2, 56, False), (Datatype.F32,), ('sm_90',), 'slots',
+               'neighboringFlux in two factors at o6 in F32 on GH200, '
+               'acoustic, 864 nonzeros and more: the slot form 0.79-0.92 of '
+               'the per-element kernel\'s time (Vista 1265158, 1265720)',
+               columns=FEW),
+    FormChoice((False, 1, 2, 84, False), (Datatype.F32, Datatype.F64), None,
+               'element',
+               'neighboringFlux in two factors at o7, acoustic, up to 1404 '
+               'nonzeros: the slot form of [0] 1.13x and of [12] 1.23x the '
+               'per-element kernel\'s time in F32 and 0.99 and 1.16x in F64 '
+               'on GB200, 1.10x and 1.17x in F32 on GH200, where 1650 of them '
+               'and more ran 0.70-0.82 and 0.69-1.03 (Horizon 153171, 153183, '
+               'Vista 1265158, 1265720)', numbers=1500, columns=FEW),
     FormChoice((False, 1, 2, 84, False), (Datatype.F32, Datatype.F64), None,
                'element',
                'neighboringFlux in two factors at o7: the slot form 1.22-1.38x '
@@ -7106,11 +7188,18 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'per-element kernel\'s time, in F32 1.09x and 0.91 (Vista '
                '1263411)', columns=FEW),
     FormChoice((False, 1, 2, 120, False), (Datatype.F32,), TILE_ARCHS,
+               'element',
+               'neighboringFlux in two factors at o8 in F32, acoustic, up to '
+               '2514 nonzeros: the slot form of [0] 1.20x and of [12] 1.18x '
+               'the per-element kernel\'s time on GB200, 1.22x and 1.30x on '
+               'GH200 (Horizon 153171, 153599, Vista 1265720, 1265780)',
+               numbers=2600, columns=FEW),
+    FormChoice((False, 1, 2, 120, False), (Datatype.F32,), TILE_ARCHS,
                'slots',
-               'neighboringFlux in two factors at o8 in F32, acoustic: the '
-               'slot form of [11], 5732 nonzeros, 0.72 of the per-element '
-               'kernel\'s time on GB200 and 0.84 on GH200, of [0], 652, 1.20x '
-               'and 1.08x (Horizon 151954, Vista 1263411)', columns=FEW),
+               'neighboringFlux in two factors at o8 in F32, acoustic, 2926 '
+               'nonzeros and more: the slot form 0.69-0.77 of the per-element '
+               'kernel\'s time on GB200 and 0.89-0.93 on GH200 (Horizon '
+               '153171, 153599, Vista 1265720, 1265780)', columns=FEW),
     # localFlux, a face: a mixing product and two operator products.
     FormChoice((False, 1, 2, 56, False), (Datatype.F32, Datatype.F64), None,
                'element',
@@ -7119,9 +7208,10 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'and 1.21x in F64 (Vista 1161223), on GB200 1.22x and 1.19x '
                '(Horizon 102368) -- nine shuffles a row of the 56 rows of I it '
                'mixes, and five idle lanes of 32, against the element form.  '
-               'neighboringFlux in two factors, the same signature, in F64: '
-               '0.98-1.32x on GB200 and 1.15-1.30x on GH200 (Horizon 150377, '
-               'Vista 1261133)'),
+               'neighboringFlux in two factors, the same signature, 864 '
+               'nonzeros and more: 0.97-1.00 in F32 and 1.05-1.12x in F64 on '
+               'GB200, 0.99-1.02x and 1.10-1.22x on GH200 (Horizon 153171, '
+               '153183, Vista 1265158, 1265720)'),
     FormChoice((False, 1, 2, 120, False), (Datatype.F32, Datatype.F64), None,
                'element',
                'localFlux at o8 ran slower in the slot form than per element: '

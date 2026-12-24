@@ -24,6 +24,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import functools
+import itertools
 import json
 import lzma
 import re
@@ -263,7 +264,8 @@ MEASURED = ([(k, o) for k in ('gpu_volume', 'gpu_volume/sparse',
                               'gpu_derivative', 'gpu_derivative/sparse')
              for o in (4, 6, 8)]
             # (localFlux has the signature of neighboringFlux in two factors)
-            + [('gpu_localFluxAll', 7), ('gpu_localFlux[0]', 7)]
+            + [('gpu_localFluxAll', 7), ('gpu_localFlux[0]', 7),
+               ('gpu_localFlux[0]', 5)]
             + [('gpu_derivative/sparse', o) for o in (5, 7)]
             + [('gpu_volume', o) for o in hf.ORDERS]
             # with the stars sparse, the rows their dense twins measured
@@ -271,7 +273,8 @@ MEASURED = ([(k, o) for k in ('gpu_volume', 'gpu_volume/sparse',
             + [(k, o) for k in hf.FLUXES for o in (4, 6, 8, 10, 12)])
 
 #: The premultiplied fluxes measured at orders the fixture does not hold.
-MEASURED_MASTER = [('gpu_localFluxAll', 7), ('gpu_neighboringFlux[0]', 7)]
+MEASURED_MASTER = [('gpu_localFluxAll', 7), ('gpu_neighboringFlux[0]', 7),
+                   ('gpu_neighboringFlux[0]', 5)]
 
 
 #: SeisSol's kernels the nodal branch's jobs measured (Horizon 133292, Vista
@@ -334,7 +337,7 @@ AUTO_FORMS = [
     ('gpu_localFluxAllPre', 6, 's', 'sm_90a', 'tile'),
     ('gpu_localFluxAllPre', 8, 's', 'sm_100a', 'tile'),
     ('gpu_neighboringFluxPre[0]', 6, 's', 'sm_100a', 'element'),
-    ('gpu_neighboringFluxPre[0]', 8, 's', 'sm_90a', 'slots'),
+    ('gpu_neighboringFluxPre[0]', 8, 's', 'sm_90a', 'element'),
     ('gpu_neighboringFluxPre[0]', 8, 's', 'sm_100a', 'tile'),
     ('gpu_neighboringFluxPre[0]', 10, 's', 'sm_90a', 'element'),
     ('gpu_neighboringFluxPre[0]', 10, 's', 'sm_100a', 'tile'),
@@ -345,7 +348,7 @@ AUTO_FORMS = [
     ('gpu_localFluxAllPre', 6, 'd', 'sm_80', 'element'),
     ('gpu_neighboringFluxPre[0]', 8, 'd', 'sm_100a', 'element'),
     ('gpu_localFluxAllPre', 4, 's', 'sm_100a', 'slots'),
-    ('gpu_neighboringFluxPre[0]', 4, 'd', 'sm_90a', 'slots'),
+    ('gpu_neighboringFluxPre[0]', 4, 'd', 'sm_90a', 'element'),
     ('gpu_derivative/sparse', 8, 'd', 'sm_100a', 'slots')]
 
 
@@ -396,20 +399,24 @@ MASTER = {
     ('gpu_derivative/sparse', '', 7): ('sses', 'sses'),
     ('gpu_localFluxAll', 'Pre', 4): ('ssss', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 5): ('ssss', 'ssss'),
-    ('gpu_localFluxAll', 'Pre', 6): ('ssse', 'ssss'),
+    ('gpu_localFluxAll', 'Pre', 6): ('ssss', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 7): ('ssse', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 8): ('sses', 'ssss'),
-    ('gpu_neighboringFlux[0]', 'Pre', 4): ('ssss', 'ssss'),
-    ('gpu_neighboringFlux[0]', 'Pre', 6): ('eese', 'ssss'),
-    ('gpu_neighboringFlux[0]', 'Pre', 7): ('eeee', 'ssss'),
-    ('gpu_neighboringFlux[0]', 'Pre', 8): ('sess', 'sess'),
+    ('gpu_neighboringFlux[0]', 'Pre', 4): ('sese', 'ssss'),
+    ('gpu_neighboringFlux[0]', 'Pre', 5): ('ssse', 'ssse'),
+    ('gpu_neighboringFlux[0]', 'Pre', 6): ('eeee', 'ssee'),
+    ('gpu_neighboringFlux[0]', 'Pre', 7): ('eeee', 'ssse'),
+    ('gpu_neighboringFlux[0]', 'Pre', 8): ('sees', 'sess'),
+    ('gpu_neighboringFlux[1]', 'Pre', 5): ('ssss', 'ssss'),
     ('gpu_neighboringFlux[1]', 'Pre', 6): ('ssss', 'ssss'),
-    ('gpu_neighboringFlux[1]', 'Pre', 7): ('sses', 'ssss'),
+    ('gpu_neighboringFlux[1]', 'Pre', 7): ('ssss', 'ssss'),
     ('gpu_neighboringFlux[1]', 'Pre', 8): ('ssss', 'ssss'),
-    ('gpu_neighboringFlux[5]', 'Pre', 6): ('sese', 'ssss'),
+    ('gpu_neighboringFlux[5]', 'Pre', 4): ('sese', 'ssss'),
+    ('gpu_neighboringFlux[5]', 'Pre', 6): ('eeee', 'ssss'),
     ('gpu_neighboringFlux[5]', 'Pre', 7): ('eses', 'ssss'),
     ('gpu_neighboringFlux[5]', 'Pre', 8): ('eeee', 'eeee'),
-    ('gpu_neighboringFlux[11]', 'Pre', 6): ('sese', 'ssss'),
+    ('gpu_neighboringFlux[6]', 'Pre', 8): ('eeee', 'seee'),
+    ('gpu_neighboringFlux[11]', 'Pre', 6): ('eeee', 'ssss'),
     ('gpu_neighboringFlux[11]', 'Pre', 7): ('sses', 'ssss'),
     ('gpu_neighboringFlux[11]', 'Pre', 8): ('eeee', 'sese'),
     ('gpu_localFluxAll', '', 4): ('ssss', 'ssss'),
@@ -417,11 +424,16 @@ MASTER = {
     ('gpu_localFluxAll', '', 6): ('ssse', 'ssss'),
     ('gpu_localFluxAll', '', 7): ('esee', 'sses'),
     ('gpu_localFluxAll', '', 8): ('eees', 'sses'),
-    ('gpu_localFlux[0]', '', 4): ('ssss', 'ssss'),
-    ('gpu_localFlux[0]', '', 6): ('eeee', 'ssee'),
-    ('gpu_localFlux[2]', '', 6): ('sese', 'ssse'),
-    ('gpu_localFlux[0]', '', 7): ('eeee', 'ssse'),
-    ('gpu_localFlux[0]', '', 8): ('eeee', 'sese')}
+    ('gpu_localFlux[0]', '', 4): ('ssse', 'ssse'),
+    ('gpu_localFlux[2]', '', 4): ('ssss', 'ssss'),
+    ('gpu_localFlux[0]', '', 5): ('sese', 'ssse'),
+    ('gpu_localFlux[2]', '', 5): ('ssss', 'ssss'),
+    ('gpu_localFlux[0]', '', 6): ('eeee', 'seee'),
+    ('gpu_localFlux[2]', '', 6): ('eeee', 'ssse'),
+    ('gpu_localFlux[0]', '', 7): ('eeee', 'eeee'),
+    ('gpu_localFlux[2]', '', 7): ('eeee', 'ssse'),
+    ('gpu_localFlux[0]', '', 8): ('eeee', 'eeee'),
+    ('gpu_localFlux[2]', '', 8): ('eeee', 'sese')}
 
 
 @pytest.mark.parametrize('kernel,pre,order', MASTER,
@@ -439,6 +451,47 @@ def test_auto_takes_the_kernels_of_seissols_master_in_their_forms(
         for arch in ('sm_100a', 'sm_90a') for precision in 'sd')
         for system in ('elastic', 'acoustic')}
     assert (got['elastic'], got['acoustic']) == MASTER[kernel, pre, order]
+
+
+#: neighboringFlux in two factors, by the rows of the basis: the nonzeros of
+#: its two operators in the three relations that hold the fewest, [0], [4] and
+#: [12], and the least of the thirteen others' -- of SeisSol's matrices.
+RELATIONS = {20: ((70, 70, 145), 162), 35: ((138, 140, 344), 398),
+             56: ((248, 252, 728), 860), 84: ((414, 420, 1404), 1650),
+             120: ((652, 660, 2514), 2926)}
+
+#: Where these relations stay per element and the others take the slot form:
+#: (rows, precision, architecture, columns).
+PARTING = [(20, 'd', 'sm_90a', 9), (20, 'd', 'sm_90a', 4),
+           (35, 'd', 'sm_100a', 9), (56, 'd', 'sm_100a', 4),
+           (56, 's', 'sm_90a', 4),
+           *[(rows, 's', arch, 4) for rows in (84, 120)
+             for arch in ('sm_90a', 'sm_100a')], (84, 'd', 'sm_100a', 4)]
+
+
+@pytest.mark.parametrize('rows', RELATIONS)
+def test_the_relations_of_the_fewest_nonzeros_stay_per_element(rows, lookups):
+    """Two factors: the slot form lost at the three sparsest relations where
+    it won at the others.  Elsewhere the relations of an order take one form,
+    but for order 5 in F64 on GH200, where all below 500 nonzeros lost."""
+    choice, _ = lookups
+    fewest, least = RELATIONS[rows]
+    for precision, arch, columns in itertools.product(
+            'sd', ('sm_90a', 'sm_100a'), (4, 9)):
+        dtype = Datatype.F32 if precision == 's' else Datatype.F64
+
+        def form(numbers):
+            row = choice(Section((False, 1, 2, rows, False), dtype,
+                                 columns=columns, numbers=numbers), arch)
+            return 'slots' if row is None else row.form
+        sparse, more = {form(n) for n in fewest}, form(least)
+        if (rows, precision, arch, columns) in PARTING:
+            assert (sparse, more) == ({'element'}, 'slots')
+        elif (rows, precision, arch) == (35, 'd', 'sm_90a'):
+            assert (sparse, more, form(468), form(618)) == (
+                {'element'}, 'element', 'element', 'slots')
+        else:
+            assert sparse == {more}
 
 
 #: (kernel, order, arch, form): where the tile refuses the section, the

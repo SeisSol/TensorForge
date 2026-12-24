@@ -457,7 +457,7 @@ def test_auto_builds_both_kernels_in_one_launcher():
     ('gpu_volume', '', 4, 's', 'acoustic'),
     ('gpu_derivative', '', 4, 'd', 'elastic'),
     ('gpu_localFluxAll', 'Pre', 4, 's', 'acoustic'),
-    ('gpu_neighboringFlux[0]', 'Pre', 4, 'd', 'elastic')],
+    ('gpu_neighboringFlux[0]', 'Pre', 4, 's', 'elastic')],
     ids=['volume', 'derivative', 'localFluxAll', 'neighboringFlux'])
 def test_seissols_own_kernels_get_their_per_element_kernel(
         kernel, pre, order, precision, system):
