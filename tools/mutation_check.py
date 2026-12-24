@@ -2594,6 +2594,28 @@ GROUPS = {
              '        return [vals[(l & ~15) + ((l + n) % 16)] '
              'for l in range(len(vals))]\n')),
     ]),
+
+    # Which products drive the multiplications of a wave together.
+    'wavestep': ('tests/test_matrix_columns.py tests/test_amd_blgp.py', [
+        ('the wide tile leaves each multiplication its own trips',
+         sub(PKG / '__init__.py',
+             '        if fit is not None and not accumulator_direct(fit.op):\n',
+             '        if False:\n')),
+        ('every tile drives the wave together',
+         sub(PKG / '__init__.py',
+             '        if fit is not None and not accumulator_direct(fit.op):\n',
+             '        if fit is not None:\n')),
+        ('a wave with one multiplication asked as well',
+         sub(PKG / '__init__.py', '    if shape.threads < _MFMA_WAVE:\n',
+             '    if True:\n')),
+        ('the tile asked for by the lead rows and not the columns',
+         sub(MULTILINEAR, '        n = self._output_extent()\n'
+                          '        levels = ',
+             '        n = 0\n        levels = ')),
+        ('a section behind a fence starts further on all the same',
+         sub(GEN, '    if len(offset) == 0 or self._wave_in_step():\n',
+             '    if len(offset) == 0:\n')),
+    ]),
 }
 
 
