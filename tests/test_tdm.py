@@ -587,7 +587,10 @@ def test_the_preload_compiles_to_one_tensor_load_its_wait_and_the_barrier(
 @pytest.mark.parametrize('arch', ['gfx1250', 'gfx1251'])
 def test_the_compiler_keeps_the_copies_and_the_counts(arch, tmp_path):
     """Three tiles and their waits, compiled: three tensor loads, and each
-    wait kept as written -- the compiler places none of these itself."""
+    wait kept as written -- the compiler places none of these itself.  What
+    clang 24 adds, directly ahead of a tensor load, holds it back until no
+    more than ten are in flight (LLVM's `NeedsTDMDrain`): a limit of the
+    hardware, and no wait for a tile."""
     ctx, b, body = _body(arch=arch)
     _, lines = _emit(ctx, b, body)
     keep = [l for l in lines if not re.match(r'^float m\d+\[', l)]
@@ -595,11 +598,14 @@ def test_the_compiler_keeps_the_copies_and_the_counts(arch, tmp_path):
            'float *__restrict__ m1) {\n  extern __shared__ float blk[];\n'
            + ''.join(f'  {l}\n' for l in keep) + '}\n')
     asm = _isa(src, arch, tmp_path)
-    assert sum(ins.startswith('tensor_load_to_lds') for ins in asm) == 3
-    counts = [int(m.group(1), 0) for m in
-              (re.match(r's_wait_tensorcnt ((0x)?[0-9a-f]+)$', ins)
-               for ins in asm) if m]
-    assert counts == [2, 1, 0]
+    loads = [i for i, ins in enumerate(asm)
+             if ins.startswith('tensor_load_to_lds')]
+    assert len(loads) == 3
+    waits = {i: int(m.group(1), 0) for i, m in
+             ((i, re.match(r's_wait_tensorcnt ((0x)?[0-9a-f]+)$', ins))
+              for i, ins in enumerate(asm)) if m}
+    assert [count for i, count in waits.items()
+            if not (count == 10 and i + 1 in loads)] == [2, 1, 0]
 
 
 @pytest.mark.toolchain
