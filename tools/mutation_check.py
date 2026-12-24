@@ -14166,6 +14166,20 @@ GROUPS['onecopy'] = ('tests/test_amd_stacked.py -k the_wave_reads -n 4', [
          '                              nontemporal=nontemp, cells=cells,\n', 1)),
 ])
 
+# A packed operand's copy in shared memory is on the lanes that read it.
+GROUPS['sharedrun'] = ('tests/test_sparse_layout.py -n 4', [
+    ('a copy in shared memory on the lanes that filled it',
+     sub(SYM, 'self.stype not in (SymbolType.Global, SymbolType.SharedMem)',
+         'self.stype is not SymbolType.Global', 1)),
+    ('a run that starts inside a slot claimed as one that does not',
+     sub(SYM, '        or not isinstance(index, int) or index % (threads * vec)'
+         ' != 0):\n', '        or not isinstance(index, int)):\n', 1)),
+    ('the chain silent about how many lanes read the operand',
+     sub(MULTILINEAR, '                        writer, self._context, var, k,\n'
+         '                        threads=self._num_threads)\n',
+         '                        writer, self._context, var, k)\n', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.

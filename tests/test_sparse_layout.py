@@ -29,6 +29,7 @@ from pathlib import Path
 
 import pytest
 
+from small_lists import Operations
 from tensorforge.backend.pir.core import LaneAxis, RegisterLayout
 from tensorforge.backend.symbol import Symbol, SymbolType
 from tensorforge.common.basic_types import Datatype
@@ -304,6 +305,43 @@ def test_a_shared_image_with_no_thread_count_still_declines():
     assert sym.num_threads is None
     sym._record_linear_layout(0, 1)
     assert sym.layout is None
+
+
+def test_a_copy_the_whole_block_fills_is_read_by_a_multiplication():
+    """What the batch shares is copied by every lane of the block, and each
+    multiplication reads the copy with its own: element `index + t` is on
+    lane `t` of those, whichever lane stored it.  A run that starts inside a
+    slot of theirs has another distribution, and not this one."""
+    sym = Symbol("s0", SymbolType.SharedMem, obj=None)
+    sym._record_linear_layout(0, 1, threads=256)
+    assert sym.layout == RegisterLayout((LaneAxis(256, 1),))
+    read = RegisterLayout((LaneAxis(8, 1),))
+    assert [sym._linear_read_layout(index, 1, 8)
+            for index in (0, 8, 72)] == [read] * 3
+    assert sym._linear_read_layout(4, 1, 8) != read
+
+
+@pytest.mark.parametrize("arch,datatype,shape", [
+    ("gfx90a", Datatype.F32, (10, 9, 9)),
+    ("gfx942", Datatype.F64, (16, 16, 9)),
+    ("gfx1250", Datatype.F32, (8, 8, 8)),
+    ("gfx1251", Datatype.F64, (16, 16, 9))], ids=str)
+def test_the_chain_broadcasts_from_a_packed_copy_the_block_shares(
+        arch, datatype, shape):
+    """`Y = Z R` with an `R` that the batch shares, three of four cells of it
+    stored and its numbers not known to the generator: the chain reads it from
+    the block's copy, eight or sixteen cells at a time."""
+    rows, inner, columns = shape
+    ops = Operations(
+        constants="R", datatype=datatype,
+        shapes={"Z": (rows, inner), "R": (inner, columns),
+                "Y": (rows, columns)},
+        cells={"R": [(i, j) for j in range(columns) for i in range(inner)
+                     if (3 * i + 5 * j) % 4]})
+    ops.product("Y", "Z", "R")
+    assert ops.wrong(arch) == {}
+    assert re.search(r"fmacdpp|v_fmac_f(32|64)_dpp",
+                     ops.build(arch, "hip").get_kernel())
 
 
 def test_a_global_symbol_is_still_left_alone():
