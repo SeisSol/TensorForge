@@ -57,6 +57,7 @@ from contextlib import contextmanager
 UNIT_NAME = 'tfUnit'
 MULT_NAME = 'tfMult'
 LANE_NAME = 'tfLane'
+from tensorforge.common.target import EXPERIMENTAL_BACKENDS
 from tensorforge.common.threads import MultLayout, mults_per_group
 from tensorforge.generators.identity import registry
 from tensorforge.generators.launch import (LaunchConfig, SectionLaunch,
@@ -860,6 +861,11 @@ class _GuardGrouping:
     self._before = None
 
 
+class ExperimentalBackendWarning(UserWarning):
+  """A kernel for a backend that is not developed any further
+  (`target.EXPERIMENTAL_BACKENDS`)."""
+
+
 class MergeFallbackWarning(UserWarning):
   """`merge_variants=auto` would have merged, and the merged build failed;
   the kernel was built written out."""
@@ -1451,6 +1457,7 @@ class Generator:
       _store_as(before)
 
   def generate(self):
+    self._warn_experimental()
     self._check_addressing()
     self._check_destinations()
     # `row_packing` where no matrix module could take it (`rowpack.check`).
@@ -1658,6 +1665,17 @@ class Generator:
               f'{tensor.alias or tensor.name}: {addressing} addressing on '
               f'{self._context.target.backend}, whose lowering has no index '
               f'list and no address parameters; CUDA, HIP and SYCL have them')
+
+  def _warn_experimental(self) -> None:
+    """Say it where the kernel is for a backend that is not developed any
+    further.  Python shows it once for every place that asks, however many
+    kernels come from there."""
+    backend = self._context.target.backend
+    why = EXPERIMENTAL_BACKENDS.get(backend)
+    if why is not None:
+      import warnings
+      warnings.warn(f'{backend}: {why}', ExperimentalBackendWarning,
+                    stacklevel=3)
 
   def _check_destinations(self) -> None:
     """Refuse, by name, a result for a tensor that is stored otherwise than

@@ -45,6 +45,23 @@ _ALIASES = {'hipsycl': 'acpp', 'dpcpp': 'oneapi'}
 #: explicit vector per work-item.
 SYCL_BACKENDS = ('acpp', 'oneapi', 'esimd')
 
+#: The backends that are not developed any further, each with what a user who
+#: asks for it is told (`Generator._warn_experimental`).
+#:
+#: The explicit vector was held against 188 of SeisSol's kernels on a Max
+#: 1550, each of them right by its text (SNG2 581478).  With the compiler of
+#: the driver 9 came out wrong, the elastic volume of orders 4 and 6 among
+#: them, and 4 ended in an error; with IGC 2.42.6 10 came out wrong.  Of the
+#: sub-group's kernels none did with that one.  Over about 105 of them the
+#: explicit vector took 1.37 and 1.56 times as long as the sub-group in the
+#: mean, and was the faster one for a third.
+EXPERIMENTAL_BACKENDS = {
+    'esimd': 'the lowering to an explicit vector is experimental and not '
+             'developed any further. On a Max 1550 it gave wrong numbers in '
+             'some kernels, and most ran slower than with the backend '
+             '`oneapi`.',
+}
+
 #: The sub-group sizes an SPMD kernel may require on Xe: SIMD16 and SIMD32.
 XE_SUB_GROUPS = (16, 32)
 

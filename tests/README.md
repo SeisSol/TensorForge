@@ -147,7 +147,8 @@ in them. `--seissol-target hip/gfx942` builds for an architecture of `cuda`,
 `hip` or `oneapi` instead, and `FILE` serves several targets. A SYCL kernel is
 put into the words of the oracle first (`sycl_oracle.py`). Where the oracle has
 none, for DPAS and for block reads, the kernel is skipped, and the end of the
-output says at what. Intel's explicit vector (`esimd`) is not read at all.
+output says at what. Intel's explicit vector (`esimd`) is not read at all: it
+is experimental and not developed any further.
 
 A kernel that is known not to pass is in `KNOWN` of the test file and not in
 `known_failures.txt`: the entry names the defect, the architectures it was
