@@ -760,17 +760,6 @@ def _emit(writer, ops, ctx, span, op, mults, width) -> bool:
                           else zero)
         return by_step(values)
 
-    if chain is not None and chain.phase in ('open', 'close'):
-        # Ahead of a merged run's loop, or behind it: the chain's
-        # accumulators read in or written back, and nothing issued -- the
-        # loop carries them through its trips (`AccumulatorChain.phase`).
-        if chain.phase == 'open':
-            _open_chain(writer, ops, op, chain, tiles, acctype, ftype, lanes)
-        else:
-            _close_chain(writer, ops, op, chain, chain.state['accs'], ftype,
-                         lanes)
-        return True
-
     source = a_source(writer, ops, ctx, op, width, lanes)
     if source is None:
         return False
@@ -795,7 +784,7 @@ def _emit(writer, ops, ctx, span, op, mults, width) -> bool:
         if chain is None:
             acc = {(rt, c0): writer.declare(acctype, hint='acc')
                    for rt in range(row_tiles) for c0 in tiles}
-        elif chain.opens and chain.phase == 'all':
+        elif chain.opens:
             acc = _open_chain(writer, ops, op, chain, tiles, acctype, ftype,
                               lanes)
         else:
@@ -866,7 +855,7 @@ def _emit(writer, ops, ctx, span, op, mults, width) -> bool:
                 _interleave(writer, len(live) * len(tiles))
         if chain is not None:
             chain.state['accs'] = acc
-            if chain.closes and chain.phase == 'all':
+            if chain.closes:
                 _close_chain(writer, ops, op, chain, acc, ftype, lanes)
             return True
         if H > 1:
@@ -962,13 +951,6 @@ def _emit_vectors(writer, ops, ctx, span, op, mults, width) -> bool:
                          writes=tuple(out))
         return out
 
-    if chain is not None and chain.phase in ('open', 'close'):
-        if chain.phase == 'open':
-            _open_chain(writer, ops, op, chain, tiles, acctype, ftype, lanes)
-        else:
-            _close_chain(writer, ops, op, chain, chain.state['accs'], ftype,
-                         lanes)
-        return True
     source = a_source(writer, ops, ctx, op, width, lanes)
     if source is None:
         return False
@@ -1014,7 +996,7 @@ def _emit_vectors(writer, ops, ctx, span, op, mults, width) -> bool:
         if chain is None:
             acc = {(rt, c0): writer.declare(acctype, hint='acc')
                    for rt in range(M) for c0 in tiles}
-        elif chain.opens and chain.phase == 'all':
+        elif chain.opens:
             acc = _open_chain(writer, ops, op, chain, tiles, acctype, ftype,
                               lanes)
         else:
@@ -1040,7 +1022,7 @@ def _emit_vectors(writer, ops, ctx, span, op, mults, width) -> bool:
                             term=(i, j) if plan is not None else None)
         if chain is not None:
             chain.state['accs'] = acc
-            if chain.closes and chain.phase == 'all':
+            if chain.closes:
                 _close_chain(writer, ops, op, chain, acc, ftype, lanes)
             return True
         for rt in range(M):

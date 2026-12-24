@@ -134,15 +134,6 @@ D_CHAINS = True
 #: either precision.
 D_CHAIN_SINGLES = False
 
-#: And a chain can span the trips of a merged run: the stacked tiles open it
-#: ahead of the loop, issue into the accumulators the loop carries, and close
-#: it behind (`MatrixPaths.D_CHAIN_LOOPS`, `stacked._emit`) -- where asked
-#: (`Options.mma_d_layout_loops`), since the trips' epilogues add through
-#: atomics that wait for nothing, and the chain's read ahead of the loop is
-#: waited for: SeisSol's `localFluxAll` on MI300A +6 to +14 % chained in
-#: double precision, within -9 to +3 % in single.
-D_CHAIN_LOOPS = True
-
 
 def strategies(shape, ctx):
     """What this target can emit for this shape.

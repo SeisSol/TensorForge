@@ -677,11 +677,9 @@ ORDERS_EVERY_READER = True
 #: No chain of products keeps its sum in the accumulators under the explicit
 #: vector (`MatrixPaths.D_CHAINS`); the SPMD lowering's DPAS does, which is
 #: `d_chains`' answer per build -- but no chain of one
-#: (`MatrixPaths.D_CHAIN_SINGLES`) and none across a merged loop
-#: (`MatrixPaths.D_CHAIN_LOOPS`).
+#: (`MatrixPaths.D_CHAIN_SINGLES`).
 D_CHAINS = False
 D_CHAIN_SINGLES = False
-D_CHAIN_LOOPS = False
 
 
 def d_chains(ctx) -> bool:

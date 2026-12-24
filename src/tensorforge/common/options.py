@@ -4648,23 +4648,6 @@ declare('mma_d_layout',
             'accumulator one after another where on their own they do not '
             'wait for each other.')
 
-declare('mma_d_layout_loops',
-        default=False,
-        env='TF_MMA_D_LAYOUT_LOOPS',
-        parse=parse_bool,
-        doc='Under `mma_d_layout`, let a chain span the trips of a merged run: '
-            'the output read ahead of the loop, every trip issuing into the '
-            'accumulators the loop carries, the output written behind it '
-            '(`dchain.DChain.loop`; AMD\'s stacked tiles).  SeisSol\'s '
-            '`localFluxAll`, its four faces one loop from order 6 on, on MI300A '
-            'against the same builds with trips that add through their '
-            'epilogues: double precision +6 to +11 % at order 6 and +12 to '
-            '+14 % at order 8 (sixteen lanes, +57 % on the shard route), '
-            'single precision -9 to +3 % and -3 to -6 % -- and nowhere better '
-            'than the best build without it.  The chain reads `Q` ahead of '
-            'the loop and waits for it, where the epilogues\' atomic adds '
-            'wait for nothing.  Off.')
-
 declare('mma_stage_b_once',
         default=False,
         env='TF_MMA_STAGE_B_ONCE',

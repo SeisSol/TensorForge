@@ -614,7 +614,6 @@ in another loop as well.  `pytest --snapshot-update` records today's.
     test_snapshots.py::test_generated_source_matches_snapshot[slicing_rows_read_further_on-hip]
     test_snapshots.py::test_generated_source_matches_snapshot[stacked_chain21_f64-hip]
     test_snapshots.py::test_generated_source_matches_snapshot[stacked_from_step_one_f64-hip]
-    test_snapshots.py::test_generated_source_matches_snapshot[stacked_merged_chain_f64-hip]
     test_snapshots.py::test_generated_source_matches_snapshot[stacked_ragged_f64-hip]
     test_snapshots.py::test_generated_source_matches_snapshot[stacked_volume_f32-hip]
     test_snapshots.py::test_generated_source_matches_snapshot[stacked_volume_f64-hip]

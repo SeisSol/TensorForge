@@ -65,21 +65,13 @@ class AccumulatorChain:
     flattened output: ``load(writer, row, col, predicate=None) -> value``,
     zero where the predicate is false, and ``store(writer, value, row,
     col)``.  Both indices are values, the lane's row and column in the
-    accumulator layout; which lane holds which is the emitter's to say.
-
-    `phase` is `'all'` for a member of a chain in straight-line code, which
-    `opens` and `closes` describe; a chain that spans the trips of a merged
-    run (`dchain.DChain.loop`) is emitted in three parts, around the loop and
-    in it: `'open'` declares the accumulators and reads the output, `'body'`
-    issues into the accumulators the loop carries in `state`, and `'close'`
-    writes them back -- each, and nothing else, by the one member."""
+    accumulator layout; which lane holds which is the emitter's to say."""
     opens: bool
     closes: bool
     state: Dict
     rows: Tuple[int, int]
     load: Callable
     store: Callable
-    phase: str = 'all'
 
 
 @dataclass(frozen=True)

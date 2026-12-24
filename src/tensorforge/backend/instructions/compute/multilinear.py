@@ -1486,8 +1486,7 @@ class MultilinearInstruction(ComputeInstruction):
             opens=chain.opens(self), closes=chain.closes(self),
             state=chain.state,
             rows=(chain.rows[0] - base, chain.rows[1] - base),
-            load=load, store=store,
-            phase=chain.phase if chain.loop is not None else 'all')
+            load=load, store=store)
 
     def gen_code_inner(self, writer: Writer):
         # A comment touches nothing.  Left conservative it would be read as
