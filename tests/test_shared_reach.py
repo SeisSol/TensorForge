@@ -203,6 +203,26 @@ def test_the_lanes_of_a_spaced_message_are_apart(filled):
     assert body.overrun(40, simd=True).elements == max(0, last + 1 - 40)
 
 
+@pytest.mark.parametrize('left_out,ahead', [(None, 3), (1, 2), (3, 0)])
+def test_a_message_of_the_explicit_vector_leaves_out_what_is_ahead(left_out,
+                                                                   ahead):
+    """An operand whose first row is on the vector's fourth lane: the message
+    is stated from where the first lane would read, and fills those from
+    `head` on.  Next to each other, as far apart as it says, two numbers a
+    lane, and a lane at an address of its own."""
+    esimd = Context(arch='pvc', backend='esimd', fp_type=Datatype.F64)
+    for apart, numbers in ((1, 1), (8, 1), (2, 2), (None, 1)):
+        body = _Body(context=esimd)
+        a = body.buffer(8 * LANES)
+        at = (-3 * apart if apart else
+              body.plus(body.b.lane_index(LANES), -3))
+        body.b.load(a, at, type_=ScalarType(Datatype.F64, numbers),
+                    head=left_out, spacing=apart if apart == 8 else 1,
+                    layout=RegisterLayout((LaneAxis(LANES, 1),)))
+        assert body.overrun(8 * LANES, simd=True) == reach.Overrun(
+            0, ahead=ahead * (apart or 1))
+
+
 def test_the_elements_of_one_load_and_of_another_type_count_in_bytes():
     body = _Body(Datatype.F32)
     a = body.buffer(80)
@@ -402,6 +422,18 @@ def test_a_block_has_room_ahead_of_its_first_buffer(arch, asked):
         gen = ops.build(arch, 'hip' if arch.startswith('gfx') else 'cuda',
                         lead_vectorize=True, **asked).built
         assert gen._sections[0].front == room
+
+
+def test_a_window_inside_the_explicit_vector_takes_no_room_ahead():
+    """The derivative at order 3 under ESIMD.  An operator of a direction has
+    nothing in its first column, so its other factor is stored from the second
+    row on, and the message that reads it leaves the vector's first lane
+    out."""
+    gen = Subject(suite.description('seissol63/cuda', 'elastic-3-s-s1',
+                                    'gpu_derivative'),
+                  Datatype.F32).build('pvc', 'esimd')
+    assert 'slmLoad<float, 15>((s1 + (-1_i32)) + 1)' in gen.get_kernel()
+    assert [s.front for s in gen.built._sections] == [0]
 
 
 #: Kernels of a time step whose lanes read past the end of the block's
