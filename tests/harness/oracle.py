@@ -45,20 +45,22 @@ def _blocks(op, length: int, indices):
 def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
         indices: Optional[np.ndarray] = None,
         races: Optional[List] = None, mults: Optional[int] = None,
-        limit: int = kernel_eval.LIMIT) -> Dict[str, np.ndarray]:
+        limit: int = kernel_eval.LIMIT,
+        strays: Optional[List] = None) -> Dict[str, np.ndarray]:
     """The kernel of `gen` over `batch` elements, on one block of its
     launcher's shape: what it leaves in every operand's buffer, by kernel
     name.
 
     `buffers` are the operands' device buffers before the run, as the driver
     reads them from its files.  `races` collects the accesses of two lanes
-    that no barrier orders (`kernel_eval.Races`).  `mults` gives the
-    block another number of multiplications than the launcher, for a kernel
-    that takes the number from the block it runs in: fewer lanes to
-    interpret, over the same elements.  Raises `kernel_eval.Abort` where the
-    kernel leaves the oracle's subset, or a lane evaluates more than `limit`
-    expressions, and `Unread` where a SYCL kernel cannot be put into its words
-    (`sycl_oracle.restated`).
+    that no barrier orders (`kernel_eval.Races`), and `strays` those outside
+    the shared memory that the launcher asks for (`kernel_eval.Stray`).
+    `mults` gives the block another number of multiplications than the
+    launcher, for a kernel that takes the number from the block it runs in:
+    fewer lanes to interpret, over the same elements.  Raises
+    `kernel_eval.Abort` where the kernel leaves the oracle's subset, or a
+    lane evaluates more than `limit` expressions, and `Unread` where a SYCL
+    kernel cannot be put into its words (`sycl_oracle.restated`).
     """
     kernel = gen.get_kernel()
     preset, scalars, parts = {}, {}, []
@@ -93,7 +95,9 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
     memory = kernel_eval.evaluate_wave(
         kernel, lanes, globals_only=True, preset=preset,
         mults=mults or launched, block=True, elements=batch, races=races,
-        scalars=scalars, limit=limit, **how)
+        scalars=scalars, limit=limit, strays=strays,
+        shared=kernel_eval.launch_shared(gen.get_launcher(), kernel, mults),
+        **how)
     after = {name: np.array(flat) for name, flat in buffers.items()}
     for buffer, name, start, end in parts:
         after[buffer][start:end] = [memory[name, slot]

@@ -27,7 +27,8 @@ class SectionLaunch:
     """What one section of the kernel planned for."""
 
     mults_per_block: int
-    #: Elements of shared memory, the prologue's arena included.
+    #: Elements of shared memory, the prologue's arena included, and what the
+    #: section reads past the end of its last buffer (`Generator._overrun`).
     shared_elements: int
     #: Whether the section ends in a grid-wide barrier.
     barrier: bool

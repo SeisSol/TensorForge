@@ -101,10 +101,13 @@ class Verdict:
     #: Accesses to shared memory, or to a tensor, by two lanes that nothing
     #: orders (`kernel_eval.Races`).
     races: List[str] = field(default_factory=list)
+    #: Accesses to shared memory that the launch does not ask for
+    #: (`kernel_eval.Stray`).
+    strays: List[str] = field(default_factory=list)
 
     @property
     def right(self) -> bool:
-        return not self.wrong and not self.tensors and not self.races
+        return not (self.wrong or self.tensors or self.races or self.strays)
 
     def __str__(self) -> str:
         parts = []
@@ -117,6 +120,9 @@ class Verdict:
         if self.races:
             parts.append(f'{len(self.races)} accesses that nothing orders, '
                          f'{self.races[0]} first')
+        if self.strays:
+            parts.append(f'{len(self.strays)} statements outside the shared '
+                         f'memory of the block, {self.strays[0]} first')
         return '; '.join(parts) or f'{self.cells} cells right'
 
 
@@ -237,9 +243,12 @@ class Subject:
                        self.cells)
                    for op in ops}
         races: List = []
+        strays: List = []
         memory = oracle.run(gen, operands, buffers, self.batch, self.cells,
-                            races=races, mults=mults, limit=HOST_LIMIT)
-        verdict = Verdict(races=[str(r) for r in races])
+                            races=races, mults=mults, limit=HOST_LIMIT,
+                            strays=strays)
+        verdict = Verdict(races=[str(r) for r in races],
+                          strays=[str(s) for s in strays])
         for op in ops:
             if op.alias not in self.written and not np.array_equal(
                     memory[op.kernel_name], buffers[op.kernel_name]):
