@@ -444,9 +444,9 @@ def _split():
 def _entries_read(kernel):
     """What each per-block read of the flat image takes, decoded from the
     SYCL source: `[(entry for block 1, entry for block 0), ...]`, an entry
-    `(row, column)` of `T` -- through the fill (`rI[s] = glb[o + lane]`),
-    the slot read and the lane it is broadcast from -- and the selects' own
-    conditions."""
+    `(row, column)` of `T` -- through the fill (`rI[s] = glb[o + lane]`) and
+    the slot read, or from the value itself where no slot stands in between,
+    and the lane it is broadcast from -- and the selects' own conditions."""
     fills = {}
     for name, offset in re.findall(
             r'float (v\d+_lin) = glb_m\d+\[(\d+) \+ ', kernel):
@@ -455,12 +455,13 @@ def _entries_read(kernel):
     for array, slot, name in re.findall(r'(r\d+)\[(\d+)\] = (v\d+_lin);',
                                         kernel):
         slots[(array, int(slot))] = fills[name]
-    data = {name: slots[(array, int(slot))] for name, array, slot in
+    held = {name: slots[(array, int(slot))] for name, array, slot in
             re.findall(r'float (v\d+_data) = (r\d+)\[(\d+)\];', kernel)
             if (array, int(slot)) in slots}
-    casts = {name: data[src] + int(lane) for name, src, lane in re.findall(
+    held.update(fills)
+    casts = {name: held[src] + int(lane) for name, src, lane in re.findall(
         r'float (v\d+_bc) = sycl::group_broadcast\(item\.get_sub_group\(\), '
-        r'(v\d+_data), (\d+)\);', kernel) if src in data}
+        r'(v\d+_(?:data|lin)), (\d+)\);', kernel) if src in held}
     owns = dict(re.findall(r'bool (v\d+_own) = (v\d+_lead == \d+);', kernel))
     picks = re.findall(r'\((v\d+_own) \? (v\d+_bc) : (v\d+_bc)\)', kernel)
     return ([(ENTRIES[casts[one]], ENTRIES[casts[zero]]) for _, one, zero
