@@ -13840,6 +13840,12 @@ GROUPS['pastrows'] = (
                   '              index[leadidx],\n'
                   '              offset + self.data_view.get_dim_size(leadidx)) - offset\n',
              '          size = self.data_view.get_dim_size(leadidx)\n', 1)),
+        ('a read held to the rows not said to be',
+         sub(SYM, '    if read and (valid is not None or lead.unstored):\n',
+             '    if read and lead.unstored:\n', 1)),
+        ('a read of every lane taken for one held to the rows',
+         sub(PASSES, "    if stored is not None or s.attr('unstored'):\n",
+             '    if stored is not None:\n', 1)),
     ])
 
 # A packed tensor that is both operands of a product is read by its rows and by

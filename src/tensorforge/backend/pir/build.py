@@ -2113,10 +2113,10 @@ class IRBuilder:
             # end of the same statement.
             attrs += [('head', head)]
         if unstored and predicate is not None:
-            # The lanes the predicate holds off read rows the buffer keeps no
-            # slot for, so the zero they take is the operand's number rather
-            # than padding (`LeadIndex.unstored`), and `load_cse` may not let
-            # an unguarded read of the same place stand in for this one.
+            # The lanes the predicate holds off have no row of the operand,
+            # and the zero they take counts (`Symbol._valid_access`):
+            # `load_cse` may not let an unguarded read of the same place
+            # stand in for this one.
             attrs += [('unstored', True)]
         if (self._operation is not None
                 and space not in (MemSpace.REGISTER, MemSpace.NONE)
