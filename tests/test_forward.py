@@ -552,6 +552,8 @@ def test_rows_stored_from_registers_and_rows_of_zeros_read_as_both():
     picks = [s for s in walk_stmts(out) if s.op == 'select'
              and s.args[0] is few]
     assert picks
+    # The register is each lane's own, the slot the same in all of them.
+    assert all(s.args[1].uniformity is Uniformity.LANE for s in picks)
 
 
 def test_lanes_a_copy_leaves_out_read_the_zeros_of_the_declaration():
@@ -800,7 +802,9 @@ def test_a_number_read_as_a_truth_value_is_whether_it_is_zero():
 def test_a_register_of_numbers_read_as_truth_values_is_whether_they_are_zero():
     """Comparisons computed into a register image of numbers, stored into a
     buffer of truth values and read back by the lane that stored each:
-    the load reads the register, as whether its number is not zero."""
+    the load reads the register, as whether its number is not zero.  That is
+    the lane's own, although every lane reads the same slot: a branch on it
+    splits the lanes."""
     t = Body()
     b = t.b
     r = t.registers('r0')
@@ -829,6 +833,8 @@ def test_a_register_of_numbers_read_as_truth_values_is_whether_they_are_zero():
     assert truth.op == 'ne'
     held = defs[truth.args[0].id]
     assert held.op == Op.LOAD and held.args[0] is r
+    assert held.target[0].uniformity is Uniformity.LANE
+    assert picked.args[0].uniformity is Uniformity.LANE
 
 
 def _exchange_body(arch='sm_86'):
@@ -913,6 +919,9 @@ def test_what_one_lane_stored_is_read_from_it_across_the_lanes(
     else:
         held, = [x for x in walk_stmts(out) if read.args[0] in x.target]
         assert held.op == Op.LOAD and held.args[0] is r
+        # The register is each lane's own; what lane 0 hands on is not.
+        assert held.target[0].uniformity is Uniformity.LANE
+        assert read.target[0].uniformity >= Uniformity.MULT
 
 
 @pytest.mark.parametrize('arch,backend,across', [

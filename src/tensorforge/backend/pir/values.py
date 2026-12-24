@@ -41,11 +41,15 @@ uses: which column is live where, and across what (`passes.pressure`).
 
 from __future__ import annotations
 
+import functools
+import itertools
+import math
+import operator
 import re
 from dataclasses import replace
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from .blocks import _JUMPS, _Body, _comment, _is_buffer, _width
+from .blocks import _JUMPS, _Body, _comment, _flat, _is_buffer, _width
 from .core import (BOOL, SCALAR_LAYOUT, Effect, IRError, LaneAxis, MemSpace,
                    Op, Operand, Region, RegisterLayout, ScalarType, Stmt,
                    Uniformity, Value, walk, walk_stmts)
@@ -580,8 +584,13 @@ PIN = 'tensorforge::pin({0});'
 _CONDITIONAL = re.compile(r'\?|&&|\|\||\bif\b')
 
 
-def _per_lane(x) -> bool:
-    return isinstance(x, Value) and x.uniformity <= Uniformity.LANE
+def _asked(s: Stmt) -> Tuple[Operand, ...]:
+    """What says whether a lane enters the regions of `s`."""
+    if s.op == Op.IF:
+        return s.cond,
+    if s.op == Op.WHILE:
+        return tuple(e.exit_cond for e in s.exits)
+    return tuple(s.loop_bounds) if s.op == Op.FOR else ()
 
 
 def _reads_lanes(s: Stmt) -> bool:
@@ -594,45 +603,131 @@ def _pinned(s: Stmt) -> Optional[Value]:
     return s.args[0] if s.op == Op.RAWSTMT and s.text == PIN else None
 
 
+#: The most elements an access of a register buffer is followed to over the
+#: trips of the loops around it: past them the buffer is one as a whole.
+_FOLLOWED = 4096
+
+
+class _Registers:
+    """What each statement of a body stores into its register buffers and what
+    it loads from them, as the bits of an integer: one an element.
+
+    An access says which elements it reaches where its index is known once the
+    counted loops around it are written out, and all their trips are taken
+    together.  A load takes what was stored into the elements it reads and
+    nothing of the ones beside them, whether the compiler takes the buffer
+    apart or keeps it.  A buffer with an access that does not say -- an index
+    a lane or an element's data makes, a loop whose trips are not counted, a
+    statement that is neither a load nor a store -- is one element.  So is,
+    in the slots a register spills to, each value spilled: others hold the
+    same slot before and after."""
+
+    def __init__(self, body: Tuple[Stmt, ...], order: Sequence[Stmt],
+                 own: Set[int]):
+        self.seen = _Body(body, False)
+        #: By a statement's id.
+        self.fills: Dict[int, int] = {}
+        self.takes: Dict[int, int] = {}
+        found: Dict = {}
+        for s in order:
+            for a in s.accesses:
+                key = self._buffer(s, a, own)
+                if key is not None:
+                    found.setdefault(key, []).append(
+                        (s, a, self._elements(s, a)))
+        free = 0
+        for accesses in found.values():
+            apart = all(bits is not None for _, _, bits in accesses)
+            for s, a, bits in accesses:
+                into = self.fills if a.writes else self.takes
+                into[id(s)] = (into.get(id(s), 0)
+                               | (bits if apart else 1) << free)
+            free += (max(bits.bit_length() for _, _, bits in accesses)
+                     if apart else 1)
+
+    @staticmethod
+    def _buffer(s: Stmt, a, own: Set[int]):
+        """The register buffer `a` reaches, or None where it reaches none."""
+        value = isinstance(a.base, Value)
+        if a.space is MemSpace.REGISTER:
+            if value and isinstance(a.base.type, ScalarType):
+                return None                 # a value written in place
+        elif not (a.space is MemSpace.SHARED and value and a.base.id in own):
+            return None
+        spilled = s.attr('spilled')
+        if spilled is not None:
+            return 'slot', spilled
+        return a.base.id if value else ('at', id(a.base))
+
+    def _elements(self, s: Stmt, a) -> Optional[int]:
+        """The elements of its buffer the access `a` of `s` reaches, or None
+        where it does not say."""
+        if (a.space is not MemSpace.REGISTER or len(s.accesses) != 1
+                or s.op not in (Op.LOAD, Op.STORE)
+                or s.attr('spilled') is not None):
+            return None
+        value, index = ((s.target[0], s.args[1:]) if s.op == Op.LOAD
+                        else (s.args[1], s.args[2:]))
+        reads: Set[int] = set()
+        for i in index:
+            got = self.seen.reads(i)
+            if got is None:
+                return None
+            reads |= got
+        trips = []
+        for loop in map(self.seen.loops.get, reads):
+            bounds = loop.loop_bounds
+            if not bounds[2] or not all(type(x) is int for x in bounds):
+                return None
+            trips.append(range(*bounds))
+        if math.prod(map(len, trips)) > _FOLLOWED:
+            return None
+        bits = 0
+        for trip in itertools.product(*trips):
+            at = dict(zip(reads, trip))
+            first = _flat(s.args[0], [self.seen.value(i, at) for i in index])
+            if first < 0:
+                return None
+            bits |= ((1 << _width(value, False)) - 1) << first
+        return bits
+
+
 class _Fact:
     """What a walk of `_Loose` asks of a statement, once."""
 
-    __slots__ = ('splits', 'under', 'arms', 'crosses', 'fills', 'takes',
-                 'written')
+    __slots__ = ('splits', 'masked', 'under', 'arms', 'crosses', 'fills',
+                 'takes', 'within', 'written')
 
-    def __init__(self, s: Stmt, own: Set[int], entry_uniformity):
+    def __init__(self, s: Stmt, registers: _Registers, alike,
+                 entry_uniformity):
         #: Whether some lanes skip its regions.  An element's mask splits no
         #: multiplication, and a lane reads no other multiplication's lanes.
         self.splits = (bool(s.regions) and s.attr('guard') != 'element'
-                       and entry_uniformity(s) <= Uniformity.LANE)
+                       and (entry_uniformity(s) <= Uniformity.LANE
+                            or not all(map(alike, _asked(s)))))
+        #: Whether its predicate holds in some lanes only.
+        self.masked = not alike(s.predicate)
         #: Whether some lanes only read its operands.
         self.under = bool(
-            (s.op != Op.YIELD and _per_lane(s.predicate))
+            (s.op != Op.YIELD and self.masked)
             or (self.splits and s.op != Op.IF)
             or (s.text and s.op in (Op.RAWEXPR, Op.RAWSTMT)
                 and _CONDITIONAL.search(s.text)))
         #: Whether some lanes only read all but the first of them.
         self.arms = (s.op in ('select', 'and', 'or')
-                     and _per_lane(s.args[0]))
+                     and not alike(s.args[0]))
         self.crosses = _reads_lanes(s)
-        #: The register buffers it writes and reads, and the declared values
-        #: it assigns to or adds into.
-        self.fills, self.takes, self.written = [], [], []
-        for a in s.accesses:
-            if a.space is MemSpace.REGISTER and isinstance(a.base, Value) \
-                    and isinstance(a.base.type, ScalarType):
-                if a.writes:
-                    self.written.append(a.base.id)
-            elif a.space is MemSpace.REGISTER or (
-                    a.space is MemSpace.SHARED and isinstance(a.base, Value)
-                    and a.base.id in own):
-                # In the slots a register spills to, the value spilled there:
-                # others hold the same slot before and after.
-                spilled = s.attr('spilled')
-                key = (('slot', spilled) if spilled is not None
-                       else a.base.id if isinstance(a.base, Value)
-                       else ('at', id(a.base)))
-                (self.fills if a.writes else self.takes).append(key)
+        #: What it stores into register buffers and what it loads from them,
+        #: how many guards stand around the innermost load of what it stores
+        #: (`_Loose`), and the declared values it assigns to or adds into.
+        self.fills = registers.fills.get(id(s), 0)
+        self.takes = registers.takes.get(id(s), 0)
+        self.within = 0
+        self.written = [
+            a.base.id for a in s.accesses
+            if a.space is MemSpace.REGISTER and a.writes
+            and isinstance(a.base, Value)
+            and isinstance(a.base.type, ScalarType)]
 
 
 class _Loose:
@@ -644,8 +739,9 @@ class _Loose:
     where it does.  It is followed through all that is computed from it,
     through the results and the arguments of branches and loops, through
     values written in place, and through register buffers, which IGC sees
-    through -- a buffer whole: which load takes what a store wrote is not
-    asked.  The slots a register spills to in shared memory
+    through -- element by element where the accesses say which
+    (`_Registers`), but not store by store: what an element was once given
+    counts until the end.  The slots a register spills to in shared memory
     (`budget.spill_shared`) count as register buffers: a lane stores there
     what it loads back.  A pin ends it: what comes out of one is computed
     nowhere else.
@@ -669,10 +765,15 @@ class _Loose:
     compiler has taken the condition out of, it is what either arm hands on,
     and what nothing but the select reads is computed in the arm.
 
+    The lanes agree on a condition where its value says so and nothing it is
+    computed from was read out of registers, which are each lane's own
+    (`flow._Alike`).
+
     `partial` lists the cross-lane reads that only some lanes make.  No pin
     helps one: it stands in the arm itself."""
 
     def __init__(self, body: Tuple[Stmt, ...], meet=None):
+        from .flow import _Alike
         from .passes import _entry_uniformity
         self.body = body
         self.meet = meet
@@ -683,29 +784,35 @@ class _Loose:
         order = walk_stmts(body)
         own = {s.target[0].id for s in order
                if s.op == Op.ALLOC and s.target and s.attr('own')}
-        self.facts = {id(s): _Fact(s, own, _entry_uniformity) for s in order}
+        registers = _Registers(body, order, own)
+        defs = {v.id: s for s in order
+                for v in itertools.chain(s.target, *(r.args for r in s.regions))}
+        alike = _Alike(defs)
+        self.facts = {id(s): _Fact(s, registers, alike, _entry_uniformity)
+                      for s in order}
         #: The values that are written in place, by id.
         self.mutable = {t.id for s in order if s.op == Op.DECLARE
                         for t in s.target}
-        #: How many guards stand around the innermost load of a buffer.
-        self.loaded: Dict = {}
+        #: What is loaded from register buffers under how many guards.
+        loaded: Dict[int, int] = {}
 
         def look(stmts, guards: int):
             for s in stmts:
                 fact = self.facts[id(s)]
-                if guards:
-                    for key in fact.takes:
-                        self.loaded[key] = max(self.loaded.get(key, 0),
-                                               guards)
+                if guards and fact.takes:
+                    loaded[guards] = loaded.get(guards, 0) | fact.takes
                 for r in s.regions:
                     look(r.body, guards + fact.splits)
         look(body, 0)
+        for fact in self.facts.values():
+            fact.within = max((guards for guards, taken in loaded.items()
+                               if taken & fact.fills), default=0)
 
     def walk(self) -> bool:
         """Walk the body once.  Has a loose value been met?"""
         self.loose: Set[int] = set()
-        #: The register buffers that hold one.
-        self.filled: Set = set()
+        #: The elements of register buffers that hold one (`_Registers`).
+        self.filled = 0
         #: By a value's id: how many guards stand around its definition, how
         #: many statements, and what follows it there.
         self.made: Dict[int, int] = {}
@@ -781,22 +888,21 @@ class _Loose:
         under = guards + fact.under
         if fact.crosses and under:
             self.partial.append(s)
-        for key in fact.fills:
-            under = max(under, self.loaded.get(key, 0))
+        under = max(under, fact.within)
         for i, v in enumerate(s.args):
             self._read(v, s, under + (fact.arms and i > 0))
         self._read(s.predicate, s, guards)
         self._read(s.attr('other'), s, under)
         hit = self._comes(s)
-        if any(key in self.filled for key in fact.takes):
-            if s.op != Op.LOAD or not _per_lane(s.predicate):
+        if self.filled & fact.takes:
+            if s.op != Op.LOAD or not fact.masked:
                 hit = True
             elif id(s) in self.loads:
                 self.needed.add((id(s), None))
             elif not s.attr('pinned'):
                 self._met(None, s)
         if hit:
-            self.filled.update(fact.fills)
+            self.filled |= fact.fills
             self.loose.update(fact.written)
         if not s.regions:
             return [hit or fact.crosses] * len(s.target)
@@ -824,11 +930,13 @@ class _Loose:
         before = self.loose, self.filled
         ends, handed = ([before] if len(s.regions) < 2 else []), []
         for r in s.regions:
-            self.loose, self.filled = set(before[0]), set(before[1])
+            self.loose, self.filled = set(before[0]), before[1]
             handed.append(self._region(r, guards, ()))
             ends.append((self.loose, self.filled))
         self.loose = set().union(*(loose for loose, _ in ends))
-        self.filled = set().union(*(filled for _, filled in ends))
+        # What a register was given counts until the end: the arms add to it.
+        self.filled = functools.reduce(operator.or_,
+                                       (filled for _, filled in ends))
         return [any(h[i] for h in handed if i < len(h))
                 for i in range(len(s.target))]
 
@@ -845,7 +953,7 @@ class _Loose:
                 else [any(given)] * max(len(r.args) for r in s.regions))
         loose, filled = self.loose, self.filled
         while True:
-            self.loose, self.filled = set(loose), set(filled)
+            self.loose, self.filled = set(loose), filled
             after = list(args)
             for r in s.regions:
                 handed = self._region(r, guards, args)
@@ -853,7 +961,7 @@ class _Loose:
                     after[1:] = [a or h for a, h in zip(after[1:], handed)]
                 elif any(handed):
                     after = [True] * len(after)
-            if (self.loose <= loose and self.filled <= filled
+            if (self.loose <= loose and self.filled == filled
                     and after == args):
                 break
             loose, filled, args = (loose | self.loose, filled | self.filled,
