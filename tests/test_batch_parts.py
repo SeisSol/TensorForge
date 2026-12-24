@@ -130,12 +130,14 @@ def test_a_resident_grid_is_sized_by_what_the_device_holds():
     assert "max_compute_units" in resident
     assert re.search(r"config\.grid\[0\] = std::min<std::size_t>\("
                      r"std::max<std::size_t>\(1, static_cast<std::size_t>\("
-                     r"2\.0 \* gridsize\)\), numElements0\);", resident)
+                     r"2\.0 \* gridsize\)\), "
+                     r"\(numElements0 \+ (\d+) - 1\) / \1\);", resident)
 
 
 def test_a_resident_grid_scales_the_occupancy_grid_where_there_is_one():
     default = _generate().get_launcher()
-    assert "config.grid[0] = std::min(gridsize, numElements0);" in default
+    assert ("config.grid[0] = std::min(gridsize, (numElements0 + 4 - 1) / 4);"
+            in default)
     half = _generate(resident_grid=0.5).get_launcher()
     assert "static_cast<std::size_t>(0.5 * gridsize)" in half
 

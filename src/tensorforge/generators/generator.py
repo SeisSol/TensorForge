@@ -4752,9 +4752,9 @@ class Generator:
                               launch_index: int = 0, large: bool = False):
     """The body of `launch_config_<kernel>`: the block and the shared memory
     as generated, the grid as the device and the element count allow -- the
-    count of the launch's first section, for a launch after a launch
-    boundary (`_launch_groups`), and what the device holds of the function
-    large batches run for theirs (`large`)."""
+    count of the launch's own sections, for a launch after a launch boundary
+    (`_launch_groups`), and what the device holds of the function large
+    batches run for theirs (`large`)."""
     launch = self._launch
     mults_per_block = launch.mults_per_block
     if self._element_group is not None and (self._element_group.lanes
@@ -4766,11 +4766,20 @@ class Generator:
     coop = launch.cooperative
     block_x, block_y, block_z = launch.block
     # What a multiplication takes on is a stack of elements
-    # (`Options.stack_elements`), so the grid is sized by the stacks.
-    head = self._sections[self._launch_groups()[launch_index][0]].count_index
-    stacks = stacking.count(head, self._stack)
+    # (`Options.stack_elements`), so the grid is sized by the stacks: by the
+    # most that a section of the launch runs over.
+    heads = dict.fromkeys(self._sections[i].count_index
+                          for i in self._launch_groups()[launch_index])
+    counts = [stacking.count(head, self._stack) for head in heads]
     if self._stack > 1:
-      stacks = f'static_cast<size_t>{stacks}'
+      counts = [f'static_cast<size_t>{count}' for count in counts]
+    stacks = functools.reduce('std::max({}, {})'.format, counts)
+    # The blocks they fill, and no launch has more: a block past them finds
+    # no element and has to be started all the same.  On an RTX 3080 the
+    # fluxes over the neighbors' faces of 1024 cells took twice the time with
+    # four blocks for every one that had work.
+    blocks = (stacks if mults_per_block == 1 else
+              f'({stacks} + {mults_per_block} - 1) / {mults_per_block}')
     with writer.Block(('static ' if large else '')
                       + self._launch_config_proto(with_defaults=False,
                                                   launch=launch_index,
@@ -4828,7 +4837,7 @@ class Generator:
               f'cooperative launch over resident workers; {how}. Use the '
               f'grid-stride traversal for a section that synchronizes '
               f'across the grid.')
-        num_blocks = f'({stacks} + {mults_per_block} - 1) / {mults_per_block}'
+        num_blocks = blocks
       else:
         # Bounded by what the device holds, or covering the batch in one round
         # where the target runs a looping block slowly (`Target.bounds_grid`)
@@ -4853,16 +4862,15 @@ class Generator:
         if coop:
           num_blocks = 'gridsize'
         elif core > 0:
-          num_blocks = f'std::min(gridsize, {stacks})'
+          num_blocks = f'std::min(gridsize, {blocks})'
         elif resident > 0:
           held = (f'std::max<std::size_t>(1, static_cast<std::size_t>('
                   f'{float(resident)!r} * gridsize))')
-          num_blocks = f'std::min<std::size_t>({held}, {stacks})'
+          num_blocks = f'std::min<std::size_t>({held}, {blocks})'
         elif bounded:
-          num_blocks = f'std::min(gridsize, {stacks})'
+          num_blocks = f'std::min(gridsize, {blocks})'
         else:
-          num_blocks = (f'({stacks} + {mults_per_block} - 1) '
-                        f'/ {mults_per_block}')
+          num_blocks = blocks
         if self._tile_schedule() in ('clc', 'auto') and not coop:
           # The high-order tile's tiles by claims (`batch_loop.TileSchedule`):
           # a block a tile, which the kernel's claims then cancel; under

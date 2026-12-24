@@ -491,8 +491,8 @@ class BatchLoop(AbstractInstruction):
         block start at indices differing by their ``threadIdx.y``, so their
         trip counts differ by one whenever ``numElements`` is not a multiple of
         ``gridDim.x * blockDim.y`` -- and ``gridDim.x`` is occupancy-derived
-        (``min(gridsize, numElements0)``), not ``ceil(numElements/blockDim.y)``,
-        so alignment is a coincidence rather than a guarantee.  ``SINGLE`` runs
+        (``min(gridsize, ceil(numElements/blockDim.y))``), so alignment is a
+        coincidence rather than a guarantee.  ``SINGLE`` runs
         once or not at all.  ``LAUNCHCTRL`` is the exception: every thread
         reads the same cancel response out of shared memory behind a barrier,
         so all of them leave on the same iteration.
