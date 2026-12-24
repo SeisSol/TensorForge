@@ -12505,8 +12505,8 @@ GROUPS['numbersharness'] = ('tests/test_numbers_harness.py -n 4', [
                   'buffers[op.kernel_name]):\n',
          '            if False:\n', 1)),
     ('an access that nothing orders let pass where the numbers are right',
-     sub(SUBJECT, 'not self.wrong and not self.tensors and not self.races',
-         'not self.wrong and not self.tensors', 1)),
+     sub(SUBJECT, 'self.wrong or self.tensors or self.races or self.strays',
+         'self.wrong or self.tensors or self.strays', 1)),
     ('the outputs zero before the kernel',
      sub(SUBJECT, 'box = self._numbers(alias, t)\n',
          'box = self._numbers(alias, t) * (\n'
@@ -12559,7 +12559,7 @@ GROUPS['numbersharness'] = ('tests/test_numbers_harness.py -n 4', [
     ('an infinity on both sides called a difference',
      sub(SUBJECT, 'same = (got == want) | (', 'same = (', 1)),
     ("the oracle's own limit in place of the harness's",
-     sub(SUBJECT, 'mults=mults, limit=HOST_LIMIT)', 'mults=mults)', 1)),
+     sub(SUBJECT, 'mults=mults, limit=HOST_LIMIT,\n', 'mults=mults,\n', 1)),
     ('an outcome filed under the first of its keys',
      sub(LEDGER, "        for key in entry['keys']:\n",
          "        for key in entry['keys'][:1]:\n", 1)),
@@ -12805,8 +12805,9 @@ GROUPS['globalraces'] = (' '.join(
      sub(ORACLE, 'return (self.lanes is not None and isinstance(slot, tuple)',
          'return (self.lanes is not None', 1)),
     ('all the lanes of a block taken for one multiplication',
-     sub(ORACLE, '        mem.tracker = Races(lanes=own, text=body)\n    try:',
-         '        mem.tracker = Races(text=body)\n    try:', 1)),
+     sub(ORACLE,
+         '        mem.tracker = Races(lanes=own, text=body)\n    if strays ',
+         '        mem.tracker = Races(text=body)\n    if strays ', 1)),
     ('those of every block but the first as well',
      sub(ORACLE, '                mem.tracker = Races(lanes=own, text=body)\n'
                  '            groups = []',
@@ -13655,6 +13656,116 @@ GROUPS['pastrows'] = (
          sub(EPILOGUE, '                end = start + var._block * width\n',
              '                end = start + var._block\n', 1)),
     ])
+
+# A packed tensor that is both operands of a product is read by its rows and by
+# its entries, each from a copy filled so; and a product of nothing has no
+# block to lay out.
+GROUPS['readtwice'] = ('tests/test_operand_read_twice.py -n 4', [
+    ('a copy filled the other way taken for the one asked for',
+     sub(MLB, '    if copy.flat != self._filled_flat(i, lead_pos):\n'
+         '      return False\n', '', 1)),
+    ('how a copy is filled not noted',
+     sub(MLB, ', list(shift),\n                flat=linearize)',
+         ', list(shift))', 1)),
+    ('a block laid out for a product without a column or a row',
+     sub(MULTILINEAR, 'for lo, hi in (*self._ns, *self._ks)):',
+         'for lo, hi in self._ks):', 1)),
+    ('a block laid out for a product without a step',
+     sub(MULTILINEAR, 'for lo, hi in (*self._ns, *self._ks)):',
+         'for lo, hi in self._ns):', 1)),
+])
+
+# The launch asks for what the lanes read past the block's last buffer
+# (`pir.reach`), and the host oracle says of an access that is outside.
+REACH = Path('src/tensorforge/backend/pir/reach.py')
+GROUPS['sharedreach'] = ('tests/test_shared_reach.py -n 4', [
+    ('the launch asks for the buffers alone',
+     sub(GEN, 'min(buffers + section.overrun, limit)', 'buffers', 1)),
+    ('the launch asks for more than a block can have',
+     sub(GEN, 'max(buffers, min(buffers + section.overrun, limit))',
+         'buffers + section.overrun', 1)),
+    ('the shards take the room of what is read past the end',
+     sub(GEN, 'per_mult * mults + self._overrun(body)) * size',
+         'per_mult * mults) * size', 1)),
+    ('a buffer of the block\'s last multiplication taken for one with '
+     'another behind it',
+     sub(REACH, "window.start + (threads['y'] - 1) * window.stride",
+         'window.start', 1)),
+    ('the first multiplication asked for the last',
+     sub(REACH, "env.get('y', threads['y'] - 1)", "env.get('y', 0)", 1)),
+    ('the lanes of an else arm taken for those of the other',
+     sub(REACH, '(p.cond, not arm)', '(p.cond, True)', 1)),
+    ('the condition of a load itself not asked',
+     sub(REACH, '    if s.predicate is not None:\n'
+         '        conditions.append((s.predicate, True))\n', '', 1)),
+    ('a condition that cannot be read taken for one nobody meets',
+     sub(REACH, '        except _NotStatic:\n            continue\n',
+         '        except _NotStatic:\n            return None\n', 1)),
+    ('the first stage of a ring asked for the last',
+     sub(REACH, "int(base) + (s.attr('stages') - 1) * int(step)",
+         'int(base)', 1)),
+    ('the tables of the file not read',
+     sub(REACH, 'return self._tables.get(named.group(1)) if named else None',
+         'return None', 1)),
+    ('every number of a table taken for one that is asked for',
+     sub(REACH, '            farthest = _farthest(s, index, parents, indices, '
+         'window, threads)\n',
+         '            farthest = (window.start + highest[1] * window.size\n'
+         '                        if highest else _farthest(\n'
+         '                            s, index, parents, indices, window, '
+         'threads))\n', 1)),
+    ('the last trips of a loop left out',
+     sub(REACH, '                                     max(trips[0], '
+         'trips[-1]))\n',
+         '                                     min(trips[0], trips[-1]))\n',
+         1)),
+    ('the elements of a wide load counted as one',
+     sub(REACH, 'room = end * unit - width * window.size',
+         'room = end * unit - window.size', 1)),
+    ('a message of the explicit vector counted as one element',
+     sub(REACH, '        if simd and _lanes(index) == 1:\n',
+         '        if False:\n', 1)),
+    ('the lanes counted that a message does not fill',
+     sub(REACH, "width *= s.attr('valid') or _lanes(s.target[0])",
+         'width *= _lanes(s.target[0])', 1)),
+    ('the lanes counted that a gather does not fill',
+     sub(REACH, "range(min(s.attr('valid') or threads['x'], threads['x']))",
+         "range(threads['x'])", 1)),
+    ('a part of an element past the end dropped',
+     sub(REACH, '-(-(farthest - room) // unit)',
+         '(farthest - room) // unit', 1)),
+    ('an element of another type taken for one of the kernel\'s',
+     sub(REACH, 'elem.size(), value.hint or str(value))',
+         'unit, value.hint or str(value))', 1)),
+    ('the oracle silent about a read outside',
+     sub(ORACLE, "            self._stray('reads', key[1])\n",
+         '            pass\n', 1)),
+    ('the oracle silent about a write outside',
+     sub(ORACLE, "            self._stray('writes', key[1])\n",
+         '            pass\n', 1)),
+    ('the oracle silent about what is ahead of the start',
+     sub(ORACLE, 'not 0 <= key[1] < self.end', 'not key[1] < self.end')),
+    ('the first access of a statement kept in place of the farthest',
+     sub(ORACLE, '        if found.beyond > known.beyond:\n',
+         '        if False:\n', 1)),
+    ('the end of a whole block taken for that of a part',
+     sub(ORACLE, 'return int(m.group(1)) - (launched - mults) * min(windows)',
+         'return int(m.group(1))', 1)),
+    ('the windows of a SYCL kernel looked for in its own words',
+     sub(Path('tests/harness/oracle.py'),
+         'gen.get_launcher(), kernel, mults)',
+         'gen.get_launcher(), gen.get_kernel(), mults)', 1)),
+    ('a kernel that leaves its memory called right',
+     sub(SUBJECT, 'self.tensors or self.races or self.strays)',
+         'self.tensors or self.races)', 1)),
+    ('a small list that leaves its memory called right',
+     sub(Path('tests/small_lists.py'),
+         "{'shared memory': [str(s) for s in strays]} if strays else {}",
+         '{}', 1)),
+    ('a case that leaves its memory passed',
+     sub(Path('tests/harness/runner.py'), '    if strays:\n',
+         '    if False:\n', 1)),
+])
 
 
 def _recover():

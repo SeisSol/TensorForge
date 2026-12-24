@@ -358,13 +358,17 @@ def run_case_on_host(case, arch: str = "sm_86", batch: int = 5) -> RunResult:
     except CaseError as e:
         return RunResult(False, float("inf"), float("inf"), str(e))
     races: List[Any] = []
+    strays: List[Any] = []
     after = oracle.run(gen, prepared.ops, prepared.flats, batch,
-                       prepared.indices, races)
+                       prepared.indices, races, strays=strays)
     result = _verdict(prepared, _view_of_sink(
         prepared, after[prepared.sink.kernel_name], batch))
     if races:
         result.passed = False
         result.detail = f"unordered accesses: {races[:3]}"
+    if strays:
+        result.passed = False
+        result.detail = f"outside the block's shared memory: {strays[:3]}"
     return result
 
 

@@ -771,6 +771,9 @@ class Section:
     #: (`Generator._place_section`), and what of them its body holds.
     self.shards: Optional[int] = None
     self.shard_report: List[str] = []
+    #: How many elements past the end of its block's shared memory the body
+    #: reads (`Generator._overrun`): what the launch asks for on top.
+    self.overrun = 0
     #: Each operand the section's operations name, by id, with its
     #: `_STORAGE_FIELDS` as the body was built from them: what the addresses
     #: in it are right for (`Generator._check_storage`).
@@ -3239,6 +3242,7 @@ class Generator:
     self._check_layout(body, index)
     self._check_barriers(body, index)
     body = self._single_mult_barriers(body)
+    self._section.overrun = self._overrun(body)
     self._section.body = self._with_arena(self._section, body)
     return True
 
@@ -3311,7 +3315,8 @@ class Generator:
     size = self._context.fp_type.size()
     align = self._shared_align()
     start = -(-block // align) * align
-    taken = (start + per_mult * mults) * size
+    # What the lanes read past the last buffer the launch asks for on top.
+    taken = (start + per_mult * mults + self._overrun(body)) * size
     cap = hw.max_local_mem_size_per_block
     if options.preload_shard_budget:
       allowed = min(options.preload_shard_budget, cap - taken)
@@ -3365,6 +3370,22 @@ class Generator:
           f'section {index}: the shared-memory layout overlaps buffers that '
           f'are occupied together:\n'
           + '\n'.join(f'  {v}' for v in violations[:8]))
+
+  def _overrun(self, body) -> int:
+    """How many elements past the end of its block's shared memory `body`
+    reads (`pir.reach`): the lanes past the last row of an operand read on
+    behind it and drop what they find, and behind the block's last buffer
+    that is another block's memory, or none."""
+    from tensorforge.backend.pir.reach import overrun
+    obj = self._section.shr_mem_obj
+    return overrun(
+        body,
+        {GeneralLexicon.TOTAL_SHR_MEM: (0, 0),
+         obj.name: (obj.get_global_size(), obj.get_size_per_mult())},
+        obj.get_total_size(),
+        {'x': self._num_threads, 'y': obj.get_mults_per_block()},
+        self._context.fp_type.size(), self._context.module_tables,
+        simd=_explicit_simd_lowering(self._context)).elements
 
   def _check_barriers(self, body, index: int) -> None:
     """Refuse a block of more multiplications than the target meets apart,
@@ -4126,11 +4147,21 @@ class Generator:
     taking one section's figure for the launcher and another's for the launch
     bounds would make it a wrong launch instead.  The shared memory is the
     largest any section needs.
+
+    What a section needs is its buffers and what its lanes read past the end
+    of them (`_overrun`) -- as far as a block may have that much: where the
+    buffers alone come up to `max_local_mem_size_per_block`, such a read
+    stays outside.
     """
+    limit = (self._context.target.hw.max_local_mem_size_per_block
+             // self._context.fp_type.size())
+
+    def shared_elements(section):
+      buffers = section.shr_mem_obj.get_total_size()
+      return max(buffers, min(buffers + section.overrun, limit))
     sections = tuple(
         SectionLaunch(section.shr_mem_obj.get_mults_per_block(),
-                      section.shr_mem_obj.get_total_size(),
-                      bool(section.barrier))
+                      shared_elements(section), bool(section.barrier))
         for section in self._sections)
     mults = {s.mults_per_block for s in sections}
     if len(mults) != 1:

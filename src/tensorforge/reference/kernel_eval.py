@@ -1115,9 +1115,27 @@ class Slot:
         #: Watches the accesses to the memory the lanes share, where one is
         #: asked for (`evaluate_wave`, `races`).
         self.tracker: Optional['Races'] = None
+        #: Where the block's shared memory ends, in slots, and what reached
+        #: outside it, a statement and way each; None where nobody asks
+        #: (`evaluate_wave`, `shared`).
+        self.end: Optional[int] = None
+        self.strays: Dict[Tuple[str, str], 'Stray'] = {}
+        #: The statement the lanes are at, for those.
+        self.statement = ''
+
+    def _stray(self, does: str, slot: int) -> None:
+        """An access to `slot` of shared memory, which the block does not
+        have.  Of a statement's the farthest is kept."""
+        found = Stray(self.statement, does, slot, self.end)
+        known = self.strays.setdefault((self.statement, does), found)
+        if found.beyond > known.beyond:
+            self.strays[self.statement, does] = found
 
     def read(self, base: str, idx: int) -> float:
         key = (base, int(idx))
+        if (self.end is not None and base == Races.SHARED
+                and not 0 <= key[1] < self.end):
+            self._stray('reads', key[1])
         if self.tracker is not None:
             slot = self.tracker.slot_of(key)
             if slot is not None:
@@ -1142,11 +1160,38 @@ class Slot:
             # A store reads the register it stores (`_InFlight`).
             value._refuse()
         key = (base, int(idx))
+        if (self.end is not None and base == Races.SHARED
+                and not 0 <= key[1] < self.end):
+            self._stray('writes', key[1])
         if self.tracker is not None:
             slot = self.tracker.slot_of(key)
             if slot is not None:
                 self.tracker.write(slot, self.data.get(key), value)
         self.data[key] = value
+
+
+class Stray(NamedTuple):
+    """An access outside the shared memory that the launch gives the block:
+    the memory has no end here, so the run goes on with a number nobody
+    wrote.  On the hardware it is another block's, or no memory at all."""
+    statement: str
+    #: `reads` or `writes`.
+    does: str
+    slot: int
+    #: How many slots the block has.
+    end: int
+
+    @property
+    def beyond(self) -> int:
+        """How many slots outside."""
+        return self.slot - self.end + 1 if self.slot >= self.end \
+            else -self.slot
+
+    def __str__(self) -> str:
+        where = 'past the end' if self.slot >= self.end else 'ahead of the start'
+        return (f'`{self.statement}` {self.does} shared slot {self.slot}, '
+                f'{self.beyond} {where} of the {self.end} the launch gives '
+                f'the block')
 
 
 def _same_bits(a, b) -> bool:
@@ -5314,6 +5359,7 @@ class Lockstep:
                     yield node[1], waiting
                     self._at(lanes, outside)
                 self.steps += 1
+                lanes[0].mem.statement = node[1]
                 if self.tracker is not None:
                     self._tracked(node[1], lanes)
                 else:
@@ -5430,6 +5476,36 @@ def launch_geometry(launcher: str) -> Tuple[int, int]:
     return int(m.group(1)), int(m.group(2))
 
 
+#: `config.sharedMemBytes = 1040 * sizeof(double);` in the generated launcher.
+_SHARED_BYTES = re.compile(r'\bconfig\.sharedMemBytes = (\d+) \* sizeof\(')
+
+#: Where a multiplication's window of shared memory starts, in the kernel: so
+#: many elements behind the one before it (`ShrMemAlloc`).
+_SHARED_WINDOW = re.compile(
+    r'\btotalShrMem\[(\d+) \* (?:threadIdx\.y|tfMult) \+ \d+\]')
+
+
+def launch_shared(launcher: str, kernel: str = '',
+                  mults: Optional[int] = None) -> int:
+    """How many elements of shared memory the launcher asks for: what
+    `evaluate_wave` takes as `shared`.
+
+    With `mults`, for a run of `kernel` on fewer multiplications than the
+    launcher's block has: less the windows of the others, so that the end is
+    as near to the last one run as it is to the block's last.  Sections may
+    space theirs differently; then by the nearest, which leaves the others
+    more than they have.
+    """
+    m = _SHARED_BYTES.search(launcher)
+    if not m:
+        raise Abort('launcher states no shared memory')
+    windows = [int(n) for n in _SHARED_WINDOW.findall(kernel)]
+    _, launched = launch_geometry(launcher)
+    if mults is None or mults >= launched or not windows:
+        return int(m.group(1))
+    return int(m.group(1)) - (launched - mults) * min(windows)
+
+
 def evaluate_wave(src: str, lanes: int, seed: int = 0,
                   globals_only: bool = False,
                   preset: Optional[Dict[str, object]] = None,
@@ -5440,7 +5516,8 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
                   grid: int = 1,
                   scalars: Optional[Dict[str, object]] = None,
                   schedule: Optional[int] = None, wave: int = 64,
-                  limit: int = LIMIT) -> Dict:
+                  limit: int = LIMIT, shared: Optional[int] = None,
+                  strays: Optional[List[Stray]] = None) -> Dict:
     """Run one kernel body for `lanes` lanes together; return the memory.
 
     The difference from calling `evaluate` per lane is that the lanes share
@@ -5484,6 +5561,12 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
     `limit` is how many expressions a lane may evaluate before the run is
     given up (`Abort`), for a kernel that needs more than the default grants.
 
+    `shared` is how many elements of shared memory the launch gives the block
+    (`launch_shared`), and `strays`, a list, collects what reaches outside
+    them (`Stray`): a lane past the rows of an operand reads on behind it,
+    and drops what it reads, so the numbers do not show it.  Elements of the
+    kernel's type, one a slot, as the allocator counts them.
+
     The lanes run are those of the block's first multiplication, unless
     `block` asks for all `mults` of them.  What the block does together
     before its batch loop -- copying an operand all elements read into
@@ -5502,6 +5585,8 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
     own = None if Races._MASK.search(body) else lanes
     if races is not None:
         mem.tracker = Races(lanes=own, text=body)
+    if strays is not None:
+        mem.end = shared
     try:
         for cta in range(grid):
             if cta in getattr(mem, 'tile_cancelled', ()):
@@ -5550,6 +5635,8 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
         if races is not None:
             races.extend(mem.tracker.found)
             mem.tracker = None
+        if strays is not None:
+            strays.extend(mem.strays.values())
     if globals_only:
         return {k: v for k, v in mem.data.items() if k[0].startswith('m')}
     return {(k[0].split('#')[0], k[1]): v for k, v in mem.data.items()}

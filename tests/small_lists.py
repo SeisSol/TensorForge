@@ -221,7 +221,8 @@ class Operations:
 
     def wrong(self, arch='sm_90', races=None, **options):
         """name -> the elements of the batch in which the kernel leaves
-        something else in that tensor than NumPy does."""
+        something else in that tensor than NumPy does; and under `shared
+        memory` what it reaches there that the launch does not ask for."""
         options.setdefault('backend',
                            'hip' if arch.startswith('gfx') else 'cuda')
         generator = self.build(arch, **options)
@@ -243,9 +244,11 @@ class Operations:
                 return [float(v) for v in tensor.storage_values()]
             return [0.0 if cell is None else start.read(names[name], slot)
                     for slot, cell in enumerate(_stored_cells(tensor))]
+        strays = []
         memory = kernel_eval.evaluate_wave(
             generator.get_kernel(), lanes, seed=SEED, mults=mults, block=True,
-            elements=elements, globals_only=True, races=races,
+            elements=elements, globals_only=True, races=races, strays=strays,
+            shared=kernel_eval.launch_shared(generator.get_launcher()),
             wave=generator._context.target.hw.vec_unit_length,
             preset={'flags0': [1] * elements,
                     **{names[f]: flags[f] for f in given},
@@ -268,7 +271,7 @@ class Operations:
                           else start.read(*at))
                 whole[cell] = memory.get(at, before) if behind else before
             return whole
-        out = {}
+        out = {'shared memory': [str(s) for s in strays]} if strays else {}
         for element in range(elements):
             want = self.expected({name: read(name, element, False)
                                   for name in names})

@@ -35,6 +35,10 @@ class StagedCopy:
     covered: Optional[BoundingBox] = None
     #: Position `r` of the image holds tensor element `r + shift`.
     shift: List[int] = field(default_factory=list)
+    #: Whether a register image holds the cells in the order memory has
+    #: them, one a lane, rather than each in the lane of its row: the copy of
+    #: a packed operand that is read by its entries.
+    flat: bool = False
 
     def holds(self, bbox: BoundingBox, offset: List[int]) -> bool:
         """Does the image cover the box `bbox + offset` asks for?

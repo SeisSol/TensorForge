@@ -3581,6 +3581,11 @@ class MultilinearInstruction(ComputeInstruction):
         module = _vendor_module(self._context)
         if module is None or not is_contraction(len(self._ops)):
             return whole(Strategy.GENERIC, n)
+        # A product of nothing, its operands and its output having no column,
+        # no row or no step of the sum in common: there is no block to lay
+        # out, and the nest writes no product for it.
+        if any(hi <= lo for lo, hi in (*self._ns, *self._ks)):
+            return whole(Strategy.GENERIC, n)
         # The vendor paths read `A` and `B` as the type they accumulate in --
         # a fragment, a broadcast, a pair of halves is that type -- and their
         # instruction is chosen for it.  A product over an operand of another
