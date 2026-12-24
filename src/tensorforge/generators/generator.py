@@ -5,6 +5,7 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union, Type
 import copy
 import dataclasses
 import functools
+import gc
 import hashlib
 import re
 from tensorforge.analysis import rotation
@@ -170,6 +171,45 @@ def _stored_apart(read: tuple, stored: tuple) -> List[str]:
           if state[field] != value
           and not (field == 'storage_order' and state[field] is None
                    and addressed)]
+
+
+#: How many more objects a build makes than it frees before Python's collector
+#: of reference cycles runs (`_collecting_rarely`).  Few enough that what the
+#: passes leave behind in cycles stays below half a gigabyte, and more than
+#: all but the largest SeisSol kernels leave in a whole build.
+COLLECT_AFTER = 5_000_000
+
+
+@contextmanager
+def _collecting_rarely():
+  """Python's collector of reference cycles started after `COLLECT_AFTER`
+  objects while a kernel is built, and as it was found behind it, however the
+  build ends.
+
+  By default it runs after every 700 objects made and not freed again, 2000
+  from Python 3.13 on.  A body is hundreds of thousands of statements, values
+  and tuples of them, nearly all alive until a pass hands on the next one, so
+  it would run tens of thousands of times for one kernel and find them alive
+  each time: 40 % of the time SeisSol's kernels over 32 simulations take.
+
+  Rarely and not never, because there are cycles, and they hold much: a
+  nested function that calls itself is one, and a pass that has such a one
+  leaves the whole body it closed over to the collector.  Without any, the
+  largest of those kernels goes from 290 MB to 810 MB, and to 590 MB so.
+
+  The setting is the process's.  A build inside a build finds it made and
+  leaves it, and so is one the caller made that is as rare or turns the
+  collector off."""
+  after, *older = gc.get_threshold()
+  if not 0 < after < COLLECT_AFTER:
+    # Zero is off.
+    yield
+    return
+  gc.set_threshold(COLLECT_AFTER, *older)
+  try:
+    yield
+  finally:
+    gc.set_threshold(after, *older)
 
 
 def _outputs_never(context: Context) -> Context:
@@ -1459,6 +1499,7 @@ class Generator:
     finally:
       _store_as(before)
 
+  @_collecting_rarely()
   def generate(self):
     self._warn_experimental()
     self._check_addressing()

@@ -1,0 +1,125 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""How much work generating a kernel is, counted and not timed.
+
+SeisSol generates a few hundred kernels per configuration, and what a pass
+asks twice or a build does for nobody adds up there to minutes nobody sees in
+one kernel.  A time in a test says more about the machine than about the
+generator, so these count instead: how often something runs while one kernel
+is built.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import gc
+import importlib.util
+import io
+import warnings
+from pathlib import Path
+
+import pytest
+
+from tensorforge.common.context import Context, Options
+from tensorforge.generators import generator as generators
+from tensorforge.generators.generator import Generator
+
+CASES = Path(__file__).resolve().parent / 'cases'
+
+
+def _generator(name, arch, backend, **options):
+    spec = importlib.util.spec_from_file_location(
+        'tf_work__' + name, next(CASES.rglob(f'{name}.py')))
+    case = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(case)
+    return Generator(case.descr_list(), Context(
+        arch=arch, backend=backend, fp_type=case.DTYPE,
+        options=Options(**options)))
+
+
+def _generate(generator):
+    with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        generator.generate()
+    return generator
+
+
+# -- the collector of reference cycles --------------------------------------- #
+
+@pytest.fixture
+def collector():
+    """The collector's setting as the test found it, behind the test."""
+    setting, enabled = gc.get_threshold(), gc.isenabled()
+    yield
+    gc.set_threshold(*setting)
+    if enabled:
+        gc.enable()
+    else:
+        gc.disable()
+
+
+def _within_a_build(monkeypatch, fails=False):
+    """Generates a kernel and returns the collector's settings its builds
+    ran under, and how often it started during one.  With `fails`, the build
+    raises when it is done."""
+    settings, started = set(), []
+    build = Generator._generate_bound
+
+    def counted(phase, info):
+        if phase == 'start':
+            started.append(info['generation'])
+
+    def bound(self):
+        settings.add(gc.get_threshold())
+        gc.callbacks.append(counted)
+        try:
+            out = build(self)
+        finally:
+            gc.callbacks.remove(counted)
+        if fails:
+            raise RuntimeError('built, and then not')
+        return out
+
+    monkeypatch.setattr(Generator, '_generate_bound', bound)
+    generator = _generator('square_notrans', 'gfx942', 'hip')
+    if fails:
+        with pytest.raises(RuntimeError, match='built, and then not'):
+            _generate(generator)
+    else:
+        _generate(generator)
+    return settings, len(started)
+
+
+def test_the_collector_does_not_start_while_a_kernel_is_built(monkeypatch,
+                                                              collector):
+    """Nearly all a build makes is alive until a pass hands on its body, so
+    the collector finds nothing: it started tens of thousands of times for one
+    of SeisSol's kernels over 32 simulations, 40 % of its time."""
+    gc.enable()
+    gc.set_threshold(700, 10, 10)
+    settings, started = _within_a_build(monkeypatch)
+    assert settings == {(generators.COLLECT_AFTER, 10, 10)}
+    assert started == 0
+
+
+@pytest.mark.parametrize('fails', (False, True))
+def test_the_collector_is_as_it_was_behind_a_build(monkeypatch, collector,
+                                                   fails):
+    """The setting is the process's, which goes on to do something else --
+    whether the kernel was built or not."""
+    gc.enable()
+    gc.set_threshold(701, 11, 12)
+    _within_a_build(monkeypatch, fails)
+    assert gc.get_threshold() == (701, 11, 12)
+    assert gc.isenabled()
+
+
+@pytest.mark.parametrize('after', (0, 2 * generators.COLLECT_AFTER))
+def test_a_rarer_collector_of_the_callers_own_stays(monkeypatch, collector,
+                                                    after):
+    """Zero is off."""
+    gc.set_threshold(after, 10, 10)
+    settings, _ = _within_a_build(monkeypatch)
+    assert settings == {(after, 10, 10)}
+    assert gc.get_threshold() == (after, 10, 10)

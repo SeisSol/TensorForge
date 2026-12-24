@@ -14650,6 +14650,26 @@ GROUPS['sharedrun'] = ('tests/test_sparse_layout.py -n 4', [
          '                        writer, self._context, var, k)\n', 1)),
 ])
 
+#: What generating a kernel computes, counted (`test_generation_work`).
+GROUPS['generationwork'] = ('tests/test_generation_work.py -n 4', [
+    ('the collector of cycles left as it is while a kernel is built',
+     sub(GEN, '  @_collecting_rarely()\n  def generate(self):\n',
+         '  def generate(self):\n', 1)),
+    ('the collector left rare behind a build',
+     sub(GEN, '  finally:\n    gc.set_threshold(after, *older)\n',
+         '  finally:\n    pass\n', 1)),
+    ('the collector left rare where a build fails',
+     sub(GEN, '  try:\n    yield\n  finally:\n'
+              '    gc.set_threshold(after, *older)\n',
+         '  yield\n  gc.set_threshold(after, *older)\n', 1)),
+    ('a collector the caller turned off turned on',
+     sub(GEN, '  if not 0 < after < COLLECT_AFTER:\n',
+         '  if after >= COLLECT_AFTER:\n', 1)),
+    ('a collector the caller made rarer made more frequent',
+     sub(GEN, '  if not 0 < after < COLLECT_AFTER:\n',
+         '  if not after:\n', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.
