@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import difflib
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -62,7 +63,13 @@ BACKENDS = (
 # A mismatch on a 1000-line kernel should not bury the report.
 _DIFF_LINES = 60
 
+# The version the files were recorded with.  A kernel states the package's
+# version and is named after its text: a release would rewrite every file.
+RECORDED_VERSION = "0.0.1"
 
+
+@mock.patch("tensorforge.generators.generator.get_version",
+            lambda: RECORDED_VERSION)
 def _render(case, backend: str, arch: str) -> str:
     """The full generated surface for one case on one target, or the failure."""
     try:
