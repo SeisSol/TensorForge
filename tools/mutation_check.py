@@ -3579,6 +3579,29 @@ GROUPS = {
              "", 1)),
     ]),
 
+    # The barrier between two stores of one tensor by other lanes, in shared
+    # and in global memory.
+    'otherlanes': ('tests/test_pir_barriers.py tests/test_cell_lanes.py '
+                   'tests/test_memory_ordering.py::'
+                   'test_a_slice_over_rows_other_lanes_stored_is_what_stays', [
+        ('two stores never made to wait for each other',
+         sub(BARRIERS, '            else other_lanes(mine, other))\n',
+             '            else False)\n', 1)),
+        ('two stores that agree made to wait',
+         sub(CORE, '    return bool(a) and bool(b) and a != b\n',
+             '    return bool(a) and bool(b)\n', 1)),
+        ('a store that does not say whose its cells are waited for',
+         sub(CORE, '    return bool(a) and bool(b) and a != b\n',
+             '    return a != b\n', 1)),
+        ('the stores of shared memory left out',
+         sub(BARRIERS, '            if a.cells and a.base is not None and int(a.kind) & _M_WRITES:\n',
+             '            if False:\n', 1)),
+        ('a store of shared memory not asked whose its cells are',
+         sub(SYM, '    if (self.stype not in (SymbolType.Global, SymbolType.Batch,\n'
+                  '                           SymbolType.SharedMem)\n',
+             '    if (self.stype not in (SymbolType.Global, SymbolType.Batch)\n', 1)),
+    ]),
+
     # Which lane is at which cell of a tensor in global memory, and the
     # barrier between two accesses that do not agree on it.
     'celllanes': ('tests/test_pir_barriers.py tests/test_cell_lanes.py '

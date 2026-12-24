@@ -399,6 +399,20 @@ def one_lane(a: Optional[CellLanes], b: Optional[CellLanes],
     return len(shares) == lanes
 
 
+def other_lanes(a: Optional[CellLanes], b: Optional[CellLanes]) -> bool:
+    """Whether two accesses of one buffer each say whose a cell is, and do
+    not say the same: what makes a store wait for a store.
+
+    A lane that makes the first store of a cell and not the second may be
+    late with it.  Where both are spread alike there is none: each lane is at
+    the same cells in either, also where the spread gives a cell to several,
+    and makes its second store behind its first.  Where one of the two does
+    not say, or names no axis, nothing is known of it: a nest that stores the
+    rows of the lanes and, beside them, one that every lane holds would wait
+    for itself."""
+    return bool(a) and bool(b) and a != b
+
+
 @dataclass(frozen=True, slots=True)
 class Access:
     """A *localized* memory effect: what kind, in which space, on which base.
@@ -412,7 +426,7 @@ class Access:
     *is*: a pass that compares two asks whether they are the same effect on
     the same buffer, whichever lanes have it.  It answers whether a cell may
     pass from one lane to another between two accesses (`one_lane`,
-    `pir.barriers`).
+    `other_lanes`, `pir.barriers`).
     """
 
     kind: Effect                # READ | WRITE | ATOMIC (never BARRIER)

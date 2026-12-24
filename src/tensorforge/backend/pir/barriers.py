@@ -35,10 +35,19 @@ they assume the worst about lanes -- what one lane writes, another reads:
   zeros an assignment owes go out on the clearing nest's lanes, and a store
   into the same buffer on either side of them writes some of those cells from
   other lanes (`mark clears` in front of the clearing store, `mark cleared`
-  behind it).  Two stores are otherwise no reason: the cells two stores of
-  one buffer share are the cells something reads in between, and that read
-  is the reason -- but zeros nothing computed are read as what the buffer
-  holds, and only the order of the writes says they are.
+  behind it).  Zeros nothing computed are read as what the buffer holds, and
+  only the order of the writes says they are.
+* **a store over a store of other lanes**: two stores into one tensor, in
+  shared or in global memory, that each say whose a cell is and do not say
+  the same (`Access.cells`, `core.other_lanes`).  A product stores row `r`
+  from lane `r`; a pointwise result that goes into the rows from the second
+  on has its first row in lane 0.  A cell both write holds what comes last,
+  and nothing says what that is: a lane of another warp may be late with the
+  first store, and to one lane its two addresses never meet, so the compiler
+  may take the second one above it.  Two stores are otherwise no reason.
+  Where they agree, a lane writes its own cells twice, in order; and where
+  one of them does not say, the cells they share are as a rule the cells
+  something reads in between, and that read is the reason.
 * **a one-lane store**: a value without axes, stored into shared memory by
   its owner lane and read back by all of them.  The barrier is marked as one
   that carries such a store (`handoff`).
@@ -109,7 +118,8 @@ from typing import (Any, Callable, Dict, FrozenSet, List, Mapping, Optional,
                     Sequence, Tuple)
 
 from .core import (SIZE, AliasClass, BufferType, CellLanes, Effect, MemSpace,
-                   Op, Stmt, Uniformity, Value, one_lane, retires, walk_stmts)
+                   Op, Stmt, Uniformity, Value, one_lane, other_lanes, retires,
+                   walk_stmts)
 from .engines import completes_on_barrier, settles
 
 #: The two kinds of shared memory a window is part of: one copy per
@@ -180,8 +190,8 @@ class _State:
     ``writes``: buffer key -> (whether one lane wrote it, its root);
     ``cleared``: buffer key -> root, for what a clearing store wrote;
     ``reads``: buffer key -> where the buffer sits;
-    ``cells``: the accesses of global memory at whose cells other lanes are
-    too, by their keys in `meeting_cells`.
+    ``cells``: the accesses at whose cells other lanes are too, by their keys
+    in `meeting_cells`.
     """
 
     writes: Dict[Any, Tuple[bool, str]]
@@ -375,6 +385,8 @@ def _cell_keys(s: Stmt, key, runs: _Runs) -> List[Tuple]:
     """The accesses of `s` to global memory, each as what it is to another
     lane: what it does, the buffer and which lane is at which cell.  A
     statement that does not say what it touches reads and writes any buffer.
+    Of shared memory the stores that say whose a cell is, for what they are
+    to each other: its reads meet every store, whichever lanes have them.
 
     An access through a pointer a merged run selects is one to every tensor
     the pointer may be at, as the run has it.  In the run it says no more
@@ -389,6 +401,9 @@ def _cell_keys(s: Stmt, key, runs: _Runs) -> List[Tuple]:
         if a.space == MemSpace.UNKNOWN or (a.space == MemSpace.GLOBAL
                                            and a.base is None):
             out.append((_M_READ | _M_WRITE, _OPAQUE, None))
+        elif a.space == MemSpace.SHARED:
+            if a.cells and a.base is not None and int(a.kind) & _M_WRITES:
+                out.append((int(a.kind) & _M_WRITES, key(a.base), a.cells))
         elif a.space == MemSpace.GLOBAL:
             kind = int(a.kind) & (_M_READ | _M_WRITES)
             buffer = key(a.base)
@@ -403,12 +418,14 @@ def _cell_keys(s: Stmt, key, runs: _Runs) -> List[Tuple]:
 def _handed_on(a: Tuple, b: Tuple, lanes: int) -> bool:
     """Whether a cell may pass from one lane to another between `a` and `b`,
     two accesses as `_cell_keys` has them: one writes what the other reads,
-    and they do not say that a cell is one lane's in both.
+    and they do not say that a cell is one lane's in both; or both write, and
+    say that it is not (`core.other_lanes`).
 
     Two atomic updates order themselves, and what one merged run says twice
     is no two accesses."""
-    if not (a[0] & _M_WRITES and b[0] & _M_READS
-            or b[0] & _M_WRITES and a[0] & _M_READS):
+    reads = (a[0] & _M_WRITES and b[0] & _M_READS
+             or b[0] & _M_WRITES and a[0] & _M_READS)
+    if not reads and not (a[0] & _M_WRITES and b[0] & _M_WRITES):
         return False
     if a[0] == b[0] == _M_ATOMIC:
         return False
@@ -416,15 +433,17 @@ def _handed_on(a: Tuple, b: Tuple, lanes: int) -> bool:
     if isinstance(mine, _Claim) and isinstance(other, _Claim) \
        and mine.run == other.run:
         return False
-    return not one_lane(*(x.cells if isinstance(x, _Claim) else x
-                          for x in (mine, other)), lanes)
+    mine, other = (x.cells if isinstance(x, _Claim) else x
+                   for x in (mine, other))
+    return (not one_lane(mine, other, lanes) if reads
+            else other_lanes(mine, other))
 
 
 def meeting_cells(body: Sequence[Stmt], key, lanes: int, runs: _Runs
                   ) -> Dict[Tuple, FrozenSet[Tuple]]:
-    """The accesses of global memory in `body` that may be at a cell another
-    lane is at in another access, by what `_cell_keys` calls them, each with
-    those (`_handed_on`)."""
+    """The accesses in `body` that may be at a cell another lane is at in
+    another access, by what `_cell_keys` calls them, each with those
+    (`_handed_on`)."""
     by: Dict[Any, List[Tuple]] = {}
     for k in {k: None for s in walk_stmts(body)
               for k in _cell_keys(s, key, runs)}:
@@ -515,8 +534,8 @@ class _Pass:
         self.handoff = handoff
         self.make_barrier = make_barrier
         self.arrival = arrival
-        #: The accesses of global memory that meet another one at a cell in
-        #: two lanes, by key, each with the ones it meets (`meeting_cells`).
+        #: The accesses that meet another one at a cell in two lanes, by key,
+        #: each with the ones it meets (`meeting_cells`).
         self.meets: Dict[Tuple, FrozenSet[Tuple]] = meets or {}
         #: What the merged runs say they reach.
         self.runs = runs
@@ -533,8 +552,8 @@ class _Pass:
         return _key(base, self.identity)
 
     def cells(self, s: Stmt) -> FrozenSet[Tuple]:
-        """The accesses of `s` to cells of global memory another lane is at
-        as well, somewhere in the body, by key."""
+        """The accesses of `s` to cells another lane is at as well, somewhere
+        in the body, by key."""
         if not self.meets:
             return frozenset()
         hit = self._cells.get(id(s))
@@ -1016,9 +1035,9 @@ def place_barriers(body: Tuple[Stmt, ...], *, arena: Arena,
     uniformly a block has to be entered for one to sit in it.  ``handoff``
     are the buffers in shared memory one lane stores and all of them read, by
     identity.
-    ``lanes`` is how many threads of the multiplication one element's data in
-    global memory is spread over: with one of them, no cell of it is ever
-    another thread's (`meeting_cells`).
+    ``lanes`` is how many threads of the multiplication one element's data is
+    spread over: with one of them, no cell of it is ever another thread's
+    (`meeting_cells`).
     """
     identity: Dict[int, Any] = {}
     for s in walk_stmts(body):

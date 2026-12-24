@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""Which lane is at which cell of a tensor in global memory.
+"""Which lane is at which cell of a tensor in the memory the lanes share.
 
 An access says it of itself (`Symbol.cell_lanes`, `Access.cells`): for every
 dimension the lanes share, the rows each of them has.  Two accesses of one
@@ -9,7 +9,8 @@ tensor compare what they say (`pir.core.one_lane`): where they agree, a cell
 is one lane's in both, and the order of that lane's own program is the order
 of the two.  Where they do not, a barrier has to stand between them
 (`pir.barriers`; `test_pir_barriers`, "A cell of global memory two lanes are
-at").
+at").  Two stores wait where both say it and do not agree
+(`pir.core.other_lanes`), in shared memory as well.
 
 A claim is worth what the address makes of it, so it is held against the
 address here, lane by lane.
@@ -25,7 +26,7 @@ import pytest
 from tensorforge.backend.pir.build import IRBuilder
 from tensorforge.backend.pir.core import (INDEX, Access, BufferType, CellAxis,
                                           Effect, MemSpace, Op, ScalarType,
-                                          one_lane)
+                                          one_lane, other_lanes)
 from tensorforge.backend.symbol import (DataView, LeadIndex, Symbol,
                                         SymbolType)
 from tensorforge.common.basic_types import Addressing, Datatype
@@ -113,11 +114,13 @@ def test_an_index_that_does_not_say_claims_nothing():
     assert bare.cell_lanes([LeadIndex(0, 32, 1), 3]) is None
 
 
-@pytest.mark.parametrize('stype', [SymbolType.SharedMem, SymbolType.Register])
-def test_only_global_memory_is_asked(stype):
-    """The lanes hand values to each other through shared memory, and every
-    access of that is taken for another lane's; a register is its lane's."""
-    assert _symbol(stype=stype).cell_lanes([LeadIndex(0, 32, 1), 3]) is None
+@pytest.mark.parametrize('stype,claim', [
+    (SymbolType.Global, (CellAxis(0, 1, 32),)),
+    (SymbolType.SharedMem, (CellAxis(0, 1, 32),)),
+    (SymbolType.Register, None)], ids=['global', 'shared', 'register'])
+def test_the_memory_the_lanes_share_is_asked(stype, claim):
+    """A register is its lane's."""
+    assert _symbol(stype=stype).cell_lanes([LeadIndex(0, 32, 1), 3]) == claim
 
 
 # --------------------------------------------------------------------------- #
@@ -163,10 +166,31 @@ def test_one_lane_is_no_two_lanes_at_a_cell(lanes, apart):
     assert len(said) == apart
 
 
+@pytest.mark.parametrize('lanes', [16, 32])
+def test_a_store_waits_wherever_another_lane_may_be_late(lanes):
+    """`other_lanes` against the cells themselves.  A lane spoils what is
+    stored where it stores the cell first and another one stores it behind:
+    late with its own, it leaves the older number.  Two claims alike have no
+    such lane, also where a cell is several lanes'.  Every pair that has one
+    is told apart."""
+    claims = {name: claim for name, claim in CLAIMS.items() if claim}
+    at = {name: [_cells(claim, lane) for lane in range(lanes)]
+          for name, claim in claims.items()}
+    for a, b in product(claims, claims):
+        behind = set().union(*at[b])
+        late = any((at[a][lane] - at[b][lane]) & behind
+                   for lane in range(lanes))
+        told = other_lanes(claims[a], claims[b])
+        assert told or not late, (a, b)
+        assert told is (a != b)
+
+
 def test_a_claim_nobody_made_is_no_lane_s():
     rows = CLAIMS['rows']
     for a, b in ((None, rows), (rows, None), (None, None)):
         assert not one_lane(a, b, 32) and one_lane(a, b, 1)
+        assert not other_lanes(a, b)
+    assert not other_lanes(CLAIMS['one-cell'], rows)
 
 
 # --------------------------------------------------------------------------- #
