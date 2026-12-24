@@ -17,6 +17,9 @@ The rows are walked a slot at a time, one row a lane, and the slots counted by
 the number of rows.  A window that starts inside a slot may touch one more:
 SeisSol's derivative at order 6 reads the rows 1 to 32 over 32 lanes, and lost
 the last of them on gfx90a and gfx942.  The nest takes such a window too.
+
+The steps of the contraction are read a block of lanes at a time as well, and
+counted from the block the first of them lies in, not from the first block.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ import pytest
 import seissol_suite as suite
 from tensorforge.backend.instructions.compute.multilinear import (
     MultilinearInstruction)
+from tensorforge.backend.instructions.compute.primitives import amd
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.matrix.boundingbox import BoundingBox
@@ -156,3 +160,66 @@ def test_the_rows_1_to_32_of_seissol_s_derivative_take_the_nest(arch, taken):
                     Datatype.F64)
     assert ((1, 33), False) in answers and ((1, 33), True) not in answers
     assert ((1, 34), True) in answers and ((1, 35), True) in answers
+
+
+@pytest.fixture
+def places(monkeypatch):
+    """The steps of each contraction a vendor path writes, and where the
+    path counts them from, in the lanes it has."""
+    write, matmul = MultilinearInstruction._nonleading_dim_test, amd.matmul
+    steps, counted = [], []
+
+    def told(self, writer):
+        steps.append(self._ks[0])
+        return write(self, writer)
+
+    def spied(writer, ops, ctx, span):
+        counted.append((steps[-1], ops.kx, ops.threads * ops.lead_width))
+        return matmul(writer, ops, ctx, span)
+
+    monkeypatch.setattr(MultilinearInstruction, '_nonleading_dim_test', told)
+    monkeypatch.setattr(amd, 'matmul', spied)
+
+    def of(descrs, arch, fp_type, lanes=None):
+        counted.clear()
+        gen = Generator(descrs, Context(arch=arch, backend='hip',
+                                        fp_type=fp_type, options=Options()),
+                        lanes=lanes)
+        with contextlib.redirect_stdout(io.StringIO()):
+            gen.generate()
+        return list(counted)
+
+    return of
+
+
+@pytest.mark.parametrize('arch', ['gfx90a', 'gfx942', 'gfx1150'])
+@pytest.mark.parametrize('lanes,first,end', [
+    (8, 0, 4), (8, 5, 9), (8, 9, 13), (4, 10, 13), (1, 1, 3)])
+def test_the_steps_are_counted_from_the_block_the_first_one_lies_in(
+        arch, lanes, first, end, places):
+    """`B` is read a block of lanes at a time from the block that holds the
+    first step.  The step itself is its place there only in the first."""
+    def window(alias, rows, columns, box):
+        return SubTensor(Tensor([rows, columns], Addressing.STRIDED,
+                                BoundingBox(*box), alias=alias,
+                                datatype=Datatype.F32))
+
+    product = MultilinearDescr(
+        window('C', lanes, 9, ([0, 0], [lanes, 9])),
+        [window('A', lanes, 16, ([0, first], [lanes, end])),
+         window('B', 16, 9, ([first, 0], [end, 9]))],
+        [[0, -1], [-1, 1]], [[0, 1], [0, 1]])
+    seen = places([product], arch, Datatype.F32, LaneConfig(lanes, lanes, 1))
+    assert set(seen) == {((first, end), first % lanes, lanes)}
+
+
+@pytest.mark.parametrize('arch', ['gfx90a', 'gfx942', 'gfx1150'])
+def test_seissol_s_poroelastic_volume_counts_from_its_block(arch, places):
+    """At order 2 it has four lanes, and one of its products contracts the
+    quantities 10 to 12."""
+    volume = suite.description('poroelastic-stp', 'poroelastic-stp-o2-d',
+                               'gpu_volume')
+    seen = places(DescriptionReader(None, {}).read(volume)[0], arch,
+                  Datatype.F64)
+    assert ((10, 13), 2, 4) in seen
+    assert all(kx == steps[0] % span for steps, kx, span in seen)

@@ -2532,6 +2532,9 @@ GROUPS = {
                           '                            '
                           '!= -(-(hi - lo) // span)):\n',
              '            if lo % span:\n', 1)),
+        ('the steps counted from the first block',
+         sub(MULTILINEAR, 'kx = self._ks[0][0] % span',
+             'kx = self._ks[0][0]', 1)),
     ]),
 
     # A sum the section reads is built onto the old value and stored: what an
