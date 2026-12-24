@@ -13009,6 +13009,32 @@ GROUPS['clearing'] = ('tests/test_machine.py', [
      sub(MACHINE, '                trim(0)\n', '                pass\n', 1)),
 ])
 
+#: How many processes `-n auto` starts.  One too many and the system kills
+#: one, or the machine no longer answers: the run ends without a result.
+GROUPS['workers'] = ('tests/test_machine.py', [
+    ('a worker a core, whatever memory there is',
+     sub(MACHINE, 'min(_cores(root), _memory(root) // WORKER)',
+         '_cores(root)', 1)),
+    ('no worker where there is memory for none',
+     sub(MACHINE, 'return max(1, min(_cores(root), _memory(root) // WORKER))',
+         'return min(_cores(root), _memory(root) // WORKER)', 1)),
+    ('the memory of the machine for that of the container',
+     sub(MACHINE, '            memory = min(memory, int(limit) - taken + cached)\n',
+         '            pass\n', 1)),
+    ('files that were read counted as memory taken',
+     sub(MACHINE, 'int(limit) - taken + cached', 'int(limit) - taken', 1)),
+    ('what a container holds already not counted',
+     sub(MACHINE, 'int(limit) - taken + cached', 'int(limit)', 1)),
+    ('the innermost limit alone',
+     sub(MACHINE, '            while group != top:\n',
+         '            while False:\n', 1)),
+    ('the cores of the machine for those of the container',
+     sub(MACHINE, "        if quota != 'max':\n", '        if False:\n', 1)),
+    ("xdist's own variable overruled",
+     sub(CONFTEST, '    if os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):\n',
+         '    if False:\n', 1)),
+])
+
 #: The list of known failures.  Its tests are asked with the list ignored
 #: (`--runxfail`): broken, it would excuse them as well.
 GROUPS['knownfailures'] = ('tests/test_known_failures.py --runxfail -n 4', [

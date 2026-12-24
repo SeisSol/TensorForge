@@ -50,6 +50,10 @@ pytest -n auto -m 'not oracle and not slow'   # two thirds of it, while working
 pytest -m 'gpu or toolchain'                  # what a GPU and a compiler add
 ```
 
+`-n auto` starts a worker a core, as far as the memory goes: each is counted
+with 2 GB (`WORKER` in `harness/machine.py`), and the limits of a container
+count as well. `-n 3` or `PYTEST_XDIST_AUTO_NUM_WORKERS=3` starts three.
+
 A test that needs a compiler or a device asks `harness/machine.py` for it, or
 takes the fixture `target` for each device in turn. It is handed what is there
 or skipped with the reason, and it fails where it asks without its marker. A

@@ -136,6 +136,16 @@ def pytest_configure(config):
     os.environ[TARGETS_ENV] = targets_to_json(_discover_targets_session(config))
 
 
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers():
+    """`-n auto`: as many workers as there is room for.  xdist by itself
+    starts one a core, whatever they hold together; what its own variable
+    says goes first there and here."""
+    if os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):
+        return None
+    return machine.workers()
+
+
 def seissol_target(named: str) -> Tuple[str, str]:
     """The architecture and the backend of `hip/gfx942`."""
     backend, _, arch = named.partition("/")

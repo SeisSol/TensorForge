@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sys
 from types import SimpleNamespace
 
 import pytest
 
+import conftest
 from harness import machine
 from harness.gpu_detect import DetectedGPU
 from tensorforge import toolchain
@@ -295,3 +297,91 @@ def test_next():
 def test_what_a_large_test_leaves_goes_ahead_of_the_next(tmp_path):
     code, out = session(tmp_path, _LARGE)
     assert code == 0, out
+
+
+@pytest.fixture
+def room(monkeypatch, tmp_path):
+    """The workers there is room for on a machine of eight cores with so many
+    workers' memory free, in these control groups: the innermost last, each
+    with its files."""
+    monkeypatch.setattr(os, 'sched_getaffinity', lambda pid: set(range(8)),
+                        raising=False)
+
+    def workers(free, *groups):
+        (tmp_path / 'proc/self').mkdir(parents=True)
+        (tmp_path / 'proc/meminfo').write_text(
+            f'MemTotal: 999999999 kB\nMemAvailable: '
+            f'{int(free * machine.WORKER) >> 10} kB\nHugePages_Total: 0\n')
+        at = tmp_path / 'sys/fs/cgroup'
+        at.mkdir(parents=True)
+        names = []
+        for n, files in enumerate(groups):
+            at /= f'group{n}'
+            at.mkdir()
+            names.append(at.name)
+            for name, said in files.items():
+                (at / name).write_text(said)
+        (tmp_path / 'proc/self/cgroup').write_text(
+            f'1:name=systemd:/other\n0::/{"/".join(names)}\n')
+        return machine.workers(tmp_path)
+    return workers
+
+
+def _limit(limit, taken, cached=0):
+    """The files of a control group that may hold `limit` workers' memory and
+    holds `taken`, of it `cached` in files that were read."""
+    return {'memory.max': f'{int(limit * machine.WORKER)}\n',
+            'memory.current': f'{int(taken * machine.WORKER)}\n',
+            'memory.stat': f'anon 1\ninactive_file '
+                           f'{int(cached * machine.WORKER)}\nfile 2\n'}
+
+
+@pytest.mark.parametrize('free,groups,workers', [
+    (99, (), 8),
+    (3.9, (), 3),
+    (0.5, (), 1),
+    (99, ({'cpu.max': '250000 100000\n'},), 2),
+    (99, ({'cpu.max': '50000 100000\n'},), 1),
+    (99, ({'cpu.max': 'max 100000\n'},), 8),
+    (99, (_limit(6, 2.5),), 3),
+    (99, (_limit(6, 2.5, cached=2),), 5),
+    (99, (_limit(4, 0), _limit(6, 0)), 4),
+    (99, (_limit(4, 0), {}), 4),
+    (2, (_limit(6, 0),), 2),
+    (99, ({**_limit(4, 1), 'memory.max': 'max\n'},), 8),
+], ids=['cores', 'memory', 'at-least-one', 'quota', 'part-of-a-core',
+        'no-quota', 'container', 'its-cache', 'the-group-around-it',
+        'a-group-without-limits', 'less-than-its-limit', 'no-limit'])
+def test_the_workers_there_is_room_for(room, free, groups, workers):
+    assert room(free, *groups) == workers
+
+
+def test_a_machine_that_does_not_say_what_is_free(monkeypatch, tmp_path):
+    """One without `/proc`: a worker a core, as xdist has it."""
+    monkeypatch.setattr(os, 'cpu_count', lambda: 6)
+    assert machine.workers(tmp_path) == 6
+
+
+_ROOM = '''
+import os
+from harness import machine
+machine.WORKER = 1 << 60
+
+def test_is_alone():
+    assert os.environ["PYTEST_XDIST_WORKER_COUNT"] == "{count}"
+'''
+
+
+def test_a_run_starts_no_more_than_there_is_room_for(tmp_path):
+    """`-n auto` with a worker counted as more than any machine has."""
+    code, out = session(tmp_path, _ROOM.format(count=1),
+                        '-p', 'test_sample', '-n', 'auto')
+    assert code == 0, out
+
+
+def test_xdists_own_variable_goes_first(monkeypatch):
+    monkeypatch.setattr(machine, 'workers', lambda: 5)
+    monkeypatch.delenv('PYTEST_XDIST_AUTO_NUM_WORKERS', raising=False)
+    assert conftest.pytest_xdist_auto_num_workers() == 5
+    monkeypatch.setenv('PYTEST_XDIST_AUTO_NUM_WORKERS', '3')
+    assert conftest.pytest_xdist_auto_num_workers() is None
