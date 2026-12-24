@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import warnings
 from pathlib import Path
 
 import pytest
@@ -25,9 +26,11 @@ from tensorforge.common.context import Context
 from tensorforge.common.exceptions import GenerationError
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.common.target import PREFERENCES, Preferences, Target
+from tensorforge.common.target import (EXPERIMENTAL_BACKENDS, PREFERENCES,
+                                       SYCL_BACKENDS, Preferences, Target)
 from tensorforge.generators.descriptions import GemmDescr
-from tensorforge.generators.generator import Generator
+from tensorforge.generators.generator import (ExperimentalBackendWarning,
+                                              Generator)
 
 CASES = Path(__file__).parent / "cases"
 
@@ -325,3 +328,41 @@ def test_an_option_nobody_set_takes_the_preference(arch, backend, option,
                                                    expected):
     ctx = Context(arch=arch, backend=backend, fp_type=Datatype.F32)
     assert getattr(ctx.get_user_options(), option) == expected
+
+
+# --------------------------------------------------------------------------- #
+# A backend that is not developed any further
+# --------------------------------------------------------------------------- #
+
+def _small_product():
+    """`C += A B` of two rows: any backend writes it."""
+    def tensor(name):
+        return SubTensor(Tensor([2, 2], Addressing.STRIDED, alias=name,
+                                datatype=Datatype.F32))
+    return [GemmDescr(trans_a=False, trans_b=False, a=tensor('A'),
+                      b=tensor('B'), c=tensor('C'), alpha=1.0, beta=1.0,
+                      strict_match=True)]
+
+
+@pytest.mark.parametrize('backend', sorted(EXPERIMENTAL_BACKENDS))
+def test_a_kernel_for_an_experimental_backend_says_so(backend):
+    """With the name it was asked by and a way out, and the kernel is
+    written all the same."""
+    gen = Generator(_small_product(), Context(arch='pvc', backend=backend,
+                                              fp_type=Datatype.F32))
+    with pytest.warns(ExperimentalBackendWarning,
+                      match=f'{backend}: .*experimental.*`oneapi`'):
+        gen.generate()
+    assert gen.get_kernel()
+
+
+@pytest.mark.parametrize('arch,backend', [
+    ('sm_90', 'cuda'), ('gfx942', 'hip'),
+    *(('pvc', name) for name in SYCL_BACKENDS
+      if name not in EXPERIMENTAL_BACKENDS)])
+def test_a_kernel_for_any_other_says_nothing_of_the_kind(arch, backend):
+    gen = Generator(_small_product(), Context(arch=arch, backend=backend,
+                                              fp_type=Datatype.F32))
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', ExperimentalBackendWarning)
+        gen.generate()

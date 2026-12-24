@@ -46,7 +46,7 @@ FEATURES = {'row_blocks': frozenset({'cuda'}),
 def supports(feature, backend):
     """Whether this TensorForge does `feature` (a name of FEATURES) for the
     device backend `backend`, named as a kernel is generated for it:
-    'cuda', 'hip', 'oneapi', 'acpp', 'esimd'.
+    'cuda', 'hip', 'oneapi', 'acpp', 'esimd' (experimental).
 
     A caller that may meet a TensorForge from before this question asks
     `getattr(tensorforge, 'supports', lambda *args: False)(name, backend)`.
