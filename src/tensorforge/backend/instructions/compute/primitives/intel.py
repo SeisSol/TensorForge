@@ -45,7 +45,8 @@ gain.
 """
 
 from tensorforge.backend.pir import terms
-from tensorforge.backend.pir.core import SCALAR_LAYOUT, ScalarType, join_layout
+from tensorforge.backend.pir.core import (
+    LaneAxis, RegisterLayout, SCALAR_LAYOUT, ScalarType, join_layout)
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.exceptions import InternalError
 from .. import broadcast, ranking, rowpack, split
@@ -434,20 +435,26 @@ def _fragment(writer, dtype, count, hint):
                           layout=SCALAR_LAYOUT)
 
 
-def _run(writer, frag, start, size, hint):
+def _run(writer, frag, start, size, hint, each=False):
     """A contiguous run of a fragment, as a value of the *run's* type.
 
     `ScalarType(base, size)` and not the parent's: a view is 16 wide even when
     it looks into 128, and typing it by the fragment makes the accumulator
     read-out claim to store 128 elements where it stores one output column.
+
+    With `each`, the run holds one number for every lane, in their order: a
+    value on the lanes, like the load of a lead dimension.
     """
     # A run is a slot vector the work-item holds whole, whatever it was cut
     # out of.  Left to the join, a run of a lane-distributed operand -- B's
     # 16-lane load -- would inherit that distribution and be declared
     # `simd<float, 16 * size>` around a `size`-wide `select`.
+    type_, layout = ScalarType(frag.type.base, size), SCALAR_LAYOUT
+    if each:
+        type_ = ScalarType(frag.type.base)
+        layout = RegisterLayout((LaneAxis(size),))
     return writer.rawexpr(f'{{0}}.template select<{size}, 1>({start})', frag,
-                          type_=ScalarType(frag.type.base, size), hint=hint,
-                          pure=True, layout=SCALAR_LAYOUT)
+                          type_=type_, hint=hint, pure=True, layout=layout)
 
 
 #: Which of this generator's operands is which of the instruction's.
@@ -593,11 +600,13 @@ def dpas_matmul(writer, C, A, B, M, N, K, kx, threads, dtype, ctx,
 
         # Read-out is a run too: `c_offset(m, n) = m*N + n`, so one output
         # column is `acc.select<N, 1>(m * N)` -- already the shape the store
-        # wants.
+        # wants.  `n` is the lead, so each lane has its number in it; a run
+        # that is the same on every lane is not what a store of the lanes'
+        # elements takes (`IRBuilder.lane_spread`).
         for i, acc in enumerate(accs):
             for m in range(rows):
                 C(writer, _run(writer, acc, c_offset(atom, m, 0), atom.n,
-                               'cr'),
+                               'cr', each=True),
                   i, j0 + m)
     return True
 

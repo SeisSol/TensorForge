@@ -343,6 +343,14 @@ class MultilinearBuilder(OperationBuilder):
     # -- a vectorized fill stays available under either.
     linearize = self._filled_flat(i, lead_pos)
 
+    # The map puts an entry into the array of one lane.  An explicit vector
+    # has one array for all lanes, and what it would put there is an operand
+    # of one entry (`single_element`), which each of them takes: it is read
+    # where it lies.
+    if (linearize and placement is Placement.REGISTER
+            and _explicit_simd(self._context)):
+      placement = Placement.IN_PLACE
+
     if name in self._staged and self._resolve_reuse(i, name):
       copy = self._staged[name]
       if (placement is Placement.SHARED

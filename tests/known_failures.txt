@@ -10,11 +10,6 @@
 # tests that passed: their lines go with the change that made them pass.
 # `pytest --runxfail` shows the listed failures in full.
 
-The explicit vector takes the weight of a diagonal operand's first row for
-every row of a vector: the row is compared as one number
-(`multilinear._diagonal_term`), and the select this makes does not compile.
-    test_wrapped_syntax.py::test_wrapped_kernel_is_well_formed[identity_left_select-esimd]
-
 The toolkit and not TensorForge: nvcc of CUDA 12.4 builds no kernel in
 quadruple precision ("`__float128` is a 128-bit floating-point, which is not
 supported in device code").

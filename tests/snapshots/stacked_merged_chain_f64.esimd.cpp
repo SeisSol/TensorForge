@@ -1,5 +1,5 @@
 // === base name ===
-kernel_9f83c023ba433991
+kernel_237c6df4aaea2d67
 
 // === header ===
 #ifndef TENSORFORGE_LAUNCH_TYPES
@@ -27,9 +27,9 @@ struct LaunchConfig {
 };
 } // namespace tensorforge
 #endif
-inline constexpr tensorforge::LaunchInfo launch_info_kernel_9f83c023ba433991 = {{1, 16, 1}, 16, 20, 1, 16, 25600, false, true, 1};
-tensorforge::LaunchConfig launch_config_kernel_9f83c023ba433991(size_t numElements0, void* streamPtr = nullptr);
-void launcher_kernel_9f83c023ba433991(const double ** m0, size_t m0_extraOffset, const double ** m1, size_t m1_extraOffset, double ** m2, size_t m2_extraOffset, const double * m3, const double ** m4, size_t m4_extraOffset, const double * m5, const double ** m6, size_t m6_extraOffset, const double * m7, const double ** m8, size_t m8_extraOffset, const double * m9, size_t numElements0, unsigned * flags0 = nullptr, void* streamPtr = nullptr);
+inline constexpr tensorforge::LaunchInfo launch_info_kernel_237c6df4aaea2d67 = {{1, 16, 1}, 16, 20, 1, 16, 25600, false, true, 1};
+tensorforge::LaunchConfig launch_config_kernel_237c6df4aaea2d67(size_t numElements0, void* streamPtr = nullptr);
+void launcher_kernel_237c6df4aaea2d67(const double ** m0, size_t m0_extraOffset, const double ** m1, size_t m1_extraOffset, double ** m2, size_t m2_extraOffset, const double * m3, const double ** m4, size_t m4_extraOffset, const double * m5, const double ** m6, size_t m6_extraOffset, const double * m7, const double ** m8, size_t m8_extraOffset, const double * m9, size_t numElements0, unsigned * flags0 = nullptr, void* streamPtr = nullptr);
 
 
 // === launcher ===
@@ -58,7 +58,7 @@ struct LaunchConfig {
 };
 } // namespace tensorforge
 #endif
-tensorforge::LaunchConfig launch_config_kernel_9f83c023ba433991(size_t numElements0, void* streamPtr) {
+tensorforge::LaunchConfig launch_config_kernel_237c6df4aaea2d67(size_t numElements0, void* streamPtr) {
   (void)numElements0;
   (void)streamPtr;
   sycl::range<3> block (1, 16, 1);
@@ -73,24 +73,24 @@ tensorforge::LaunchConfig launch_config_kernel_9f83c023ba433991(size_t numElemen
   config.cooperative = false;
   return config;
 }
-void launcher_kernel_9f83c023ba433991(const double ** m0, size_t m0_extraOffset, const double ** m1, size_t m1_extraOffset, double ** m2, size_t m2_extraOffset, const double * m3, const double ** m4, size_t m4_extraOffset, const double * m5, const double ** m6, size_t m6_extraOffset, const double * m7, const double ** m8, size_t m8_extraOffset, const double * m9, size_t numElements0, unsigned * flags0, void* streamPtr) {
-  const tensorforge::LaunchConfig config = launch_config_kernel_9f83c023ba433991(numElements0, streamPtr);
+void launcher_kernel_237c6df4aaea2d67(const double ** m0, size_t m0_extraOffset, const double ** m1, size_t m1_extraOffset, double ** m2, size_t m2_extraOffset, const double * m3, const double ** m4, size_t m4_extraOffset, const double * m5, const double ** m6, size_t m6_extraOffset, const double * m7, const double ** m8, size_t m8_extraOffset, const double * m9, size_t numElements0, unsigned * flags0, void* streamPtr) {
+  const tensorforge::LaunchConfig config = launch_config_kernel_237c6df4aaea2d67(numElements0, streamPtr);
   sycl::range<3> block (config.block[0], config.block[1], config.block[2]);
   sycl::range<3> grid (config.grid[0], config.grid[1], config.grid[2]);
   if (streamPtr == nullptr) {
     throw std::invalid_argument("stream may not be null!");
   }
   sycl::queue *stream = static_cast<sycl::queue *>(streamPtr);
-  kernel_kernel_9f83c023ba433991(stream, grid, block, m0, m0_extraOffset, m1, m1_extraOffset, m2, m2_extraOffset, m3, m4, m4_extraOffset, m5, m6, m6_extraOffset, m7, m8, m8_extraOffset, m9, numElements0, flags0);
+  kernel_kernel_237c6df4aaea2d67(stream, grid, block, m0, m0_extraOffset, m1, m1_extraOffset, m2, m2_extraOffset, m3, m4, m4_extraOffset, m5, m6, m6_extraOffset, m7, m8, m8_extraOffset, m9, numElements0, flags0);
   CHECK_ERR;
 }
 
 
 // === kernel ===
-class kernel_kernel_9f83c023ba433991_k;
-inline void kernel_kernel_9f83c023ba433991(sycl::queue *stream, sycl::range<3> group_count, sycl::range<3> group_size, const double ** m0, size_t m0_extraOffset, const double ** m1, size_t m1_extraOffset, double ** m2, size_t m2_extraOffset, const double * m3, const double ** m4, size_t m4_extraOffset, const double * m5, const double ** m6, size_t m6_extraOffset, const double * m7, const double ** m8, size_t m8_extraOffset, const double * m9, size_t numElements0, unsigned * flags0) {
+class kernel_kernel_237c6df4aaea2d67_k;
+inline void kernel_kernel_237c6df4aaea2d67(sycl::queue *stream, sycl::range<3> group_count, sycl::range<3> group_size, const double ** m0, size_t m0_extraOffset, const double ** m1, size_t m1_extraOffset, double ** m2, size_t m2_extraOffset, const double * m3, const double ** m4, size_t m4_extraOffset, const double * m5, const double ** m6, size_t m6_extraOffset, const double * m7, const double ** m8, size_t m8_extraOffset, const double * m9, size_t numElements0, unsigned * flags0) {
   stream->submit([&](sycl::handler &cgh) {
-    cgh.parallel_for<kernel_kernel_9f83c023ba433991_k>(sycl::nd_range<3>{{group_count.get(2) * group_size.get(2), group_count.get(1) * group_size.get(1), group_count.get(0) * group_size.get(0)}, {group_size.get(2), group_size.get(1), group_size.get(0)}}, sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>}, [=](sycl::nd_item<3> item) [[intel::sycl_explicit_simd]] [[intel::kernel_args_restrict]] {
+    cgh.parallel_for<kernel_kernel_237c6df4aaea2d67_k>(sycl::nd_range<3>{{group_count.get(2) * group_size.get(2), group_count.get(1) * group_size.get(1), group_count.get(0) * group_size.get(0)}, {group_size.get(2), group_size.get(1), group_size.get(0)}}, sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>}, [=](sycl::nd_item<3> item) [[intel::sycl_explicit_simd]] [[intel::kernel_args_restrict]] {
       tensorforge::slmReserve<3200 * sizeof(double)>(); {
         using namespace tensorforge::literals;
         // generated with TensorForge. Version: 0.0.1
@@ -126,29 +126,29 @@ inline void kernel_kernel_9f83c023ba433991(sycl::queue *stream, sycl::range<3> g
           const double *const __restrict__ glb_m9 = &m9[0];
           tensorforge::intel_esimd::simd<double, 144> r0(0.0);
           const uint32_t flagWordFirst = flags0 == nullptr ? 1 : flags0[v3_batchId1];
-          size_t v1469_flagSecondAhead = v3_batchId1 + (item.get_group_range(2) * item.get_group().get_local_range(1));
-          const uint32_t flagWordSecond = flags0 == nullptr ? 1 : flags0[((v1469_flagSecondAhead < numElements0) ? v1469_flagSecondAhead : v3_batchId1)];
+          size_t v1453_flagSecondAhead = v3_batchId1 + (item.get_group_range(2) * item.get_group().get_local_range(1));
+          const uint32_t flagWordSecond = flags0 == nullptr ? 1 : flags0[((v1453_flagSecondAhead < numElements0) ? v1453_flagSecondAhead : v3_batchId1)];
           const bool allowed_peel = static_cast<bool>(flagWordFirst);
           const double *const __restrict__ peel_glb_m0 = &m0[v3_batchId1][0 + m0_extraOffset];
           if (allowed_peel) {
             // r0 = load{g>r}(peel_glb_m0);
             #pragma unroll
-            for (int32_t v1483_i1 = 0; v1483_i1 < 9; ++v1483_i1) {
-              tensorforge::intel_esimd::simd<double, 10> v1485_data;
-              v1485_data.copy_from(peel_glb_m0 + ((v1483_i1 * 20)));
-              r0.template select<10, 1>((v1483_i1 * 16)) = v1485_data;
+            for (int32_t v1467_i1 = 0; v1467_i1 < 9; ++v1467_i1) {
+              tensorforge::intel_esimd::simd<double, 10> v1469_data;
+              v1469_data.copy_from(peel_glb_m0 + ((v1467_i1 * 20)));
+              r0.template select<10, 1>((v1467_i1 * 16)) = v1469_data;
             }
           }
-          uint32_t v1473_flagWord(flagWordFirst);
-          uint32_t v1474_flagWordNext(flagWordSecond);
+          uint32_t v1457_flagWord(flagWordFirst);
+          uint32_t v1458_flagWordNext(flagWordSecond);
           for (size_t v11_batchId0 = (item.get_local_id(1) + item.get_group().get_local_range(1) * (item.get_group().get_group_id(2))); v11_batchId0 < numElements0; v11_batchId0 += (item.get_group_range(2) * item.get_group().get_local_range(1))) {
             size_t v12_ahead1 = v11_batchId0 + (item.get_group_range(2) * item.get_group().get_local_range(1));
             size_t v14_batchId1 = (v12_ahead1 < numElements0) ? v12_ahead1 : v11_batchId0;
             const double *const __restrict__ wrap_glb_m0 = &m0[v14_batchId1][0 + m0_extraOffset];
-            size_t v1493_flagAheadAhead = v14_batchId1 + (item.get_group_range(2) * item.get_group().get_local_range(1));
-            const uint32_t flagWordAhead = flags0 == nullptr ? 1 : flags0[((v1493_flagAheadAhead < numElements0) ? v1493_flagAheadAhead : v14_batchId1)];
-            const bool allowed = static_cast<bool>(v1473_flagWord);
-            const bool allowed_next = static_cast<bool>(v1474_flagWordNext);
+            size_t v1477_flagAheadAhead = v14_batchId1 + (item.get_group_range(2) * item.get_group().get_local_range(1));
+            const uint32_t flagWordAhead = flags0 == nullptr ? 1 : flags0[((v1477_flagAheadAhead < numElements0) ? v1477_flagAheadAhead : v14_batchId1)];
+            const bool allowed = static_cast<bool>(v1457_flagWord);
+            const bool allowed_next = static_cast<bool>(v1458_flagWordNext);
             if (allowed) {
               const double *const __restrict__ glb_m1 = &m1[v11_batchId0][0 + m1_extraOffset];
               double *const __restrict__ glb_m2 = &m2[v11_batchId0][0 + m2_extraOffset];
@@ -161,21 +161,21 @@ inline void kernel_kernel_9f83c023ba433991(sycl::queue *stream, sycl::range<3> g
               const double *const peel_v0Table = (0 == 0) ? glb_m1 : (0 == 1) ? glb_m4 : (0 == 2) ? glb_m6 : glb_m8;
               const double *const __restrict__ peel_glb_v0 = peel_v0Table;
               // s0 = load{g>s}(peel_glb_v0[0, 1])
-              tensorforge::intel_esimd::simd<double, 32> v1460_ld;
-              v1460_ld.copy_from(peel_glb_v0 + (0 + 0 + 2 * 0 + 0));
-              tensorforge::slmStore<double, 32>(s0 + (0 + 0 + 2 * 0 + 0), v1460_ld);
-              tensorforge::intel_esimd::simd<double, 32> v1461_ld;
-              v1461_ld.copy_from(peel_glb_v0 + (0 + 0 + 2 * 0 + 32));
-              tensorforge::slmStore<double, 32>(s0 + (0 + 0 + 2 * 0 + 32), v1461_ld);
-              tensorforge::intel_esimd::simd<double, 16> v1462_ld;
-              v1462_ld.copy_from(peel_glb_v0 + (0 + 0 + 1 * 0 + 64));
-              tensorforge::slmStore<double, 16>(s0 + (0 + 0 + 1 * 0 + 64), v1462_ld);
-              double v1463_ld = peel_glb_v0[0 + 0 + 1 * 0 + 80];
-              s0[0 + 0 + 1 * 0 + 80] = v1463_ld;
+              tensorforge::intel_esimd::simd<double, 32> v1444_ld;
+              v1444_ld.copy_from(peel_glb_v0 + (0 + 0 + 2 * 0 + 0));
+              tensorforge::slmStore<double, 32>(s0 + (0 + 0 + 2 * 0 + 0), v1444_ld);
+              tensorforge::intel_esimd::simd<double, 32> v1445_ld;
+              v1445_ld.copy_from(peel_glb_v0 + (0 + 0 + 2 * 0 + 32));
+              tensorforge::slmStore<double, 32>(s0 + (0 + 0 + 2 * 0 + 32), v1445_ld);
+              tensorforge::intel_esimd::simd<double, 16> v1446_ld;
+              v1446_ld.copy_from(peel_glb_v0 + (0 + 0 + 1 * 0 + 64));
+              tensorforge::slmStore<double, 16>(s0 + (0 + 0 + 1 * 0 + 64), v1446_ld);
+              double v1447_ld = peel_glb_v0[0 + 0 + 1 * 0 + 80];
+              s0[0 + 0 + 1 * 0 + 80] = v1447_ld;
               for (int32_t batchIdv6 = 0; batchIdv6 < 4; ++batchIdv6) {
-                int32_t v1453_tripAhead = batchIdv6 + 1;
-                int32_t v1455_trip = (v1453_tripAhead < 4) ? v1453_tripAhead : batchIdv6;
-                const double *const wrap_v0Table = (v1455_trip == 0) ? glb_m1 : (v1455_trip == 1) ? glb_m4 : (v1455_trip == 2) ? glb_m6 : glb_m8;
+                int32_t v1437_tripAhead = batchIdv6 + 1;
+                int32_t v1439_trip = (v1437_tripAhead < 4) ? v1437_tripAhead : batchIdv6;
+                const double *const wrap_v0Table = (v1439_trip == 0) ? glb_m1 : (v1439_trip == 1) ? glb_m4 : (v1439_trip == 2) ? glb_m6 : glb_m8;
                 const double *const __restrict__ wrap_glb_v0 = wrap_v0Table;
                 const double *const v1Table = (batchIdv6 == 0) ? glb_m3 : (batchIdv6 == 1) ? glb_m5 : (batchIdv6 == 2) ? glb_m7 : glb_m9;
                 const double *const __restrict__ glb_v1 = v1Table;
@@ -294,9 +294,9 @@ inline void kernel_kernel_9f83c023ba433991(sycl::queue *stream, sycl::range<3> g
                 // r1 = 0 past (0, 10)
                 // s1 = store{r>s}(localShrMem0, r1);
                 #pragma unroll
-                for (int32_t v469_i1 = 0; v469_i1 < 9; ++v469_i1) {
-                  tensorforge::intel_esimd::simd<double, 10> v472_data(r1.template select<10, 1>((v469_i1 * 16)));
-                  tensorforge::slmStore<double, 10>(s1 + ((v469_i1 * 10)), v472_data);
+                for (int32_t v453_i1 = 0; v453_i1 < 9; ++v453_i1) {
+                  tensorforge::intel_esimd::simd<double, 10> v456_data(r1.template select<10, 1>((v453_i1 * 16)));
+                  tensorforge::slmStore<double, 10>(s1 + ((v453_i1 * 10)), v456_data);
                 }
                 tensorforge::intel_esimd::simd<double, 288> r3(0.0);
                 // ir3 = +(glb_v1 * s1)
@@ -304,283 +304,283 @@ inline void kernel_kernel_9f83c023ba433991(sycl::queue *stream, sycl::range<3> g
                 tensorforge::intel_esimd::simd<double, 288> ir3(0.0);
                 tensorforge::intel_esimd::simd<double, 32> glb_v1_run0;
                 glb_v1_run0.copy_from(glb_v1 + (0_i32));
-                tensorforge::intel_esimd::simd<double, 16> v482_data(glb_v1_run0.template select<16, 1>(0));
+                tensorforge::intel_esimd::simd<double, 16> v466_data(glb_v1_run0.template select<16, 1>(0));
                 tensorforge::intel_esimd::simd<double, 96> s1_w1 = tensorforge::slmLoad<double, 96>(s1 + 0);
-                double v483_data = s1_w1[0];
-                double v488_data = s1_w1[10];
-                double v493_data = s1_w1[20];
-                double v498_data = s1_w1[30];
-                double v503_data = s1_w1[40];
-                double v508_data = s1_w1[50];
-                double v513_data = s1_w1[60];
-                double v518_data = s1_w1[70];
-                double v523_data = s1_w1[80];
-                tensorforge::intel_esimd::simd<double, 16> v529_data(glb_v1_run0.template select<16, 1>(16));
+                double v467_data = s1_w1[0];
+                double v472_data = s1_w1[10];
+                double v477_data = s1_w1[20];
+                double v482_data = s1_w1[30];
+                double v487_data = s1_w1[40];
+                double v492_data = s1_w1[50];
+                double v497_data = s1_w1[60];
+                double v502_data = s1_w1[70];
+                double v507_data = s1_w1[80];
+                tensorforge::intel_esimd::simd<double, 16> v513_data(glb_v1_run0.template select<16, 1>(16));
                 tensorforge::intel_esimd::simd<double, 32> glb_v1_run1;
                 glb_v1_run1.copy_from(glb_v1 + (20_i32));
-                tensorforge::intel_esimd::simd<double, 16> v575_data(glb_v1_run1.template select<16, 1>(0));
-                double v576_data = s1_w1[1];
-                double v581_data = s1_w1[11];
-                double v586_data = s1_w1[21];
-                double v591_data = s1_w1[31];
-                double v596_data = s1_w1[41];
-                double v601_data = s1_w1[51];
-                double v606_data = s1_w1[61];
-                double v611_data = s1_w1[71];
-                double v616_data = s1_w1[81];
-                tensorforge::intel_esimd::simd<double, 16> v621_data(glb_v1_run1.template select<16, 1>(16));
+                tensorforge::intel_esimd::simd<double, 16> v559_data(glb_v1_run1.template select<16, 1>(0));
+                double v560_data = s1_w1[1];
+                double v565_data = s1_w1[11];
+                double v570_data = s1_w1[21];
+                double v575_data = s1_w1[31];
+                double v580_data = s1_w1[41];
+                double v585_data = s1_w1[51];
+                double v590_data = s1_w1[61];
+                double v595_data = s1_w1[71];
+                double v600_data = s1_w1[81];
+                tensorforge::intel_esimd::simd<double, 16> v605_data(glb_v1_run1.template select<16, 1>(16));
                 tensorforge::intel_esimd::simd<double, 32> glb_v1_run2;
                 glb_v1_run2.copy_from(glb_v1 + (40_i32));
-                tensorforge::intel_esimd::simd<double, 16> v667_data(glb_v1_run2.template select<16, 1>(0));
-                double v668_data = s1_w1[2];
-                double v673_data = s1_w1[12];
-                double v678_data = s1_w1[22];
-                double v683_data = s1_w1[32];
-                double v688_data = s1_w1[42];
-                double v693_data = s1_w1[52];
-                double v698_data = s1_w1[62];
-                double v703_data = s1_w1[72];
-                double v708_data = s1_w1[82];
-                tensorforge::intel_esimd::simd<double, 16> v713_data(glb_v1_run2.template select<16, 1>(16));
-                tensorforge::intel_esimd::simd<double, 16> v747_p = ((v529_data * v513_data) + (v621_data * v606_data)) + (v713_data * v698_data);
-                tensorforge::intel_esimd::simd<double, 16> v752_p = ((v529_data * v518_data) + (v621_data * v611_data)) + (v713_data * v703_data);
-                tensorforge::intel_esimd::simd<double, 16> v757_p = ((v529_data * v523_data) + (v621_data * v616_data)) + (v713_data * v708_data);
+                tensorforge::intel_esimd::simd<double, 16> v651_data(glb_v1_run2.template select<16, 1>(0));
+                double v652_data = s1_w1[2];
+                double v657_data = s1_w1[12];
+                double v662_data = s1_w1[22];
+                double v667_data = s1_w1[32];
+                double v672_data = s1_w1[42];
+                double v677_data = s1_w1[52];
+                double v682_data = s1_w1[62];
+                double v687_data = s1_w1[72];
+                double v692_data = s1_w1[82];
+                tensorforge::intel_esimd::simd<double, 16> v697_data(glb_v1_run2.template select<16, 1>(16));
+                tensorforge::intel_esimd::simd<double, 16> v731_p = ((v513_data * v497_data) + (v605_data * v590_data)) + (v697_data * v682_data);
+                tensorforge::intel_esimd::simd<double, 16> v736_p = ((v513_data * v502_data) + (v605_data * v595_data)) + (v697_data * v687_data);
+                tensorforge::intel_esimd::simd<double, 16> v741_p = ((v513_data * v507_data) + (v605_data * v600_data)) + (v697_data * v692_data);
                 tensorforge::intel_esimd::simd<double, 32> glb_v1_run3;
                 glb_v1_run3.copy_from(glb_v1 + (60_i32));
-                tensorforge::intel_esimd::simd<double, 16> v759_data(glb_v1_run3.template select<16, 1>(0));
-                double v760_data = s1_w1[3];
-                tensorforge::intel_esimd::simd<double, 16> v763_p = (((v482_data * v483_data) + (v575_data * v576_data)) + (v667_data * v668_data)) + (v759_data * v760_data);
-                double v765_data = s1_w1[13];
-                tensorforge::intel_esimd::simd<double, 16> v768_p = (((v482_data * v488_data) + (v575_data * v581_data)) + (v667_data * v673_data)) + (v759_data * v765_data);
-                double v770_data = s1_w1[23];
-                tensorforge::intel_esimd::simd<double, 16> v773_p = (((v482_data * v493_data) + (v575_data * v586_data)) + (v667_data * v678_data)) + (v759_data * v770_data);
-                double v775_data = s1_w1[33];
-                tensorforge::intel_esimd::simd<double, 16> v778_p = (((v482_data * v498_data) + (v575_data * v591_data)) + (v667_data * v683_data)) + (v759_data * v775_data);
-                double v780_data = s1_w1[43];
-                tensorforge::intel_esimd::simd<double, 16> v783_p = (((v482_data * v503_data) + (v575_data * v596_data)) + (v667_data * v688_data)) + (v759_data * v780_data);
-                double v785_data = s1_w1[53];
-                tensorforge::intel_esimd::simd<double, 16> v788_p = (((v482_data * v508_data) + (v575_data * v601_data)) + (v667_data * v693_data)) + (v759_data * v785_data);
-                double v790_data = s1_w1[63];
-                tensorforge::intel_esimd::simd<double, 16> v793_p = (((v482_data * v513_data) + (v575_data * v606_data)) + (v667_data * v698_data)) + (v759_data * v790_data);
-                double v795_data = s1_w1[73];
-                tensorforge::intel_esimd::simd<double, 16> v798_p = (((v482_data * v518_data) + (v575_data * v611_data)) + (v667_data * v703_data)) + (v759_data * v795_data);
-                double v800_data = s1_w1[83];
-                tensorforge::intel_esimd::simd<double, 16> v803_p = (((v482_data * v523_data) + (v575_data * v616_data)) + (v667_data * v708_data)) + (v759_data * v800_data);
-                tensorforge::intel_esimd::simd<double, 16> v805_data(glb_v1_run3.template select<16, 1>(16));
-                tensorforge::intel_esimd::simd<double, 16> v809_p = (((v529_data * v483_data) + (v621_data * v576_data)) + (v713_data * v668_data)) + (v805_data * v760_data);
-                tensorforge::intel_esimd::simd<double, 16> v814_p = (((v529_data * v488_data) + (v621_data * v581_data)) + (v713_data * v673_data)) + (v805_data * v765_data);
-                tensorforge::intel_esimd::simd<double, 16> v819_p = (((v529_data * v493_data) + (v621_data * v586_data)) + (v713_data * v678_data)) + (v805_data * v770_data);
-                tensorforge::intel_esimd::simd<double, 16> v824_p = (((v529_data * v498_data) + (v621_data * v591_data)) + (v713_data * v683_data)) + (v805_data * v775_data);
-                tensorforge::intel_esimd::simd<double, 16> v829_p = (((v529_data * v503_data) + (v621_data * v596_data)) + (v713_data * v688_data)) + (v805_data * v780_data);
-                tensorforge::intel_esimd::simd<double, 16> v834_p = (((v529_data * v508_data) + (v621_data * v601_data)) + (v713_data * v693_data)) + (v805_data * v785_data);
+                tensorforge::intel_esimd::simd<double, 16> v743_data(glb_v1_run3.template select<16, 1>(0));
+                double v744_data = s1_w1[3];
+                tensorforge::intel_esimd::simd<double, 16> v747_p = (((v466_data * v467_data) + (v559_data * v560_data)) + (v651_data * v652_data)) + (v743_data * v744_data);
+                double v749_data = s1_w1[13];
+                tensorforge::intel_esimd::simd<double, 16> v752_p = (((v466_data * v472_data) + (v559_data * v565_data)) + (v651_data * v657_data)) + (v743_data * v749_data);
+                double v754_data = s1_w1[23];
+                tensorforge::intel_esimd::simd<double, 16> v757_p = (((v466_data * v477_data) + (v559_data * v570_data)) + (v651_data * v662_data)) + (v743_data * v754_data);
+                double v759_data = s1_w1[33];
+                tensorforge::intel_esimd::simd<double, 16> v762_p = (((v466_data * v482_data) + (v559_data * v575_data)) + (v651_data * v667_data)) + (v743_data * v759_data);
+                double v764_data = s1_w1[43];
+                tensorforge::intel_esimd::simd<double, 16> v767_p = (((v466_data * v487_data) + (v559_data * v580_data)) + (v651_data * v672_data)) + (v743_data * v764_data);
+                double v769_data = s1_w1[53];
+                tensorforge::intel_esimd::simd<double, 16> v772_p = (((v466_data * v492_data) + (v559_data * v585_data)) + (v651_data * v677_data)) + (v743_data * v769_data);
+                double v774_data = s1_w1[63];
+                tensorforge::intel_esimd::simd<double, 16> v777_p = (((v466_data * v497_data) + (v559_data * v590_data)) + (v651_data * v682_data)) + (v743_data * v774_data);
+                double v779_data = s1_w1[73];
+                tensorforge::intel_esimd::simd<double, 16> v782_p = (((v466_data * v502_data) + (v559_data * v595_data)) + (v651_data * v687_data)) + (v743_data * v779_data);
+                double v784_data = s1_w1[83];
+                tensorforge::intel_esimd::simd<double, 16> v787_p = (((v466_data * v507_data) + (v559_data * v600_data)) + (v651_data * v692_data)) + (v743_data * v784_data);
+                tensorforge::intel_esimd::simd<double, 16> v789_data(glb_v1_run3.template select<16, 1>(16));
+                tensorforge::intel_esimd::simd<double, 16> v793_p = (((v513_data * v467_data) + (v605_data * v560_data)) + (v697_data * v652_data)) + (v789_data * v744_data);
+                tensorforge::intel_esimd::simd<double, 16> v798_p = (((v513_data * v472_data) + (v605_data * v565_data)) + (v697_data * v657_data)) + (v789_data * v749_data);
+                tensorforge::intel_esimd::simd<double, 16> v803_p = (((v513_data * v477_data) + (v605_data * v570_data)) + (v697_data * v662_data)) + (v789_data * v754_data);
+                tensorforge::intel_esimd::simd<double, 16> v808_p = (((v513_data * v482_data) + (v605_data * v575_data)) + (v697_data * v667_data)) + (v789_data * v759_data);
+                tensorforge::intel_esimd::simd<double, 16> v813_p = (((v513_data * v487_data) + (v605_data * v580_data)) + (v697_data * v672_data)) + (v789_data * v764_data);
+                tensorforge::intel_esimd::simd<double, 16> v818_p = (((v513_data * v492_data) + (v605_data * v585_data)) + (v697_data * v677_data)) + (v789_data * v769_data);
                 // r2 = load{g>r}(glb_m2);
                 #pragma unroll
-                for (int32_t v1403_i0 = 0; v1403_i0 < 1; ++v1403_i0) {
-                  int32_t v1405_lead = v1403_i0 * 16;
+                for (int32_t v1387_i0 = 0; v1387_i0 < 1; ++v1387_i0) {
+                  int32_t v1389_lead = v1387_i0 * 16;
                   #pragma unroll
-                  for (int32_t v1404_i1 = 0; v1404_i1 < 9; ++v1404_i1) {
-                    tensorforge::intel_esimd::simd<double, 16> v1409_data;
-                    v1409_data.copy_from(glb_m2 + ((v1405_lead + (v1404_i1 * 20))));
-                    r2.template select<16, 1>((v1405_lead + (v1404_i1 * 32))) = v1409_data;
+                  for (int32_t v1388_i1 = 0; v1388_i1 < 9; ++v1388_i1) {
+                    tensorforge::intel_esimd::simd<double, 16> v1393_data;
+                    v1393_data.copy_from(glb_m2 + ((v1389_lead + (v1388_i1 * 20))));
+                    r2.template select<16, 1>((v1389_lead + (v1388_i1 * 32))) = v1393_data;
                   }
                 }
                 #pragma unroll
-                for (int32_t v1412_i1 = 0; v1412_i1 < 9; ++v1412_i1) {
-                  tensorforge::intel_esimd::simd<double, 16> v1418_data(0.0);
-                  tensorforge::intel_esimd::simd<double, 4> v1418_data_part;
-                  v1418_data_part.copy_from(glb_m2 + ((16_i32 + (v1412_i1 * 20))));
-                  v1418_data.template select<4, 1>(0) = v1418_data_part;
-                  r2.template select<16, 1>((16 + (v1412_i1 * 32))) = v1418_data;
+                for (int32_t v1396_i1 = 0; v1396_i1 < 9; ++v1396_i1) {
+                  tensorforge::intel_esimd::simd<double, 16> v1402_data(0.0);
+                  tensorforge::intel_esimd::simd<double, 4> v1402_data_part;
+                  v1402_data_part.copy_from(glb_m2 + ((16_i32 + (v1396_i1 * 20))));
+                  v1402_data.template select<4, 1>(0) = v1402_data_part;
+                  r2.template select<16, 1>((16 + (v1396_i1 * 32))) = v1402_data;
                 }
                 tensorforge::intel_esimd::simd<double, 32> glb_v1_run4;
                 glb_v1_run4.copy_from(glb_v1 + (80_i32));
-                tensorforge::intel_esimd::simd<double, 16> v851_data(glb_v1_run4.template select<16, 1>(0));
+                tensorforge::intel_esimd::simd<double, 16> v835_data(glb_v1_run4.template select<16, 1>(0));
                 tensorforge::intel_esimd::simd<double, 92> s1_w2 = tensorforge::slmLoad<double, 92>(s1 + 4);
-                double v852_data = s1_w2[0];
-                double v857_data = s1_w2[10];
-                double v862_data = s1_w2[20];
-                double v867_data = s1_w2[30];
-                double v872_data = s1_w2[40];
-                double v877_data = s1_w2[50];
-                double v882_data = s1_w2[60];
-                double v887_data = s1_w2[70];
-                double v892_data = s1_w2[80];
-                tensorforge::intel_esimd::simd<double, 16> v897_data(glb_v1_run4.template select<16, 1>(16));
+                double v836_data = s1_w2[0];
+                double v841_data = s1_w2[10];
+                double v846_data = s1_w2[20];
+                double v851_data = s1_w2[30];
+                double v856_data = s1_w2[40];
+                double v861_data = s1_w2[50];
+                double v866_data = s1_w2[60];
+                double v871_data = s1_w2[70];
+                double v876_data = s1_w2[80];
+                tensorforge::intel_esimd::simd<double, 16> v881_data(glb_v1_run4.template select<16, 1>(16));
                 tensorforge::intel_esimd::simd<double, 32> glb_v1_run5;
                 glb_v1_run5.copy_from(glb_v1 + (100_i32));
-                tensorforge::intel_esimd::simd<double, 16> v943_data(glb_v1_run5.template select<16, 1>(0));
-                double v944_data = s1_w2[1];
-                double v949_data = s1_w2[11];
-                double v954_data = s1_w2[21];
-                double v959_data = s1_w2[31];
-                double v964_data = s1_w2[41];
-                double v969_data = s1_w2[51];
-                double v974_data = s1_w2[61];
-                double v979_data = s1_w2[71];
-                double v984_data = s1_w2[81];
-                tensorforge::intel_esimd::simd<double, 16> v989_data(glb_v1_run5.template select<16, 1>(16));
-                tensorforge::intel_esimd::simd<double, 16> v1003_p = (v819_p + (v897_data * v862_data)) + (v989_data * v954_data);
-                tensorforge::intel_esimd::simd<double, 16> v1008_p = (v824_p + (v897_data * v867_data)) + (v989_data * v959_data);
-                tensorforge::intel_esimd::simd<double, 16> v1013_p = (v829_p + (v897_data * v872_data)) + (v989_data * v964_data);
-                tensorforge::intel_esimd::simd<double, 16> v1018_p = (v834_p + (v897_data * v877_data)) + (v989_data * v969_data);
-                tensorforge::intel_esimd::simd<double, 16> v1023_p = ((v747_p + (v805_data * v790_data)) + (v897_data * v882_data)) + (v989_data * v974_data);
-                tensorforge::intel_esimd::simd<double, 16> v1028_p = ((v752_p + (v805_data * v795_data)) + (v897_data * v887_data)) + (v989_data * v979_data);
-                tensorforge::intel_esimd::simd<double, 16> v1033_p = ((v757_p + (v805_data * v800_data)) + (v897_data * v892_data)) + (v989_data * v984_data);
+                tensorforge::intel_esimd::simd<double, 16> v927_data(glb_v1_run5.template select<16, 1>(0));
+                double v928_data = s1_w2[1];
+                double v933_data = s1_w2[11];
+                double v938_data = s1_w2[21];
+                double v943_data = s1_w2[31];
+                double v948_data = s1_w2[41];
+                double v953_data = s1_w2[51];
+                double v958_data = s1_w2[61];
+                double v963_data = s1_w2[71];
+                double v968_data = s1_w2[81];
+                tensorforge::intel_esimd::simd<double, 16> v973_data(glb_v1_run5.template select<16, 1>(16));
+                tensorforge::intel_esimd::simd<double, 16> v987_p = (v803_p + (v881_data * v846_data)) + (v973_data * v938_data);
+                tensorforge::intel_esimd::simd<double, 16> v992_p = (v808_p + (v881_data * v851_data)) + (v973_data * v943_data);
+                tensorforge::intel_esimd::simd<double, 16> v997_p = (v813_p + (v881_data * v856_data)) + (v973_data * v948_data);
+                tensorforge::intel_esimd::simd<double, 16> v1002_p = (v818_p + (v881_data * v861_data)) + (v973_data * v953_data);
+                tensorforge::intel_esimd::simd<double, 16> v1007_p = ((v731_p + (v789_data * v774_data)) + (v881_data * v866_data)) + (v973_data * v958_data);
+                tensorforge::intel_esimd::simd<double, 16> v1012_p = ((v736_p + (v789_data * v779_data)) + (v881_data * v871_data)) + (v973_data * v963_data);
+                tensorforge::intel_esimd::simd<double, 16> v1017_p = ((v741_p + (v789_data * v784_data)) + (v881_data * v876_data)) + (v973_data * v968_data);
                 tensorforge::intel_esimd::simd<double, 32> glb_v1_run6;
                 glb_v1_run6.copy_from(glb_v1 + (120_i32));
-                tensorforge::intel_esimd::simd<double, 16> v1035_data(glb_v1_run6.template select<16, 1>(0));
-                double v1036_data = s1_w2[2];
-                tensorforge::intel_esimd::simd<double, 16> v1039_p = ((v763_p + (v851_data * v852_data)) + (v943_data * v944_data)) + (v1035_data * v1036_data);
-                double v1041_data = s1_w2[12];
-                tensorforge::intel_esimd::simd<double, 16> v1044_p = ((v768_p + (v851_data * v857_data)) + (v943_data * v949_data)) + (v1035_data * v1041_data);
-                double v1046_data = s1_w2[22];
-                tensorforge::intel_esimd::simd<double, 16> v1049_p = ((v773_p + (v851_data * v862_data)) + (v943_data * v954_data)) + (v1035_data * v1046_data);
-                double v1051_data = s1_w2[32];
-                tensorforge::intel_esimd::simd<double, 16> v1054_p = ((v778_p + (v851_data * v867_data)) + (v943_data * v959_data)) + (v1035_data * v1051_data);
-                double v1056_data = s1_w2[42];
-                tensorforge::intel_esimd::simd<double, 16> v1059_p = ((v783_p + (v851_data * v872_data)) + (v943_data * v964_data)) + (v1035_data * v1056_data);
-                double v1061_data = s1_w2[52];
-                tensorforge::intel_esimd::simd<double, 16> v1064_p = ((v788_p + (v851_data * v877_data)) + (v943_data * v969_data)) + (v1035_data * v1061_data);
-                double v1066_data = s1_w2[62];
-                tensorforge::intel_esimd::simd<double, 16> v1069_p = ((v793_p + (v851_data * v882_data)) + (v943_data * v974_data)) + (v1035_data * v1066_data);
-                double v1071_data = s1_w2[72];
-                tensorforge::intel_esimd::simd<double, 16> v1074_p = ((v798_p + (v851_data * v887_data)) + (v943_data * v979_data)) + (v1035_data * v1071_data);
-                double v1076_data = s1_w2[82];
-                tensorforge::intel_esimd::simd<double, 16> v1079_p = ((v803_p + (v851_data * v892_data)) + (v943_data * v984_data)) + (v1035_data * v1076_data);
-                tensorforge::intel_esimd::simd<double, 16> v1081_data(glb_v1_run6.template select<16, 1>(16));
-                tensorforge::intel_esimd::simd<double, 16> v1085_p = ((v809_p + (v897_data * v852_data)) + (v989_data * v944_data)) + (v1081_data * v1036_data);
-                tensorforge::intel_esimd::simd<double, 16> v1090_p = ((v814_p + (v897_data * v857_data)) + (v989_data * v949_data)) + (v1081_data * v1041_data);
+                tensorforge::intel_esimd::simd<double, 16> v1019_data(glb_v1_run6.template select<16, 1>(0));
+                double v1020_data = s1_w2[2];
+                tensorforge::intel_esimd::simd<double, 16> v1023_p = ((v747_p + (v835_data * v836_data)) + (v927_data * v928_data)) + (v1019_data * v1020_data);
+                double v1025_data = s1_w2[12];
+                tensorforge::intel_esimd::simd<double, 16> v1028_p = ((v752_p + (v835_data * v841_data)) + (v927_data * v933_data)) + (v1019_data * v1025_data);
+                double v1030_data = s1_w2[22];
+                tensorforge::intel_esimd::simd<double, 16> v1033_p = ((v757_p + (v835_data * v846_data)) + (v927_data * v938_data)) + (v1019_data * v1030_data);
+                double v1035_data = s1_w2[32];
+                tensorforge::intel_esimd::simd<double, 16> v1038_p = ((v762_p + (v835_data * v851_data)) + (v927_data * v943_data)) + (v1019_data * v1035_data);
+                double v1040_data = s1_w2[42];
+                tensorforge::intel_esimd::simd<double, 16> v1043_p = ((v767_p + (v835_data * v856_data)) + (v927_data * v948_data)) + (v1019_data * v1040_data);
+                double v1045_data = s1_w2[52];
+                tensorforge::intel_esimd::simd<double, 16> v1048_p = ((v772_p + (v835_data * v861_data)) + (v927_data * v953_data)) + (v1019_data * v1045_data);
+                double v1050_data = s1_w2[62];
+                tensorforge::intel_esimd::simd<double, 16> v1053_p = ((v777_p + (v835_data * v866_data)) + (v927_data * v958_data)) + (v1019_data * v1050_data);
+                double v1055_data = s1_w2[72];
+                tensorforge::intel_esimd::simd<double, 16> v1058_p = ((v782_p + (v835_data * v871_data)) + (v927_data * v963_data)) + (v1019_data * v1055_data);
+                double v1060_data = s1_w2[82];
+                tensorforge::intel_esimd::simd<double, 16> v1063_p = ((v787_p + (v835_data * v876_data)) + (v927_data * v968_data)) + (v1019_data * v1060_data);
+                tensorforge::intel_esimd::simd<double, 16> v1065_data(glb_v1_run6.template select<16, 1>(16));
+                tensorforge::intel_esimd::simd<double, 16> v1069_p = ((v793_p + (v881_data * v836_data)) + (v973_data * v928_data)) + (v1065_data * v1020_data);
+                tensorforge::intel_esimd::simd<double, 16> v1074_p = ((v798_p + (v881_data * v841_data)) + (v973_data * v933_data)) + (v1065_data * v1025_data);
                 // s0 = load{g>s}(wrap_glb_v0[0, 1])
-                tensorforge::intel_esimd::simd<double, 32> v1464_ld;
-                v1464_ld.copy_from(wrap_glb_v0 + (0 + 0 + 2 * 0 + 0));
-                tensorforge::slmStore<double, 32>(s0 + (0 + 0 + 2 * 0 + 0), v1464_ld);
-                tensorforge::intel_esimd::simd<double, 32> v1465_ld;
-                v1465_ld.copy_from(wrap_glb_v0 + (0 + 0 + 2 * 0 + 32));
-                tensorforge::slmStore<double, 32>(s0 + (0 + 0 + 2 * 0 + 32), v1465_ld);
-                tensorforge::intel_esimd::simd<double, 16> v1466_ld;
-                v1466_ld.copy_from(wrap_glb_v0 + (0 + 0 + 1 * 0 + 64));
-                tensorforge::slmStore<double, 16>(s0 + (0 + 0 + 1 * 0 + 64), v1466_ld);
-                double v1467_ld = wrap_glb_v0[0 + 0 + 1 * 0 + 80];
-                s0[0 + 0 + 1 * 0 + 80] = v1467_ld;
+                tensorforge::intel_esimd::simd<double, 32> v1448_ld;
+                v1448_ld.copy_from(wrap_glb_v0 + (0 + 0 + 2 * 0 + 0));
+                tensorforge::slmStore<double, 32>(s0 + (0 + 0 + 2 * 0 + 0), v1448_ld);
+                tensorforge::intel_esimd::simd<double, 32> v1449_ld;
+                v1449_ld.copy_from(wrap_glb_v0 + (0 + 0 + 2 * 0 + 32));
+                tensorforge::slmStore<double, 32>(s0 + (0 + 0 + 2 * 0 + 32), v1449_ld);
+                tensorforge::intel_esimd::simd<double, 16> v1450_ld;
+                v1450_ld.copy_from(wrap_glb_v0 + (0 + 0 + 1 * 0 + 64));
+                tensorforge::slmStore<double, 16>(s0 + (0 + 0 + 1 * 0 + 64), v1450_ld);
+                double v1451_ld = wrap_glb_v0[0 + 0 + 1 * 0 + 80];
+                s0[0 + 0 + 1 * 0 + 80] = v1451_ld;
                 tensorforge::intel_esimd::simd<double, 32> glb_v1_run7;
                 glb_v1_run7.copy_from(glb_v1 + (140_i32));
-                tensorforge::intel_esimd::simd<double, 16> v1127_data(glb_v1_run7.template select<16, 1>(0));
+                tensorforge::intel_esimd::simd<double, 16> v1111_data(glb_v1_run7.template select<16, 1>(0));
                 tensorforge::intel_esimd::simd<double, 89> s1_w3 = tensorforge::slmLoad<double, 89>(s1 + 7);
-                double v1128_data = s1_w3[0];
-                double v1133_data = s1_w3[10];
-                double v1138_data = s1_w3[20];
-                double v1143_data = s1_w3[30];
-                double v1148_data = s1_w3[40];
-                double v1153_data = s1_w3[50];
-                double v1158_data = s1_w3[60];
-                double v1163_data = s1_w3[70];
-                double v1168_data = s1_w3[80];
-                tensorforge::intel_esimd::simd<double, 16> v1173_data(glb_v1_run7.template select<16, 1>(16));
+                double v1112_data = s1_w3[0];
+                double v1117_data = s1_w3[10];
+                double v1122_data = s1_w3[20];
+                double v1127_data = s1_w3[30];
+                double v1132_data = s1_w3[40];
+                double v1137_data = s1_w3[50];
+                double v1142_data = s1_w3[60];
+                double v1147_data = s1_w3[70];
+                double v1152_data = s1_w3[80];
+                tensorforge::intel_esimd::simd<double, 16> v1157_data(glb_v1_run7.template select<16, 1>(16));
                 tensorforge::intel_esimd::simd<double, 32> glb_v1_run8;
                 glb_v1_run8.copy_from(glb_v1 + (160_i32));
-                tensorforge::intel_esimd::simd<double, 16> v1219_data(glb_v1_run8.template select<16, 1>(0));
-                double v1220_data = s1_w3[1];
-                double v1225_data = s1_w3[11];
-                tensorforge::intel_esimd::simd<double, 16> v1228_p = (v1044_p + (v1127_data * v1133_data)) + (v1219_data * v1225_data);
-                double v1230_data = s1_w3[21];
-                tensorforge::intel_esimd::simd<double, 16> v1233_p = (v1049_p + (v1127_data * v1138_data)) + (v1219_data * v1230_data);
-                double v1235_data = s1_w3[31];
-                tensorforge::intel_esimd::simd<double, 16> v1238_p = (v1054_p + (v1127_data * v1143_data)) + (v1219_data * v1235_data);
-                double v1240_data = s1_w3[41];
-                tensorforge::intel_esimd::simd<double, 16> v1243_p = (v1059_p + (v1127_data * v1148_data)) + (v1219_data * v1240_data);
-                double v1245_data = s1_w3[51];
-                tensorforge::intel_esimd::simd<double, 16> v1248_p = (v1064_p + (v1127_data * v1153_data)) + (v1219_data * v1245_data);
-                double v1250_data = s1_w3[61];
-                tensorforge::intel_esimd::simd<double, 16> v1253_p = (v1069_p + (v1127_data * v1158_data)) + (v1219_data * v1250_data);
-                double v1255_data = s1_w3[71];
-                tensorforge::intel_esimd::simd<double, 16> v1258_p = (v1074_p + (v1127_data * v1163_data)) + (v1219_data * v1255_data);
-                double v1260_data = s1_w3[81];
-                tensorforge::intel_esimd::simd<double, 16> v1263_p = (v1079_p + (v1127_data * v1168_data)) + (v1219_data * v1260_data);
-                tensorforge::intel_esimd::simd<double, 16> v1265_data(glb_v1_run8.template select<16, 1>(16));
-                tensorforge::intel_esimd::simd<double, 16> v1269_p = (v1085_p + (v1173_data * v1128_data)) + (v1265_data * v1220_data);
-                tensorforge::intel_esimd::simd<double, 16> v1274_p = (v1090_p + (v1173_data * v1133_data)) + (v1265_data * v1225_data);
-                tensorforge::intel_esimd::simd<double, 16> v1279_p = ((v1003_p + (v1081_data * v1046_data)) + (v1173_data * v1138_data)) + (v1265_data * v1230_data);
-                tensorforge::intel_esimd::simd<double, 16> v1284_p = ((v1008_p + (v1081_data * v1051_data)) + (v1173_data * v1143_data)) + (v1265_data * v1235_data);
-                tensorforge::intel_esimd::simd<double, 16> v1289_p = ((v1013_p + (v1081_data * v1056_data)) + (v1173_data * v1148_data)) + (v1265_data * v1240_data);
-                tensorforge::intel_esimd::simd<double, 16> v1294_p = ((v1018_p + (v1081_data * v1061_data)) + (v1173_data * v1153_data)) + (v1265_data * v1245_data);
-                tensorforge::intel_esimd::simd<double, 16> v1299_p = ((v1023_p + (v1081_data * v1066_data)) + (v1173_data * v1158_data)) + (v1265_data * v1250_data);
-                tensorforge::intel_esimd::simd<double, 16> v1304_p = ((v1028_p + (v1081_data * v1071_data)) + (v1173_data * v1163_data)) + (v1265_data * v1255_data);
-                tensorforge::intel_esimd::simd<double, 16> v1309_p = ((v1033_p + (v1081_data * v1076_data)) + (v1173_data * v1168_data)) + (v1265_data * v1260_data);
-                tensorforge::intel_esimd::simd<double, 16> v1311_data;
-                v1311_data.copy_from(glb_v1 + (180_i32));
-                double v1312_data = s1_w3[2];
-                ir3.template select<16, 1>(0) = (((v1039_p + (v1127_data * v1128_data)) + (v1219_data * v1220_data)) + (v1311_data * v1312_data));
-                double v1317_data = s1_w3[12];
-                ir3.template select<16, 1>(32) = (v1228_p + (v1311_data * v1317_data));
-                double v1322_data = s1_w3[22];
-                ir3.template select<16, 1>(64) = (v1233_p + (v1311_data * v1322_data));
-                double v1327_data = s1_w3[32];
-                ir3.template select<16, 1>(96) = (v1238_p + (v1311_data * v1327_data));
-                double v1332_data = s1_w3[42];
-                ir3.template select<16, 1>(128) = (v1243_p + (v1311_data * v1332_data));
-                double v1337_data = s1_w3[52];
-                ir3.template select<16, 1>(160) = (v1248_p + (v1311_data * v1337_data));
-                double v1342_data = s1_w3[62];
-                ir3.template select<16, 1>(192) = (v1253_p + (v1311_data * v1342_data));
-                double v1347_data = s1_w3[72];
-                ir3.template select<16, 1>(224) = (v1258_p + (v1311_data * v1347_data));
-                double v1352_data = s1_w3[82];
-                ir3.template select<16, 1>(256) = (v1263_p + (v1311_data * v1352_data));
-                tensorforge::intel_esimd::simd<double, 16> v1357_data(0.0);
-                tensorforge::intel_esimd::simd<double, 4> v1357_data_part;
-                v1357_data_part.copy_from(glb_v1 + (196_i32));
-                v1357_data.template select<4, 1>(0) = v1357_data_part;
-                ir3.template select<16, 1>(16) = (v1269_p + (v1357_data * v1312_data));
-                ir3.template select<16, 1>(48) = (v1274_p + (v1357_data * v1317_data));
-                ir3.template select<16, 1>(80) = (v1279_p + (v1357_data * v1322_data));
-                ir3.template select<16, 1>(112) = (v1284_p + (v1357_data * v1327_data));
-                ir3.template select<16, 1>(144) = (v1289_p + (v1357_data * v1332_data));
-                ir3.template select<16, 1>(176) = (v1294_p + (v1357_data * v1337_data));
-                ir3.template select<16, 1>(208) = (v1299_p + (v1357_data * v1342_data));
-                ir3.template select<16, 1>(240) = (v1304_p + (v1357_data * v1347_data));
-                ir3.template select<16, 1>(272) = (v1309_p + (v1357_data * v1352_data));
+                tensorforge::intel_esimd::simd<double, 16> v1203_data(glb_v1_run8.template select<16, 1>(0));
+                double v1204_data = s1_w3[1];
+                double v1209_data = s1_w3[11];
+                tensorforge::intel_esimd::simd<double, 16> v1212_p = (v1028_p + (v1111_data * v1117_data)) + (v1203_data * v1209_data);
+                double v1214_data = s1_w3[21];
+                tensorforge::intel_esimd::simd<double, 16> v1217_p = (v1033_p + (v1111_data * v1122_data)) + (v1203_data * v1214_data);
+                double v1219_data = s1_w3[31];
+                tensorforge::intel_esimd::simd<double, 16> v1222_p = (v1038_p + (v1111_data * v1127_data)) + (v1203_data * v1219_data);
+                double v1224_data = s1_w3[41];
+                tensorforge::intel_esimd::simd<double, 16> v1227_p = (v1043_p + (v1111_data * v1132_data)) + (v1203_data * v1224_data);
+                double v1229_data = s1_w3[51];
+                tensorforge::intel_esimd::simd<double, 16> v1232_p = (v1048_p + (v1111_data * v1137_data)) + (v1203_data * v1229_data);
+                double v1234_data = s1_w3[61];
+                tensorforge::intel_esimd::simd<double, 16> v1237_p = (v1053_p + (v1111_data * v1142_data)) + (v1203_data * v1234_data);
+                double v1239_data = s1_w3[71];
+                tensorforge::intel_esimd::simd<double, 16> v1242_p = (v1058_p + (v1111_data * v1147_data)) + (v1203_data * v1239_data);
+                double v1244_data = s1_w3[81];
+                tensorforge::intel_esimd::simd<double, 16> v1247_p = (v1063_p + (v1111_data * v1152_data)) + (v1203_data * v1244_data);
+                tensorforge::intel_esimd::simd<double, 16> v1249_data(glb_v1_run8.template select<16, 1>(16));
+                tensorforge::intel_esimd::simd<double, 16> v1253_p = (v1069_p + (v1157_data * v1112_data)) + (v1249_data * v1204_data);
+                tensorforge::intel_esimd::simd<double, 16> v1258_p = (v1074_p + (v1157_data * v1117_data)) + (v1249_data * v1209_data);
+                tensorforge::intel_esimd::simd<double, 16> v1263_p = ((v987_p + (v1065_data * v1030_data)) + (v1157_data * v1122_data)) + (v1249_data * v1214_data);
+                tensorforge::intel_esimd::simd<double, 16> v1268_p = ((v992_p + (v1065_data * v1035_data)) + (v1157_data * v1127_data)) + (v1249_data * v1219_data);
+                tensorforge::intel_esimd::simd<double, 16> v1273_p = ((v997_p + (v1065_data * v1040_data)) + (v1157_data * v1132_data)) + (v1249_data * v1224_data);
+                tensorforge::intel_esimd::simd<double, 16> v1278_p = ((v1002_p + (v1065_data * v1045_data)) + (v1157_data * v1137_data)) + (v1249_data * v1229_data);
+                tensorforge::intel_esimd::simd<double, 16> v1283_p = ((v1007_p + (v1065_data * v1050_data)) + (v1157_data * v1142_data)) + (v1249_data * v1234_data);
+                tensorforge::intel_esimd::simd<double, 16> v1288_p = ((v1012_p + (v1065_data * v1055_data)) + (v1157_data * v1147_data)) + (v1249_data * v1239_data);
+                tensorforge::intel_esimd::simd<double, 16> v1293_p = ((v1017_p + (v1065_data * v1060_data)) + (v1157_data * v1152_data)) + (v1249_data * v1244_data);
+                tensorforge::intel_esimd::simd<double, 16> v1295_data;
+                v1295_data.copy_from(glb_v1 + (180_i32));
+                double v1296_data = s1_w3[2];
+                ir3.template select<16, 1>(0) = (((v1023_p + (v1111_data * v1112_data)) + (v1203_data * v1204_data)) + (v1295_data * v1296_data));
+                double v1301_data = s1_w3[12];
+                ir3.template select<16, 1>(32) = (v1212_p + (v1295_data * v1301_data));
+                double v1306_data = s1_w3[22];
+                ir3.template select<16, 1>(64) = (v1217_p + (v1295_data * v1306_data));
+                double v1311_data = s1_w3[32];
+                ir3.template select<16, 1>(96) = (v1222_p + (v1295_data * v1311_data));
+                double v1316_data = s1_w3[42];
+                ir3.template select<16, 1>(128) = (v1227_p + (v1295_data * v1316_data));
+                double v1321_data = s1_w3[52];
+                ir3.template select<16, 1>(160) = (v1232_p + (v1295_data * v1321_data));
+                double v1326_data = s1_w3[62];
+                ir3.template select<16, 1>(192) = (v1237_p + (v1295_data * v1326_data));
+                double v1331_data = s1_w3[72];
+                ir3.template select<16, 1>(224) = (v1242_p + (v1295_data * v1331_data));
+                double v1336_data = s1_w3[82];
+                ir3.template select<16, 1>(256) = (v1247_p + (v1295_data * v1336_data));
+                tensorforge::intel_esimd::simd<double, 16> v1341_data(0.0);
+                tensorforge::intel_esimd::simd<double, 4> v1341_data_part;
+                v1341_data_part.copy_from(glb_v1 + (196_i32));
+                v1341_data.template select<4, 1>(0) = v1341_data_part;
+                ir3.template select<16, 1>(16) = (v1253_p + (v1341_data * v1296_data));
+                ir3.template select<16, 1>(48) = (v1258_p + (v1341_data * v1301_data));
+                ir3.template select<16, 1>(80) = (v1263_p + (v1341_data * v1306_data));
+                ir3.template select<16, 1>(112) = (v1268_p + (v1341_data * v1311_data));
+                ir3.template select<16, 1>(144) = (v1273_p + (v1341_data * v1316_data));
+                ir3.template select<16, 1>(176) = (v1278_p + (v1341_data * v1321_data));
+                ir3.template select<16, 1>(208) = (v1283_p + (v1341_data * v1326_data));
+                ir3.template select<16, 1>(240) = (v1288_p + (v1341_data * v1331_data));
+                ir3.template select<16, 1>(272) = (v1293_p + (v1341_data * v1336_data));
                 // r3 = ir3 + r2
                 #pragma unroll
-                for (int32_t v1421_n0 = 0; v1421_n0 < 1; ++v1421_n0) {
-                  int32_t v1423_a = v1421_n0 * 16;
+                for (int32_t v1405_n0 = 0; v1405_n0 < 1; ++v1405_n0) {
+                  int32_t v1407_a = v1405_n0 * 16;
                   #pragma unroll
-                  for (int32_t v1422_n1 = 0; v1422_n1 < 9; ++v1422_n1) {
-                    int32_t v1425_a = v1423_a + (v1422_n1 * 32);
-                    tensorforge::intel_esimd::simd<double, 16> v1426_data(ir3.template select<16, 1>(v1425_a));
-                    tensorforge::intel_esimd::simd<double, 16> v1427_data(r2.template select<16, 1>(v1425_a));
-                    r3.template select<16, 1>(v1425_a) = (v1427_data + v1426_data);
+                  for (int32_t v1406_n1 = 0; v1406_n1 < 9; ++v1406_n1) {
+                    int32_t v1409_a = v1407_a + (v1406_n1 * 32);
+                    tensorforge::intel_esimd::simd<double, 16> v1410_data(ir3.template select<16, 1>(v1409_a));
+                    tensorforge::intel_esimd::simd<double, 16> v1411_data(r2.template select<16, 1>(v1409_a));
+                    r3.template select<16, 1>(v1409_a) = (v1411_data + v1410_data);
                   }
                 }
                 #pragma unroll
-                for (int32_t v1429_n1 = 0; v1429_n1 < 9; ++v1429_n1) {
-                  int32_t v1431_a = 16 + (v1429_n1 * 32);
-                  tensorforge::intel_esimd::simd<double, 4> v1432_data(ir3.template select<4, 1>(v1431_a));
-                  tensorforge::intel_esimd::simd<double, 4> v1433_data(r2.template select<4, 1>(v1431_a));
-                  r3.template select<4, 1>(v1431_a) = (v1433_data + v1432_data);
+                for (int32_t v1413_n1 = 0; v1413_n1 < 9; ++v1413_n1) {
+                  int32_t v1415_a = 16 + (v1413_n1 * 32);
+                  tensorforge::intel_esimd::simd<double, 4> v1416_data(ir3.template select<4, 1>(v1415_a));
+                  tensorforge::intel_esimd::simd<double, 4> v1417_data(r2.template select<4, 1>(v1415_a));
+                  r3.template select<4, 1>(v1415_a) = (v1417_data + v1416_data);
                 }
                 // glb_m2 = store{r>g}(r3);
                 #pragma unroll
-                for (int32_t v1435_i0 = 0; v1435_i0 < 1; ++v1435_i0) {
-                  int32_t v1437_a = v1435_i0 * 16;
+                for (int32_t v1419_i0 = 0; v1419_i0 < 1; ++v1419_i0) {
+                  int32_t v1421_a = v1419_i0 * 16;
                   #pragma unroll
-                  for (int32_t v1436_i1 = 0; v1436_i1 < 9; ++v1436_i1) {
-                    tensorforge::intel_esimd::simd<double, 16> v1440_data(r3.template select<16, 1>((v1437_a + (v1436_i1 * 32))));
-                    v1440_data.copy_to(glb_m2 + ((v1437_a + (v1436_i1 * 20))));
+                  for (int32_t v1420_i1 = 0; v1420_i1 < 9; ++v1420_i1) {
+                    tensorforge::intel_esimd::simd<double, 16> v1424_data(r3.template select<16, 1>((v1421_a + (v1420_i1 * 32))));
+                    v1424_data.copy_to(glb_m2 + ((v1421_a + (v1420_i1 * 20))));
                   }
                 }
                 #pragma unroll
-                for (int32_t v1444_i1 = 0; v1444_i1 < 9; ++v1444_i1) {
-                  tensorforge::intel_esimd::simd<double, 4> v1447_data(r3.template select<4, 1>((16 + (v1444_i1 * 32))));
-                  v1447_data.copy_to(glb_m2 + ((16_i32 + (v1444_i1 * 20))));
+                for (int32_t v1428_i1 = 0; v1428_i1 < 9; ++v1428_i1) {
+                  tensorforge::intel_esimd::simd<double, 4> v1431_data(r3.template select<4, 1>((16 + (v1428_i1 * 32))));
+                  v1431_data.copy_to(glb_m2 + ((16_i32 + (v1428_i1 * 20))));
                 }
               }
               if (allowed_next) {
                 // r0 = load{g>r}(wrap_glb_m0);
                 #pragma unroll
-                for (int32_t v1487_i1 = 0; v1487_i1 < 9; ++v1487_i1) {
-                  tensorforge::intel_esimd::simd<double, 10> v1489_data;
-                  v1489_data.copy_from(wrap_glb_m0 + ((v1487_i1 * 20)));
-                  r0.template select<10, 1>((v1487_i1 * 16)) = v1489_data;
+                for (int32_t v1471_i1 = 0; v1471_i1 < 9; ++v1471_i1) {
+                  tensorforge::intel_esimd::simd<double, 10> v1473_data;
+                  v1473_data.copy_from(wrap_glb_m0 + ((v1471_i1 * 20)));
+                  r0.template select<10, 1>((v1471_i1 * 16)) = v1473_data;
                 }
               }
             }
@@ -588,15 +588,15 @@ inline void kernel_kernel_9f83c023ba433991(sycl::queue *stream, sycl::range<3> g
               if (allowed_next) {
                 // r0 = load{g>r}(wrap_glb_m0);
                 #pragma unroll
-                for (int32_t v1479_i1 = 0; v1479_i1 < 9; ++v1479_i1) {
-                  tensorforge::intel_esimd::simd<double, 10> v1481_data;
-                  v1481_data.copy_from(wrap_glb_m0 + ((v1479_i1 * 20)));
-                  r0.template select<10, 1>((v1479_i1 * 16)) = v1481_data;
+                for (int32_t v1463_i1 = 0; v1463_i1 < 9; ++v1463_i1) {
+                  tensorforge::intel_esimd::simd<double, 10> v1465_data;
+                  v1465_data.copy_from(wrap_glb_m0 + ((v1463_i1 * 20)));
+                  r0.template select<10, 1>((v1463_i1 * 16)) = v1465_data;
                 }
               }
             }
-            v1473_flagWord = v1474_flagWordNext;
-            v1474_flagWordNext = flagWordAhead;
+            v1457_flagWord = v1458_flagWordNext;
+            v1458_flagWordNext = flagWordAhead;
           }
         }
       }

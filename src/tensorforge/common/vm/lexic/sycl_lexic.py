@@ -364,7 +364,11 @@ class SyclLexic(Lexic):
 
   def broadcast(self, variable, lane, block=None, subblock=1):
     if self._explicit_simd:
-      return f'{variable}.select<{block}, {subblock}>({lane})'
+      # What a lane holds is an element of the work-item's own vector, and of
+      # a value the lanes have in common the value: a question about the
+      # value, not a text around its name (`IRBuilder.lane_broadcast`).
+      raise NotImplementedError(
+          f'what lane {lane} holds, as a text under an explicit vector')
     else:
       # `lane` counts within the multiplication, and `group_broadcast` takes
       # one index for the whole sub-group.  The two agree only where the
@@ -661,6 +665,11 @@ class SyclLexic(Lexic):
     if not self._explicit_simd:
       return None
     return f'tensorforge::slmStore<{elem}, {width}>({address}, {value});'
+
+  def get_spaced_load(self, elem, width, spacing, address):
+    if not self._explicit_simd:
+      return None
+    return f'tensorforge::loadSpaced<{elem}, {width}, {spacing}>({address})'
 
   def get_simd(self, fptype, size):
     return f'tensorforge::intel_esimd::simd<{fptype}, {size}>'

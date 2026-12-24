@@ -187,6 +187,19 @@ def test_a_message_of_the_explicit_vector_reads_the_lanes_it_fills(filled,
         assert body.overrun(40, simd=True).elements == past
 
 
+@pytest.mark.parametrize('filled', [None, 5, 6])
+def test_the_lanes_of_a_spaced_message_are_apart(filled):
+    """A column a lane, `B[k, j]` with `j` on the lanes: the last lane that is
+    filled reads the farthest."""
+    body = _Body(context=Context(arch='pvc', backend='esimd',
+                                 fp_type=Datatype.F64))
+    a = body.buffer(40)
+    body.b.load(a, 3, valid=filled, spacing=8,
+                layout=RegisterLayout((LaneAxis(LANES, 1),)))
+    last = 3 + 8 * ((filled or LANES) - 1)
+    assert body.overrun(40, simd=True).elements == max(0, last + 1 - 40)
+
+
 def test_the_elements_of_one_load_and_of_another_type_count_in_bytes():
     body = _Body(Datatype.F32)
     a = body.buffer(80)

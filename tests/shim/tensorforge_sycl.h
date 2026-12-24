@@ -695,6 +695,17 @@ template <typename T, int N> intel_esimd::simd<T, N> slmLoad(SlmPtr<T>) {
 template <typename T, int N>
 void slmStore(SlmPtr<T>, intel_esimd::simd<T, N>) {}
 
+/// Mirrors `loadSpaced` in `isycl.h`: elements `Spacing` apart, out of global
+/// or of shared memory.
+template <typename T, int N, int Spacing>
+intel_esimd::simd<T, N> loadSpaced(const T *) {
+  return {};
+}
+template <typename T, int N, int Spacing>
+intel_esimd::simd<T, N> loadSpaced(SlmPtr<T>) {
+  return {};
+}
+
 /// Mirrors `blockLoad2d` in `isycl.h`: a block of `Width` x `Height` of a
 /// surface, one 2D block message (`pir.block_reads.load_block2d`).
 template <typename T, int Width, int Height, bool Transposed>
