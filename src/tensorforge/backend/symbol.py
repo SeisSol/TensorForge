@@ -423,14 +423,14 @@ class LeadIndex:
     #: whose rows the buffer does not store (`Symbol._packed_index`), rather
     #: than only off lanes past the data.
     #:
-    #: The difference is what the zero those lanes read means.  Past a
-    #: full-lane tail or before a window's head it is padding: the lane's
-    #: result is never stored, and any finite number would do.  For a packed
-    #: operand it is the operand's own number at a row it keeps no slot for,
-    #: and the lane's result is stored -- while the address the lane forms is
-    #: the slot of a neighboring column, which holds something else.  So a
-    #: read that is unconditional elsewhere may not stand in for this one
-    #: (`pir.passes._may_stand_in`).
+    #: The zero those lanes read is then the operand's own number, at a row
+    #: it keeps no slot for, and the lane's result is stored -- while the
+    #: address the lane forms is the slot of a neighboring column, which
+    #: holds something else.  So a read that is unconditional elsewhere may
+    #: not stand in for this one (`pir.passes._may_stand_in`).  `valid` says
+    #: that by itself: past a full-lane tail a product goes by the zero as
+    #: well (`Symbol._valid_access`).  Before a window's head it is padding,
+    #: and any finite number would do.
     self._unstored = bool(unstored)
     #: This axis's element address outright, as a value, or None where it is
     #: `lane + nonlead * block` as usual.
@@ -921,8 +921,9 @@ def _cuts_kept_lanes(head, tail, first, valid, block) -> bool:
 
   Then the predicate the run adds holds the access off a row the window
   computes, and the zero that lane reads is the operand's number
-  (`LeadIndex.unstored`).  Off a lane the window does not keep, it is
-  padding like the window's own, and an unguarded read may still serve it.
+  (`LeadIndex.unstored`).  Off a lane the window does not keep, it is the
+  zero the window's own predicate gives, which counts past a tail and is
+  padding before a head (`Symbol._valid_access`).
   """
   kept_from = first or 0
   kept_to = block if valid is None else valid
@@ -4021,11 +4022,14 @@ class Symbol:
     attribute where the lowering spells a narrower transfer: a read of the
     lanes from `first` on into a zeroed vector.
 
-    A `read` held off rows its packed buffer does not store says so as well
-    (`unstored`): there the zero is the operand's number and not padding,
-    which `load_cse` has to know before it lets an unguarded read of the
-    same place stand in.  The attributes of the narrower transfer already
-    keep the two apart.
+    A `read` whose zero counts says so as well (`unstored`), which
+    `load_cse` has to know before it lets an unguarded read of the same
+    place stand in.  Held off rows its packed buffer does not store, the
+    zero is the operand's number.  And past a tail a product goes by it:
+    the epilogue writes no guard where every factor is zero there, and a
+    temporary says that it is (`MultilinearInstruction._zero_past`), as a
+    staged image does.  Before a window's head it is padding.  The
+    attributes of the narrower transfer already keep the two apart.
     """
     present = self._memory_present(index)
     if valid is None and not first and present is None:
@@ -4060,7 +4064,7 @@ class Symbol:
     if present is not None:
       held = present if held is None else writer.op('and', BOOL, held,
                                                     present, hint='g')
-    if read and lead.unstored:
+    if read and (valid is not None or lead.unstored):
       return {'predicate': held, 'unstored': True}
     return {'predicate': held}
 

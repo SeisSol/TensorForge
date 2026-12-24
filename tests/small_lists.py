@@ -78,10 +78,11 @@ class Operations:
         """`dest[i, j] (+)= a[i, k] b[k, j]`, a vector being one column, or
         one row where it is `a`.
         `at` = (first row, first column, rows, columns) writes that slice of
-        `dest` alone, and `of` reads that slice of `b` alone; `permuted`
-        names operands that are transposed, as `GemmDescr` says it.  `rows`:
-        the product has that many rows of `a` alone, and `dest`, or its
-        slice, is zero in the others."""
+        `dest` alone, and `of` reads that slice of `b` alone, the sum over as
+        many steps as it has rows; `permuted` names operands that are
+        transposed, as `GemmDescr` says it.  `rows`: the product has that
+        many rows of `a` alone, and `dest`, or its slice, is zero in the
+        others."""
         operands = [self._view(a), self._view(b, of)]
         written = self._view(dest, at)
         if rows is not None:
@@ -101,7 +102,8 @@ class Operations:
             left, right = now[a], now[b] if of is None else now[b][_window(of)]
             left, right = [x.T if s else x
                            for x, s in zip((left, right), swapped)]
-            self._put(now, dest, left[:rows] @ right, add, at)
+            product = left[..., :len(right)][:rows] @ right
+            self._put(now, dest, product, add, at)
         self.computed.append((compute, self._literals(when)))
         self._written(dest)
 

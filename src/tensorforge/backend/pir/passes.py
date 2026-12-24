@@ -1166,15 +1166,22 @@ def _may_stand_in(stored, s: Stmt) -> bool:
     spreads the value over the lanes, so the read under it is wider than its
     own layout records and an unpredicated read is not the same declaration.
 
-    And a read whose masked-out lanes are rows the buffer does not store
-    (`unstored`, a packed operand: `Symbol._packed_index`).  Their zero is
-    the operand's number there, the lanes' results are stored, and the place
-    they address is the slot of another column -- the one an unguarded read
-    of that column made.  Taken for an empty column of SeisSol's `kDivMT`,
-    whose reads address the slots of the full column after it, it added that
-    column's numbers into the time derivative on PVC once `skip_known_zeros`
-    was off -- which otherwise leaves such a step out before anything is
-    read.
+    And a read whose zero on the masked-out lanes counts (`unstored`,
+    `Symbol._valid_access`).  For rows a packed buffer does not store
+    (`Symbol._packed_index`) it is the operand's number, the lanes' results
+    are stored, and the place they address is the slot of another column --
+    the one an unguarded read of that column made.  Taken for an empty column
+    of SeisSol's `kDivMT`, whose reads address the slots of the full column
+    after it, it added that column's numbers into the time derivative on PVC
+    once `skip_known_zeros` was off -- which otherwise leaves such a step out
+    before anything is read.
+
+    Past the rows of a product nothing holds the lanes' results off where
+    every factor is zero there (`MultilinearInstruction._beside`).  AMD's
+    exchange chain reads a column of `A` for `Y = A Z` on every lane, and
+    `X += A Z[0:1]` behind it, one step in the loop nest, holds the read of
+    that column to its ten rows: with the earlier value it added what is
+    stored behind the column to rows 10 and 11 of `X`.
     """
     pred = _predicate_of(s)
     if stored == pred:

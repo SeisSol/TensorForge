@@ -26,6 +26,10 @@ lanes for zeros without a guard.
 And where the product goes into fewer rows than the operator has, a slice
 `T[0:3] = A Z`, the lanes past those have the operator's next ones, in the
 loop nest as well where the operator is a register image.
+
+Nor may the nest's read take what another product read before it: a matrix
+path reads a column on every lane, and the value stood in for the one the
+nest holds to the rows (`load_cse`).
 """
 
 from __future__ import annotations
@@ -119,6 +123,33 @@ def test_nvidia_s_matrix_core_adds_nothing_past_the_rows(stated, arch):
     takes eight rows of it at a time, and 18 are not a multiple."""
     ops = _operations(stated, rows=(0, 18), of=20)
     assert ops.wrong(arch, tensor_cores=True, prepare_operands=False) == {}
+
+
+def _one_step_added(ops):
+    ops.product('X', 'A', 'Z', add=True, of=(1, 0, 1, N))
+
+
+def _one_step_through_a_temporary(ops):
+    ops.product('T', 'A', 'X', of=(0, 0, 1, N))
+    ops.product('X', 'T', 'S', add=True)
+
+
+@pytest.mark.parametrize('datatype', [Datatype.F64, Datatype.F32],
+                         ids=lambda t: t.name.lower())
+@pytest.mark.parametrize('arch', [*AMD, 'sm_90', 'sm_120'])
+@pytest.mark.parametrize('stated', [_one_step_added,
+                                    _one_step_through_a_temporary],
+                         ids=lambda f: f.__name__.strip('_'))
+def test_a_read_held_to_the_rows_takes_no_value_read_on_every_lane(
+        stated, arch, datatype):
+    """`Y = A Z` reads the columns of `A` on every lane, in the exchange
+    chain.  A sum of one step is the loop nest's, and that holds its read of
+    the same column to the ten rows: rows 10 and 11 took what is stored
+    behind the column."""
+    def behind(ops):
+        ops.product('Y', 'A', 'Z')
+        stated(ops)
+    assert _operations(behind, datatype).wrong(arch) == {}
 
 
 def _one_a_row(columns, weight):
