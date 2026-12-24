@@ -16,8 +16,8 @@ the harness path before a number from here means anything.
 
 ## One object per workload, dropped on failure
 
-A corpus contains cases a given toolchain refuses; the snapshots record several
-per backend. Compiling each workload separately and linking the survivors keeps
+A corpus contains cases a given toolchain refuses; `tests/test_corpus.py` lists
+some per backend. Compiling each workload separately and linking the survivors keeps
 one refusal from costing every other measurement, and records which refused
 and why -- which is a result rather than an accident, and is the same
 arrangement `lanes.search` uses for a candidate that does not build.

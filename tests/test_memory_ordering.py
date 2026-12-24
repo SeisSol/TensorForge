@@ -40,7 +40,7 @@ from tensorforge.generators.generator import Generator
 
 CASES = Path(__file__).parent / "cases"
 
-#: The four codegen targets ``test_snapshots`` covers.
+#: The four targets of `harness.corpus`.
 ALL_TARGETS = [("cuda", "sm_86"), ("hip", "gfx90a"),
                ("acpp", "pvc"), ("esimd", "pvc")]
 
@@ -210,7 +210,7 @@ def test_a_sections_stores_land_before_the_next_section(case_stem, backend,
         # group barrier under a simd-uniform trip count is refused, and
         # `SyclLexic.sync_grid` is an unimplemented stub.  Either way there is
         # no source to state an order about, and that the case does not
-        # generate there is the snapshots' business.
+        # generate there is `test_corpus.py`'s business.
         pytest.skip(f"{case_stem} does not generate on {backend}: "
                     f"{type(exc).__name__}: {exc}")
     produced = f"glb_{descrs[0].dest.tensor.name}"

@@ -21,6 +21,8 @@
 #define __forceinline__ inline
 #define __shared__
 #define __launch_bounds__(...)
+#define __constant__
+#define __align__(n) alignas(n)
 // Where a kernel argument resides, which on the host is nowhere in
 // particular (`MemSpace.PARAM`, `CudaLexic.storage_class`).
 #define __grid_constant__

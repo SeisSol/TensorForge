@@ -86,24 +86,43 @@ not count, as the next machine has its GPUs in another order.
 mistake in it could excuse those tests too, so the CI runs them first, with
 `--runxfail`.
 
-## Golden snapshots
+## Snapshots
 
-`test_snapshots.py` freezes the generated source for every case on every
-codegen backend under `snapshots/`. It needs no GPU and no toolchain, so it
-runs everywhere and is the check that makes a codegen refactor reviewable:
-the diff *is* the review. A snapshot changing is not a failure, it is a
-request to look. When the change is intended:
+A file of `snapshots/` is for reading. It shows the code of one small kernel,
+and there is one for each form the generator writes; `SHOWN` in
+`test_snapshots.py` lists them, each with what it is shown for. The files do
+not hold the bare text (`harness/shown.py`): a value goes without its number,
+registers and buffers are numbered as they appear, and lines that repeat stand
+once, with how many more there are. So a change of the generator shows as the
+lines it writes differently, and one that only renumbers does not show.
+
+A file that changes is not a failure in itself, it is a request to look. When
+the change is intended:
 
 ```bash
-pytest --snapshot-update      # rewrites snapshots/
+pytest test_snapshots.py --snapshot-update
 ```
 
-and commit the rewritten snapshots in the same change that caused them.
+and commit the files in the same change that caused them. A new form of code
+gets a line in `SHOWN`.
 
-Cases that fail to generate are snapshotted too, as `FAILED: <Exception>`.
-Losing or gaining such a failure is as interesting as a shifted line.
-`test_no_orphaned_snapshots` catches the other direction: a snapshot with no
-case behind it means a case was renamed and quietly stopped being covered.
+The code of every case is not recorded. It is generated in each run
+(`harness/corpus.py`) and asked for what matters about it:
+
+| Question                                                                   | Test                                        |
+|----------------------------------------------------------------------------|---------------------------------------------|
+| does every backend generate it, or refuse it as listed, twice the same?    | `test_corpus.py`                            |
+| are its numbers right?                                                     | `test_case_references.py`, `test_kernels.py` |
+| is it well-formed C++, and is every helper it calls in the headers?        | `test_syntax.py`, `test_shim_names.py`      |
+| does the device's compiler take it?                                        | `test_syntax.py`, with `nvcc` or `hipcc`    |
+
+Whether a change left all of it as it was is asked of two trees:
+
+```bash
+python3 tools/render_corpus.py --rev HEAD OLD    # at the repo root
+python3 tools/render_corpus.py NEW
+diff -r OLD NEW
+```
 
 ## SeisSol's kernels
 

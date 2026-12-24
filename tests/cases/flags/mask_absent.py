@@ -9,8 +9,8 @@ no ``flags0`` parameter and the loop body has no guard at all.  A case
 without ``ATTRS`` gets the mask with a null check instead, which is what
 every other case in this corpus records.
 
-The same GEMM as ``gemm_square_16``, so the two snapshots differ in exactly
-the mask.
+The same GEMM as ``gemm_square_16``, so the two kernels differ in exactly the
+mask.
 """
 
 from tensorforge.common.basic_types import Addressing, Datatype

@@ -1,68 +1,76 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""Does every generated kernel parse, and does every call in it resolve?
+"""Does every kernel in a directory parse, and does every call in it resolve?
 
-`hipcc -fsyntax-only` for people without hipcc: the `// === kernel ===` section
-of each snapshot, on top of the declaration-only shim in
-`tests/shim/tensorforge_host.h`, through `g++`.  Same machinery as
-`tests/test_syntax.py` -- this is the form that fits next to the other tools.
+`hipcc -fsyntax-only` for people without hipcc: the kernels
+`tools/render_corpus.py` wrote, on top of the declaration-only shims in
+`tests/shim`, through `g++`.  Same machinery as `tests/test_syntax.py`, which
+asks it of the tree it belongs to; this is for the kernels of another one.
 
-    python3 tools/syntax_check.py            # the whole corpus
-    python3 tools/syntax_check.py '*.hip.*'  # one backend
+    python3 tools/render_corpus.py --rev HEAD~3 OLD
+    python3 tools/syntax_check.py OLD                # all of them
+    python3 tools/syntax_check.py OLD '*.hip.*'      # one backend
 """
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tests'))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / 'tests'), str(HERE.parent / 'src')]
 from harness import syntax  # noqa: E402
+from render_corpus import kernel_of  # noqa: E402
 
-pattern = sys.argv[1] if len(sys.argv) > 1 else '*.cpp'
 
-cxx = syntax.compiler()
-if cxx is None:
-    print('no host C++ compiler found (set TF_HOST_CXX to pick one)')
-    raise SystemExit(2)
+def main(argv):
+    if not argv:
+        print(__doc__)
+        return 2
+    pattern = argv[1] if len(argv) > 1 else '*.cpp'
+    cxx = syntax.compiler()
+    if cxx is None:
+        print('no host C++ compiler found (set TF_HOST_CXX to pick one)')
+        return 2
+    files = sorted(Path(argv[0]).glob(pattern))
+    if not files:
+        print(f'nothing matching {pattern!r} in {argv[0]}; '
+              f'tools/render_corpus.py writes it')
+        return 2
 
-files = syntax.snapshots(pattern)
-if not files:
-    print(f'no snapshots matching {pattern!r}; run pytest --snapshot-update')
-    raise SystemExit(2)
+    def check(path):
+        kernel = kernel_of(path)
+        name = path.name[:-len('.cpp')]
+        return name, kernel and syntax.check_kernel(
+            kernel, name.split('.')[-1], name, cxx)
 
-with ThreadPoolExecutor(8) as ex:
-    results = list(ex.map(lambda p: syntax.check_snapshot(p, cxx), files))
+    with ThreadPoolExecutor(8) as ex:
+        results = list(ex.map(check, files))
 
-kinds = Counter()
-bad = 0
-for r in results:
-    if r.ok is None:
-        kinds['skipped'] += 1
-        continue
-    if r.ok:
-        kinds['ok'] += 1
-        continue
-    reason = syntax.known_bad(r.path)
-    if reason:
-        kinds['known'] += 1
-        print(f'--- {r.path.name}: known, {reason}')
-        continue
-    bad += 1
-    print(f'--- {r.path.name}')
-    for line in r.errors():
-        print(f'    {line.strip()}')
+    kinds = Counter()
+    for name, result in results:
+        if result is None:
+            kinds['skipped'] += 1
+        elif result.ok:
+            kinds['ok'] += 1
+        elif syntax.known_bad(name):
+            kinds['known'] += 1
+            print(f'--- {name}: known, {syntax.known_bad(name)}')
+        else:
+            kinds['bad'] += 1
+            print(f'--- {name}')
+            for line in result.errors():
+                print(f'    {line.strip()}')
 
-# `known` is reported apart from `ill-formed` for the same reason the suite
-# marks them xfail: standing failures are how a check stops being read, and
-# the day one of them starts compiling is a thing to notice, not to miss in a
-# count that was already red.
-print(f'\n--- {kinds["ok"]} well-formed, {bad} ill-formed, '
-      f'{kinds["known"]} known-bad, '
-      f'{kinds["skipped"]} without a kernel section '
-      f'({Path(cxx).name}) ---')
-if kinds['known'] and not bad:
-    print('    (known-bad entries are tracked in tests/harness/syntax.py; '
-          'one compiling now would be news)')
-raise SystemExit(1 if bad else 0)
+    # `known` is reported apart from `ill-formed` for the same reason the
+    # suite marks them xfail: standing failures are how a check stops being
+    # read, and the day one of them starts compiling is a thing to notice, not
+    # to miss in a count that was already red.
+    print(f'\n--- {kinds["ok"]} well-formed, {kinds["bad"]} ill-formed, '
+          f'{kinds["known"]} known-bad, {kinds["skipped"]} not generated '
+          f'({Path(cxx).name}) ---')
+    return 1 if kinds['bad'] else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

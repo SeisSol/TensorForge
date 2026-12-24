@@ -3,16 +3,15 @@
 # SPDX-License-Identifier: MIT
 """Hand a generated kernel to a real C++ front end.
 
-The whole mechanism: take the ``// === kernel ===`` section out of a snapshot,
-put it on top of ``tests/shim/tensorforge_host.h``, run ``g++ -fsyntax-only``.
-Shared between ``tests/test_syntax.py`` and ``tools/syntax_check.py`` so that
-the pytest and the command-line runner cannot answer differently.
+The whole mechanism: take a kernel, put it on top of
+``tests/shim/tensorforge_host.h``, run ``g++ -fsyntax-only``.  Shared between
+``tests/test_syntax.py`` and ``tools/syntax_check.py`` so that the pytest and
+the command-line runner cannot answer differently.
 """
 
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -28,12 +27,9 @@ HERE = Path(__file__).resolve().parent
 TESTS = HERE.parent
 SHIM = TESTS / "shim" / "tensorforge_host.h"
 SYCL_SHIM = TESTS / "shim" / "tensorforge_sycl.h"
-SNAPSHOT_DIR = TESTS / "snapshots"
 
-#: Which shim answers for which backend.  A snapshot is named
-#: ``<case>.<backend>.cpp``, so the backend is recoverable from the path and
-#: no caller has to pass it -- the alternative would be a default argument,
-#: and a default here means a CUDA shim silently checking a SYCL kernel and
+#: Which shim answers for which backend.  A caller names the backend: a
+#: default here would mean a CUDA shim silently checking a SYCL kernel and
 #: reporting that `sycl::queue` does not exist as if the *generator* were at
 #: fault.
 _SHIMS = {
@@ -45,27 +41,16 @@ _SHIMS = {
 }
 
 
-def shim_for(backend: Optional[str]) -> Path:
-    return _SHIMS.get(backend or "", SHIM)
+def shim_for(backend: str) -> Path:
+    return _SHIMS[backend]
 
 
-def backend_of(path: Path) -> Optional[str]:
-    """The backend a snapshot was generated for, from ``<case>.<backend>.cpp``."""
-    parts = path.name.split(".")
-    return parts[-2] if len(parts) >= 3 else None
-
-#: A snapshot of a case that failed to generate records the exception instead
-#: of source.  `test_snapshots.py` writes those with this marker.
-_FAILURE_MARKER = "!!"
-
-_KERNEL = re.compile(r"^// === kernel ===\n(.*?)(?=^// === |\Z)", re.M | re.S)
-
-
-#: Generated source known not to compile, by snapshot name.
+#: Generated source known not to compile, by its name, ``<case>.<backend>``,
+#: with the reason.
 #:
 #: Empty, with the mechanism in place: keeping it empty is the point.
 #:
-#: An ESIMD snapshot does not compile where it reaches a predicated store: a
+#: An ESIMD kernel does not compile where it reaches a predicated store: a
 #: guard on the lead axis that narrowing cannot remove.  A vector that has to
 #: *start* somewhere other than element zero needs a base offset to say it
 #: with, which `LeadIndex` carries, and `DataView.split_lead_shift` puts the
@@ -80,28 +65,20 @@ _KERNEL = re.compile(r"^// === kernel ===\n(.*?)(?=^// === |\Z)", re.M | re.S)
 NOT_YET_ESIMD: dict = {}
 
 
-def known_bad(path) -> str:
-    """The recorded reason this snapshot does not compile, or ``''``.
+def known_bad(name: str) -> str:
+    """The recorded reason this kernel does not compile, or ``''``.
 
     Here rather than in `test_syntax.py` because `tools/syntax_check.py` needs
     the same answer.  Without it the command-line runner would report
     permanent failures for cases the suite already tracks as expected -- and
     standing reds are how a check stops being read.
     """
-    return NOT_YET_ESIMD.get(path.name, "")
+    return NOT_YET_ESIMD.get(name, "")
 
 
 def compiler() -> Optional[str]:
     return (os.environ.get("TF_HOST_CXX")
             or shutil.which("g++") or shutil.which("clang++"))
-
-
-def kernel_section(text: str) -> Optional[str]:
-    """The generated kernel, or None when there is nothing to check."""
-    if text.lstrip().startswith(_FAILURE_MARKER):
-        return None                    # a recorded generation failure
-    m = _KERNEL.search(text)
-    return m.group(1) if m else None
 
 
 def translation_unit(kernel: str, shim: Optional[Path] = None) -> str:
@@ -134,21 +111,15 @@ def check_source(kernel: str, cxx: Optional[str] = None,
     finally:
         os.unlink(tmp)
     # The temporary name is noise in a failure report and makes it unstable
-    # from run to run; put the snapshot's name there instead.
+    # from run to run; put the kernel's name there instead.
     stderr = r.stderr.replace(tmp, str(path) if path else "<generated>")
     return Result(path or Path("<generated>"), r.returncode == 0, stderr)
 
 
-def check_snapshot(path: Path, cxx: Optional[str] = None) -> Result:
-    kernel = kernel_section(path.read_text())
-    if kernel is None:
-        return Result(path, None, reason="no kernel section (generation "
-                                         "failure or unrecognized layout)")
-    return check_source(kernel, cxx, path, shim_for(backend_of(path)))
-
-
-def snapshots(pattern: str = "*.cpp") -> List[Path]:
-    return sorted(SNAPSHOT_DIR.glob(pattern))
+def check_kernel(kernel: str, backend: str, name: str,
+                 cxx: Optional[str] = None) -> Result:
+    """Whether the host's compiler takes a kernel of `backend`."""
+    return check_source(kernel, cxx, Path(name), shim_for(backend))
 
 
 # ----------------------------------------------------------------------
@@ -180,8 +151,8 @@ class _DeviceFrontEnd:
     #: The architecture to compile *for*.  A front end targets any
     #: architecture it knows without the hardware present, so this is a
     #: property of the check and not of the machine running it -- the same
-    #: pair `test_snapshots.py` freezes, so a failure names a target the
-    #: corpus already carries.
+    #: pair as in `corpus.BACKENDS`, so a failure names a target the host's
+    #: compiler looks at too.
     arch: str
     flags: tuple
 
@@ -220,9 +191,8 @@ INCLUDE = TESTS.parent / "src" / "tensorforge" / "include"
 #: the same source at both targets, byte for byte, which
 #: `test_the_f128_source_does_not_depend_on_the_target` states.  So raising
 #: the architecture here changes which compiler answers and not what it is
-#: asked, and `snapshots/gemm_square_16_f128.cuda.cpp` still carries exactly
-#: what a failure would name.  An entry that did not have that property would
-#: need the snapshot corpus to gain the target too.
+#: asked.  An entry that did not have that property would need the checks of
+#: the code to gain the target too (`corpus.BACKENDS`).
 DEVICE_ARCH = {
     ("gemm_square_16_f128", "cuda"): "sm_120",
 }

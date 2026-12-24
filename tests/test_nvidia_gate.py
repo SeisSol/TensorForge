@@ -10,8 +10,8 @@ wave would stop generating altogether, when the generic path handles it
 perfectly well.  This file checks both halves -- that the gate turns the right
 cases away, and that a case it turns away still comes out of the generator.
 
-With the path enabled, 9 of the corpus's CUDA cases take it, and the same 9
-snapshots change.  No HIP snapshot moves.
+With the path enabled, 9 of the corpus's CUDA cases take it, and the code of
+no other changes; none of HIP's does.
 
 The path is parked (`nvidia.ENABLED`) pending a run on real hardware: `"+f"`
 versus `"=f"`/`"f"` on the accumulator is a register-allocation difference no
@@ -102,7 +102,7 @@ def _generate(case, backend="cuda", arch="sm_86"):
     return gen.get_kernel()
 
 
-#: `NAME` is `gemm_56x18_x_18x18`; the snapshot goes by that.
+#: Its `NAME` is `gemm_56x18_x_18x18`.
 CASE_THAT_TAKES_THE_PATH = "rectangular.py"
 
 
@@ -294,8 +294,8 @@ def test_the_switch_is_off():
     """Not an opinion about whether it should be -- a place where the
     deployment decision is written down once, so flipping it is a diff."""
     assert nvidia.ENABLED is False, (
-        "the path is live now; drop this test and re-record the CUDA "
-        "snapshots, which move for 9 cases")
+        "the path is live now; drop this test and look at what it makes of "
+        "the 9 cases that take it")
 
 
 def test_a_case_that_takes_the_path_emits_the_instruction(enabled):

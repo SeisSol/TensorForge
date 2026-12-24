@@ -30,7 +30,9 @@ gets deleted.
 from __future__ import annotations
 
 import ast
+import importlib.util
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -125,53 +127,83 @@ def test_the_censuses_still_see_something(tool, counted, targets):
     assert int(found[1]) > 0, f"{tool} counted nothing:\n{out[-800:]}"
 
 
-def test_the_runner_agrees_with_the_suite():
+def _tool(name):
+    """A tool as a module, to call without a process of its own."""
+    spec = importlib.util.spec_from_file_location(name, TOOLS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _render(tree, out, *args):
+    _run("render_corpus.py", "--tree", str(tree), "--cases",
+         "^(gemm_square_16|barrier_two_gemms_16x16)$", "-j", "2", *args,
+         str(out))
+    return {p.name: p.read_text() for p in out.iterdir()}
+
+
+def test_two_trees_are_compared_by_what_they_generate(tmp_path):
+    """`tools/render_corpus.py` writes the kernels of the tree it is given and
+    not its own, and the same for the same tree: only then does an empty
+    `diff -r` say that a change left the code as it was."""
+    other = tmp_path / "tree"
+    shutil.copytree(ROOT / "src", other / "src",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(ROOT / "tests" / "cases", other / "tests" / "cases",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    here = _render(ROOT, tmp_path / "here")
+    assert here == _render(other, tmp_path / "there")
+    assert len(here) == 10, sorted(here)
+    assert here["barrier_two_gemms_16x16.acpp.cpp"].startswith("FAILED: ")
+
+    case = other / "tests" / "cases" / "square_notrans.py"
+    case.write_text(case.read_text().replace("16", "17")
+                    .replace("gemm_square_17", "gemm_square_16"))
+    changed = _render(other, tmp_path / "changed")
+    assert {name for name in here if here[name] != changed[name]} == {
+        f"gemm_square_16.{backend}.cpp"
+        for backend in ("cuda", "hip", "acpp", "oneapi", "esimd")}
+
+    # And what the two readers of such a directory say of it.
+    equiv = _tool("access_equiv")
+    assert equiv.main([str(tmp_path / "here"), str(tmp_path / "there")]) == 0
+    assert equiv.main([str(tmp_path / "here"), str(tmp_path / "changed")]) == 1
+
+    # A tree brings its generator along, and not only its cases.
+    generator = other / "src" / "tensorforge" / "generators" / "generator.py"
+    generator.write_text(generator.read_text() + (
+        "\n_own = Generator.get_kernel\n"
+        "Generator.get_kernel = lambda self: _own(self) + '// theirs'\n"))
+    theirs = _render(other, tmp_path / "theirs")
+    assert {name for name in here if "// theirs" not in theirs[name]} == {
+        name for name in here if here[name].startswith("FAILED: ")}
+
+
+def test_the_runner_agrees_with_the_suite(tmp_path, monkeypatch, capsys):
     """`tools/syntax_check.py` and `test_syntax.py` read one list.
 
     A runner that knew nothing of what the suite marks xfail would print those
-    snapshots as failures every time.  A check with standing reds is a check
+    kernels as failures every time.  A check with standing reds is a check
     nobody reads, which is the whole reason the xfail table exists on the test
     side.
     """
-    from harness import syntax
-
-    out = _run("syntax_check.py")
-    m = re.search(r"(\d+) well-formed, (\d+) ill-formed, (\d+) known-bad", out)
-    assert m, f"the summary line changed:\n{out[-600:]}"
-    well_formed, ill_formed, known = (int(g) for g in m.groups())
-
-    assert known == len(syntax.NOT_YET_ESIMD), (
-        f"the runner counted {known} tracked failures, the list has "
-        f"{len(syntax.NOT_YET_ESIMD)}")
-    assert ill_formed == 0, (
-        "a snapshot stopped compiling and is not in the tracked list")
-    for name in syntax.NOT_YET_ESIMD:
-        assert name in out, f"{name} is tracked but was not reported"
-
-
-def test_the_runner_reports_a_tracked_failure_apart(tmp_path, monkeypatch,
-                                                    capsys):
-    """Three kernels in place of the recorded ones: one that compiles, one
-    that does not, and one that does not and is on the list."""
-    import runpy
-
-    from harness import syntax
-    if syntax.compiler() is None:
+    checker = _tool("syntax_check")
+    if checker.syntax.compiler() is None:
         pytest.skip("no host C++ compiler")
     for name, kernel in (("good.cuda", "void k() {}"),
                          ("bad.hip", "void k() { undeclared(); }"),
                          ("tracked.esimd", "void k() { undeclared(); }")):
         (tmp_path / f"{name}.cpp").write_text(f"// === kernel ===\n{kernel}\n")
-    monkeypatch.setattr(syntax, "SNAPSHOT_DIR", tmp_path)
-    monkeypatch.setitem(syntax.NOT_YET_ESIMD, "tracked.esimd.cpp",
+    (tmp_path / "refused.acpp.cpp").write_text("FAILED: GenerationError: no\n")
+    monkeypatch.setitem(checker.syntax.NOT_YET_ESIMD, "tracked.esimd",
                         "the reason why")
-    monkeypatch.setattr(sys, "argv", ["syntax_check.py"])
-    with pytest.raises(SystemExit) as left:
-        runpy.run_path(str(ROOT / "tools" / "syntax_check.py"))
+
+    assert checker.main([str(tmp_path)]) == 1
     out = capsys.readouterr().out
-    assert left.value.code == 1
-    assert "1 well-formed, 1 ill-formed, 1 known-bad" in out, out
-    assert "tracked.esimd.cpp: known, the reason why" in out
+    assert ("1 well-formed, 1 ill-formed, 1 known-bad, 1 not generated" in out
+            ), out
+    assert "tracked.esimd: known, the reason why" in out
+    assert checker.main([str(tmp_path), "*.esimd.*"]) == 0
 
 
 def test_every_mutation_still_applies():
@@ -223,9 +255,8 @@ def test_no_shared_access_costs_more_than_four_bank_cycles():
     dropped, and where `_permute_granule` asks whether the source has a PIR
     buffer, which a register never has, in place of the loader's own answer.
 
-    Nothing would fail.  The kernels stay correct, the snapshots re-record
-    cleanly, and the only symptom is a number in a tool nobody has reason to
-    run.  So the number is a test.
+    Nothing would fail.  The kernels stay correct, and the only symptom is a
+    number in a tool nobody has reason to run.  So the number is a test.
 
     A ceiling, not an exact count: the census moves whenever a case is added,
     and pinning it would mean re-recording on every unrelated change.  What

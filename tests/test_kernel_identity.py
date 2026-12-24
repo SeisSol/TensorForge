@@ -87,9 +87,9 @@ class _Case:
 def _generated_or_skip(case, backend: str = BACKEND, arch: str = ARCH):
     """The generator for ``case``, or a skip.
 
-    Whether a case generates is a statement the snapshots already make --
-    ``test_generated_source_matches_snapshot`` records the exception and
-    fails when a case stops or starts raising.
+    Whether a case generates is a statement ``test_corpus.py`` already makes:
+    it lists the cases a backend refuses and fails when one stops or starts
+    to be refused.
     Repeating it here would report one fault twice; a name has nothing to be
     said about it either way.
     """
@@ -100,7 +100,7 @@ def _generated_or_skip(case, backend: str = BACKEND, arch: str = ARCH):
                     f"{type(exc).__name__}")
 
 
-def test_no_placeholder_survives(snapshot_case):
+def test_no_placeholder_survives(any_case):
     """Every spelling of the name has to be the one the substitution knows.
 
     The source is written before the name exists, so anything emitting the
@@ -113,19 +113,19 @@ def test_no_placeholder_survives(snapshot_case):
     for backend, arch in (("cuda", "sm_86"), ("hip", "gfx90a"),
                           ("acpp", "pvc"), ("esimd", "pvc")):
         try:
-            gen = _generate(snapshot_case, backend, arch)
+            gen = _generate(any_case, backend, arch)
         except Exception:                          # noqa: BLE001
-            continue                               # the snapshots record it
+            continue                               # test_corpus.py has it
         checked += 1
         for surface in (gen.get_kernel(), gen.get_launcher(), gen.get_header()):
             assert Generator.NAME_PLACEHOLDER not in (surface or ""), (
-                f"{snapshot_case.NAME} [{backend}] emits the kernel name by a "
+                f"{any_case.NAME} [{backend}] emits the kernel name by a "
                 f"route the substitution does not reach")
     if not checked:
-        pytest.skip(f"{snapshot_case.NAME} generates on no target")
+        pytest.skip(f"{any_case.NAME} generates on no target")
 
 
-def test_name_does_not_change_the_source(snapshot_case):
+def test_name_does_not_change_the_source(any_case):
     """The body is what names the kernel, so the name cannot shape the body.
 
     A generation with the name pinned to something short must produce the
@@ -133,12 +133,12 @@ def test_name_does_not_change_the_source(snapshot_case):
     Where that fails the digest is taken over text that its own result
     changes, and the name is not a function of the program.
     """
-    free = _generated_or_skip(snapshot_case)
+    free = _generated_or_skip(any_case)
 
     ctx = Context(arch=ARCH, backend=BACKEND,
-                  fp_type=getattr(snapshot_case, "DTYPE", None))
-    pinned = Generator(snapshot_case.descr_list(), ctx,
-                       attrs=getattr(snapshot_case, "ATTRS", None))
+                  fp_type=getattr(any_case, "DTYPE", None))
+    pinned = Generator(any_case.descr_list(), ctx,
+                       attrs=getattr(any_case, "ATTRS", None))
     pinned.set_kernel_name("K")
     pinned._announce_identity = False        # 'K' is not meant to be unique
     pinned.generate()
@@ -209,7 +209,7 @@ def test_no_two_corpus_kernels_share_a_name():
             try:
                 gen = _generate(case, backend, arch)
             except Exception:                      # noqa: BLE001
-                continue                           # covered by the snapshots
+                continue                           # test_corpus.py has it
             by_name[gen.get_base_name()].append(
                 (f"{case.NAME} [{backend}]", gen.unnamed_source()))
 

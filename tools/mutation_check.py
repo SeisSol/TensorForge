@@ -24,10 +24,10 @@ Source files are edited in place and restored in a `finally`.  Run it on a
 clean tree.
 
 A `finally` does not survive SIGKILL, and a timeout is SIGKILL.  When that
-happens the tree is left mutated, and the next thing anyone runs is usually
-`pytest --snapshot-update`, which records the mutated generator's output as
-the new baseline across dozens of files -- during a migration the only symptom
-is a large diff, which there would be anyway.  So the mutated paths are also
+happens the tree is left mutated, and the next thing anyone runs may be
+`pytest --snapshot-update`, which records the mutated generator's output --
+where a change was made on purpose the only symptom is a difference, which
+there would be anyway.  So the mutated paths are also
 written to a lock file, checked on startup and restored from git before
 anything else runs.
 
@@ -394,31 +394,16 @@ def sub(path, old, new, count=0, within=None):
     return make
 
 
-def resub(path, pattern, repl, count=1):
-    """`sub` with a pattern, for text whose names are not stable.
-
-    A snapshot names its values by SSA number, and every regeneration
-    renumbers them: an anchor spelled with `v41_data` stops matching the
-    first time the corpus is rewritten, for no reason the check cares about.
-    The pattern names the construct instead -- a call, its arity, a type --
-    and the same rules hold: it matches, and at `count` places.
-    """
-    compiled = re.compile(pattern)
-
-    def make():
-        if not path.exists():
-            raise AssertionError(
-                f'{path} does not exist: the file has moved, so this check is '
-                f'no longer testing anything')
-        text = path.read_text()
-        out, found = compiled.subn(repl, text)
-        _one_place(path, found, count)
-        if out == text:
-            raise AssertionError(
-                f'mutation did not apply to {path}: the code has moved, so '
-                f'this check is no longer testing anything')
-        return path, out
-    return make
+def written_otherwise(pattern, repl):
+    """The code of every case altered on its way from the generator to the
+    checks that read it (`harness.corpus`), by a pattern: the code names its
+    values by number, and the pattern names the construct instead -- a call,
+    its arity, a type."""
+    return sub(Path('tests/harness/corpus.py'),
+               'gen.get_launcher(), gen.get_kernel())',
+               f'gen.get_launcher(), __import__("re").sub(\n'
+               f'                      {pattern!r}, {repl!r},\n'
+               f'                      gen.get_kernel(), count=1))', 1)
 
 
 def subs(path, *pairs):
@@ -3283,8 +3268,11 @@ GROUPS = {
              "                 r'(?:int32_t|unsigned|float|double|auto|size_t)\\s+'\n"
              "                 r'(v\\d+_\\w+)\\s*=\\s*(.+?);')")),
         ('a typed literal falls back to flat text',
-         sub(EQUIV, r"_SUFFIX = re.compile(r'\b(\d+)_[iu]\d+\b')",
-             r"_SUFFIX = re.compile(r'\b(\d+)_NOMATCH\b')")),
+         sub(EQUIV, r"_SUFFIX = re.compile(r'\b(\d+)(?:_[iu]\d+|u)\b')",
+             r"_SUFFIX = re.compile(r'\b(\d+)u\b')")),
+        ('an unsigned literal likewise',
+         sub(EQUIV, r"_SUFFIX = re.compile(r'\b(\d+)(?:_[iu]\d+|u)\b')",
+             r"_SUFFIX = re.compile(r'\b(\d+)_[iu]\d+\b')")),
         ('an unparseable subscript silently downgrades to text',
          sub(EQUIV, '        raise ValueError(',
              "        return re.sub(r'\\s+', '', text)\n        raise ValueError(")),
@@ -3346,50 +3334,90 @@ GROUPS = {
                   (PKG / 'codegen.py').read_text() + '\n\ndef hook(writer):\n    pass\n')),
     ]),
 
-    # `test_syntax.py` reads the committed snapshots, so a mutation to the
-    # generator would not reach it.  The snapshots are the input here.
+    # What the compiler has to refuse, put into the code it is given.
     #
     # The last three are what a check of the reference-taking calls alone
     # would miss: lifting those out with a regex leaves a defect anywhere else
     # in the kernel --- or in an argument the regex cannot type --- outside
     # what it can see.
-    'syntax': ('tests/test_syntax.py', [
+    'syntax': ('tests/test_syntax.py::test_generated_kernel_is_well_formed'
+               '[gemm_56x18_x_18x18-hip]', [
         ('a literal handed to a reference parameter',
-         resub(Path('tests/snapshots/gemm_56x18_x_18x18.hip.cpp'),
-               r'tensorforge::transpose4x4b32\((\w+), (\w+), \w+, \w+,',
-               r'tensorforge::transpose4x4b32(\1, \2, 0.0f, 0.0f,', 0)),
+         written_otherwise(r'(tensorforge::transpose4x4b32Fused\()\w+',
+                           r'\g<1>0.0f')),
         ('an argument dropped from a transpose',
-         resub(Path('tests/snapshots/gemm_square_16.hip.cpp'),
-               r'(tensorforge::transpose16x16b32\((?:\w+, ){14}\w+), \w+\);',
-               r'\1);')),
+         written_otherwise(r'(tensorforge::transpose4x4b32Fused\([^;]*), \w+\);',
+                           r'\1);')),
         ('an operand that is never declared',
-         resub(Path('tests/snapshots/gemm_square_16.hip.cpp'),
-               r'(tensorforge::transpose16x16b32\((?:\w+, ){15})\w+\);',
-               r'\1undeclared_operand);')),
+         written_otherwise(r'(tensorforge::transpose4x4b32Fused\([^;]*), \w+\);',
+                           r'\1, undeclared_operand);')),
         ('an MFMA accumulator of the wrong width',
-         resub(Path('tests/snapshots/gemm_56x18_x_18x18.hip.cpp'),
-               r'tensorforge::VectorT<float, 4> (\w+_acc) =',
-               r'tensorforge::VectorT<float, 2> \1 =', 0)),
-        ('a store past the end of a shared-memory declaration',
-         sub(Path('tests/snapshots/gemm_square_16.hip.cpp'),
-             'float* localShrMem0 = &totalShrMem[16 * threadIdx.y + 0];',
-             'float* localShrMem0 = &totalShrMem[16 * threadIdx.y + 0]; '
-             'const auto _unused = undeclared_symbol;',
-             1)),
+         written_otherwise(r'tensorforge::VectorT<float, 4> (\w+_acc) =',
+                           r'tensorforge::VectorT<float, 2> \1 =')),
+        ('a name nothing declares outside of any call',
+         written_otherwise(r'(const bool \w+ = )',
+                           r'\1undeclared_symbol && ')),
     ]),
 
     # One list, two readers.  A tool that reports permanent failures for
     # cases the suite already tracks is how a check stops being read.
-    'knownbad': ('tests/test_tools.py::'
-                 'test_the_runner_reports_a_tracked_failure_apart', [
+    'knownbad': ('tests/test_tools.py::test_the_runner_agrees_with_the_suite', [
         ('the tool stops recognizing a tracked failure',
          sub(Path('tools/syntax_check.py'),
-             '    reason = syntax.known_bad(r.path)',
-             "    reason = ''", 1)),
+             '        elif syntax.known_bad(name):', '        elif False:', 1)),
         ('a tracked entry counted as well-formed',
          sub(Path('tools/syntax_check.py'),
-             "        kinds['known'] += 1",
-             "        kinds['ok'] += 1", 1)),
+             "            kinds['known'] += 1",
+             "            kinds['ok'] += 1", 1)),
+        ('an ill-formed kernel reported and let pass',
+         sub(Path('tools/syntax_check.py'),
+             "    return 1 if kinds['bad'] else 0", '    return 0', 1)),
+    ]),
+
+    # The comparison of two trees: an empty `diff -r` says that a change left
+    # the code as it was only where each side is what its own tree generates.
+    'render': ('tests/test_tools.py::test_two_trees_are_compared_by_what_they_'
+               'generate', [
+        ('the cases of the tree the tool lies in',
+         sub(Path('tools/render_corpus.py'),
+             "            for path in sorted((tree / 'tests' / 'cases')",
+             "            for path in sorted((HERE / 'tests' / 'cases')", 1)),
+        ('the generator of the tree the tool lies in',
+         sub(Path('tools/render_corpus.py'),
+             "    sys.path.insert(0, str(tree / 'src'))",
+             "    sys.path.insert(0, str(HERE / 'src'))", 1)),
+        ('a case that does not generate left out',
+         sub(Path('tools/render_corpus.py'),
+             "        return f'FAILED: {type(raised).__name__}: {raised}\\n'\n",
+             "        return ''\n", 1)),
+        ('the accesses of one side compared with themselves',
+         sub(Path('tools/access_equiv.py'),
+             '                         for p in (old / path.name, path))',
+             '                         for p in (path, path))', 1)),
+    ]),
+
+    # What a file under `snapshots/` shows of a kernel.
+    'shown': ('tests/test_snapshots.py', [
+        ('a value shown with its number',
+         sub(Path('tests/harness/shown.py'),
+             "    text = _VALUE.sub(r'\\1', text)\n", '', 1)),
+        ('a register shown with its number',
+         sub(Path('tests/harness/shown.py'),
+             '    text = _numbered(text, _BUFFER, '
+             'lambda m: (m.group(2), m.group(3)))\n', '', 1)),
+        ('one more line taken for a repetition',
+         sub(Path('tests/harness/shown.py'),
+             '            at += (more + 1) * length\n',
+             '            at += (more + 1) * length + 1\n', 1)),
+        ('lines of another shape taken for a repetition',
+         sub(Path('tests/harness/shown.py'),
+             "    return _NUMBER.sub('#', line)\n",
+             "    return re.sub(r'\\w+', '#', line)\n", 1)),
+        ('a second function taken for the first',
+         sub(Path('tests/harness/shown.py'),
+             '               and lines[start - 1 - same] == '
+             'lines[end - 1 - same]):\n',
+             '               ):\n', 1)),
     ]),
 
     # The shim is a copy of a C++ fact; the check that it stays one has to
@@ -12512,9 +12540,6 @@ GROUPS['mutantplace'] = ('tests/test_mutation_harness.py', [
     ('the places of an anchor among several not counted',
      sub(Path('tools/mutation_check.py'),
          '            _one_place(path, out.count(old), 1)\n', '', 1)),
-    ('the places of a pattern not counted',
-     sub(Path('tools/mutation_check.py'),
-         '        _one_place(path, found, count)\n', '', 1)),
     ('the function that is named not looked at',
      sub(Path('tools/mutation_check.py'),
          '        start, end = _span(path, text, within)\n',

@@ -146,8 +146,7 @@ def test_an_anchor_at_several_places_is_refused(tmp_path, monkeypatch, capsys):
     refused = [('sub', harness.sub(victim, 'a + 1', 'a - 1', 1)),
                ('too few', harness.sub(victim, 'a + 1', 'a - 1', 4)),
                ('subs', harness.subs(victim, ('first', 'last'),
-                                     ('a + 1', 'a - 1'))),
-               ('resub', harness.resub(victim, r'a \+ 1', 'a - 1'))]
+                                     ('a + 1', 'a - 1')))]
     for _, mutation in refused:
         with pytest.raises(AssertionError, match='at 3 places'):
             mutation()
@@ -157,12 +156,11 @@ def test_an_anchor_at_several_places_is_refused(tmp_path, monkeypatch, capsys):
     assert harness._dry_run(['group']) == 1
     out = capsys.readouterr().out
     assert '  group: subs: the anchor stands at 3 places in' in out
-    assert '\n4 anchor(s) no longer match\n' in out
+    assert '\n3 anchor(s) no longer match\n' in out
 
     # Where every place is meant, that is said.
     for mutation in (harness.sub(victim, 'a + 1', 'a - 1', 3),
-                     harness.sub(victim, 'a + 1', 'a - 1', 0),
-                     harness.resub(victim, r'a \+ 1', 'a - 1', 0)):
+                     harness.sub(victim, 'a + 1', 'a - 1', 0)):
         assert mutation() == (victim, TWICE.replace('a + 1', 'a - 1'))
 
 

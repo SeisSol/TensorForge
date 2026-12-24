@@ -11,10 +11,10 @@ read; the exceptions say so below: `mutation_check.py` edits the source and
 restores it, the `amd_matrix_*` scripts regenerate reference data under
 `tests/data`, and the `seissol_*` scripts write captures.
 
-Run them from the repository root, since they find `tests/cases` and
-`tests/snapshots` by relative path. Each puts the `src` directory of the
-checkout it belongs to ahead of an installed TensorForge, so a tool reports on
-its own tree whatever else is installed.
+Run them from the repository root, since they find `tests/cases` by relative
+path. Each puts the `src` directory of the checkout it belongs to ahead of an
+installed TensorForge, so a tool reports on its own tree whatever else is
+installed.
 
 Two subdirectories have their own READMEs: [`bench/`](bench/README.md) builds
 and times kernels on a device, and [`host/`](host/README.md) runs generated
@@ -24,7 +24,8 @@ kernels on the host against a NumPy evaluation of their descriptors.
 
 | tool | question |
 |---|---|
-| `syntax_check.py` | does every snapshot's kernel parse, and does every call in it resolve? `g++` over the host shim, for machines without a vendor compiler |
+| `render_corpus.py` | what does the generator write for the case corpus? Every case and backend into a directory, of this tree, of another one or of a git revision |
+| `syntax_check.py` | does every kernel in such a directory parse, and does every call in it resolve? `g++` over the host shim, for machines without a vendor compiler |
 | `arch_sweep.py` | does every AMD target generate the case corpus, and which helpers does each emit? |
 | `undefined_symbols.py` | does any target call an `fmacdpp` variant its runtime does not define? |
 | `duplicate_elements.py` | is any output element computed by more than one path? |
@@ -38,17 +39,20 @@ kernels on the host against a NumPy evaluation of their descriptors.
 | `access_equiv.py` | did a change alter *which* memory a kernel touches, or only what things are called? |
 | `mutation_check.py` | do the tests catch the defects they exist for? |
 
-`access_equiv.py` answers the question a snapshot diff cannot. Unpinning an
+Whether a change left the code as it was is a `diff -r` of two directories
+from `render_corpus.py`. `access_equiv.py` answers the question that diff
+cannot. Unpinning an
 address renumbers every later SSA value and lets single-use addresses fold
 into their loads, so thousands of lines move without a single access moving,
 and reviewing that by eye is how a real change gets waved through inside it.
 The tool expands every name in every subscript down to leaves (loop variables,
-thread indices, literals), canonicalizes, and compares the multiset of
-`(base, address)` pairs with the snapshots at a git revision:
+thread indices, literals), canonicalizes, and compares the multisets of
+`(base, address)` pairs:
 
 ```bash
-python3 tools/access_equiv.py            # against HEAD
-python3 tools/access_equiv.py HEAD~3
+python3 tools/render_corpus.py --rev HEAD OLD --backends cuda,hip
+python3 tools/render_corpus.py NEW --backends cuda,hip
+python3 tools/access_equiv.py OLD NEW
 ```
 
 Renumbering, parenthesization and identity terms (`0 + x`, `1 * x`) are

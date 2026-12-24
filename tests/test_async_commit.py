@@ -8,7 +8,7 @@ inside a lane predicate or a hop loop therefore makes the number of groups in
 flight a property of which lanes ran, while the wait that counts them is one
 statement for all of them.  Nothing shows while every wait in the corpus is a
 full drain, because a drain does not care how many groups it retires -- which
-is exactly why this is pinned here rather than left to the snapshots, where it
+is exactly why this is pinned here rather than left to the numbers, where it
 would not show.
 """
 
@@ -29,8 +29,6 @@ from tensorforge.backend.pir.asyncmem import (check_commits, place_commits,
 from tensorforge.backend.pir.build import IRBuilder
 from tensorforge.backend.pir.core import MemSpace, Op
 from tensorforge.common.basic_types import Datatype
-
-SNAPSHOTS = Path(__file__).parent / 'snapshots'
 
 
 def _commits(body):
@@ -315,7 +313,7 @@ def test_a_body_with_no_copies_gains_no_commit():
 _HEAD = re.compile(r'^\}?\s*(if|for|while|else|do)\b')
 
 
-def _blocks_around(path: Path, needle: str):
+def _blocks_around(kernel: str, needle: str):
     """Every `needle` line with the block headers enclosing it.
 
     Braces are counted left to right rather than closes-then-opens, and
@@ -326,7 +324,7 @@ def _blocks_around(path: Path, needle: str):
     this pass.
     """
     stack, found = [], []
-    for line in path.read_text().splitlines():
+    for line in kernel.splitlines():
         cut = line.find('//')
         s = (line[:cut] if cut >= 0 else line).strip()
         if not s or s.startswith('#'):
@@ -341,24 +339,23 @@ def _blocks_around(path: Path, needle: str):
     return found
 
 
-@pytest.mark.parametrize('path', sorted(SNAPSHOTS.glob('*.cuda.cpp')),
-                         ids=lambda p: p.stem)
-def test_no_commit_is_more_conditional_than_its_wait(path):
+def test_no_commit_is_more_conditional_than_its_wait(any_case, sources):
     """The property, on the text the compiler sees.
 
     Checked against the *last* wait rather than pairing them up: a commit is
     only ever counted by a wait that follows it, so every enclosing block of
     the commit has to enclose one of those too.
     """
-    commits = _blocks_around(path, '__pipeline_commit')
-    waits = _blocks_around(path, '__pipeline_wait_prior')
+    kernel = sources(any_case, 'cuda').kernel
+    commits = _blocks_around(kernel, '__pipeline_commit')
+    waits = _blocks_around(kernel, '__pipeline_wait_prior')
     if not commits:
         pytest.skip('no async copies in this kernel')
     assert waits, 'copies are committed and never waited for'
     for blocks in commits:
         assert any(blocks == w[:len(blocks)] for w in waits), (
-            f'{path.name}: a commit sits inside {blocks[-1]!r}, which no wait '
-            f'that counts it is inside')
+            f'{any_case.NAME}: a commit sits inside {blocks[-1]!r}, which no '
+            f'wait that counts it is inside')
 
 
 _WAIT = re.compile(r'// wait\((s\d+) = load\{g>s\}')

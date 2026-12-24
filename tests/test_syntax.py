@@ -5,20 +5,20 @@
 
 Without a compile, well-formedness is a hole with a shape.  A padded MFMA
 tail block that handed ``0.0f`` to ``transpose4x4b32``'s third and fourth
-parameters, which are ``T &``, would be ill-formed C++ --- and the snapshot
-corpus, the symbolic equivalence checker and the PIR verifier would all pass
-it, because none of them models overload resolution.
+parameters, which are ``T &``, would be ill-formed C++ --- and the snapshots,
+the host oracle, the symbolic equivalence checker and the PIR verifier would
+all pass it, because none of them models overload resolution.
 
 A full device compile needs a GPU toolchain.  Deciding whether the *source is
 well-formed* does not: the intrinsics get declaration-only stubs in
 ``tests/shim/tensorforge_host.h``, and ``g++ -fsyntax-only`` answers for every
 line the generator emitted.  It is not a statement about semantics --- the
 stubs have no bodies --- but well-formedness is exactly the class of defect
-that everything else lets through, and it costs about four seconds for both
-corpora.
+that everything else lets through.  What is compiled is what the generator
+writes today for each case (``harness.corpus``), with the options it asks for.
 
 The whole source is compiled, not only the reference-taking calls.  A regex
-that lifts those out skips, silently, any snapshot with an operand that does
+that lifts those out skips, silently, any kernel with an operand that does
 not match its declaration pattern, and sees nothing outside the argument
 lists -- and two overlapping checks where one is strictly weaker is an
 arrangement bugs hide in, so there is one.
@@ -33,18 +33,11 @@ from pathlib import Path
 
 import pytest
 
-from harness import UNSUPPORTED, machine, syntax
+from harness import UNSUPPORTED, corpus, machine, syntax
 
 pytestmark = pytest.mark.skipif(
     syntax.compiler() is None,
     reason="no host C++ compiler to check the generated source with")
-
-
-def _snapshots():
-    files = syntax.snapshots()
-    if not files:
-        pytest.skip("snapshots not generated; run pytest --snapshot-update")
-    return files
 
 
 #: Backends whose generated source is known not to compile, with the reason.
@@ -56,10 +49,8 @@ def _snapshots():
 KNOWN_BAD_BACKENDS: dict = {}
 
 
-#: Generated source known not to compile, with the reason.
-#:
-#: The shape that would land here is a *predicated store* that narrowing
-#: cannot remove.
+#: The shape that would land in `syntax.NOT_YET_ESIMD`, the kernels known not to
+#: compile, is a *predicated store* that narrowing cannot remove.
 #:
 #: `_folds_predicate` refuses to fold a predicate into a select when the
 #: statement writes -- rightly, or the write would happen when it must not --
@@ -76,23 +67,22 @@ KNOWN_BAD_BACKENDS: dict = {}
 #:
 #: `strict=True`, so an entry goes as soon as its case compiles: it turns
 #: XPASS and the suite goes red until the entry is deleted.
-def _known_bad(path) -> str:
-    return syntax.known_bad(path)
+def _known_bad(source) -> str:
+    return (KNOWN_BAD_BACKENDS.get(source.backend)
+            or syntax.known_bad(source.name))
 
 
-def _param(path):
-    reason = KNOWN_BAD_BACKENDS.get(syntax.backend_of(path)) or _known_bad(path)
-    marks = [pytest.mark.xfail(strict=True, reason=reason)] if reason else []
-    return pytest.param(path, marks=marks, id=path.name)
-
-
-@pytest.mark.parametrize("path", [_param(p) for p in _snapshots()])
-def test_generated_kernel_is_well_formed(path):
-    r = syntax.check_snapshot(path)
-    if r.ok is None:
-        pytest.skip(r.reason)
+@pytest.mark.parametrize("backend", [b for b, _ in corpus.BACKENDS])
+def test_generated_kernel_is_well_formed(any_case, backend, sources, request):
+    source = sources(any_case, backend)
+    if source.refused:
+        pytest.skip(source.refused)
+    reason = _known_bad(source)
+    if reason:
+        request.node.add_marker(pytest.mark.xfail(strict=True, reason=reason))
+    r = syntax.check_kernel(source.kernel, backend, source.name)
     assert r.ok, (
-        f"{path.name}: the generated kernel is not well-formed C++\n"
+        f"{source.name}: the generated kernel is not well-formed C++\n"
         + "\n".join(r.errors()))
 
 
@@ -264,13 +254,11 @@ def test_the_check_rejects(name, mutation):
 # ----------------------------------------------------------------------
 
 def _device_cases():
-    """Every case, generated fresh, for each backend with a device front end.
+    """Every case for each backend with a device front end.
 
-    Fresh rather than from `snapshots/`, because the device compile needs the
-    include list the generator produced --- a barrier case pulls in
-    cooperative groups and a plain GEMM does not --- and a snapshot records the
-    kernel without it.  Generation is the cheap half here anyway; the front end
-    is about half a second per case.
+    Generated here and not taken from `harness.corpus`, because the device
+    compile needs the include list the generator produced --- a barrier case
+    pulls in cooperative groups and a plain GEMM does not.
     """
     from conftest import _discover_cases          # same directory as this file
     out = []
@@ -297,7 +285,7 @@ def test_generated_kernel_survives_the_device_front_end(dev_case, backend):
     never sees is still that one's to catch.
 
     Skipped rather than passed where the toolchain is absent, and where a case
-    does not generate --- the snapshots own that question.
+    does not generate --- `test_corpus.py` owns that question.
     """
     from tensorforge.common.context import Context
     from tensorforge.generators.generator import Generator
@@ -347,12 +335,11 @@ def test_the_f128_case_is_compiled_for_a_target_that_takes_the_type():
 def test_the_f128_source_does_not_depend_on_the_target():
     """What lets one case be compiled for another architecture cheaply.
 
-    The device check generates fresh, so a case with its own target could in
-    principle be checking source that no snapshot carries -- and then a
-    failure would name a file that does not show what failed.  It does not
-    here, because this case emits the same kernel either way.  If that ever
-    stops being true, this fails rather than the corpus quietly ceasing to
-    cover what the front end reads.
+    A case with its own target could in principle have source checked that
+    the host's compiler never reads.  It does not here, because this case
+    emits the same kernel either way.  If that ever stops being true, this
+    fails rather than the corpus quietly ceasing to cover what the front end
+    reads.
     """
     from tensorforge.common.context import Context
     from tensorforge.generators.generator import Generator

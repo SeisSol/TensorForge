@@ -39,7 +39,7 @@ from tensorforge.generators.generator import Generator
 CASES = Path(__file__).resolve().parent / "cases"
 
 #: A case whose B operand is sparse, so the linearized register path is taken.
-#: (`NAME` is `gemm_sparse_band_B`; the snapshot goes by that.)
+#: (Its `NAME` is `gemm_sparse_band_B`.)
 SPARSE_CASE = "sparsity_band.py"
 
 #: `float v23_lin = glb_m2[0 + threadIdx.x * 1];`, or, where the run does not

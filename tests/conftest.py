@@ -35,6 +35,7 @@ from typing import List, Tuple
 import pytest
 
 from harness import known_failures, machine
+from harness.corpus import Corpus
 from harness.gpu_detect import detect_all
 from harness.toolchain import Target, discover_targets
 
@@ -147,13 +148,8 @@ def seissol_target(named: str) -> Tuple[str, str]:
 def pytest_addoption(parser):
     parser.addoption(
         "--snapshot-update", action="store_true", default=False,
-        help="rewrite the golden snapshots under tests/snapshots/ instead "
-             "of comparing against them")
-    parser.addoption(
-        "--snapshot-accept-failures", action="store_true", default=False,
-        help="with --snapshot-update, allow recording a generation failure "
-             "over a snapshot that previously generated. Off by default: that "
-             "transition is a regression, not an update")
+        help="rewrite the kernels shown under tests/snapshots/ instead of "
+             "comparing against them")
     parser.addoption(
         "--seissol", action="store_true", default=False,
         help="every recorded SeisSol kernel: built for every target "
@@ -190,9 +186,8 @@ def pytest_collection(session):
     The harness restores its own mutations on the next invocation, which
     covers the case where the next thing you run is the harness. It is not,
     usually: it is pytest, and then every result in the session describes
-    source nobody meant to test. The only symptom is a large snapshot diff --
-    indistinguishable from the large snapshot diff a deliberate refactoring
-    produces.
+    source nobody meant to test. A symptom may be a snapshot that differs --
+    indistinguishable from the difference a deliberate change makes.
 
     Refusing is right rather than restoring silently: the tree may also hold
     edits made since, and guessing which is which is not this hook's job.
@@ -296,15 +291,15 @@ def pytest_generate_tests(metafunc):
                 ))
             params.append(pytest.param(c, marks=marks, id=c.NAME))
         metafunc.parametrize("case", params)
-    if "snapshot_case" in metafunc.fixturenames:
+    if "any_case" in metafunc.fixturenames:
         # Deliberately not the `case` fixture: that one carries the case's
         # XFAIL marker, which is a statement about *numerics on device*.
         # Generation is a separate question -- a case that is expected to
-        # produce wrong results still has generated source worth freezing,
-        # and with strict=True the marker would turn a passing snapshot
-        # comparison into a hard XPASS failure.
+        # produce wrong results still has source to look at, and with
+        # strict=True the marker would turn a passing check of it into a hard
+        # XPASS failure.
         cases = _discover_cases()
-        metafunc.parametrize("snapshot_case", cases,
+        metafunc.parametrize("any_case", cases,
                              ids=[c.NAME for c in cases])
     if "target" in metafunc.fixturenames:
         targets = _discover_targets_session(metafunc.config)
@@ -342,6 +337,15 @@ def one_function(monkeypatch):
 def cache_root() -> Path:
     _CACHE_ROOT.mkdir(parents=True, exist_ok=True)
     return _CACHE_ROOT
+
+
+@pytest.fixture(scope="session")
+def sources(request, tmp_path_factory) -> Corpus:
+    """What the generator writes for a case, once in the run: xdist gives each
+    of its workers a directory within the run's own."""
+    own = tmp_path_factory.getbasetemp()
+    shared = own.parent if hasattr(request.config, "workerinput") else own
+    return Corpus(shared / "corpus")
 
 
 @pytest.fixture(scope="session")

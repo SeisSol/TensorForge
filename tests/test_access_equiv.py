@@ -125,6 +125,15 @@ def test_a_typed_literal_is_not_a_parse_failure():
               'float a = s0[(v0_i % 32) + 32];')
 
 
+def test_an_element_past_the_last_one_reads_the_first():
+    """The copy of an operand ahead of the loop over the elements bounds its
+    index by an unsigned zero."""
+    assert eq('float a = m1[((v1_e) < numElements0 ? (v1_e) : 0u) * 4 + v0_i];',
+              'float a = m1[(v1_e < numElements0 ? v1_e : 0) * 4 + v0_i];')
+    assert not eq('float a = m1[(v1_e < numElements0 ? v1_e : 0u) * 4];',
+                  'float a = m1[(v1_e < numElements0 ? v1_e : 1u) * 4];')
+
+
 def test_a_predicated_subscript_is_read_through():
     """A predicated read carries its guard in the address, as C's `?:`.
     Renumbered and reparenthesized, it is the same access."""

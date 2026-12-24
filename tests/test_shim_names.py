@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: MIT
 """The shims name what the device headers name.
 
-`test_syntax.py` checks every snapshot's kernel with a host compiler, against
-a shim that declares the device helpers instead of defining them.  A shim is a
+`test_syntax.py` checks every case's kernel with a host compiler, against a
+shim that declares the device helpers instead of defining them.  A shim is a
 second statement of the headers' names, and a second statement drifts: a
 helper renamed in `hip.h` but not in the shim leaves the syntax check green
 over kernels no vendor compiler accepts, and a shim declaration of something
@@ -23,13 +23,14 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 DEVICE = ROOT / "src" / "tensorforge" / "include" / "tensorforge_device"
 SHIM = ROOT / "tests" / "shim"
-SNAPSHOTS = ROOT / "tests" / "snapshots"
 
-#: The headers a kernel includes, for each backend the snapshots record.
+#: The headers a kernel includes, for each backend of `harness.corpus`, and
+#: those they include.
 HEADERS = {
     "cuda": ("base.h", "cuda.h"),
-    "hip": ("base.h", "hip.h"),
+    "hip": ("base.h", "hip.h", "hip_wave.h"),
     "acpp": ("base.h", "isycl.h"),
+    "oneapi": ("base.h", "sycl_spmd.h"),
     "esimd": ("base.h", "isycl.h"),
 }
 
@@ -39,7 +40,6 @@ SHIMS = {
     "tensorforge_sycl.h": ("base.h", "isycl.h", "sycl_spmd.h"),
 }
 
-_KERNEL = re.compile(r"^// === kernel ===\n(.*?)(?=^// === |\Z)", re.M | re.S)
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 #: A declaration at the top level of a namespace: an alias, a type, a
 #: constant, or a function (its name is what comes before the parameters).
@@ -79,21 +79,31 @@ def _declared_in_namespace(source: str, namespace: str = "tensorforge"):
     return names - {"if", "for", "while", "return", "sizeof", "static_assert"}
 
 
+def _called(kernel: str):
+    return set(re.findall(r"tensorforge::(\w+)", kernel))
+
+
 @pytest.mark.parametrize("backend", sorted(HEADERS))
-def test_every_helper_a_kernel_calls_is_in_its_headers(backend):
+def test_every_helper_a_kernel_calls_is_in_its_headers(any_case, backend,
+                                                       sources):
     """What the generator emits resolves against the real headers, not only
     against the shim the syntax check uses."""
+    source = sources(any_case, backend)
+    if source.refused:
+        pytest.skip(source.refused)
     headers = _text(HEADERS[backend])
-    called = set()
-    for snapshot in sorted(SNAPSHOTS.glob(f"*.{backend}.cpp")):
-        kernel = _KERNEL.search(snapshot.read_text())
-        if kernel:
-            called |= set(re.findall(r"tensorforge::(\w+)", kernel.group(1)))
-    assert called, f"no {backend} snapshot calls a helper"
-    missing = sorted(name for name in called if not _mentions(headers, name))
+    missing = sorted(name for name in _called(source.kernel)
+                     if not _mentions(headers, name))
     assert not missing, (
-        f"{backend} kernels call {missing}, which "
+        f"{source.name} calls {missing}, which "
         f"{' and '.join(HEADERS[backend])} do not name")
+
+
+def test_the_helpers_a_kernel_calls_are_found(sources):
+    """The test above has something to look for."""
+    from conftest import _discover_cases          # same directory as this file
+    case = next(c for c in _discover_cases() if c.NAME == "reduction_max_all")
+    assert "reduction" in _called(sources(case, "cuda").kernel)
 
 
 @pytest.mark.parametrize("shim", sorted(SHIMS))

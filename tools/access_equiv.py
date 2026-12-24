@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Did this refactor change *which* memory gets touched?
 
-A textual snapshot diff answers "did the source change", which during a
+A comparison of the text answers "did the source change", which during a
 migration is almost always yes and almost never the question.  Removing the
 pin from an address, for one, renumbers every SSA value after it and lets the
 emitter inline single-use addresses into their loads, so::
@@ -20,7 +20,7 @@ change gets waved through in the middle of them.
 
 So: expand every SSA name in every subscript transitively down to leaves ---
 loop variables, thread indices, literals --- canonicalize, and compare the
-resulting multiset of ``(base, address)`` pairs against a git revision.  If it
+resulting multiset of ``(base, address)`` pairs against another tree's.  If it
 matches, the refactor moved names and not memory.
 
 Canonicalized away, because a migration produces all three and none of them is
@@ -33,27 +33,25 @@ a change in behavior:
 Deliberately *not* canonicalized: associativity and distribution.  ``a*(b+c)``
 and ``a*b + c`` stay different, because on an address they usually are.
 
-    python3 tools/access_equiv.py            # against HEAD
-    python3 tools/access_equiv.py HEAD~3
-    python3 tools/access_equiv.py -v         # show matching targets too
+    python3 tools/render_corpus.py --rev HEAD OLD --backends cuda,hip
+    python3 tools/render_corpus.py NEW --backends cuda,hip
+    python3 tools/access_equiv.py OLD NEW
+    python3 tools/access_equiv.py -v OLD NEW     # show matching targets too
 
 Exit status is 1 when anything differs, so it can gate a commit.
 """
 import ast
-import importlib.util
 import re
-import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from render_corpus import kernel_of  # noqa: E402
 
-from tensorforge.common.context import Context
-from tensorforge.generators.generator import Generator
-
-TARGETS = [('gfx90a', 'hip'), ('sm_86', 'cuda')]
-SNAPSHOT_DIR = Path('tests/snapshots')
+#: The backends whose subscripts it reads: an explicit vector has none, its
+#: accesses are calls.
+BACKENDS = ('hip', 'cuda')
 
 # `T name = expr;` -- the definitions an address is built from.  A loop header
 # does not match: it ends in `{`, not `;`.  That is what keeps a loop variable
@@ -69,11 +67,11 @@ _INTRINSIC = (('threadIdx.x', 'TIDX'), ('threadIdx.y', 'TIDY'),
               ('threadIdx.z', 'TIDZ'), ('blockIdx.x', 'BIDX'),
               ('blockIdx.y', 'BIDY'), ('blockDim.x', 'BDIMX'))
 
-# `32_i32` is a C++ literal with a type suffix and a Python syntax error.  The
-# suffix carries no address information, so strip it rather than letting the
+# `32_i32` and `0u` are C++ literals with a type suffix and Python syntax errors.
+# The suffix carries no address information, so strip it rather than letting the
 # expression fall back to a flat-text comparison -- text is sensitive to
 # exactly the parenthesization this tool exists to see past.
-_SUFFIX = re.compile(r'\b(\d+)_[iu]\d+\b')
+_SUFFIX = re.compile(r'\b(\d+)(?:_[iu]\d+|u)\b')
 
 
 def _ternaries(text):
@@ -219,76 +217,45 @@ def accesses(src):
     return out
 
 
-#: The kernel section of a snapshot.  A snapshot also records the header and
-#: the launcher, whose `block[3]` and `grid[3]` read like subscripts and are
-#: no accesses of the kernel -- compared whole, every target would differ.
-_KERNEL = re.compile(r'^// === kernel ===\n(.*?)(?=^// === |\Z)', re.M | re.S)
-
-
-def _at_rev(rev, path):
-    r = subprocess.run(['git', 'show', f'{rev}:{path}'],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        return None
-    m = _KERNEL.search(r.stdout)
-    return m.group(1) if m else ''
-
-
-def _case_paths():
-    """Recursive, matching `conftest.py`: the subdirectories hold cases too."""
-    return [p for p in sorted(Path('tests/cases').rglob('*.py'))
-            if '__pycache__' not in p.parts]
-
-
-def _cases():
-    for path in _case_paths():
-        spec = importlib.util.spec_from_file_location('case', path)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        yield mod
-
-
 def main(argv):
     verbose = '-v' in argv
     rest = [a for a in argv if a != '-v']
-    rev = rest[0] if rest else 'HEAD'
+    if len(rest) != 2:
+        print(__doc__)
+        return 2
+    old, new = map(Path, rest)
 
     differ, same, skipped = [], 0, []
-    for mod in _cases():
-        for arch, backend in TARGETS:
-            rel = f'{SNAPSHOT_DIR}/{mod.NAME}.{backend}.cpp'
-            old = _at_rev(rev, rel)
-            if old is None:
-                skipped.append(f'{mod.NAME}/{backend} (no snapshot at {rev})')
-                continue
-            try:
-                gen = Generator(mod.descr_list(),
-                                Context(arch=arch, backend=backend,
-                                        fp_type=getattr(mod, 'DTYPE', None)),
-                                attrs=getattr(mod, 'ATTRS', None))
-                gen.generate()
-                new = gen.get_kernel() or ''
-            except Exception as exc:
-                skipped.append(f'{mod.NAME}/{backend} ({type(exc).__name__})')
-                continue
-            before, after = accesses(old), accesses(new)
-            if before == after:
-                same += 1
-                if verbose:
-                    print(f'  ok    {mod.NAME}/{backend} '
-                          f'({sum(after.values())} accesses)')
-            else:
-                differ.append((mod.NAME, backend, before - after, after - before))
+    for path in sorted(new.glob('*.cpp')):
+        name, backend = path.name.split('.')[:2]
+        if backend not in BACKENDS:
+            continue
+        # The kernel alone: the header and the launcher have a `block[3]` and
+        # a `grid[3]`, which read like subscripts and are no accesses of it.
+        before, after = (kernel_of(p) if p.exists() else None
+                         for p in (old / path.name, path))
+        if before is None or after is None:
+            skipped.append(f'{name}/{backend} (not generated in both)')
+            continue
+        before, after = accesses(before), accesses(after)
+        if before == after:
+            same += 1
+            if verbose:
+                print(f'  ok    {name}/{backend} '
+                      f'({sum(after.values())} accesses)')
+        else:
+            differ.append((name, backend, before - after, after - before))
 
     for name, backend, gone, added in differ:
         print(f'{name}/{backend}: '
-              f'{sum(gone.values())} only in {rev}, {sum(added.values())} only now')
+              f'{sum(gone.values())} only in {old}, '
+              f'{sum(added.values())} only in {new}')
         for (b, e), n in list(gone.items())[:6]:
             print(f'    was {n}x {b}[{e}]')
         for (b, e), n in list(added.items())[:6]:
             print(f'    now {n}x {b}[{e}]')
 
-    print(f'\nagainst {rev}: {same} targets identical, {len(differ)} differ'
+    print(f'\n{old} to {new}: {same} targets identical, {len(differ)} differ'
           + (f', {len(skipped)} skipped' if skipped else ''))
     if skipped and verbose:
         for s in skipped:
