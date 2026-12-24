@@ -70,7 +70,8 @@ def test_spmd_counts_a_sub_group_a_thread():
         32, _block(gen) // sub, gen.launch_config().mults_per_block)
     assert (parts, block) == (2, 1)
     assert 'gpu_eu_count_per_subslice' in launcher
-    assert 'config.grid[0] = std::min(gridsize, numElements0);' in launcher
+    assert ('config.grid[0] = std::min(gridsize, '
+            f'(numElements0 + {rows} - 1) / {rows});' in launcher)
 
 
 def test_the_explicit_vector_counts_a_work_item_a_thread():

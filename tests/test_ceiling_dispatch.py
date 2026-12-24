@@ -421,11 +421,13 @@ def test_the_slot_form_takes_its_second_function_where_it_saves_a_round(
         slots_launched, multiprocessors, held, takes):
     """The device runs as many blocks at once as its SMs hold.  The second
     function is launched for a batch it needs fewer rounds for, and the first
-    for one that is a single round, or two of either."""
+    for one that is a single round, or two of either; each over the blocks
+    the batch fills, and where they loop over no more than the device
+    holds."""
     run, loops = slots_launched
     assert run(multiprocessors, held, (0, 0), takes) == [
-        (large, min(count, multiprocessors * held[large]) if loops
-         else -(-count // 12)) for count, large in takes.items()]
+        (large, min(-(-count // 12), multiprocessors * held[large] if loops
+                    else count)) for count, large in takes.items()]
 
 
 @pytest.mark.parametrize('held,local,taken', [

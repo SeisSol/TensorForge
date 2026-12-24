@@ -1038,8 +1038,8 @@ def test_the_scheduled_kernel_and_its_launch():
             '((numElements0 + 13) / 14)));') in launch
     static = _kernel(6, 'sm_100a')
     assert 'tileClaim' not in static.get_kernel()
-    assert 'config.grid[0] = std::min(gridsize, numElements0);' in \
-        static.get_launcher()
+    assert ('config.grid[0] = std::min(gridsize, (numElements0 + 14 - 1) / 14);'
+            in static.get_launcher())
 
 
 def test_the_schedule_s_ring_hands_over_and_verifies():
