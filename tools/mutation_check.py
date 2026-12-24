@@ -1907,8 +1907,8 @@ GROUPS = {
         # The tag is one of the attributes cse leaves out of a key
         # (`_NO_KEY`); it alone is taken back in.
         ('the tag part of what cse compares',
-         sub(PASSES, "_NO_KEY = frozenset(('transfer', 'unstored') + engines.DERIVED)\n",
-             "_NO_KEY = frozenset(('unstored',) + engines.DERIVED)\n", 1)),
+         sub(PASSES, "_NO_KEY = frozenset(('transfer', 'unstored', 'asked_by')",
+             "_NO_KEY = frozenset(('unstored', 'asked_by')", 1)),
         ('a scope a transfer opened kept by flatten',
          sub(PASSES, "                and all(k == 'transfer' for k, _ in s.attrs)\n",
              '                and not s.attrs\n', 1)),
@@ -14694,6 +14694,57 @@ GROUPS['generationwork'] = (
      sub(COST, "            'adds': points if descr.add"
                " else max(0, points - out_points),\n",
          "            'adds': points,\n", 1)),
+])
+
+#: That a build is left out only where it would repeat the one before it, and
+#: that no name tells of it.
+GROUPS['buildsleftout'] = (
+    'tests/test_reread_over_budget.py tests/test_generation_work.py -n 4', [
+    ('the operation that asks for a load not told',
+     sub(BUILD, "            attrs += [('asked_by', self._joined)]\n",
+         '            pass\n', 1)),
+    ('an address told of as a number that is kept to an operation',
+     sub(BUILD, '        if (self._joined and space not in (MemSpace.REGISTER, '
+                'MemSpace.NONE)\n'
+                "                and getattr(type_, 'base', None) in "
+                '_NUMBERS):\n',
+         '        if (self._joined\n'
+         '                and space not in (MemSpace.REGISTER, '
+         'MemSpace.NONE)):\n', 1)),
+    ('the loads of two operations kept apart by who asks for them',
+     sub(PASSES, "_NO_KEY = frozenset(('transfer', 'unstored', 'asked_by')",
+         "_NO_KEY = frozenset(('transfer', 'unstored')", 1)),
+    ("a load that takes another operation's place not told",
+     sub(PASSES, '                    and prev[3] != asked_by):\n',
+         '                    and prev[3] != asked_by\n'
+         '                    and _may_stand_in(prev[2], s)):\n', 1)),
+    ('a build left out where an operand is handed on',
+     sub(ABSTR, '    return (body is self._body and not self.handed_on\n',
+         '    return (body is self._body\n', 1)),
+    ('what an earlier build handed on held against a later one',
+     sub(ABSTR, '      del self.handed_on[:]\n', '', 1)),
+    ('a body taken for the one built behind it',
+     sub(ABSTR, '    return (body is self._body and not self.handed_on\n',
+         '    return (not self.handed_on\n', 1)),
+    ('a window decided behind the writing of the body not asked for',
+     sub(ABSTR, '            and self._decided == '
+                'self._context.swizzle_decisions)\n', '            )\n', 1)),
+    ('a build whose outcome is known made all the same',
+     sub(ABSTR, '  if latest is not None and latest.repeats(body):\n',
+         '  if False:\n', 1)),
+    ('a build left out that takes no numbers',
+     sub(ABSTR, '      self._names.skip(self._since, self._until)\n',
+         '      pass\n', 1)),
+    ("a build's numbers counted without its pipeline's",
+     sub(ABSTR, '      self._body = finish(builder, body)\n'
+                '      self._until = self._mark()\n',
+         '      self._until = self._mark()\n'
+         '      self._body = finish(builder, body)\n', 1)),
+    ('the numbers of a writing a decision overtook counted as well',
+     sub(ABSTR, '_deciding_swizzles(context, latest.begun(attempt), lanes),\n',
+         'latest.begun(_deciding_swizzles(context, attempt, lanes)),\n', 1)),
+    ("the shared memory objects' numbers left where they are",
+     sub(WRITER, '        self.objects += until[1] - since[1]\n', '', 1)),
 ])
 
 

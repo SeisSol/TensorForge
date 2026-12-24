@@ -22,19 +22,28 @@ from pathlib import Path
 import pytest
 
 from tensorforge.analysis import cost
+from tensorforge.backend.instructions.abstract_instruction import (
+    AbstractInstruction, _LatestBuild)
 from tensorforge.common.context import Context, Options
 from tensorforge.generators import generator as generators
+from tensorforge.generators.descriptions import GridBarrierDescr
 from tensorforge.generators.generator import Generator
 
 CASES = Path(__file__).resolve().parent / 'cases'
 
 
-def _generator(name, arch, backend, **options):
-    spec = importlib.util.spec_from_file_location(
-        'tf_work__' + name, next(CASES.rglob(f'{name}.py')))
-    case = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(case)
-    return Generator(case.descr_list(), Context(
+def _generator(names, arch, backend, **options):
+    """The generator of a case, or of several joined by a `+`, each a section
+    of the kernel."""
+    descrs = []
+    for name in names.split('+'):
+        spec = importlib.util.spec_from_file_location(
+            'tf_work__' + name, next(CASES.rglob(f'{name}.py')))
+        case = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(case)
+        descrs += [GridBarrierDescr()] if descrs else []
+        descrs += case.descr_list()
+    return Generator(descrs, Context(
         arch=arch, backend=backend, fp_type=case.DTYPE,
         options=Options(**options)))
 
@@ -145,3 +154,67 @@ def test_no_decision_of_a_build_walks_an_iteration_space(monkeypatch):
     assert generator.built is not generator, 'nothing was merged'
     assert len(weighed) > 2
     assert not walked
+
+
+# -- builds whose outcome is known ------------------------------------------- #
+
+def _over_budget(name, arch, backend, **options):
+    """The generator of a case for a register file nothing fits in, which
+    asks every body whether to read its operands again."""
+    generator = _generator(name, arch, backend, **options)
+    hw = generator._context.target.hw
+    hw.max_reg_per_thread = 1
+    if getattr(hw, 'max_scalar_reg_per_wave', None) is not None:
+        hw.max_scalar_reg_per_wave = 1
+    return generator
+
+
+@pytest.fixture
+def optimized(monkeypatch):
+    """One entry for every body taken through the pipeline."""
+    ran = []
+    optimize = AbstractInstruction._optimize_shared_body
+    monkeypatch.setattr(
+        AbstractInstruction, '_optimize_shared_body',
+        staticmethod(lambda *a, **k: (ran.append(1), optimize(*a, **k))[1]))
+    return ran
+
+
+@pytest.mark.parametrize('arch, backend', [('gfx942', 'hip'),
+                                           ('sm_90', 'cuda')])
+def test_a_body_that_hands_nothing_on_is_not_built_for_that_again(
+        optimized, arch, backend):
+    """One product has nobody to hand its operands to.  Over the registers or
+    not, a build that reads them again (`_reread_if_over_budget`) comes to
+    the body there is."""
+    _generate(_over_budget('square_notrans', arch, backend,
+                           reread_over_budget=False))
+    once = len(optimized)
+    _generate(_over_budget('square_notrans', arch, backend))
+    assert len(optimized) == 2 * once
+
+
+@pytest.mark.parametrize('name, arch, backend, again', [
+    ('square_notrans', 'gfx942', 'hip', 0),
+    ('square_notrans', 'sm_90', 'cuda', 0),
+    # A section behind one whose body is written once more, for the
+    # permutation of a window that the next build starts with ...
+    ('chain_five+square_notrans', 'gfx942', 'hip', 0),
+    # ... and here behind one whose products hand their operands on.
+    ('chain_five+square_notrans', 'sm_90', 'cuda', 1),
+    ('local_flux', 'gfx942', 'hip', 0)])
+def test_a_build_left_out_moves_no_name(monkeypatch, optimized, name, arch,
+                                        backend, again):
+    """The values are numbered through a kernel, the bodies thrown away
+    included, and the numbers are in its text: what is left out takes as many
+    as it would have (`VarAlloc.skip`).  `again` bodies are built a second
+    time all the same."""
+    left_out = _generate(_over_budget(name, arch, backend))
+    fewer = len(optimized)
+    monkeypatch.setattr(_LatestBuild, 'repeats', lambda self, body: False)
+    built = _generate(_over_budget(name, arch, backend))
+    # Every other second one is left out, also behind a body that was written
+    # again for a window it decided.
+    assert len(optimized) - fewer == 2 * (fewer - again)
+    assert left_out.get_kernel() == built.get_kernel()
+    assert left_out.get_launcher() == built.get_launcher()

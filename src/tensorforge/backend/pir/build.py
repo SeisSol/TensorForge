@@ -374,6 +374,8 @@ class IRBuilder:
         #: The operation of a shared body being built, where its operands are
         #: to be taken over only within it (`begin_operation`); None otherwise.
         self._operation: Optional[int] = None
+        #: How many operations have joined this body (`begin_operation`).
+        self._joined = 0
         #: The named barriers the roles and rings of this body took on PVC
         #: under ESIMD (`_named_take`), counted from id 1 on: the kernel's
         #: count, which `finish` sets up at its head.
@@ -399,6 +401,10 @@ class IRBuilder:
         the body shares, and cheap to hold."""
         if force or getattr(self.context, 'reread_per_operation', False):
             self._operation = (self._operation or 0) + 1
+
+        # Kept apart or not, a load says which operation asked for it
+        # (`asked_by`).
+        self._joined += 1
 
     # -- values ------------------------------------------------------------ #
 
@@ -2172,6 +2178,12 @@ class IRBuilder:
                     f'says, and of memory: a thread\'s address has its lane in '
                     f'it, and a register image the lanes side by side')
             attrs += [('spacing', int(spacing))]
+        if (self._joined and space not in (MemSpace.REGISTER, MemSpace.NONE)
+                and getattr(type_, 'base', None) in _NUMBERS):
+            # What the load would be kept to, were the operations kept apart:
+            # no part of its key, but `load_cse` tells by it whether an
+            # operation takes over what another one loaded.
+            attrs += [('asked_by', self._joined)]
         if (self._operation is not None
                 and space not in (MemSpace.REGISTER, MemSpace.NONE)
                 and getattr(type_, 'base', None) in _NUMBERS):

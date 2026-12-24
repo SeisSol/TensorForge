@@ -643,7 +643,8 @@ def standard_pipeline(debug: str = '',
                       blocks: Optional[RegisterBlocks] = None,
                       numbers: Optional[ScaleSums] = None,
                       pin_crosslane: str = '',
-                      explicit_simd: bool = False) -> PassManager:
+                      explicit_simd: bool = False,
+                      handed_on: Optional[List[Stmt]] = None) -> PassManager:
     """The passes every body goes through, in their order.
 
     ``fold`` runs first: it turns expressions into constants and removes
@@ -668,7 +669,8 @@ def standard_pipeline(debug: str = '',
     load is keyed on the *value* its address is, not on the expression that
     spells it.  A second run after ``cse2`` finds 32 more loads out of ~2900
     on ``local_flux`` at order 6, which does not pay for another sweep of the
-    whole body, so it is not in the pipeline.
+    whole body, so it is not in the pipeline.  ``handed_on`` takes the loads
+    its runs find one operation of the body to take over from another.
 
     ``move`` issues each transfer ahead of where its builder wrote it, up to
     `move_distance` transfers, and stops at what it may not cross and at a
@@ -818,6 +820,7 @@ def standard_pipeline(debug: str = '',
     pm = PassManager(debug=debug, delivers=(
         ('scheduled', 'pinned') if pin_crosslane else ('scheduled',)))
     folded = partial(fold, vector=explicit_simd)
+    loads = partial(load_cse, handed_on=handed_on)
     if move is not None:
         pm.add(move)
     pm.add(Rewrite('flatten', flatten_scopes, provides=('flat',)))
@@ -830,7 +833,7 @@ def standard_pipeline(debug: str = '',
     for name, fn in (('converge', converge_crosslane), ('fold', folded),
                      ('cse', cse)):
         pm.add(Rewrite(name, fn, preserves=('flat',)))
-    for name, fn in (('loads', load_cse), ('licm', licm), ('cse2', cse),
+    for name, fn in (('loads', loads), ('licm', licm), ('cse2', cse),
                      ('dce', dce)):
         pm.add(Rewrite(name, fn, preserves=('flat',)))
     if early_forward is not None:
@@ -863,7 +866,7 @@ def standard_pipeline(debug: str = '',
         pm.add(forward)
         # A load taken from a register can make two computations one: the
         # same register read twice, where two loads were.
-        for name, fn in (('forward-fold', folded), ('forward-loads', load_cse),
+        for name, fn in (('forward-fold', folded), ('forward-loads', loads),
                          ('forward-cse', cse), ('forward-dce', dce)):
             pm.add(Rewrite(name, fn, preserves=('flat',)))
         pm.add(SinkNumbers(forward._threads, forward._arena,
@@ -932,6 +935,7 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
              early_forward: Optional[Forward] = None,
              own: Optional[KeepOwn] = None,
              numbers: Optional[ScaleSums] = None,
+             handed_on: Optional[List[Stmt]] = None,
              where: str = '') -> Tuple[Stmt, ...]:
     """`body` through the standard pipeline (`standard_pipeline`).
 
@@ -966,6 +970,8 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
     (`values.pin_crosslane_sources`); the lanes of ``forward`` are what the
     stores into registers no read needs guarded are found over
     (`RegisterBlocks.unguard`);
+    ``handed_on`` takes the loads one operation of the body takes over from
+    another (`load_cse`);
     ``where`` names what built the body in the findings `debug` reports.
     """
     if register_spill != 'off' and register_budget is None:
@@ -993,7 +999,7 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
     standard_pipeline(debug, wrap, place, barriers, move, prefetch,
                       shards, rows, carry, atomics, forward,
                       early_forward, own, blocks, numbers,
-                      pin_crosslane, explicit_simd).run(pc)
+                      pin_crosslane, explicit_simd, handed_on).run(pc)
     if diagnostics is not None:
         diagnostics.extend(pc.diagnostics)
     return pc.body
