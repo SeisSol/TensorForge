@@ -11,9 +11,10 @@ on:
 
 jobs:
   tests:
-    # Everything that needs neither a GPU nor a vendor toolchain: snapshots,
-    # the host syntax check, the IR and pass tests, the tools.  The GPU cases
-    # skip themselves when no target is found.
+    # On a host, everything that needs neither a GPU nor a vendor toolchain:
+    # snapshots, the host syntax check, the IR and pass tests, the oracle, the
+    # tools.  What asks for a compiler or a device skips itself there, and is
+    # all that runs where they are.
     name: ${{matrix.system.platform}}-tests (python ${{ matrix.python }})
     runs-on: ${{matrix.system.runner}}
     container: ${{matrix.system.container}}
@@ -23,12 +24,28 @@ jobs:
         # The floor `requires-python` states, and a current release.
         python: ['3.10', '3.13']
         system:
-          - platform: host
+          # Four parts that together are the whole (`--part`).
+          - platform: host-1of4
             runner: ubuntu-24.04
             container: ~
+            tests: --part 1/4
+          - platform: host-2of4
+            runner: ubuntu-24.04
+            container: ~
+            tests: --part 2/4
+          - platform: host-3of4
+            runner: ubuntu-24.04
+            container: ~
+            tests: --part 3/4
+          - platform: host-4of4
+            runner: ubuntu-24.04
+            container: ~
+            tests: --part 4/4
           - platform: sm_86
             runner: gpu-nv
             container: { image: "seissol/gha-gpu-nv:davschneller-gpu-image", options: "--runtime=nvidia --gpus=all"}
+            # Eight workers at most, as they share the one device.
+            tests: --maxprocesses 8 -m 'gpu or toolchain'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -51,4 +68,4 @@ jobs:
       # listed there and passed is named at the end of the log.
       - name: test
         working-directory: tests
-        run: python -m pytest -q -n auto
+        run: python -m pytest -q -n auto --dist worksteal ${{ matrix.system.tests }}

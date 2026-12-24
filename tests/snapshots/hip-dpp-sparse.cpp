@@ -58,10 +58,8 @@ __launch_bounds__(256)
           float r1[16]{};
           // r1 = load{g>r}(glb_m2);
           float lin = glb_m2[0 + threadIdx.x * 1];
-          r1[0] = lin;
-          ... 1 more like these 2 lines
+          float lin = glb_m2[16 + threadIdx.x * 1];
           float lin = glb_m2[32 + ((threadIdx.x * 1) < 14 ? (threadIdx.x * 1) : 14 - 1)];
-          r1[2] = lin;
           float r2[16]{};
           // ir2 = +(r0 * r1)
           // [(0, 16), (0, 16)] [(0, 16)]
@@ -80,14 +78,18 @@ __launch_bounds__(256)
           }
           float acc{};
           ... 15 more like it
-          float lin = r1[0];
           asm("s_nop 1\n\t"
-          "v_fmac_f32_dpp %0, %6, %7 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
-          ... 15 more like it
-          : "+&v"(acc), "+&v"(acc), ... 4 more
+          "v_fmac_f32_dpp %0, %11, %12 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          ... 31 more like it
+          : "+&v"(acc), "+&v"(acc), ... 9 more
+          : "v"(lin), "v"(data), ... 5 more, "v"(lin), "v"(data), ... 5 more
+          );
+          asm("s_nop 1\n\t"
+          "v_fmac_f32_dpp %0, %5, %6 row_newbcast:0 row_mask:0xf bank_mask:0xf bound_ctrl:1\n\t"
+          ... 13 more like it
+          : "+&v"(acc), "+&v"(acc), ... 3 more
           : "v"(lin), "v"(data), ... 5 more
           );
-          ... 2 more like these 7 lines
           ir2[0] = acc;
           ... 15 more like it
           // r2 = ir2

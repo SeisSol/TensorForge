@@ -1945,6 +1945,12 @@ CLEAN_WAVE_SHARE = 0.25
 #: all but one (256 B, 8 % faster): elastic order-6 `derivative` in single
 #: precision spills 212 B on GH200 and ran 74 % slower pinned under the
 #: tuner (paper-1106).  What pays is kilobytes: the viscoelastic derivatives.
+#: All of that is against a text whose sums are written into their readers.
+#: A body the estimate puts near the register file is written in its own order
+#: now (`_names_by_estimate`), and no fence pays there: of 88 such kernels on
+#: a GB200 six spill this much and at most half of it fenced, and ran 1.05 to
+#: 1.22 times as long for the fences.  So only what the estimate misses is
+#: built again pinned.
 PIN_SPILL = 512
 
 #: The share of the spilling a pinned build may keep and still be taken.
@@ -2321,12 +2327,29 @@ def _rolled(result: Build) -> bool:
                for d in getattr(result.generator, '_descr_list', ()))
 
 
+def _names_by_estimate(result: Build) -> bool:
+    """Whether `inline_pir_values='auto'` writes `result` in its own order
+    (`abstract_instruction._names_values`): one element at a time, and its
+    estimated need within `NAMES_MARGIN` of the register file."""
+    from tensorforge.backend.instructions.abstract_instruction import (
+        NAMES_MARGIN)
+    if (getattr(result.generator, '_element_group', None) is not None
+            or result.context.get_user_options().inline_pir_values != 'auto'):
+        return False
+    budget = getattr(result.context.target.hw, 'max_reg_per_thread', None)
+    need = _estimated_need(result)
+    return bool(budget and need is not None
+                and need >= budget / 4 - NAMES_MARGIN)
+
+
 def _pins_by_estimate(result: Build) -> bool:
     """Whether `pin_loads='auto'` fences `result` (`abstract_instruction.
-    _pin_every`): its estimated need past the register file less
-    `PIN_MARGIN`."""
+    _pin_every`): a group of elements at a time, and its estimated need past
+    the register file less `PIN_MARGIN`."""
     from tensorforge.backend.instructions.abstract_instruction import (
         PIN_MARGIN)
+    if getattr(result.generator, '_element_group', None) is None:
+        return False
     budget = getattr(result.context.target.hw, 'max_reg_per_thread', None)
     need = _estimated_need(result)
     return bool(budget and need is not None and need > budget / 4 - PIN_MARGIN)
@@ -2804,7 +2827,8 @@ def lanes_rule(descr_factory, context: Context, scorer: 'CompiledScore',
         # `PIN_SPILL` -- the ones `pinned` goes on to ask about.
         wanted = [c.set('pin_loads', PIN_EVERY) for c, got in reports.items()
                   if isinstance(got, Resources)
-                  and got.spill_bytes >= PIN_SPILL and not c.get('pin_loads')]
+                  and got.spill_bytes >= PIN_SPILL and not c.get('pin_loads')
+                  and not _names_by_estimate(builds[c])]
         wanted += [a.set('pin_shared', False) for a in wanted
                    if _global_twin(context, a)]
         reports.update(_compile_ahead(
@@ -2864,7 +2888,8 @@ def lanes_rule(descr_factory, context: Context, scorer: 'CompiledScore',
             settled.add(alt)
             return alt, seen
         if (not pins or seen is None or cand.get('pin_loads')
-                or builds[cand].generator.lanes.num_threads % wave):
+                or builds[cand].generator.lanes.num_threads % wave
+                or _names_by_estimate(builds[cand])):
             return cand, seen
         if seen.spill_bytes < PIN_SPILL:
             if not (paced and _pins_by_estimate(builds[cand])):

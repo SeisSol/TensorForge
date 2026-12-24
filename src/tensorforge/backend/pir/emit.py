@@ -357,16 +357,25 @@ class Emitter:
         #: on every lane of its warp, which a full-mask fence needs.
         self._pin_every = 0
         self._pin_count = 0
+        #: Whether every value is named where the body produces it, none
+        #: written into its reader (`Options.inline_pir_values`).
+        self._names_all = False
         #: Whether loads from shared memory count toward a fence
         #: (`Options.pin_shared`).
         self._pin_shared = True
         self._converged = True
+        #: The operations that have read each buffer since the last statement
+        #: the compiler takes no value across, by the buffer (`_keep_reread`).
+        self._readers: Dict[Any, frozenset] = {}
         #: How the fused DPP blocks wait (`Options.amd_dpp_waits`), whether
         #: they wait behind themselves, and how many operands a run may take
         #: on past 32 products (`_decide_dpp_waits`).
         self._dpp_waits = 'always'
         self._dpp_after = True
         self._dpp_operands = 0
+        #: The wait states a block owes the matrix instruction that wrote a
+        #: value (`amd.dpp_block.matrix_results`).
+        self._dpp_results: Dict = {}
 
     def _record_work(self, op: Optional[str] = None, value=None,
                      work: bool = True) -> None:
@@ -1303,15 +1312,7 @@ class Emitter:
         """
         _, uses = def_use(body)
         inline: set = set()
-        opts = getattr(self.context, 'get_user_options', None)
-        opts = opts() if opts is not None else None
-        if opts is not None and not getattr(opts, 'inline_pir_values', True):
-            # Nothing inlined: every value is named where it is produced.
-            return inline
-        if self._pin_every:
-            # Pinned, the text has to be the body's order: an inlined chain
-            # writes its loads first and its arithmetic as one expression at
-            # the last use, which is not the order the fences hold.
+        if self._names_all:
             return inline
 
         def scan(stmts: Tuple[Stmt, ...]) -> None:
@@ -1364,8 +1365,18 @@ class Emitter:
         self._pin_shared = (bool(forced) if forced is not None
                             else bool(getattr(options(), 'pin_shared', True)
                                       if options else True))
+        inlines = (getattr(options(), 'inline_pir_values', True)
+                   if options else True)
+        # The text has to be the body's order where that order is meant to
+        # reach the device compiler: an inlined chain writes its loads first
+        # and its arithmetic as one expression at the last use.
+        self._names_all = bool(
+            self._pin_every or not inlines
+            or (inlines == 'auto'
+                and getattr(self.context, 'names_values', False)))
         self._converged = True
-        self._decide_dpp_waits()
+        self._readers = {}
+        self._decide_dpp_waits(body)
         lanes = self._spmd_run_lanes()
         if lanes is not None:
             body = block_reads.block_reads(body, windows=False, runs=False,
@@ -1384,6 +1395,18 @@ class Emitter:
 
     def _emit_body(self, body: Tuple[Stmt, ...],
                    yield_to: Tuple[Optional[str], ...]) -> None:
+        # A region may not run, and a fence inside then keeps nothing apart
+        # on the way past it (`_keep_reread`): what was read ahead of the
+        # region counts as read behind it, whatever is in it.
+        before = self._readers
+        self._readers = dict(before)
+        self._emit_stmts(body, yield_to)
+        for base, readers in before.items():
+            self._readers[base] = (self._readers.get(base, frozenset())
+                                   | readers)
+
+    def _emit_stmts(self, body: Tuple[Stmt, ...],
+                    yield_to: Tuple[Optional[str], ...]) -> None:
         self._record_slack(body)
         blocks = self._dpp_blocks()
         at = 0
@@ -1470,6 +1493,53 @@ class Emitter:
         if self._converged or not fence.converged:
             for text in fence.lines:
                 self.writer(text)
+            if fence.converged:
+                # A rendezvous, which other lanes' stores may stand behind:
+                # no compiler takes a value across it.
+                self._readers = {}
+
+    def _keep_reread(self, s: Stmt) -> None:
+        """A fence for the compiler ahead of a load that reads a buffer an
+        operation before this one has read, where the body was built to read
+        it again (`abstract_instruction._reread_if_over_budget`).
+
+        Two loads of one address with no write between them are one to nvcc,
+        and the value is held from the first to the last: what the body was
+        built a second time to get rid of.  The compiler in front of ptxas
+        merges them within a basic block.  A guard on each load hides it,
+        since every one is a block of its own then; operators read without a
+        guard (`Options.pack_reads`) stand in one, however many products read
+        them.  Three products of sam(oa)^2 over one staged operand of 225
+        doubles, 16 lanes a multiplication, sm_100a: 255 registers and 3.7 kB
+        of spill, and 188 and none with the fence -- 2.00 ns an element
+        against 8.94 on a GB200.
+
+        ptxas merges them over the whole body, across blocks and across any
+        statement but a rendezvous.  So where all lanes of the multiplication
+        are here the fence is one (`Lexic.reread_fence`): SeisSol's
+        viscoelastic derivatives at orders 4 to 6, written in their own order
+        (`abstract_instruction._names_values`), ran 1.3 to 4.0 times as long
+        as with a `__syncwarp()` every 32 loads on a GB200, and with one
+        ahead of these loads alone 0.82 to 0.95 times, order 6 in double
+        1.21.
+
+        By the buffer and not by the address, which a loop's trips or an index
+        formed anew spell differently: where two operations read apart, the
+        fence is one too many and costs no instruction.
+        """
+        if not s.attr('reread'):
+            return
+        operation = s.attr('operation')
+        base = (s.accesses[0].base if s.accesses else None) or s.args[0]
+        if self._readers.get(base, frozenset()) - {operation}:
+            lanes = (getattr(self.context, 'mult_lanes', None)
+                     if self._converged else None)
+            fence = self._lexic().reread_fence(lanes, self._hw())
+            if fence:
+                self.writer(fence)
+                self._readers = {}
+        self._readers[base] = (self._readers.get(base, frozenset())
+                               | {operation})
 
     def _dpp_blocks(self):
         """`amd.dpp_block` where this target writes runs of fused DPP FMAs as
@@ -1482,7 +1552,7 @@ class Emitter:
             dpp_block)
         return dpp_block if dpp_block.blocks_for(model) else None
 
-    def _decide_dpp_waits(self) -> None:
+    def _decide_dpp_waits(self, body: Tuple[Stmt, ...] = ()) -> None:
         """How this body's fused DPP blocks wait (`amd.dpp_block`):
         `Options.amd_dpp_waits` and `amd_dpp_block_operands`, and under
         `needed` whether a block waits behind itself, which is a question about
@@ -1500,6 +1570,8 @@ class Emitter:
         self._dpp_operands = int(getattr(options(), 'amd_dpp_block_operands',
                                          0) or 0)
         bodies = getattr(self.context, 'kernel_bodies', None)
+        self._dpp_results = blocks.matrix_results(
+            (body, *(bodies or ())), getattr(self._hw(), 'model', None))
         if self._dpp_waits == 'needed' and bodies is not None:
             self._dpp_after = blocks.waits_behind(bodies)
 
@@ -1519,7 +1591,9 @@ class Emitter:
             acc = s.target[0] if s.target else (s.args[0] if s.args else None)
             self._record_work('fma', acc, work=False)
         self._record_code_units(blocks.waits_in(run))
-        self.writer(blocks.render(run, self.operand, after=self._dpp_after))
+        self.writer(blocks.render(
+            run, self.operand, after=self._dpp_after,
+            front=blocks.waits_in_front(run, self._dpp_results)))
 
     def _record_slack(self, body: Tuple[Stmt, ...]) -> None:
         """How far each load stands from the statement that reads it.
@@ -1927,6 +2001,7 @@ class Emitter:
 
             v = s.target[0]
             self._pin_load(s)
+            self._keep_reread(s)
             addr = self.address(s.args[0], s.args[1:])
             if _through_buffer(s):
                 # No select and no clamped address: the predicate is the

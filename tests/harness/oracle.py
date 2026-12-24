@@ -91,6 +91,19 @@ def _outside(ops, buffers, parts, memory, batch, indices) -> List[Outside]:
             for name, cells in found.items()]
 
 
+def refused(gen) -> List[str]:
+    """What the device refuses of the launch that `gen` asks for: more shared
+    memory than a block of it can have, or more threads.  A block has here
+    whatever the launcher says, so no number shows it; on the device nothing
+    runs."""
+    launch, hw = gen.launch_config(), gen._context.target.hw
+    asked = ((launch.shared_bytes, hw.max_local_mem_size_per_block,
+              'bytes of shared memory'),
+             (launch.threads_per_block, hw.max_threads_per_block, 'threads'))
+    return [f'the launch asks for {count} {what}, and a block has {most}'
+            for count, most, what in asked if count > most]
+
+
 def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
         indices: Optional[np.ndarray] = None,
         races: Optional[List] = None, mults: Optional[int] = None,
@@ -103,8 +116,9 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
     `buffers` are the operands' device buffers before the run, as the driver
     reads them from its files.  `races` collects the accesses of two lanes
     that no barrier orders (`kernel_eval.Races`), and `strays` those outside
-    the shared memory that the launcher asks for (`kernel_eval.Stray`) and
-    the stores outside the operands' elements (`Outside`).
+    the shared memory that the launcher asks for (`kernel_eval.Stray`), what
+    the device refuses of that launch (`refused`), and the stores outside the
+    operands' elements (`Outside`).
     `mults` gives the block another number of multiplications than the
     launcher, for a kernel that takes the number from the block it runs in:
     fewer lanes to interpret, over the same elements.  Raises
@@ -149,6 +163,7 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
         shared=kernel_eval.launch_shared(gen.get_launcher(), kernel, mults),
         **how)
     if strays is not None:
+        strays += refused(gen)
         strays += _outside(ops, buffers, parts, memory, batch, indices)
     after = {name: np.array(flat) for name, flat in buffers.items()}
     for buffer, name, start, end in parts:

@@ -31,7 +31,7 @@ import pytest
 
 import conftest                                   # same directory as this file
 import seissol_suite as suite
-from harness import driver_emit, evaluate, ledger as ledgers
+from harness import driver_emit, evaluate, ledger as ledgers, oracle
 from harness.subject import NOT_READ, Subject, generated
 from tensorforge.common.basic_types import Datatype
 from tensorforge.generators import element_group
@@ -405,10 +405,11 @@ def _outcome(asked: Asked, ledger: ledgers.Ledger, arch: str = ARCH,
         said = NOT_TAKEN
     else:
         subject, gen = built
-        # A wave's lanes are counted by the target, and not in the text.
+        # A wave's lanes are counted by the target, and not in the text, and
+        # what a block can have is the target's to say.
         keys.append(ledgers.digest(
             description, judges, build.mults, subject.batch, build.grouped,
-            gen._context.target.hw.vec_unit_length,
+            gen._context.target.hw.vec_unit_length, oracle.refused(gen),
             _said_by(gen.get_kernel()), _said_by(gen.get_launcher()),
             _laid_out(gen)))
         known = ledger.get(keys[1])

@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from tensorforge.generators import tuning
 from tensorforge.generators.generator import Generator
 
@@ -30,27 +32,32 @@ COUNTS = {(32, None): 1000, (32, True): 1000, (32, False): 900,
           (8, False): 500, (64, True): 1500, (64, False): 1400}
 
 
-def _stand_in(monkeypatch, chains):
+@pytest.fixture
+def stand_in(monkeypatch, trial):
     """The counts above, the chains from `chains` by (lanes, merge), and a
-    compiler that spills 300 bytes at eight lanes unmerged."""
-    monkeypatch.setattr(tuning, 'executed_instructions', _counting(COUNTS))
-    monkeypatch.setattr(tuning, 'chain_cycles',
-                        lambda result: chains.get(_key(result.candidate)))
-    scorer = TableScorer({(8, False): 300})
-    monkeypatch.setattr(tuning.CompiledScore, 'available',
-                        lambda self, context: True)
-    monkeypatch.setattr(tuning.CompiledScore, 'resources',
-                        lambda self, result: scorer.resources(result))
-    return scorer
+    compiler that spills 300 bytes at eight lanes unmerged.  A candidate is
+    built once for all the tests here."""
+    def stand_in(chains):
+        monkeypatch.setattr(Generator, 'trial', staticmethod(trial))
+        monkeypatch.setattr(tuning, 'executed_instructions', _counting(COUNTS))
+        monkeypatch.setattr(tuning, 'chain_cycles',
+                            lambda result: chains.get(_key(result.candidate)))
+        scorer = TableScorer({(8, False): 300})
+        monkeypatch.setattr(tuning.CompiledScore, 'available',
+                            lambda self, context: True)
+        monkeypatch.setattr(tuning.CompiledScore, 'resources',
+                            lambda self, result: scorer.resources(result))
+        return scorer
+    return stand_in
 
 
-def test_small_batches_take_the_shortest_chain(monkeypatch):
+def test_small_batches_take_the_shortest_chain(stand_in):
     """Whatever the large batches' pick: the count ranks sixteen lanes
     first, the chain 64."""
     chains = {key: 1000.0 for key in COUNTS}
     chains[(32, False)] = 600.0
     chains[(64, False)] = 400.0
-    _stand_in(monkeypatch, chains)
+    stand_in(chains)
     found = {}
     gen = Generator(_local_flux()(), _context(autotune='lanes',
                                               prepare_operands=False))
@@ -60,12 +67,12 @@ def test_small_batches_take_the_shortest_chain(monkeypatch):
     assert _key(found['small']) == (64, False)
 
 
-def test_the_small_kernel_stores_the_operands_as_the_pick_does(monkeypatch):
+def test_the_small_kernel_stores_the_operands_as_the_pick_does(stand_in):
     """Prepared, the operators are interleaved for sixteen lanes: 64 would
     read them in another order than the host lays them out."""
     chains = {key: 1000.0 for key in COUNTS}
     chains[(64, False)] = 100.0
-    _stand_in(monkeypatch, chains)
+    stand_in(chains)
     found = {}
     gen = Generator(_local_flux()(), _context(autotune='lanes'))
     tuning.autotune(lambda: _local_flux()(), gen._context, mode='lanes',
@@ -73,10 +80,10 @@ def test_the_small_kernel_stores_the_operands_as_the_pick_does(monkeypatch):
     assert found['small'] is None or found['small'].lanes.num_threads == 16
 
 
-def test_a_chain_within_the_margin_builds_one_kernel(monkeypatch):
+def test_a_chain_within_the_margin_builds_one_kernel(stand_in):
     chains = {key: 1000.0 for key in COUNTS}
     chains[(64, False)] = 0.97 * 1000.0
-    _stand_in(monkeypatch, chains)
+    stand_in(chains)
     found = {}
     gen = Generator(_local_flux()(), _context(autotune='lanes',
                                               prepare_operands=False))
@@ -85,19 +92,24 @@ def test_a_chain_within_the_margin_builds_one_kernel(monkeypatch):
     assert found['small'] is None
 
 
-def _dispatching(monkeypatch, **opts):
-    chains = {key: 1000.0 for key in COUNTS}
-    chains[(64, False)] = 100.0
-    scorer = _stand_in(monkeypatch, chains)
-    gen = Generator(_local_flux()(),
-                    _context(autotune='lanes', batch_dispatch=1.0,
-                             prepare_operands=False, **opts))
-    gen.generate()
-    return gen, scorer
+@pytest.fixture
+def dispatching(stand_in):
+    """A kernel with a second one for small batches, 64 lanes wide, and the
+    compiler that was asked."""
+    def dispatching(**opts):
+        chains = {key: 1000.0 for key in COUNTS}
+        chains[(64, False)] = 100.0
+        scorer = stand_in(chains)
+        gen = Generator(_local_flux()(),
+                        _context(autotune='lanes', batch_dispatch=1.0,
+                                 prepare_operands=False, **opts))
+        gen.generate()
+        return gen, scorer
+    return dispatching
 
 
-def test_the_launcher_hands_small_batches_to_the_second_kernel(monkeypatch):
-    gen, _ = _dispatching(monkeypatch, ceiling_dispatch=3)
+def test_the_launcher_hands_small_batches_to_the_second_kernel(dispatching):
+    gen, _ = dispatching(ceiling_dispatch=3)
     built = gen.built
     assert built._small is not None and _key(built._small_pick[0]) == (64, False)
     name = gen.get_base_name()
@@ -128,8 +140,8 @@ def test_the_launcher_hands_small_batches_to_the_second_kernel(monkeypatch):
     assert 'one function (the tuner picked its kernels)' in kernel
 
 
-def test_a_second_generation_asks_nothing_and_dispatches_again(monkeypatch):
-    first, scorer = _dispatching(monkeypatch)
+def test_a_second_generation_asks_nothing_and_dispatches_again(dispatching):
+    first, scorer = dispatching()
     asked = len(scorer.asked)
     again = Generator(_local_flux()(),
                       _context(autotune='lanes', batch_dispatch=1.0,
@@ -140,35 +152,35 @@ def test_a_second_generation_asks_nothing_and_dispatches_again(monkeypatch):
     assert again.get_kernel() == first.get_kernel()
 
 
-def test_without_the_option_one_kernel(monkeypatch):
-    _stand_in(monkeypatch, {key: 100.0 for key in COUNTS})
+def test_without_the_option_one_kernel(stand_in):
+    stand_in({key: 100.0 for key in COUNTS})
     gen = Generator(_local_flux()(), _context(autotune='lanes'))
     gen.generate()
     assert gen.built._small is None
     assert '_small' not in gen.get_kernel() + gen.get_launcher()
 
 
-def test_the_small_kernel_issues_nothing_ahead(monkeypatch):
+def test_the_small_kernel_issues_nothing_ahead(dispatching):
     """Below the switch a lane group has one element at most: nothing to move
     ahead or fetch for the next one (`tuning.SMALL_BATCH_OPTIONS`)."""
-    gen, _ = _dispatching(monkeypatch)
+    gen, _ = dispatching()
     large = gen.built._context.get_user_options()
     small = gen.built._small._context.get_user_options()
     assert large.enable_wrap_loads and large.enable_move_loads
     assert not small.enable_wrap_loads and not small.enable_move_loads
 
 
-def test_what_the_caller_asked_stands_in_the_small_kernel(monkeypatch):
-    gen, _ = _dispatching(monkeypatch, enable_wrap_loads=True)
+def test_what_the_caller_asked_stands_in_the_small_kernel(dispatching):
+    gen, _ = dispatching(enable_wrap_loads=True)
     small = gen.built._small._context.get_user_options()
     assert small.enable_wrap_loads and not small.enable_move_loads
 
 
-def test_a_programmatic_launch_launches_both_kernels_so(monkeypatch):
+def test_a_programmatic_launch_launches_both_kernels_so(dispatching):
     """`Options.programmatic_launch` is the caller's, and the small kernel is
     built from the caller's options: each kernel waits for the grid ahead of
     it, and each launcher launches its own kernel as that grid's dependent."""
-    gen, _ = _dispatching(monkeypatch, programmatic_launch=True)
+    gen, _ = dispatching(programmatic_launch=True)
     assert gen.built._small is not None
     kernel, launcher = gen.get_kernel(), gen.get_launcher()
     assert kernel.count('tensorforge::gridDependencyWait();') == 2

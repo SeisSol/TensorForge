@@ -452,6 +452,18 @@ __device__ __forceinline__ T swap(T value) {
 #define DPPDONE ""
 #endif
 
+// Nor does it keep assembly away from the result of a matrix instruction,
+// which a VALU instruction reads or overwrites 5 wait states behind
+// `mfma_f32_4x4x1f32` at the earliest on gfx90a, and 4 on gfx950.  An MI300A
+// waits by itself, at any distance (1e9 reads without a mismatch), so gfx942
+// keeps to the wait above.  For a block that takes its operands from one and
+// opens with one instruction that touches no vector register.
+#if defined(__gfx90a__) || defined(__gfx950__)
+#define MFMAWAIT "s_nop 3\n\t"
+#else
+#define MFMAWAIT DPPWAIT
+#endif
+
 #if defined(__GFX10__) || defined(__GFX11__) || defined(__GFX12__) ||          \
     defined(__GFX13__)
 #define ROW_BCST16 "row_share"
@@ -1356,12 +1368,13 @@ __device__ __forceinline__ void transpose4x4b32Fused(T &w1, T &w2, T &w3, T &w4,
   const uint64_t mask2b = 0xccccccccccccccccULL;
   T u1, u2, u3, u4;
   // One block, one wait: the wait covers a VALU write of `v1`..`v4` in
-  // front of it, and inside the block every DPP read stands two
+  // front of it, or a matrix instruction's -- they are its columns where a
+  // tile is written back -- and inside the block every DPP read stands two
   // instructions or more behind the write of its register -- `u4`, the
   // closest, behind the `s_mov_b64` and `w1`.  VCC is the only mask a
   // `v_cndmask_b32_dpp` takes on gfx9, so each of the four masks is a move.
   // clang-format off
-  asm(DPPWAIT
+  asm(MFMAWAIT
       "s_mov_b64 vcc, %[m1a] \n\t"
       CM4STR(0, 0, 2, 2, "%[u1]", "%[v2]", "%[v1]") "\n\t"
       CM4STR(0, 0, 2, 2, "%[u3]", "%[v4]", "%[v3]") "\n\t"
@@ -1597,8 +1610,11 @@ stackColumns(T &w0, T &w1, T &w2, T &w3, T &w4, T &w5, T &w6, T &w7, T v0, T v1,
 // right for gfx90a, gfx942, gfx950, gfx1100, gfx1151, gfx1201 and gfx1250.
 //
 // Behind the platform: the resource type is AMDGPU's, and the host pass of
-// an AMD compile knows it as well.
-#if defined(__HIP_PLATFORM_AMD__)
+// an AMD compile knows it as well.  And behind the compiler: the clang 18 of
+// ROCm 6.2 has neither the type nor the builtin that makes one, and has to
+// read this header for the kernels that use none of it.
+#if defined(__HIP_PLATFORM_AMD__) &&                                           \
+    __has_builtin(__builtin_amdgcn_make_buffer_rsrc)
 
 using BufferResource = __amdgpu_buffer_rsrc_t;
 
@@ -1798,7 +1814,7 @@ bufferLoadLds(BufferResource resource, LdsPointer lds, std::int32_t index) {
 #endif
 }
 
-#endif // __HIP_PLATFORM_AMD__
+#endif // __HIP_PLATFORM_AMD__, buffer resources
 
 // Tensor copies (`pir.tensors`, `Options.amd_tensor_copies`).
 //

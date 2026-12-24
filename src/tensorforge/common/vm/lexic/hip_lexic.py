@@ -265,6 +265,15 @@ class HipLexic(CudaLexic):
     # with barriers around them -- 22 % faster.
     return '__builtin_amdgcn_sched_barrier(0);', False
 
+  def reread_fence(self, num_threads=None, hw=None):
+    if self._underlying_hardware != 'amd':
+      return super().reread_fence(num_threads, hw)
+    # LLVM merges such loads as well, and is better left to it: of 16 kernels
+    # of SeisSol's that would have the fence, compiled for gfx942, five keep
+    # their registers and their spills with it, two take fewer and nine more,
+    # up to 12 %.
+    return None
+
   def opaque_zero(self, value):
     if self._underlying_hardware != 'amd':
       return super().opaque_zero(value)

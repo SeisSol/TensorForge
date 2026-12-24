@@ -25,10 +25,26 @@ class VarAlloc:
         self.counter += 1
         return self.counter
 
+    def last_number(self):
+        """The last index handed out."""
+        return self.counter
+
     def next_object_index(self):
         """Hand out an object's number: negative, counting down from -1."""
         self.objects -= 1
         return self.objects
+
+    def mark(self):
+        """Where the numbering stands, the values' and the objects'."""
+        return self.counter, self.objects
+
+    def skip(self, since, until):
+        """Number on as if what was handed out between the marks `since` and
+        `until` (`mark`) had been handed out once more: a body that is not
+        built again, because it would come out the same, leaves the names
+        behind it where building it would have put them."""
+        self.counter += until[0] - since[0]
+        self.objects += until[1] - since[1]
 
 class Block:
   def __init__(self, writer, argument, foot=''):

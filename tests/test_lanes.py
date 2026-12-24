@@ -51,11 +51,11 @@ def _ctx(arch, backend, dt=Datatype.F32):
     return Context(arch=arch, backend=backend, fp_type=dt)
 
 
-def _crafted(peak, blocks):
+def _crafted(trial, peak, blocks):
     """A `generate` for `lanes.search` that builds, and reports `peak(config)`
     and `blocks(config)` in place of what the build measured."""
     def generate(descrs, context, config):
-        gen = Generator.trial(descrs, context, config)
+        gen = trial(descrs, context, config)
         return SimpleNamespace(
             metrics=SimpleNamespace(peak_pressure=peak(config),
                                     emitted_work=gen.metrics.emitted_work),
@@ -252,7 +252,7 @@ def test_the_search_measures_nothing_when_there_is_nothing_to_choose():
     assert scores == {config.num_threads: None}
 
 
-def test_the_search_picks_the_configuration_with_the_lower_footprint():
+def test_the_search_picks_the_configuration_with_the_lower_footprint(trial):
     """And on the case that runs out of registers, it picks the wide one.
 
     `chain_five`-shaped: a contraction whose lead dimension takes the full
@@ -267,19 +267,18 @@ def test_the_search_picks_the_configuration_with_the_lower_footprint():
             if c.num_threads in (32, 64)]
     config, scores = lanes.search(
         lambda: _gemm(56, 9, 56, Datatype.F64), ctx, options=pair,
-        generate=Generator.trial)
+        generate=trial)
 
     assert set(scores) == {32, 64}
     assert scores[64] < scores[32]
     assert config.num_threads == 64
 
 
-def test_the_search_measures_its_own_builds_and_no_other():
+def test_the_search_measures_its_own_builds_and_no_other(trial):
     """It costs a liveness walk per body, so a build the search did not make
     does not pay for it, whatever context it shares."""
     ctx = _ctx("gfx90a", "hip", Datatype.F64)
-    lanes.search(lambda: _gemm(56, 9, 56, Datatype.F64), ctx,
-                 generate=Generator.trial)
+    lanes.search(lambda: _gemm(56, 9, 56, Datatype.F64), ctx, generate=trial)
     after = Generator(_gemm(56, 9, 56, Datatype.F64), ctx)
     after.generate()
     assert after.metrics.peak_pressure is None
@@ -417,7 +416,7 @@ def test_the_lane_count_moves_the_block_shape_as_well():
     assert wide[1] * 2 == narrow[1], "mults per block should have halved"
 
 
-def test_a_tie_keeps_the_configuration_the_descriptors_asked_for():
+def test_a_tie_keeps_the_configuration_the_descriptors_asked_for(trial):
     """The model seeing no difference is not a reason to change anything.
 
     Changing it anyway is exactly where "the wider one measured slower" would
@@ -427,7 +426,8 @@ def test_a_tie_keeps_the_configuration_the_descriptors_asked_for():
     ctx = _ctx("gfx90a", "hip", Datatype.F64)
     default = lanes.deduce(_gemm(56, 9, 56, Datatype.F64), ctx)
     # identical for both candidates
-    flat = _crafted(peak=lambda config: 1000, blocks=lambda config: 10)
+    flat = _crafted(trial, peak=lambda config: 1000,
+                    blocks=lambda config: 10)
     config, scores = lanes.search(lambda: _gemm(56, 9, 56, Datatype.F64), ctx,
                                   generate=flat)
 
@@ -435,7 +435,7 @@ def test_a_tie_keeps_the_configuration_the_descriptors_asked_for():
     assert config.num_threads == default.num_threads
 
 
-def test_the_exact_bound_outranks_the_model_where_it_speaks():
+def test_the_exact_bound_outranks_the_model_where_it_speaks(trial):
     """A fact before a guess.
 
     Where both speak, the exact term and the model point the same way.  Stated
@@ -445,7 +445,7 @@ def test_the_exact_bound_outranks_the_model_where_it_speaks():
     ctx = _ctx("gfx90a", "hip", Datatype.F64)
     # the model prefers the wide one; the exact bound prefers the narrow
     crafted = _crafted(
-        peak=lambda config: 100 if config.num_threads == 64 else 900,
+        trial, peak=lambda config: 100 if config.num_threads == 64 else 900,
         blocks=lambda config: 2 if config.num_threads == 64 else 8)
     config, _ = lanes.search(lambda: _gemm(56, 9, 56, Datatype.F64), ctx,
                              generate=crafted)

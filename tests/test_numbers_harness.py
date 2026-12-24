@@ -637,17 +637,20 @@ def test_the_digest_of_files_is_of_their_contents_and_names(tmp_path):
 
 
 class _Built:
-    """As much of a build as `_outcome` looks at: its text, and how many
-    lanes a wave of its target has."""
+    """As much of a build as `_outcome` looks at: its text, its launch, and
+    how many lanes a wave of its target and how much shared memory a block
+    has."""
 
     #: The slot form (`element_group.plan_form`).
     _element_group = SimpleNamespace(section=SimpleNamespace(tile=None),
                                      lanes=SimpleNamespace(mapping='slots'))
 
-    def __init__(self, text, did, lanes):
+    def __init__(self, text, did, lanes, room):
         self._text, self._did = text, did
         self._context = SimpleNamespace(target=SimpleNamespace(
-            hw=SimpleNamespace(vec_unit_length=lanes)))
+            hw=SimpleNamespace(vec_unit_length=lanes,
+                               max_local_mem_size_per_block=room,
+                               max_threads_per_block=1024)))
 
     @property
     def built(self):
@@ -659,6 +662,9 @@ class _Built:
     def get_kernel(self):
         return self._text
 
+    def launch_config(self):
+        return SimpleNamespace(shared_bytes=4096, threads_per_block=32)
+
     def get_launcher(self):
         return ''
 
@@ -667,20 +673,22 @@ class _Built:
 def seissol(monkeypatch):
     """`test_seissol_numbers` with the build and the oracle's run replaced:
     `did` says what was asked for and `target` for which architecture, `text`
-    is the kernel, `lanes` those of a wave, `layout` how the host stores what
-    it reads, `code` the digests of what it was built and judged by, `batch`
-    the elements it ran on, where a group has `elements`."""
+    is the kernel, `lanes` those of a wave, `room` the shared memory a block
+    can have, `layout` how the host stores what it reads, `code` the digests
+    of what it was built and judged by, `batch` the elements it ran on, where
+    a group has `elements`."""
     import test_seissol_numbers as numbers
 
     class Seissol:
         did, text, said, code = [], 'text', 'right', ('all', 'judges')
-        lanes, layout, form, elements = 32, 'packed', 'slots', 12
+        lanes, room, layout = 32, 4096, 'packed'
+        form, elements = 'slots', 12
         asked = ('elastic-linearck', 'elastic-linearck-o3-s', 'gpu_volume',
                  'default')
 
         def generator(self, arch, backend, **options):
             self.target = arch, backend
-            return _Built(self.text, self.did, self.lanes)
+            return _Built(self.text, self.did, self.lanes, self.room)
 
         def judged(self, *args):
             self.did.append('ran')
@@ -810,6 +818,16 @@ def test_the_same_text_for_another_wave_is_another_kernel(seissol, tmp_path):
     path = tmp_path / 'results'
     seissol.outcome(Ledger(path))
     seissol.code, seissol.lanes = ('changed', 'judges'), 64
+    seissol.said = 'wrong'
+    assert seissol.outcome(Ledger(path)) == ('wrong', ['built', 'ran'])
+
+
+def test_the_same_text_for_a_block_with_less_memory_is_another_kernel(
+        seissol, tmp_path):
+    """The launch asks for what it asked for, and the device refuses it."""
+    path = tmp_path / 'results'
+    seissol.outcome(Ledger(path))
+    seissol.code, seissol.room = ('changed', 'judges'), 4095
     seissol.said = 'wrong'
     assert seissol.outcome(Ledger(path)) == ('wrong', ['built', 'ran'])
 

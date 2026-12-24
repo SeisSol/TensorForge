@@ -38,6 +38,14 @@ order the compiler puts the rest in (`Options.amd_dpp_waits`):
   wants two wait states behind a double-precision MFMA (LLVM:
   `DMFMAToFMA64WaitStates`), which the recognizer does not see in assembly
   either.
+- It is longer where the block reads or adds into what a matrix instruction
+  wrote.  The recognizer keeps a distance there for the instructions it sees,
+  5 wait states behind `mfma_f32_4x4x1f32` on gfx90a, and knows nothing of
+  the ones in assembly.  An MI300A waits by itself, at any distance
+  (measured), and nobody has asked an MI200, whose documentation wants the
+  wait from the program: of SeisSol's 940 kernels in single precision 156 read
+  such a result 3 or 4 wait states behind on gfx90a.  Which operands are such
+  results the kernel's bodies say (`matrix_results`).
 - The wait behind a block is for a reader of what it wrote that the recognizer
   misses, and on CDNA 2 and 3 that takes a matrix instruction.  The readers
   that want waits behind a VALU write are a DPP instruction's first source
@@ -107,8 +115,21 @@ WAIT = 's_nop 1'
 #: (LLVM's `LegacyVALUNotDotWritesVGPRWaitStates`; measured on gfx942,
 #: 2026-11-15).  The compiler keeps it behind a VALU instruction and not
 #: behind assembly, so a block keeps it itself, where a kernel issues one
-#: (`waits_behind`).  The other way the hardware interlocks.
+#: (`waits_behind`).  The other way: `RESULT_STATES`.
 HAZARD = Hazard(then='mfma', states=2)
+
+#: Wait states between a matrix instruction and a VALU instruction that reads
+#: or overwrites its result, by the side of its tile and whether it is in
+#: double precision: the most LLVM's recognizer keeps on any gfx9 target for
+#: the instructions it sees (`checkMAIVALUHazards`).
+RESULT_STATES = {(4, False): 5, (4, True): 6, (16, False): 12,
+                 (16, True): 11, (32, False): 20}
+
+#: The targets whose hardware waits for such a result by itself: read by DPP
+#: and by plain instructions and overwritten, behind `mfma_f32_4x4x1f32`,
+#: `mfma_f32_16x16x4_xf32` and `mfma_f64_16x16x4f64`, at any distance down to
+#: none, 1e9 reads each without a mismatch (MI300A, 2026-11-15).
+INTERLOCKED = ('gfx942',)
 
 #: The wait behind a block, for a VALU write of its an MFMA reads next.
 WAIT_AFTER = f's_nop {HAZARD.states - 1}'
@@ -164,6 +185,13 @@ def _key(value):
     return ('value', ident) if ident is not None else ('literal', repr(value))
 
 
+def _place(value):
+    """What tells a value or a buffer from every other: its id, or itself
+    where it has none, as a buffer the generator named (`Symbol`)."""
+    ident = getattr(value, 'id', None)
+    return ident if ident is not None else ('at', id(value))
+
+
 def runs(body: Sequence, start: int, waits: str = 'always',
          operands: int = 0) -> int:
     """Where the run of members starting at `body[start]` ends: unguarded
@@ -194,18 +222,20 @@ def runs(body: Sequence, start: int, waits: str = 'always',
     return end
 
 
-def _schedule(run: Sequence) -> Iterator[Tuple[str, object]]:
+def _schedule(run: Sequence, front: int = WAIT_STATES
+              ) -> Iterator[Tuple[str, object]]:
     """The block in order: `('wait', n)` for an `s_nop n`, `('fma', stmt)`
     for a product.
 
-    The wait in front, and one in front of a product that broadcasts an
+    The wait in front, of `front` states, and one in front of a product that
+    broadcasts an
     accumulator an earlier product of the block wrote fewer than
     `WAIT_STATES` before -- counted in wait states, an `s_nop n` being
     `n + 1`.  Its other operands want none: they are read where any VALU
     operand is, and a block adds into one accumulator back to back.
     """
-    yield 'wait', 1
-    at = 2
+    yield 'wait', front - 1
+    at = front
     wrote: Dict = {}
     for stmt in run:
         source = _key(stmt.args[1])
@@ -222,6 +252,77 @@ def waits_in(run: Sequence) -> int:
     """`s_nop`s `render` writes into `run` in front of a product: the one in
     front of the block and any between its products."""
     return sum(1 for kind, _ in _schedule(run) if kind == 'wait')
+
+
+def result_states(model: Optional[str], instruction: Optional[str]) -> int:
+    """Wait states a block keeps behind the matrix instruction `instruction`
+    whose result it reads, 0 where the hardware does (`INTERLOCKED`)."""
+    if model in INTERLOCKED:
+        return 0
+    found = re.match(r'mfma_(\w+?)_(\d+)x', instruction or '')
+    if found is None:
+        return max(RESULT_STATES.values())
+    return RESULT_STATES[int(found.group(2)), found.group(1) == 'f64']
+
+
+def matrix_results(bodies: Iterable[Sequence],
+                   model: Optional[str]) -> Dict:
+    """The values of a kernel's `bodies` a matrix instruction may have written
+    last (`_place`), with the wait states a block that reads one keeps behind
+    it (`result_states`).
+
+    Taking an element of a vector or a run of them, putting them together, and
+    what a loop or a branch hands on are no instructions, and neither is an
+    array of registers: a load of one may read whatever any statement stores
+    into it.
+    """
+    from tensorforge.backend.pir.core import MemSpace, Op, walk_stmts
+    held: Dict = {}
+    if model in INTERLOCKED:
+        return held
+    moves = {Op.EXTRACT, Op.SLICE, Op.INSERT, Op.PACK, Op.SPLIT}
+    stmts = []
+    for body in bodies:
+        for s in walk_stmts(body):
+            registers = any(a.space is MemSpace.REGISTER for a in s.accesses)
+            if (s.op == Op.MATRIX_MAC or s.op in moves or s.regions
+                    or (s.op in (Op.LOAD, Op.STORE) and registers)):
+                stmts.append(s)
+
+    def owed(values) -> int:
+        return max((held.get(_place(v), 0) for v in values), default=0)
+
+    changed = any(s.op == Op.MATRIX_MAC and s.attr('engine') == HAZARD.then
+                  for s in stmts)
+    while changed:
+        changed = False
+        for s in stmts:
+            into: Sequence = s.target
+            if s.op == Op.MATRIX_MAC:
+                states = (result_states(model, s.attr('instruction'))
+                          if s.attr('engine') == HAZARD.then else 0)
+            elif s.op == Op.STORE:
+                into, states = s.args[:1], owed(s.args[1:2])
+            elif s.regions:
+                handed = [v for region in s.regions for v in region.yielded]
+                if s.op == Op.FOR:
+                    handed += s.loop_inits
+                    into = tuple(s.iter_args) + tuple(into)
+                states = owed(handed)
+            else:
+                states = owed(s.args)
+            for v in into:
+                if held.get(_place(v), 0) < states:
+                    held[_place(v)] = states
+                    changed = True
+    return held
+
+
+def waits_in_front(run: Sequence, results: Dict) -> int:
+    """The wait states the block of `run` opens with: two, or what it owes the
+    matrix instructions whose `results` it reads."""
+    return max([WAIT_STATES] + [results.get(_place(v), 0)
+                                for stmt in run for v in stmt.args])
 
 
 def waits_behind(bodies: Iterable[Sequence]) -> bool:
@@ -241,9 +342,10 @@ def waits_behind(bodies: Iterable[Sequence]) -> bool:
     return False
 
 
-def render(run: Sequence, operand: Callable, after: bool = True) -> str:
+def render(run: Sequence, operand: Callable, after: bool = True,
+           front: int = WAIT_STATES) -> str:
     """`run` as one `asm` statement, `operand` spelling a value, `after`
-    whether it waits behind itself.
+    whether it waits behind itself, `front` the wait states it opens with.
 
     Each accumulator is a read-write operand, listed once however often the
     run adds into it, and each source an input, once; outputs first, since
@@ -269,9 +371,9 @@ def render(run: Sequence, operand: Callable, after: bool = True) -> str:
         return outputs.get(_key(value), inputs.get(_key(value)))
 
     lines = []
-    for kind, item in _schedule(run):
+    for kind, item in _schedule(run, front):
         if kind == 'wait':
-            lines.append(WAIT if not lines else f's_nop {item}')
+            lines.append(f's_nop {item}')
             continue
         step, row = member(item)
         acc, src, mul = item.args

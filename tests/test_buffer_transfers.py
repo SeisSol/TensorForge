@@ -582,6 +582,22 @@ def test_the_host_shim_declares_a_helper_in_the_header_s_words(helper):
     assert parameters(syntax.SHIM) == parameters(header)
 
 
+@pytest.mark.toolchain
+@pytest.mark.parametrize('arch', ['gfx90a', 'gfx1100'])
+def test_a_clang_without_buffer_resources_reads_the_header(arch, tmp_path):
+    """ROCm 6.2's clang 18 knows neither the resource's type nor the builtin
+    that makes one, and reads the header for every kernel.  Here a compiler
+    that knows both has none of the builtins the header asks for, and stops
+    at the poisoned name wherever it has to read it."""
+    machine.amd_assembly(
+        '#include <hip/hip_runtime.h>\n'
+        '#include <hip/hip_cooperative_groups.h>\n'
+        '#define __has_builtin(name) 0\n'
+        '#pragma clang poison __amdgpu_buffer_rsrc_t\n'
+        '#include "tensorforge_device/hip.h"\n', arch, tmp_path,
+        '-Wno-builtin-macro-redefined')
+
+
 #: Through the helpers on a device: a guarded lane and one past the resource
 #: read zero and write nothing, and the words are the numbers -- read back as
 #: they were stored, not converted from the integers the builtins return.

@@ -146,7 +146,10 @@ namespace tensorforge {
 /// DPC++ lowers to `__spirv_SubgroupBlockReadINTEL` (one `load.ugm.d32xNt` on
 /// the Max 1550) where it is handed a pointer to global memory; a generic one
 /// it tests at run time first.  `sub_group::load`, which lowered the same, is
-/// deprecated in its favor, and DPC++ 2026.2 has it no longer.
+/// deprecated in its favor, and DPC++ 2026.2 has it no longer; before 2025.0
+/// (libsycl 8) it is all there is.  The release is asked for its number:
+/// the extension's own macro, `SYCL_EXT_ONEAPI_GROUP_LOAD_STORE`, is defined
+/// in none of 2025.2, 2026.0 and 2026.2, which have the extension.
 ///
 /// The cast is a C-style one to the decorated pointer of global memory, as
 /// the 2D block messages below cast theirs, and what `static_address_cast`
@@ -161,11 +164,15 @@ inline sycl::vec<T, N> subGroupRun(const sycl::sub_group &group, const T *p) {
   using Global = sycl::multi_ptr<T, sycl::access::address_space::global_space,
                                  sycl::access::decorated::yes>;
   const Global global((typename Global::pointer)(const_cast<T *>(p)));
+#if __LIBSYCL_MAJOR_VERSION >= 8
   sycl::vec<T, N> share;
   syclex::group_load(
       group, global, share,
       syclex::properties{syclex::data_placement_striped, syclex::full_group});
   return share;
+#else
+  return group.load<N>(global);
+#endif
 }
 
 /// What a work-item gets of a 2D block: `Count` elements, one as a number.

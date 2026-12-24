@@ -917,7 +917,7 @@ def _strip(body: Tuple[Stmt, ...], dead: Set[int]) -> Tuple[Stmt, ...]:
 # --------------------------------------------------------------------------- #
 
 #: Attributes that are no part of a statement's identity (`_cse_key`).
-_NO_KEY = frozenset(('transfer', 'unstored') + engines.DERIVED)
+_NO_KEY = frozenset(('transfer', 'unstored', 'asked_by') + engines.DERIVED)
 
 
 def _cse_key(s: Stmt, with_predicate: bool = True):
@@ -943,7 +943,9 @@ def _cse_key(s: Stmt, with_predicate: bool = True):
     # `unstored`, which says what the lanes its predicate holds off mean and
     # nothing about the value where it holds: two reads of one place under
     # one predicate are one read, and whether a read under another predicate
-    # may stand in is `_may_stand_in`'s question.  Nor what an access's
+    # may stand in is `_may_stand_in`'s question.  Nor which operation asked
+    # for a load: where that is to keep two apart, it is said as `operation`
+    # (`IRBuilder.begin_operation`).  Nor what an access's
     # other facts decide (`engines.DERIVED`): its width is its value's type,
     # which is in the key, and a pass that drops it from a statement it
     # rebuilds makes no other access of it.
@@ -1105,7 +1107,8 @@ def _cse_body(body: Tuple[Stmt, ...], available: Dict[Any, Tuple[Value, ...]],
 # Redundant load elimination
 # --------------------------------------------------------------------------- #
 
-def load_cse(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
+def load_cse(body: Tuple[Stmt, ...],
+             handed_on: Optional[List[Stmt]] = None) -> Tuple[Stmt, ...]:
     """Reuse a load whose location provably has not been written since.
 
     `cse` hash-conses only statements with `Effect.NONE`, and rightly so: two
@@ -1125,8 +1128,15 @@ def load_cse(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
     access model cannot see.  Loads whose name escapes into raw text are left
     alone --- deleting them would leave the text referring to a variable that
     is no longer declared.
+
+    ``handed_on`` takes the loads that found at their location what a load of
+    another operation had left available there (`asked_by`), whether that one
+    stood in for them or gave way to them.  Where there is none, a body whose
+    operations are kept apart (`IRBuilder.begin_operation`) comes to what this
+    one comes to: every load that finds anything finds a load of its own
+    operation, and finds the same one there.
     """
-    body, mapping = _load_cse_body(body, _Avail())
+    body, mapping = _load_cse_body(body, _Avail(), handed_on)
     return substitute(body, mapping) if mapping else body
 
 
@@ -1260,7 +1270,7 @@ class _Avail:
         return self.entries.get(key)
 
     def add(self, key, target, accesses: Tuple[Access, ...],
-            predicate=None) -> None:
+            predicate=None, asked_by=None) -> None:
         # The index is only equivalent to the scan because of what
         # `_reusable_load` admits: a stored access is a pure read with a known
         # space.  Relaxing that gate without revisiting `kill` would make this
@@ -1270,7 +1280,7 @@ class _Avail:
             'availability entry outside what _reusable_load admits'
         if key in self.entries:
             self._unindex(key)
-        self.entries[key] = (target, accesses, predicate)
+        self.entries[key] = (target, accesses, predicate, asked_by)
         for a in accesses:
             self._by_space.setdefault(a.space, set()).add(key)
             self._by_base.setdefault(
@@ -1335,7 +1345,8 @@ class _Avail:
             self._drop(victims)
 
 
-def _load_cse_body(body: Tuple[Stmt, ...], available: '_Avail'):
+def _load_cse_body(body: Tuple[Stmt, ...], available: '_Avail',
+                   handed_on: Optional[List[Stmt]] = None):
     available = _Avail(available)
     mapping: Dict[int, Value] = {}
     out: List[Stmt] = []
@@ -1353,7 +1364,7 @@ def _load_cse_body(body: Tuple[Stmt, ...], available: '_Avail'):
             available.kill(inner + s.accesses, Effect(eff))
             regions = []
             for r in s.regions:
-                sub, sub_map = _load_cse_body(r.body, available)
+                sub, sub_map = _load_cse_body(r.body, available, handed_on)
                 regions.append(replace(r, body=substitute(sub, sub_map)))
             out.append(replace(s, regions=tuple(regions)))
             continue
@@ -1361,6 +1372,10 @@ def _load_cse_body(body: Tuple[Stmt, ...], available: '_Avail'):
         if _reusable_load(s):
             key = _load_key(s)
             prev = available.get(key)
+            asked_by = s.attr('asked_by')
+            if (handed_on is not None and prev is not None
+                    and prev[3] != asked_by):
+                handed_on.append(s)
             if (prev is not None and len(prev[0]) == len(s.target)
                     and _may_stand_in(prev[2], s)):
                 for old, new in zip(s.target, prev[0]):
@@ -1369,7 +1384,8 @@ def _load_cse_body(body: Tuple[Stmt, ...], available: '_Avail'):
             # An entry this one may not stand in for is replaced by it, so a
             # read that is available under fewer conditions gives way to one
             # available under more.
-            available.add(key, s.target, s.accesses, _predicate_of(s))
+            available.add(key, s.target, s.accesses, _predicate_of(s),
+                          asked_by)
             out.append(s)
             continue
 

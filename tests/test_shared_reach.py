@@ -25,7 +25,7 @@ import pytest
 
 import conftest
 import seissol_suite as suite
-from harness import runner
+from harness import oracle, runner
 from harness.subject import Subject, Verdict
 from small_lists import Operations
 from tensorforge.backend.pir import reach
@@ -532,6 +532,33 @@ def test_a_kernel_that_leaves_its_memory_is_not_right():
     outside = Verdict(cells=3, strays=['`x` reads shared slot 9'])
     assert not outside.right
     assert 'outside the memory of the launch in 1 places' in str(outside)
+
+
+@pytest.mark.parametrize('limit,asked', [
+    ('max_local_mem_size_per_block', 'shared_bytes'),
+    ('max_threads_per_block', 'threads_per_block')])
+def test_a_launch_the_device_refuses_is_not_right(limit, asked, monkeypatch):
+    """SeisSol's poroelastic `gpu_spaceTimePredictor` asked for 66816 bytes
+    of shared memory on gfx942, where a block has 65536.  The oracle gave
+    them to it and found its numbers right."""
+    subject = Subject(suite.description('seissol63/cuda', 'elastic-3-d-s1',
+                                        'gpu_volume'), Datatype.F64)
+    gen = subject.build('gfx942', 'hip')
+    count, hw = getattr(gen.launch_config(), asked), gen._context.target.hw
+    monkeypatch.setattr(hw, limit, count)
+    assert subject.on_host(gen).right
+    monkeypatch.setattr(hw, limit, count - 1)
+    verdict = subject.on_host(gen)
+    assert not verdict.right and not verdict.wrong
+    assert f'the launch asks for {count} ' in str(verdict)
+
+
+def test_a_small_list_the_device_refuses_is_not_right(monkeypatch):
+    ops = Operations()
+    ops.product('C', 'A', 'B')
+    assert not ops.wrong('gfx942')
+    monkeypatch.setattr(oracle, 'refused', lambda gen: ['the launch'])
+    assert ops.wrong('gfx942') == {'shared memory': ['the launch']}
 
 
 def test_a_case_that_leaves_its_memory_does_not_pass(monkeypatch):

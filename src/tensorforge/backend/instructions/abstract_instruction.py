@@ -239,8 +239,66 @@ def _register_excess(context, body, lanes: Optional[int] = None
           + max(0, uniform - int(FIT_FRACTION * scalar)))
 
 
+class _LatestBuild:
+  """The latest build of a section's body, as far as it tells what the same
+  one would come to with every operation reading its operands itself
+  (`_reread_if_over_budget`).
+
+  To the same body under other names, where no operation met what another
+  one had loaded (`handed_on`, which `pir.load_cse` fills): keyed to the
+  operations, every load finds what it found.  And it would take as many
+  numbers for its values as this one did from the last time the body was
+  written on: a window whose permutation an earlier writing decided is
+  written with it from the start (`_deciding_swizzles`).
+  """
+
+  def __init__(self, context, names):
+    #: The loads one operation takes over from another.
+    self.handed_on: List = []
+    self._context = context
+    #: What the values are named from (`VarAlloc`); None where every build
+    #: numbers its own.
+    self._names = names
+    self._body = None
+    self._decided: dict = {}
+    self._since = self._until = None
+
+  def begun(self, attempt):
+    """`attempt`, which writes the body a build begins with."""
+    def run():
+      del self.handed_on[:]
+      self._decided = dict(self._context.swizzle_decisions)
+      self._since = self._mark()
+      return attempt()
+    return run
+
+  def ended(self, finish):
+    """`finish`, which a build ends with."""
+    def run(builder, body):
+      self._body = finish(builder, body)
+      self._until = self._mark()
+      return self._body
+    return run
+
+  def _mark(self):
+    return None if self._names is None else self._names.mark()
+
+  def repeats(self, body) -> bool:
+    """Whether `body`, built again with every operation reading its operands
+    itself, would come out as it is."""
+    return (body is self._body and not self.handed_on
+            and self._decided == self._context.swizzle_decisions)
+
+  def leave_out(self) -> None:
+    """The build after this one left out: what follows is named as if it had
+    been made."""
+    if self._names is not None:
+      self._names.skip(self._since, self._until)
+
+
 def _reread_if_over_budget(context, attempt, finish, builder, body,
-                           lanes: Optional[int] = None):
+                           lanes: Optional[int] = None,
+                           latest: Optional[_LatestBuild] = None):
   """`body`, or a build of it whose operations each read their operands
   from memory again, where that one is over its registers by less.
 
@@ -254,6 +312,12 @@ def _reread_if_over_budget(context, attempt, finish, builder, body,
   the hand-over from one operation to the next, where the value lives through
   everything the operations in between hold.
 
+  Where nothing is handed over (`latest`, `_LatestBuild.repeats`), the second
+  build is this body under other names, over by as much, and the first is the
+  one kept.  It is not made then.  Of SeisSol's elastic kernels at order 3
+  with 32 simulations, whose tiles alone are over on gfx906, that is nearly
+  every one, and the second builds were half the time of their generation.
+
   The flag stays set where the second build is kept, so that a build after
   it (`_fused_if_over_budget`'s) is built the same way; the caller clears it.
   """
@@ -261,6 +325,9 @@ def _reread_if_over_budget(context, attempt, finish, builder, body,
     return builder, body
   excess = _register_excess(context, body, lanes)
   if not excess:
+    return builder, body
+  if latest is not None and latest.repeats(body):
+    latest.leave_out()
     return builder, body
   materialized = getattr(context, 'materialized_broadcast', False)
   context.reread_per_operation = True
@@ -691,19 +758,28 @@ def registers_needed(context, body, num_threads: Optional[int] = None
   return PTXAS_NEED[0] + PTXAS_NEED[1] * total / 4
 
 
-def _pin_every(context, body, num_threads, need: Optional[float] = None
-               ) -> int:
+def _pin_every(context, body, num_threads, need: Optional[float] = None,
+               grouped: bool = False) -> int:
   """Every how many loads the emitter fences the body (`Options.pin_loads`),
-  0 for none.  `need`, where given, is the body's `registers_needed`.
+  0 for none.  `need`, where given, is the body's `registers_needed`;
+  `grouped` says whether the body serves a group of elements
+  (`Options.multi_element`).
 
   Where the target has a fence (`Lexic.pin_fence`): on CUDA `__syncwarp()`,
   and only for multiplications over whole warps -- one narrower shares its
   warp with others whose batch loop can end a trip earlier, and a full-mask
   `__syncwarp` there waits for lanes that never come; on AMD a scheduling
-  barrier, which is no rendezvous and goes anywhere.  `'auto'` fences every
-  `PIN_EVERY` loads where the body, counted in its own order, needs by
-  `PTXAS_NEED` more than the register file less `PIN_MARGIN` -- where ptxas
-  would spill it; elsewhere the pin is asked for by number.
+  barrier, which is no rendezvous and goes anywhere.
+
+  `'auto'` fences every `PIN_EVERY` loads where a grouped body, counted in its
+  own order, needs by `PTXAS_NEED` more than the register file less
+  `PIN_MARGIN` -- where ptxas would spill it.  Its walks read an element's
+  operands anew for each step on purpose, which ptxas makes one read of
+  without a fence: of 152 kernels of SeisSol's on a GB200, 66 change without
+  any and take 1.17 times as long in the geometric mean (`localFluxAll` at
+  orders 6 to 8 up to 3.7 times); with one ahead of every such read they take
+  as long as with these.  A body for one element is written in its own order
+  instead (`_names_values`), and elsewhere the pin is asked for by number.
   """
   # A build written again with a pin of the tuner's (`Generator.emitted_with_pin`).
   forced = getattr(context, 'forced_pin', None)
@@ -724,6 +800,8 @@ def _pin_every(context, body, num_threads, need: Optional[float] = None
     # The estimate is calibrated against ptxas (`PTXAS_NEED`); elsewhere the
     # pin is what a build asks for by number.
     return 0
+  if not grouped:
+    return 0
   budget = getattr(target.hw, 'max_reg_per_thread', None)
   if budget is None:
     return 0
@@ -732,9 +810,51 @@ def _pin_every(context, body, num_threads, need: Optional[float] = None
   return PIN_EVERY if need > budget / 4 - PIN_MARGIN else 0
 
 
+#: How close to the register file the estimate may come before
+#: `inline_pir_values='auto'` names every value, in registers.
+NAMES_MARGIN = 15
+
+
+def _names_values(context, body, num_threads, need: Optional[float] = None,
+                  grouped: bool = False) -> bool:
+  """Whether the emitter names every value of `body` where the body produces
+  it, under `Options.inline_pir_values='auto'`.  `need`, where given, is the
+  body's `registers_needed`; `grouped` as `_pin_every` takes it.
+
+  A value written into its one reader takes the loads it reads along, and a
+  chain of sums becomes one expression at its last use, behind all the loads
+  of all its products.  nvcc's front end leaves loads and arithmetic in the
+  order of the text, and what ptxas then has to hold is every operand of the
+  chain at once -- not what `pir.pressure` counts, which is the body in its
+  own order.  Named, the text is that order.
+
+  So where the body needs, in its own order, all but `NAMES_MARGIN` registers
+  of the file, its values are named; anywhere else the loads up front cost
+  nothing but registers nobody wants, and hide their latency.  Of 270 kernels
+  of SeisSol's and sam(oa)^2's on a GB200, 88 are written differently for it
+  than with a fence every `PIN_EVERY` loads past the file less `PIN_MARGIN`:
+  0.95 times as long in the geometric mean, 46 of them faster by more than
+  2 % and 10 slower, the worst the viscoelastic order-6 derivative in double
+  (1.21 from 8192 elements on, 0.89 below).
+
+  A grouped body keeps those fences, and they its order.
+  """
+  if grouped or getattr(context.get_user_options(), 'inline_pir_values',
+                        True) != 'auto':
+    return False
+  hw = context.target.hw
+  budget = getattr(hw, 'max_reg_per_thread', None)
+  if str(hw.vendor).lower() != 'nvidia' or budget is None:
+    # The estimate is calibrated against ptxas (`PTXAS_NEED`).
+    return False
+  if need is None:
+    need = registers_needed(context, body, num_threads)
+  return need >= budget / 4 - NAMES_MARGIN
+
+
 def _fused_if_over_budget(context, attempt, finish,
                           lanes: Optional[int] = None,
-                          operations: bool = False):
+                          operations: Optional[_LatestBuild] = None):
   """`attempt()`, finished, and once more with fused broadcasts if the first
   one does not fit.
 
@@ -757,11 +877,11 @@ def _fused_if_over_budget(context, attempt, finish,
   states no budget or no broadcast was materialized.
 
   Where the body is a section's, whose operations join it one by one
-  (`operations`), a build that reads their operands again comes first
-  (`_reread_if_over_budget`); `lanes` is how many lanes a multiplication
-  spans.  Ahead of both, a build that reads the gathered products' tables
-  where used, where the body spills with them held
-  (`_ell_tables_if_over_budget`).
+  (`operations`, what its latest build says of them), a build that reads
+  their operands again comes first (`_reread_if_over_budget`); `lanes` is how
+  many lanes a multiplication spans.  Ahead of both, a build that reads the
+  gathered products' tables where used, where the body spills with them
+  held (`_ell_tables_if_over_budget`).
   """
   context.materialized_broadcast = False
   reread = getattr(context, 'reread_per_operation', False)
@@ -772,9 +892,10 @@ def _fused_if_over_budget(context, attempt, finish,
     body = finish(builder, body)
     builder, body = _ell_tables_if_over_budget(context, attempt, finish,
                                                builder, body, lanes)
-    if operations:
+    if operations is not None:
       builder, body = _reread_if_over_budget(context, attempt, finish,
-                                             builder, body, lanes)
+                                             builder, body, lanes,
+                                             operations)
     if not getattr(context, 'materialized_broadcast', False):
       return builder, body
     simd = _explicit_simd(context)
@@ -1063,7 +1184,8 @@ class AbstractInstruction(ABC):
   @classmethod
   def optimized_body(cls, context, names, fill, arena=None, place=None,
                      barriers=None, metrics=None, shards=None, trips=None,
-                     carry=None, lanes=None, block_threads=None):
+                     carry=None, lanes=None, block_threads=None,
+                     unsharded: Optional[List] = None):
     """`fill(builder)` as one body, through the pipeline, ready to emit.
 
     The half of `build_shared_body` that needs no writer: `names` is the
@@ -1081,7 +1203,9 @@ class AbstractInstruction(ABC):
     `shards` is what `pir.ShardLoads` takes besides the body, where the
     batch-constant operands are held in shared memory a shard at a time --
     with a `report` list, where it has one, that ends up holding what the
-    pass reported for the body returned.  `trips` is what `trips.trip_shards`
+    pass reported for the body returned.  Where none are to be held,
+    `unsharded` takes every body the build optimizes as that pass would have
+    met it (`pir.KeepUnsharded`).  `trips` is what `trips.trip_shards`
     takes besides the body, where a counted loop's reads are copied into the
     multiplication's shared memory a shard a trip (`Options.trip_shards`).
     `carry` is what `carry.carry_trips` takes besides the body, where what
@@ -1102,16 +1226,17 @@ class AbstractInstruction(ABC):
       finally:
         cls._shared_body.pop()
       return builder, builder.finish()
-    attempts = _deciding_swizzles(context, attempt, lanes)
+    latest = _LatestBuild(context, names)
     _, body = _fused_if_over_budget(
-        context, attempts,
-        _paid_outputs(context, attempts,
-                      lambda builder, body: cls._optimize_shared_body(
-                          context, builder, body, place, barriers, metrics,
-                          shards, trips, carry, lanes=lanes,
-                          block_threads=block_threads),
-                      lanes, block_threads, metrics),
-        lanes=lanes, operations=True)
+        context, _deciding_swizzles(context, latest.begun(attempt), lanes),
+        latest.ended(_paid_outputs(
+            context, _deciding_swizzles(context, attempt, lanes),
+            lambda builder, body: cls._optimize_shared_body(
+                context, builder, body, place, barriers, metrics, shards,
+                trips, carry, lanes=lanes, block_threads=block_threads,
+                handed_on=latest.handed_on, unsharded=unsharded),
+            lanes, block_threads, metrics)),
+        lanes=lanes, operations=latest)
     return body
 
   @staticmethod
@@ -1122,7 +1247,9 @@ class AbstractInstruction(ABC):
   @staticmethod
   def _optimize_shared_body(context, builder, body, place=None, barriers=None,
                             metrics=None, shards=None, trips=None, carry=None,
-                            lanes=None, block_threads=None):
+                            lanes=None, block_threads=None,
+                            handed_on: Optional[List] = None,
+                            unsharded: Optional[List] = None):
     """A shared body through the pipeline, with the transfers issued ahead
     where that is asked for: within their statement list, and across the
     batch loop's back edge.
@@ -1130,6 +1257,8 @@ class AbstractInstruction(ABC):
     Both go behind the cleanup and ahead of the allocator
     (`pir.standard_pipeline`), and the statements the second adds are built
     by a builder numbering its values from the one that built this body.
+    `handed_on` takes the loads one operation of the body takes over from
+    another (`pir.load_cse`), `unsharded` the body ahead of its shards.
     """
     options = context.get_user_options()
     move = wrap = prefetch = held = rows = None
@@ -1191,6 +1320,8 @@ class AbstractInstruction(ABC):
       # A body built again reports afresh.
       del kept[:]
       held = pir.ShardLoads(builder.scratch, spec, report=kept)
+    elif unsharded is not None:
+      held = pir.KeepUnsharded(unsharded)
     carried = None
     carries: list = []
     if carry is not None and options.carry_trips:
@@ -1259,7 +1390,7 @@ class AbstractInstruction(ABC):
                         shards=held, rows=rows, carry=carried,
                         atomics=added, forward=forwarded,
                         early_forward=early, own=own, numbers=numbers,
-                        where='shared body')
+                        handed_on=handed_on, where='shared body')
     setprio = getattr(options, 'amd_setprio', '') or ''
     if setprio and context.target.backend == 'hip':
       # Behind every pass that moves a statement (`pir.priority`).
@@ -1303,18 +1434,21 @@ class AbstractInstruction(ABC):
 
   @staticmethod
   def _emit_shared_body(context, writer, body, metrics=None,
-                        num_threads=None, need=None) -> None:
+                        num_threads=None, need=None, grouped=False) -> None:
     """Write `body`, counting into `metrics` (`common.metrics.BuildMetrics`)
     where it is given: what the emitter lays down, and the body's register
     footprint where the build asked for it.  `num_threads` is how many lanes
     a multiplication is spread over, `need` the body's `registers_needed`
-    where the caller asked already."""
+    where the caller asked already, `grouped` whether the body serves a group
+    of elements (`Options.multi_element`)."""
     _check_register_budget(body, _explicit_simd(context), context,
                            'shared body')
     if metrics is not None and metrics.pressure:
       _record_pressure(metrics, context, body, _explicit_simd(context),
                        num_threads)
-    context.pin_loads = _pin_every(context, body, num_threads, need)
+    context.pin_loads = _pin_every(context, body, num_threads, need, grouped)
+    context.names_values = _names_values(context, body, num_threads, need,
+                                         grouped)
     # The lanes of the multiplication, for what the emitter decides by them
     # (`Emitter._spmd_run_lanes`).
     context.mult_lanes = num_threads
@@ -1322,6 +1456,7 @@ class AbstractInstruction(ABC):
       pir.emit(body, writer, context, metrics)
     finally:
       context.pin_loads = 0
+      context.names_values = False
       context.mult_lanes = None
 
   def through_pir(self, writer: Writer, build) -> None:

@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tensorforge.analysis.cost import Cost, descr_cost, list_cost
+from tensorforge.analysis.cost import Cost, descr_cost, list_cost, list_flops
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
@@ -333,6 +333,33 @@ def test_the_whole_corpus_costs_without_gaps():
 
     assert costed >= 60, f"only {costed} cases costed; the corpus is larger"
     assert not gaps, f"descriptor shapes with no cost model: {gaps}"
+
+
+def test_the_arithmetic_asked_for_alone_is_the_cost_s():
+    """`list_flops` against `list_cost`, over the corpus, list by list and
+    descriptor by descriptor: what the generator weighs its decisions by, and
+    what a report of the same kernel says."""
+    counted = 0
+    for path in sorted(CASES.rglob("*.py")):
+        if path.name.startswith("_"):
+            continue
+        mod = _case(str(path.relative_to(CASES)))
+        if not hasattr(mod, "descr_list") or not hasattr(mod, "NAME"):
+            continue
+        try:
+            descrs = mod.descr_list()
+        except Exception:
+            continue          # a case whose descriptors refuse to construct
+        each = [descr_cost(d, datatype=mod.DTYPE).flops for d in descrs]
+        assert [list_flops([d]) for d in descrs] == each, mod.NAME
+        assert list_flops(descrs) == sum(each), mod.NAME
+        assert list_flops(descrs) == list_cost(
+            descrs, datatype=mod.DTYPE).flops, mod.NAME
+        counted += bool(sum(each))
+    assert counted >= 60, f"only {counted} cases with arithmetic"
+    # No iteration space to count in, and no arithmetic.
+    from tensorforge.generators.descriptions import GridBarrierDescr
+    assert list_flops([GridBarrierDescr()]) == list_flops([]) == 0
 
 
 def test_intensity_is_none_rather_than_zero_when_nothing_moves():

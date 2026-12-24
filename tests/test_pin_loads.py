@@ -5,9 +5,11 @@
 
 ptxas schedules a body as it likes, whatever order the text has; a
 `__syncwarp()` is the one point it moves no memory access across, and a NOP in
-converged code.  So where a body would spill, the emitter writes it in its own
-order, nothing inlined, with a fence in front of every so many loads -- and
-ptxas' demand follows the count `pir.pressure` takes of that order.
+converged code.  So where a body for a group of elements would spill, the
+emitter writes it in its own order, nothing inlined, with a fence in front of
+every so many loads -- and ptxas' demand follows the count `pir.pressure`
+takes of that order.  One for a single element needs no fence for that
+(test_text_order.py).
 """
 
 from __future__ import annotations
@@ -82,34 +84,55 @@ def test_cuda_on_whole_warps_amd_anywhere():
     assert ai._pin_every(_context(vendor='intel', backend='sycl'), (), 32) == 0
 
 
-def test_auto_pins_where_ptxas_would_spill(monkeypatch):
+def test_auto_pins_a_group_s_body_where_ptxas_would_spill(monkeypatch):
     """`'auto'`: the count of the body, read through `PTXAS_NEED`, against
-    the register file -- 255 registers -- less `PIN_MARGIN`."""
+    the register file -- 255 registers -- less `PIN_MARGIN`.  A body for one
+    element is not fenced, unless by number."""
     a, b = ai.PTXAS_NEED
     edge = 255 - ai.PIN_MARGIN
     fits = int((edge - a) / b * 4) - 8
     spills = int((edge - a) / b * 4) + 8
     monkeypatch.setattr(ai, 'body_pressure',
                         lambda ctx, body, simd, lanes: (fits, [fits, 0]))
-    assert ai._pin_every(_context(pin='auto'), (), 32) == 0
+    assert ai._pin_every(_context(pin='auto'), (), 32, grouped=True) == 0
     monkeypatch.setattr(ai, 'body_pressure',
                         lambda ctx, body, simd, lanes: (spills, [spills, 0]))
-    assert ai._pin_every(_context(pin='auto'), (), 32) == ai.PIN_EVERY
+    assert ai._pin_every(_context(pin='auto'), (), 32,
+                         grouped=True) == ai.PIN_EVERY
+    assert ai._pin_every(_context(pin='auto'), (), 32) == 0
+    assert ai._pin_every(_context(pin=16), (), 32) == 16
 
 
-def test_a_spilling_body_is_fenced_and_written_in_its_order():
-    """Viscoelastic order 5, single precision: the derivative ptxas spills
-    1.3 KB of; pinned, a fence every 32 loads and no chain inlined."""
+def _chained(src):
+    """The sums written into another: an inlined text spells a chain as one
+    nested expression."""
+    return len(re.findall(r'\(v\d+_\w+ \* v\d+_\w+\) \+', src))
+
+
+def test_a_fenced_body_is_written_in_its_order():
+    """Viscoelastic order 5, single precision: a derivative ptxas spills
+    1.3 KB of as inlined text; pinned, a fence every 32 loads and no chain
+    inlined."""
     config, kernel = 'viscoelastic-linearckanelastic-o5-s', 'gpu_derivative'
-    base = _build(config, kernel, pin_loads=0)
-    pinned = _build(config, kernel, pin_loads='auto')
+    base = _build(config, kernel, inline_pir_values=True)
+    pinned = _build(config, kernel, inline_pir_values=True, pin_loads=32)
     added = pinned.count('__syncwarp();') - base.count('__syncwarp();')
     assert added > 10
-    # nothing inlined: every product a statement of its own, where the
-    # inlined text spells a chain as one nested expression
-    def chained(src):
-        return len(re.findall(r'\(v\d+_\w+ \* v\d+_\w+\) \+', src))
-    assert chained(base) > 0 and chained(pinned) == 0
+    assert _chained(base) > 0 and _chained(pinned) == 0
+
+
+def test_the_body_of_a_group_is_fenced_by_itself(monkeypatch):
+    """SeisSol's elastic `localFluxAll` at order 4 in double, were any need
+    of registers one too many: fenced for a group of elements, whose steps
+    read an element's operands anew, and not for one element at a time."""
+    monkeypatch.setattr(ai, 'PIN_MARGIN', 255)
+    config, kernel = 'elastic-linearck-o4-d', 'gpu_localFluxAll'
+
+    def fences(**options):
+        return _build(config, kernel, **options).count('__syncwarp();')
+    group = dict(multi_element='auto', accuracy='ffma')
+    assert fences(**group) > fences(pin_loads=0, **group)
+    assert fences() == fences(pin_loads=0) < fences(pin_loads=32)
 
 
 def test_no_fence_under_a_lane_guard():

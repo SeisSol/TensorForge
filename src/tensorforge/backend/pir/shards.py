@@ -48,7 +48,8 @@ import bisect
 import itertools
 import operator
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import (Any, Callable, Dict, Iterator, List, Mapping, Optional,
+                    Sequence, Set, Tuple)
 
 from tensorforge.common.basic_types import Datatype
 
@@ -132,11 +133,12 @@ class _Indices:
     """
 
     def __init__(self, body: Tuple[Stmt, ...], extents: Mapping[str, int],
-                 simd: bool = False):
-        self._defs: Dict[int, Stmt] = {}
-        for s in walk_stmts(body):
-            for t in s.target:
-                self._defs[t.id] = s
+                 simd: bool = False, defs: Optional[Dict[int, Stmt]] = None):
+        #: What defines each value but the arguments of the regions, where
+        #: the caller knows it already.
+        self._defs: Dict[int, Stmt] = (
+            {t.id: s for s in walk_stmts(body) for t in s.target}
+            if defs is None else defs)
         #: Per axis, how many threads a block has along it.
         self._extents = dict(extents)
         #: Under the explicit vector, the lanes' own index is a vector of
@@ -144,6 +146,8 @@ class _Indices:
         #: thread index, lane by lane.
         self._simd = simd
         self._leaves: Dict[int, frozenset] = {}
+        #: The operands `reads` found no leaves of.
+        self._refused: Set[int] = set()
         #: Per operand of the thread index alone and tuple of lanes, its
         #: values (`evaluate_lanes`): the same wherever it is asked.
         self._by_lane: Dict[Tuple[int, Tuple[int, ...]], Tuple[int, ...]] = {}
@@ -186,6 +190,19 @@ class _Indices:
         else:
             raise _NotStatic(s.op)
         self._leaves[operand.id] = found
+        return found
+
+    def reads(self, operand) -> Optional[frozenset]:
+        """`leaves`, or None for an operand that is computed from something
+        else as well."""
+        if not isinstance(operand, Value):
+            return frozenset() if isinstance(operand, (bool, int)) else None
+        found = self._leaves.get(operand.id)
+        if found is None and operand.id not in self._refused:
+            try:
+                found = self.leaves(operand)
+            except _NotStatic:
+                self._refused.add(operand.id)
         return found
 
     def evaluate(self, operand, env: Dict, memo: Dict[int, int]) -> int:
@@ -380,16 +397,52 @@ def shard_loads(body: Tuple[Stmt, ...], scratch: Callable[[], object], *,
     (`_extents`).  `report` collects a line per operand: `+` and how much of
     it is held, `-` and why nothing is.
     """
+    note = _noting(report)
+    chosen = _chosen(body, align, budget, mults, threads, fptype, static,
+                     stream, stream_rest, extents or {}, note)
+    if chosen is None:
+        return body
+    at, held, shards = chosen
+    return _rewrite(body, at, held, shards, scratch, arena, threads, mults,
+                    align, _alignments(body, at, aligns or {}), note, split,
+                    lead)
+
+
+def holds_shards(body: Tuple[Stmt, ...], *, align: int, budget: int,
+                 mults: int, threads: int, fptype: Datatype,
+                 static: bool = True, stream: bool = False,
+                 stream_rest: float = 0.0,
+                 extents: Optional[Mapping[str, int]] = None,
+                 report: Optional[List[str]] = None, **_) -> bool:
+    """Whether `shard_loads` would hold anything of `body`'s operands, asked
+    with the same -- what it takes besides says how, and not whether."""
+    return _chosen(body, align, budget, mults, threads, fptype, static,
+                   stream, stream_rest, extents or {},
+                   _noting(report)) is not None
+
+
+def _noting(report: Optional[List[str]]) -> Callable[[str], None]:
+    """What takes a line of the report, where there is one."""
     def note(line: str) -> None:
         if report is not None:
             report.append(line)
+    return note
 
+
+def _chosen(body: Tuple[Stmt, ...], align: int, budget: int, mults: int,
+            threads: int, fptype: Datatype, static: bool, stream: bool,
+            stream_rest: float, extents: Mapping[str, int],
+            note: Callable[[str], None]
+            ) -> Optional[Tuple[int, List[_Shard], List[_Shard]]]:
+    """What `shard_loads` holds: where the batch loop stands in `body`, the
+    shards that fit into the budget, and all there are -- or None where none
+    does."""
     loops = [i for i, s in enumerate(body)
              if (s.op is Op.FOR and s.attr('next') is not None)
              or (s.op is Op.RAWBLOCK and s.attr('batch'))]
     if len(loops) != 1:
         note(f'- {len(loops)} batch loops in the body, where one is held')
-        return body
+        return None
     at = loops[0]
     if (stream or stream_rest) and _in_step(body[at]) < Uniformity.BLOCK:
         # A copy a trip or a use at a time stands between block barriers in
@@ -399,7 +452,7 @@ def shard_loads(body: Tuple[Stmt, ...], scratch: Callable[[], object], *,
         note('- a batch loop the block does not take in step: nothing '
              'copied a trip or a use at a time')
         stream, stream_rest = False, 0.0
-    reach = _extents(body, extents or {})
+    reach = _extents(body, extents)
     loads = (_candidates(body, at, threads, mults, fptype, reach, note)
              if static else [])
     if stream:
@@ -413,10 +466,8 @@ def shard_loads(body: Tuple[Stmt, ...], scratch: Callable[[], object], *,
         held = _choose(shards, budget, align)
     if not held:
         note('- no shard fits' if shards else '- no load to hold')
-        return body
-    return _rewrite(body, at, held, shards, scratch, arena, threads, mults,
-                    align, _alignments(body, at, aligns or {}), note, split,
-                    lead)
+        return None
+    return at, held, shards
 
 
 def _in_step(loop: Stmt) -> Uniformity:

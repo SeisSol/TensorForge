@@ -15,7 +15,6 @@ import pytest
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.generators import tuning
-from tensorforge.generators.generator import Generator
 from tensorforge.toolchain import Resources
 
 
@@ -72,65 +71,69 @@ class _Large(_IGC):
         self.code = code
 
 
-def _pick(monkeypatch, scorer, cut_count, **asked):
-    monkeypatch.setattr(tuning, '_settled', lambda result: None)
-    monkeypatch.setattr(tuning, 'executed_instructions', lambda result: (
-        cut_count if result.candidate.get('fission') else 1000.0))
-    factory = _chain()
-    context = Context(arch='pvc', backend='oneapi', fp_type=Datatype.F64,
-                      options=Options(**asked))
-    origin = tuning.start(factory(), context)
-    first = tuning.build(factory, context, origin, Generator.trial)
-    return tuning.lanes_rule(factory, context, scorer, origin, first,
-                             generate=Generator.trial)
+@pytest.fixture
+def pick(monkeypatch, trial):
+    """What the rule picks where `scorer` is the compiler and a build cut in
+    two counts `cut_count` instructions to a whole one's 1000."""
+    def pick(scorer, cut_count, **asked):
+        monkeypatch.setattr(tuning, '_settled', lambda result: None)
+        monkeypatch.setattr(tuning, 'executed_instructions', lambda result: (
+            cut_count if result.candidate.get('fission') else 1000.0))
+        factory = _chain()
+        context = Context(arch='pvc', backend='oneapi', fp_type=Datatype.F64,
+                          options=Options(**asked))
+        origin = tuning.start(factory(), context)
+        first = tuning.build(factory, context, origin, trial)
+        return tuning.lanes_rule(factory, context, scorer, origin, first,
+                                 generate=trial)
+    return pick
 
 
-def test_a_cut_that_spills_far_less_often_is_taken(monkeypatch):
-    pick = _pick(monkeypatch, _IGC(4096, 1000, 500), 1010.0)
-    assert pick.get('fission') == 2
+def test_a_cut_that_spills_far_less_often_is_taken(pick):
+    taken = pick(_IGC(4096, 1000, 500), 1010.0)
+    assert taken.get('fission') == 2
 
 
-def test_a_cut_that_spills_about_as_often_is_not(monkeypatch):
-    assert not _pick(monkeypatch, _IGC(4096, 1000, 800), 1010.0).get('fission')
+def test_a_cut_that_spills_about_as_often_is_not(pick):
+    assert not pick(_IGC(4096, 1000, 800), 1010.0).get('fission')
 
 
-def test_a_cut_that_executes_far_more_is_not(monkeypatch):
-    assert not _pick(monkeypatch, _IGC(4096, 1000, 100), 1150.0).get('fission')
+def test_a_cut_that_executes_far_more_is_not(pick):
+    assert not pick(_IGC(4096, 1000, 100), 1150.0).get('fission')
 
 
 def test_a_cut_that_saves_many_references_an_instruction_may_execute_more(
-        monkeypatch):
+        pick):
     """The order-7 `derivative` in single: 19192 references against 8426
     for 25652 instructions, 7.4 % more executed, 38 % faster."""
-    pick = _pick(monkeypatch, _IGC(4096, 1000, 600), 1050.0)
-    assert pick.get('fission') == 2
+    taken = pick(_IGC(4096, 1000, 600), 1050.0)
+    assert taken.get('fission') == 2
 
 
-def test_a_cut_that_saves_few_may_not(monkeypatch):
-    assert not _pick(monkeypatch, _IGC(4096, 1000, 750), 1050.0).get('fission')
+def test_a_cut_that_saves_few_may_not(pick):
+    assert not pick(_IGC(4096, 1000, 750), 1050.0).get('fission')
 
 
-def test_a_build_that_spills_nothing_is_not_cut(monkeypatch):
+def test_a_build_that_spills_nothing_is_not_cut(pick):
     scorer = _IGC(0, 0, 0)
-    assert not _pick(monkeypatch, scorer, 900.0).get('fission')
+    assert not pick(scorer, 900.0).get('fission')
     assert not any(c.get('fission') for c in scorer.asked)
 
 
-def test_a_cut_the_caller_asked_against_stands(monkeypatch):
-    pick = _pick(monkeypatch, _IGC(4096, 1000, 100), 1000.0, fission=0)
-    assert not pick.get('fission')
+def test_a_cut_the_caller_asked_against_stands(pick):
+    taken = pick(_IGC(4096, 1000, 100), 1000.0, fission=0)
+    assert not taken.get('fission')
 
 
-def test_a_large_kernel_is_cut_where_its_references_barely_move(monkeypatch):
+def test_a_large_kernel_is_cut_where_its_references_barely_move(pick):
     """The order-8 `derivative` in double: 95188 instructions, 0.92 of the
     references cut, 0.9 % more executed, 35 % faster."""
-    pick = _pick(monkeypatch, _Large(4096, 1000, 920, 95188), 1050.0)
-    assert pick.get('fission') == 2
+    taken = pick(_Large(4096, 1000, 920, 95188), 1050.0)
+    assert taken.get('fission') == 2
 
 
-def test_a_small_one_is_not(monkeypatch):
-    assert not _pick(monkeypatch, _Large(4096, 1000, 920, 9000),
-                     1050.0).get('fission')
+def test_a_small_one_is_not(pick):
+    assert not pick(_Large(4096, 1000, 920, 9000), 1050.0).get('fission')
 
 
 def test_the_listing_counts_its_instructions(tmp_path):

@@ -40,9 +40,10 @@ from .priority import set_priority
 from .buffers import buffer_transfers
 from .tensors import tensor_descriptors
 from .pipeline import (Atomics, BodyContext, CarryTrips, Forward, GroupRows,
-                       KeepOwn, MoveLoads, PlaceBarriers, PlaceBuffers,
-                       Prefetch, ScaleSums, ShardLoads, WrapLoads, optimize,
-                       standard_pipeline)
+                       KeepOwn, KeepUnsharded, MoveLoads, PlaceBarriers,
+                       PlaceBuffers, Prefetch, ScaleSums, ShardLoads,
+                       WrapLoads, optimize, standard_pipeline)
+from .shards import holds_shards
 from .emit import Emitter, emit
 from . import engines
 
@@ -57,7 +58,8 @@ __all__ = [
     'cse', 'dce', 'cluster_loads', 'flatten_scopes', 'if_convert', 'pressure', 'def_use', 'defined_within', 'dump', 'emit', 'fold',
     'free_values', 'licm', 'load_cse', 'may_alias', 'optimize', 'place_commits',
     'schedule_async', 'standard_pipeline', 'strip_commits',
-    'substitute', 'verify', 'GroupRows', 'KeepOwn', 'MoveLoads',
+    'substitute', 'verify', 'GroupRows', 'KeepOwn', 'KeepUnsharded',
+    'MoveLoads', 'holds_shards',
     'PlaceBarriers',
     'PlaceBuffers',
     'Prefetch', 'RegisterBlocks', 'ScaleSums', 'ShardLoads', 'WrapLoads',

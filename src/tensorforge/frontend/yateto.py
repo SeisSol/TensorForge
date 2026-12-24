@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 from tensorforge.interface import YatetoInterface as yi
-from tensorforge.analysis.cost import list_cost
+from tensorforge.analysis.cost import list_flops
 from tensorforge.common.basic_types import Addressing, Datatype, DataFlowDirection, Residence
 from tensorforge.common.basic_types import ElementAddressing, RUNTIME, element_addressing
 from tensorforge.common.context import Context, Options
@@ -1198,7 +1198,7 @@ class YatetoFrontend:
     """
     if self._emitter is None:
       return {}
-    flops = list_cost(self._emitter.descriptors()).flops
+    flops = list_flops(self._emitter.descriptors())
     return {'plain': flops} if flops else {}
 
   def generate(self, cpp, cache):

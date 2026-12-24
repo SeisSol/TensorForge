@@ -57,6 +57,38 @@ def test_on_gfx9_the_selections_take_vcc_behind_one_wait(arch, tmp_path):
     assert any(ins.startswith('s_nop') for ins in body[:fused[0]])
 
 
+BEHIND = r'''
+#include "tensorforge_device/hip.h"
+__global__ void k(float *o) {
+  tensorforge::VectorT<float, 4> d{o[threadIdx.x], o[threadIdx.x + 64],
+                                   o[threadIdx.x + 128], o[threadIdx.x + 192]};
+  d = __builtin_amdgcn_mfma_f32_4x4x1f32(o[threadIdx.x + 256],
+                                         o[threadIdx.x + 320], d, 0, 0, 0);
+  float w1, w2, w3, w4;
+  tensorforge::transpose4x4b32Fused(w1, w2, w3, w4, d[0], d[1], d[2], d[3]);
+  o[threadIdx.x] = w1 + 3.0f * w2 + 5.0f * w3 + 7.0f * w4;
+}
+'''
+
+
+@pytest.mark.toolchain
+@pytest.mark.parametrize('arch, wanted', [('gfx90a', 5), ('gfx950', 4),
+                                          ('gfx942', 3)])
+def test_the_exchange_waits_for_the_tile_it_writes_back(arch, wanted,
+                                                        tmp_path):
+    """The columns of a matrix instruction go straight into it.  A VALU
+    instruction reads them five wait states behind on gfx90a and four on
+    gfx950 at the earliest, which the compiler does not keep in front of
+    assembly; an MI300A waits by itself."""
+    body = machine.instructions(machine.amd_assembly(BEHIND, arch, tmp_path))
+    at = next(i for i, ins in enumerate(body) if ins.startswith('v_mfma'))
+    first = next(i for i, ins in enumerate(body)
+                 if ins.startswith('v_cndmask_b32_dpp'))
+    states = sum(int(ins.split()[1], 0) + 1 if ins.startswith('s_nop') else 1
+                 for ins in body[at + 1:first])
+    assert at < first and states >= wanted
+
+
 @pytest.mark.toolchain
 @pytest.mark.parametrize('arch', ['gfx1100', 'gfx1150', 'gfx1201'])
 def test_on_gfx11_and_gfx12_each_selection_names_its_mask(arch, tmp_path):

@@ -1550,12 +1550,24 @@ declare('convert_lane_guards',
             'one branch, and this makes it one per statement that writes.')
 
 declare('inline_pir_values',
-        default=True,
-        parse=parse_bool,
+        rule=lambda target: target.prefs.inline_pir_values,
+        parse=parse_bool_or_auto,
         doc='Write a pure single-use value straight into its consumer instead '
             'of naming it.\n'
             'Off, every structured operation leaves a named temporary and the '
-            'source grows -- which is the reason it is on.  It is a question '
+            'source grows -- which is the reason it is on.\n'
+            'Inlined, a chain of sums is one expression at its last use, with '
+            'every load it reads ahead of it.  nvcc keeps a text\'s order of '
+            'loads and arithmetic, so those loads are all held at once, '
+            'whatever order the body has them in.  `\'auto\'`, the default on '
+            'NVIDIA, names every value where the body needs close to the '
+            'whole register file, counted in its own order '
+            '(`abstract_instruction._names_values`): there the body\'s order '
+            'is what keeps it from spilling.  A body with room to spare is '
+            'better off with its loads up front, which hides their latency.  '
+            'And one for a group of elements (`multi_element`) has its order '
+            'held by fences (`pin_loads`).\n'
+            'It is a question '
             'and not a constant because the Intel device compiler reads our '
             'nesting: hoisting one predicated load out of a conditional '
             'expression moved `o6d:volume` by 2.2x and the suite by 1.13x '
@@ -2414,12 +2426,15 @@ declare('pin_loads',
             'likes, whatever order the text has, and its demand follows the '
             'count of `pir.pressure` only loosely (66 + 0.83 x, 29 registers '
             'off on average, on sm_90).  0 is off, and the default off NVIDIA, '
-            'where it does nothing; `\'auto\'`, the default on NVIDIA '
-            '(`Preferences.pin_loads`), fences every 32 '
-            'where ptxas would spill the body by that estimate -- and under '
-            '`autotune=lanes` where ptxas does spill it, 192 B of spill '
-            'traffic a lane or more, and pinned spills at most half of that '
-            '(`tuning.PIN_SPILL`).  Whole-warp multiplications only.')
+            'where it does nothing.  `\'auto\'`, the default on NVIDIA '
+            '(`Preferences.pin_loads`), fences every 32 where ptxas would '
+            'spill a body by that estimate and the body serves a group of '
+            'elements (`multi_element`): one that serves a single element is '
+            'written in its own order without a fence there '
+            '(`inline_pir_values`).  Under `autotune=lanes` it fences where '
+            'ptxas does spill a body the estimate had not named, 512 B of '
+            'spill traffic a lane or more, and pinned spills at most half of '
+            'that (`tuning.PIN_SPILL`).  Whole-warp multiplications only.')
 
 declare('reassociate_products',
         rule=lambda target: target.prefs.reassociate_products,
