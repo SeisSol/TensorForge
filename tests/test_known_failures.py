@@ -148,6 +148,35 @@ def test_the_parts_of_a_run_are_the_whole(tmp_path, asked):
     assert max(map(len, ran)) - min(map(len, ran)) <= 1, ran
 
 
+_SHARING = """
+import pytest
+
+def test_first():
+    pass
+
+@pytest.mark.parametrize("n", range(4))
+def test_many(n, trial):
+    pass
+
+@pytest.mark.parametrize("n", range(4))
+def test_other(n):
+    pass
+"""
+
+
+def test_tests_that_share_their_builds_are_in_one_part(tmp_path):
+    """The four of `trial` take one turn, and those behind them the next."""
+    ran = []
+    for k in (1, 2):
+        code, out = session(tmp_path / str(k), _SHARING, "-v", "--part",
+                            f"{k}/2")
+        assert code == 0, out
+        ran.append(re.findall(r"(test_\w+(?:\[\d\])?) PASSED", out))
+    many = [f"test_many[{n}]" for n in range(4)]
+    assert ran == [["test_first", "test_other[0]", "test_other[2]"],
+                   [*many, "test_other[1]", "test_other[3]"]]
+
+
 @pytest.mark.parametrize("named", ["0/3", "4/3", "3", "a/b", "1/3/5", "/3"])
 def test_a_part_that_is_none_is_refused(tmp_path, named):
     code, out = session(tmp_path, _MANY, "--part", named)

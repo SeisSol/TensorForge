@@ -38,11 +38,11 @@ beforehand (`pytest.ini`):
 |-------------|-----------------------------------------------------------------------|---------------------|
 | none        | builds kernels and reads their code, or evaluates one in seconds      | two thirds          |
 | `oracle`    | evaluates kernels on the host for a minute or more                    | 30 %                |
-| `slow`      | goes through the whole corpus                                         | 7 %                 |
+| `slow`      | goes through the whole corpus                                         | 5 %                 |
 | `toolchain` | asks a compiler for a device or its tools: `nvcc`, `hipcc`, `clang++` | skipped without one |
 | `gpu`       | compiles a kernel and runs it on each device of the machine           | skipped without one |
 
-The first three are about 10 hours of one core together. So:
+The first three are about 9 hours of one core together. So:
 
 ```bash
 pytest -n auto                                # all, before a change goes in

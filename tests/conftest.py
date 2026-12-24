@@ -37,6 +37,7 @@ import pytest
 from harness import known_failures, machine
 from harness.gpu_detect import detect_all
 from harness.toolchain import Target, discover_targets
+from harness.trials import Trials
 
 
 HERE = Path(__file__).parent
@@ -248,6 +249,14 @@ COLLECTED = pytest.StashKey[set]()
 VARYING = pytest.StashKey[set]()
 
 
+def shares(item) -> str:
+    """What a test has to be in one part of a run with: the others of its file
+    where they make their builds once for all of them (`trial`)."""
+    if "trial" in getattr(item, "fixturenames", ()):
+        return str(item.path)
+    return item.nodeid
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_collection_modifyitems(config, items):
     """A failure the list names is expected (`known_failures.txt`): the test
@@ -257,7 +266,8 @@ def pytest_collection_modifyitems(config, items):
 
     Of what `-k` and `-m` have left, `--part` takes every Nth test: tests
     that stand together cost about the same, a test's cases above all, so the
-    parts take about as long as each other."""
+    parts take about as long as each other.  Those that share their builds
+    count as one (`shares`)."""
     for item in items:
         if "target" in getattr(item, "fixturenames", ()):
             item.add_marker(pytest.mark.gpu)
@@ -274,9 +284,13 @@ def pytest_collection_modifyitems(config, items):
                                               strict=False))
     yield
     k, n = config.getoption("--part")
-    left = [item for i, item in enumerate(items) if i % n != k - 1]
+    turns = {}
+    here, left = [], []
+    for item in items:
+        turn = turns.setdefault(shares(item), len(turns))
+        (here if turn % n == k - 1 else left).append(item)
     if left:
-        items[:] = items[k - 1::n]
+        items[:] = here
         config.hook.pytest_deselected(items=left)
 
 
@@ -370,6 +384,13 @@ def one_function(monkeypatch):
     finds twice.  Asked for by the tests that need it alone: all others build
     what a caller gets."""
     monkeypatch.setenv("TF_CEILING_DISPATCH", "off")
+
+
+@pytest.fixture(scope="module")
+def trial() -> Trials:
+    """`Generator.trial` for the tests of a search that stand in for the
+    compiler: it makes each build once for the tests of a file."""
+    return Trials()
 
 
 @pytest.fixture(scope="session")

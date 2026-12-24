@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from harness import driver_bench, driver_emit
+from harness import UNSUPPORTED, driver_bench, driver_emit, runner
 from harness.driver_emit import collect_operands, launcher_call_expr
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
@@ -39,7 +39,7 @@ CASES = HERE / "cases"
 
 #: One arch per backend; the launcher signature does not vary with the arch,
 #: and sweeping architectures here would buy repetitions rather than coverage.
-BACKENDS = (("cuda", "sm_80"), ("hip", "gfx90a"), ("acpp", "sm_80"))
+BACKENDS = (("cuda", "sm_80"), ("hip", "gfx90a"), ("acpp", "pvc"))
 
 
 def _load(path: Path):
@@ -50,26 +50,9 @@ def _load(path: Path):
     return mod
 
 
-def _cases():
-    for path in sorted(CASES.rglob("*.py")):
-        if path.name.startswith("_"):
-            continue
-        mod = _load(path)
-        if not hasattr(mod, "NAME") or not hasattr(mod, "descr_list"):
-            continue
-        try:
-            mod.descr_list()
-        except Exception:
-            continue
-        yield mod
-
-
 def _generate(mod, backend, arch):
-    ctx = Context(arch=arch, backend=backend, fp_type=mod.DTYPE)
-    gen = Generator(mod.descr_list(), ctx, attrs=getattr(mod, "ATTRS", None))
     with contextlib.redirect_stdout(io.StringIO()):
-        gen.generate()
-    return ctx, gen
+        return runner._generate(mod, arch, backend)
 
 
 def _split_top_level(text: str):
@@ -110,51 +93,56 @@ def _prototype_params(header: str):
 @pytest.mark.slow
 @pytest.mark.parametrize("backend,arch", BACKENDS,
                          ids=[b for b, _ in BACKENDS])
-def test_the_call_has_as_many_arguments_as_the_launcher_has_parameters(
-        backend, arch):
-    """The check the compiler would eventually make, made here instead.
+def test_the_drivers_fit_the_kernel_of_a_case(snapshot_case, backend, arch):
+    """Three questions of one build, which is most of the work.
 
-    Run over the whole corpus, because the parameter list is not one list: a
-    `NONE`-addressed operand drops its `extraOffset`, a scalar collapses to a
-    literal, a barrier raises the section count and with it the number of
-    `numElements` and `flags` parameters. A case exercising only the common
-    shape would pass while any of those drifted.
+    The call has as many arguments as the launcher has parameters: the check
+    the compiler would eventually make, made here instead. Asked of every
+    case, because the parameter list is not one list: a `NONE`-addressed
+    operand drops its `extraOffset`, a scalar collapses to a literal, a
+    barrier raises the section count and with it the number of `numElements`
+    and `flags` parameters. A case exercising only the common shape would
+    pass while any of those drifted.
+
+    A case that writes several tensors says which one it means. Its
+    `reference()` returns one array and receives one `dest_in`, so the
+    snapshot handed to it and the buffer read back afterwards have to be the
+    same operand. Chosen independently -- the input preparation taking the
+    last sink, the comparison the first -- they would agree only as long as
+    every case had exactly one, and a case with two would report a kernel bug
+    that is not there.
+
+    The workload has its entry points. The driver holds function pointers and
+    never sees a launcher signature: a workload that emitted a body but no
+    entry point links, runs, and measures the wrong thing -- there is no
+    symbol clash to catch it.
     """
-    checked, mismatched = 0, []
-    for mod in _cases():
-        try:
-            _, gen = _generate(mod, backend, arch)
-        except Exception:
-            continue          # a case this backend refuses is not this test's
-        params = _prototype_params(gen.get_header())
-        args = _split_top_level(
-            launcher_call_expr(gen, collect_operands(gen))
-            .split("(", 1)[1].rsplit(")", 1)[0])
-        checked += 1
-        if len(params) != len(args):
-            mismatched.append(f"{mod.NAME}: {len(params)} parameters, "
-                              f"{len(args)} arguments")
+    try:
+        gen = _generate(snapshot_case, backend, arch)
+    except UNSUPPORTED as refusal:              # As its snapshot says.
+        pytest.skip(f"{backend} does not take the case: {refusal}")
+    operands = collect_operands(gen)
 
-    assert checked >= 40, f"only {checked} cases generated on {backend}"
-    assert not mismatched, "\n".join(mismatched)
+    params = _prototype_params(gen.get_header())
+    args = _split_top_level(launcher_call_expr(gen, operands)
+                            .split("(", 1)[1].rsplit(")", 1)[0])
+    assert len(params) == len(args), (params, args)
 
+    sinks = [op.alias or op.kernel_name for op in operands if op.is_sink]
+    output = getattr(snapshot_case, "OUTPUT", None)
+    assert sinks, "a case has to write something"
+    if output is not None or len(sinks) > 1:
+        assert output in sinks, (
+            f"writes {sinks}; set OUTPUT to the one reference() returns")
 
-@pytest.mark.slow
-def test_every_workload_exposes_the_three_entry_points():
-    """The driver holds function pointers and never sees a launcher signature.
-    A workload that emitted a body but no entry point links, runs, and measures
-    the wrong thing -- there is no symbol clash to catch it."""
-    for mod in _cases():
-        try:
-            ctx, gen = _generate(mod, "cuda", "sm_80")
-            tu = driver_bench.emit_workload_tu(gen, "cuda", mod.NAME, "")
-        except NotImplementedError:
-            continue          # documented refusals, covered below
-        except Exception:
-            continue
-        tag = driver_bench.slug(mod.NAME)
-        for entry in ("setup", "launch", "teardown", "symbol"):
-            assert f"tfb_{entry}_{tag}" in tu, f"{mod.NAME}: no {entry}"
+    try:
+        tu = driver_bench.emit_workload_tu(gen, backend, snapshot_case.NAME,
+                                           "")
+    except NotImplementedError:
+        return              # An operand it does not lay out, as it then says.
+    tag = driver_bench.slug(snapshot_case.NAME)
+    for entry in ("setup", "launch", "teardown", "symbol"):
+        assert f"tfb_{entry}_{tag}" in tu, f"no {entry}"
 
 
 def test_pointer_based_addressing_builds_an_identity_pointer_table():
@@ -175,7 +163,7 @@ def test_pointer_based_addressing_builds_an_identity_pointer_table():
     number at all.
     """
     mod = _load(CASES / "addressing_ptr_based.py")
-    _, gen = _generate(mod, "cuda", "sm_80")
+    gen = _generate(mod, "cuda", "sm_80")
     tu = driver_bench.emit_workload_tu(gen, "cuda", mod.NAME, "")
     ops = [o for o in collect_operands(gen) if o.addressing == "pointer_based"]
     assert ops, "the case no longer has a pointer-based operand"
@@ -206,7 +194,7 @@ def test_a_sparse_operand_is_allocated_at_its_storage_volume():
     bounding box's volume. Allocating the box would be harmless; the two names
     being one word apart is why this is pinned rather than assumed."""
     mod = _load(CASES / "sparsity_band.py")
-    _, gen = _generate(mod, "cuda", "sm_80")
+    gen = _generate(mod, "cuda", "sm_80")
     sparse = [o for o in collect_operands(gen)
               if not o.is_scalar and o.storage_volume < o.volume]
     assert sparse, "the banded case stopped being stored compressed"
