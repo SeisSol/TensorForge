@@ -602,6 +602,7 @@ def test_a_kernel_s_numbers_are_ones_a_dfma_holds(kernel):
 
 
 @pytest.mark.parametrize('kernel', KERNELS)
+@pytest.mark.usefixtures('per_element')
 def test_a_kernel_of_tables_is_what_it_was(kernel):
     """The per-element kernel, whose operators are tables."""
     codes = {_code(_built(kernel, short_literals=on)) for on in (False, True)}

@@ -89,10 +89,12 @@ matrix tiling is NVIDIA's (`lower`).
 classified or none, E for the section, and each step's lowering -- the
 fill rule (`fill`), static so far, each refusal with its reason.
 
-`multi_element` is off by default.  `force` takes the layout wherever the
-rule finds a plan; `auto` where it finds one measured to pay
-(`auto_takes`): so far the lanes form on Intel at F32, where its plan holds
-the output in one row range (`AUTO_LANES`).
+`multi_element` is `auto` by default under CUDA on GH200 and GB200, and off
+elsewhere.  `force` takes the layout wherever the rule finds a plan; `auto`
+in the form measured to pay (`auto_plan`): on NVIDIA by a table
+(`FORM_CHOICES`) and the slot form where no row of it names the section, on
+Intel at F32 the lanes form, where its plan holds the output in one row range
+(`AUTO_LANES`).
 """
 
 from __future__ import annotations
@@ -141,8 +143,9 @@ POINTER_BYTES = 8
 
 #: The layout's deployment switch for the matrix engines: an operator step
 #: is tiled on them where `Options.tensor_cores` asks for it, or where the
-#: option is not set and this is on.  On: the layout exists for them, and is
-#: off by default itself (`Options.multi_element`).
+#: option is not set and this is on.  On: the layout exists for them, and
+#: whether a kernel takes it is an option of its own
+#: (`Options.multi_element`).
 MATRIX = True
 
 #: The layout's switch for A in TF32 halves (`Buffer.halves`): the fill rule

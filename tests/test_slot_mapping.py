@@ -588,6 +588,7 @@ def test_the_slot_forms_defaults_follow_the_measured_rule(
     assert eg.slot_one_round(None, context) is False
 
 
+@pytest.mark.usefixtures('per_element')
 def test_the_slot_forms_grid_covers_the_batch_in_one_round():
     """`one_round_grid=auto`: a block an element group where the kernel
     takes the slot form and the rule asks for it (GH200 always, GB200 at

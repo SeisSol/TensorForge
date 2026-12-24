@@ -17,12 +17,17 @@ import io
 import re
 from types import SimpleNamespace
 
+import pytest
+
 import seissol_suite as suite
 from tensorforge.backend.instructions import abstract_instruction as ai
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.frontend.yateto import DescriptionReader
 from tensorforge.generators.generator import Generator
+
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
 
 
 def _build(config, kernel, arch='sm_90', backend='cuda', **options):

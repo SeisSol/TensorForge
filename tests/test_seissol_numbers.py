@@ -57,9 +57,11 @@ class Build:
     grouped: bool = False
 
 
+#: The first two over one element a multiplication, whatever a target's
+#: default is.
 BUILDS = {
-    'default': Build(),
-    'written_out': Build({'merge_variants': False}),
+    'default': Build({'multi_element': 'off'}),
+    'written_out': Build({'multi_element': 'off', 'merge_variants': False}),
     'slots': Build({'multi_element': 'force', 'multi_element_fma': 'slots'},
                    mults=None, batch=4, grouped=True),
 }

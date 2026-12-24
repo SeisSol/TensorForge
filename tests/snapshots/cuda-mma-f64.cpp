@@ -14,7 +14,7 @@ __launch_bounds__(128, 1)
   extern __shared__ char totalShrMemPtr[];
    {
     using namespace tensorforge::literals;
-    // options: tensor_cores=1
+    // options: multi_element=off,tensor_cores=1
     // launch: 16 lanes x 8 per block = block 16x8x1, 27648 B shared, occupancy grid
     // operands:
     //   m0 16×16(16×16) {0..16}×{0..16} strided

@@ -627,6 +627,7 @@ def test_the_tile_asked_for_takes_the_section_under_every_mode(mode):
         assert group.tile_note == '' and group.form_note == ''
 
 
+@pytest.mark.usefixtures('per_element')
 def test_where_the_tile_asked_for_declines_off_builds_per_element():
     """Where the section does not take the tile -- F64, a chained section, a
     target without the engines, the matrix engines turned off -- `off`
@@ -684,6 +685,7 @@ def test_the_tile_without_force_is_the_kernel_force_builds(arch):
     assert [line for line in auto if line not in note] == forced
 
 
+@pytest.mark.usefixtures('per_element')
 def test_a_kernel_the_asked_tile_takes_is_neither_cut_nor_reassociated(
         monkeypatch):
     """The generator's gates for the request as for `auto` and `force`:

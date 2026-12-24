@@ -61,6 +61,9 @@ from small_lists import N, Operations
 from test_merged_rotation import HOST, _wrong
 from test_mma_oracle import TOLERANCE
 
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
+
 ARCH = 'sm_90'
 
 #: The rows of an operator of each family and its columns; the columns of each

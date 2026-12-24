@@ -532,6 +532,7 @@ def test_a_programmatic_launch_launches_both_kernels_so():
     assert '<<<' not in launcher
 
 
+@pytest.mark.usefixtures('per_element')
 def test_the_per_element_kernel_stores_every_operand_as_the_form():
     """Built per element, packing and the operators' interleave off: the
     slot form takes the operators' nonzeros as literals and stores none

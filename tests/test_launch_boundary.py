@@ -34,6 +34,9 @@ from tensorforge.generators.generator import Generator
 from test_programmatic_launch import (INCLUDE, LAUNCH, WAIT, _compile,
                                       main_source)
 
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
+
 CASE = Path(__file__).resolve().parent / 'cases' / 'barrier' / 'barrier_two_gemms.py'
 
 

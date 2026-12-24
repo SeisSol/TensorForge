@@ -223,7 +223,7 @@ __launch_bounds__(128, 1)
   extern __shared__ char totalShrMemPtr[];
    {
     using namespace tensorforge::literals;
-    // options: default
+    // options: multi_element=off
     // ceiling_dispatch: past 3 rounds of what the device holds of this function, kernel_kernel_large, the same body in at most 96 registers a thread, 5 blocks an SM -- where that spills no more than 64 B a thread on top of this one
     // launch: 16 lanes x 8 per block = block 16x8x1, 8704 B shared, occupancy grid
     // operands:

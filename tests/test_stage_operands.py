@@ -28,7 +28,7 @@ from tensorforge.generators.generator import Generator
 
 M = 16
 
-pytestmark = pytest.mark.usefixtures('one_function')
+pytestmark = pytest.mark.usefixtures('one_function', 'per_element')
 
 
 def tensor(shape, alias):

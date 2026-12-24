@@ -487,6 +487,7 @@ def test_a_refusal_behind_a_sum_names_the_operation_handed_over():
     assert why == 'operation 21 adds into later, which nothing assigned'
 
 
+@pytest.mark.usefixtures('per_element')
 def test_a_kernel_built_per_element_says_why():
     """Where the options ask for the layout and the kernel is built per
     element, its comment has the reason -- the list's as handed over, not

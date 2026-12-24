@@ -43,6 +43,9 @@ from tensorforge.generators import tuning
 from tensorforge.generators.generator import Generator
 from tensorforge.toolchain import Resources
 
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
+
 SYSTEM = 'elastic-linearck'
 FLUX = 'gpu_neighboringFlux[0]'
 

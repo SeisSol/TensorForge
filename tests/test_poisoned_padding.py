@@ -22,6 +22,9 @@ import pytest
 import test_multi_element as me
 import test_slot_mapping as sm
 
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
+
 #: The kernels, their forms: the slot form, the per-element kernel, and the
 #: matrix tiling (`multi_element=force`, mma_sync, its operands staged).
 CASES = [('gpu_derivative', 4, 's', 'slots'),

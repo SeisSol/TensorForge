@@ -40,6 +40,9 @@ from tensorforge.common.options import registry, wrap_outputs_mode
 from tensorforge.generators.generator import Generator
 from test_pir_wrap import DST, SRC, _binding
 
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
+
 F32 = Datatype.F32
 SYSTEM = 'elastic-linearck'
 

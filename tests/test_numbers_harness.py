@@ -36,6 +36,9 @@ from tensorforge.generators.descriptions import (ElementwiseDescr,
                                                  MultilinearDescr)
 from tensorforge.reference import kernel_eval
 
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
+
 # -- NumPy's evaluation -------------------------------------------------------
 
 
