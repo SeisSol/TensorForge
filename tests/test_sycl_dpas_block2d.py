@@ -10,8 +10,8 @@ What a wrong answer would come from: the surface's layout -- a block of a
 tile's rows has to hand every lane the share the tiles' two vectors hand it
 -- and the reads the kernel makes of it.  The first is held here against the
 tiles in NumPy, the second against the copies and the kernel the generator
-writes.  The device is tfemu's (`~/tf-probe/pvcport/s4/emu_s4.sh`) and the
-Max 1550's.
+writes.  What a device computes was checked in an emulator on the CPU, which
+is not part of this repository, and on the Max 1550.
 """
 
 import contextlib

@@ -113,9 +113,9 @@ SMALL_EXTENT = 32
 
 #: The group's size by the extent of the basis the section's group operands
 #: run over and the precision: what the design settles on for the matrix
-#: engines (`~/tf-probe/design/multi-element-volume.md`) -- for the volume,
-#: M = 9E rows of the element-outer product.  A section takes the entry of
-#: the smallest basis that holds its own, `DEFAULT_ELEMENTS` past the table.
+#: engines -- for the volume, M = 9E rows of the element-outer product.  A
+#: section takes the entry of the smallest basis that holds its own,
+#: `DEFAULT_ELEMENTS` past the table.
 ELEMENTS = {
     (20, Datatype.F32): 32, (20, Datatype.F64): 16,
     (56, Datatype.F32): 16, (56, Datatype.F64): 16,
@@ -5216,9 +5216,9 @@ LANE_LITERALS = ('amd',)
 #: compiles for gfx942 to 428 `v_fmac_f32`, no pair, no spill and 168 VGPRs,
 #: 165 with the vectorizer off; the o6 volume to 2507 at 256 VGPRs and 176
 #: AGPRs, 178 off; for gfx1250 the o4 volume takes 176 VGPRs (268 paired)
-#: and the o6 one 429, no spill (ROCm 10.1, clang 24;
-#: `~/tf-probe/slotamd/p1/check`).  The kernel was compiled without the
-#: packed FP32 on CDNA before, by a target attribute of its own, which clang
+#: and the o6 one 429, no spill (ROCm 10.1, clang 24).  The kernel was
+#: compiled without the packed FP32 on CDNA before, by a target attribute of
+#: its own, which clang
 #: 24 takes to forbid inlining any function of the default features into
 #: it: HIP's `threadIdx`, `blockIdx` and `gridDim`, `fma` and every function
 #: of `hip.h` became calls -- 448 in the o4 volume, 2554 in the o6 one.
@@ -5954,13 +5954,13 @@ SLOT_TARGETS = (('cuda', 'nvidia'), ('hip', 'amd'))
 #: nonzero of the operators, each FMA a dword of literal: SeisSol's o6
 #: volume in F32 compiles to 24.3 kB for gfx90a, whose instruction cache is
 #: 32 kB a pair of CUs, where o8's operators have 4.7 times the nonzeros
-#: (8112 against 1708) -- past the cache of every AMD part, and unmeasured
-#: (`~/tf-probe/slotamd/design.md`).  Elsewhere none.
+#: (8112 against 1708) -- past the cache of every AMD part, and unmeasured.
+#: Elsewhere none.
 SLOT_ROWS: Dict[str, int] = {'amd': 56}
 
 #: The warps of a block of the slot form, each a group of its own elements:
-#: the lanes prototype's four (`~/tf-probe/lanes/gen_lanes.py`), 128 threads
-#: a block -- three blocks an SM capped it at 168 registers
+#: the lanes prototype's four, 128 threads a block -- three blocks an SM
+#: capped it at 168 registers
 #: (`Options.min_blocks_per_sm`), 11-12 % faster at o6 F32 on GH200.
 SLOT_WARPS = 4
 

@@ -179,8 +179,8 @@ def _window_description(order=6, precision='s'):
 
 #: The cells of an elastic star SeisSol's GPU memory layout stores
 #: (`config/gpu/tensorforge.xml`, `star` sparse) -- 24 of 81, in their
-#: storage order, the same for the three directions -- as a re-export of
-#: o6 under it lists them (`~/tf-probe/mfma/export`, 11-19).
+#: storage order, the same for the three directions -- as an export of o6
+#: under it lists them (2026-11-19).
 STAR_ENTRIES = [[6, 0], [7, 0], [8, 0], [6, 1], [7, 1], [8, 1], [6, 2],
                 [7, 2], [8, 2], [6, 3], [7, 3], [7, 4], [8, 4], [6, 5],
                 [8, 5], [0, 6], [3, 6], [5, 6], [1, 7], [3, 7], [4, 7],

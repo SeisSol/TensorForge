@@ -811,9 +811,9 @@ def static_score(result: Build):
     (`Options.stack_elements`).
 
     Only then how far the body is past the instruction cache
-    (`_icache_over`), which is where measuring puts it (2026-09-17,
-    ~/tf-probe/tune_order.py, 100 items on sm_120, geomean of the pick against
-    the default: 0.911 here against 0.973 with the cache ahead of everything).
+    (`_icache_over`), which is where measuring puts it (2026-09-17, 100
+    kernels on sm_120, geomean of the pick against the default: 0.911 here
+    against 0.973 with the cache ahead of everything).
     The case for ranking it second, as a cliff, is that a body that does not
     fit is fetched again on every iteration of the batch loop.  The cliff is
     real where one candidate fits and another does not -- which is what
@@ -2293,8 +2293,8 @@ AMD_SINGLE_NARROWEST = 16
 #: (`ASK_ICACHE` of it), whose charge needs the compiler's size.  Elsewhere
 #: the estimate's spilling stands: none below the file, the registers past
 #: it stored and loaded above.  Over SeisSol's elastic kernels at orders 6
-#: and 8 on four GPUs (356 candidates; `~/tf-probe/nv/lanes/eval_band.py`),
-#: as the mean loss against the fastest candidate: estimate alone 15.3 %,
+#: and 8 on four GPUs (356 candidates), as the mean loss against the fastest
+#: candidate: estimate alone 15.3 %,
 #: worst 401 %; the compiler about every candidate 7.8 %; asked so, 7.1 %
 #: about 122 of them.  Its pin is the estimate's as well (`PIN_MARGIN`).
 ASK_BAND = 30

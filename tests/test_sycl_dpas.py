@@ -17,8 +17,8 @@ What a wrong answer would come from, in the order it would come:
 * what the generator does with it: which products take the path, what is
   refused, how the operator is stored, what a kernel needs included.
 
-What it cannot check is the device: the tfemu CPU emulator runs the emitted
-kernels (`~/tf-probe/esimd/emu_check.py`), and the Max 1550 times them.
+What it cannot check is the device: an emulator on the CPU, which is not part
+of this repository, ran the emitted kernels, and the Max 1550 times them.
 """
 
 from __future__ import annotations
@@ -70,9 +70,9 @@ def _no_ocloc(monkeypatch):
 # The layouts, against the probe's tables
 # --------------------------------------------------------------------------
 #
-# SNG2, 11-14 (`~/tf-probe/pvc/dpas-probe/route.cpp`, job 561387): one slot
-# set at a time against distinct values in the other operand, then random
-# integers compared exactly.  Lane `l`, element `i` of each operand holds:
+# SNG2, 2026-11-14 (job 561387): one slot set at a time against distinct
+# values in the other operand, then random integers compared exactly.  Lane
+# `l`, element `i` of each operand holds:
 
 def _measured_a(lane, element):
     return 2 * element + lane // 8, lane % 8

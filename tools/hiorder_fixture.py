@@ -12,9 +12,9 @@ tests/fixtures/seissol/premultiplied-flux.npz (`hiorder_fixture.
 flux_description`).
 
 The patterns come from the operators of the modal (Dubiner) basis the
-hand-written high-order kernels used -- computed by
-~/tf-probe/matrices-hi/compute.py, `linear-ader-<order>.npz`; at order 8
-they are SeisSol's own, entry for entry -- and only the patterns are kept:
+hand-written high-order kernels used -- computed by a script outside this
+repository into `linear-ader-<order>.npz`; at order 8 they are SeisSol's own,
+entry for entry -- and only the patterns are kept:
 the tree's tests fill them with seeded values, and the jobs that measure
 accuracy load the real ones (`hiorder_fixture.description`'s `values`).
 

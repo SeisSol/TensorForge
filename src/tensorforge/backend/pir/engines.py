@@ -972,7 +972,7 @@ TMA_STRIDE_LIMIT = 1 << 40
 #: Bytes a box starts on in shared memory, and the tensor's base address,
 #: its strides and a box's first element along its rows in global memory:
 #: the tensor map's rules, the last one the hardware's (an illegal
-#: instruction on the RTX 5070, `~/tf-probe/engines3b/probe`).
+#: instruction on the RTX 5070).
 TMA_SHARED_ALIGN = 128
 TMA_GLOBAL_ALIGN = 16
 #: What a box reads past the tensor's ends: zeros, or a NaN that the
@@ -2997,8 +2997,7 @@ class MatrixDescType:
     atom; `sbo` is between atoms along M or N, and `lbo` is not read for a
     product whose K fits a row (16, its field 1, is what the prototypes
     gave).  Which of the two offsets is which was settled on the hardware:
-    the swapped reading computed garbage on GH200 and on GB200
-    (`~/tf-probe/tcgen05`, `wg_selftest`, `gemm56`).
+    the swapped reading computed garbage on GH200 and on GB200.
 
     `elem` is the element the operand holds; `form` the engine whose format
     the bits are in (`DESC_FORMATS`).  Like a resource, no part of what a
@@ -3568,7 +3567,7 @@ def tcgen05_idesc(shape: Tuple[int, int, int],
     4-5: 1), A and B in the kind's format of the element (bits 7-9 and
     10-12: TF32 2 under `kind::tf32`, BF16 1 under `kind::f16`), both
     K-major (bits 15 and 16: 0), N >> 3 from bit 17 and M >> 4 from bit 24.
-    GB200's reading (`~/tf-probe/tcgen05/gemm56.cu`, `volume8.cu`)."""
+    GB200 reads it so."""
     m, n, _ = shape
     form = TCGEN05_KINDS[element][1]
     return ((1 << 4) | (form << 7) | (form << 10) | ((n >> 3) << 17)
@@ -4789,19 +4788,19 @@ def named_barriers(count: int) -> Stmt:
 
 #: Why roles and rings are refused on PVC (`ring_refusal`, `roles.roles_refusal`).
 #: On the PVC they were tested on -- SNG2: oneAPI 2025.2.1, IGC 1.0.15468, driver
-#: 23.43.27642; jobs 564774, 564780 and 564782 (~/tf-probe/roles/sng2-ring,
-#: sng2-diag, sng2-diag2) -- every kernel hangs at its first named barrier,
-#: Intel's own pattern of them included (intel/llvm's sycl/test-e2e/ESIMD/
-#: named_barriers/single_wg.cpp, which the protocol here follows: init with id 0
-#: the unnamed barrier's, flag 1 a producer, 2 a consumer, the counts the
-#: producers' and the consumers').  That IGC writes a signal,
+#: 23.43.27642; jobs 564774, 564780 and 564782 -- every kernel hangs at its
+#: first named barrier, Intel's own pattern of them included (intel/llvm's
+#: sycl/test-e2e/ESIMD/named_barriers/single_wg.cpp, which the protocol here
+#: follows: init with id 0 the unnamed barrier's, flag 1 a producer, 2 a
+#: consumer, the counts the producers' and the consumers').  That IGC writes a
+#: signal,
 #: `llvm.genx.nbarrier.arrive(id, flag, producers, consumers)`, as vISA's
 #: `nbarrier.signal <flag> <producers>`: the flag in the barrier id's place, the
 #: consumers' count dropped -- every signal reaches barrier 0, 1 or 2 by its
 #: flag, and no wait completes.  IGC 2.7.11 and 2.41.5 write the whole message
 #: to the gateway (`raw_sends.3`), and under 2.41.5 the same PVC, runtime and
-#: driver run every case (job 564784, ~/tf-probe/roles/sng2-igc241): Intel's
-#: pattern in all its forms, these helpers' signals and waits, and the ring as
+#: driver run every case (job 564784): Intel's pattern in all its forms,
+#: these helpers' signals and waits, and the ring as
 #: the lowering writes it -- two and three slots, two to eight consumers, 64
 #: and 2048 rounds over 512 work-groups, no value of up to 134M differing.
 #: So the lowering asks the IGC the build will run how it writes a signal

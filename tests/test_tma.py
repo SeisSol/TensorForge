@@ -515,7 +515,7 @@ def test_a_box_off_128_bytes_is_refused():
 def test_a_box_off_the_swizzles_period_lands_where_the_hardware_puts_it():
     """The swizzle is the shared address's: a buffer placed on 128 bytes but
     off the 1024 of a 128-byte swizzle reads the box permuted otherwise
-    (the RTX 5070 does the same, `~/tf-probe/engines3b/probe/tma_probe.cu`)."""
+    (the RTX 5070 does the same)."""
     case = CASES['sw128']
     ctx, body, _ = _body(case)
     lines = _emit(body, ctx)

@@ -94,12 +94,11 @@ INSTRUCTIONS_PER_STATEMENT_P10: Dict[str, Dict[str, float]] = {
 #: Clocks one MFMA holds its SIMD for, by the shape its builtin names -- the
 #: instruction of its matrix op, whose category is `mfma.<shape>`
 #: (`pir.engines.mfma_category`) --, measured
-#: on gfx942 (MI300A, 2026-10-27; `~/tf-probe/mi300a/coissue.hip`: four
-#: independent accumulators, four waves a SIMD).  The 64-lane entries that
-#: are not listed were not measured and take their nominal passes.  The
-#: multi-block BF16 shapes run at half the rate of the single-block ones --
-#: 109 to 119 MACs a clock against 234 to 244 -- which the catalog's names do
-#: not say.
+#: on gfx942 (MI300A, 2026-10-27: four independent accumulators, four waves a
+#: SIMD).  The 64-lane entries that are not listed were not measured and take
+#: their nominal passes.  The multi-block BF16 shapes run at half the rate of
+#: the single-block ones -- 109 to 119 MACs a clock against 234 to 244 --
+#: which the catalog's names do not say.
 MFMA_CLOCKS: Dict[str, float] = {
     'f32_4x4x1f32': 10.0, 'f32_16x16x1f32': 41.0, 'f32_32x32x1f32': 64.0,
     'f32_16x16x4f32': 33.0, 'f32_32x32x2f32': 64.0,

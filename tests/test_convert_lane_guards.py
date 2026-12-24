@@ -10,7 +10,7 @@ preferences through both callers of `pir.optimize` -- and that nothing else
 changes: the guard of a statement that writes stays a branch, and a target
 that does not ask keeps its guards whole.  Whether the Intel device compiler
 then computes SeisSol's time derivative correctly is a question for the
-device (`~/tf-probe/pvc/diffcfg.py` against a CUDA build).
+device.
 """
 
 from __future__ import annotations
