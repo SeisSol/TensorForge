@@ -4090,25 +4090,19 @@ GROUPS = {
         ('the image carried over a loop left with its bias',
          sub(ATOMICS, '                self.zeroed.add(id(bias))\n', '', 1)),
         ('a guard spelled in text dropped from what a statement stands under',
-         sub(FLOW, '                inner = conds if s.text in self.masks \\\n'
-                   '                    else conds | {(s.text, True)}',
-             '                inner = conds', 1)),
+         sub(FLOW, '        inner = conds if s.text in self.masks \\\n'
+                   '            else conds | {(s.text, True)}\n',
+             '        inner = conds\n', 1)),
         ('a loop that runs again read as running once',
          sub(FLOW, '        self._wrap(s, first)\n', '', 1)),
         ('a write under a guard taken for one that replaces what was there',
-         sub(FLOW, '                    if piece.conds <= conds:\n'
-                   '                        prior = piece.writer\n'
-                   '                        break\n'
-                   '                    certain = False\n',
-             '                    prior = piece.writer\n'
-                   '                    break\n', 1)),
+         sub(FLOW, '                    (piece.writer, piece.conds <= conds, piece.bits)\n',
+             '                    (piece.writer, True, piece.bits)\n', 1)),
         ('a write of a register under a guard taken for one that replaces what was there',
-         sub(FLOW, '                    if layer.conds <= conds:\n'
-                   '                        prior = layer.writer\n'
-                   '                        break\n'
-                   '                    certain = False\n',
-             '                    prior = layer.writer\n'
-                   '                    break\n', 1)),
+         sub(FLOW, '            if layer.conds <= conds:\n'
+                   '                before.append((hit & ~doubted, cell, layer.writer,\n',
+             '            if True:\n'
+             '                before.append((hit & ~doubted, cell, layer.writer,\n', 1)),
         ('what text reads not taken as read',
          sub(FLOW, '                            for layer in table.get(where, ()):\n'
                    '                                self.readers[layer.writer].append(\n'
@@ -4117,9 +4111,8 @@ GROUPS = {
              '                            for layer in table.get(where, ()):\n'
                    '                                pass\n', 1)),
         ('a binding a loop computes taken for one buffer every trip',
-         sub(FLOW, '            hops = tuple(env.get(l.induction.id)\n'
-                   '                         for l in self.loops.get(id(d), ()))',
-             '            hops = ()', 1)),
+         sub(FLOW, '                self._inductions(d) if d is not None else ())\n',
+             '                ())\n', 1)),
         ('a buffer defined anew taken for what it held',
          sub(FLOW, "        if s.op == Op.MARK and s.attr('mark') == 'defines':",
              '        if False:', 1)),
@@ -4408,8 +4401,8 @@ GROUPS = {
          sub(FLOW, '            binding = a.base\n',
              '            return (a.space, id(a.base), None, ())\n', 1)),
         ('a buffer one half of a condition defines empty of the other half\'s stores',
-         sub(FLOW, '                    self._define(a.space, id(a.base), conds)\n',
-             '                    self._reset(a.space, id(a.base), None)\n', 1)),
+         sub(FLOW, '                self._define(a.space, id(a.base), conds)\n',
+             '                self._reset(a.space, id(a.base), None)\n', 1)),
         ('an unplaced store of the other half gone with what a half defines',
          sub(FLOW, '            smeared[:] = [n for n in smeared\n'
                    '                          if not self.insts[n].conds >= conds]\n',
@@ -4607,8 +4600,8 @@ GROUPS = {
          sub(FLOW, "        if (d is not None and d.op == 'select'\n",
              "        if (self.simd and d is not None and d.op == 'select'\n", 1)),
         ('a register written since taken for what it held',
-         sub(FLOW, '            if not layer.conds <= conds or layer.writer != writer:\n'
-                   '                return False\n', '', 1)),
+         sub(FLOW, '            if layer.writer == writer and layer.conds <= conds:\n',
+             '            if True:\n', 1)),
         ('another lane\'s store taken for the lane\'s own',
          sub(FLOW, '                if not r.own and not self._same_on_every_lane(o):\n'
                    '                    continue\n', '', 1)),
@@ -4660,9 +4653,9 @@ GROUPS = {
          sub(FORWARD, "        if kind != 'reg' and s.attr('extern') is not None:",
              '        if False:', 1)),
         ('a guard spelled in text taken to hold',
-         sub(FLOW, '                inner = conds if s.text in self.masks \\\n'
-                   '                    else conds | {(s.text, True)}',
-             '                inner = conds', 1)),
+         sub(FLOW, '        inner = conds if s.text in self.masks \\\n'
+                   '            else conds | {(s.text, True)}\n',
+             '        inner = conds\n', 1)),
         ('masks taken to hold where a global write stands outside them',
          sub(FLOW, '                if a.space in (MemSpace.GLOBAL, MemSpace.UNKNOWN):\n'
                    '                    if not under:\n'
@@ -4679,8 +4672,8 @@ GROUPS = {
          sub(FLOW, '    return (x.op == Op.RAWSTMT and not x.text and bool(x.accesses)',
              '    return (x.op == Op.RAWSTMT and bool(x.accesses)', 1)),
         ('a zeroed declaration taken to hold nothing known',
-         sub(FLOW, "                if zeros and self._values and space is MemSpace.REGISTER:\n"
-                   "                    self.origin[n] = [(mask, ('const', 0))]\n", '', 1)),
+         sub(FLOW, "            if zeros and self._values and space is MemSpace.REGISTER:\n"
+                   "                self.origin[n] = [(mask, ('const', 0))]\n", '', 1)),
         ('a buffer nothing reaches any more left declared',
          sub(FORWARD, '        body = _strip(body, _unreached(body))\n'
                       '        mapped = self.mapped\n',
@@ -4702,28 +4695,29 @@ GROUPS = {
          sub(FLOW, "        if s.op == Op.MARK and s.attr('mark') != 'zeros':\n",
              "        if s.op == Op.MARK:\n", 1)),
         ('a mark around a clearing store taken for a write nobody can place',
-         sub(FLOW, "        if s.op == Op.MARK and s.attr('mark') != 'zeros':\n"
-                   "            # What a later pass is told about the order of the writes\n"
-                   "            # (`clears`, `cleared`): no element changes.\n"
-                   "            return\n", '', 1)),
+         sub(FLOW, "            if s.op == Op.MARK and s.attr('mark') != 'zeros':\n"
+                   "                # What a later pass is told about the order of the writes\n"
+                   "                # (`clears`, `cleared`): no element changes.\n"
+                   "                continue\n", '', 1)),
         ('a load of memory taken from no earlier load',
-         sub(FLOW, '                    found += self._fetches(n, conds, taken)\n',
-             '                    pass\n', 1)),
+         sub(FLOW, '            found += self._fetches(n, conds, taken)\n',
+             '            pass\n', 1)),
         ('an earlier load taken whatever write it found',
-         sub(FLOW, '                    if (found.writer != r.writer\n'
-                   '                            or not self._part(found, lane).certain):\n',
-             '                    if not self._part(found, lane).certain:\n', 1)),
+         sub(FLOW, '                    if found.writer != r.writer:\n'
+                   '                        continue\n', '', 1)),
         ('an earlier load taken where the lane\'s own store answers',
          sub(FLOW, '            left = r.mask & ~taken\n', '            left = r.mask\n', 1)),
         ('the register of an earlier load taken whether it holds it or not',
-         sub(FLOW, '                                   if m & bit\n'
-                   '                                   and self._holds(cell, store, bit, conds)),\n',
-             '                                   if m & bit),\n', 1)),
+         sub(FLOW, '                        if hit:\n'
+                   '                            hit = self._holding_in(cell, store, hit, conds)\n',
+             '', 1)),
         ('two rounds where a chain of copies takes more',
          sub(FORWARD, 'ROUNDS = 4\n', 'ROUNDS = 2\n', 1)),
         ('the last load of an element asked before the first',
-         sub(FLOW, '                    self._fetched[(r.cell_at(lane), lane)].append((load, r))\n',
-             '                    self._fetched[(r.cell_at(lane), lane)].insert(0, (load, r))\n', 1)),
+         sub(FLOW, '                    self._fetched[(cells.key, cells.lead, block)].append(\n'
+                   '                        (load, r, lanes))\n',
+             '                    self._fetched[(cells.key, cells.lead, block)].insert(\n'
+             '                        0, (load, r, lanes))\n', 1)),
         ('a load taken from a load the same round takes read as that one\'s value',
          sub(FORWARD, '            while v.id in mapped:\n'
                       '                v = mapped[v.id]\n', '', 1)),
@@ -4731,8 +4725,8 @@ GROUPS = {
          sub(FLOW, "                if o[0] == 'value' and not self._one_trip(o[1], r.writer, n):",
              '                if False:', 1)),
         ('a value asked of every loop around the load',
-         sub(FLOW, '        loops = self.loops.get(id(d), ())\n',
-             '        loops = self.loops.get(id(self.insts[n].stmt), ())\n', 1)),
+         sub(FLOW, '        loops = self._inductions(d)\n',
+             '        loops = self._inductions(self.insts[n].stmt)\n', 1)),
         ('a value a loop hands on taken for one computed ahead of it',
          sub(FLOW, '        if d.op == Op.FOR and not any(t is v for t in d.target):\n',
              '        if False:\n', 1)),
@@ -4850,7 +4844,7 @@ GROUPS = {
                 'test_a_tail_read_of_a_register_array_is_zero_past_its_lanes', [
         ('the vector placed as under SPMD',
          sub(FLOW, '        if self.simd:\n'
-                   '            return self._place_vector(s, env, mask)\n', '', 1)),
+                   '            return self._place_vector(s, trip, mask)\n', '', 1)),
         ('a vector in memory placed at one element for every lane',
          sub(FLOW, "                step = s.attr('spacing', 1) if spread else 0\n",
              '                step = 0\n', 1)),
@@ -4928,13 +4922,13 @@ GROUPS = {
          sub(FLOW, '                    own = lanes & (1 << lane) if lane >= 0 else 0\n',
              '                    own = lanes\n', 1)),
         ('an access placed for nothing against the budget',
-         sub(FLOW, '                                kind))\n'
+         sub(FLOW, '                placed[mask] = out\n'
                    '        self._spend(len(out))\n',
-             '                                kind))\n'
-                   '        self._spend(0)\n', 1)),
+             '                placed[mask] = out\n'
+             '        self._spend(0)\n', 1)),
         ('the loads fetched before kept by their lane group',
-         sub(FLOW, '                    self._fetched[(r.cell_at(lane), lane)].append((load, r))\n',
-             '                    self._fetched[(r.cell_at(lane), r.mask)].append((load, r))\n', 1)),
+         sub(FLOW, '                    if found.writer != r.writer:\n',
+             '                    if found.writer != r.writer or held != lanes:\n', 1)),
         ('what a lane changes kept for the next lane',
          sub(SHARDS, "        if 'x' not in self._leaves[operand.id]:\n"
                      '            return self.evaluate(operand, env, fixed)\n',
@@ -4959,25 +4953,25 @@ GROUPS = {
                    '                        continue\n',
              '                    pass\n', 1)),
         ('a write of other elements taken for the lanes\' own',
-         sub(FLOW, '                and self.starts == other.starts and self.alone())\n',
-             '                and self.alone())\n', 1)),
+         sub(FLOW, '        return self is other and self.alone()\n',
+             '        return self.alone()\n', 1)),
         ('what several lanes of a write store taken for the first lane\'s',
          sub(FLOW, '            last = self._last = {e2: lane for lane, _, e2 in self.each()}\n',
              '            last = self._last = {e2: lane for lane, _, e2 in\n'
              '                                 reversed(list(self.each()))}\n', 1)),
         ('a write of uncertain standing taken for certain',
-         sub(FLOW, '                        if piece.conds <= conds:\n'
-                   '                            found.append((block, hit, piece, maybe))\n',
-             '                        if True:\n'
-             '                            found.append((block, hit, piece, maybe))\n', 1)),
+         sub(FLOW, '                    if piece.conds <= conds:\n'
+                   '                        found.append((block, hit, piece, maybe))\n',
+             '                    if True:\n'
+             '                        found.append((block, hit, piece, maybe))\n', 1)),
         ('an element keeping one write of uncertain standing more',
          sub(FLOW, '                if seen > _DEPTH:\n', '                if seen > _DEPTH + 1:\n', 1)),
         ('a lane of a write taken to replace what the lane before stored',
          sub(FLOW, '            if e in done:\n'
-                   '                prior, certain = n, True\n'
+                   '                prior, sure = n, True\n'
                    '            else:\n',
              '            if False:\n'
-             '                prior, certain = n, True\n'
+             '                prior, sure = n, True\n'
              '            else:\n', 1)),
         ('a reach a loop tells apart left whole',
          sub(FLOW, '                reach.mask = lanes\n', '                pass\n', 1)),
@@ -4992,13 +4986,13 @@ GROUPS = {
              '                            hit = wrote\n', 1)),
         # s7: the arms of the element check.
         ('the arms of any branch taken to exclude each other',
-         sub(FLOW, "                if s.attr('guard') == 'element_blocks':\n"
-                   "                    # This run's arms, apart from another run's.\n",
-             '                if True:\n'
-             "                    # This run's arms, apart from another run's.\n", 1)),
+         sub(FLOW, "        if s.attr('guard') == 'element_blocks':\n"
+                   "            # This run's arms, apart from another run's.\n",
+             '        if True:\n'
+             "            # This run's arms, apart from another run's.\n", 1)),
         ('the arms of every run of the branch taken for one',
-         sub(FLOW, "                    arm = ('arms', len(self._exclusive))\n",
-             "                    arm = ('arms', 0)\n", 1)),
+         sub(FLOW, "            arm = ('arms', len(self._exclusive))\n",
+             "            arm = ('arms', 0)\n", 1)),
         ('a write taken to exclude its own arm',
          sub(FLOW, '            if name in self._exclusive and (name, not value) in read:\n',
              '            if name in self._exclusive and (name, value) in read:\n', 1)),
@@ -5356,10 +5350,10 @@ GROUPS = {
              '                        builtin in name\n', 1)),
         # s7: the fallback as today's body, the ragged last slot, auto.
         ('the arms of the element check taken for any two',
-         sub(FLOW, "                if s.attr('guard') == 'element_blocks':\n"
-                   "                    # This run's arms, apart from another run's.\n",
-             '                if False:\n'
-             "                    # This run's arms, apart from another run's.\n", 1)),
+         sub(FLOW, "        if s.attr('guard') == 'element_blocks':\n"
+                   "            # This run's arms, apart from another run's.\n",
+             '        if False:\n'
+             "            # This run's arms, apart from another run's.\n", 1)),
         ('the block body\'s unplaced writes met by the fallback',
          sub(FLOW, '        if self._exclusive:\n'
                    '            out = [w for w in out\n',
@@ -14818,6 +14812,48 @@ GROUPS['flowsasked'] = (
                '               for x in walk_stmts(body)):\n',
          '    if not all(sink.number_store(x) for x in walk_stmts(body)\n'
          '               if x.op == Op.STORE):\n', 1)),
+])
+
+#: What a flow does once for all the trips of a loop, and for all the
+#: accesses that reach the same.
+GROUPS['flowtrips'] = ('tests/test_flow.py -n 4', [
+    ('an access no trip moves placed again every trip',
+     sub(FLOW, '                placed[mask] = out\n', '                pass\n', 1)),
+    ('an access a trip moves taken to stay where the first trip had it',
+     sub(FLOW, '                     None if moves or leaves - _LANE else {})\n',
+         '                     None if moves else {})\n', 1)),
+    ('the buffer of the first trip taken for the one of every trip',
+     sub(FLOW, '        moves = any(i in env for i in named[3])\n',
+         '        moves = False\n', 1)),
+    ('what an index came to in one trip taken for the next one',
+     sub(FLOW, '        return _Trip({**self.env, induction: hop},\n'
+               '                     self.hops + ((induction, hop),))\n',
+         '        out = _Trip({**self.env, induction: hop},\n'
+         '                    self.hops + ((induction, hop),))\n'
+         '        out.values, out.lanes = self.values, self.lanes\n'
+         '        return out\n', 1)),
+    ('every trip looking through the list it runs',
+     sub(FLOW, '        if steps is None:\n'
+               '            steps = self._steps[id(stmts)] = self._steps_of(stmts)\n',
+         '        if True:\n'
+         '            steps = self._steps_of(stmts)\n', 1)),
+    ('a guard of the trip taken for what it was in the first',
+     sub(FLOW, '        key = (cond.id, mask) if len(leaves) == 1 else None\n',
+         '        key = (cond.id, mask)\n', 1)),
+    ('the induction of a loop taken for what a statement computes',
+     sub(FLOW, '                            defs=targets)\n',
+         '                            defs=self.defs)\n', 1)),
+    ('a wide access taken for a narrow one from the same start',
+     sub(FLOW, '        key = (starts, width, mask)\n',
+         '        key = (starts, mask)\n', 1)),
+    ('lanes with others between them taken for a run of lanes',
+     sub(FLOW, '        elif w == 1 and _consecutive(self.starts) '
+               'and _consecutive(self.lanes):\n',
+         '        elif w == 1 and _consecutive(self.starts):\n', 1)),
+    ('a load of a register answered for where nobody asks',
+     sub(FLOW, '                if self._registers_too '
+               'or isinstance(read[0][1], _Cells):\n',
+         '                if True:\n', 1)),
 ])
 
 

@@ -48,7 +48,8 @@ import bisect
 import itertools
 import operator
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import (Any, Callable, Dict, Iterator, List, Mapping, Optional,
+                    Sequence, Set, Tuple)
 
 from tensorforge.common.basic_types import Datatype
 
@@ -132,11 +133,12 @@ class _Indices:
     """
 
     def __init__(self, body: Tuple[Stmt, ...], extents: Mapping[str, int],
-                 simd: bool = False):
-        self._defs: Dict[int, Stmt] = {}
-        for s in walk_stmts(body):
-            for t in s.target:
-                self._defs[t.id] = s
+                 simd: bool = False, defs: Optional[Dict[int, Stmt]] = None):
+        #: What defines each value but the arguments of the regions, where
+        #: the caller knows it already.
+        self._defs: Dict[int, Stmt] = (
+            {t.id: s for s in walk_stmts(body) for t in s.target}
+            if defs is None else defs)
         #: Per axis, how many threads a block has along it.
         self._extents = dict(extents)
         #: Under the explicit vector, the lanes' own index is a vector of
@@ -144,6 +146,8 @@ class _Indices:
         #: thread index, lane by lane.
         self._simd = simd
         self._leaves: Dict[int, frozenset] = {}
+        #: The operands `reads` found no leaves of.
+        self._refused: Set[int] = set()
         #: Per operand of the thread index alone and tuple of lanes, its
         #: values (`evaluate_lanes`): the same wherever it is asked.
         self._by_lane: Dict[Tuple[int, Tuple[int, ...]], Tuple[int, ...]] = {}
@@ -186,6 +190,19 @@ class _Indices:
         else:
             raise _NotStatic(s.op)
         self._leaves[operand.id] = found
+        return found
+
+    def reads(self, operand) -> Optional[frozenset]:
+        """`leaves`, or None for an operand that is computed from something
+        else as well."""
+        if not isinstance(operand, Value):
+            return frozenset() if isinstance(operand, (bool, int)) else None
+        found = self._leaves.get(operand.id)
+        if found is None and operand.id not in self._refused:
+            try:
+                found = self.leaves(operand)
+            except _NotStatic:
+                self._refused.add(operand.id)
         return found
 
     def evaluate(self, operand, env: Dict, memo: Dict[int, int]) -> int:
