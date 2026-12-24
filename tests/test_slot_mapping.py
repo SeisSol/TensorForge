@@ -481,7 +481,9 @@ AUTO_CASES = [
     ('gpu_derivative', 6, 'd', 'sm_90a', True),
     ('gpu_derivative/sparse', 6, 'd', 'sm_90a', True),
     ('gpu_derivative', 6, 'd', 'sm_100a', True),
-    ('gpu_localFlux[0]', 4, 'd', 'sm_90a', True),
+    ('gpu_localFlux[0]', 4, 's', 'sm_90a', True),
+    ('gpu_localFlux[0]', 4, 'd', 'sm_90a', False),
+    ('gpu_localFlux[0]', 4, 'd', 'sm_100a', True),
     ('gpu_localFlux[0]', 6, 's', 'sm_90a', False),
     ('gpu_localFlux[0]', 6, 'd', 'sm_100a', False),
     ('gpu_localFlux[0]', 6, 's', 'sm_80', False),
@@ -504,8 +506,9 @@ def test_auto_takes_the_slot_form_on_nvidia_where_it_pays(
     """`multi_element=auto` on CUDA: the slot form -- the group `force`
     takes in it -- where no row of `FORM_CHOICES` declines the section,
     and no plan, the per-element kernel, where a row does: localFlux at o6
-    on every target, localFluxAll in two factors at o6 in F64 but on GB200,
-    and the derivative at o4 in F32 on sm_120."""
+    on every target and, as the neighbor fluxes of its signature with the
+    fewest nonzeros, at o4 in F64 on GH200, localFluxAll in two factors at
+    o6 in F64 but on GB200, and the derivative at o4 in F32 on sm_120."""
     descrs = _seissol(kernel, order, precision)
     group = eg.plan(descrs, me._context(arch, precision, **AUTO))
     section = eg.classify(descrs)[0]
