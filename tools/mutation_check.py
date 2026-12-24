@@ -14453,6 +14453,24 @@ GROUPS['pastrows'] = (
              '    if stored is not None:\n', 1)),
     ])
 
+#: What an older compiler does not know stands where it does not read it.
+GROUPS['olderclang'] = (
+    'tests/test_buffer_transfers.py -k without_buffer_resources', [
+    ('the buffer resources whatever the compiler',
+     sub(HIP, '#if defined(__HIP_PLATFORM_AMD__) &&                          '
+              '                 \\\n'
+              '    __has_builtin(__builtin_amdgcn_make_buffer_rsrc)\n',
+         '#if defined(__HIP_PLATFORM_AMD__)\n', 1)),
+])
+GROUPS['olderdpcpp'] = (
+    'tests/test_block_reads.py -k an_older_release', [
+    ('a run read with group_load whatever the release',
+     sub(SPMD_H, '#if __LIBSYCL_MAJOR_VERSION >= 8\n', '#if 1\n', 1)),
+    ('the release asked by the extension\'s macro',
+     sub(SPMD_H, '#if __LIBSYCL_MAJOR_VERSION >= 8\n',
+         '#ifdef SYCL_EXT_ONEAPI_GROUP_LOAD_STORE\n', 1)),
+])
+
 # A packed tensor that is both operands of a product is read by its rows and by
 # its entries, each from a copy filled so; and a product of nothing has no
 # block to lay out.
