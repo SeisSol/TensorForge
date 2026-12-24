@@ -125,11 +125,13 @@ def _reference_for_case(case, inputs: Dict[str, np.ndarray],
 # A case's kernel, its inputs and what they come to
 # ----------------------------------------------------------------------
 
-def _generate(case, arch: str, backend: str) -> Generator:
-    # A case that needs an option turned says so (`OPTIONS`); everything
-    # else takes the target's defaults, which is what most cases test.
+def _generate(case, arch: str, backend: str, **options) -> Generator:
+    # A case that needs an option turned says so (`OPTIONS`), and a check of
+    # its code may ask for more; everything else takes the target's defaults,
+    # which is what most cases test.
     ctx = Context(arch=arch, backend=backend, fp_type=case.DTYPE,
-                  options=Options(**getattr(case, "OPTIONS", {})))
+                  options=Options(**{**getattr(case, "OPTIONS", {}),
+                                     **options}))
     gen = Generator(case.descr_list(), ctx, attrs=getattr(case, "ATTRS", None))
     gen.generate()
     return gen

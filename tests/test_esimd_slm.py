@@ -31,15 +31,12 @@ from pathlib import Path
 
 import pytest
 
-from harness import UNSUPPORTED
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.target import Target
 from tensorforge.generators.generator import Generator
 
 CASES = Path(__file__).parent / 'cases'
-ALL_CASES = sorted({p.stem for p in CASES.rglob('*.py')
-                    if '__pycache__' not in str(p)})
 
 #: A binding of a name to a position in SLM.
 DECL = re.compile(r'tensorforge::SlmPtr<[^>]*>\s+(\w+)')
@@ -116,13 +113,13 @@ POINTERISH = (
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize('name', ALL_CASES)
 @pytest.mark.parametrize('preload', [False, True])
-def test_no_slm_offset_is_used_as_a_pointer(name, preload):
-    try:
-        src = _kernel(name, preload_globals=preload)
-    except UNSUPPORTED as exc:  # cases that do not lower at all
-        pytest.skip(f'{name} does not lower to ESIMD: {type(exc).__name__}')
+def test_no_slm_offset_is_used_as_a_pointer(any_case, preload, sources):
+    source = sources(any_case, 'esimd', preload_globals=preload)
+    if source.refused:  # cases that do not lower at all
+        pytest.skip(f'{any_case.NAME} does not lower to ESIMD: '
+                    f'{source.refused}')
+    src = source.kernel
     names = set(DECL.findall(src))
     for line in src.splitlines():
         text = line.strip()
@@ -157,8 +154,8 @@ _SUBSCRIPT_WRITE = re.compile(r'^{}\[[^\]]*\] = [\w.]+;$')
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize('name', ALL_CASES)
-def test_a_subscripted_slm_access_is_only_ever_a_whole_statement(name):
+def test_a_subscripted_slm_access_is_only_ever_a_whole_statement(
+        any_case, sources):
     """`SlmRef` converts to `T` and assigns from one, and that is all it can
     do: a conversion operator is invisible to template argument deduction, so
     `s0[i] * v` would not deduce even though `float x = s0[i]` converts.
@@ -168,10 +165,11 @@ def test_a_subscripted_slm_access_is_only_ever_a_whole_statement(name):
     up -- as a failure here rather than as a wall of deduction errors from a
     header nobody wants to read.
     """
-    try:
-        src = _kernel(name)
-    except UNSUPPORTED as exc:
-        pytest.skip(f'{name} does not lower to ESIMD: {type(exc).__name__}')
+    source = sources(any_case, 'esimd')
+    if source.refused:
+        pytest.skip(f'{any_case.NAME} does not lower to ESIMD: '
+                    f'{source.refused}')
+    src = source.kernel
     names = set(DECL.findall(src))
     for line in src.splitlines():
         text = line.strip()

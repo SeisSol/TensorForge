@@ -24,9 +24,9 @@ import collections
 
 import pytest
 
-from harness import UNSUPPORTED
+from harness import corpus
 from tensorforge.common.basic_types import Addressing, Datatype
-from tensorforge.common.context import Context
+from tensorforge.common.context import Context, Options
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.spp import MaskSPP
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
@@ -84,48 +84,29 @@ class _Case:
 # The construction
 # ----------------------------------------------------------------------
 
-def _generated_or_skip(case, backend: str = BACKEND, arch: str = ARCH):
-    """The generator for ``case``, or a skip.
+# Whether a case generates is a statement ``test_corpus.py`` already makes: it
+# lists the cases a backend refuses and fails when one stops or starts to be
+# refused.  Repeating it here would report one fault twice; a name has nothing
+# to be said about it either way.
 
-    Whether a case generates is a statement ``test_corpus.py`` already makes:
-    it lists the cases a backend refuses and fails when one stops or starts
-    to be refused.
-    Repeating it here would report one fault twice; a name has nothing to be
-    said about it either way.
-    """
-    try:
-        return _generate(case, backend, arch)
-    except UNSUPPORTED as exc:
-        pytest.skip(f"{case.NAME} [{backend}] does not generate: "
-                    f"{type(exc).__name__}")
-
-
-def test_no_placeholder_survives(any_case):
+def test_no_placeholder_survives(any_case, sources):
     """Every spelling of the name has to be the one the substitution knows.
 
     The source is written before the name exists, so anything emitting the
     name by a route other than ``_base_kernel_name`` leaves the placeholder in
     a file -- an identifier that does not resolve, found by the compiler
-    rather than here.  All four targets, because the name is spelled by the
+    rather than here.  Every backend, because the name is spelled by the
     lexic and the SYCL ones spell more of it than CUDA and HIP do.
     """
-    checked = 0
-    for backend, arch in (("cuda", "sm_86"), ("hip", "gfx90a"),
-                          ("acpp", "pvc"), ("esimd", "pvc")):
-        try:
-            gen = _generate(any_case, backend, arch)
-        except Exception:                          # noqa: BLE001
-            continue                               # test_corpus.py has it
-        checked += 1
-        for surface in (gen.get_kernel(), gen.get_launcher(), gen.get_header()):
-            assert Generator.NAME_PLACEHOLDER not in (surface or ""), (
+    for backend, _ in corpus.BACKENDS:
+        source = sources(any_case, backend)        # refused: test_corpus.py
+        for surface in (source.kernel, source.launcher, source.header):
+            assert Generator.NAME_PLACEHOLDER not in surface, (
                 f"{any_case.NAME} [{backend}] emits the kernel name by a "
                 f"route the substitution does not reach")
-    if not checked:
-        pytest.skip(f"{any_case.NAME} generates on no target")
 
 
-def test_name_does_not_change_the_source(any_case):
+def test_name_does_not_change_the_source(any_case, sources):
     """The body is what names the kernel, so the name cannot shape the body.
 
     A generation with the name pinned to something short must produce the
@@ -133,20 +114,20 @@ def test_name_does_not_change_the_source(any_case):
     Where that fails the digest is taken over text that its own result
     changes, and the name is not a function of the program.
     """
-    free = _generated_or_skip(any_case)
+    free = sources(any_case, BACKEND)
+    if free.refused:
+        pytest.skip(f"{any_case.NAME} does not generate: {free.refused}")
 
-    ctx = Context(arch=ARCH, backend=BACKEND,
-                  fp_type=getattr(any_case, "DTYPE", None))
+    ctx = Context(arch=ARCH, backend=BACKEND, fp_type=any_case.DTYPE,
+                  options=Options(**getattr(any_case, "OPTIONS", {})))
     pinned = Generator(any_case.descr_list(), ctx,
                        attrs=getattr(any_case, "ATTRS", None))
     pinned.set_kernel_name("K")
     pinned._announce_identity = False        # 'K' is not meant to be unique
     pinned.generate()
 
-    def surfaces(gen):
-        return (gen.get_kernel() or "") + (gen.get_launcher() or "")
-
-    assert surfaces(free).replace(free.get_base_name(), "K") == surfaces(pinned)
+    assert (free.kernel + free.launcher).replace(free.base_name, "K") == (
+        pinned.get_kernel() + pinned.get_launcher())
 
 
 # ----------------------------------------------------------------------
@@ -193,7 +174,7 @@ def test_identical_descriptions_share_one_name():
 # The one that does not need to know what to look for
 # ----------------------------------------------------------------------
 
-def test_no_two_corpus_kernels_share_a_name():
+def test_no_two_corpus_kernels_share_a_name(sources):
     """Across the corpus, a shared name has to mean a shared source.
 
     A name collision fails this test without anyone having to think of the
@@ -205,13 +186,14 @@ def test_no_two_corpus_kernels_share_a_name():
 
     by_name = collections.defaultdict(list)
     for case in _discover_cases():
-        for backend, arch in (("cuda", "sm_86"), ("hip", "gfx90a")):
-            try:
-                gen = _generate(case, backend, arch)
-            except Exception:                      # noqa: BLE001
+        for backend in ("cuda", "hip"):
+            source = sources(case, backend)
+            if source.refused:
                 continue                           # test_corpus.py has it
-            by_name[gen.get_base_name()].append(
-                (f"{case.NAME} [{backend}]", gen.unnamed_source()))
+            text = source.header + source.launcher + source.kernel
+            by_name[source.base_name].append(
+                (f"{case.NAME} [{backend}]",
+                 text.replace(source.base_name, "")))
 
     collisions = {
         name: [label for label, _ in entries]

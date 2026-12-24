@@ -30,7 +30,6 @@ from pathlib import Path
 
 import pytest
 
-from harness import UNSUPPORTED
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.target import Target
@@ -56,22 +55,14 @@ def _generate(name, backend='esimd', **options):
     return gen
 
 
-#: Every case in the corpus, by name, paired with both answers to the option
-#: this file is about.  Cases the ESIMD lowering cannot take at all are
-#: skipped where they are refused (`harness.UNSUPPORTED`) -- they fail for
-#: reasons of their own and are not this file's subject.
-ALL_CASES = sorted({p.stem for p in CASES.rglob('*.py')
-                    if '__pycache__' not in str(p)})
-
-
 # --------------------------------------------------------------------------
 # there is no lane index
 # --------------------------------------------------------------------------
 
 @pytest.mark.slow
-@pytest.mark.parametrize('name', ALL_CASES)
 @pytest.mark.parametrize('preload', [False, True])
-def test_no_work_group_coordinate_is_used_as_a_lane(name, preload):
+def test_no_work_group_coordinate_is_used_as_a_lane(any_case, preload,
+                                                    sources):
     """`item.get_local_id(0)` must not appear in an ESIMD kernel at all.
 
     Not "should mostly not": under this lowering one work-item *is* the
@@ -81,11 +72,12 @@ def test_no_work_group_coordinate_is_used_as_a_lane(name, preload):
     passing the emitter -- the staging loader, and `Symbol.load_linear` /
     `store_linear`, all three of which format the index into a string.
     """
-    try:
-        src = _generate(name, preload_globals=preload).get_kernel()
-    except UNSUPPORTED as exc:  # see the comment on ALL_CASES
-        pytest.skip(f'{name} does not lower to ESIMD: {type(exc).__name__}')
-    assert 'get_local_id(0)' not in src
+    source = sources(any_case, 'esimd', preload_globals=preload)
+    if source.refused:
+        # For reasons of its own, which are not this file's subject.
+        pytest.skip(f'{any_case.NAME} does not lower to ESIMD: '
+                    f'{source.refused}')
+    assert 'get_local_id(0)' not in source.kernel
 
 
 # --------------------------------------------------------------------------

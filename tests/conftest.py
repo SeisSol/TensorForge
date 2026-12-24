@@ -258,9 +258,12 @@ VARYING = pytest.StashKey[set]()
 
 def shares(item) -> str:
     """What a test has to be in one part of a run with: the others of its file
-    where they make their builds once for all of them (`trial`)."""
+    where they make their builds once for all of them (`trial`), and the
+    others of its case, whose code the run generates once (`sources`)."""
     if "trial" in getattr(item, "fixturenames", ()):
         return str(item.path)
+    if "any_case" in getattr(item, "fixturenames", ()):
+        return f"case {item.callspec.params['any_case'].NAME}"
     return item.nodeid
 
 

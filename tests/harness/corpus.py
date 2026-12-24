@@ -44,10 +44,11 @@ class Source:
         return f"{self.case}.{self.backend}"
 
 
-def source(case, backend: str, arch: str) -> Source:
-    """What the generator writes for `case` with the options it asks for."""
+def source(case, backend: str, arch: str, **options) -> Source:
+    """What the generator writes for `case` with the options it asks for and
+    with `options`."""
     try:
-        gen = _generate(case, arch, backend)
+        gen = _generate(case, arch, backend, **options)
     except UNSUPPORTED as refusal:
         return Source(case.NAME, backend, arch,
                       refused=f"{type(refusal).__name__}: {refusal}")
@@ -61,13 +62,14 @@ class Corpus:
     def __init__(self, directory: Path):
         self.directory = directory
 
-    def __call__(self, case, backend: str) -> Source:
-        path = self.directory / f"{case.NAME}.{backend}.json"
+    def __call__(self, case, backend: str, **options) -> Source:
+        asked = (f"{name}={options[name]}" for name in sorted(options))
+        path = self.directory / ".".join([case.NAME, backend, *asked, "json"])
         try:
             return Source(**json.loads(path.read_text()))
         except FileNotFoundError:
             pass
-        made = source(case, backend, dict(BACKENDS)[backend])
+        made = source(case, backend, dict(BACKENDS)[backend], **options)
         self.directory.mkdir(parents=True, exist_ok=True)
         # Under its name only when it is whole: another process may be
         # looking for it, or writing the same.

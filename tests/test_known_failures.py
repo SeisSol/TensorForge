@@ -177,6 +177,34 @@ def test_tests_that_share_their_builds_are_in_one_part(tmp_path):
                    [*many, "test_other[1]", "test_other[3]"]]
 
 
+_CASES = """
+from pathlib import Path
+
+# Ahead of the look for them.
+Path("cases").mkdir()
+for name in "abc":
+    Path("cases", f"{name}.py").write_text(
+        f"NAME = {name!r}\\ndescr_list = list\\n")
+
+def test_its_text(any_case):
+    pass
+
+def test_its_names(any_case):
+    pass
+"""
+
+
+def test_the_tests_of_a_case_are_in_one_part(tmp_path):
+    ran = []
+    for k in (1, 2):
+        code, out = session(tmp_path / str(k), _CASES, "-v", "--part",
+                            f"{k}/2")
+        assert code == 0, out
+        ran.append(re.findall(r"test_its_(\w+\[\w\]) PASSED", out))
+    assert ran == [["text[a]", "text[c]", "names[a]", "names[c]"],
+                   ["text[b]", "names[b]"]]
+
+
 @pytest.mark.parametrize("named", ["0/3", "4/3", "3", "a/b", "1/3/5", "/3"])
 def test_a_part_that_is_none_is_refused(tmp_path, named):
     code, out = session(tmp_path, _MANY, "--part", named)
