@@ -11,7 +11,8 @@ all three have to be answered before the first instruction is emitted:
 * whether a destination is assembled from several partial writes, which decides
   whether its store lands in a buffer laid out for all of them;
 * whether a temporary is used anywhere no earlier write defined it, which is
-  zero and has its buffer cleared by the first store (`zero_first`).
+  zero and has its buffer cleared by the first store (`zero_first`), or ahead
+  of one that not every element runs (`zero_ahead`).
 
 None of that is specific to contraction.  It is a function of the descriptor
 list and of which tensors already have a symbol, so it lives here and is handed
@@ -37,6 +38,11 @@ from typing import Optional
 from tensorforge.common.exceptions import GenerationError
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.generators.descriptions import OperationDescription
+
+
+#: How many conditions a use of a temporary may leave open before the plan
+#: stops going through the ways they can fall (`SectionPlan._ways`).
+MOST_CONDITIONS = 8
 
 
 def _hull(a: Optional[BoundingBox], b: BoundingBox) -> BoundingBox:
@@ -85,10 +91,12 @@ class SectionPlan:
         self._eff_reads = {}
         self._eff_writes = {}
         #: id(tensor) -> the effective boxes its writes have defined so far,
-        #: in section order; and the temporaries an operation uses where no
-        #: earlier write defined them -- see `zero_first`.
+        #: in section order, each with the guard it stands under
+        #: (`_guard_of`); and the temporaries an operation uses where no
+        #: earlier write defined them -- see `zero_first` and `zero_ahead`.
         self._defined = {}
         self._zero_first = set()
+        self._zero_ahead = set()
         #: id(tensor) -> how many operations read it, each once however
         #: many of its operands name it.
         self._readers = {}
@@ -178,25 +186,80 @@ class SectionPlan:
 
         The first write defines what it writes, accumulating or not: there is
         no earlier value for it to add to.
+
+        A write under a guard defines what it writes in the elements that
+        take it, and leaves the others with what they had: `T[1:3,:] = A B`,
+        `if (c) T = D E`, `Z = F T` reads zeros around the slice where `c`
+        does not hold.  So a use is judged for every way the conditions its
+        own guard leaves open can fall (`_ways`), against the writes that
+        run then.  Where the first write is not among those of an element
+        that needs the zeros, its store cannot put them there, and they go in
+        ahead of it, under no guard (`zero_ahead`).
+
+        A condition the kernel decides itself is a temporary as well, which
+        the guard it is part of reads: one decided under another condition is
+        false in the elements that did not decide it.
         """
         eff = descr.effective_boxes()
         if eff is None:
             return
         reads, write = eff
+        under = self._guard_of(descr)
         for t, box in reads.items():
-            if getattr(t, 'is_tmp', False) and self._undefined(id(t), box):
-                self._zero_first.add(id(t))
+            if getattr(t, 'is_tmp', False):
+                self._track_use(id(t), box, under)
+        for literal in descr.condition or ():
+            flag = literal.tensor
+            if getattr(getattr(flag, 'tensor', None), 'is_tmp', False):
+                self._track_use(id(flag.tensor), flag.storage_box(), under)
         if tensor is None or not getattr(tensor, 'is_tmp', False):
             return
         key = id(tensor)
-        if (key in self._defined and getattr(descr, 'add', False)
-                and self._undefined(key, write)):
-            self._zero_first.add(key)
-        self._defined.setdefault(key, []).append(write)
+        if key in self._defined and getattr(descr, 'add', False):
+            self._track_use(key, write, under)
+        self._defined.setdefault(key, []).append((write, under))
 
-    def _undefined(self, key, box) -> bool:
+    def _track_use(self, key, box, under) -> None:
+        """Whether a use of `box`, under the guard `under`, finds every cell
+        defined in every element that takes it -- and what has to put zeros
+        there where it does not."""
         defined = self._defined.get(key)
-        return not defined or self._uncovered_by(defined, box) is not None
+        if not defined:
+            self._zero_first.add(key)
+            return
+        for ran in self._ways(defined, under):
+            if ran and self._uncovered_by([one for one, _ in ran],
+                                          box) is None:
+                continue
+            if ran and ran[0] is defined[0]:
+                self._zero_first.add(key)
+            else:
+                self._zero_ahead.add(key)
+
+    @staticmethod
+    def _guard_of(descr) -> frozenset:
+        """The guard of an operation as a set of its literals."""
+        return frozenset(literal.key() for literal in descr.condition or ())
+
+    @staticmethod
+    def _ways(writes, under):
+        """The writes that ran, for every way the conditions in the guards
+        of `writes`, `(box, guard)` each, can fall in an element that takes
+        `under`.  Where these are too many to go through, once those that run
+        whichever way they fall: zeros nobody needs are the worst that comes
+        of it."""
+        held = {(tensor, version): negated
+                for tensor, version, negated in under}
+        left = sorted({(tensor, version) for _, guard in writes
+                       for tensor, version, _ in guard} - set(held))
+        if len(left) > MOST_CONDITIONS:
+            yield [one for one in writes if one[1] <= under]
+            return
+        for fall in itertools.product((False, True), repeat=len(left)):
+            fell = {**held, **dict(zip(left, fall))}
+            yield [one for one in writes
+                   if all(fell[tensor, version] == negated
+                          for tensor, version, negated in one[1])]
 
     # -- the initialization check ---------------------------------------- #
 
@@ -244,11 +307,14 @@ class SectionPlan:
 
         Cells some operation reads but none writes are zero, and the store that
         first writes the temporary clears its buffer for them (`zero_first`);
-        that store owns the buffer, since nothing touched it before.  A
-        temporary no operation writes at all has no such store, and is refused.
-        The buffer of a cleared temporary spans what is read as well as what is
-        written, so the zeros have somewhere to be.
+        that store owns the buffer, since nothing touched it before.  Where it
+        stands under a guard and an element that does not take it reads such
+        cells, a store ahead of it does (`zero_ahead`).  A temporary no
+        operation writes at all has no such store, and is refused.  The buffer
+        of a cleared temporary spans what is read as well as what is written,
+        so the zeros have somewhere to be.
         """
+        cleared = self._zero_first | self._zero_ahead
         for tensor, read in self._eff_reads.items():
             if not getattr(tensor, 'is_tmp', False):
                 continue
@@ -258,14 +324,14 @@ class SectionPlan:
                     f'{getattr(tensor, "alias", None) or tensor}: temporary is '
                     f'read over {read} but never written')
             gap = self._uncovered(key, read)
-            if gap is not None and key not in self._zero_first:
+            if gap is not None and key not in cleared:
                 raise GenerationError(
                     f'{getattr(tensor, "alias", None) or tensor}: temporary is '
                     f'read over {read} but {gap} is never written by any '
                     f'operation (writes: {self._eff_writes[key]}), and the '
                     f'section order did not see the read')
         for tensor, read in self._eff_reads.items():
-            if id(tensor) in self._zero_first:
+            if id(tensor) in cleared:
                 self._dest_union[id(tensor)] = _hull(
                     self._dest_union.get(id(tensor)),
                     self._read_union.get(id(tensor), read))
@@ -329,7 +395,17 @@ class SectionPlan:
         Where some operation reads cells, or accumulates onto cells, that no
         earlier write defined -- see `_track_definitions`.
         """
-        return any(key in self._zero_first for key in self._keys(tensor))
+        return any(key in self._zero_first - self._zero_ahead
+                   for key in self._keys(tensor))
+
+    def zero_ahead(self, tensor) -> bool:
+        """Does this temporary have to be zero before its first write?
+
+        Where that write stands under a guard, and an element which does not
+        take it uses cells that nothing it runs defines before
+        (`_track_definitions`): a store under the guard cannot clear them.
+        """
+        return any(key in self._zero_ahead for key in self._keys(tensor))
 
     def written_in_slices(self, tensor) -> bool:
         """Does this tensor get assembled from several writes?
@@ -399,7 +475,7 @@ class SectionPlan:
         """`written_in_slices` for one tensor, by its id."""
         # Only a store into a buffer laid out for its writes clears it
         # (`MultilinearBuilder._make_store`).
-        if key in self._zero_first:
+        if key in self._zero_first or key in self._zero_ahead:
             return True
         boxes = (self._eff_writes.get(key) or self._dest_boxes.get(key, []))
         union = None

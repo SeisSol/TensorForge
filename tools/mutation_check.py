@@ -13373,6 +13373,45 @@ GROUPS['boxesapart'] = (
          ' dest.storage_box()))\n', 1)),
 ])
 
+#: The zeros a temporary holds in the elements that did not write it.
+PLAN = Path('src/tensorforge/backend/section_plan.py')
+GROUPS['guardedtemporaries'] = (
+    'tests/test_guarded_temporaries.py tests/test_section_plan.py -n 4', [
+    ('a write under a condition taken to happen in every element',
+     sub(PLAN, '        return frozenset(literal.key() for literal in '
+               'descr.condition or ())\n', '        return frozenset()\n', 1)),
+    ('a condition the use stands under taken for open',
+     sub(PLAN, '                for tensor, version, negated in under}\n',
+         '                for tensor, version, negated in ()}\n', 1)),
+    ('a condition and its opposite taken for one',
+     sub(PLAN, '                   if all(fell[tensor, version] == negated\n',
+         '                   if all(fell[tensor, version]\n', 1)),
+    ('one way for the conditions to fall looked at',
+     sub(PLAN, 'itertools.product((False, True), repeat=len(left))',
+         'itertools.product((False,), repeat=len(left))', 1)),
+    ('of too many conditions every write counted',
+     sub(PLAN, '            yield [one for one in writes if one[1] <= under]\n',
+         '            yield list(writes)\n', 1)),
+    ('the zeros left to a store that some elements do not run',
+     sub(PLAN, '                self._zero_ahead.add(key)\n',
+         '                self._zero_first.add(key)\n', 1)),
+    ('the zeros never left to the first store',
+     sub(PLAN, '            if ran and ran[0] is defined[0]:\n',
+         '            if False:\n', 1)),
+    ('a condition the kernel decides taken for decided everywhere',
+     sub(PLAN, "            if getattr(getattr(flag, 'tensor', None), "
+               "'is_tmp', False):\n", '            if False:\n', 1)),
+    ('the zeros ahead over what the first store writes alone',
+     sub(GEN, 'build(zeros_over(dest.tensor, plan.dest_union(dest.tensor)))',
+         'build(zeros_over(dest.tensor, dest.storage_box()))', 1)),
+    ('the zeros ahead not written',
+     sub(GEN, '          build(zeros_over(dest.tensor, '
+              'plan.dest_union(dest.tensor)))\n', '          pass\n', 1)),
+    ('the buffer of zeros laid out for the store behind them',
+     sub(PLAN, '        if key in self._zero_first or key in self._zero_ahead:\n',
+         '        if key in self._zero_first:\n', 1)),
+])
+
 #: A product under a guard: told how far its region is entered together before
 #: it is planned, and planned for the first arrangement of its target that
 #: those threads can run without their neighbors in the wave.
