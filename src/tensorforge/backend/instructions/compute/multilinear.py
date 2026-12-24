@@ -1366,6 +1366,17 @@ class MultilinearInstruction(ComputeInstruction):
         # into private memory to be indexed at all.
         if passed_by_value(self._ops[1].symbol):
             return whole(Strategy.GENERIC, n)
+        # Nor a first operand that carries an output column.  The vendor
+        # paths are `C[m,n] += A[m,k] B[k,n]`: they read `A` by its row and
+        # its step and nothing else, so a column index `A` has as well is
+        # read at one value for every column.  A stack is exactly that for
+        # an operand an element owns (`Options.stack_elements`):
+        # `C[m,n,l] = A[m,k,l] B[k,n,l]` read element 0's `A` for both
+        # elements of the stack on AMD, every product against SeisSol's
+        # flux solver among them.  The nest indexes every axis.
+        if any(nk.startswith('n') and nk != 'n0'
+               for nk in self._opdim_to_nks[0]):
+            return whole(Strategy.GENERIC, n)
         shape = self._shape()
         chosen = choose_strategy(
             legal_strategies(module.strategies(shape, self._context)),
