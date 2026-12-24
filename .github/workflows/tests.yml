@@ -24,19 +24,23 @@ jobs:
         # The floor `requires-python` states, and a current release.
         python: ['3.10', '3.13']
         system:
-          # Three parts that together are the whole (`--part`).
-          - platform: host-1of3
+          # Four parts that together are the whole (`--part`).
+          - platform: host-1of4
             runner: ubuntu-24.04
             container: ~
-            tests: --part 1/3
-          - platform: host-2of3
+            tests: --part 1/4
+          - platform: host-2of4
             runner: ubuntu-24.04
             container: ~
-            tests: --part 2/3
-          - platform: host-3of3
+            tests: --part 2/4
+          - platform: host-3of4
             runner: ubuntu-24.04
             container: ~
-            tests: --part 3/3
+            tests: --part 3/4
+          - platform: host-4of4
+            runner: ubuntu-24.04
+            container: ~
+            tests: --part 4/4
           - platform: sm_86
             runner: gpu-nv
             container: { image: "seissol/gha-gpu-nv:davschneller-gpu-image", options: "--runtime=nvidia --gpus=all"}
