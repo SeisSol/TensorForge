@@ -24,6 +24,7 @@ import sys
 import warnings
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from conftest import _discover_cases
@@ -95,9 +96,9 @@ class _Body:
     def pick(self, *args, hint='y'):
         return self.b.op('select', F32, *args, hint=hint)
 
-    def registers(self):
-        return self.b.alloc(Datatype.F32, (2,), MemSpace.REGISTER, hint='r',
-                            init='{}')
+    def registers(self, *shape):
+        return self.b.alloc(Datatype.F32, shape or (2,), MemSpace.REGISTER,
+                            hint='r', init='{}')
 
     def keep(self, v, at=0, **kw):
         """Stores `v`: every lane, or the ones of a `predicate`."""
@@ -363,6 +364,63 @@ def _a_pin_that_leaves_another_nothing_to_do(t):
         t.keep(t.across, at=32, predicate=t.inside)
 
 
+@_enters(('across', 'for', 0))
+def _an_element_a_loop_fills(t):
+    """Every other one of them, and the branch reads the third."""
+    r = t.registers(10)
+    with t.b.for_(0, 5, hint='i') as loop:
+        t.b.store(r, t.across, t.b.op('mul', INDEX, loop.induction, 2))
+    with t.b.if_(t.inside):
+        t.keep(t.b.load(r, 4, hint='back'))
+
+
+@_enters(('across', 'store', 0))
+def _an_element_a_loop_reads(t):
+    """In its last trip."""
+    r = t.registers(10)
+    t.b.store(r, t.across, 9)
+    with t.b.for_(0, 5, hint='i') as loop:
+        at = t.b.op('add', INDEX, 1, t.b.op('mul', INDEX, loop.induction, 2))
+        with t.b.if_(t.inside):
+            t.keep(t.b.load(r, at, hint='back'), at=loop.induction)
+
+
+@_enters(('across', 'store', 0))
+def _an_element_by_two_indices(t):
+    """`r[1, 2]` of 3 x 4 is `r[7]`."""
+    r = t.registers(3, 4)
+    t.b.store(r, t.across, 1, 2)
+    with t.b.if_(t.inside):
+        t.keep(t.b.load(r, 7, hint='back'))
+
+
+@_enters(('pair', 'store', 0))
+def _the_second_of_two_numbers_stored_at_once(t):
+    r = t.registers(4)
+    t.b.store(r, t.b.pack(ScalarType(Datatype.F32, 2), t.own, t.across,
+                          hint='pair'), 0, align=8)
+    with t.b.if_(t.inside):
+        t.keep(t.b.load(r, 1, hint='back'))
+
+
+@_enters(('across', 'store', 0))
+def _an_element_the_lane_picks(t):
+    """It may be any."""
+    r = t.registers()
+    t.b.store(r, t.across, 0)
+    with t.b.if_(t.inside):
+        t.keep(t.b.load(r, t.b.op('rem', INDEX, t.lane, 2), hint='back'))
+
+
+@_enters(('across', 'for', 0))
+def _an_element_of_a_loop_whose_trips_nothing_counts(t):
+    r = t.registers()
+    with t.b.for_(0, t.b.extern_value('m', INDEX), hint='i') as loop:
+        t.b.store(r, t.across, loop.induction)
+    with t.b.if_(t.inside):
+        t.keep(t.b.load(r, 1, hint='back'))
+
+
 @pytest.mark.parametrize('name', ENTERS)
 def test_what_enters_a_guard_is_pinned_ahead_of_it(name):
     build, pins = ENTERS[name]
@@ -517,6 +575,40 @@ def _a_register_every_lane_loads(t):
 
 
 @_keeps
+def _the_element_beside_it(t):
+    """A guard reads one element of a register, and the other holds what came
+    of the read: the compiler computes nothing of that in the guard.  Nor
+    where the guard reads the same element of another register."""
+    r, other = t.registers(), t.registers()
+    t.b.store(r, t.across, 0)
+    t.b.store(r, t.own, 1)
+    t.b.store(other, t.own, 0)
+    t.keep(t.b.load(r, 0, hint='all'))
+    with t.b.if_(t.inside):
+        t.keep(t.b.load(r, 1, hint='back'), at=16)
+    t.keep(t.b.load(r, 1, predicate=t.inside, hint='some'), at=32)
+    t.keep(t.b.load(other, 0, predicate=t.inside, hint='some'), at=48)
+
+
+@_keeps
+def _the_elements_between_those_of_a_loop(t):
+    """Two rows of five columns, a row a loop, as a product leaves them: the
+    first of every lane, the second of the ones inside."""
+    r = t.registers(2, 5)
+    for row, v in enumerate((t.across, t.own)):
+        with t.b.for_(0, 5, hint='i') as loop:
+            at = t.b.op('add', INDEX, row,
+                        t.b.op('mul', INDEX, loop.induction, 2))
+            t.b.store(r, v, at, predicate=t.inside if row else None)
+    for row in range(2):
+        with t.b.for_(0, 5, hint='i') as loop:
+            at = t.b.op('add', INDEX, row,
+                        t.b.op('mul', INDEX, loop.induction, 2))
+            t.keep(t.b.load(r, at, hint='back'), at=loop.induction,
+                   predicate=t.inside if row else None)
+
+
+@_keeps
 def _a_loop_that_carries_both(t):
     """Of the two values it carries one goes into the guard, and that is the
     lane's own."""
@@ -542,6 +634,33 @@ def test_a_body_without_a_guard_stays_as_it_is(name):
     check_crosslane_pins(body)
     assert pin_crosslane_sources(body) is body
     assert not exposed(_text(body))
+
+
+def test_a_row_under_a_condition_is_pinned_once():
+    """The step that puts the second row into registers pins it, and the ones
+    behind compute from what those hold.  The first row stands beside it, is
+    no less another lane's, and has no guard.  Pinned again with every step, a
+    kernel of sam(oa)^2 for 19 points on 16 lanes had 32 pins where it needs
+    18, and took a fifth longer on the Max 1550 than with none."""
+    t = _Body()
+    held = t.registers()
+    for at, v in enumerate((t.late(), t.twice(t.across, 'second'))):
+        t.b.store(held, v, at, predicate=t.inside if at else None)
+    for _ in range(3):
+        after = t.registers()
+        for at in range(2):
+            t.b.store(after, t.twice(t.b.load(held, at, hint='x'), 'step'), at,
+                      predicate=t.inside if at else None)
+        held = after
+    t.keep(t.b.load(held, 0, hint='x'))
+    t.keep(t.b.load(held, 1, predicate=t.inside, hint='x'), at=16,
+           predicate=t.inside)
+    body = t.b.finish()
+    assert exposed(_text(body))
+    out = pin_crosslane_sources(body)
+    assert _pins(out) == [('second', 'store', 0)]
+    check_crosslane_pins(out)
+    assert not exposed(_text(out))
 
 
 # -- what several pins feed ------------------------------------------------- #
@@ -841,6 +960,36 @@ def test_no_case_leaves_a_value_to_the_lanes_of_a_guard(name):
     assert not exposed(src)
 
 
+#: Texts with `v2`, a value of lane 0, in an array, and whether they leave it
+#: to the lanes of a guard: what the reader of the text itself has to know.
+_IN_A_GUARD = 'if (v0 < 1) {\n  m[0] = r[1];\n}\n'
+_ARRAYS = {
+    'the element read in a guard': (
+        True, 'double r[2]{};\nr[1] = v2;\n' + _IN_A_GUARD),
+    'the one beside it': (
+        False, 'double r[2]{};\nr[0] = v2;\nr[1] = v1;\n' + _IN_A_GUARD),
+    'by numbers that say their type': (
+        False, 'double r[2]{};\nr[0_i32] = v2;\nr[1_i32] = v1;\n'
+               + _IN_A_GUARD),
+    'the array of that name in another block': (
+        False, '{\ndouble r[2]{};\nr[1] = v1;\n' + _IN_A_GUARD + '}\n'
+               '{\ndouble r[2]{};\nr[1] = v2;\n}\n'),
+    'the second of two of one name': (
+        True, '{\ndouble r[2]{};\nr[1] = v1;\n' + _IN_A_GUARD + '}\n'
+              '{\ndouble r[2]{};\nr[1] = v2;\n' + _IN_A_GUARD + '}\n')}
+
+
+@pytest.mark.parametrize('name', _ARRAYS)
+def test_what_the_reader_of_the_text_makes_of_an_array(name):
+    left, uses = _ARRAYS[name]
+    src = ('cgh.parallel_for(range, [=](sycl::nd_item<3> item) {\n'
+           'int32_t v0 = item.get_local_id(2);\n'
+           'double v1 = m[v0];\n'
+           'double v2 = v1 * sycl::group_broadcast(item.get_sub_group(), v1, '
+           '0);\n' + uses + '});\n')
+    assert bool(exposed(src)) == left
+
+
 @pytest.mark.parametrize('kernel', [_at_once, _in_two_steps, _by_a_diagonal])
 def test_the_weighted_sums(kernel):
     """Three that were wrong on the Max 1550 until these values were pinned."""
@@ -867,6 +1016,31 @@ def test_what_a_mask_picks():
     assert not exposed(_kernel(_where_it_is_large(), Datatype.F64))
     assert exposed(_kernel(_where_it_is_large(), Datatype.F64,
                            crosslane_pins='none'))
+
+
+def _pointwise(steps, rows=19, columns=5, modes=15):
+    """`S = M Q`, `T = N P`, and a step `S += c T E` at every point."""
+    shape = (rows, columns)
+    s, t = (_tensor(name, shape, tmp=True) for name in 'ST')
+    return [
+        *(_product(out, (_tensor(a, (rows, modes)), [0, -1]),
+                   (_tensor(b, (modes, columns)), [-1, 1]))
+          for out, a, b in ((s, 'M', 'Q'), (t, 'N', 'P'))),
+        *(_product(s, (t, [0, 1]), (_tensor(f'E{i}', shape), [0, 1]),
+                   (_tensor(f'c{i}', (), data=np.asarray(-2.0 - i)), []),
+                   add=True) for i in range(steps)),
+        _product(_tensor('G', shape), (s, [0, 1]), (_tensor('one', ()), []))]
+
+
+@pytest.mark.parametrize('steps', [1, 3])
+def test_a_step_pins_what_it_adds_and_not_what_is_there(steps):
+    """The last three of 19 points are a row of their own on 16 lanes, under a
+    condition.  `S` has a pin for its product and one for what each step adds,
+    and what it holds of the steps before has gone through one."""
+    src = _kernel(_pointwise(steps), Datatype.F64)
+    assert 'reqd_sub_group_size(16)' in src
+    assert src.count('tensorforge::pin(') == 1 + steps
+    assert not exposed(src)
 
 
 @pytest.mark.parametrize('capture, name', [
