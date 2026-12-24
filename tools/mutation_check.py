@@ -509,10 +509,14 @@ GROUPS = {
     ]),
 
     'ceiling': ('tests/test_tools.py::test_no_shared_access_costs_more_than_four_bank_cycles', [
-        ('the window stops being permuted',
+        ('the permutation that was decided stops being applied',
          sub(Path('src/tensorforge/backend/instructions/memory/__init__.py'),
-             '      if not self._structured_copy(writer):\n        return None',
-             '      if True:\n        return None', 1)),
+             '    decided = self._context.swizzle_decisions.get(self._dest)\n',
+             '    decided = None\n', 1)),
+        ('the body not built again for it',
+         sub(Path('src/tensorforge/backend/instructions/abstract_instruction.py'),
+             '    if not fresh:\n      return builder, body\n',
+             '    if True:\n      return builder, body\n', 1)),
         ('the loader question replaced by the proxy that broke',
          sub(Path('src/tensorforge/backend/instructions/memory/__init__.py'),
              "    if writer is not None and hasattr(self, '_structured_copy'):\n"
@@ -12664,6 +12668,34 @@ GROUPS['distances'] = (
          sub(Path('tools/host/validate_dump.py'), 'float((apart(got, exp) /',
              'float((np.abs(np.subtract(got, exp)) /', 1)),
     ])
+
+#: Who says which tests cannot see a wrong number.
+BLIND_TESTS = Path('tools/host/blind_tests.py')
+GROUPS['blindtests'] = ('tests/test_host_reference.py -k blind', [
+    ('two builds spoiled alike',
+     sub(BLIND_TESTS, 'self._random.uniform(1000, 2000)', '1000', 1)),
+    ('a large number moved within its tolerance',
+     sub(BLIND_TESTS, ' * max(1, abs(value))', '', 1)),
+    ('every cell for the one stored last',
+     sub(BLIND_TESTS, "or self.by == 'last' and at != self._stored",
+         'or False', 1)),
+    ('a zero for the last number stored',
+     sub(BLIND_TESTS, ' and _number(value) and value != 0:', ':', 1)),
+    ('a test that asked for nothing named',
+     sub(BLIND_TESTS, "if dict(report.user_properties).get('evaluations'))",
+         "if dict(report.user_properties))", 1)),
+    ('what the tests before it asked for counted as well',
+     sub(BLIND_TESTS, '    _spoiler.asked = 0\n', '    pass\n', 1)),
+    ('a run that did not come to its end taken for one that did',
+     sub(BLIND_TESTS, 'return 0 if status in (0, 1) else status',
+         'return status or 5', 1)),
+])
+
+GROUPS['benchcheck'] = ('tests/test_bench_partition.py -k checksum', [
+    ('a checksum that is no number ending the campaign',
+     sub(Path('tools/bench/run.py'), '            except json.JSONDecodeError:\n',
+         '            except KeyError:\n', 1)),
+])
 
 #: And what it finds: defects that leave the code compiling and the numbers
 #: of SeisSol's kernels wrong.  A few quick kernels of the ones in every run.

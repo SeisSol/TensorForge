@@ -19,6 +19,8 @@ accumulation defines nothing.
 from __future__ import annotations
 
 import importlib.util
+import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -26,6 +28,7 @@ import numpy as np
 import pytest
 
 from tensorforge.reference import descriptors as reference
+from test_known_failures import session
 
 ROOT = Path(__file__).resolve().parent.parent
 HOST = ROOT / "tools" / "host"
@@ -147,6 +150,62 @@ def test_a_cell_that_is_no_number_is_wrong_wherever_it_lies(cell, monkeypatch):
     monkeypatch.setattr(lockstep, "run", lambda *_: None)
     read = lambda *_: np.zeros(4)
     assert validate.check("", "", "") == (np.inf, [("m0", np.inf)])
+
+
+_ASKS = """
+from tensorforge.reference import kernel_eval
+
+def _run():
+    memory = kernel_eval.evaluate_wave('''void kernel(float* m0, float* m1) {
+  m0[threadIdx.x] = 1.0e9f;
+  m1[threadIdx.x] = 0.0f;
+}
+''', 4, globals_only=True)
+    return {at: value for at, value in memory.items() if at[0] == "m0"}
+
+def test_every_cell():
+    assert all(abs(value / 1e9 - 1) < 1e-4 for value in _run().values())
+
+def test_two_builds():
+    assert _run() == _run()
+
+def test_past_a_nan():
+    assert not any(abs(value / 1e9 - 1) > 1e-4 for value in _run().values())
+
+def test_the_first_cell():
+    assert _run()["m0", 0] == 1e9
+
+def test_how_many():
+    assert len(_run()) == 4
+
+def test_nothing():
+    pass
+"""
+
+
+@pytest.mark.parametrize("by, blind", [
+    ("nan", {"how_many", "past_a_nan"}),
+    ("shift", {"how_many"}),
+    ("last", {"how_many", "the_first_cell"})])
+def test_blind_tests_are_named(by, blind, tmp_path, monkeypatch):
+    """Those that asked for numbers and pass whatever they are, over the
+    processes of a run."""
+    monkeypatch.setenv("TENSORFORGE_SPOIL_BY", by)
+    monkeypatch.setenv("PYTHONPATH", str(HOST))
+    code, out = session(tmp_path, _ASKS, "-p", "blind_tests", "-n", "2")
+    assert code == 1, out
+    named = out.split("passed with spoiled numbers", 1)[1]
+    assert set(re.findall(r"^ +1  test_sample\.py::test_(\w+)$", named,
+                          re.M)) == blind, out
+
+
+def test_blind_tests_from_the_command_line():
+    run = subprocess.run(
+        [sys.executable, str(HOST / "blind_tests.py"), "test_compare.py",
+         "-p", "no:cacheprovider", "-k", "a_share_of_the_larger_number"],
+        capture_output=True, text=True, timeout=300, check=False)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "7 passed" in run.stdout and "\n0 tests\n" in run.stdout
 
 
 def test_the_lane_count_is_the_kernels_own():

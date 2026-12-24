@@ -190,15 +190,16 @@ def test_every_group_of_mutations_has_a_name_of_its_own():
 
 
 def test_no_shared_access_costs_more_than_four_bank_cycles():
-    """A swizzle that stops being applied is noticed nowhere else.
+    """A permutation that stops being applied is noticed nowhere else.
 
-    If `_swizzle` asked whether the *source* symbol has a PIR buffer, as a
-    proxy for "every write to this window goes through `store`", the proxy
-    would agree with the real question for `GlbToShrLoader` and never for
-    `StoreRegToShr`, whose source is a register and has no buffer by
-    construction; a change to the loader's bindings would then quietly stop
-    every macro window being permuted and send its accesses to 32-way --
-    every lane in one bank with a different address.
+    `pir.banks.propose` finds the windows that want one in the body built
+    without.  In the corpus those hold a product that the next one reads
+    transposed: the lanes write it along the rows and read it along the
+    columns.  `chain_five` and the three `slicing/register_operand` cases do,
+    and without the permutation their reads are 8- and 32-way, every lane in
+    one bank with a different address.  It gets lost where the decision is
+    dropped, and where `_permute_granule` asks whether the source has a PIR
+    buffer, which a register never has, in place of the loader's own answer.
 
     Nothing would fail.  The kernels stay correct, the snapshots re-record
     cleanly, and the only symptom is a number in a tool nobody has reason to
