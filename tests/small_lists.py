@@ -29,6 +29,7 @@ import itertools
 
 import numpy as np
 
+from harness import oracle
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.matrix.boundingbox import BoundingBox
@@ -241,7 +242,8 @@ class Operations:
     def wrong(self, arch='sm_90', races=None, **options):
         """name -> the elements of the batch in which the kernel leaves
         something else in that tensor than NumPy does; and under `shared
-        memory` what it reaches there that the launch does not ask for."""
+        memory` what it reaches there that the launch does not ask for, and
+        what the device refuses of the launch."""
         options.setdefault('backend',
                            'hip' if arch.startswith('gfx') else 'cuda')
         generator = self.build(arch, **options)
@@ -290,6 +292,7 @@ class Operations:
                           else start.read(*at))
                 whole[cell] = memory.get(at, before) if behind else before
             return whole
+        strays += oracle.refused(generator)
         out = {'shared memory': [str(s) for s in strays]} if strays else {}
         for element in range(elements):
             want = self.expected({name: read(name, element, False)

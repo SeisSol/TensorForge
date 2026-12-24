@@ -3779,6 +3779,20 @@ class Generator:
     # multiplication 512 lanes wide gets no block, and one message for both
     # would refuse it as though its 11 KB of shared memory were the problem.
     asked = per_mult * size + obj.get_global_size() * size
+    index = len(self._sections)
+    group = (1 if self._element_group is not None else
+             self._group_size(index, self._section_traversal(index)[0]))
+    threads = self._context.target.hw.max_threads_per_block
+    if group > 1 and asked <= cap and self._num_threads <= threads:
+      # One would fit, and a block takes the group whole (`_mults_for`).
+      wave = self._context.target.hw.vec_unit_length
+      alone = -(-self._num_threads // wave) * wave
+      raise GenerationError(
+          f'the {group} multiplications of a group, {self._num_threads} '
+          f'threads each, need {asked + (group - 1) * per_mult * size} B of '
+          f'shared memory together, and a block on this device has {cap} B '
+          f'and {threads} threads; TF_LANES={alone} spreads one over whole '
+          f'waves, which it shares with no other')
     if asked <= cap:
       raise GenerationError(
           f'one multiplication is {self._num_threads} threads wide and no '
@@ -6285,6 +6299,14 @@ class Generator:
     if group > 1:
       num_mults_per_block = max(group, num_mults_per_block
                                 - num_mults_per_block % group)
+      # Taken whole where the bounds hold less than one group as well, but not
+      # past what a block can have at all: no device launches that.
+      hw = self._context.target.hw
+      asked = ((global_size + num_mults_per_block * size_per_mult)
+               * self._context.fp_type.size())
+      fits = (fits and asked <= hw.max_local_mem_size_per_block
+              and num_mults_per_block * self._num_threads
+              <= hw.max_threads_per_block)
     return num_mults_per_block, fits
 
   def _deduce_mults_per_block(self):
