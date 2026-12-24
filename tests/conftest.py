@@ -155,7 +155,20 @@ def seissol_target(named: str) -> Tuple[str, str]:
     return arch, backend
 
 
+def part(named: str) -> Tuple[int, int]:
+    """The two numbers of `2/3`."""
+    k, _, n = named.partition("/")
+    if not (k.isdecimal() and n.isdecimal() and 1 <= int(k) <= int(n)):
+        raise argparse.ArgumentTypeError(
+            f"{named!r} is no part of a whole, as 2/3 is")
+    return int(k), int(n)
+
+
 def pytest_addoption(parser):
+    parser.addoption(
+        "--part", metavar="K/N", type=part, default=(1, 1),
+        help="run the Kth of N parts of the tests that were asked for: one "
+             "of N runs, on as many machines, that together run them all")
     parser.addoption(
         "--snapshot-update", action="store_true", default=False,
         help="rewrite the golden snapshots under tests/snapshots/ instead "
@@ -235,12 +248,16 @@ COLLECTED = pytest.StashKey[set]()
 VARYING = pytest.StashKey[set]()
 
 
-@pytest.hookimpl(tryfirst=True)
+@pytest.hookimpl(hookwrapper=True)
 def pytest_collection_modifyitems(config, items):
     """A failure the list names is expected (`known_failures.txt`): the test
     runs and does not fail the run.  Not strict, as a listed test may pass on
     a machine that lacks what it fails with elsewhere; what passes is named at
-    the end instead.  Under xdist every worker marks what it collected."""
+    the end instead.  Under xdist every worker marks what it collected.
+
+    Of what `-k` and `-m` have left, `--part` takes every Nth test: tests
+    that stand together cost about the same, a test's cases above all, so the
+    parts take about as long as each other."""
     for item in items:
         if "target" in getattr(item, "fixturenames", ()):
             item.add_marker(pytest.mark.gpu)
@@ -255,6 +272,12 @@ def pytest_collection_modifyitems(config, items):
         if name in known:
             item.add_marker(pytest.mark.xfail(reason=known[name],
                                               strict=False))
+    yield
+    k, n = config.getoption("--part")
+    left = [item for i, item in enumerate(items) if i % n != k - 1]
+    if left:
+        items[:] = items[k - 1::n]
+        config.hook.pytest_deselected(items=left)
 
 
 @pytest.hookimpl(tryfirst=True)

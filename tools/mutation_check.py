@@ -13074,6 +13074,23 @@ GROUPS['knownfailures'] = ('tests/test_known_failures.py --runxfail -n 4', [
          '    config.stash[COLLECTED] = set()\n', 1)),
 ])
 
+#: The parts of a run (`--part`): a test in none of them is one that no
+#: machine runs.
+GROUPS['parts'] = ('tests/test_known_failures.py --runxfail -n 4', [
+    ('the first part whichever is asked for',
+     sub(CONFTEST, '        items[:] = items[k - 1::n]\n',
+         '        items[:] = items[::n]\n', 1)),
+    ('the parts dealt out ahead of what `-k` leaves',
+     subs(CONFTEST, ('    yield\n    k, n = config', '    k, n = config'),
+          ('        config.hook.pytest_deselected(items=left)\n',
+           '        config.hook.pytest_deselected(items=left)\n    yield\n'))),
+    ('a part behind the last one, which runs nothing',
+     sub(CONFTEST, '1 <= int(k) <= int(n)', '1 <= int(k)', 1)),
+    ('what a part leaves out not said',
+     sub(CONFTEST, '        config.hook.pytest_deselected(items=left)\n', '',
+         1)),
+])
+
 #: That what a kernel reads from shared memory it has written, asked of the
 #: text of every lowering.
 GROUPS['sharedwindows'] = ('tests/test_shared_windows.py -n 4', [
