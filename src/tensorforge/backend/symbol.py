@@ -49,6 +49,25 @@ def _held_by_address(obj, promised: int, elem: int) -> int:
   return max(elem, held)
 
 
+#: How the rows a packed operand stores are read (`Options.pack_reads`).
+PACK_READS = ('held', 'block', 'vector')
+
+
+def pack_reads(context: Context) -> str:
+  """How this build reads the rows a packed operand stores, one of
+  `PACK_READS` (`Options.pack_reads`).  `auto` is `block` but for a build
+  that computes with DPAS (`intel_spmd.enabled`), where the few reads the
+  tiles leave over are `held`."""
+  reads = context.get_user_options().pack_reads
+  if reads == 'auto':
+    from tensorforge.backend.instructions.compute.primitives import intel_spmd
+    return 'held' if intel_spmd.enabled(context) else 'block'
+  if reads not in PACK_READS:
+    raise GenerationError(
+        f'pack_reads={reads!r}: auto or one of {", ".join(PACK_READS)}')
+  return reads
+
+
 class SymbolType(enum.Enum):
   Batch = 1
   Global = 2
@@ -2178,7 +2197,7 @@ class Symbol:
     given them.  Lanes ahead of the window stay held off."""
     lead = unwrap_lead(index[0]) if index else None
     if (lead is None or lead[0].valid is None
-            or context.get_user_options().pack_reads == 'held'
+            or pack_reads(context) == 'held'
             or self.stype not in (SymbolType.Global, SymbolType.Batch)
             or self.obj.addressing is not Addressing.NONE
             or not self.obj.is_dense()

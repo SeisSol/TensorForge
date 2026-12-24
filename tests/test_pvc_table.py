@@ -25,6 +25,8 @@ where the caller left the choice to it.  What a wrong answer would come from:
 * two measured builds combined that nobody timed together: the cut with the
   other FMA columns; the variant switch (`CUT_FALLBACKS`) reaching a row it
   does not name, or not reaching the one it does;
+* a column taken for the driver's compiler that costs the reference IGC, or
+  the one kernel that compiler computes wrong read in blocks left without it;
 * a form below the accuracy class asked for; DPAS's split under
   `ffma-strict`;
 * an explicit `sycl_dpas` built under IGC 2.41;
@@ -571,25 +573,42 @@ def test_the_order_5_elastic_neighbor_flux_is_the_rules_case():
     assert ': dp x0.908 [0.916]' in row.evidence
 
 
+#: The jobs that timed the kernels read in blocks, the lane anchor beside none: under IGC 2.42.6 and under the driver's.
+ANCHOR_JOBS = 'SNG2 581727 and 581728'
+
+
+def _anchor_ratios(evidence):
+    """What the anchor takes of the time read in blocks, by floors and by
+    medians: under IGC 2.42.6, None where DPAS computes the kernel there, and
+    under the driver's compiler."""
+    ratio = r'x([\d.]+) \[([\d.]+)\] under IGC '
+    return [found and tuple(float(v) for v in found.groups())
+            for found in (re.search(ratio + igc, evidence) for igc in (r'2\.42\.6 ', r'1\.0\.15468 '))]
+
+
 def test_the_rows_as_they_stand():
     """Every row was measured on a kernel of seissol63's PVC build (its oneapi
     captures, `tools/bench/data/seissol63/oneapi`) under IGC 2.42.6, the
     reference IGC, by the cap63 jobs (SNG2 570314: the kernels whose key or
     storage changed; 570315: those padded otherwise alone), every
-    configuration of a kernel in one job.  Nothing is provisional.  Each
-    row's build wins by its own evidence both ways the rule asks (`choose`).
-    DPAS and the lanes form only in single precision; a DPAS row names its
-    device check, and its fallback takes no cut; a cut only in single
-    precision, on the elastic derivative, the cut the job timed; and no row
-    takes the variant's cut."""
+    configuration of a kernel in one job; or it asks for the lane anchor by
+    the jobs that timed it under both compilers (`ANCHOR_JOBS`).  Nothing is
+    provisional.  Each row's build wins by its own evidence both ways the
+    rule asks (`choose`).  DPAS and the lanes form only in single precision; a
+    DPAS row names its device check, and its fallback takes no cut; a cut
+    only in single precision, on the elastic derivative, the cut the job
+    timed; and no row takes the variant's cut."""
     rows = pvc_table.ROWS
     assert rows and all('IGC 2.42.6' in r.evidence and 'seissol63 oneapi' in r.evidence for r in rows)
     assert all(r.kernel.startswith('bench:seissol63/oneapi/') for r in rows)
-    assert all(('SNG2 570314' in r.evidence) != ('SNG2 570315' in r.evidence) for r in rows)
+    assert all(sum(job in r.evidence for job in ('SNG2 570314', 'SNG2 570315', ANCHOR_JOBS)) == 1 for r in rows)
     assert not any('provisional' in r.evidence or 'IGC 2.41.5' in r.evidence for r in rows)
     for r in rows:
-        x, xm = (float(v) for v in re.search(r'batch \d+: \w+ x([\d.]+) \[([\d.]+)\]', r.evidence).groups())
-        assert x <= pvc_table.WIN and xm <= pvc_table.WIN, r.kernel
+        if ANCHOR_JOBS in r.evidence:
+            assert (r.form, r.fma_options()) == ('fma', {'sycl_lane_anchor': True}), r.kernel
+        else:
+            x, xm = (float(v) for v in re.search(r'batch \d+: \w+ x([\d.]+) \[([\d.]+)\]', r.evidence).groups())
+            assert x <= pvc_table.WIN and xm <= pvc_table.WIN, r.kernel
         if r.form != 'fma':
             assert r.dtype == 'F32', r.kernel
         if r.form == 'dpas':
@@ -602,6 +621,41 @@ def test_the_rows_as_they_stand():
             assert 'bench:seissol63/oneapi/elastic-' in r.kernel and 'cut operator_rereads' in r.evidence
     assert not any(r.fission_variant for r in rows)
     assert len({(r.key, r.dtype) for r in rows}) == len(rows)
+
+
+def test_the_anchor_for_the_drivers_compiler_costs_the_reference_nothing():
+    """A row takes the lane anchor for IGC 1.0.15468, the driver's own, where
+    the kernel gains 5 % by it both ways (`WIN`) and loses nothing past the
+    noise under IGC 2.42.6 (`NOISE`), or has another text there: DPAS."""
+    rows = [r for r in pvc_table.ROWS if '581728' in r.evidence]
+    assert {r.form for r in rows} == {'fma', 'dpas'}
+    for r in rows:
+        reference, drivers = _anchor_ratios(r.evidence)
+        assert r.lane_anchor and max(drivers) <= pvc_table.WIN, r.kernel
+        assert (reference is None) == (r.form == 'dpas'), r.kernel
+        assert reference is None or max(reference) <= pvc_table.NOISE, r.kernel
+
+
+@pytest.mark.parametrize('probe', [IGC_242, IGC_1X, NO_OCLOC])
+def test_the_order_8_derivative_is_read_in_blocks_with_the_anchor_alone(igc, probe):
+    """In double precision the driver's compiler computes it wrong without
+    (SNG2 581728, 87 times its largest number): read in blocks it takes more
+    than 64 KB of scratch space a thread."""
+    from tensorforge.backend.symbol import pack_reads
+    igc(probe)
+    descrs = _descrs(S63 + 'elastic-8-d-s1', 'gpu_derivative')
+    context, note = pvc_table.apply(descrs, _ctx(Datatype.F64))
+    assert pack_reads(context) == 'block'
+    assert context.get_asked_options().asked() == {'sycl_lane_anchor': True}
+    assert 'wrong without' in note
+
+
+def test_how_operands_are_read_is_no_choice_of_the_tables(igc):
+    """A caller who asks for it keeps the kernel's row."""
+    igc(NO_OCLOC)
+    context, note = pvc_table.apply(_descrs(*FMA_ROW), _ctx(Datatype.F64, pack_reads='held'))
+    assert context.get_asked_options().asked() == {'pack_reads': 'held', 'sycl_lane_anchor': True}
+    assert note is not None
 
 
 def _row_of(which):
@@ -651,7 +705,7 @@ def test_a_dpas_row_takes_its_window_with_dpas_and_its_fma_columns_without(igc, 
 
 @pytest.mark.parametrize('probe, options', [
     (IGC_242, {'sycl_dpas': True}),
-    (NO_OCLOC, {'unguard_window_loads': True})])
+    (NO_OCLOC, {'sycl_lane_anchor': True, 'unguard_window_loads': True})])
 def test_a_dpas_rows_window_column_is_its_fallbacks(igc, probe, options):
     assert _resolved(WINDOW_ROW, probe, igc)[0] == options
 

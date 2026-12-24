@@ -391,18 +391,23 @@ PREFERENCES = {
         # reads its runs as one message already, and AdaptiveCpp states no
         # sub-group (`ONEAPI_ONLY`).
         spmd_block_runs=True,
+        # A packed operand's rows in whole blocks of the lanes, read by every
+        # lane, but on the DPAS path (`Options.pack_reads`, whose text has the
+        # numbers).  The explicit vector and AdaptiveCpp are not measured
+        # (`_explicit_simd`, `ONEAPI_ONLY`).
+        pack_reads='auto',
         tune_preload_globals=True,
         lanes_down_to_wave=True),
 }
 
 
-#: The preferences measured under DPC++'s SPMD lowering (`oneapi`) alone, on
-#: the Max 1550: the moves and wraps that spill there, the sixteen lanes and
-#: the accumulation in the nest's order.  Any other lowering of the device --
-#: AdaptiveCpp's, the explicit vector -- keeps the plain defaults
-#: (`Target.prefs`).
+#: The preferences of Intel's row measured under DPC++'s SPMD lowering
+#: (`oneapi`) alone, on the Max 1550: the moves and wraps that spill there, the
+#: sixteen lanes, the accumulation in the nest's order and how packed operands
+#: are read.  Any other lowering of the device -- AdaptiveCpp's, the explicit
+#: vector -- keeps the plain defaults (`Target.prefs`).
 ONEAPI_ONLY = ('move_loads', 'wrap_loads', 'lanes_per_mult', 'fma_interleave',
-               'fma_interleave_group', 'spmd_block_runs')
+               'fma_interleave_group', 'spmd_block_runs', 'pack_reads')
 
 
 def _explicit_simd(prefs: Preferences) -> Preferences:
@@ -426,7 +431,7 @@ def _explicit_simd(prefs: Preferences) -> Preferences:
                    lanes_down_to_wave=False,
                    move_loads=True, wrap_loads=True, lanes_per_mult=0,
                    fma_interleave=False, fma_interleave_group=0,
-                   spmd_block_runs=False)
+                   spmd_block_runs=False, pack_reads='held')
 
 
 class Target:
@@ -454,13 +459,13 @@ class Target:
     @property
     def prefs(self) -> Preferences:
         """This target's row of `PREFERENCES`, with what the lowering cannot
-        express removed (`_explicit_simd`).  What was measured under DPC++'s
-        SPMD lowering alone (`ONEAPI_ONLY`) holds for `oneapi` alone:
+        express removed (`_explicit_simd`).  What was measured on Intel under
+        DPC++'s SPMD lowering alone (`ONEAPI_ONLY`) holds for `oneapi` alone:
         AdaptiveCpp's lowering of the same device keeps the defaults."""
         prefs = PREFERENCES.get(self.hw.vendor, Preferences())
         if self.explicit_simd:
             return _explicit_simd(prefs)
-        if self.backend != 'oneapi':
+        if self.hw.vendor == 'intel' and self.backend != 'oneapi':
             plain = Preferences()
             return replace(prefs, **{name: getattr(plain, name)
                                      for name in ONEAPI_ONLY})
