@@ -13289,6 +13289,17 @@ GROUPS['seissolnumbers'] = (' '.join(
          '                    self.brought(tensor, row, -1), self.lane,\n', 1)),
 ])
 
+#: The form with several elements to a multiplication by itself: a build of it
+#: goes on to a second group of them.
+GROUPS['seissolgroups'] = (
+    'tests/test_seissol_numbers.py::test_a_kernel_computes_what_its_'
+    'description_says[elastic-linearck-o5-d-gpu_volume-slots]', [
+    ('a later group\'s elements taken for the block\'s first',
+     sub(BATCHLOOP,
+         "        raw = f'{self._group_batch()} + {self._lane()}'\n",
+         "        raw = f'{self._group_start()} + {self._lane()}'\n", 1)),
+])
+
 #: The same asked of every kernel (`--seissol`), here of one configuration.
 GROUPS['seissolall'] = (
     'tests/test_seissol_numbers.py --seissol -m not(gpu) -n 4 '
