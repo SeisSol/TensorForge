@@ -2,7 +2,8 @@
 #
 # SPDX-License-Identifier: MIT
 """What the machine at hand has: a device compiler, one that builds for a
-target, a device to run on.
+target, a device to run on; and what the processes of a run hold of its
+memory.
 
 A test that cannot do without one of these asks for it here.  Where the
 machine has it the test is handed it, and where not the test is skipped and
@@ -17,7 +18,9 @@ and nobody would see it.
 
 from __future__ import annotations
 
+import ctypes
 import functools
+import gc
 import os
 import re
 import shutil
@@ -230,3 +233,39 @@ def amd(exactly: str = '') -> Device:
         if exactly in ('', gpu.arch):
             return Device(gpu)
     pytest.skip(f'no {exactly} GPU' if exactly else 'no AMD GPU')
+
+
+# ----------------------------------------------------------------------
+# Room
+# ----------------------------------------------------------------------
+
+#: How much more a process may hold behind a test than when it was last
+#: cleared of what tests have left.
+LEFT = 100 << 20
+
+
+def held() -> int:
+    """The bytes this process holds; none where the system does not say."""
+    try:
+        pages = Path('/proc/self/statm').read_text().split()[1]
+    except OSError:
+        return 0
+    return int(pages) * os.sysconf('SC_PAGE_SIZE')
+
+
+class Clearing:
+    """A pytest plugin: what a test with large builds leaves goes ahead of the
+    next one.  The objects of a build refer to each other in rings.  Python
+    looks for the old ones among them the less often the more a process holds,
+    and the room they had, the allocator keeps for this process."""
+
+    def __init__(self):
+        self.held = held()
+
+    def pytest_runtest_logfinish(self):
+        if held() > self.held + LEFT:
+            gc.collect()
+            trim = getattr(ctypes.CDLL(None), 'malloc_trim', None)
+            if trim is not None:
+                trim(0)
+            self.held = held()

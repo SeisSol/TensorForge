@@ -2553,6 +2553,34 @@ def _compiled(expr: str):
 #: and every trip of a loop runs it again.
 _PLAIN: Dict[str, Tuple[str, Optional[str], str, bool]] = {}
 
+#: How many texts of statements or expressions stay read from one run to the
+#: next.  A run of the space-time predictor of order 6 reads 130,000, which
+#: hold 400 MB, and the kernel after it has few of them.
+KEPT = 1 << 16
+
+
+def _let_go(lanes: Sequence['Interp']) -> None:
+    """The `lanes` of a run that is over.  What a lane names holds the lane,
+    and so do the others it ran with, so by itself every value of theirs
+    would stay until the collector comes by."""
+    for lane in lanes:
+        lane.env.clear()
+        vars(lane).clear()
+
+
+def _forget() -> None:
+    """Drop what was read of the texts, behind a run after which that is of
+    more than `KEPT`.  All of it at once: a translation names the texts it
+    reads in other lanes by their keys (`_text_key`)."""
+    if max(len(_PLAIN), _compiled.cache_info().currsize) <= KEPT:
+        return
+    for read in (_compiled, _dpp_statement, _tile_statement,
+                 _matrix_arguments, _merge_call):
+        read.cache_clear()
+    for kept in (_PLAIN, _WAVE_TEXTS, _WAVE_KEYS):
+        kept.clear()
+
+
 #: The waits `Interp.ring_wait_pending` answers for.
 _RING_WAITS = ('tensorforge::mbarrierWait', 'tensorforge::ldsRingWait')
 
@@ -5587,6 +5615,9 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
         mem.tracker = Races(lanes=own, text=body)
     if strays is not None:
         mem.end = shared
+    #: The names of every lane of every block.  Scratch arrays go by their
+    #: identity, so none may take another's place before the last block ran.
+    names: List[Dict[str, object]] = []
     try:
         for cta in range(grid):
             if cta in getattr(mem, 'tile_cancelled', ()):
@@ -5623,7 +5654,11 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
                     group.append(interp)
                 groups.append(group)
             interps = [it for group in groups for it in group]
-            Lockstep(interps, groups, schedule=schedule).run(parse(body))
+            names += [it.env for it in interps]
+            try:
+                Lockstep(interps, groups, schedule=schedule).run(parse(body))
+            finally:
+                _let_go(interps)
             if getattr(mem, 'tmem_columns', None) is not None:
                 # PTX ISA, "tcgen05.alloc": what a block allocated, it frees
                 # before it exits.
@@ -5637,6 +5672,7 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
             mem.tracker = None
         if strays is not None:
             strays.extend(mem.strays.values())
+        _forget()
     if globals_only:
         return {k: v for k, v in mem.data.items() if k[0].startswith('m')}
     return {(k[0].split('#')[0], k[1]): v for k, v in mem.data.items()}
@@ -5668,7 +5704,11 @@ def evaluate(src: str, tid: int = 0, seed: int = 0,
         env['elementIndices'] = Ptr(mem, 'elementIndices')
     env.update(scalars or {})
     interp = Interp(mem, env, limit)
-    interp.run(parse(body))
+    try:
+        interp.run(parse(body))
+    finally:
+        _let_go([interp])
+        _forget()
     if globals_only:
         return {k: v for k, v in mem.data.items() if k[0].startswith('m')}
     # scratch arrays are keyed by env identity, which no other run shares;

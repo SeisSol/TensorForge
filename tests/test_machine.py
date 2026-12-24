@@ -264,3 +264,34 @@ def test_a_program_finds_its_device_alone(asked_by, devices, monkeypatch, ask,
     seen = json.loads(run.stdout)
     assert {name: seen[name] for name in variables} == variables
     assert seen['ADDED'] == '1'
+
+
+# ----------------------------------------------------------------------
+# Room
+# ----------------------------------------------------------------------
+
+_LARGE = '''
+import gc
+from harness import machine
+
+gc.disable()                      # It may come by itself as well.
+AHEAD = machine.held()
+KEPT = []
+
+def test_large():
+    ring = [bytearray(b"1" * 50_000) for _ in range(8_000)]
+    ring.append(ring)
+    # What is free between these, the allocator by itself keeps.
+    KEPT.extend(ring[50::100])
+    assert machine.held() > AHEAD + 300_000_000
+
+def test_next():
+    assert machine.held() < AHEAD + 100_000_000
+'''
+
+
+@pytest.mark.skipif(not machine.held(), reason='the system does not say what '
+                                               'a process holds')
+def test_what_a_large_test_leaves_goes_ahead_of_the_next(tmp_path):
+    code, out = session(tmp_path, _LARGE)
+    assert code == 0, out

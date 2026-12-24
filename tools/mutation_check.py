@@ -1361,6 +1361,27 @@ GROUPS = {
          sub(ORACLE, '        return a - b * _cdiv(a, b)\n', '        return a % b\n', 1)),
     ]),
 
+    # What the host oracle holds behind a run: nothing of its lanes, and of
+    # what it read of the texts all or nothing.
+    'oraclememory': ('tests/test_oracle_memory.py', [
+        ('what was read of the texts held for good',
+         sub(ORACLE, '_compiled.cache_info().currsize) <= KEPT:',
+             '_compiled.cache_info().currsize) >= 0:', 1)),
+        ('the translations held, and the texts they name dropped',
+         sub(ORACLE, '    for read in (_compiled, _dpp_statement,',
+             '    for read in (_dpp_statement,', 1)),
+        ('the texts dropped, and the numbers they go by held',
+         sub(ORACLE, '    for kept in (_PLAIN, _WAVE_TEXTS, _WAVE_KEYS):',
+             '    for kept in (_PLAIN, _WAVE_TEXTS):', 1)),
+        ('the lanes of a block left to the collector',
+         sub(ORACLE, '                _let_go(interps)\n',
+             '                pass\n', 1)),
+        ('the names of a lane cleared, and the lane left to the others',
+         sub(ORACLE, '        vars(lane).clear()\n', '', 1)),
+        ('a lane that runs alone left to the collector',
+         sub(ORACLE, '        _let_go([interp])\n', '', 1)),
+    ]),
+
     # A lane-varying value claims no layout it does not have: an untracked
     # operand the lanes differ in leaves the join untracked, and so does a
     # loop the lanes count from starts of their own.
@@ -12979,6 +13000,15 @@ GROUPS['amdflat'] = ('tests/test_flat_register_images.py -n 4', [
          1)),
 ])
 
+#: What a large test leaves behind in its process.
+GROUPS['clearing'] = ('tests/test_machine.py', [
+    ('what a large test leaves kept',
+     sub(MACHINE, '        if held() > self.held + LEFT:\n',
+         '        if False:\n', 1)),
+    ('what is free kept by the allocator',
+     sub(MACHINE, '                trim(0)\n', '                pass\n', 1)),
+])
+
 #: The list of known failures.  Its tests are asked with the list ignored
 #: (`--runxfail`): broken, it would excuse them as well.
 GROUPS['knownfailures'] = ('tests/test_known_failures.py --runxfail -n 4', [
@@ -13379,8 +13409,8 @@ GROUPS['samebits'] = (' '.join('tests/test_races.py::test_' + name for name in (
                  'interp.wave', 'interp = Interp(mem, env)\n'
          '                    interp.wave', 1)),
     ("the caller's limit kept from a lane alone",
-     sub(ORACLE, 'interp = Interp(mem, env, limit)\n    interp.run',
-         'interp = Interp(mem, env)\n    interp.run', 1)),
+     sub(ORACLE, 'interp = Interp(mem, env, limit)\n    try:',
+         'interp = Interp(mem, env)\n    try:', 1)),
 ])
 
 #: The tensors in global memory, which the race tracker watches as it does

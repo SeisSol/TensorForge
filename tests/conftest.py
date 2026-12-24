@@ -130,6 +130,7 @@ def _discover_targets_session(config) -> List[Target]:
 def pytest_configure(config):
     """The controller discovers the targets before xdist starts its workers,
     which inherit its environment and so the same list (`TARGETS_ENV`)."""
+    config.pluginmanager.register(machine.Clearing())
     if hasattr(config, "workerinput") or TARGETS_ENV in os.environ:
         return
     os.environ[TARGETS_ENV] = targets_to_json(_discover_targets_session(config))
