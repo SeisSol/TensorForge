@@ -2891,6 +2891,25 @@ class Symbol:
     shift = lead.offset()
     return range(shift, shift + -(-(end - shift) // wide) * wide)
 
+  def _data_end(self, lead, end) -> int:
+    """The row behind the last one that a read at the lead index `lead` finds
+    data in, of a dimension that ends at `end`.
+
+    Past the data a read of memory is held off the lanes (`LeadIndex.valid`),
+    and they have zeros.  One that goes by the rows its operand has numbers
+    in has to leave out those behind the data itself: `T[0:5] = B X` reads no
+    cell of a `B` of eight rows in the last three.
+    """
+    if lead.valid is None:
+      return end
+    held = lead.elements()
+    if held is None:
+      raise InternalError(
+          f'{self.name}: {lead.valid} of the lanes read data at a slot a loop '
+          f'counts, and which rows these are is asked for as the cells are '
+          f'picked')
+    return min(end, held[0] + lead.valid * lead.width)
+
   def _encode_lead_values(self, runIdx, writer, context: Context, index, leadidx):
     """Numbers in the code along the lead index: one per lane, chosen by it.
 
@@ -2904,7 +2923,8 @@ class Symbol:
     fp = ScalarType(self.get_fptype())
     lead = index[leadidx]
     offset = self.data_view.get_dim_offsets()[leadidx]
-    end = offset + self.data_view.get_dim_size(leadidx)
+    end = self._data_end(lead,
+                         offset + self.data_view.get_dim_size(leadidx))
     idxvar = writer.op('sub', INDEX, lead.build(writer, context), offset,
                        hint='idx')
     # the box's rows that are a lane's, as the sparse runs below bound them
@@ -2957,7 +2977,9 @@ class Symbol:
           # index counts as well.  The runs, and the bounds they are held
           # against, count from the box's first row, `offset`.
           offset = self.data_view.get_dim_offsets()[leadidx]
-          size = self.data_view.get_dim_size(leadidx)
+          size = self._data_end(
+              index[leadidx],
+              offset + self.data_view.get_dim_size(leadidx)) - offset
           # The lead dimension's own index, not an address: what follows
           # compares it against plain dimension bounds -- the run's `rngS`
           # and `rngE`, and the lane block's `bndS` and `bndE` -- so it has

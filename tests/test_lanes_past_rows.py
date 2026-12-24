@@ -22,6 +22,10 @@ They were taken for zeros.  The sum was added to the rows the destination has
 there, `X += A Z` with ten of twelve rows, and a temporary said that it is
 zero past its rows (`PromisedZeros`), so that whatever read it took those
 lanes for zeros without a guard.
+
+And where the product goes into fewer rows than the operator has, a slice
+`T[0:3] = A Z`, the lanes past those have the operator's next ones, in the
+loop nest as well where the operator is a register image.
 """
 
 from __future__ import annotations
@@ -68,6 +72,13 @@ def _three_rows_of_a_larger_operator(ops):
     ops.product('Z', 'A', 'T', add=True)
 
 
+def _into_three_rows(ops):
+    """The same into a slice, which says nothing about the operator: that is
+    read over all of its rows."""
+    ops.product('T', 'A', 'Z', at=(0, 0, 3, N))
+    ops.product('Z', 'A', 'T', add=True)
+
+
 def _assigned(ops):
     """Right before as well: an assignment writes the zeros it owes."""
     ops.product('X', 'A', 'Z')
@@ -75,7 +86,7 @@ def _assigned(ops):
 
 LISTS = [_added, _into_its_own_operand, _under_a_condition,
          _through_a_temporary, _broadcast_from_a_temporary,
-         _three_rows_of_a_larger_operator, _assigned]
+         _three_rows_of_a_larger_operator, _into_three_rows, _assigned]
 
 
 def _operations(stated, datatype=Datatype.F64, rows=(0, HELD), of=ROWS,
@@ -147,3 +158,94 @@ def test_a_lane_with_rows_of_the_product_and_others_adds_to_its_own(
     start or end inside a lane's vector, which is computed whole."""
     ops = _operations(_added, datatype, rows, alignment=16)
     assert ops.wrong(arch, lead_vectorize=True) == {}
+
+
+def _read_again(ops):
+    ops.product('Y', 'T', 'S')
+
+
+def _added_to_and_read(ops):
+    ops.product('T', 'A', 'Z', add=True, at=(0, 0, N, 2))
+    ops.product('Y', 'A', 'T')
+
+
+def _the_larger(ops):
+    ops.maximum('Y', 'T', 'Z')
+
+
+@pytest.mark.parametrize('datatype', [Datatype.F64, Datatype.F32],
+                         ids=lambda t: t.name.lower())
+@pytest.mark.parametrize('arch', ['sm_90', 'sm_120', 'gfx942', 'gfx1250'])
+@pytest.mark.parametrize('operator', ['loaded', 'computed'])
+@pytest.mark.parametrize('read,shared', [
+    (_read_again, ''), (_read_again, 'B'), (_read_again, 'S'),
+    (_read_again, 'B S'), (_added_to_and_read, ''), (_the_larger, '')],
+    ids=lambda v: v if isinstance(v, str) else v.__name__.strip('_'))
+def test_a_slice_is_zero_past_its_rows_where_its_operand_has_more(
+        read, shared, operator, arch, datatype):
+    """`T[0:5] = B X`: the lanes past the slice's five rows have rows 5 to 7
+    of `B`, whether it was loaded into registers, is read where it lies, one
+    for the batch (`shared`), or came out of a product itself (`computed`).
+    `T` has nothing in those rows."""
+    ops = Operations(temporaries='T U', datatype=datatype, constants=shared)
+    first = 'B'
+    if operator == 'computed':
+        ops.product('U', 'B', 'X')
+        first = 'U'
+    ops.product('T', first, 'X', at=(0, 0, 5, N))
+    read(ops)
+    assert ops.wrong(arch) == {}
+
+
+def _seven_columns():
+    """An operator of 64 rows, with numbers in 58 of each column."""
+    numbers = np.random.default_rng(3).uniform(0.5, 1.5, (64, 7))
+    rows, columns = np.indices(numbers.shape)
+    return np.where((rows >= columns) & (rows < columns + 58), numbers, 0.0)
+
+
+@pytest.mark.parametrize('datatype', [Datatype.F64, Datatype.F32],
+                         ids=lambda t: t.name.lower())
+@pytest.mark.parametrize('reads', ['held', 'block', 'vector'])
+@pytest.mark.parametrize('prepared', [True, False],
+                         ids=['interleaved', 'packed'])
+def test_a_slice_is_zero_past_its_rows_where_an_operator_has_numbers(
+        prepared, reads, datatype):
+    """`T[0:40] = A X` with 64 rows of `A`, whose numbers are known, on 32
+    lanes.  A lane has its rows of a column in one vector, and past row 40
+    one of the operator's next: in the interleave of its rows
+    (`Options.prepare_operands`), and in a packed column whose blocks lie
+    side by side (`Options.pack_reads`)."""
+    ops = Operations(temporaries='T', constants='A S', datatype=datatype,
+                     numbers={'A': _seven_columns()},
+                     shapes={'A': (64, 7), 'X': (7, N), 'T': (64, N),
+                             'Y': (64, N)})
+    ops.product('T', 'A', 'X', at=(0, 0, 40, N))
+    ops.product('Y', 'T', 'S')
+    assert ops.wrong(pack_reads=reads, prepare_operands=prepared) == {}
+
+
+#: The cells within two of the diagonal, column by column.
+BAND = [(row, column) for column in range(N)
+        for row in range(max(0, column - 2), min(N, column + 3))]
+
+
+@pytest.mark.parametrize('datatype', [Datatype.F64, Datatype.F32],
+                         ids=lambda t: t.name.lower())
+@pytest.mark.parametrize('arch', ['sm_90', 'sm_120', 'gfx942', 'gfx1250'])
+@pytest.mark.parametrize('known', [False, True], ids=['read', 'known'])
+@pytest.mark.parametrize('rows', [dict(at=(0, 0, 5, N)), dict(rows=5)],
+                         ids=['slice', 'window'])
+def test_the_cells_an_operator_has_past_the_rows_are_not_the_product_s(
+        rows, known, arch, datatype):
+    """`T[0:5] = B X` with a `B` stored by its cells.  A read of it looks for
+    the rows in which the pattern has one, and columns 3 to 7 have some in
+    rows 5 to 7, behind the last row of the product."""
+    numbers = np.zeros((N, N))
+    for number, cell in enumerate(BAND):
+        numbers[cell] = 0.5 + number / 64
+    ops = Operations(temporaries='T', constants='B', datatype=datatype,
+                     cells={'B': BAND}, numbers={'B': numbers} if known else {})
+    ops.product('T', 'B', 'X', **rows)
+    ops.product('Y', 'T', 'S')
+    assert ops.wrong(arch) == {}

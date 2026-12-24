@@ -4105,7 +4105,8 @@ GROUPS = {
          sub(MULTILINEAR, '                or not (_copies(obj) or asked.prepare_operands\n',
              '                or not (asked.prepare_operands\n', 1)),
         ('a register image taken to hold zeros past rows it does not end with',
-         sub(MULTILINEAR, '        return sym.data_view.get_bbox().upper()[axis] <= end\n',
+         sub(MULTILINEAR, '        return (sym.data_view.get_bbox().upper()[axis]\n'
+                          '                <= self._end_of_rows(op, axis))\n',
              '        return True\n', 1)),
         ('an image nobody vouched for taken to hold zeros past its rows',
          sub(MULTILINEAR, "        if not getattr(sym, 'zero_past', False):\n"
@@ -4254,6 +4255,12 @@ GROUPS = {
         ('a dimension\'s index compared with the tensor\'s number',
          sub(SYM, "            cond = writer.op('eq', BOOL, idxvar, i, hint='cond')\n\n",
              "            cond = writer.op('eq', BOOL, idxvar, runIdx[pos], hint='cond')\n\n", 1)),
+        ('the rows behind the data looked up as well',
+         sub(SYM, '    return min(end, held[0] + lead.valid * lead.width)\n',
+             '    return end\n', 1)),
+        ('the lanes with data counted from the operand\'s first row',
+         sub(SYM, '    return min(end, held[0] + lead.valid * lead.width)\n',
+             '    return min(end, lead.valid * lead.width)\n', 1)),
         ('nothing stored handed to the image as no value',
          sub(LOAD, '        value = self._src.load_or_zero(\n'
                    '            writer, self._context,\n',
@@ -13570,6 +13577,30 @@ GROUPS['pastrows'] = (
         ('the rows of a block of vectors counted as its lanes',
          sub(EPILOGUE, '                end = start + var._block * width\n',
              '                end = start + var._block\n', 1)),
+        ('the rows a window offers taken for the ones the product reads',
+         sub(MULTILINEAR,
+             '        return int(end + self._eff_offset(op, axis))\n',
+             '        region = self._ops[op]\n'
+             '        return int(region.offset[axis] '
+             '+ region.bbox.upper()[axis])\n', 1)),
+        ('the rows of a slice counted from the first of its image',
+         sub(MULTILINEAR,
+             '        return int(end + self._eff_offset(op, axis))\n',
+             '        return int(end)\n', 1)),
+        ('a step of the sum taken for a row of the result',
+         sub(MULTILINEAR,
+             '        _, end = (self._ns[index] if index >= 0\n'
+             '                  else self._ks[-index - 1])\n',
+             '        _, end = self._ns[index]\n', 1)),
+        ('the numbers of an operator looked for behind its window alone',
+         sub(MULTILINEAR,
+             '        first[axis] = self._end_of_rows(0, axis)\n',
+             '        first[axis] = end[axis]\n', 1)),
+        ('the cells an operand has past the product\'s rows read',
+         sub(SYM, '          size = self._data_end(\n'
+                  '              index[leadidx],\n'
+                  '              offset + self.data_view.get_dim_size(leadidx)) - offset\n',
+             '          size = self.data_view.get_dim_size(leadidx)\n', 1)),
     ])
 
 

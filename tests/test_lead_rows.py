@@ -8,11 +8,14 @@ Neither has an address that is a formula of the row.  Which rows have a number,
 and where it is stored, is known while the kernel is generated, so a read along
 the lead sorts the rows by the block of them its lanes are at
 (`Symbol.encode_values`, `Symbol._encode_lead_values`): all of the block is
-stored, a part of it, or nothing.  Three things have to hold.
+stored, a part of it, or nothing.  Four things have to hold.
 
 * The block is where the lanes are: the slot and the shift of a slice together
   (`LeadIndex.elements`).  By the slot alone, rows of another block are taken
   for the lanes' own.
+* It ends where the data ends.  The lanes past the last row of a product read
+  zeros (`LeadIndex.valid`), whatever the operand has in the rows they are at
+  (`Symbol._data_end`; `test_lanes_past_rows.py` for what comes of it).
 * The pattern is asked for the tensor's row.  It numbers the cells of the
   tensor, and a box that starts past the first row numbers its own.
 * Nothing stored is a zero.  A read answers None there and a product leaves the
@@ -25,15 +28,18 @@ blocks of 16 and of 32 rows.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
 import sycl_oracle
 from tensorforge.backend import pir
 from tensorforge.backend.pir.core import INDEX, IRError, MemSpace
-from tensorforge.backend.symbol import LeadIndex
+from tensorforge.backend.symbol import LeadIndex, Symbol
 from tensorforge.common.basic_types import Addressing, Datatype, Residence
 from tensorforge.common.context import Context
+from tensorforge.common.exceptions import InternalError
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.spp import MaskSPP
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
@@ -77,6 +83,24 @@ def test_the_rows_of_a_block_a_loop_picks_are_not_known():
     assert LeadIndex('i', 16, 1, slot).elements() is None
     assert LeadIndex(0, 16, 1, value=slot).elements() is None
     assert LeadIndex(0, 16, 1, vaddr=slot).elements() is None
+
+
+@pytest.mark.parametrize('index, end', [
+    (LeadIndex(0, 16, 1), 40),
+    (LeadIndex(0, 16, 1, valid=5), 5),
+    (LeadIndex(1, 16, 1, offset=5, valid=3), 24),
+    (LeadIndex(1, 16, 1, width=2, valid=3), 38),
+    (LeadIndex(2, 16, 1, valid=9), 40),
+])
+def test_the_rows_behind_the_data_are_not_looked_up(index, end):
+    """Of a dimension that ends at 40 itself."""
+    assert Symbol._data_end(SimpleNamespace(name='a'), index, 40) == end
+
+
+def test_where_a_loop_picks_the_block_the_end_of_the_data_is_not_guessed():
+    index = LeadIndex('i', 16, 1, _builder().const(1, INDEX), valid=5)
+    with pytest.raises(InternalError, match='5 of the lanes'):
+        Symbol._data_end(SimpleNamespace(name='a'), index, 40)
 
 
 def test_a_store_without_a_value_is_refused():

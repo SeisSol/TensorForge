@@ -4269,8 +4269,21 @@ class MultilinearInstruction(ComputeInstruction):
             return op != 0 or not self._numbers_past(axis)
         if not getattr(sym, 'zero_past', False):
             return False
-        end = region.offset[axis] + region.bbox.upper()[axis]
-        return sym.data_view.get_bbox().upper()[axis] <= end
+        return (sym.data_view.get_bbox().upper()[axis]
+                <= self._end_of_rows(op, axis))
+
+    def _end_of_rows(self, op, axis) -> int:
+        """The row of operand `op` behind the last one this multiplication
+        reads along its `axis`.
+
+        Not where the operand's own window ends: `T[0:5] = B X` takes five
+        rows of a `B` whose window has eight, and the lanes past the five
+        have the other three -- in a register image that was loaded for the
+        window, or in an order of the reader's that is read whole."""
+        index = self._target[op][axis]
+        _, end = (self._ns[index] if index >= 0
+                  else self._ks[-index - 1])
+        return int(end + self._eff_offset(op, axis))
 
     def _numbers_past(self, axis) -> bool:
         """May the lanes past the rows this multiplication reads of its first
@@ -4300,8 +4313,9 @@ class MultilinearInstruction(ComputeInstruction):
             region.offset, region.bbox.upper())]
         span = self._num_threads * self._lead_width
         last = self._ns[self._target[0][axis]][1]
-        first[axis] = end[axis]
-        end[axis] = min(end[axis] + -last % span, int(obj.bbox.upper()[axis]))
+        first[axis] = self._end_of_rows(0, axis)
+        end[axis] = min(first[axis] + -last % span,
+                        int(obj.bbox.upper()[axis]))
         if first[axis] >= end[axis]:
             return False
         numbers = self._zero_pattern(obj)

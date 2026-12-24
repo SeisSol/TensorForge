@@ -362,6 +362,9 @@ def _multiplication(*operands, every_lane=True, numbers=False, path=False,
         _numbers_past=lambda axis: numbers)
     this._zero_past = lambda op, axis: MultilinearInstruction._zero_past(
         this, op, axis)
+    this._eff_offset = lambda op, axis: operands[op].offset[axis]
+    this._end_of_rows = lambda op, axis: MultilinearInstruction._end_of_rows(
+        this, op, axis)
     return this
 
 
@@ -452,11 +455,40 @@ def test_a_diagonal_s_weight_is_a_number_past_the_rows_where_all_share_it(
     """`_diagonal_past`: `C[i, j] = w_i B[i, j]` over 56 rows, in a sum of
     `rows` steps.  In registers `B` holds the rows `image`, from memory it is
     read in the lanes of the 56 alone."""
-    this = _multiplication(_operand(SymbolType.Data, (0, 56), (0, 56)),
-                           _operand(stype, image, (0, rows)))
-    this._ks = [(0, rows)]
-    this._opdim_to_nks = [['n0', 'k0'], ['k0', 'n1']]
+    this = _diagonal(_operand(stype, image, (0, rows)), rows)
     assert MultilinearInstruction._diagonal_past(this, diagonal) is number
+
+
+def _diagonal(operand, steps):
+    """`C[i, j] = w_i B[i, j]` over 56 rows, in a sum of `steps` steps."""
+    this = _multiplication(_operand(SymbolType.Data, (0, 56), (0, 56)),
+                           operand)
+    this._ks = [(0, steps)]
+    this._target = [[0, -1], [-1, 1]]
+    this._opdim_to_nks = [['n0', 'k0'], ['k0', 'n1']]
+    return this
+
+
+def test_rows_a_window_offers_past_the_product_s_are_numbers():
+    """`T[0:56] = B X` with 64 rows of `B` in its window, and in its image:
+    the lanes past the 56 hold rows 56 to 63 (`_end_of_rows`).  So they do
+    where the product is a diagonal's, which takes rows of `B` for the steps
+    of the sum."""
+    image = _operand(SymbolType.Register, (0, 64), (0, 64))
+    assert not _multiplication(image)._zero_past(0, 0)
+    this = _diagonal(image, 56)
+    assert not this._zero_past(1, 0)
+    assert MultilinearInstruction._diagonal_past(this, [2.5, 2.5])
+
+
+@pytest.mark.parametrize('end,reads_zero', [(88, True), (89, False)])
+def test_a_slice_of_an_image_is_followed_by_the_image_s_next_row(
+        end, reads_zero):
+    """Rows 32 to 87 read of an image that begins with them, and ends with
+    them or not."""
+    region = _operand(SymbolType.Register, (32, end), (0, 56))
+    region.offset = [32, 0]
+    assert _multiplication(region)._zero_past(0, 0) is reads_zero
 
 
 def _operator(numbers, box=(64, 5), addressing=Addressing.NONE):
@@ -464,28 +496,33 @@ def _operator(numbers, box=(64, 5), addressing=Addressing.NONE):
                   alias='A', datatype=Datatype.F64, data=numbers)
 
 
-def _read(tensor, options=(), columns=(0, 3)):
-    """`tensor[0:40, columns]` as the first operand of a product on 32
-    lanes."""
+def _read(tensor, options=(), columns=(0, 3), window=40):
+    """`tensor[0:window, columns]` as the first operand of a product of 40
+    rows on 32 lanes."""
     context = Context(arch='sm_86', backend='cuda', fp_type=Datatype.F64,
                       options=Options(**dict(options)))
     lo, hi = columns
-    return SimpleNamespace(
+    this = SimpleNamespace(
         _context=context, _num_threads=32, _lead_width=1,
         _ns=[(0, 40), (0, 9)], _target=[[0, -1], [-1, 1]],
         _zero_pattern=MultilinearInstruction._zero_pattern,
         _ops=[SimpleNamespace(symbol=SimpleNamespace(obj=tensor),
                               offset=[0, lo],
-                              bbox=BoundingBox([0, 0], [40, hi - lo]))])
+                              bbox=BoundingBox([0, 0], [window, hi - lo]))])
+    this._eff_offset = lambda op, axis: this._ops[op].offset[axis]
+    this._end_of_rows = lambda op, axis: MultilinearInstruction._end_of_rows(
+        this, op, axis)
+    return this
 
 
 def test_the_numbers_an_operator_has_past_the_window_are_looked_for():
     """`_numbers_past`: a number in rows 40..63 of the columns the product
-    reads, or numbers nobody told; not one in another column, none where the
-    operator's box ends with the window, and not where the operand is an
-    element's own or the host leaves it in its order, since every read of it
-    is then held to the rows.  A copy the file defines is ordered whatever
-    the host does (`_offer_order`)."""
+    reads, whether or not the operand's window ends with the product, or
+    numbers nobody told; not one in another column, none where the operator's
+    box ends with the window, and not where the operand is an element's own or
+    the host leaves it in its order, since every read of it is then held to
+    the rows.  A copy the file defines is ordered whatever the host does
+    (`_offer_order`)."""
     def past(*args, **kwargs):
         return MultilinearInstruction._numbers_past(_read(*args, **kwargs), 0)
 
@@ -497,6 +534,8 @@ def test_the_numbers_an_operator_has_past_the_window_are_looked_for():
     assert past(_operator(with_one_at(40, 0)))
     assert past(_operator(with_one_at(63, 2)))
     assert past(_operator(with_one_at(63, 3)), columns=(1, 4))
+    assert past(_operator(with_one_at(40, 0)), window=64)
+    assert not past(_operator(with_one_at(39, 0)), window=64)
     assert past(_operator(None))
     assert not past(_operator(with_one_at(39, 0)))
     assert not past(_operator(with_one_at(63, 3)))
