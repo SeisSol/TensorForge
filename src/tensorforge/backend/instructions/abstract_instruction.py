@@ -758,19 +758,28 @@ def registers_needed(context, body, num_threads: Optional[int] = None
   return PTXAS_NEED[0] + PTXAS_NEED[1] * total / 4
 
 
-def _pin_every(context, body, num_threads, need: Optional[float] = None
-               ) -> int:
+def _pin_every(context, body, num_threads, need: Optional[float] = None,
+               grouped: bool = False) -> int:
   """Every how many loads the emitter fences the body (`Options.pin_loads`),
-  0 for none.  `need`, where given, is the body's `registers_needed`.
+  0 for none.  `need`, where given, is the body's `registers_needed`;
+  `grouped` says whether the body serves a group of elements
+  (`Options.multi_element`).
 
   Where the target has a fence (`Lexic.pin_fence`): on CUDA `__syncwarp()`,
   and only for multiplications over whole warps -- one narrower shares its
   warp with others whose batch loop can end a trip earlier, and a full-mask
   `__syncwarp` there waits for lanes that never come; on AMD a scheduling
-  barrier, which is no rendezvous and goes anywhere.  `'auto'` fences every
-  `PIN_EVERY` loads where the body, counted in its own order, needs by
-  `PTXAS_NEED` more than the register file less `PIN_MARGIN` -- where ptxas
-  would spill it; elsewhere the pin is asked for by number.
+  barrier, which is no rendezvous and goes anywhere.
+
+  `'auto'` fences every `PIN_EVERY` loads where a grouped body, counted in its
+  own order, needs by `PTXAS_NEED` more than the register file less
+  `PIN_MARGIN` -- where ptxas would spill it.  Its walks read an element's
+  operands anew for each step on purpose, which ptxas makes one read of
+  without a fence: of 152 kernels of SeisSol's on a GB200, 66 change without
+  any and take 1.17 times as long in the geometric mean (`localFluxAll` at
+  orders 6 to 8 up to 3.7 times); with one ahead of every such read they take
+  as long as with these.  A body for one element is written in its own order
+  instead (`_names_values`), and elsewhere the pin is asked for by number.
   """
   # A build written again with a pin of the tuner's (`Generator.emitted_with_pin`).
   forced = getattr(context, 'forced_pin', None)
@@ -791,12 +800,56 @@ def _pin_every(context, body, num_threads, need: Optional[float] = None
     # The estimate is calibrated against ptxas (`PTXAS_NEED`); elsewhere the
     # pin is what a build asks for by number.
     return 0
+  if not grouped:
+    return 0
   budget = getattr(target.hw, 'max_reg_per_thread', None)
   if budget is None:
     return 0
   if need is None:
     need = registers_needed(context, body, num_threads)
   return PIN_EVERY if need > budget / 4 - PIN_MARGIN else 0
+
+
+#: How close to the register file the estimate may come before
+#: `inline_pir_values='auto'` names every value, in registers.
+NAMES_MARGIN = 15
+
+
+def _names_values(context, body, num_threads, need: Optional[float] = None,
+                  grouped: bool = False) -> bool:
+  """Whether the emitter names every value of `body` where the body produces
+  it, under `Options.inline_pir_values='auto'`.  `need`, where given, is the
+  body's `registers_needed`; `grouped` as `_pin_every` takes it.
+
+  A value written into its one reader takes the loads it reads along, and a
+  chain of sums becomes one expression at its last use, behind all the loads
+  of all its products.  nvcc's front end leaves loads and arithmetic in the
+  order of the text, and what ptxas then has to hold is every operand of the
+  chain at once -- not what `pir.pressure` counts, which is the body in its
+  own order.  Named, the text is that order.
+
+  So where the body needs, in its own order, all but `NAMES_MARGIN` registers
+  of the file, its values are named; anywhere else the loads up front cost
+  nothing but registers nobody wants, and hide their latency.  Of 270 kernels
+  of SeisSol's and sam(oa)^2's on a GB200, 88 are written differently for it
+  than with a fence every `PIN_EVERY` loads past the file less `PIN_MARGIN`:
+  0.95 times as long in the geometric mean, 46 of them faster by more than
+  2 % and 10 slower, the worst the viscoelastic order-6 derivative in double
+  (1.21 from 8192 elements on, 0.89 below).
+
+  A grouped body keeps those fences, and they its order.
+  """
+  if grouped or getattr(context.get_user_options(), 'inline_pir_values',
+                        True) != 'auto':
+    return False
+  hw = context.target.hw
+  budget = getattr(hw, 'max_reg_per_thread', None)
+  if str(hw.vendor).lower() != 'nvidia' or budget is None:
+    # The estimate is calibrated against ptxas (`PTXAS_NEED`).
+    return False
+  if need is None:
+    need = registers_needed(context, body, num_threads)
+  return need >= budget / 4 - NAMES_MARGIN
 
 
 def _fused_if_over_budget(context, attempt, finish,
@@ -1381,18 +1434,21 @@ class AbstractInstruction(ABC):
 
   @staticmethod
   def _emit_shared_body(context, writer, body, metrics=None,
-                        num_threads=None, need=None) -> None:
+                        num_threads=None, need=None, grouped=False) -> None:
     """Write `body`, counting into `metrics` (`common.metrics.BuildMetrics`)
     where it is given: what the emitter lays down, and the body's register
     footprint where the build asked for it.  `num_threads` is how many lanes
     a multiplication is spread over, `need` the body's `registers_needed`
-    where the caller asked already."""
+    where the caller asked already, `grouped` whether the body serves a group
+    of elements (`Options.multi_element`)."""
     _check_register_budget(body, _explicit_simd(context), context,
                            'shared body')
     if metrics is not None and metrics.pressure:
       _record_pressure(metrics, context, body, _explicit_simd(context),
                        num_threads)
-    context.pin_loads = _pin_every(context, body, num_threads, need)
+    context.pin_loads = _pin_every(context, body, num_threads, need, grouped)
+    context.names_values = _names_values(context, body, num_threads, need,
+                                         grouped)
     # The lanes of the multiplication, for what the emitter decides by them
     # (`Emitter._spmd_run_lanes`).
     context.mult_lanes = num_threads
@@ -1400,6 +1456,7 @@ class AbstractInstruction(ABC):
       pir.emit(body, writer, context, metrics)
     finally:
       context.pin_loads = 0
+      context.names_values = False
       context.mult_lanes = None
 
   def through_pir(self, writer: Writer, build) -> None:

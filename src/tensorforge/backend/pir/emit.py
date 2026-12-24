@@ -357,6 +357,9 @@ class Emitter:
         #: on every lane of its warp, which a full-mask fence needs.
         self._pin_every = 0
         self._pin_count = 0
+        #: Whether every value is named where the body produces it, none
+        #: written into its reader (`Options.inline_pir_values`).
+        self._names_all = False
         #: Whether loads from shared memory count toward a fence
         #: (`Options.pin_shared`).
         self._pin_shared = True
@@ -1309,15 +1312,7 @@ class Emitter:
         """
         _, uses = def_use(body)
         inline: set = set()
-        opts = getattr(self.context, 'get_user_options', None)
-        opts = opts() if opts is not None else None
-        if opts is not None and not getattr(opts, 'inline_pir_values', True):
-            # Nothing inlined: every value is named where it is produced.
-            return inline
-        if self._pin_every:
-            # Pinned, the text has to be the body's order: an inlined chain
-            # writes its loads first and its arithmetic as one expression at
-            # the last use, which is not the order the fences hold.
+        if self._names_all:
             return inline
 
         def scan(stmts: Tuple[Stmt, ...]) -> None:
@@ -1370,6 +1365,15 @@ class Emitter:
         self._pin_shared = (bool(forced) if forced is not None
                             else bool(getattr(options(), 'pin_shared', True)
                                       if options else True))
+        inlines = (getattr(options(), 'inline_pir_values', True)
+                   if options else True)
+        # The text has to be the body's order where that order is meant to
+        # reach the device compiler: an inlined chain writes its loads first
+        # and its arithmetic as one expression at the last use.
+        self._names_all = bool(
+            self._pin_every or not inlines
+            or (inlines == 'auto'
+                and getattr(self.context, 'names_values', False)))
         self._converged = True
         self._readers = {}
         self._decide_dpp_waits(body)
@@ -1499,16 +1503,25 @@ class Emitter:
         operation before this one has read, where the body was built to read
         it again (`abstract_instruction._reread_if_over_budget`).
 
-        Two loads of one address with no write between them are one to the
-        compiler in front of the device's own (NVVM under nvcc), and the value
-        is held from the first to the last: what the body was built a second
-        time to get rid of.  A guard on each load hides it, since every one is
-        a basic block of its own then; operators read without a guard
-        (`Options.pack_reads`) stand in one block, however many products read
+        Two loads of one address with no write between them are one to nvcc,
+        and the value is held from the first to the last: what the body was
+        built a second time to get rid of.  The compiler in front of ptxas
+        merges them within a basic block.  A guard on each load hides it,
+        since every one is a block of its own then; operators read without a
+        guard (`Options.pack_reads`) stand in one, however many products read
         them.  Three products of sam(oa)^2 over one staged operand of 225
         doubles, 16 lanes a multiplication, sm_100a: 255 registers and 3.7 kB
         of spill, and 188 and none with the fence -- 2.00 ns an element
         against 8.94 on a GB200.
+
+        ptxas merges them over the whole body, across blocks and across any
+        statement but a rendezvous.  So where all lanes of the multiplication
+        are here the fence is one (`Lexic.reread_fence`): SeisSol's
+        viscoelastic derivatives at orders 4 to 6, written in their own order
+        (`abstract_instruction._names_values`), ran 1.3 to 4.0 times as long
+        as with a `__syncwarp()` every 32 loads on a GB200, and with one
+        ahead of these loads alone 0.82 to 0.95 times, order 6 in double
+        1.21.
 
         By the buffer and not by the address, which a loop's trips or an index
         formed anew spell differently: where two operations read apart, the
@@ -1519,7 +1532,9 @@ class Emitter:
         operation = s.attr('operation')
         base = (s.accesses[0].base if s.accesses else None) or s.args[0]
         if self._readers.get(base, frozenset()) - {operation}:
-            fence = self._lexic().reread_fence()
+            lanes = (getattr(self.context, 'mult_lanes', None)
+                     if self._converged else None)
+            fence = self._lexic().reread_fence(lanes, self._hw())
             if fence:
                 self.writer(fence)
                 self._readers = {}

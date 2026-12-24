@@ -168,9 +168,18 @@ class CudaLexic(Lexic):
     # across (`Emitter._pin_load`); a full mask waits for every lane.
     return "__syncwarp();", True
 
-  def reread_fence(self):
-    # Seen by the compiler in front of ptxas alone, which merges two loads of
-    # one address with no write between them (`Emitter._keep_reread`).
+  def reread_fence(self, num_threads=None, hw=None):
+    # Two compilers merge the loads of one address: the one in front of ptxas
+    # within a basic block, which a statement that may write any memory
+    # keeps from it, and ptxas over the whole body, which sees through that
+    # and takes nothing across a `__syncwarp()` -- a NOP where the whole warp
+    # is converged.
+    if num_threads:
+      wave = hw.vec_unit_length
+      if num_threads % wave == 0:
+        return self.sync_simd()
+      if num_threads < wave:
+        return self.sync_mult(num_threads, hw)
     return 'asm volatile("" ::: "memory");'
 
   def sync_grid(self):
