@@ -1021,6 +1021,21 @@ def _repeats(s: Stmt) -> bool:
         (s.text or '').lstrip()) is not None
 
 
+def _lane_formed(loop: Stmt, values: Sequence[Value]) -> bool:
+    """Whether `loop` forms `values` itself, on every trip: it spells the
+    lane as a value of its own (`for_(lane_anchor=True)`,
+    `Options.sycl_lane_anchor`), and what the lanes do not agree on is made
+    from the lane.
+
+    The IR does not say so by itself.  The lane is spelled in the emitter, in
+    what stands in the loop by then, and until then it is one value ahead of
+    the loop and in it.  A pass that has the loop read a value from ahead of
+    it leaves the emitter nothing to spell, and the value is held through
+    every trip -- which the anchor is there to prevent."""
+    return bool(loop.attr('lane_anchor')) and any(
+        v.uniformity <= Uniformity.LANE for v in values)
+
+
 def _bump(versions: Dict[int, int], written: Sequence[int]) -> None:
     for vid in written:
         versions[vid] = versions.get(vid, 0) + 1
@@ -1039,7 +1054,10 @@ def _cse_body(body: Tuple[Stmt, ...], available: Dict[Any, Tuple[Value, ...]],
     its first statement as well, since it runs again behind them: a result
     from ahead of the loop is then not taken for a read of what the loop
     writes, a write behind the read included.  A branch's body does not --
-    a write behind a read in it cannot reach the read."""
+    a write behind a read in it cannot reach the read.
+
+    A loop that forms what the lane decides itself (`_lane_formed`) takes
+    none of it from ahead of it."""
     available = dict(available)
     versions = dict(versions)
     mapping: Dict[int, Value] = {}
@@ -1052,9 +1070,13 @@ def _cse_body(body: Tuple[Stmt, ...], available: Dict[Any, Tuple[Value, ...]],
             if written and _repeats(s):
                 inside = dict(versions)
                 _bump(inside, written)
+            reached = available
+            if s.attr('lane_anchor'):
+                reached = {k: v for k, v in available.items()
+                           if not _lane_formed(s, v)}
             regions = []
             for r in s.regions:
-                inner, inner_map = _cse_body(r.body, available, inside)
+                inner, inner_map = _cse_body(r.body, reached, inside)
                 regions.append(replace(r, body=substitute(inner, inner_map)))
             out.append(replace(s, regions=tuple(regions)))
             _bump(versions, written)
@@ -1725,7 +1747,8 @@ def licm(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
 
     A value the loop writes in place (`_written`) is not invariant, though
     no statement of the loop defines it: a read of it stays in the loop, and
-    so does a statement whose result the loop writes."""
+    so does a statement whose result the loop writes.  Nor is what a loop
+    forms from the lane on every trip (`_lane_formed`)."""
     out: List[Stmt] = []
     for s in body:
         s = _map_regions(s, lambda __b: licm(__b))
@@ -1771,6 +1794,8 @@ def _split_invariant(loop: Stmt) -> Tuple[List[Stmt], Tuple[Stmt, ...]]:
             # Its result is written in place behind it in the loop: computed
             # once ahead, every trip after the first would start from the
             # last trip's write.
+            invariant = False
+        if invariant and _lane_formed(loop, s.target):
             invariant = False
 
         if invariant and s.accesses:

@@ -1909,7 +1909,9 @@ declare('sycl_lane_anchor',
             'precision, but up to 1.58x where IGC chains the FMA '
             'accumulations of the anchored loop.  Applied at the emission, '
             'to the text the batch loop\'s body is written in, so that the '
-            'passes reading the lane see it as before.  Not for the explicit '
+            'passes reading the lane see it as before; those that take a '
+            'value out of a loop, or have it read one from ahead of it, '
+            'leave to this loop what the lane decides.  Not for the explicit '
             'vector, AdaptiveCpp, or under `sycl_dpas`; off by default.')
 
 declare('sycl_dpas',
