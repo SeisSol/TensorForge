@@ -2575,6 +2575,25 @@ GROUPS = {
              '               ? permlanex16<true, false>(value, LaneBcst)\n'
              '               : value;')),
     ]),
+
+    # The rotation of a row, in the header and in the model of it.
+    'transposes': ('tests/test_amd_transposes.py', [
+        ('one register of the sixteen takes the lanes ahead of it',
+         sub(HIP, 'const T u10 = dppUpdate<0x124, ',
+             'const T u10 = dppUpdate<0x12c, ')),
+        ('two registers of the four take the lanes ahead of them',
+         subs(HIP,
+              ('const T u1 = dppUpdate<0x124, 0b1111, 0b1010, true>(v2, v1)',
+               'const T u1 = dppUpdate<0x12c, 0b1111, 0b1010, true>(v2, v1)'),
+              ('const T u2 = dppUpdate<0x12c, 0b1111, 0b0101, true>(v1, v2)',
+               'const T u2 = dppUpdate<0x124, 0b1111, 0b0101, true>(v1, v2)'))),
+        ('a rotate right that moves a value to the lower lane',
+         sub(Path('tests/harness/wavesim.py'),
+             '        return [vals[(l & ~15) + ((l - n) % 16)] '
+             'for l in range(len(vals))]\n',
+             '        return [vals[(l & ~15) + ((l + n) % 16)] '
+             'for l in range(len(vals))]\n')),
+    ]),
 }
 
 
