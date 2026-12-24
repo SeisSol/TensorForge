@@ -666,6 +666,20 @@ def test_a_pin_that_keeps_the_spilling_is_not_taken(pin_tuned):
     assert scorer.asked[:2] == [(32, 0), (32, 32)]
 
 
+def test_a_body_the_estimate_names_is_not_fenced(monkeypatch, pin_tuned):
+    """Near the register file a body is written in its own order without a
+    fence (`Options.inline_pir_values`), and a fence costs time there: the
+    pinned build is not even asked about.  Asked to inline, it is."""
+    monkeypatch.setattr(tuning, '_estimated_need', lambda result: 250)
+    spills = {(32, 0): 7308, (32, 32): 148}
+    pick, scorer = pin_tuned(spills, pin_loads='auto')
+    assert pick.get('pin_loads') == 0
+    assert all(pin == 0 for _, pin in scorer.asked)
+    pick, scorer = pin_tuned(spills, pin_loads='auto',
+                             inline_pir_values=True)
+    assert pick.get('pin_loads') == 32
+
+
 def test_the_pin_is_the_compilers_only_under_auto_and_whole_warps(pin_tuned):
     """Off where 0 is asked (on NVIDIA 'auto' is the default,
     `Preferences.pin_loads`); and sixteen lanes share a warp with another

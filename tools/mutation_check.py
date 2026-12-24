@@ -13172,9 +13172,68 @@ GROUPS['keptrereads'] = ('tests/test_kept_rereads.py', [
      sub(HIP_LEXIC, "    # up to 12 %.\n    return None\n",
          "    # up to 12 %.\n    return super().reread_fence()\n", 1)),
     ('nvcc under HIP not told',
-     sub(HIP_LEXIC, "      return super().reread_fence()\n",
+     sub(HIP_LEXIC, "      return super().reread_fence(num_threads, hw)\n",
          "      return None\n", 1)),
+    ('ptxas not kept from the reads',
+     sub(EMIT, "            lanes = (getattr(self.context, 'mult_lanes', None)\n"
+               '                     if self._converged else None)\n',
+         '            lanes = None\n', 1)),
+    ('a rendezvous under a condition of a lane',
+     sub(EMIT, "            lanes = (getattr(self.context, 'mult_lanes', None)\n"
+               '                     if self._converged else None)\n',
+         "            lanes = getattr(self.context, 'mult_lanes', None)\n", 1)),
+    ('half a warp waiting for the whole of it',
+     sub(CUDA_LEXIC, '      if num_threads < wave:\n'
+                     '        return self.sync_mult(num_threads, hw)\n'
+                     "    return 'asm",
+         '      if num_threads < wave:\n'
+         '        return self.sync_simd()\n'
+         "    return 'asm", 1)),
 ])
+
+#: A body near the register file is written in its own order, one for a group
+#: of elements fenced.
+GROUPS['textorder'] = (
+    'tests/test_text_order.py tests/test_pin_loads.py '
+    'tests/test_lanes_rule.py'
+    '::test_a_body_the_estimate_names_is_not_fenced', [
+        ('a body named only where it is past the file',
+         sub(ABSTR, '  return need >= budget / 4 - NAMES_MARGIN\n',
+             '  return need >= budget / 4\n', 1)),
+        ('every body named',
+         sub(ABSTR, '  return need >= budget / 4 - NAMES_MARGIN\n',
+             '  return True\n', 1)),
+        ("a group's body named without its fences",
+         sub(ABSTR, '  if grouped or getattr(context.get_user_options(), '
+                    "'inline_pir_values',\n"
+                    "                        True) != 'auto':\n",
+             '  if getattr(context.get_user_options(), '
+             "'inline_pir_values',\n"
+             "             True) != 'auto':\n", 1)),
+        ('the body of one element fenced by count as well',
+         sub(ABSTR, '  if not grouped:\n    return 0\n', '', 1)),
+        ("a group's body taken for one element's",
+         sub(GEN, '                  self._element_group is not None)\n',
+             '                  False)\n', 1)),
+        ("a body's order left to what is written behind it",
+         sub(ABSTR, '      context.names_values = False\n', '', 1)),
+        ("ptxas's estimate asked of another compiler's body",
+         sub(ABSTR, "  if str(hw.vendor).lower() != 'nvidia' or budget is "
+                    'None:\n',
+             '  if budget is None:\n', 1)),
+        ('the estimate not heard by the emitter',
+         sub(EMIT, "            or (inlines == 'auto'\n"
+                   "                and getattr(self.context, 'names_values', "
+                   'False)))\n',
+             '            or False)\n', 1)),
+        ('a named body built again pinned',
+         sub(TUNING, '                or _names_by_estimate(builds[cand])):\n',
+             '                ):\n', 1)),
+        ('a body asked to be inlined taken for a named one',
+         sub(TUNING, '            or result.context.get_user_options()'
+                     ".inline_pir_values != 'auto'):\n",
+             '            ):\n', 1)),
+    ])
 
 #: What the tests of staged operands and of the loop around them read off the
 #: text.

@@ -4227,7 +4227,8 @@ class Generator:
             with writer.AnonymousScope():
               AbstractInstruction._emit_shared_body(
                   self._context, writer, section.body, self._metrics,
-                  self._num_threads, section.need)
+                  self._num_threads, section.need,
+                  self._element_group is not None)
             self._metrics.record_section_code(
                 (self._metrics.code_units or 0) - before)
         finally:
