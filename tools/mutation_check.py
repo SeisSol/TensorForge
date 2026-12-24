@@ -2563,6 +2563,18 @@ GROUPS = {
                    '                   for key in self._keys(tensor))\n',
              '        return id(tensor) in self._read_behind_write\n', 1)),
     ]),
+
+    # What `hip.h` moves between the lanes of a wave.
+    'laneexchange': ('tests/test_lane_exchange.py', [
+        # hipcc shows it in the code, the header's own text without hipcc.
+        ('a row of sixteen moves in the lanes that take it alone',
+         sub(HIP,
+             '    const T moved = permlanex16<true, false>(value, LaneBcst);\n'
+             '    return (__lane_id() / 16) != Lane ? moved : value;',
+             '    return (__lane_id() / 16) != Lane\n'
+             '               ? permlanex16<true, false>(value, LaneBcst)\n'
+             '               : value;')),
+    ]),
 }
 
 

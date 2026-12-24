@@ -237,9 +237,14 @@ __device__ __forceinline__ T broadcast(T value) {
     return broadcast_warp(value, Lane);
   } else if constexpr (Block == 32 && Subblock == 16 && AsmVersion >= 10000) {
     constexpr uint64_t LaneBcst = 0xfedcba9876543210_u64;
-    return (__lane_id() / 16) != Lane
-               ? permlanex16<true, false>(value, LaneBcst)
-               : value;
+    // Every lane makes the move, and those of the other row take it.  The
+    // rule holds for this whole header: a lane exchange never stands in an
+    // arm of a condition.  It would run in the lanes that take the arm and
+    // read others that are switched off there, and the compiler guarantees
+    // what a register holds only for lanes that run -- one it has spilled
+    // comes back from memory for those alone.
+    const T moved = permlanex16<true, false>(value, LaneBcst);
+    return (__lane_id() / 16) != Lane ? moved : value;
   } else if constexpr (Block == 16 && Subblock == 1 && AsmVersion >= 9010) {
     // `row_newbcast` on CDNA 2 and 3, `row_share` from gfx10 on: the same
     // encoding, and both give every lane of a 16-lane row lane `Lane`'s value.
