@@ -17,7 +17,8 @@ baseline: each group's target runs once unmutated before its mutations; a
 target that fails there -- a timeout included -- makes the group VOID, none of
 its mutations made or run or counted, the group named in the closing line and
 the run failed, where every mutation would have read as caught.  And the
-mutation itself: one that leaves a file no test can import is refused.
+mutation itself: one that leaves a file no test can import is refused, and so
+is one whose anchor stands at several places.
 """
 
 from __future__ import annotations
@@ -121,6 +122,73 @@ def test_a_mutation_that_leaves_no_python_is_refused(tmp_path):
     header.write_text('if (flag) {\n  wait();\n}\n')
     assert harness.sub(header, '  wait();\n', '', 1)() == (
         header, 'if (flag) {\n}\n')
+
+
+#: One term in a function, and twice in a method.
+TWICE = ('def first(a):\n'
+         '    return a + 1\n'
+         '\n'
+         '\n'
+         'class Trip:\n'
+         '    def second(self, a):\n'
+         '        a = a + 1\n'
+         '        return a + 1\n')
+
+
+def test_an_anchor_at_several_places_is_refused(tmp_path, monkeypatch, capsys):
+    """The first of them was changed, which is another function's as soon as
+    a line like it is written ahead of the one that was meant.  The tests may
+    catch that as well, and the fault the mutation names is never made."""
+    harness = _harness()
+    victim = tmp_path / 'victim.py'
+    victim.write_text(TWICE)
+    refused = [('sub', harness.sub(victim, 'a + 1', 'a - 1', 1)),
+               ('too few', harness.sub(victim, 'a + 1', 'a - 1', 4)),
+               ('subs', harness.subs(victim, ('first', 'last'),
+                                     ('a + 1', 'a - 1'))),
+               ('resub', harness.resub(victim, r'a \+ 1', 'a - 1'))]
+    for _, mutation in refused:
+        with pytest.raises(AssertionError, match='at 3 places'):
+            mutation()
+
+    # As an anchor that is gone, in the dry run.
+    monkeypatch.setattr(harness, 'GROUPS', {'group': ('tests', refused)})
+    assert harness._dry_run(['group']) == 1
+    out = capsys.readouterr().out
+    assert '  group: subs: the anchor stands at 3 places in' in out
+    assert '\n4 anchor(s) no longer match\n' in out
+
+    # Where every place is meant, that is said.
+    for mutation in (harness.sub(victim, 'a + 1', 'a - 1', 3),
+                     harness.sub(victim, 'a + 1', 'a - 1', 0),
+                     harness.resub(victim, r'a \+ 1', 'a - 1', 0)):
+        assert mutation() == (victim, TWICE.replace('a + 1', 'a - 1'))
+
+
+def test_a_mutation_names_the_function_it_is_made_in(tmp_path):
+    """A line that several functions have is changed in the one named, a
+    method by its class's name and its own."""
+    harness = _harness()
+    victim = tmp_path / 'victim.py'
+    victim.write_text(TWICE)
+
+    def changed(old, new, within):
+        return harness.sub(victim, old, new, 1, within=within)()[1]
+    assert changed('a + 1', 'a - 1', 'first') == (
+        TWICE.replace('a + 1', 'a - 1', 1))
+    assert changed('return a + 1', 'return a', 'Trip.second') == (
+        TWICE[:-len(' + 1\n')] + '\n')
+    with pytest.raises(AssertionError, match='at 2 places'):
+        changed('a + 1', 'a - 1', 'Trip.second')
+    with pytest.raises(AssertionError, match='did not apply'):
+        changed('a = a + 1', 'a = a', 'first')
+    with pytest.raises(AssertionError, match='leaves no Python'):
+        changed('return a + 1', '', 'first')
+    with pytest.raises(AssertionError, match='defines second 0 times'):
+        changed('a = a + 1', 'a = a', 'second')
+    victim.write_text(TWICE + '\n\ndef first(a, b):\n    return a + b\n')
+    with pytest.raises(AssertionError, match='defines first 2 times'):
+        changed('a + 1', 'a - 1', 'first')
 
 
 def test_a_hung_run_is_caught_and_named_apart(tmp_path, monkeypatch, capsys):

@@ -518,6 +518,15 @@ def test_a_packed_operand_is_not_reached_by_a_transpose():
         packed, relayout.transposed(4, 64), 4) is None
 
 
+def test_an_exchange_of_more_bits_is_not_reached_by_a_transpose():
+    """The fragment of sixteen lanes has four bits of the lane change places
+    with four of the register, and `transpose4x4b32` does that to two."""
+    from tensorforge.backend.instructions.compute.primitives.amd import relayout
+    gap = relayout.nest_shared(16, 64), relayout.transposed(16, 64)
+    assert relayout.transposes_between(*gap, 4) is None
+    assert relayout.transposes_between(*gap, 16) == 1
+
+
 def test_the_gathers_are_the_solver_s_answer():
     """`accumulator_gathers` reads the solver rather than walking lanes.
 

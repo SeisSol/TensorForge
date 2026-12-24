@@ -265,17 +265,20 @@ def _failures(result, last=10):
 
 @functools.lru_cache(maxsize=None)
 def _statements(text):
-    """The statements of a Python file and those of its classes, as offsets of
-    their lines' start and end, a class's own behind it."""
+    """The statements of a Python file and those of its classes, a class's own
+    behind it: the offsets of their lines' start and end, and the name that
+    one defines, a method's with its class's (`_Fold.issue`)."""
     lines = [0]
     for line in text.split('\n'):
         lines.append(lines[-1] + len(line) + 1)
-    found, blocks = [], [ast.parse(text)]
-    for block in blocks:
+    found, blocks = [], [(ast.parse(text), '')]
+    for block, inside in blocks:
         for part in block.body:
-            found.append((lines[part.lineno - 1], lines[part.end_lineno]))
+            name = inside + part.name if hasattr(part, 'name') else None
+            found.append((lines[part.lineno - 1], lines[part.end_lineno],
+                          name))
             if isinstance(part, ast.ClassDef):
-                blocks.append(part)
+                blocks.append((part, f'{name}.'))
     return found
 
 
@@ -284,7 +287,7 @@ def _no_python(text, out, first, last):
     `last`, or None.  The files are long and the mutations many: the smallest
     statement around the change is read first (`_statements`), and the file
     only where that is in error or there is none."""
-    around = [(start, end) for start, end in _statements(text)
+    around = [(start, end) for start, end, _ in _statements(text)
               if start < first and last <= end]
     pieces = [out]
     if around:
@@ -318,12 +321,43 @@ def _applied(path, text, out, first, last):
     return path, out
 
 
-def sub(path, old, new, count=0):
+def _span(path, text, within):
+    """The offsets of the function, the class or the method `within` names in
+    `text`, or of the whole of it."""
+    if within is None:
+        return 0, len(text)
+    spans = [(start, end) for start, end, name in _statements(text)
+             if name == within]
+    if len(spans) != 1:
+        raise AssertionError(
+            f'{path} defines {within} {len(spans)} times, so this check is '
+            f'no longer testing anything')
+    return spans[0]
+
+
+def _one_place(path, found, count):
+    """Refuse an anchor that stands at more places than the mutation says, or
+    at fewer.  The first of them would be changed, which need not be the one
+    the mutation is named for: its tests may well catch that, and nobody
+    learns that the fault it names goes unnoticed."""
+    if count and found and found != count:
+        raise AssertionError(
+            f'the anchor stands at {found} places in {path} and not at '
+            f'{count}, so this check may be testing another one than it '
+            f'names: take the lines around it into the anchor, name the '
+            f'function (within=), or change every place (count=0)')
+
+
+def sub(path, old, new, count=0, within=None):
     """A mutation as (path, replacement-text), failing loudly if it no-ops
     or leaves a file nothing can import (`_applied`).
 
     A mutation that does not apply silently reports its guard as working,
-    which is the failure mode this whole file exists to avoid.
+    which is the failure mode this whole file exists to avoid.  One that
+    applies elsewhere does as well: `old` stands at `count` places, or it is
+    refused (`_one_place`); 0 changes every place there is.  Where a line
+    stands in several functions, `within` names the one that is meant, a
+    method with its class.
     """
     def make():
         if not path.exists():
@@ -334,11 +368,14 @@ def sub(path, old, new, count=0):
                 f'{path} does not exist: the file has moved, so this check is '
                 f'no longer testing anything')
         text = path.read_text()
-        out = text.replace(old, new) if not count else text.replace(old, new, count)
-        last = text.find(old) if count == 1 else text.rfind(old)
-        return _applied(path, text, out, text.find(old), last + len(old))
+        start, end = _span(path, text, within)
+        part = text[start:end]
+        _one_place(path, part.count(old), count)
+        return _applied(path, text,
+                        text[:start] + part.replace(old, new) + text[end:],
+                        start + part.find(old),
+                        start + part.rfind(old) + len(old))
     return make
-
 
 
 def resub(path, pattern, repl, count=1):
@@ -348,7 +385,7 @@ def resub(path, pattern, repl, count=1):
     renumbers them: an anchor spelled with `v41_data` stops matching the
     first time the corpus is rewritten, for no reason the check cares about.
     The pattern names the construct instead -- a call, its arity, a type --
-    and the same "did not apply" rule holds.
+    and the same rules hold: it matches, and at `count` places.
     """
     compiled = re.compile(pattern)
 
@@ -358,7 +395,8 @@ def resub(path, pattern, repl, count=1):
                 f'{path} does not exist: the file has moved, so this check is '
                 f'no longer testing anything')
         text = path.read_text()
-        out = compiled.sub(repl, text, count=count)
+        out, found = compiled.subn(repl, text)
+        _one_place(path, found, count)
         if out == text:
             raise AssertionError(
                 f'mutation did not apply to {path}: the code has moved, so '
@@ -368,8 +406,8 @@ def resub(path, pattern, repl, count=1):
 
 
 def subs(path, *pairs):
-    """Several `sub`s of one file as one mutation, each applied once and in
-    order: a defect that is two edits apart."""
+    """Several `sub`s of one file as one mutation, each applied in its turn
+    at the one place it names: a defect that is two edits apart."""
     def make():
         if not path.exists():
             raise AssertionError(
@@ -381,9 +419,11 @@ def subs(path, *pairs):
                 raise AssertionError(
                     f'mutation did not apply to {path}: the code has moved, '
                     f'so this check is no longer testing anything')
-            out = out.replace(old, new, 1)
+            _one_place(path, out.count(old), 1)
+            out = out.replace(old, new)
         return _applied(path, text, out, 0, len(text))
     return make
+
 
 GROUPS = {
     # The IR-level bank analysis.  A mistake in it that over-reports is the
@@ -408,8 +448,10 @@ GROUPS = {
              '        if True:\n            continue', 1)),
         ('the width read from the target for a store too',
          sub(Path('src/tensorforge/backend/pir/banks.py'),
-             "            carrier = (stmt.target[0] if stmt.op == Op.LOAD and stmt.target",
-             "            carrier = (stmt.target[0] if stmt.target", 1)),
+             "            carrier = (stmt.target[0] if stmt.op == Op.LOAD and stmt.target\n"
+             "                       else stmt.args[1] if len(stmt.args) > 1 else None)\n",
+             "            carrier = stmt.target[0] if stmt.target else None\n", 1,
+             within='analyze')),
         ('a numpy integer is not an integer again',
          sub(Path('src/tensorforge/backend/pir/banks.py'), '        return operator.index(operand)',
              '        return operand if isinstance(operand, int) else 1 / 0', 1)),
@@ -1537,7 +1579,8 @@ GROUPS = {
         ('the broadcast layout as first annotated',
          sub(PKG / 'relayout.py',
              '    return RegisterLayout((LaneAxis(step, 1),))\n',
-             '    return RegisterLayout((LaneAxis(threads // step, step),))\n', 1)),
+             '    return RegisterLayout((LaneAxis(threads // step, step),))\n', 1,
+             within='_broadcast_result')),
         ('movdpp16 claims the wrong period',
          sub(PKG / 'relayout.py',
              '    return RegisterLayout((LaneAxis(max(threads // 16, 1), 16),))',
@@ -1631,10 +1674,10 @@ GROUPS = {
         ('a transfer moved past whatever stands above it',
          sub(MOVE, '        if not (register and x.op is Op.BARRIER and not x.regions) and not (\n'
                    '                crosses(moving, footprint(x))):',
-             '        if False:', 1)),
+             '        if False:', 1, within='_hoist')),
         ('a shared transfer moved across a barrier',
          sub(MOVE, '        if not (register and x.op is Op.BARRIER',
-             '        if not (x.op is Op.BARRIER', 1)),
+             '        if not (x.op is Op.BARRIER', 1, within='_hoist')),
         ('the distance ignored',
          sub(MOVE, '            if len(passed) + 1 >= distance:',
              '            if len(passed) + 1 >= 1:', 1)),
@@ -1773,7 +1816,7 @@ GROUPS = {
         ('a capped transfer taken past what it may not cross',
          sub(MOVE, '        if not (register and x.op is Op.BARRIER and not x.regions) and not (\n'
                    '                crosses(moving, footprint(x))):\n'
-                   '            break\n', '', 1)),
+                   '            break\n', '', 1, within='_sink')),
         ('a capped transfer taken below its cover',
          sub(MOVE, '        if ahead - units[n] < cover:\n            break\n', '', 1)),
         ('a copy capped against its first read rather than its wait',
@@ -1944,7 +1987,7 @@ GROUPS = {
              '    head = replace(first, target=(vec,),', 1)),
         ('an SPMD run where the sub-group is not the multiplication',
          sub(EMIT, '                or target.sub_group_width(lanes) != lanes):\n',
-             '                ):\n', 1)),
+             '                ):\n', 1, within='Emitter._spmd_run_lanes')),
     ]),
 
     'bulk': ('tests/test_bulk_copies.py', [
@@ -2016,7 +2059,7 @@ GROUPS = {
              '        if False:\n', 1)),
         ('a copy of a narrow multiplication taken',
          sub(ENGINES, '    if threads % wave:\n',
-             '    if False:\n', 1)),
+             '    if False:\n', 1, within='lds_dma_refusal')),
         ('a drain in a body of DMA copies written as nothing',
          sub(EMIT, "            if cls == 'all' and self._copy_counter is not None:\n",
              '            if False:\n', 1)),
@@ -2763,8 +2806,10 @@ GROUPS = {
              '        if d is None:\n            return None', 1)),
         ('the slots read where the loads stood',
          subs(TRIPS,
-              ('    declare: List[Stmt] = []\n',
-               '    declare: List[Stmt] = []\n    placed = {}\n'),
+              ('    declare: List[Stmt] = []\n'
+               '    moved = {id(d) for _, deps in found for d in deps}\n',
+               '    declare: List[Stmt] = []\n    placed = {}\n'
+               '    moved = {id(d) for _, deps in found for d in deps}\n'),
               ('            head.extend(built[:-1])\n'
                '            head.append(replace(built[-1], target=(x.target[0],)))\n',
                '            placed[id(x)] = tuple(built[:-1]) + (\n'
@@ -2922,7 +2967,7 @@ GROUPS = {
              '    return ((layout.whole_waves or layout.contiguous)\n', 1)),
         ('a target without readfirstlane asked for it',
          sub(TARGET, "        return self.hw.vendor == 'amd' and self.backend == 'hip'",
-             '        return True', 1)),
+             '        return True', 1, within='Target.reads_first_lane')),
         ('the switch ignored',
          sub(GEN, '            and self._context.get_user_options().wave_uniform_rows)',
              '            and True)', 1)),
@@ -3088,7 +3133,8 @@ GROUPS = {
              "        for name, fn in (('rows-fold', folded),):\n", 1)),
         ('the oracle taking a lane\'s own copy',
          sub(ORACLE, '        run = self.lockstep\n        if run is None:\n',
-             '        run = self.lockstep\n        if True:\n', 1)),
+             '        run = self.lockstep\n        if True:\n', 1,
+             within='Interp._wave_uniform')),
         ('the oracle picking the first value',
          sub(ORACLE, '    return values[int(mult)]\n', '    return values[0]\n', 1)),
         ('the header picking the value after',
@@ -3141,7 +3187,7 @@ GROUPS = {
         ('a compressed operand asked for over its view',
          sub(Path('src/tensorforge/backend/instructions/ptr_manip.py'),
              "        or not getattr(obj, 'is_dense', lambda: True)()):",
-             "        or False):", 1)),
+             "        or False):", 1, within='GetElementPtr._extent')),
     ]),
 
     'equiv': ('tests/test_access_equiv.py', [
@@ -3240,7 +3286,7 @@ GROUPS = {
         ('a literal handed to a reference parameter',
          resub(Path('tests/snapshots/gemm_56x18_x_18x18.hip.cpp'),
                r'tensorforge::transpose4x4b32\((\w+), (\w+), \w+, \w+,',
-               r'tensorforge::transpose4x4b32(\1, \2, 0.0f, 0.0f,')),
+               r'tensorforge::transpose4x4b32(\1, \2, 0.0f, 0.0f,', 0)),
         ('an argument dropped from a transpose',
          resub(Path('tests/snapshots/gemm_square_16.hip.cpp'),
                r'(tensorforge::transpose16x16b32\((?:\w+, ){14}\w+), \w+\);',
@@ -3252,7 +3298,7 @@ GROUPS = {
         ('an MFMA accumulator of the wrong width',
          resub(Path('tests/snapshots/gemm_56x18_x_18x18.hip.cpp'),
                r'tensorforge::VectorT<float, 4> (\w+_acc) =',
-               r'tensorforge::VectorT<float, 2> \1 =')),
+               r'tensorforge::VectorT<float, 2> \1 =', 0)),
         ('a store past the end of a shared-memory declaration',
          sub(Path('tests/snapshots/gemm_square_16.hip.cpp'),
              'float* localShrMem0 = &totalShrMem[16 * threadIdx.y + 0];',
@@ -3320,11 +3366,13 @@ GROUPS = {
         ('a mid-slot fill claimed anyway',
          sub(Path('src/tensorforge/backend/symbol.py'),
              'if not isinstance(index, int) or index % (threads * vec) != 0:',
-             'if not isinstance(index, int):', 1)),
+             'if not isinstance(index, int):', 1,
+             within='Symbol._record_linear_layout')),
         ('two disagreeing fills, last one wins',
          sub(Path('src/tensorforge/backend/symbol.py'),
              '      self.layout = None\n      return\n    self.layout = layout',
-             '      pass\n    self.layout = layout', 1)),
+             '      pass\n    self.layout = layout', 1,
+             within='Symbol._record_linear_layout')),
         ('the layout lost on clone',
          sub(Path('src/tensorforge/backend/symbol.py'),
              '    cloned.layout = self.layout\n', '', 1)),
@@ -3523,7 +3571,8 @@ GROUPS = {
         ('a raw statement made movable by declaring no accesses',
          sub(Path('src/tensorforge/backend/pir/build.py'),
              '                             pure=False, movable=False,',
-             '                             pure=False, movable=(accesses == ()),', 1)),
+             '                             pure=False, movable=(accesses == ()),', 1,
+             within='IRBuilder.__call__')),
         ('a varalloc name asked to claim a use it cannot have',
          sub(Path('src/tensorforge/backend/pir/build.py'),
              '        self._by_name.pop(str(v), None)\n', '', 1)),
@@ -3720,11 +3769,15 @@ GROUPS = {
              "    return ('v', stmt.target[0].id)", 1)),
     ]),
 
-    'operands': ('tests/test_snapshots.py', [
+    # How an operand reaches the lanes that AMD's matrix and DPP instructions
+    # read, asked of the solver and of the kernels on the oracle.
+    'operands': ('tests/test_sparse_layout.py tests/test_bitlayout.py '
+                 'tests/test_amd_oracle.py', [
         ('hfma asks for the wrong distribution',
          sub(PKG / 'relayout.py',
              '    return RegisterLayout((LaneAxis(step, 1),))\n',
-             '    return RegisterLayout((LaneAxis(max(step // 2, 1), 1),))\n', 1)),
+             '    return RegisterLayout((LaneAxis(max(step // 2, 1), 1),))\n', 1,
+             within='fmadpp_operand_layout')),
         ('the transpose skipped, MFMA fed a raw load',
          sub(PKG / 'codegen.py',
              '                        reached = transpose(regs)',
@@ -4146,7 +4199,8 @@ GROUPS = {
              '\n      pass\n', 1)),
         ('a pointwise result stored nowhere',
          sub(OPB, '        self._home_store = lambda: StoreRegToShr(\n',
-             '        lambda: StoreRegToShr(\n', 1)),
+             '        lambda: StoreRegToShr(\n', 1,
+             within='OperationBuilder.pointwise_dest')),
         ('a result laid over its own box',
          sub(MLB, '    view = dest_symbol.data_view\n    if view is None:\n',
              '    view = None\n    if view is None:\n', 1)),
@@ -4352,7 +4406,8 @@ GROUPS = {
              '            if False:\n', 1)),
         ('a run of registers read from their first',
          sub(Path('src/tensorforge/backend/pir/emit_esimd.py'),
-             '            lo = head or 0\n', '            lo = 0\n', 1)),
+             '            lo = head or 0\n', '            lo = 0\n', 1,
+             within='EsimdEmitter._emit_simd_load')),
     ]),
     # What a thread's index and register say by themselves, said about a
     # vector: where its elements lie, what one of its lanes holds, and that a
@@ -5072,7 +5127,7 @@ GROUPS = {
              '            or False):\n', 1)),
         ('an access through the symbol left global',
          sub(BUFFERS, "        base = (named or {}).get(getattr(base, 'name', None))\n",
-             '        base = None\n', 1)),
+             '        base = None\n', 1, within='buffer_base')),
         ('a name declared in a region taken as declared behind it',
          sub(BUFFERS, '        named = dict(named)\n        out = []\n',
              '        out = []\n', 1)),
@@ -5613,7 +5668,8 @@ GROUPS = {
          sub(ENGINES, "    operands = ([(f'+{acc}', v) for v in c] + [(reg, v) for v in a]\n",
              "    operands = ([(f'={acc}', v) for v in c] + [(reg, v) for v in a]\n", 1)),
         ('D numbered from A',
-         sub(ENGINES, '    d = group(len(c), 0)\n', '    d = group(len(c), len(a))\n', 1)),
+         sub(ENGINES, '    d = group(len(c), 0)\n', '    d = group(len(c), len(a))\n', 1,
+             within='_lower_mma_sync')),
         ('FP64 operands in 32-bit registers',
          sub(ENGINES, "    acc, reg = ('d', 'd') if wide else ('f', 'r')\n",
              "    acc, reg = ('d', 'r') if wide else ('f', 'r')\n", 1)),
@@ -6335,6 +6391,10 @@ GROUPS = {
         ('B in fragments for an asynchronous engine',
          sub(Path('src/tensorforge/generators/element_group.py'), "                      'canonical' if asynchronous else 'fragments',\n",
              "                      'fragments',\n", 1)),
+        ('B reaching past its window where a descriptor reads it',
+         sub(ME_SECTION, "                b.op('lt', BOOL, row, r1, hint='in'), hint='in'),\n",
+             "                b.op('lt', BOOL, row, r1 + 2, hint='in'), hint='in'),\n", 1,
+             within='MultiElementOperators._canonical')),
         ('B unsplit on the asynchronous engines',
          sub(Path('src/tensorforge/generators/element_group.py'), "                      split and step.lowering in ('mma_sync',)\n                      + ASYNC_LOWERINGS,\n",
              "                      split and step.lowering == 'mma_sync',\n", 1)),
@@ -6495,10 +6555,12 @@ GROUPS = {
              "                                1, hint='slot'))\n", 1)),
         ('a step reading what the block has not finished writing',
          sub(ME_SECTION, '            if written & reads or dests & (written | read):\n',
-             '            if dests & (written | read):\n', 1)),
+             '            if dests & (written | read):\n', 1,
+             within='MultiElementSection.gen_ir')),
         ('a step writing what the block has not finished reading',
          sub(ME_SECTION, '            if written & reads or dests & (written | read):\n',
-             '            if written & reads:\n', 1)),
+             '            if written & reads:\n', 1,
+             within='MultiElementSection.gen_ir')),
         ('the operators read before the block has copied them',
          sub(ME_SECTION, '        builder.barrier(Participants.BLOCK)\n        self._zero_big(builder)\n',
              '        self._zero_big(builder)\n', 1)),
@@ -6507,7 +6569,8 @@ GROUPS = {
                          '        tokens = []\n',
              '            pass\n        tokens = []\n', 1)),
         ('an accumulating step assigning',
-         sub(ME_SECTION, '        if not step.assigns:\n', '        if False:\n', 1)),
+         sub(ME_SECTION, '        if not step.assigns:\n', '        if False:\n', 1,
+             within='_Trip.write')),
         ('a buffer read at another height than staged',
          sub(ME_SECTION, "            b, row, col, (buffer.rows[0], buffer.cols[0]), buffer.pitch),\n",
              "            b, row, col, (buffer.rows[0], buffer.cols[0]), buffer.pitch + 1),\n", 1)),
@@ -6727,7 +6790,8 @@ GROUPS = {
         # The matrix tiling of operator steps.
         ('a product\'s B reaching past its window',
          sub(ME_SECTION, "                b.op('lt', BOOL, row, r1, hint='in'), hint='in'),\n",
-             "                b.op('lt', BOOL, row, r1 + 2, hint='in'), hint='in'),\n", 1)),
+             "                b.op('lt', BOOL, row, r1 + 2, hint='in'), hint='in'),\n", 1,
+             within='MultiElementOperators._fragments')),
         ('B read from another lane\'s fragment',
          sub(ME_SECTION, "            'mul', INDEX, place, 32, hint='f'), trip.lane, hint='f'),\n",
              "            'mul', INDEX, place, 32, hint='f'), quad, hint='f'),\n", 1)),
@@ -6741,7 +6805,8 @@ GROUPS = {
              '                for term, (fa, fb) in enumerate(products[:1]):\n', 1)),
         ('D written past the step\'s rows',
          sub(ME_SECTION, "            live = b.op('lt', BOOL, n, height, hint='in')\n",
-             "            live = b.op('lt', BOOL, n, height + 8, hint='in')\n", 1)),
+             "            live = b.op('lt', BOOL, n, height + 8, hint='in')\n", 1,
+             within='_matrix')),
         ('D added into an intermediate the step assigns',
          sub(ME_SECTION, '            if step.dest.is_tmp and not step.assigns:\n',
              '            if step.dest.is_tmp:\n', 1)),
@@ -6773,7 +6838,7 @@ GROUPS = {
              "                                               in (0, 2, 1, 3)],\n", 1)),
         ('the padding left as it was',
          sub(ME_SECTION, '            if buffer.pitch > buffer.height and not buffer.held:\n',
-             '            if False:\n', 1)),
+             '            if False:\n', 1, within='MultiElementSection.gen_ir')),
         ('a pitch not of 16-byte rows',
          sub(ME_GROUP, '            buffer, stride=n + (unit if (n // unit) % 2 == 0 else 0))\n',
              '            buffer, stride=n + 1)\n', 1)),
@@ -6790,7 +6855,8 @@ GROUPS = {
              '            pass\n', 1)),
         ('the pointers never published',
          sub(ME_SECTION, '        for tensor in section.pointer_tables:\n'
-                         '            trip.publish(tensor)\n', '', 1)),
+                         '            trip.publish(tensor)\n', '', 1,
+             within='MultiElementSection.gen_ir')),
         ('a cell added where its element has no pointer',
          sub(ME_SECTION, "                    predicate=b.op('and', BOOL, live, held, hint='in'),\n",
              '                    predicate=live,\n', 1)),
@@ -7206,7 +7272,11 @@ GROUPS = {
          sub(ENGINES, "MATRIX_TRANSFER_SM = {'ldmatrix': 75, 'stmatrix': 90}\n",
              "MATRIX_TRANSFER_SM = {'ldmatrix': 75, 'stmatrix': 75}\n", 1)),
         ('ldmatrix written for every backend',
-         sub(ENGINES, "                  '': _lower_matrix_transfer, '*': _no_matrix_transfer},\n",
+         sub(ENGINES, "           units=0, pipe=_matrix_transfer_pipe,\n"
+                      "           lower={'cuda': _lower_matrix_transfer,\n"
+                      "                  '': _lower_matrix_transfer, '*': _no_matrix_transfer},\n",
+             "           units=0, pipe=_matrix_transfer_pipe,\n"
+             "           lower={'cuda': _lower_matrix_transfer,\n"
              "                  '': _lower_matrix_transfer, '*': _lower_matrix_transfer},\n", 1)),
         ('the registers of a load not declared',
          sub(ENGINES, "        return Lowered(tuple(f'{v.type.base.ctype()} {n}{{}};'\n"
@@ -7591,7 +7661,8 @@ GROUPS = {
          sub(CUDA_LEXIC, '      cudaFuncSetAttribute({func_name}, cudaFuncAttributeMaxDynamicSharedMemorySize, {shmem});\n'
                          '      CHECK_ERR;\n'
                          '      cudaOccupancyMaxActiveBlocksPerMultiprocessor(',
-             '      cudaOccupancyMaxActiveBlocksPerMultiprocessor(', 1)),
+             '      cudaOccupancyMaxActiveBlocksPerMultiprocessor(', 1,
+             within='CudaLexic.get_launch_size')),
         ('the shared memory allowed only after the occupancy is asked',
          sub(CUDA_LEXIC, '      cudaFuncSetAttribute({func_name}, cudaFuncAttributeMaxDynamicSharedMemorySize, {shmem});\n'
                          '      CHECK_ERR;\n'
@@ -7607,7 +7678,8 @@ GROUPS = {
                          '      cudaOccupancyMaxActiveBlocksPerMultiprocessor(',
              'cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);\n'
              '      CHECK_ERR;\n'
-             '      cudaOccupancyMaxActiveBlocksPerMultiprocessor(', 1)),
+             '      cudaOccupancyMaxActiveBlocksPerMultiprocessor(', 1,
+             within='CudaLexic.get_launch_size')),
         ('the first kernel launched with no shared memory allowed by the launcher',
          sub(GEN, "      if self._ceiling is None:\n"
                   "        writer(lexic.set_shmem_size(kernel_name, 'config.sharedMemBytes'))\n",
@@ -7659,7 +7731,8 @@ GROUPS = {
              '    return buffer.height\n', 1)),
         ('the element warps meeting the block',
          sub(ME_SECTION, '        trip.meet = Participants.ROLE\n',
-             '        trip.meet = Participants.BLOCK\n', 1)),
+             '        trip.meet = Participants.BLOCK\n', 1,
+             within='MultiElementSection._ring')),
         ('the slot zeroed nowhere',
          sub(ME_SECTION, "                    builder.store(window, builder.const(0.0, fp),\n                                  loop.induction)\n",
              "                    pass\n", 1)),
@@ -7853,7 +7926,7 @@ GROUPS = {
         ("every block's products reading the first slot's A",
          sub(ME_SECTION, '                              a_column=self.column(at, p, ia) + shift,\n',
              '                              a_column=self.column(self.columns[0], p, ia)\n'
-             '                              + shift,\n', 1)),
+             '                              + shift,\n', 1, within='_Fold.issue')),
         ("wgmma's slot of A written while its products are in flight",
          sub(ME_SECTION, '            flight = _wgmma_retire(b, flight, hold - 1, accs)\n'
                          '            if ring is not None:\n'
@@ -8050,7 +8123,8 @@ GROUPS = {
                 'tests/test_accumulation_model.py -n 4', [
         ("two accumulators' leading product issued first",
          sub(TERMS, '    products = tuple(t for t in pairs if t != lead) + (lead,)\n',
-             '    products = (lead,) + tuple(t for t in pairs if t != lead)\n', 1)),
+             '    products = (lead,) + tuple(t for t in pairs if t != lead)\n', 1,
+             within='bf16x6')),
         ('the leading product into the small accumulator',
          sub(TERMS, '                    tuple(0 if t == lead else 1 for t in products),\n',
              '                    tuple(1 if t == lead else 0 for t in products),\n', 1)),
@@ -8388,7 +8462,7 @@ GROUPS = {
          sub(ME_SECTION, '            for cell, where, total in zip(group, wheres, totals):\n'
                          '                values = []\n',
              '            for cell, where, total in zip(group, wheres[::-1], totals):\n'
-             '                values = []\n', 1)),
+             '                values = []\n', 1, within='_tile_output')),
         ("wgmma's D big drained over its total",
          sub(ME_SECTION, '            b.accumulate(total, acc)\n',
              '            b.assign(total, acc)\n', 1)),
@@ -8696,7 +8770,7 @@ GROUPS = {
          sub(ME_GROUP, '                and (entry.archs is None\n', '                and (True\n', 1)),
         ('a decline at every element type',
          sub(ME_GROUP, '        if (entry.signature == signature and section.dtype in entry.dtypes\n',
-             '        if (entry.signature == signature\n', 1)),
+             '        if (entry.signature == signature\n', 1, within='form_choice')),
         ("the stars' storage left out of the signature",
          sub(ME_GROUP, '            kinds.count(Kind.OPERATOR), Cones(section).rows[1], bool(sparse))\n',
              '            kinds.count(Kind.OPERATOR), Cones(section).rows[1], False)\n', 1)),
@@ -9164,7 +9238,9 @@ GROUPS = {
              "                ring.release(trip, b.op('sub', INDEX, j, 0,\n"
              "                                        hint='gr'), base)\n", 1)),
         ("the dispatch's leaves the narrowest width's alone",
-         sub(ME_SECTION, '        for width in sorted(set(widths)):\n',
+         sub(ME_SECTION, "        b.fence(FenceKind.REGISTERS, engine='wgmma', registers=accs)\n"
+                         '        for width in sorted(set(widths)):\n',
+             "        b.fence(FenceKind.REGISTERS, engine='wgmma', registers=accs)\n"
              '        for width in sorted(set(widths))[:1]:\n', 1)),
         ("each of the loop's products writing D fresh",
          sub(ME_SECTION, '                        b.wgmma(width, [a[ia]], bs[ib], accs[:width // 2],\n'
@@ -9305,7 +9381,8 @@ GROUPS = {
              '', 1)),
         ("a thread's lane of tensor memory its warp's, not its quarter's",
          sub(ME_SECTION, "    quarter = b.op('rem', INDEX, b.thread_id('y'), 4, hint='q')\n",
-             "    quarter = b.op('rem', INDEX, b.thread_id('y'), 8, hint='q')\n", 1)),
+             "    quarter = b.op('rem', INDEX, b.thread_id('y'), 8, hint='q')\n", 1,
+             within='_tile_output')),
         ("the box written again ahead of the reductions' reads",
          sub(ME_SECTION, "    # The box's next writes, the next trip's, behind every reduction's reads\n"
                          "    # of it: an element's box is read by one thread and written by all of\n"
@@ -9416,7 +9493,8 @@ GROUPS = {
              '            # The pass\'s every product retired: its D whole.\n'
              '            flight = flight\n', 1)),
         ("tcgen05's wide products uncut",
-         sub(ME_SECTION, '                if wide > TCGEN05_N_MAX:\n', '                if False:\n', 1)),
+         sub(ME_SECTION, '                if wide > TCGEN05_N_MAX:\n', '                if False:\n', 1,
+             within='_Fold.issue')),
         ("tcgen05's cut products at the piece's first columns",
          sub(ME_SECTION, "                        cut = piece.descriptors(b, k0 + kt, 'tcgen05', c0)\n",
              "                        cut = piece.descriptors(b, k0 + kt, 'tcgen05', 0)\n", 1)),
@@ -12164,6 +12242,31 @@ GROUPS['mutantpython'] = ('tests/test_mutation_harness.py', [
      sub(Path('tools/mutation_check.py'),
          "        pieces.insert(0, 'if True:\\n' + piece if piece[:1] == ' ' else piece)\n",
          '        pieces = [piece]\n', 1)),
+])
+
+#: And to stand where its name says (`_one_place`, `_span`): the line it
+#: changes is the only one like it, or the function that has it is named.
+GROUPS['mutantplace'] = ('tests/test_mutation_harness.py', [
+    ('every place changed where one is meant',
+     sub(Path('tools/mutation_check.py'),
+         '    if count and found and found != count:\n', '    if False:\n', 1)),
+    ('the places of an anchor among several not counted',
+     sub(Path('tools/mutation_check.py'),
+         '            _one_place(path, out.count(old), 1)\n', '', 1)),
+    ('the places of a pattern not counted',
+     sub(Path('tools/mutation_check.py'),
+         '        _one_place(path, found, count)\n', '', 1)),
+    ('the function that is named not looked at',
+     sub(Path('tools/mutation_check.py'),
+         '        start, end = _span(path, text, within)\n',
+         '        start, end = 0, len(text)\n', 1)),
+    ('a method known by its own name',
+     sub(Path('tools/mutation_check.py'),
+         "            name = inside + part.name if hasattr(part, 'name') else None\n",
+         "            name = getattr(part, 'name', None)\n", 1)),
+    ('the first function of a name taken',
+     sub(Path('tools/mutation_check.py'),
+         '    if len(spans) != 1:\n', '    if not spans:\n', 1)),
 ])
 
 #: What a caller is told this TensorForge does, by name and backend

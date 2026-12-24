@@ -153,8 +153,9 @@ def test_every_mutation_still_applies():
     """A skipped mutation tests nothing, and reads almost like a pass.
 
     The harness prints `SKIPPED: the code has moved` when an anchor no longer
-    matches, which is it working -- but in a list of a hundred and thirty the
-    line goes by, and the check it stood for is quietly gone.
+    matches, or matches at several places, which is it working -- but in a
+    list of three and a half thousand the line goes by, and the check it stood
+    for is quietly gone.
 
     Only that each anchor is still findable, not that the mutation is caught:
     the full harness takes minutes and a test that slow gets deselected, while
@@ -164,11 +165,7 @@ def test_every_mutation_still_applies():
     # A table that does not even load reports no stale anchor either: after
     # a merge left a group's list open, every group failed and this passed.
     # The dry run's closing count says it got through the table.
-    assert "anchor(s) no longer match" in out, out[-2000:]
-    stale = [ln for ln in out.splitlines()
-             if "no longer testing anything" in ln]
-    assert not stale, ("mutation anchors that no longer match:\n"
-                       + "\n".join(stale))
+    assert "\n0 anchor(s) no longer match\n" in out, out[-2000:]
 
 
 def test_every_group_of_mutations_has_a_name_of_its_own():
