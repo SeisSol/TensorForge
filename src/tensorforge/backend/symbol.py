@@ -3796,20 +3796,22 @@ class Symbol:
     an axis for every dimension the lanes share (`pir.core.CellAxis`), or
     None where the index does not say.
 
-    Of global memory alone, where nothing else tells: the lanes hand values
-    to each other through shared memory, and every access of that is taken
-    for another lane's.  But a tensor the kernel writes there and reads
-    again passes from lane to lane as well where the two accesses do not
-    agree whose a row is -- a slice that starts 16 rows further on, a row
-    every lane reads -- and then needs a barrier in between
-    (`pir.barriers`).
+    Of the memory the lanes share.  A tensor the kernel writes in global
+    memory and reads again passes from lane to lane where the two accesses
+    do not agree whose a row is -- a slice that starts 16 rows further on, a
+    row every lane reads -- and then needs a barrier in between
+    (`pir.barriers`).  Through shared memory the lanes hand values to each
+    other, and a read of it is taken for another lane's whatever it says; but
+    two stores that do not agree, with nothing that reads in between, need
+    one as well, there and in global memory.
 
     Counted in the tensor's own rows, from the first the buffer holds: the
     accesses of one tensor agree on how it is stored, packed or in another
     order, and in its rows it reads the same for each.  `shift`, an addend
     known when the kernel runs, leaves the rows unknown."""
     view = self.data_view
-    if (self.stype not in (SymbolType.Global, SymbolType.Batch)
+    if (self.stype not in (SymbolType.Global, SymbolType.Batch,
+                           SymbolType.SharedMem)
         or shift is not None or view is None):
       return None
     from tensorforge.backend.pir.core import CellAxis

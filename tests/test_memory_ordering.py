@@ -18,6 +18,9 @@ The section-boundary test is about a different lifetime: a section's stores
 have to land before the next section runs rather than at the end of the
 kernel, since a store emitted after the barrier that was meant to publish it
 is wrong in a way no snapshot would flag.
+
+The last one is about two stores of one tensor.  Which of them stays is their
+order too, and where other lanes make the second one it takes a barrier.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from pathlib import Path
 import pytest
 
 from harness import UNSUPPORTED
+from small_lists import Operations
 from tensorforge.backend.instructions.memory.store import StoreRegToShr
 from tensorforge.backend.pir.core import Effect, Op
 from tensorforge.common.context import Context, Options
@@ -383,3 +387,35 @@ def test_rows_another_lane_stored_are_read_behind_a_barrier(
     between = [s for s in body[writes[-1][0] + 1:reads[0][0]]
                if s.op == Op.BARRIER]
     assert len(between) == (1 if handed_on and backend != "esimd" else 0)
+
+
+#: Where a slice of eight by eight goes: first row and column, rows, columns.
+SLICES = [(1, 0, 1, 8), (1, 0, 2, 8), (2, 1, 4, 3)]
+
+
+@pytest.mark.parametrize("at", SLICES,
+                         ids=["-".join(map(str, at)) for at in SLICES])
+@pytest.mark.parametrize("temporaries", ["T", ""], ids=["shared", "global"])
+@pytest.mark.parametrize("first", ["contraction", "elementwise"])
+@pytest.mark.parametrize("backend,arch", [("cuda", "sm_90"),
+                                          ("hip", "gfx942")])
+def test_a_slice_over_rows_other_lanes_stored_is_what_stays(
+        backend, arch, first, temporaries, at):
+    """``T = E Z; T[1:3, :] = max(X, Y); V = E T``: row 1 of ``T`` is lane 1's
+    in the product and lane 0's in the slice, the first of whose rows that
+    is.  With nothing that reads in between, only a barrier says that the
+    slice is what stays there: a lane of another warp may be late with the
+    product, and the compiler may swap two stores that to one lane never
+    meet.  In the tensor's shared buffer, and in global memory where it is
+    the caller's.  The host oracle tracks which lanes are at a cell since the
+    last barrier (`kernel_eval`, `races`)."""
+    ops = Operations(temporaries=temporaries)
+    if first == "contraction":
+        ops.product("T", "E", "Z")
+    else:
+        ops.maximum("T", "E", "Z")
+    ops.maximum("T", "X", "Y", at=at)
+    ops.product("V", "E", "T")
+    races = []
+    assert not ops.wrong(arch, backend=backend, races=races)
+    assert not races
