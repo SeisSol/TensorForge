@@ -26,9 +26,11 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import gc
 import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 from typing import List, Tuple
 
@@ -128,9 +130,19 @@ def _discover_targets_session(config) -> List[Target]:
 # Pytest hooks
 # ----------------------------------------------------------------------
 
+#: How many objects have to be made that are still there before Python looks
+#: for rings among the young ones that nothing refers to.  A build makes
+#: millions and leaves few rings: with the 700 of Python 3.10 a sixth of the
+#: time of a test that builds a lot goes into looking for them.  Python 3.14
+#: takes as long with either number.
+YOUNG = 10_000
+
+
 def pytest_configure(config):
     """The controller discovers the targets before xdist starts its workers,
     which inherit its environment and so the same list (`TARGETS_ENV`)."""
+    if sys.version_info < (3, 14):
+        gc.set_threshold(YOUNG)
     config.pluginmanager.register(machine.Clearing())
     if hasattr(config, "workerinput") or TARGETS_ENV in os.environ:
         return
