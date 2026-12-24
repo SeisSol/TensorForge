@@ -13555,6 +13555,24 @@ GROUPS['pastrows'] = (
              '                end = start + var._block\n', 1)),
     ])
 
+# A packed tensor that is both operands of a product is read by its rows and by
+# its entries, each from a copy filled so; and a product of nothing has no
+# block to lay out.
+GROUPS['readtwice'] = ('tests/test_operand_read_twice.py -n 4', [
+    ('a copy filled the other way taken for the one asked for',
+     sub(MLB, '    if copy.flat != self._filled_flat(i, lead_pos):\n'
+         '      return False\n', '', 1)),
+    ('how a copy is filled not noted',
+     sub(MLB, ', list(shift),\n                flat=linearize)',
+         ', list(shift))', 1)),
+    ('a block laid out for a product without a column or a row',
+     sub(MULTILINEAR, 'for lo, hi in (*self._ns, *self._ks)):',
+         'for lo, hi in self._ks):', 1)),
+    ('a block laid out for a product without a step',
+     sub(MULTILINEAR, 'for lo, hi in (*self._ns, *self._ks)):',
+         'for lo, hi in self._ns):', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.

@@ -341,7 +341,7 @@ class MultilinearBuilder(OperationBuilder):
     # map is the right one there and the only one there.  Both sides read the
     # same predicate.  Note this says *which map*, not how wide it is walked
     # -- a vectorized fill stays available under either.
-    linearize = lane_axis_needs_moving and lead_pos == 0 and not dense
+    linearize = self._filled_flat(i, lead_pos)
 
     if name in self._staged and self._resolve_reuse(i, name):
       copy = self._staged[name]
@@ -376,7 +376,8 @@ class MultilinearBuilder(OperationBuilder):
             self._mem_regions[i] = self._staged_region(i, staged, shift)
             self._staged[self._ops[i].symbol.name] = StagedCopy(
                 self._mem_regions[i].symbol,
-                self._mem_regions[i].symbol.data_view.get_bbox(), list(shift))
+                self._mem_regions[i].symbol.data_view.get_bbox(), list(shift),
+                flat=linearize)
             self._instructions.append(load_op)
           elif placement is Placement.SHARED and self._ops[i].symbol.obj.addressing != Addressing.NONE:
             # only register-preload dense matrices for now
@@ -575,13 +576,24 @@ class MultilinearBuilder(OperationBuilder):
       return False
     return (offset[lead_pos] - self._theta) % span == 0
 
+  def _filled_flat(self, i, lead_pos) -> bool:
+    """Is a register image of operand `i` filled in the order of its
+    storage (`_make_load_op`)?"""
+    target, obj = self._descr.target[i], self._ops[i].symbol.obj
+    in_place = (0 in target
+                and self._descr.permute[i] == list(range(len(target))))
+    return (not in_place and lead_pos == 0
+            and obj is not None and not obj.is_dense())
+
   def _image_serves(self, i, copy, lead_pos) -> bool:
     """Does the staged image `copy` hold operand `i` where this operation
     reads it?
 
     Only register images have lanes at all; a shared-memory staging is a
     verbatim copy and serves any orientation.  A register image has to spread
-    the dimension this operand needs.
+    the dimension this operand needs, and to be filled as this operand is
+    read: a packed tensor by its entries or by its rows (`StagedCopy.flat`),
+    `C = A A` one after the other.
 
     An operand that carries the destination's lead is read lane by lane, each
     lane its own elements, so the image has to be spread as this operand's
@@ -599,6 +611,8 @@ class MultilinearBuilder(OperationBuilder):
     image = copy.image
     if image.stype not in (SymbolType.Register, SymbolType.Scratch):
       return True
+    if copy.flat != self._filled_flat(i, lead_pos):
+      return False
     if 0 not in self._descr.target[i]:
       group = (self._context.target.sub_group_width(self._num_threads)
                if self._num_threads else None)
