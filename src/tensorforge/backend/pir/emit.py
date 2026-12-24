@@ -361,6 +361,9 @@ class Emitter:
         #: (`Options.pin_shared`).
         self._pin_shared = True
         self._converged = True
+        #: The operations that have read each buffer since the last statement
+        #: the compiler takes no value across, by the buffer (`_keep_reread`).
+        self._readers: Dict[Any, frozenset] = {}
         #: How the fused DPP blocks wait (`Options.amd_dpp_waits`), whether
         #: they wait behind themselves, and how many operands a run may take
         #: on past 32 products (`_decide_dpp_waits`).
@@ -1365,6 +1368,7 @@ class Emitter:
                             else bool(getattr(options(), 'pin_shared', True)
                                       if options else True))
         self._converged = True
+        self._readers = {}
         self._decide_dpp_waits()
         lanes = self._spmd_run_lanes()
         if lanes is not None:
@@ -1384,6 +1388,18 @@ class Emitter:
 
     def _emit_body(self, body: Tuple[Stmt, ...],
                    yield_to: Tuple[Optional[str], ...]) -> None:
+        # A region may not run, and a fence inside then keeps nothing apart
+        # on the way past it (`_keep_reread`): what was read ahead of the
+        # region counts as read behind it, whatever is in it.
+        before = self._readers
+        self._readers = dict(before)
+        self._emit_stmts(body, yield_to)
+        for base, readers in before.items():
+            self._readers[base] = (self._readers.get(base, frozenset())
+                                   | readers)
+
+    def _emit_stmts(self, body: Tuple[Stmt, ...],
+                    yield_to: Tuple[Optional[str], ...]) -> None:
         self._record_slack(body)
         blocks = self._dpp_blocks()
         at = 0
@@ -1470,6 +1486,42 @@ class Emitter:
         if self._converged or not fence.converged:
             for text in fence.lines:
                 self.writer(text)
+            if fence.converged:
+                # A rendezvous, which other lanes' stores may stand behind:
+                # no compiler takes a value across it.
+                self._readers = {}
+
+    def _keep_reread(self, s: Stmt) -> None:
+        """A fence for the compiler ahead of a load that reads a buffer an
+        operation before this one has read, where the body was built to read
+        it again (`abstract_instruction._reread_if_over_budget`).
+
+        Two loads of one address with no write between them are one to the
+        compiler in front of the device's own (NVVM under nvcc), and the value
+        is held from the first to the last: what the body was built a second
+        time to get rid of.  A guard on each load hides it, since every one is
+        a basic block of its own then; operators read without a guard
+        (`Options.pack_reads`) stand in one block, however many products read
+        them.  Three products of sam(oa)^2 over one staged operand of 225
+        doubles, 16 lanes a multiplication, sm_100a: 255 registers and 3.7 kB
+        of spill, and 188 and none with the fence -- 2.00 ns an element
+        against 8.94 on a GB200.
+
+        By the buffer and not by the address, which a loop's trips or an index
+        formed anew spell differently: where two operations read apart, the
+        fence is one too many and costs no instruction.
+        """
+        if not s.attr('reread'):
+            return
+        operation = s.attr('operation')
+        base = (s.accesses[0].base if s.accesses else None) or s.args[0]
+        if self._readers.get(base, frozenset()) - {operation}:
+            fence = self._lexic().reread_fence()
+            if fence:
+                self.writer(fence)
+                self._readers = {}
+        self._readers[base] = (self._readers.get(base, frozenset())
+                               | {operation})
 
     def _dpp_blocks(self):
         """`amd.dpp_block` where this target writes runs of fused DPP FMAs as
@@ -1927,6 +1979,7 @@ class Emitter:
 
             v = s.target[0]
             self._pin_load(s)
+            self._keep_reread(s)
             addr = self.address(s.args[0], s.args[1:])
             if _through_buffer(s):
                 # No select and no clamped address: the predicate is the

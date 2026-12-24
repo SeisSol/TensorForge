@@ -396,7 +396,8 @@ class IRBuilder:
         reading the same location reads it again instead of keeping the
         first one's value live through everything in between.  Addresses,
         indices and pointers are exempt: they are what every operation of
-        the body shares, and cheap to hold."""
+        the body shares, and cheap to hold.  What the context asked for the
+        compiler behind is held to as well (`Emitter._keep_reread`)."""
         if force or getattr(self.context, 'reread_per_operation', False):
             self._operation = (self._operation or 0) + 1
 
@@ -2177,6 +2178,10 @@ class IRBuilder:
                 and getattr(type_, 'base', None) in _NUMBERS):
             # Taken over within this operation only (`begin_operation`).
             attrs += [('operation', self._operation)]
+            if getattr(self.context, 'reread_per_operation', False):
+                # And read again for the registers' sake: the compiler is
+                # kept from sharing it as well (`Emitter._keep_reread`).
+                attrs += [('reread', True)]
         attrs = tuple(attrs) + self._transfer(type_, base, nontemporal)
 
         self._emit_op(Op.LOAD, (v,), (base,) + tuple(indices),
