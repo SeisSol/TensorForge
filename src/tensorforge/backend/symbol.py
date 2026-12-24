@@ -3953,12 +3953,14 @@ class Symbol:
         return lead[0]
     return None
 
-  def load(self, writer, context: Context, variable, index: List[Union[str, int, Immediate, Variable, LeadIndex]], nontemp, broadcast: bool = True, part: int = 0, parts: int = 1, shift=None):
+  def load(self, writer, context: Context, variable, index: List[Union[str, int, Immediate, Variable, LeadIndex]], nontemp, broadcast: bool = True, part: int = 0, parts: int = 1, shift=None, away=None):
     # `shift` is a run-time addend on the element address -- a value, where
     # `part` is a constant one.  Only a memory read has an address to add it
     # to: a register image is indexed by constants, and a sparse operand's
-    # next element is not a fixed distance further on.
-    if shift is not None and (
+    # next element is not a fixed distance further on.  `away` is one as
+    # well, behind the permutation of the buffer's cells: how far on another
+    # multiplication's copy of the operand is.
+    if (shift is not None or away is not None) and (
         variable is not None or parts > 1
         or self.stype not in (SymbolType.SharedMem, SymbolType.Batch,
                               SymbolType.Global)
@@ -4369,6 +4371,7 @@ class Symbol:
                                    'add', INDEX, addr, c * apart, hint='a'),
                                type_=one, hint='data', layout=layout,
                                nontemporal=nontemp, cells=cells,
+                               shift=away,
                                **self._valid_access(writer, read_index, valid,
                                                     one, first, read=True))
                    for c in range(w)]
@@ -4381,7 +4384,7 @@ class Symbol:
                                                            part * plane if plane
                                                            else part)),
                               layout=layout_of(read_index, self.num_threads),
-                              nontemporal=nontemp, cells=cells,
+                              nontemporal=nontemp, cells=cells, shift=away,
                               **self._valid_access(writer, read_index, valid, ltype,
                                                    first, read=True))
         if bc_lane is None or not broadcast:
