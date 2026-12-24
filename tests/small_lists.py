@@ -75,7 +75,8 @@ class Operations:
 
     def product(self, dest, a, b, add=False, when='', at=None, of=None,
                 permuted=(), rows=None):
-        """`dest[i, j] (+)= a[i, k] b[k, j]`, a vector being one column.
+        """`dest[i, j] (+)= a[i, k] b[k, j]`, a vector being one column, or
+        one row where it is `a`.
         `at` = (first row, first column, rows, columns) writes that slice of
         `dest` alone, and `of` reads that slice of `b` alone; `permuted`
         names operands that are transposed, as `GemmDescr` says it.  `rows`:
@@ -87,7 +88,8 @@ class Operations:
             operands[0] = self._first(a, rows)
             if at is None:
                 written = self._first(dest, rows)
-        places = [[0, -1], [-1, 1][:operands[1].bbox.rank()]]
+        first = operands[0].bbox.rank() - 1             # the columns' index
+        places = [[0, -1][1 - first:], [-1, first][:operands[1].bbox.rank()]]
         swapped = [name in permuted for name in (a, b)]
         self._note(MultilinearDescr(
             written, operands,

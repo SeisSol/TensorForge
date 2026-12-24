@@ -38,7 +38,7 @@ from tensorforge.backend.instructions.abstract_instruction import AbstractInstru
 from tensorforge.backend.instructions.builders.loader_builder import GlobalLoaderBuilder
 from tensorforge.backend.instructions.builders.multilinear_builder import MultilinearBuilder
 from tensorforge.backend.instructions.builders.pointwise_builders import (
-    ElementwiseBuilder, ReductionBuilder, ScalarBuilder)
+    ElementwiseBuilder, ReductionBuilder, ScalarBuilder, ZeroBuilder)
 from tensorforge.backend.instructions.builders.ptr_manip_builder import GetElementPtrBuilder
 from tensorforge.backend.instructions.builders.allocator_builder import ShrMemAllocBuilder
 from tensorforge.backend.instructions.control.conditional import GuardedRegion
@@ -5471,8 +5471,10 @@ class Generator:
               self._num_threads, plan, temporaries,
               self._lead_width)
     builders = [
-        # a type, or a test: a contraction without destination axes is a
+        # a type, or a test: a contraction that sums nothing is zeros and no
+        # multiplication, and one without destination axes is a
         # `MultilinearDescr` the multilinear path cannot distribute
+        (ZeroBuilder.accepts, ZeroBuilder(*common)),
         (ScalarBuilder.accepts, ScalarBuilder(*common)),
         (MultilinearDescr, MultilinearBuilder(*common)),
         (ElementwiseDescr, ElementwiseBuilder(*common)),

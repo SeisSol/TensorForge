@@ -13347,6 +13347,32 @@ GROUPS['guardedpairs'] = ('tests/test_reassociate.py -n 4', [
      sub(REASSOCIATE, '        out[j].condition = second.condition\n', '', 1)),
 ])
 
+#: A contraction whose boxes leave an index nothing to run over.
+POINTWISE = Path(
+    'src/tensorforge/backend/instructions/builders/pointwise_builders.py')
+DESCRIPTIONS = Path('src/tensorforge/generators/descriptions.py')
+GROUPS['boxesapart'] = (
+    'tests/test_boxes_apart.py tests/test_zero_product.py -n 4', [
+    ('a contraction that sums nothing built over the range it leaves',
+     sub(GEN, '        (ZeroBuilder.accepts, ZeroBuilder(*common)),\n', '', 1)),
+    ('boxes that touch taken to meet',
+     sub(DESCRIPTIONS, 'any(lo >= hi for lo, hi in ranges.values())',
+         'any(lo > hi for lo, hi in ranges.values())', 1)),
+    ('an operand of a sum of nothing taken for read',
+     sub(DESCRIPTIONS, '    if self.sums_nothing():\n'
+                       '      return {}, dest.storage_box()\n',
+         '    if self.sums_nothing():\n'
+         '      return ({op.tensor: op.storage_box() for op in self.ops},\n'
+         '              dest.storage_box())\n', 1)),
+    ('zeros written where a sum of nothing is added',
+     sub(POINTWISE, '        if descr.add and self._scopes.get_symbol('
+                    'dest.tensor) is not None:\n',
+         '        if False:\n', 1)),
+    ('the zeros kept to the rows the view states',
+     sub(POINTWISE, ' dest.owed_zeros() or dest.storage_box()))\n',
+         ' dest.storage_box()))\n', 1)),
+])
+
 #: A product under a guard: told how far its region is entered together before
 #: it is planned, and planned for the first arrangement of its target that
 #: those threads can run without their neighbors in the wave.
@@ -13737,12 +13763,6 @@ GROUPS['readtwice'] = ('tests/test_operand_read_twice.py -n 4', [
     ('how a copy is filled not noted',
      sub(MLB, ', list(shift),\n                flat=linearize)',
          ', list(shift))', 1)),
-    ('a block laid out for a product without a column or a row',
-     sub(MULTILINEAR, 'for lo, hi in (*self._ns, *self._ks)):',
-         'for lo, hi in self._ks):', 1)),
-    ('a block laid out for a product without a step',
-     sub(MULTILINEAR, 'for lo, hi in (*self._ns, *self._ks)):',
-         'for lo, hi in self._ns):', 1)),
 ])
 
 # The launch asks for what the lanes read past the block's last buffer

@@ -23,7 +23,10 @@ from tensorforge.backend.instructions.compute.reduction import (
 from tensorforge.backend.instructions.compute.scalar import (
     ScalarContractionInstruction)
 from tensorforge.common.basic_types import work_type
-from tensorforge.generators.descriptions import MultilinearDescr
+from tensorforge.common.matrix.tensor import SubTensor
+from tensorforge.common.operation import Operation
+from tensorforge.generators.descriptions import (ElementwiseDescr,
+                                                 MultilinearDescr)
 
 
 class ElementwiseBuilder(OperationBuilder):
@@ -47,6 +50,38 @@ class ElementwiseBuilder(OperationBuilder):
         self._instructions.append(ElementwiseInstruction(
             self._context, descr.op, dest, operands,
             descr.prefer_align, self._num_threads))
+
+
+def zeros_over(tensor, box) -> ElementwiseDescr:
+    """The operation that writes zeros into the cells `box` of `tensor`, in
+    the tensor's coordinates, and nothing beside them."""
+    return ElementwiseDescr(Operation.COPY,
+                            SubTensor(tensor, box, sliced=True), [0.0])
+
+
+class ZeroBuilder(ElementwiseBuilder):
+    """A contraction that sums nothing (`MultilinearDescr.sums_nothing`).
+
+    An assignment writes the zeros its destination is promised, as a
+    pointwise operation writes a number, and an accumulation has nothing to
+    add.  Claimed ahead of `MultilinearBuilder`: its loops, images and stores
+    lie over the range the boxes leave, and of a range that ends before it
+    begins they made something -- the store of `Y[1,:] = A[1,:] Z`, `A`
+    stored from row 2 on, zeroed the rows from the slice's up to `A`'s first,
+    row 2 with them, which is none of the slice's.
+    """
+
+    @staticmethod
+    def accepts(descr) -> bool:
+        return isinstance(descr, MultilinearDescr) and descr.sums_nothing()
+
+    def build(self, descr) -> None:
+        dest = descr.dest
+        if descr.add and self._scopes.get_symbol(dest.tensor) is not None:
+            self._reset()
+            return
+        super().build(zeros_over(dest.tensor,
+                                 dest.owed_zeros() or dest.storage_box()))
 
 
 class ScalarBuilder(OperationBuilder):

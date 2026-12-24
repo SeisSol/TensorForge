@@ -150,12 +150,14 @@ def step(descr: OperationDescription, trip: Optional[int] = None,
     dest = descr.writes()
     effective = descr.effective_boxes()
     # By operand and not by temporary: a trip may name one temporary by two
-    # operands of the body, each with a pointer of its own.
+    # operands of the body, each with a pointer of its own.  An operand of a
+    # contraction that sums nothing is not read.
     reads = [Use(view.tensor, name.tensor,
                  view.storage_box() if effective is None
                  else effective[0][view.tensor])
              for view, name in zip(_named(descr.reads()),
-                                   _named(built.reads()))]
+                                   _named(built.reads()))
+             if effective is None or view.tensor in effective[0]]
     reads += [Use(view.tensor, view.tensor, view.storage_box())
               for view in _named(descr.condition_reads())]
 
