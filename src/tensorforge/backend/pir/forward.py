@@ -75,7 +75,7 @@ from dataclasses import replace
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .core import (BOOL, Access, BufferType, Effect, IRError, MemSpace, Op,
-                   ScalarType, Stmt, Value, walk_stmts)
+                   ScalarType, Stmt, Uniformity, Value, walk_stmts)
 from .demand import Demand
 from .flow import Flow, TooLarge
 from .passes import _zero_like, dce, substitute
@@ -626,7 +626,8 @@ class _Forward:
             if predicate is not None or self.flow.simd:
                 return False
             b = self.scratch()
-            v = b.load(image, slot, type_=held, hint='fwd')
+            v = b.load(image, slot, type_=held, hint='fwd',
+                       uniform=s.target[0].uniformity)
             self.mapped[s.target[0].id] = b.op(
                 'ne', BOOL, v, b.const(_zero_like(held), held), hint='fwd')
             self.rebuilt[id(s)] = lead + list(b.finish())
@@ -753,7 +754,8 @@ class _Forward:
             if read is None:
                 return False
             lead, slot, image = read
-            v = b.load(image, slot, type_=s.target[0].type, hint='fwd')
+            v = b.load(image, slot, type_=s.target[0].type, hint='fwd',
+                       uniform=Uniformity.LANE)
         threads = self.flow.threads
         out = b.lane_broadcast(v, lane,
                                None if threads == self.exchange else threads,
@@ -848,7 +850,7 @@ class _Forward:
         lead, slot, image = read
         t = s.target[0].type
         b = self.scratch()
-        v = b.load(image, slot, type_=t, hint='fwd')
+        v = b.load(image, slot, type_=t, hint='fwd', uniform=Uniformity.LANE)
         number = b.const(c, t)
         picked = (b.op('select', t, g, v, number, hint='fwd') if register_lanes
                   else b.op('select', t, g, number, v, hint='fwd'))
@@ -881,7 +883,11 @@ class _Forward:
     def _register_read(self, s: Stmt, base: int, points, truth=False):
         """`(statements, index, image)` reading the register of `base` that
         `points` give at the hops of `s`, or None.  An image of numbers, for
-        a load of truth values that a store made of them, with `truth`."""
+        a load of truth values that a store made of them, with `truth`.
+
+        What is read there is the lane's own, and the index, which all lanes
+        name alike, does not say so (`IRBuilder.load`): who builds the read
+        states how far the lanes agree on it."""
         alloc = self.allocs.get(base)
         if alloc is None or not self.where.dominates(alloc, s):
             return None

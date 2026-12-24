@@ -1000,7 +1000,7 @@ GROUPS = {
              "  if where != 'none':\n    from tensorforge.toolchain import "
              "intel_neo_revision\n")),
         ('a predicate no guard',
-         sub(VALUES, '            (s.op != Op.YIELD and _per_lane(s.predicate))\n',
+         sub(VALUES, '            (s.op != Op.YIELD and self.masked)\n',
              '            False\n')),
         ('the start of a loop of the lane\'s own read ahead of it',
          sub(VALUES, '            or (self.splits and s.op != Op.IF)\n', '')),
@@ -1019,8 +1019,18 @@ GROUPS = {
          sub(VALUES, "(bool(s.regions) and s.attr('guard') != 'element'\n",
              '(bool(s.regions)\n')),
         ('a condition the multiplication agrees on taken for a guard',
-         sub(VALUES, 'isinstance(x, Value) and x.uniformity <= Uniformity.LANE',
-             'isinstance(x, Value) and x.uniformity <= Uniformity.MULT')),
+         sub(FLOW, '        if v.uniformity < Uniformity.MULT:\n            return False\n',
+             '        if v.uniformity <= Uniformity.MULT:\n            return False\n')),
+        ('a condition out of registers taken for one the lanes agree on',
+         sub(VALUES, '        alike = _Alike(defs)\n',
+             '        alike = (lambda v: not isinstance(v, Value)\n'
+             '                 or v.uniformity > Uniformity.LANE)\n', 1)),
+        ('a branch on such a condition taken for one all lanes take',
+         sub(VALUES, '                            or not all(map(alike, _asked(s)))))\n',
+             '                            ))\n', 1)),
+        ('what a loop carries taken for the same in every lane',
+         sub(VALUES, 'itertools.chain(s.target, *(r.args for r in s.regions))',
+             's.target', 1)),
         ('a register stored to ahead of the guard that loads it',
          sub(VALUES, '            under = max(under, self.loaded.get(key, 0))\n',
              '            pass\n')),
@@ -4465,6 +4475,16 @@ GROUPS = {
     # A load taken from where its own lane's store took the value, a store
     # nothing reads dropped, and the masks taken to hold for it.
     'forward': ('tests/test_forward.py', [
+        ('a register read as a truth value taken for the same in every lane',
+         sub(FORWARD, '                       uniform=s.target[0].uniformity)\n',
+             '                       uniform=None)\n', 1)),
+        ('the register one lane hands on taken for the same in every lane',
+         sub(FORWARD, "            v = b.load(image, slot, type_=s.target[0].type, hint='fwd',\n"
+                      '                       uniform=Uniformity.LANE)\n',
+             "            v = b.load(image, slot, type_=s.target[0].type, hint='fwd')\n", 1)),
+        ('the register some lanes read taken for the same in every lane',
+         sub(FORWARD, "type_=t, hint='fwd', uniform=Uniformity.LANE)\n",
+             "type_=t, hint='fwd')\n", 1)),
         ('an operand every product loads, loaded again behind the wrap',
          sub(ABSTR, '                          registers=False, fetches=True,\n',
              '                          registers=False, fetches=False,\n', 1)),

@@ -47,8 +47,12 @@ from tensorforge.backend.writer import Writer
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.exceptions import GenerationError
+from tensorforge.common.matrix.tensor import SubTensor
+from tensorforge.common.operation import Operation
+from tensorforge.generators.descriptions import ElementwiseDescr
 from tensorforge.generators.generator import Generator
-from test_image_lanes import _at_once, _by_a_diagonal, _in_two_steps
+from test_image_lanes import (_at_once, _by_a_diagonal, _in_two_steps,
+                              _product, _tensor)
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = (ROOT / 'src' / 'tensorforge' / 'include' / 'tensorforge_device'
@@ -202,6 +206,51 @@ def _what_a_predicated_load_has_instead(t):
 def _an_expression_with_a_condition(t):
     t.keep(t.b.rawexpr('{0} ? {1} : 0.0f', t.inside, t.across, type_=F32,
                        hint='y'))
+
+
+def _put_away(t, value, elem=Datatype.F32):
+    """`value` out of a register it was put into.  Every lane reads the same
+    slot, and nothing says of what is read there that it is the lane's own."""
+    r = t.b.alloc(elem, (1,), MemSpace.REGISTER, hint='m', init='{}')
+    t.b.store(r, value, 0)
+    back = t.b.load(r, 0, hint='held')
+    assert back.uniformity is Uniformity.GRID and back.layout is None
+    return back
+
+
+def _mask(t):
+    return t.b.op('ne', BOOL, _put_away(t, t.own), 0.0, hint='mask')
+
+
+@_enters(('across', 'select', 0))
+def _an_arm_under_a_condition_out_of_registers(t):
+    t.keep(t.pick(_mask(t), t.across, 0.0))
+
+
+@_enters(('across', 'store', 0))
+def _a_store_under_a_condition_out_of_registers(t):
+    t.keep(t.across, predicate=_mask(t))
+
+
+@_enters(('across', 'if', 0))
+def _a_branch_on_a_condition_out_of_registers(t):
+    with t.b.if_(_mask(t)):
+        t.keep(t.twice(t.across))
+
+
+@_enters(('across', 'for', 0))
+def _an_arm_under_a_condition_a_loop_carries(t):
+    with t.b.for_(0, 4, inits=(_put_away(t, t.own),), types=(F32,),
+                  hint='i') as loop:
+        mask = t.b.op('ne', BOOL, loop.iter_args[0], 0.0, hint='mask')
+        t.keep(t.pick(mask, t.across, 0.0), at=loop.induction)
+        loop.yield_(t.twice(loop.iter_args[0]))
+
+
+@_enters(('across', 'for', 0))
+def _a_loop_with_trips_out_of_registers(t):
+    with t.b.for_(0, _put_away(t, t.lane, Datatype.I32), hint='i') as loop:
+        t.keep(t.across, at=loop.induction)
 
 
 @_enters(('across', 'store', 0))
@@ -797,6 +846,27 @@ def test_the_weighted_sums(kernel):
     """Three that were wrong on the Max 1550 until these values were pinned."""
     assert not exposed(_kernel(kernel(8), Datatype.F64))
     assert exposed(_kernel(kernel(8), Datatype.F64, crosslane_pins='none'))
+
+
+def _where_it_is_large():
+    """`Y = where(S > 0.001, S, 0)` with `S = A X`: the product and the truth
+    values are temporaries."""
+    s, large = _tensor('S', (8, 3), tmp=True), _tensor('L', (8, 3), tmp=True)
+    large.datatype = Datatype.BOOL
+    return [_product(s, (_tensor('A', (8, 8)), [0, -1]),
+                     (_tensor('X', (8, 3)), [-1, 1])),
+            ElementwiseDescr(Operation.GT, SubTensor(large),
+                             [SubTensor(s), 0.001]),
+            ElementwiseDescr(Operation.SELECT, SubTensor(_tensor('Y', (8, 3))),
+                             [SubTensor(s), 0.0, SubTensor(large)])]
+
+
+def test_what_a_mask_picks():
+    """sam(oa)^2's flux limiter.  The comparison goes into registers as a
+    number and comes back from them as the condition, every lane's own."""
+    assert not exposed(_kernel(_where_it_is_large(), Datatype.F64))
+    assert exposed(_kernel(_where_it_is_large(), Datatype.F64,
+                           crosslane_pins='none'))
 
 
 @pytest.mark.parametrize('capture, name', [

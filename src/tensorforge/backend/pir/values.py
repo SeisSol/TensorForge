@@ -41,6 +41,7 @@ uses: which column is live where, and across what (`passes.pressure`).
 
 from __future__ import annotations
 
+import itertools
 import re
 from dataclasses import replace
 from typing import Dict, List, Optional, Sequence, Set, Tuple
@@ -580,8 +581,13 @@ PIN = 'tensorforge::pin({0});'
 _CONDITIONAL = re.compile(r'\?|&&|\|\||\bif\b')
 
 
-def _per_lane(x) -> bool:
-    return isinstance(x, Value) and x.uniformity <= Uniformity.LANE
+def _asked(s: Stmt) -> Tuple[Operand, ...]:
+    """What says whether a lane enters the regions of `s`."""
+    if s.op == Op.IF:
+        return s.cond,
+    if s.op == Op.WHILE:
+        return tuple(e.exit_cond for e in s.exits)
+    return tuple(s.loop_bounds) if s.op == Op.FOR else ()
 
 
 def _reads_lanes(s: Stmt) -> bool:
@@ -597,23 +603,26 @@ def _pinned(s: Stmt) -> Optional[Value]:
 class _Fact:
     """What a walk of `_Loose` asks of a statement, once."""
 
-    __slots__ = ('splits', 'under', 'arms', 'crosses', 'fills', 'takes',
-                 'written')
+    __slots__ = ('splits', 'masked', 'under', 'arms', 'crosses', 'fills',
+                 'takes', 'written')
 
-    def __init__(self, s: Stmt, own: Set[int], entry_uniformity):
+    def __init__(self, s: Stmt, own: Set[int], alike, entry_uniformity):
         #: Whether some lanes skip its regions.  An element's mask splits no
         #: multiplication, and a lane reads no other multiplication's lanes.
         self.splits = (bool(s.regions) and s.attr('guard') != 'element'
-                       and entry_uniformity(s) <= Uniformity.LANE)
+                       and (entry_uniformity(s) <= Uniformity.LANE
+                            or not all(map(alike, _asked(s)))))
+        #: Whether its predicate holds in some lanes only.
+        self.masked = not alike(s.predicate)
         #: Whether some lanes only read its operands.
         self.under = bool(
-            (s.op != Op.YIELD and _per_lane(s.predicate))
+            (s.op != Op.YIELD and self.masked)
             or (self.splits and s.op != Op.IF)
             or (s.text and s.op in (Op.RAWEXPR, Op.RAWSTMT)
                 and _CONDITIONAL.search(s.text)))
         #: Whether some lanes only read all but the first of them.
         self.arms = (s.op in ('select', 'and', 'or')
-                     and _per_lane(s.args[0]))
+                     and not alike(s.args[0]))
         self.crosses = _reads_lanes(s)
         #: The register buffers it writes and reads, and the declared values
         #: it assigns to or adds into.
@@ -669,10 +678,15 @@ class _Loose:
     compiler has taken the condition out of, it is what either arm hands on,
     and what nothing but the select reads is computed in the arm.
 
+    The lanes agree on a condition where its value says so and nothing it is
+    computed from was read out of registers, which are each lane's own
+    (`flow._Alike`).
+
     `partial` lists the cross-lane reads that only some lanes make.  No pin
     helps one: it stands in the arm itself."""
 
     def __init__(self, body: Tuple[Stmt, ...], meet=None):
+        from .flow import _Alike
         from .passes import _entry_uniformity
         self.body = body
         self.meet = meet
@@ -683,7 +697,11 @@ class _Loose:
         order = walk_stmts(body)
         own = {s.target[0].id for s in order
                if s.op == Op.ALLOC and s.target and s.attr('own')}
-        self.facts = {id(s): _Fact(s, own, _entry_uniformity) for s in order}
+        defs = {v.id: s for s in order
+                for v in itertools.chain(s.target, *(r.args for r in s.regions))}
+        alike = _Alike(defs)
+        self.facts = {id(s): _Fact(s, own, alike, _entry_uniformity)
+                      for s in order}
         #: The values that are written in place, by id.
         self.mutable = {t.id for s in order if s.op == Op.DECLARE
                         for t in s.target}
@@ -789,7 +807,7 @@ class _Loose:
         self._read(s.attr('other'), s, under)
         hit = self._comes(s)
         if any(key in self.filled for key in fact.takes):
-            if s.op != Op.LOAD or not _per_lane(s.predicate):
+            if s.op != Op.LOAD or not fact.masked:
                 hit = True
             elif id(s) in self.loads:
                 self.needed.add((id(s), None))
