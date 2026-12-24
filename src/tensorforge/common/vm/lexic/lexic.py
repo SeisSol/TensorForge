@@ -277,6 +277,12 @@ class Lexic(ABC):
                     value: str) -> str:
     return None
 
+  def get_spaced_load(self, elem: str, width: int, spacing: int,
+                      address: str) -> str:
+    """A vector read of elements `spacing` apart, the first at `address`, in
+    global or in shared memory.  None where there is no such read."""
+    return None
+
   @abstractmethod
   def get_launch_code(self, func_name, grid, block, stream, func_params):
     pass

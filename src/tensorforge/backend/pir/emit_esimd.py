@@ -206,12 +206,28 @@ class EsimdEmitter(Emitter):
         """
         pred = getattr(s, 'predicate', None)
         if self._masked(pred, v):
+            if (getattr(s, 'op', None) in (Op.LOAD, Op.LOAD_ASYNC)
+                    and v.layout is not None and v.distributed):
+                raise self._no_masked_read(v)
             other = s.attr('other')
             other = (self.operand(other) if other is not None
                      else self.zero(v.type))
             self._merge(v, pred, expr, other, name)
             return
         return self._declare_unpredicated(v, expr, s, name)
+
+    @staticmethod
+    def _no_masked_read(v: Value) -> IRError:
+        """A read of a vector that a mask holds off some of its lanes.
+
+        Its address is that of the first lane, and what stands there is one
+        element: merged under the mask it would be in every lane.  The lanes
+        a read may touch are a run, said with `head` and `valid`
+        (`Symbol.encode_values`)."""
+        return IRError(
+            f'{v!r} is read under a lane mask, and the explicit vector reads '
+            f'a run of lanes or all of them: state the run (`head`, `valid`), '
+            f'or read the vector and select from it')
 
     def splat(self, v: Value, literal: str, value) -> str:
         """A constant spread over the lanes, or a vector of slots, is the
@@ -311,8 +327,10 @@ class EsimdEmitter(Emitter):
                 self.writer(f'{self.ctype(v.type, v)} {nm}({self.zero(v.type)});')
                 if hi <= lo:
                     return
-                at = ptr if not lo else f'({ptr}) + {lo}'
-                slm = self._slm_load_width(s.args[0], elem, hi - lo, at)
+                at = (ptr if not lo
+                      else f'({ptr}) + {lo * s.attr("spacing", 1)}')
+                slm = (self._spaced_load(s, elem, hi - lo, at)
+                       or self._slm_load_width(s.args[0], elem, hi - lo, at))
                 if slm is None:
                     tmp = f'{nm}_part'
                     self.writer(f'{self.simd_type(elem, hi - lo)} {tmp};')
@@ -320,11 +338,14 @@ class EsimdEmitter(Emitter):
                     slm = tmp
                 self.writer(f'{nm}.template select<{hi - lo}, 1>({lo}) = {slm};')
                 return
-            slm = self._slm_load(s.args[0], v, ptr)
+            slm = (self._spaced_load(s, v.type.base.ctype(),
+                                     self._vector_width(v), ptr)
+                   or self._slm_load(s.args[0], v, ptr))
             if slm is not None:
                 # An expression rather than the two statements below, because
-                # the SLM read *returns* the vector: there is nothing to fill
-                # in place, so the declaration takes its initializer.
+                # the SLM read *returns* the vector, and so does one of lanes
+                # that lie apart: there is nothing to fill in place, so the
+                # declaration takes its initializer.
                 self.writer(f'{self.ctype(v.type, v)} {nm} = {slm};')
                 return
             self.writer(f'{self.ctype(v.type, v)} {nm};')
@@ -410,6 +431,21 @@ class EsimdEmitter(Emitter):
         starts inside the block (`LeadIndex.first`, the `head` attribute)."""
         head = s.attr('head') if getattr(s, 'op', None) == Op.LOAD else None
         return head * (v.type.length or 1) if head else None
+
+    def _spaced_load(self, s, elem: str, width: int, address: str):
+        """`width` lanes' elements from `address` on, `spacing` apart
+        (`IRBuilder.load`), or None for a load that states none: `copy_from`
+        and the block messages read consecutive ones."""
+        spacing = s.attr('spacing')
+        if spacing is None:
+            return None
+        lex = self._lexic()
+        text = (lex.get_spaced_load(elem, width, spacing, address)
+                if lex is not None else None)
+        if text is None:
+            raise IRError(f'{s.target[0]!r}: lanes {spacing} elements apart, '
+                          f'which this target does not spell')
+        return text
 
     def _slm_load_width(self, base, elem: str, width: int, address: str):
         lex = self._lexic()
@@ -748,14 +784,19 @@ class EsimdEmitter(Emitter):
         named = s.attr('extern')
         nm = named or self.name(v)
         part = self._valid_width(s, v) if w > 1 else None
+        head = self._head_width(s, v) if w > 1 else None
         if w == 1:
             self.writer(f'{self.ctype(v.type, v)} {nm} = {self.base_name(buf)}[{addr}];')
-        elif part is not None:
-            # A full-lane tail: the lanes up to `valid`, zeros past them, as
-            # a load of memory gives them.
+        elif part is not None or head is not None:
+            # A full-lane tail, or a window's head: the lanes from `head` up
+            # to `valid`, zeros elsewhere, as a load of memory gives them.
+            lo = head or 0
+            n = (w if part is None else part) - lo
             self.writer(f'{self.ctype(v.type, v)} {nm}({self.zero(v.type)});')
-            self.writer(f'{nm}.template select<{part}, 1>(0) = '
-                        f'{self.base_name(buf)}.template select<{part}, 1>({addr});')
+            if n > 0:
+                at = addr if not lo else f'({addr}) + {lo}'
+                self.writer(f'{nm}.template select<{n}, 1>({lo}) = '
+                            f'{self.base_name(buf)}.template select<{n}, 1>({at});')
         else:
             self.writer(f'{self.ctype(v.type, v)} {nm}({self.base_name(buf)}'
                         f'.template select<{w}, 1>({addr}));')

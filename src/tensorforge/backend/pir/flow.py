@@ -1419,7 +1419,8 @@ class Flow:
         A value spread over the lanes is one vector, and an access of it
         reaches an element a lane: lane `l`'s at the index plus `l` -- the
         vector the emitter reads or writes from the index on (`EsimdEmitter`),
-        as many lanes as the value spans, the first of the multiplication's.
+        as many lanes as the value spans, the first of the multiplication's --
+        or plus `l` times the `spacing` a load states.
         In memory that is the element, and every lane may read what another
         wrote.  A register array is the work-item's own, but where every
         vector it is read and written as starts at a multiple of the lanes,
@@ -1482,8 +1483,8 @@ class Flow:
         else:
             lanes = self.lanes(mask)
             if lanes:
-                starts = (tuple(addr[-1] + lane for lane in lanes) if spread
-                          else (addr[-1],) * len(lanes))
+                step = s.attr('spacing', 1) if spread else 0
+                starts = tuple(addr[-1] + step * lane for lane in lanes)
                 out.append((mask, _Cells(key, addr[:-1], lanes, starts, 1,
                                          mask), kind))
         self._spend(len(out))

@@ -1393,7 +1393,7 @@ _FOLDABLE['div'] = _fold_div
 _FOLDABLE['rem'] = _fold_rem
 
 
-def fold(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
+def fold(body: Tuple[Stmt, ...], vector: bool = False) -> Tuple[Stmt, ...]:
     """Evaluate constant expressions and apply algebraic identities.
 
     Two jobs in one walk, because each exposes the other: folding
@@ -1430,8 +1430,15 @@ def fold(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
     same: registers only -- a shared buffer is zeroed by one lane and written
     by the others -- constant indices only, nothing carried into a region,
     and any write this walk cannot place forgets the whole buffer.
+
+    With ``vector`` a value is as wide as its lanes: the body is lowered as
+    an explicit vector.  A vector of zeros plus one number is a vector then,
+    which a store writes to every lane's element, and the number would be
+    written to one: an identity that ends in fewer lanes stays.  And an
+    access moves the elements of all lanes, from its index on: a vector read
+    at the first of them still holds what was stored at another.
     """
-    body, mapping = _fold_body(body, {})
+    body, mapping = _fold_body(body, {}, vector)
     return substitute(body, mapping) if mapping else body
 
 
@@ -1553,6 +1560,21 @@ def _const_index(args, consts) -> Optional[Tuple]:
     return tuple(out)
 
 
+def _moved(where: Optional[Tuple], value: Operand,
+           vector: bool) -> Optional[Set[Tuple]]:
+    """The elements an access at `where` moves `value` to or from, or `None`
+    where that is not known: as many from there on as the value is wide, times
+    its lanes where they are one vector (`fold`)."""
+    if where is None:
+        return None
+    count = getattr(getattr(value, 'type', None), 'length', None) or 1
+    if vector and isinstance(value, Value):
+        if value.layout is None:
+            return None
+        count *= value.lane_span()
+    return {where[:-1] + (where[-1] + n,) for n in range(count)}
+
+
 def _sole_base(s: Stmt, kind: Effect) -> Optional[int]:
     """The register buffer this statement touches, if it touches exactly one.
 
@@ -1586,7 +1608,7 @@ def _poison(untouched: Dict[int, Set[Tuple]], accesses) -> None:
         untouched.pop(getattr(a.base, 'id', None), None)
 
 
-def _fold_body(body: Tuple[Stmt, ...], consts: Dict[int, Any]):
+def _fold_body(body: Tuple[Stmt, ...], consts: Dict[int, Any], vector: bool):
     # a copy: constants defined in an enclosing scope are visible here, but
     # ones defined here must not leak out to a sibling region
     consts = dict(consts)
@@ -1605,7 +1627,7 @@ def _fold_body(body: Tuple[Stmt, ...], consts: Dict[int, Any]):
         if s.regions:
             regions = []
             for r in s.regions:
-                inner, inner_map = _fold_body(r.body, consts)
+                inner, inner_map = _fold_body(r.body, consts, vector)
                 regions.append(replace(r, body=substitute(inner, inner_map)))
             s = replace(s, regions=tuple(regions))
             _poison(untouched, collect_accesses((s,)))
@@ -1626,21 +1648,22 @@ def _fold_body(body: Tuple[Stmt, ...], consts: Dict[int, Any]):
         if s.op == Op.STORE and len(s.args) >= 2 and untouched:
             base = _sole_base(s, Effect.WRITE)
             if base in untouched:
-                where = _const_index(s.args[2:], consts)
-                if where is None or s.predicate is not None:
+                moved = _moved(_const_index(s.args[2:], consts), s.args[1],
+                               vector)
+                if moved is None or s.predicate is not None:
                     untouched.pop(base)
                 else:
-                    untouched[base].add(where)
+                    untouched[base] |= moved
                 out.append(s)
                 continue
 
         if (s.op == Op.LOAD and s.target and s.args and untouched
                 and s.predicate is None):
             base = _sole_base(s, Effect.READ)
-            where = (_const_index(s.args[1:], consts)
-                     if base in untouched else None)
+            moved = (_moved(_const_index(s.args[1:], consts), s.target[0],
+                            vector) if base in untouched else None)
             zero = (_zero_like(s.target[0].type)
-                    if where is not None and where not in untouched[base]
+                    if moved is not None and not moved & untouched[base]
                     else None)
             if zero is not None:
                 # Still holding the zero the allocation wrote.  Replaced
@@ -1682,7 +1705,9 @@ def _fold_body(body: Tuple[Stmt, ...], consts: Dict[int, Any]):
 
         # 2. algebraic identity -> drop and forward the surviving operand
         keep = _identity(s, nums)
-        if keep is not None and isinstance(s.args[keep], Value):
+        if (keep is not None and isinstance(s.args[keep], Value)
+                and not (vector and s.target[0].distributed
+                         and not s.args[keep].distributed)):
             mapping[s.target[0].id] = _resolve(mapping, s.args[keep])
             continue
 

@@ -165,7 +165,10 @@ def overrun(body: Sequence[Stmt], arenas: Mapping[str, Tuple[int, int]],
             unread += 1
             continue
         if simd and _lanes(index) == 1:
-            width *= s.attr('valid') or _lanes(s.target[0])
+            # One message from one address on: the lanes' elements lie one
+            # behind the other, or begin as far apart as it says.
+            lanes = s.attr('valid') or _lanes(s.target[0])
+            width += (lanes - 1) * s.attr('spacing', width)
         room = end * unit - width * window.size
         between = _interval(index, indices, threads, known)
         if between is not None and (

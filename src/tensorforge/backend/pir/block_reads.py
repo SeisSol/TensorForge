@@ -455,9 +455,11 @@ def plan_runs(body, allocs, names) -> List[Run]:
         if (not isinstance(v.type, ScalarType) or v.type.length
                 or v.layout is None or not v.distributed
                 or v.type.base not in VECTOR_ELEMS
-                or x.attr('nontemporal') or x.attr('head')):
+                or x.attr('nontemporal') or x.attr('head')
+                or x.attr('spacing')):
             # A head keeps its narrower read (`_declare_unpredicated`); a run
-            # reads the whole vector.
+            # reads the whole vector.  And lanes whose elements lie apart are
+            # no run.
             continue
         flat = const_flat(buf, x.args[1:], consts)
         if flat is None:
