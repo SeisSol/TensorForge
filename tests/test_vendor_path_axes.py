@@ -12,6 +12,11 @@ nest -- which CUDA took for it -- was right.  The nest takes it now.  The
 memory update ``dQane(1)[i,j,m] += dQane(0)[i,j,n] W[n,m]``, whose first
 operand carries an output axis `A(i, k)` has no place for, was the nest's
 already; it stays a guard.  The products around them keep their paths.
+
+The rows are walked a slot at a time, one row a lane, and the slots counted by
+the number of rows.  A window that starts inside a slot may touch one more:
+SeisSol's derivative at order 6 reads the rows 1 to 32 over 32 lanes, and lost
+the last of them on gfx90a and gfx942.  The nest takes such a window too.
 """
 
 from __future__ import annotations
@@ -20,11 +25,19 @@ import contextlib
 import copy
 import io
 
+import pytest
+
 import seissol_suite as suite
-from tensorforge.common.basic_types import Datatype
+from tensorforge.backend.instructions.compute.multilinear import (
+    MultilinearInstruction)
+from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
+from tensorforge.common.matrix.boundingbox import BoundingBox
+from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.frontend.yateto import DescriptionReader
+from tensorforge.generators.descriptions import MultilinearDescr
 from tensorforge.generators.generator import Generator
+from tensorforge.generators.lanes import LaneConfig
 
 SYSTEM = 'viscoelastic-linearckanelastic'
 CONFIG = 'viscoelastic-linearckanelastic-o6-s'
@@ -78,3 +91,68 @@ def test_a_plain_product_keeps_its_path():
     face = _cut('gpu_fluxLocalAll',
                 lambda res, args: res in ('_tmp0', '_tmp1'))
     assert _vendor_calls(_built(face)) > 0
+
+
+@pytest.fixture
+def taken(monkeypatch):
+    """The rows of each product of a kernel over 32 lanes, and whether a
+    vendor path writes it: asked of the instruction, since the nest
+    broadcasts by the same instructions."""
+    test = MultilinearInstruction._nonleading_dim_test
+    answers = []
+
+    def told(self, writer):
+        answers.append((self._ns[0], bool(test(self, writer))))
+        return answers[-1][1]
+
+    monkeypatch.setattr(MultilinearInstruction, '_nonleading_dim_test', told)
+
+    def of(descrs, arch, fp_type):
+        answers.clear()
+        gen = Generator(descrs, Context(arch=arch, backend='hip',
+                                        fp_type=fp_type, options=Options()),
+                        lanes=LaneConfig(32, 56, 1))
+        with contextlib.redirect_stdout(io.StringIO()):
+            gen.generate()
+        return list(answers)
+
+    return of
+
+
+@pytest.mark.parametrize('arch', ['gfx90a', 'gfx942', 'gfx1150'])
+@pytest.mark.parametrize('first,end,vendor', [
+    (0, 32, True), (1, 32, True), (1, 54, True), (33, 56, True),
+    (1, 33, False), (9, 41, False), (31, 33, False)])
+def test_a_window_that_touches_a_slot_more_than_its_rows_fill_takes_the_nest(
+        arch, first, end, vendor, taken):
+    """32 rows fill one slot of 32 lanes and touch two unless they start on
+    the first lane.  One that fits, wherever it starts, keeps its path.  The
+    product before it writes all rows and holds each to its lane: by itself,
+    a window would start on the first."""
+    def tensor(alias, *shape):
+        return Tensor(list(shape), Addressing.STRIDED, alias=alias,
+                      datatype=Datatype.F32)
+
+    def product(dest, left, right):
+        return MultilinearDescr(dest, [left, SubTensor(right)],
+                                [[0, -1], [-1, 1]], [[0, 1], [0, 1]])
+
+    rows, held = BoundingBox([first, 0], [end, 9]), tensor('D', 56, 9)
+    answers = taken(
+        [product(SubTensor(held), SubTensor(tensor('A', 56, 9)),
+                 tensor('B', 9, 9)),
+         product(SubTensor(tensor('T', 56, 9), rows), SubTensor(held, rows),
+                 tensor('S', 9, 9))], arch, Datatype.F32)
+    assert answers == [((0, 56), True), ((first, end), vendor)]
+
+
+@pytest.mark.parametrize('arch', ['gfx90a', 'gfx942'])
+def test_the_rows_1_to_32_of_seissol_s_derivative_take_the_nest(arch, taken):
+    """The elastic derivative at order 6 multiplies the first derivative's
+    rows 1 to 32, 1 to 33 and 1 to 34 for the second."""
+    derivative = suite.description(
+        'elastic-linearck', 'elastic-linearck-o6-d', 'gpu_derivative')
+    answers = taken(DescriptionReader(None, {}).read(derivative)[0], arch,
+                    Datatype.F64)
+    assert ((1, 33), False) in answers and ((1, 33), True) not in answers
+    assert ((1, 34), True) in answers and ((1, 35), True) in answers

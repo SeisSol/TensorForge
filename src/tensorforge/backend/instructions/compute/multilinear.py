@@ -1434,13 +1434,24 @@ class MultilinearInstruction(ComputeInstruction):
             # At lead width `w` a slot is `threads * w` elements, and that is
             # the unit every lead and contraction index below divides by.  At
             # width one the span is the thread count.  A packed operand whose
-            # lead or contraction does not start on a whole vector (or a lead
-            # that does not start on a slot) goes to the nest, which peels.
+            # lead or contraction does not start on a whole vector, or a lead
+            # that does not start on a slot, goes to the nest, which peels.
             width = self._lead_width
             span = self._num_threads * width
             ks00 = self._ks[0][0] if len(self._ks) > 0 else 0
             if width > 1 and (self._ns[0][0] % span or ks00 % width
                               or ks00 >= span):
+                return False
+            # How many slots the window touches, against how many `M` counts:
+            # `M` is `ceil(extent / span)` and `unwindI` puts the window at
+            # slot `start // span`, so a start inside a slot is rounded away
+            # twice.  SeisSol's derivative at order 6 reads the rows 1 to 32:
+            # over 32 lanes these are 32 rows and two slots, written as one,
+            # and the last row never reached the sum.  A window that fits its
+            # slots stays: the lane bounds clip it.
+            lo, hi = self._ns[0]
+            if hi > lo and ((hi - 1) // span - lo // span + 1
+                            != -(-(hi - lo) // span)):
                 return False
             M *= -(-(self._ns[0][1] - self._ns[0][0]) // span)
             Mx = (self._ns[0][1] - self._ns[0][0])

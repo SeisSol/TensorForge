@@ -2521,6 +2521,17 @@ GROUPS = {
         ('two contraction axes read as one',
          sub(MULTILINEAR, '        if len(self._ks) > 1:\n'
                           '            return False\n', '', 1)),
+        ('the slots of a window counted by its rows',
+         sub(MULTILINEAR, '            if hi > lo and ((hi - 1) // span '
+                          '- lo // span + 1\n',
+             '            if False and ((hi - 1) // span - lo // span + 1\n',
+             1)),
+        ('a window that starts inside a slot kept from a vendor path',
+         sub(MULTILINEAR, '            if hi > lo and ((hi - 1) // span '
+                          '- lo // span + 1\n'
+                          '                            '
+                          '!= -(-(hi - lo) // span)):\n',
+             '            if lo % span:\n', 1)),
     ]),
 
     # A sum the section reads is built onto the old value and stored: what an
