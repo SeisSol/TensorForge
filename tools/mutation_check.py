@@ -12126,13 +12126,45 @@ GROUPS = {
          sub(GEN, "    if (options.ceiling_dispatch == 'auto'\n"
                   "        and not str(target.hw.model).startswith(ceiling.ARCHS)):\n",
              "    if not str(target.hw.model).startswith(ceiling.ARCHS):\n", 1)),
-        ("a form of several elements given a second function",
-         sub(GEN, "    if self._element_group is not None:\n      return 'a multi-element form'\n",
-             "", 1)),
+        ("a form of several elements given a second function that is not the slot form",
+         sub(GEN, "    if slots and element_group.plan_form(self._element_group) != 'slots':\n"
+                  "      return 'a multi-element form'\n", "", 1)),
         ("a grid that is not the device's counted in rounds of it",
-         sub(GEN, "    if (not self._launch.persistent or options.resident_grid > 0\n"
-                  "        or self._one_round(self._launch.cooperative)):\n",
-             "    if False:\n", 1)),
+         sub(GEN, "    if not slots and (not self._launch.persistent or options.resident_grid > 0\n",
+             "    if False and (not self._launch.persistent or options.resident_grid > 0\n", 1)),
+        ("the slot form refused for its grid",
+         sub(GEN, "    if not slots and (not self._launch.persistent or options.resident_grid > 0\n",
+             "    if (not self._launch.persistent or options.resident_grid > 0\n", 1)),
+        ("the slot form refused for the per-element kernel of its small batches",
+         sub(GEN, "    if self._tuned is not None or (self._small is not None and not slots):\n",
+             "    if self._tuned is not None or self._small is not None:\n", 1)),
+        ("the slot form's bodies by the rule of the per-element kernels",
+         sub(GEN, "      if blocks is None and self._element_group is not None:\n"
+                  "        blocks = ceiling.slot_blocks(self._context.target.hw, need,\n"
+                  "                                     self._context.fp_type)\n", "", 1)),
+        ("a second function for every body in the slot form",
+         sub(CEILING, "    return (SLOT_BLOCKS if any(least <= need <= most for least, most in bands)\n",
+             "    return (SLOT_BLOCKS if bands\n", 1)),
+        ("the band of single precision for double",
+         sub(CEILING, "             if str(hw.model).startswith(arch) and size == fp_type.size()]\n",
+             "             if str(hw.model).startswith(arch) and size == 4]\n", 1)),
+        ("GB200's bands of the slot form for every GPU",
+         sub(CEILING, "             if str(hw.model).startswith(arch) and size == fp_type.size()]\n",
+             "             if size == fp_type.size()]\n", 1)),
+        ("the slot form's second function launched for as many rounds",
+         sub(GEN, "             '< (count + round.first - 1) / round.first;')\n",
+             "             '<= (count + round.first - 1) / round.first;')\n", 1)),
+        ("a round that is full taken for one more",
+         sub(GEN, "      writer('return (count + round.second - 1) / round.second '\n",
+             "      writer('return (count + round.second) / round.second '\n", 1)),
+        ("a round of the slot form counted in its blocks' warps",
+         sub(GEN, "    elements = self._element_group.elements\n",
+             "    elements = self._launch.mults_per_block\n", 1, within='Generator._generate_fewer_rounds')),
+        ("a round of no elements where an SM holds no block",
+         sub(GEN, "        writer(f'const std::size_t first = std::max<std::size_t>(1, '\n"
+                  "               f'static_cast<std::size_t>({elements}) * smCount * held);')\n",
+             "        writer(f'const std::size_t first = '\n"
+             "               f'static_cast<std::size_t>({elements}) * smCount * held;')\n", 1)),
         ("a candidate of a search built with a second function",
          sub(GEN, "    gen._checks_outputs = False\n    gen._may_ceiling = False\n",
              "    gen._checks_outputs = False\n", 1)),
@@ -12150,12 +12182,12 @@ GROUPS = {
                   "                * max(1, self._stack))\n",
              "    elements = ceiling.ROUNDS * max(1, self._stack)\n", 1)),
         ("a second function launched that the compiler spilled for",
-         sub(GEN, "        with writer.If(f'heldLarge > held && localLarge <= local + '\n"
-                  "                       f'{ceiling.SPILL}'):\n",
-             "        with writer.If('heldLarge > held'):\n", 1)),
+         sub(GEN, "    return (f'heldLarge > held && localLarge <= local + '\n"
+                  "            f'{ceiling.SPILL}')\n",
+             "    return 'heldLarge > held'\n", 1)),
         ("a second function launched of which an SM holds no more",
-         sub(GEN, "        with writer.If(f'heldLarge > held && localLarge <= local + '\n",
-             "        with writer.If(f'localLarge <= local + '\n", 1)),
+         sub(GEN, "    return (f'heldLarge > held && localLarge <= local + '\n",
+             "    return (f'localLarge <= local + '\n", 1)),
         ("the first function launched behind the second",
          sub(GEN, "          writer(f'{call(large_name, \"grid\", \"block\", \"config.sharedMemBytes\")};')\n"
                   "          writer('CHECK_ERR;')\n"
@@ -12176,7 +12208,7 @@ GROUPS = {
     'ceilingtuned': ('tests/test_batch_dispatch.py::'
                      'test_the_launcher_hands_small_batches_to_the_second_kernel', [
         ("a kernel the tuner picked given a second function",
-         sub(GEN, "    if self._tuned is not None or self._small is not None:\n"
+         sub(GEN, "    if self._tuned is not None or (self._small is not None and not slots):\n"
                   "      return 'the tuner picked its kernels'\n", "", 1)),
         ("the tuner's kernel of small batches given a second function",
          sub(GEN, "      small._may_ceiling = False\n", "", 1)),

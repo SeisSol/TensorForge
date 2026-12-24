@@ -174,7 +174,10 @@ def host_side(tmp_path_factory):
     def of(kernel, system, options=PALU):
         key = (kernel, system, options)
         if key not in programs:
-            gen = _built(kernel, system, options=options)
+            # The form in one function: which of two a batch gets
+            # (`Options.ceiling_dispatch`) is asked behind this choice.
+            gen = _built(kernel, system, options=(
+                *options, ('ceiling_dispatch', 'off')))
             text, name = gen.get_launcher(), _name(gen)
             config = 'tensorforge::LaunchConfig launch_config_'
             types = text.index('#ifndef TENSORFORGE_LAUNCH_TYPES')

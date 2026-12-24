@@ -3622,14 +3622,24 @@ declare('ceiling_dispatch',
             'compiler spilled for them is asked of the runtime at the first '
             'launch: a second function that takes more than `ceiling.SPILL` '
             'bytes of local memory on top of the first one\'s, or of which '
-            'an SM holds no more blocks, is not launched.  Per element '
-            'alone (`multi_element`), in one launch over one element count, '
-            'with no loop inside of the element\'s body (a rolled reduction, '
-            'a merged run), and not in a kernel the tuner picked '
-            '(`autotune`) or one built for small batches.  nvcc took 1.1 '
-            'times as long over 39 of such kernels, 1.5 at most.  Not part '
-            'of the options a kernel\'s comment lists; its own line there '
-            'says what the second function is.')
+            'an SM holds no more blocks, is not launched.  In one launch '
+            'over one element count, with no loop inside of the element\'s '
+            'body (a rolled reduction, a merged run), and not in a kernel '
+            'the tuner picked (`autotune`) or one built for small batches.  '
+            'nvcc took 1.1 times as long over 39 of such kernels, 1.5 at '
+            'most.\n'
+            'Of the multi-element forms (`multi_element`) the slot form '
+            'alone has one, for three blocks an SM and where the estimate '
+            'lies in the band those were measured in (`ceiling.SLOT_NEED`).  '
+            'A batch is a few rounds of its blocks, and the launcher takes '
+            'the second function where the device needs fewer rounds of it: '
+            '43 of 140 of SeisSol\'s kernels in that form gain by it, on '
+            'GB200 the elastic ones to 0.81 of the time at 4096 elements and '
+            '0.87 at 65536, the acoustic ones from 32768 on, to 0.93 at '
+            '65536 (Horizon 153557); on GH200 in single precision alone, to '
+            '0.75 and 0.95 (Vista 1266044).\n'
+            'Not part of the options a kernel\'s comment lists; its own line '
+            'there says what the second function is.')
 
 declare('form_dispatch',
         default='auto',
