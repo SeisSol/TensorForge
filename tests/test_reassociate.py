@@ -8,8 +8,9 @@ Checked on SeisSol's recorded kernels, where the pattern comes from: which
 pairs are taken, what the taken ones become, and which are left alone because
 the small product would grow.  That the rewritten lists compute the same is
 `tools/host/corpus_check.py`'s to say, against NumPy on the original list.
-The recorded kernels have no conditions; products under one are checked on
-small lists.
+The recorded kernels have no conditions, and no temporary between two such
+products that holds less than they run over; both are checked on small
+lists.
 """
 
 from __future__ import annotations
@@ -23,6 +24,9 @@ import seissol_suite as suite
 from small_lists import Operations
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
+from tensorforge.common.exceptions import GenerationError
+from tensorforge.common.matrix.boundingbox import BoundingBox
+from tensorforge.common.matrix.tensor import SubTensor
 from tensorforge.frontend.yateto import DescriptionReader
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.reassociate import reassociate
@@ -147,3 +151,84 @@ def test_a_temporary_of_two_halves(when):
     ops.product('W', 'Y', 'S', when=f'!c {when}')
     ops.product('D', 'F', 'W', when=when)
     assert ops.wrong('sm_90', reassociate_products=True) == {}
+
+
+# -- a temporary that holds less than the products run over ------------------- #
+
+#: The box of `W`, 16 by 4, that it is stored in.
+PARTS = {'the first rows': ((0, 0), (10, 4)),
+         'the last rows': ((4, 0), (16, 4)),
+         'the first columns': ((0, 0), (16, 3)),
+         'the last columns': ((0, 1), (16, 4))}
+
+
+def _chain(**about):
+    ops = Operations(temporaries='W', **about, shapes={
+        **{name: (16, 4) for name in 'WX'}, 'S': (4, 4), 'F': (8, 16),
+        'D': (8, 4)})
+    ops.product('W', 'X', 'S')
+    ops.product('D', 'F', 'W')
+    return ops
+
+
+@pytest.mark.parametrize('arch', ['gfx942', 'gfx1250', 'sm_90'])
+@pytest.mark.parametrize('part', PARTS)
+def test_a_temporary_stored_in_part(part, arch):
+    """`F W` sums over the rows `W` holds and gives the columns it has, where
+    `F X` ran over all rows of `X` and `S` filled every column."""
+    ops = _chain(stored={'W': PARTS[part]})
+    assert ops.wrong(arch, reassociate_products=True) == {}
+
+
+@pytest.mark.parametrize('datatype', [Datatype.F64, Datatype.F32])
+@pytest.mark.parametrize('arch', ['gfx90a', 'gfx942', 'gfx1201', 'gfx1250'])
+def test_a_chain_of_two_operators_with_a_window(arch, datatype):
+    """`T = D Z` over the first rows, `Y += (D T) e` over fewer, as a Taylor
+    expansion shortens its terms: by default `D D` was summed over all rows
+    of `D`."""
+    ops = Operations(temporaries='T U', constants='D', datatype=datatype,
+                     shapes={**{name: (20, 3) for name in 'TUYZ'},
+                             'D': (20, 20), 'E': (3, 3)})
+    ops.product('T', 'D', 'Z')
+    ops.product('U', 'D', 'T', rows=12)
+    ops.product('Y', 'U', 'E', add=True)
+    _over(ops, 0, 'T', 16)
+    assert ops.wrong(arch) == {}
+
+
+def _over(ops, at, name, rows):
+    """The temporary `name`, written by the operation `at` and read by the
+    next one, held to its first `rows` rows."""
+    view = SubTensor(ops.tensors[name], BoundingBox(
+        [0, 0], [rows, ops.shapes[name][1]]))
+    ops.descriptions[at].dest = ops.descriptions[at + 1].ops[1] = view
+    compute, literals = ops.computed[at]
+
+    def cut(now):
+        compute(now)
+        now[name][rows:] = 0
+    ops.computed[at] = cut, literals
+
+
+@pytest.mark.parametrize('stored,taken', [
+    ({}, True), *[({'W': box}, False) for box in PARTS.values()],
+    # The sum takes no more rows than `W` has, or the result no more columns.
+    ({'W': ((0, 0), (10, 4)), 'F': ((0, 0), (8, 10))}, True),
+    ({'W': ((0, 0), (10, 4)), 'X': ((0, 0), (10, 4))}, True),
+    ({'W': ((0, 0), (16, 3)), 'D': ((0, 0), (8, 3))}, True),
+    ({'W': ((0, 0), (16, 3)), 'S': ((0, 0), (4, 3))}, True)])
+def test_what_the_two_products_run_over(stored, taken):
+    ops = _chain(stored=stored)
+    after = reassociate(ops.descriptions)
+    assert [a is not b for a, b in zip(after, ops.descriptions)] == [taken] * 2
+    assert ops.wrong('gfx942') == {}
+
+
+@pytest.mark.parametrize('arch', ['gfx942', 'sm_90'])
+def test_a_temporary_stored_by_its_cells_is_refused(arch):
+    """No result goes into one (`Generator._check_destinations`), and the
+    rewrite hid it: `D` had what the cells left out."""
+    ops = _chain(cells={'W': [(i, j) for i in range(10) for j in range(4)]})
+    with pytest.raises(GenerationError, match='W: a result cannot go into'):
+        ops.build(arch, 'hip' if arch.startswith('gfx') else 'cuda',
+                  reassociate_products=True)

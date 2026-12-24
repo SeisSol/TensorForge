@@ -13384,7 +13384,8 @@ GROUPS['stageroom'] = ('tests/test_stage_room.py -n 4', [
          '    return self._dest.data_view.get_volume()\n', 1)),
 ])
 
-#: Two products under conditions, taken for one another's.
+#: Two products under conditions, taken for one another's, or with a temporary
+#: between them that holds less than the rewritten ones run over.
 REASSOCIATE = Path('src/tensorforge/generators/reassociate.py')
 GROUPS['guardedpairs'] = ('tests/test_reassociate.py -n 4', [
     ('a pair taken whatever its conditions',
@@ -13397,6 +13398,21 @@ GROUPS['guardedpairs'] = ('tests/test_reassociate.py -n 4', [
      sub(REASSOCIATE, '        out[i].condition = first.condition\n', '', 1)),
     ('the second product run in every element',
      sub(REASSOCIATE, '        out[j].condition = second.condition\n', '', 1)),
+    ('a temporary with some of the rows taken for one with all of them',
+     sub(REASSOCIATE, '_holds(_rows(first.dest), _rows(x), _columns(a))',
+         'True', 1)),
+    ('a temporary with some of the columns taken for one with all of them',
+     sub(REASSOCIATE, '_holds(_columns(first.dest), _columns(s),\n'
+                      '                       _columns(second.dest))',
+         'True', 1)),
+    ('a temporary stored by its cells taken for one with all of them',
+     sub(REASSOCIATE, 't.is_dense()\n            and ', '', 1)),
+    ('a pair refused though its sum takes the rows there are',
+     sub(REASSOCIATE, '_rows(x), _columns(a))', '_rows(x), _rows(x))', 1)),
+    ('a pair refused though its result takes the columns there are',
+     sub(REASSOCIATE, '_columns(s),\n                       '
+                      '_columns(second.dest))',
+         '_columns(s),\n                       _columns(s))', 1)),
 ])
 
 #: A contraction whose boxes leave an index nothing to run over.

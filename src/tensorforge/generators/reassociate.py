@@ -33,6 +33,11 @@ Each of the two new products runs under the guard of the one it stands in for
 (`OperationDescription.condition`), and a pair is taken only where the later
 one's guard contains the earlier one's: in an element the earlier one leaves
 out, what the later one reads of T is another definition's.
+
+And only where T holds all that the two new ones run over.  ``T = X S`` may be
+written over a window, or T be stored in part, and the second product then
+reads zeros in the rest: ``T1 = D T`` of the first 32 rows of ``T = D Z`` is
+not ``(D D) Z``, whose sum runs over all of them.
 """
 
 from typing import List, Optional, Sequence
@@ -90,6 +95,18 @@ def _rows(view: SubTensor):
     return box.lower()[0], box.upper()[0]
 
 
+def _columns(view: SubTensor):
+    box = view.bbox
+    return box.lower()[1], box.upper()[1]
+
+
+def _holds(held, one, other) -> bool:
+    """Whether what the ranges `one` and `other` have in common lies in the
+    range `held`."""
+    lo, hi = max(one[0], other[0]), min(one[1], other[1])
+    return lo >= hi or (held[0] <= lo and hi <= held[1])
+
+
 def _guard(d) -> set:
     """The literals `d` runs under, all of which have to hold."""
     return {literal.key() for literal in (d.condition or ())}
@@ -120,6 +137,14 @@ def _pair(descrs: Sequence, i: int) -> Optional[int]:
         return None
     x, s = first.ops
     a = second.ops[0]
+    # Nor may T hold less than the two products run over: what its window, the
+    # box or the cells it is stored by leave out is zero to the second one.
+    # ``A X`` would sum over the rows of X left out, ``U S`` fill the columns.
+    if not (t.is_dense()
+            and _holds(_rows(first.dest), _rows(x), _columns(a))
+            and _holds(_columns(first.dest), _columns(s),
+                       _columns(second.dest))):
+        return None
     if any(_writes(descrs[k], v.tensor) for k in range(i + 1, j)
            for v in (x, s, a)):
         return None
