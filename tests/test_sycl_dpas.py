@@ -378,7 +378,7 @@ def _seissol(kernel, order=6, precision='s'):
 
 def _constants(gen):
     return {s.obj.alias: s.obj
-            for s in gen._scopes.get_global_scope().values()
+            for s in gen.built._scopes.get_global_scope().values()
             if getattr(s.obj, 'addressing', None) is Addressing.NONE}
 
 
@@ -601,8 +601,8 @@ def test_each_reader_of_a_shared_operator_gets_its_tiles():
     gen = _generate(_seissol('gpu_derivative'), _ctx(sycl_dpas=True))
     src = gen.get_kernel()
     assert 'alignas(256) constexpr float' in src
-    copies = [t for t in gen._module_operands
-              if gen._scopes.get_symbol(t) is not None]
+    copies = [t for t in gen.built._module_operands
+              if gen.built._scopes.get_symbol(t) is not None]
     assert copies and all(t.storage_parts == ds.SPLIT_TERMS
                           and t.storage_order is not None for t in copies)
     unordered = _generate(_seissol('gpu_derivative'),

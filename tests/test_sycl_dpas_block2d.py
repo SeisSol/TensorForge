@@ -155,7 +155,7 @@ def _rows(kernel):
 
 
 def _copies(gen):
-    return {t.alias: t for t in gen._module_operands}
+    return {t.alias: t for t in gen.built._module_operands}
 
 
 def test_the_volume_reads_a_block_a_tile():
