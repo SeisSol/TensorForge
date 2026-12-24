@@ -370,6 +370,9 @@ class Emitter:
         self._dpp_waits = 'always'
         self._dpp_after = True
         self._dpp_operands = 0
+        #: The wait states a block owes the matrix instruction that wrote a
+        #: value (`amd.dpp_block.matrix_results`).
+        self._dpp_results: Dict = {}
 
     def _record_work(self, op: Optional[str] = None, value=None,
                      work: bool = True) -> None:
@@ -1369,7 +1372,7 @@ class Emitter:
                                       if options else True))
         self._converged = True
         self._readers = {}
-        self._decide_dpp_waits()
+        self._decide_dpp_waits(body)
         lanes = self._spmd_run_lanes()
         if lanes is not None:
             body = block_reads.block_reads(body, windows=False, runs=False,
@@ -1534,7 +1537,7 @@ class Emitter:
             dpp_block)
         return dpp_block if dpp_block.blocks_for(model) else None
 
-    def _decide_dpp_waits(self) -> None:
+    def _decide_dpp_waits(self, body: Tuple[Stmt, ...] = ()) -> None:
         """How this body's fused DPP blocks wait (`amd.dpp_block`):
         `Options.amd_dpp_waits` and `amd_dpp_block_operands`, and under
         `needed` whether a block waits behind itself, which is a question about
@@ -1552,6 +1555,8 @@ class Emitter:
         self._dpp_operands = int(getattr(options(), 'amd_dpp_block_operands',
                                          0) or 0)
         bodies = getattr(self.context, 'kernel_bodies', None)
+        self._dpp_results = blocks.matrix_results(
+            (body, *(bodies or ())), getattr(self._hw(), 'model', None))
         if self._dpp_waits == 'needed' and bodies is not None:
             self._dpp_after = blocks.waits_behind(bodies)
 
@@ -1571,7 +1576,9 @@ class Emitter:
             acc = s.target[0] if s.target else (s.args[0] if s.args else None)
             self._record_work('fma', acc, work=False)
         self._record_code_units(blocks.waits_in(run))
-        self.writer(blocks.render(run, self.operand, after=self._dpp_after))
+        self.writer(blocks.render(
+            run, self.operand, after=self._dpp_after,
+            front=blocks.waits_in_front(run, self._dpp_results)))
 
     def _record_slack(self, body: Tuple[Stmt, ...]) -> None:
         """How far each load stands from the statement that reads it.
