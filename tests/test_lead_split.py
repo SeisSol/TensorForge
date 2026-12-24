@@ -10,10 +10,10 @@ holds simulation `t % 8` and the rows `t // 8, t // 8 + 2, ...`.  A product
 over the split axis reads the other block from the partner lane, `t ^ 8`
 (`Symbol._exchanged`).
 
-The numbers are checked on the CPU against NumPy (`~/tf-probe/esimd`'s
-emulator): every s8 kernel of SeisSol's elastic system at orders 3 and 4
-agrees, bit for bit in double precision.  What is checked here is the code
-that makes it so.
+The numbers were checked against NumPy in an emulator of the explicit vector
+on the CPU, which is not part of this repository: every s8 kernel of SeisSol's
+elastic system at orders 3 and 4 agrees, bit for bit in double precision.
+What is checked here is the code that makes it so.
 """
 from __future__ import annotations
 

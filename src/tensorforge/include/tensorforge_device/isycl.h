@@ -764,8 +764,8 @@ template <std::size_t Bytes, typename T> ESIMD_INLINE SlmPtr<T> slmArena() {
 // flag 1 a producer, 2 a consumer, the producers' and the consumers' counts).
 // On SNG2's PVC (oneAPI 2025.2.1, driver 23.43.27642) they run, Intel's
 // pattern and the ring as the lowering writes it alike, where IGC 2.41.5
-// compiles them (job 564784, ~/tf-probe/roles/sng2-igc241) -- and every kernel
-// hangs at its first named barrier where the system's IGC 1.0.15468 does
+// compiles them (job 564784) -- and every kernel hangs at its first named
+// barrier where the system's IGC 1.0.15468 does
 // (jobs 564774, 564780, 564782): it writes a signal as vISA's
 // `nbarrier.signal <flag> <producers>`, the flag in the id's place and the
 // consumers' count dropped, where 2.41.5 writes the whole message to the

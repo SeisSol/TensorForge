@@ -59,8 +59,7 @@ INCLUDE = Path(__file__).resolve().parents[1] / 'src' / 'tensorforge' / 'include
 
 #: The no-swizzle K-major layout the bodies here stage A and B in: the K
 #: halves of a row 128 bytes apart (the leading byte offset), the groups of
-#: eight rows 256 apart (the stride byte offset) -- GH200's reading
-#: (`~/tf-probe/tcgen05/gh`, `wg_selftest`).
+#: eight rows 256 apart (the stride byte offset) -- GH200 reads it so.
 PLAIN = MatrixDescType(Datatype.TF32, lbo=128, sbo=256)
 #: The 128-byte swizzle: rows of 128 bytes, 32 TF32 of K, atoms 1024 apart.
 SW128 = MatrixDescType(Datatype.TF32, swizzle=128, lbo=16, sbo=1024)

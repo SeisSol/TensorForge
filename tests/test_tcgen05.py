@@ -54,8 +54,7 @@ from tensorforge.reference import kernel_eval
 INCLUDE = Path(__file__).resolve().parents[1] / 'src' / 'tensorforge' / 'include'
 
 #: tcgen05's format of the no-swizzle K-major layout: the K halves of a row
-#: 128 bytes apart, the groups of eight rows 256 apart (GB200's reading,
-#: `~/tf-probe/tcgen05/gemm56.cu`).
+#: 128 bytes apart, the groups of eight rows 256 apart (GB200 reads it so).
 PLAIN = MatrixDescType(Datatype.TF32, lbo=128, sbo=256, form='tcgen05')
 #: The 128-byte swizzle, rows of 32 TF32 of K, atoms 1024 apart (`volume7`).
 SW128 = MatrixDescType(Datatype.TF32, swizzle=128, lbo=16, sbo=1024,

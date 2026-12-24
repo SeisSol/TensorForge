@@ -12,8 +12,9 @@ What a wrong answer would come from: a block where today's transfer moves
 fewer lanes -- a guard's ragged slot, a slot past the operand's columns -- or
 a block that takes a read the pseudo-IR forwards from a store, or a body that
 reads blocks without the element's check.  The kernels are held here against
-the text the generator writes; what the device computes is held by tfemu
-(`~/tf-probe/pvcport/s6`) and the Max 1550's.
+the text the generator writes; what the device computes was checked in an
+emulator on the CPU, which is not part of this repository, and on the Max
+1550.
 """
 
 import contextlib
