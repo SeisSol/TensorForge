@@ -496,7 +496,7 @@ def test_a_kernel_that_leaves_its_memory_is_not_right():
     assert Verdict(cells=3).right
     outside = Verdict(cells=3, strays=['`x` reads shared slot 9'])
     assert not outside.right
-    assert '1 statements outside the shared memory of the block' in str(outside)
+    assert 'outside the memory of the launch in 1 places' in str(outside)
 
 
 def test_a_case_that_leaves_its_memory_does_not_pass(monkeypatch):
@@ -507,4 +507,4 @@ def test_a_case_that_leaves_its_memory_does_not_pass(monkeypatch):
     monkeypatch.setattr(kernel_eval, 'launch_shared', lambda *a: 0)
     result = runner.run_case_on_host(case)
     assert not result.passed
-    assert result.detail.startswith("outside the block's shared memory: ")
+    assert result.detail.startswith("outside the memory of the launch: ")

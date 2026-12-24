@@ -114,9 +114,10 @@ elastic and viscoelastic kernels), builds it, runs the build from random
 numbers and holds every cell of every tensor it can reach against NumPy's
 evaluation of the description (`harness/subject.py`, `harness/evaluate.py`).
 An output holds numbers before the kernel, so a forgotten zero, a dropped
-accumulation and a store beside its box show; so does an access to memory the
-lanes share, a tensor in global memory among it, that no barrier orders, where
-the numbers happen to be right.
+accumulation and a store beside its box show. Where the numbers happen to be
+right, the oracle still shows an access to memory the lanes share, a tensor in
+global memory among it, that no barrier orders, one outside the block's shared
+memory and a store outside the elements of a tensor.
 
 There are three tiers:
 

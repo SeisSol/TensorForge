@@ -12686,6 +12686,7 @@ GROUPS['stagedtext'] = (
 NUMBERS = Path('tests/test_seissol_numbers.py')
 EVALUATE = Path('tests/harness/evaluate.py')
 SUBJECT = Path('tests/harness/subject.py')
+HOST_RUN = Path('tests/harness/oracle.py')
 LEDGER = Path('tests/harness/ledger.py')
 GROUPS['numbersharness'] = ('tests/test_numbers_harness.py -n 4', [
     ('what an assignment computes nothing of left as it was',
@@ -12706,6 +12707,23 @@ GROUPS['numbersharness'] = ('tests/test_numbers_harness.py -n 4', [
                   '                    memory[op.kernel_name], '
                   'buffers[op.kernel_name]):\n',
          '            if False:\n', 1)),
+    ('a store past the end of an element let pass',
+     sub(HOST_RUN, '            was = unwritten.read(name, cell)\n',
+         '            continue\n', 1)),
+    ('a store ahead of the start of an element let pass',
+     sub(HOST_RUN, '        if not 0 <= cell < len(before):\n',
+         '        if cell < 0:\n'
+         '            continue\n'
+         '        if cell >= len(before):\n', 1)),
+    ('a store to an element that the launch has not let pass',
+     sub(HOST_RUN, "        if name.split('@')[0] not in own:\n",
+         '        if name not in held:\n', 1)),
+    ('a store between two elements let pass',
+     sub(HOST_RUN, 'cells[start:start + per] = True', 'cells[:] = True', 1)),
+    ('zeros between two elements',
+     sub(Path('tests/harness/buffers.py'),
+         'np.random.default_rng(length).standard_normal(length).astype(\n'
+         '        flat.dtype)', 'np.zeros(length, dtype=flat.dtype)', 1)),
     ('an access that nothing orders let pass where the numbers are right',
      sub(SUBJECT, 'self.wrong or self.tensors or self.races or self.strays',
          'self.wrong or self.tensors or self.strays', 1)),

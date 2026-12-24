@@ -14,7 +14,7 @@ GPU, and a test that fails here and not on the device names the oracle.
 from __future__ import annotations
 
 import re
-from typing import Dict, List, Optional
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -22,9 +22,25 @@ import sycl_oracle                                # beside this package
 from tensorforge.common.basic_types import FlagMode
 from tensorforge.reference import kernel_eval
 
+from . import driver_emit
+
 
 class Unread(kernel_eval.Abort):
     """The oracle has no words for something in a SYCL kernel."""
+
+
+class Outside(NamedTuple):
+    """Cells of an operand that a kernel stored to and that are no element's:
+    past the end of its data or ahead of its start, between two that a stride
+    keeps apart, of one that the launch has not.  The memory a kernel runs on
+    here has no end, and a comparison looks at what the elements have, so no
+    number shows such a store; on a device it lands in other data."""
+    name: str
+    cells: Tuple[int, ...]
+
+    def __str__(self) -> str:
+        return (f'{self.name} is stored to at {len(self.cells)} cells that are '
+                f'no element\'s, the first {self.cells[0]}')
 
 
 def _blocks(op, length: int, indices):
@@ -42,6 +58,39 @@ def _blocks(op, length: int, indices):
             for n in range(length // per)]
 
 
+def _outside(ops, buffers, parts, memory, batch, indices) -> List[Outside]:
+    """The stores to cells that are no element's, by what `memory` holds after
+    a run: another number there than ahead of it.  `parts` says which part of
+    which operand's buffer each name of the memory stands for."""
+    own = {}
+    for op in ops:
+        if not op.is_scalar:
+            per = op.storage_volume or op.volume
+            own[op.kernel_name] = cells = np.zeros(
+                buffers[op.kernel_name].size, dtype=bool)
+            for start in driver_emit.device_layout(op, batch, indices)[1]:
+                cells[start:start + per] = True
+    held = {name: (buffers[op][start:end], own[op][start:end])
+            for op, name, start, end in parts}
+    # What a cell that nobody wrote reads as.
+    unwritten = kernel_eval.Slot()
+    found: Dict[str, List[int]] = {}
+    for (name, cell), value in memory.items():
+        if name.split('@')[0] not in own:
+            continue
+        before, cells = held.get(name, ((), ()))
+        if not 0 <= cell < len(before):
+            was = unwritten.read(name, cell)
+        elif cells[cell]:
+            continue
+        else:
+            was = before[cell]
+        if value != was:
+            found.setdefault(name, []).append(cell)
+    return [Outside(name, tuple(sorted(cells)))
+            for name, cells in found.items()]
+
+
 def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
         indices: Optional[np.ndarray] = None,
         races: Optional[List] = None, mults: Optional[int] = None,
@@ -54,7 +103,8 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
     `buffers` are the operands' device buffers before the run, as the driver
     reads them from its files.  `races` collects the accesses of two lanes
     that no barrier orders (`kernel_eval.Races`), and `strays` those outside
-    the shared memory that the launcher asks for (`kernel_eval.Stray`).
+    the shared memory that the launcher asks for (`kernel_eval.Stray`) and
+    the stores outside the operands' elements (`Outside`).
     `mults` gives the block another number of multiplications than the
     launcher, for a kernel that takes the number from the block it runs in:
     fewer lanes to interpret, over the same elements.  Raises
@@ -98,6 +148,8 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
         scalars=scalars, limit=limit, strays=strays,
         shared=kernel_eval.launch_shared(gen.get_launcher(), kernel, mults),
         **how)
+    if strays is not None:
+        strays += _outside(ops, buffers, parts, memory, batch, indices)
     after = {name: np.array(flat) for name, flat in buffers.items()}
     for buffer, name, start, end in parts:
         after[buffer][start:end] = [memory[name, slot]
