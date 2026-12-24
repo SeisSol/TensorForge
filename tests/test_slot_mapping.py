@@ -643,8 +643,8 @@ def test_a_lane_binds_its_element_and_the_idle_lanes_none():
 @pytest.mark.parametrize('shape,order,precision,shuffles,rows,tables', [
     ('volume', 4, 's', 9, 10, 0), ('volume', 6, 'd', 9, 35, 0),
     ('sparse-star', 4, 'd', 3, 10, 3)])
-def test_a_row_of_the_star_is_its_shuffles(shape, order, precision,
-                                           shuffles, rows, tables):
+def test_a_row_of_the_star_is_its_shuffles(shape, order, precision, shuffles,
+                                           rows, tables, one_function):
     """A shuffle a planned exchange a row of `I` -- the shuffles shared by
     the three directions -- from a table of source lanes each, or under
     broadcasts from the element's first lane plus the quantity; no shared
