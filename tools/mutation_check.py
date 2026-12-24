@@ -70,6 +70,7 @@ BUILD = Path('src/tensorforge/backend/pir/build.py')
 SYM = Path('src/tensorforge/backend/symbol.py')
 HIP = Path('src/tensorforge/include/tensorforge_device/hip.h')
 EMIT = Path('src/tensorforge/backend/pir/emit.py')
+DPP_BLOCK = Path('src/tensorforge/backend/instructions/compute/primitives/amd/dpp_block.py')
 BLOCKS = Path('src/tensorforge/backend/pir/block_reads.py')
 SPMD_H = Path('src/tensorforge/include/tensorforge_device/sycl_spmd.h')
 EBLOCKS = Path('src/tensorforge/backend/instructions/memory/element_blocks.py')
@@ -5907,6 +5908,45 @@ GROUPS = {
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/amd/dpp_block.py'), "            if any(_MATRIX.search(text) for text in (stmt.attr('asm') or '',\n"
                   "                                                     stmt.text or '')):\n",
              '            if False:\n', 1)),
+    ]),
+    # The wait a block of assembly owes the matrix instruction whose result it
+    # reads, which hipcc keeps for the instructions it sees.
+    'matrixresults': ('tests/test_dpp_block.py '
+                      'tests/test_amd_fused_transpose_isa.py', [
+        ('a block waiting as behind any other instruction',
+         sub(DPP_BLOCK, '    return max([WAIT_STATES] + [results.get(_place(v), 0)\n'
+                        '                                for stmt in run for v in stmt.args])\n',
+             '    return WAIT_STATES\n', 1)),
+        ('an element of a result not taken for it',
+         sub(DPP_BLOCK, '    moves = {Op.EXTRACT, Op.SLICE, Op.INSERT, Op.PACK, Op.SPLIT}\n',
+             '    moves = {Op.SLICE, Op.INSERT, Op.PACK, Op.SPLIT}\n', 1)),
+        ('a vector of results not taken for one',
+         sub(DPP_BLOCK, '    moves = {Op.EXTRACT, Op.SLICE, Op.INSERT, Op.PACK, Op.SPLIT}\n',
+             '    moves = {Op.EXTRACT, Op.SLICE, Op.INSERT, Op.SPLIT}\n', 1)),
+        ('a result put into registers forgotten there',
+         sub(DPP_BLOCK, '                into, states = s.args[:1], owed(s.args[1:2])\n',
+             '                into, states = s.args[:1], 0\n', 1)),
+        ('the registers read once, ahead of the store',
+         sub(DPP_BLOCK, '                    held[_place(v)] = states\n'
+                        '                    changed = True\n',
+             '                    held[_place(v)] = states\n', 1)),
+        ('what a loop hands on not followed',
+         sub(DPP_BLOCK, '                states = owed(handed)\n',
+             '                states = 0\n', 1)),
+        ('gfx90a taken to wait by itself',
+         sub(DPP_BLOCK, "INTERLOCKED = ('gfx942',)\n",
+             "INTERLOCKED = ('gfx90a', 'gfx942')\n", 1)),
+        ('an MI300A made to wait twice',
+         sub(DPP_BLOCK, "INTERLOCKED = ('gfx942',)\n",
+             'INTERLOCKED = ()\n', 1)),
+        ('a wide tile taken for a narrow one',
+         sub(DPP_BLOCK, "    return RESULT_STATES[int(found.group(2)), found.group(1) == 'f64']\n",
+             "    return RESULT_STATES[4, found.group(1) == 'f64']\n", 1)),
+        ('the exchange waiting as behind any other instruction',
+         sub(HIP, '  asm(MFMAWAIT\n', '  asm(DPPWAIT\n', 1)),
+        ('the exchange a state short',
+         sub(HIP, '#define MFMAWAIT "s_nop 3\\n\\t"\n',
+             '#define MFMAWAIT "s_nop 2\\n\\t"\n', 1)),
     ]),
     # Intel's DPAS on the matrix op: the SPMD call over the sub-group, the
     # explicit vector's written into the assignment to its accumulator, and

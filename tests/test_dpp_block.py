@@ -13,9 +13,9 @@ the MFMA wants two wait states after the write, which the recognizer does not
 see either -- SeisSol's elastic F32 derivative with the products reassociated
 came out wrong on MI300A and MI210 without it.  Pinned here: what is a block
 and what is not, how its operands are numbered, where a run has to break and
-where it goes on, where a block waits (`Options.amd_dpp_waits`), that the
-kernel's own figures count the products as before, and that targets without
-the wait keep their calls.
+where it goes on, where a block waits (`Options.amd_dpp_waits`) and how long
+for the result of a matrix instruction, that the kernel's own figures count
+the products as before, and that targets without the wait keep their calls.
 """
 import contextlib
 import io
@@ -26,10 +26,13 @@ from pathlib import Path
 
 import pytest
 
+import seissol_suite as suite
 from harness import machine
-from tensorforge.backend.instructions.compute.primitives.amd import dpp_block
+from harness.subject import Subject
+from tensorforge.backend.instructions.compute.primitives.amd import (catalog,
+                                                                     dpp_block)
 from tensorforge.backend.pir.build import IRBuilder
-from tensorforge.backend.pir.core import ScalarType
+from tensorforge.backend.pir.core import MemSpace, ScalarType
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.helper import generate_tmp_matrix
@@ -383,3 +386,145 @@ def test_the_compiler_waits_behind_assembly_for_what_reads_it(arch, lane_read,
 
     assert behind_write('k_dpp') >= 2
     assert behind_write('k_readlane') >= lane_read
+
+
+# --------------------------------------------------------------------------- #
+# A block behind a matrix instruction
+# --------------------------------------------------------------------------- #
+
+NARROW = next(o for o in catalog.MATRIX_OPS
+              if o.builtin == 'mfma_f32_4x4x1f32')
+WIDE = next(o for o in catalog.MATRIX_OPS
+            if o.builtin == 'mfma_f32_16x16x1f32')
+F32 = ScalarType(Datatype.F32)
+
+
+def _product(b, op=NARROW):
+    """What one matrix instruction returns: D, a vector a lane."""
+    held = ScalarType(op.d.dtype, op.d.per_lane)
+    a, x = b.declare(F32, hint='a'), b.declare(F32, hint='b')
+    return op.mac(b, held, a, x, b.declare(held, hint='c'), 0, 0, 0)
+
+
+def _opens_with(b, value, arch):
+    """The wait a block that broadcasts `value` opens with, `b`'s body in
+    front of it."""
+    block = (_fma(b, b.declare(F32, hint='acc'), value,
+                  b.declare(F32, hint='x'), 0, step=4),)
+    results = dpp_block.matrix_results([b.finish()], arch)
+    front = dpp_block.waits_in_front(block, results)
+    return _lines(dpp_block.render(block, _hint, front=front))[0]
+
+
+@pytest.mark.parametrize('arch, op, wait', [
+    ('gfx90a', NARROW, 's_nop 4'), ('gfx950', NARROW, 's_nop 4'),
+    ('gfx90a', WIDE, 's_nop 11'), ('gfx942', NARROW, 's_nop 1'),
+    ('gfx942', WIDE, 's_nop 1')])
+def test_a_block_waits_behind_a_matrix_result_it_reads(arch, op, wait):
+    """An MI300A waits for it by itself; nobody has asked the others."""
+    b = IRBuilder(Datatype.F32)
+    assert _opens_with(b, b.extract(_product(b, op), 1), arch) == wait
+    b = IRBuilder(Datatype.F32)
+    _product(b, op)
+    assert _opens_with(b, b.declare(F32), arch) == dpp_block.WAIT
+
+
+def _through_registers(b, value):
+    array = b.alloc(Datatype.F32, (8,), MemSpace.REGISTER, hint='r')
+    read = b.load(array, 2)
+    b.store(array, value, 5)
+    return read
+
+
+def _through_a_vector(b, value):
+    return b.extract(b.pack(ScalarType(Datatype.F32, 2), b.declare(F32),
+                            value), 1)
+
+
+def _through_a_loop(b, value):
+    with b.for_(0, 4, 1, inits=(b.declare(F32),), types=(F32,)) as loop:
+        kept = loop.iter_args[0]
+        loop.yield_(value)
+    return kept
+
+
+def _through_arithmetic(b, value):
+    return b.op('add', F32, value, b.declare(F32))
+
+
+@pytest.mark.parametrize('through, wait', [
+    (_through_registers, 's_nop 4'), (_through_a_vector, 's_nop 4'),
+    (_through_a_loop, 's_nop 4'), (_through_arithmetic, 's_nop 1')])
+def test_what_is_no_instruction_hands_the_result_on(through, wait):
+    """An array of registers takes a value in one trip that a load ahead of
+    the store reads in the next; an addition is an instruction, and the
+    compiler waits in front of it."""
+    b = IRBuilder(Datatype.F32)
+    assert _opens_with(b, through(b, b.extract(_product(b), 0)),
+                       'gfx90a') == wait
+
+
+#: Two of SeisSol's kernels: a block of the first broadcasts what a matrix
+#: instruction made, in the second they are products of the material alone.
+FLUX = ('viscoelastic-linearck', 'viscoelastic-linearck-o2-s',
+        'gpu_localFluxAll')
+VOLUME = ('elastic-linearck', 'elastic-linearck-o4-s', 'gpu_volume')
+
+
+def _recorded(arch, kernel=FLUX):
+    return Subject(suite.description(*kernel), Datatype.F32).build(arch, 'hip')
+
+
+@pytest.mark.parametrize('kernel, arch, wait', [
+    (FLUX, 'gfx90a', 's_nop 4'), (FLUX, 'gfx942', 's_nop 1'),
+    (VOLUME, 'gfx90a', 's_nop 1')], ids=lambda v: v[-1] if v in (
+        FLUX, VOLUME) else v)
+def test_a_recorded_kernel_waits_where_a_result_is_read(kernel, arch, wait):
+    text = _recorded(arch, kernel).get_kernel()
+    assert '__builtin_amdgcn_mfma' in text
+    assert {_lines(template)[0] for template, _, _ in BLOCK.findall(
+        text)} == {wait}
+
+
+VGPRS = re.compile(r'\bv(?:(\d+)|\[(\d+):(\d+)\])')
+
+
+def _vgprs(text):
+    return {r for one, first, last in VGPRS.findall(text)
+            for r in range(int(one or first), int(one or last) + 1)}
+
+
+def _nearest(listing):
+    """The fewest wait states between a matrix instruction and a vector
+    instruction behind it that reads or overwrites its result."""
+    nearest = 99
+    for at, line in enumerate(listing):
+        if not line.startswith('v_mfma'):
+            continue
+        result = _vgprs(line.split(None, 1)[1].split(',')[0])
+        states = 0
+        for later in listing[at + 1:]:
+            if later.startswith(('s_cbranch', 's_branch')) or states > 20:
+                break
+            if later.startswith('v_') and not later.startswith('v_mfma') and (
+                    result & _vgprs(later)):
+                nearest = min(nearest, states)
+                break
+            states += (int(later.split()[1], 0) + 1
+                       if later.startswith('s_nop') else 1)
+    return nearest
+
+
+@pytest.mark.toolchain
+@pytest.mark.parametrize('arch, wanted', [('gfx90a', 5), ('gfx950', 4)])
+def test_nothing_reads_a_matrix_result_ahead_of_its_time(arch, wanted,
+                                                         tmp_path):
+    """hipcc's listing of the first, its assembly included: what the compiler
+    keeps between its own instructions."""
+    gen = _recorded(arch)
+    text = '\n'.join(f'#include "{h}"' for h in (
+        *gen._context.target.headers(), *gen.get_helper_headers()))
+    listing = machine.instructions(machine.amd_assembly(
+        f'{text}\n{gen.get_kernel()}', arch, tmp_path))
+    assert any(line.startswith('v_mfma_f32_4x4') for line in listing)
+    assert wanted <= _nearest(listing) < 99
