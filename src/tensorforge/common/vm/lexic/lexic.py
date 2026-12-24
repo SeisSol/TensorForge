@@ -392,6 +392,17 @@ class Lexic(ABC):
     """
     return None
 
+  def reread_fence(self):
+    """What keeps the compiler from handing on a value the body has read
+    before, where it reads it again on purpose (`Emitter._keep_reread`): a
+    statement the compiler has to take for a write of any memory, and no
+    instruction -- or None where the backend writes none.
+
+    No rendezvous and no fence of the hardware's: every lane writes it for
+    itself, and the device's own compiler behind this one may never see it
+    (ptxas does not)."""
+    return None
+
   def sync_mult(self, num_threads: int, hw):
     """Rendezvous exactly the ``num_threads`` threads of one multiplication.
 

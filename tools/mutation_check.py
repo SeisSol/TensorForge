@@ -13048,6 +13048,51 @@ GROUPS['compilers'] = (
          '    if _NO_SUCH_HEADER in lowered:\n', '    if False:\n', 1)),
 ])
 
+#: That what a body reads twice for the registers' sake is read twice by the
+#: compiler too, and only that is fenced.
+GROUPS['keptrereads'] = ('tests/test_kept_rereads.py', [
+    ('a load read again on purpose not told from one that is not',
+     sub(BUILD, "                attrs += [('reread', True)]\n",
+         '                pass\n', 1)),
+    ('the operations of a group of elements fenced apart',
+     sub(BUILD, "            if getattr(self.context, 'reread_per_operation', "
+                "False):\n", '            if True:\n', 1)),
+    ('the loads of one operation fenced from each other',
+     sub(EMIT, '        if self._readers.get(base, frozenset()) - '
+               '{operation}:\n',
+         '        if self._readers.get(base):\n', 1)),
+    ('a buffer no other operation read fenced for those one did',
+     sub(EMIT, '        if self._readers.get(base, frozenset()) - '
+               '{operation}:\n',
+         '        if frozenset().union(*self._readers.values()) - '
+         '{operation}:\n', 1)),
+    ('a second fence for the second buffer',
+     sub(EMIT, '                self.writer(fence)\n'
+               '                self._readers = {}\n',
+         '                self.writer(fence)\n'
+         '                self._readers.pop(base)\n', 1)),
+    ('a fence under a condition counted behind it',
+     sub(EMIT, '        for base, readers in before.items():\n',
+         '        for base, readers in ():\n', 1)),
+    ('what a region read forgotten behind it',
+     sub(EMIT, '        for base, readers in before.items():\n',
+         '        self._readers = {}\n'
+         '        for base, readers in before.items():\n', 1)),
+    ('a rendezvous not taken for a fence',
+     sub(EMIT, '                # no compiler takes a value across it.\n'
+               '                self._readers = {}\n',
+         '                pass\n', 1)),
+    ("the fence ptxas's own, which nvcc does not see",
+     sub(CUDA_LEXIC, "    return 'asm volatile(\"\" ::: \"memory\");'\n",
+         "    return 'asm volatile(\"\");'\n", 1)),
+    ('AMD told as well',
+     sub(HIP_LEXIC, "    # up to 12 %.\n    return None\n",
+         "    # up to 12 %.\n    return super().reread_fence()\n", 1)),
+    ('nvcc under HIP not told',
+     sub(HIP_LEXIC, "      return super().reread_fence()\n",
+         "      return None\n", 1)),
+])
+
 #: What the tests of staged operands and of the loop around them read off the
 #: text.
 GROUPS['stagedtext'] = (
