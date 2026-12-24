@@ -22,19 +22,27 @@ there: the runtime says how much local memory each function takes and how many
 of its blocks an SM holds, and a second function that takes more or holds no
 more is never launched (`Generator._generate_large_from`).
 
-Launched so on GB200, 152 of SeisSol's per-element kernels -- elastic and
-acoustic, orders 4 to 8, single and double precision, those among them that
-have the one function alone -- take in geometric mean 0.98 of the time of the
-first function at 16384 elements, 0.92 at 65536 and 0.91 at 262144, there by
-order (single / double precision) 0.78 / 0.84, 0.79 / 0.94, 0.89 / 0.93,
-0.98 / 1.00 and 1.00 / 1.00.  The worst took 1.15 at 4096 elements and 1.07
-from 65536 on.  What a time step launches, one after the other: 0.98, 0.93
-and 0.92.
+Launched so, 152 of SeisSol's per-element kernels -- elastic and acoustic,
+orders 4 to 8, single and double precision, those among them that have the
+one function alone -- take over the time of the first function, in geometric
+mean, the worst of them, and what a time step launches one after the other:
+
+    elements           4096    16384    65536   262144
+    GB200, mean       0.993    0.979    0.923    0.911
+           worst      1.152    1.090    1.056    1.068
+           a step     0.991    0.981    0.932    0.921
+    GH200, mean       0.997    0.954    0.925    0.923
+           worst      1.186    1.030    1.006    1.006
+           a step     0.997    0.962    0.931    0.930
+
+At 262144 elements by order, in single / double precision: 0.78 / 0.84,
+0.79 / 0.94, 0.89 / 0.93, 0.98 / 1.00 and 1.00 / 1.00 on GB200, 0.79 / 0.86,
+0.84 / 0.92, 0.92 / 0.94, 0.98 / 1.00 and 1.00 / 1.00 on GH200 (Horizon
+152949, Vista 1264881).
 
 The figures below are from builds with one ceiling each, of 116 kernels of
 orders 4 to 7 without a loop inside of the element's body, at batches of 64
-to 262144 elements.  By them the rule as it stands comes to 0.90 on GH200
-from 65536 elements on and to 0.94 at 16384.
+to 262144 elements.
 
 An RTX 3080 has less than half of GH200's memory bandwidth for each SM and
 clock.  The same rule took 39 kernels there, of orders 4 to 6 in single
@@ -56,7 +64,7 @@ ARCHS = ('sm_90', 'sm_100')
 #: The rounds of the first function past which the launcher takes the second.
 #: From one round on some kernels lose up to a third at 2048 to 4096 elements
 #: (1.02 in the mean at 3072 on GH200, 1.005 at 4096 on GB200); from three on
-#: none loses more than 15 % on GB200 and 22 % on GH200, and the mean stays
+#: none loses more than 15 % on GB200 and 19 % on GH200, and the mean stays
 #: at or below 1.00 at every batch.
 ROUNDS = 3
 
