@@ -70,17 +70,24 @@ def _nodal(kernel, *tags):
 #: architectures these take it on -- a row of every one, those no earlier row
 #: takes them on.
 KEYED = [
-    (_face(56), 3136, _fluxes((0, 5, 11), 6, system='acoustic'),
+    (_face(20), 400, _fluxes((0, 1, 5, 11), 4, 'd'), GB200 + GH200),
+    (_face(35), 1225, _fluxes((0,), 5, 'd')
+     + _fluxes((0,), 5, 'd', 'acoustic'), GH200),
+    (_face(56), 3136, _fluxes((0,), 6, 'sd')
+     + _fluxes((0,), 6, 'sd', 'acoustic'), GH200),
+    (_face(56), 3136, _fluxes((0,), 6, 'sd'), GB200),
+    (_face(56), 3136, _fluxes((1, 5, 11), 6, system='acoustic'),
      GB200 + GH200),
-    (_face(56), 3136, _fluxes((0,), 6), GB200),
-    (_face(56), 3136, _fluxes((1, 5, 11), 6), GB200 + GH200),
-    (_face(56), 3136, _fluxes((0,), 6, 'd'), GB200 + GH200),
+    (_face(56), 3136, _fluxes((1,), 6), GB200 + GH200),
+    (_face(56), 3136, _fluxes((2, 5, 11), 6), GB200 + GH200),
     (_face(56), 3136, _fluxes((1,), 6, 'd'), GB200 + GH200),
     (_face(56), 3136, _fluxes((5, 11), 6, 'd'), GB200 + GH200),
     (_face(84), 7056, _fluxes((0,), 7, 'sd'), GB200 + GH200),
-    (_face(84), 7056, _fluxes((11,), 7), GB200),
-    (_face(84), 7056, _fluxes((5,), 7), GB200),
+    (_face(84), 7056, _fluxes((1, 10, 11), 7), GB200),
+    (_face(84), 7056, _fluxes((3, 5), 7), GB200),
+    (_face(84), 7056, _fluxes((1,), 7), GH200),
     (_face(84), 7056, _fluxes((5, 11), 7), GH200),
+    (_face(84), 7056, _fluxes((0,), 7, 'd', 'acoustic'), GH200),
     (_face(120), 14400, _fluxes((0, 1, 11), 8, system='acoustic'), GB200),
     (_face(120), 14400, _fluxes((0, 1), 8), GB200),
     (_face(120), 14400, _fluxes((11,), 8), GB200),
@@ -88,7 +95,8 @@ KEYED = [
      + _fluxes((0,), 8, 'd', 'acoustic'), GB200),
     (_face(120), 14400, _fluxes((1,), 8, 'd')
      + _fluxes((1,), 8, 'd', 'acoustic'), GB200 + GH200),
-    (_face(120), 14400, _fluxes((0, 1), 8)
+    (_face(120), 14400, _fluxes((0,), 8), GH200),
+    (_face(120), 14400, _fluxes((1,), 8)
      + _fluxes((0, 1), 8, system='acoustic'), GH200),
     (_face(120), 14400, _fluxes((11,), 8, system='acoustic'), GH200),
     (_face(56), 3136, _fluxes((0,), 6), ('sm_80', 'sm_120')),
@@ -183,9 +191,12 @@ FORMS = [('elastic-6-s-s1', 'gpu_nodalFlux[0]', 's', 'sm_90a', 'element'),
          ('elastic-6-d-s1', 'gpu_addVelocity[0]', 'd', 'sm_90a', 'slots'),
          ('elastic-6-s-s1', 'gpu_neighboringFlux[0]', 's', 'sm_100a',
           'element'),
-         ('elastic-6-s-s1', 'gpu_localFlux[0]', 's', 'sm_90a', 'slots'),
+         ('elastic-6-s-s1', 'gpu_localFlux[0]', 's', 'sm_90a', 'element'),
+         ('elastic-6-s-s1', 'gpu_localFlux[1]', 's', 'sm_90a', 'slots'),
          ('elastic-8-s-s1', 'gpu_neighboringFlux[0]', 's', 'sm_100a', 'tile'),
-         ('elastic-8-s-s1', 'gpu_neighboringFlux[0]', 's', 'sm_90a', 'slots'),
+         ('elastic-8-s-s1', 'gpu_neighboringFlux[0]', 's', 'sm_90a',
+          'element'),
+         ('elastic-8-s-s1', 'gpu_neighboringFlux[1]', 's', 'sm_90a', 'slots'),
          ('elastic-8-s-s1', 'gpu_localFlux[0]', 's', 'sm_100a', 'tile')]
 
 
