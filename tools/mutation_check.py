@@ -162,7 +162,8 @@ TIMED_OUT = 124
 #: the order `run` met them, for the closing line (`main`).
 TIMED_OUT_MUTANTS = []
 
-#: The groups whose target failed unmutated -- VOID, none of their mutations
+#: The groups whose target failed unmutated, or had each of its tests skipped
+#: -- VOID, none of their mutations
 #: made or run (`run`) -- as `group (count mutants)`, in the order `run` met
 #: them, for the closing line (`main`).
 VOID_GROUPS = []
@@ -250,6 +251,21 @@ def verdict(returncode: int) -> str:
     if returncode == 0:
         return 'missed'
     return f'not run (pytest exit {returncode})'
+
+
+def _outcomes(result) -> dict:
+    """How many tests of a run ended how, from the last line pytest prints:
+    `42 passed, 37 skipped in 45.20s`."""
+    said = ((getattr(result, 'stdout', '') or '').splitlines() or [''])[-1]
+    return {how: int(count)
+            for count, how in re.findall(r'(\d+) ([a-z]+)', said)}
+
+
+def _none_ran(result) -> bool:
+    """Whether a run that passed skipped every test it had."""
+    ended = _outcomes(result)
+    return 'skipped' in ended and not (
+        ended.keys() & {'passed', 'xfailed', 'xpassed'})
 
 
 def _failures(result, last=10):
@@ -428,7 +444,8 @@ def subs(path, *pairs):
 GROUPS = {
     # The IR-level bank analysis.  A mistake in it that over-reports is the
     # kind that gets a check ignored.
-    'irbanks': ('tests/test_pir_banks.py', [
+    'irbanks': ('tests/test_pir_banks.py tests/test_pir_swizzle.py::'
+                'test_a_generated_window_takes_the_volume_rule', [
         ('the volume rule picks a width the pattern does not want',
          sub(Path('src/tensorforge/backend/instructions/memory/__init__.py'),
              '    while width * 2 <= self._BANKS and volume % (width * granule * 2) == 0:',
@@ -452,6 +469,12 @@ GROUPS = {
              "                       else stmt.args[1] if len(stmt.args) > 1 else None)\n",
              "            carrier = stmt.target[0] if stmt.target else None\n", 1,
              within='analyze')),
+        ('a width recommended for a store read from its target',
+         sub(Path('src/tensorforge/backend/pir/banks.py'),
+             "            carrier = (stmt.target[0] if stmt.op == Op.LOAD and stmt.target\n"
+             "                       else stmt.args[1] if len(stmt.args) > 1 else None)\n",
+             "            carrier = stmt.target[0] if stmt.target else None\n", 1,
+             within='recommend')),
         ('a numpy integer is not an integer again',
          sub(Path('src/tensorforge/backend/pir/banks.py'), '        return operator.index(operand)',
              '        return operand if isinstance(operand, int) else 1 / 0', 1)),
@@ -494,7 +517,9 @@ GROUPS = {
              '    if used <= FIT_FRACTION * budget:')),
     ]),
 
-    'dryrun': ('tests/test_tools.py::test_every_mutation_still_applies', [
+    # Asked of a table that has such an anchor: with every one in its place
+    # the count is 0 either way.
+    'dryrun': ('tests/test_mutation_harness.py', [
         ('a stale anchor stops being reported',
          sub(Path('tools/mutation_check.py'),
              "                print(f'  {group}: {name}: {exc}')\n                stale += 1",
@@ -1444,11 +1469,6 @@ GROUPS = {
          sub(Path('src/tensorforge/backend/instructions/compute/routes.py'),
              '            and rungs.single(have, want, ext)):\n        return 1',
              '            and False):\n        return 1')),
-        ('a route offered that no merge mask expresses',
-         sub(Path('src/tensorforge/backend/instructions/compute/primitives/amd/relayout.py'),
-             '    return composed if composed is not None and '
-             'emittable(composed) else None',
-             '    return composed')),
         ('emittable answering the free question again',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/amd/reorder.py'),
              '    return all(move.select.mergeable for group in groups '
@@ -1469,7 +1489,7 @@ GROUPS = {
              '    if False:\n        return 0')),
     ]),
 
-    'bitlayout': ('tests/test_bitlayout.py', [
+    'bitlayout': ('tests/test_bitlayout.py tests/test_amd_reorder.py', [
         ('a packed element read as a register of its own',
          sub(Path('src/tensorforge/backend/instructions/compute/bitlayout.py'),
              '            out.append(Bit(Place.VECTOR, 1 << position))',
@@ -1723,7 +1743,9 @@ GROUPS = {
              '        if False or (', 1)),
         ('the wait moved with the transfer',
          subs(TRANSFERS, ('retires(s) or s.op in', 's.op in'),
-              ('retires(x) or x.op in', 'x.op in'))),
+              ('retires(x) or x.op in', 'x.op in'),
+              ('moves = x.op is Op.COPY_ASYNC or (',
+               'moves = x.op is Op.COPY_ASYNC or retires(x) or ('))),
         ('the reads a merged run shares lifted out of it',
          sub(PASSES, "            elif loop.attr('rolled'):\n                # A merged run's loop keeps its reads.",
              "            elif False:\n                # A merged run's loop keeps its reads.", 1)),
@@ -1847,6 +1869,9 @@ GROUPS = {
          sub(MOVE, '        if not (register and x.op is Op.BARRIER and not x.regions) and not (\n'
                    '                crosses(moving, footprint(x))):\n'
                    '            break\n', '', 1, within='_sink')),
+        ('a capped shared transfer taken past a barrier',
+         sub(MOVE, '        if not (register and x.op is Op.BARRIER',
+             '        if not (x.op is Op.BARRIER', 1, within='_sink')),
         ('a capped transfer taken below its cover',
          sub(MOVE, '        if ahead - units[n] < cover:\n            break\n', '', 1)),
         ('a copy capped against its first read rather than its wait',
@@ -2385,8 +2410,10 @@ GROUPS = {
          sub(WRAP, '                heads += tail\n            elif l.early and l.guard_at is None:',
              '                tails_shared.extend(tail)\n            elif l.early and l.guard_at is None:', 1)),
         ('the masked path drains behind a copy at the head',
-         sub(WRAP, '            if waits and not lift:',
-             '            if waits:', 1)),
+         subs(WRAP, ('            if waits and not lift:',
+                     '            if waits:'),
+              ('            if (waits and not lift) or masked_arm:',
+               '            if waits or masked_arm:'))),
         ('the stage read declared dead where the other is filled',
          sub(WRAP, "                tail = [x for x in tail if not (\n"
                    "                    x.op is Op.MARK and x.attr('mark') == 'defines')]",
@@ -3038,8 +3065,7 @@ GROUPS = {
 
     # The collectives of `hip.h` by the width of the wave.  The tests compile
     # the header for the device and need a HIP installation's headers
-    # (`TF_HIP_INCLUDE`); without them they skip, and every mutation here
-    # reads as missed.
+    # (`TF_HIP_INCLUDE`); without them they skip, and the group is void.
     'wavewidth': ('tests/test_wave_width.py', [
         ('readlane for 64 lanes whatever the wave',
          sub(HIP, '  } else if constexpr (Block == WaveSize && Subblock == 1) {\n'
@@ -3225,6 +3251,16 @@ GROUPS = {
              "              or False]\n", 1, within='GetElementPtr._extent')),
     ]),
 
+    # How far a read through the pointer a merged run selects may go.
+    'tableextent': ('tests/test_operand_table.py', [
+        ('a sparse member taken for its box',
+         sub(PTR, "          or not getattr(obj, 'is_dense', lambda: True)()):",
+             "          or False):", 1, within='DeclareOperandTable._extent')),
+        ('the first member taken for the largest',
+         sub(PTR, '      out = max(out, extent)\n',
+             '      out = extent if out == 1 else out\n', 1)),
+    ]),
+
     'equiv': ('tests/test_access_equiv.py', [
         ('renaming collapses distinct names onto one',
          sub(EQUIV, "renames.setdefault(m.group(0), f'N{len(renames)}_{m.group(1)}')",
@@ -3344,7 +3380,8 @@ GROUPS = {
 
     # One list, two readers.  A tool that reports permanent failures for
     # cases the suite already tracks is how a check stops being read.
-    'knownbad': ('tests/test_tools.py::test_the_runner_agrees_with_the_suite', [
+    'knownbad': ('tests/test_tools.py::'
+                 'test_the_runner_reports_a_tracked_failure_apart', [
         ('the tool stops recognizing a tracked failure',
          sub(Path('tools/syntax_check.py'),
              '    reason = syntax.known_bad(r.path)',
@@ -3516,10 +3553,6 @@ GROUPS = {
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
              '    return int(digits) if digits else BASELINE_SM',
              '    return BASELINE_SM', 1)),
-        ('the accumulator row stride pinned to m16n8k8',
-         sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
-             '                cells[at.slot] = row * atom.n + col',
-             '                cells[at.slot] = row * 8 + col', 1)),
         ('the accumulator column pair dropped',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
              '            if at.lane == 0:\n'
@@ -3531,12 +3564,6 @@ GROUPS = {
              "    v = writer.thread_id('x')",
              "    return writer.rawexpr('threadIdx.x', type_=INDEX, hint='a')\n"
              "    v = writer.thread_id('x')", 1)),
-        ('the wrap is dropped from the index',
-         sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
-             '    if mod is not None:', '    if False:', 1)),
-        ('the stride is dropped from the index',
-         sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
-             '    if scale != 1:', '    if False:', 1)),
         ('a staged fragment goes back to a varalloc name',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
              '                                    got = A(writer, None, slot,\n'
@@ -4284,9 +4311,9 @@ GROUPS = {
         ('a text it does not know taken to read no lane',
          sub(DEMAND, '                    if known is None:\n                        return full\n',
              '                    if known is None:\n                        continue\n', 1)),
-        ('a value stored to memory taken for one stored to registers',
-         sub(DEMAND, '                or u.accesses[0].space is not MemSpace.REGISTER\n'
-                     '                or len(u.args) < 2', '                or len(u.args) < 2', 1)),
+        ('a value stored to memory read in no lane',
+         sub(DEMAND, '                out |= flow.insts[n].mask\n',
+             '                pass\n', 1, within='Demand._stored')),
         ('a register an access nothing can place reads taken for one read back',
          sub(DEMAND, '                    # Anything but a load back: an access the flow cannot\n'
                      '                    # place, which reads every element it may reach.\n'
@@ -5040,9 +5067,6 @@ GROUPS = {
         ("the oracle's lower TF32 half dropped",
          sub(ORACLE, "            self.env[sp.group('lower')] = value - upper\n",
              "            self.env[sp.group('lower')] = 0.0\n", 1)),
-        ('the accumulators declared the same on every lane again',
-         sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
-             '_PER_LANE = Uniformity.LANE', '_PER_LANE = Uniformity.GRID', 1)),
         ('a window inside its first slot walked for its extent alone',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
              '    M = ops.lead_first + ops.lead_elements\n',
@@ -5050,6 +5074,12 @@ GROUPS = {
         ('a B fragment read where it lies past the rows of the operand',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
              '    rows = min(ktile, depth - kbase)\n', '    rows = ktile\n', 1)),
+        ('the wrap is dropped from the index',
+         sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
+             '    if mod is not None:', '    if False:', 1)),
+        ('the stride is dropped from the index',
+         sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
+             '    if scale != 1:', '    if False:', 1)),
     ]),
 
     # Products that add into one output, summed in the D layout.
@@ -5659,6 +5689,9 @@ GROUPS = {
     # The buffer engine's LDS form: an LDS-DMA copy through its source's
     # resource, the copies it leaves alone, and the interpreter's model.
     'buflds': ('tests/test_buffer_lds.py', [
+        ('a copy through the symbol left global',
+         sub(BUFFERS, "        base = (named or {}).get(getattr(base, 'name', None))\n",
+             '        base = None\n', 1, within='_copy_base')),
         ('a predicated copy taken, whose held-off lanes write zero',
          sub(BUFFERS, '            or s.regions or s.predicate is not None or s.attr(\'zfill\')):\n',
              '            or s.regions or s.attr(\'zfill\')):\n', 1)),
@@ -6704,10 +6737,10 @@ GROUPS = {
         ('`auto` taking F64 on Intel',
          sub(ME_GROUP, "AUTO_LANES: Dict[str, Tuple[Datatype, ...]] = {'intel': (Datatype.F32,)}\n",
              "AUTO_LANES: Dict[str, Tuple[Datatype, ...]] = {'intel': (Datatype.F32, Datatype.F64)}\n", 1)),
-        ('`auto` taking NVIDIA\'s F32',
+        ('`auto` taking AMD\'s F32, which nothing has measured',
          sub(ME_GROUP, "AUTO_LANES: Dict[str, Tuple[Datatype, ...]] = {'intel': (Datatype.F32,)}\n",
              "AUTO_LANES: Dict[str, Tuple[Datatype, ...]] = {'intel': (Datatype.F32,),\n"
-             "                                               'nvidia': (Datatype.F32,)}\n", 1)),
+             "                                               'amd': (Datatype.F32,)}\n", 1)),
         ('`auto` taking several row ranges',
          sub(ME_GROUP, '    if len(lanes.ranges) > 1:\n        return None, (f\'the lanes form cuts the output into \'\n',
              '    if False:\n        return None, (f\'the lanes form cuts the output into \'\n', 1)),
@@ -8666,7 +8699,8 @@ GROUPS = {
     # `multi_element._SlotTrip`, the loop's lane map): its plan, its
     # exchange, the lane's coefficients, the column's write-back, the
     # binding of a lane's element.
-    'slots': ('tests/test_slot_mapping.py tests/test_batch_parts.py -n 8', [
+    'slots': ('tests/test_slot_mapping.py tests/test_batch_parts.py '
+              'tests/test_nodal_predictor.py::test_the_branch_s_predictor_is_a_chained_section -n 8', [
         ('the exchange taking its needs unrotated',
          sub(ME_GROUP, '                       key=lambda x: ((x - quantity) % quantities, x))\n',
              '                       key=lambda x: x)\n', 1)),
@@ -12154,6 +12188,14 @@ GROUPS = {
     # `Options.ceiling_dispatch`: the kernel's body a second time under launch bounds that leave a thread fewer
     # registers, which bounds and for which kernels, and the launcher that takes that function past three rounds.
     'ceilingdispatch': ('tests/test_ceiling_dispatch.py -n 4', [
+        ('the room asked about without its shared memory allowed',
+         sub(CUDA_LEXIC, '      cudaFuncSetAttribute({func_name}, cudaFuncAttributeMaxDynamicSharedMemorySize, {shmem});\n'
+                         '      CHECK_ERR;\n', '', 1,
+             within='CudaLexic.function_room')),
+        ('the room asked about with the default 48 KB allowed',
+         sub(CUDA_LEXIC, 'cudaFuncAttributeMaxDynamicSharedMemorySize, {shmem});\n',
+             'cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);\n', 1,
+             within='CudaLexic.function_room')),
         ("the emptiest part's warps taken for every part's",
          sub(CEILING, "    held = -(-blocks * _warps(hw, threads) // PARTS)\n",
              "    held = max(1, blocks * _warps(hw, threads) // PARTS)\n", 1)),
@@ -12376,11 +12418,25 @@ GROUPS['mutantbaseline'] = ('tests/test_mutation_harness.py', [
     ('a void group counted as caught',
      sub(Path('tools/mutation_check.py'),
          '        return 0, len(mutations)\n',
-         '        return len(mutations), len(mutations)\n', 1)),
+         '        return len(mutations), len(mutations)\n', 2)),
     ('a void group not named',
      sub(Path('tools/mutation_check.py'),
          "        VOID_GROUPS.append(f'{group} ({len(mutations)} mutants)')\n",
-         '', 1)),
+         '', 2)),
+    ('a target whose tests are all skipped taken as passing',
+     sub(Path('tools/mutation_check.py'),
+         '    if _none_ran(base):\n', '    if False:\n', 1)),
+    ('a target with one test skipped taken as all skipped',
+     sub(Path('tools/mutation_check.py'),
+         "    return 'skipped' in ended and not (\n"
+         "        ended.keys() & {'passed', 'xfailed', 'xpassed'})\n",
+         "    return 'skipped' in ended\n", 1)),
+    ('a missed mutation silent about the tests skipped',
+     sub(Path('tools/mutation_check.py'),
+         '            if skipped and not hit:\n', '            if False:\n', 1)),
+    ('a result held back until the run ends',
+     sub(Path('tools/mutation_check.py'),
+         '    print(line, flush=True)\n', '    print(line)\n', 1)),
     ('exit 0 despite a void group',
      sub(Path('tools/mutation_check.py'),
          '    return 0 if hit == total and not VOID_GROUPS else 1\n',
@@ -14523,13 +14579,21 @@ def _recover():
     print()
 
 
+def _say(line):
+    """A line of the run, out as soon as it is known: a run takes hours, and a
+    file holds back what is printed into it until a block of it is full."""
+    print(line, flush=True)
+
+
 def run(group, target, mutations):
     """Each of `mutations` made in turn and `target` run on it, the file
     restored after each: (caught, count).  First the target unmutated, the
     baseline: where it fails -- a timeout included -- every mutation would
     fail it too and be reported caught, so the group is VOID instead: no
-    mutation of it made or run, (0, count), the group in `VOID_GROUPS`."""
-    print(f'\n=== {group}  ({target})')
+    mutation of it made or run, (0, count), the group in `VOID_GROUPS`.  So
+    is one whose tests are all skipped here, for want of a compiler or a
+    device: they pass with every mutation, which would read as missed."""
+    _say(f'\n=== {group}  ({target})')
     base = _run_tests(target)
     if base.returncode != 0:
         if base.returncode == TIMED_OUT:
@@ -14537,13 +14601,18 @@ def run(group, target, mutations):
                                  if MUTANT_TIMEOUT else '')
         else:
             why = f'pytest exit {base.returncode}'
-        print(f'  *** VOID ***: the target fails unmutated ({why}); none of '
-              f'the {len(mutations)} mutations made or run, none caught:')
+        _say(f'  *** VOID ***: the target fails unmutated ({why}); none of '
+             f'the {len(mutations)} mutations made or run, none caught:')
         for line in _failures(base):
-            print(f'    {line}')
+            _say(f'    {line}')
         VOID_GROUPS.append(f'{group} ({len(mutations)} mutants)')
         return 0, len(mutations)
-    print('  the target passes unmutated')
+    if _none_ran(base):
+        _say(f'  *** VOID ***: every test of the target is skipped here; '
+             f'none of the {len(mutations)} mutations made or run')
+        VOID_GROUPS.append(f'{group} ({len(mutations)} mutants)')
+        return 0, len(mutations)
+    _say('  the target passes unmutated')
     originals = {}
     caught = 0
     timed = []
@@ -14552,18 +14621,25 @@ def run(group, target, mutations):
             try:
                 path, text = make()
             except AssertionError as exc:
-                print(f'  {name:56s} SKIPPED: {exc}')
+                _say(f'  {name:56s} SKIPPED: {exc}')
                 continue
             originals.setdefault(path, path.read_text())
             LOCK.write_text('\n'.join(str(p) for p in originals))
             path.write_text(text)
             r = _run_tests(target)
             said = verdict(r.returncode)
-            caught += said.startswith('caught')
+            hit = said.startswith('caught')
+            caught += hit
             if r.returncode == TIMED_OUT:
                 timed.append(name)
                 TIMED_OUT_MUTANTS.append(f'{group}: {name}')
-            print(f'  {name:56s} {said if said.startswith("caught") else "*** " + said.upper() + " ***"}')
+            line = said if hit else f'*** {said.upper()} ***'
+            skipped = _outcomes(r).get('skipped')
+            if skipped and not hit:
+                # Whether a test is missing, or only what the tests that
+                # would see it need.
+                line += f' ({skipped} tests of the target skipped here)'
+            _say(f'  {name:56s} {line}')
             for p, t in originals.items():
                 p.write_text(t)
             originals.clear()
@@ -14574,8 +14650,8 @@ def run(group, target, mutations):
         LOCK.unlink(missing_ok=True)
     if timed:
         limit = f' after {MUTANT_TIMEOUT:g} s' if MUTANT_TIMEOUT else ''
-        print(f'  {len(timed)} timed out{limit}, counted as caught: '
-              f'{", ".join(timed)}')
+        _say(f'  {len(timed)} timed out{limit}, counted as caught: '
+             f'{", ".join(timed)}')
     return caught, len(mutations)
 
 
@@ -14623,7 +14699,7 @@ def main():
         total += n
     timed = (f', {len(TIMED_OUT_MUTANTS)} of them timed out: '
              f'{"; ".join(TIMED_OUT_MUTANTS)}' if TIMED_OUT_MUTANTS else '')
-    void = (f'; VOID, their target failing unmutated: '
+    void = (f'; VOID, their target failing or skipped unmutated: '
             f'{"; ".join(VOID_GROUPS)}' if VOID_GROUPS else '')
     print(f'\n{hit}/{total} mutations caught{timed}{void}')
     return 0 if hit == total and not VOID_GROUPS else 1

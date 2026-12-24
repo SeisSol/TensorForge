@@ -201,3 +201,17 @@ def test_fewer_columns_than_a_block_leave_no_matrix_span(N):
     """Not an empty span: a plan names the arrangements that run, and one
     covering no columns is a claim that something happens there."""
     assert _plan_for(N) == (Span(Strategy.DPP, 0, N),)
+
+
+def test_only_the_lane_batched_scheme_leaves_a_tail():
+    """The others pad a partial block in the emitter, and write back the
+    columns there are: the matrix span is all of `n`, whatever is left over."""
+    from types import SimpleNamespace
+
+    from tensorforge.backend.instructions.compute.primitives.amd import tiling
+    counts = [15, 16, 17, 33]
+    for scheme in tiling.Scheme:
+        fit = tiling.Fit(scheme, SimpleNamespace(m=16))
+        assert [tiling.boundary(fit, n) for n in counts] == (
+            [15, 16, 16, 32] if scheme is tiling.Scheme.LANE_BATCHED
+            else counts), scheme

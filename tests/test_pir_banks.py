@@ -228,6 +228,21 @@ def test_a_column_read_wants_the_wave_and_says_so():
     assert scores[8] > scores[32] == 1, scores
 
 
+def test_the_recommender_takes_a_store_s_width_from_the_value():
+    """As the analysis does: thirty-two lanes of sixteen bytes read as scalars
+    four apart would look like four rows of the banks at once, and like
+    something for a permutation to mend."""
+    from tensorforge.backend.pir.core import ScalarType
+
+    b = builder()
+    tile = b.alloc(Datatype.F32, (256,), MemSpace.SHARED, hint='s')
+    idx = b.op('mul', INDEX, b.thread_id('x'), 4, hint='a')
+    quad = b.rawexpr('q', type_=ScalarType(Datatype.F32, 4), hint='q')
+    b.store(tile, quad, idx)
+    (current, scores), = banks.recommend(b.finish()).values()
+    assert current == 1 and scores[1] == 1, scores
+
+
 def test_a_width_that_is_already_right_is_not_second_guessed():
     b = builder(8192)
     tile = b.alloc(Datatype.F32, (1024,), MemSpace.SHARED, hint='s',

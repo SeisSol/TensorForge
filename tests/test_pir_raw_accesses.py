@@ -116,14 +116,17 @@ def test_a_declaration_says_defines_not_args():
     """A raw declaration names its value without using it.
 
     `float v35[4][2]{};` is where the name comes from, so requiring it in
-    `args` would be asking for a use edge that runs backwards.
+    `args` would be asking for a use edge that runs backwards.  It is what
+    the statement defines, and a reader finds it there.
     """
     b = builder()
     tile = b.alloc(Datatype.F32, (16,), MemSpace.SHARED, hint='tile')
     idx = b.rawexpr('threadIdx.x', type_=INDEX, hint='a')
     val = b.load(tile, idx, hint='data')
-    stmt = b(f'float copy = {val};', val, accesses=())
-    assert val in stmt.args
+    copy = b.value(val.type, hint='copy')
+    stmt = b(f'float {copy} = {val};', val, defines=(copy,), accesses=())
+    assert stmt.args == (val,)
+    assert stmt.target == (copy,)
 
 
 def test_a_varalloc_name_is_not_asked_to_claim_anything():

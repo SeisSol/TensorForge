@@ -167,10 +167,14 @@ def test_a_ternary_on_one_condition_per_element_is_two_guarded_statements():
 
 def test_a_ternary_writing_its_own_condition_stays_a_select():
     """The second half would read the condition the first half wrote."""
-    cond = SubTensor(Tensor([], Addressing.STRIDED, alias='q',
-                            datatype=Datatype.BOOL))
-    d = ElementwiseDescr(Operation.SELECT, cond, [1.0, 0.0, cond])
+    cond, yes, no = (SubTensor(Tensor([], Addressing.STRIDED, alias=alias,
+                                      datatype=Datatype.BOOL))
+                     for alias in 'qyn')
+    d = ElementwiseDescr(Operation.SELECT, cond, [yes, no, cond])
     assert legalize([d]) == [d]
+    # Written elsewhere, it is taken apart.
+    other = ElementwiseDescr(Operation.SELECT, yes, [yes, no, cond])
+    assert len(legalize([other])) == 2
 
 
 def test_a_reduction_that_accumulates_and_is_scaled():

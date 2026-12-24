@@ -201,11 +201,11 @@ def test_an_operator_read_over_a_window_is_stored_in_fragment_order(
     assert "atile" not in source
 
 
-def _matrix_offered(threads, depth, a_uniform, **options):
+def _matrix_offered(threads, depth, a_uniform, arch="sm_90", **options):
     from tensorforge.backend.instructions.compute.strategy import (
         ComputeShape, Strategy)
     from tensorforge.common.context import Options
-    ctx = Context(arch="sm_90", backend="cuda", fp_type=Datatype.F32,
+    ctx = Context(arch=arch, backend="cuda", fp_type=Datatype.F32,
                   options=Options(tensor_cores=True, **options))
     shape = ComputeShape(threads=threads, accumulator=Datatype.F32,
                          sparse=False, explicit_simd=False, depth=depth,
@@ -224,6 +224,15 @@ def test_a_narrow_multiplication_with_its_own_a_stays_on_the_nest():
     assert not _matrix_offered(16, 32, a_uniform=False)
     assert _matrix_offered(16, 32, a_uniform=True)
     assert _matrix_offered(32, 32, a_uniform=False)
+
+
+def test_a_target_no_entry_is_for_is_offered_nothing():
+    """sm_75 has `mma.sync`, and only the integer one: no entry of the table
+    multiplies floats there.  The path offered all the same, `matmul` would
+    be asked to issue an instruction that nothing names."""
+    assert nvidia.instrs_for(Datatype.F32, sm=75) == ()
+    assert not _matrix_offered(32, 32, a_uniform=True, arch="sm_75")
+    assert _matrix_offered(32, 32, a_uniform=True, arch="sm_80")
 
 
 def test_the_depth_floor_is_a_build_option():

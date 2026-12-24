@@ -23,6 +23,7 @@ is one whose anchor stands at several places.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 import signal
@@ -367,6 +368,71 @@ def test_a_target_that_times_out_unmutated_is_void_too(tmp_path, monkeypatch,
     assert '    line 29\n' in out and '    line 19\n' not in out
 
 
+@pytest.mark.parametrize('said,void', [
+    ('6 skipped in 0.09s', True), ('1 passed, 6 skipped in 0.09s', False),
+    ('2 skipped, 1 xfailed in 0.09s', False)])
+def test_a_target_whose_tests_are_all_skipped_is_void(tmp_path, monkeypatch,
+                                                      capsys, said, void):
+    """Where the compiler or the device is not there that the tests of a
+    group ask for, they pass with any mutation, and none of them was asked."""
+    harness = _harness()
+    victim = _victim(tmp_path, monkeypatch)
+    monkeypatch.setattr(harness, '_run_tests', lambda target: SimpleNamespace(
+        returncode=0, stdout=f'ssssss\n{said}\n', stderr=''))
+    made = []
+
+    def make():
+        made.append(victim.read_text())
+        return victim, 'x = 2\n'
+    assert harness.run('idle', 'tests', [('mutation', make)]) == (0, 1)
+    out = capsys.readouterr().out
+    assert bool(made) != void
+    assert harness.VOID_GROUPS == (['idle (1 mutants)'] if void else [])
+    assert ('*** VOID ***: every test of the target is skipped here' in out
+            ) == void
+    assert ('*** MISSED ***' in out) != void
+
+
+@pytest.mark.parametrize('said,note', [
+    ('42 passed, 37 skipped in 45.20s',
+     '*** MISSED *** (37 tests of the target skipped here)'),
+    ('42 passed in 45.20s', '*** MISSED ***'),
+    ('1 failed, 3 passed, 2 skipped in 0.90s', 'caught')])
+def test_a_missed_mutation_says_how_many_tests_were_skipped(
+        tmp_path, monkeypatch, capsys, said, note):
+    """A mutation that only a skipped test would see is missed for want of a
+    compiler or a device, and not of a test: its line says so."""
+    harness = _harness()
+    victim = _victim(tmp_path, monkeypatch)
+    codes = iter((0, int('failed' in said)))
+    monkeypatch.setattr(harness, '_run_tests', lambda target: SimpleNamespace(
+        returncode=next(codes), stdout=f'ssss\n{said}\n', stderr=''))
+    harness.run('partly', 'tests', [('mutation', lambda: (victim, 'x = 2\n'))])
+    line, = (line for line in capsys.readouterr().out.splitlines()
+             if line.lstrip().startswith('mutation '))
+    assert line.split(None, 1)[1] == note
+
+
+def test_a_result_is_in_the_file_before_the_next_mutant_runs(tmp_path,
+                                                             monkeypatch):
+    """A run takes hours, and its output goes to a file more often than not:
+    what is known stands in it when the next tests start."""
+    harness = _harness()
+    victim = _victim(tmp_path, monkeypatch)
+    said, seen = tmp_path / 'said.txt', []
+
+    def run_tests(target):
+        seen.append(said.read_text().splitlines()[-1].strip())
+        return SimpleNamespace(returncode=len(seen) - 1,
+                               stdout='1 passed in 0.09s\n', stderr='')
+    monkeypatch.setattr(harness, '_run_tests', run_tests)
+    with open(said, 'w') as out, contextlib.redirect_stdout(out):
+        harness.run('slow', 'tests', [
+            (name, lambda: (victim, 'x = 2\n')) for name in ('one', 'two')])
+    assert [line.split()[0] for line in seen] == ['===', 'the', 'one']
+    assert seen[-1].endswith(' caught')
+
+
 def test_main_names_a_void_group_and_exits_nonzero(tmp_path, monkeypatch,
                                                    capsys):
     """The closing line names each void group and its mutations beside the
@@ -381,7 +447,7 @@ def test_main_names_a_void_group_and_exits_nonzero(tmp_path, monkeypatch,
     assert harness.main() == 1
     last = capsys.readouterr().out.rstrip('\n').splitlines()[-1]
     assert last.startswith('0/1 mutations caught'), last
-    assert last.endswith('; VOID, their target failing unmutated: '
+    assert last.endswith('; VOID, their target failing or skipped unmutated: '
                          'red (1 mutants)'), last
 
 

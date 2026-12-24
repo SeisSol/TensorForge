@@ -276,7 +276,9 @@ def test_a_number_asks_for_as_many_blocks():
 #: `multiprocessors`, each holding `held[0]` blocks of the kernel and `held[1]`
 #: of its second function at once, a thread of which takes `local` bytes of
 #: local memory; and, for every count of the command line, which function the
-#: launcher launches over how many blocks.
+#: launcher launches over how many blocks.  An SM holds no block of a kernel
+#: that was not allowed the shared memory it is asked about, as CUDA has it
+#: past 48 KB.
 HOST_SIDE = r'''
 #include <algorithm>
 #include <cstddef>
@@ -292,7 +294,7 @@ struct cudaFuncAttributes { std::size_t localSizeBytes; };
 enum { cudaDevAttrMultiProcessorCount,
        cudaFuncAttributeMaxDynamicSharedMemorySize };
 static int multiprocessors, held[2];
-static std::size_t local[2];
+static std::size_t local[2], allowed[2];
 static void NAME() {}
 static void NAME_large() { std::abort(); }
 static int which(void (*kernel)()) { return kernel == NAME_large; }
@@ -300,10 +302,12 @@ static void cudaGetDevice(int *device) { *device = 0; }
 static void cudaDeviceGetAttribute(int *value, int, int) {
   *value = multiprocessors;
 }
-static void cudaFuncSetAttribute(void (*)(), int, std::size_t) {}
+static void cudaFuncSetAttribute(void (*kernel)(), int, std::size_t bytes) {
+  allowed[which(kernel)] = bytes;
+}
 static void cudaOccupancyMaxActiveBlocksPerMultiprocessor(
-    int *blocks, void (*kernel)(), unsigned, std::size_t) {
-  *blocks = held[which(kernel)];
+    int *blocks, void (*kernel)(), unsigned, std::size_t bytes) {
+  *blocks = allowed[which(kernel)] == bytes ? held[which(kernel)] : 0;
 }
 static void cudaFuncGetAttributes(cudaFuncAttributes *attributes,
                                   void (*kernel)()) {

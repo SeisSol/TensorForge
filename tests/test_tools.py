@@ -149,6 +149,31 @@ def test_the_runner_agrees_with_the_suite():
         assert name in out, f"{name} is tracked but was not reported"
 
 
+def test_the_runner_reports_a_tracked_failure_apart(tmp_path, monkeypatch,
+                                                    capsys):
+    """Three kernels in place of the recorded ones: one that compiles, one
+    that does not, and one that does not and is on the list."""
+    import runpy
+
+    from harness import syntax
+    if syntax.compiler() is None:
+        pytest.skip("no host C++ compiler")
+    for name, kernel in (("good.cuda", "void k() {}"),
+                         ("bad.hip", "void k() { undeclared(); }"),
+                         ("tracked.esimd", "void k() { undeclared(); }")):
+        (tmp_path / f"{name}.cpp").write_text(f"// === kernel ===\n{kernel}\n")
+    monkeypatch.setattr(syntax, "SNAPSHOT_DIR", tmp_path)
+    monkeypatch.setitem(syntax.NOT_YET_ESIMD, "tracked.esimd.cpp",
+                        "the reason why")
+    monkeypatch.setattr(sys, "argv", ["syntax_check.py"])
+    with pytest.raises(SystemExit) as left:
+        runpy.run_path(str(ROOT / "tools" / "syntax_check.py"))
+    out = capsys.readouterr().out
+    assert left.value.code == 1
+    assert "1 well-formed, 1 ill-formed, 1 known-bad" in out, out
+    assert "tracked.esimd.cpp: known, the reason why" in out
+
+
 def test_every_mutation_still_applies():
     """A skipped mutation tests nothing, and reads almost like a pass.
 
