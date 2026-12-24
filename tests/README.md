@@ -510,7 +510,7 @@ did not allocate, or leaves some allocated, stops with `CUDA_EXCEPTION_20` or
 
 `.github/workflows/tests.yml` runs all of the suite on every push. What needs
 Python alone runs on GitHub's machines, which have four cores and end a job
-after six hours: in three jobs, each a part of it (`--part`), under the oldest
+after six hours: in four jobs, each a part of it (`--part`), under the oldest
 Python there is support for and under a current one. What a compiler and a
 device add, `-m 'gpu or toolchain'`, runs on a machine with a GPU.
 
