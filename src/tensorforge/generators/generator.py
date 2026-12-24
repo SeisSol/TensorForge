@@ -776,6 +776,9 @@ class Section:
     #: How many elements past the end of its block's shared memory the body
     #: reads (`Generator._overrun`): what the launch asks for on top.
     self.overrun = 0
+    #: How many elements stay free ahead of the block's first buffer, for
+    #: what the body reads there (`Generator._settle`).
+    self.front = 0
     #: Each operand the section's operations name, by id, with its
     #: `_STORAGE_FIELDS` as the body was built from them: what the addresses
     #: in it are right for (`Generator._check_storage`).
@@ -3259,6 +3262,7 @@ class Generator:
     not after all, or holds no shard, the placement without them stands.
     """
     obj = self._section.shr_mem_obj
+    self._section.front = 0
     obj.set_size_per_mult(self._size_per_mult(0))
     if not self._deduce_mults_per_block():
       return False
@@ -3294,7 +3298,9 @@ class Generator:
     the body read is the one its layout leads to: the body and its layout,
     or None where a multiplication does not fit.  `shards` is the elements
     the shards of its batch-constant operands may take, where it holds them.
-    Raises `_Unsettled` after three builds that do not settle."""
+    Where the lanes read ahead of the block's first buffer (`_reach`), the
+    next build leaves as much room there.  Raises `_Unsettled` after three
+    builds that do not settle."""
     obj = self._section.shr_mem_obj
     self._section.shards = shards
     for _ in range(3):
@@ -3305,7 +3311,9 @@ class Generator:
       obj.set_size_per_mult(self._size_per_mult(layout.per_mult))
       if not self._deduce_mults_per_block():
         return None
-      if self._launch_read(self._section) == read:
+      ahead = self._reach(body).ahead
+      self._section.front += ahead
+      if not ahead and self._launch_read(self._section) == read:
         return body, layout
     raise _Unsettled()
 
@@ -3419,6 +3427,11 @@ class Generator:
     reads (`pir.reach`): the lanes past the last row of an operand read on
     behind it and drop what they find, and behind the block's last buffer
     that is another block's memory, or none."""
+    return self._reach(body).elements
+
+  def _reach(self, body):
+    """What `body` reads outside its block's shared memory, for the block as
+    it is sized (`pir.reach.Overrun`)."""
     from tensorforge.backend.pir.reach import overrun
     obj = self._section.shr_mem_obj
     return overrun(
@@ -3428,7 +3441,7 @@ class Generator:
         obj.get_total_size(),
         {'x': self._num_threads, 'y': obj.get_mults_per_block()},
         self._context.fp_type.size(), self._context.module_tables,
-        simd=_explicit_simd_lowering(self._context)).elements
+        simd=_explicit_simd_lowering(self._context))
 
   def _check_barriers(self, body, index: int) -> None:
     """Refuse a block of more multiplications than the target meets apart,
@@ -3653,7 +3666,7 @@ class Generator:
                 GeneralLexicon.TOTAL_SHR_MEM: allocate.BLOCK},
         align=self._shared_align(), block_align=self._shared_align(),
         unit=self._context.fp_type.size(),
-        share_block=self._share_block_buffers())
+        share_block=self._share_block_buffers(), front=section.front)
     unfenced: List[str] = []
     body = AbstractInstruction.optimized_body(
         self._context, self._names,

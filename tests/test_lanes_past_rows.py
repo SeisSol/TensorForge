@@ -155,23 +155,12 @@ def test_a_weight_the_rows_share_is_not_the_other_lanes(stated, arch,
 def test_a_lane_with_rows_of_the_product_and_others_adds_to_its_own(
         arch, datatype, rows):
     """Two or four rows a lane (`Options.lead_vectorize`): the product's may
-    start or end inside a lane's vector, which is computed whole.
-
-    One that starts ahead of the operator's first row is read from there, and
-    AMD's copy of the operator comes first in the block's shared memory: one
-    or two elements of the read are ahead of it.  Known, and not repaired.
-    The numbers are right here, where that memory has no end.  The hardware
-    gives a zero for an address out of it (CDNA 3, ISA guide 3.6.1), for all
-    of a vector that is partly outside (RDNA 3, 3.3.4.1), or raises an
-    exception (CDNA 5, 3.3.4.1)."""
+    start or end inside a lane's vector, which is computed whole.  One that
+    starts ahead of the operator's first row is read from there, and AMD's
+    copy of the operator comes first in the block's shared memory, which has
+    room ahead of it (`Generator._settle`)."""
     ops = _operations(_added, datatype, rows, alignment=16)
-    wrong = ops.wrong(arch, lead_vectorize=True)
-    outside = wrong.pop('shared memory', [])
-    assert wrong == {}
-    ahead = rows[0] % 4 if arch.startswith('gfx') else 0
-    assert len(outside) == bool(ahead)
-    assert all(f', {ahead} ahead of the start of the ' in said
-               for said in outside)
+    assert ops.wrong(arch, lead_vectorize=True) == {}
 
 
 def _read_again(ops):

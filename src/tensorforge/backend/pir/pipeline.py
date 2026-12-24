@@ -160,6 +160,7 @@ class PlaceBuffers(Pass):
     shares memory with what.  What it arrived at is kept in `layout`.
     ``share_block`` lets the block's buffers share bytes by occupancy too
     (`allocate`): for a pipeline whose barriers are placed behind this pass.
+    ``front`` elements stay free ahead of them.
     """
 
     name = 'place'
@@ -168,12 +169,13 @@ class PlaceBuffers(Pass):
     is_transform = True
 
     def __init__(self, arenas, align: int = 1, block_align: int = 1,
-                 unit: int = 0, share_block: bool = False):
+                 unit: int = 0, share_block: bool = False, front: int = 0):
         self._arenas = dict(arenas)
         self._align = align
         self._block_align = block_align
         self._unit = unit
         self._share_block = share_block
+        self._front = front
         self.layout = None
 
     def run(self, pc: BodyContext) -> None:
@@ -181,7 +183,8 @@ class PlaceBuffers(Pass):
                                         align=self._align,
                                         block_align=self._block_align,
                                         unit=self._unit,
-                                        share_block=self._share_block)
+                                        share_block=self._share_block,
+                                        front=self._front)
 
 
 class PlaceBarriers(Pass):

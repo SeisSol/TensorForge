@@ -377,7 +377,7 @@ def _aligned(n: int, align: int) -> int:
 def allocate(body: Tuple[Stmt, ...], *, arenas: Mapping[str, str],
              align: int = 1, block_align: int = 1,
              report: Optional[List[str]] = None, unit: int = 0,
-             share_block: bool = False
+             share_block: bool = False, front: int = 0
              ) -> Tuple[Tuple[Stmt, ...], Layout]:
     """`body` with every unplaced shared buffer at an offset, and where the
     arenas end.
@@ -390,7 +390,8 @@ def allocate(body: Tuple[Stmt, ...], *, arenas: Mapping[str, str],
     buffer in its own elements.  ``share_block`` places the block's buffers
     by occupancy as well, as the multiplication's: asked for only where the
     barriers are placed behind this pass, which fence a write over bytes
-    another buffer was read from (see the module).
+    another buffer was read from (see the module).  ``front`` elements ahead
+    of the block's first buffer stay free, for what reads there (`reach`).
     """
     buffers, value_key, single = _collect(
         body, arenas, {MULT: max(1, align), BLOCK: max(1, block_align)}, unit)
@@ -399,7 +400,7 @@ def allocate(body: Tuple[Stmt, ...], *, arenas: Mapping[str, str],
 
     # The block's, back to back in the order allocated -- unless they share
     # bytes as the multiplication's do.
-    end_block = 0
+    end_block = _aligned(front, max(1, block_align))
     for b in sorted((b for b in buffers.values()
                      if b.arena == BLOCK and not share_block),
                     key=lambda b: b.index):
@@ -428,22 +429,23 @@ def allocate(body: Tuple[Stmt, ...], *, arenas: Mapping[str, str],
                              live, offsets)
     if share_block:
         end_block = _by_occupancy(
-            [b for b in buffers.values() if b.arena == BLOCK], live, offsets)
+            [b for b in buffers.values() if b.arena == BLOCK], live, offsets,
+            end_block)
 
     out = _place(body, value_key, offsets, buffers, unit)
     return out, Layout(end_mult, end_block, offsets)
 
 
 def _by_occupancy(arena: Sequence[_Buffer], live: _Liveness,
-                  offsets: Dict[Any, int]) -> int:
+                  offsets: Dict[Any, int], front: int = 0) -> int:
     """Offsets for the buffers of one arena from their occupancy (`live`):
-    the largest first, each at the lowest offset clear of every buffer of
-    the arena it is occupied together with -- those of the other arena are
-    elsewhere -- and one nothing touches at 0, taking no room.  The arena's
-    end."""
+    the largest first, each at the lowest offset from `front` on clear of
+    every buffer of the arena it is occupied together with -- those of the
+    other arena are elsewhere -- and one nothing touches at 0, taking no
+    room.  The arena's end."""
     by_bit = {live.bit[b.key]: b for b in arena}
     placed: Dict[int, int] = {}
-    end = 0
+    end = front
     for b in sorted(arena, key=lambda b: (-b.size, b.index)):
         bit = live.bit[b.key]
         if not live.touched >> bit & 1:
@@ -452,7 +454,7 @@ def _by_occupancy(arena: Sequence[_Buffer], live: _Liveness,
         taken = sorted((placed[n], placed[n] + by_bit[n].size)
                        for n in _bits(live.neighbors[bit])
                        if n != bit and n in placed)
-        at = 0
+        at = _aligned(front, b.align)
         for lo, hi in taken:
             if at + b.size <= lo:
                 break
