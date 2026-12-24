@@ -171,10 +171,9 @@ def test_a_sum_one_lane_stores_is_fenced_for_the_lanes_that_read_it(arch):
     second one finds the temporary in shared memory and is stored there by
     one lane, for all of them to read.
 
-    The lanes of a wave meet without an instruction, so the barrier between
-    the two is written as nothing -- unless the placement is told that one
-    lane stores for the others (`place_barriers`, `handoff`): then it leaves
-    the compiler a fence, which keeps the reads behind the store."""
+    The lanes of a wave meet without an instruction, and the barrier between
+    the two leaves the compiler a fence, which keeps the reads behind the
+    store."""
     a, p = _t([M, N], 'a'), _t([192], 'p', Addressing.NONE)
     r = _t([], 'r', tmp=True)
     descrs = []

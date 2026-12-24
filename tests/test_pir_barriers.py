@@ -32,16 +32,15 @@ ARENA = Arena({'shrMem': (MULT, 0), 'block': (BLOCK, 0)})
 WAVE = 32
 
 
-def _make(handoff, block):
+def _make(block):
     if block:
-        return barrier_stmt(Participants.BLOCK, WAVE, handoff=handoff)
-    return barrier_stmt(Participants.MULT, WAVE, 16, handoff)
+        return barrier_stmt(Participants.BLOCK, WAVE)
+    return barrier_stmt(Participants.MULT, WAVE, 16)
 
 
-def _place(body, handoff=frozenset(), lanes=1):
+def _place(body, lanes=1):
     return place_barriers(tuple(body), arena=ARENA, make_barrier=_make,
-                          arrival=Uniformity.MULT, handoff=handoff,
-                          lanes=lanes)
+                          arrival=Uniformity.MULT, lanes=lanes)
 
 
 def _builder():
@@ -232,18 +231,17 @@ def test_a_clearing_store_after_a_store_waits():
                     and s.attr('mark') == 'clears')
 
 
-def test_a_value_one_lane_stores_for_all_of_them_is_handed_off():
+def test_a_value_one_lane_stores_for_all_of_them_is_met():
     b = _builder()
     lane = b.thread_id('x')
-    owner = object()
     buf = b.alloc(Datatype.F32, (1,), MemSpace.SHARED, hint='one', offset=0,
-                  identity=owner)
+                  identity=object())
     with b.if_(b.op('eq', BOOL, lane, 0, hint='g')):
         b.store(buf, b.const(1.0), 0)
     b.load(buf, 0, hint='d')
-    out = _place(b.finish(), handoff=frozenset({owner}))
-    found = [s for s in _flatten(out) if s.op == Op.BARRIER]
-    assert len(found) == 1 and found[0].attr('handoff')
+    out = _place(b.finish())
+    assert len(_barriers(out)) == 1
+    assert _between(out, _is(Op.STORE), _is(Op.LOAD))
 
 
 def test_the_block_s_memory_is_met_by_a_block_barrier():
@@ -362,19 +360,6 @@ def test_lanes_a_share_does_not_tell_apart_meet_at_its_rows():
         assert ((0, Op.BARRIER) in _order(b, lanes)) is meet, (cells, lanes)
 
 
-def test_a_row_is_handed_off():
-    """The lanes of one wave are never ahead of each other, so the barrier
-    may cost no instruction there.  The compiler is owed a fence all the
-    same: to the lane it looks at, the two addresses never meet."""
-    b = _builder()
-    lane, buf = b.thread_id('x'), _tensor(b)
-    _write(b, buf, ROWS, lane)
-    _read(b, buf, SHIFTED, lane)
-    found = [s for s in _flatten(_place(b.finish(), lanes=LANES))
-             if s.op == Op.BARRIER]
-    assert len(found) == 1 and found[0].attr('handoff')
-
-
 #: Sixteen rows a round, which lanes 16 to 31 have as well, and two a lane.
 HALF = (CellAxis(0, 1, 16),)
 PAIRS = (CellAxis(0, 1, 16, width=2),)
@@ -409,19 +394,6 @@ def test_a_store_over_one_of_other_lanes_waits_for_it(first, second, meet,
         _write(b, buf, one, lane)
         _write(b, buf, other, lane)
         assert _order(b) == [(0, Op.STORE), *between, (0, Op.STORE)]
-
-
-def test_a_store_over_one_of_other_lanes_is_handed_off():
-    """The wave that runs in step owes the compiler a fence here too: a lane's
-    two addresses never meet, and it may swap the stores."""
-    b = _builder()
-    lane = b.thread_id('x')
-    buf = b.alloc(Datatype.F32, (64,), MemSpace.SHARED, hint='s', offset=0)
-    _write(b, buf, ROWS, lane)
-    _write(b, buf, SHIFTED, lane)
-    found = [s for s in _flatten(_place(b.finish(), lanes=LANES))
-             if s.op == Op.BARRIER]
-    assert len(found) == 1 and found[0].attr('handoff')
 
 
 def test_stores_of_other_lanes_into_two_buffers_need_nothing():

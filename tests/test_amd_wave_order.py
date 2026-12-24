@@ -52,10 +52,9 @@ def _target(backend, arch):
     return Context(arch=arch, backend=backend, fp_type=Datatype.F32).target
 
 
-def _spelled(target, who, threads=None, **mark):
+def _spelled(target, who, threads=None):
     wave = target.hw.vec_unit_length
-    return engines.lower(barrier_stmt(who, wave, threads, **mark),
-                         target).lines
+    return engines.lower(barrier_stmt(who, wave, threads), target).lines
 
 
 # --------------------------------------------------------------------------- #
@@ -71,8 +70,7 @@ def test_a_barrier_inside_a_wave_is_a_fence(arch):
     wave = target.hw.vec_unit_length
     for who, threads in ((Participants.WAVE, None), (Participants.MULT, wave),
                          (Participants.MULT, wave // 2)):
-        for handoff in (False, True):
-            assert _spelled(target, who, threads, handoff=handoff) == (FENCE,)
+        assert _spelled(target, who, threads) == (FENCE,)
         meeting = engines.sync_object(who, wave, threads)
         assert engines.lower(engines.wait_phase(meeting), target).lines == (
             FENCE,)
@@ -85,10 +83,9 @@ def test_on_nvidia_hardware_hip_meets_as_cuda_does():
     hip, cuda = _target('hip', 'sm_86'), _target('cuda', 'sm_86')
     for who, threads in ((Participants.WAVE, None), (Participants.MULT, 32),
                          (Participants.MULT, 16), (Participants.BLOCK, None)):
-        for handoff in (False, True):
-            got = _spelled(hip, who, threads, handoff=handoff)
-            assert got == _spelled(cuda, who, threads, handoff=handoff)
-            assert len(got) == 1 and 'amdgcn' not in got[0]
+        got = _spelled(hip, who, threads)
+        assert got == _spelled(cuda, who, threads)
+        assert len(got) == 1 and 'amdgcn' not in got[0]
     assert hip.lexic.handoff_fence() is None
 
 

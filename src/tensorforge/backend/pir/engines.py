@@ -4201,8 +4201,8 @@ _MATRIX_TRANSFER_SLOTS = (Slot('engine', (str,)), Slot('shape', (tuple,)),
 REGISTRY: Dict[str, OpSpec] = {spec.name: spec for spec in (
     # Every participant arrives and waits: the combined form, which the
     # passes have always seen as `BARRIER` and still do.
-    OpSpec(Op.BARRIER, operands=(_OBJECT, Slot('handoff', (bool,), False)),
-           results=(), effect=_SYNC, movable=False,
+    OpSpec(Op.BARRIER, operands=(_OBJECT,), results=(), effect=_SYNC,
+           movable=False,
            completes=Completion.SYNC, retires=None, settles=True,
            units=1, pipe='barrier', lower={'*': _lower_barrier}),
     # Set an object up ahead of its first use: at the kernel's head, by the
@@ -4598,12 +4598,9 @@ def _stmt(op: str, attrs: Tuple = (), args: Tuple = (), target: Tuple = (),
                 accesses=accesses, attrs=attrs)
 
 
-def barrier(obj: SyncObjectType, handoff: bool = False) -> Stmt:
-    """Every participant of `obj` arrives and waits; `handoff`, where the
-    rendezvous carries one lane's store to the others' loads of the same
-    address.  The spelling is the same with it and without (`_meeting`)."""
-    return _stmt(Op.BARRIER, (('object', obj),)
-                 + ((('handoff', True),) if handoff else ()))
+def barrier(obj: SyncObjectType) -> Stmt:
+    """Every participant of `obj` arrives and waits."""
+    return _stmt(Op.BARRIER, (('object', obj),))
 
 
 def sync_init(obj: SyncObjectType, objects: int = 1,

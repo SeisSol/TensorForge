@@ -139,12 +139,12 @@ def _body(trips=5, slots=2, warp_sync=True, release=True, expect=True,
     return built, placed, layout
 
 
-def _make_barrier(handoff, block):
+def _make_barrier(block):
     """The barriers the placement adds outside the roles: the block's, and
     the multiplication's -- one warp."""
     if block:
-        return barrier_stmt(Participants.BLOCK, 32, handoff=handoff)
-    return barrier_stmt(Participants.MULT, 32, 32, handoff)
+        return barrier_stmt(Participants.BLOCK, 32)
+    return barrier_stmt(Participants.MULT, 32, 32)
 
 
 def _placed(built, report=None):

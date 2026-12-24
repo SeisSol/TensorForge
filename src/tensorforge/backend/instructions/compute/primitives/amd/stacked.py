@@ -1340,7 +1340,7 @@ def _sharded(writer, ops, op, width, lanes):
 
     def fragment(c0, s0, columns, offset=None, slot=0):
         if not fenced:
-            writer.barrier('wave', threads=threads, handoff=True)
+            writer.barrier('wave', threads=threads)
             fenced.append(True)
         own = q if offset is None else offset
         r0 = s0 - kx

@@ -39,15 +39,14 @@ from .transfers import tagged
 
 
 def barrier_stmt(participants: Union[str, Participants], wave: int,
-                 threads: Optional[int] = None,
-                 handoff: bool = False) -> Stmt:
+                 threads: Optional[int] = None) -> Stmt:
     """The statement `IRBuilder.barrier` emits, for a pass that inserts one
     into a body it did not build: every participant arrives at the object
     the participant set and the geometry give (`engines.sync_object`) and
     waits there."""
     obj = engines.sync_object(_as_participants(participants), wave,
                               None if threads is None else int(threads))
-    return engines.barrier(obj, handoff=handoff)
+    return engines.barrier(obj)
 
 
 def access_of(symbol: Any, kind: Effect) -> Access:
@@ -3143,8 +3142,7 @@ class IRBuilder:
         return MemSpace.UNKNOWN if space is None else space
 
     def barrier(self, participants: Union[str, Participants] = Participants.BLOCK,
-                threads: Optional[int] = None,
-                handoff: bool = False) -> Stmt:
+                threads: Optional[int] = None) -> Stmt:
         """A rendezvous of the threads ``participants`` names.
 
         Two things travel with the statement's object (`engines.
@@ -3167,10 +3165,8 @@ class IRBuilder:
         depending on the target, which is why the count and not a pre-divided
         number is what travels.
 
-        ``handoff`` says the barrier carries one lane's store to the others'
-        loads of the same address.  The spelling is the same without it:
-        where the rendezvous is no instruction, the emitter writes the
-        compiler a fence for every barrier (`Lexic.handoff_fence`).
+        Where the rendezvous is no instruction, the emitter writes the
+        compiler a fence in its place (`Lexic.handoff_fence`).
         """
         if _as_participants(participants) is Participants.ROLE:
             role = self._roles[-1] if self._roles else None
@@ -3179,10 +3175,8 @@ class IRBuilder:
                               'block (`roles`)')
             return self.emit(engines.barrier(
                 engines.sync_object(Participants.ROLE, self._wave(),
-                                    role.threads, role.ident),
-                handoff=handoff))
-        return self.emit(barrier_stmt(participants, self._wave(), threads,
-                                      handoff))
+                                    role.threads, role.ident)))
+        return self.emit(barrier_stmt(participants, self._wave(), threads))
 
     def roles(self, cond: Operand, first: Role, second: Role) -> '_RolesHandle':
         """The block split into two roles: the threads `cond` holds for take

@@ -3463,8 +3463,7 @@ class Generator:
       for s in stmts:
         obj = engines.object_of(s) if s.op == Op.BARRIER else None
         if obj is not None and obj.participants == Participants.MULT:
-          s = barrier_stmt(Participants.BLOCK, wave,
-                           handoff=bool(s.attr('handoff')))
+          s = barrier_stmt(Participants.BLOCK, wave)
           changed = True
         elif s.regions:
           regions = tuple(dataclasses.replace(r, body=spell(r.body))
@@ -3797,9 +3796,7 @@ class Generator:
     order and the order they ended up in.  What it needs from here is what a
     body does not say: which arena is the multiplication's and which the
     block's, which barrier a multiplication has (`SyncThreads.participants`),
-    which buffers in shared memory a computation stores from one lane -- an
-    access of global memory says that of itself (`Access.cells`) -- and over
-    how many threads an element's own data is spread.
+    and over how many threads an element's own data is spread.
     """
     from tensorforge.backend.pir import barriers
     from tensorforge.backend.pir.build import barrier_stmt
@@ -3821,16 +3818,13 @@ class Generator:
     # of global memory it has not written there.
     alone = (self._context.target.explicit_simd
              or self._element_group is not None)
-    handoff = tuple(sym for sym in _one_lane_stores(section.stream)
-                    if sym.stype is SymbolType.SharedMem)
 
-    def make(handoff, block):
+    def make(block):
       if block:
-        return barrier_stmt(Participants.BLOCK, wave, handoff=handoff)
-      return barrier_stmt(who, wave, self._num_threads, handoff)
+        return barrier_stmt(Participants.BLOCK, wave)
+      return barrier_stmt(who, wave, self._num_threads)
 
     return pir.PlaceBarriers(arena, make, sync.barrier_scope(),
-                             handoff,
                              lanes=1 if alone else self._num_threads,
                              report=report)
 

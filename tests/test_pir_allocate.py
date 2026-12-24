@@ -572,10 +572,10 @@ def test_the_barriers_behind_fence_a_write_over_bytes_another_buffer_was_read_fr
     from tensorforge.backend.pir.build import barrier_stmt
     from tensorforge.backend.pir.core import Participants, Uniformity
 
-    def make(handoff, block):
+    def make(block):
         if block:
-            return barrier_stmt(Participants.BLOCK, 32, handoff=handoff)
-        return barrier_stmt(Participants.MULT, 32, 16, handoff)
+            return barrier_stmt(Participants.BLOCK, 32)
+        return barrier_stmt(Participants.MULT, 32, 16)
 
     def fenced(share_block):
         b = _builder()
@@ -593,7 +593,7 @@ def test_the_barriers_behind_fence_a_write_over_bytes_another_buffer_was_read_fr
         assert (offsets['first'] == offsets['second']) is share_block
         placed = place_barriers(
             tuple(body), arena=Arena({ARENA: (MULT, 0), 'block': (BLOCK, 0)}),
-            make_barrier=make, arrival=Uniformity.MULT, handoff=frozenset())
+            make_barrier=make, arrival=Uniformity.MULT)
         flat = [s for s, _ in walk(placed)]
 
         def touches(s, op, hint):
