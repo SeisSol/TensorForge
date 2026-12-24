@@ -839,6 +839,11 @@ class StoreRegToGlb(AbstractInstruction):
     window that ends inside the tensor's data has the next rows after it; both
     keep the narrow write.  A tensor stored as its box has no rows after it at
     all (`get_actual_shape` is the box).
+
+    Nor where the promise begins inside the round of the lanes that the data
+    begins in, `Z[4:8] = ...` on 8 lanes.  With the tail that round is
+    written from its first row on (`LeadLoop._full_head`), and the rows
+    before the promise are not this store's.
     """
     opts = self._context.get_user_options()
     if (not getattr(opts, 'full_lane_tails', False)
@@ -846,11 +851,12 @@ class StoreRegToGlb(AbstractInstruction):
             or self._lead_width != 1 or not self._num_threads):
       return False
     threads = self._num_threads
-    hi = src_bbox.upper()[0]
+    lo, hi = src_bbox.lower()[0], src_bbox.upper()[0]
     if hi % threads == 0:
       return False
     slot_end = -(-hi // threads) * threads
-    return dest_bbox.lower()[0] <= src_bbox.lower()[0] and dest_bbox.upper()[0] >= slot_end
+    return (dest_bbox.lower()[0] <= lo // threads * threads
+            and dest_bbox.upper()[0] >= slot_end)
 
   def _fill_lead_remainder(self, writer, src_bbox, dest_bbox,
                            allow_nontemporal, upper_from=None,

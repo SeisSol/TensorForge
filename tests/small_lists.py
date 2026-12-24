@@ -79,13 +79,14 @@ class Operations:
         `at` = (first row, first column, rows, columns) writes that slice of
         `dest` alone, and `of` reads that slice of `b` alone; `permuted`
         names operands that are transposed, as `GemmDescr` says it.  `rows`:
-        the product has that many rows of `a` alone, and `dest` is zero in
-        the others."""
+        the product has that many rows of `a` alone, and `dest`, or its
+        slice, is zero in the others."""
         operands = [self._view(a), self._view(b, of)]
         written = self._view(dest, at)
         if rows is not None:
-            operands[0], written = (self._first(name, rows)
-                                    for name in (a, dest))
+            operands[0] = self._first(a, rows)
+            if at is None:
+                written = self._first(dest, rows)
         places = [[0, -1], [-1, 1][:operands[1].bbox.rank()]]
         swapped = [name in permuted for name in (a, b)]
         self._note(MultilinearDescr(
@@ -182,10 +183,11 @@ class Operations:
             whole[tuple(slice(n) for n in value.shape)] += value
             now[dest] = self._held(dest, whole)
             return
-        here = _window(at)
+        here, part = _window(at), np.zeros(at[2:])
         value = value[:at[2], :at[3]]
+        part[tuple(slice(n) for n in value.shape)] = value
         now[dest] = now[dest].copy()
-        now[dest][here] = now[dest][here] + value if add else value
+        now[dest][here] = now[dest][here] + part if add else part
 
     def _held(self, name, value):
         """`value` as memory holds it: zero where it holds nothing."""

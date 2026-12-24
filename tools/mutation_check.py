@@ -11071,6 +11071,22 @@ GROUPS = {
          sub(STORE, "  return revision is not None and revision.split('.')[0] in UNGUARD_REVISIONS\n",
              "  return revision is not None and revision.split('.')[0] == '39758'\n", 1)),
     ]),
+    # A store into global memory writes the ragged end of its rows whole, with
+    # zeros past the data (`StoreRegToGlb._pad_writable`), where every row of
+    # the rounds it writes whole is its own.
+    'wholetails': (
+        'tests/test_full_lane_tails.py::test_a_tail_is_written_whole_where_its_rounds_are_all_the_store_s '
+        'tests/test_full_lane_tails.py::test_the_rows_before_a_slice_stay_as_they_were -n 4', [
+            ('the rows before a slice written with it',
+             sub(STORE, '    return (dest_bbox.lower()[0] <= lo // threads * threads\n',
+                 '    return (dest_bbox.lower()[0] <= lo\n', 1)),
+            ('the round a slice begins in taken for the first',
+             sub(STORE, '    return (dest_bbox.lower()[0] <= lo // threads * threads\n',
+                 '    return (dest_bbox.lower()[0] <= 0\n', 1)),
+            ('the rows behind a slice written with it',
+             sub(STORE, '            and dest_bbox.upper()[0] >= slot_end)\n',
+                 '            and dest_bbox.upper()[0] >= hi)\n', 1)),
+        ]),
     # Where a gathered product reads its tables (`Options.ell_tables`): held across the batch loop where a lane's
     # entries fit its registers and the body holds them by the estimate, read where used where they do not --
     # SeisSol's premultiplied neighboringFlux[4] at order 8, 259 entries a lane, 1344 B of stack held;
