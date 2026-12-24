@@ -3453,7 +3453,9 @@ class IRBuilder:
 
         `lane_anchor` asks the emitter to spell the lane inside the loop's
         body as a value of the loop (`Options.sycl_lane_anchor`): text only,
-        so nothing that reads the IR sees it.
+        so the IR reads as without it.  What the lane decides has to stand in
+        the loop for that, and the passes leave it there
+        (`passes._lane_formed`).
         """
         return _ForHandle(self, lo, hi, step, tuple(inits), tuple(types),
                           unroll, hint, extern, next_index, peel_index,

@@ -19,6 +19,9 @@ What a wrong answer would come from:
 * the anchor in the IR, where the passes that read the lane would no longer
   find it (`block_reads._lane_offset`: the sub-group runs);
 * a shift that is not zero for every element;
+* nothing left in the loop to anchor: a pass took ahead of the loop what the
+  lane decides, or had the loop read it from there -- the numbers stay right,
+  and the anchor is without effect;
 * anything at all where it was not asked for: off by default, on DPC++'s SPMD
   lowering alone, never under `sycl_dpas`.
 
@@ -62,9 +65,17 @@ def _ctx(backend='oneapi', arch='pvc', dtype=Datatype.F32, **options):
                    options=Options(**options))
 
 
-def _kernel(descrs, ctx):
+#: How a kernel is told which elements to leave out (`Generator`'s `attrs`):
+#: not at all, which is how SeisSol asks for nearly every kernel; by a mask
+#: that may be null, for a caller without attributes; by one that is there.
+#: With a mask the loop's body is a branch, without one the loop's own.
+MASKS = {'no mask': {}, 'a mask that may be null': None,
+         'a mask': {'flags': True}}
+
+
+def _kernel(descrs, ctx, attrs=None):
     from tensorforge.generators.generator import Generator
-    gen = Generator(descrs, ctx)
+    gen = Generator(descrs, ctx, attrs=attrs)
     with contextlib.redirect_stdout(io.StringIO()), \
             warnings.catch_warnings():
         warnings.simplefilter('ignore')
@@ -131,6 +142,33 @@ def _lanes(text):
         if head:
             stack.append((head.group(1), depth))
     return found
+
+
+_MADE = re.compile(r'^\s*(?:const )?[\w:]+(?:<[^;=]*>)? (\w+) = (.*);')
+_NAME = re.compile(r'\bv\d+\w*')
+
+
+def _held(text):
+    """The values made from the lane ahead of a batch loop and read in it,
+    from the text and its braces: what a trip takes from ahead of the loop
+    and the kernel holds through all of them."""
+    made, held, stack, depth = set(), set(), [], 0
+    for line in text.split('\n'):
+        code = line.split('//')[0]
+        if stack:
+            held.update(made.intersection(_NAME.findall(code)))
+        elif m := _MADE.match(code):
+            if LANE in m.group(2) or made.intersection(
+                    _NAME.findall(m.group(2))):
+                made.add(m.group(1))
+        head = HEAD.search(code)
+        for c in code:
+            depth += (c == '{') - (c == '}')
+            while stack and depth < stack[-1]:
+                stack.pop()
+        if head:
+            stack.append(depth)
+    return sorted(held)
 
 
 # --------------------------------------------------------------------------
@@ -364,6 +402,65 @@ def test_an_anchored_kernel_parses():
 
 
 # --------------------------------------------------------------------------
+# What the lane decides stays in the loop that is to spell it
+# --------------------------------------------------------------------------
+
+def _loop_body(anchor, ahead=False):
+    """A batch loop whose body stores at a place the lane decides and at one
+    it does not, `ahead` of it the lane's place computed once already: the
+    body as the passes get it."""
+    from tensorforge.backend.pir.build import IRBuilder
+    from tensorforge.backend.pir.core import INDEX, SIZE, MemSpace, Uniformity
+    from tensorforge.backend.pir.passes import flatten_scopes
+    b = IRBuilder(fptype=Datatype.F32)
+    out = b.alloc(Datatype.F32, (4096,), MemSpace.GLOBAL, hint='out')
+    count = b.extern_value('numElements0', SIZE)
+
+    def place():
+        return b.op('add', INDEX, b.op('mul', INDEX, b.thread_id('x'), 5), 3)
+    if ahead:
+        with b.AnonymousScope():
+            b.store(out, b.const(0.0), place())
+    with b.for_('start', count, 'stride', hint='batchId0', index_type=SIZE,
+                uniform=Uniformity.MULT, lane_anchor=anchor) as loop:
+        b.store(out, b.const(1.0), b.op('add', SIZE, place(), loop.induction))
+        b.store(out, b.const(2.0), b.op('add', SIZE,
+                                        b.op('mul', SIZE, count, 7),
+                                        loop.induction))
+    return flatten_scopes(b.finish())
+
+
+def _split(body):
+    """What is computed ahead of the loop and what in it: the operations, a
+    call by what it calls (`thread_idx_x`, the lane)."""
+    from tensorforge.backend.pir.core import Op
+    at = next(i for i, s in enumerate(body) if s.op == Op.FOR)
+    return tuple([s.attr('callee') or s.op for s in part]
+                 for part in (body[:at], body[at].regions[0].body))
+
+
+def test_the_code_motion_leaves_the_lane_in_an_anchored_loop():
+    """What the lanes agree on goes ahead of the loop as ever."""
+    from tensorforge.backend.pir.passes import licm
+    ahead, inside = _split(licm(_loop_body(anchor=True)))
+    assert 'thread_idx_x' not in ahead and ahead.count('mul') == 1
+    assert inside.count('thread_idx_x') == 1 and inside.count('mul') == 1
+    ahead, inside = _split(licm(_loop_body(anchor=False)))
+    assert 'thread_idx_x' in ahead and ahead.count('mul') == 2
+    assert 'thread_idx_x' not in inside and 'mul' not in inside
+
+
+def test_an_anchored_loop_reads_no_place_of_the_lane_from_ahead_of_it():
+    """The same place computed ahead of the loop is another value for it:
+    merged, the loop would have none of its own left to anchor."""
+    from tensorforge.backend.pir.passes import cse
+    _, inside = _split(cse(cse(_loop_body(anchor=True, ahead=True))))
+    assert inside.count('thread_idx_x') == 1 and inside.count('mul') == 2
+    _, inside = _split(cse(cse(_loop_body(anchor=False, ahead=True))))
+    assert 'thread_idx_x' not in inside and inside.count('mul') == 1
+
+
+# --------------------------------------------------------------------------
 # Where it does not go
 # --------------------------------------------------------------------------
 
@@ -399,15 +496,24 @@ def test_not_under_dpas():
 # SeisSol's kernels: every lane, the text spellings, the runs
 # --------------------------------------------------------------------------
 
-@pytest.mark.parametrize('descrs', [lambda: _case('local_flux'),
-                                    _neighbor_flux_ext],
-                         ids=['local_flux', 'neighborFluxExt'])
-def test_every_lane_in_a_batch_loop_is_anchored_on_its_index(descrs):
-    lanes = _lanes(_kernel(descrs(), _ctx(sycl_lane_anchor=True)))
+@pytest.mark.parametrize(
+    'descrs,attrs',
+    [(lambda: _case('local_flux'), MASKS['no mask']),
+     *((_neighbor_flux_ext, mask) for mask in MASKS.values())],
+    ids=['local_flux-no mask', *(f'neighborFluxExt-{m}' for m in MASKS)])
+def test_every_lane_in_a_batch_loop_is_anchored_on_its_index(descrs, attrs):
+    """And no trip reads what the lane decides from ahead of the loop, where
+    it is held through all of them.  Without the anchor it is: the body of a
+    kernel without a mask is the loop's own, and what does not depend on the
+    element is computed once."""
+    src = _kernel(descrs(), _ctx(sycl_lane_anchor=True), attrs)
+    lanes = _lanes(src)
     inside = [(loop, on) for loop, on in lanes if loop is not None]
     assert inside, 'no lane inside a batch loop to anchor'
     assert all(on == loop for loop, on in inside), inside
     assert all(on is None for loop, on in lanes if loop is None), lanes
+    assert not _held(src)
+    assert bool(_held(_kernel(descrs(), _ctx(), attrs))) == (attrs == {})
 
 
 def test_the_lanes_the_macro_layer_wrote_as_text_are_anchored_too():
