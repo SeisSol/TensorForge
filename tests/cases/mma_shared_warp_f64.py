@@ -1,11 +1,9 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""Two multiplications sharing a warp on NVIDIA's matrix path (16 lanes each), their nine
-columns stacked into one wide B (`Options.mma_stack_mults`): a tile of eight takes the ninth
-column of the first and seven of the second, and the last tile's padding columns are read
-from a real column and never stored.  `A` is batch-constant and read in a prepared order
-(an operator copy), as the stacked path asks.
+"""Two multiplications sharing a warp on NVIDIA's matrix path (16 lanes each): each stages
+its own `B`, and the warp issues a round of instructions for each of them (`nvidia.matmul`).
+`A` is batch-constant and read in a prepared order (an operator copy), once for both.
 
 ``C[0:35] = A[0:35, 1:54] B[1:54]``, as SeisSol's derivative at order 6 reads ``kDivMT``."""
 
@@ -16,12 +14,11 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.generators.descriptions import GemmDescr
 
-NAME = "mma_stack_mults_f64"
+NAME = "mma_shared_warp_f64"
 DTYPE = Datatype.F64
 BATCH = 37
 TOL = (1e-12, 1e-12)
-OPTIONS = {"tensor_cores": True, "mma_operator_copies": True, "mma_stack_mults": True,
-           "lanes_per_mult": 16}
+OPTIONS = {"tensor_cores": True, "mma_operator_copies": True, "lanes_per_mult": 16}
 
 A_VALUES = np.random.default_rng(81).uniform(0.5, 1.5, size=(56, 56))
 INPUT_TRANSFORM = {"A": lambda x: np.broadcast_to(A_VALUES, x.shape)}

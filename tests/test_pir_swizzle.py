@@ -740,22 +740,19 @@ def _case(name):
     return case
 
 
-@pytest.mark.parametrize("name,stacked", [
-    ('mma_fragment_ld_f32', False), ('mma_fragment_ld_f64', False),
-    ('mma_stack_mults_f32', True), ('mma_stack_mults_f64', True)])
-def test_the_matrix_path_tiles_carry_their_permutations(name, stacked,
-                                                        monkeypatch):
-    """NVIDIA's matrix path lays out its own tiles (`nvidia.matmul`, and
-    `_stacked` for multiplications stacked along N): the B tile permuted, and
-    the C tile over one pass of the banks -- 128 bytes, 32 floats or 16
-    doubles, so that the two precisions read the same pattern."""
+@pytest.mark.parametrize("name", ['mma_fragment_ld_f32', 'mma_fragment_ld_f64',
+                                  'mma_shared_warp_f32', 'mma_shared_warp_f64'])
+def test_the_matrix_path_tiles_carry_their_permutations(name, monkeypatch):
+    """NVIDIA's matrix path lays out its own tiles (`nvidia.matmul`), a warp
+    to a multiplication or shared by several: the B tile permuted, and the C
+    tile over one pass of the banks -- 128 bytes, 32 floats or 16 doubles, so
+    that the two precisions read the same pattern."""
     import contextlib
     import io
     import warnings
-    from tensorforge.backend.instructions.compute.primitives import nvidia
     from tensorforge.common.context import Context, Options
     from tensorforge.generators.generator import Generator
-    tiles, calls = [], []
+    tiles = []
     alloc = IRBuilder.alloc
 
     def recorded(self, *args, **kwargs):
@@ -764,20 +761,13 @@ def test_the_matrix_path_tiles_carry_their_permutations(name, stacked,
             tiles.append((kwargs['hint'], value.type.swizzle,
                           value.type.elem.size()))
         return value
-    real = nvidia._stacked
-
-    def counted(*args, **kwargs):
-        calls.append(1)
-        return real(*args, **kwargs)
     monkeypatch.setattr(IRBuilder, 'alloc', recorded)
-    monkeypatch.setattr(nvidia, '_stacked', counted)
     case = _case(name)
     with warnings.catch_warnings(), contextlib.redirect_stdout(io.StringIO()):
         warnings.simplefilter('ignore')
         Generator(case.descr_list(),
                   Context(arch='sm_90', backend='cuda', fp_type=case.DTYPE,
                           options=Options(**case.OPTIONS))).generate()
-    assert bool(calls) is stacked
     assert {hint for hint, _, _ in tiles} == {'btile', 'ctile'}, tiles
     for hint, swz, size in tiles:
         assert swz is not None, (hint, tiles)
