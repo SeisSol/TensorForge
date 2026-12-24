@@ -45,7 +45,7 @@ from tensorforge.backend.instructions.builders.allocator_builder import ShrMemAl
 from tensorforge.backend.instructions.control.conditional import GuardedRegion
 from tensorforge.backend.instructions.sync_block import SyncThreads, SyncBlock, SyncGrid
 from tensorforge.backend.instructions.batch_loop import BatchLoop, LoopMode, Trip
-from tensorforge.backend.writer import VarAlloc, Writer
+from tensorforge.backend.writer import Block, VarAlloc, Writer
 from tensorforge.common.exceptions import GenerationError, InternalError
 from contextlib import contextmanager
 
@@ -4469,12 +4469,15 @@ class Generator:
       for section in self._sections:
         section.need = registers_needed(self._context, section.body,
                                         self._num_threads)
+      need = max(section.need for section in self._sections)
+      blocks = None if asked == 'auto' else asked
+      if blocks is None and self._element_group is not None:
+        blocks = ceiling.slot_blocks(self._context.target.hw, need,
+                                     self._context.fp_type)
       self._ceiling = ceiling.choose(
           self._context.target.hw,
-          self._num_threads * self._launch.mults_per_block,
-          max(section.need for section in self._sections),
-          held=self._resident_blocks(),
-          blocks=None if asked == 'auto' else asked)
+          self._num_threads * self._launch.mults_per_block, need,
+          held=self._resident_blocks(), blocks=blocks)
       if self._ceiling is None:
         why = 'no ceiling for what the body needs and the blocks an SM takes'
     self._ceiling_refused = why
@@ -4490,16 +4493,20 @@ class Generator:
       return f'not measured to gain on {target.hw.model}'
     if options.min_blocks_per_sm != 1:
       return f'min_blocks_per_sm={options.min_blocks_per_sm}'
-    if self._element_group is not None:
+    slots = self._element_group is not None
+    if slots and element_group.plan_form(self._element_group) != 'slots':
       return 'a multi-element form'
-    if self._tuned is not None or self._small is not None:
+    # The slot form's own kernel of small batches is the per-element one
+    # (`_attach_element`), which the launcher asks about first.
+    if self._tuned is not None or (self._small is not None and not slots):
       return 'the tuner picked its kernels'
     why = Generator._launch_refusal(self)
     if why is not None:
       return why
-    if (not self._launch.persistent or options.resident_grid > 0
-        or self._one_round(self._launch.cooperative)):
-      # Its grid is not the device's, which the rounds are counted in.
+    if not slots and (not self._launch.persistent or options.resident_grid > 0
+                      or self._one_round(self._launch.cooperative)):
+      # Its grid is not the device's, which the rounds are counted in.  The
+      # slot form's are of the elements its blocks take.
       return 'grid'
     if any(ceiling.rolled(section.body) for section in self._sections):
       return 'a loop inside of the element\'s body'
@@ -4508,11 +4515,58 @@ class Generator:
   def _large_from(self) -> str:
     return f'large_from_{self._base_kernel_name}()'
 
+  def _fewer_rounds(self, count: str) -> str:
+    return f'fewer_rounds_{self._base_kernel_name}({count})'
+
   def _large_test(self, counts: List[str]) -> str:
     """The launcher's test for the batches the second function runs: the
     count from which on it is faster, asked at the first launch
-    (`_generate_large_from`)."""
+    (`_generate_large_from`), or for the slot form whether it needs fewer
+    rounds (`_generate_fewer_rounds`)."""
+    if self._element_group is not None:
+      return self._fewer_rounds(counts[0])
     return f'{counts[0]} >= {self._large_from()}'
+
+  def _generate_rooms(self, writer, lexic, kernel_name, shmemsize) -> str:
+    """Statements that ask the runtime how many multiprocessors the device
+    has (`smCount`) and how many blocks of the kernel's first and of its
+    second function one holds at once (`held`, `heldLarge`).  Returned: the
+    condition the second is worth a launch under at all (`ceiling.SPILL`) --
+    an SM holds more of its blocks, and the compiler did not spill more than
+    that for it."""
+    x, y, z = self._launch.block
+    writer(f'{lexic.kernel_range_object("block", f"{x}, {y}, {z}")};')
+    writer(lexic.multiprocessor_count('smCount'))
+    writer(lexic.function_room('held', 'local', kernel_name, 'block',
+                               shmemsize))
+    writer(lexic.function_room('heldLarge', 'localLarge',
+                               kernel_name + Generator.LARGE_SUFFIX,
+                               'block', shmemsize))
+    return (f'heldLarge > held && localLarge <= local + '
+            f'{ceiling.SPILL}')
+
+  def _generate_fewer_rounds(self, writer, lexic, kernel_name,
+                             shmemsize) -> None:
+    """Whether the launcher takes the slot form's second function for a
+    batch (`Options.ceiling_dispatch`): where the device, which holds more of
+    its blocks at once, needs fewer rounds of them for it
+    (`generators.ceiling`) -- and never where it gains nothing, which the
+    runtime says at the first launch (`_generate_rooms`).  A round is what
+    the device holds of a function at once, in elements."""
+    elements = self._element_group.elements
+    with writer.Block(f'static bool {self._fewer_rounds("std::size_t count")}'):
+      writer('struct Round { std::size_t first, second; };')
+      with Block(writer, 'static const Round round = []', '();'):
+        gains = self._generate_rooms(writer, lexic, kernel_name, shmemsize)
+        # One element where an SM holds no block, which the launch reports.
+        writer(f'const std::size_t first = std::max<std::size_t>(1, '
+               f'static_cast<std::size_t>({elements}) * smCount * held);')
+        with writer.If(gains):
+          writer(f'return Round{{first, static_cast<std::size_t>({elements})'
+                 f' * smCount * heldLarge}};')
+        writer('return Round{first, first};')
+      writer('return (count + round.second - 1) / round.second '
+             '< (count + round.first - 1) / round.first;')
 
   def _generate_large_from(self, writer, lexic, kernel_name,
                            shmemsize) -> None:
@@ -4524,19 +4578,11 @@ class Generator:
     launch = self._launch
     elements = (ceiling.ROUNDS * launch.mults_per_block
                 * max(1, self._stack))
-    x, y, z = launch.block
     with writer.Block(f'static std::size_t {self._large_from()}'):
       writer('static std::size_t from = 0;')
       with writer.If('from == 0'):
-        writer(f'{lexic.kernel_range_object("block", f"{x}, {y}, {z}")};')
-        writer(lexic.multiprocessor_count('smCount'))
-        writer(lexic.function_room('held', 'local', kernel_name, 'block',
-                                   shmemsize))
-        writer(lexic.function_room('heldLarge', 'localLarge',
-                                   kernel_name + Generator.LARGE_SUFFIX,
-                                   'block', shmemsize))
-        with writer.If(f'heldLarge > held && localLarge <= local + '
-                       f'{ceiling.SPILL}'):
+        gains = self._generate_rooms(writer, lexic, kernel_name, shmemsize)
+        with writer.If(gains):
           writer(f'from = static_cast<std::size_t>({elements}) * smCount * '
                  f'held + 1;')
         with writer.Block('else'):
@@ -4856,7 +4902,10 @@ class Generator:
       self._generate_dispatch(writer, lexic)
     large_name = kernel_name + Generator.LARGE_SUFFIX
     if self._ceiling is not None:
-      self._generate_large_from(writer, lexic, kernel_name, shmemsize)
+      if self._element_group is not None:
+        self._generate_fewer_rounds(writer, lexic, kernel_name, shmemsize)
+      else:
+        self._generate_large_from(writer, lexic, kernel_name, shmemsize)
       self._generate_launch_config(writer, lexic, large_name, shmemsize,
                                    large=True)
     groups = self._launch_groups()
@@ -6462,8 +6511,11 @@ class Generator:
     if self._dispatch_row is not None:
       writer(f'// form_dispatch: {self._dispatch_note()}')
     if self._ceiling is not None:
-      writer(f'// ceiling_dispatch: past {ceiling.ROUNDS} rounds of what the '
-             f'device holds of this function, '
+      when = (f'past {ceiling.ROUNDS} rounds of what the device holds of '
+              f'this function' if self._element_group is None else
+              'where the device needs fewer rounds of it than of this '
+              'function')
+      writer(f'// ceiling_dispatch: {when}, '
              f'kernel_{self._base_kernel_name}{Generator.LARGE_SUFFIX}, the '
              f'same body in at most {self._ceiling.registers} registers a '
              f'thread, {self._ceiling.blocks} blocks an SM -- where that '
@@ -6628,7 +6680,10 @@ class Generator:
       # The function large batches run (`Options.ceiling_dispatch`).
       info['ceiling'] = dict(blocks=self._ceiling.blocks,
                              registers=self._ceiling.registers,
-                             rounds=ceiling.ROUNDS, spill=ceiling.SPILL)
+                             rounds=(ceiling.ROUNDS
+                                     if self._element_group is None
+                                     else 'fewer'),
+                             spill=ceiling.SPILL)
     return info
 
   def _dispatch_note(self) -> str:

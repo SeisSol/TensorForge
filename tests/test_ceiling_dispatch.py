@@ -14,7 +14,9 @@ for the runtime, on devices of several sizes: the last batch of the third
 round in the first function, the next one in the second, and all of them in
 the first where the compiler spilled for the second or an SM holds no more of
 its blocks; what keeps a kernel to one function; and both functions on the
-host oracle against NumPy.  CPU only."""
+host oracle against NumPy.  Of a kernel in the slot form: which bodies get a
+second function, and the launcher, which takes it where the device needs fewer
+rounds of it.  CPU only."""
 
 from __future__ import annotations
 
@@ -52,22 +54,33 @@ IDS = [f'{k[4:]}-o{o}-{a}' for k, o, a in KERNELS]
 
 VOLUME = ('gpu_volume', 4, 'sm_100a')
 
+#: The slot form by itself, and two kernels it writes a second function for:
+#: on GB200 the elastic flux over an element's own faces in double precision,
+#: on GH200 a volume kernel in single precision.
+SLOTS = {'multi_element': 'force', 'multi_element_fma': 'slots',
+         'form_dispatch': 'off'}
+SLOT_FLUX = ('gpu_localFluxAll', 4, 'sm_100a', 'd')
+SLOT_VOLUME = ('gpu_volume', 7, 'sm_90a')
+
 
 @functools.lru_cache(maxsize=None)
-def _subject(kernel, order):
-    return Subject(seissol_suite.description(
-        'seissol63/cuda', f'elastic-{order}-s-s1', kernel), Datatype.F32)
+def _subject(kernel, order, precision='s'):
+    return Subject(
+        seissol_suite.description('seissol63/cuda',
+                                  f'elastic-{order}-{precision}-s1', kernel),
+        Datatype.F64 if precision == 'd' else Datatype.F32)
 
 
 @functools.lru_cache(maxsize=None)
 def _built(kernel=VOLUME, backend='cuda', **options):
     """The kernel generated with `options` -- cached: the tests only read
     it."""
-    name, order, arch = kernel
+    name, order, arch, *precision = kernel
     options.setdefault('ceiling_dispatch', 'auto')
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        return _subject(name, order).build(arch, backend, **options)
+        return _subject(name, order, *precision).build(arch, backend,
+                                                       **options)
 
 
 def _function(text, name):
@@ -150,6 +163,23 @@ def test_a_number_names_the_blocks_whatever_the_need():
     assert ceiling.choose(hw, 128, 10, blocks=2) is None
 
 
+@pytest.mark.parametrize('need,single,double', [
+    (239, 1, 1), (240, 3, 3), (380, 3, 3), (381, 3, 1), (6000, 3, 1)])
+def test_the_slot_form_s_bodies_get_one_by_their_need(need, single, double):
+    """Three blocks an SM, for an estimate in the measured band alone -- one
+    block, for which there is no second function, outside of it and in any
+    other element type.  GH200 loses by it in double precision, and an
+    RTX 3080 was not measured."""
+    types = Datatype.F32, Datatype.F64, Datatype.F16
+    for arch, want in (('sm_100a', [single, double, 1]),
+                       ('sm_90a', [single, 1, 1]), ('sm_86', [1, 1, 1])):
+        assert [ceiling.slot_blocks(_hardware(arch), need, kind)
+                for kind in types] == want, arch
+    hw = _hardware('sm_100a')
+    assert ceiling.choose(hw, 128, need, blocks=1) is None
+    assert ceiling.choose(hw, 128, need, blocks=3) == ceiling.Ceiling(3, 168)
+
+
 def test_the_option_takes_auto_off_or_two_blocks_and_more():
     assert [parse_ceiling_dispatch(x) for x in ('auto', ' OFF', '3', 2)] == [
         'auto', 'off', 3, 2]
@@ -180,8 +210,35 @@ def test_which_kernels_get_a_second_function(kernel):
         spill=ceiling.SPILL)
 
 
-def test_the_second_function_is_the_first_one_to_the_letter():
-    gen = _built()
+@pytest.mark.parametrize('kernel,function', [
+    (SLOT_FLUX, True), (('gpu_localFluxAll', 4, 'sm_90a', 'd'), False),
+    (SLOT_VOLUME, True),
+    (('gpu_localFluxAll', 4, 'sm_86', 'd'), False),
+    (('gpu_volume', 4, 'sm_100a', 'd'), False)],
+    ids=lambda x: f'{x[0][4:]}-{x[2]}' if isinstance(x, tuple) else '')
+def test_which_kernels_in_the_slot_form_get_one(kernel, function):
+    """By the estimate, where the rule was measured; and what the kernel's
+    comment and its metadata say of it."""
+    gen = _built(kernel, **SLOTS)
+    name, large = _names(gen)
+    text = gen.get_kernel()
+    assert _function(text, name)[0] == '128, 1'
+    assert (large in text) is function
+    if not function:
+        assert large not in gen.get_launcher()
+        return
+    assert _function(text, large)[0] == '128, 3'
+    said, = (line for line in text.splitlines()
+             if '// ceiling_dispatch' in line)
+    assert f'fewer rounds of it than of this function, {large}, ' in said
+    assert gen.kernel_info()['ceiling'] == dict(
+        blocks=3, registers=168, rounds='fewer', spill=ceiling.SPILL)
+
+
+@pytest.mark.parametrize('kernel,options', [(VOLUME, {}), (SLOT_FLUX, SLOTS)],
+                         ids=['element', 'slots'])
+def test_the_second_function_is_the_first_one_to_the_letter(kernel, options):
+    gen = _built(kernel, **options)
     text = gen.get_kernel()
     (_, params, body), (_, own_params, own) = (
         _function(text, name) for name in _names(gen))
@@ -274,20 +331,17 @@ int main(int argc, char **argv) {
 '''
 
 
-@pytest.fixture(scope='module')
-def launched(tmp_path_factory):
+def _launches(gen, where):
     """`(multiprocessors, blocks an SM of the first and of the second
     function, bytes of local memory of each, counts)` to `(whether the second
-    one is launched, the grid)` at each count."""
+    one is launched, the grid)` at each count, by `gen`'s launcher."""
     if syntax.compiler() is None:
         pytest.skip('no host C++ compiler')
-    gen = _built(programmatic_launch=True)
     text, (name, _) = gen.get_launcher(), _names(gen)
     launcher = 'launcher_' + name.removeprefix('kernel_')
     params = re.search(rf'void {launcher}\(([^)]*)\)', text).group(1)
     call = ', '.join('count' if p.split()[-1] == 'numElements0' else '{}'
                      for p in params.split(','))
-    where = tmp_path_factory.mktemp('launched')
     (where / 'host.cpp').write_text(
         HOST_SIDE.replace('LAUNCHER', text).replace(
             'CALL', f'{launcher}({call})').replace('NAME', name))
@@ -305,6 +359,25 @@ def launched(tmp_path_factory):
         return [tuple(map(int, line.split()))
                 for line in ran.stdout.splitlines()]
     return of
+
+
+@pytest.fixture(scope='module')
+def launched(tmp_path_factory):
+    return _launches(_built(programmatic_launch=True),
+                     tmp_path_factory.mktemp('launched'))
+
+
+@pytest.fixture(scope='module', params=[SLOT_VOLUME, SLOT_FLUX],
+                ids=lambda kernel: kernel[2])
+def slots_launched(request, tmp_path_factory):
+    """The same for the slot form, and whether its blocks loop over the batch:
+    a launch of the kernel for GH200 has as many as the batch fills, twelve
+    elements each, one of that for GB200 no more than the device holds."""
+    gen = _built(request.param, programmatic_launch=True, **SLOTS)
+    assert gen.built._element_group.elements == 12
+    loops = gen.launch_config().persistent
+    assert loops is (request.param == SLOT_FLUX)
+    return _launches(gen, tmp_path_factory.mktemp('slots_launched')), loops
 
 
 @pytest.mark.parametrize('multiprocessors,held', [
@@ -336,6 +409,37 @@ def test_a_second_function_that_gains_nothing_is_not_launched(
         (int(taken), 152 * held[taken])]
 
 
+@pytest.mark.parametrize('multiprocessors,held,takes', [
+    # a round of the first, in elements, and of the second: 3648 and 5472
+    (152, (2, 3), {1: 0, 3648: 0, 3649: 1, 5472: 1, 5473: 0, 7296: 0,
+                   7297: 1, 364800: 1}),
+    # 3168 and 4752
+    (132, (2, 3), {3168: 0, 3169: 1, 4752: 1, 4753: 0, 6336: 0, 6337: 1}),
+    # 12 and 24: half the rounds, wherever there are two
+    (1, (1, 2), {12: 0, 13: 1, 24: 1, 25: 1, 1200: 1})])
+def test_the_slot_form_takes_its_second_function_where_it_saves_a_round(
+        slots_launched, multiprocessors, held, takes):
+    """The device runs as many blocks at once as its SMs hold.  The second
+    function is launched for a batch it needs fewer rounds for, and the first
+    for one that is a single round, or two of either."""
+    run, loops = slots_launched
+    assert run(multiprocessors, held, (0, 0), takes) == [
+        (large, min(count, multiprocessors * held[large]) if loops
+         else -(-count // 12)) for count, large in takes.items()]
+
+
+@pytest.mark.parametrize('held,local,taken', [
+    ((2, 3), (0, 64), True), ((2, 3), (0, 65), False),
+    ((2, 3), (200, 264), True), ((2, 3), (200, 272), False),
+    ((3, 3), (0, 0), False), ((3, 2), (0, 0), False),
+    ((0, 0), (0, 0), False)])
+def test_a_second_function_that_gains_the_slot_form_nothing_is_not_launched(
+        slots_launched, held, local, taken):
+    """At a batch just past the first round and at one of many."""
+    assert [large for large, _ in slots_launched[0](
+        152, held, local, (3649, 10**6))] == [int(taken)] * 2
+
+
 def test_the_launch_config_is_the_second_function_s_where_that_runs():
     """`launch_config_<kernel>` answers for the function the launcher takes,
     which asks it for its grid."""
@@ -358,7 +462,8 @@ def test_the_launch_config_is_the_second_function_s_where_that_runs():
 @pytest.mark.parametrize('options,reason', [
     (dict(min_blocks_per_sm=3), 'min_blocks_per_sm=3'),
     (dict(min_blocks_per_sm=0), 'min_blocks_per_sm=0'),
-    (dict(multi_element='force'), 'a multi-element form'),
+    (dict(multi_element='force', multi_element_fma='lanes'),
+     'a multi-element form'),
     (dict(k_unroll_max=4), 'a loop inside of the element\'s body'),
     (dict(resident_grid=8), 'grid'),
     (dict(ceiling_dispatch=2), 'no ceiling')],
@@ -399,12 +504,21 @@ def test_a_build_that_is_asked_about_is_one_function():
 
 def test_the_kernel_of_small_batches_is_one_function():
     """The twin a form of several elements hands a round to
-    (`Options.form_dispatch`) runs no more than that."""
+    (`Options.form_dispatch`) runs no more than that.  The launcher asks for
+    it first, and then which of the form's own functions the batch wants."""
     gen = _built(('gpu_volume', 6, 'sm_90a'), multi_element='auto',
                  ceiling_dispatch=3)
-    text, name = gen.get_kernel(), _names(gen)[0]
+    text, (name, large) = gen.get_kernel(), _names(gen)
     assert _function(text, f'{name}_element')[0] == '128, 1'
-    assert text.count('__launch_bounds__') == 2 and '_large' not in text
+    assert _function(text, large)[0] == '128, 3'
+    assert text.count('__launch_bounds__') == 3
+    assert f'{name}_element_large' not in text
+    launcher = gen.get_launcher()
+    base = gen.get_base_name()
+    body = launcher[launcher.index(f'void launcher_{base}('):]
+    twin, second = (body.index(f'if ({test}') for test in (
+        'numElements0 < dispatch_below_', 'fewer_rounds_'))
+    assert twin < second < body.index(f'{large}<<<')
 
 
 def _loop(op, **attrs):
