@@ -5,6 +5,7 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union, Type
 import copy
 import dataclasses
 import functools
+import gc
 import hashlib
 import re
 from tensorforge.analysis import rotation
@@ -172,6 +173,45 @@ def _stored_apart(read: tuple, stored: tuple) -> List[str]:
                    and addressed)]
 
 
+#: How many more objects a build makes than it frees before Python's collector
+#: of reference cycles runs (`_collecting_rarely`).  Few enough that what the
+#: passes leave behind in cycles stays below half a gigabyte, and more than
+#: all but the largest SeisSol kernels leave in a whole build.
+COLLECT_AFTER = 5_000_000
+
+
+@contextmanager
+def _collecting_rarely():
+  """Python's collector of reference cycles started after `COLLECT_AFTER`
+  objects while a kernel is built, and as it was found behind it, however the
+  build ends.
+
+  By default it runs after every 700 objects made and not freed again, 2000
+  from Python 3.13 on.  A body is hundreds of thousands of statements, values
+  and tuples of them, nearly all alive until a pass hands on the next one, so
+  it would run tens of thousands of times for one kernel and find them alive
+  each time: 40 % of the time SeisSol's kernels over 32 simulations take.
+
+  Rarely and not never, because there are cycles, and they hold much: a
+  nested function that calls itself is one, and a pass that has such a one
+  leaves the whole body it closed over to the collector.  Without any, the
+  largest of those kernels goes from 290 MB to 810 MB, and to 590 MB so.
+
+  The setting is the process's.  A build inside a build finds it made and
+  leaves it, and so is one the caller made that is as rare or turns the
+  collector off."""
+  after, *older = gc.get_threshold()
+  if not 0 < after < COLLECT_AFTER:
+    # Zero is off.
+    yield
+    return
+  gc.set_threshold(COLLECT_AFTER, *older)
+  try:
+    yield
+  finally:
+    gc.set_threshold(after, *older)
+
+
 def _outputs_never(context: Context) -> Context:
   """`context` with `Options.wrap_outputs` at `never` and everything else as
   it was asked: the twin `Generator._check_outputs` compiles beside the
@@ -318,10 +358,11 @@ FISSION_PAST = 1.5
 FISSION_CODE = {'intel': 340_000}
 
 #: Flops below which a list is not built whole to decide `fission='auto'`
-#: by `FISSION_CODE`: the probe doubles the generation, and no kernel that
-#: crossed the threshold had fewer than 389088 (whose code was 357960
-#: bytes); the densest code per flop, the order-4 `derivative`, would need
-#: 117000 to reach it.
+#: by `FISSION_CODE` but built at once: no kernel that crossed the threshold
+#: had fewer than 389088 (whose code was 357960 bytes); the densest code per
+#: flop, the order-4 `derivative`, would need 117000 to reach it.  Above, a
+#: kernel that is cut is built behind its probe, one left whole is the
+#: probe's.
 FISSION_PROBE_FLOPS = 100_000
 
 
@@ -727,6 +768,26 @@ def crossing_elements(descrs, cut: int) -> int:
   return sum(int(t.storage_volume()) for i, t in written.items() if i in read)
 
 
+@dataclasses.dataclass
+class _Unsharded:
+  """A build of a section's body without shards, as far as it tells what the
+  same one with shards comes to (`Generator._holds_no_shard`)."""
+
+  #: The bodies it optimized, each as it stood where the shards are taken
+  #: (`pir.KeepUnsharded`).
+  bodies: List[tuple]
+  #: How many multiplications share the block it was made for.
+  mults: Optional[int]
+  #: The windows' permutations decided ahead of it
+  #: (`Context.swizzle_decisions`): a body is written once more for each it
+  #: decided itself, which the build behind it is not.
+  decided: dict
+  #: From where to where its values were numbered (`VarAlloc.mark`); the
+  #: second is None until it is made.
+  since: tuple
+  until: Optional[tuple] = None
+
+
 class Section:
   def __init__(self):
     # `global_ir` and `ir` are what the builders author: the section prologue
@@ -773,6 +834,8 @@ class Section:
     #: (`Generator._place_section`), and what of them its body holds.
     self.shards: Optional[int] = None
     self.shard_report: List[str] = []
+    #: The latest build of its body, while it is placed.
+    self.unsharded: Optional[_Unsharded] = None
     #: How many elements past the end of its block's shared memory the body
     #: reads (`Generator._overrun`): what the launch asks for on top.
     self.overrun = 0
@@ -1428,6 +1491,9 @@ class Generator:
     other._checks_outputs = False
     other._announce_identity = False
     other._base_kernel_name = self._base_kernel_name
+    # Built with the options of the PVC table's row, it finds them asked for
+    # and takes no row itself, nor what the row says (`pvc_table.apply`).
+    other._pvc_note = self._pvc_note
     other._tuned = self._tuned
     other._small_pick = self._small_pick
     other._element_twin = self._element_twin
@@ -1459,6 +1525,7 @@ class Generator:
     finally:
       _store_as(before)
 
+  @_collecting_rarely()
   def generate(self):
     self._warn_experimental()
     self._check_addressing()
@@ -1871,7 +1938,7 @@ class Generator:
     capacity = getattr(hw, 'icache_size', None)
     if not capacity:
       return False
-    from tensorforge.analysis.cost import list_cost
+    from tensorforge.analysis.cost import list_flops
     from tensorforge.analysis.icache import code_bytes
     everything = roll(list(self._given), min_count=opts.merge_min_count,
                       max_arity=opts.merge_max_arity)
@@ -1896,7 +1963,7 @@ class Generator:
     above = code_bytes(probe.metrics.written_code_units, hw)
     below = code_bytes(probe.metrics.code_units, hw)
     if (above is None or below is None or above <= budget
-            or not list_cost(list(self._given)).flops):
+            or not list_flops(list(self._given))):
       return self._keep_written_out()
     if (below > budget
             and len(self._runs_to_merge(budget, below)) == len(everything)):
@@ -2082,12 +2149,12 @@ class Generator:
     `budget`, a run's share of it its share of the arithmetic.  A run merged
     is a strictly shorter list, so two answers of one length are the same
     runs."""
-    from tensorforge.analysis.cost import list_cost
+    from tensorforge.analysis.cost import list_flops
     opts = self._context.get_user_options()
-    whole = list_cost(list(self._given)).flops
+    whole = list_flops(list(self._given))
 
     def share(descrs):
-      return size * list_cost(list(descrs)).flops / whole
+      return size * list_flops(list(descrs)) / whole
 
     return roll(list(self._given), min_count=opts.merge_min_count,
                 max_arity=opts.merge_max_arity, fit_within=budget, size=share)
@@ -2107,7 +2174,7 @@ class Generator:
     the operands were stored ahead of it (`_operand_storage`): where the list
     starts again that does not build on that.
     """
-    from tensorforge.analysis.cost import list_cost
+    from tensorforge.analysis.cost import list_flops
     from tensorforge.analysis.icache import code_bytes
     opts = self._context.get_user_options()
     hw = self._context.target.hw
@@ -2119,7 +2186,7 @@ class Generator:
       return self._keep_written_out()
     size = code_bytes(probe.metrics.code_units, hw)
     budget = opts.merge_icache_fraction * hw.icache_size
-    whole = list_cost(list(self._given)).flops
+    whole = list_flops(list(self._given))
     if size is None or size <= budget or not whole:
       if self._emit_loops != probe._emit_loops or self._param_tables:
         return self._keep_written_out()
@@ -2131,7 +2198,7 @@ class Generator:
         return self._take_over(merged)
 
     def share(descrs):
-      return size * list_cost(list(descrs)).flops / whole
+      return size * list_flops(list(descrs)) / whole
 
     # Built as a sibling first, so that a failure leaves this generator as it
     # was; taken over whole where it succeeds, rather than built again.
@@ -2482,9 +2549,10 @@ class Generator:
   def _decide_fission(self) -> bool:
     """`fission='auto'`: the pieces this kernel is cut into
     (`fission_pieces`), from the code a build of it whole lays down -- a
-    sibling's, so that this generator builds once, cut or not.  Nothing to
-    decide on a part `FISSION_PIECE` does not name, or where a list cannot
-    be cut at all.  On NVIDIA by the fetch it saves (`_decide_by_fetch`).
+    sibling's, taken over where the kernel stays whole, so that it is built
+    once then.  Nothing to decide on a part `FISSION_PIECE` does not name,
+    or where a list cannot be cut at all.  On NVIDIA by the fetch it saves
+    (`_decide_by_fetch`).
 
     True where this generator took the probe's build over -- the kernel
     whole, built once -- and False where it builds its own."""
@@ -2509,8 +2577,8 @@ class Generator:
       return False
     if (not getattr(hw, 'icache_size', None)
         and str(hw.vendor).lower() in FISSION_CODE):
-      from tensorforge.analysis.cost import list_cost
-      if list_cost(self._given).flops < FISSION_PROBE_FLOPS:
+      from tensorforge.analysis.cost import list_flops
+      if list_flops(self._given) < FISSION_PROBE_FLOPS:
         return False
     from tensorforge.analysis.icache import code_bytes
     probe = self._sibling()
@@ -2521,6 +2589,8 @@ class Generator:
       return False
     self._fission_pieces = fission_pieces(
         code_bytes(probe.metrics.code_units, hw), hw)
+    if self._fission_pieces <= 1:
+      return self._take_over_whole(probe)
     # The probe named the shared operands for the list it built; this
     # generator builds its own (`_keep_written_out`).
     self._name_operands(self._descr_list)
@@ -2547,7 +2617,7 @@ class Generator:
     three, yet 20 to 35 % faster on GH200, where two of the three pieces
     fit the cache.  True where the whole build was taken over."""
     import warnings
-    from tensorforge.analysis.cost import list_cost
+    from tensorforge.analysis.cost import list_flops
     from tensorforge.analysis.icache import ICacheBudgetWarning, code_bytes
     capacity = getattr(hw, 'icache_size', None)
     if not capacity or not getattr(hw, 'icache_miss_factor', None):
@@ -2557,8 +2627,8 @@ class Generator:
       # Cut where the caller cut it (`_cut_for_fission` adds nothing then).
       return False
     cuts = fission_cuts(descrs)
-    work = [list_cost(list(d.operations()) if isinstance(d, ForDescr)
-                      else [d]).flops for d in descrs]
+    work = [list_flops(list(d.operations()) if isinstance(d, ForDescr)
+                       else [d]) for d in descrs]
     total = sum(work)
     if not cuts or total < FISSION_PROBE_FLOPS:
       # Too little arithmetic to come near the cache: SeisSol's densest
@@ -2620,12 +2690,12 @@ class Generator:
     return False
 
   def _take_over_whole(self, probe: 'Generator') -> bool:
-    """The kernel as `probe` built it (`_decide_by_fetch`) -- whole, or cut
-    where it was the build that measured the runs and the plan cuts at all of
-    them -- rather than built again; unless this generator's build would
-    differ from it, as `_auto_merge` takes its probes over: where it was told
-    to emit loops, or was handed operand tables, which name symbols of its
-    own."""
+    """The kernel as `probe` built it (`_decide_fission`,
+    `_decide_by_fetch`) -- whole, or cut where it was the build that measured
+    the runs and the plan cuts at all of them -- rather than built again;
+    unless this generator's build would differ from it, as `_auto_merge`
+    takes its probes over: where it was told to emit loops, or was handed
+    operand tables, which name symbols of its own."""
     if (self._emit_loops != probe._emit_loops or self._param_tables
             or len(probe._descr_list) != len(self._descr_list)):
       self._name_operands(self._descr_list)
@@ -2658,12 +2728,12 @@ class Generator:
       # The multi-element layout's section is the kernel's whole list, which
       # its plan was made for.
       return descrs
-    from tensorforge.analysis.cost import list_cost
+    from tensorforge.analysis.cost import list_flops
     from tensorforge.generators.descriptions import BlockBarrierDescr
     cuts = fission_cuts(descrs)
     if len(cuts) < pieces - 1:
       return descrs
-    flops = [list_cost([d]).flops for d in descrs]
+    flops = [list_flops([d]) for d in descrs]
     total = sum(flops) or 1
     before = {i: sum(flops[:i]) / total for i in cuts}
     chosen = None
@@ -2680,10 +2750,10 @@ class Generator:
           window=self._context.get_user_options().fission_cut
           == 'window_rereads') or None
     elif self._context.get_user_options().fission_cut == 'operators':
-      # The arithmetic of a merged run is its iterations' (`list_cost` has
-      # no cost for the loop itself and counts it as nothing).
-      work = [list_cost(list(d.operations()) if isinstance(d, ForDescr)
-                        else [d]).flops for d in descrs]
+      # The arithmetic of a merged run is its iterations' (`list_flops` has
+      # no model of the loop itself and counts it as nothing).
+      work = [list_flops(list(d.operations()) if isinstance(d, ForDescr)
+                         else [d]) for d in descrs]
       whole = sum(work) or 1
       chosen = cuts_by_operators(
           descrs, cuts, pieces, {i: sum(work[:i]) / whole for i in cuts})
@@ -3259,7 +3329,8 @@ class Generator:
     block (`_shard_budget`), and the section is placed again with them.  That
     budget is settled before the second placement and nothing in it changes
     it, so the launch it leads to settles as the first did.  Where it does
-    not after all, or holds no shard, the placement without them stands.
+    not after all, or holds no shard, the placement without them stands; where
+    the first one tells that it would not (`_holds_no_shard`), none is made.
     """
     obj = self._section.shr_mem_obj
     self._section.front = 0
@@ -3275,7 +3346,7 @@ class Generator:
     if placed is None:
       return False
     budget = self._shard_budget(placed[0])
-    if budget:
+    if budget and not self._holds_no_shard(budget):
       try:
         held = self._settle(index, budget)
       except _Unsettled:
@@ -3285,10 +3356,11 @@ class Generator:
         placed = held
       else:
         self._restore(placed[1])
+    self._section.unsharded = None
     body, _ = placed
     self._check_layout(body, index)
     self._check_barriers(body, index)
-    body = self._single_mult_barriers(body)
+    body = self._stopped_at_end(self._single_mult_barriers(body))
     self._section.overrun = self._overrun(body)
     self._section.body = self._with_arena(self._section, body)
     return True
@@ -3327,6 +3399,57 @@ class Generator:
     self._deduce_mults_per_block()
     self._set_threadconfig()
 
+  def _holds_no_shard(self, budget: int) -> bool:
+    """Whether the section, built once more with `budget` elements for the
+    shards of its batch-constant operands, would hold none: it would come out
+    as it is, under other names, and be thrown away for the placement without
+    (`_place_section`).
+
+    Up to where the shards are taken the two builds are one, and behind it as
+    well where nothing is held: so the bodies the last build optimized are
+    asked, as they stood there (`_Unsharded`).  Not told where that build was
+    made for another block than its layout led to and an output's read is
+    priced by the block (`abstract_instruction.output_price`) -- whatever
+    else a body reads of it, `_settle` has asked --, or where it decided a
+    window's permutation, with which the next one starts.
+
+    What is named behind the build left out is named as if it had been made
+    (`VarAlloc.skip`)."""
+    from tensorforge.backend.instructions.abstract_instruction import (
+        output_price)
+    section, built = self._section, self._section.unsharded
+    if (built is None or not built.bodies
+        or built.decided != self._context.swizzle_decisions):
+      return False
+    mults = section.shr_mem_obj.get_mults_per_block()
+    if (built.mults != mults
+        and output_price(self._context, self._num_threads,
+                         self._num_threads * (mults or 1)) is not None):
+      return False
+    section.shards = budget
+    spec = self._shard_spec(section)
+    section.shards = None
+    said: List[str] = []
+    for body in built.bodies:
+      # The report is the last body's (`AbstractInstruction.optimized_body`).
+      del section.shard_report[:]
+      if pir.holds_shards(body, **spec):
+        return False
+      said += section.shard_report
+    if self._context.get_user_options().ir_debug:
+      for line in said:
+        print(f'shards: {line}')
+    self._names.skip(built.since, built.until)
+    return True
+
+  def _asks_for_shards(self) -> bool:
+    """Whether the section may hold shards of its batch-constant operands:
+    where the option asks for them, or its merged runs copy their members in
+    a trip at a time -- and not under the explicit vector (`_shard_budget`)."""
+    return bool((self._context.get_user_options().preload_shards
+                 or self._section.streams)
+                and not _explicit_simd_lowering(self._context))
+
   def _shard_budget(self, body) -> int:
     """The shared memory, in elements, the shards of the section's
     batch-constant operands may take; 0 where it holds none.
@@ -3351,8 +3474,7 @@ class Generator:
     thread's (`_lane_mapping`).
     """
     options = self._context.get_user_options()
-    if (not (options.preload_shards or self._section.streams)
-        or _explicit_simd_lowering(self._context)):
+    if not self._asks_for_shards():
       return 0
     hw = self._context.target.hw
     layout = MultLayout(self._num_threads, hw.vec_unit_length)
@@ -3442,6 +3564,25 @@ class Generator:
         {'x': self._num_threads, 'y': obj.get_mults_per_block()},
         self._context.fp_type.size(), self._context.module_tables,
         simd=_explicit_simd_lowering(self._context))
+
+  def _stopped_at_end(self, body):
+    """`body` with the lanes past the rows of a batch-constant operand stopped
+    where they would read global memory behind it (`pir.reach.stop_at_end`).
+
+    Of the finished body, which says what of the operand the block's shared
+    memory holds: where the columns that fit are the first ones, the lanes
+    read the last one from the caller's memory, and behind an operand without
+    row padding there is nothing of it left to read."""
+    if _explicit_simd_lowering(self._context):
+      return body
+    from tensorforge.backend.pir.reach import stop_at_end
+    return stop_at_end(
+        body, self._operand_extents(),
+        {'x': self._num_threads,
+         'y': self._section.shr_mem_obj.get_mults_per_block()},
+        lambda: pir.IRBuilder(fptype=self._context.fp_type,
+                              context=self._context, alloc=self._names),
+        self._context.module_tables)
 
   def _check_barriers(self, body, index: int) -> None:
     """Refuse a block of more multiplications than the target meets apart,
@@ -3638,6 +3779,20 @@ class Generator:
     # multiplication 512 lanes wide gets no block, and one message for both
     # would refuse it as though its 11 KB of shared memory were the problem.
     asked = per_mult * size + obj.get_global_size() * size
+    index = len(self._sections)
+    group = (1 if self._element_group is not None else
+             self._group_size(index, self._section_traversal(index)[0]))
+    threads = self._context.target.hw.max_threads_per_block
+    if group > 1 and asked <= cap and self._num_threads <= threads:
+      # One would fit, and a block takes the group whole (`_mults_for`).
+      wave = self._context.target.hw.vec_unit_length
+      alone = -(-self._num_threads // wave) * wave
+      raise GenerationError(
+          f'the {group} multiplications of a group, {self._num_threads} '
+          f'threads each, need {asked + (group - 1) * per_mult * size} B of '
+          f'shared memory together, and a block on this device has {cap} B '
+          f'and {threads} threads; TF_LANES={alone} spreads one over whole '
+          f'waves, which it shares with no other')
     if asked <= cap:
       raise GenerationError(
           f'one multiplication is {self._num_threads} threads wide and no '
@@ -3668,6 +3823,11 @@ class Generator:
         unit=self._context.fp_type.size(),
         share_block=self._share_block_buffers(), front=section.front)
     unfenced: List[str] = []
+    built = section.unsharded = None
+    if not section.shards and self._asks_for_shards():
+      built = section.unsharded = _Unsharded(
+          [], obj.get_mults_per_block(),
+          dict(self._context.swizzle_decisions), self._names.mark())
     body = AbstractInstruction.optimized_body(
         self._context, self._names,
         lambda body: self._emit_section(body, index, section),
@@ -3676,7 +3836,10 @@ class Generator:
         metrics=self._metrics, shards=self._shard_spec(section),
         trips=self._trip_spec(), carry=self._carry_spec(section),
         lanes=self._num_threads,
-        block_threads=self._num_threads * (obj.get_mults_per_block() or 1))
+        block_threads=self._num_threads * (obj.get_mults_per_block() or 1),
+        unsharded=None if built is None else built.bodies)
+    if built is not None:
+      built.until = self._names.mark()
     if unfenced:
       # Shared accesses the threads of a multiplication meet at, in a region
       # no barrier may enter: emitted anyway, the kernel races.  A
@@ -4078,7 +4241,8 @@ class Generator:
             with writer.AnonymousScope():
               AbstractInstruction._emit_shared_body(
                   self._context, writer, section.body, self._metrics,
-                  self._num_threads, section.need)
+                  self._num_threads, section.need,
+                  self._element_group is not None)
             self._metrics.record_section_code(
                 (self._metrics.code_units or 0) - before)
         finally:
@@ -6136,6 +6300,14 @@ class Generator:
     if group > 1:
       num_mults_per_block = max(group, num_mults_per_block
                                 - num_mults_per_block % group)
+      # Taken whole where the bounds hold less than one group as well, but not
+      # past what a block can have at all: no device launches that.
+      hw = self._context.target.hw
+      asked = ((global_size + num_mults_per_block * size_per_mult)
+               * self._context.fp_type.size())
+      fits = (fits and asked <= hw.max_local_mem_size_per_block
+              and num_mults_per_block * self._num_threads
+              <= hw.max_threads_per_block)
     return num_mults_per_block, fits
 
   def _deduce_mults_per_block(self):

@@ -439,6 +439,50 @@ def _finish(counts: Dict[str, int], tensors: List[TensorTraffic],
 
 # -- per descriptor --------------------------------------------------------- #
 
+def _products(descr, points: int, out_points: int) -> int:
+    """The multiplications of a multilinear `descr` over `points` of its
+    iteration space, which reach `out_points` of its destination.
+
+    A scalar operand is one multiply per *output* element, not one per
+    contraction point: `alpha * sum(...)` and `sum(alpha * ...)` are the same
+    value, and no implementation worth measuring picks the second.
+    """
+    tensors = sum(getattr(o, 'tensor', None) is not None
+                  and o.tensor.addressing != Addressing.SCALAR
+                  for o in descr.ops)
+    scalars = len(descr.ops) - tensors
+    return max(0, tensors - 1) * points + scalars * out_points
+
+
+def _arithmetic(descr, ranges: Optional[Dict[int, tuple]]) -> Dict[str, int]:
+    """What a dense implementation of `descr` performs on one batch element,
+    by the field of `Cost` it counts in.  `ranges` is the iteration space of
+    a multilinear one (`_multilinear_ranges`); without it, and for what has
+    no model, nothing is counted."""
+    from tensorforge.generators.descriptions import (
+        ElementwiseDescr, MultilinearDescr, ReductionDescr)
+
+    if isinstance(descr, MultilinearDescr) and ranges is not None:
+        points = _points(ranges)
+        out_points = prod(
+            max(0, ranges[j][1] - ranges[j][0])
+            for j in range(descr.dest.bbox.rank())) if ranges else 0
+        return {
+            'mults': _products(descr, points, out_points),
+            # Accumulating reads the destination back, so every point is an
+            # add.  Assigning writes the first term, so the destination's own
+            # elements cost no add.
+            'adds': points if descr.add else max(0, points - out_points),
+        }
+    if isinstance(descr, ElementwiseDescr):
+        return _bucket(descr.op, prod(descr.dest.bbox.sizes()))
+    if isinstance(descr, ReductionDescr):
+        points = prod(descr.var.bbox.sizes())
+        kept = prod(descr.dest.bbox.sizes())
+        return _bucket(descr.op.operation(), max(0, points - kept))
+    return {}
+
+
 def descr_cost(descr, batch: int = 1,
                datatype: Optional[Datatype] = None) -> Cost:
     """Arithmetic and compulsory traffic for one descriptor.
@@ -458,26 +502,7 @@ def descr_cost(descr, batch: int = 1,
             return Cost(batch=batch, unmodeled=[
                 f'{type(descr).__name__}: operand ranks do not line up with '
                 f'their target index lists; no iteration space to count'])
-        points = _points(ranges)
-        out_points = prod(
-            max(0, ranges[j][1] - ranges[j][0])
-            for j in range(descr.dest.bbox.rank())) if ranges else 0
-
-        # A scalar operand is one multiply per *output* element, not one per
-        # contraction point: `alpha * sum(...)` and `sum(alpha * ...)` are the
-        # same value, and no implementation worth measuring picks the second.
-        tensor_ops = [o for o in descr.ops
-                      if getattr(o, 'tensor', None) is not None
-                      and o.tensor.addressing != Addressing.SCALAR]
-        scalars = len(descr.ops) - len(tensor_ops)
-
-        counts = {
-            'mults': max(0, len(tensor_ops) - 1) * points + scalars * out_points,
-            # Accumulating reads the destination back, so every point is an
-            # add.  Assigning writes the first term, so the destination's own
-            # elements cost no add.
-            'adds': points if descr.add else max(0, points - out_points),
-        }
+        counts = _arithmetic(descr, ranges)
         # Not an `unmodeled` entry: that list is for a cost this cannot
         # state at all, and the dense figures are stated.  What is missing
         # here is only the *sparsity-aware* pair, which falls back to them
@@ -487,21 +512,13 @@ def descr_cost(descr, batch: int = 1,
             counts['nonzero_inexact'] = 1
         else:
             live, out_live = nonzero
-            counts['nonzero_mults'] = (max(0, len(tensor_ops) - 1) * live
-                                       + scalars * out_live)
+            counts['nonzero_mults'] = _products(descr, live, out_live)
             counts['nonzero_adds'] = (live if descr.add
                                       else max(0, live - out_live))
         return _finish(counts, _traffic(descr, datatype), batch, [])
 
-    if isinstance(descr, ElementwiseDescr):
-        points = prod(descr.dest.bbox.sizes())
-        return _finish(_bucket(descr.op, points),
-                       _traffic(descr, datatype), batch, [])
-
-    if isinstance(descr, ReductionDescr):
-        points = prod(descr.var.bbox.sizes())
-        kept = prod(descr.dest.bbox.sizes())
-        return _finish(_bucket(descr.op.operation(), max(0, points - kept)),
+    if isinstance(descr, (ElementwiseDescr, ReductionDescr)):
+        return _finish(_arithmetic(descr, None),
                        _traffic(descr, datatype), batch, [])
 
     return Cost(batch=batch, unmodeled=[
@@ -520,6 +537,26 @@ def list_cost(descr_list: List, batch: int = 1,
     total = Cost(batch=batch)
     for descr in descr_list:
         total = total.merged(descr_cost(descr, batch=batch, datatype=datatype))
+    return total
+
+
+def list_flops(descr_list: List) -> int:
+    """`list_cost(descr_list).flops`, for whoever asks nothing else of the
+    cost.
+
+    The arithmetic is read off the iteration spaces.  The rest of a `Cost`
+    walks every point of them for the zeros (`_nonzero_points`) and unites
+    the traffic, which a decision that weighs one part of a list against the
+    whole has no use for.  Deciding which runs of one SeisSol kernel to merge
+    (`Generator._runs_to_merge`) would walk up to 282 iteration spaces.
+    """
+    from tensorforge.generators.descriptions import MultilinearDescr
+
+    total = 0
+    for descr in descr_list:
+        counts = _arithmetic(descr, _multilinear_ranges(descr) if isinstance(
+            descr, MultilinearDescr) else None)
+        total += counts.get('mults', 0) + counts.get('adds', 0)
     return total
 
 

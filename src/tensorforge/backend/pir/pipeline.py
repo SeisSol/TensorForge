@@ -31,7 +31,7 @@ option each pass's output is printed as well.
 from __future__ import annotations
 
 from functools import partial
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple, Union
 
 from tensorforge.backend.passmanager import Pass, PassContext, PassManager
 
@@ -603,6 +603,24 @@ class ShardLoads(Pass):
                               **self._spec)
 
 
+class KeepUnsharded(Pass):
+    """Keep the body as it stands where `ShardLoads` takes it, in `kept`:
+    what tells whoever placed it without shards whether it would hold any
+    (`shards.holds_shards`), which ahead of this the body does not depend on.
+    It stands in that pass's place and changes nothing.
+    """
+
+    name = 'unsharded'
+    requires = ('flat',)
+    preserves = ('flat',)
+
+    def __init__(self, kept: List[Tuple[Stmt, ...]]):
+        self._kept = kept
+
+    def run(self, pc: BodyContext) -> None:
+        self._kept.append(pc.body)
+
+
 class GroupRows(Pass):
     """Read each multiplication's row of a group as the wave's, with what
     reads memory through it (`rows.group_rows`).
@@ -633,7 +651,7 @@ def standard_pipeline(debug: str = '',
                       barriers: Optional[PlaceBarriers] = None,
                       move: Optional[MoveLoads] = None,
                       prefetch: Optional[Prefetch] = None,
-                      shards: Optional[ShardLoads] = None,
+                      shards: Union[ShardLoads, KeepUnsharded, None] = None,
                       rows: Optional[GroupRows] = None,
                       carry: Optional[CarryTrips] = None,
                       atomics: Optional[Atomics] = None,
@@ -643,7 +661,8 @@ def standard_pipeline(debug: str = '',
                       blocks: Optional[RegisterBlocks] = None,
                       numbers: Optional[ScaleSums] = None,
                       pin_crosslane: str = '',
-                      explicit_simd: bool = False) -> PassManager:
+                      explicit_simd: bool = False,
+                      handed_on: Optional[List[Stmt]] = None) -> PassManager:
     """The passes every body goes through, in their order.
 
     ``fold`` runs first: it turns expressions into constants and removes
@@ -668,7 +687,8 @@ def standard_pipeline(debug: str = '',
     load is keyed on the *value* its address is, not on the expression that
     spells it.  A second run after ``cse2`` finds 32 more loads out of ~2900
     on ``local_flux`` at order 6, which does not pay for another sweep of the
-    whole body, so it is not in the pipeline.
+    whole body, so it is not in the pipeline.  ``handed_on`` takes the loads
+    its runs find one operation of the body to take over from another.
 
     ``move`` issues each transfer ahead of where its builder wrote it, up to
     `move_distance` transfers, and stops at what it may not cross and at a
@@ -738,7 +758,8 @@ def standard_pipeline(debug: str = '',
 
     ``shards``, where asked for, runs behind the cleanup: it moves the loads
     of the batch-constant operands that remain to shared memory, as much of
-    them as the budget it is handed admits (`ShardLoads`).
+    them as the budget it is handed admits (`ShardLoads`), or only keeps the
+    body it would ask (`KeepUnsharded`).
 
     ``forward``, where asked for, runs behind the wrap and its cleanup: a
     load that reads what its own lane stored reads it where the store took
@@ -818,6 +839,7 @@ def standard_pipeline(debug: str = '',
     pm = PassManager(debug=debug, delivers=(
         ('scheduled', 'pinned') if pin_crosslane else ('scheduled',)))
     folded = partial(fold, vector=explicit_simd)
+    loads = partial(load_cse, handed_on=handed_on)
     if move is not None:
         pm.add(move)
     pm.add(Rewrite('flatten', flatten_scopes, provides=('flat',)))
@@ -830,7 +852,7 @@ def standard_pipeline(debug: str = '',
     for name, fn in (('converge', converge_crosslane), ('fold', folded),
                      ('cse', cse)):
         pm.add(Rewrite(name, fn, preserves=('flat',)))
-    for name, fn in (('loads', load_cse), ('licm', licm), ('cse2', cse),
+    for name, fn in (('loads', loads), ('licm', licm), ('cse2', cse),
                      ('dce', dce)):
         pm.add(Rewrite(name, fn, preserves=('flat',)))
     if early_forward is not None:
@@ -863,7 +885,7 @@ def standard_pipeline(debug: str = '',
         pm.add(forward)
         # A load taken from a register can make two computations one: the
         # same register read twice, where two loads were.
-        for name, fn in (('forward-fold', folded), ('forward-loads', load_cse),
+        for name, fn in (('forward-fold', folded), ('forward-loads', loads),
                          ('forward-cse', cse), ('forward-dce', dce)):
             pm.add(Rewrite(name, fn, preserves=('flat',)))
         pm.add(SinkNumbers(forward._threads, forward._arena,
@@ -924,7 +946,7 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
              place: Optional[PlaceBuffers] = None,
              barriers: Optional[PlaceBarriers] = None,
              prefetch: Optional[Prefetch] = None,
-             shards: Optional[ShardLoads] = None,
+             shards: Union[ShardLoads, KeepUnsharded, None] = None,
              rows: Optional[GroupRows] = None,
              carry: Optional[CarryTrips] = None,
              atomics: Optional[Atomics] = None,
@@ -932,6 +954,7 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
              early_forward: Optional[Forward] = None,
              own: Optional[KeepOwn] = None,
              numbers: Optional[ScaleSums] = None,
+             handed_on: Optional[List[Stmt]] = None,
              where: str = '') -> Tuple[Stmt, ...]:
     """`body` through the standard pipeline (`standard_pipeline`).
 
@@ -966,6 +989,8 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
     (`values.pin_crosslane_sources`); the lanes of ``forward`` are what the
     stores into registers no read needs guarded are found over
     (`RegisterBlocks.unguard`);
+    ``handed_on`` takes the loads one operation of the body takes over from
+    another (`load_cse`);
     ``where`` names what built the body in the findings `debug` reports.
     """
     if register_spill != 'off' and register_budget is None:
@@ -993,7 +1018,7 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
     standard_pipeline(debug, wrap, place, barriers, move, prefetch,
                       shards, rows, carry, atomics, forward,
                       early_forward, own, blocks, numbers,
-                      pin_crosslane, explicit_simd).run(pc)
+                      pin_crosslane, explicit_simd, handed_on).run(pc)
     if diagnostics is not None:
         diagnostics.extend(pc.diagnostics)
     return pc.body

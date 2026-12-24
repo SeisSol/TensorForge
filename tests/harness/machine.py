@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 """What the machine at hand has: a device compiler, one that builds for a
-target, a device to run on.
+target, a device to run on, and room for how many processes of a run.
 
 A test that cannot do without one of these asks for it here.  Where the
 machine has it the test is handed it, and where not the test is skipped and
@@ -17,7 +17,9 @@ and nobody would see it.
 
 from __future__ import annotations
 
+import ctypes
 import functools
+import gc
 import os
 import re
 import shutil
@@ -25,7 +27,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Iterator, List, Optional, Tuple
 
 import pytest
 
@@ -230,3 +232,105 @@ def amd(exactly: str = '') -> Device:
         if exactly in ('', gpu.arch):
             return Device(gpu)
     pytest.skip(f'no {exactly} GPU' if exactly else 'no AMD GPU')
+
+
+# ----------------------------------------------------------------------
+# Room
+# ----------------------------------------------------------------------
+
+#: How much more a process may hold behind a test than when it was last
+#: cleared of what tests have left.
+LEFT = 100 << 20
+
+
+def held() -> int:
+    """The bytes this process holds; none where the system does not say."""
+    try:
+        pages = Path('/proc/self/statm').read_text().split()[1]
+    except OSError:
+        return 0
+    return int(pages) * os.sysconf('SC_PAGE_SIZE')
+
+
+class Clearing:
+    """A pytest plugin: what a test with large builds leaves goes ahead of the
+    next one.  The objects of a build refer to each other in rings.  Python
+    looks for the old ones among them the less often the more a process holds,
+    and the room they had, the allocator keeps for this process."""
+
+    def __init__(self):
+        self.held = held()
+
+    def pytest_runtest_logfinish(self):
+        if held() > self.held + LEFT:
+            gc.collect()
+            trim = getattr(ctypes.CDLL(None), 'malloc_trim', None)
+            if trim is not None:
+                trim(0)
+            self.held = held()
+
+
+#: The memory a worker of a run is counted with, its compiler's included.  By
+#: itself it holds up to 1 GB behind a test, and 2 GB within the few that take
+#: the most.
+WORKER = 2 << 30
+
+
+def _groups(root: Path) -> Iterator[Path]:
+    """The control group this process is in, and those around it: a container
+    is one, and each may set a limit."""
+    top = root / 'sys/fs/cgroup'
+    for line in (root / 'proc/self/cgroup').read_text().splitlines():
+        if line.startswith('0::'):
+            group = top / line[len('0::'):].strip('/')
+            yield group
+            while group != top:
+                group = group.parent
+                yield group
+
+
+def _cores(root: Path) -> int:
+    """The whole cores this process may use."""
+    try:
+        cores = len(os.sched_getaffinity(0))
+    except AttributeError:
+        cores = os.cpu_count() or 1
+    for group in _groups(root):
+        try:
+            quota, period = (group / 'cpu.max').read_text().split()
+        except OSError:
+            continue
+        if quota != 'max':
+            cores = min(cores, int(quota) // int(period))
+    return cores
+
+
+def _memory(root: Path) -> int:
+    """The bytes this process and those it starts may still take."""
+    def fields(path):
+        return {name.rstrip(':'): int(value) for name, value, *_ in
+                map(str.split, path.read_text().splitlines())}
+
+    memory = fields(root / 'proc/meminfo')['MemAvailable'] << 10
+    for group in _groups(root):
+        try:
+            limit = (group / 'memory.max').read_text().strip()
+            taken = int((group / 'memory.current').read_text())
+            # Files that were read and are let go of for the asking.
+            cached = fields(group / 'memory.stat')['inactive_file']
+        except OSError:
+            continue
+        if limit != 'max':
+            memory = min(memory, int(limit) - taken + cached)
+    return memory
+
+
+def workers(root: Path = Path('/')) -> int:
+    """How many processes of a run there is room for: one a core, as far as
+    the memory goes (`WORKER`).  One too many, and the system kills one of
+    them, which ends the run, or stops answering at all."""
+    try:
+        return max(1, min(_cores(root), _memory(root) // WORKER))
+    except OSError:
+        # No Linux: the memory is not known.
+        return os.cpu_count() or 1

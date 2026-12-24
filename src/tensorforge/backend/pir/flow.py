@@ -94,7 +94,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from .core import (BufferType, Effect, MemSpace, Op, Stmt, Uniformity, Value,
                    walk_stmts, retires)
-from .shards import _Indices, _NotStatic
+from .shards import _Indices
 
 #: What a cell held before the body wrote it.
 INITIAL = -1
@@ -136,8 +136,14 @@ _READ = int(Effect.READ)
 _WRITTEN = int(Effect.WRITE | Effect.ATOMIC)
 _READ_OR_ATOMIC = int(Effect.READ | Effect.ATOMIC)
 
+#: The ops that place an element of a buffer.
+_PLACING = frozenset((Op.LOAD, Op.STORE, Op.LOAD_ASYNC, Op.COPY_ASYNC))
 
-@dataclass(frozen=True, slots=True)
+#: The leaves of an operand of the lane alone.
+_LANE = frozenset(('x',))
+
+
+@dataclass(slots=True, eq=False)
 class Inst:
     """One execution of `stmt`: at `hops`, the inductions of the counted
     loops around it, outermost first, for the lanes in `mask`, under the
@@ -147,9 +153,38 @@ class Inst:
     hops: Tuple[Tuple[int, Optional[int]], ...]
     mask: int
     conds: FrozenSet[Tuple[Any, bool]]
+    #: The hops that are numbers, by induction: what `env` hands out, the same
+    #: for everything that runs in one trip (`_Trip.env`).
+    named: Dict[int, int]
 
     def env(self) -> Dict[int, int]:
-        return {k: v for k, v in self.hops if v is not None}
+        return self.named
+
+
+class _Trip:
+    """Where a list of statements runs: a trip of each loop around it, and
+    what the operands asked for there have come to."""
+
+    __slots__ = ('env', 'hops', 'values', 'lanes')
+
+    def __init__(self, env: Dict[int, int],
+                 hops: Tuple[Tuple[int, Optional[int]], ...]):
+        #: The inductions that are numbers.
+        self.env = env
+        #: The inductions of all the counted loops, as `Inst.hops`.
+        self.hops = hops
+        #: What `_Indices.evaluate` and `evaluate_lanes` keep.
+        self.values: Dict[int, int] = {}
+        self.lanes: Dict = {}
+
+    def of(self, induction: int, hop: int) -> '_Trip':
+        """Trip `hop` of a loop within this one."""
+        return _Trip({**self.env, induction: hop},
+                     self.hops + ((induction, hop),))
+
+    def any_of(self, induction: int) -> '_Trip':
+        """Some trip, nobody knows which, of a loop within this one."""
+        return _Trip(self.env, self.hops + ((induction, None),))
 
 
 @dataclass(slots=True)
@@ -163,12 +198,14 @@ class Reach:
     writer: Optional[int]
     maybe: FrozenSet[int] = EMPTY
     own: bool = True
-    #: The element read: a register, every lane's; in memory, each lane's
-    #: (`_At`), which `cell_at` names.
+    #: The element read: a register, every lane's; in memory, what the
+    #: access reaches (`_Cells`), of which each lane read the one `past` its
+    #: start (`cell_at`).
     cell: Any = ()
     #: The lane that wrote it, for a read of memory another lane wrote; -1
     #: for the lane's own store, and where none did.
     by: int = -1
+    past: int = 0
 
     @property
     def certain(self) -> bool:
@@ -177,7 +214,8 @@ class Reach:
     def cell_at(self, lane: int) -> Tuple:
         """The element lane `lane` read, `(buffer key, address)`."""
         cell = self.cell
-        return cell if isinstance(cell, tuple) else cell.at(lane)
+        return (cell if isinstance(cell, tuple)
+                else cell.cell(lane, self.past))
 
 
 @dataclass(slots=True)
@@ -203,23 +241,19 @@ class _Piece:
     bits: int
 
 
-class _Cells:
-    """The elements of memory one access reaches, lane by lane, in one row
-    of its buffer: lane `lanes[i]` at `starts[i]` along the last index and
-    the `width - 1` after it, the other indices `lead` (`None` for a buffer
-    of no index, its one element at 0) -- or, where `starts` is a number,
-    every lane at that one, a read no lane tells apart (`broadcast`).
-    What the flow asks of them it asks once (`blocks`, `readers`,
-    `lane_of`)."""
+class _Reached:
+    """Which elements along the last index the lanes of an access reach:
+    lane `lanes[i]` the one at `starts[i]` and the `width - 1` after it -- or,
+    where `starts` is a number, every lane the ones there, a read no lane
+    tells apart (`broadcast`).  What the flow asks of them it asks once
+    (`blocks`, `readers`, `lane_of`), for all the accesses that reach the
+    same (`Flow._reached`)."""
 
-    __slots__ = ('key', 'lead', 'lanes', 'starts', 'width', 'mask',
-                 'broadcast', '_blocks', '_lanes_in', '_readers', '_last',
-                 '_alone', '_start', '_at', '_lanes_at')
+    __slots__ = ('lanes', 'starts', 'width', 'mask', 'broadcast', '_blocks',
+                 '_lanes_in', '_readers', '_last', '_alone', '_start',
+                 '_lanes_at', '_spread')
 
-    def __init__(self, key: Tuple, lead: Optional[Tuple[int, ...]],
-                 lanes: Tuple[int, ...], starts, width: int, mask: int):
-        self.key = key
-        self.lead = lead
+    def __init__(self, lanes: Tuple[int, ...], starts, width: int, mask: int):
         self.lanes = lanes
         self.starts = starts
         self.width = width
@@ -231,8 +265,8 @@ class _Cells:
         self._last: Optional[Dict[int, int]] = None
         self._alone = True
         self._start: Optional[Dict[int, int]] = None
-        self._at: Optional[Dict[int, _At]] = None
         self._lanes_at: Optional[Dict[int, Dict[int, int]]] = None
+        self._spread: Dict[int, List[Tuple[int, int]]] = {}
 
     def each(self):
         """`(lane, k, element)` for every element a lane reaches, `k` past
@@ -261,6 +295,15 @@ class _Cells:
                 b = e >> 6
                 out[b] = out.get(b, 0) | (1 << (e & 63))
                 lanes_in[b] = self.mask
+        elif w == 1 and _consecutive(self.starts) and _consecutive(self.lanes):
+            # A lane an element, one after the other: a run of bits a block.
+            e, lane, left = self.starts[0], self.lanes[0], len(self.lanes)
+            while left:
+                first = e & 63
+                here = min(left, 64 - first)
+                out[e >> 6] = ((1 << here) - 1) << first
+                lanes_in[e >> 6] = ((1 << here) - 1) << lane
+                e, lane, left = e + here, lane + here, left - here
         else:
             alone = True
             for lane, s in zip(self.lanes, self.starts):
@@ -332,6 +375,22 @@ class _Cells:
                 at[k] = at.get(k, 0) | (1 << lane)
         return list(found.get(block, {}).items())
 
+    def spread(self, k: int) -> List[Tuple[int, int]]:
+        """`(block, lanes)`: the lanes by the block their element `k` past
+        their start is in."""
+        out = self._spread.get(k)
+        if out is None:
+            if self.broadcast:
+                out = [((self.starts + k) >> 6, self.mask)]
+            else:
+                found: Dict[int, int] = {}
+                for lane, s in zip(self.lanes, self.starts):
+                    b = (s + k) >> 6
+                    found[b] = found.get(b, 0) | (1 << lane)
+                out = list(found.items())
+            self._spread[k] = out
+        return out
+
     def lane_of(self, e: int) -> int:
         """The lane whose write of element `e` memory holds: the last."""
         last = self._last
@@ -339,56 +398,133 @@ class _Cells:
             last = self._last = {e2: lane for lane, _, e2 in self.each()}
         return last[e]
 
-    def alike(self, other: '_Cells') -> bool:
+    def alike(self, other: '_Reached') -> bool:
         """Does each lane reach the elements here it reaches in `other`, and
         every element one lane only?  Both in the same row."""
-        return (self.width == other.width
-                and (self.lanes is other.lanes or self.lanes == other.lanes)
-                and self.starts == other.starts and self.alone())
+        return self is other and self.alone()
+
+    def start(self, lane: int) -> int:
+        """Where lane `lane` starts."""
+        if self.broadcast:
+            return self.starts
+        start = self._start
+        if start is None:
+            start = self._start = dict(zip(self.lanes, self.starts))
+        return start[lane]
+
+
+class _Cells:
+    """The elements of memory one access reaches, lane by lane, in one row
+    of its buffer: the lanes at `at` along the last index, the other indices
+    `lead` (`None` for a buffer of no index, its one element at 0)."""
+
+    __slots__ = ('key', 'lead', 'at')
+
+    def __init__(self, key: Tuple, lead: Optional[Tuple[int, ...]],
+                 at: _Reached):
+        self.key = key
+        self.lead = lead
+        self.at = at
 
     def cell(self, lane: int, k: int) -> Tuple:
         """`(key, address)` of the element lane `lane` reaches `k` past its
         start."""
         if self.lead is None:
             return (self.key, ())
-        if self.broadcast:
-            s = self.starts
-        else:
-            start = self._start
-            if start is None:
-                start = self._start = dict(zip(self.lanes, self.starts))
-            s = start[lane]
-        return (self.key, self.lead + (s + k,))
-
-    def at(self, k: int) -> '_At':
-        found = self._at
-        if found is None:
-            found = self._at = {}
-        out = found.get(k)
-        if out is None:
-            out = found[k] = _At(self, k)
-        return out
+        return (self.key, self.lead + (self.at.start(lane) + k,))
 
     def expanded(self) -> List[Tuple[int, Tuple]]:
         """`(lanes, cell)` element by element: a broadcast's for all its
         lanes, the others lane by lane."""
-        if self.broadcast:
-            return [(self.mask, self.cell(-1, k)) for k in range(self.width)]
-        return [(1 << lane, self.cell(lane, k)) for lane, k, _ in self.each()]
+        at = self.at
+        if at.broadcast:
+            return [(at.mask, self.cell(-1, k)) for k in range(at.width)]
+        return [(1 << lane, self.cell(lane, k)) for lane, k, _ in at.each()]
 
 
-class _At:
-    """The element each lane of a `Reach` read: `k` past its start in
-    `cells`."""
+class _Part:
+    """One access of a statement: what placing it asks on every execution
+    the same (`Flow._plan`)."""
 
-    __slots__ = ('cells', 'k')
+    __slots__ = ('named', 'key', 'index', 'width', 'kind', 'uniform',
+                 'placed')
 
-    def __init__(self, cells: _Cells, k: int):
-        self.cells = cells
-        self.k = k
+    def __init__(self, named: Tuple, key: Optional[Tuple], index: Tuple,
+                 width: int, kind: str, uniform: bool,
+                 placed: Optional[Dict[int, List]]):
+        #: The buffer it lands in (`Flow._named`), and the one that is on
+        #: every execution where no counted loop moves it.
+        self.named = named
+        self.key = key
+        self.index = index
+        self.width = width
+        self.kind = kind
+        #: Whether the element is one for all the lanes.
+        self.uniform = uniform
+        #: What it reached, by the lanes that ran it, where the trips of the
+        #: loops around it change nothing of that; else None.
+        self.placed = placed
 
-    def at(self, lane: int) -> Tuple:
-        return self.cells.cell(lane, self.k)
+
+class _Before:
+    """For a store's execution, per lane and element: the write the element
+    held right before it, and whether that was certain.  Kept lane group by
+    lane group, and told apart by lane where a pass asks: it asks of the
+    few stores of an accumulation, and the flow places tens of thousands."""
+
+    def __init__(self):
+        #: Per execution, a register's `(lanes, cell, writer, certain)`, or
+        #: of a block of memory `(cells, block, writes, certain)`, its
+        #: `writes` as they stood, `(writer, certain, bits)`, the first first.
+        self._kept: Dict[int, List[Tuple]] = {}
+
+    def keep(self, n: int, found: List[Tuple]) -> None:
+        self._kept[n] = found
+
+    def __contains__(self, n: int) -> bool:
+        return n in self._kept
+
+    def get(self, n: int, default=None):
+        return self[n] if n in self._kept else default
+
+    def __getitem__(self, n: int
+                    ) -> Dict[Tuple[int, Tuple], Tuple[Optional[int], bool]]:
+        out: Dict[Tuple[int, Tuple], Tuple[Optional[int], bool]] = {}
+        for entry in self._kept[n]:
+            if isinstance(entry[0], _Cells):
+                self._block(n, *entry, out)
+                continue
+            lanes, cell, writer, certain = entry
+            while lanes:
+                low = lanes & -lanes
+                lanes ^= low
+                out[(low.bit_length() - 1, cell)] = (writer, certain)
+        return out
+
+    @staticmethod
+    def _block(n: int, cells: _Cells, block: int, writes, certain: bool,
+               out: Dict) -> None:
+        """The elements the write of `cells`, execution `n`, makes in
+        `block`, lane by lane -- a lane's that another lane of the same write
+        wrote ahead of it held that write."""
+        done: Set[int] = set()
+        for lane, k, e in cells.at.each():
+            if e >> 6 != block:
+                continue
+            if e in done:
+                prior, sure = n, True
+            else:
+                done.add(e)
+                prior, sure = INITIAL, True
+                bit = 1 << (e & 63)
+                for writer, stands, bits in reversed(writes):
+                    if not bits & bit:
+                        continue
+                    if stands:
+                        prior = writer
+                        break
+                    sure = False
+            out[(lane, cells.cell(lane, k))] = (prior, sure and certain)
 
 
 class Flow:
@@ -411,7 +547,8 @@ class Flow:
                  arena: Optional[str] = None, masks: bool = False,
                  values: bool = False, before: bool = True,
                  budget: Optional[int] = None, fetches: bool = True,
-                 exchange: bool = False, simd: bool = False):
+                 exchange: bool = False, simd: bool = False,
+                 registers: bool = True):
         self.body = tuple(body)
         self.threads = threads
         #: Whether the lane is in the type rather than the index: one
@@ -424,30 +561,28 @@ class Flow:
         #: Whether `forward` lists what the lanes loaded before as well as
         #: what they stored (`_fetches`).
         self._fetches_too = fetches
-        self._before = before
+        #: Whether `forward` answers for a load of registers as well as for
+        #: one of memory.
+        self._registers_too = registers
         #: What may still be placed before the body counts as too large.
         self._limit = BUDGET if budget is None else budget
         self._budget = self._limit
-        #: The shared buffers no lane of another multiplication reaches: those
-        #: of the multiplication's own arena.
-        self._own: Set[int] = {
-            id(x.target[0]) for x in walk_stmts(self.body)
-            if x.op == Op.ALLOC and x.target and arena is not None
-            and x.attr('arena') == arena}
         self.full = (1 << threads) - 1
         #: The runs of branches whose arms exclude each other (`_excluded`),
         #: a condition of their own each, as `_run` meets them.
         self._exclusive: Set[Any] = set()
-        self._ix = _Indices(self.body, {'x': threads}, simd=simd)
         self.insts: List[Inst] = []
         self.by_stmt: Dict[int, List[int]] = defaultdict(list)
-        self._key: Dict[Tuple[int, Tuple], int] = {}
+        #: Per statement, its executions by their hops, as far as `inst` was
+        #: asked for one that is not the last.
+        self._at_hops: Dict[int, Dict[Tuple, int]] = {}
         self.reach: Dict[int, List[Reach]] = {}
         self.readers: Dict[int, List[Tuple[int, int]]] = defaultdict(list)
         #: For a store's execution, per lane and element: the write the
         #: element held right before it, and whether that was certain.  Not
         #: kept without `before`.
-        self.before: Dict[int, Dict[Tuple[int, Tuple], Tuple[Optional[int], bool]]] = {}
+        self.before = _Before()
+        self._before = before
         #: Executions of stores some element of which is what the body
         #: leaves behind.
         self.final: Set[int] = set()
@@ -458,25 +593,37 @@ class Flow:
         #: register `(buffer key, address)`, of memory `_Cells`; `cells_of`
         #: gives them element by element.
         self._cells: Dict[int, List[Tuple[int, Any, str]]] = {}
+        #: What defines each value, an argument of a region the statement
+        #: that has the region.
         self.defs: Dict[int, Stmt] = {}
+        self._uses: Optional[Dict[int, List[Stmt]]] = None
         #: Which values are the same on every lane (`_Alike`), once asked.
         self._alike: Optional[_Alike] = None
-        self.uses: Dict[int, List[Stmt]] = defaultdict(list)
-        self.loops: Dict[int, Tuple[Stmt, ...]] = {}
-        #: The inductions of `loops`, by id.
-        self._inductions: Dict[int, Tuple[int, ...]] = {}
-        self.parents: Dict[int, Tuple[Stmt, ...]] = {}
+        #: Per statement, the ones around it, the counted loops among them,
+        #: and their inductions, by id: what `_index` makes once a list.
+        self._around: Dict[int, Tuple[Tuple[Stmt, ...], Tuple[Stmt, ...],
+                                      Tuple[int, ...]]] = {}
+        #: The values statements define, by id, in the order they stand, and
+        #: per statement with regions the ones of its regions among them,
+        #: `(first, end)`.
+        self._defined: List[int] = []
+        self._spans: Dict[int, Tuple[int, int]] = {}
         #: The values that bind a buffer of memory, by the name their
         #: declaration gives them.
         self._bound: Dict[str, Value] = {}
-        self._index(self.body, ())
+        #: The shared buffers no lane of another multiplication reaches: those
+        #: of the multiplication's own arena.
+        self._own: Set[int] = set()
         #: The buffers a load, a store or a copy places an element of: what
         #: anything else touches of another buffer -- an accumulator a call
         #: adds into in place -- is nothing those read.
-        self._placed: Set[int] = {
-            id(a.base) for x in walk_stmts(self.body)
-            if x.op in (Op.LOAD, Op.STORE, Op.LOAD_ASYNC, Op.COPY_ASYNC)
-            for a in x.accesses if a.base is not None}
+        self._placed: Set[int] = set()
+        #: `defs` without the arguments of the regions, the leaves of what is
+        #: computed from them.
+        targets: Dict[int, Stmt] = {}
+        self._index(self.body, ((), (), ()), arena, targets)
+        self._ix = _Indices(self.body, {'x': threads}, simd=simd,
+                            defs=targets)
         #: Per cell of a register, the writes visible in it.
         self._reg: Dict[Tuple, List[_Layer]] = {}
         #: Per block of memory, `(buffer key, lead, block)`: the writes
@@ -503,10 +650,22 @@ class Flow:
         #: Each cell of a register, once (`_place_one`): every access to it
         #: names the same cell.
         self._interned: Dict[Tuple, Tuple] = {}
+        #: What the lanes of an access of memory reach along its last index,
+        #: once (`_reached`), and the lanes that reach the same in two of
+        #: them (`_same_elements`).
+        self._shapes: Dict[Tuple, _Reached] = {}
+        self._met: Dict[Tuple[int, int, int, int], int] = {}
         #: The lanes of each mask asked of `lanes`, once.
         self._lane_sets: Dict[int, Tuple[int, ...]] = {}
-        #: Per statement, what placing it asks on every execution (`_plan`).
+        #: The lanes a condition of the lane alone holds for, per condition
+        #: and mask (`_lanes_where`).
+        self._where: Dict[Tuple[int, int], int] = {}
+        #: Per list, what a run of it has something to do at (`_run`).
+        self._steps: Dict[int, List[Tuple]] = {}
+        #: Per statement, what placing it asks on every execution (`_plan`),
+        #: and whether it writes (`_writes`).
         self._plans: Dict[int, Tuple] = {}
+        self._writers: Dict[int, bool] = {}
         #: For a store's execution, lane group by lane group, where what it
         #: stored came from: `('reg', cell, writer)`, a register a load read
         #: it from, holding what `writer` wrote; `('const', number)`; or
@@ -531,15 +690,15 @@ class Flow:
         #: The masks taken to hold (`masks`).
         self.masks: FrozenSet = self._masks() if masks else frozenset()
         self._forwarded: Dict[int, List[Tuple[int, Tuple, Tuple[Reach, ...]]]] = {}
-        #: Per element of memory and lane: the loads of it whose value went
-        #: into a register, the first first, and what each found there
-        #: (`_fetches`).
-        self._fetched: Dict[Tuple[Tuple, int], List[Tuple[int, Reach]]] = \
+        #: Per block of memory, as in `_mem`: the loads whose value went into
+        #: a register, the first first, what each found there, and the lanes
+        #: whose element is in the block (`_fetches`).
+        self._fetched: Dict[Tuple, List[Tuple[int, Reach, int]]] = \
             defaultdict(list)
         #: Per execution of a load of memory: the registers its value went
         #: into, `(mask, cell, store)`.
         self._held: Dict[int, List[Tuple[int, Tuple, int]]] = defaultdict(list)
-        self._run(self.body, {}, self.full, frozenset())
+        self._run(self.body, _Trip({}, ()), self.full, frozenset())
         # What a loop's next run hands back (`_wrap`) can make a read
         # uncertain after the fact, for some of its lanes; what they would
         # read instead goes with it.
@@ -574,6 +733,8 @@ class Flow:
     def _parts(self, r: Reach) -> List[Reach]:
         """The reaches the lanes of `r`, and of the reach it came from, went
         to: `r`, where no loop told them apart (`_wrap`)."""
+        if not self._split:
+            return [r]
         found = self._split.get(id(self._root.get(id(r), r)))
         return found[1] if found is not None else [r]
 
@@ -595,24 +756,65 @@ class Flow:
 
     # -- static facts -------------------------------------------------------- #
 
-    def _index(self, stmts: Sequence[Stmt], parents: Tuple[Stmt, ...]):
-        loops = tuple(p for p in parents if p.op == Op.FOR)
-        inductions = tuple(l.induction.id for l in loops)
+    def _index(self, stmts: Sequence[Stmt], around: Tuple,
+               arena: Optional[str], targets: Dict[int, Stmt]) -> None:
+        known, defs, placed = self._around, self.defs, self._placed
+        defined = self._defined
         for s in stmts:
-            self.parents[id(s)] = parents
-            self.loops[id(s)] = loops
-            self._inductions[id(s)] = inductions
-            if (s.op == Op.RAWEXPR and s.target and s.attr('decl') is not None
-                    and s.attr('extern')):
-                self._bound.setdefault(s.attr('extern'), s.target[0])
+            known[id(s)] = around
             for t in s.target:
-                self.defs[t.id] = s
-            for v in s.operands():
-                self.uses[v.id].append(s)
-            for r in s.regions:
-                for a in r.args:
-                    self.defs[a.id] = s
-                self._index(r.body, parents + (s,))
+                defs[t.id] = targets[t.id] = s
+                defined.append(t.id)
+            if s.accesses and s.op in _PLACING:
+                for a in s.accesses:
+                    if a.base is not None:
+                        placed.add(id(a.base))
+            elif s.op == Op.RAWEXPR:
+                if (s.target and s.attr('decl') is not None
+                        and s.attr('extern')):
+                    self._bound.setdefault(s.attr('extern'), s.target[0])
+            elif s.op == Op.ALLOC:
+                if s.target and arena is not None and s.attr('arena') == arena:
+                    self._own.add(id(s.target[0]))
+            if s.regions:
+                parents, loops, inductions = around
+                inside = (parents + (s,), loops, inductions)
+                if s.op == Op.FOR:
+                    inside = (inside[0], loops + (s,),
+                              inductions + (s.induction.id,))
+                first = len(defined)
+                for r in s.regions:
+                    for a in r.args:
+                        defs[a.id] = s
+                    self._index(r.body, inside, arena, targets)
+                self._spans[id(s)] = (first, len(defined))
+
+    def parents(self, s: Stmt) -> Tuple[Stmt, ...]:
+        """The statements around `s`, outermost first."""
+        around = self._around.get(id(s))
+        return around[0] if around is not None else ()
+
+    def loops(self, s: Stmt) -> Tuple[Stmt, ...]:
+        """The counted loops around `s`, outermost first."""
+        around = self._around.get(id(s))
+        return around[1] if around is not None else ()
+
+    def _inductions(self, s: Stmt) -> Tuple[int, ...]:
+        """The inductions of `loops`, by id."""
+        around = self._around.get(id(s))
+        return around[2] if around is not None else ()
+
+    @property
+    def uses(self) -> Dict[int, List[Stmt]]:
+        """The statements that read each value, by its id, in the order they
+        stand."""
+        out = self._uses
+        if out is None:
+            out = self._uses = defaultdict(list)
+            for s in walk_stmts(self.body):
+                for v in s.operands():
+                    out[v.id].append(s)
+        return out
 
     def _masks(self) -> FrozenSet:
         """The element masks the body keeps the contract of
@@ -632,8 +834,17 @@ class Flow:
 
     def inst(self, stmt: Stmt, env: Dict[int, int]) -> Optional[int]:
         """The execution of `stmt` at the trips `env` names."""
-        hops = tuple(map(env.get, self._inductions.get(id(stmt), ())))
-        return self._key.get((id(stmt), hops))
+        execs = self.by_stmt.get(id(stmt))
+        if not execs:
+            return None
+        hops = tuple([(i, env.get(i)) for i in self._inductions(stmt)])
+        insts = self.insts
+        if insts[execs[-1]].hops == hops:
+            return execs[-1]
+        found = self._at_hops.setdefault(id(stmt), {})
+        for n in execs[len(found):]:
+            found[insts[n].hops] = n
+        return found.get(hops)
 
     def executions(self, stmt: Stmt) -> List[int]:
         return self.by_stmt.get(id(stmt), [])
@@ -655,37 +866,46 @@ class Flow:
 
     # -- running ------------------------------------------------------------- #
 
-    def _new(self, s: Stmt, env: Dict[int, int], mask: int, conds) -> int:
-        inductions = self._inductions.get(id(s), ())
-        trips = tuple(map(env.get, inductions))
+    def _new(self, s: Stmt, trip: _Trip, mask: int, conds) -> int:
         n = len(self.insts)
-        self.insts.append(Inst(s, tuple(zip(inductions, trips)), mask, conds))
+        self.insts.append(Inst(s, trip.hops, mask, conds, trip.env))
         self.by_stmt[id(s)].append(n)
-        self._key[(id(s), trips)] = n
         return n
 
     def _static(self, operand, env) -> bool:
-        if not isinstance(operand, Value):
-            return isinstance(operand, (bool, int))
-        try:
-            leaves = self._ix.leaves(operand)
-        except _NotStatic:
+        """Is `operand` a number in every lane, at the trips `env` names?"""
+        leaves = self._ix.reads(operand)
+        if leaves is None:
             return False
-        return all(l == 'x' or l in env for l in leaves)
+        for leaf in leaves:
+            if leaf != 'x' and leaf not in env:
+                return False
+        return True
 
-    def _lanes_where(self, cond, env, mask) -> int:
-        out = 0
-        memo: Dict[int, int] = {}
-        uniform = 'x' not in self._ix.leaves(cond)
-        if uniform:
-            return mask if self._ix.evaluate(cond, dict(env), memo) else 0
+    def _lanes_where(self, cond, env, mask: int,
+                     trip: Optional[_Trip] = None) -> int:
+        """The lanes of `mask` that `cond` holds in at the trips `env` names,
+        those of `trip` where there is one."""
+        leaves = self._ix.leaves(cond)
+        values, by_lane = ((trip.values, trip.lanes) if trip is not None
+                           else ({}, {}))
+        if 'x' not in leaves:
+            return mask if self._ix.evaluate(cond, env, values) else 0
+        key = (cond.id, mask) if len(leaves) == 1 else None
+        if key is not None:
+            known = self._where.get(key)
+            if known is not None:
+                return known
         lanes = self.lanes(mask)
-        found = self._ix.evaluate_lanes(cond, env, lanes, {}, {})
+        found = self._ix.evaluate_lanes(cond, env, lanes, by_lane, values)
         if not isinstance(found, tuple):
             return mask if found else 0
+        out = 0
         for lane, v in zip(lanes, found):
             if v:
                 out |= 1 << lane
+        if key is not None:
+            self._where[key] = out
         return out
 
     def _excluded(self, written, read) -> bool:
@@ -706,6 +926,8 @@ class Flow:
         """The writes nothing could place that may have touched the buffer
         of `key` -- `(space, base)` -- as a read under `conds` meets them:
         those of the other arm of an exclusive branch are none to it."""
+        if not self._smeared and not self._smeared_space:
+            return []
         out = list(self._smeared.get(key[:2], ())) + list(
             self._smeared_space.get(key[0], ()))
         if self._exclusive:
@@ -713,59 +935,88 @@ class Flow:
                    if not self._excluded(self.insts[w].conds, conds)]
         return out
 
-    def _run(self, stmts: Sequence[Stmt], env: Dict[int, int], mask: int,
+    def _run(self, stmts: Sequence[Stmt], trip: _Trip, mask: int,
              conds) -> None:
+        if not mask:
+            return
+        steps = self._steps.get(id(stmts))
+        if steps is None:
+            steps = self._steps[id(stmts)] = self._steps_of(stmts)
+        for step, s in steps:
+            step(self, s, trip, mask, conds)
+
+    @staticmethod
+    def _steps_of(stmts: Sequence[Stmt]) -> List[Tuple]:
+        """What a run of a list does: `(step, statement)` for each of its
+        statements that touches an element or runs others.  A list in a
+        counted loop runs once a trip, and most of a body is arithmetic."""
+        out: List[Tuple] = []
         for s in stmts:
-            if not mask:
-                return
-            if s.op == Op.FOR and s.regions:
-                self._loop(s, env, mask, conds)
-                continue
-            if s.op == Op.IF and s.regions:
-                cond = s.cond
-                if isinstance(cond, Value) and self._static(cond, env):
-                    held = self._lanes_where(cond, env, mask)
-                    self._run(s.regions[0].body, env, held, conds)
-                    if len(s.regions) > 1:
-                        self._run(s.regions[1].body, env, mask & ~held, conds)
-                    continue
-                name = cond.id if isinstance(cond, Value) else repr(cond)
-                if name in self.masks:
-                    self._run(s.regions[0].body, env, mask, conds)
-                    continue
-                then, other = conds | {(name, True)}, conds | {(name, False)}
-                if s.attr('guard') == 'element_blocks':
-                    # This run's arms, apart from another run's.
-                    arm = ('arms', len(self._exclusive))
-                    self._exclusive.add(arm)
-                    then, other = then | {(arm, True)}, other | {(arm, False)}
-                self._run(s.regions[0].body, env, mask, then)
-                if len(s.regions) > 1:
-                    self._run(s.regions[1].body, env, mask, other)
-                continue
-            if s.op == Op.RAWBLOCK and s.regions:
-                inner = conds if s.text in self.masks \
-                    else conds | {(s.text, True)}
-                self._run(s.regions[0].body, env, mask, inner)
-                continue
             if s.regions:
                 # A loop that is not counted, or a region the IR gives no
-                # more meaning: it may not run, and it may run again.
-                self._uncounted(s, env, mask, conds)
+                # more meaning, may not run, and may run again.
+                out.append((_REGION_STEPS.get(s.op, Flow._uncounted), s))
                 continue
-            self._stmt(s, env, mask, conds)
+            if s.op == Op.ALLOC and s.target:
+                out.append((Flow._alloc, s))
+                continue
+            if s.op == Op.MARK and s.attr('mark') == 'defines':
+                out.append((Flow._defines, s))
+                continue
+            if s.op == Op.MARK and s.attr('mark') != 'zeros':
+                # What a later pass is told about the order of the writes
+                # (`clears`, `cleared`): no element changes.
+                continue
+            if not s.accesses or retires(s) or s.op in (Op.PREFETCH,
+                                                        Op.COMMIT_ASYNC):
+                # A wait carries the accesses of the copies it completes,
+                # which are placed where they are issued.
+                continue
+            if s.op == Op.RAWEXPR and s.attr('decl') is not None:
+                # A binding: it computes where a buffer is, and reads none
+                # of it.
+                continue
+            out.append((Flow._access, s))
+        return out
 
-    def _loop(self, s: Stmt, env, mask, conds) -> None:
+    def _branch(self, s: Stmt, trip: _Trip, mask: int, conds) -> None:
+        cond = s.cond
+        if isinstance(cond, Value) and self._static(cond, trip.env):
+            held = self._lanes_where(cond, trip.env, mask, trip)
+            self._run(s.regions[0].body, trip, held, conds)
+            if len(s.regions) > 1:
+                self._run(s.regions[1].body, trip, mask & ~held, conds)
+            return
+        name = cond.id if isinstance(cond, Value) else repr(cond)
+        if name in self.masks:
+            self._run(s.regions[0].body, trip, mask, conds)
+            return
+        then, other = conds | {(name, True)}, conds | {(name, False)}
+        if s.attr('guard') == 'element_blocks':
+            # This run's arms, apart from another run's.
+            arm = ('arms', len(self._exclusive))
+            self._exclusive.add(arm)
+            then, other = then | {(arm, True)}, other | {(arm, False)}
+        self._run(s.regions[0].body, trip, mask, then)
+        if len(s.regions) > 1:
+            self._run(s.regions[1].body, trip, mask, other)
+
+    def _guarded(self, s: Stmt, trip: _Trip, mask: int, conds) -> None:
+        inner = conds if s.text in self.masks \
+            else conds | {(s.text, True)}
+        self._run(s.regions[0].body, trip, mask, inner)
+
+    def _loop(self, s: Stmt, trip: _Trip, mask: int, conds) -> None:
         lo, hi, step = s.loop_bounds
-        ind = s.induction
         if all(isinstance(x, int) and not isinstance(x, bool)
                for x in (lo, hi, step)) and step:
+            induction, body = s.induction.id, s.regions[0].body
             for hop in range(lo, hi, step):
-                self._run(s.regions[0].body, {**env, ind.id: hop}, mask, conds)
+                self._run(body, trip.of(induction, hop), mask, conds)
             return
-        self._uncounted(s, env, mask, conds)
+        self._uncounted(s, trip, mask, conds)
 
-    def _uncounted(self, s: Stmt, env, mask, conds) -> None:
+    def _uncounted(self, s: Stmt, trip: _Trip, mask: int, conds) -> None:
         """A region run once, as one of any number of runs.
 
         Under a condition of its own, since it may not run at all: what it
@@ -776,78 +1027,96 @@ class Flow:
         """
         first = len(self.insts)
         inner = conds | {(('runs', id(s)), True)}
+        if s.op == Op.FOR:
+            trip = trip.any_of(s.induction.id)
         for r in s.regions:
-            self._run(r.body, env, mask, inner)
+            self._run(r.body, trip, mask, inner)
         self._wrap(s, first)
 
     def _wrap(self, s: Stmt, first: int) -> None:
-        local = {t.id for x in walk_stmts(tuple(b for r in s.regions
-                                                for b in r.body))
-                 for t in x.target}
-        for r in s.regions:
-            for a in r.args:
-                local.add(a.id)
         # What the run writes, by the executions that touch it: a register's
         # cell, and a block of memory with the elements.  Everything a
         # statement that writes touches, as it may have written it.
-        regs: Dict[Tuple, Set[int]] = defaultdict(set)
+        regs: Dict[Tuple, List[int]] = defaultdict(list)
         mems: Dict[Tuple, List[Tuple[int, int]]] = defaultdict(list)
+        local: Optional[Set[int]] = None
         for n in range(first, len(self.insts)):
             placed = self._cells.get(n)
             if not placed or not self._writes(self.insts[n].stmt):
                 continue
             for _, cell, _ in placed:
-                if isinstance(cell, _Cells):
-                    if not self._iteration(cell.key, local):
-                        for block, bits in cell.blocks().items():
-                            mems[(cell.key, cell.lead, block)].append(
-                                (n, bits))
-                elif not self._iteration(cell[0], local):
-                    regs[cell].add(n)
+                if not isinstance(cell, _Cells):
+                    regs[cell].append(n)
+                    continue
+                if local is None:
+                    local = self._binds(s)
+                # A buffer an iteration has to itself, bound inside the
+                # region, which every run binds anew, is none of the next's.
+                if cell.key[2] not in local:
+                    for block, bits in cell.at.blocks().items():
+                        mems[(cell.key, cell.lead, block)].append((n, bits))
         if not regs and not mems:
             return
         for n in range(first, len(self.insts)):
-            reaches = self.reach.get(n)
-            if not reaches or all(r.writer is not None and r.writer >= first
-                                  and not r.maybe for r in reaches):
+            for r in self.reach.get(n, ()):
+                if r.writer is None or r.writer < first or r.maybe:
+                    break
+            else:
                 continue
-            # Per lane, what the run writes of what the execution touches.
-            handed: Dict[int, Set[int]] = defaultdict(set)
+            # What the run writes of what the execution touches, and for
+            # which lanes.
+            handed: Dict[int, int] = {}
             for m, cell, _ in self._cells[n]:
                 if isinstance(cell, _Cells):
-                    for block, bits in cell.blocks().items():
+                    for block, bits in cell.at.blocks().items():
                         for w, wrote in mems.get((cell.key, cell.lead, block),
                                                  ()):
                             hit = bits & wrote
                             if hit:
-                                for lane in self.lanes(
-                                        cell.lanes_in(block, hit)):
-                                    handed[lane].add(w)
+                                handed[w] = (handed.get(w, 0)
+                                             | cell.at.lanes_in(block, hit))
                 else:
-                    writers = regs.get(cell)
-                    if writers:
-                        for lane in self.lanes(m):
-                            handed[lane].update(writers)
+                    for w in regs.get(cell, ()):
+                        handed[w] = handed.get(w, 0) | m
             if not handed:
                 continue
             out: List[Reach] = []
-            for reach in reaches:
+            for reach in self.reach[n]:
                 if (reach.writer is not None and reach.writer >= first
                         and not reach.maybe):
                     out.append(reach)
                     continue
-                groups: Dict[FrozenSet[int], int] = {}
-                for lane in self.lanes(reach.mask):
-                    found = handed.get(lane)
-                    key = self._frozen(found) if found else EMPTY
-                    groups[key] = groups.get(key, 0) | (1 << lane)
-                for part, writers in self._apart(reach, groups):
+                for part, writers in self._apart(
+                        reach, self._by_writers(reach.mask, handed)):
                     if writers:
                         part.maybe = part.maybe | writers
                         for w in writers:
                             self.readers[w].append((n, part.mask))
                     out.append(part)
             self.reach[n] = out
+
+    def _binds(self, s: Stmt) -> Set[int]:
+        """The values bound in the regions of `s`, by id: what the
+        statements there define, and what the regions hand their bodies."""
+        first, last = self._spans[id(s)]
+        out = set(self._defined[first:last])
+        for r in s.regions:
+            for a in r.args:
+                out.add(a.id)
+        return out
+
+    def _by_writers(self, mask: int,
+                    handed: Dict[int, int]) -> Dict[FrozenSet[int], int]:
+        """The lanes of `mask` apart by the writers `handed` -- writer ->
+        lanes -- has for them: writers -> lanes, the lowest lane's first."""
+        every = [w for w, lanes in handed.items() if lanes & mask]
+        if all(handed[w] & mask == mask for w in every):
+            return {self._frozen(every): mask}
+        groups: Dict[FrozenSet[int], int] = {}
+        for lane in self.lanes(mask):
+            key = self._frozen([w for w in every if handed[w] >> lane & 1])
+            groups[key] = groups.get(key, 0) | (1 << lane)
+        return groups
 
     def _apart(self, reach: Reach, groups: Dict[FrozenSet[int], int]
                ) -> List[Tuple[Reach, FrozenSet[int]]]:
@@ -867,100 +1136,94 @@ class Flow:
                 reach.mask = lanes
             else:
                 part = Reach(lanes, reach.writer, reach.maybe, reach.own,
-                             reach.cell, reach.by)
+                             reach.cell, reach.by, reach.past)
                 entry[1].append(part)
                 self._root[id(part)] = root
             out.append((part, writers))
         return out
 
-    @staticmethod
-    def _iteration(key: Tuple, local: Set[int]) -> bool:
-        """Is a buffer one an iteration has to itself: bound inside the
-        region, which every run binds anew?"""
-        return len(key) > 2 and key[2] in local
-
-    @staticmethod
-    def _writes(s: Stmt) -> bool:
-        return any(int(a.kind) & _WRITTEN for a in s.accesses)
+    def _writes(self, s: Stmt) -> bool:
+        out = self._writers.get(id(s))
+        if out is None:
+            out = self._writers[id(s)] = any(int(a.kind) & _WRITTEN
+                                             for a in s.accesses)
+        return out
 
     # -- one statement ------------------------------------------------------- #
 
-    def _stmt(self, s: Stmt, env, mask, conds) -> None:
-        if s.op == Op.ALLOC and s.target:
-            n = self._new(s, env, mask, conds)
-            buf = s.target[0]
-            space = getattr(buf.type, 'space', None)
-            if space in _PLACED:
-                zeros = s.attr('init') == '{}'
-                self._reset(space, id(buf), n if zeros else None)
-                if zeros and self._values and space is MemSpace.REGISTER:
-                    self.origin[n] = [(mask, ('const', 0))]
-            return
-        if s.op == Op.MARK and s.attr('mark') == 'defines':
-            n = self._new(s, env, mask, conds)
-            for a in s.accesses:
-                if a.base is not None:
-                    self._define(a.space, id(a.base), conds)
-            return
-        if s.op == Op.MARK and s.attr('mark') != 'zeros':
-            # What a later pass is told about the order of the writes
-            # (`clears`, `cleared`): no element changes.
-            return
-        if not s.accesses or retires(s) or s.op in (Op.PREFETCH,
-                                                     Op.COMMIT_ASYNC):
-            # A wait carries the accesses of the copies it completes, which
-            # are placed where they are issued.
-            return
-        if s.op == Op.RAWEXPR and s.attr('decl') is not None:
-            # A binding: it computes where a buffer is, and reads none of it.
-            return
+    def _alloc(self, s: Stmt, trip: _Trip, mask: int, conds) -> None:
+        n = self._new(s, trip, mask, conds)
+        buf = s.target[0]
+        space = getattr(buf.type, 'space', None)
+        if space in _PLACED:
+            zeros = s.attr('init') == '{}'
+            self._reset(space, id(buf), n if zeros else None)
+            if zeros and self._values and space is MemSpace.REGISTER:
+                self.origin[n] = [(mask, ('const', 0))]
+
+    def _defines(self, s: Stmt, trip: _Trip, mask: int, conds) -> None:
+        self._new(s, trip, mask, conds)
+        for a in s.accesses:
+            if a.base is not None:
+                self._define(a.space, id(a.base), conds)
+
+    def _access(self, s: Stmt, trip: _Trip, mask: int, conds) -> None:
         whole = mask
         if s.predicate is not None:
             pred = s.predicate
-            if isinstance(pred, Value) and self._static(pred, env):
-                mask = self._lanes_where(pred, env, mask)
+            if isinstance(pred, Value) and self._static(pred, trip.env):
+                mask = self._lanes_where(pred, trip.env, mask, trip)
                 if not mask:
                     return
             else:
                 name = pred.id if isinstance(pred, Value) else repr(pred)
                 conds = conds | {(name, True)}
-        n = self._new(s, env, mask, conds)
-        placed = self._place(s, env, mask)
+        n = self._new(s, trip, mask, conds)
+        placed = self._place(s, trip, mask)
         if placed is None:
             self.opaque.add(id(s))
             self._smear(n, s, conds)
             return
         self._cells[n] = placed
-        read = [p for p in placed if p[2] in ('read', 'rmw')]
-        written = [p for p in placed if p[2] in ('write', 'rmw')]
+        read = [p for p in placed if p[2] != 'write']
+        written = [p for p in placed if p[2] != 'read']
         if s.op == Op.MARK:
             # A promise of a zero: the stores ahead put it there.
             read = written
         if read:
             self.reach[n] = self._read(n, read, conds)
             if self._values and s.op == Op.LOAD:
-                found = self._forwards(n, conds)
-                taken = 0
-                for m, _, _ in found:
-                    taken |= m
-                if self._fetches_too:
-                    found += self._fetches(n, conds, taken)
-                if found:
-                    self._forwarded[n] = found
                 if whole != mask:
                     self.whole[n] = whole
-                cells = {o[1] for _, o, _ in found if o[0] == 'reg'}
-                if cells:
-                    self.numbers[n] = {c: self._numbers(c, whole, conds)
-                                       for c in cells}
+                if self._registers_too or isinstance(read[0][1], _Cells):
+                    self._answer(n, whole, conds)
         if written:
             self._write(n, written, conds)
             if self._values and s.op in (Op.STORE, Op.MARK):
-                self.origin[n] = self._origin(s, env, mask)
+                self.origin[n] = self._origin(s, trip, mask)
                 if self._fetches_too:
-                    self._holding(s, n, env, written)
+                    self._holding(s, n, trip, written)
 
-    def _origin(self, s: Stmt, env, mask: int) -> List[Tuple[int, Tuple]]:
+    def _answer(self, n: int, whole: int, conds) -> None:
+        """What the load's execution `n` reads for certain besides its
+        element (`forward`), and the numbers the registers among it hold
+        (`numbers`)."""
+        found = self._forwards(n, conds)
+        if self._fetches_too:
+            taken = 0
+            for m, _, _ in found:
+                taken |= m
+            found += self._fetches(n, conds, taken)
+        if not found:
+            return
+        self._forwarded[n] = found
+        cells = {o[1] for _, o, _ in found if o[0] == 'reg'}
+        if cells:
+            self.numbers[n] = {c: self._numbers(c, whole, conds)
+                               for c in cells}
+
+    def _origin(self, s: Stmt, trip: _Trip,
+                mask: int) -> List[Tuple[int, Tuple]]:
         """Where the value `s` stores came from, lane group by lane group."""
         v = s.args[1]
         if not isinstance(v, Value):
@@ -975,35 +1238,35 @@ class Flow:
             return [(mask, ('const', d.attr('value')))]
         if (d is not None and d.op == Op.LOAD and d.predicate is not None
                 and isinstance(d.predicate, Value)
-                and self._static(d.predicate, env)):
+                and self._static(d.predicate, trip.env)):
             # A load under a predicate of the lanes gives the lanes it leaves
             # out its else-value.
             other = d.attr('other')
             if other is None:
                 other = 0
-            inside = self._lanes_where(d.predicate, env, mask)
+            inside = self._lanes_where(d.predicate, trip.env, mask, trip)
             if (inside != mask and isinstance(other, (int, float))
                     and not isinstance(other, bool)):
                 out = [(mask & ~inside, ('const', other))]
                 if inside:
-                    out += self._loaded(v, d, env, inside)
+                    out += self._loaded(v, d, trip, inside)
                 return out
         if (d is not None and d.op == 'select'
-                and d.predicate is None and self._static(d.args[0], env)):
+                and d.predicate is None and self._static(d.args[0], trip.env)):
             # A select over a condition of the lanes: the lanes it holds for
             # hold the first arm, the others the second -- the rows a store
             # writes and the zeros it pads them with past them, and under the
             # explicit vector a merge, a vector's tail and the zeros past it.
-            inside = self._lanes_where(d.args[0], env, mask)
+            inside = self._lanes_where(d.args[0], trip.env, mask, trip)
             out = []
             for lanes, arm in ((inside, d.args[1]),
                                (mask & ~inside, d.args[2])):
                 if lanes:
-                    out += self._arm(arm, env, lanes)
+                    out += self._arm(arm, trip, lanes)
             return out
-        return self._loaded(v, d, env, mask)
+        return self._loaded(v, d, trip, mask)
 
-    def _arm(self, x, env, mask: int) -> List[Tuple[int, Tuple]]:
+    def _arm(self, x, trip: _Trip, mask: int) -> List[Tuple[int, Tuple]]:
         """Where an arm `x` of a select came from for the lanes of `mask`:
         a number, or as `_loaded` says."""
         if not isinstance(x, Value):
@@ -1013,16 +1276,16 @@ class Flow:
         d = self.defs.get(x.id)
         if d is not None and d.op == Op.CONST:
             return [(mask, ('const', d.attr('value')))]
-        return self._loaded(x, d, env, mask)
+        return self._loaded(x, d, trip, mask)
 
-    def _loaded(self, v: Value, d: Optional[Stmt], env,
+    def _loaded(self, v: Value, d: Optional[Stmt], trip: _Trip,
                 mask: int) -> List[Tuple[int, Tuple]]:
         """Where `v`, defined by `d`, came from for the lanes of `mask`: the
         register a load of registers read, where it read what one store
         wrote for certain, or the value itself."""
         if (d is not None and d.op == Op.LOAD and len(d.accesses) == 1
                 and d.accesses[0].space is MemSpace.REGISTER):
-            nd = self.inst(d, env)
+            nd = self.inst(d, trip.env)
             out: List[Tuple[int, Tuple]] = []
             for r in self.reach.get(nd, ()) if nd is not None else ():
                 hit = r.mask & mask
@@ -1085,16 +1348,16 @@ class Flow:
         d = self.defs.get(v.id)
         if d is None:
             return True
-        loops = self.loops.get(id(d), ())
+        loops = self._inductions(d)
         if d.op == Op.FOR and not any(t is v for t in d.target):
-            loops = loops + (d,)
+            loops = loops + (d.induction.id,)
         if not loops:
             return True
-        here = dict(self.insts[n].hops)
-        there = dict(self.insts[writer].hops)
-        return all(l.induction.id in here and l.induction.id in there
-                   and here[l.induction.id] == there[l.induction.id]
-                   for l in loops)
+        # Whoever reads a value stands in the loops around its definition,
+        # which are the outermost around the reader.
+        here = self.insts[n].hops[:len(loops)]
+        return (here == self.insts[writer].hops[:len(loops)]
+                and tuple([induction for induction, _ in here]) == loops)
 
     def _same_on_every_lane(self, origin: Tuple) -> bool:
         """Is what a store took its value from, in `origin`'s form, the same
@@ -1126,7 +1389,8 @@ class Flow:
         chain one round of the forwarding would leave half done."""
         out: List[Tuple[int, Tuple, Tuple[Reach, ...]]] = []
         for r in self.reach.get(n, ()):
-            if not r.certain or not r.cell or isinstance(r.cell, tuple):
+            cells = r.cell
+            if not r.certain or not isinstance(cells, _Cells):
                 # Of a register, which it reads itself.
                 continue
             left = r.mask & ~taken
@@ -1137,28 +1401,51 @@ class Flow:
             # their own.
             found_by: Dict[Tuple, int] = {}
             reaches: Dict[Tuple, Reach] = {}
-            for lane in self.lanes(left):
-                bit = 1 << lane
-                for earlier, found in self._fetched.get(
-                        (r.cell_at(lane), lane), ()):
-                    if (found.writer != r.writer
-                            or not self._part(found, lane).certain):
-                        continue
-                    holder = next(((cell, store) for m, cell, store
-                                   in self._held.get(earlier, ())
-                                   if m & bit
-                                   and self._holds(cell, store, bit, conds)),
-                                  None)
-                    if holder is not None:
-                        key = (holder, id(found))
-                        found_by[key] = found_by.get(key, 0) | bit
-                        reaches[key] = found
+            for block, lanes in cells.at.spread(r.past):
+                lanes &= left
+                for earlier, found, held in self._fetched.get(
+                        (cells.key, cells.lead, block), ()):
+                    if not lanes:
                         break
-            for key, lanes in found_by.items():
+                    if found.writer != r.writer:
+                        continue
+                    alike = lanes & held & self._same_elements(
+                        cells.at, r.past, found.cell.at, found.past)
+                    for part in self._parts(found) if alike else ():
+                        if not part.certain:
+                            alike &= ~part.mask
+                    for m, cell, store in (self._held.get(earlier, ())
+                                           if alike else ()):
+                        hit = alike & m
+                        if hit:
+                            hit = self._holding_in(cell, store, hit, conds)
+                        if hit:
+                            key = ((cell, store), id(found))
+                            found_by[key] = found_by.get(key, 0) | hit
+                            reaches[key] = found
+                            alike &= ~hit
+                            lanes &= ~hit
+            for key, lanes in sorted(found_by.items(),
+                                     key=lambda item: item[1] & -item[1]):
                 out.append((lanes, ('reg',) + key[0], (r, reaches[key])))
         return out
 
-    def _holding(self, s: Stmt, n: int, env, written) -> None:
+    def _same_elements(self, a: _Reached, j: int, b: _Reached, k: int) -> int:
+        """The lanes that reach the same `j` past their start in `a` as `k`
+        past it in `b`, both in one row of a buffer."""
+        if a is b and j == k:
+            return a.mask
+        key = (id(a), j, id(b), k)
+        out = self._met.get(key)
+        if out is None:
+            out = 0
+            for lane in self.lanes(a.mask & b.mask):
+                if a.start(lane) + j == b.start(lane) + k:
+                    out |= 1 << lane
+            self._met[key] = out
+        return out
+
+    def _holding(self, s: Stmt, n: int, trip: _Trip, written) -> None:
         """Where the store into registers `s` puts what a load of memory
         read: the registers, for the load (`_held`), and the load, for the
         elements it read (`_fetched`)."""
@@ -1169,7 +1456,7 @@ class Flow:
         if (d is None or d.op != Op.LOAD or len(d.accesses) != 1
                 or d.accesses[0].space is MemSpace.REGISTER):
             return
-        load = self.inst(d, env)
+        load = self.inst(d, trip.env)
         if load is None:
             return
         held = [(m, cell, n) for m, cell, _ in written
@@ -1178,9 +1465,14 @@ class Flow:
             return
         self._held[load].extend(held)
         for r in self.reach.get(load, ()):
-            if r.cell:
-                for lane in self.lanes(r.mask):
-                    self._fetched[(r.cell_at(lane), lane)].append((load, r))
+            cells = r.cell
+            if not isinstance(cells, _Cells):
+                continue
+            for block, lanes in cells.at.spread(r.past):
+                lanes &= r.mask
+                if lanes:
+                    self._fetched[(cells.key, cells.lead, block)].append(
+                        (load, r, lanes))
 
     def _numbers(self, cell, lanes: int, conds) -> Dict[Any, int]:
         """The numbers `cell`, a register, holds for certain for the lanes of
@@ -1214,19 +1506,26 @@ class Flow:
     def _holds(self, cell, writer: int, lanes: int, conds) -> bool:
         """Does `cell`, a register, hold what `writer` wrote for every lane
         of `lanes`, as a read under `conds` would find it now?"""
+        return self._holding_in(cell, writer, lanes, conds) == lanes
+
+    def _holding_in(self, cell, writer: int, lanes: int, conds) -> int:
+        """The lanes of `lanes` that `cell`, a register, holds what `writer`
+        wrote for, as a read under `conds` would find it now."""
         if self._smears(cell[0], conds):
-            return False
-        left = lanes
+            return 0
+        out, left = 0, lanes
         for layer in reversed(self._reg.get(cell, ())):
             hit = left & layer.mask
             if not hit or self._excluded(layer.conds, conds):
                 continue
-            if not layer.conds <= conds or layer.writer != writer:
-                return False
+            if layer.writer == writer and layer.conds <= conds:
+                out |= hit
             left &= ~hit
             if not left:
-                return True
-        return not left or self._fresh.get(cell[0][1], INITIAL) == writer
+                return out
+        if self._fresh.get(cell[0][1], INITIAL) == writer:
+            out |= left
+        return out
 
     def _reset(self, space, base: int, fresh: Optional[int]) -> None:
         if space is MemSpace.REGISTER:
@@ -1260,34 +1559,32 @@ class Flow:
             smeared[:] = [n for n in smeared
                           if not self.insts[n].conds >= conds]
 
-    def _place(self, s: Stmt, env, mask):
+    def _place(self, s: Stmt, trip: _Trip, mask: int):
         """`[(mask, cell, kind)]` for the elements `s` touches, or None where
         they cannot be told."""
         if self.simd:
-            return self._place_vector(s, env, mask)
+            return self._place_vector(s, trip, mask)
         plan = self._plans.get(id(s))
         if plan is None:
-            plan = self._plans[id(s)] = self._plan(s, env)
+            plan = self._plans[id(s)] = self._plan(s, trip.env)
         if not plan:
             return None
         if len(plan) == 1:
-            if plan[0] is None:
-                return None
-            return self._place_one(*plan[0], env, mask)
+            return (None if plan[0] is None
+                    else self._place_one(plan[0], trip, mask))
         # A copy reads its source and writes its destination; its value is
         # none a pass could name.
-        found = [None if part is None else self._place_one(*part, env, mask)
+        found = [None if part is None else self._place_one(part, trip, mask)
                  for part in plan]
         if any(f is None for f in found):
             return None
         return [p for f in found for p in f]
 
-    def _plan(self, s: Stmt, env) -> Tuple:
-        """What placing `s` asks on every execution of it the same:
-        `(binding, access, index, width, kind, uniform)` an access, None for
-        one placed nowhere -- or nothing, where `s` places none.  The leaves
-        of an index every execution binds are the same: the inductions of
-        the counted loops around `s`."""
+    def _plan(self, s: Stmt, env) -> Tuple[Optional['_Part'], ...]:
+        """What placing `s` asks on every execution of it the same, access by
+        access, None for one placed nowhere -- or nothing, where `s` places
+        none.  The leaves of an index every execution binds are the same: the
+        inductions of the counted loops around `s`."""
         if s.op == Op.LOAD and len(s.accesses) == 1:
             a = s.accesses[0]
             parts = [(s.args[0], a, s.args[1:],
@@ -1314,54 +1611,67 @@ class Flow:
                       'write')]
         else:
             return ()
-        out = []
-        for binding, a, index, width, kind in parts:
-            if (a.space not in _PLACED or a.base is None
-                    or not all(self._static(i, env) for i in index)):
-                out.append(None)
-                continue
-            # An element no lane tells apart from the others' is one for
-            # all of them: a register, which each lane holds of its own, and
-            # an element of memory they read -- a broadcast, which a read
-            # tells the lane that wrote it apart in (`_reaches`).  A write of
-            # one element by several lanes is the last lane's: what memory
-            # holds.
-            uniform = ((a.space is MemSpace.REGISTER or kind == 'read')
-                       and not any('x' in self._ix.leaves(i) for i in index
-                                   if isinstance(i, Value)))
-            out.append((binding, a, tuple(index), width, kind, uniform))
-        return tuple(out)
+        return tuple([self._part_of(*part, env) for part in parts])
 
-    def _place_one(self, binding, a, index, width, kind, uniform, env, mask):
-        """One access of `_plan`'s, for the lanes of `mask` at `env`."""
-        key = self._buffer(a, binding, env)
-        if key is None:
+    def _part_of(self, binding, a, index, width: int, kind: str,
+                 env) -> Optional['_Part']:
+        """One access of `_plan`'s, None where nothing tells the element."""
+        if (a.space not in _PLACED or a.base is None
+                or not all(self._static(i, env) for i in index)):
             return None
-        if a.space is not MemSpace.REGISTER:
-            out = self._memory(key, index, width, kind, env, mask, uniform)
-        elif uniform:
-            out = []
-            interned = self._interned
-            for addr in _span(self._address(index, env), width):
+        named = self._named(a, binding)
+        if named is None:
+            return None
+        leaves = frozenset().union(*map(self._ix.leaves, index))
+        # An element no lane tells apart from the others' is one for all of
+        # them: a register, which each lane holds of its own, and an element
+        # of memory they read -- a broadcast, which a read tells the lane
+        # that wrote it apart in (`_reaches`).  A write of one element by
+        # several lanes is the last lane's: what memory holds.
+        uniform = ((a.space is MemSpace.REGISTER or kind == 'read')
+                   and 'x' not in leaves)
+        moves = any(i in env for i in named[3])
+        return _Part(named, None if moves else _at_trip(named, env),
+                     tuple(index), width, kind, uniform,
+                     None if moves or leaves - _LANE else {})
+
+    def _place_one(self, part: '_Part', trip: _Trip, mask: int):
+        """One access of `_plan`'s, for the lanes of `mask` in `trip`."""
+        placed = part.placed
+        out = placed.get(mask) if placed is not None else None
+        if out is None:
+            out = self._reached_by(part, trip, mask)
+            if placed is not None:
+                placed[mask] = out
+        self._spend(len(out))
+        return out
+
+    def _reached_by(self, part: '_Part', trip: _Trip, mask: int):
+        key = part.key
+        if key is None:
+            key = _at_trip(part.named, trip.env)
+        index, width, kind = part.index, part.width, part.kind
+        if key[0] is not MemSpace.REGISTER:
+            return self._memory(key, index, width, kind, trip, mask,
+                                part.uniform)
+        interned = self._interned
+        out = []
+        if part.uniform:
+            for addr in _span(self._address(index, trip), width):
                 cell = (key, addr)
                 out.append((mask, interned.setdefault(cell, cell), kind))
-        else:
-            # The index for every lane at once (`_Indices.evaluate_lanes`).
-            out = []
-            interned = self._interned
-            lanes = self.lanes(mask)
-            memo: Dict = {}
-            fixed: Dict[int, int] = {}
-            found = [self._ix.evaluate_lanes(i, env, lanes, memo, fixed)
-                     for i in index]
-            for k, lane in enumerate(lanes):
-                addr = tuple(int(v[k]) if isinstance(v, tuple) else int(v)
-                             for v in found)
-                for at in _span(addr, width):
-                    cell = (key, at)
-                    out.append((1 << lane, interned.setdefault(cell, cell),
-                                kind))
-        self._spend(len(out))
+            return out
+        # The index for every lane at once (`_Indices.evaluate_lanes`).
+        lanes = self.lanes(mask)
+        found = [self._ix.evaluate_lanes(i, trip.env, lanes, trip.lanes,
+                                         trip.values) for i in index]
+        for k, lane in enumerate(lanes):
+            addr = tuple(int(v[k]) if isinstance(v, tuple) else int(v)
+                         for v in found)
+            for at in _span(addr, width):
+                cell = (key, at)
+                out.append((1 << lane, interned.setdefault(cell, cell),
+                            kind))
         return out
 
     def _spend(self, placed: int) -> None:
@@ -1370,8 +1680,16 @@ class Flow:
             raise TooLarge(f'the body places more than {self._limit} '
                            f'accesses')
 
-    def _memory(self, key, index, width: int, kind: str, env, mask: int,
-                uniform: bool) -> List[Tuple[int, _Cells, str]]:
+    def _reached(self, lanes: Tuple[int, ...], starts, width: int,
+                 mask: int) -> _Reached:
+        key = (starts, width, mask)
+        out = self._shapes.get(key)
+        if out is None:
+            out = self._shapes[key] = _Reached(lanes, starts, width, mask)
+        return out
+
+    def _memory(self, key, index, width: int, kind: str, trip: _Trip,
+                mask: int, uniform: bool) -> List[Tuple[int, _Cells, str]]:
         """What an access of memory reaches: the elements of its lanes, one
         `_Cells` a row of the buffer they land in -- the index for every
         lane at once (`_Indices.evaluate_lanes`)."""
@@ -1379,24 +1697,23 @@ class Flow:
         if not lanes:
             return []
         if uniform:
-            addr = self._address(index, env)
+            addr = self._address(index, trip)
             if not addr:
-                return [(mask, _Cells(key, None, lanes, 0, 1, mask), kind)]
-            return [(mask, _Cells(key, addr[:-1], lanes, addr[-1], width,
-                                  mask), kind)]
-        memo: Dict = {}
-        fixed: Dict[int, int] = {}
-        found = [self._ix.evaluate_lanes(i, env, lanes, memo, fixed)
-                 for i in index]
+                return [(mask, _Cells(key, None, self._reached(
+                    lanes, 0, 1, mask)), kind)]
+            return [(mask, _Cells(key, addr[:-1], self._reached(
+                lanes, addr[-1], width, mask)), kind)]
+        found = [self._ix.evaluate_lanes(i, trip.env, lanes, trip.lanes,
+                                         trip.values) for i in index]
         if not found:
-            return [(mask, _Cells(key, None, lanes, (0,) * len(lanes), 1,
-                                  mask), kind)]
+            return [(mask, _Cells(key, None, self._reached(
+                lanes, (0,) * len(lanes), 1, mask)), kind)]
         last = found[-1]
         starts = last if isinstance(last, tuple) else (last,) * len(lanes)
         lead = found[:-1]
         if not any(isinstance(v, tuple) for v in lead):
-            return [(mask, _Cells(key, tuple(lead), lanes, starts, width,
-                                  mask), kind)]
+            return [(mask, _Cells(key, tuple(lead), self._reached(
+                lanes, starts, width, mask)), kind)]
         # The lanes apart by the row they reach, in the order they run.
         rows: Dict[Tuple[int, ...], List[Tuple[int, int]]] = {}
         for k, lane in enumerate(lanes):
@@ -1407,12 +1724,12 @@ class Flow:
             m = 0
             for lane, _ in members:
                 m |= 1 << lane
-            out.append((m, _Cells(key, row, tuple(l for l, _ in members),
-                                  tuple(s for _, s in members), width, m),
-                        kind))
+            out.append((m, _Cells(key, row, self._reached(
+                tuple(l for l, _ in members), tuple(s for _, s in members),
+                width, m)), kind))
         return out
 
-    def _place_vector(self, s: Stmt, env, mask):
+    def _place_vector(self, s: Stmt, trip: _Trip, mask: int):
         """`_place` under the explicit vector: a load, a store and a promise
         of a zero in a register array, of one element a lane.
 
@@ -1450,7 +1767,7 @@ class Flow:
         a = s.accesses[0]
         if (a.space not in _PLACED or a.base is None
                 or s.attr('head') is not None
-                or not all(self._static(i, env) for i in index)):
+                or not all(self._static(i, trip.env) for i in index)):
             return None
         if value is not None and (
                 not isinstance(value, Value) or value.layout is None
@@ -1468,10 +1785,11 @@ class Flow:
             if not spread:
                 return None
             mask &= (1 << valid) - 1
-        key = self._buffer(a, s.args[0], env)
-        addr = self._address(index, env)
-        if key is None or not addr:
+        named = self._named(a, s.args[0])
+        addr = self._address(index, trip)
+        if named is None or not addr:
             return None
+        key = _at_trip(named, trip.env)
         out: List[Tuple[int, Any, str]] = []
         if a.space is MemSpace.REGISTER:
             if not spread or addr[-1] % self.threads:
@@ -1485,17 +1803,19 @@ class Flow:
             if lanes:
                 step = s.attr('spacing', 1) if spread else 0
                 starts = tuple(addr[-1] + step * lane for lane in lanes)
-                out.append((mask, _Cells(key, addr[:-1], lanes, starts, 1,
-                                         mask), kind))
+                out.append((mask, _Cells(key, addr[:-1], self._reached(
+                    lanes, starts, 1, mask)), kind))
         self._spend(len(out))
         return out
 
-    def _address(self, index, env) -> Tuple[int, ...]:
-        memo: Dict[int, int] = {}
-        return tuple(int(self._ix.evaluate(i, env, memo)) for i in index)
+    def _address(self, index, trip: _Trip) -> Tuple[int, ...]:
+        evaluate, env, values = self._ix.evaluate, trip.env, trip.values
+        return tuple([int(evaluate(i, env, values)) for i in index])
 
-    def _buffer(self, a, binding, env) -> Optional[Tuple]:
-        """The identity of the buffer an access lands in.
+    def _named(self, a, binding) -> Optional[Tuple]:
+        """The identity of the buffer an access lands in: `(space, buffer,
+        binding, inductions)`, the last ones those of the loops the binding
+        is computed in, whose trips tell its buffers apart (`_at_trip`).
 
         A register array is its allocation.  So is a window of shared memory
         the body declares, at the trips of the loops it is declared in.  The
@@ -1513,7 +1833,7 @@ class Flow:
         next element.
         """
         if a.space is MemSpace.REGISTER:
-            return (a.space, id(a.base))
+            return (a.space, id(a.base), None, ())
         if a.space is MemSpace.SHARED and isinstance(a.base, Value):
             if isinstance(binding, Value) and binding.id != a.base.id:
                 return None
@@ -1523,18 +1843,8 @@ class Flow:
         if not isinstance(binding, Value):
             return (a.space, id(a.base), None, ())
         d = self.defs.get(binding.id)
-        hops = ()
-        if d is not None:
-            hops = tuple(env.get(l.induction.id)
-                         for l in self.loops.get(id(d), ()))
-        return (a.space, id(a.base), binding.id, hops)
-
-    def _layers(self, cell) -> List[_Layer]:
-        layers = self._reg.get(cell)
-        if layers is None:
-            layers = self._reg[cell] = []
-            self._cells_of[cell[0][:2]].add(cell)
-        return layers
+        return (a.space, id(a.base), binding.id,
+                self._inductions(d) if d is not None else ())
 
     def _shared(self, key: Tuple) -> bool:
         """Is the buffer of `key` shared memory lanes of other
@@ -1543,49 +1853,44 @@ class Flow:
 
     def _read(self, n: int, placed, conds) -> List[Reach]:
         out: List[Reach] = []
-        #: Per buffer, what a read of it may find besides what is placed.
-        others: Dict[Tuple, FrozenSet[int]] = {}
+        #: The buffer the last element was of, and what a read of it may find
+        #: besides what is placed.
+        buffer, smeared = None, EMPTY
         for m, cell, _ in placed:
             memory = isinstance(cell, _Cells)
             key = cell.key if memory else cell[0]
-            smeared = others.get(key[:2])
-            if smeared is None:
-                smeared = frozenset(self._smears(key, conds))
+            if buffer != key[:2]:
+                buffer = key[:2]
+                others = self._smears(key, conds)
                 if self._shared(key):
-                    smeared = smeared | {EXTERNAL}
-                others[key[:2]] = smeared = self._frozen(smeared)
+                    others.append(EXTERNAL)
+                smeared = self._frozen(others)
             if memory:
-                out.extend(self._read_cells(n, cell, conds, smeared))
+                self._read_cells(n, cell, conds, smeared, out)
             else:
-                out.extend(self._read_register(n, m, cell, self._layers(cell),
-                                               conds, smeared))
+                self._read_register(n, m, cell, conds, smeared, out)
         return out
 
-    def _read_register(self, n, mask, cell, layers, conds, smeared):
-        out: List[Reach] = []
-        left = mask
-        maybe: Set[int] = set(smeared)
-        for layer in reversed(layers):
+    def _read_register(self, n: int, mask: int, cell, conds,
+                       smeared: FrozenSet[int], out: List[Reach]) -> None:
+        left, maybe = mask, smeared
+        for layer in reversed(self._reg.get(cell, ())):
             hit = left & layer.mask
             if not hit or self._excluded(layer.conds, conds):
                 continue
+            self.readers[layer.writer].append((n, hit))
             if layer.conds <= conds:
-                out.append(Reach(hit, layer.writer, self._frozen(maybe),
-                                 cell=cell))
-                self.readers[layer.writer].append((n, hit))
+                out.append(Reach(hit, layer.writer, maybe, True, cell))
                 left &= ~hit
                 if not left:
-                    break
+                    return
             else:
-                maybe.add(layer.writer)
-                self.readers[layer.writer].append((n, hit))
-        if left:
-            fresh = self._fresh.get(cell[0][1], INITIAL)
-            out.append(Reach(left, fresh, self._frozen(maybe), cell=cell))
-        return out
+                maybe = self._frozen(maybe | {layer.writer})
+        fresh = self._fresh.get(cell[0][1], INITIAL)
+        out.append(Reach(left, fresh, maybe, True, cell))
 
     def _read_cells(self, n: int, cells: _Cells, conds,
-                    smeared: FrozenSet[int]) -> List[Reach]:
+                    smeared: FrozenSet[int], out: List[Reach]) -> None:
         """What the lanes read of `cells`, elements of memory: of each
         element, the last write they stand under for certain, and those of
         uncertain standing after it, which they may read as well -- the
@@ -1593,68 +1898,66 @@ class Flow:
         found: List[Tuple[int, int, Optional[_Piece], FrozenSet[int]]] = []
         mem = self._mem
         readers = self.readers
-        key, lead = cells.key, cells.lead
-        for block, bits in cells.blocks().items():
-            pieces = mem.get((key, lead, block))
+        key, lead, at = cells.key, cells.lead, cells.at
+        for block, bits in at.blocks().items():
             pending = [(bits, smeared)]
-            if pieces:
-                for piece in reversed(pieces):
-                    if self._excluded(piece.conds, conds):
+            for piece in reversed(mem.get((key, lead, block), ())):
+                if self._excluded(piece.conds, conds):
+                    continue
+                later = []
+                for left, maybe in pending:
+                    hit = left & piece.bits
+                    if not hit:
+                        later.append((left, maybe))
                         continue
-                    later = []
-                    for left, maybe in pending:
-                        hit = left & piece.bits
-                        if not hit:
-                            later.append((left, maybe))
-                            continue
-                        readers[piece.writer].append(
-                            (n, cells.lanes_in(block, hit)))
-                        if piece.conds <= conds:
-                            found.append((block, hit, piece, maybe))
-                        else:
-                            later.append((hit, self._frozen(
-                                maybe | {piece.writer})))
-                        if left != hit:
-                            later.append((left & ~hit, maybe))
-                    pending = later
-                    if not pending:
-                        break
+                    readers[piece.writer].append(
+                        (n, at.lanes_in(block, hit)))
+                    if piece.conds <= conds:
+                        found.append((block, hit, piece, maybe))
+                    else:
+                        later.append((hit, self._frozen(
+                            maybe | {piece.writer})))
+                    if left != hit:
+                        later.append((left & ~hit, maybe))
+                pending = later
+                if not pending:
+                    break
             for left, maybe in pending:
                 found.append((block, left, None, maybe))
-        return self._reaches(cells, found)
+        self._reaches(cells, found, out)
 
     @staticmethod
-    def _reaches(cells: _Cells, found) -> List[Reach]:
+    def _reaches(cells: _Cells, found, out: List[Reach]) -> None:
         """`found`, `(block, bits, piece, maybe)` -- what a read of `cells`
         found of the elements of `bits`: the write of `piece` for certain,
         or nothing the body wrote where there is none, and those of `maybe`
         as well -- as the reaches of the lanes: a lane's own store apart
         from another lane's, by the lane that stored it, the lanes that
         read alike together, `k` past their start apart."""
+        at = cells.at
         groups: Dict[Tuple, int] = {}
         for block, bits, piece, maybe in found:
             writer = INITIAL if piece is None else piece.writer
-            if not cells.broadcast and (piece is None
-                                        or piece.cells.alike(cells)):
+            if not at.broadcast and (piece is None
+                                     or piece.cells.at.alike(at)):
                 # Every lane reads its own elements: ones nothing wrote, or
                 # ones it wrote itself, in a write lane by lane alike.
-                if cells.width == 1:
+                if at.width == 1:
                     key = (writer, maybe, piece is not None, -1, 0)
-                    groups[key] = groups.get(key, 0) | cells.lanes_in(block,
-                                                                      bits)
+                    groups[key] = groups.get(key, 0) | at.lanes_in(block, bits)
                     continue
-                if bits == cells.blocks()[block]:
-                    for k, lanes in cells.lanes_at(block):
+                if bits == at.blocks()[block]:
+                    for k, lanes in at.lanes_at(block):
                         key = (writer, maybe, piece is not None, -1, k)
                         groups[key] = groups.get(key, 0) | lanes
                     continue
-            readers = cells.readers()
+            readers = at.readers()
             base = block << 6
             while bits:
                 low = bits & -bits
                 bits ^= low
                 e = base + low.bit_length() - 1
-                lane = -1 if piece is None else piece.cells.lane_of(e)
+                lane = -1 if piece is None else piece.cells.at.lane_of(e)
                 for lanes, k in readers[e]:
                     own = lanes & (1 << lane) if lane >= 0 else 0
                     if own:
@@ -1663,32 +1966,21 @@ class Flow:
                     if lanes & ~own:
                         key = (writer, maybe, False, lane, k)
                         groups[key] = groups.get(key, 0) | (lanes & ~own)
-        return [Reach(lanes, writer, maybe, own=own, cell=cells.at(k), by=by)
-                for (writer, maybe, own, by, k), lanes in groups.items()]
+        for (writer, maybe, own, by, k), lanes in groups.items():
+            out.append(Reach(lanes, writer, maybe, own, cells, by, k))
 
     def _write(self, n: int, placed, conds) -> None:
-        before: Dict[Tuple[int, Tuple], Tuple[Optional[int], bool]] = {}
+        before: Optional[List[Tuple]] = [] if self._before else None
         for m, cell, _ in placed:
             if isinstance(cell, _Cells):
-                self._write_cells(n, cell, conds,
-                                  before if self._before else None)
+                self._write_cells(n, cell, conds, before)
                 continue
-            layers = self._layers(cell)
-            for lane in self.lanes(m) if self._before else ():
-                prior, certain = INITIAL, True
-                for layer in reversed(layers):
-                    if (not layer.mask & (1 << lane)
-                            or self._excluded(layer.conds, conds)):
-                        continue
-                    if layer.conds <= conds:
-                        prior = layer.writer
-                        break
-                    certain = False
-                if prior == INITIAL:
-                    prior = self._fresh.get(cell[0][1], INITIAL)
-                if self._smears(cell[0], conds):
-                    certain = False
-                before[(lane, cell)] = (prior, certain)
+            layers = self._reg.get(cell)
+            if layers is None:
+                layers = ()
+                self._cells_of[cell[0][:2]].add(cell)
+            if before is not None:
+                self._before_register(m, cell, layers, conds, before)
             kept: List[_Layer] = []
             for layer in layers:
                 if layer.conds >= conds:
@@ -1700,25 +1992,53 @@ class Flow:
             if len(kept) > _DEPTH:
                 kept = kept[-_DEPTH:]
             self._reg[cell] = kept
-        if self._before:
-            self.before[n] = before
+        if before is not None:
+            self.before.keep(n, before)
+
+    def _before_register(self, mask: int, cell, layers, conds,
+                         before: List[Tuple]) -> None:
+        """`before` for a register: the write it held for the lanes of
+        `mask`, and whether for certain."""
+        smeared = bool(self._smears(cell[0], conds))
+        #: The lanes no write was found for that stands wherever this one
+        #: does, and those of them a write that may not was found for.
+        left, doubted = mask, 0
+        for layer in reversed(layers):
+            hit = left & layer.mask
+            if not hit or self._excluded(layer.conds, conds):
+                continue
+            if layer.conds <= conds:
+                before.append((hit & ~doubted, cell, layer.writer,
+                               not smeared))
+                before.append((hit & doubted, cell, layer.writer, False))
+                left &= ~hit
+            else:
+                doubted |= hit
+        fresh = self._fresh.get(cell[0][1], INITIAL)
+        before.append((left & ~doubted, cell, fresh, not smeared))
+        before.append((left & doubted, cell, fresh, False))
 
     def _write_cells(self, n: int, cells: _Cells, conds,
-                     before: Optional[Dict]) -> None:
+                     before: Optional[List[Tuple]]) -> None:
         """The write of `cells`, elements of memory, block by block: what it
         leaves of the writes before it, the ones it stands under at least
         the conditions of gone, as it is the last write of its elements
         wherever they are; of each element, `_DEPTH` writes at most."""
         mem = self._mem
         key, lead = cells.key, cells.lead
-        for block, bits in cells.blocks().items():
+        shared = self._shared(key)
+        certain = before is None or not (shared or self._smears(key, conds))
+        for block, bits in cells.at.blocks().items():
             where = (key, lead, block)
             pieces = mem.get(where)
             if pieces is None:
-                pieces = mem[where] = []
+                pieces = ()
                 self._blocks_of[key[:2]].add(where)
             if before is not None:
-                self._before_cells(n, cells, block, pieces, conds, before)
+                before.append((cells, block, [
+                    (piece.writer, piece.conds <= conds, piece.bits)
+                    for piece in pieces
+                    if not self._excluded(piece.conds, conds)], certain))
             kept: List[_Piece] = []
             for piece in pieces:
                 if piece.conds >= conds:
@@ -1730,37 +2050,8 @@ class Flow:
             if len(kept) > _DEPTH:
                 kept = _deepest(kept, bits)
             mem[where] = kept
-        if self._shared(key):
+        if shared:
             self.escaped.add(n)
-
-    def _before_cells(self, n: int, cells: _Cells, block: int,
-                      pieces: List[_Piece], conds, before: Dict) -> None:
-        """`before` for the elements the write of `cells` makes in `block`,
-        lane by lane: the write each held right before, and whether for
-        certain -- a lane's that another lane of the same write wrote ahead
-        of it, that write."""
-        key = cells.key
-        uncertain = bool(self._smears(key, conds) or self._shared(key))
-        done: Set[int] = set()
-        for lane, k, e in cells.each():
-            if e >> 6 != block:
-                continue
-            if e in done:
-                prior, certain = n, True
-            else:
-                done.add(e)
-                prior, certain = INITIAL, True
-                bit = 1 << (e & 63)
-                for piece in reversed(pieces):
-                    if not piece.bits & bit or self._excluded(piece.conds,
-                                                              conds):
-                        continue
-                    if piece.conds <= conds:
-                        prior = piece.writer
-                        break
-                    certain = False
-            before[(lane, cells.cell(lane, k))] = (prior,
-                                                    certain and not uncertain)
 
     def _smear(self, n: int, s: Stmt, conds) -> None:
         """An access nothing can place: it reads every element of its buffer
@@ -1808,6 +2099,10 @@ class Flow:
                         self._smeared[(space, base)].append(n)
 
 
+#: What a statement that runs others is to a run of the list it stands in.
+_REGION_STEPS = {Op.FOR: Flow._loop, Op.IF: Flow._branch,
+                 Op.RAWBLOCK: Flow._guarded}
+
 def _stands_in(x: Stmt) -> bool:
     """Is `x` a statement that emits nothing and only says what others
     reach through a name the IR does not follow (`IRBuilder.touches`)?"""
@@ -1837,13 +2132,14 @@ def kept_masks(body: Sequence[Stmt], defs: Dict[int, Stmt],
     their own, under a mask or not."""
     masks: Set = set()
     for x in walk_stmts(body):
-        if x.attr('guard') != 'element':
+        if (x.op not in (Op.RAWBLOCK, Op.IF)
+                or x.attr('guard') != 'element'):
             continue
-        if x.op == Op.RAWBLOCK and x.text:
-            masks.add(x.text)
-        elif x.op == Op.IF:
+        if x.op == Op.IF:
             cond = x.cond
             masks.add(cond.id if isinstance(cond, Value) else repr(cond))
+        elif x.text:
+            masks.add(x.text)
     if not masks:
         return frozenset()
     written = {id(a.base) for x in walk_stmts(body)
@@ -1882,6 +2178,8 @@ def kept_masks(body: Sequence[Stmt], defs: Dict[int, Stmt],
                 continue
             if x.op == Op.EXIT and loads.reads(x.exit_cond):
                 return False
+            if not x.accesses:
+                continue
             if _stands_in(x):
                 continue
             for a in x.accesses:
@@ -2059,6 +2357,8 @@ def _width(v, access, binding) -> int:
     the width of the buffer's element."""
     t = getattr(v, 'type', None)
     length = getattr(t, 'length', None) or 1
+    if length == 1:
+        return 1
     buffer = access.base if access.space is MemSpace.REGISTER else binding
     elem = getattr(getattr(buffer, 'type', None), 'elem', None)
     per = getattr(elem, 'length', None) or 1
@@ -2080,9 +2380,26 @@ def _deepest(pieces: List[_Piece], bits: int) -> List[_Piece]:
     return [piece for piece in pieces if piece.bits]
 
 
+def _consecutive(numbers: Tuple[int, ...]) -> bool:
+    """Do `numbers` count up by one each?"""
+    first, n = numbers[0], len(numbers)
+    return (numbers[-1] - first == n - 1
+            and numbers == tuple(range(first, first + n)))
+
+
 def _span(addr: Tuple[int, ...], width: int) -> List[Tuple[int, ...]]:
     """The elements a `width`-wide access at `addr` covers: the last index
     runs on."""
     if width <= 1 or not addr:
         return [addr]
     return [addr[:-1] + (addr[-1] + k,) for k in range(width)]
+
+
+def _at_trip(named: Tuple, env: Dict[int, int]) -> Tuple:
+    """The buffer `named` (`Flow._named`) is at the trips `env` names, as an
+    element names it: `(space, buffer)` for a register array, `(space,
+    buffer, binding, trips)` for any other."""
+    space, buffer, binding, inductions = named
+    if space is MemSpace.REGISTER:
+        return (space, buffer)
+    return (space, buffer, binding, tuple([env.get(i) for i in inductions]))

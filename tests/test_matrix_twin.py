@@ -102,8 +102,8 @@ class _Clean:
 
 @pytest.mark.parametrize('matrix_count, taken', [(1000.0, True),
                                                  (3000.0, False)])
-def test_taken_where_the_count_says_it_is_faster(monkeypatch, matrix_count,
-                                                 taken):
+def test_taken_where_the_count_says_it_is_faster(monkeypatch, trial,
+                                                 matrix_count, taken):
   """The products F32 (`_local_flux`'s), the twin under `accuracy=relaxed`
   (`_relaxed`)."""
   monkeypatch.setattr(tuning, '_settled', lambda result: None)
@@ -113,9 +113,9 @@ def test_taken_where_the_count_says_it_is_faster(monkeypatch, matrix_count,
   context = Context(arch='sm_90', backend='cuda', fp_type=Datatype.F64,
                     options=Options(**_relaxed(Datatype.F32)))
   origin = tuning.start(descr_factory(), context)
-  first = tuning.build(descr_factory, context, origin, Generator.trial)
+  first = tuning.build(descr_factory, context, origin, trial)
   pick = tuning.lanes_rule(descr_factory, context, _Clean(), origin, first,
-                           generate=Generator.trial)
+                           generate=trial)
   assert bool(pick.get('tensor_cores')) is taken
 
 
@@ -132,7 +132,7 @@ class _TwinSpills:
 
 @pytest.mark.parametrize('spill, taken', [(40, True), (2048, False)])
 def test_a_twin_may_spill_a_little_where_the_default_does_not(
-    monkeypatch, spill, taken):
+    monkeypatch, trial, spill, taken):
   """`MATRIX_SPILL_FLOOR`: the guard every other candidate meets would leave a
   twin spilling anything where the default spills nothing; within the floor
   the price decides, past it the twin stays out.  The products F32, the twin
@@ -145,9 +145,9 @@ def test_a_twin_may_spill_a_little_where_the_default_does_not(
   context = Context(arch='sm_90', backend='cuda', fp_type=Datatype.F64,
                     options=Options(**_relaxed(Datatype.F32)))
   origin = tuning.start(descr_factory(), context)
-  first = tuning.build(descr_factory, context, origin, Generator.trial)
+  first = tuning.build(descr_factory, context, origin, trial)
   pick = tuning.lanes_rule(descr_factory, context, _TwinSpills(spill), origin,
-                           first, generate=Generator.trial)
+                           first, generate=trial)
   assert bool(pick.get('tensor_cores')) is taken
 
 

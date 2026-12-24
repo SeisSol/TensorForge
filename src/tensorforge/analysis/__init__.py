@@ -11,6 +11,7 @@ describes what to compute, and a cost is a claim about the machine, which is a
 different kind of statement and changes for different reasons.
 """
 
-from .cost import (Cost, TensorTraffic, descr_cost, list_cost)
+from .cost import (Cost, TensorTraffic, descr_cost, list_cost, list_flops)
 
-__all__ = ['Cost', 'TensorTraffic', 'descr_cost', 'list_cost']
+__all__ = ['Cost', 'TensorTraffic', 'descr_cost', 'list_cost',
+           'list_flops']

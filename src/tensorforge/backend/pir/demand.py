@@ -111,13 +111,20 @@ class Demand:
         self._open: Set[Tuple] = set()
         #: The executions of a statement grouped by their hops (`_by_hops`).
         self._grouped: Dict[Tuple, Any] = {}
+        #: The hops an `env` names in their order, the `env` and `(loop,
+        #: hop)` each, by its id: what runs in one trip shares it
+        #: (`flow.Inst.env`).
+        self._hops: Dict[int, Tuple[Dict[int, int], Tuple]] = {}
 
     def lanes(self, v: Value, env: Dict[int, int], depth: int = 0) -> int:
         """The lanes of `v` anything reads, where `env` holds the hops of
         the counted loops around what computes it: a mask over the flow's
         lanes."""
         full = self.flow.full
-        key = (v.id, tuple(sorted(env.items())))
+        hops = self._hops.get(id(env))
+        if hops is None:
+            hops = self._hops[id(env)] = (env, tuple(sorted(env.items())))
+        key = (v.id, hops[1])
         got = self._memo.get(key)
         if got is not None:
             return got

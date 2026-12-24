@@ -22,8 +22,11 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from tensorforge.common.basic_types import Addressing, Datatype
-from tensorforge.common.context import Context
+from tensorforge.common.context import Context, Options
+from tensorforge.common.exceptions import GenerationError
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import Operation
@@ -31,6 +34,7 @@ from tensorforge.common.threads import mults_per_group
 from tensorforge.generators.descriptions import (ElementwiseDescr,
                                                  MultilinearDescr)
 from tensorforge.generators.generator import Generator
+from tensorforge.generators.lanes import LaneConfig
 
 
 def _tensor(shape, alias, dtype):
@@ -45,7 +49,6 @@ def _wide_generator(ctx, lead, dtype):
     An elementwise descriptor does not waive the lane ceiling (`lanes.deduce`),
     so a width above the wave is requested instead of provoked.
     """
-    from tensorforge.generators.lanes import LaneConfig
     return Generator(_wide_section(lead, dtype), ctx,
                      lanes=LaneConfig(num_threads=ctx.align(num=lead),
                                       num_active_threads=lead, lead_width=1))
@@ -98,6 +101,78 @@ def test_the_block_holds_exactly_one_group():
     assert group == 2
     for section in gen._sections:
         assert section.shr_mem_obj.get_mults_per_block() == group
+
+
+def _grouped(monkeypatch, cap=None, lanes=48, **options):
+    """The launch of Y = B (A X), two operators the batch shares and a
+    temporary; at 48 lanes two multiplications are a group.  `cap` is what a
+    block of the device has of shared memory, in bytes."""
+    dtype = Datatype.F64
+
+    def tensor(shape, alias, addressing=Addressing.STRIDED, **more):
+        return SubTensor(Tensor(shape, addressing, BoundingBox([0, 0], shape),
+                                alias=alias, datatype=dtype, **more))
+
+    def product(dest, a, b):
+        return MultilinearDescr(dest, [a, b], [[0, -1], [-1, 1]],
+                                [[0, 1], [0, 1]])
+    held = tensor([40, 18], 'T', is_tmp=True)
+    ctx = Context(arch="sm_86", backend="cuda", fp_type=dtype,
+                  options=Options(**options))
+    if cap is not None:
+        monkeypatch.setattr(ctx.target.hw, 'max_local_mem_size_per_block',
+                            cap)
+    gen = Generator([product(held, tensor([40, 40], 'A', Addressing.NONE),
+                             tensor([40, 18], 'X')),
+                     product(tensor([40, 18], 'Y'),
+                             tensor([40, 40], 'B', Addressing.NONE), held)],
+                    ctx, lanes=LaneConfig(num_threads=lanes,
+                                          num_active_threads=40,
+                                          lead_width=1))
+    gen.generate()
+    return gen.launch_config()
+
+
+def test_a_group_past_the_blocks_memory_gives_up_what_is_preloaded(
+        monkeypatch):
+    """A block takes its group whole, so where one multiplication fits beside
+    the preloaded operators and the group does not, the operators go, as they
+    do where not one fits.  They stayed, and the launch asked for more than a
+    block can have, which the device refuses: SeisSol's poroelastic
+    `gpu_spaceTimePredictor` at order 6 in single precision, 66816 bytes of
+    the 65536 of gfx942."""
+    staged = _grouped(monkeypatch, preload_globals=True)
+    bare = _grouped(monkeypatch, preload_globals=False)
+    assert staged.mults_per_block == 2
+    assert bare.shared_bytes < staged.shared_bytes
+    cap = staged.shared_bytes - 8
+    assert _grouped(monkeypatch, cap, preload_globals=True) == bare
+    # With as much as it asks for the block keeps them.
+    assert _grouped(monkeypatch, cap + 8, preload_globals=True) == staged
+
+
+def test_a_group_no_block_holds_is_refused(monkeypatch):
+    """With nothing preloaded left to drop there is no launch, whatever one
+    multiplication alone would need.  Over whole warps it shares none, and
+    SeisSol's poroelastic predictor of order 8 runs that way on gfx942."""
+    bare = _grouped(monkeypatch, preload_globals=False)
+    assert bare.mults_per_block == 2
+    cap = bare.shared_bytes - 8
+    with pytest.raises(GenerationError, match='the 2 multiplications of a '
+                                              'group, 48 threads each.*'
+                                              'TF_LANES=64 '):
+        _grouped(monkeypatch, cap, preload_globals=False)
+    alone = _grouped(monkeypatch, cap, lanes=64, preload_globals=False)
+    assert alone.shared_bytes <= cap
+
+
+def test_a_group_of_more_threads_than_a_block_has_is_refused(monkeypatch):
+    """`lcm(32, 35)` is 1120 threads.  The deduction takes no such width; one
+    asked for outright had a launch no device takes, however much shared
+    memory there were."""
+    with pytest.raises(GenerationError, match='the 32 multiplications of a '
+                                              'group, 35 threads each'):
+        _grouped(monkeypatch, 2 ** 30, lanes=35, preload_globals=False)
 
 
 def test_the_grouped_traversal_is_driven_by_the_leader():

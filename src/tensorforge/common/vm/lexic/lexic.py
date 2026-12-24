@@ -392,6 +392,16 @@ class Lexic(ABC):
     """
     return None
 
+  def reread_fence(self, num_threads=None, hw=None):
+    """What keeps the compiler from handing on a value the body has read
+    before, where it reads it again on purpose (`Emitter._keep_reread`) -- or
+    None where the backend writes none.
+
+    `num_threads` is how many lanes a multiplication is spread over, where
+    all of them are here together, and None where a condition may keep some
+    of them away: a rendezvous is no choice then."""
+    return None
+
   def sync_mult(self, num_threads: int, hw):
     """Rendezvous exactly the ``num_threads`` threads of one multiplication.
 

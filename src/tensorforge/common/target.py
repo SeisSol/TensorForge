@@ -147,6 +147,8 @@ class Preferences:
     lanes_per_mult: int = 0
     #: `pin_loads`, 0 for none or `'auto'`,
     pin_loads: Union[int, str] = 0
+    #: `inline_pir_values`, everywhere, nowhere or `'auto'`,
+    inline_pir_values: Union[bool, str] = True
     #: and the rest under their own names.
     preload_globals: bool = False
     pack_reads: str = 'held'
@@ -253,6 +255,10 @@ PREFERENCES = {
         # On sm_120 the rule picked the faster build of all 13 kernels
         # measured.
         pin_loads='auto',
+        # Every value named where the body needs close to the whole register
+        # file (`Options.inline_pir_values`), which has taken the place of
+        # those fences in a body for one element.
+        inline_pir_values='auto',
         # ptxas sm_100a, 52 builds, residuals within 40.
         register_fit=(51.0, 1.05)),
     'amd': Preferences(

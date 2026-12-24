@@ -538,7 +538,8 @@ def test_a_load_held_reads_an_operand_nothing_writes_at_an_index_each_lane_knows
     """A lane reads its own element: held.  Every lane one element: a
     scalar load, left alone.  An element's own: a shard per element is no
     shard.  An operand the kernel writes: what a shard holds would go
-    stale."""
+    stale.  Who only asks whether anything would be held is told the same,
+    for the same reasons (`holds_shards`)."""
     b, body = _section(index, written)
     report = []
     out = S.shard_loads(body, b.scratch, arena='totalShrMem', align=4,
@@ -546,6 +547,24 @@ def test_a_load_held_reads_an_operand_nothing_writes_at_an_index_each_lane_knows
                         fptype=Datatype.F32, report=report)
     assert expected in report
     assert (out is body) == (not expected.startswith('+'))
+    asked = []
+    assert S.holds_shards(body, arena='totalShrMem', align=4, budget=1024,
+                          mults=2, threads=32, fptype=Datatype.F32,
+                          report=asked) == (out is not body)
+    assert out is not body or asked == report
+
+
+@pytest.mark.parametrize('spec, held', [
+    (dict(budget=32), True), (dict(budget=31), False),
+    (dict(budget=32, static=False), False)])
+def test_whether_anything_is_held_is_asked_by_what_it_is_held_by(spec, held):
+    """The lane block fits into 32 elements and into no fewer, and an operand
+    of the whole batch is held only where the caller wants those."""
+    b, body = _section()
+    how = dict(arena='totalShrMem', align=4, mults=2, threads=32,
+               fptype=Datatype.F32, **spec)
+    assert S.holds_shards(body, **how) == held
+    assert (S.shard_loads(body, b.scratch, **how) is not body) == held
 
 
 def test_a_load_over_the_trips_of_a_loop_takes_no_lane_block_with_it():

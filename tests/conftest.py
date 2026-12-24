@@ -26,9 +26,11 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import gc
 import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 from typing import List, Tuple
 
@@ -37,6 +39,7 @@ import pytest
 from harness import known_failures, machine
 from harness.gpu_detect import detect_all
 from harness.toolchain import Target, discover_targets
+from harness.trials import Trials
 
 
 HERE = Path(__file__).parent
@@ -127,12 +130,33 @@ def _discover_targets_session(config) -> List[Target]:
 # Pytest hooks
 # ----------------------------------------------------------------------
 
+#: How many objects have to be made that are still there before Python looks
+#: for rings among the young ones that nothing refers to.  A build makes
+#: millions and leaves few rings: with the 700 of Python 3.10 a sixth of the
+#: time of a test that builds a lot goes into looking for them.  Python 3.14
+#: takes as long with either number.
+YOUNG = 10_000
+
+
 def pytest_configure(config):
     """The controller discovers the targets before xdist starts its workers,
     which inherit its environment and so the same list (`TARGETS_ENV`)."""
+    if sys.version_info < (3, 14):
+        gc.set_threshold(YOUNG)
+    config.pluginmanager.register(machine.Clearing())
     if hasattr(config, "workerinput") or TARGETS_ENV in os.environ:
         return
     os.environ[TARGETS_ENV] = targets_to_json(_discover_targets_session(config))
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers():
+    """`-n auto`: as many workers as there is room for.  xdist by itself
+    starts one a core, whatever they hold together; what its own variable
+    says goes first there and here."""
+    if os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):
+        return None
+    return machine.workers()
 
 
 def seissol_target(named: str) -> Tuple[str, str]:
@@ -144,7 +168,20 @@ def seissol_target(named: str) -> Tuple[str, str]:
     return arch, backend
 
 
+def part(named: str) -> Tuple[int, int]:
+    """The two numbers of `2/3`."""
+    k, _, n = named.partition("/")
+    if not (k.isdecimal() and n.isdecimal() and 1 <= int(k) <= int(n)):
+        raise argparse.ArgumentTypeError(
+            f"{named!r} is no part of a whole, as 2/3 is")
+    return int(k), int(n)
+
+
 def pytest_addoption(parser):
+    parser.addoption(
+        "--part", metavar="K/N", type=part, default=(1, 1),
+        help="run the Kth of N parts of the tests that were asked for: one "
+             "of N runs, on as many machines, that together run them all")
     parser.addoption(
         "--snapshot-update", action="store_true", default=False,
         help="rewrite the golden snapshots under tests/snapshots/ instead "
@@ -224,12 +261,25 @@ COLLECTED = pytest.StashKey[set]()
 VARYING = pytest.StashKey[set]()
 
 
-@pytest.hookimpl(tryfirst=True)
+def shares(item) -> str:
+    """What a test has to be in one part of a run with: the others of its file
+    where they make their builds once for all of them (`trial`)."""
+    if "trial" in getattr(item, "fixturenames", ()):
+        return str(item.path)
+    return item.nodeid
+
+
+@pytest.hookimpl(hookwrapper=True)
 def pytest_collection_modifyitems(config, items):
     """A failure the list names is expected (`known_failures.txt`): the test
     runs and does not fail the run.  Not strict, as a listed test may pass on
     a machine that lacks what it fails with elsewhere; what passes is named at
-    the end instead.  Under xdist every worker marks what it collected."""
+    the end instead.  Under xdist every worker marks what it collected.
+
+    Of what `-k` and `-m` have left, `--part` takes every Nth test: tests
+    that stand together cost about the same, a test's cases above all, so the
+    parts take about as long as each other.  Those that share their builds
+    count as one (`shares`)."""
     for item in items:
         if "target" in getattr(item, "fixturenames", ()):
             item.add_marker(pytest.mark.gpu)
@@ -244,6 +294,16 @@ def pytest_collection_modifyitems(config, items):
         if name in known:
             item.add_marker(pytest.mark.xfail(reason=known[name],
                                               strict=False))
+    yield
+    k, n = config.getoption("--part")
+    turns = {}
+    here, left = [], []
+    for item in items:
+        turn = turns.setdefault(shares(item), len(turns))
+        (here if turn % n == k - 1 else left).append(item)
+    if left:
+        items[:] = here
+        config.hook.pytest_deselected(items=left)
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -336,6 +396,13 @@ def one_function(monkeypatch):
     finds twice.  Asked for by the tests that need it alone: all others build
     what a caller gets."""
     monkeypatch.setenv("TF_CEILING_DISPATCH", "off")
+
+
+@pytest.fixture(scope="module")
+def trial() -> Trials:
+    """`Generator.trial` for the tests of a search that stand in for the
+    compiler: it makes each build once for the tests of a file."""
+    return Trials()
 
 
 @pytest.fixture(scope="session")

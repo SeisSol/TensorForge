@@ -32,17 +32,29 @@ and a store writes a row that the multiplication computed: past the end either
 is wrong, whatever the launch asks for.  And a read that states no address --
 a matrix engine's, a transfer spelled as text -- is counted and nothing else
 (`Overrun.unread`).
+
+An operator that the block's shared memory does not hold, or not all of, the
+same lanes read from global memory, and behind its last column is whatever the
+caller has there: no launch can ask for it, and where an allocation ends, the
+read may end the run.  So the lanes are stopped (`stop_at_end`).  It is done to
+the finished body and not where the load is written, since only the finished
+body says which columns the block holds and what the lanes stand under -- and
+an operator whose rows the caller pads ends behind the last lane, and is left
+as it is.
 """
 
 from __future__ import annotations
 
 import math
 import numbers
-from dataclasses import dataclass
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from dataclasses import dataclass, replace
+from typing import (Any, Callable, Dict, List, Mapping, Optional, Sequence,
+                    Tuple)
 
 from .banks import _TABLE_READ, _window_access
-from .core import Effect, MemSpace, Op, Stmt, Value
+from .blocks import _rebuild
+from .core import (INDEX, BufferType, Effect, MemSpace, Op, ScalarType, Stmt,
+                   Value)
 from .shards import _BIN, _Indices, _NotStatic
 
 
@@ -148,12 +160,7 @@ def overrun(body: Sequence[Stmt], arenas: Mapping[str, Tuple[int, int]],
     stmts = _with_parents(body)
     windows = _windows(stmts, arenas, unit)
     indices = _Addresses(tuple(body), threads, simd, tables or {})
-    known: Dict[int, Optional[Tuple[int, int]]] = {}
-    for s, _ in stmts:
-        trips = _trips(s)
-        if trips:
-            known[s.induction.id] = (min(trips[0], trips[-1]),
-                                     max(trips[0], trips[-1]))
+    known = _counters(stmts)
     found: Dict[str, int] = {}
     unread = ahead = 0
     for s, parents in stmts:
@@ -195,6 +202,82 @@ def overrun(body: Sequence[Stmt], arenas: Mapping[str, Tuple[int, int]],
                                      -(-(farthest - room) // unit))
     return Overrun(max(found.values(), default=0),
                    tuple(sorted(found.items())), unread, ahead)
+
+
+def stop_at_end(body: Tuple[Stmt, ...], extents: Mapping[str, int],
+                threads: Mapping[str, int], scratch: Callable[[], Any],
+                tables: Optional[Mapping[str, Sequence[int]]] = None
+                ) -> Tuple[Stmt, ...]:
+    """`body` with no load of an operator behind the operator's last number.
+
+    `extents` is how many numbers an operator is stored over, by the name of
+    its binding, `threads` as for `overrun`, and `scratch` makes a builder for
+    what is added.  The index of a load that some lane makes behind the end is
+    held to the last number, `min(index, end - 1)`.  A lane at a row of the
+    operator is not past it and reads what it read, and the others drop this
+    number as they drop any other: one integer instruction in that load, and
+    no branch.  Of several numbers a lane each is read by itself then, since
+    the lane at the last row may have the first of them alone.
+
+    A load whose address is not known per thread stays as it is.  Not for the
+    explicit vector, whose loads are one message for all lanes.
+    """
+    stmts = _with_parents(body)
+    ends = _operator_ends(stmts, extents)
+    if not ends:
+        return body
+    indices = _Addresses(tuple(body), threads, False, tables or {})
+    known = _counters(stmts)
+    stopped: Dict[int, Tuple[Stmt, ...]] = {}
+    for s, parents in stmts:
+        base = s.args[0] if s.op == Op.LOAD else None
+        if not isinstance(base, Value) or base.id not in ends:
+            continue
+        index, width = _window_access(s, base)
+        end = ends[base.id]
+        between = _interval(index, indices, threads, known)
+        if index is None or (between is not None
+                             and between[1] + width <= end):
+            continue
+        try:
+            reached = _ends(s, index, parents, indices,
+                            _Window(0, 0, 0, 1, ''), threads)
+        except _NotStatic:
+            reached = None
+        if reached is None or reached[1] + width <= end:
+            continue
+        b, value, each = scratch(), s.target[0], []
+        for n in range(width):
+            at = b.op('add', INDEX, index, n, hint='a') if n else index
+            at = b.op('min', INDEX, at, end - 1, hint='a')
+            each.append(value if width == 1 else b.value(
+                ScalarType(value.type.base), hint='data',
+                uniform=value.uniformity, layout=value.layout))
+            b.emit(replace(s, target=(each[n],), args=(base, at), attrs=tuple(
+                (k, v) for k, v in s.attrs if width == 1 or k != 'align')))
+        if width > 1:
+            b.emit(Stmt(Op.PACK, (value,), tuple(each)))
+        stopped[id(s)] = b.finish()
+    return _rebuild(body, stopped) if stopped else body
+
+
+def _operator_ends(stmts, extents: Mapping[str, int]) -> Dict[int, int]:
+    """How many numbers are behind each binding of an operator, by value:
+    what `extents` says by its name -- and for a pointer chosen among
+    bindings, a merged run's member through its table, the least any of them
+    has."""
+    out: Dict[int, int] = {}
+    for s, _ in stmts:
+        if len(s.target) != 1 or not isinstance(s.target[0].type, BufferType):
+            continue
+        members = [out.get(a.id) for a in s.args if isinstance(a, Value)
+                   and isinstance(a.type, BufferType)]
+        if None not in members:
+            end = (min(members) if members
+                   else extents.get(s.attr('extern')))
+            if end is not None:
+                out[s.target[0].id] = end
+    return out
 
 
 #: The statements around one, each with the number of the region it is in.
@@ -256,6 +339,18 @@ def _trips(loop: Stmt) -> Optional[range]:
     if all(isinstance(x, numbers.Integral) for x in (lo, hi, step)) and step:
         return range(int(lo), int(hi), int(step))
     return None
+
+
+def _counters(stmts) -> Dict[int, Optional[Tuple[int, int]]]:
+    """The least and the greatest number of each loop's counter whose trips
+    are known: what `_interval` starts from."""
+    known: Dict[int, Optional[Tuple[int, int]]] = {}
+    for s, _ in stmts:
+        trips = _trips(s)
+        if trips:
+            known[s.induction.id] = (min(trips[0], trips[-1]),
+                                     max(trips[0], trips[-1]))
+    return known
 
 
 def _interval(x, indices: _Addresses, threads: Mapping[str, int],

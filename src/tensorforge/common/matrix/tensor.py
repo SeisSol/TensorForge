@@ -6,6 +6,7 @@ from .boundingbox import BoundingBox
 from . import forms
 
 from functools import reduce
+from operator import index
 from typing import List, Union
 
 import numpy as np
@@ -28,7 +29,7 @@ class Tensor:
         attrs: Union[dict, None] = None):
         self.name = None
         self.alias = alias
-        self.shape = tuple(shape)
+        self.shape = tuple(map(index, shape))
         #: Whether the tensor was described without axes and is not a scalar:
         #: one value per batch element, in memory or in a register.  Carried
         #: with no axes -- an operand is read with an empty index, and an
@@ -780,7 +781,8 @@ class SubTensor(TensorWrapper):
         self.bbox = bbox
         if bbox is None:
             self.bbox = self.tensor.bbox
-        self.offset = offset or ([0] * self.bbox.rank())
+        self.offset = (list(map(index, offset)) if offset
+                       else [0] * self.bbox.rank())
         # Whether this names a *slice* of the tensor rather than the tensor
         # itself.  The two look alike -- both carry a box narrower than the
         # tensor's -- but they mean opposite things when the box is written:

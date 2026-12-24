@@ -32,6 +32,7 @@ sm_100a read back; and on a GH200 / GB200 the volume against NumPy.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import re
 import subprocess
 import types
@@ -478,6 +479,12 @@ def test_tcgen05_s_kernel_text():
 
 # -- the oracle ------------------------------------------------------------------ #
 
+#: What `_on_the_oracle` has run, by the kernel's text and what that was given.
+#: Most of its tests hold a form of the tile to the plain one, bit for bit, and
+#: few of the plain ones differ.
+_RAN = {}
+
+
 def _on_the_oracle(arch, order, count, grid=1, launches=(), **options):
     """Every element of `count` against NumPy on the host oracle, the
     group's trips over them -- the last one's elements past the batch
@@ -508,13 +515,21 @@ def _on_the_oracle(arch, order, count, grid=1, launches=(), **options):
                     out[e, r, c] = read(e, r + c * (r1 - r0))
         return out
 
+    preset = {t.name: [float(v) for v in t.storage_values()]
+              for t in tensors.values()
+              if not t.is_tmp and t.addressing.kind is Addressing.NONE}
+    run = hashlib.sha256(repr((
+        gen.get_launcher(), gen.get_kernel(), preset, order, count, grid,
+        launches)).encode()).digest()
+    if run in _RAN:
+        return gen, _RAN[run]
+
     fill = kernel_eval.Slot(me.SEED)
-    preset, inputs = {}, {}
+    inputs = {}
     for alias, t in tensors.items():
         if t.is_tmp:
             continue
         if t.addressing.kind is Addressing.NONE:
-            preset[t.name] = [float(v) for v in t.storage_values()]
             (r0, r1), (c0, c1) = box(t)
             inputs[alias] = np.asarray(t.get_values())[None, r0:r1, c0:c1]
         else:
@@ -542,6 +557,8 @@ def _on_the_oracle(arch, order, count, grid=1, launches=(), **options):
         scale = np.abs(want[e]).max() or 1.0
         error = np.abs(got[e] - want[e]).max() / scale
         assert error <= 1e-6, (e, error)
+    got.setflags(write=False)
+    _RAN[run] = got
     return gen, got
 
 

@@ -32,6 +32,8 @@ import functools
 import hashlib
 import json
 import lzma
+import re
+import zlib
 from pathlib import Path
 from typing import Dict, Iterator, List, Tuple
 
@@ -42,22 +44,75 @@ CAPTURES = STORE.parents[2] / 'tools' / 'bench' / 'data'
 CURRENT = ('seissol63/cuda', 'seissol63/oneapi')
 
 
-@functools.lru_cache(maxsize=None)
-def _values() -> Dict[str, object]:
-    return json.loads(lzma.decompress((STORE / 'values.json.xz').read_bytes()))
+_decode = json.JSONDecoder().raw_decode
+_gap = re.compile(r'[\s,:]*').match
+
+
+def _text(path: Path) -> str:
+    return lzma.decompress(path.read_bytes()).decode()
+
+
+def _member(text: str, name: str) -> int:
+    """Where the value of `name` begins, a member of the file itself."""
+    at = 1
+    while True:
+        found, at = _decode(text, _gap(text, at).end())
+        at = _gap(text, at).end()
+        if found == name:
+            return at
+        at = _decode(text, at)[1]
+
+
+def _entries(text: str, at: int) -> Dict[str, bytes]:
+    """The members of the JSON object that begins at `at`, each as its text,
+    packed.
+
+    Every process of a test run reads the stores and keeps what it read, and
+    a machine has as many of them as cores.  Parsed, the first store takes
+    1.5 GB of each, as text 240 MB and packed 40 MB.  So a value is parsed
+    to find its end and let go of, and parsed again where it is asked for
+    (`_entry`)."""
+    entries = {}
+    at = _gap(text, at + 1).end()
+    while text[at] != '}':
+        name, at = _decode(text, at)
+        begin = _gap(text, at).end()
+        end = _decode(text, begin)[1]
+        entries[name] = zlib.compress(text[begin:end].encode(), 1)
+        at = _gap(text, end).end()
+    return entries
+
+
+def _entry(packed: bytes):
+    return json.loads(zlib.decompress(packed))
 
 
 @functools.lru_cache(maxsize=None)
-def _system(name: str) -> dict:
-    return json.loads(lzma.decompress((STORE / f'{name}.json.xz').read_bytes()))
+def _values() -> Dict[str, bytes]:
+    return _entries(_text(STORE / 'values.json.xz'), 0)
+
+
+@functools.lru_cache(maxsize=None)
+def _configs(system: str) -> Dict[str, dict]:
+    """The configurations of a system, without the descriptions: they are
+    most of its file, and a run knows its tests without them."""
+    text = _text(STORE / f'{system}.json.xz')
+    return _decode(text, _member(text, 'configs'))[0]
+
+
+@functools.lru_cache(maxsize=None)
+def _descriptions(system: str) -> Dict[str, bytes]:
+    text = _text(STORE / f'{system}.json.xz')
+    return _entries(text, _member(text, 'descriptions'))
 
 
 @functools.lru_cache(maxsize=2)
-def _capture(system: str, name: str) -> dict:
+def _capture(system: str, name: str) -> Tuple[dict, Dict[str, bytes]]:
     """A file of the second store, which holds one configuration with every
-    constant in place."""
-    return json.loads(lzma.decompress(
-        (CAPTURES / system / f'{name}.json.xz').read_bytes()))
+    constant in place: what it was generated with, and its descriptions."""
+    text = _text(CAPTURES / system / f'{name}.json.xz')
+    return (_decode(text, _member(text, 'config'))[0],
+            _entries(text, _member(text, 'descriptions')))
 
 
 def systems() -> List[str]:
@@ -69,7 +124,7 @@ def configs() -> Iterator[Tuple[str, str]]:
     """`(system, configuration)`, e.g. `('elastic-linearck',
     'elastic-linearck-o4-s')`."""
     for system in systems():
-        for config in sorted(_system(system)['configs']):
+        for config in sorted(_configs(system)):
             yield system, config
 
 
@@ -84,29 +139,27 @@ def current() -> Iterator[Tuple[str, str]]:
 def config(system: str, name: str) -> dict:
     """What the configuration was generated with."""
     if system in CURRENT:
-        return _capture(system, name)['config']
-    return _system(system)['configs'][name]['config']
+        return _capture(system, name)[0]
+    return _configs(system)[name]['config']
 
 
 def kernels(system: str, name: str) -> List[str]:
     if system in CURRENT:
-        return sorted(_capture(system, name)['descriptions'])
-    return sorted(_system(system)['configs'][name]['kernels'])
+        return sorted(_capture(system, name)[1])
+    return sorted(_configs(system)[name]['kernels'])
 
 
 def description(system: str, name: str, kernel: str) -> dict:
     """The description yateto sent for `kernel`, values resolved; a fresh
     copy, which a reader may change."""
     if system in CURRENT:
-        return json.loads(json.dumps(
-            _capture(system, name)['descriptions'][kernel]))
-    content = _system(system)
-    digest = content['configs'][name]['kernels'][kernel]
-    desc = json.loads(json.dumps(content['descriptions'][digest]))
+        return _entry(_capture(system, name)[1][kernel])
+    digest = _configs(system)[name]['kernels'][kernel]
+    desc = _entry(_descriptions(system)[digest])
     for tensor in desc['tensors']:
         ref = tensor.get('values')
         if isinstance(ref, dict) and set(ref) == {'ref'}:
-            tensor['values'] = json.loads(json.dumps(_values()[ref['ref']]))
+            tensor['values'] = _entry(_values()[ref['ref']])
     return desc
 
 

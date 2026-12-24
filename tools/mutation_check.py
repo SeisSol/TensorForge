@@ -70,6 +70,7 @@ BUILD = Path('src/tensorforge/backend/pir/build.py')
 SYM = Path('src/tensorforge/backend/symbol.py')
 HIP = Path('src/tensorforge/include/tensorforge_device/hip.h')
 EMIT = Path('src/tensorforge/backend/pir/emit.py')
+DPP_BLOCK = Path('src/tensorforge/backend/instructions/compute/primitives/amd/dpp_block.py')
 BLOCKS = Path('src/tensorforge/backend/pir/block_reads.py')
 SPMD_H = Path('src/tensorforge/include/tensorforge_device/sycl_spmd.h')
 EBLOCKS = Path('src/tensorforge/backend/instructions/memory/element_blocks.py')
@@ -128,6 +129,7 @@ CARRY = Path('src/tensorforge/backend/pir/carry.py')
 ATOMICS = Path('src/tensorforge/backend/pir/atomics.py')
 FORWARD = Path('src/tensorforge/backend/pir/forward.py')
 FLOW = Path('src/tensorforge/backend/pir/flow.py')
+REPEATS = Path('src/tensorforge/backend/pir/repeats.py')
 IMMEDIATES = Path('src/tensorforge/backend/pir/immediates.py')
 SINK = Path('src/tensorforge/backend/pir/sink.py')
 DEMAND = Path('src/tensorforge/backend/pir/demand.py')
@@ -142,6 +144,8 @@ ENTRIES = Path('src/tensorforge/backend/pir/entries.py')
 WRITER = Path('src/tensorforge/backend/writer.py')
 IGC_LISTING = Path('tools/igc_listing.py')
 TENSOR = Path('src/tensorforge/common/matrix/tensor.py')
+SPP = Path('src/tensorforge/common/matrix/spp.py')
+BOX = Path('src/tensorforge/common/matrix/boundingbox.py')
 LANES = Path('src/tensorforge/generators/lanes.py')
 YATETO = Path('src/tensorforge/frontend/yateto.py')
 ANTIUNIFY = Path('src/tensorforge/analysis/antiunify.py')
@@ -1361,6 +1365,36 @@ GROUPS = {
          sub(ORACLE, '        return a - b * _cdiv(a, b)\n', '        return a % b\n', 1)),
     ]),
 
+    # What the host oracle holds behind a run: nothing of its lanes, and of
+    # what it read of the texts all or nothing.
+    'oraclememory': ('tests/test_oracle_memory.py', [
+        ('what was read of the texts held for good',
+         sub(ORACLE, '_compiled.cache_info().currsize) <= KEPT:',
+             '_compiled.cache_info().currsize) >= 0:', 1)),
+        ('the translations held, and the texts they name dropped',
+         sub(ORACLE, '    for read in (_compiled, _dpp_statement,',
+             '    for read in (_dpp_statement,', 1)),
+        ('the texts dropped, and the numbers they go by held',
+         sub(ORACLE, '    for kept in (_PLAIN, _WAVE_TEXTS, _WAVE_KEYS):',
+             '    for kept in (_PLAIN, _WAVE_TEXTS):', 1)),
+        ('the lanes of a block left to the collector',
+         sub(ORACLE, '                _let_go(interps)\n',
+             '                pass\n', 1)),
+        ('the names of a lane cleared, and the lane left to the others',
+         sub(ORACLE, '        vars(lane).clear()\n', '', 1)),
+        ('a lane that runs alone left to the collector',
+         sub(ORACLE, '        _let_go([interp])\n', '', 1)),
+        ('a declaration without a value read by every lane',
+         sub(ORACLE, "            if not m.group('ptr'):\n"
+             '                _PLAIN[text]',
+             "            if init and not m.group('ptr'):\n"
+             '                _PLAIN[text]', 1)),
+        ('a declaration without a value that leaves what the trip before set',
+         sub(ORACLE, '        result = self.ev(value) if value else 0.0\n',
+             '        result = (self.ev(value) if value\n'
+             '                  else self.env.get(target, 0.0))\n', 1)),
+    ]),
+
     # A lane-varying value claims no layout it does not have: an untracked
     # operand the lanes differ in leaves the join untracked, and so does a
     # loop the lanes count from starts of their own.
@@ -1457,6 +1491,26 @@ GROUPS = {
          sub(Path('src/tensorforge/backend/instructions/batch_loop.py'),
              "        if not hasattr(writer, 'batch_id'):\n            yield",
              "        if True:\n            yield")),
+    ]),
+
+    # A block takes its group whole, and never more than it can have.
+    'groupfits': ('tests/test_mult_groups.py', [
+        ('a group past the shared memory of a block',
+         sub(GEN, '      fits = (fits and asked <= '
+                  'hw.max_local_mem_size_per_block\n',
+             '      fits = (fits\n')),
+        ('a group measured by one of its multiplications',
+         sub(GEN, '      asked = ((global_size + num_mults_per_block * '
+                  'size_per_mult)\n',
+             '      asked = ((global_size + size_per_mult)\n')),
+        ('a group past the threads of a block',
+         sub(GEN, '              and num_mults_per_block * self._num_threads\n'
+                  '              <= hw.max_threads_per_block)\n',
+             '              )\n')),
+        ("a group refused in one multiplication's words",
+         sub(GEN, '    if group > 1 and asked <= cap and '
+                  'self._num_threads <= threads:\n',
+             '    if False:\n')),
     ]),
 
     'staging': ('tests/test_staging.py', [
@@ -1614,8 +1668,8 @@ GROUPS = {
          sub(CORE, '        return element // self.block',
              '        return element // (self.block * self.stride)')),
         ('LeadIndex.layout drops the stride',
-         sub(SYM, 'return RegisterLayout((LaneAxis(self._block, self._stride),))',
-             'return RegisterLayout((LaneAxis(self._block, 1),))')),
+         sub(SYM, 'return _one_axis(self._block, self._stride)',
+             'return _one_axis(self._block, 1)')),
         ('holders unions instead of intersecting',
          sub(CORE, '            out &= set(axis.holders(i, threads))',
              '            out |= set(axis.holders(i, threads))')),
@@ -1907,8 +1961,8 @@ GROUPS = {
         # The tag is one of the attributes cse leaves out of a key
         # (`_NO_KEY`); it alone is taken back in.
         ('the tag part of what cse compares',
-         sub(PASSES, "_NO_KEY = frozenset(('transfer', 'unstored') + engines.DERIVED)\n",
-             "_NO_KEY = frozenset(('unstored',) + engines.DERIVED)\n", 1)),
+         sub(PASSES, "_NO_KEY = frozenset(('transfer', 'unstored', 'asked_by')",
+             "_NO_KEY = frozenset(('unstored', 'asked_by')", 1)),
         ('a scope a transfer opened kept by flatten',
          sub(PASSES, "                and all(k == 'transfer' for k, _ in s.attrs)\n",
              '                and not s.attrs\n', 1)),
@@ -2620,8 +2674,8 @@ GROUPS = {
          sub(GEN, '        tensor.written_before = any(w < position for w in where)\n',
              '        tensor.written_before = False\n', 1)),
         ('the block taken for its lanes',
-         sub(GEN, '        block_threads=self._num_threads * (obj.get_mults_per_block() or 1))',
-             '        block_threads=self._num_threads)', 1)),
+         sub(GEN, '        block_threads=self._num_threads * (obj.get_mults_per_block() or 1),',
+             '        block_threads=self._num_threads,', 1)),
     ]),
 
     # `wrap_outputs='auto'` confirmed by the target's compiler: the twin
@@ -4085,29 +4139,24 @@ GROUPS = {
         ('a statement on a chain changed for some of its runs',
          sub(ATOMICS, '            if set(flow.by_stmt.get(stmt, ())) - seen:', '            if False:', 1)),
         ('a type the target cannot add made atomic',
-         sub(ATOMICS, '        if not supported(s.args[1]):', '        if False:', 1)),
+         sub(ATOMICS, '        for s in stores if not supported(s.args[1])}\n',
+             '        for s in stores if False}\n', 1)),
         ('the image carried over a loop left with its bias',
          sub(ATOMICS, '                self.zeroed.add(id(bias))\n', '', 1)),
         ('a guard spelled in text dropped from what a statement stands under',
-         sub(FLOW, '                inner = conds if s.text in self.masks \\\n'
-                   '                    else conds | {(s.text, True)}',
-             '                inner = conds', 1)),
+         sub(FLOW, '        inner = conds if s.text in self.masks \\\n'
+                   '            else conds | {(s.text, True)}\n',
+             '        inner = conds\n', 1)),
         ('a loop that runs again read as running once',
          sub(FLOW, '        self._wrap(s, first)\n', '', 1)),
         ('a write under a guard taken for one that replaces what was there',
-         sub(FLOW, '                    if piece.conds <= conds:\n'
-                   '                        prior = piece.writer\n'
-                   '                        break\n'
-                   '                    certain = False\n',
-             '                    prior = piece.writer\n'
-                   '                    break\n', 1)),
+         sub(FLOW, '                    (piece.writer, piece.conds <= conds, piece.bits)\n',
+             '                    (piece.writer, True, piece.bits)\n', 1)),
         ('a write of a register under a guard taken for one that replaces what was there',
-         sub(FLOW, '                    if layer.conds <= conds:\n'
-                   '                        prior = layer.writer\n'
-                   '                        break\n'
-                   '                    certain = False\n',
-             '                    prior = layer.writer\n'
-                   '                    break\n', 1)),
+         sub(FLOW, '            if layer.conds <= conds:\n'
+                   '                before.append((hit & ~doubted, cell, layer.writer,\n',
+             '            if True:\n'
+             '                before.append((hit & ~doubted, cell, layer.writer,\n', 1)),
         ('what text reads not taken as read',
          sub(FLOW, '                            for layer in table.get(where, ()):\n'
                    '                                self.readers[layer.writer].append(\n'
@@ -4116,9 +4165,8 @@ GROUPS = {
              '                            for layer in table.get(where, ()):\n'
                    '                                pass\n', 1)),
         ('a binding a loop computes taken for one buffer every trip',
-         sub(FLOW, '            hops = tuple(env.get(l.induction.id)\n'
-                   '                         for l in self.loops.get(id(d), ()))',
-             '            hops = ()', 1)),
+         sub(FLOW, '                self._inductions(d) if d is not None else ())\n',
+             '                ())\n', 1)),
         ('a buffer defined anew taken for what it held',
          sub(FLOW, "        if s.op == Op.MARK and s.attr('mark') == 'defines':",
              '        if False:', 1)),
@@ -4407,8 +4455,8 @@ GROUPS = {
          sub(FLOW, '            binding = a.base\n',
              '            return (a.space, id(a.base), None, ())\n', 1)),
         ('a buffer one half of a condition defines empty of the other half\'s stores',
-         sub(FLOW, '                    self._define(a.space, id(a.base), conds)\n',
-             '                    self._reset(a.space, id(a.base), None)\n', 1)),
+         sub(FLOW, '                self._define(a.space, id(a.base), conds)\n',
+             '                self._reset(a.space, id(a.base), None)\n', 1)),
         ('an unplaced store of the other half gone with what a half defines',
          sub(FLOW, '            smeared[:] = [n for n in smeared\n'
                    '                          if not self.insts[n].conds >= conds]\n',
@@ -4606,8 +4654,8 @@ GROUPS = {
          sub(FLOW, "        if (d is not None and d.op == 'select'\n",
              "        if (self.simd and d is not None and d.op == 'select'\n", 1)),
         ('a register written since taken for what it held',
-         sub(FLOW, '            if not layer.conds <= conds or layer.writer != writer:\n'
-                   '                return False\n', '', 1)),
+         sub(FLOW, '            if layer.writer == writer and layer.conds <= conds:\n',
+             '            if True:\n', 1)),
         ('another lane\'s store taken for the lane\'s own',
          sub(FLOW, '                if not r.own and not self._same_on_every_lane(o):\n'
                    '                    continue\n', '', 1)),
@@ -4659,9 +4707,9 @@ GROUPS = {
          sub(FORWARD, "        if kind != 'reg' and s.attr('extern') is not None:",
              '        if False:', 1)),
         ('a guard spelled in text taken to hold',
-         sub(FLOW, '                inner = conds if s.text in self.masks \\\n'
-                   '                    else conds | {(s.text, True)}',
-             '                inner = conds', 1)),
+         sub(FLOW, '        inner = conds if s.text in self.masks \\\n'
+                   '            else conds | {(s.text, True)}\n',
+             '        inner = conds\n', 1)),
         ('masks taken to hold where a global write stands outside them',
          sub(FLOW, '                if a.space in (MemSpace.GLOBAL, MemSpace.UNKNOWN):\n'
                    '                    if not under:\n'
@@ -4678,8 +4726,8 @@ GROUPS = {
          sub(FLOW, '    return (x.op == Op.RAWSTMT and not x.text and bool(x.accesses)',
              '    return (x.op == Op.RAWSTMT and bool(x.accesses)', 1)),
         ('a zeroed declaration taken to hold nothing known',
-         sub(FLOW, "                if zeros and self._values and space is MemSpace.REGISTER:\n"
-                   "                    self.origin[n] = [(mask, ('const', 0))]\n", '', 1)),
+         sub(FLOW, "            if zeros and self._values and space is MemSpace.REGISTER:\n"
+                   "                self.origin[n] = [(mask, ('const', 0))]\n", '', 1)),
         ('a buffer nothing reaches any more left declared',
          sub(FORWARD, '        body = _strip(body, _unreached(body))\n'
                       '        mapped = self.mapped\n',
@@ -4701,28 +4749,29 @@ GROUPS = {
          sub(FLOW, "        if s.op == Op.MARK and s.attr('mark') != 'zeros':\n",
              "        if s.op == Op.MARK:\n", 1)),
         ('a mark around a clearing store taken for a write nobody can place',
-         sub(FLOW, "        if s.op == Op.MARK and s.attr('mark') != 'zeros':\n"
-                   "            # What a later pass is told about the order of the writes\n"
-                   "            # (`clears`, `cleared`): no element changes.\n"
-                   "            return\n", '', 1)),
+         sub(FLOW, "            if s.op == Op.MARK and s.attr('mark') != 'zeros':\n"
+                   "                # What a later pass is told about the order of the writes\n"
+                   "                # (`clears`, `cleared`): no element changes.\n"
+                   "                continue\n", '', 1)),
         ('a load of memory taken from no earlier load',
-         sub(FLOW, '                    found += self._fetches(n, conds, taken)\n',
-             '                    pass\n', 1)),
+         sub(FLOW, '            found += self._fetches(n, conds, taken)\n',
+             '            pass\n', 1)),
         ('an earlier load taken whatever write it found',
-         sub(FLOW, '                    if (found.writer != r.writer\n'
-                   '                            or not self._part(found, lane).certain):\n',
-             '                    if not self._part(found, lane).certain:\n', 1)),
+         sub(FLOW, '                    if found.writer != r.writer:\n'
+                   '                        continue\n', '', 1)),
         ('an earlier load taken where the lane\'s own store answers',
          sub(FLOW, '            left = r.mask & ~taken\n', '            left = r.mask\n', 1)),
         ('the register of an earlier load taken whether it holds it or not',
-         sub(FLOW, '                                   if m & bit\n'
-                   '                                   and self._holds(cell, store, bit, conds)),\n',
-             '                                   if m & bit),\n', 1)),
+         sub(FLOW, '                        if hit:\n'
+                   '                            hit = self._holding_in(cell, store, hit, conds)\n',
+             '', 1)),
         ('two rounds where a chain of copies takes more',
          sub(FORWARD, 'ROUNDS = 4\n', 'ROUNDS = 2\n', 1)),
         ('the last load of an element asked before the first',
-         sub(FLOW, '                    self._fetched[(r.cell_at(lane), lane)].append((load, r))\n',
-             '                    self._fetched[(r.cell_at(lane), lane)].insert(0, (load, r))\n', 1)),
+         sub(FLOW, '                    self._fetched[(cells.key, cells.lead, block)].append(\n'
+                   '                        (load, r, lanes))\n',
+             '                    self._fetched[(cells.key, cells.lead, block)].insert(\n'
+             '                        0, (load, r, lanes))\n', 1)),
         ('a load taken from a load the same round takes read as that one\'s value',
          sub(FORWARD, '            while v.id in mapped:\n'
                       '                v = mapped[v.id]\n', '', 1)),
@@ -4730,8 +4779,8 @@ GROUPS = {
          sub(FLOW, "                if o[0] == 'value' and not self._one_trip(o[1], r.writer, n):",
              '                if False:', 1)),
         ('a value asked of every loop around the load',
-         sub(FLOW, '        loops = self.loops.get(id(d), ())\n',
-             '        loops = self.loops.get(id(self.insts[n].stmt), ())\n', 1)),
+         sub(FLOW, '        loops = self._inductions(d)\n',
+             '        loops = self._inductions(self.insts[n].stmt)\n', 1)),
         ('a value a loop hands on taken for one computed ahead of it',
          sub(FLOW, '        if d.op == Op.FOR and not any(t is v for t in d.target):\n',
              '        if False:\n', 1)),
@@ -4849,7 +4898,7 @@ GROUPS = {
                 'test_a_tail_read_of_a_register_array_is_zero_past_its_lanes', [
         ('the vector placed as under SPMD',
          sub(FLOW, '        if self.simd:\n'
-                   '            return self._place_vector(s, env, mask)\n', '', 1)),
+                   '            return self._place_vector(s, trip, mask)\n', '', 1)),
         ('a vector in memory placed at one element for every lane',
          sub(FLOW, "                step = s.attr('spacing', 1) if spread else 0\n",
              '                step = 0\n', 1)),
@@ -4927,13 +4976,13 @@ GROUPS = {
          sub(FLOW, '                    own = lanes & (1 << lane) if lane >= 0 else 0\n',
              '                    own = lanes\n', 1)),
         ('an access placed for nothing against the budget',
-         sub(FLOW, '                                kind))\n'
+         sub(FLOW, '                placed[mask] = out\n'
                    '        self._spend(len(out))\n',
-             '                                kind))\n'
-                   '        self._spend(0)\n', 1)),
+             '                placed[mask] = out\n'
+             '        self._spend(0)\n', 1)),
         ('the loads fetched before kept by their lane group',
-         sub(FLOW, '                    self._fetched[(r.cell_at(lane), lane)].append((load, r))\n',
-             '                    self._fetched[(r.cell_at(lane), r.mask)].append((load, r))\n', 1)),
+         sub(FLOW, '                    if found.writer != r.writer:\n',
+             '                    if found.writer != r.writer or held != lanes:\n', 1)),
         ('what a lane changes kept for the next lane',
          sub(SHARDS, "        if 'x' not in self._leaves[operand.id]:\n"
                      '            return self.evaluate(operand, env, fixed)\n',
@@ -4958,25 +5007,25 @@ GROUPS = {
                    '                        continue\n',
              '                    pass\n', 1)),
         ('a write of other elements taken for the lanes\' own',
-         sub(FLOW, '                and self.starts == other.starts and self.alone())\n',
-             '                and self.alone())\n', 1)),
+         sub(FLOW, '        return self is other and self.alone()\n',
+             '        return self.alone()\n', 1)),
         ('what several lanes of a write store taken for the first lane\'s',
          sub(FLOW, '            last = self._last = {e2: lane for lane, _, e2 in self.each()}\n',
              '            last = self._last = {e2: lane for lane, _, e2 in\n'
              '                                 reversed(list(self.each()))}\n', 1)),
         ('a write of uncertain standing taken for certain',
-         sub(FLOW, '                        if piece.conds <= conds:\n'
-                   '                            found.append((block, hit, piece, maybe))\n',
-             '                        if True:\n'
-             '                            found.append((block, hit, piece, maybe))\n', 1)),
+         sub(FLOW, '                    if piece.conds <= conds:\n'
+                   '                        found.append((block, hit, piece, maybe))\n',
+             '                    if True:\n'
+             '                        found.append((block, hit, piece, maybe))\n', 1)),
         ('an element keeping one write of uncertain standing more',
          sub(FLOW, '                if seen > _DEPTH:\n', '                if seen > _DEPTH + 1:\n', 1)),
         ('a lane of a write taken to replace what the lane before stored',
          sub(FLOW, '            if e in done:\n'
-                   '                prior, certain = n, True\n'
+                   '                prior, sure = n, True\n'
                    '            else:\n',
              '            if False:\n'
-             '                prior, certain = n, True\n'
+             '                prior, sure = n, True\n'
              '            else:\n', 1)),
         ('a reach a loop tells apart left whole',
          sub(FLOW, '                reach.mask = lanes\n', '                pass\n', 1)),
@@ -4991,13 +5040,13 @@ GROUPS = {
              '                            hit = wrote\n', 1)),
         # s7: the arms of the element check.
         ('the arms of any branch taken to exclude each other',
-         sub(FLOW, "                if s.attr('guard') == 'element_blocks':\n"
-                   "                    # This run's arms, apart from another run's.\n",
-             '                if True:\n'
-             "                    # This run's arms, apart from another run's.\n", 1)),
+         sub(FLOW, "        if s.attr('guard') == 'element_blocks':\n"
+                   "            # This run's arms, apart from another run's.\n",
+             '        if True:\n'
+             "            # This run's arms, apart from another run's.\n", 1)),
         ('the arms of every run of the branch taken for one',
-         sub(FLOW, "                    arm = ('arms', len(self._exclusive))\n",
-             "                    arm = ('arms', 0)\n", 1)),
+         sub(FLOW, "            arm = ('arms', len(self._exclusive))\n",
+             "            arm = ('arms', 0)\n", 1)),
         ('a write taken to exclude its own arm',
          sub(FLOW, '            if name in self._exclusive and (name, not value) in read:\n',
              '            if name in self._exclusive and (name, value) in read:\n', 1)),
@@ -5355,10 +5404,10 @@ GROUPS = {
              '                        builtin in name\n', 1)),
         # s7: the fallback as today's body, the ragged last slot, auto.
         ('the arms of the element check taken for any two',
-         sub(FLOW, "                if s.attr('guard') == 'element_blocks':\n"
-                   "                    # This run's arms, apart from another run's.\n",
-             '                if False:\n'
-             "                    # This run's arms, apart from another run's.\n", 1)),
+         sub(FLOW, "        if s.attr('guard') == 'element_blocks':\n"
+                   "            # This run's arms, apart from another run's.\n",
+             '        if False:\n'
+             "            # This run's arms, apart from another run's.\n", 1)),
         ('the block body\'s unplaced writes met by the fallback',
          sub(FLOW, '        if self._exclusive:\n'
                    '            out = [w for w in out\n',
@@ -5879,6 +5928,45 @@ GROUPS = {
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/amd/dpp_block.py'), "            if any(_MATRIX.search(text) for text in (stmt.attr('asm') or '',\n"
                   "                                                     stmt.text or '')):\n",
              '            if False:\n', 1)),
+    ]),
+    # The wait a block of assembly owes the matrix instruction whose result it
+    # reads, which hipcc keeps for the instructions it sees.
+    'matrixresults': ('tests/test_dpp_block.py '
+                      'tests/test_amd_fused_transpose_isa.py', [
+        ('a block waiting as behind any other instruction',
+         sub(DPP_BLOCK, '    return max([WAIT_STATES] + [results.get(_place(v), 0)\n'
+                        '                                for stmt in run for v in stmt.args])\n',
+             '    return WAIT_STATES\n', 1)),
+        ('an element of a result not taken for it',
+         sub(DPP_BLOCK, '    moves = {Op.EXTRACT, Op.SLICE, Op.INSERT, Op.PACK, Op.SPLIT}\n',
+             '    moves = {Op.SLICE, Op.INSERT, Op.PACK, Op.SPLIT}\n', 1)),
+        ('a vector of results not taken for one',
+         sub(DPP_BLOCK, '    moves = {Op.EXTRACT, Op.SLICE, Op.INSERT, Op.PACK, Op.SPLIT}\n',
+             '    moves = {Op.EXTRACT, Op.SLICE, Op.INSERT, Op.SPLIT}\n', 1)),
+        ('a result put into registers forgotten there',
+         sub(DPP_BLOCK, '                into, states = s.args[:1], owed(s.args[1:2])\n',
+             '                into, states = s.args[:1], 0\n', 1)),
+        ('the registers read once, ahead of the store',
+         sub(DPP_BLOCK, '                    held[_place(v)] = states\n'
+                        '                    changed = True\n',
+             '                    held[_place(v)] = states\n', 1)),
+        ('what a loop hands on not followed',
+         sub(DPP_BLOCK, '                states = owed(handed)\n',
+             '                states = 0\n', 1)),
+        ('gfx90a taken to wait by itself',
+         sub(DPP_BLOCK, "INTERLOCKED = ('gfx942',)\n",
+             "INTERLOCKED = ('gfx90a', 'gfx942')\n", 1)),
+        ('an MI300A made to wait twice',
+         sub(DPP_BLOCK, "INTERLOCKED = ('gfx942',)\n",
+             'INTERLOCKED = ()\n', 1)),
+        ('a wide tile taken for a narrow one',
+         sub(DPP_BLOCK, "    return RESULT_STATES[int(found.group(2)), found.group(1) == 'f64']\n",
+             "    return RESULT_STATES[4, found.group(1) == 'f64']\n", 1)),
+        ('the exchange waiting as behind any other instruction',
+         sub(HIP, '  asm(MFMAWAIT\n', '  asm(DPPWAIT\n', 1)),
+        ('the exchange a state short',
+         sub(HIP, '#define MFMAWAIT "s_nop 3\\n\\t"\n',
+             '#define MFMAWAIT "s_nop 2\\n\\t"\n', 1)),
     ]),
     # Intel's DPAS on the matrix op: the SPMD call over the sub-group, the
     # explicit vector's written into the assignment to its accumulator, and
@@ -12781,6 +12869,41 @@ GROUPS['amdflat'] = ('tests/test_flat_register_images.py -n 4', [
          1)),
 ])
 
+#: What a large test leaves behind in its process.
+GROUPS['clearing'] = ('tests/test_machine.py', [
+    ('what a large test leaves kept',
+     sub(MACHINE, '        if held() > self.held + LEFT:\n',
+         '        if False:\n', 1)),
+    ('what is free kept by the allocator',
+     sub(MACHINE, '                trim(0)\n', '                pass\n', 1)),
+])
+
+#: How many processes `-n auto` starts.  One too many and the system kills
+#: one, or the machine no longer answers: the run ends without a result.
+GROUPS['workers'] = ('tests/test_machine.py', [
+    ('a worker a core, whatever memory there is',
+     sub(MACHINE, 'min(_cores(root), _memory(root) // WORKER)',
+         '_cores(root)', 1)),
+    ('no worker where there is memory for none',
+     sub(MACHINE, 'return max(1, min(_cores(root), _memory(root) // WORKER))',
+         'return min(_cores(root), _memory(root) // WORKER)', 1)),
+    ('the memory of the machine for that of the container',
+     sub(MACHINE, '            memory = min(memory, int(limit) - taken + cached)\n',
+         '            pass\n', 1)),
+    ('files that were read counted as memory taken',
+     sub(MACHINE, 'int(limit) - taken + cached', 'int(limit) - taken', 1)),
+    ('what a container holds already not counted',
+     sub(MACHINE, 'int(limit) - taken + cached', 'int(limit)', 1)),
+    ('the innermost limit alone',
+     sub(MACHINE, '            while group != top:\n',
+         '            while False:\n', 1)),
+    ('the cores of the machine for those of the container',
+     sub(MACHINE, "        if quota != 'max':\n", '        if False:\n', 1)),
+    ("xdist's own variable overruled",
+     sub(CONFTEST, '    if os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):\n',
+         '    if False:\n', 1)),
+])
+
 #: The list of known failures.  Its tests are asked with the list ignored
 #: (`--runxfail`): broken, it would excuse them as well.
 GROUPS['knownfailures'] = ('tests/test_known_failures.py --runxfail -n 4', [
@@ -12820,6 +12943,26 @@ GROUPS['knownfailures'] = ('tests/test_known_failures.py --runxfail -n 4', [
          '    config.stash[COLLECTED] = set()\n', 1)),
 ])
 
+#: The parts of a run (`--part`): a test in none of them is one that no
+#: machine runs.
+GROUPS['parts'] = ('tests/test_known_failures.py --runxfail -n 4', [
+    ('the first part whichever is asked for',
+     sub(CONFTEST, 'here if turn % n == k - 1 else', 'here if turn % n == 0 else',
+         1)),
+    ('the parts dealt out ahead of what `-k` leaves',
+     subs(CONFTEST, ('    yield\n    k, n = config', '    k, n = config'),
+          ('        config.hook.pytest_deselected(items=left)\n',
+           '        config.hook.pytest_deselected(items=left)\n    yield\n'))),
+    ('a part behind the last one, which runs nothing',
+     sub(CONFTEST, '1 <= int(k) <= int(n)', '1 <= int(k)', 1)),
+    ('tests that share their builds dealt out one by one',
+     sub(CONFTEST, '        return str(item.path)\n',
+         '        return item.nodeid\n', 1)),
+    ('what a part leaves out not said',
+     sub(CONFTEST, '        config.hook.pytest_deselected(items=left)\n', '',
+         1)),
+])
+
 #: That what a kernel reads from shared memory it has written, asked of the
 #: text of every lowering.
 GROUPS['sharedwindows'] = ('tests/test_shared_windows.py -n 4', [
@@ -12849,6 +12992,110 @@ GROUPS['compilers'] = (
      sub(Path('tests/harness/syntax.py'),
          '    if _NO_SUCH_HEADER in lowered:\n', '    if False:\n', 1)),
 ])
+
+#: That what a body reads twice for the registers' sake is read twice by the
+#: compiler too, and only that is fenced.
+GROUPS['keptrereads'] = ('tests/test_kept_rereads.py', [
+    ('a load read again on purpose not told from one that is not',
+     sub(BUILD, "                attrs += [('reread', True)]\n",
+         '                pass\n', 1)),
+    ('the operations of a group of elements fenced apart',
+     sub(BUILD, "            if getattr(self.context, 'reread_per_operation', "
+                "False):\n", '            if True:\n', 1)),
+    ('the loads of one operation fenced from each other',
+     sub(EMIT, '        if self._readers.get(base, frozenset()) - '
+               '{operation}:\n',
+         '        if self._readers.get(base):\n', 1)),
+    ('a buffer no other operation read fenced for those one did',
+     sub(EMIT, '        if self._readers.get(base, frozenset()) - '
+               '{operation}:\n',
+         '        if frozenset().union(*self._readers.values()) - '
+         '{operation}:\n', 1)),
+    ('a second fence for the second buffer',
+     sub(EMIT, '                self.writer(fence)\n'
+               '                self._readers = {}\n',
+         '                self.writer(fence)\n'
+         '                self._readers.pop(base)\n', 1)),
+    ('a fence under a condition counted behind it',
+     sub(EMIT, '        for base, readers in before.items():\n',
+         '        for base, readers in ():\n', 1)),
+    ('what a region read forgotten behind it',
+     sub(EMIT, '        for base, readers in before.items():\n',
+         '        self._readers = {}\n'
+         '        for base, readers in before.items():\n', 1)),
+    ('a rendezvous not taken for a fence',
+     sub(EMIT, '                # no compiler takes a value across it.\n'
+               '                self._readers = {}\n',
+         '                pass\n', 1)),
+    ("the fence ptxas's own, which nvcc does not see",
+     sub(CUDA_LEXIC, "    return 'asm volatile(\"\" ::: \"memory\");'\n",
+         "    return 'asm volatile(\"\");'\n", 1)),
+    ('AMD told as well',
+     sub(HIP_LEXIC, "    # up to 12 %.\n    return None\n",
+         "    # up to 12 %.\n    return super().reread_fence()\n", 1)),
+    ('nvcc under HIP not told',
+     sub(HIP_LEXIC, "      return super().reread_fence(num_threads, hw)\n",
+         "      return None\n", 1)),
+    ('ptxas not kept from the reads',
+     sub(EMIT, "            lanes = (getattr(self.context, 'mult_lanes', None)\n"
+               '                     if self._converged else None)\n',
+         '            lanes = None\n', 1)),
+    ('a rendezvous under a condition of a lane',
+     sub(EMIT, "            lanes = (getattr(self.context, 'mult_lanes', None)\n"
+               '                     if self._converged else None)\n',
+         "            lanes = getattr(self.context, 'mult_lanes', None)\n", 1)),
+    ('half a warp waiting for the whole of it',
+     sub(CUDA_LEXIC, '      if num_threads < wave:\n'
+                     '        return self.sync_mult(num_threads, hw)\n'
+                     "    return 'asm",
+         '      if num_threads < wave:\n'
+         '        return self.sync_simd()\n'
+         "    return 'asm", 1)),
+])
+
+#: A body near the register file is written in its own order, one for a group
+#: of elements fenced.
+GROUPS['textorder'] = (
+    'tests/test_text_order.py tests/test_pin_loads.py '
+    'tests/test_lanes_rule.py'
+    '::test_a_body_the_estimate_names_is_not_fenced', [
+        ('a body named only where it is past the file',
+         sub(ABSTR, '  return need >= budget / 4 - NAMES_MARGIN\n',
+             '  return need >= budget / 4\n', 1)),
+        ('every body named',
+         sub(ABSTR, '  return need >= budget / 4 - NAMES_MARGIN\n',
+             '  return True\n', 1)),
+        ("a group's body named without its fences",
+         sub(ABSTR, '  if grouped or getattr(context.get_user_options(), '
+                    "'inline_pir_values',\n"
+                    "                        True) != 'auto':\n",
+             '  if getattr(context.get_user_options(), '
+             "'inline_pir_values',\n"
+             "             True) != 'auto':\n", 1)),
+        ('the body of one element fenced by count as well',
+         sub(ABSTR, '  if not grouped:\n    return 0\n', '', 1)),
+        ("a group's body taken for one element's",
+         sub(GEN, '                  self._element_group is not None)\n',
+             '                  False)\n', 1)),
+        ("a body's order left to what is written behind it",
+         sub(ABSTR, '      context.names_values = False\n', '', 1)),
+        ("ptxas's estimate asked of another compiler's body",
+         sub(ABSTR, "  if str(hw.vendor).lower() != 'nvidia' or budget is "
+                    'None:\n',
+             '  if budget is None:\n', 1)),
+        ('the estimate not heard by the emitter',
+         sub(EMIT, "            or (inlines == 'auto'\n"
+                   "                and getattr(self.context, 'names_values', "
+                   'False)))\n',
+             '            or False)\n', 1)),
+        ('a named body built again pinned',
+         sub(TUNING, '                or _names_by_estimate(builds[cand])):\n',
+             '                ):\n', 1)),
+        ('a body asked to be inlined taken for a named one',
+         sub(TUNING, '            or result.context.get_user_options()'
+                     ".inline_pir_values != 'auto'):\n",
+             '            ):\n', 1)),
+    ])
 
 #: What the tests of staged operands and of the loop around them read off the
 #: text.
@@ -12949,8 +13196,11 @@ GROUPS['numbersharness'] = ('tests/test_numbers_harness.py -n 4', [
     ('a build filed under its text alone',
      sub(NUMBERS, '            _laid_out(gen)))\n', "            ''))\n", 1)),
     ('a build filed without the lanes of a wave',
-     sub(NUMBERS, '            gen._context.target.hw.vec_unit_length,\n',
-         '', 1)),
+     sub(NUMBERS, 'gen._context.target.hw.vec_unit_length, oracle.',
+         'oracle.', 1)),
+    ('a build filed without what the device refuses of its launch',
+     sub(NUMBERS, 'hw.vec_unit_length, oracle.refused(gen),\n',
+         'hw.vec_unit_length,\n', 1)),
     ('an outcome kept when the generator changed',
      sub(NUMBERS, 'build, everything)]', 'build)]', 1)),
     ('an outcome kept when the comparison changed',
@@ -13181,8 +13431,8 @@ GROUPS['samebits'] = (' '.join('tests/test_races.py::test_' + name for name in (
                  'interp.wave', 'interp = Interp(mem, env)\n'
          '                    interp.wave', 1)),
     ("the caller's limit kept from a lane alone",
-     sub(ORACLE, 'interp = Interp(mem, env, limit)\n    interp.run',
-         'interp = Interp(mem, env)\n    interp.run', 1)),
+     sub(ORACLE, 'interp = Interp(mem, env, limit)\n    try:',
+         'interp = Interp(mem, env)\n    try:', 1)),
 ])
 
 #: The tensors in global memory, which the race tracker watches as it does
@@ -14255,6 +14505,24 @@ GROUPS['pastrows'] = (
              '    if stored is not None:\n', 1)),
     ])
 
+#: What an older compiler does not know stands where it does not read it.
+GROUPS['olderclang'] = (
+    'tests/test_buffer_transfers.py -k without_buffer_resources', [
+    ('the buffer resources whatever the compiler',
+     sub(HIP, '#if defined(__HIP_PLATFORM_AMD__) &&                          '
+              '                 \\\n'
+              '    __has_builtin(__builtin_amdgcn_make_buffer_rsrc)\n',
+         '#if defined(__HIP_PLATFORM_AMD__)\n', 1)),
+])
+GROUPS['olderdpcpp'] = (
+    'tests/test_block_reads.py -k an_older_release', [
+    ('a run read with group_load whatever the release',
+     sub(SPMD_H, '#if __LIBSYCL_MAJOR_VERSION >= 8\n', '#if 1\n', 1)),
+    ('the release asked by the extension\'s macro',
+     sub(SPMD_H, '#if __LIBSYCL_MAJOR_VERSION >= 8\n',
+         '#ifdef SYCL_EXT_ONEAPI_GROUP_LOAD_STORE\n', 1)),
+])
+
 # A packed tensor that is both operands of a product is read by its rows and by
 # its entries, each from a copy filled so; and a product of nothing has no
 # block to lay out.
@@ -14349,6 +14617,15 @@ GROUPS['sharedreach'] = ('tests/test_shared_reach.py -n 4', [
      sub(Path('tests/harness/oracle.py'),
          'gen.get_launcher(), kernel, mults)',
          'gen.get_launcher(), gen.get_kernel(), mults)', 1)),
+    ('a launch of more shared memory than a block has called right',
+     sub(HOST_RUN, '(launch.shared_bytes, hw.', '(0, hw.', 1)),
+    ('a launch of more threads than a block has called right',
+     sub(HOST_RUN, '(launch.threads_per_block, hw.', '(0, hw.', 1)),
+    ('what the device refuses of a launch kept to itself',
+     sub(HOST_RUN, '        strays += refused(gen)\n', '', 1)),
+    ('what the device refuses of a small list kept to itself',
+     sub(Path('tests/small_lists.py'),
+         '        strays += oracle.refused(generator)\n', '', 1)),
     ('a kernel that leaves its memory called right',
      sub(SUBJECT, 'self.tensors or self.races or self.strays)',
          'self.tensors or self.races)', 1)),
@@ -14432,6 +14709,433 @@ GROUPS['sharedrun'] = ('tests/test_sparse_layout.py -n 4', [
      sub(MULTILINEAR, '                        writer, self._context, var, k,\n'
          '                        threads=self._num_threads)\n',
          '                        writer, self._context, var, k)\n', 1)),
+])
+
+# No lane reads global memory behind an operator (`pir.reach.stop_at_end`).
+GROUPS['pastend'] = ('tests/test_global_reach.py -n 4', [
+    ('the lanes past the rows not stopped',
+     sub(GEN, 'self._stopped_at_end(self._single_mult_barriers(body))',
+         'self._single_mult_barriers(body)', 1)),
+    ('the lanes stopped one number behind the last',
+     sub(REACH, "at, end - 1, hint='a')", "at, end, hint='a')", 1)),
+    ('the lanes stopped one number ahead of the last',
+     sub(REACH, "at, end - 1, hint='a')", "at, end - 2, hint='a')", 1)),
+    ('the lanes stopped that a condition holds to the rows',
+     sub(REACH, '        if reached is None or reached[1] + width <= end:\n',
+         '        if reached is None:\n', 1)),
+    ('the numbers of a wide load behind its first not counted',
+     sub(REACH, '        if reached is None or reached[1] + width <= end:\n',
+         '        if reached is None or reached[1] < end:\n', 1)),
+    ('the numbers of a wide load all read where its first is',
+     sub(REACH, "b.op('add', INDEX, index, n, hint='a') if n else index",
+         'index', 1)),
+    ('the alignment of a wide load claimed for each of its numbers',
+     sub(REACH, "if width == 1 or k != 'align')))", ')))', 1)),
+    ('a member of a run stopped where the longest ends',
+     sub(REACH, 'end = (min(members) if members',
+         'end = (max(members) if members', 1)),
+])
+
+# A kernel does not depend on whose integers describe it.
+GROUPS['plainints'] = ('tests/test_plain_integers.py -n 4', [
+    ("the entries of a mask counted in numpy's integers",
+     sub(SPP, 'int(np.count_nonzero(self.mask))',
+         'np.count_nonzero(self.mask)', 1, 'MaskSPP')),
+    ("the entries of a list counted in numpy's integers",
+     sub(SPP, 'int(np.count_nonzero(self.indexmask))',
+         'np.count_nonzero(self.indexmask)', 1)),
+    ("the entries of a mask numbered in numpy's integers",
+     sub(SPP, 'preindex = int(self.indexmask[tupleindex])',
+         'preindex = self.indexmask[tupleindex]', 1, 'MaskSPP')),
+    ("the entries of a list numbered in numpy's integers",
+     sub(SPP, 'preindex = int(self.indexmask[tupleindex])',
+         'preindex = self.indexmask[tupleindex]', 1, 'ListSPP')),
+    ("a mask that answers with numpy's truth",
+     sub(SPP, 'return bool(all(', 'return (all(', 1, 'MaskSPP')),
+    ("a list that answers with numpy's truth",
+     sub(SPP, 'return bool(all(', 'return (all(', 1, 'ListSPP')),
+    ("a box that begins at the caller's integers",
+     sub(BOX, 'tuple(map(index, lower))', 'tuple(lower)', 1)),
+    ("a box that ends at the caller's integers",
+     sub(BOX, 'tuple(map(index, upper))', 'tuple(upper)', 1)),
+    ('a box rounded to whole numbers',
+     sub(BOX, 'tuple(map(index, upper))', 'tuple(map(int, upper))', 1)),
+    ("a shape in the caller's integers",
+     sub(TENSOR, 'tuple(map(index, shape))', 'tuple(shape)', 1)),
+    ("the offset of a part in the caller's integers",
+     sub(TENSOR, 'list(map(index, offset))', 'list(offset)', 1)),
+])
+
+COST = Path('src/tensorforge/analysis/cost.py')
+
+#: What generating a kernel computes, counted (`test_generation_work`), and
+#: the arithmetic its decisions are weighed by (`test_cost_model`).
+GROUPS['generationwork'] = (
+    'tests/test_generation_work.py tests/test_cost_model.py -n 4', [
+    ('the collector of cycles left as it is while a kernel is built',
+     sub(GEN, '  @_collecting_rarely()\n  def generate(self):\n',
+         '  def generate(self):\n', 1)),
+    ('the collector left rare behind a build',
+     sub(GEN, '  finally:\n    gc.set_threshold(after, *older)\n',
+         '  finally:\n    pass\n', 1)),
+    ('the collector left rare where a build fails',
+     sub(GEN, '  try:\n    yield\n  finally:\n'
+              '    gc.set_threshold(after, *older)\n',
+         '  yield\n  gc.set_threshold(after, *older)\n', 1)),
+    ('a collector the caller turned off turned on',
+     sub(GEN, '  if not 0 < after < COLLECT_AFTER:\n',
+         '  if after >= COLLECT_AFTER:\n', 1)),
+    ('a collector the caller made rarer made more frequent',
+     sub(GEN, '  if not 0 < after < COLLECT_AFTER:\n',
+         '  if not after:\n', 1)),
+    ('the arithmetic asked for alone read off the whole cost',
+     sub(COST, '    total = 0\n    for descr in descr_list:\n'
+               '        counts = _arithmetic(',
+         '    return list_cost(descr_list).flops\n'
+         '    total = 0\n    for descr in descr_list:\n'
+         '        counts = _arithmetic(', 1)),
+    ('the runs to merge weighed by the whole cost',
+     sub(GEN, '      return size * list_flops(list(descrs)) / whole\n',
+         '      from tensorforge.analysis.cost import list_cost\n'
+         '      return size * list_cost(list(descrs)).flops / whole\n', 2)),
+    ('the arithmetic asked for alone without its additions',
+     sub(COST, "        total += counts.get('mults', 0)"
+               " + counts.get('adds', 0)\n",
+         "        total += counts.get('mults', 0)\n", 1)),
+    ('a scalar multiplied at every contraction point',
+     sub(COST, '    return max(0, tensors - 1) * points'
+               ' + scalars * out_points\n',
+         '    return max(0, tensors - 1) * points + scalars * points\n', 1)),
+    ('an assignment charged the addition of its first term',
+     sub(COST, "            'adds': points if descr.add"
+               " else max(0, points - out_points),\n",
+         "            'adds': points,\n", 1)),
+])
+
+#: That a build is left out only where it would repeat the one before it, and
+#: that no name tells of it.
+GROUPS['buildsleftout'] = (
+    'tests/test_reread_over_budget.py tests/test_generation_work.py -n 4', [
+    ('the operation that asks for a load not told',
+     sub(BUILD, "            attrs += [('asked_by', self._joined)]\n",
+         '            pass\n', 1)),
+    ('an address told of as a number that is kept to an operation',
+     sub(BUILD, '        if (self._joined and space not in (MemSpace.REGISTER, '
+                'MemSpace.NONE)\n'
+                "                and getattr(type_, 'base', None) in "
+                '_NUMBERS):\n',
+         '        if (self._joined\n'
+         '                and space not in (MemSpace.REGISTER, '
+         'MemSpace.NONE)):\n', 1)),
+    ('the loads of two operations kept apart by who asks for them',
+     sub(PASSES, "_NO_KEY = frozenset(('transfer', 'unstored', 'asked_by')",
+         "_NO_KEY = frozenset(('transfer', 'unstored')", 1)),
+    ("a load that takes another operation's place not told",
+     sub(PASSES, '                    and prev[3] != asked_by):\n',
+         '                    and prev[3] != asked_by\n'
+         '                    and _may_stand_in(prev[2], s)):\n', 1)),
+    ('a build left out where an operand is handed on',
+     sub(ABSTR, '    return (body is self._body and not self.handed_on\n',
+         '    return (body is self._body\n', 1)),
+    ('what an earlier build handed on held against a later one',
+     sub(ABSTR, '      del self.handed_on[:]\n', '', 1)),
+    ('a body taken for the one built behind it',
+     sub(ABSTR, '    return (body is self._body and not self.handed_on\n',
+         '    return (not self.handed_on\n', 1)),
+    ('a window decided behind the writing of the body not asked for',
+     sub(ABSTR, '            and self._decided == '
+                'self._context.swizzle_decisions)\n', '            )\n', 1)),
+    ('a build whose outcome is known made all the same',
+     sub(ABSTR, '  if latest is not None and latest.repeats(body):\n',
+         '  if False:\n', 1)),
+    ('a build left out that takes no numbers',
+     sub(ABSTR, '      self._names.skip(self._since, self._until)\n',
+         '      pass\n', 1)),
+    ("a build's numbers counted without its pipeline's",
+     sub(ABSTR, '      self._body = finish(builder, body)\n'
+                '      self._until = self._mark()\n',
+         '      self._until = self._mark()\n'
+         '      self._body = finish(builder, body)\n', 1)),
+    ('the numbers of a writing a decision overtook counted as well',
+     sub(ABSTR, '_deciding_swizzles(context, latest.begun(attempt), lanes),\n',
+         'latest.begun(_deciding_swizzles(context, attempt, lanes)),\n', 1)),
+    ("the shared memory objects' numbers left where they are",
+     sub(WRITER, '        self.objects += until[1] - since[1]\n', '', 1)),
+])
+
+#: That the build `fission='auto'` reads the code of is the kernel where it is
+#: not cut, and only there, and says what the kernel would.
+GROUPS['probekept'] = (
+    'tests/test_fission_probe_storage.py tests/test_generation_work.py -n 4', [
+    ('a kernel left whole built again behind its probe',
+     sub(GEN, '    if self._fission_pieces <= 1:\n'
+              '      return self._take_over_whole(probe)\n', '', 1)),
+    ('a kernel that is cut taken as its probe built it',
+     sub(GEN, '    if self._fission_pieces <= 1:\n'
+              '      return self._take_over_whole(probe)\n',
+         '    return self._take_over_whole(probe)\n', 1)),
+    ('a probe that leaves out what the row of the PVC table says',
+     sub(GEN, '    other._pvc_note = self._pvc_note\n', '', 1)),
+])
+
+#: That a section is placed again for the shards of its operands only where
+#: it may hold one, and is otherwise what it would have been.
+GROUPS['shardsasked'] = (
+    'tests/test_generation_work.py tests/test_shard_loads.py -n 4', [
+    ('a section that holds no shard built for one all the same',
+     sub(GEN, '    if budget and not self._holds_no_shard(budget):\n',
+         '    if budget:\n', 1)),
+    ('a section that would hold a shard left without',
+     sub(GEN, '      if pir.holds_shards(body, **spec):\n'
+              '        return False\n', '', 1)),
+    ('the first body a build optimized asked alone',
+     sub(GEN, '    for body in built.bodies:\n',
+         '    for body in built.bodies[:1]:\n', 1)),
+    ('a build that kept no body taken for one that holds nothing',
+     sub(GEN, '    if (built is None or not built.bodies\n',
+         '    if (built is None\n', 1)),
+    ('a window the build decided not asked for',
+     sub(GEN, '    if (built is None or not built.bodies\n'
+              '        or built.decided != '
+              'self._context.swizzle_decisions):\n',
+         '    if built is None or not built.bodies:\n', 1)),
+    ('another block than the one built for taken for it',
+     sub(GEN, '    if (built.mults != mults\n        and output_price(',
+         '    if (False\n        and output_price(', 1)),
+    ('a build for another block thrown away where nothing is weighed by it',
+     sub(GEN, '    if (built.mults != mults\n        and output_price(',
+         '    if (built.mults != mults\n        or output_price(', 1)),
+    ('a placement left out that takes no numbers',
+     sub(GEN, '    self._names.skip(built.since, built.until)\n', '', 1)),
+    ('what is said of the operands not held lost',
+     sub(GEN, '      said += section.shard_report\n', '', 1)),
+])
+
+#: That a flow runs only for a pass that has a statement to ask it about.
+GROUPS['flowsasked'] = (
+    'tests/test_generation_work.py tests/test_accumulate_atomically.py '
+    'tests/test_sink.py -n 4', [
+    ('the flow run where the target adds none of the types atomically',
+     sub(ATOMICS, '    if len(reasons) == len(stores):\n',
+         '    if False:\n', 1)),
+    ('a type the target cannot add taken for the type of every store',
+     sub(ATOMICS, '    if len(reasons) == len(stores):\n',
+         '    if reasons:\n', 1)),
+    ('why a store stays not said where the flow is not run',
+     sub(ATOMICS, '        _say_stays(report, stores, reasons)\n'
+                  '        return body\n', '        return body\n', 1)),
+    ('the flow run for a body that stores no number',
+     sub(SINK, '    if not any(x.op == Op.STORE and sink.number_store(x)\n'
+               '               for x in walk_stmts(body)):\n',
+         '    if False:\n', 1)),
+    ('a body with a number to sink left for the values it stores as well',
+     sub(SINK, '    if not any(x.op == Op.STORE and sink.number_store(x)\n'
+               '               for x in walk_stmts(body)):\n',
+         '    if not all(sink.number_store(x) for x in walk_stmts(body)\n'
+         '               if x.op == Op.STORE):\n', 1)),
+])
+
+#: What a flow does once for all the trips of a loop, and for all the
+#: accesses that reach the same.
+GROUPS['flowtrips'] = ('tests/test_flow.py -n 4', [
+    ('an access no trip moves placed again every trip',
+     sub(FLOW, '                placed[mask] = out\n', '                pass\n', 1)),
+    ('an access a trip moves taken to stay where the first trip had it',
+     sub(FLOW, '                     None if moves or leaves - _LANE else {})\n',
+         '                     None if moves else {})\n', 1)),
+    ('the buffer of the first trip taken for the one of every trip',
+     sub(FLOW, '        moves = any(i in env for i in named[3])\n',
+         '        moves = False\n', 1)),
+    ('what an index came to in one trip taken for the next one',
+     sub(FLOW, '        return _Trip({**self.env, induction: hop},\n'
+               '                     self.hops + ((induction, hop),))\n',
+         '        out = _Trip({**self.env, induction: hop},\n'
+         '                    self.hops + ((induction, hop),))\n'
+         '        out.values, out.lanes = self.values, self.lanes\n'
+         '        return out\n', 1)),
+    ('every trip looking through the list it runs',
+     sub(FLOW, '        if steps is None:\n'
+               '            steps = self._steps[id(stmts)] = self._steps_of(stmts)\n',
+         '        if True:\n'
+         '            steps = self._steps_of(stmts)\n', 1)),
+    ('a guard of the trip taken for what it was in the first',
+     sub(FLOW, '        key = (cond.id, mask) if len(leaves) == 1 else None\n',
+         '        key = (cond.id, mask)\n', 1)),
+    ('the induction of a loop taken for what a statement computes',
+     sub(FLOW, '                            defs=targets)\n',
+         '                            defs=self.defs)\n', 1)),
+    ('a wide access taken for a narrow one from the same start',
+     sub(FLOW, '        key = (starts, width, mask)\n',
+         '        key = (starts, mask)\n', 1)),
+    ('lanes with others between them taken for a run of lanes',
+     sub(FLOW, '        elif w == 1 and _consecutive(self.starts) '
+               'and _consecutive(self.lanes):\n',
+         '        elif w == 1 and _consecutive(self.starts):\n', 1)),
+    ('a load of a register answered for where nobody asks',
+     sub(FLOW, '                if self._registers_too '
+               'or isinstance(read[0][1], _Cells):\n',
+         '                if True:\n', 1)),
+])
+
+#: That a nest's repeated accesses are copied where a copy is what building
+#: them once more adds, and only there (`pir.repeats`).
+GROUPS['repeats'] = ('tests/test_repeats.py -n 4', [
+    ('what a nest asks for again built every time',
+     sub(REPEATS, '        if made.steps is None:\n', '        if True:\n', 1)),
+    ('a copy written behind a change of what it goes by',
+     sub(REPEATS, '        if made.epoch != writer._epoch:\n'
+                  '            return False\n', '', 1)),
+    ('a copy written in a loop opened since',
+     sub(REPEATS, '            if scope.loop:\n'
+                  '                return False\n', '', 1)),
+    ('a copy written behind the scope of the first',
+     sub(REPEATS, '                return False\n        return False\n',
+         '                return False\n        return True\n', 1)),
+    ('what the first adds besides taken for what it adds each time',
+     sub(REPEATS, 'if made.tries < 2\n', 'if made.tries < 1\n', 1)),
+    ('one transfer written again under its tag',
+     sub(REPEATS, '        if (writer._next_transfer != tags\n'
+                  '                or [t.id', '        if ([t.id', 1)),
+    ('a number that no statement shows left out',
+     sub(REPEATS, '        if (writer._next_transfer != tags\n'
+                  '                or [t.id for s in added for t in s.target]\n'
+                  '                != list(range(last + 1, '
+                  'writer.last_number() + 1))):\n',
+         '        if writer._next_transfer != tags:\n', 1)),
+    ('what the asker computed from the value it hands over taken as ahead',
+     sub(REPEATS, '            return (not isinstance(x, Value) '
+                  'or x.id <= newest\n                    or x.id in found)\n',
+         '            return (not isinstance(x, Value) or x.id in found\n'
+         '                    or x.id <= last and x.id not in places)\n', 1)),
+    ('the value handed over the first time written every time',
+     subs(REPEATS, ('        newest = last if given is None else '
+                    'given.id - 1\n', '        newest = last\n'),
+          ('        places = {} if given is None else {given.id: _GIVEN}\n',
+           '        places = {}\n'))),
+    ('arithmetic the builder shares written again',
+     sub(REPEATS, '            if (len(s.target) == 1 '
+                  'and s.target[0].id in shared\n'
+                  '                    and all([same(x) for x in s.args])):\n',
+         '            if False:\n', 1)),
+    ('arithmetic over what is read anew taken for shared',
+     sub(REPEATS, '            if (len(s.target) == 1 '
+                  'and s.target[0].id in shared\n'
+                  '                    and all([same(x) for x in s.args])):\n',
+         '            if len(s.target) == 1 and s.target[0].id in shared:\n',
+         1)),
+    ('a tuple of values handed back as the first gave it',
+     sub(REPEATS, '        if out is not None and not isinstance(out, Value):\n'
+                  '            return out\n', '', 1)),
+    ('the value handed over handed back as one of its own',
+     sub(REPEATS, '        if place == _GIVEN:\n            return out\n', '',
+         1)),
+    ('a guard written again without what it holds',
+     sub(REPEATS, '            if (s.op not in _COPIED '
+                  'or not same(s.predicate)\n',
+         '            if (not same(s.predicate)\n', 1)),
+    ('a predicate of its own kept from the first',
+     sub(REPEATS, '            if (s.op not in _COPIED '
+                  'or not same(s.predicate)\n',
+         '            if (s.op not in _COPIED\n', 1)),
+    ('an operand that is another each time kept from the first',
+     sub(REPEATS, '                    or not all([same(x) or x.id in places '
+                  'for x in s.args])\n', '', 1)),
+    ('an access through a pointer of its own kept from the first',
+     sub(REPEATS, '                    or not all([same(a.base) '
+                  'for a in s.accesses])\n', '', 1)),
+    ('a value named in an attribute kept from the first',
+     sub(REPEATS, '                    or not all([same(x) for _, v in s.attrs\n'
+                  '                                for x in _named(v)])\n', '',
+         1)),
+    ('a declared name declared again',
+     sub(REPEATS, "                    or any([name == 'extern' "
+                  "for name, _ in s.attrs])\n", '', 1)),
+    ('a value named in text kept from the first',
+     sub(REPEATS, '                    or (s.text is not None\n'
+                  '                        and any([name in s.text '
+                  'for name in names]))):\n', '                    ):\n', 1)),
+    ('arithmetic the asker may have done as well done again',
+     sub(REPEATS, '                    and not {at for _, at in own} '
+                  '- {_GIVEN, place}):\n', '                    and False):\n',
+         1)),
+    ('arithmetic over what it hands back done again',
+     sub(REPEATS, '                    and not {at for _, at in own} '
+                  '- {_GIVEN, place}):\n',
+         '                    and not {at for _, at in own} - {_GIVEN}):\n',
+         1)),
+    ('a value of another kind written as the first was',
+     sub(REPEATS, '        if given is not None and _said(given) '
+                  '!= made.given:\n            return build()\n', '', 1)),
+    ('a value written in place not told of',
+     sub(BUILD, '                if not written or not '
+                'isinstance(a.base.type, BufferType):\n',
+         '                if (not written\n'
+         '                        and isinstance(a.base.type, BufferType)):\n',
+         1)),
+    ('the first write of an image not told of',
+     sub(BUILD, '                if not written or not '
+                'isinstance(a.base.type, BufferType):\n',
+         '                if not isinstance(a.base.type, BufferType):\n', 1)),
+    ('arithmetic over an image between two writes taken for one',
+     sub(BUILD, '        # writes alone say nothing (`_wrote`).\n'
+                '        self._epoch += 1\n',
+         '        # writes alone say nothing (`_wrote`).\n', 1)),
+    ('what another operation reads taken for the read of the one before',
+     sub(BUILD, '        self._joined += 1\n        self._epoch += 1\n',
+         '        self._joined += 1\n', 1)),
+    ('what an attempt taken back computed taken to be there',
+     sub(BUILD, '        del scope.body[mark:]\n        self._epoch += 1\n',
+         '        del scope.body[mark:]\n', 1)),
+    ('what is noted outside the body not told of',
+     sub(BUILD, '        self._undo.append(undo)\n        self._epoch += 1\n',
+         '        self._undo.append(undo)\n', 1)),
+    ('a body of another width taken for this one',
+     sub(MULTILINEAR, '                return ((*what, width, '
+                      '*[names[at] for at in places])\n',
+         '                return ((*what, *[names[at] for at in places])\n',
+         1)),
+    ('the steps of one body taken for one another',
+     sub(MULTILINEAR, '                cells = [cell(places, i, c)\n',
+         '                cells = [cell(places, i)\n', 1)),
+    ('an operand taken for another one read at the same index',
+     sub(MULTILINEAR, '                cells = [cell(places, i, c)\n',
+         '                cells = [cell(places, c)\n', 1)),
+    ('a partial sum read as the output is',
+     sub(MULTILINEAR, "            value = again(cell(written_at, 'load', "
+                      "turn),\n",
+         "            value = again(cell(written_at, 'load'),\n", 1)),
+    ('a partial sum written where the output is',
+     sub(MULTILINEAR, "            again(cell(written_at, 'store', turn),\n",
+         "            again(cell(written_at, 'store'),\n", 1)),
+    ('the sum of the first step written at every step',
+     sub(MULTILINEAR, '                  lambda: image.store(writer, '
+                      'self._context, total, ns, False),\n'
+                      '                  given=total)\n',
+         '                  lambda: image.store(writer, self._context, total, '
+         'ns, False))\n', 1)),
+    ('a pack read for another body taken for the one of this',
+     sub(MULTILINEAR, '                    v = again(None if (i, c) in packs '
+                      'else at,\n',
+         '                    v = again(at,\n', 1)),
+    ('whether a cell is zero asked every time it is read',
+     sub(MULTILINEAR, '            if cell not in zeros:\n',
+         '            if True:\n', 1)),
+    ('a cell the image does not hold taken for one it does',
+     sub(SYM, '    return x._key() + (x._unstored,)\n',
+         '    return x._key()\n', 1)),
+    ('one element of a distributed dimension taken for the number',
+     sub(SYM, '    return (int(x),)\n', '    return int(x)\n', 1)),
+    ('a layout noted at every store',
+     sub(SYM, '    if layout is None or layout == self.layout:\n'
+              '      return\n    if writer is not None and hasattr(writer, '
+              "'on_rollback'):\n",
+         '    if layout is None:\n'
+         "      return\n    if writer is not None and hasattr(writer, "
+         "'on_rollback'):\n", 1)),
+    ("a layout of numpy's integers taken for one of Python's",
+     sub(SYM, '@lru_cache(maxsize=None, typed=True)\n'
+              'def _one_axis(', '@lru_cache(maxsize=None)\n'
+              'def _one_axis(', 1)),
 ])
 
 

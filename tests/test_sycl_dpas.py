@@ -378,7 +378,7 @@ def _seissol(kernel, order=6, precision='s'):
 
 def _constants(gen):
     return {s.obj.alias: s.obj
-            for s in gen._scopes.get_global_scope().values()
+            for s in gen.built._scopes.get_global_scope().values()
             if getattr(s.obj, 'addressing', None) is Addressing.NONE}
 
 
@@ -601,8 +601,8 @@ def test_each_reader_of_a_shared_operator_gets_its_tiles():
     gen = _generate(_seissol('gpu_derivative'), _ctx(sycl_dpas=True))
     src = gen.get_kernel()
     assert 'alignas(256) constexpr float' in src
-    copies = [t for t in gen._module_operands
-              if gen._scopes.get_symbol(t) is not None]
+    copies = [t for t in gen.built._module_operands
+              if gen.built._scopes.get_symbol(t) is not None]
     assert copies and all(t.storage_parts == ds.SPLIT_TERMS
                           and t.storage_order is not None for t in copies)
     unordered = _generate(_seissol('gpu_derivative'),
@@ -729,34 +729,34 @@ def _forget_picks():
     tuning._LOADED.clear()
 
 
-def _tuned(dtype=Datatype.F32, backend='oneapi', arch='pvc', **options):
+def _tuned(trial, dtype=Datatype.F32, backend='oneapi', arch='pvc',
+           **options):
     """`local_flux` at sixteen lanes as the lanes rule starts it: the
     factory, the context, the origin and its build."""
     from tensorforge.generators import tuning
-    from tensorforge.generators.generator import Generator
     from test_lanes_rule import _local_flux
     factory = _local_flux(m=56, n=9, datatype=dtype)
     context = _ctx(backend, arch, dtype, **options)
     origin = tuning.start(factory(), context)
-    first = tuning.build(factory, context, origin, Generator.trial)
+    first = tuning.build(factory, context, origin, trial)
     assert first.ok
     return factory, context, origin, first
 
 
-def _twins(*args, **options):
+def _twins(trial, *args, **options):
     from tensorforge.generators import tuning
-    factory, context, origin, first = _tuned(*args, **options)
+    factory, context, origin, first = _tuned(trial, *args, **options)
     return tuning._dpas_candidates(factory(), first, context, origin, None)
 
 
-def test_auto_offers_the_path_with_and_without_the_fence():
+def test_auto_offers_the_path_with_and_without_the_fence(trial):
     """Not the D chains: their count is lower, and they run slower."""
-    twins = _twins(sycl_dpas='auto')
+    twins = _twins(trial, sycl_dpas='auto')
     assert [t.get('sycl_dpas_fence') for t in twins] == [None, True]
     assert all(t.get('sycl_dpas') is True and t.get('mma_d_layout') is None
                for t in twins)
     # A fence the caller states stays as stated.
-    stated = _twins(sycl_dpas='auto', sycl_dpas_fence=False)
+    stated = _twins(trial, sycl_dpas='auto', sycl_dpas_fence=False)
     assert len(stated) == 1 and stated[0].get('sycl_dpas_fence') is None
 
 
@@ -767,13 +767,13 @@ def test_auto_offers_the_path_with_and_without_the_fence():
     (Datatype.F64, 'oneapi', {'sycl_dpas': 'auto'}),
     (Datatype.F32, 'esimd', {'sycl_dpas': 'auto'}),
 ], ids=['not asked', 'asked on', 'asked off', 'double', 'esimd'])
-def test_auto_alone_offers_twins(dtype, backend, options):
-    assert _twins(dtype, backend, **options) == []
+def test_auto_alone_offers_twins(trial, dtype, backend, options):
+    assert _twins(trial, dtype, backend, **options) == []
 
 
-def test_no_twins_where_the_igc_lacks_the_builtin(monkeypatch):
+def test_no_twins_where_the_igc_lacks_the_builtin(monkeypatch, trial):
     monkeypatch.setattr(toolchain, 'intel_dpas_tf32', lambda *a, **k: False)
-    assert _twins(sycl_dpas='auto') == []
+    assert _twins(trial, sycl_dpas='auto') == []
 
 
 class _Compiler:
@@ -791,24 +791,23 @@ class _Compiler:
         return toolchain.Resources(registers=128, spill_bytes=spilled)
 
 
-def _rule(monkeypatch, dpas_count, compiler):
+def _rule(monkeypatch, trial, dpas_count, compiler):
     from tensorforge.generators import tuning
-    from tensorforge.generators.generator import Generator
     monkeypatch.setattr(tuning, 'executed_instructions', lambda result: (
         dpas_count if result.candidate.get('sycl_dpas') is True else 2000.0))
-    factory, context, origin, first = _tuned(sycl_dpas='auto')
+    factory, context, origin, first = _tuned(trial, sycl_dpas='auto')
     return tuning.lanes_rule(factory, context, compiler, origin, first,
-                             generate=Generator.trial)
+                             generate=trial)
 
 
 @pytest.mark.parametrize('dpas_count,taken', [(1000.0, True),
                                               (1950.0, False),
                                               (3000.0, False)])
 def test_the_rule_takes_the_path_where_the_count_says(
-        monkeypatch, _forget_picks, dpas_count, taken):
+        monkeypatch, trial, _forget_picks, dpas_count, taken):
     """By the margin every pick has to win by (`DEVIATION_MARGIN`); the
     fence, which spills the same here, is left."""
-    pick = _rule(monkeypatch, dpas_count, _Compiler())
+    pick = _rule(monkeypatch, trial, dpas_count, _Compiler())
     assert (pick.get('sycl_dpas') is True) is taken
     assert pick.get('sycl_dpas_fence') is None
 
@@ -821,23 +820,23 @@ def test_the_rule_takes_the_path_where_the_count_says(
     (0, 19 * 1024, False),     # past the floor
 ])
 def test_the_rule_leaves_the_path_where_igc_spills_it(
-        monkeypatch, _forget_picks, default, dpas, taken):
+        monkeypatch, trial, _forget_picks, default, dpas, taken):
     """`DPAS_SPILL_GROWTH` over the default's spilling, at least
     `DPAS_SPILL_FLOOR`: the walk's price of a spilled byte would leave the
     twin wherever it spills at all."""
     from tensorforge.generators import tuning
     assert (tuning.DPAS_SPILL_GROWTH, tuning.DPAS_SPILL_FLOOR) == (2.0,
                                                                   18 * 1024)
-    pick = _rule(monkeypatch, 1000.0, _Compiler(default, dpas))
+    pick = _rule(monkeypatch, trial, 1000.0, _Compiler(default, dpas))
     assert (pick.get('sycl_dpas') is True) is taken
 
 
 @pytest.mark.parametrize('dpas,fence,fenced', [(3648, 7360, False),
                                                (17280, 9408, True),
                                                (0, 20000, False)])
-def test_the_fence_where_igc_spills_it_less(monkeypatch, _forget_picks,
+def test_the_fence_where_igc_spills_it_less(monkeypatch, trial, _forget_picks,
                                             dpas, fence, fenced):
-    pick = _rule(monkeypatch, 1000.0, _Compiler(0, dpas, fence))
+    pick = _rule(monkeypatch, trial, 1000.0, _Compiler(0, dpas, fence))
     assert pick.get('sycl_dpas') is True
     assert (pick.get('sycl_dpas_fence') is True) is fenced
 

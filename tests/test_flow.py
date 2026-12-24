@@ -13,9 +13,11 @@ loop that runs again, a write nothing can place -- and the ways it is not.
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
-from tensorforge.backend.pir import IRBuilder, verify
+from tensorforge.backend.pir import IRBuilder, flow, shards, verify
 from tensorforge.backend.pir.core import (BOOL, INDEX, SIZE, BufferType,
                                           Effect, MemSpace, Op, ScalarType,
                                           Uniformity, walk_stmts)
@@ -197,6 +199,24 @@ def test_a_broadcast_takes_what_each_lane_loaded_before_lane_by_lane():
             and s.accesses[0].space is MemSpace.GLOBAL][1]
     found = [(m, o) for n in f.executions(load) for m, o in f.forward.get(n, ())]
     assert [(m, o[0]) for m, o in found] == [(1, 'reg')]
+
+
+def test_a_read_takes_what_some_of_its_lanes_loaded_before():
+    """The lanes below 8 loaded their own element of `q` into `r` before; of
+    all the lanes that then read theirs, those 8 read it from `r`."""
+    t = Body()
+    b = t.b
+    r = t.registers('r', 1)
+    with b.if_(b.op('lt', BOOL, t.lane, 8)):
+        b.store(r, b.load(t.q, t.lane), 0)
+    b.store(t.p, b.load(t.q, t.lane), t.lane)
+    body = b.finish()
+    verify(body)
+    f = Flow(body, LANES, arena='shrMem', values=True, before=False)
+    load = [s for s in walk_stmts(body) if s.op == Op.LOAD and s.accesses
+            and s.accesses[0].space is MemSpace.GLOBAL][1]
+    found = [(m, o) for n in f.executions(load) for m, o in f.forward.get(n, ())]
+    assert [(m, o[0]) for m, o in found] == [(0xFF, 'reg')]
 
 
 def test_an_index_that_picks_by_lane_is_asked_lane_by_lane():
@@ -771,3 +791,140 @@ def test_a_promise_of_a_zero_reads_the_store_it_speaks_of():
     assert sorted(f.readers[stored]) == [(said, f.full & ~rows),
                                          (loaded, rows)]
     assert f.readers[said] == [(loaded, f.full & ~rows)]
+
+
+# -- what a trip of a loop costs, and what it does not ------------------------
+
+def _counted(trips, arithmetic=3, moved=False):
+    """`trips` trips of a loop that reads an element of `q` a lane, computes
+    with it in `arithmetic` statements and stores what comes out into `p`;
+    with `moved`, it reads another column every trip."""
+    t = Body()
+    b = t.b
+    with b.for_(0, trips, 1, unroll=True) as hop:
+        x = b.load(t.q, t.element(hop.induction) if moved else t.lane)
+        for _ in range(arithmetic):
+            x = b.op('mul', REAL, x, x)
+        b.store(t.p, x, t.lane)
+    body = b.finish()
+    verify(body)
+    return body
+
+
+def _lines(body):
+    """How many lines of `pir.flow` and `pir.shards` a flow over `body`
+    runs: its work, the same on every machine."""
+    ran = []
+
+    def line(frame, event, arg):
+        if event == 'line':
+            ran.append(1)
+        return line
+
+    def call(frame, event, arg):
+        ours = frame.f_code.co_filename in (flow.__file__, shards.__file__)
+        return line if ours else None
+
+    before = sys.gettrace()
+    sys.settrace(call)
+    try:
+        Flow(body, LANES, arena='shrMem')
+    finally:
+        sys.settrace(before)
+    return len(ran)
+
+
+def test_a_trip_of_a_loop_costs_what_it_touches():
+    """A counted loop is run trip by trip, and most of what stands in one is
+    arithmetic: another trip asks the statements that read or write an
+    element, and no other."""
+    few, many = (_lines(_counted(16, n)) - _lines(_counted(2, n))
+                 for n in (3, 300))
+    assert few == many
+
+
+@pytest.mark.parametrize('moved', [False, True], ids=['stays', 'moved'])
+def test_an_access_no_trip_moves_is_placed_once(monkeypatch, moved):
+    """What the lanes reach is asked of an index once for all the trips of
+    the loops around it that are not in it, and trip by trip for the others."""
+    asked = []
+    evaluate = shards._Indices.evaluate_lanes
+    monkeypatch.setattr(shards._Indices, 'evaluate_lanes', lambda *a: (
+        asked.append(1), evaluate(*a))[1])
+    counts = []
+    for trips in (2, 16):
+        del asked[:]
+        Flow(_counted(trips, moved=moved), LANES, arena='shrMem')
+        counts.append(len(asked))
+    assert (counts[0] < counts[1]) == moved
+
+
+def test_a_guard_of_the_trip_is_asked_every_trip():
+    """`lane < 8 (hop + 1)` holds for the lanes below 8 in the first trip
+    and for those below 16 in the second."""
+    t = Body()
+    b = t.b
+    r = t.registers('r0', 1)
+    with b.for_(0, 2, 1, unroll=True) as hop:
+        bound = b.op('mul', INDEX, b.op('add', INDEX, hop.induction, 1), 8)
+        with b.if_(b.op('lt', BOOL, t.lane, bound)):
+            b.store(r, 1.0, 0)
+    f = t.flow()
+    store, = _stmts(f, Op.STORE, MemSpace.REGISTER)
+    assert [f.insts[n].mask for n in f.executions(store)] == [0xFF, 0xFFFF]
+
+
+def test_a_wide_read_and_a_narrow_one_from_one_start_reach_their_own():
+    """Each lane below 12 stores `q[2 l]` and then `q[2 l + 1]`: a read of
+    `q[2 l]` finds the first store, ahead of a read of the pair and behind
+    it, and the read of the pair finds both."""
+    t = Body()
+    b = t.b
+    at = b.op('mul', INDEX, t.lane, 2)
+    with b.if_(b.op('lt', BOOL, t.lane, 12)):
+        b.store(t.q, 1.0, at)
+        b.store(t.q, 2.0, b.op('add', INDEX, at, 1))
+        for type_ in (REAL, ScalarType(F32, 2), REAL):
+            b.load(t.q, at, type_=type_, align=8)
+    f = t.flow()
+    stores = [n for s in _stmts(f, Op.STORE, MemSpace.GLOBAL)
+              for n in f.executions(s)]
+    found = [{r.writer for r in _reaches(f, load)}
+             for load in _stmts(f, Op.LOAD, MemSpace.GLOBAL)]
+    assert found == [{stores[0]}, set(stores), {stores[0]}]
+
+
+def test_lanes_with_others_between_them_reach_elements_side_by_side():
+    """Every other lane stores `q[l / 2]` and reads it back: elements next
+    to each other, of lanes that are not."""
+    t = Body()
+    b = t.b
+    at = b.op('div', INDEX, t.lane, 2)
+    with b.if_(b.op('eq', BOOL, b.op('rem', INDEX, t.lane, 2), 0)):
+        b.store(t.q, 1.0, at)
+        b.store(t.p, b.load(t.q, at), t.lane)
+    f = t.flow()
+    load, = _stmts(f, Op.LOAD, MemSpace.GLOBAL)
+    (r,) = _reaches(f, load)
+    assert r.own and r.certain and r.mask == 0x55555555
+
+
+def test_a_flow_answers_for_the_loads_it_is_asked_of():
+    """Without `registers`, for a load of memory as with them -- the number
+    behind the register the store read -- and for one of a register not."""
+    t = Body()
+    b = t.b
+    r = t.registers('r0', 1)
+    b.store(r, 2.0, 0)
+    b.store(t.q, b.load(r, 0), t.lane)
+    b.store(t.p, b.load(t.q, t.lane), t.lane)
+    body = b.finish()
+    verify(body)
+    every, memory = (
+        Flow(body, LANES, arena='shrMem', values=True, before=False, **asked)
+        for asked in ({}, {'registers': False}))
+    (own,), (read,) = (every.executions(s) for s in walk_stmts(body)
+                       if s.op == Op.LOAD)
+    assert every.forward[own] and every.forward[read]
+    assert memory.forward == {read: every.forward[read]}
+    assert memory.numbers == {read: every.numbers[read]}

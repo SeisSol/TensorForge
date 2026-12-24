@@ -72,6 +72,7 @@ register read that takes its place as well.
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import cached_property
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .core import (BOOL, Access, BufferType, Effect, IRError, MemSpace, Op,
@@ -133,7 +134,7 @@ def forward_memory(body: Tuple[Stmt, ...], scratch, *, threads: int,
             # A broadcast within the lanes of the multiplication runs on
             # blocks of a power of two (`__shfl_sync`'s width).
             flow = Flow(body, threads, arena, masks=masks, values=True,
-                        before=False,
+                        before=False, registers=registers,
                         fetches=registers if fetches is None else fetches,
                         exchange=exchange is not None and not simd
                         and threads <= exchange
@@ -184,6 +185,8 @@ def _dead_stores(flow: Flow, taken: Set[int], kept: Set[int]) -> Set[int]:
 
     def read(n: int) -> bool:
         """Does a load read execution `n`, or a zero promised of it?"""
+        if n not in flow.readers:
+            return False
         asked: Set[int] = set()
         left = [n]
         while left:
@@ -217,6 +220,8 @@ def _said_of(flow: Flow, stores: Set[int]) -> Set[int]:
     """The promises of a zero (`mark zeros`) that stand on what `stores`
     left, by statement id.  They go with them: without the store the
     registers hold what they held before it."""
+    if not stores:
+        return set()
     return {id(flow.insts[r].stmt) for s in walk_stmts(flow.body)
             if id(s) in stores for n in flow.executions(s)
             for r, _ in flow.readers.get(n, ())
@@ -341,10 +346,6 @@ class _Forward:
         #: How many lanes one exchange reaches, where loads are read across
         #: the lanes (`_across`).
         self.exchange = exchange
-        self.allocs: Dict[int, Stmt] = {
-            id(s.target[0]): s for s in walk_stmts(flow.body)
-            if s.op == Op.ALLOC and s.target}
-        self.where = _Positions(flow.body)
         #: Loads that become another load, by statement id.
         self.rebuilt: Dict[int, List[Stmt]] = {}
         #: Loads whose value is another, by the id of their target.
@@ -354,13 +355,6 @@ class _Forward:
         #: Which lanes of a load's value anything reads; under the explicit
         #: vector, every one (`_read`).
         self.demand = None if flow.simd else Demand(flow, sub_group)
-        #: Per execution of a load of memory, the stores into registers of
-        #: what it read (`Flow.held`); and per such store, the load's
-        #: execution it stores.  Empty where the flow lists no loads that
-        #: earlier loads stand for (`fetches`).
-        self.held = flow.held()
-        self.feeds: Dict[int, int] = {store: n for n, found in self.held.items()
-                                      for _, _, store in found}
         #: Per execution of a load this round takes, the lanes it gives
         #: something other than what memory holds -- lanes nothing read when
         #: the round began (`_clashes`).
@@ -368,6 +362,31 @@ class _Forward:
         #: Per store into registers, the lanes whose registers a load this
         #: round takes reads from now on (`_clashes`).
         self.relied: Dict[int, int] = {}
+
+    # What only a load that is taken asks for, and most rounds take none.
+
+    @cached_property
+    def allocs(self) -> Dict[int, Stmt]:
+        """The declaration of each buffer the body declares, by its id."""
+        return {id(s.target[0]): s for s in walk_stmts(self.flow.body)
+                if s.op == Op.ALLOC and s.target}
+
+    @cached_property
+    def where(self) -> '_Positions':
+        return _Positions(self.flow.body)
+
+    @cached_property
+    def held(self) -> Dict[int, Tuple[Tuple[int, Tuple, int], ...]]:
+        """Per execution of a load of memory, the stores into registers of
+        what it read (`Flow.held`).  Empty where the flow lists no loads that
+        earlier loads stand for (`fetches`)."""
+        return self.flow.held()
+
+    @cached_property
+    def feeds(self) -> Dict[int, int]:
+        """Per store of `held`, the load's execution it stores."""
+        return {store: n for n, found in self.held.items()
+                for _, _, store in found}
 
     def run(self) -> Tuple[Stmt, ...]:
         for s in walk_stmts(self.flow.body):
@@ -722,7 +741,7 @@ class _Forward:
         registers of the lanes that take part, and a lane a branch leaves
         out takes no part."""
         flow = self.flow
-        for p in flow.parents.get(id(s), ()):
+        for p in flow.parents(s):
             if p.op == Op.IF:
                 if not flow.alike(p.cond):
                     return False
@@ -898,7 +917,7 @@ class _Forward:
             return None
         if any(len(addr) != 1 for _, addr in points):
             return None
-        loops = self.flow.loops.get(id(s), ())
+        loops = self.flow.loops(s)
         unrolled = {l.induction.id for l in loops if l.attr('unroll')}
         fit = _fit([(env, addr[0]) for env, addr in points])
         if fit is None or set(fit[1]) - unrolled:
@@ -937,7 +956,7 @@ class _Forward:
         if any(t is v for t in d.target):
             return self.where.dominates(d, s)
         # An argument of a region: inside it.
-        return d in self.flow.parents.get(id(s), ())
+        return d in self.flow.parents(s)
 
     # -- the rewrite ------------------------------------------------------ #
 

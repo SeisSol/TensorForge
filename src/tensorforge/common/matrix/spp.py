@@ -6,7 +6,12 @@ import numpy as np
 
 class SparsityPattern:
     """Which entries of a tensor are stored: `is_nz`, `count_nz`, and the
-    `linear_index` that numbers them."""
+    `linear_index` that numbers them.
+
+    What they answer are Python's own integers.  numpy's are not `int` to
+    whoever asks, and which of its functions return them changes from one
+    release to the next (`count_nonzero` does from 2.3 on): the kernel would
+    depend on the numpy it was generated with."""
 
 class FullSPP(SparsityPattern):
     def __init__(self, shape, permute=None):
@@ -64,14 +69,15 @@ class MaskSPP(SparsityPattern):
         #print(self.indexmask)
 
     def is_nz(self, index):
-        return all(i < s for i, s in zip(index, self.mask.shape)) and self.mask[tuple(index)]
+        return bool(all(i < s for i, s in zip(index, self.mask.shape))
+                    and self.mask[tuple(index)])
 
     def count_nz(self):
-        return np.count_nonzero(self.mask)
+        return int(np.count_nonzero(self.mask))
 
     def linear_index(self, tupleindex):
         if all(ti < ims for ti, ims in zip(tupleindex, self.indexmask.shape)):
-            preindex = self.indexmask[tupleindex]
+            preindex = int(self.indexmask[tupleindex])
             return preindex - 1 if preindex > 0 else None
         else:
             return None
@@ -89,14 +95,15 @@ class ListSPP(SparsityPattern):
             self.indexmask[tuple(entry)] = i
 
     def is_nz(self, index):
-        return all(i < s for i, s in zip(index, self.indexmask.shape)) and self.indexmask[tuple(index)] > 0
+        return bool(all(i < s for i, s in zip(index, self.indexmask.shape))
+                    and self.indexmask[tuple(index)] > 0)
 
     def count_nz(self):
-        return np.count_nonzero(self.indexmask)
+        return int(np.count_nonzero(self.indexmask))
 
     def linear_index(self, tupleindex):
         if all(ti < ims for ti, ims in zip(tupleindex, self.indexmask.shape)):
-            preindex = self.indexmask[tupleindex]
+            preindex = int(self.indexmask[tupleindex])
             return preindex - 1 if preindex > 0 else None
         else:
             return None
