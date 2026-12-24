@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from tensorforge.analysis import cost
 from tensorforge.common.context import Context, Options
 from tensorforge.generators import generator as generators
 from tensorforge.generators.generator import Generator
@@ -123,3 +124,24 @@ def test_a_rarer_collector_of_the_callers_own_stays(monkeypatch, collector,
     settings, _ = _within_a_build(monkeypatch)
     assert settings == {(after, 10, 10)}
     assert gc.get_threshold() == (after, 10, 10)
+
+
+# -- what an operation costs ------------------------------------------------- #
+
+def test_no_decision_of_a_build_walks_an_iteration_space(monkeypatch):
+    """Which runs to merge goes by the arithmetic, run by run
+    (`Generator._runs_to_merge`), and that is read off the iteration spaces.
+    The count of what their zeros leave is a report's: one `is_nz` per
+    operand and point, up to two fifths of the time a kernel took."""
+    walked, weighed = [], []
+    points, flops = cost._nonzero_points, cost.list_flops
+    monkeypatch.setattr(cost, '_nonzero_points', lambda *a: (
+        walked.append(a), points(*a))[1])
+    monkeypatch.setattr(cost, 'list_flops', lambda descrs: (
+        weighed.append(len(descrs)), flops(descrs))[1])
+    # A cache nothing fits in, so that every run is weighed.
+    generator = _generate(_generator('local_flux', 'gfx942', 'hip',
+                                     merge_icache_fraction=1e-6))
+    assert generator.built is not generator, 'nothing was merged'
+    assert len(weighed) > 2
+    assert not walked

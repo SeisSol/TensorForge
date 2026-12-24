@@ -14650,8 +14650,12 @@ GROUPS['sharedrun'] = ('tests/test_sparse_layout.py -n 4', [
          '                        writer, self._context, var, k)\n', 1)),
 ])
 
-#: What generating a kernel computes, counted (`test_generation_work`).
-GROUPS['generationwork'] = ('tests/test_generation_work.py -n 4', [
+COST = Path('src/tensorforge/analysis/cost.py')
+
+#: What generating a kernel computes, counted (`test_generation_work`), and
+#: the arithmetic its decisions are weighed by (`test_cost_model`).
+GROUPS['generationwork'] = (
+    'tests/test_generation_work.py tests/test_cost_model.py -n 4', [
     ('the collector of cycles left as it is while a kernel is built',
      sub(GEN, '  @_collecting_rarely()\n  def generate(self):\n',
          '  def generate(self):\n', 1)),
@@ -14668,6 +14672,28 @@ GROUPS['generationwork'] = ('tests/test_generation_work.py -n 4', [
     ('a collector the caller made rarer made more frequent',
      sub(GEN, '  if not 0 < after < COLLECT_AFTER:\n',
          '  if not after:\n', 1)),
+    ('the arithmetic asked for alone read off the whole cost',
+     sub(COST, '    total = 0\n    for descr in descr_list:\n'
+               '        counts = _arithmetic(',
+         '    return list_cost(descr_list).flops\n'
+         '    total = 0\n    for descr in descr_list:\n'
+         '        counts = _arithmetic(', 1)),
+    ('the runs to merge weighed by the whole cost',
+     sub(GEN, '      return size * list_flops(list(descrs)) / whole\n',
+         '      from tensorforge.analysis.cost import list_cost\n'
+         '      return size * list_cost(list(descrs)).flops / whole\n', 2)),
+    ('the arithmetic asked for alone without its additions',
+     sub(COST, "        total += counts.get('mults', 0)"
+               " + counts.get('adds', 0)\n",
+         "        total += counts.get('mults', 0)\n", 1)),
+    ('a scalar multiplied at every contraction point',
+     sub(COST, '    return max(0, tensors - 1) * points'
+               ' + scalars * out_points\n',
+         '    return max(0, tensors - 1) * points + scalars * points\n', 1)),
+    ('an assignment charged the addition of its first term',
+     sub(COST, "            'adds': points if descr.add"
+               " else max(0, points - out_points),\n",
+         "            'adds': points,\n", 1)),
 ])
 
 

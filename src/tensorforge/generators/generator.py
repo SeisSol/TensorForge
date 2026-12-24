@@ -1912,7 +1912,7 @@ class Generator:
     capacity = getattr(hw, 'icache_size', None)
     if not capacity:
       return False
-    from tensorforge.analysis.cost import list_cost
+    from tensorforge.analysis.cost import list_flops
     from tensorforge.analysis.icache import code_bytes
     everything = roll(list(self._given), min_count=opts.merge_min_count,
                       max_arity=opts.merge_max_arity)
@@ -1937,7 +1937,7 @@ class Generator:
     above = code_bytes(probe.metrics.written_code_units, hw)
     below = code_bytes(probe.metrics.code_units, hw)
     if (above is None or below is None or above <= budget
-            or not list_cost(list(self._given)).flops):
+            or not list_flops(list(self._given))):
       return self._keep_written_out()
     if (below > budget
             and len(self._runs_to_merge(budget, below)) == len(everything)):
@@ -2123,12 +2123,12 @@ class Generator:
     `budget`, a run's share of it its share of the arithmetic.  A run merged
     is a strictly shorter list, so two answers of one length are the same
     runs."""
-    from tensorforge.analysis.cost import list_cost
+    from tensorforge.analysis.cost import list_flops
     opts = self._context.get_user_options()
-    whole = list_cost(list(self._given)).flops
+    whole = list_flops(list(self._given))
 
     def share(descrs):
-      return size * list_cost(list(descrs)).flops / whole
+      return size * list_flops(list(descrs)) / whole
 
     return roll(list(self._given), min_count=opts.merge_min_count,
                 max_arity=opts.merge_max_arity, fit_within=budget, size=share)
@@ -2148,7 +2148,7 @@ class Generator:
     the operands were stored ahead of it (`_operand_storage`): where the list
     starts again that does not build on that.
     """
-    from tensorforge.analysis.cost import list_cost
+    from tensorforge.analysis.cost import list_flops
     from tensorforge.analysis.icache import code_bytes
     opts = self._context.get_user_options()
     hw = self._context.target.hw
@@ -2160,7 +2160,7 @@ class Generator:
       return self._keep_written_out()
     size = code_bytes(probe.metrics.code_units, hw)
     budget = opts.merge_icache_fraction * hw.icache_size
-    whole = list_cost(list(self._given)).flops
+    whole = list_flops(list(self._given))
     if size is None or size <= budget or not whole:
       if self._emit_loops != probe._emit_loops or self._param_tables:
         return self._keep_written_out()
@@ -2172,7 +2172,7 @@ class Generator:
         return self._take_over(merged)
 
     def share(descrs):
-      return size * list_cost(list(descrs)).flops / whole
+      return size * list_flops(list(descrs)) / whole
 
     # Built as a sibling first, so that a failure leaves this generator as it
     # was; taken over whole where it succeeds, rather than built again.
@@ -2550,8 +2550,8 @@ class Generator:
       return False
     if (not getattr(hw, 'icache_size', None)
         and str(hw.vendor).lower() in FISSION_CODE):
-      from tensorforge.analysis.cost import list_cost
-      if list_cost(self._given).flops < FISSION_PROBE_FLOPS:
+      from tensorforge.analysis.cost import list_flops
+      if list_flops(self._given) < FISSION_PROBE_FLOPS:
         return False
     from tensorforge.analysis.icache import code_bytes
     probe = self._sibling()
@@ -2588,7 +2588,7 @@ class Generator:
     three, yet 20 to 35 % faster on GH200, where two of the three pieces
     fit the cache.  True where the whole build was taken over."""
     import warnings
-    from tensorforge.analysis.cost import list_cost
+    from tensorforge.analysis.cost import list_flops
     from tensorforge.analysis.icache import ICacheBudgetWarning, code_bytes
     capacity = getattr(hw, 'icache_size', None)
     if not capacity or not getattr(hw, 'icache_miss_factor', None):
@@ -2598,8 +2598,8 @@ class Generator:
       # Cut where the caller cut it (`_cut_for_fission` adds nothing then).
       return False
     cuts = fission_cuts(descrs)
-    work = [list_cost(list(d.operations()) if isinstance(d, ForDescr)
-                      else [d]).flops for d in descrs]
+    work = [list_flops(list(d.operations()) if isinstance(d, ForDescr)
+                       else [d]) for d in descrs]
     total = sum(work)
     if not cuts or total < FISSION_PROBE_FLOPS:
       # Too little arithmetic to come near the cache: SeisSol's densest
@@ -2699,12 +2699,12 @@ class Generator:
       # The multi-element layout's section is the kernel's whole list, which
       # its plan was made for.
       return descrs
-    from tensorforge.analysis.cost import list_cost
+    from tensorforge.analysis.cost import list_flops
     from tensorforge.generators.descriptions import BlockBarrierDescr
     cuts = fission_cuts(descrs)
     if len(cuts) < pieces - 1:
       return descrs
-    flops = [list_cost([d]).flops for d in descrs]
+    flops = [list_flops([d]) for d in descrs]
     total = sum(flops) or 1
     before = {i: sum(flops[:i]) / total for i in cuts}
     chosen = None
@@ -2721,10 +2721,10 @@ class Generator:
           window=self._context.get_user_options().fission_cut
           == 'window_rereads') or None
     elif self._context.get_user_options().fission_cut == 'operators':
-      # The arithmetic of a merged run is its iterations' (`list_cost` has
-      # no cost for the loop itself and counts it as nothing).
-      work = [list_cost(list(d.operations()) if isinstance(d, ForDescr)
-                        else [d]).flops for d in descrs]
+      # The arithmetic of a merged run is its iterations' (`list_flops` has
+      # no model of the loop itself and counts it as nothing).
+      work = [list_flops(list(d.operations()) if isinstance(d, ForDescr)
+                         else [d]) for d in descrs]
       whole = sum(work) or 1
       chosen = cuts_by_operators(
           descrs, cuts, pieces, {i: sum(work[:i]) / whole for i in cuts})
