@@ -2584,20 +2584,6 @@ declare('amd_matrix_k4_pipeline',
             '+1 % at 1 and +28 % at 2.  Read where a lane holds one step of '
             'an issue, as with CDNA\'s F32 and F64 instructions.')
 
-declare('amd_row_lookahead',
-        default=-1,
-        env='TF_AMD_ROW_LOOKAHEAD',
-        parse=parse_int,
-        doc='How many rows ahead the fused DPP chain in the row order '
-            '(`codegen._fused_rows`) reads its lead operand.  0 reads each '
-            '`A(i, k)` at its own row, behind the pins that end the row before '
-            '(`tensorforge::pin`, volatile assembly, which orders memory as '
-            'well), so an LDS read waits its whole latency every row.  Each row '
-            'ahead costs the slots\' registers once.  -1 leaves it to the target '
-            '(`codegen.AUTO_LOOKAHEAD`): two rows on CDNA at 32 lanes in double '
-            'precision, where MI300A measured -8 to -11 % at order 8 and no '
-            'kernel slower, none elsewhere.')
-
 declare('amd_dpp_waits',
         default='needed',
         env='TF_AMD_DPP_WAITS',

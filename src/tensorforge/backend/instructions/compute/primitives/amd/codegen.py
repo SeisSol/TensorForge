@@ -941,26 +941,23 @@ def _move_row(writer, src, vtype, threads, row):
                            layout=MOVDPP16.produces(**mv))
 
 
-#: The rows the row order reads ahead where `Options.amd_row_lookahead` is left
-#: to the target (-1): two on CDNA at 32 lanes in double precision, none
-#: elsewhere.  MI300A, two rows ahead against none at 32 lanes: elastic order 8
-#: derivative -8 %, localFluxAll -11 %, volume -9 %; order 6 derivative -10 %,
-#: volume -3 %; viscoelastic order 6 -1 to -4 %; order 4 unchanged -- no kernel
-#: slower.  At 16 lanes it went both ways (order 8 localFluxAll and volume +6 to
-#: +11 %), so it stays off there.
-AUTO_LOOKAHEAD = 2
+#: The rows the row order reads ahead on CDNA at 32 lanes in double precision
+#: (`_row_lookahead`): read at its own row, an `A(i, k)` stands behind the pins
+#: that end the row before, which order memory as well, and an LDS read waits
+#: its whole latency every row.  MI300A, two rows ahead against none at 32
+#: lanes: elastic order 8 derivative -8 %, localFluxAll -11 %, volume -9 %;
+#: order 6 derivative -10 %, volume -3 %; viscoelastic order 6 -1 to -4 %;
+#: order 4 unchanged -- no kernel slower.  At 16 lanes it went both ways (order
+#: 8 localFluxAll and volume +6 to +11 %), so it stays off there.  Each row
+#: ahead costs the slots' registers once.
+ROW_LOOKAHEAD = 2
 
 
-def _row_lookahead(ctx, threads=None, dtype=None) -> int:
+def _row_lookahead(ctx, threads, dtype) -> int:
     """How many rows ahead the row order reads its lead operand
-    (`Options.amd_row_lookahead`; -1 asks `AUTO_LOOKAHEAD`'s rule)."""
-    opts = ctx.get_user_options() if hasattr(ctx, 'get_user_options') else None
-    value = getattr(opts, 'amd_row_lookahead', 0)
-    value = -1 if value is None else int(value)
-    if value >= 0:
-        return value
+    (`ROW_LOOKAHEAD`)."""
     if cdna2(ctx) and threads == 32 and dtype == Datatype.F64:
-        return AUTO_LOOKAHEAD
+        return ROW_LOOKAHEAD
     return 0
 
 
