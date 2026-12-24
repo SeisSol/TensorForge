@@ -377,6 +377,8 @@ def test_the_section_geometry_is_the_same_rolled_or_not():
             assert looped.dest_union(tensor) == plain.dest_union(tensor)
             assert looped.written_in_slices(tensor) == \
                 plain.written_in_slices(tensor)
+            assert looped.read_behind_write(tensor) == \
+                plain.read_behind_write(tensor)
 
 
 def test_a_plain_descriptor_stands_for_itself():

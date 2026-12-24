@@ -667,18 +667,27 @@ class MultilinearBuilder(OperationBuilder):
 
   def _adds_atomically(self, dest_symbol) -> bool:
     """Whether what an accumulation adds onto `dest_symbol` in global memory
-    goes out as an atomic update: the vendor prefers one, and the target has
-    the instruction for this type at this width.
+    goes out as an atomic update: the vendor prefers one, the target has the
+    instruction for this type at this width, and nothing in the section reads
+    the sum.
 
     Both ends of an accumulation follow this.  `_get_target_symbol` hands out
     no bias, since the update finds the old value in memory, and `_make_store`
     emits the update.  Asked of the preference alone, the first left the old
     value out on every AMD target; the second asks for the instruction, and
     where there is none it stored the product over what nobody had read.
+
+    An operation that reads the destination behind the accumulation takes the
+    register image for its value (`_resolve_reuse`), and an image owed to an
+    atomic update holds the terms alone.  SeisSol's viscoelastic local flux
+    adds the four faces onto `Qext` and computes `Q` and `Qane` from it: both
+    came out without what `Qext` held before the kernel.  So a sum the section
+    reads is built onto the old value and stored.
     """
     return (self._policy.atomic_accumulation
             and self._context.target.native_atomic(
-                None, dest_symbol.get_fptype(), self._lead_width))
+                None, dest_symbol.get_fptype(), self._lead_width)
+            and not self._plan.read_behind_write(self._dest_obj.tensor))
 
   def _get_target_symbol(self, prev=False, next=False):
     dest_symbol = self._scopes.get_symbol(self._dest_obj.tensor)
@@ -1027,8 +1036,10 @@ class MultilinearBuilder(OperationBuilder):
             # the instruction can still have a lowering that cannot reach it
             # -- ESIMD is the case, where the value is a vector and the SPMD
             # `atomic_ref` has no scalar to bind.
-            supported=self._context.target.native_atomic(
-                None, dest_symbol.get_fptype(), self._lead_width),
+            #
+            # And the same question `_get_target_symbol` asked: where it had
+            # the old value read, adding the sum would count it twice.
+            supported=self._adds_atomically(dest_symbol),
             policy=self._policy)
         result = choose_result_placement(
             legal_result_placements(written_in_slices=in_slices),

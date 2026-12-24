@@ -14,6 +14,10 @@ nothing of what was there.
 
 SeisSol adds its volume and surface integrals to the degrees of freedom this
 way, so a target that loses the old value computes nothing right.
+
+An atomic add leaves the sum in memory and nowhere else.  A kernel that goes
+on to compute with it reads the old value first, adds in its registers and
+stores, whatever the target has: the terms alone are not the sum.
 """
 
 from __future__ import annotations
@@ -40,7 +44,9 @@ from tensorforge.reference import kernel_eval
 ROWS, COLS, K, TERMS = 20, 8, 6, 4
 SEED = 5
 
-SHAPES = ['single', 'sum', 'slices', 'behind', 'begun']
+#: Those whose kernel reads a sum it made.
+READ = ['read', 'pairs']
+SHAPES = ['single', 'sum', 'slices', 'behind', 'begun', *READ]
 
 
 def _tensor(shape, alias, dtype, addressing=Addressing.STRIDED):
@@ -58,7 +64,9 @@ def _shape(name, dtype):
     after the other; `behind` adds to `P` and then twice to `Q`, so that the
     second sum finds the first in a register; `begun` sets each half of the
     columns to a product and adds two more, so that what is added to is what
-    the kernel itself has just stored."""
+    the kernel itself has just stored; `read` adds four products to `Q` and
+    computes `O` from the sum; `pairs` does so with a `Q` and an `O` to each
+    product."""
     q = _tensor([ROWS, COLS], 'Q', dtype)
 
     def factors(i, columns=COLS):
@@ -78,6 +86,17 @@ def _shape(name, dtype):
         return [_product(SubTensor(p), *factors(0)),
                 _product(SubTensor(q), *factors(1)),
                 _product(SubTensor(q), *factors(2))]
+    if name in READ:
+        c = _tensor([COLS, COLS], 'C', dtype)
+        out = []
+        for i in range(TERMS):
+            if name == 'pairs':
+                q = _tensor([ROWS, COLS], f'Q{i}', dtype)
+            out.append(_product(SubTensor(q), *factors(i)))
+            if name == 'pairs' or i == TERMS - 1:
+                o = _tensor([ROWS, COLS], f'O{i}', dtype)
+                out.append(_product(SubTensor(o), q, c, add=False))
+        return out
     return [_product(SubTensor(q), *factors(i))
             for i in range(1 if name == 'single' else TERMS)]
 
@@ -108,15 +127,17 @@ def test_what_an_output_held_is_read_or_added_to(arch, dtype, shape):
     """By the text, since the host oracle does not run AMD's kernels, and
     written out: in a merged run the output has the name of the table it is
     selected from.  `begun` adds to what the kernel stored, which has to be
-    read all the same."""
+    read all the same, and a sum the kernel reads has to have been read ahead
+    of it."""
     descrs = _shape(shape, dtype)
     text = _built(descrs, False, arch=arch, backend='hip',
                   fp_type=dtype).get_kernel()
-    for tensor in _outputs(descrs):
+    for tensor in _outputs(d for d in descrs if d.add):
         name = re.escape(f'glb_{tensor.name}')
         added = re.search(rf'atomic\w*\([^;]*{name}\b', text)
         read = re.search(rf'=[^=;]*{name}\[', text)
         assert added or read, f'{tensor.alias} is only written'
+        assert read or shape not in READ, f'{tensor.alias} is never read'
 
 
 def _expected(descrs):
@@ -158,7 +179,7 @@ def test_the_sum_is_the_same_with_the_instruction_and_without(
     gen = _built(descrs, merged, arch='sm_86', backend='cuda',
                  fp_type=Datatype.F64)
     text = gen.get_kernel()
-    assert ('atomicAdd' in text) == instruction
+    assert ('atomicAdd' in text) == (instruction and shape not in READ)
     lanes, mults = kernel_eval.launch_geometry(gen.get_launcher())
     mem = kernel_eval.evaluate_wave(text, lanes, seed=SEED,
                                     globals_only=True, mults=mults)

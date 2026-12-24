@@ -116,6 +116,35 @@ def test_operand_union_is_absent_for_a_tensor_with_no_symbol():
 
 
 # ----------------------------------------------------------------------
+# read_behind_write: does anything want the sum a write leaves
+# ----------------------------------------------------------------------
+
+def test_a_read_ahead_of_every_write_is_not_one_behind_a_write():
+    """`O = Q B` and then `Q += A B` reads what the kernel was given; the
+    other way round, or with a second sum between, it reads what the kernel
+    made."""
+    a, b, q, o = (_tensor(alias) for alias in "ABQO")
+
+    def reads():
+        return GemmDescr(False, False, a=SubTensor(q), b=SubTensor(b),
+                         c=SubTensor(o))
+
+    def adds():
+        return GemmDescr(False, False, a=SubTensor(a), b=SubTensor(b),
+                         c=SubTensor(q), beta=1.0)
+
+    def asked(*descrs):
+        plan = SectionPlan(list(descrs), _scopes(a, b, q, o))
+        return [plan.read_behind_write(t) for t in (a, b, q, o)]
+
+    never = [False] * 4
+    assert asked(reads(), adds()) == never
+    assert asked(adds(), adds()) == never
+    assert asked(adds(), reads()) == [False, False, True, False]
+    assert asked(reads(), adds(), reads()) == [False, False, True, False]
+
+
+# ----------------------------------------------------------------------
 # written_in_slices: may the value stay in registers between operations
 # ----------------------------------------------------------------------
 

@@ -70,6 +70,7 @@ GEN = Path('src/tensorforge/generators/generator.py')
 PTR = Path('src/tensorforge/backend/instructions/ptr_manip.py')
 ASYNCMEM = Path('src/tensorforge/backend/pir/asyncmem.py')
 MLB = Path('src/tensorforge/backend/instructions/builders/multilinear_builder.py')
+PLAN = Path('src/tensorforge/backend/section_plan.py')
 TRIPS = Path('src/tensorforge/backend/pir/trips.py')
 ASYNCMEM = Path('src/tensorforge/backend/pir/asyncmem.py')
 PIPE = Path('src/tensorforge/backend/pir/pipeline.py')
@@ -2488,10 +2489,10 @@ GROUPS = {
     # and one whose target has it does not.
     'keptsums': ('tests/test_accumulate_targets.py', [
         ('an atomic add preferred taken for one the target has',
-         sub(MLB, '    return (self._policy.atomic_accumulation\n'
-                  '            and self._context.target.native_atomic(\n'
-                  '                None, dest_symbol.get_fptype(), self._lead_width))\n',
-             '    return self._policy.atomic_accumulation\n', 1)),
+         sub(MLB, '            and self._context.target.native_atomic(\n'
+                  '                None, dest_symbol.get_fptype(), self._lead_width)\n'
+                  '            and not self._plan',
+             '            and not self._plan', 1)),
         ('the old value left out where nothing adds onto it',
          sub(MLB, '          and (next or (dest_symbol.stype == SymbolType.Global\n'
                   '                        and self._adds_atomically(dest_symbol)))):\n',
@@ -2520,6 +2521,33 @@ GROUPS = {
         ('two contraction axes read as one',
          sub(MULTILINEAR, '        if len(self._ks) > 1:\n'
                           '            return False\n', '', 1)),
+    ]),
+
+    # A sum the section reads is built onto the old value and stored: what an
+    # atomic add is owed are the terms alone.
+    'readsums': ('tests/test_accumulate_targets.py '
+                 'tests/test_section_plan.py '
+                 'tests/test_rolling.py::'
+                 'test_the_section_geometry_is_the_same_rolled_or_not', [
+        ('the terms of a pending atomic add read for the sum',
+         sub(MLB, '                None, dest_symbol.get_fptype(), self._lead_width)\n'
+                  '            and not self._plan.read_behind_write('
+                  'self._dest_obj.tensor))\n',
+             '                None, dest_symbol.get_fptype(), self._lead_width))\n',
+             1)),
+        ('the old value in the sum added onto the old value',
+         sub(MLB, '            supported=self._adds_atomically(dest_symbol),\n',
+             '            supported=self._context.target.native_atomic(\n'
+             '                None, dest_symbol.get_fptype(), self._lead_width),\n',
+             1)),
+        ('a read ahead of the sum taken for one behind it',
+         sub(PLAN, '            if id(tensor) in self._dest_boxes:\n'
+                   '                self._read_behind_write.add(id(tensor))\n',
+             '            self._read_behind_write.add(id(tensor))\n', 1)),
+        ('a stand-in asked about its reads and not its members',
+         sub(PLAN, '        return any(key in self._read_behind_write\n'
+                   '                   for key in self._keys(tensor))\n',
+             '        return id(tensor) in self._read_behind_write\n', 1)),
     ]),
 }
 

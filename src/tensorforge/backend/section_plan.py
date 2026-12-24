@@ -94,6 +94,9 @@ class SectionPlan:
         #: earlier write defined them -- see `zero_first`.
         self._defined = {}
         self._zero_first = set()
+        #: id(tensor) for anything an operation reads behind one that wrote
+        #: it -- see `read_behind_write`.
+        self._read_behind_write = set()
 
         # Expanded rather than walked: a descriptor that stands for several
         # operations is asked for them, so a section's geometry is the same
@@ -125,6 +128,8 @@ class SectionPlan:
             if tensor is None:
                 continue
             box = op.storage_box()
+            if id(tensor) in self._dest_boxes:
+                self._read_behind_write.add(id(tensor))
 
             # Recorded before the symbol lookup: a temporary has no symbol
             # until the operation that first writes it creates one, so
@@ -331,6 +336,17 @@ class SectionPlan:
         earlier write defined -- see `_track_definitions`.
         """
         return any(key in self._zero_first for key in self._keys(tensor))
+
+    def read_behind_write(self, tensor) -> bool:
+        """Does an operation read this tensor behind one that wrote it?
+
+        Such a read wants what the write left, and for an accumulation that is
+        the sum: what the tensor held and every term.  An accumulation that
+        goes out as an atomic update keeps the terms alone in its registers,
+        and the sum never exists but in memory.
+        """
+        return any(key in self._read_behind_write
+                   for key in self._keys(tensor))
 
     def written_in_slices(self, tensor) -> bool:
         """Does this tensor get assembled from several writes?
