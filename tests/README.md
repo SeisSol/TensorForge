@@ -149,7 +149,8 @@ There are three tiers:
 * *Every run* takes the kernels of a time step, of each system the smallest
   order that has the forms of code of the larger ones, by measured time, as
   the defaults build it, and in part with every run of products written out
-  (`merge_variants=False`) and in the slots of the multi-element form. They
+  (`merge_variants=False`) and in the slots of the multi-element form, there
+  with a whole group of elements and one of the next. They
   show 370 of the 416 forms of a line of code that all kernels of the step
   have at orders 3 to 6. It leaves out the other kernels and orders, the
   second precision of most, and every target but `sm_90`.
@@ -159,7 +160,9 @@ There are three tiers:
   only the kernels whose code or whose operands' layout changed; the builds are
   made anew. `-k` keeps to a system (`-k viscoelastic-linearck-o5`).
 * *With a GPU* the compiler, the launch, the rounding and the device have
-  their say, on 67 elements. `--seissol -m gpu` takes every kernel there.
+  their say, on 67 elements. These fill a few blocks, and none of them turns
+  to a second lot of elements: that is asked on the oracle alone.
+  `--seissol -m gpu` takes every kernel there.
 
 The two tiers on the oracle build for `sm_90`. What only another target gets,
 such as AMD's copies of an operator a use at a time (`stream_shards`), is not

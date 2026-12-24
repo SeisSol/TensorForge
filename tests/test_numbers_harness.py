@@ -668,12 +668,13 @@ def seissol(monkeypatch):
     """`test_seissol_numbers` with the build and the oracle's run replaced:
     `did` says what was asked for and `target` for which architecture, `text`
     is the kernel, `lanes` those of a wave, `layout` how the host stores what
-    it reads, `code` the digests of what it was built and judged by."""
+    it reads, `code` the digests of what it was built and judged by, `batch`
+    the elements it ran on, where a group has `elements`."""
     import test_seissol_numbers as numbers
 
     class Seissol:
         did, text, said, code = [], 'text', 'right', ('all', 'judges')
-        lanes, layout, form = 32, 'packed', 'slots'
+        lanes, layout, form, elements = 32, 'packed', 'slots', 12
         asked = ('elastic-linearck', 'elastic-linearck-o3-s', 'gpu_volume',
                  'default')
 
@@ -685,6 +686,10 @@ def seissol(monkeypatch):
             self.did.append('ran')
             return self.said
 
+        def __call__(self, system, config, kernel, batch, functions):
+            self.batch = batch
+            return self
+
         def outcome(self, ledger, asked=None):
             """What a kernel comes to, and what was done for that."""
             self.did.clear()
@@ -692,8 +697,9 @@ def seissol(monkeypatch):
             return said, list(self.did)
 
     here = Seissol()
-    monkeypatch.setattr(numbers, '_subject', lambda *args: here)
-    monkeypatch.setattr(numbers, '_planned', lambda gen: here.form)
+    monkeypatch.setattr(numbers, '_subject', here)
+    monkeypatch.setattr(numbers, '_planned',
+                        lambda gen: (here.form, here.elements))
     monkeypatch.setattr(numbers, '_laid_out', lambda gen: here.layout)
     monkeypatch.setattr(numbers, '_code', lambda: here.code)
     return here
@@ -735,6 +741,16 @@ def test_a_run_goes_on_where_the_last_one_was_stopped(seissol, tmp_path):
         assert seissol.outcome(Ledger(path), other)[1] == ['built', 'ran']
 
 
+def test_a_build_runs_until_its_loop_comes_around(seissol):
+    """Of three elements one of two multiplications takes a second, and of one
+    more than a group has the block takes a second group."""
+    grouped = (*seissol.asked[:3], 'slots')
+    assert seissol.outcome(Ledger()) == ('right', ['built', 'ran'])
+    assert seissol.batch == 3
+    assert seissol.outcome(Ledger(), grouped) == ('right', ['built', 'ran'])
+    assert seissol.batch == 13
+
+
 def test_a_form_that_does_not_take_a_kernel_is_an_outcome(seissol, tmp_path):
     """Without a build: of SeisSol's kernels it takes a third."""
     import test_seissol_numbers as numbers
@@ -757,8 +773,13 @@ def test_the_form_is_known_ahead_of_the_build(system, config, kernel, taken):
     gen = subject.build(numbers.ARCH, numbers.BACKEND, **build.options)
     assert (element_group.plan_form(gen.built._element_group)
             == 'slots') == taken
-    ahead = numbers._built(subject, numbers.ARCH, numbers.BACKEND, build)
+    ahead = numbers._built((system, config, kernel, 'slots'), numbers.ARCH,
+                           numbers.BACKEND, 'total')
     assert (ahead is not None) == taken
+    if taken:
+        # One element more than the group that was built has.
+        subject, gen = ahead
+        assert subject.batch == gen.built._element_group.elements + 1
 
 
 def test_a_changed_generator_runs_the_kernels_it_changed(seissol, tmp_path):

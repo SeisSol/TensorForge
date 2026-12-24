@@ -48,9 +48,10 @@ class Build:
     #: many: two have to keep out of each other's shared memory.  None for
     #: all of the launch's, where they share the work of a group.
     mults: Optional[int] = 2
-    #: One element more than fits: than two multiplications take at once, so
-    #: that the loop over the elements comes around, and than a group holds.
-    batch: int = 3
+    #: One element more than two multiplications take at once, so that the
+    #: loop over the elements comes around, with what it has read ahead.  None
+    #: for one more than a group of the build has.
+    batch: Optional[int] = 3
     #: Several elements to a multiplication (`generators.element_group`).
     #: That form leaves the rows a matrix is padded with as they were, where
     #: an assignment would have zeros of them.
@@ -63,7 +64,7 @@ BUILDS = {
     'default': Build({'multi_element': 'off'}),
     'written_out': Build({'multi_element': 'off', 'merge_variants': False}),
     'slots': Build({'multi_element': 'force', 'multi_element_fma': 'slots'},
-                   mults=None, batch=4, grouped=True),
+                   mults=None, batch=None, grouped=True),
 }
 
 #: What the kernels on the oracle are built for, where the run names nothing
@@ -335,23 +336,35 @@ def _subject(system, config, kernel, batch, functions) -> Subject:
                    else evaluate.FUNCTIONS)
 
 
-def _planned(gen) -> str:
-    """The form a generator will build its kernel in, by the plan it makes
-    ahead of the build (`Generator._deduce_num_threads`)."""
+def _planned(gen) -> Tuple[str, int]:
+    """The form a generator will build its kernel in and the elements of a
+    group there, by the plan it makes ahead of the build
+    (`Generator._deduce_num_threads`)."""
     flat = [op for d in gen._descr_list for op in d.operations()]
-    return element_group.plan_form(element_group.plan(flat, gen._context))
+    plan = element_group.plan(flat, gen._context)
+    return element_group.plan_form(plan), 1 if plan is None else plan.elements
 
 
-def _built(subject: Subject, arch: str, backend: str, build: Build):
-    """The kernel, or None where the form asked for does not take it, which
-    is known without the build."""
-    gen = subject.generator(arch, backend, **build.options)
-    if build.grouped and _planned(gen) != 'slots':
-        return None
-    generated(gen)
+def _built(asked: Asked, arch: str, backend: str, functions: str,
+           batch: Optional[int] = None):
+    """The numbers a build runs on, those of `batch` elements or of as many as
+    its `Build` says, and its generator; or None where the form asked for
+    does not take the kernel, which is known without the build."""
+    system, config, kernel, how = asked
+    build = BUILDS[how]
+    batch = batch or build.batch
+    if build.grouped:
+        form, elements = _planned(
+            _subject(system, config, kernel, batch or 1, functions)
+            .generator(arch, backend, **build.options))
+        if form != 'slots':
+            return None
+        batch = batch or elements + 1
+    subject = _subject(system, config, kernel, batch, functions)
+    gen = generated(subject.generator(arch, backend, **build.options))
     form = element_group.plan_form(gen.built._element_group)
     assert not build.grouped or form == 'slots', f'planned in slots, is {form}'
-    return gen
+    return subject, gen
 
 
 NOT_TAKEN = 'the form does not take the kernel'
@@ -387,14 +400,14 @@ def _outcome(asked: Asked, ledger: ledgers.Ledger, arch: str = ARCH,
     if known is not None:
         return known
     start = time.time()
-    subject = _subject(system, config, name, build.batch, 'total')
-    gen = _built(subject, arch, backend, build)
-    if gen is None:
+    built = _built(asked, arch, backend, 'total')
+    if built is None:
         said = NOT_TAKEN
     else:
+        subject, gen = built
         # A wave's lanes are counted by the target, and not in the text.
         keys.append(ledgers.digest(
-            description, judges, build.mults, build.batch, build.grouped,
+            description, judges, build.mults, subject.batch, build.grouped,
             gen._context.target.hw.vec_unit_length,
             _said_by(gen.get_kernel()), _said_by(gen.get_launcher()),
             _laid_out(gen)))
@@ -434,12 +447,11 @@ ON_A_DEVICE = 67
 def test_a_kernel_computes_it_on_the_device(asked, target, cache_root,
                                             tensorforge_include, request):
     _expect(request.node, asked, target.arch, on_a_device=True)
-    system, config, name, how = asked
-    build = BUILDS[how]
-    subject = _subject(system, config, name, ON_A_DEVICE, 'as they are')
-    gen = _built(subject, target.arch, target.backend, build)
-    if gen is None:
+    built = _built(asked, target.arch, target.backend, 'as they are',
+                   ON_A_DEVICE)
+    if built is None:
         pytest.skip(NOT_TAKEN)
+    subject, gen = built
     verdict = subject.on_device(gen, target, cache_root, tensorforge_include,
-                                build.grouped)
+                                BUILDS[asked[-1]].grouped)
     _hold(asked, 'right' if verdict.right else str(verdict))
