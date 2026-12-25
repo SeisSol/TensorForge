@@ -27,12 +27,13 @@ takes by GB200's and GH200's measurements, no row of `FORM_CHOICES`
 naming such a section but those of `LANES_ONLY_CHOICES` -- the corrector,
 which mixes an intermediate, in the slot form up to o6 on every NVIDIA
 target and past that where GB200 and GH200 measured it to win, the Taylor
-expansion, which mixes none, on GB200, and on GH200 at o2 alone; and what
-the copies and the mixing of an
+expansion, which mixes none, on GB200, and on GH200 at o2 alone; the plan
+of the viscoelastic correctors, which mix fewer columns than they add into
+(`test_fewer_columns`); and what the copies and the mixing of an
 intermediate still leave per element, each with its reason -- the
-viscoelastic correctors, the projection of the traces onto a fault, a
-phase reading an intermediate of another (the Bernstein basis' derivative
-made to; as SeisSol hands it over, `test_bernstein_predictor`).
+projection of the traces onto a fault, a phase reading an intermediate of
+another (the Bernstein basis' derivative made to; as SeisSol hands it over,
+`test_bernstein_predictor`).
 From 5a3f061de on the branch sums the faces in an intermediate and the cell
 takes that sum once (`_summed`): the same section, and what is no such sum
 is refused with its reason.
@@ -693,7 +694,7 @@ def test_no_row_hides_behind_the_earlier_ones():
              for kind in eg.LANES_ONLY_KINDS
              for arch in ('sm_100a', 'sm_90a', 'sm_86')
              for dtype in (Datatype.F32, Datatype.F64)
-             for rows in CELL_ROWS.values() for columns in (4, 9)}
+             for rows in CELL_ROWS.values() for columns in (4, 9, 15, 27)}
     assert first - {None} == set(eg.LANES_ONLY_CHOICES)
 
 
@@ -883,19 +884,19 @@ def test_the_slot_form_shuffles_no_operator_step_s_intermediate():
     assert plan is None and said == f'_tmp0, {why}'
 
 
-def test_the_viscoelastic_correctors_copy_and_mix_other_columns():
+@pytest.mark.parametrize('system,columns,elements', [
+    ('viscoelastic', 15, 2), ('viscoelastic-fused', 27, 1)])
+def test_the_viscoelastic_correctors_mix_nine_columns(system, columns,
+                                                      elements):
     """The split viscoelastic corrector adds into `Qext`'s fifteen columns
-    and the fused one into `Q`'s 27, the jump nine: a lane holds the
-    output's column, and the copies and the flux are of other columns."""
-    split = _section(_description('viscoelastic', 6, 's'))
-    plan, why = eg.slots_plan(split, me._context('sm_90a', 's', **SLOTS))
-    assert plan is None and why == (
-        'traceJumpOnce1 copies columns (0, 9) of faceTraces(0), not the '
-        'output\'s (0, 15)')
-    fused = _section(_description('viscoelastic-fused', 6, 's'))
-    plan, why = eg.slots_plan(fused, me._context('sm_90a', 's', **SLOTS))
-    assert plan is None and why == (
-        'traceJumpOnce1 mixes columns (0, 9), not the output\'s (0, 27)')
+    and the fused one into `Q`'s 27, and both mix the jump's first nine: a
+    lane for each column of the output, and nine shuffles a row."""
+    section = _section(_description(system, 6, 's'))
+    plan, why = eg.slots_plan(section, me._context('sm_90a', 's', **SLOTS))
+    assert plan is not None, why
+    assert (plan.mapping.quantities, plan.mapping.elements) == (columns,
+                                                                elements)
+    assert plan.exchange.broadcast and plan.exchange.count == 9
 
 
 def test_the_slot_form_copies_no_mixing_step_s_rows():

@@ -5738,6 +5738,10 @@ class _LaneTrip:
         #: The columns the slot form holds of the intermediates a mixing
         #: product shuffles (`hold`), by the tensor: (row, slot) -> value.
         self.holding: Dict[int, Dict[tuple, object]] = {}
+        #: The values several products read, by the step that computes them
+        #: (`Cones.readers`), held from the first to the last (`value`);
+        #: None where each product computes its operand for itself.
+        self.kept: Optional[Dict[int, Dict[tuple, object]]] = None
         #: The small operands' columns, by `(tensor, row, slot)`, for this
         #: pass.
         self.small: Dict[tuple, object] = {}
@@ -6094,7 +6098,20 @@ class _LaneTrip:
         None for zero -- that a product holds while it reads it (`walk`) or
         the slot form shuffles (`hold`): onto the value of the step it adds
         onto (`Cones.prior`), an operator step's walk, a scaled copy's rows
-        (`copied`)."""
+        (`copied`).  Computed once where several read it and the form holds it
+        (`kept`): the layers of a Bernstein lift, each added into the volume's
+        and the next one's operand."""
+        if self.kept is not None and self.cones.readers.get(id(step), 0) > 1:
+            if id(step) not in self.kept:
+                need = set(rows) | set(self.need.get(id(step), ()))
+                self.kept[id(step)] = self.computed(step, sorted(need))
+            whole = self.kept[id(step)]
+            return {(i, j): whole[(i, j)] for i in rows
+                    for j in range(len(self.cols))}
+        return self.computed(step, rows)
+
+    def computed(self, step, rows):
+        """`value`, computed."""
         slots = range(len(self.cols))
         prior = self.cones.prior(step)
         acc = (self.value(prior, rows) if prior is not None
@@ -6684,6 +6701,9 @@ class _SlotTrip(_LaneTrip):
         self.first = b.op('sub', INDEX, self.lane, self.quantity, hint='f')
         self.origin = self.cones.cols[0]
         self.column = _index(b, 'add', self.quantity, self.origin, 'p')
+        #: The column read of a tensor of fewer than the output has
+        #: (`narrowed`), by where its own end.
+        self.narrow: Dict[int, object] = {}
         #: Each shuffle's source lane, read from its table (`source`).
         self.sources: Dict[int, object] = {}
         #: Each mixing product's terms (`element_group.slot_terms`).
@@ -6698,13 +6718,31 @@ class _SlotTrip(_LaneTrip):
 
     def own(self, tensor, row, col):
         """As `_LaneTrip.own`, or the value the lane holds (`_Carried`)."""
-        if self.carried is None or tensor.is_tmp:
+        if tensor.is_tmp:
+            return super().own(tensor, row, col)
+        col = self.narrowed(tensor, col)
+        if self.carried is None:
             return super().own(tensor, row, col)
         value = self.carried.get(tensor, row)
         if value is None:
             value = super().own(tensor, row, col)
             self.carried.put(tensor, row, value)
         return value
+
+    def narrowed(self, tensor, col):
+        """The column a lane reads of a tensor of fewer columns than the
+        output: its own, or the first where the tensor has none for it --
+        numbers of the element's that nothing takes from the lane
+        (`element_group.plan_exchange`, `windowed`)."""
+        end = int(tensor.bbox.upper()[1])
+        if col is not self.column or end >= self.cones.cols[1]:
+            return col
+        if end not in self.narrow:
+            b = self.builder
+            self.narrow[end] = b.op(
+                'select', INDEX, b.op('lt', BOOL, col, end, hint='n'), col,
+                self.origin, hint='p')
+        return self.narrow[end]
 
     def covered(self, tensor, row, col):
         """The entry at `row` of the lane's column of an operand whose columns
@@ -6718,7 +6756,9 @@ class _SlotTrip(_LaneTrip):
         None where the column is read a number at a time
         (`element_group.slot_cover`)."""
         height = int(tensor.bbox.sizes()[0])
-        if (not 0 < self.least <= height or col is not self.column
+        if (not 0 < self.least <= height
+                or not any(col is c
+                           for c in (self.column, *self.narrow.values()))
                 or id(tensor) in self.written
                 or getattr(tensor, 'row_blocks', None) is not None):
             return None
@@ -6996,7 +7036,7 @@ def _slots(trip) -> None:
     trip.rows = plan.ranges[0]
     trip.need = trip.cones.need(range(*trip.rows))
     trip.cols, trip.slot = [trip.column], 0
-    trip.small = {}
+    trip.small, trip.kept = {}, {}
     if trip.carried is not None:
         trip.small, trip.sources = trip.carried.columns(trip)
     if trip.computes:

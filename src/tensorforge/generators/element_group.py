@@ -5650,14 +5650,17 @@ def _blocks_refusal(tensor) -> Optional[str]:
             f'at a time')
 
 
-def copy_refusal(section: GroupSection, cones: 'Cones') -> Optional[str]:
+def copy_refusal(section: GroupSection, cones: 'Cones',
+                 fewer: bool = False) -> Optional[str]:
     """Why the lanes forms do not take a scaled copy into an intermediate
     of `section`, or a value one adds onto, or None.  A lane computes a
     value at the output's column it holds (`Cones`): a copy is of the
-    output's columns, and of the element's own operand or a value a lane
-    holds whole -- an operator step's, another copy's -- not of a mixing
-    step's, whose entries a lane computes a row at a time where a product
-    reads them; nor does a step add onto a mixing step's (`Cones.prior`)."""
+    output's columns -- where the form takes `fewer`, as the slot form does
+    (`_SlotTrip.narrowed`), one into an intermediate may be of the first of
+    them -- and of the element's own operand or a value a lane holds whole,
+    an operator step's, another copy's, not of a mixing step's, whose
+    entries a lane computes a row at a time where a product reads them; nor
+    does a step add onto a mixing step's (`Cones.prior`)."""
     for step in section.steps:
         prior = cones.prior(step)
         if prior is not None and prior.kind is Kind.MIXING:
@@ -5666,7 +5669,9 @@ def copy_refusal(section: GroupSection, cones: 'Cones') -> Optional[str]:
     for p in section.products:
         if p.kind is not Kind.SCALE:
             continue
-        if p.cols != cones.cols:
+        few = (fewer and p.dest.tensor.is_tmp and p.cols[0] == cones.cols[0]
+               and p.cols[1] <= cones.cols[1])
+        if p.cols != cones.cols and not few:
             return (f'{p.dest.tensor.alias} copies columns {p.cols} of '
                     f'{p.first.tensor.alias}, not the output\'s '
                     f'{cones.cols}')
@@ -6085,23 +6090,26 @@ def _shuffle_kind(width: int, sources: Sequence[int],
 BROADCASTS = True
 
 
-def plan_exchange(mapping: SlotMapping,
-                  needs: Dict[int, Set[int]]) -> Exchange:
+def plan_exchange(mapping: SlotMapping, needs: Dict[int, Set[int]],
+                  depth: Optional[int] = None) -> Exchange:
     """The shuffles that bring every lane the quantities of its element it
     needs from other lanes (`needs`, by lane), one slot a lane: as many as
     the most a lane needs -- a provider hands its one register to whoever
     reads it, so no two readers contend -- each lane taking its needs in
     the order after its own quantity (`(x - q) mod Q`); or, where every
-    lane needs every other quantity, broadcasts (`BROADCASTS`).  Several
+    lane needs every other quantity, broadcasts (`BROADCASTS`) -- every other
+    one of the first `depth`, where the operands mixed have no more columns
+    than those.  Several
     slots a lane would want a provider's select where its readers take
     different slots of it: not built."""
     if mapping.slots != 1:
         raise ValueError(f'an exchange of {mapping.slots} slots a lane')
     width, quantities = mapping.width, mapping.quantities
+    depth = quantities if depth is None else depth
     if BROADCASTS and quantities > 1 and all(
-            len(needs.get(lane, ())) == quantities - 1
-            for lane, _, _, _ in mapping.items):
-        return _broadcasts(mapping)
+            len(needs.get(lane, ())) == depth - (quantity < depth)
+            for lane, _, _, quantity in mapping.items):
+        return _broadcasts(mapping, depth)
     count = max((len(n) for n in needs.values()), default=0)
     sources = [list(range(width)) for _ in range(count)]
     received = [[-1] * width for _ in range(count)]
@@ -6117,14 +6125,15 @@ def plan_exchange(mapping: SlotMapping,
                     tuple(tuple(r) for r in received), kinds, count)
 
 
-def _broadcasts(mapping: SlotMapping) -> Exchange:
-    """The exchange as broadcasts (`BROADCASTS`): shuffle k brings quantity k
-    to every lane of its element -- the lane holding it reads itself."""
+def _broadcasts(mapping: SlotMapping, depth: int) -> Exchange:
+    """The exchange as broadcasts (`BROADCASTS`): shuffle k brings quantity k,
+    of the first `depth`, to every lane of its element -- the lane holding it
+    reads itself."""
     width, quantities = mapping.width, mapping.quantities
-    sources = [list(range(width)) for _ in range(quantities)]
-    received = [[-1] * width for _ in range(quantities)]
+    sources = [list(range(width)) for _ in range(depth)]
+    received = [[-1] * width for _ in range(depth)]
     for lane, _, element, _ in mapping.items:
-        for k in range(quantities):
+        for k in range(depth):
             sources[k][lane] = mapping.place(element, k)[0]
             received[k][lane] = k
     kinds = tuple(_shuffle_kind(width, s, r)
@@ -6199,7 +6208,8 @@ def slot_registers(section: GroupSection, plan: 'Lanes') -> int:
     row's shuffled values and own tile, the column it holds of an
     intermediate it mixes (`Cones.mixed_rows`: the corrector's jump of a
     face, 21 rows at o6), a source lane a shuffle, and a few
-    temporaries."""
+    temporaries -- not a value it keeps for several products
+    (`multi_element._LaneTrip.kept`)."""
     cones = Cones(section)
     first = cones.cols[0]
     size = 2 if section.dtype is Datatype.F64 else 1
@@ -6234,10 +6244,13 @@ def slots_plan(section: GroupSection,
     own operands, whose columns are the output's -- and of an intermediate
     a scaled copy computes, whose column each lane holds for the shuffles
     (`Cones.mixed_rows`): the nodal branch's corrector mixes the jump of a
-    face's two traces so; operators that carry
-    their numbers, as literals or read from memory (`lane_values`; not the
-    `table`, read a warp's width at a time as a lane's element).  Not an
-    output in blocks of rows (`blocked_output`)."""
+    face's two traces so.  An operand mixed may have fewer columns than the
+    output, the first of its (a trace of the characteristics that enter the
+    element): the lanes past them hold none, and the shuffles bring every
+    lane the columns there are.  Operators that carry their numbers, as
+    literals or read from memory (`lane_values`; not the `table`, read a
+    warp's width at a time as a lane's element).  Not an output in blocks of
+    rows (`blocked_output`)."""
     blocked = blocked_output(section)
     if blocked is not None:
         return None, blocked
@@ -6625,7 +6638,7 @@ def _slots_plan(section: GroupSection,
                       f'{getattr(context.target.hw, "vendor", None)} '
                       f'(`slot_rows`): its code past the instruction cache')
     most = lane_literal_cap(context) if lane_literals(context) else None
-    copied = copy_refusal(section, cones)
+    copied = copy_refusal(section, cones, fewer=True)
     if copied is not None:
         return None, copied
     for step in section.steps:
@@ -6647,9 +6660,10 @@ def _slots_plan(section: GroupSection,
                             f'slot form shuffles the column a lane holds of '
                             f'a scaled copy, not of the {kind} step that '
                             f'writes it')
-                if p.depth != (first, last):
+                if p.depth[0] != first or p.depth[1] > last:
                     return None, (f'{mixed.alias} mixes columns {p.depth}, '
-                                  f'not the output\'s {(first, last)}')
+                                  f'not the first of the output\'s '
+                                  f'{(first, last)}')
                 continue
             if p.kind is Kind.SCALE and p.dest.tensor.is_tmp:
                 continue
@@ -6665,7 +6679,11 @@ def _slots_plan(section: GroupSection,
                               f'{most} literals an operator may take '
                               f'(`inline_constants`)')
     mapping = split_mapping(quantities, quantities, width)
-    exchange = plan_exchange(mapping, slot_needs(section, mapping, first))
+    depth = max((p.depth[1] - first for step in section.steps
+                 for p in step.products if p.kind is Kind.MIXING),
+                default=quantities)
+    exchange = plan_exchange(mapping, slot_needs(section, mapping, first),
+                             depth)
     plan = Lanes(1, (cones.rows,), 0, 1, (), mapping, exchange)
     registers = slot_registers(section, plan)
     return dataclasses.replace(plan, registers=registers, units=slot_warps(
@@ -6987,8 +7005,9 @@ AUTO_READ_THEN_ADDED = True
 #: The columns of an output a row of `FORM_CHOICES`, `DISPATCH_CHOICES` or
 #: `LANES_ONLY_CHOICES` may hold for alone (`output_columns`), the least and
 #: the most: an acoustic element's four quantities; an elastic one's nine
-#: and more, up to the lanes of a warp.
-FEW, MANY = (1, 4), (5, 32)
+#: and more, up to the lanes of a warp; of those a viscoelastic one's 15 and
+#: 27 alone.
+FEW, MANY, MORE = (1, 4), (5, 32), (10, 32)
 
 #: The kinds of section only the lanes forms take (`lanes_only`) that
 #: `LANES_ONLY_CHOICES` tells apart (`lanes_only_kind`), as SeisSol's nodal
@@ -7059,6 +7078,10 @@ _F32_F64 = (Datatype.F32, Datatype.F64)
 #: smaller launches on: the acoustic predictor in F32 and the Taylor expansion
 #: past o4 have the rounds and the numbers of Horizon 157282, 512 to 262144
 #: elements; the other rows' rounds still are the best or within 0.01 of it.
+#: The viscoelastic correctors mix nine columns for an output of 15 or, where
+#: the memory variables are solved for in one, of 27: the elastic ones made
+#: as wide, over the same batches (Horizon 157432).  The one of 15 columns
+#: stays per element at o8 (1.00-1.02, the form behind a round 1.14).
 #:
 #: The columns' distance decides here.  Padded to 64 bytes the columns of o4
 #: and o6 in F32 lie 128 and 256 bytes apart: the lanes of a warp, each at a
@@ -7084,6 +7107,10 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'the corrector at o2 to o4: the form at every batch '
                     'leaves 1.00-1.04, a round of the per-element kernel '
                     '1.00-1.53, that kernel alone 1.30-2.28'),
+    LanesOnlyChoice('mixed', 'sm_100', _F32_F64, (35, 84), 0,
+                    'the viscoelastic corrector at o5 to o7: the form at '
+                    'every batch leaves 1.00, a round of the per-element '
+                    'kernel 1.00-1.21, that kernel alone 1.33-2.83', MORE),
     LanesOnlyChoice('mixed', 'sm_100', _F32_F64, (35, 84), 1,
                     'the corrector at o5 to o7: leaves 1.00-1.04, the form '
                     'alone 1.01-1.21, the per-element kernel alone '
@@ -7092,6 +7119,11 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'the acoustic corrector at o8: leaves 1.02-1.07, the '
                     'form alone 1.23-1.27, the per-element kernel alone '
                     '1.34-1.58', FEW),
+    LanesOnlyChoice('mixed', 'sm_100', _F32_F64, (120, 120), 0,
+                    'the viscoelastic corrector of 27 columns at o8: the '
+                    'form at every batch leaves 1.00, a round of the '
+                    'per-element kernel 1.10-1.54, that kernel alone '
+                    '1.17-4.77', (27, 27)),
     LanesOnlyChoice('mixed', 'sm_90', (Datatype.F32,), (1, 20), 0,
                     'the corrector at o2 to o4 in F32: the form at every '
                     'batch leaves 1.00-1.05, a round of the per-element '
@@ -9066,4 +9098,4 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'lanes_only_choice', 'lanes_only_nvidia', 'mixes_intermediate',
            'lanes_only_decline', 'DispatchChoice', 'DISPATCH_CHOICES',
            'output_columns', 'dispatch_rows', 'dispatch_choice',
-           'FEW', 'MANY']
+           'FEW', 'MANY', 'MORE']

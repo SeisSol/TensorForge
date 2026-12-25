@@ -145,8 +145,8 @@ REFUSED = [
     ('poroelastic-stp', 4, 's', 'classify',
      'operation 9 reads dQ(1) where nothing wrote it'),
     ('viscoelastic-linearck', 6, 's', 'slots',
-     'the phase into dQ(1): Q mixes columns (9, 27), not the output\'s '
-     '(0, 27)')]
+     'the phase into dQ(1): Q mixes columns (9, 27), not the first of the '
+     'output\'s (0, 27)')]
 
 
 @pytest.mark.parametrize('store,order,precision,form,why', REFUSED,
