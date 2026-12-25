@@ -289,6 +289,7 @@ MEASURED_NODAL = [
     ('elastic-8-s-s1', 'gpu_localFluxNodal[0]'),
     ('elastic-6-d-s1', 'gpu_plConvertToModal'),
     ('elastic-6-s-s1', 'gpu_plConvertToNodal'),
+    ('elastic-5-d-s1', 'gpu_plConvertToNodal'),
     ('elastic-4-s-s1', 'gpu_plConvertToNodal'),
     ('elastic-3-s-s1', 'gpu_plConvertToNodal'),
     ('elastic-8-d-s1', 'gpu_addVelocity[0]')]

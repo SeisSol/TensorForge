@@ -57,7 +57,7 @@ KERNELS = [
     (lambda: _generate(arch='gfx1250', backend='hip'), None),
     (lambda: _generate(arch='pvc', backend='oneapi', sycl_core_threads=32),
      None),
-    (lambda: _built(SLOT_FLUX, ceiling_dispatch='off', **SLOTS), 12)]
+    (lambda: _built(SLOT_FLUX, ceiling_dispatch='off', **SLOTS), 3)]
 
 
 @pytest.mark.parametrize('build,elements', KERNELS,

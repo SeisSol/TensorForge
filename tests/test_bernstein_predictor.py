@@ -186,7 +186,7 @@ def test_the_taylor_expansion_keeps_its_order():
 #: the per-element kernel alone.
 AUTO = [('elastic', 4, 's', 'sm_100a', 0),
         ('elastic', 6, 's', 'sm_100a', 0),
-        ('acoustic', 6, 's', 'sm_100a', 2),
+        ('acoustic', 6, 's', 'sm_100a', 1),
         ('elastic', 8, 's', 'sm_100a', 0),
         ('elastic', 6, 'd', 'sm_100a', 0),
         ('elastic', 4, 's', 'sm_90a', 0),
@@ -217,12 +217,12 @@ def test_auto_takes_the_predictor_where_it_was_measured_to_win(
 
 
 def test_the_predictor_dispatches_up_to_its_rounds():
-    """Up to two rounds of the per-element kernel the acoustic one at o6,
-    past them the slot form (`test_form_dispatch` runs the launcher); the
+    """Up to one round of the per-element kernel the acoustic one at o6,
+    past it the slot form (`test_form_dispatch` runs the launcher); the
     elastic one at o4 the slot form alone."""
     gen = fd._built(DERIVATIVE, 'acoustic')
     info = gen.kernel_info()['dispatch']
-    assert info['rounds'] == 2 and 'launch' in info
+    assert info['rounds'] == 1 and 'launch' in info
     assert ('(LANES_ONLY_CHOICES: the acoustic predictor at o5 to '
             in gen.get_kernel())
     gen = fd._built(DERIVATIVE, 'elastic', order=4)

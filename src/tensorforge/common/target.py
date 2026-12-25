@@ -203,7 +203,12 @@ PREFERENCES = {
         # an SM holds several independent blocks rather than one large one.
         # Through the generator on sm_120: `local_flux` -6.0 %, `chain_three`,
         # `square_notrans` and `wide_cascade` within the noise (+0.1 to
-        # +1.5 %).
+        # +1.5 %).  So on GB200, over SeisSol's kernels at o2 to o8: 256
+        # threads take 1.01 to 1.07 of the time (Horizon 157362), 32 take
+        # 0.99 at the smallest and the largest launches and 1.03 to 1.05 at
+        # 2048 to 16384 elements, up to 1.5 in the light kernels (157282).
+        # The multi-element slot form has blocks of its own
+        # (`element_group.SLOT_WARPS_ARCH`).
         unstaged_block_threads=128,
         # Shared memory is for what the lanes hand each other, here as on
         # AMD: a buffer every lane reads only what it wrote is kept in its

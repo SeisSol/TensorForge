@@ -292,13 +292,15 @@ def space(descrs, context: Context) -> List[Knob]:
     if any(widths(Candidate(lanes=g)) for g in geometries):
         knobs.append(Knob('matrix_columns',
                           lambda c: (0,) + widths(c) if widths(c) else ()))
-    if _slot_form(descrs, context):
+    warps = _slot_warps(descrs, context)
+    if warps:
         # The register cap as the target's launch bounds name it: blocks an
         # SM on CUDA, waves a SIMD on HIP.
         if context.target.waves_per_eu_bound():
             knobs.append(Knob('amd_waves_per_eu', lambda c: SLOT_WAVES_PER_EU))
         else:
-            knobs.append(Knob('min_blocks_per_sm', lambda c: SLOT_MIN_BLOCKS))
+            blocks = slot_min_blocks(warps)
+            knobs.append(Knob('min_blocks_per_sm', lambda c: blocks))
         knobs.append(Knob('slot_output_read', lambda c: SLOT_OUTPUT_READS))
         knobs.append(Knob('one_round_grid', lambda c: (False, True)))
     return knobs
@@ -312,6 +314,14 @@ def space(descrs, context: Context) -> List[Knob]:
 #: capped at 168 (12 warps an SM against 8), where at o4 the cap does not
 #: bind and at o6 in F64 it would spill.
 SLOT_MIN_BLOCKS = (1, 2, 3)
+
+
+def slot_min_blocks(warps: int) -> Tuple[int, ...]:
+    """`SLOT_MIN_BLOCKS` in blocks of `warps` warps: an SM holds as many warps
+    where a block has fewer than four (`element_group.slot_warps`)."""
+    from tensorforge.generators.element_group import SLOT_WARPS
+    return tuple(count * SLOT_WARPS // warps for count in SLOT_MIN_BLOCKS)
+
 
 #: The slot form's register caps on HIP (`Options.amd_waves_per_eu`, the
 #: second argument of its `__launch_bounds__`): none -- its block of four
@@ -338,13 +348,14 @@ SLOT_WAVES_PER_EU = (0, 2, 3)
 SLOT_OUTPUT_READS = ('ahead', 'masked')
 
 
-def _slot_form(descrs, context: Context) -> bool:
-    """Whether the list takes the multi-element layout's slot form
-    (`element_group.slots_plan`): only there is the cap the tuner's."""
+def _slot_warps(descrs, context: Context) -> int:
+    """The warps of a block where the list takes the multi-element layout's
+    slot form (`element_group.slots_plan`), 0 where it does not: only there
+    is the cap the tuner's."""
     from tensorforge.generators import element_group
     group = element_group.plan(_flat(descrs), context)
-    return (group is not None and group.lanes is not None
-            and group.lanes.mapping is not None)
+    return (group.warps if group is not None and group.lanes is not None
+            and group.lanes.mapping is not None else 0)
 
 
 def _stackable(descrs) -> bool:

@@ -253,7 +253,7 @@ def test_which_kernels_get_a_second_function(kernel):
 
 
 @pytest.mark.parametrize('kernel,blocks', [
-    (SLOT_FLUX, 3), (('gpu_volume', 4, 'sm_100a', 'd'), 4),
+    (SLOT_FLUX, 12), (('gpu_volume', 4, 'sm_100a', 'd'), 16),
     (('gpu_localFluxAll', 4, 'sm_90a', 'd'), None), (SLOT_VOLUME, 3),
     (('gpu_volume', 4, 'sm_90a'), None),
     (('gpu_localFluxAll', 4, 'sm_86', 'd'), None)],
@@ -261,24 +261,27 @@ def test_which_kernels_get_a_second_function(kernel):
 def test_which_kernels_in_the_slot_form_get_one(kernel, blocks):
     """By the estimate, on GH200 in single precision alone, and there large
     bodies alone; and what the kernel's comment and its metadata say of it:
-    none that spills more."""
+    none that spills more.  On GB200, whose block is one warp, four times the
+    blocks for the same registers."""
     gen = _built(kernel, **SLOTS)
     name, large = _names(gen)
     text = gen.get_kernel()
-    assert _function(text, name)[0] == '128, 1'
+    threads = 32 if kernel[2] == 'sm_100a' else 128
+    assert _function(text, name)[0] == f'{threads}, 1'
     if blocks is None:
         assert large not in text and large not in gen.get_launcher()
         return
-    assert _function(text, large)[0] == f'128, {blocks}'
+    assert _function(text, large)[0] == f'{threads}, {blocks}'
     said, = (line for line in text.splitlines()
              if '// ceiling_dispatch' in line)
     assert f'fewer rounds of it than of this function, {large}, ' in said
     assert gen.kernel_info()['ceiling'] == dict(
-        blocks=blocks, registers={3: 168, 4: 128}[blocks], spill=0)
+        blocks=blocks, registers={12: 168, 16: 128}[blocks * threads // 32],
+        spill=0)
 
 
-@pytest.mark.parametrize('precision,blocks,spill', [('s', 4, 512),
-                                                    ('d', 3, 2048)])
+@pytest.mark.parametrize('precision,blocks,spill', [('s', 16, 512),
+                                                    ('d', 12, 2048)])
 def test_a_long_predictor_s_second_function(precision, blocks, spill,
                                             monkeypatch):
     """What the rule says of it reaches the launch bounds, the launcher and
@@ -292,7 +295,7 @@ def test_a_long_predictor_s_second_function(precision, blocks, spill,
                 'sm_100a', 'cuda', ceiling_dispatch='auto', **SLOTS)
     gen = build('gpu_derivative')
     text, (_, large) = gen.get_kernel(), _names(gen)
-    assert _function(text, large)[0] == f'128, {blocks}'
+    assert _function(text, large)[0] == f'32, {blocks}'
     assert f'spills no more than {spill} B a thread' in text
     assert f'localLarge <= local + {spill}' in gen.get_launcher()
     assert gen.kernel_info()['ceiling']['spill'] == spill
@@ -345,7 +348,7 @@ def _launches(gen, where):
     scope='module', ids=['element', 'slots-sm_90a', 'slots-sm_100a'],
     # Built ahead of `per_element`, which holds for a test's own time.
     params=[(VOLUME, {'multi_element': 'off'}, 4), (SLOT_VOLUME, SLOTS, 12),
-            (SLOT_FLUX, SLOTS, 12)])
+            (SLOT_FLUX, SLOTS, 3)])
 def launched(request, tmp_path_factory):
     """`_launches` of a kernel; the elements its block takes at once; and
     whether its blocks loop over the batch: the per-element kernel's and those

@@ -5281,7 +5281,7 @@ class Lanes:
     mapping: Optional['SlotMapping'] = None
     #: The slot form's mixing, the shuffles a row (`plan_exchange`).
     exchange: Optional['Exchange'] = None
-    #: The slot form's warps a block, each its own elements (`SLOT_WARPS`).
+    #: The slot form's warps a block, each its own elements (`slot_warps`).
     units: int = 0
     #: What a lane of a chained section's slot form holds from one pass to
     #: the next (`slot_carry`), or None: each reads the element's memory.
@@ -5873,6 +5873,40 @@ SLOT_ROWS: Dict[str, int] = {'amd': 56}
 #: (`Options.min_blocks_per_sm`), 11-12 % faster at o6 F32 on GH200.
 SLOT_WARPS = 4
 
+#: The same by architecture, by prefix, where another count is the faster one.
+#: GB200 takes a warp a block: over 267 kernels the form then takes 0.88, 0.90,
+#: 0.90, 0.97, 0.98 and 0.99 of the time of four warps a block at 512, 1024,
+#: 2048, 4096, 8192 and more elements (Horizon 157282); two warps lie between
+#: them, eight take longer than four (157271).  An SM holds as many warps
+#: either way.  A small launch's spread over the SMs one at a time -- 2048
+#: elastic elements in blocks of twelve are one block for most of the 152 SMs
+#: and two for some of them, whose elements the launch waits for -- and at a
+#: large one the warps of a block no longer run in step.
+SLOT_WARPS_ARCH: Dict[str, int] = {'sm_100': 1}
+
+#: Up to how many 32-bit words a lane holds by the plan's estimate
+#: (`slot_registers`) a block has `SLOT_WARPS` warps on every architecture.
+#: An SM runs 32 blocks at a time (`max_block_per_sm`): of one warp each they
+#: take half of its 64 warps, and a body this light, 64 registers at most as
+#: ptxas builds it, leaves room for more.  On GB200 the kernels of o2 and the
+#: Taylor expansion at o3 took 1.1 to 1.9 times as long in blocks of one warp
+#: from 8192 elements on, the heavier ones 0.97 (Horizon 157282).
+SLOT_LIGHT = 32
+
+
+def slot_warps(context, elements: int, registers: int) -> int:
+    """The warps of a block of the slot form on the context's target
+    (`SLOT_WARPS_ARCH`, else `SLOT_WARPS`, and that where a lane holds no
+    more than `SLOT_LIGHT` words, `registers` the plan's estimate), each of
+    `elements` elements: two at least where that is one -- more columns than
+    half the warp's lanes -- as a block's group is of several."""
+    model = str(context.target.hw.model)
+    warps = next((count for arch, count in SLOT_WARPS_ARCH.items()
+                  if model.startswith(arch)), SLOT_WARPS)
+    if registers <= SLOT_LIGHT:
+        warps = SLOT_WARPS
+    return max(warps, 2) if elements == 1 else warps
+
 
 @dataclass(frozen=True)
 class SlotMapping:
@@ -6192,7 +6226,7 @@ def slots_plan(section: GroupSection,
     the target's warp (`slot_width`): as many lanes an element as the output
     has columns, `width // that` elements a warp (`split_mapping`) --
     SeisSol's L9, 27 of 32 lanes on CUDA, on RDNA and on gfx125x, 63 of 64
-    on CDNA -- and `SLOT_WARPS` warps a block, each its own elements.  An
+    on CDNA -- and `slot_warps` warps a block, each its own elements.  An
     output of more rows than the target's bound is refused (`slot_rows`).
 
     It takes what the lanes form takes: one output, or a chained section
@@ -6252,9 +6286,12 @@ def _chained_slots(section: GroupSection,
                       'out')
     first = taken[0]
     carry = slot_carry(section, plans, context)
-    return Lanes(1, first.ranges, max(p.registers for p in taken)
-                 if carry is None else carry.registers, 1, tuple(plans),
-                 first.mapping, first.exchange, SLOT_WARPS, carry), ''
+    registers = (max(p.registers for p in taken) if carry is None
+                 else carry.registers)
+    return Lanes(1, first.ranges, registers, 1, tuple(plans),
+                 first.mapping, first.exchange,
+                 slot_warps(context, first.mapping.elements, registers),
+                 carry), ''
 
 
 #: The registers a lane of the slot form may hold in a pass of a chained
@@ -6629,9 +6666,10 @@ def _slots_plan(section: GroupSection,
                               f'(`inline_constants`)')
     mapping = split_mapping(quantities, quantities, width)
     exchange = plan_exchange(mapping, slot_needs(section, mapping, first))
-    plan = Lanes(1, (cones.rows,), 0, 1, (), mapping, exchange, SLOT_WARPS)
-    return dataclasses.replace(
-        plan, registers=slot_registers(section, plan)), ''
+    plan = Lanes(1, (cones.rows,), 0, 1, (), mapping, exchange)
+    registers = slot_registers(section, plan)
+    return dataclasses.replace(plan, registers=registers, units=slot_warps(
+        context, mapping.elements, registers)), ''
 
 
 def fill(section: GroupSection, context,
@@ -7017,7 +7055,10 @@ _F32_F64 = (Datatype.F32, Datatype.F64)
 #: Per element stay the elastic corrector at o8 (1.00-1.02, the form behind
 #: any rounds 1.14 and more) and in F64 at o8 the predictor (1.00, the form
 #: behind any rounds 1.04 and more) and the Taylor expansion (1.00, 1.12 and
-#: more).
+#: more).  With blocks of one warp (`SLOT_WARPS_ARCH`) the form pays from
+#: smaller launches on: the acoustic predictor in F32 and the Taylor expansion
+#: past o4 have the rounds and the numbers of Horizon 157282, 512 to 262144
+#: elements; the other rows' rounds still are the best or within 0.01 of it.
 #:
 #: The columns' distance decides here.  Padded to 64 bytes the columns of o4
 #: and o6 in F32 lie 128 and 256 bytes apart: the lanes of a warp, each at a
@@ -7079,10 +7120,10 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'every batch leaves 1.00-1.01, a round of the '
                     'per-element kernel 1.00-1.05, that kernel alone '
                     '1.41-2.28', MANY),
-    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (35, 120), 2,
+    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (35, 120), 1,
                     'the acoustic predictor at o5 to o8 in F32: leaves '
-                    '1.00-1.01, the form alone 1.07-1.28, the per-element '
-                    'kernel alone 1.27-1.73'),
+                    '1.00-1.06, the form alone 1.00-1.14, the per-element '
+                    'kernel alone 1.25-1.48'),
     LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (1, 10), 0,
                     'the predictor at o2 and o3 in F64: the form at every '
                     'batch leaves 1.00-1.02, a round of the per-element '
@@ -7109,36 +7150,26 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'per-element kernel 1.06-1.37, that kernel alone '
                     '1.30-1.64'),
     LanesOnlyChoice('copied', 'sm_100', (Datatype.F32,), (35, 56), 0,
-                    'the elastic Taylor expansion at o5 and o6 in F32: the '
-                    'form at every batch leaves 1.00, a round of the '
-                    'per-element kernel 1.07-1.09, that kernel alone '
-                    '1.59-1.73', MANY),
-    LanesOnlyChoice('copied', 'sm_100', (Datatype.F32,), (35, 56), 1,
-                    'the acoustic Taylor expansion at o5 and o6 in F32: '
-                    'leaves 1.00-1.02, the form alone 1.03-1.05, the '
-                    'per-element kernel alone 1.40-1.62'),
-    LanesOnlyChoice('copied', 'sm_100', (Datatype.F32,), (84, 120), 8,
+                    'the Taylor expansion at o5 and o6 in F32: the form at '
+                    'every batch leaves 1.00, a round of the per-element '
+                    'kernel 1.07-1.15, that kernel alone 1.27-1.91'),
+    LanesOnlyChoice('copied', 'sm_100', (Datatype.F32,), (84, 120), 6,
                     'the Taylor expansion at o7 and o8 in F32: leaves '
-                    '1.00-1.03, the form alone 1.10-1.36, the per-element '
-                    'kernel alone 1.05-1.28'),
+                    '1.00-1.03, the form alone 1.01-1.15, the per-element '
+                    'kernel alone 1.00-1.29'),
     LanesOnlyChoice('copied', 'sm_100', (Datatype.F64,), (1, 20), 0,
                     'the Taylor expansion at o2 to o4 in F64: the form at '
                     'every batch leaves 1.00-1.01, a round of the '
                     'per-element kernel 1.02-1.28, that kernel alone '
                     '1.10-1.72'),
     LanesOnlyChoice('copied', 'sm_100', (Datatype.F64,), (35, 56), 0,
-                    'the elastic Taylor expansion at o5 and o6 in F64: the '
-                    'form at every batch leaves 1.00-1.02, a round of the '
-                    'per-element kernel 1.01-1.04, that kernel alone '
-                    '1.54-1.64', MANY),
-    LanesOnlyChoice('copied', 'sm_100', (Datatype.F64,), (35, 56), 1,
-                    'the acoustic Taylor expansion at o5 and o6 in F64: '
-                    'leaves 1.00, the form alone 1.08-1.13, the per-element '
-                    'kernel alone 1.35-1.37'),
-    LanesOnlyChoice('copied', 'sm_100', (Datatype.F64,), (84, 84), 2,
-                    'the Taylor expansion at o7 in F64: leaves 1.00, the '
-                    'form alone 1.06-1.29, the per-element kernel alone '
-                    '1.11'),
+                    'the Taylor expansion at o5 and o6 in F64: the form at '
+                    'every batch leaves 1.00, a round of the per-element '
+                    'kernel 1.02-1.11, that kernel alone 1.23-1.80'),
+    LanesOnlyChoice('copied', 'sm_100', (Datatype.F64,), (84, 84), 1,
+                    'the Taylor expansion at o7 in F64: leaves 1.00-1.04, the '
+                    'form alone 1.00-1.06, the per-element kernel alone '
+                    '1.12-1.19'),
     LanesOnlyChoice('copied', 'sm_90', (Datatype.F32,), (1, 4), 0,
                     'the Taylor expansion at o2 in F32: the form at every '
                     'batch leaves 1.00, a round of the per-element kernel '
@@ -7909,12 +7940,21 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'plConvertToModal at o6 in F64 (56 x 79): the slot form 1.791x '
                'd\'s time on GB200 and 3.061x on GH200, where in F32 it ran '
                '0.789 and 0.825 (Horizon 133292, Vista 1216364)', work=4424),
+    FormChoice((True, 0, 1, 79, False), (Datatype.F32,), ('sm_100',), 'slots',
+               'plConvertToNodal at o6 in F32 (79 x 56) on GB200, without '
+               'padding: the slot form 0.76x the per-element kernel\'s time at '
+               '262144 elements, behind two rounds of it (Horizon 157282)',
+               work=4424),
     FormChoice((True, 0, 1, 79, False), (Datatype.F32, Datatype.F64), None,
                'element',
-               'plConvertToNodal at o6 (79 x 56): the slot form 1.246x d\'s '
-               'time in F32 on GB200 and 1.773x on GH200 (Horizon 133292, '
-               'Vista 1216364), 1.73x in F64 on GB200 (Horizon 150529)',
-               work=4424),
+               'plConvertToNodal at o6 (79 x 56): the slot form 1.773x d\'s '
+               'time in F32 on GH200 (Vista 1216364), 1.73x in F64 on GB200 '
+               '(Horizon 150529)', work=4424),
+    FormChoice((True, 0, 1, 46, False), (Datatype.F64,), ('sm_100',),
+               'element',
+               'plConvertToNodal at o5 in F64 (46 x 35) on GB200: the slot '
+               'form 0.89-1.04x the per-element kernel\'s time from 4096 '
+               'elements on, 1.39-2.61x below (Horizon 157438)', work=1610),
     FormChoice((True, 0, 1, 14, False), (Datatype.F32,), ('sm_90',),
                'element',
                'plConvertToNodal at o3 in F32 (14 x 10) on GH200: the slot '
@@ -8370,12 +8410,25 @@ DISPATCH_CHOICES: Tuple[DispatchChoice, ...] = (
     # The derivative, an order a phase, and the plasticity's conversion to
     # nodal values, one operator product, their columns held in registers
     # (Horizon 156517, 156527).
+    DispatchChoice((True, 0, 1, 79, None), _F32_F64, ('sm_100',), 'slots', 2,
+                   'plConvertToNodal at o6 in F32 on GB200: leaves 1.00, the '
+                   'form alone 1.31, the per-element kernel alone 1.12'),
+    DispatchChoice((True, 0, 1, 46, None), (Datatype.F32,), ('sm_100',),
+                   'slots', 2,
+                   'plConvertToNodal at o5 in F32 on GB200: leaves 1.00, the '
+                   'form alone 1.34, the per-element kernel alone 1.66 '
+                   '(Horizon 157438)'),
+    DispatchChoice((True, 0, 1, 24, None), (Datatype.F64,), ('sm_100',),
+                   'slots', 1,
+                   'plConvertToNodal at o4 in F64 on GB200: leaves 1.00, the '
+                   'form alone 1.25, the per-element kernel alone 1.78 '
+                   '(Horizon 157477)'),
     DispatchChoice((True, None, None, None, None), _F32_F64, ('sm_100',),
                    'slots', 0,
                    'the elastic derivative at o4 to o8 on GB200, and '
-                   'plConvertToNodal at o3 and o4: the form at every batch '
-                   'leaves 1.00-1.03, a round of the per-element kernel '
-                   '1.00-1.16', columns=MANY),
+                   'plConvertToNodal at o3, and in F32 at o4: the form at '
+                   'every batch leaves 1.00-1.04, a round of the per-element '
+                   'kernel 1.00-1.16', columns=MANY),
     DispatchChoice((True, None, None, None, None), _F32_F64, ('sm_100',),
                    'slots', 1,
                    'the acoustic derivative at o4 to o8 on GB200: leaves '

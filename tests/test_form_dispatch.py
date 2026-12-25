@@ -66,7 +66,7 @@ CORRECTOR, FLUX = 'gpu_faceCorrectors', 'gpu_nodalFlux[0]'
 #: (`test_bernstein_predictor`).  The elastic nodalFlux runs per element at
 #: every batch.
 ROWS = [(CORRECTOR, 'elastic', 1), (CORRECTOR, 'acoustic', 1),
-        (FLUX, 'acoustic', 2), ('gpu_derivative', 'acoustic', 2)]
+        (FLUX, 'acoustic', 2), ('gpu_derivative', 'acoustic', 1)]
 ROW_IDS = [f'{k[4:]}-{s}' for k, s, _ in ROWS]
 
 
@@ -324,6 +324,18 @@ def test_nodalflux_of_the_least_orders_takes_the_form_at_every_batch(lookups):  
                for columns in (9, 4)]
         assert tuple(None if row is None else row.rounds
                      for row in got) == rounds, (order, precision)
+
+
+@pytest.mark.parametrize('order,precision,rounds', [
+    (3, 's', None), (3, 'd', None), (4, 's', None), (4, 'd', 1), (5, 's', 2),
+    (6, 's', 2)])
+def test_the_plasticity_s_projection_by_order(order, precision, rounds):
+    """plConvertToNodal on GB200: the slot form at every batch up to o4 in
+    F32, from there on behind rounds of the per-element kernel -- in F64 from
+    o5 on that one alone (`test_form_work.FORMS`)."""
+    section = _section(tfc._seissol63(f'elastic-{order}-{precision}-s1',
+                                      'gpu_plConvertToNodal'))
+    assert _rounds(section, precision) == rounds
 
 
 def test_the_standard_corrector_takes_the_rows_of_its_kind():

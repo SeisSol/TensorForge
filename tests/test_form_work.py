@@ -121,8 +121,11 @@ KEYED = [
     ((False, 0, 1, 56, False), 4424,
      _nodal('gpu_plConvertToModal', 'elastic-6-d-s1'), NVIDIA),
     ((True, 0, 1, 79, False), 4424,
-     _nodal('gpu_plConvertToNodal', 'elastic-6-s-s1', 'elastic-6-d-s1'),
-     NVIDIA),
+     _nodal('gpu_plConvertToNodal', 'elastic-6-s-s1'), GB200),
+    ((True, 0, 1, 79, False), 4424,
+     _nodal('gpu_plConvertToNodal', 'elastic-6-d-s1'), NVIDIA),
+    ((True, 0, 1, 46, False), 1610,
+     _nodal('gpu_plConvertToNodal', 'elastic-5-d-s1'), GB200),
     ((True, 0, 1, 14, False), 140,
      _nodal('gpu_plConvertToNodal', 'elastic-3-s-s1'), GH200),
     ((True, 0, 1, 24, False), 480,
@@ -187,7 +190,7 @@ def test_every_kernel_a_keyed_row_measured_takes_it():
 #: (capture, kernel, precision, arch, form): `auto` on SeisSol's kernels of
 #: the seissol63 set -- the nodal branch's DR fluxes, plasticity conversions
 #: and addVelocity, of the same operators, as the jobs measured them
-#: (Horizon 133292 and 155843, Vista 1216364 and 1263411) -- and
+#: (Horizon 133292, 155843 and 157282, Vista 1216364 and 1263411) -- and
 #: neighboringFlux and the premultiplied localFlux on their rows.
 FORMS = [('elastic-6-s-s1', 'gpu_nodalFlux[0]', 's', 'sm_90a', 'element'),
          ('elastic-6-s-s1', 'gpu_nodalFlux[0]', 's', 'sm_100a', 'slots'),
@@ -212,9 +215,14 @@ FORMS = [('elastic-6-s-s1', 'gpu_nodalFlux[0]', 's', 'sm_90a', 'element'),
           'element'),
          ('elastic-6-d-s1', 'gpu_plConvertToModal', 'd', 'sm_90a', 'element'),
          ('elastic-6-s-s1', 'gpu_plConvertToModal', 's', 'sm_90a', 'slots'),
-         ('elastic-6-s-s1', 'gpu_plConvertToNodal', 's', 'sm_100a', 'element'),
+         ('elastic-6-s-s1', 'gpu_plConvertToNodal', 's', 'sm_100a', 'slots'),
+         ('elastic-6-s-s1', 'gpu_plConvertToNodal', 's', 'sm_90a', 'element'),
          ('elastic-4-s-s1', 'gpu_plConvertToNodal', 's', 'sm_90a', 'element'),
          ('elastic-4-s-s1', 'gpu_plConvertToNodal', 's', 'sm_100a', 'slots'),
+         ('elastic-4-d-s1', 'gpu_plConvertToNodal', 'd', 'sm_100a', 'slots'),
+         ('elastic-5-s-s1', 'gpu_plConvertToNodal', 's', 'sm_100a', 'slots'),
+         ('elastic-5-d-s1', 'gpu_plConvertToNodal', 'd', 'sm_100a',
+          'element'),
          ('elastic-8-d-s1', 'gpu_addVelocity[0]', 'd', 'sm_100a', 'element'),
          ('elastic-6-d-s1', 'gpu_addVelocity[0]', 'd', 'sm_90a', 'slots'),
          ('elastic-6-s-s1', 'gpu_neighboringFlux[0]', 's', 'sm_100a',

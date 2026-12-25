@@ -22,11 +22,13 @@ from __future__ import annotations
 import re
 import types
 
+import numpy as np
 import pytest
 
 import test_multi_element as me
 from harness import machine
-from tensorforge.common.basic_types import Addressing
+from small_lists import Operations
+from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.exceptions import InternalError
 from tensorforge.generators import element_group as eg
 
@@ -71,9 +73,26 @@ def _copied_description(order=4, precision='s'):
     return d
 
 
+def _wide_description(order=4, precision='s'):
+    """The volume of 27 quantities, as the fused viscoelastic equations have
+    them: an element of its own for every warp."""
+    import json
+    d = json.loads(json.dumps(me._volume_description(order, precision)))
+    for t in d['tensors']:
+        storage = t['storage']
+        assert 9 not in storage['shape'][:1] or t['name'].startswith('star(')
+        for key in ('shape', 'sizes'):
+            storage[key] = [27 if n == 9 else n for n in storage.get(key, [])]
+    for op in d['operations']:
+        for access in (op['result'], *op['args']):
+            access['bbox'][1] = [27 if n == 9 else n
+                                 for n in access['bbox'][1]]
+    return d
+
+
 #: The descriptions made here, beside `test_multi_element`'s.
 DESCRIPTIONS = {'diagonal-star': _diagonal_star_description,
-                'copied': _copied_description}
+                'copied': _copied_description, 'wide': _wide_description}
 
 
 def _descrs(shape='volume', order=4, precision='s'):
@@ -281,6 +300,81 @@ def test_the_slot_form_is_written_for_cuda_and_hip(arch, backend, taken):
 #: wave: CDNA's 64, RDNA's and gfx125x's 32.
 HIP_WAVES = [('gfx90a', 64), ('gfx942', 64), ('gfx950', 64), ('gfx1150', 32),
              ('gfx1201', 32), ('gfx1250', 32), ('gfx1251', 32)]
+
+
+@pytest.mark.parametrize('shape', ['volume', 'derivative'])
+@pytest.mark.parametrize('arch,warps,caps', [
+    ('sm_100a', 1, [4, 8, 12]), ('sm_90a', 4, [1, 2, 3]),
+    ('sm_120', 4, [1, 2, 3])])
+def test_a_block_is_a_warp_where_that_is_the_faster(arch, warps, caps, shape):
+    """On GB200 a warp a block, three elements; elsewhere four.  The register
+    caps the tuner tries are blocks an SM: as many warps of one as of the
+    other."""
+    from tensorforge.generators import tuning
+    descrs = me._descrs(shape, 4, 's')
+    context = me._context(arch, 's', **SLOTS)
+    gen = me._generate(descrs, context)
+    group = gen.built._element_group
+    assert group.lanes.units == group.warps == warps
+    assert group.elements == 3 * warps
+    x, y, z = gen.built._launch.block
+    assert x * y * z == 32 * warps
+    knob, = (k for k in tuning.space(descrs, context)
+             if k.name == 'min_blocks_per_sm')
+    assert list(knob.values(tuning.Candidate())) == caps
+
+
+def _light(rows, chained):
+    """A flux of four quantities over `rows` rows in F32, its operator dense
+    -- `chained`, a second one on what the first wrote."""
+    shapes = {'X': (rows, 4), 'A': (4, 4), 'W': (rows, 4), 'P': (rows, rows),
+              'Y': (rows, 4), 'V': (rows, 4), 'Z': (rows, 4)}
+    ops = Operations(temporaries='W V', constants='P', shapes=shapes,
+                     datatype=Datatype.F32, numbers={
+                         'P': np.arange(1., rows * rows + 1).reshape(
+                             rows, rows)})
+    ops.product('W', 'X', 'A')
+    ops.product('Y', 'P', 'W')
+    if chained:
+        ops.product('V', 'Y', 'A')
+        ops.product('Z', 'P', 'V')
+    return ops
+
+
+@pytest.mark.parametrize('chained,arch,rows,words,warps', [
+    (False, 'sm_100a', 4, 28, 4), (False, 'sm_100a', 8, 32, 4),
+    (False, 'sm_100a', 9, 33, 1), (False, 'sm_90a', 9, 33, 4),
+    (True, 'sm_100a', 4, 32, 4), (True, 'sm_100a', 5, 34, 1),
+    (True, 'sm_90a', 5, 34, 4)])
+def test_a_light_body_keeps_four_warps_a_block(chained, arch, rows, words,
+                                               warps):
+    """An SM runs 32 blocks at a time: of one warp each they leave half of it
+    empty, where a lane holds 32 words or less -- a chain with the column it
+    keeps from the phase before."""
+    ops = _light(rows, chained)
+    section, why = eg.classify([op for d in ops.descriptions
+                                for op in d.operations()])
+    assert section is not None and section.chained == chained, why
+    plan, why = eg.slots_plan(section, me._context(arch, 's', **SLOTS))
+    assert plan is not None, why
+    assert (plan.registers, plan.units) == (words, warps)
+    assert ops.wrong(arch, **SLOTS) == {}
+
+
+@pytest.mark.parametrize('arch,warps,caps', [
+    ('sm_100a', 2, [2, 4, 6]), ('sm_90a', 4, [1, 2, 3])])
+def test_a_block_is_of_two_elements_at_least(arch, warps, caps):
+    """27 quantities, an element a warp: on GB200 a block is of two warps, as
+    a group of one element is none."""
+    from tensorforge.generators import tuning
+    descrs = _descrs('wide')
+    context = me._context(arch, 's', **SLOTS)
+    group = me._generate(descrs, context).built._element_group
+    assert group.lanes.mapping == eg.split_mapping(27, 27, 32)
+    assert group.elements == group.warps == warps
+    knob, = (k for k in tuning.space(descrs, context)
+             if k.name == 'min_blocks_per_sm')
+    assert list(knob.values(tuning.Candidate())) == caps
 
 
 @pytest.mark.parametrize('arch,wave', HIP_WAVES)
@@ -606,7 +700,7 @@ def test_the_slot_forms_grid_covers_the_batch_in_one_round():
     assert occupancy in launcher()
     assert occupancy in launcher(multi_element='force')  # the warp form
     assert occupancy in launcher(arch='sm_100a', **SLOTS)
-    assert one_round in launcher(6, 'sm_100a', **SLOTS)
+    assert one_round.replace('12', '3') in launcher(6, 'sm_100a', **SLOTS)
     resident = launcher(**SLOTS, resident_grid=1.0)
     assert 'static_cast<std::size_t>(1.0 * gridsize)' in resident
     kernel = me._generate(me._descrs('volume', 4, 's'),
