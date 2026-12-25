@@ -755,49 +755,6 @@ def test_a_wide_chain_reads_and_writes_at_the_lanes_own_cells(threads, width,
 
 
 @pytest.mark.parametrize("dtype", TYPES)
-@pytest.mark.parametrize("threads", [16, 32])
-def test_a_chain_over_a_merged_runs_trips(threads, dtype):
-    """`localFluxAll`'s four faces as one merged loop (`dchain.DChain.loop`):
-    the member opens the chain ahead of the loop, issues into the
-    accumulators the loop carries on every trip -- with that trip's operator
-    and element -- and closes it behind; the output is read and written once,
-    and every trip's product is in it."""
-    from tensorforge.backend.instructions.compute.matmul import AccumulatorChain
-    rng = np.random.default_rng(47)
-    mults = WAVE // threads
-    rows, depth, columns, trips = 56, 21, 9, 4
-    q0 = rng.uniform(-1, 1, (mults, rows, columns))
-    out = _Output(q0, threads)
-    state = {}
-    want = q0.copy()
-    writer = SimWriter(threads)
-    ctx = _ctx(dtype=dtype, mma_d_layout=True)
-    data = [(rng.uniform(-1, 1, (rows, depth)),
-             rng.uniform(-1, 1, (mults, depth, columns)))
-            for _ in range(trips)]
-    phases = ["open"] + ["body"] * trips + ["close"]
-    for n, phase in enumerate(phases):
-        op_rows, elements = data[min(max(n - 1, 0), trips - 1)]
-        chain = AccumulatorChain(opens=True, closes=True, state=state,
-                                 rows=(0, rows), load=out.load,
-                                 store=out.store, phase=phase)
-        ops, _ = _operands(op_rows, elements, 0, columns, chain=chain,
-                           dtype=dtype, threads=threads)
-        ops = dataclasses.replace(ops, C=_no_write)
-        issued = writer.issues
-        assert stacked.matmul_stacked(writer, ops, ctx,
-                                      Span(Strategy.MATRIX, 0, columns))
-        assert (writer.issues > issued) == (phase == "body")
-        if phase == "body":
-            want += np.einsum("rk,ekj->erj", op_rows, elements)
-    np.testing.assert_allclose(out.values, want, rtol=1e-12, atol=1e-12)
-    width = 16 // (WAVE // threads)
-    kept = sum(1 for c0 in range(0, columns, width) for s in range(4)
-               if c0 + s < columns)
-    assert out.reads == out.writes == -(-rows // 16) * kept
-
-
-@pytest.mark.parametrize("dtype", TYPES)
 @pytest.mark.parametrize("route", ["transpose", "shard"])
 @pytest.mark.parametrize("threads", [16, 32])
 @pytest.mark.parametrize("level", [1, 2])
@@ -1415,29 +1372,6 @@ def test_a_chain_reads_and_writes_the_output_once(name, issue, route):
     loads = len(re.findall(rf"{q}\[[^\]]*\]", src)) - stores
     assert loads == stores == 4 * 9
     assert not re.search(r"atomic_fadd|atomicAdd", src)
-
-
-def test_a_chain_spans_a_merged_runs_trips():
-    """Four products into `Q` merged into one loop (`stacked_merged_chain_f64`):
-    the chain spans the loop's trips -- the body issues the product once,
-    `Q` is read ahead of the loop and written behind it, a cell each, and
-    nothing is added atomically -- where unchained every trip adds its tile
-    into `Q` through the epilogue."""
-    loop = re.compile(r"for \(int32_t (\w+) = 0; \1 < 4; \+\+\1\)")
-    case, src = _kernel("stacked_merged_chain_f64")
-    assert len(loop.findall(src)) == 1
-    # 20 rows: two tiles; nine columns: three tiles, the last padded;
-    # ten steps: three.
-    assert len(MFMA.findall(src)) == 2 * 3 * 3
-    assert not re.search(r"atomic_fadd|atomicAdd", src)
-    q = re.escape("glb_" + _operand_name(src, "Q"))
-    stores = len(re.findall(rf"^\s*{q}\[[^\]]*\] = ", src, re.MULTILINE))
-    loads = len(re.findall(rf"{q}\[[^\]]*\]", src)) - stores
-    # Two tiles of sixteen rows, nine columns in slots of four.
-    assert loads == stores == 2 * 9
-    _, alone = _kernel("stacked_merged_chain_f64", mma_d_layout=False)
-    assert len(loop.findall(alone)) == 1
-    assert re.search(r"atomic_fadd", alone)
 
 
 @pytest.mark.parametrize("name,want", [("stacked_volume_f64", [3]),

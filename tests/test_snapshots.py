@@ -145,7 +145,8 @@ SHOWN = {
         "cuda", "sm_86"),
     "merged": Shown(
         "Four products into one output, merged into a loop over tables",
-        "stacked_merged_chain_f64", "cuda", "sm_86"),
+        ("elastic-linearck", "elastic-linearck-o3-s", "gpu_localFluxAll"),
+        "cuda", "sm_86", {"multi_element": "off", "merge_variants": True}),
     "launches": Shown(
         "Two products and a barrier of the grid between them: two launches",
         "barrier_two_gemms_16x16", "cuda", "sm_86",

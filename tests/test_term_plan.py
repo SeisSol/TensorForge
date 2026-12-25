@@ -514,38 +514,6 @@ def _me(shape, order=6):
     return me._descrs(shape, order, 's'), {}
 
 
-def _stacked_gemm(rows=16, depth=16, columns=4):
-    """`C = A B` with `A` batch-constant and its numbers known, `B` and `C`
-    an element's: at sixteen lanes a multiplication and with
-    `Options.mma_stack_mults`, NVIDIA's `mma.sync` stacks the warp's two
-    multiplications along N (`nvidia._stacked`) -- one tile of rows, eight
-    columns, one chain: each product into an accumulator of its own
-    (`MMAInstr.plan_for`)."""
-    import numpy as np
-    from tensorforge.common.basic_types import Addressing
-    from tensorforge.common.matrix.boundingbox import BoundingBox
-    from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import GemmDescr
-    f32 = Datatype.F32
-    numbers = np.random.default_rng(1).uniform(-1, 1, (rows, depth))
-    a = SubTensor(Tensor([rows, depth], Addressing.NONE,
-                         BoundingBox([0, 0], [rows, depth]), alias='A',
-                         datatype=f32, data=numbers))
-    b = SubTensor(Tensor([depth, columns], Addressing.STRIDED,
-                         BoundingBox([0, 0], [depth, columns]), alias='B',
-                         datatype=f32))
-    c = SubTensor(Tensor([rows, columns], Addressing.STRIDED,
-                         BoundingBox([0, 0], [rows, columns]), alias='C',
-                         datatype=f32))
-    return [GemmDescr(trans_a=False, trans_b=False, a=a, b=b, c=c,
-                      alpha=1.0, beta=0.0)], {}
-
-
-#: The multiplications of a warp stacked along N (`nvidia._stacked`).
-STACKED = {'tensor_cores': True, 'mma_stack_mults': True,
-           'lanes_per_mult': 16}
-
-
 def _generated(descrs, arch, backend, options, emulation=False):
     import contextlib
     import io
@@ -582,8 +550,6 @@ PATHS = {
         {'tensor_cores': True}, '3xtf32/each'),
     'mma.sync, both': (lambda: _case('chain_five.py'), 'sm_90a', 'cuda',
                        {'tensor_cores': True}, '3xtf32'),
-    'mma.sync, multiplications stacked along N': (
-        _stacked_gemm, 'sm_86', 'cuda', STACKED, '3xtf32/each'),
     'multi-element mma_sync': (lambda: _me('volume'), 'sm_120', 'cuda',
                                {'multi_element': 'force'}, '3xtf32'),
     'wgmma': (lambda: _me('volume'), 'sm_90a', 'cuda',
@@ -681,15 +647,14 @@ def test_the_lane_batched_emulation_names_its_plan_as_its_class_reads_it():
 @pytest.mark.parametrize('arch', ['sm_86', 'sm_90a'])
 @pytest.mark.usefixtures('per_element')
 def test_each_product_of_a_lone_chain_takes_its_own_accumulator(arch):
-    """Where a step has a single chain -- the warp's two multiplications
-    stacked along N into one tile (`nvidia._stacked`) -- each of 3xTF32's
-    products adds into an accumulator of its own (`TermPlan.each`): the
-    registers of C a product writes are its term's, no other term's, and
-    every term has a set.  Summed behind the products, accumulators shared
-    give the same numbers within the tolerance, so it is the registers that
-    tell."""
-    descrs, _ = _stacked_gemm()
-    bodies = _generated(descrs, arch, 'cuda', STACKED)
+    """Where a step has a single chain -- one tile of rows and of columns
+    (`MMAInstr.plan_for`) -- each of 3xTF32's products adds into an
+    accumulator of its own (`TermPlan.each`): the registers of C a product
+    writes are its term's, no other term's, and every term has a set.
+    Summed behind the products, accumulators shared give the same numbers
+    within the tolerance, so it is the registers that tell."""
+    descrs, _ = _case('accumulate_then_read.py')
+    bodies = _generated(descrs, arch, 'cuda', {'tensor_cores': True})
     from tensorforge.backend.pir.core import walk_stmts
     from tensorforge.backend.pir.engines import fragments
     written = {}

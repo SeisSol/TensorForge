@@ -626,18 +626,6 @@ def parse_matrix_input_ahead(text: str) -> str:
   return value
 
 
-#: What `Options.matrix_pool` takes.
-MATRIX_POOLS = ('off', 'on')
-
-
-def parse_matrix_pool(text: str) -> str:
-  """`off` or `on` (`Options.matrix_pool`)."""
-  value = str(text).strip().lower()
-  if value not in MATRIX_POOLS:
-    raise ValueError(f'expected one of {MATRIX_POOLS}, got {text!r}')
-  return value
-
-
 #: What `Options.matrix_handoffs` takes.
 MATRIX_HANDOFFS = ('two', 'one')
 
@@ -2635,44 +2623,6 @@ declare('amd_matrix_k4_pipeline',
             '+1 % at 1 and +28 % at 2.  Read where a lane holds one step of '
             'an issue, as with CDNA\'s F32 and F64 instructions.')
 
-declare('amd_moved_broadcast',
-        default=False,
-        parse=parse_bool,
-        doc='On CDNA (gfx90a, gfx942, gfx950), take the row share of a DPP '
-            'product as a move of its own -- `movdpp16`, a builtin -- and '
-            'plain FMAs behind it, where the moved value feeds four products '
-            'or more (`select.MATERIALIZE_FROM`), instead of the modifier on '
-            'every FMA.  The fused form is inline assembly there, one wait in '
-            'front of every block, and nothing can be scheduled into a block: '
-            'four steps of three 56x56 by 56x9 products on MI300A took 40.1 ns '
-            'an element fused in double precision and 28.1 with the moves (one '
-            'per product and row), 26.3 against 21.3 in single.')
-
-declare('amd_row_lookahead',
-        default=-1,
-        env='TF_AMD_ROW_LOOKAHEAD',
-        parse=parse_int,
-        doc='How many rows ahead the fused DPP chain in the row order '
-            '(`codegen._fused_rows`) reads its lead operand.  0 reads each '
-            '`A(i, k)` at its own row, behind the pins that end the row before '
-            '(`tensorforge::pin`, volatile assembly, which orders memory as '
-            'well), so an LDS read waits its whole latency every row.  Each row '
-            'ahead costs the slots\' registers once.  -1 leaves it to the target '
-            '(`codegen.AUTO_LOOKAHEAD`): two rows on CDNA at 32 lanes in double '
-            'precision, where MI300A measured -8 to -11 % at order 8 and no '
-            'kernel slower, none elsewhere.')
-
-declare('amd_moved_pins',
-        default=False,
-        parse=parse_bool,
-        doc='With `amd_moved_broadcast`, pin the accumulators of the column '
-            'order\'s chain (`hfma`) after every row of products, as the row '
-            'order does (`_fused_rows`): a row\'s FMAs ahead of the next row\'s '
-            'moves, and each accumulator in a VGPR at its pin.  Moved, SeisSol\'s '
-            'order-6 `localFluxAll` in double precision at 16 lanes spilled '
-            '812 B on gfx942 and ran four times as long: LLVM had the moves '
-            'ahead and the accumulators in AGPRs.')
-
 declare('amd_dpp_waits',
         default='needed',
         env='TF_AMD_DPP_WAITS',
@@ -4638,25 +4588,6 @@ declare('matrix_input_ahead',
             'nearer.  Declined where the tiles go by claims (`tile_schedule`), '
             'whose next tile no stride says.')
 
-declare('matrix_pool',
-        default='off',
-        env='TF_MATRIX_POOL',
-        parse=parse_matrix_pool,
-        doc='Whether the high-order tile on tcgen05 mixes A in a pool '
-            '(`matrix_tile` `high`, `element_group.TileRows.pool`): `off`, '
-            'the default, the star bands a block each in turn '
-            '(`matrix_bands`), the epilogue warpgroup waiting for D; `on` '
-            'asks for the bands\' warps and the epilogue\'s mixing alike, '
-            'each taking the trip\'s blocks by tickets of its quarter of '
-            'tensor memory\'s lanes (`multi_element._Pool`) -- and is '
-            'declined everywhere since P3 (Horizon 107909, a GB200; '
-            '`element_group.POOL_P3`): wrong under perturbed timing at o6 '
-            'and o10, A\'s slots numbered per trip, so that a quarter\'s '
-            'mixers alias slot 0 where a trip has 1 mod 4 blocks; and no '
-            'faster at o8, 6.17 ns an element against the bands\' 6.01, the '
-            'mma warp\'s issue path the limit.  The kernel is then the '
-            'bands\', the comment saying why.')
-
 declare('matrix_handoffs',
         default='two',
         env='TF_MATRIX_HANDOFFS',
@@ -4771,45 +4702,6 @@ declare('mma_d_layout',
             '31 424 bytes against 8 576), and their products add into one '
             'accumulator one after another where on their own they do not '
             'wait for each other.')
-
-declare('mma_d_layout_loops',
-        default=False,
-        env='TF_MMA_D_LAYOUT_LOOPS',
-        parse=parse_bool,
-        doc='Under `mma_d_layout`, let a chain span the trips of a merged run: '
-            'the output read ahead of the loop, every trip issuing into the '
-            'accumulators the loop carries, the output written behind it '
-            '(`dchain.DChain.loop`; AMD\'s stacked tiles).  SeisSol\'s '
-            '`localFluxAll`, its four faces one loop from order 6 on, on MI300A '
-            'against the same builds with trips that add through their '
-            'epilogues: double precision +6 to +11 % at order 6 and +12 to '
-            '+14 % at order 8 (sixteen lanes, +57 % on the shard route), '
-            'single precision -9 to +3 % and -3 to -6 % -- and nowhere better '
-            'than the best build without it.  The chain reads `Q` ahead of '
-            'the loop and waits for it, where the epilogues\' atomic adds '
-            'wait for nothing.  Off.')
-
-declare('mma_stage_b_once',
-        default=False,
-        env='TF_MMA_STAGE_B_ONCE',
-        parse=parse_bool,
-        doc='On NVIDIA\'s matrix path, stage every contraction step\'s B tile '
-            'of a product at once, before its blocks of rows, instead of one '
-            'step at a time for every block of 32 rows: two warp barriers a '
-            'product instead of two a step and block, and B written once where '
-            'the rows span several blocks.  The tile grows by the number of '
-            'steps.  An experiment; off.')
-
-declare('mma_stack_mults',
-        default=False,
-        env='TF_MMA_STACK_MULTS',
-        parse=parse_bool,
-        doc='Where several multiplications share a warp on NVIDIA\'s matrix '
-            'path (fewer than 32 lanes each) and read one batch-constant A in '
-            'a prepared order, stack them along N: column c of multiplication '
-            'p is column p * width + c of one wide B, so an instruction '
-            'serves the columns of several and no column is carried on the '
-            'fragments.  An experiment; off.')
 
 declare('mma_chunked_order',
         default=False,

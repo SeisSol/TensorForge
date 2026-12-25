@@ -19,7 +19,7 @@ from .relayout import (MOVDPP16, TRANSPOSE4X4, find_relayout,
                        nest_shared, reach, takes, transposed,
                        fmadpp_operand_layout)
 from tensorforge.common.exceptions import GenerationError
-from .select import (BroadcastForm, moved_on_cdna, packed_broadcast,
+from .select import (BroadcastForm, packed_broadcast,
                      select_broadcast_form, select_fmadpp_step)
 
 #: The runtime's BF16 split, in its out-parameter form: each term is a value
@@ -242,8 +242,7 @@ def hfma(writer: Writer, Cs, As, Bs, repeat, datatype, threads, ctx):
                     mv = dict(threads=threads, row=j)
                     ax = [writer.relayout(_moved(), mv, aa, type_=ftype,
                                           hint='bc',
-                                          layout=MOVDPP16.produces(**mv),
-                                          pure=not moved_on_cdna(ctx))
+                                          layout=MOVDPP16.produces(**mv))
                           for aa in a]
                     usebcst = True
                 elif bcst and all((B[bx][idx + jj] if idx + jj < len(B[bx]) else None) is not None for bx in range(localstep) for jj in range(repeat)):
@@ -263,7 +262,6 @@ def hfma(writer: Writer, Cs, As, Bs, repeat, datatype, threads, ctx):
                     ax = a
                     usebcst = False
 
-                written = []
                 for jj in range(repeat):
                     for bx in range(localstep):
                         if idx + jj < len(B[bx]):
@@ -275,15 +273,10 @@ def hfma(writer: Writer, Cs, As, Bs, repeat, datatype, threads, ctx):
                             bv = B[bx][idx + jj]
                             c = C[bx][idx + jj]
                             if bv is not None:
-                                written.append(c)
                                 if usebcst:
                                     fma(writer, c, ax[bx], bv, j)
                                 else:
                                     func(writer, c, ax[bx], bv, j)
-                if (form is BroadcastForm.MOVED and written
-                        and _moved_pins(ctx)):
-                    # The row order's pin (`_fused_rows`), here per moved row.
-                    _pin(writer, list(dict.fromkeys(written)))
 
 
 def _pad(writer, tile, ftype):
@@ -948,34 +941,24 @@ def _move_row(writer, src, vtype, threads, row):
                            layout=MOVDPP16.produces(**mv))
 
 
-#: The rows the row order reads ahead where `Options.amd_row_lookahead` is left
-#: to the target (-1): two on CDNA at 32 lanes in double precision, none
-#: elsewhere.  MI300A, two rows ahead against none at 32 lanes: elastic order 8
-#: derivative -8 %, localFluxAll -11 %, volume -9 %; order 6 derivative -10 %,
-#: volume -3 %; viscoelastic order 6 -1 to -4 %; order 4 unchanged -- no kernel
-#: slower.  At 16 lanes it went both ways (order 8 localFluxAll and volume +6 to
-#: +11 %), so it stays off there.
-AUTO_LOOKAHEAD = 2
+#: The rows the row order reads ahead on CDNA at 32 lanes in double precision
+#: (`_row_lookahead`): read at its own row, an `A(i, k)` stands behind the pins
+#: that end the row before, which order memory as well, and an LDS read waits
+#: its whole latency every row.  MI300A, two rows ahead against none at 32
+#: lanes: elastic order 8 derivative -8 %, localFluxAll -11 %, volume -9 %;
+#: order 6 derivative -10 %, volume -3 %; viscoelastic order 6 -1 to -4 %;
+#: order 4 unchanged -- no kernel slower.  At 16 lanes it went both ways (order
+#: 8 localFluxAll and volume +6 to +11 %), so it stays off there.  Each row
+#: ahead costs the slots' registers once.
+ROW_LOOKAHEAD = 2
 
 
-def _row_lookahead(ctx, threads=None, dtype=None) -> int:
+def _row_lookahead(ctx, threads, dtype) -> int:
     """How many rows ahead the row order reads its lead operand
-    (`Options.amd_row_lookahead`; -1 asks `AUTO_LOOKAHEAD`'s rule)."""
-    opts = ctx.get_user_options() if hasattr(ctx, 'get_user_options') else None
-    value = getattr(opts, 'amd_row_lookahead', 0)
-    value = -1 if value is None else int(value)
-    if value >= 0:
-        return value
+    (`ROW_LOOKAHEAD`)."""
     if cdna2(ctx) and threads == 32 and dtype == Datatype.F64:
-        return AUTO_LOOKAHEAD
+        return ROW_LOOKAHEAD
     return 0
-
-
-def _moved_pins(ctx) -> bool:
-    """Whether the column order pins a moved row's accumulators
-    (`Options.amd_moved_pins`), on CDNA, where the moves are asked for."""
-    opts = ctx.get_user_options() if hasattr(ctx, 'get_user_options') else None
-    return bool(getattr(opts, 'amd_moved_pins', False)) and moved_on_cdna(ctx)
 
 
 def _pin(writer, accumulators):
@@ -1126,23 +1109,15 @@ def _fused_order(cols, M, K, dtype, step, threads, a_resident, a_vector=False):
 _FUSED = {1: fmascalar, 4: fmadpp4, 8: fmadpp8, 16: fmadpp16}
 
 
-def _row_products(writer, form, step, src, ftype, threads, row, terms,
-                  own=False):
+def _row_products(writer, form, step, src, ftype, threads, row, terms):
     """`acc += src[row] * a` for each `(acc, a)` in `terms`, as `hfma` writes
     them: the row share a modifier on every product, or -- `MOVED` -- one
-    move that plain FMAs read.
-
-    `own` keeps the move out of every merge with an identical one elsewhere
-    in the body -- the builder's sharing and `pir.cse` both, which take only
-    pure statements (`moved_on_cdna`): a later product whose operand is the
-    same register would otherwise take this one's moves, each live from here
-    to there.  The moves of three products over one operand held 10.6 KB of a
-    56-row chain in double precision, against 6.9 fused."""
+    move that plain FMAs read."""
     emit = _FUSED[step]
     if form is BroadcastForm.MOVED:
         mv = dict(threads=threads, row=row)
         src = writer.relayout(_moved(), mv, src, type_=ftype, hint='bc',
-                              layout=MOVDPP16.produces(**mv), pure=not own)
+                              layout=MOVDPP16.produces(**mv))
         emit = fmascalar
     for acc, a in terms:
         emit(writer, acc, src, a, row)
@@ -1188,8 +1163,7 @@ def _fused_rows(writer, cols, C, A, B, M, K, kx, threads, dtype, ctx):
                     continue
                 for j in cols:
                     _row_products(writer, form, step, rows[j], ftype, threads,
-                                  r, [(acc[(j, s)], av) for s, av in avs],
-                                  own=moved_on_cdna(ctx))
+                                  r, [(acc[(j, s)], av) for s, av in avs])
                 _pin(writer, [acc[(j, s)] for j in cols for s, _ in avs])
     for j in cols:
         for s in range(M):
@@ -1455,8 +1429,7 @@ def _fused_rows_wide(writer, cols, C, A, sources, M, K, kx, threads, dtype,
                         _row_products(writer, form, step, rows[j], ftype,
                                       threads, r,
                                       [(acc[(j, s)][h], p) for s, ps in parts
-                                       for h, p in enumerate(ps)],
-                                      own=moved_on_cdna(ctx))
+                                       for h, p in enumerate(ps)])
                     _pin(writer, [a for j in cols for s, _ in avs
                                   for a in acc[(j, s)]])
     for j in cols:
