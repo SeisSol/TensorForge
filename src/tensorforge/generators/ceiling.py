@@ -42,6 +42,11 @@ form and 1.10 in the second.  GH200, on older builds of 152 per-element kernels
 of orders 4 to 7: 0.96 at 4096 elements in F32 and 1.01 in F64, 0.94 and 0.97
 at 16384, 0.90 and 0.95 at 65536 (Vista 1264257).
 
+One kind of kernel follows a rule of its own on GB200: a chained section in
+the slot form whose code is longer than the instruction cache, as SeisSol's
+predictors of orders 7 and 8 are (`LONG_CHAIN`).  Every round fetches that
+code anew, and fewer rounds pay for what the second function spills.
+
 An RTX 3080 has less than half of GH200's memory bandwidth for each SM and
 clock.  There a second function for 39 kernels, of orders 4 to 6 in single
 precision, took 1.02 of the time from 8192 elements on, the best 0.94 and the
@@ -52,7 +57,7 @@ elsewhere a second function is written for a number of blocks alone.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple
 
 from tensorforge.backend.pir.core import Op, Stmt, walk_stmts
 
@@ -95,6 +100,27 @@ SPILL = 64
 #: spills, a flux of a dynamic rupture face at order 8.
 SLOT_SPILL = 0
 
+#: What a chained section of the slot form gets where its code is longer than
+#: the instruction cache (`overlong`), by architecture, by prefix, and by the
+#: bytes of an element of the tensors: the warps a part of the multiprocessor
+#: holds of the second function, and the local memory that one may take on top
+#: of the first one's.  On GB200 SeisSol's eight predictors of orders 7 and 8,
+#: elastic and acoustic, 9,200 to 30,000 instructions long, took 0.73, 0.72
+#: and 0.70 of the first function's time in F32 at 16384, 65536 and 131072
+#: elements, 1.09 the worst, where the second one spills 88 to 480 bytes; in
+#: F64 0.90 and 0.87 at the last two, three of them with 416 to 1,216 bytes
+#: more than the first.  The fourth spills 2,864 bytes more, took 1.04 and is
+#: not launched (Horizon 156409).  Elsewhere they go by the estimate as every
+#: other kernel does: not measured.
+LONG_CHAIN = {'sm_100': {4: (4, 512), 8: (3, 2048)}}
+
+#: The statements of a body that become instructions of their own, and how
+#: many of these one is in the slot form, the shuffles, the addresses and the
+#: moves among them: 1.06 to 1.13 in F32 and 1.17 to 1.28 in F64 over
+#: SeisSol's predictors of orders 7 and 8, counted in what nvcc made of them.
+MACHINE = frozenset({Op.LOAD, Op.STORE, 'fma', 'mul', 'add', 'sub', 'select'})
+A_STATEMENT = 1.1
+
 
 @dataclass(frozen=True)
 class Ceiling:
@@ -104,6 +130,9 @@ class Ceiling:
     blocks: int
     #: What that leaves a thread.
     registers: int
+    #: The local memory it may take on top of the first one's, in bytes a
+    #: thread.
+    spill: int = SPILL
 
 
 def _warps(hw, threads: int) -> int:
@@ -130,16 +159,42 @@ def slot_least(hw, fp_type) -> float:
     return SLOT_LEAST_SM90.get(fp_type.size(), float('inf'))
 
 
+def overlong(hw, bodies: Iterable[Tuple[Stmt, ...]]) -> bool:
+    """Whether the code the slot form's `bodies` become is longer than the
+    instruction cache, by their statements (`MACHINE`): a kernel then fetches
+    it anew for every round of elements, and is the faster the more blocks
+    share one fetch."""
+    if not hw.icache_size:
+        return False
+    count = sum(s.op in MACHINE for body in bodies for s in walk_stmts(body))
+    return count * A_STATEMENT * hw.instruction_bytes > hw.icache_size
+
+
+def slot_rule(hw, threads: int, fp_type, chained: bool,
+              bodies: Iterable[Tuple[Stmt, ...]]) -> Dict[str, Any]:
+    """What `choose` takes beside the estimate for a kernel in the slot form,
+    in blocks of `threads` over elements of `fp_type`: `chained`, whether it
+    runs the phases of a chained section."""
+    long = next((sizes.get(fp_type.size())
+                 for arch, sizes in LONG_CHAIN.items()
+                 if str(hw.model).startswith(arch)), None)
+    if chained and long is not None and overlong(hw, bodies):
+        warps, spill = long
+        return dict(blocks=warps * PARTS // _warps(hw, threads), spill=spill)
+    return dict(least=slot_least(hw, fp_type), spill=SLOT_SPILL)
+
+
 def choose(hw, threads: int, need: float, held: Optional[int] = None,
-           blocks: Optional[int] = None,
-           least: float = LEAST) -> Optional[Ceiling]:
+           blocks: Optional[int] = None, least: float = LEAST,
+           spill: int = SPILL) -> Optional[Ceiling]:
     """The ceiling for a body that ptxas is expected to need `need` registers
     for, in blocks of `threads`: the one that leaves room for as many warps as
     `WARPS` gives such a body, or for `blocks` blocks an SM where the caller
     names them.  None where that is no more than a thread can name anyway, or
     the need lies below `least`.  `held`, where given, is how many of the
     blocks an SM has room for by its shared memory and its threads: a ceiling
-    makes no room there."""
+    makes no room there.  `spill`: what the function may take of local memory
+    on top of the first one's."""
     if blocks is None:
         if need < least:
             return None
@@ -151,7 +206,7 @@ def choose(hw, threads: int, need: float, held: Optional[int] = None,
         return None
     left = registers(hw, threads, blocks)
     return (None if left >= hw.max_reg_per_thread // 4
-            else Ceiling(blocks, left))
+            else Ceiling(blocks, left, spill))
 
 
 def rolled(body: Tuple[Stmt, ...]) -> bool:

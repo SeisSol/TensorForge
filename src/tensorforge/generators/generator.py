@@ -4634,13 +4634,18 @@ class Generator:
         section.need = registers_needed(self._context, section.body,
                                         self._num_threads)
       hw = self._context.target.hw
+      threads = self._num_threads * self._launch.mults_per_block
+      rule = {}
+      if self._element_group is not None:
+        rule = ceiling.slot_rule(
+            hw, threads, self._context.fp_type,
+            bool(self._element_group.lanes.phases),
+            [section.body for section in self._sections])
+      if asked != 'auto':
+        rule['blocks'] = asked
       self._ceiling = ceiling.choose(
-          hw, self._num_threads * self._launch.mults_per_block,
-          max(section.need for section in self._sections),
-          held=self._resident_blocks(),
-          blocks=None if asked == 'auto' else asked,
-          least=(ceiling.LEAST if self._element_group is None
-                 else ceiling.slot_least(hw, self._context.fp_type)))
+          hw, threads, max(section.need for section in self._sections),
+          held=self._resident_blocks(), **rule)
       if self._ceiling is None:
         why = 'no ceiling for what the body needs and the blocks an SM takes'
     self._ceiling_refused = why
@@ -4679,19 +4684,13 @@ class Generator:
     (`_generate_fewer_rounds`)."""
     return f'fewer_rounds_{self._base_kernel_name}({count})'
 
-  def _ceiling_spill(self) -> int:
-    """The bytes of local memory a thread of the second function may take on
-    top of one of the first (`ceiling.SPILL`)."""
-    return (ceiling.SPILL if self._element_group is None
-            else ceiling.SLOT_SPILL)
-
   def _generate_rooms(self, writer, lexic, kernel_name, shmemsize) -> str:
     """Statements that ask the runtime how many multiprocessors the device
     has (`smCount`) and how many blocks of the kernel's first and of its
     second function one holds at once (`held`, `heldLarge`).  Returned: the
     condition the second is worth a launch under at all -- an SM holds more
     of its blocks, and the compiler did not spill more for it than it may
-    (`_ceiling_spill`)."""
+    (`ceiling.Ceiling.spill`)."""
     x, y, z = self._launch.block
     writer(f'{lexic.kernel_range_object("block", f"{x}, {y}, {z}")};')
     writer(lexic.multiprocessor_count('smCount'))
@@ -4701,7 +4700,7 @@ class Generator:
                                kernel_name + Generator.LARGE_SUFFIX,
                                'block', shmemsize))
     return (f'heldLarge > held && localLarge <= local + '
-            f'{self._ceiling_spill()}')
+            f'{self._ceiling.spill}')
 
   def _generate_fewer_rounds(self, writer, lexic, kernel_name,
                              shmemsize) -> None:
@@ -6675,7 +6674,7 @@ class Generator:
              f'kernel_{self._base_kernel_name}{Generator.LARGE_SUFFIX}, the '
              f'same body in at most {self._ceiling.registers} registers a '
              f'thread, {self._ceiling.blocks} blocks an SM -- where that '
-             f'spills no more than {self._ceiling_spill()} B a thread on top '
+             f'spills no more than {self._ceiling.spill} B a thread on top '
              f'of this one')
     elif (self._ceiling_refused is not None and self._context
           .get_user_options().ceiling_dispatch != 'auto'):
@@ -6836,7 +6835,7 @@ class Generator:
       # The function large batches run (`Options.ceiling_dispatch`).
       info['ceiling'] = dict(blocks=self._ceiling.blocks,
                              registers=self._ceiling.registers,
-                             spill=self._ceiling_spill())
+                             spill=self._ceiling.spill)
     return info
 
   def _dispatch_note(self) -> str:
