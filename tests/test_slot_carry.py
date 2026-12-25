@@ -84,10 +84,10 @@ def test_the_option_takes_nothing_else():
 
 
 @pytest.mark.parametrize('what,carries', [
-    ({}, True), ({'slot_carry': 'off'}, False), ({'arch': 'sm_90a'}, False),
-    ({'arch': 'sm_90a', 'slot_carry': 130}, True),
+    ({}, True), ({'slot_carry': 'off'}, False), ({'arch': 'sm_90a'}, True),
+    ({'arch': 'sm_86'}, False), ({'arch': 'sm_86', 'slot_carry': 130}, True),
     ({'arch': 'gfx942', 'backend': 'hip'}, False)],
-    ids=['sm_100a', 'off', 'sm_90a', 'sm_90a-asked', 'gfx942'])
+    ids=['sm_100a', 'off', 'sm_90a', 'sm_86', 'sm_86-asked', 'gfx942'])
 def test_who_carries(what, carries):
     plan, _, _ = _plan('derivative', 4, 's', **what)
     assert (plan.carry is not None) == carries
@@ -99,9 +99,10 @@ def test_how_much_by_default():
     def budget(*where, **asked):
         return eg.slot_budget(_context(*where, **asked))
     assert [budget('s'), budget('d')] == [170, 250]
-    assert [budget('s', 'sm_103a'), budget('d', 'sm_90a')] == [0, 0]
+    assert [budget('s', 'sm_90a'), budget('d', 'sm_90a')] == [170, 250]
+    assert [budget('s', 'sm_103a'), budget('d', 'sm_86')] == [0, 0]
     assert [budget('s', slot_carry='off'), budget('d', slot_carry=130),
-            budget('s', 'sm_90a', slot_carry=130)] == [0, 130, 130]
+            budget('s', 'sm_86', slot_carry=130)] == [0, 130, 130]
 
 
 def test_a_section_without_phases_has_nothing_to_carry():
@@ -336,8 +337,8 @@ def test_the_sectors_are_asked_for_ahead_of_every_store():
 
 
 @pytest.mark.parametrize('what', [
-    {'arch': 'sm_90a'}, {'arch': 'gfx942', 'backend': 'hip'}],
-    ids=['sm_90a', 'gfx942'])
+    {'arch': 'sm_86'}, {'arch': 'gfx942', 'backend': 'hip'}],
+    ids=['sm_86', 'gfx942'])
 def test_nobody_else_asks(what):
     gen = _built('nodal', **what)
     assert not re.search('prefetch', gen.get_kernel())

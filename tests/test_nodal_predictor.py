@@ -174,10 +174,9 @@ def test_what_the_layout_still_refuses(store, order, precision, form, why):
 
 
 #: (arch, order, precision, form): the form `auto` takes the branch's
-#: predictor in, the derivative's with its stars sparse: the slot form by
-#: `auto`'s rule or the rows of the derivative at o4 to o8 in F64
-#: (`FORM_CHOICES`), the per-element kernel by its row at o8 in F32 on
-#: sm_90a, where the slot form ran 1.12x d's time.
+#: predictor in, the derivative's with its stars sparse: the slot form, by
+#: `auto`'s rule or the rows of the derivative (`FORM_CHOICES`), and the
+#: per-element kernel by its row at o8 in F32 on sm_90a.
 AUTO_PICKS = [(arch, order, precision,
                'element' if (arch, order, precision) == ('sm_90a', 8, 's')
                else 'slots')

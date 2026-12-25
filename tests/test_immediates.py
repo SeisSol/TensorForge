@@ -558,7 +558,9 @@ def test_a_value_keeps_its_lanes():
 #: A number of a kernel's code.
 NUMBER = re.compile(r'(?<![\w.])(\d+\.\d*(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)'
                     r'(?![\w.])')
-AUTO = {'multi_element': 'auto'}
+#: The multi-element form alone: the per-element function `form_dispatch` sets
+#: beside it has tables of its own.
+AUTO = {'multi_element': 'auto', 'form_dispatch': 'off'}
 LITERAL = {'multi_element_values': 'literal'}
 
 #: Kernels of the modal basis at o4: the nodal formulation's corrector and

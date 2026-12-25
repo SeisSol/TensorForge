@@ -227,11 +227,11 @@ def test_the_rows_name_the_measured_sections(kernel, system, rounds):
         multi_element='auto'))) == 'slots'
 
 
-def test_gh200_s_own_rounds_and_no_slot_form_of_the_predictor():
+def test_gh200_s_own_rounds():
     """The acoustic nodalFlux by twelve rounds on GH200 and by two on GB200,
-    the acoustic corrector by two and by one; the Bernstein predictor, which
-    ran slower in the slot form there, per element."""
-    for (kernel, system, _), rounds in zip(ROWS, (1, 2, 12, None)):
+    the corrector by one on both; the Bernstein predictor, which ran slower
+    in the slot form there at o6, per element."""
+    for (kernel, system, _), rounds in zip(ROWS, (1, 1, 12, None)):
         form = eg.plan_form(eg.plan(_read(kernel, system), _context(
             'sm_90a', multi_element='auto')))
         assert form == ('element' if rounds is None else 'slots'), (kernel,
@@ -243,14 +243,14 @@ def test_gh200_s_own_rounds_and_no_slot_form_of_the_predictor():
 
 #: Where the two GPUs' rounds part: (kernel, `Pre` or not, order, system) in
 #: F64, on GB200 and on GH200, None the form at every batch.
-PARTED = {(CORRECTOR, '', 6, 'acoustic'): (1, 2),
+PARTED = {(CORRECTOR, '', 4, 'acoustic'): (None, 1),
           ('gpu_localFluxAll', 'Pre', 7, 'elastic'): (1, None)}
 
 
 @pytest.mark.parametrize('kernel,pre,order,system', PARTED,
                          ids=['corrector', 'localFluxAll'])
 def test_the_two_gpus_part_where_their_rounds_do(kernel, pre, order, system):
-    """The acoustic corrector, on GB200 past one round, on GH200 past two;
+    """The corrector at o4, on GB200 at every batch, on GH200 past one round;
     localFluxAll at o7, whose slot form `auto` takes on GB200 alone."""
     section = (_section(_seissol(kernel, pre, order, 'd', system)) if pre
                else corrector._section(corrector._description(system, order,
@@ -266,11 +266,13 @@ def test_the_two_gpus_part_where_their_rounds_do(kernel, pre, order, system):
 #: whose signature it has.
 MASTER = {
     ('gpu_volume', '', 4, 's'): ((None, 1), (None, 1)),
+    ('gpu_volume', '', 4, 'd'): ((None, 1), (None, 1)),
+    ('gpu_volume', '', 6, 'd'): ((None, 1), (1, 1)),
     ('gpu_volume', '', 6, 's'): ((1, 1), (1, 1)),
-    ('gpu_volume', '', 8, 'd'): ((None, 1), (None, 1)),
-    ('gpu_derivative', '', 4, 's'): ((None, 1), (2, 2)),
-    ('gpu_derivative', '', 6, 'd'): ((None, 1), (2, 2)),
-    ('gpu_derivative', '', 8, 'd'): ((None, 1), (None, 2)),
+    ('gpu_volume', '', 8, 'd'): ((None, 1), (1, 1)),
+    ('gpu_derivative', '', 4, 's'): ((None, 1), (None, 1)),
+    ('gpu_derivative', '', 6, 'd'): ((None, 1), (1, 1)),
+    ('gpu_derivative', '', 8, 'd'): ((None, 1), (1, 1)),
     ('gpu_localFluxAll', '', 4, 's'): ((None, None), (None, 1)),
     ('gpu_localFluxAll', '', 6, 'd'): ((1, 1), (1, 1)),
     ('gpu_localFluxAll', 'Pre', 5, 'd'): ((None, 1), (None, 1)),
@@ -327,30 +329,30 @@ def test_nodalflux_of_the_least_orders_takes_the_form_at_every_batch(lookups):  
 def test_the_standard_corrector_takes_the_rows_of_its_kind():
     """No feature of a section parts the nodal branch's standard corrector
     from the Bernstein one: the same kind, rows and columns, the same rows of
-    the table -- a round at o6 and none at o4, but for the acoustic one on
-    GH200, which has two at either."""
+    the table -- a round at o6 and none at o4, but for F64 on GH200, which
+    has one at either."""
     for order, precision in itertools.product((4, 6), 'sd'):
         for arch in ('sm_100a', 'sm_90a'):
             got = tuple(_rounds(corrector._section(corrector._description(
                 system, order, precision)), precision, arch)
                 for system in ('elastic', 'acoustic'))
-            one = None if order == 4 else 1
-            assert got == (one, 2 if arch == 'sm_90a' else one), (
-                order, precision, arch)
+            one = 1 if order == 6 or (arch, precision) == (
+                'sm_90a', 'd') else None
+            assert got == (one, one), (order, precision, arch)
 
 
 def test_localfluxall_of_the_corrector_s_signature_takes_its_own_row():
-    """SeisSol's localFluxAll at o6 has the corrector's signature, four
-    mixing and eight operator products over 56 rows, and its columns -- but
+    """SeisSol's localFluxAll at o8 has the corrector's signature, four
+    mixing and eight operator products over 120 rows, and its columns -- but
     no copy into an intermediate and no operator stored sparse: not a
-    section only the lanes forms take, on GH200 one round where the corrector
-    gets two."""
-    flux = _section(tfc._kernel('gpu_localFluxAll', 6, 's', 'acoustic'))
-    lift = _section(_read(CORRECTOR, 'acoustic'))
+    section only the lanes forms take, on GH200 two rounds where the
+    corrector gets one."""
+    flux = _section(tfc._kernel('gpu_localFluxAll', 8, 's', 'acoustic'))
+    lift = corrector._section(corrector._description('acoustic', 8, 's'))
     assert eg.slot_signature(flux) == eg.slot_signature(lift) == (
-        False, 4, 8, 56, False)
+        False, 4, 8, 120, False)
     assert eg.lanes_only(flux) is None and eg.lanes_only(lift) is not None
-    assert [_rounds(s, arch='sm_90a') for s in (flux, lift)] == [1, 2]
+    assert [_rounds(s, arch='sm_90a') for s in (flux, lift)] == [2, 1]
 
 
 def test_localfluxnodal_of_nodalflux_s_signature_takes_no_row_of_it():

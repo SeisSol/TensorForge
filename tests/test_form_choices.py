@@ -267,6 +267,7 @@ MEASURED = ([(k, o) for k in ('gpu_volume', 'gpu_volume/sparse',
             + [('gpu_localFluxAll', 7), ('gpu_localFlux[0]', 7),
                ('gpu_localFlux[0]', 5)]
             + [('gpu_derivative/sparse', o) for o in (5, 7)]
+            + [('gpu_derivative', 7)]
             + [('gpu_volume', o) for o in hf.ORDERS]
             # with the stars sparse, the rows their dense twins measured
             + [('gpu_volume/sparse', o) for o in hf.ORDERS]
@@ -278,8 +279,8 @@ MEASURED_MASTER = [('gpu_localFluxAll', 7), ('gpu_neighboringFlux[0]', 7),
 
 
 #: SeisSol's kernels the nodal branch's jobs measured (Horizon 133292, Vista
-#: 1216364) -- its DR fluxes, the plasticity's conversions and the DR's
-#: addVelocity -- as the seissol63 set holds them, of the same operators:
+#: 1216364, 1268894) -- its DR fluxes, the plasticity's conversions and the
+#: DR's addVelocity -- as the seissol63 set holds them, of the same operators:
 #: (capture, kernel).
 MEASURED_NODAL = [
     ('elastic-6-s-s1', 'gpu_nodalFlux[0]'),
@@ -289,6 +290,7 @@ MEASURED_NODAL = [
     ('elastic-6-d-s1', 'gpu_plConvertToModal'),
     ('elastic-6-s-s1', 'gpu_plConvertToNodal'),
     ('elastic-4-s-s1', 'gpu_plConvertToNodal'),
+    ('elastic-3-s-s1', 'gpu_plConvertToNodal'),
     ('elastic-8-d-s1', 'gpu_addVelocity[0]')]
 
 
@@ -328,6 +330,7 @@ AUTO_FORMS = [
     ('gpu_localFlux[0]', 8, 'd', 'sm_90a', 'element'),
     ('gpu_derivative', 8, 's', 'sm_90a', 'element'),
     ('gpu_derivative', 8, 's', 'sm_100a', 'slots'),
+    ('gpu_derivative', 8, 's', 'sm_80', 'element'),
     ('gpu_derivative', 8, 'd', 'sm_100a', 'slots'),
     ('gpu_derivative', 8, 'd', 'sm_90a', 'slots'),
     ('gpu_derivative/sparse', 6, 's', 'sm_90a', 'slots'),
@@ -396,9 +399,10 @@ def test_auto_takes_the_form_its_table_names(kernel, order, precision, arch,
 #: operators: at o6 [0] 552, [1] 686, [11] 1540 and [5] 2698 premultiplied, [0]
 #: 384 and [2] 1608 in two.
 MASTER = {
-    ('gpu_derivative/sparse', '', 5): ('ssee', 'ssse'),
+    ('gpu_derivative/sparse', '', 5): ('ssss', 'ssss'),
     ('gpu_derivative/sparse', '', 6): ('ssss', 'ssss'),
     ('gpu_derivative/sparse', '', 7): ('sses', 'sses'),
+    ('gpu_derivative', '', 7): ('ssee', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 4): ('ssss', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 5): ('ssss', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 6): ('ssss', 'ssss'),

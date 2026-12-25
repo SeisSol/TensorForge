@@ -3908,10 +3908,11 @@ declare('slot_carry',
             'by the plan\'s estimate (`element_group.slot_carry`).  `off`: '
             'each phase reads the element\'s memory; `auto`: '
             '`element_group.SLOT_CARRY` of the architecture and the element '
-            'type, so far on GB200 alone.  There 30 of SeisSol\'s predictors, '
+            'type, so far on GB200 and GH200.  30 of SeisSol\'s predictors, '
             'of orders 3 to 8, took 0.79 of the time without at 4096 '
-            'elements and 0.77 from 16384 on, 1.08 the worst (Horizon '
-            '156409).')
+            'elements on GB200 and 0.77 from 16384 on, 1.08 the worst '
+            '(Horizon 156409); on GH200 0.79 in F32 and 0.89 in F64 at 65536 '
+            'elements, 1.17 the worst (Vista 1269748).')
 
 declare('slot_access',
         default='auto',

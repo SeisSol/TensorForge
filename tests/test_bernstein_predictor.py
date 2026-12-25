@@ -189,19 +189,21 @@ AUTO = [('elastic', 4, 's', 'sm_100a', 0),
         ('acoustic', 6, 's', 'sm_100a', 2),
         ('elastic', 8, 's', 'sm_100a', 0),
         ('elastic', 6, 'd', 'sm_100a', 0),
+        ('elastic', 4, 's', 'sm_90a', 0),
         ('acoustic', 6, 's', 'sm_90a', None),
+        ('elastic', 6, 's', 'sm_90a', None),
         ('elastic', 6, 'd', 'sm_90a', None),
         ('acoustic', 6, 's', 'sm_120', None)]
 
 
 @pytest.mark.parametrize('system,order,precision,arch,rounds', AUTO,
                          ids=[f'{s}-o{o}{p}-{a}' for s, o, p, a, _ in AUTO])
-def test_auto_takes_the_predictor_where_gb200_measured_it(system, order,
-                                                          precision, arch,
-                                                          rounds):
-    """The slot form on GB200, of the elastic predictor for every batch; per
-    element on every other target -- by the predictor's own rows, which the
-    reason names (every order's: `test_nodal_corrector`)."""
+def test_auto_takes_the_predictor_where_it_was_measured_to_win(
+        system, order, precision, arch, rounds):
+    """The slot form on GB200, of the elastic predictor for every batch, and
+    on GH200 at the lowest orders; per element everywhere else -- by the
+    predictor's own rows, which the reason names (every order's:
+    `test_nodal_corrector`)."""
     context = me._context(arch, precision, multi_element='auto')
     section = _section(_description(system, order, precision))
     group, why = eg.auto_plan(section, context)

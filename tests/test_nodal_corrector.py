@@ -26,9 +26,9 @@ lanes form, the warp form and the high-order tile refuse it; what `auto`
 takes by GB200's and GH200's measurements, no row of `FORM_CHOICES`
 naming such a section but those of `LANES_ONLY_CHOICES` -- the corrector,
 which mixes an intermediate, in the slot form up to o6 on every NVIDIA
-target and past that where GB200 measured it to win, the Taylor
-expansion, which mixes none, on GB200 alone; and what the copies and the
-mixing of an
+target and past that where GB200 and GH200 measured it to win, the Taylor
+expansion, which mixes none, on GB200, and on GH200 at o2 alone; and what
+the copies and the mixing of an
 intermediate still leave per element, each with its reason -- the
 viscoelastic correctors, the projection of the traces onto a fault, a
 phase reading an intermediate of another (the Bernstein basis' derivative
@@ -659,8 +659,11 @@ ROUNDS = {
     ('added', 'sm_100a', 'd'): ('000000-', '001111-'),
     ('copied', 'sm_100a', 's'): ('0000088', '0001188'),
     ('copied', 'sm_100a', 'd'): ('000002-', '000112-'),
-    ('mixed', 'sm_90a', 's'): ('00001--', '22222--'),
-    ('mixed', 'sm_90a', 'd'): ('00001--', '22222--'),
+    ('mixed', 'sm_90a', 's'): ('000111-', '0001111'),
+    ('mixed', 'sm_90a', 'd'): ('001111-', '0011111'),
+    ('added', 'sm_90a', 's'): ('000----', '000----'),
+    ('added', 'sm_90a', 'd'): ('0------', '0------'),
+    ('copied', 'sm_90a', 's'): ('0------', '0------'),
     ('mixed', 'sm_86', 's'): ('00000--', '00000--'),
     ('mixed', 'sm_86', 'd'): ('00000--', '00000--')}
 NONE = ('-' * 7,) * 2
@@ -673,7 +676,8 @@ CELL_ROWS = {2: 4, 3: 10, 4: 20, 5: 35, 6: 56, 7: 84, 8: 120}
 @pytest.mark.parametrize('arch', ['sm_100a', 'sm_90a', 'sm_86'])
 def test_the_rounds_by_kind_order_and_target(kind, arch):
     """The rows of `LANES_ONLY_CHOICES`, over every order: a predictor or a
-    Taylor expansion in the slot form on GB200 alone."""
+    Taylor expansion in the slot form on GB200, on GH200 at the lowest orders,
+    and nowhere else."""
     for precision, dtype in (('s', Datatype.F32), ('d', Datatype.F64)):
         want = ROUNDS.get((kind, arch, precision), NONE)
         for columns, rounds in zip((9, 4), want):

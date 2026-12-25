@@ -88,6 +88,7 @@ KEYED = [
     (_face(120), 14400, _fluxes((5, 11), 8)
      + _fluxes((5, 6), 8, system='acoustic'), GB200),
     # GH200, and the rows of both
+    (_face(20), 250, _nodal('gpu_nodalFlux[0]', 'elastic-4-d-s1'), GH200),
     (_face(20), 400, _fluxes((0, 1, 5, 11), 4, 'd'), GH200),
     (_face(35), 1225, _fluxes((0,), 5, 'd')
      + _fluxes((0,), 5, 'd', 'acoustic'), GH200),
@@ -114,16 +115,25 @@ KEYED = [
     (_face(56), 1848, _nodal('gpu_nodalFlux[0]', 'elastic-6-d-s1'), NVIDIA),
     (_face(56), 1848, _nodal('gpu_nodalFlux[0]', 'elastic-6-s-s1'),
      ('sm_80', 'sm_90a', 'sm_120')),
+    (_face(84), 3528, _nodal('gpu_nodalFlux[0]', 'elastic-7-s-s1',
+                             'elastic-7-d-s1'), GH200),
     (_face(120), 7320, _nodal('gpu_nodalFlux[0]', 'elastic-8-s-s1'), GH200),
     ((False, 0, 1, 56, False), 4424,
      _nodal('gpu_plConvertToModal', 'elastic-6-d-s1'), NVIDIA),
     ((True, 0, 1, 79, False), 4424,
      _nodal('gpu_plConvertToNodal', 'elastic-6-s-s1', 'elastic-6-d-s1'),
      NVIDIA),
+    ((True, 0, 1, 14, False), 140,
+     _nodal('gpu_plConvertToNodal', 'elastic-3-s-s1'), GH200),
     ((True, 0, 1, 24, False), 480,
      _nodal('gpu_plConvertToNodal', 'elastic-4-s-s1'), GH200),
     ((False, 0, 1, 36, False), 4320,
      _nodal('gpu_addVelocity[0]', 'elastic-8-d-s1'), NVIDIA)]
+
+
+#: The rows whose work is not that of their kernel, and that of the kernel:
+#: from nodalFlux's at o4 `WORK_SPAN` reaches as far as neighboringFlux's 400.
+ASIDE = {(_face(20), 250): 320}
 
 
 @functools.lru_cache(maxsize=None)
@@ -149,14 +159,16 @@ def test_operator_work_sums_the_operator_boxes(kernel, order, work):
 
 def test_the_keyed_rows_are_the_kernels_the_jobs_measured():
     """The rows that state their work are `KEYED`'s, in its order, and each
-    states the work of the kernels it names, of its signature."""
+    states the work of the kernels it names, of its signature, but for those
+    in `ASIDE`."""
     assert [(r.signature, r.work) for r in _keyed()] == [
         (signature, work) for signature, work, _, _ in KEYED]
     for signature, work, kernels, _ in KEYED:
         for kernel in kernels:
             section, _ = _measured(*kernel)
             assert eg.slot_signature(section) == signature, kernel
-            assert eg.operator_work(section) == work, kernel
+            assert eg.operator_work(section) == ASIDE.get(
+                (signature, work), work), kernel
 
 
 def test_every_kernel_a_keyed_row_measured_takes_it():
@@ -181,6 +193,10 @@ FORMS = [('elastic-6-s-s1', 'gpu_nodalFlux[0]', 's', 'sm_90a', 'element'),
          ('elastic-6-s-s1', 'gpu_nodalFlux[0]', 's', 'sm_100a', 'slots'),
          ('elastic-7-s-s1', 'gpu_nodalFlux[0]', 's', 'sm_100a', 'element'),
          ('elastic-7-d-s1', 'gpu_nodalFlux[0]', 'd', 'sm_100a', 'element'),
+         ('elastic-4-d-s1', 'gpu_nodalFlux[0]', 'd', 'sm_90a', 'slots'),
+         ('elastic-4-d-s1', 'gpu_neighboringFlux[1]', 'd', 'sm_90a',
+          'element'),
+         ('elastic-7-s-s1', 'gpu_nodalFlux[0]', 's', 'sm_90a', 'element'),
          ('elastic-6-s-s1', 'gpu_localFluxNodal[0]', 's', 'sm_100a',
           'element'),
          ('elastic-6-s-s1', 'gpu_localFluxNodal[0]', 's', 'sm_90a', 'element'),
