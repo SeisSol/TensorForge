@@ -325,9 +325,10 @@ def test_auto_keeps_the_read_at_the_lowest_step():
     assert not any('outputs' in line for line in gen.metrics.wrap_report)
 
 
-def test_auto_leaves_the_read_where_a_block_is_left_to_lose():
+def test_auto_leaves_the_read_where_a_block_is_left_to_lose(one_function):
     """Order 4: four blocks an SM by the estimate, built again with Q in
-    its element and the reason in the report."""
+    its element and the reason in the report.  The kernel large batches run,
+    on fewer lanes, has no block to lose and takes the read ahead."""
     gen = _seissol('o4-s', FLUX, arch='sm_100a', wrap_outputs='auto')
     kernel = gen.get_kernel()
     assert not _ahead(kernel, _output(kernel))

@@ -35,20 +35,35 @@ lanes, by the wall clock at 65536 and 262144 elements (Horizon 156711,
 156731).  They miss a build by 0.2 in the logarithm, and rates fitted to the
 elastic kernels alone rank the acoustic ones as well as their own do.
 
-The narrow kernel is built where the instructions are at least 0.55 of the
-wide one's cost (`ISSUE`) and the wide one leaves it registers and shared
-memory (`no_use`).  It is taken where it costs at most 0.85 of the wide one
+The narrow kernel gets every batch past that round where the instructions are
+at least 0.55 of the wide one's cost (`ISSUE`), it costs at most 0.85 of it
 (`MARGIN`), its registers do not outgrow the file by much (`NEED`) and an SM
-holds blocks enough (`BLOCKS`).  Of the 338 per-element kernels of those two
-jobs 124 are built twice and 81 get the narrow kernel.  These take 0.58 of the
-time at 65536 and 262144 elements, geometric mean, and none of them longer;
-all 338 are at 0.88, where the better of the two for each would be 0.82.  Up
-to one round of the wide kernel they take 1.20 times as long, which is why the
-launcher leaves those batches to it.  What it takes past them with both, over
-the wide kernel alone (Horizon 156794), by the batch in rounds of that one:
+holds blocks enough of it (`BLOCKS`).  Of the 338 per-element kernels of those
+two jobs these are 81.  They take 0.58 of the time at 65536 and 262144
+elements, geometric mean, and none of them longer.  Up to one round of the
+wide kernel they take 1.20 times as long, which is why the launcher leaves
+those batches to it.  What it takes past them with both, over the wide kernel
+alone (Horizon 156794), by the batch in rounds of that one:
 
     rounds   1-1.5   1.5-2    2-3    3-4    4-8   8-16  16-64   more
     time      0.87    0.79   0.83   0.75   0.71   0.63   0.58   0.53
+
+A launch whose data come from memory is another matter.  Each read takes
+longer, and what the wide kernel then lacks is elements that wait side by
+side: of a kernel that issues little an SM holds as many elements as its
+blocks do, and those of the narrow one are up to four times as many.  So where
+the instructions are but 0.40 of the cost (`FAR_ISSUE`), or the narrow kernel
+costs up to as much as the wide one, it gets the launches that move more than
+half of what the cache holds (`least`): a smaller one may find its data in the
+cache, and then it would take longer.  Of those kernels, 82 of the grid, the
+narrow one over the wide one, by the bytes a launch moves past its first
+round, with the data of every launch in memory (Horizon 156920) and with those
+of the launch before still in the cache as far as they fit (Horizon 156711,
+156731):
+
+    MB        up to 16   16-32   32-63   63-126   more
+    memory      0.92      0.92    0.90     0.87   0.86
+    cache       1.04      1.08    1.03     0.91   0.84
 
 The operators: the host stores each in one order, the one the wide kernel
 offers it (`layout_offerings`), and a kernel on fewer lanes reads another --
@@ -61,6 +76,7 @@ is and reads does not change.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
@@ -76,11 +92,15 @@ LANES = 8
 RATES = {'sm_100': {4: (0.000663, 0.117, 0.000534),
                     8: (0.00118, 0.0962, 0.000575)}}
 
+#: The bytes the L2 cache of a device holds, by architecture, by prefix
+#: (NVIDIA's tuning guide for Blackwell).
+CACHE = {'sm_100': 126e6}
+
 #: The least share of the instructions in what the wide kernel costs for which
-#: the narrow one is built at all: below it the memory binds.  With the 13
-#: kernels between 0.5 and this that the rest of the rule takes, the launcher
-#: took 1.03 to 1.12 of the time from 4096 to 32768 elements, up to 1.49 for
-#: one of them, 0.93 at 65536 and 0.80 at 262144 (Horizon 156794).
+#: the narrow one gets every batch past a round: below it the memory binds.
+#: With the 13 kernels between 0.5 and this that the rest of the rule takes,
+#: the launcher took 1.03 to 1.12 of the time from 4096 to 32768 elements, up
+#: to 1.49 for one of them, 0.93 at 65536 and 0.80 at 262144 (Horizon 156794).
 ISSUE = 0.55
 
 #: The registers a thread of the wide kernel needs at most, by the estimate
@@ -91,6 +111,21 @@ WIDE_NEED = 230
 
 #: What the narrow kernel costs at most, over the wide one's cost.
 MARGIN = 0.85
+
+#: The share of the instructions from which on a narrow kernel is built for
+#: the launches whose data the cache does not hold (`least`).  Those from 0.30
+#: to this, ten more, take as long as before in the mean, up to 1.24 times,
+#: and without those up to 0.50, which are 37, all kernels of the grid would be
+#: at 0.86 instead of 0.85 there (Horizon 156920).
+FAR_ISSUE = 0.40
+
+#: What a narrow kernel may cost for those launches, over the wide one's cost,
+#: without a look at its registers, and those it may need where it costs more,
+#: up to as much as the wide one: the model does not see the elements that
+#: wait side by side, and 27 such kernels take 0.82 of the time, but one that
+#: needs 227 spills and takes 1.8 times as long (Horizon 156920).
+FAR_MARGIN = 0.90
+FAR_NEED = 220
 
 #: The registers a thread of the narrow kernel needs at most, by the same
 #: estimate.  A thread has 255, and the estimate is high for these bodies.
@@ -168,7 +203,7 @@ def no_use(gen, wide: Cost) -> Optional[str]:
     shared memory leaves an SM fewer blocks than its threads: four elements a
     warp take up to four times of it, and of 28 such kernels 27 were left
     with five narrow blocks or fewer."""
-    if wide.issue < ISSUE * wide.total:
+    if wide.issue < FAR_ISSUE * wide.total:
         return 'the memory binds it'
     need = _need(gen)
     if need > WIDE_NEED:
@@ -184,13 +219,27 @@ def no_use(gen, wide: Cost) -> Optional[str]:
 def refusal(gen, wide: Cost) -> Optional[str]:
     """Why the narrow build `gen` does not get the large batches of a kernel
     that costs `wide`, or None where it does."""
-    need = _need(gen)
-    if need > NEED:
-        return f'{need:.0f} registers a thread'
-    blocks = gen._resident_blocks()
-    if blocks < BLOCKS:
-        return f'{blocks} blocks an SM'
-    own = cost(gen, wide.stream)
-    if own is None or own.total > MARGIN * wide.total:
+    need, own = _need(gen), cost(gen, wide.stream)
+    if own is None or own.total > wide.total:
         return 'the cost'
+    if need > (NEED if own.total <= FAR_MARGIN * wide.total else FAR_NEED):
+        return f'{need:.0f} registers a thread'
     return None
+
+
+def least(gen, wide: Cost) -> int:
+    """The elements a launch has to have more of, besides the round it leaves
+    the wide kernel (`ROUNDS`), for the narrow build `gen` to gain on the
+    kernel that costs `wide`: none where the instructions bind that one and
+    an SM holds blocks enough of this one, and everywhere else as many as fill
+    half of the cache with what they read and write.  What a launch reads was
+    written by one before it, which moved about as much; past the half the
+    cache does not hold both."""
+    from tensorforge.analysis import pipeline
+    if (wide.issue >= ISSUE * wide.total and gen._resident_blocks() >= BLOCKS
+            and cost(gen, wide.stream).total <= MARGIN * wide.total):
+        return 0
+    cache, = (size for prefix, size in CACHE.items()
+              if str(gen._context.target.hw.model).startswith(prefix))
+    return math.ceil(cache / 2 / max(1, pipeline.stream_bytes(
+        gen._given, gen._context.fp_type)))

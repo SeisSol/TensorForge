@@ -1122,6 +1122,7 @@ class Generator:
     #: there is none, where one was considered.
     self._narrow: Optional['Generator'] = None
     self._narrow_args: List[str] = []
+    self._narrow_least: int = 0
     self._narrow_refused: Optional[str] = None
     #: Whether this kernel reads the operators from tables the generated file
     #: defines, whichever way the host stores them, and those it does: each
@@ -4769,6 +4770,7 @@ class Generator:
     if why is not None:
       return False
     self._narrow, self._narrow_args = twin, args
+    self._narrow_least = narrow.least(twin, narrow.cost(self))
     self._ceiling = None
     self._ceiling_refused = 'large batches run on fewer lanes'
     return True
@@ -5079,7 +5081,8 @@ class Generator:
     """The entry points of the kernel on fewer lanes, declared, and the count
     past which the launcher takes it (`Options.lanes_dispatch`): the elements
     of `narrow.ROUNDS` rounds of this kernel, as many blocks of it as the
-    runtime says at the first launch that the device holds at once."""
+    runtime says at the first launch that the device holds at once, and at
+    least those the narrow one asks for (`narrow.least`)."""
     kernel = self._narrow
     writer(f'{kernel._launch_config_proto(with_defaults=False)};')
     writer(f'{kernel._generate_launcher_proto(with_defaults=False)};')
@@ -5095,7 +5098,7 @@ class Generator:
                                    shmemsize))
         writer('(void)local;')
         # One element where an SM holds no block, which the launch reports.
-        writer(f'past = std::max<std::size_t>(1, '
+        writer(f'past = std::max<std::size_t>({max(1, self._narrow_least)}, '
                f'static_cast<std::size_t>({elements}) * smCount * held);')
       writer('return past;')
 
@@ -6919,8 +6922,10 @@ class Generator:
     if self._dispatch_row is not None:
       writer(f'// form_dispatch: {self._dispatch_note()}')
     if self._narrow is not None:
+      far = (f' and past {self._narrow_least} elements, whose data fill half '
+             f'of its cache' if self._narrow_least else '')
       writer(f'// lanes_dispatch: past {narrow.ROUNDS} round of what the '
-             f'device holds of this kernel, '
+             f'device holds of this kernel{far}, '
              f'{self._narrow._base_kernel_name}, on '
              f'{self._narrow._num_threads} lanes instead of '
              f'{self._num_threads} and with tables of its own for the '
@@ -7093,7 +7098,7 @@ class Generator:
     if self._narrow is not None:
       # The kernel on fewer lanes past the rounds of this one
       # (`Options.lanes_dispatch`).
-      info['narrow'] = dict(rounds=narrow.ROUNDS,
+      info['narrow'] = dict(rounds=narrow.ROUNDS, least=self._narrow_least,
                             launch=self._narrow._launch.to_dict())
     if self._ceiling is not None:
       # The function large batches run (`Options.ceiling_dispatch`).

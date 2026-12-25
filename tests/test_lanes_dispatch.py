@@ -3,11 +3,12 @@
 # SPDX-License-Identifier: MIT
 """`Options.lanes_dispatch`: a per-element kernel built a second time on eight
 lanes an element, and the launcher that hands it the batches past one round of
-the first.
+the first, or those among them that move more than half of the cache.
 
 Checked: what a build is taken to cost, and what the wide and the narrow build
-may need for there to be a narrow one (`generators.narrow`); which of
-SeisSol's kernels get one; the first kernel the one it is without the option,
+may need for there to be a narrow one, and from how many elements on
+(`generators.narrow`); which of SeisSol's kernels get one; the first kernel
+the one it is without the option,
 and the narrow one the build on eight lanes to the letter, but for the
 operators, which it reads from tables of the file in its own order; the
 launcher, compiled against a stand-in for the runtime, on devices of several
@@ -45,6 +46,9 @@ VOLUME = ('gpu_volume', 4, 's')
 ROTATION = ('gpu_rotateFaceDisplacement', 6, 's')
 #: Its elements stack (`Options.stack_elements`).
 FLUX = ('gpu_dirichletFlux[0]', 4, 's')
+#: Kernels that the memory binds as well.
+SURFACE = ('gpu_fsgFlux[0]', 4, 's')
+TURN = ('gpu_rotateFaceDisplacement', 4, 's')
 
 #: The kernels: (kernel, order, precision) of SeisSol's elastic ones on GB200,
 #: and why there is no narrow one, None where there is.
@@ -55,13 +59,17 @@ KERNELS = {
     VOLUME: None,
     # no operator among its operands
     ROTATION: None,
-    ('gpu_derivativeTaylorExpansion', 4, 's'): 'the memory binds it',
+    # for the launches alone that move more than half of the cache
+    SURFACE: None,
+    TURN: None,
+    ('gpu_plConvertToNodal', 3, 's'): 'the memory binds it',
     ('gpu_projectNodalToVtkFace[1]', 3, 's'): 'lanes',
     ('gpu_plConvertToModal', 6, 'd'): r'\d+ blocks an SM',
-    ('gpu_rotateFaceDisplacement', 4, 's'): 'the narrow kernel: the cost',
+    ('gpu_projectToDR[0]', 3, 's'): 'the narrow kernel: the cost',
     ('gpu_localFluxNodal[1]', 6, 'd'):
         r'the narrow kernel: \d+ registers a thread',
 }
+LATE = {SURFACE, TURN}
 
 
 def _ids(kernels):
@@ -69,7 +77,7 @@ def _ids(kernels):
 
 
 NARROW = [kernel for kernel, reason in KERNELS.items() if reason is None]
-OWNING = [kernel for kernel in NARROW if kernel != ROTATION]
+OWNING = [kernel for kernel in NARROW if kernel not in (ROTATION, TURN)]
 
 
 @functools.lru_cache(maxsize=None)
@@ -138,6 +146,8 @@ def test_the_rates_are_of_what_was_measured():
     assert single and double and single != double
     for arch in ('sm_90a', 'sm_120'):
         assert narrow.rates(_context(arch)) is None
+    # and what the cache holds of every one
+    assert narrow.RATES.keys() == narrow.CACHE.keys()
 
 
 def _counted(lanes, mix, stream=1000, monkeypatch=None, context=None):
@@ -196,7 +206,7 @@ def test_when_a_narrow_build_is_not_worth_its_time(monkeypatch):
     """Where the memory binds the wide kernel, where that needs so many
     registers that the narrow one has no chance, and where its shared memory
     leaves an SM fewer blocks than its threads would."""
-    most, less = narrow.Cost(0.55, 0.35, 0.1), narrow.Cost(0.54, 0.36, 0.1)
+    most, less = narrow.Cost(0.40, 0.50, 0.1), narrow.Cost(0.39, 0.51, 0.1)
     assert narrow.no_use(_asked(monkeypatch, 230, 16), most) is None
     assert narrow.no_use(_asked(monkeypatch, 230, 16),
                          less) == 'the memory binds it'
@@ -214,18 +224,35 @@ def test_when_a_narrow_build_is_not_worth_its_time(monkeypatch):
 
 
 def test_which_narrow_build_is_taken(monkeypatch):
-    """One the registers and the shared memory leave room for, at 0.85 of the
-    wide one's cost and less."""
+    """One that costs no more than the wide one and whose registers are there:
+    all of them and some, by the estimate, where it costs 0.90 of it or less,
+    and with room to spare where it gains less."""
     wide = narrow.Cost(0.8, 0.2, 0.0)
-    assert narrow.refusal(_asked(monkeypatch, 310, 6, total=0.85),
-                          wide) is None
-    assert narrow.refusal(_asked(monkeypatch, 311, 6, total=0.5),
-                          wide) == '311 registers a thread'
-    assert narrow.refusal(_asked(monkeypatch, 100, 5, total=0.5),
-                          wide) == '5 blocks an SM'
-    for total in (0.86, None):
-        assert narrow.refusal(_asked(monkeypatch, 100, 6, total=total),
+    for total, most in ((0.5, 310), (0.90, 310), (0.91, 220), (1.0, 220)):
+        assert narrow.refusal(_asked(monkeypatch, most, 1, total=total),
+                              wide) is None
+        assert narrow.refusal(
+            _asked(monkeypatch, most + 1, 16, total=total),
+            wide) == f'{most + 1} registers a thread'
+    for total in (1.01, None):
+        assert narrow.refusal(_asked(monkeypatch, 100, 16, total=total),
                               wide) == 'the cost'
+
+
+def test_from_how_many_elements_on(monkeypatch):
+    """Past a round alone where the instructions are 0.55 of the wide kernel's
+    cost, the narrow one is at 0.85 of it, and an SM holds six blocks of it;
+    else from as many on as fill half of the cache."""
+    monkeypatch.setattr(pipeline, 'stream_bytes', lambda given, kind: 1001)
+
+    def least(blocks=6, issue=0.55, total=0.85):
+        gen = _asked(monkeypatch, 100, blocks, total=total)
+        gen._given = ()
+        return narrow.least(gen, narrow.Cost(issue, 0.2, 0.8 - issue))
+    assert least() == least(16, 0.7, 0.5) == 0
+    late = -(-narrow.CACHE['sm_100'] // 2002)
+    assert least(blocks=5) == least(issue=0.54) == least(total=0.86) == late
+    assert late == 62938
 
 
 # -- which kernels, and what their files hold --------------------------------- #
@@ -249,13 +276,21 @@ def test_which_kernels_get_a_narrow_one(kernel):
                                 *large]
     said, = (line.strip() for line in text.splitlines()
              if '// lanes_dispatch:' in line)
+    least = gen.built._narrow_least
+    assert (least > 0) is (kernel in LATE)
+    if least:
+        moved = pipeline.stream_bytes(gen.built._given,
+                                      _subject(*kernel).datatype)
+        assert (least - 1) * moved < 63e6 <= least * moved
+    far = (f' and past {least} elements, whose data fill half of its cache'
+           if least else '')
     assert said == (
         f'// lanes_dispatch: past 1 round of what the device holds of this '
-        f'kernel, {name}_narrow, on 8 lanes instead of '
+        f'kernel{far}, {name}_narrow, on 8 lanes instead of '
         f'{gen.launch_config().block[0]} and with tables of its own for the '
         f'operators')
-    assert gen.kernel_info()['narrow'] == dict(rounds=1,
-                                               launch=slim._launch.to_dict())
+    assert gen.kernel_info()['narrow'] == dict(
+        rounds=1, least=least, launch=slim._launch.to_dict())
     assert '_narrow' not in gen.get_header()
 
 
@@ -313,18 +348,24 @@ def test_the_narrow_kernel_is_the_build_on_eight_lanes(kernel):
 
 @pytest.mark.parametrize('kernel', OWNING, ids=_ids(OWNING))
 def test_the_tables_hold_the_operators_as_the_narrow_kernel_reads_them(kernel):
-    """Every operator with numbers has one, in the order of the narrow build
-    and with zeros behind it, which a lane past the last row reads.  The
+    """Every operator the kernel reads from memory has one -- the few numbers
+    of a short vector stand in its statements --, in the order of the narrow
+    build and with zeros behind it, which a lane past the last row reads.  The
     launcher takes the host's pointers all the same and hands them on."""
     gen = _built(kernel)
     slim, text = gen.built._narrow, gen.get_kernel()
     tables = _tables(text)
-    bound = _bindings(_function(
-        text, f'kernel_{gen.get_base_name()}_narrow')[2])
+    body = _function(text, f'kernel_{gen.get_base_name()}_narrow')[2]
+    bound = _bindings(body)
     operators = {
         symbol.name: symbol.obj
         for symbol in slim._scopes.get_global_scope().values()
         if getattr(symbol.obj, 'addressing', None) == Addressing.NONE}
+    assert set(operators) <= {row['name']
+                              for row in slim.kernel_info()['operands']}
+    code = '\n'.join(_lines(body))
+    operators = {name: tensor for name, tensor in operators.items()
+                 if re.search(rf'\b{name}\b', code)}
     assert bound and set(bound) == set(operators)
     fp_type = _subject(*kernel).datatype
     for name, tensor in operators.items():
@@ -476,6 +517,29 @@ def test_the_launcher_hands_on_what_is_past_a_round_of_the_first_kernel(
     assert run(multiprocessors, (held, 9, 9), (0, 0, 0), counts) == [
         (0, 1), (0, multiprocessors * held),
         *((1, min(-(-n // slim), multiprocessors * 9)) for n in counts[2:])]
+
+
+def test_the_launcher_waits_for_a_batch_that_fills_the_cache(tmp_path):
+    """Where the narrow kernel gains but there: a device that is through with
+    a round before leaves the first kernel the batches between, and one that
+    holds more elements than that hands on past its round, as ever."""
+    gen = _built(SURFACE, programmatic_launch=True)
+    run = launcher.launches(gen, _functions(gen.get_kernel()), tmp_path)
+    wide = gen.launch_config().mults_per_block
+    slim = gen.built._narrow._launch.mults_per_block
+    least = gen.built._narrow_least
+    whole = 152 * 6 * wide
+    assert 1 < whole < least
+    held = (6,) * len(_functions(gen.get_kernel()))
+    spilled = (0,) * len(held)
+    assert run(152, held, spilled, (whole, whole + 1, least, least + 1)) == [
+        *((0, 152 * 6) for _ in range(3)),
+        (1, min(-(-(least + 1) // slim), 152 * 6))]
+    many = -(-least // (6 * wide)) + 1
+    whole = many * 6 * wide
+    assert run(many, held, spilled, (least + 1, whole, whole + 1)) == [
+        (0, -(-(least + 1) // wide)), (0, many * 6),
+        (1, min(-(-(whole + 1) // slim), many * 6))]
 
 
 def test_the_narrow_kernel_s_own_second_function(launched):
@@ -650,4 +714,4 @@ def test_both_kernels_compute_what_numpy_does(kernel):
         alias: 3 * box + 7 if subject.tensors[alias].addressing.kind
         is Addressing.NONE else box for alias, box in subject.before.items()}
     assert other.judged(slim) == 'right'
-    assert (other.judged(gen) == 'right') is (kernel == ROTATION)
+    assert (other.judged(gen) == 'right') is (kernel in (ROTATION, TURN))
