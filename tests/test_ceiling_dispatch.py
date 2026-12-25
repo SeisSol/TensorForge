@@ -8,8 +8,9 @@ the second function for large batches.
 Checked: the registers a number of blocks leaves a thread and the number a
 body's need asks for (`generators.ceiling`); which of SeisSol's kernels get a
 second function and what its bounds say, on three GPUs, per element and in the
-slot form; the second function the first one to the letter but for its name
-and its bounds, and the first one the text it has without the option; the
+slot form, and what a chained section gets whose code is longer than the
+instruction cache; the second function the first one to the letter but for its
+name and its bounds, and the first one the text it has without the option; the
 launcher, compiled against a stand-in for the runtime, on devices of several
 sizes: the second function where the device needs fewer rounds of it, and the
 first for every batch where the compiler spilled for the second or an SM holds
@@ -189,6 +190,37 @@ def test_the_slot_form_s_least_estimate():
     assert ceiling.choose(hw, 128, 240, least=240) == ceiling.Ceiling(3, 168)
 
 
+def _statements(op, count):
+    return (SimpleNamespace(op=op, attr={}.get, regions=()),) * count
+
+
+def test_long_chained_code_asks_for_its_own_warps(monkeypatch):
+    """The phases of a chained section whose code is longer than the
+    instruction cache on GB200: four warps a part in F32 and three in F64,
+    whatever the estimate says, and what each may spill.  Shorter code, code
+    of other sections, other element types and other GPUs go by the estimate,
+    and spill nothing."""
+    monkeypatch.setattr(ceiling, 'walk_stmts', _walk)
+    hw, other = _hardware('sm_100a'), _hardware('sm_90a')
+    fits = int(hw.icache_size / hw.instruction_bytes / ceiling.A_STATEMENT)
+    short = [_statements('fma', fits), _statements('const', fits)]
+    long = [_statements('fma', fits), _statements('load', 1)]
+    single, double, half = Datatype.F32, Datatype.F64, Datatype.F16
+    assert ceiling.slot_rule(hw, 128, single, True, long) == dict(
+        blocks=4, spill=512)
+    assert ceiling.slot_rule(hw, 128, double, True, long) == dict(
+        blocks=3, spill=2048)
+    assert ceiling.slot_rule(hw, 64, single, True, long)['blocks'] == 8
+    for gpu, kind, chained, bodies in (
+            (hw, single, True, short), (hw, double, True, short),
+            (hw, single, False, long), (hw, half, True, long),
+            (other, single, True, long * 2)):
+        assert ceiling.slot_rule(gpu, 128, kind, chained, bodies) == dict(
+            least=ceiling.slot_least(gpu, kind), spill=0)
+    assert ceiling.choose(hw, 128, 10, blocks=4, spill=512
+                          ) == ceiling.Ceiling(4, 128, 512)
+
+
 def test_the_option_takes_auto_off_or_two_blocks_and_more():
     assert [parse_ceiling_dispatch(x) for x in ('auto', ' OFF', '3', 2)] == [
         'auto', 'off', 3, 2]
@@ -242,6 +274,28 @@ def test_which_kernels_in_the_slot_form_get_one(kernel, blocks):
     assert f'fewer rounds of it than of this function, {large}, ' in said
     assert gen.kernel_info()['ceiling'] == dict(
         blocks=blocks, registers={3: 168, 4: 128}[blocks], spill=0)
+
+
+@pytest.mark.parametrize('precision,blocks,spill', [('s', 4, 512),
+                                                    ('d', 3, 2048)])
+def test_a_long_predictor_s_second_function(precision, blocks, spill,
+                                            monkeypatch):
+    """What the rule says of it reaches the launch bounds, the launcher and
+    the metadata; a kernel of one phase keeps its own, however long."""
+    monkeypatch.setattr(ceiling, 'A_STATEMENT', 100.0)
+
+    def build(kernel):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            return _subject(kernel, 4, precision).build(
+                'sm_100a', 'cuda', ceiling_dispatch='auto', **SLOTS)
+    gen = build('gpu_derivative')
+    text, (_, large) = gen.get_kernel(), _names(gen)
+    assert _function(text, large)[0] == f'128, {blocks}'
+    assert f'spills no more than {spill} B a thread' in text
+    assert f'localLarge <= local + {spill}' in gen.get_launcher()
+    assert gen.kernel_info()['ceiling']['spill'] == spill
+    assert build('gpu_volume').kernel_info()['ceiling']['spill'] == 0
 
 
 @pytest.mark.parametrize('kernel,options', [(VOLUME, {}), (SLOT_FLUX, SLOTS)],
