@@ -1042,6 +1042,9 @@ class Generator:
   #: Zeros behind a copy no order was laid over (`_settle_module_operands`):
   #: the rows a matrix tile reads past the box, at the widest lane span.
   COPY_TAIL = 128
+  #: Zeros ahead of a table whose operand a lane may read ahead of
+  #: (`operator_copies.read_ahead`): the rows of the widest lane span.
+  COPY_HEAD = 128
   #: Bytes an operator copy's table is aligned to: what `cudaMalloc` and
   #: `hipMalloc` give the buffer it stands in for.
   COPY_ALIGN = 256
@@ -1126,7 +1129,8 @@ class Generator:
     self._narrow_refused: Optional[str] = None
     #: Whether this kernel reads the operators from tables the generated file
     #: defines, whichever way the host stores them, and those it does: each
-    #: tensor's identity to its table's name (`_settle_own_operands`).
+    #: tensor's identity to the address of its first number there
+    #: (`_settle_own_operands`).
     self._owns_operators: bool = False
     self._own_tables: Dict[int, str] = {}
     #: What the launch bounds of the kernel's second function ask for, which
@@ -1299,6 +1303,12 @@ class Generator:
       if dense and self._group_plan(flat, context)[0] is None:
         self._descr_list, self._spread = descrs, True
         self._module_operands += dense
+    from .operator_copies import read_ahead
+    #: The operands a lane may read ahead of the first number of
+    #: (`_table_head`).
+    self._read_ahead: List = read_ahead(self._descr_list)
+    for tensor in self._module_operands:
+      tensor.table_head = self._table_head(tensor)
     if options.merge_variants is True or merge_within is not None:
       # Before the operands are named, which is the first thing that reads the
       # list -- a stand-in arriving after it has no name and then no symbol,
@@ -2036,6 +2046,11 @@ class Generator:
     self._announce()
     return True
 
+  def _table_head(self, tensor) -> int:
+    """How many zeros the table of the operand `tensor` begins with."""
+    return (Generator.COPY_HEAD
+            if any(other is tensor for other in self._read_ahead) else 0)
+
   def _settle_module_operands(self) -> None:
     """Name each operator copy after the numbers its table holds, in the
     order the build laid it out (`Tensor.storage_values`), and keep the table
@@ -2065,6 +2080,9 @@ class Generator:
         # by up to a tile's rows -- in the caller's buffer a harmless read of
         # rows nobody stores, past the end of a table an index out of range.
         values = tuple(values) + (0.0,) * Generator.COPY_TAIL
+      # The kernel takes the address of the first number behind the zeros
+      # (`Tensor.get_offset_to_first_element`).
+      values = (0.0,) * tensor.table_head + tuple(values)
       datatype = tensor.datatype or self._context.fp_type
       name = _module_table_name('op', datatype, values)
       # The tensor keeps the placeholder: a build again names its symbols
@@ -2083,7 +2101,8 @@ class Generator:
     pointer the caller passes.  Behind each table as many zeros as behind an
     operator copy no order was laid over (`_settle_module_operands`): a lane
     past the operand's last row may read there, which in the caller's buffer
-    is a harmless read."""
+    is a harmless read.  Ahead of it the zeros for a lane ahead of the first
+    row (`_table_head`)."""
     self._own_tables = {}
     if not self._owns_operators:
       return
@@ -2101,11 +2120,13 @@ class Generator:
       values = tensor.storage_values()
       if values is None:
         continue
-      values = tuple(values) + (0.0,) * Generator.COPY_TAIL
+      head = self._table_head(tensor)
+      values = ((0.0,) * head + tuple(values)
+                + (0.0,) * Generator.COPY_TAIL)
       datatype = tensor.datatype or self._context.fp_type
       name = _module_table_name('op', datatype, values)
       self._module_tables[name] = (datatype, values)
-      self._own_tables[id(tensor)] = name
+      self._own_tables[id(tensor)] = f'&{name}[{head}]' if head else name
 
   def _own_bindings(self) -> List[str]:
     """The operands of the kernel's own tables (`_settle_own_operands`) under

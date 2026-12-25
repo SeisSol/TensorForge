@@ -158,6 +158,10 @@ class Tensor:
         #: `multi_element._address`'s, and `storage_map` says which cell a
         #: slot holds for whoever reads the buffer back.
         self.row_blocks = None
+        #: The zeros ahead of the first number in the table that a copy is in
+        #: the generated file (`Residence.MODULE`), for the lanes that read
+        #: there (`operator_copies.read_ahead`).
+        self.table_head = 0
         self.direction: Union[DataFlowDirection, None] = None
         self.data = data
         #: `nonzero_pattern`'s answer once derived; the derivation walks
@@ -664,7 +668,7 @@ class Tensor:
         return reduce(lambda x,y:x*y, self.get_real_shape(), 1)
 
     def get_offset_to_first_element(self):
-        return '0' # self.bbox.first_element()
+        return str(self.table_head)
 
     def get_bbox(self):
         return self.bbox

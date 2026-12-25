@@ -9,8 +9,8 @@ decided from the descriptions (`operator_copies.dense_copies`); what the file
 then holds -- a table named after its numbers, no such parameter, and no lane
 that looks for its entry; which kernels keep the operator as it is stored; and
 the numbers, on the host oracle against NumPy, for the kernel and for the one
-on fewer lanes beside it.  CPU only; `tests/cases/dense_copies_*` run on the
-GPU."""
+on fewer lanes beside it, no lane reading outside of a table.  CPU only;
+`tests/cases/dense_copies_*` run on the GPU."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from tensorforge.common.options import Options
 from tensorforge.generators import narrow, operator_copies
 from tensorforge.generators.descriptions import MultilinearDescr
 from tensorforge.generators.generator import Generator
-from tensorforge.generators.operator_copies import dense_copies
+from tensorforge.generators.operator_copies import dense_copies, read_ahead
 from tensorforge.reference import kernel_eval
 
 F32, F64 = Datatype.F32, Datatype.F64
@@ -77,13 +77,13 @@ def _view(tensor, rows, cols):
                                          [rows[1], cols[1]]))
 
 
-def _product(operator, dest='C', cols=(0, COLS), datatype=F64):
-    """`dest[i,j] = operator[i,k] B[k,j]` over the columns `cols`: the lanes
-    run along the operator's rows."""
+def _product(operator, dest='C', cols=(0, COLS), datatype=F64, first=0):
+    """`dest[i,j] = operator[i,k] B[k,j]` over the columns `cols` and the rows
+    from `first` on: the lanes run along the operator's rows."""
     rows, all_cols = map(int, operator.shape)
     return MultilinearDescr(
-        SubTensor(_own([rows, WIDTH], dest, datatype)),
-        [_view(operator, (0, rows), cols),
+        _view(_own([rows, WIDTH], dest, datatype), (first, rows), (0, WIDTH)),
+        [_view(operator, (first, rows), cols),
          _view(_own([all_cols, WIDTH], f'B{dest}', datatype), cols,
                (0, WIDTH))],
         [[0, -1], [-1, 1]], [[0, 1], [0, 1]])
@@ -203,6 +203,33 @@ def test_a_copy_has_so_many_cells_at_most(monkeypatch):
     assert len(dense_copies(descrs)[1]) == 1
     monkeypatch.setattr(operator_copies, 'DENSE_CELLS', ROWS * 12 - 1)
     assert dense_copies(descrs) == (descrs, [])
+
+
+def _shifted(operator, dest='E', first=11):
+    """`dest[i,j] = operator[i + first,k] B[k,j]`."""
+    return MultilinearDescr(
+        SubTensor(_own([ROWS - first, WIDTH], dest)),
+        [SubTensor(operator, BoundingBox([0, 0], [ROWS - first, COLS]),
+                   [first, 0]), SubTensor(_own([COLS, WIDTH], f'B{dest}'))],
+        [[0, -1], [-1, 1]], [[0, 1], [0, 1]])
+
+
+@pytest.mark.parametrize('readers,first,ahead', [
+    ([_product], 0, False), ([_shifted], 11, False),
+    ([lambda s: _product(s, first=11)], 11, True),
+    # the copy begins a row earlier, for the second reader
+    ([lambda s: _product(s, first=11), lambda s: _shifted(s, first=10)],
+     10, True),
+    ([lambda s: _product(s, first=11), _product], 0, False)],
+    ids=['whole', 'shifted', 'later', 'both', 'later and whole'])
+def test_whose_first_number_a_lane_may_read_ahead_of(readers, first, ahead):
+    """A lane ahead of a window whose rows are its result's: not where the
+    operator is shifted against the result, and none where another reader
+    begins as many rows earlier."""
+    operator = _operator()
+    out, (clone,) = dense_copies([reader(operator) for reader in readers])
+    assert list(clone.bbox.lower()) == [first, 0]
+    assert any(tensor is clone for tensor in read_ahead(out)) is ahead
 
 
 # -- what the file holds ------------------------------------------------------- #
@@ -384,23 +411,28 @@ def test_the_option_takes_auto_and_off(monkeypatch):
 
 # -- the numbers ---------------------------------------------------------------- #
 
-def _judge(gen, mask, stored=False, dests=('C', 'D')):
+def _judge(gen, mask, stored=False, dests=('C', 'D'), above=0, windows=None):
     """That the kernel `gen` of `_pair`, or of its first product, computes on
-    the host oracle what NumPy does.  Only one that reads the operator as it
-    is `stored` finds its entries in memory; what is there for any other is no
-    number."""
+    the host oracle what NumPy does, and leaves zeros in the `above` rows ahead
+    of a window.  Only one that reads the operator as it is `stored` finds its
+    entries in memory; what is there for any other is no number.  `windows`:
+    the columns of the products of another list, all where it has none."""
     entries = _numbers(mask)
+    entries[:above] = 0.0
     lanes, mults = kernel_eval.launch_geometry(gen.get_launcher())
     held = [float(entries[r, c]) for c in range(mask.shape[1])
             for r in range(mask.shape[0]) if mask[r, c]]
     names = {tensor.alias: tensor.name for tensor in gen._matrix_list}
+    # The whole block: a matrix instruction reads the lanes of a warp, which
+    # several multiplications may share.
     memory = kernel_eval.evaluate_wave(
         gen.get_kernel(), lanes, seed=5, globals_only=True, mults=mults,
-        preset={names['S']: held} if stored else {})
+        block=True, preset={names['S']: held} if stored else {})
     seed = kernel_eval.Slot(5)
-    windows = {'C': (0, 12), 'D': (3, 17)}
+    if windows is None:
+        windows = {'C': (0, 12), 'D': (3, 17)} if len(dests) > 1 else {}
     for dest in dests:
-        first, last = windows[dest] if len(dests) > 1 else (0, mask.shape[1])
+        first, last = windows.get(dest, (0, mask.shape[1]))
         shape = (mask.shape[1], WIDTH)
         b = np.array([seed.read(names[f'B{dest}'], i)
                       for i in range(shape[0] * shape[1])]
@@ -437,6 +469,75 @@ def test_on_every_architecture(arch):
     gen = _built(_pair(F32), arch, datatype=F32)
     assert gen._spread
     _judge(gen, SMALL)
+
+
+def _reads_ahead(gen):
+    """Of each table of operators, whether it begins with the zeros for the
+    lanes ahead of the first number."""
+    text = gen.get_kernel()
+    ahead = {name: not any(numbers[:Generator.COPY_HEAD])
+             for name, numbers in _tables(text).items()}
+    for name, zeros in ahead.items():
+        address = f'{name}[{Generator.COPY_HEAD}]'
+        assert (f'&{address}' in text) is zeros, name
+    return list(ahead.values())
+
+
+#: Every operator in a copy, however few entries its rows have; and products
+#: of enough rows and columns on the matrix path.
+COPIES = dict(ell_gather=0)
+MATRIX = dict(ell_gather=0, tensor_cores=True)
+
+
+@pytest.mark.parametrize('datatype', [F32, F64], ids=['F32', 'F64'])
+@pytest.mark.parametrize('first', [0, 5, 37])
+@pytest.mark.parametrize('arch,options', [
+    ('sm_100a', COPIES), ('sm_100a', MATRIX), ('sm_90', MATRIX),
+    ('sm_80', MATRIX)],
+    ids=['sm_100a', 'sm_100a tiles', 'sm_90 tiles', 'sm_80 tiles'])
+def test_a_copy_that_begins_at_a_later_row(arch, options, first, datatype):
+    """The lanes ahead of it use none of its numbers.  A product by matrix
+    tiles reads the rows of whole tiles, theirs with the others': in the first
+    column those are zeros in front of the copy, and the oracle lets no lane
+    read what is in front of a table."""
+    gen = _built([_product(_operator(WHOLE, datatype=datatype), 'C', (0, 40),
+                           datatype, first)], arch, datatype=datatype,
+                 **options)
+    clone, = gen._module_operands
+    assert gen._spread and list(clone.bbox.lower()) == [first, 0]
+    assert ('mma.sync' in gen.get_kernel()) is (options is MATRIX)
+    assert _reads_ahead(gen) == [first > 0]
+    _judge(gen, WHOLE, dests=('C',), above=first)
+
+
+def test_a_merged_run_of_copies_that_begin_at_a_later_row():
+    """One loop over the products, each trip the address of the next one's
+    first number."""
+    gen = _built([_product(_operator(WHOLE, alias), dest, (0, 40), first=5)
+                  for alias, dest in ('SC', 'TD', 'UE')], merge_variants=True,
+                 **MATRIX)
+    assert len(gen._descr_list) == 1 and len(gen._module_operands) == 3
+    # of the same numbers, and so one table
+    assert _reads_ahead(gen) == [True]
+    _judge(gen, WHOLE, dests='CDE', above=5, windows={})
+
+
+@pytest.mark.parametrize('first', [0, 5])
+def test_the_narrow_kernel_s_own_table_begins_with_zeros_too(monkeypatch,
+                                                             first):
+    """The table it reads an operator from that the caller stores dense
+    (`Generator._settle_own_operands`)."""
+    for rule in ('no_use', 'refusal'):
+        monkeypatch.setattr(narrow, rule, lambda gen, wide: None)
+    whole = Tensor([120, 40], Addressing.NONE,
+                   BoundingBox([first, 0], [120, 40]), alias='S',
+                   datatype=F32, data=_numbers(WHOLE))
+    gen = _built([_product(whole, cols=(0, 40), datatype=F32, first=first)],
+                 datatype=F32, lanes_dispatch='auto', **MATRIX)
+    slim = gen.built._narrow
+    assert len(slim._own_tables) == 1 and not slim._spread
+    assert _reads_ahead(slim) == [first > 0]
+    _judge(slim, WHOLE, dests=('C',), above=first)
 
 
 @pytest.mark.parametrize('name', ['dense_copies_windows',

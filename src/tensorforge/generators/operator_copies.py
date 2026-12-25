@@ -230,6 +230,32 @@ def copy_operators(descrs: List, depth: int, prepared: bool = False
     return out, list(copies.values())
 
 
+def read_ahead(descrs: List) -> List:
+    """The operands of which a lane of `descrs` may read ahead of the first
+    number.
+
+    A window that begins at a later row leaves lanes ahead of it.  A load of
+    theirs alone is held off where it would leave the storage
+    (`Symbol._memory_first`).  A product that reads the rows of all lanes at
+    once -- a matrix tile, or a broadcast of AMD's by DPP -- reads theirs with
+    the others' and uses none of them: the end of the column before, and in
+    the first column what lies ahead of the storage.  In front of a caller's
+    buffer that is somebody else's number; in front of a table there is
+    none."""
+    out: Dict[int, object] = {}
+    for descr in (op for descr in descrs for op in descr.operations()):
+        window = getattr(descr.writes(), 'bbox', None)
+        for view in _views(descr):
+            tensor = getattr(view, 'tensor', None)
+            if tensor is None or window is None or not (
+                    len(tensor.shape) and len(window.lower())):
+                continue
+            if (int(view.storage_box().lower()[0]) - int(window.lower()[0])
+                    < int(tensor.get_bbox().lower()[0])):
+                out[id(tensor)] = tensor
+    return list(out.values())
+
+
 def _lanes_along_rows(descr) -> bool:
     """Whether `descr` is a product that spreads the rows of its first operand
     over the lanes: the operand's first axis is the destination's first."""

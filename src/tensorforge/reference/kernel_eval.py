@@ -1953,6 +1953,36 @@ class Ptr:
         return Ptr(self.mem, self.base, self.off + int(n))
 
 
+class Table(list):
+    """The numbers of a table the generated file defines (`_MODULE_ARRAY`),
+    from the one at its address on; `ahead` are those before it.
+
+    An index below 0 does not count from the end, as it does in a Python list,
+    and a read outside of the table is one past its definition, whatever
+    becomes of the number: the oracle refuses it.  (A caller's buffer has no
+    end here, `Slot`.)"""
+
+    def __init__(self, numbers, ahead=()):
+        super().__init__(numbers)
+        self.ahead = ahead
+
+    def __getitem__(self, i):
+        i = int(i)
+        if not -len(self.ahead) <= i < len(self):
+            raise Abort(f'a lane reads number {i} of a table with '
+                        f'{len(self)} from its address on and '
+                        f'{len(self.ahead)} ahead of it')
+        return super().__getitem__(i) if i >= 0 else self.ahead[i]
+
+    def __add__(self, n):
+        numbers, first = [*self.ahead, *self], len(self.ahead) + int(n)
+        if not 0 <= first <= len(numbers):
+            raise Abort(f'address {n} of a table with {len(self)} numbers '
+                        f'from its address on and {len(self.ahead)} ahead '
+                        f'of it')
+        return Table(numbers[first:], numbers[:first])
+
+
 class PtrTable:
     """An array of pointers, one per element -- an operand addressed through
     the elements' own pointers (`Addressing.PTR_BASED`): entry `e` points at
@@ -2617,7 +2647,8 @@ class Interp:
         #: so this is the only place the two can be reconciled.
         self.widths: Dict[str, int] = {}
         self.env['DEREF'] = lambda p, i=0: p[i] if isinstance(p, Ptr) else p
-        self.env['ADDR'] = lambda p, i: (p + i) if isinstance(p, Ptr) else p
+        self.env['ADDR'] = lambda p, i: (
+            (p + i) if isinstance(p, (Ptr, Table)) else p)
         #: The other lanes of the wave, set by `Lockstep`.  Empty for a
         #: single-lane run, where a cross-lane read has no defined answer and
         #: says so instead of quietly returning this lane's copy.
@@ -5092,9 +5123,9 @@ def _base_env(src: str, mem: Slot, tid: int, lanes: int = 256,
     # The number its one slot holds.
     for name in names.values:
         env.setdefault(name, mem.read(name, 0))
-    # A list the lanes index.
+    # A table the lanes index.
     for name, numbers in names.constants.items():
-        env.setdefault(name, list(numbers))
+        env.setdefault(name, Table(numbers))
     for name in names.operands:
         env.setdefault(name, Ptr(mem, name))
     for name in names.offsets:
