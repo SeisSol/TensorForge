@@ -546,6 +546,9 @@ public:
   simd_mask() = default;
   simd_mask operator&(const simd_mask &) const { return *this; }
   simd_mask operator|(const simd_mask &) const { return *this; }
+  /// The header defines both for masks alone, element by element.
+  simd_mask operator&&(const simd_mask &) const { return *this; }
+  simd_mask operator||(const simd_mask &) const { return *this; }
   simd_mask operator!() const { return *this; }
 };
 

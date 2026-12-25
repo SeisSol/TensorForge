@@ -4768,6 +4768,29 @@ declare('mma_fragment_ld',
             '`stage_row_bytes`, which pads the same dimension for wide '
             'accesses.')
 
+declare('dense_copies',
+        default='auto',
+        env='TF_DENSE_COPIES',
+        parse=parse_auto_or_off,
+        doc='CUDA only: read a batch-constant operator the caller stores '
+            'sparse, and whose numbers the description carries, from a dense '
+            'copy in the generated file (`Residence.MODULE`) in the products '
+            'that spread its rows over the lanes (`auto`, the default); '
+            '`off` reads it as it is stored.\n'
+            'Stored sparse, a lane compares its row with every run of a '
+            'column to find its entry, and reads it behind a branch near the '
+            'ends of the storage (`Symbol.encode_values`).  The copy is laid '
+            'out for its readers as an operator stored dense is '
+            '(`pack_operands`, `prepare_operands`).  Not where a product '
+            'gathers the few entries of a row from tables of its own '
+            '(`ell_gather`), nor beside a multi-element form, which walks '
+            'the operator\'s entries.\n'
+            'The 37 kernels of SeisSol\'s nodal branch with a copy, '
+            'faceDerivatives at orders 3 to 8 and the changes of basis, take '
+            '0.82 of the time at 1024 elements on GB200, 0.76 at 4096 and '
+            '0.72 from 32768 on, the most 1.05 (geometric means, Horizon '
+            '156977).')
+
 declare('mma_operator_copies',
         default=None,
         env='TF_MMA_OPERATOR_COPIES',

@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""Copies of a batch-constant operator for the readers on the matrix path
-(`Options.mma_operator_copies`).
+"""Copies of a batch-constant operator, which the generated file defines: for
+the readers on the matrix path (`Options.mma_operator_copies`), and dense ones
+of an operator stored sparse (`Options.dense_copies`).
 
 The matrix path reads its A operand best in the order its fragments come in:
 stored so, a lane's fragments of a tile are one wide read and the warp's are
@@ -29,6 +30,17 @@ lowering's DPAS on Intel `intel_spmd.min_depth`): an A operand on the lead
 axis and a contraction, at least that deep.  A copy for a reader that then
 does not take the path is a copy nobody needed, read the way the original
 would have been -- costing its bytes, never a wrong number.
+
+An operator the caller stores sparse is read from a dense copy where the lanes
+run along its rows (`dense_copies`).  Its entries lie one behind the other: a
+lane compares its row with every run of a column to find its own, and reads it
+behind a branch where the read would leave the storage for another lane.  The
+branches keep the reads of one entry apart, so that each column of the result
+reads the operator again.  Of the 1,862 warp instructions an element that
+SeisSol's elastic `faceDerivatives` issues at order 6, by the generator's own
+count, 959 are such comparisons and branches.  In the copy the entry is at the
+lane's row, and it is laid out for its readers as any operator is
+(`_offer_packing`): 797 instructions are left.
 """
 
 from __future__ import annotations
@@ -39,6 +51,8 @@ from typing import Dict, List, Tuple
 import numpy as np
 
 from tensorforge.common.basic_types import Addressing, Residence
+from tensorforge.common.matrix.boundingbox import BoundingBox
+from tensorforge.common.matrix.spp import FullSPP
 
 
 #: The storage fields of a tensor as it is constructed
@@ -48,6 +62,13 @@ _UNSTORED = {'storage_order': None, 'packing': None, 'storage_parts': 1,
              'slot_major': None, 'storage_surface': None,
              'packing_table': None, 'packing_table_param': True,
              'row_blocks': None}
+#: What is derived of a tensor's numbers and box, each kept by it once asked
+#: for (`Tensor.nonzero_pattern`, `packing.pack_union`).
+_DERIVED = ('_nonzero_pattern', '_packings')
+
+#: The cells a dense copy has at most: a table is numbers in the file.  An
+#: operator of order 8 over the whole element, 120 x 120.
+DENSE_CELLS = 120 * 120
 
 
 def _views(descr):
@@ -97,6 +118,35 @@ def _copyable(tensor) -> bool:
             and len(tensor.shape) == 2)
 
 
+def _clone(tensor, number: int):
+    """A copy of `tensor` for the generated file, the `number`-th of its
+    kernel: stored as a tensor nobody has built for yet, since the original
+    may carry what an earlier build of the caller's list made of it."""
+    clone = copy.copy(tensor)
+    clone.residence = Residence.MODULE
+    clone.alias = f'{tensor.alias}@{number}'
+    for field, value in _UNSTORED.items():
+        setattr(clone, field, value)
+    _forget(clone)
+    return clone
+
+
+def _forget(tensor) -> None:
+    """Have everything derived of `tensor` derived again (`_DERIVED`)."""
+    for field in _DERIVED:
+        setattr(tensor, field, None)
+
+
+def _with_first(descr, tensor):
+    """`descr` with its first operand read from `tensor`."""
+    ops = list(descr.ops)
+    ops[0] = copy.copy(ops[0])
+    ops[0].tensor = tensor
+    out = copy.copy(descr)
+    out.ops = ops
+    return out
+
+
 def confine(tensor, order) -> None:
     """Zero the cells of copy `tensor` that `order` leaves without a slot.
 
@@ -115,7 +165,7 @@ def confine(tensor, order) -> None:
         local = np.unravel_index(cell, box, order='F')
         data[tuple(lo + c for lo, c in zip(lower, local))] = 0
     tensor.data = data
-    tensor._nonzero_pattern = None
+    _forget(tensor)
 
 
 def copy_operators(descrs: List, depth: int, prepared: bool = False
@@ -167,14 +217,7 @@ def copy_operators(descrs: List, depth: int, prepared: bool = False
                 or not _takes_the_matrix_path(descr, view, depth)):
             out.append(descr)
             continue
-        clone = copy.copy(tensor)
-        clone.residence = Residence.MODULE
-        clone.alias = f'{tensor.alias}@{len(copies)}'
-        # Stored as a tensor nobody has built for yet: the original may
-        # carry what an earlier build of the caller's list made of it.
-        for field, value in _UNSTORED.items():
-            setattr(clone, field, value)
-        clone._nonzero_pattern = None
+        clone = _clone(tensor, len(copies))
         # Its place among the copies of this operator over this window, the
         # window in the operator's coordinates (`SubTensor.storage_box`).
         box = view.storage_box() if hasattr(view, 'storage_box') else view.bbox
@@ -183,9 +226,87 @@ def copy_operators(descrs: List, depth: int, prepared: bool = False
         clone.copy_reader = windows.get(window, 0)
         windows[window] = clone.copy_reader + 1
         copies[n] = clone
-        new_view = copy.copy(view)
-        new_view.tensor = clone
-        new_descr = copy.copy(descr)
-        new_descr.ops = [new_view] + list(ops[1:])
-        out.append(new_descr)
+        out.append(_with_first(descr, clone))
+    return out, list(copies.values())
+
+
+def _lanes_along_rows(descr) -> bool:
+    """Whether `descr` is a product that spreads the rows of its first operand
+    over the lanes: the operand's first axis is the destination's first."""
+    target = getattr(descr, 'target', None)
+    return (bool(target) and len(target[0]) == 2 and target[0][0] == 0
+            and list(getattr(descr, 'permute', [[0, 1]])[0]) == [0, 1])
+
+
+def _entries(tensor) -> np.ndarray:
+    """The numbers of an operator stored sparse where it stores them, and zero
+    elsewhere, whatever the description has there."""
+    numbers = np.zeros_like(tensor.data)
+    for cell in np.ndindex(*(int(extent) for extent in tensor.shape)):
+        if tensor.spp.is_nz(cell):
+            numbers[cell] = tensor.data[cell]
+    return numbers
+
+
+def _gathered(numbers: np.ndarray, box, most: int) -> bool:
+    """Whether a product over the window `box` of an operator is expected to
+    take its entries from tables of its own, each lane those of its row, and
+    not to read the operator (`MultilinearInstruction._ell_plan`): where no
+    row has more than `most` of them, and that halves the steps at least.
+    Counted for 32 lanes; or where there is no entry at all."""
+    held = numbers[tuple(slice(int(first), int(last)) for first, last
+                         in zip(box.lower(), box.upper()))] != 0
+    slots = [held[row:row + 32] for row in range(0, len(held), 32)]
+    widest = [int(slot.sum(axis=1).max()) for slot in slots]
+    return max(widest) <= most and 2 * sum(widest) <= sum(
+        int(slot.any(axis=0).sum()) for slot in slots)
+
+
+def dense_copies(descrs: List, number: int = 0,
+                 gather: int = 0) -> Tuple[List, List]:
+    """`descrs` with every operator stored sparse, of numbers the description
+    carries, read from a dense copy where the lanes run along its rows
+    (`_lanes_along_rows`), and the copies, counted from `number`.
+
+    One copy for all of those readers, over the box of the rows and columns
+    they read, so that it is laid out for them together
+    (`MultilinearInstruction._offer_packing`).  Any other reader goes on
+    reading the operator as it is stored: a product's second operand is read
+    entry by entry, each for all lanes, and a product that gathers the few
+    entries of a row does not read the operator (`gather`,
+    `Options.ell_gather`: `_gathered`).  Not past `DENSE_CELLS`."""
+    windows: Dict[int, list] = {}
+    entries: Dict[int, np.ndarray] = {}
+    readers = set()
+    for descr in descrs:
+        view = (getattr(descr, 'ops', None) or [None])[0]
+        tensor = getattr(view, 'tensor', None)
+        if (tensor is None or not _copyable(tensor) or tensor.is_dense()
+                or not _lanes_along_rows(descr)):
+            continue
+        if id(tensor) not in entries:
+            entries[id(tensor)] = _entries(tensor)
+        box = view.storage_box()
+        if _gathered(entries[id(tensor)], box, gather):
+            continue
+        readers.add(id(descr))
+        windows.setdefault(id(tensor), [tensor]).append(box)
+    copies: Dict[int, object] = {}
+    for key, (tensor, *boxes) in windows.items():
+        lower = [min(int(box.lower()[axis]) for box in boxes) for axis in (0, 1)]
+        upper = [max(int(box.upper()[axis]) for box in boxes) for axis in (0, 1)]
+        if (upper[0] - lower[0]) * (upper[1] - lower[1]) > DENSE_CELLS:
+            continue
+        clone = _clone(tensor, number + len(copies))
+        clone.bbox = BoundingBox(lower, upper)
+        clone.spp = FullSPP(clone.shape)
+        clone.data = entries[key]
+        # Laid out for its readers as an operand of the caller's is
+        # (`_offer_packing`, `_offer_simt_order`).
+        clone.dense_copy = True
+        copies[key] = clone
+    out = [_with_first(descr, copies[id(descr.ops[0].tensor)])
+           if (id(descr) in readers
+               and id(descr.ops[0].tensor) in copies) else descr
+           for descr in descrs]
     return out, list(copies.values())

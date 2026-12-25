@@ -1286,6 +1286,19 @@ class Generator:
       self._descr_list, self._module_operands = copy_operators(
           self._descr_list, _copies_depth(context),
           prepared=bool(options.prepare_operands))
+    #: Whether operators stored sparse are read from dense copies
+    #: (`Options.dense_copies`).  Not where the multi-element layout takes the
+    #: list with its operators as they are stored.
+    self._spread: bool = False
+    if options.dense_copies != 'off' and context.target.backend == 'cuda':
+      from .operator_copies import dense_copies
+      descrs, dense = dense_copies(self._descr_list,
+                                   len(self._module_operands),
+                                   options.ell_gather or 0)
+      flat = [op for descr in self._descr_list for op in descr.operations()]
+      if dense and self._group_plan(flat, context)[0] is None:
+        self._descr_list, self._spread = descrs, True
+        self._module_operands += dense
     if options.merge_variants is True or merge_within is not None:
       # Before the operands are named, which is the first thing that reads the
       # list -- a stand-in arriving after it has no name and then no symbol,
@@ -5445,7 +5458,10 @@ class Generator:
     # Over the expansion: lane geometry follows from the operations, and a
     # descriptor that stands for several is not one of them.
     flat = [op for descr in self._descr_list for op in descr.operations()]
-    self._element_group, why = self._group_plan(flat, self._context)
+    # Not of a list read from dense copies (`Options.dense_copies`): the layout
+    # declined it as it was given, and would compute with every zero of a copy.
+    self._element_group, why = ((None, None) if self._spread
+                                else self._group_plan(flat, self._context))
     self._group_refusal = self._group_refusal or why
     if self._element_group is not None:
       warp = self._element_group.threads

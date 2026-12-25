@@ -170,6 +170,14 @@ def _copies(obj) -> bool:
     return getattr(obj, 'residence', None) is Residence.MODULE
 
 
+def _laid_out(obj) -> bool:
+    """Whether the nest's readers may say how `obj` is stored: an operand in
+    memory, or a dense copy the file defines for them
+    (`operator_copies.dense_copies`)."""
+    return (getattr(obj, 'residence', Residence.MEMORY) is Residence.MEMORY
+            or getattr(obj, 'dense_copy', False))
+
+
 def _module_table_name(prefix: str, datatype, values) -> str:
     """A name that says which numbers it holds.
 
@@ -2610,21 +2618,22 @@ class MultilinearInstruction(ComputeInstruction):
         counter selects -- so every member is stored alike, or none is, and
         the stand-in carries the addressing.
         """
-        if not self._context.get_user_options().prepare_operands:
-            return
         if not self._ops or self._split_lead() is not None:
             return
         sym = self._ops[0].symbol
         a_obj = getattr(sym, 'obj', None)
         if not isinstance(a_obj, Tensor):
             return
+        if not (_copies(a_obj)
+                or self._context.get_user_options().prepare_operands):
+            # The host would have to lay it out.
+            return
         variant = getattr(a_obj, 'is_variant', False)
         members = (tuple(getattr(a_obj, 'variant_members', ())) if variant
                    else (a_obj,))
         if (not members or a_obj.addressing is not Addressing.NONE
                 or not a_obj.is_dense()
-                or any(getattr(m, 'residence', Residence.MEMORY)
-                       is not Residence.MEMORY for m in members)):
+                or not all(map(_laid_out, members))):
             return
         shape = tuple(int(x) for x in a_obj.get_actual_shape())
         if len(shape) != 2 or not self._reads_interleavable(sym, a_obj):
@@ -2875,8 +2884,7 @@ class MultilinearInstruction(ComputeInstruction):
         members = (tuple(getattr(a_obj, 'variant_members', ())) if variant
                    else (a_obj,))
         if (not members or a_obj.addressing is not Addressing.NONE
-                or any(getattr(m, 'residence', Residence.MEMORY)
-                       is not Residence.MEMORY for m in members)):
+                or not all(map(_laid_out, members))):
             return
         if not self._reads_packable(sym, a_obj):
             return

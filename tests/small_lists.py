@@ -273,8 +273,10 @@ class Operations:
             wave=generator._context.target.hw.vec_unit_length,
             preset={'flags0': [1] * elements,
                     **{names[f]: flags[f] for f in given},
+                    # Nothing of an operator the kernel does not take but
+                    # reads from a copy in its file (`Residence.MODULE`).
                     **{names[c]: constant(c) for c in self.constants
-                       if c in names}})
+                       if names.get(c)}})
 
         def read(name, element, behind):
             if name in flags and not behind:
