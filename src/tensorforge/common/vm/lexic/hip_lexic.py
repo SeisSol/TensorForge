@@ -42,6 +42,9 @@ class HipLexic(CudaLexic):
   def kept_value(self, value, datatype):
     return None
 
+  def covering(self, address, datatype, width, ahead):
+    return None
+
   def global_hint(self, name):
     # The pointer's type says it (`pointer_type`).
     return None

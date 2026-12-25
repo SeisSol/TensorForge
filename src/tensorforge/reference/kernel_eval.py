@@ -37,6 +37,7 @@ import hashlib
 import re
 import struct
 import warnings
+import zlib
 from typing import (Any, Dict, FrozenSet, List, NamedTuple, Optional, Sequence,
                     Tuple, Union)
 
@@ -2380,6 +2381,12 @@ def _py(expr: str) -> str:
     # `tensorforge::fma(a, b, c)`, the vector FMA CUDA's lexic names so that
     # sm_100 can pair it.  The same `a * b + c` the infix spelling computes.
     e = re.sub(r'\btensorforge::fma\s*\(', 'FMA(', e)
+    # The access of 16 bytes that holds an address, or one behind it, and
+    # where in it the address lies (`cuda.h`, `Interp._place`).
+    e = re.sub(r'\btensorforge::placeInAccess\s*<\s*(\d+)\s*>\s*\(',
+               r'PLACE(\1, ', e)
+    e = re.sub(r'\btensorforge::covering\s*<\s*(\d+)\s*,\s*(\d+)\s*>\s*\(',
+               r'COVERING(\1, \2, ', e)
     # The address of a warp's quarter of tensor memory's lanes (`cuda.h`).
     e = re.sub(r'\btensorforge::tmemWarpAddress\s*\(', 'TMEMADDR(', e)
     # The lane `elect.sync` picks among its warp's (`cuda.h`,
@@ -2677,6 +2684,9 @@ class Interp:
         self.env['TMEMADDR'] = lambda base, column: (
             int(base) + ((32 * ((self.lane // 32) % 4)) << 16) + int(column))
         self.env['VLOAD'] = self._vector
+        self.env['PLACE'] = self._place
+        self.env['COVERING'] = lambda n, ahead, p: self._vector(
+            n, p, n * ahead - self._place(n, p))
         for fn in ('min', 'max', 'abs'):
             self.env[fn] = __builtins__[fn] if isinstance(__builtins__, dict) \
                 else getattr(__builtins__, fn)
@@ -4280,6 +4290,13 @@ class Interp:
             address ^= ((address >> 7) & ((1 << bits) - 1)) << 4
             yield (sum(w * t for w, t in zip(where, tmap.strides))
                    if inside else None), address // width
+
+    @staticmethod
+    def _place(count: int, at: Ptr) -> int:
+        """Where `at` lies in the access of `count` numbers that holds it.
+        Each array starts at a place of its own, by its name: an element's
+        pointer promises nothing but its type."""
+        return (zlib.crc32(at.base.encode()) + at.off) % count
 
     def _vector(self, count: int, src: Ptr, at: int) -> Vec:
         """The `count` numbers from `src[at]` on, in one load."""

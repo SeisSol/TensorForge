@@ -6277,6 +6277,18 @@ SLOT_CARRY = {'sm_100': {4: 170, 8: 250}, 'sm_90': {4: 170, 8: 250}}
 #: 0.78 with their stores by halves (Vista 1269748).
 SLOT_HALVES = ('sm_100', 'sm_90')
 
+#: From how many rows on a lane of the slot form reads a column that need not
+#: start on an access by those that cover it (`slot_cover`), where
+#: `Options.slot_cover` is `auto`: by architecture, by prefix, and by the
+#: bytes of an element of the tensors.  The nodal corrector's traces, the time
+#: over that of a number an access at 4096 and 65536 elements on GB200
+#: (Horizon 157147), elastic and acoustic: o6 0.84-0.94 and 0.85-0.88 in F32,
+#: 0.96-1.01 and 0.95-0.98 in F64; o5 0.95-1.02 and 0.93-0.96 in F32,
+#: 0.96-1.02 and 1.00-1.07 in F64; o4 in F32 0.93-0.98 and 1.01-1.06, o3
+#: 0.95-1.10 and 1.06-1.13: a column of few rows costs few reads, and what
+#: moves it a wait more.
+SLOT_COVER = {'sm_100': {4: 15, 8: 21}}
+
 #: The bytes an L2 cache fills and evicts as one (`slot_asks`).
 SECTOR = 32
 
@@ -6307,6 +6319,19 @@ def slot_halves(context) -> bool:
     once and 37 where the lane waited first (Horizon 156307).  The sectors
     come by `slot_asks` instead."""
     return _architecture(context).startswith(SLOT_HALVES)
+
+
+def slot_cover(context) -> int:
+    """From how many rows on a lane of the slot form reads a column that need
+    not start on an access by those that cover it (`Options.slot_cover`); 0
+    where it reads every such column a number at a time.  21 numbers in F32
+    are six reads for 21 and 43 selects, one or two a number."""
+    asked = context.get_user_options().slot_cover
+    if asked == 'auto':
+        return next((least.get(context.fp_type.size(), 0)
+                     for arch, least in SLOT_COVER.items()
+                     if _architecture(context).startswith(arch)), 0)
+    return 0 if asked == 'off' else asked
 
 
 class SlotAsk(NamedTuple):
@@ -8931,7 +8956,7 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'tile_lowered', 'tile_notes', 'tile_plan', 'tile_refusal',
            'scaled_product',
            'Carry', 'SlotAsk', 'SlotPass', 'slot_asks', 'slot_budget',
-           'slot_carry', 'slot_halves', 'slot_passes',
+           'slot_carry', 'slot_cover', 'slot_halves', 'slot_passes',
            'tile_warps',
            'TF32_HALVES_BY_WHOLE', 'async_plan', 'async_terms',
            'BF16X6_PLAN', 'SPLITS', 'SPLIT_PARTS', 'SPLIT_BYTES',

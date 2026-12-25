@@ -28,6 +28,14 @@ class CudaLexic(Lexic):
     return (f'tensorforge::opaque({value})'
             if datatype in (Datatype.F32, Datatype.F64) else None)
 
+  def covering(self, address, datatype, width, ahead):
+    return (f'tensorforge::covering<{width}, {ahead}>({address})'
+            if width == {Datatype.F32: 4, Datatype.F64: 2}.get(datatype)
+            else None)
+
+  def place_in_access(self, address, width):
+    return f'tensorforge::placeInAccess<{width}>({address})'
+
   def global_hint(self, name):
     """An element's pointer is read from a table, and nvcc takes it for one
     into any space: `LD` and `ST`, which look the space up at each access,

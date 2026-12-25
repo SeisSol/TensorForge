@@ -86,6 +86,44 @@ template <typename T, std::size_t N> struct VectorOf {
 template <typename T, std::size_t N>
 using VectorT = typename VectorOf<T, N>::type;
 
+/// How many numbers `p` lies behind the start of the access of `N` numbers
+/// that holds it (`covering`).
+template <int N, typename T>
+__device__ __forceinline__ int placeInAccess(const T *p) {
+  return static_cast<int>(static_cast<unsigned>(__cvta_generic_to_global(p)) /
+                          sizeof(T) % N);
+}
+
+/// The numbers of the 16 bytes of global memory, aligned to them, that hold
+/// the one at `p`, or of those `Ahead` times 16 bytes behind, read at once.
+/// Spelled in PTX: of a wide read whose parts selects take, nvcc makes one
+/// for each side of a select, 232 reads where SeisSol's corrector at o6 has
+/// 88.  Of memory the kernel does not write: nothing orders the read behind a
+/// store.
+template <int N, int Ahead>
+__device__ __forceinline__ VectorT<float, N> covering(const float *p) {
+  static_assert(N == 4);
+  const std::size_t start =
+      __cvta_generic_to_global(p) & ~static_cast<std::size_t>(15);
+  float a, b, c, d;
+  asm("ld.global.v4.f32 {%0, %1, %2, %3}, [%4+%5];"
+      : "=f"(a), "=f"(b), "=f"(c), "=f"(d)
+      : "l"(start), "n"(16 * Ahead));
+  return {a, b, c, d};
+}
+
+template <int N, int Ahead>
+__device__ __forceinline__ VectorT<double, N> covering(const double *p) {
+  static_assert(N == 2);
+  const std::size_t start =
+      __cvta_generic_to_global(p) & ~static_cast<std::size_t>(15);
+  double a, b;
+  asm("ld.global.v2.f64 {%0, %1}, [%2+%3];"
+      : "=d"(a), "=d"(b)
+      : "l"(start), "n"(16 * Ahead));
+  return {a, b};
+}
+
 /// `x`, and nothing the compiler knows of it any more: that a number about to
 /// be stored is the one just read from there, say, which would have it store
 /// the other numbers of a wide access in several narrow ones

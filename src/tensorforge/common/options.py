@@ -259,6 +259,17 @@ def parse_slot_carry(text: str):
   return int(value)
 
 
+def parse_slot_cover(text: str):
+  """`auto`, `off`, or from how many rows on (`Options.slot_cover`)."""
+  value = str(text).strip().lower()
+  if value in ('auto', 'off'):
+    return value
+  if not value.isdigit() or not int(value):
+    raise ValueError(f'slot_cover is auto, off or a number of rows, got '
+                     f'{text!r}')
+  return int(value)
+
+
 #: What `Options.slot_output_read` takes.
 SLOT_OUTPUT_READ = ('auto', 'ahead', 'masked')
 
@@ -3927,6 +3938,23 @@ declare('slot_access',
             'SeisSol\'s kernels whose columns allow it took 0.84 to 0.86 of '
             'the time with 32 bytes on GB200, the geometric mean over 190 of '
             'them from 256 to 262144 elements.')
+
+declare('slot_cover',
+        default='auto',
+        env='TF_SLOT_COVER',
+        parse=parse_slot_cover,
+        doc='How a lane of the slot form (`multi_element_fma` `slots`) reads '
+            'a column that need not start on an access of 16 bytes -- the '
+            'traces of the faces, whose columns the nodal formulation stores '
+            'one behind another, 21 numbers each at o6: by the accesses that '
+            'cover it, what they hold moved by where it starts in the first '
+            '(`element_group.slot_cover`).  A number: columns of at least as '
+            'many rows; `off`: none, a number an access; `auto`: '
+            '`element_group.SLOT_COVER` of the architecture and the element '
+            'type, so far on GB200.  Under CUDA alone.  SeisSol\'s nodal '
+            'corrector took 0.86 of the time at o6 in F32, 0.93 to 0.96 at '
+            'o5 in F32 and 0.95 to 0.98 at o6 in F64, 65536 elements '
+            '(Horizon 157147).')
 
 declare('slot_rows',
         default='auto',

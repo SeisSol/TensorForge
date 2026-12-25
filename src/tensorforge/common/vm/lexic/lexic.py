@@ -152,6 +152,19 @@ class Lexic(ABC):
     the access around it; None where it does not, or does no harm by it."""
     return None
 
+  def covering(self, address: str, datatype, width: int,
+               ahead: int) -> 'str | None':
+    """The `width` numbers of the access of 16 bytes that holds the one at
+    `address`, or of the one `ahead` accesses behind it, read from global
+    memory that the kernel does not write; None where the target has no such
+    read."""
+    return None
+
+  def place_in_access(self, address: str, width: int) -> 'str | None':
+    """How many numbers `address` lies behind the start of the access of
+    `width` numbers that holds it (`covering`)."""
+    return None
+
   def global_hint(self, name: str) -> 'str | None':
     """A statement that tells the compiler that the pointer `name` is one
     into global memory, where neither the pointer's type says so

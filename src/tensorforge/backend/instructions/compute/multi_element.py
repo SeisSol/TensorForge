@@ -5764,6 +5764,9 @@ class _LaneTrip:
         #: Those reads, by `(tensor, first row, column)`, while their rows
         #: are being used.
         self.tiles: Dict[tuple, object] = {}
+        #: The accesses that cover a column, and the entries out of them, for
+        #: one walk (`_SlotTrip.covered`).
+        self.covers: Dict[tuple, object] = {}
 
     @property
     def col(self):
@@ -5829,6 +5832,9 @@ class _LaneTrip:
                                 self.fp, uniform=Uniformity.LANE, hint='e')
         first, width, claim = self.tile(tensor, row, self.reading)
         if claim is None:
+            value = self.covered(tensor, row, col)
+            if value is not None:
+                return value
             return b.load(source, self.anchored(_address(b, tensor, row, col)),
                           type_=self.fp, uniform=Uniformity.LANE, hint='e')
         key = (id(tensor), first, width,
@@ -5840,6 +5846,11 @@ class _LaneTrip:
                 type_=ScalarType(self.section.dtype, width),
                 align=claim, uniform=Uniformity.LANE, hint='e')
         return b.extract(self.tiles[key], row - first, hint='e')
+
+    def covered(self, tensor, row, col):
+        """An entry of a column that is no aligned access, out of those that
+        cover it: the slot form's (`_SlotTrip.covered`), else None."""
+        return None
 
     def anchored(self, index):
         """`index` plus the walk's anchor, where there is one."""
@@ -6116,7 +6127,7 @@ class _LaneTrip:
             held = None if source is None else self.value(source, mine)
             scale = None if p.second is None else _scalar(self,
                                                           p.second.tensor)
-            self.tiles = {}
+            self.tiles, self.covers = {}, {}
             for j in slots:
                 self.slot = j
                 for i in mine:
@@ -6133,7 +6144,7 @@ class _LaneTrip:
                             b.op('mul', fp, x, scale, hint='y') if old is None
                             else b.op('fma', fp, x, scale, old, hint='y',
                                       attrs=self.fma_attrs))
-            self.tiles, self.slot = {}, 0
+            self.tiles, self.covers, self.slot = {}, {}, 0
         return acc
 
     def hold(self, step) -> list:
@@ -6181,7 +6192,7 @@ class _LaneTrip:
         # ptxas write the code out twice.
         b.begin_operation(force=True)
         self.reanchor()
-        self.times = {}
+        self.times, self.covers = {}, {}
 
         def add(row, v, x, product, j):
             if x is None:
@@ -6265,7 +6276,7 @@ class _LaneTrip:
             for p, i, value in together[k]:
                 each(p, i, k, value, lambda j, p=p, k=k: self.entry(p, k))
         self.here, self.tiles, self.reading = {}, {}, None
-        self.slot = 0
+        self.covers, self.slot = {}, 0
         return acc
 
 
@@ -6638,7 +6649,8 @@ class _SlotTrip(_LaneTrip):
     kernel as SeisSol stores it.  The rest is the lanes form's walk
     (`_LaneTrip`): the operators' nonzeros as literals, the column's rows
     sixteen bytes at a time, the output written back under the lane's
-    mask.
+    mask.  An operand's column that need not start on sixteen bytes is read
+    by the accesses that cover it, where it is long enough (`covered`).
 
     What the lanes of a chained section's phase hold of the phases before is
     in `carried` (`_slot_chained`)."""
@@ -6655,6 +6667,12 @@ class _SlotTrip(_LaneTrip):
         #: Whether a tile assigned in part is stored by halves
         #: (`element_group.slot_halves`).
         self.halves = element_group.slot_halves(context)
+        #: From how many rows on a column is read by the accesses that cover
+        #: it (`element_group.slot_cover`), 0 for none, and the tensors that
+        #: are not: those the section writes, which such a read is in no
+        #: order with (`Lexic.covering`).
+        self.least = element_group.slot_cover(context)
+        self.written = {id(step.dest) for step in self.section.steps}
         self.writes = self.widths + tuple(
             n for n in (4, 2) if self.halves and n < self.widths[-1])
         b = builder
@@ -6687,6 +6705,70 @@ class _SlotTrip(_LaneTrip):
             value = super().own(tensor, row, col)
             self.carried.put(tensor, row, value)
         return value
+
+    def covered(self, tensor, row, col):
+        """The entry at `row` of the lane's column of an operand whose columns
+        start at any number of an access of sixteen bytes, for all the layout
+        says -- a face's trace, 21 numbers a column at o6, one column behind
+        the other and one face behind the other: out of the accesses that
+        cover the column, moved by where the column starts in the first, a
+        select for each bit of that.  The last of them is the one that holds
+        the column's last number: for a lane whose column ends ahead of it
+        the one ahead once more, so that each holds a number of the column.
+        None where the column is read a number at a time
+        (`element_group.slot_cover`)."""
+        height = int(tensor.bbox.sizes()[0])
+        if (not 0 < self.least <= height or col is not self.column
+                or id(tensor) in self.written
+                or getattr(tensor, 'row_blocks', None) is not None):
+            return None
+        b, dtype = self.builder, self.section.dtype
+        width = 16 // dtype.size()
+        # The numbers every column's start is a multiple of; the bits of the
+        # place it starts at.
+        grain = min(height & -height, self.symbols[
+            id(tensor)].start_align_bytes() // dtype.size())
+        bits = [n for n in (1, 2) if grain <= n < width]
+        lexic = self.context.target.lexic
+        if not bits or lexic.covering('', dtype, width, 0) is None:
+            return None
+        memory = _bound(b, self.symbols[id(tensor)])
+        lower = int(tensor.bbox.lower()[0])
+        key = (id(tensor), 'start')
+        if key not in self.covers:
+            start = _address(b, tensor, lower, col)
+            place = b.rawexpr(lexic.place_in_access('&{0}[{1}]', width),
+                              memory, start, type_=INDEX, pure=True,
+                              movable=True, hint='s')
+            self.covers[key] = start, [
+                b.op('ne', BOOL, b.op('bitand', INDEX, place, n, hint='s'), 0,
+                     hint='o') for n in bits]
+        start, moved = self.covers[key]
+
+        def access(j):
+            key = (id(tensor), 'access', j)
+            if key not in self.covers:
+                at = start
+                if j * width >= height:
+                    at, j = _index(b, 'add', start, height - 1, 'a'), 0
+                self.covers[key] = b.rawexpr(
+                    lexic.covering('&{0}[{1}]', dtype, width, j), memory, at,
+                    type_=ScalarType(dtype, width), pure=True, movable=True,
+                    hint='e')
+            return self.covers[key]
+
+        def entry(i, n):
+            """The number `i` behind the start of the first access, moved by
+            the bits from the `n`th on."""
+            if n == len(bits):
+                return b.extract(access(i // width), i % width, hint='e')
+            key = (id(tensor), i, n)
+            if key not in self.covers:
+                self.covers[key] = b.op(
+                    'select', self.fp, moved[n], entry(i + bits[n], n + 1),
+                    entry(i, n + 1), hint='e')
+            return self.covers[key]
+        return entry(row - lower, 0)
 
     def ask(self, section, plans) -> None:
         """The sectors of the lanes' columns L2 is asked for at the head of a
@@ -7027,6 +7109,7 @@ def _slot_chained(builder, context, group, symbols) -> list:
                 dataclasses.replace(group.lanes, ranges=(rows,),
                                     phases=())))
         trip = _SlotTrip(builder, context, sub, symbols, carried)
+        trip.written = {id(step.dest) for step in section.steps}
         if not trips:
             trip.ask(section, group.lanes.phases)
         trip.fused = tuple(phase.scales)
