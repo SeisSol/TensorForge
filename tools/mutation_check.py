@@ -11613,20 +11613,52 @@ GROUPS = {
              "               '1265158, 1265720)', numbers=100),\n", 1)),
         ("two factors, [3] at o5 in F64 on GH200 in the slot form",
          sub(ME_GROUP, "               numbers=500),\n", "               numbers=400),\n", 1)),
-        ("two factors, [12] at o6 on GB200 in the slot form",
-         sub(ME_GROUP, "               '1.00-1.05 (Horizon 155882)', numbers=800, columns=MANY),\n",
-             "               '1.00-1.05 (Horizon 155882)', numbers=600, columns=MANY),\n", 1)),
-        ("two factors, an acoustic element at o6 on GB200 per element",
-         sub(ME_GROUP, "               '1.00-1.05 (Horizon 155882)', numbers=800, columns=MANY),\n",
-             "               '1.00-1.05 (Horizon 155882)', numbers=800),\n", 1)),
-        ("two factors, [12] at o7 in F64 on GB200 in the slot form",
-         sub(ME_GROUP, "               'kernel 1.00 (Horizon 155882)', numbers=1500),\n",
-             "               'kernel 1.00 (Horizon 155882)', numbers=1000),\n", 1)),
-        ("two factors, [12] at o8 on GB200 in the slot form",
-         sub(ME_GROUP, "               '1.00-1.05 (Horizon 155882)', numbers=2600),\n",
-             "               '1.00-1.05 (Horizon 155882)', numbers=2000),\n", 1)),
+        *[mutant for order, stated, fewer in (
+              (6, '1.02-1.04 and 1.13-1.14', 250), (7, '1.00-1.01 and 1.04-1.13', 415))
+          for old in ["               '" + stated + " (Horizon 157569, 157636)', numbers=500,\n"
+                      "               columns=NINE),\n"]
+          for mutant in [
+              (f"two factors, [4] at o{order} in F64 on GB200 in the slot form",
+               sub(ME_GROUP, old, old.replace('500', str(fewer)), 1)),
+              (f"two factors, [12] at o{order} in F64 on GB200 per element",
+               sub(ME_GROUP, old, old.replace('500', '1500'), 1)),
+              (f"two factors, an acoustic element at o{order} on GB200 per element",
+               sub(ME_GROUP, old, old.replace(',\n               columns=NINE', ''), 1)),
+              (f"the viscoelastic localFluxExt at o{order} on GB200 per element",
+               sub(ME_GROUP, old, old.replace('500', '700').replace('NINE', 'MORE'), 1))]],
+        ("two factors, [12] at o8 in F64 on GB200, acoustic, in the slot form",
+         sub(ME_GROUP, "               'kernel 1.33-1.76, that kernel 1.00 (Horizon 157570, 157636)',\n"
+                       "               numbers=2600),\n",
+             "               'kernel 1.33-1.76, that kernel 1.00 (Horizon 157570, 157636)',\n"
+             "               numbers=2000),\n", 1)),
+        *[(f"localFluxAll in two factors at o{order} in F32 on GB200 per element",
+           sub(ME_GROUP, f"    FormChoice((False, 4, 8, {rows}, False), (Datatype.F32,), ('sm_100',),\n"
+                         "               'slots',\n",
+               f"    FormChoice((False, 4, 8, {rows}, False), (Datatype.F32,), ('sm_100',),\n"
+               "               'element',\n", 1)) for order, rows in ((7, 84), (8, 120))],
+        ("neighborFluxExt at o8 in F64 in the slot form",
+         sub(ME_GROUP, "    FormChoice((False, 1, 3, 120, False), (Datatype.F64,), ('sm_100',),\n"
+                       "               'element',\n",
+             "    FormChoice((False, 1, 3, 120, False), (Datatype.F64,), ('sm_100',),\n"
+             "               'slots',\n", 1)),
+        ("neighborFluxExt behind a round of the per-element kernel",
+         sub(ME_GROUP, "    DispatchChoice((False, 1, 3, None, False), _F32_F64, ('sm_100',),\n"
+                       "                   'slots', 0,\n",
+             "    DispatchChoice((False, 1, 3, None, False), _F32_F64, ('sm_100',),\n"
+             "                   'slots', 1,\n", 1)),
+        ("localFluxExt behind a round of the per-element kernel",
+         sub(ME_GROUP, "                   '1.01-1.25 (Horizon 157595)', columns=MORE),\n",
+             "                   '1.01-1.25 (Horizon 157595)', columns=FEW),\n", 1)),
+        *[(f"the viscoelastic nodalFlux at o{order} in F64 on GB200 in the slot form",
+           sub(ME_GROUP, f"    FormChoice((False, 1, 1, {rows}, False), (Datatype.F64,), ('sm_100',),\n"
+                         "               'element',\n"
+                         "               'the viscoelastic nodalFlux",
+               f"    FormChoice((False, 1, 1, {rows}, False), (Datatype.F64,), ('sm_100',),\n"
+               "               'slots',\n"
+               "               'the viscoelastic nodalFlux", 1)) for order, rows in ((5, 35), (7, 84))],
         ("two factors, the elastic element at o8 in F64 on GB200 in the slot form",
-         sub(ME_GROUP, "               '155882)', columns=MANY),\n", "               '155882)', columns=FEW),\n", 1)),
+         sub(ME_GROUP, "               'and 1.00 (Horizon 157595)', columns=MANY),\n",
+             "               'and 1.00 (Horizon 157595)', columns=FEW),\n", 1)),
         ("two factors, [12] at o6 in F32 on GH200 in the slot form",
          sub(ME_GROUP, "               '1265158, 1265720)', numbers=800),\n",
              "               '1265158, 1265720)', numbers=600),\n", 1)),
@@ -11830,9 +11862,9 @@ GROUPS = {
         ("the warp form and the tile taking an operator stored sparse",
          sub(ME_GROUP, "        if p.kind is Kind.OPERATOR and not p.first.tensor.is_dense():\n",
              "        if False:\n", 1)),
-        ("the slot form holding an operator step's intermediate for the shuffles",
-         sub(ME_GROUP, "                    if source is None or source.kind is not Kind.SCALE:\n",
-             "                    if source is None:\n", 1)),
+        ("the slot form refusing an operator step's intermediate",
+         sub(ME_GROUP, "                    if source is None or source.kind is Kind.MIXING:\n",
+             "                    if source is None or source.kind is not Kind.SCALE:\n", 1)),
         ("a copy of a mixing step's value taken",
          sub(ME_GROUP, "        if source is not None and source.kind is Kind.MIXING:\n"
                        "            return (f'{p.dest.tensor.alias} copies {p.first.tensor.alias}, '\n",
@@ -11949,6 +11981,34 @@ GROUPS = {
         ("a section only the lanes forms take by the row of its signature: the corrector takes localFluxAll's",
          sub(ME_GROUP, "    if lanes_only_nvidia(section, context):\n        choice = lanes_only_choice(section, context)\n",
              "    if False:\n        choice = lanes_only_choice(section, context)\n", 1)),
+        ("localFluxAll in two factors at o6 on GB200 behind a round",
+         sub(ME_GROUP, "                   'per-element kernel 1.03-1.13 (Horizon 157568, 157569)',\n"
+                       "                   rows=56),\n",
+             "                   'per-element kernel 1.03-1.13 (Horizon 157568, 157569)',\n"
+             "                   rows=35),\n", 1)),
+        ("the acoustic localFluxAll in two factors at o8 on GB200 behind two rounds",
+         sub(ME_GROUP, "                   '1.00-1.02, the form alone 1.03-1.29 (Horizon 157569, '\n"
+                       "                   '157570)'),\n",
+             "                   '1.00-1.02, the form alone 1.03-1.29 (Horizon 157569, '\n"
+             "                   '157570)', columns=MANY),\n", 1)),
+        ("neighboringFlux in two factors on GB200 taken for localFluxExt",
+         sub(ME_GROUP, "                   '1.01-1.25 (Horizon 157595)', columns=MORE),\n",
+             "                   '1.01-1.25 (Horizon 157595)'),\n", 1)),
+        ("neighboringFlux in two factors at o6 in F32 on GB200 at every batch",
+         sub(ME_GROUP, "                   'the per-element kernel 1.01-1.17 (Horizon 157568, '\n"
+                       "                   '157611)', rows=35),\n",
+             "                   'the per-element kernel 1.01-1.17 (Horizon 157568, '\n"
+             "                   '157611)', rows=56),\n", 1)),
+        ("neighboringFlux in two factors at o8 in F64 on GB200 behind one round",
+         sub(ME_GROUP, "    DispatchChoice((False, 1, 2, 120, False), (Datatype.F64,), ('sm_100',),\n"
+                       "                   'slots', 2,\n",
+             "    DispatchChoice((False, 1, 2, 120, False), (Datatype.F64,), ('sm_100',),\n"
+             "                   'slots', 1,\n", 1)),
+        ("neighboringFlux in two factors from o6 on by the row of the premultiplied one",
+         sub(ME_GROUP, "                   'the form alone 1.00-1.29 (Horizon 157568-157570, 157611, '\n"
+                       "                   '157612, 157636)'),\n",
+             "                   'the form alone 1.00-1.29 (Horizon 157568-157570, 157611, '\n"
+             "                   '157612, 157636)', rows=35),\n", 1)),
         ("such a row of no rounds taken for a dispatch",
          sub(ME_GROUP, "        return (choice if choice is not None and choice.rounds\n",
              "        return (choice if choice is not None\n", 1)),
@@ -14753,9 +14813,9 @@ GROUPS['guardedpairs'] = ('tests/test_reassociate.py -n 4', [
      sub(REASSOCIATE, '    if not _guard(first) <= _guard(second):\n',
          '    if _guard(first) != _guard(second):\n', 1)),
     ('the first product run in every element',
-     sub(REASSOCIATE, '        out[i].condition = first.condition\n', '', 1)),
+     sub(REASSOCIATE, '    out[i].condition = first.condition\n', '', 1)),
     ('the second product run in every element',
-     sub(REASSOCIATE, '        out[j].condition = second.condition\n', '', 1)),
+     sub(REASSOCIATE, '    out[j].condition = second.condition\n', '', 1)),
     ('a temporary with some of the rows taken for one with all of them',
      sub(REASSOCIATE, '_holds(_rows(first.dest), _rows(x), _columns(a))',
          'True', 1)),
@@ -14764,7 +14824,7 @@ GROUPS['guardedpairs'] = ('tests/test_reassociate.py -n 4', [
                       '                       _columns(second.dest))',
          'True', 1)),
     ('a temporary stored by its cells taken for one with all of them',
-     sub(REASSOCIATE, 't.is_dense()\n            and ', '', 1)),
+     sub(REASSOCIATE, 'not t.is_dense() or ', '', 1)),
     ('a pair refused though its sum takes the rows there are',
      sub(REASSOCIATE, '_rows(x), _columns(a))', '_rows(x), _rows(x))', 1)),
     ('a pair refused though its result takes the columns there are',
@@ -14772,8 +14832,7 @@ GROUPS['guardedpairs'] = ('tests/test_reassociate.py -n 4', [
                       '_columns(second.dest))',
          '_columns(s),\n                       _columns(s))', 1)),
     ('a pair rewritten into more multiplications',
-     sub(REASSOCIATE, '    if _needs_more(first, second):\n'
-                      '        return None\n', '', 1)),
+     sub(REASSOCIATE, ' or _needs_more(first, second)', '', 1)),
     ('a pair with as many multiplications either way left alone',
      sub(REASSOCIATE, '    return rewritten > given\n',
          '    return rewritten >= given\n', 1)),
@@ -14788,6 +14847,83 @@ GROUPS['guardedpairs'] = ('tests/test_reassociate.py -n 4', [
     ('the rows of the element counted that the operator has no columns for',
      sub(REASSOCIATE, '    steps = _common(_columns(a), _rows(x))\n',
          '    steps = _rows(x)\n', 1)),
+])
+
+#: The order of a slot-form kernel's products with the fewest shuffles.
+GROUPS['slotorder'] = ('tests/test_slot_order.py -n 4', [
+    ("a slot-form kernel's products in the order they are given",
+     sub(GEN, '          lambda descrs: self._slot_shuffles(descrs, '
+              'context))\n', '          lambda descrs: None)\n', 1)),
+    ("the shuffles of a form without any counted",
+     sub(GEN, '    if (group is None or group.lanes is None or '
+              'group.lanes.mapping is None\n',
+         '    if (group is None or group.lanes is None\n', 1)),
+    ("a small product moved behind an operator, never ahead of one",
+     sub(REASSOCIATE, '((1, _pair), (0, _pair_behind))', '((1, _pair),)', 1)),
+    ("a small product moved ahead of an operator, never behind one",
+     sub(REASSOCIATE, '((1, _pair), (0, _pair_behind))',
+         '((0, _pair_behind),)', 1)),
+    ('the exchanges looked for once',
+     sub(REASSOCIATE, '    while fewer:\n', '    if fewer:\n', 1)),
+    ('a list counted that has no pair to exchange',
+     sub(REASSOCIATE, '    out, least, fewer = list(descrs), None, True\n',
+         '    out, least, fewer = list(descrs), count(descrs), True\n', 1)),
+    ('an exchange that gains nothing',
+     sub(REASSOCIATE, 'if n is not None and n < least:',
+         'if n is not None and n <= least:', 1)),
+    ('an exchange the form does not take',
+     sub(REASSOCIATE, 'if n is not None and n < least:',
+         'if n is None or n < least:', 1)),
+    ('columns summed over that the temporary leaves out',
+     sub(REASSOCIATE, '_holds(_columns(first.dest), _columns(x), _rows(s))',
+         'True', 1)),
+    ('rows filled that the temporary leaves out',
+     sub(REASSOCIATE, '_holds(_rows(first.dest), _rows(a), '
+                      '_rows(second.dest))', 'True', 1)),
+    ('an exchange refused though its sum takes the columns there are',
+     sub(REASSOCIATE, '_holds(_columns(first.dest), _columns(x), _rows(s))',
+         '_holds(_columns(first.dest), _columns(x), _columns(x))', 1)),
+    ('an exchange refused though its result takes the rows there are',
+     sub(REASSOCIATE, '_rows(a), _rows(second.dest))', '_rows(a), _rows(a))',
+         1)),
+    ('an operand written in between taken for the one that was read',
+     sub(REASSOCIATE, '    if any(_writes(descrs[k], v.tensor) for k in '
+                      'range(i + 1, j)\n'
+                      '           for v in (*first.ops, second.ops[1 - '
+                      'side])):\n        return None\n', '', 1)),
+    ("a mixing step's value shuffled",
+     sub(ME_GROUP, '                    if source is None or source.kind is '
+                   'Kind.MIXING:\n',
+         '                    if source is None:\n', 1)),
+    ('the faces of a flux counted as sharing their shuffles',
+     sub(ME_GROUP, '            mixed = id(walk), id(p.first.tensor)\n',
+         '            mixed = (id(p.first.tensor),)\n', 1)),
+    ('the products of a walk counted apart',
+     sub(ME_GROUP, '            mixed = id(walk), id(p.first.tensor)\n',
+         '            mixed = (id(p),)\n', 1)),
+    ('no matrices read ahead',
+     sub(ME_SECTION, '        trip.ahead()\n', '        pass\n', 1)),
+    ('the matrices read ahead without a fence behind them',
+     sub(ME_SECTION, '                    self.coefficient(p, term)\n'
+                     '        self.builder.fence(FenceKind.SCHEDULE)\n',
+         '                    self.coefficient(p, term)\n', 1)),
+    ('the matrix of one face read ahead',
+     sub(ME_GROUP, '            and mixed_projections(section) > 1)\n',
+         '            and mixed_projections(section) > 0)\n', 1)),
+    ('the matrices read ahead at a column of any length',
+     sub(ME_GROUP, '            and (last - first) * section.dtype.size() <= '
+                   '4 * most\n', '', 1)),
+    ('the registers of a column counted without its type',
+     sub(ME_GROUP, '            and (last - first) * section.dtype.size() <= '
+                   '4 * most\n',
+         '            and last - first <= most\n', 1)),
+    ('the matrices read ahead on any architecture',
+     sub(ME_GROUP, '    most = max((words for name, words in SLOT_AHEAD.items()'
+                   '\n                if arch.startswith(name)), default=0)\n',
+         '    most = max(SLOT_AHEAD.values())\n', 1)),
+    ("a coupled face's traces taken for a corrector",
+     sub(ME_GROUP, "        return 'projected' if mixed_projections(section) "
+                   "else 'mixed'\n", "        return 'mixed'\n", 1)),
 ])
 
 #: A contraction whose boxes leave an index nothing to run over.

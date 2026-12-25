@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 """The operator product ahead of the small product it feeds
-(`Options.reassociate_products`).
+(`Options.reassociate_products`), and behind it (`fewest`).
 
 yateto writes SeisSol's kernels with the per-element product first:
 
@@ -42,9 +42,21 @@ And only where T holds all that the two new ones run over.  ``T = X S`` may be
 written over a window, or T be stored in part, and the second product then
 reads zeros in the rest: ``T1 = D T`` of the first 32 rows of ``T = D Z`` is
 not ``(D D) Z``, whose sum runs over all of them.
+
+The other way round, a small product behind its operator,
+
+    T = A X          A the operator: 56x21, lifting a face
+    Q (+)= T S       S 9x15 per element
+
+runs ahead of it as ``Q (+)= A (X S)``, over X's rows rather than the
+operator's.  With S wider than X, as a viscoelastic flux's, the operator then
+multiplies more columns -- in the multi-element slot form no more work, each
+lane having its column either way, where the shuffles of the small product are
+what a kernel spends its time on.  That form's lists are searched for the
+order that takes the fewest (`fewest`), pairs exchanged in both directions.
 """
 
-from typing import List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -173,9 +185,11 @@ def _needs_more(first, second) -> bool:
     return rewritten > given
 
 
-def _pair(descrs: Sequence, i: int) -> Optional[int]:
-    """The index of the product the product at `i` feeds, where the two may
-    be reassociated."""
+def _reader(descrs: Sequence, i: int, side: int) -> Optional[int]:
+    """The index of the product that takes as its operand `side` what the
+    product at `i` writes, where nothing keeps the two from being exchanged
+    but what T leaves out of either: T a temporary only the two touch, and
+    none of their operands written in between."""
     first = descrs[i]
     if not _is_matmul(first) or first.add or not first.dest.tensor.is_tmp:
         return None
@@ -185,8 +199,8 @@ def _pair(descrs: Sequence, i: int) -> Optional[int]:
         return None
     j = users[0]
     second = descrs[j]
-    if (not _is_matmul(second) or second.ops[1].tensor is not t
-            or second.ops[0].tensor is t or second.dest.tensor is t):
+    if (not _is_matmul(second) or second.ops[side].tensor is not t
+            or second.ops[1 - side].tensor is t or second.dest.tensor is t):
         return None
     if not _guard(first) <= _guard(second):
         return None
@@ -194,29 +208,56 @@ def _pair(descrs: Sequence, i: int) -> Optional[int]:
     # less: a temporary written narrower than it is read back holds zeros
     # (or another writer's numbers) in the rest, which ``(A X) S`` would
     # replace by products.  `temp_partial_write` writes six of twelve columns.
-    if not _same_view(first.dest, second.ops[1]):
+    if not t.is_dense() or not _same_view(first.dest, second.ops[side]):
         return None
+    if any(_writes(descrs[k], v.tensor) for k in range(i + 1, j)
+           for v in (*first.ops, second.ops[1 - side])):
+        return None
+    return j
+
+
+def _span(ends: Tuple[int, int]) -> int:
+    return ends[1] - ends[0]
+
+
+def _pair(descrs: Sequence, i: int) -> Optional[int]:
+    """The index of the product the product at `i` feeds, where the two may
+    be reassociated: ``A (X S)`` as ``(A X) S``."""
+    j = _reader(descrs, i, 1)
+    if j is None:
+        return None
+    first, second = descrs[i], descrs[j]
     x, s = first.ops
     a = second.ops[0]
     # Nor may T hold less than the two products run over: what its window, the
     # box or the cells it is stored by leave out is zero to the second one.
     # ``A X`` would sum over the rows of X left out, ``U S`` fill the columns.
-    if not (t.is_dense()
-            and _holds(_rows(first.dest), _rows(x), _columns(a))
+    if not (_holds(_rows(first.dest), _rows(x), _columns(a))
             and _holds(_columns(first.dest), _columns(s),
                        _columns(second.dest))):
         return None
-    if any(_writes(descrs[k], v.tensor) for k in range(i + 1, j)
-           for v in (x, s, a)):
-        return None
     # The small product must not grow: rows of A's box against rows of X's.
-    a_lo, a_hi = _rows(a)
-    x_lo, x_hi = _rows(x)
-    if a_hi - a_lo > x_hi - x_lo:
-        return None
-    if _needs_more(first, second):
+    if _span(_rows(a)) > _span(_rows(x)) or _needs_more(first, second):
         return None
     return j
+
+
+def _pair_behind(descrs: Sequence, i: int) -> Optional[int]:
+    """The index of the product the product at `i` feeds, where the two may
+    be reassociated the other way, ``(A X) S`` as ``A (X S)``, and the small
+    product runs over fewer rows so."""
+    j = _reader(descrs, i, 0)
+    if j is None:
+        return None
+    first, second = descrs[i], descrs[j]
+    a, x = first.ops
+    s = second.ops[1]
+    # As above: ``X S`` would sum over the columns of X that T leaves out,
+    # ``A U`` fill its rows.
+    if not (_holds(_columns(first.dest), _columns(x), _rows(s))
+            and _holds(_rows(first.dest), _rows(a), _rows(second.dest))):
+        return None
+    return j if _span(_rows(x)) < _span(_rows(a)) else None
 
 
 def _temporary(like: Tensor, rows: int, cols: int, box: BoundingBox,
@@ -226,37 +267,72 @@ def _temporary(like: Tensor, rows: int, cols: int, box: BoundingBox,
                   alignment=like.alignment, residence=like.residence)
 
 
+def _exchanged(descrs: Sequence, i: int, j: int, side: int = 1) -> List:
+    """`descrs` with the pair of `i` and `j` rewritten, T the operand `side`
+    of the second: ``U = A X``, ``Q = U S`` for `_pair`'s, ``U = X S``,
+    ``Q = A U`` for `_pair_behind`'s."""
+    out = list(descrs)
+    first, second = out[i], out[j]
+    t = first.dest.tensor
+
+    def view(o):
+        return SubTensor(o.tensor, o.bbox, o.offset)
+
+    def product(dest, ops, add):
+        return MultilinearDescr(dest=dest, ops=ops,
+                                target=[list(r) for r in MATMUL],
+                                permute=[list(r) for r in IDENTITY], add=add)
+    if side:
+        left, right = second.ops[0], first.ops[0]
+        rest, alias = first.ops[1], f'{t.alias}_ax'
+    else:
+        left, right = first.ops[1], second.ops[1]
+        rest, alias = first.ops[0], f'{t.alias}_xs'
+    rows, columns = _rows(left), _columns(right)
+    u = _temporary(t, left.tensor.shape[0], right.tensor.shape[1],
+                   BoundingBox([rows[0], columns[0]], [rows[1], columns[1]]),
+                   alias)
+    out[i] = product(SubTensor(u), [view(left), view(right)], False)
+    out[j] = product(second.dest, [SubTensor(u), view(rest)] if side
+                     else [view(rest), SubTensor(u)],
+                     list(second.add_dims) if second.add_dims is not None
+                     else second.add)
+    out[i].condition = first.condition
+    out[j].condition = second.condition
+    return out
+
+
 def reassociate(descrs: Sequence) -> List:
     """`descrs` with every reassociable pair rewritten, in place of the two
     it replaces; the rest as it was."""
     out = list(descrs)
     for i in range(len(out)):
         j = _pair(out, i)
-        if j is None:
-            continue
-        first, second = out[i], out[j]
-        x, s = first.ops
-        a = second.ops[0]
-        t = first.dest.tensor
-        a_lo, a_hi = _rows(a)
-        x_box = x.bbox
-        box = BoundingBox([a_lo, x_box.lower()[1]], [a_hi, x_box.upper()[1]])
-        u = _temporary(t, a.tensor.shape[0], x.tensor.shape[1], box,
-                       f'{t.alias}_ax')
-        out[i] = MultilinearDescr(dest=SubTensor(u),
-                                  ops=[SubTensor(a.tensor, a.bbox, a.offset),
-                                       SubTensor(x.tensor, x.bbox, x.offset)],
-                                  target=[list(r) for r in MATMUL],
-                                  permute=[list(r) for r in IDENTITY],
-                                  add=False)
-        out[j] = MultilinearDescr(dest=second.dest,
-                                  ops=[SubTensor(u),
-                                       SubTensor(s.tensor, s.bbox, s.offset)],
-                                  target=[list(r) for r in MATMUL],
-                                  permute=[list(r) for r in IDENTITY],
-                                  add=(list(second.add_dims)
-                                       if second.add_dims is not None
-                                       else second.add))
-        out[i].condition = first.condition
-        out[j].condition = second.condition
+        if j is not None:
+            out = _exchanged(out, i, j)
+    return out
+
+
+def fewest(descrs: Sequence,
+           count: Callable[[Sequence], Optional[int]]) -> List:
+    """`descrs` with pairs exchanged, in either direction, as long as `count`
+    of the list falls -- None for a list it has no number for, `descrs`
+    itself among them: that stays as it is.  Not asked where there is no
+    pair."""
+    out, least, fewer = list(descrs), None, True
+    while fewer:
+        fewer = False
+        for i in range(len(out)):
+            for side, pair in ((1, _pair), (0, _pair_behind)):
+                j = pair(out, i)
+                if j is None:
+                    continue
+                if least is None:
+                    least = count(out)
+                if least is None:
+                    return out
+                other = _exchanged(out, i, j, side)
+                n = count(other)
+                if n is not None and n < least:
+                    out, least, fewer = other, n, True
     return out

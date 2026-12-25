@@ -1273,6 +1273,15 @@ class Generator:
       # rewritten pairs are what it should group (`reassociate`).
       from .reassociate import reassociate
       self._descr_list = reassociate(self._descr_list)
+    else:
+      # The slot form's shuffles are what it pays for: a product that mixes
+      # an element's columns runs where its operand has the fewest rows --
+      # a flux's on the face, behind the operator that takes the element
+      # there or ahead of the one that lifts it.
+      from .reassociate import fewest
+      self._descr_list = fewest(
+          self._descr_list,
+          lambda descrs: self._slot_shuffles(descrs, context))
     #: Copies of batch-constant operators for the readers on the matrix path
     #: (`operator_copies`): tensors the generated file defines
     #: (`Residence.MODULE`), named after their numbers once the build has
@@ -5453,6 +5462,17 @@ class Generator:
       flat = [op for descr in self._given for op in descr.operations()]
       plan, self._group_refusal = self._group_plan(flat, self._context)
       self._grouped = plan is not None
+
+  def _slot_shuffles(self, descrs, context) -> Optional[int]:
+    """How many shuffles the slot form makes for `descrs`, or None where the
+    kernel is not of that form, or a chained section's
+    (`element_group.slot_shuffles`)."""
+    flat = [op for descr in descrs for op in descr.operations()]
+    group, _ = self._group_plan(flat, context)
+    if (group is None or group.lanes is None or group.lanes.mapping is None
+        or group.section.chained):
+      return None
+    return element_group.slot_shuffles(group.section, group.lanes)
 
   def _lanes_take(self, context) -> bool:
     """Whether the multi-element layout takes the description as yateto

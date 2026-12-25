@@ -6898,6 +6898,18 @@ class _SlotTrip(_LaneTrip):
             self.small[key] = value
         return self.small[key]
 
+    def ahead(self) -> None:
+        """Every coefficient of the trip read now (`element_group.
+        slot_ahead`), behind them a fence: ptxas moves a read down to what
+        takes it first, but not across one."""
+        from tensorforge.backend.pir.engines import FenceKind
+        for p in self.section.products:
+            if p.kind is self.kinds.MIXING:
+                for term in self.slot_terms(self.group.lanes, p,
+                                            self.origin):
+                    self.coefficient(p, term)
+        self.builder.fence(FenceKind.SCHEDULE)
+
     def mixed(self, step, row):
         """A mixing step's destination at `row` of the lane's column, or None
         where none of its products adds into the row: each product's terms
@@ -7032,6 +7044,7 @@ def _slots(trip) -> None:
     the warps of the block each its own elements -- no loop over columns,
     no guard of a share -- and in a chained section's phase the scaled
     copies after it (`_slot_chained`)."""
+    from tensorforge.generators import element_group
     plan = trip.group.lanes
     trip.rows = plan.ranges[0]
     trip.need = trip.cones.need(range(*trip.rows))
@@ -7039,6 +7052,8 @@ def _slots(trip) -> None:
     trip.small, trip.kept = {}, {}
     if trip.carried is not None:
         trip.small, trip.sources = trip.carried.columns(trip)
+    elif element_group.slot_ahead(trip.section, trip.context):
+        trip.ahead()
     if trip.computes:
         _slot_column(trip)
         trip.advance()

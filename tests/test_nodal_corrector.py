@@ -868,20 +868,20 @@ def test_the_plan_takes_the_corrector_as_auto_does():
 
 # -- what R3 and R4 still refuse ---------------------------------------------- #
 
-def test_the_slot_form_shuffles_no_operator_step_s_intermediate():
-    """R4 takes an intermediate a scaled copy computes, not one an operator
-    step does -- as tall as the operator's rows: the chain of the operator
-    first, and the viscoelastic DR flux, whose `Qext` mixes the projection
-    of the fault's points onto the cell."""
-    why = ('an intermediate, is mixed: the slot form shuffles the column a '
-           'lane holds of a scaled copy, not of the operator step that '
-           'writes it')
-    section = eg.classify(me._descrs('chain', 4, 's'))[0]
-    plan, said = eg.slots_plan(section, me._context('sm_90a', 's', **SLOTS))
-    assert plan is None and said == f'_chain0, {why}'
+def test_the_slot_form_shuffles_an_operator_step_s_intermediate():
+    """A lane holds its column of what an operator step computes, as of a
+    scaled copy: the chain of the operator first, and the viscoelastic DR
+    flux, whose `Qext` mixes the projection of the fault's points onto the
+    cell -- nine shuffles for each row, in the order they are given
+    (`test_slot_order` has the one taken)."""
+    chain = eg.classify(me._descrs('chain', 4, 's'))[0]
     flux = _section(_description('viscoelastic', 6, 's', 'gpu_nodalFlux[0]'))
-    plan, said = eg.slots_plan(flux, me._context('sm_90a', 's', **SLOTS))
-    assert plan is None and said == f'_tmp0, {why}'
+    for section in chain, flux:
+        plan, why = eg.slots_plan(section, me._context('sm_90a', 's',
+                                                       **SLOTS))
+        assert plan is not None, why
+        assert plan.exchange.broadcast and plan.exchange.count == 9
+    assert eg.slot_shuffles(flux, plan) == 9 * 56
 
 
 @pytest.mark.parametrize('system,columns,elements', [

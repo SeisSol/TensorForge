@@ -186,7 +186,7 @@ def test_no_row_hides_behind_the_earlier_ones(lookups):
         assert any(choice(Section(row.signature, dtype, work, columns, count),
                           arch) is row
                    for dtype in row.dtypes for arch in ARCHS
-                   for work in works for columns in (4, 9)
+                   for work in works for columns in (4, 9, 15)
                    for count in numbers), row.why
 
 
@@ -305,6 +305,10 @@ def test_every_row_names_a_seissol_kernel_and_its_jobs():
                    for k, o in MEASURED_MASTER}
     signatures |= {eg.slot_signature(eg.classify(_seissol63(tag, k))[0])
                    for tag, k in MEASURED_NODAL}
+    system = 'viscoelastic-linearckanelastic'
+    signatures.add(eg.slot_signature(eg.classify(DescriptionReader(
+        None, {}).read(fx.description(system, f'{system}-o8-d',
+                                      'gpu_neighborFluxExt[0]'))[0])[0]))
     for row in eg.FORM_CHOICES:
         assert row.signature in signatures, row.why
         assert re.search(r'(Vista|Horizon) \d+|local run, \d{4}-\d\d-\d\d',
@@ -327,7 +331,8 @@ AUTO_FORMS = [
     ('gpu_volume/sparse', 8, 's', 'sm_90a', 'tile'),
     ('gpu_volume', 8, 'd', 'sm_90a', 'slots'),
     ('gpu_volume', 8, 'd', 'sm_120', 'slots'),
-    ('gpu_localFlux[0]', 8, 's', 'sm_100a', 'element'),
+    ('gpu_localFlux[0]', 8, 's', 'sm_100a', 'slots'),
+    ('gpu_localFlux[0]', 8, 'd', 'sm_100a', 'element'),
     ('gpu_localFlux[0]', 8, 'd', 'sm_90a', 'element'),
     ('gpu_derivative', 8, 's', 'sm_90a', 'element'),
     ('gpu_derivative', 8, 's', 'sm_100a', 'slots'),
@@ -429,17 +434,17 @@ MASTER = {
     ('gpu_localFluxAll', '', 4): ('ssss', 'ssss'),
     ('gpu_localFluxAll', '', 5): ('ssss', 'ssss'),
     ('gpu_localFluxAll', '', 6): ('ssse', 'ssss'),
-    ('gpu_localFluxAll', '', 7): ('esee', 'sses'),
-    ('gpu_localFluxAll', '', 8): ('eees', 'eses'),
+    ('gpu_localFluxAll', '', 7): ('ssee', 'sses'),
+    ('gpu_localFluxAll', '', 8): ('sees', 'sses'),
     ('gpu_localFlux[0]', '', 4): ('ssse', 'ssse'),
     ('gpu_localFlux[2]', '', 4): ('ssss', 'ssss'),
     ('gpu_localFlux[0]', '', 5): ('ssse', 'ssse'),
     ('gpu_localFlux[2]', '', 5): ('ssss', 'ssss'),
-    ('gpu_localFlux[0]', '', 6): ('eeee', 'ssee'),
+    ('gpu_localFlux[0]', '', 6): ('seee', 'ssee'),
     ('gpu_localFlux[2]', '', 6): ('ssee', 'ssse'),
-    ('gpu_localFlux[0]', '', 7): ('eeee', 'ssee'),
-    ('gpu_localFlux[2]', '', 7): ('esee', 'ssse'),
-    ('gpu_localFlux[0]', '', 8): ('eeee', 'eeee'),
+    ('gpu_localFlux[0]', '', 7): ('ssee', 'ssee'),
+    ('gpu_localFlux[2]', '', 7): ('ssee', 'ssse'),
+    ('gpu_localFlux[0]', '', 8): ('seee', 'seee'),
     ('gpu_localFlux[2]', '', 8): ('seee', 'ssse')}
 
 
@@ -467,20 +472,20 @@ RELATIONS = {20: ((70, 70, 145), 162), 35: ((138, 140, 344), 398),
              56: ((248, 252, 728), 860), 84: ((414, 420, 1404), 1650),
              120: ((652, 660, 2514), 2926)}
 
-#: Where these relations stay per element and the others take the slot form:
-#: (rows, precision, architecture, columns).
-PARTING = [(20, 'd', 'sm_90a', 9), (20, 'd', 'sm_90a', 4),
-           *[(rows, 's', 'sm_90a', 4) for rows in (56, 84, 120)],
-           (56, 's', 'sm_100a', 9), (56, 'd', 'sm_100a', 9),
-           (84, 'd', 'sm_100a', 9), (120, 's', 'sm_100a', 9),
-           (120, 's', 'sm_100a', 4), (120, 'd', 'sm_100a', 4)]
+#: Where the sparsest of these relations stay per element and the others take
+#: the slot form: (rows, precision, architecture, columns) -> how many do.
+PARTING = {(20, 'd', 'sm_90a', 9): 3, (20, 'd', 'sm_90a', 4): 3,
+           **{(rows, 's', 'sm_90a', 4): 3 for rows in (56, 84, 120)},
+           (56, 'd', 'sm_100a', 9): 2, (84, 'd', 'sm_100a', 9): 2,
+           (120, 'd', 'sm_100a', 4): 3}
 
 
 @pytest.mark.parametrize('rows', RELATIONS)
 def test_the_relations_of_the_fewest_nonzeros_stay_per_element(rows, lookups):
-    """Two factors: the slot form lost at the three sparsest relations where
-    it won at the others.  Elsewhere the relations of an order take one form,
-    but for order 5 in F64 on GH200, where all below 500 nonzeros lost."""
+    """Two factors: the slot form lost at the two or three sparsest relations
+    where it won at the others.  Elsewhere the relations of an order take one
+    form, but for order 5 in F64 on GH200, where all below 500 nonzeros
+    lost."""
     choice, _ = lookups
     fewest, least = RELATIONS[rows]
     for precision, arch, columns in itertools.product(
@@ -491,14 +496,48 @@ def test_the_relations_of_the_fewest_nonzeros_stay_per_element(rows, lookups):
             row = choice(Section((False, 1, 2, rows, False), dtype,
                                  columns=columns, numbers=numbers), arch)
             return 'slots' if row is None else row.form
-        sparse, more = {form(n) for n in fewest}, form(least)
-        if (rows, precision, arch, columns) in PARTING:
-            assert (sparse, more) == ({'element'}, 'slots')
+        sparse, more = [form(n) for n in fewest], form(least)
+        parted = PARTING.get((rows, precision, arch, columns))
+        if parted:
+            assert (sparse, more) == (['element'] * parted
+                                      + ['slots'] * (3 - parted), 'slots')
         elif (rows, precision, arch) == (35, 'd', 'sm_90a'):
             assert (sparse, more, form(468), form(618)) == (
-                {'element'}, 'element', 'element', 'slots')
+                ['element'] * 3, 'element', 'element', 'slots')
         else:
-            assert sparse == {more}
+            assert set(sparse) == {more}
+
+
+#: The viscoelastic fluxes of a face on GB200, 15 columns mixed from nine, by
+#: their operator products, two (localFluxExt), three (neighborFluxExt) and
+#: one (nodalFlux): in F32 and in F64 from o3 to o8, the rounds of the
+#: per-element kernel ahead of the slot form, or `e`, that kernel alone.
+VISCOELASTIC = {2: ('000000', '00000e'), 3: ('000000', '00000e'),
+                1: ('01122e', '11eeee')}
+#: The nonzeros of their operators by the rows of the basis, and nodalFlux's
+#: operator work: a dense one, a face's points by those rows.
+NONZEROS = {2: (40, 100, 206, 384, 660, 1064),
+            3: (54, 130, 259, 473, 798, 1266),
+            1: (160, 467, 1260, 2598, 5376, 9271)}
+POINTS = {10: 160, 20: 500, 35: 1260, 56: 2744, 84: 5376, 120: 9720}
+
+
+@pytest.mark.parametrize('operators', VISCOELASTIC)
+def test_the_viscoelastic_fluxes_of_a_face_on_gb200(operators, lookups):
+    form, rounds = lookups
+
+    def built(rows, dtype, numbers):
+        section = Section((False, 1, operators, rows, False), dtype,
+                          columns=15, numbers=numbers, work=POINTS[rows])
+        row = form(section, 'sm_100a')
+        if row is not None and 'element' in (row.form, row.fallback):
+            return 'e'
+        row = rounds(section, 'sm_100a')
+        return '0' if row is None else str(row.rounds)
+    assert tuple(
+        ''.join(built(rows, dtype, numbers) for rows, numbers
+                in zip(POINTS, NONZEROS[operators]))
+        for dtype in (Datatype.F32, Datatype.F64)) == VISCOELASTIC[operators]
 
 
 #: (kernel, order, arch, form): where the tile refuses the section, the

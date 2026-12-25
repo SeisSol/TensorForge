@@ -274,14 +274,17 @@ MASTER = {
     ('gpu_derivative', '', 6, 'd'): ((None, 1), (1, 1)),
     ('gpu_derivative', '', 8, 'd'): ((None, 1), (1, 1)),
     ('gpu_localFluxAll', '', 4, 's'): ((None, None), (None, 1)),
-    ('gpu_localFluxAll', '', 6, 'd'): ((1, 1), (1, 1)),
+    ('gpu_localFluxAll', '', 6, 'd'): ((None, None), (1, 1)),
+    ('gpu_localFluxAll', '', 8, 's'): ((1, 1), (4, 2)),
     ('gpu_localFluxAll', 'Pre', 5, 'd'): ((None, 1), (None, 1)),
     ('gpu_localFluxAll', 'Pre', 7, 's'): ((1, 2), (4, 2)),
     ('gpu_localFluxAll', 'Pre', 8, 's'): ((1, 2), (4, 2)),
     ('gpu_localFluxAll', 'Pre', 8, 'd'): ((1, 2), (None, 2)),
-    ('gpu_localFlux[0]', '', 4, 'd'): ((1, 1), (8, 1)),
-    ('gpu_localFlux[0]', '', 6, 's'): ((2, 2), (8, 3)),
-    ('gpu_localFlux[0]', '', 8, 's'): ((2, 2), (1, 3)),
+    ('gpu_localFlux[0]', '', 5, 's'): ((None, None), (8, 1)),
+    ('gpu_localFlux[0]', '', 5, 'd'): ((1, 1), (8, 1)),
+    ('gpu_localFlux[0]', '', 6, 's'): ((1, 1), (8, 3)),
+    ('gpu_localFlux[0]', '', 8, 's'): ((1, 1), (1, 3)),
+    ('gpu_localFlux[0]', '', 8, 'd'): ((2, 2), (1, 3)),
     ('gpu_neighboringFlux[0]', 'Pre', 5, 's'): ((1, 1), (8, 3)),
     ('gpu_neighboringFlux[0]', 'Pre', 6, 's'): ((2, 2), (8, 3)),
     ('gpu_neighboringFlux[0]', 'Pre', 7, 'd'): ((2, 2), (1, 3)),
@@ -460,7 +463,7 @@ def test_no_dispatch_row_hides_behind_the_earlier_ones(
         assert any(choice(tfc.Section(signature, dtype, work, columns),
                           f'{row.archs[0]}a') is row
                    for signature in signatures for dtype in row.dtypes
-                   for work in works for columns in (4, 9)), row.why
+                   for work in works for columns in (4, 9, 15)), row.why
 
 
 # -- the two kernels and the launcher ----------------------------------------- #
