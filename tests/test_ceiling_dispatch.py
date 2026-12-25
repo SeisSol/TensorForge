@@ -7,16 +7,14 @@ the second function for large batches.
 
 Checked: the registers a number of blocks leaves a thread and the number a
 body's need asks for (`generators.ceiling`); which of SeisSol's kernels get a
-second function and what its bounds say, on three GPUs; the second function
-the first one to the letter but for its name and its bounds, and the first one
-the text it has without the option; the launcher, compiled against a stand-in
-for the runtime, on devices of several sizes: the last batch of the third
-round in the first function, the next one in the second, and all of them in
-the first where the compiler spilled for the second or an SM holds no more of
-its blocks; what keeps a kernel to one function; and both functions on the
-host oracle against NumPy.  Of a kernel in the slot form: which bodies get a
-second function, and the launcher, which takes it where the device needs fewer
-rounds of it.  CPU only."""
+second function and what its bounds say, on three GPUs, per element and in the
+slot form; the second function the first one to the letter but for its name
+and its bounds, and the first one the text it has without the option; the
+launcher, compiled against a stand-in for the runtime, on devices of several
+sizes: the second function where the device needs fewer rounds of it, and the
+first for every batch where the compiler spilled for the second or an SM holds
+no more of its blocks; what keeps a kernel to one function; and both functions
+on the host oracle against NumPy.  CPU only."""
 
 from __future__ import annotations
 
@@ -39,16 +37,16 @@ from tensorforge.reference import kernel_eval
 
 #: The kernels: (kernel, order, architecture) of SeisSol's elastic ones in
 #: single precision, and the blocks an SM and the registers a thread of the
-#: second function, None where there is none: the derivative of order 4 needs
-#: more than a ceiling leaves, and on sm_86 the rule was measured to lose.
+#: second function, None where there is none: on sm_86 it was measured to
+#: lose.
 KERNELS = {
-    ('gpu_neighboringFlux[0]', 4, 'sm_100a'): (5, 96),
-    ('gpu_volume', 4, 'sm_100a'): (5, 96),
-    ('gpu_localFluxAll', 4, 'sm_100a'): (4, 128),
-    ('gpu_derivative', 4, 'sm_100a'): None,
+    ('gpu_plConvertToModal', 4, 'sm_100a'): (5, 96),
+    ('gpu_neighboringFlux[0]', 4, 'sm_100a'): (4, 128),
+    ('gpu_volume', 4, 'sm_100a'): (4, 128),
+    ('gpu_derivative', 4, 'sm_100a'): (3, 168),
     ('gpu_volume', 4, 'sm_86'): None,
     ('gpu_neighboringFlux[0]', 6, 'sm_90a'): (4, 128),
-    ('gpu_volume', 6, 'sm_90a'): (3, 168),
+    ('gpu_derivative', 4, 'sm_90a'): (3, 168),
 }
 IDS = [f'{k[4:]}-o{o}-{a}' for k, o, a in KERNELS]
 
@@ -133,15 +131,26 @@ def test_the_registers_a_number_of_blocks_leaves_a_thread(arch):
 
 
 @pytest.mark.parametrize('need,want', [
-    (83, None), (84, (5, 96)), (116, (5, 96)), (117, (4, 128)),
-    (148, (4, 128)), (149, (3, 168)), (188, (3, 168)), (189, None),
-    (240, None)])
-def test_the_ceiling_lies_no_more_than_the_margin_below_the_need(need, want):
-    """The lowest within 20 registers of the estimate, and none for a body
-    smaller than what was measured or larger than what a ceiling leaves."""
-    assert ceiling.MARGIN == 20 and ceiling.LEAST == 84
+    (83, None), (84, (5, 96)), (96, (5, 96)), (97, (4, 128)),
+    (178, (4, 128)), (179, (3, 168)), (6000, (3, 168))])
+def test_the_blocks_follow_the_estimate(need, want):
+    """Five, four and three, the fewer the more registers a body is expected
+    to need, and none for one smaller than what was measured."""
+    assert ceiling.LEAST == 84
     got = ceiling.choose(_hardware('sm_100a'), 128, need)
     assert got == (None if want is None else ceiling.Ceiling(*want))
+
+
+def test_the_estimate_asks_for_warps_whatever_the_block_holds():
+    """Blocks of two warps, twice as many for as many registers; of eight,
+    two where four warps share a part, and none for a body that wants
+    three."""
+    hw = _hardware('sm_100a')
+    assert [ceiling.choose(hw, 64, need) for need in (90, 150, 250)] == [
+        ceiling.Ceiling(10, 96), ceiling.Ceiling(8, 128),
+        ceiling.Ceiling(6, 168)]
+    assert [ceiling.choose(hw, 256, need) for need in (150, 250)] == [
+        ceiling.Ceiling(2, 128), None]
 
 
 def test_a_ceiling_makes_no_room_in_shared_memory():
@@ -151,7 +160,7 @@ def test_a_ceiling_makes_no_room_in_shared_memory():
     hw = _hardware('sm_100a')
     assert ceiling.choose(hw, 128, 100, held=3) == ceiling.Ceiling(3, 168)
     assert ceiling.choose(hw, 128, 100, held=2) is None
-    assert ceiling.choose(hw, 128, 100, held=9) == ceiling.Ceiling(5, 96)
+    assert ceiling.choose(hw, 128, 100, held=9) == ceiling.Ceiling(4, 128)
 
 
 def test_a_number_names_the_blocks_whatever_the_need():
@@ -163,21 +172,18 @@ def test_a_number_names_the_blocks_whatever_the_need():
     assert ceiling.choose(hw, 128, 10, blocks=2) is None
 
 
-@pytest.mark.parametrize('need,single,double', [
-    (239, 1, 1), (240, 3, 3), (380, 3, 3), (381, 3, 1), (6000, 3, 1)])
-def test_the_slot_form_s_bodies_get_one_by_their_need(need, single, double):
-    """Three blocks an SM, for an estimate in the measured band alone -- one
-    block, for which there is no second function, outside of it and in any
-    other element type.  GH200 loses by it in double precision, and an
-    RTX 3080 was not measured."""
+def test_the_slot_form_s_least_estimate():
+    """The per-element kernels' on GB200; on GH200 more in single precision,
+    and none of another element type."""
     types = Datatype.F32, Datatype.F64, Datatype.F16
-    for arch, want in (('sm_100a', [single, double, 1]),
-                       ('sm_90a', [single, 1, 1]), ('sm_86', [1, 1, 1])):
-        assert [ceiling.slot_blocks(_hardware(arch), need, kind)
+    never = float('inf')
+    for arch, want in (('sm_100a', [84, 84, 84]),
+                       ('sm_90a', [240, never, never])):
+        assert [ceiling.slot_least(_hardware(arch), kind)
                 for kind in types] == want, arch
-    hw = _hardware('sm_100a')
-    assert ceiling.choose(hw, 128, need, blocks=1) is None
-    assert ceiling.choose(hw, 128, need, blocks=3) == ceiling.Ceiling(3, 168)
+    hw = _hardware('sm_90a')
+    assert ceiling.choose(hw, 128, 239, least=240) is None
+    assert ceiling.choose(hw, 128, 240, least=240) == ceiling.Ceiling(3, 168)
 
 
 def test_the_option_takes_auto_off_or_two_blocks_and_more():
@@ -204,35 +210,35 @@ def test_which_kernels_get_a_second_function(kernel):
     assert _function(text, large)[0] == f'128, {blocks}'
     said, = (line for line in text.splitlines()
              if '// ceiling_dispatch' in line)
-    assert f' {large}, the same body in at most {registers} ' in said
+    assert (f'fewer rounds of it than of this function, {large}, the same '
+            f'body in at most {registers} registers ') in said
     assert gen.kernel_info()['ceiling'] == dict(
-        blocks=blocks, registers=registers, rounds=ceiling.ROUNDS,
-        spill=ceiling.SPILL)
+        blocks=blocks, registers=registers, spill=64)
 
 
-@pytest.mark.parametrize('kernel,function', [
-    (SLOT_FLUX, True), (('gpu_localFluxAll', 4, 'sm_90a', 'd'), False),
-    (SLOT_VOLUME, True),
-    (('gpu_localFluxAll', 4, 'sm_86', 'd'), False),
-    (('gpu_volume', 4, 'sm_100a', 'd'), False)],
+@pytest.mark.parametrize('kernel,blocks', [
+    (SLOT_FLUX, 3), (('gpu_volume', 4, 'sm_100a', 'd'), 4),
+    (('gpu_localFluxAll', 4, 'sm_90a', 'd'), None), (SLOT_VOLUME, 3),
+    (('gpu_volume', 4, 'sm_90a'), None),
+    (('gpu_localFluxAll', 4, 'sm_86', 'd'), None)],
     ids=lambda x: f'{x[0][4:]}-{x[2]}' if isinstance(x, tuple) else '')
-def test_which_kernels_in_the_slot_form_get_one(kernel, function):
-    """By the estimate, where the rule was measured; and what the kernel's
-    comment and its metadata say of it."""
+def test_which_kernels_in_the_slot_form_get_one(kernel, blocks):
+    """By the estimate, on GH200 in single precision alone, and there large
+    bodies alone; and what the kernel's comment and its metadata say of it:
+    none that spills more."""
     gen = _built(kernel, **SLOTS)
     name, large = _names(gen)
     text = gen.get_kernel()
     assert _function(text, name)[0] == '128, 1'
-    assert (large in text) is function
-    if not function:
-        assert large not in gen.get_launcher()
+    if blocks is None:
+        assert large not in text and large not in gen.get_launcher()
         return
-    assert _function(text, large)[0] == '128, 3'
+    assert _function(text, large)[0] == f'128, {blocks}'
     said, = (line for line in text.splitlines()
              if '// ceiling_dispatch' in line)
     assert f'fewer rounds of it than of this function, {large}, ' in said
     assert gen.kernel_info()['ceiling'] == dict(
-        blocks=3, registers=168, rounds='fewer', spill=ceiling.SPILL)
+        blocks=blocks, registers={3: 168, 4: 128}[blocks], spill=0)
 
 
 @pytest.mark.parametrize('kernel,options', [(VOLUME, {}), (SLOT_FLUX, SLOTS)],
@@ -262,10 +268,9 @@ def test_the_first_function_is_the_one_without_the_option():
 
 
 def test_a_number_asks_for_as_many_blocks():
-    """Where `auto` takes five blocks, and where it takes none: for what the
-    body needs, or for the architecture."""
-    for kernel in (VOLUME, ('gpu_derivative', 4, 'sm_100a'),
-                   ('gpu_volume', 4, 'sm_86')):
+    """Where `auto` takes more, and where it takes none, for the
+    architecture."""
+    for kernel in (VOLUME, ('gpu_volume', 4, 'sm_86')):
         gen = _built(kernel, ceiling_dispatch=3)
         assert _function(gen.get_kernel(), _names(gen)[1])[0] == '128, 3'
 
@@ -365,85 +370,65 @@ def _launches(gen, where):
     return of
 
 
-@pytest.fixture(scope='module')
-def launched(tmp_path_factory):
-    return _launches(_built(programmatic_launch=True),
-                     tmp_path_factory.mktemp('launched'))
-
-
-@pytest.fixture(scope='module', params=[SLOT_VOLUME, SLOT_FLUX],
-                ids=lambda kernel: kernel[2])
-def slots_launched(request, tmp_path_factory):
-    """The same for the slot form, and whether its blocks loop over the batch:
-    a launch of the kernel for GH200 has as many as the batch fills, twelve
-    elements each, one of that for GB200 no more than the device holds."""
-    gen = _built(request.param, programmatic_launch=True, **SLOTS)
-    assert gen.built._element_group.elements == 12
+@pytest.fixture(
+    scope='module', ids=['element', 'slots-sm_90a', 'slots-sm_100a'],
+    params=[(VOLUME, {}, 4), (SLOT_VOLUME, SLOTS, 12), (SLOT_FLUX, SLOTS, 12)])
+def launched(request, tmp_path_factory):
+    """`_launches` of a kernel; the elements its block takes at once; and
+    whether its blocks loop over the batch: the per-element kernel's and those
+    of the slot form for GB200 are no more than the device holds, of the one
+    for GH200 there are as many as the batch fills."""
+    kernel, options, elements = request.param
+    gen = _built(kernel, programmatic_launch=True, **options)
+    group = gen.built._element_group
+    assert elements == (gen.launch_config().mults_per_block if group is None
+                        else group.elements)
     loops = gen.launch_config().persistent
-    assert loops is (request.param == SLOT_FLUX)
-    return _launches(gen, tmp_path_factory.mktemp('slots_launched')), loops
-
-
-@pytest.mark.parametrize('multiprocessors,held', [
-    (152, (2, 5)), (132, (3, 4)), (68, (2, 3)), (1, (1, 2))])
-def test_the_launcher_takes_the_second_function_past_three_rounds(
-        launched, multiprocessors, held):
-    """Rounds of the first function's elements, four a block here; and each
-    over the grid of its own blocks."""
-    assert _built().launch_config().mults_per_block == 4
-    last = ceiling.ROUNDS * 4 * multiprocessors * held[0]
-    counts = (1, last, last + 1, 100 * last)
-    grids = [multiprocessors * n for n in held]
-    assert launched(multiprocessors, held, (0, 0), counts) == [
-        (0, 1), (0, min(grids[0], last)), (1, min(grids[1], last + 1)),
-        (1, grids[1])]
-
-
-@pytest.mark.parametrize('held,local,taken', [
-    ((2, 5), (0, 64), True), ((2, 5), (0, 65), False),
-    ((2, 5), (200, 264), True), ((2, 5), (200, 272), False),
-    ((2, 5), (200, 0), True), ((2, 2), (0, 0), False),
-    ((3, 2), (0, 0), False)])
-def test_a_second_function_that_gains_nothing_is_not_launched(
-        launched, held, local, taken):
-    """One the compiler spilled for, more than 64 bytes a thread on top of
-    what the first takes, or of which an SM holds no more."""
-    assert ceiling.SPILL == 64
-    assert launched(152, held, local, (10**6,)) == [
-        (int(taken), 152 * held[taken])]
+    assert loops is (kernel != SLOT_VOLUME)
+    return (_launches(gen, tmp_path_factory.mktemp('launched')), elements,
+            loops, 64 if group is None else 0)
 
 
 @pytest.mark.parametrize('multiprocessors,held,takes', [
-    # a round of the first, in elements, and of the second: 3648 and 5472
-    (152, (2, 3), {1: 0, 3648: 0, 3649: 1, 5472: 1, 5473: 0, 7296: 0,
-                   7297: 1, 364800: 1}),
-    # 3168 and 4752
-    (132, (2, 3), {3168: 0, 3169: 1, 4752: 1, 4753: 0, 6336: 0, 6337: 1}),
-    # 12 and 24: half the rounds, wherever there are two
-    (1, (1, 2), {12: 0, 13: 1, 24: 1, 25: 1, 1200: 1})])
-def test_the_slot_form_takes_its_second_function_where_it_saves_a_round(
-        slots_launched, multiprocessors, held, takes):
+    # a round of the first, in blocks, and of the second: 304 and 456
+    (152, (2, 3), {304: 0, 304.1: 1, 456: 1, 456.1: 0, 608: 0, 608.1: 1,
+                   30400: 1}),
+    # 304 and 760
+    (152, (2, 5), {304: 0, 304.1: 1, 760: 1, 760.1: 1, 30400: 1}),
+    # 396 and 528
+    (132, (3, 4), {396: 0, 396.1: 1, 528: 1, 528.1: 0, 792: 0, 792.1: 1}),
+    # one and two: half the rounds, wherever there are two
+    (1, (1, 2), {1: 0, 1.1: 1, 2: 1, 2.1: 1, 100: 1})])
+def test_the_launcher_takes_the_second_function_where_it_saves_a_round(
+        launched, multiprocessors, held, takes):
     """The device runs as many blocks at once as its SMs hold.  The second
     function is launched for a batch it needs fewer rounds for, and the first
-    for one that is a single round, or two of either; each over the blocks
-    the batch fills, and where they loop over no more than the device
-    holds."""
-    run, loops = slots_launched
-    assert run(multiprocessors, held, (0, 0), takes) == [
-        (large, min(-(-count // 12), multiprocessors * held[large] if loops
-                    else count)) for count, large in takes.items()]
+    for one that is a single round, or two of either -- to the element past a
+    whole number of blocks (`.1`); each over the blocks the batch fills, and
+    where they loop over no more than the device holds."""
+    run, elements, loops, _ = launched
+    counts = {int(at) * elements + (at != int(at)): large
+              for at, large in takes.items()}
+    assert run(multiprocessors, held, (0, 0), (1, *counts)) == [(0, 1)] + [
+        (large, min(-(-count // elements), multiprocessors * held[large]
+                    if loops else count))
+        for count, large in counts.items()]
 
 
-@pytest.mark.parametrize('held,local,taken', [
-    ((2, 3), (0, 64), True), ((2, 3), (0, 65), False),
-    ((2, 3), (200, 264), True), ((2, 3), (200, 272), False),
-    ((3, 3), (0, 0), False), ((3, 2), (0, 0), False),
-    ((0, 0), (0, 0), False)])
-def test_a_second_function_that_gains_the_slot_form_nothing_is_not_launched(
-        slots_launched, held, local, taken):
-    """At a batch just past the first round and at one of many."""
-    assert [large for large, _ in slots_launched[0](
-        152, held, local, (3649, 10**6))] == [int(taken)] * 2
+@pytest.mark.parametrize('held,local,over,taken', [
+    ((2, 5), 0, 0, True), ((2, 5), 0, 1, False), ((2, 5), 200, 0, True),
+    ((2, 5), 200, 1, False), ((2, 5), 200, -1, True), ((2, 2), 0, 0, False),
+    ((3, 2), 0, 0, False), ((0, 0), 0, 0, False)])
+def test_a_second_function_that_gains_nothing_is_not_launched(
+        launched, held, local, over, taken):
+    """One the compiler spilled for, more than 64 bytes a thread on top of
+    what the first takes per element and any in the slot form, or of which an
+    SM holds no more; at a batch just past the first round and at one of
+    many."""
+    run, elements, _, spill = launched
+    assert [large for large, _ in run(
+        152, held, (local, local + spill + over),
+        (304 * elements + 1, 10**6))] == [int(taken)] * 2
 
 
 def test_the_launch_config_is_the_second_function_s_where_that_runs():
@@ -454,8 +439,8 @@ def test_the_launch_config_is_the_second_function_s_where_that_runs():
     head = f'tensorforge::LaunchConfig launch_config_{name}('
     body = text[text.index(head):]
     assert re.match(
-        re.escape(head) + r'[^)]*\) \{\s*if \(numElements0 >= large_from_'
-        + name + r'\(\)\) \{\s*return launch_config_' + name
+        re.escape(head) + r'[^)]*\) \{\s*if \(fewer_rounds_' + name
+        + r'\(numElements0\)\) \{\s*return launch_config_' + name
         + r'_large\(numElements0, streamPtr\);\s*\}', body)
     # and is a function of the launcher's file alone
     assert f'static tensorforge::LaunchConfig launch_config_{name}_large(' \

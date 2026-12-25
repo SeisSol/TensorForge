@@ -12349,7 +12349,7 @@ GROUPS = {
          sub(PVC_TABLE, "held with a over held x1.008 [1.007]", "held with a over held x1.018 [1.007]", 1)),
     ]),
     # `Options.ceiling_dispatch`: the kernel's body a second time under launch bounds that leave a thread fewer
-    # registers, which bounds and for which kernels, and the launcher that takes that function past three rounds.
+    # registers, which bounds and for which kernels, and the launcher that takes that function where it saves a round.
     'ceilingdispatch': ('tests/test_ceiling_dispatch.py -n 4', [
         ('the room asked about without its shared memory allowed',
          sub(CUDA_LEXIC, '      cudaFuncSetAttribute({func_name}, cudaFuncAttributeMaxDynamicSharedMemorySize, {shmem});\n'
@@ -12367,17 +12367,19 @@ GROUPS = {
         ("more registers than a thread can name",
          sub(CEILING, "    return min(hw.max_reg_per_thread // 4, a_lane // held // 8 * 8)\n",
              "    return a_lane // held // 8 * 8\n", 1)),
-        ("the margin above the need instead of below it",
-         sub(CEILING, "        if blocks is not None or left >= need - MARGIN:\n",
-             "        if blocks is not None or left >= need + MARGIN:\n", 1)),
+        ("a body at the bound of an estimate given the next one's registers",
+         sub(CEILING, "        warps = next(count for count, most in WARPS if need <= most)\n",
+             "        warps = next(count for count, most in WARPS if need < most)\n", 1)),
+        ("as many blocks asked for as a part is to hold warps",
+         sub(CEILING, "        blocks = warps * PARTS // _warps(hw, threads)\n", "        blocks = warps\n", 1)),
         ("a ceiling for a body smaller than any measured",
-         sub(CEILING, "    if blocks is None and need < LEAST:\n", "    if False:\n", 1)),
+         sub(CEILING, "        if need < least:\n            return None\n", "", 1)),
         ("more blocks than the shared memory has room for",
-         sub(CEILING, "    if held is not None:\n        most = min(most, held)\n", "", 1)),
+         sub(CEILING, "    if held is not None:\n        blocks = min(blocks, held)\n", "", 1)),
         ("a second function with every register the first one has",
-         sub(CEILING, "            return (None if left >= hw.max_reg_per_thread // 4\n"
-                      "                    else Ceiling(count, left))\n",
-             "            return Ceiling(count, left)\n", 1)),
+         sub(CEILING, "    return (None if left >= hw.max_reg_per_thread // 4\n"
+                      "            else Ceiling(blocks, left))\n",
+             "    return Ceiling(blocks, left)\n", 1)),
         ("a transfer's loop taken for a rolled one",
          sub(CEILING, " and s.attr('unroll') is not True\n", "\n", 1)),
         ("a loop ahead of the one over the batch taken for the element's",
@@ -12410,28 +12412,29 @@ GROUPS = {
         ("the slot form refused for the per-element kernel of its small batches",
          sub(GEN, "    if self._tuned is not None or (self._small is not None and not slots):\n",
              "    if self._tuned is not None or self._small is not None:\n", 1)),
-        ("the slot form's bodies by the rule of the per-element kernels",
-         sub(GEN, "      if blocks is None and self._element_group is not None:\n"
-                  "        blocks = ceiling.slot_blocks(self._context.target.hw, need,\n"
-                  "                                     self._context.fp_type)\n", "", 1)),
-        ("a second function for every body in the slot form",
-         sub(CEILING, "    return (SLOT_BLOCKS if any(least <= need <= most for least, most in bands)\n",
-             "    return (SLOT_BLOCKS if bands\n", 1)),
-        ("the band of single precision for double",
-         sub(CEILING, "             if str(hw.model).startswith(arch) and size == fp_type.size()]\n",
-             "             if str(hw.model).startswith(arch) and size == 4]\n", 1)),
-        ("GB200's bands of the slot form for every GPU",
-         sub(CEILING, "             if str(hw.model).startswith(arch) and size == fp_type.size()]\n",
-             "             if size == fp_type.size()]\n", 1)),
-        ("the slot form's second function launched for as many rounds",
+        ("the slot form's bodies on GH200 by the least estimate of the per-element kernels",
+         sub(GEN, "          least=(ceiling.LEAST if self._element_group is None\n"
+                  "                 else ceiling.slot_least(hw, self._context.fp_type)))\n",
+             "          least=ceiling.LEAST)\n", 1)),
+        ("the slot form's least estimate of single precision for double",
+         sub(CEILING, "    return SLOT_LEAST_SM90.get(fp_type.size(), float('inf'))\n",
+             "    return SLOT_LEAST_SM90[4]\n", 1)),
+        ("GH200's least estimate of the slot form for every GPU",
+         sub(CEILING, "    if not str(hw.model).startswith('sm_90'):\n        return LEAST\n", "", 1)),
+        ("a second function launched for as many rounds",
          sub(GEN, "             '< (count + round.first - 1) / round.first;')\n",
              "             '<= (count + round.first - 1) / round.first;')\n", 1)),
         ("a round that is full taken for one more",
          sub(GEN, "      writer('return (count + round.second - 1) / round.second '\n",
              "      writer('return (count + round.second) / round.second '\n", 1)),
         ("a round of the slot form counted in its blocks' warps",
-         sub(GEN, "    elements = self._element_group.elements\n",
-             "    elements = self._launch.mults_per_block\n", 1, within='Generator._generate_fewer_rounds')),
+         sub(GEN, "    elements = (self._launch.mults_per_block * max(1, self._stack)\n"
+                  "                if self._element_group is None\n"
+                  "                else self._element_group.elements)\n",
+             "    elements = self._launch.mults_per_block * max(1, self._stack)\n", 1)),
+        ("a round of the per-element kernel counted in blocks, not in their elements",
+         sub(GEN, "    elements = (self._launch.mults_per_block * max(1, self._stack)\n",
+             "    elements = (max(1, self._stack)\n", 1)),
         ("a round of no elements where an SM holds no block",
          sub(GEN, "        writer(f'const std::size_t first = std::max<std::size_t>(1, '\n"
                   "               f'static_cast<std::size_t>({elements}) * smCount * held);')\n",
@@ -12444,19 +12447,14 @@ GROUPS = {
          sub(GEN, "      twin._may_ceiling = False\n", "", 1)),
         ("the second function under the bounds of the first",
          sub(GEN, "      min_blocks = self._ceiling.blocks\n", "      pass\n", 1)),
-        ("the last element of the third round handed to the second function",
-         sub(GEN, "          writer(f'from = static_cast<std::size_t>({elements}) * smCount * '\n"
-                  "                 f'held + 1;')\n",
-             "          writer(f'from = static_cast<std::size_t>({elements}) * smCount * '\n"
-             "                 f'held;')\n", 1)),
-        ("the ceiling's rounds counted in blocks, not in their elements",
-         sub(GEN, "    elements = (ceiling.ROUNDS * launch.mults_per_block\n"
-                  "                * max(1, self._stack))\n",
-             "    elements = ceiling.ROUNDS * max(1, self._stack)\n", 1)),
         ("a second function launched that the compiler spilled for",
          sub(GEN, "    return (f'heldLarge > held && localLarge <= local + '\n"
-                  "            f'{ceiling.SPILL}')\n",
+                  "            f'{self._ceiling_spill()}')\n",
              "    return 'heldLarge > held'\n", 1)),
+        ("as much spilled for the slot form's second function as per element",
+         sub(GEN, "    return (ceiling.SPILL if self._element_group is None\n"
+                  "            else ceiling.SLOT_SPILL)\n",
+             "    return ceiling.SPILL\n", 1)),
         ("a second function launched of which an SM holds no more",
          sub(GEN, "    return (f'heldLarge > held && localLarge <= local + '\n",
              "    return (f'localLarge <= local + '\n", 1)),
@@ -12467,8 +12465,9 @@ GROUPS = {
              "          writer(f'{call(large_name, \"grid\", \"block\", \"config.sharedMemBytes\")};')\n"
              "          writer('CHECK_ERR;')\n", 1)),
         ("the second function over the grid of the first",
-         sub(GEN, "      if self._ceiling is not None and not large:\n        with writer.If(self._large_test(counts)):\n",
-             "      if False:\n        with writer.If(self._large_test(counts)):\n", 1)),
+         sub(GEN, "      if self._ceiling is not None and not large:\n"
+                  "        with writer.If(self._fewer_rounds(counts[0])):\n",
+             "      if False:\n        with writer.If(self._fewer_rounds(counts[0])):\n", 1)),
         ("the option in the line of the options",
          sub(OPTIONS, "        parse=parse_ceiling_dispatch,\n        codegen=False,\n",
              "        parse=parse_ceiling_dispatch,\n        codegen=True,\n", 1)),

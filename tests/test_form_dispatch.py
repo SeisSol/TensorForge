@@ -52,8 +52,11 @@ FIXTURE = (Path(__file__).resolve().parent / 'fixtures' / 'seissol'
            / 'bernsteinkernels.json.xz')
 
 #: The configuration SeisSol's production runs build with (Palu): `auto`'s
-#: layout, programmatic dependent launch.
-PALU = (('multi_element', 'auto'), ('programmatic_launch', True))
+#: layout, programmatic dependent launch.  Each form in one function: which of
+#: two a batch gets (`Options.ceiling_dispatch`) is asked behind the choice of
+#: the form.
+PALU = (('multi_element', 'auto'), ('programmatic_launch', True),
+        ('ceiling_dispatch', 'off'))
 
 CORRECTOR, FLUX = 'gpu_faceCorrectors', 'gpu_nodalFlux[0]'
 
@@ -174,10 +177,7 @@ def host_side(tmp_path_factory):
     def of(kernel, system, options=PALU):
         key = (kernel, system, options)
         if key not in programs:
-            # The form in one function: which of two a batch gets
-            # (`Options.ceiling_dispatch`) is asked behind this choice.
-            gen = _built(kernel, system, options=(
-                *options, ('ceiling_dispatch', 'off')))
+            gen = _built(kernel, system, options=options)
             text, name = gen.get_launcher(), _name(gen)
             config = 'tensorforge::LaunchConfig launch_config_'
             types = text.index('#ifndef TENSORFORGE_LAUNCH_TYPES')
