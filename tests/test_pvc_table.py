@@ -29,6 +29,8 @@ where the caller left the choice to it.  What a wrong answer would come from:
   the one kernel that compiler computes wrong read in blocks left without it;
 * a kernel read otherwise than in blocks that gains nothing by it for the two
   compilers together, or whose caller said how its operands are read;
+* one path's register images built on the other, half of what a form of them
+  asks for, or a caller's own form of them overruled;
 * a form below the accuracy class asked for; DPAS's split under
   `ffma-strict`;
 * an explicit `sycl_dpas` built under IGC 2.41;
@@ -43,9 +45,11 @@ against the kernel it names -- is the slow part.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import lzma
+import math
 import re
 import warnings
 from collections import defaultdict
@@ -93,7 +97,8 @@ def _quiet_environment(monkeypatch):
     """The options a row sets and the switches it reads, from no variable."""
     for var in ('TF_OPTIONS', 'TF_SYCL_DPAS', 'TF_MULTI_ELEMENT', 'TF_SYCL_LANE_ANCHOR',
                 'TF_SPMD_BLOCK_RUNS', 'TF_UNGUARD_WINDOW_LOADS', 'TF_FISSION', 'TF_FISSION_CUT',
-                'TF_PACK_READS', 'TF_AUTOTUNE', 'TF_PVC_TABLE', 'TF_ACCURACY'):
+                'TF_PACK_READS', 'TF_AUTOTUNE', 'TF_PVC_TABLE', 'TF_ACCURACY',
+                'TF_REGISTER_VALUES', 'TF_REGISTER_UNGUARD', 'TF_REGISTER_SPILL'):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -420,6 +425,7 @@ def test_a_lanes_row_asks_auto(igc):
     assert 'the lanes form' in note
 
 
+@pytest.mark.usefixtures('images_as_today')
 def test_an_fma_row_sets_its_columns_in_double(igc):
     igc(IGC_242)
     _, text = _kernel(FMA_ROW)
@@ -539,6 +545,12 @@ def _row(**kw):
     (_row(form='fma', dtype='F64', fission='window_rereads'), 'never timed'),
     (_row(form='fma', fission='window_rereads', fission_variant=True), 'fallback'),
     (_row(fission_variant=True), 'fallback'),
+    (_row(form='fma', registers='arrays'), 'not one of'),
+    (_row(form='fma', registers=True), 'not one of'),
+    (_row(dpas_registers='remat'), 'not one of'),
+    (_row(form='fma', registers='values', dpas_registers='values'), 'DPAS\'s register images'),
+    (_row(form='lanes', registers='values'), 'never timed'),
+    (_row(form='fma', registers='values', fission='window_rereads'), 'never timed'),
 ])
 def test_the_table_refuses_what_it_cannot_mean(row, says):
     with pytest.raises(ValueError, match=says):
@@ -584,6 +596,9 @@ def test_the_order_5_elastic_neighbor_flux_is_the_rules_case():
 #: under the driver's.
 READS_JOBS = 'SNG2 581727 and 581728'
 
+#: The jobs that timed the forms of the register images, under IGC 2.42.6 and under the driver's.
+IMAGES_JOBS = 'SNG2 582240 and 582268'
+
 
 def _ratios(evidence, said):
     """The times the evidence has behind `said`, over those of what stands
@@ -602,7 +617,8 @@ def test_the_rows_as_they_stand():
     storage changed; 570315: those padded otherwise alone), every
     configuration of a kernel in one job; or it has its columns by the jobs
     that timed the ways to read a packed operand under both compilers
-    (`READS_JOBS`), the lane anchor, `held` or both.  Nothing is provisional.
+    (`READS_JOBS`), the lane anchor, `held` or both; or it has nothing but the
+    form of its register images (`IMAGES_JOBS`).  Nothing is provisional.
     Each row's build wins by its own evidence both ways the rule asks
     (`choose`).  DPAS and the lanes form only in single precision; a
     DPAS row names its device check, and its fallback takes no cut; a cut
@@ -611,11 +627,14 @@ def test_the_rows_as_they_stand():
     rows = pvc_table.ROWS
     assert rows and all('IGC 2.42.6' in r.evidence and 'seissol63 oneapi' in r.evidence for r in rows)
     assert all(r.kernel.startswith('bench:seissol63/oneapi/') for r in rows)
-    assert all(r.evidence.startswith(('SNG2 570314', 'SNG2 570315', READS_JOBS)) for r in rows)
+    assert all(r.evidence.startswith(('SNG2 570314', 'SNG2 570315', READS_JOBS, IMAGES_JOBS)) for r in rows)
     assert not any('provisional' in r.evidence or 'IGC 2.41.5' in r.evidence for r in rows)
     for r in rows:
-        if r.evidence.startswith(READS_JOBS):
-            assert r.form == 'fma' and set(r.fma_options()) <= {'sycl_lane_anchor', 'pack_reads'}, r.kernel
+        own = set(r.fma_options()) - set(pvc_table.REGISTER_OPTIONS)
+        if r.evidence.startswith(IMAGES_JOBS):
+            assert r.form == 'fma' and r.registers and not own, r.kernel
+        elif r.evidence.startswith(READS_JOBS):
+            assert r.form == 'fma' and own and own <= {'sycl_lane_anchor', 'pack_reads'}, r.kernel
         else:
             x, xm = (float(v) for v in re.search(r'batch \d+: \w+ x([\d.]+) \[([\d.]+)\]', r.evidence).groups())
             assert x <= pvc_table.WIN and xm <= pvc_table.WIN, r.kernel
@@ -633,6 +652,55 @@ def test_the_rows_as_they_stand():
     assert len({(r.key, r.dtype) for r in rows}) == len(rows)
 
 
+def test_the_register_images_are_the_ones_their_evidence_times():
+    """On the FMA path both compilers' ratios multiplied win 5 % in the
+    geometric mean, by floors and by medians, and neither loses more than
+    `LOSS`; where DPAS computes the kernel, its own images win under the
+    reference IGC, the fallback's under the driver's compiler.  The forms
+    named are the columns, and no row has a column without its times."""
+    said = r'register images (\w+)(?: \([^)]*\))?(.*?)(?:;|$)'
+    seen = 0
+    for r in pvc_table.ROWS:
+        got = {}
+        for what, form, times in re.findall(r'(DPAS with |the fallback with |)' + said, r.evidence):
+            got[what.split(' with')[0]] = form
+            ratios = [tuple(float(v) for v in x) for x in re.findall(r'x([\d.]+) \[([\d.]+)\] under IGC', times)]
+            assert len(ratios) == (1 if what else 2), r.kernel
+            for way in zip(*ratios):
+                assert math.prod(way) <= pvc_table.WIN ** len(way) and max(way) <= pvc_table.LOSS, r.kernel
+            seen += 1
+        assert set(got) <= ({'DPAS', 'the fallback'} if r.form == 'dpas' else {''}), r.kernel
+        assert got.get('DPAS') == r.dpas_registers, r.kernel
+        assert got.get('the fallback' if r.form == 'dpas' else '') == r.registers, r.kernel
+    assert seen >= 40
+
+
+@pytest.mark.parametrize('which, probe, options', [
+    (FMA_ROW, NO_OCLOC, {'sycl_lane_anchor': True, 'register_values': True, 'register_unguard': True}),
+    (HELD_ROW, IGC_242, {'pack_reads': 'held', 'register_spill': 'remat'}),
+    (HELD_DPAS_ROW, IGC_242, {'sycl_dpas': True, 'unguard_window_loads': True}),
+    (HELD_DPAS_ROW, NO_OCLOC, {'sycl_lane_anchor': True, 'pack_reads': 'held', 'register_values': True,
+                               'register_unguard': True})])
+def test_a_rows_register_images_reach_its_kernel(igc, which, probe, options):
+    """Beside its other columns, on the path they were timed on, and in the kernel's note."""
+    igc(probe)
+    context, note = pvc_table.apply(_descrs(*which), _ctx(_dtype(which[0])))
+    assert context.get_asked_options().asked() == options
+    for option in set(options) & set(pvc_table.REGISTER_OPTIONS):
+        value = options[option]
+        assert f', {option}={value if isinstance(value, str) else int(value)}' in note
+
+
+def test_no_row_asks_for_a_form_a_compiler_gets_wrong():
+    """The driver's compiler computed these three derivatives wrong, in SNG2
+    582268: two with values put back past the budget, one with values."""
+    rows = {r.kernel.split('/')[-1]: r for r in pvc_table.ROWS}
+    for kernel, forms in (('elastic-8-d-s1 gpu_derivative', ('reloaded', 'reloaded_unguarded')),
+                          ('viscoelastic-6-d-s1 gpu_derivative', ('reloaded', 'reloaded_unguarded')),
+                          ('viscoelastic-7-d-s1 gpu_derivative', ('values', 'unguarded'))):
+        assert kernel not in rows or rows[kernel].registers not in forms, kernel
+
+
 def test_the_anchor_for_the_drivers_compiler_costs_the_reference_nothing():
     """A row takes the lane anchor for IGC 1.0.15468, the driver's own, where
     the kernel gains 5 % by it both ways (`WIN`) and loses nothing past the
@@ -648,7 +716,7 @@ def test_the_anchor_for_the_drivers_compiler_costs_the_reference_nothing():
     rows = [r for r in pvc_table.ROWS if 'held with a over held' in r.evidence]
     assert len(rows) == 2
     for r in rows:
-        both = re.search(r'held with a over held x([\d.]+) \[([\d.]+)\] and x([\d.]+) \[([\d.]+)\]$', r.evidence)
+        both = re.search(r'held with a over held x([\d.]+) \[([\d.]+)\] and x([\d.]+) \[([\d.]+)\](?:;|$)', r.evidence)
         reference, drivers = (tuple(float(v) for v in both.groups()[i:i + 2]) for i in (0, 2))
         assert (r.form, r.lane_anchor, r.pack_reads) == ('fma', True, 'held'), r.kernel
         assert max(reference) <= pvc_table.NOISE and max(drivers) <= pvc_table.WIN, r.kernel
@@ -677,6 +745,7 @@ def test_a_kernel_is_held_where_that_is_faster_for_both_compilers_together():
     (HELD_DPAS_ROW, IGC_242, {'sycl_dpas': True, 'unguard_window_loads': True}, 'held'),
     (FMA_ROW, NO_OCLOC, {'sycl_lane_anchor': True}, 'block'),
 ])
+@pytest.mark.usefixtures('images_as_today')
 def test_a_row_says_how_its_kernels_operands_are_read(igc, which, probe, options, reads):
     """On the FMA path alone: beside DPAS they are `held` whatever the row
     says (`symbol.pack_reads`)."""
@@ -688,6 +757,7 @@ def test_a_row_says_how_its_kernels_operands_are_read(igc, which, probe, options
     assert ('pack_reads=held' in note) == ('pack_reads' in options)
 
 
+@pytest.mark.usefixtures('images_as_today')
 def test_a_held_row_is_the_text_with_held_operands(igc):
     igc(NO_OCLOC)
 
@@ -717,6 +787,7 @@ def test_the_order_8_derivative_is_read_in_blocks_with_the_anchor_alone(igc, pro
     (HELD_ANCHOR_ROW, 'block', {'sycl_lane_anchor': True}),
     (HELD_ROW, 'block', {}),
 ])
+@pytest.mark.usefixtures('images_as_today')
 def test_a_caller_says_how_operands_are_read_and_keeps_the_row(igc, monkeypatch, which, reads, options, by):
     """The row's word on it gives way and its other columns stay
     (`pvc_table.CALLERS_OWN`)."""
@@ -729,6 +800,14 @@ def test_a_caller_says_how_operands_are_read_and_keeps_the_row(igc, monkeypatch,
     assert pack_reads(context) == reads
     assert context.get_asked_options().asked() == {**asked, **options}
     assert note is not None and 'pack_reads' not in note
+
+
+@pytest.fixture
+def images_as_today(monkeypatch):
+    """The rows without the forms of their register images, which tests of their own read: what the other columns do."""
+    monkeypatch.setattr(pvc_table, '_INDEX', {
+        key: dataclasses.replace(row, registers=None, dpas_registers=None)
+        for key, row in pvc_table._INDEX.items()})
 
 
 def _row_of(which):
@@ -772,6 +851,7 @@ def test_the_cut_is_a_build_of_its_own(igc):
     (IGC_242, {'sycl_dpas': True, 'unguard_window_loads': True}),
     (IGC_241, {'unguard_window_loads': True}),
     (NO_OCLOC, {'unguard_window_loads': True})])
+@pytest.mark.usefixtures('images_as_today')
 def test_a_dpas_row_takes_its_window_with_dpas_and_its_fma_columns_without(igc, probe, options):
     assert _resolved(DPAS_WINDOW_ROW, probe, igc)[0] == options
 
@@ -779,8 +859,54 @@ def test_a_dpas_row_takes_its_window_with_dpas_and_its_fma_columns_without(igc, 
 @pytest.mark.parametrize('probe, options', [
     (IGC_242, {'sycl_dpas': True}),
     (NO_OCLOC, {'sycl_lane_anchor': True, 'unguard_window_loads': True})])
+@pytest.mark.usefixtures('images_as_today')
 def test_a_dpas_rows_window_column_is_its_fallbacks(igc, probe, options):
     assert _resolved(WINDOW_ROW, probe, igc)[0] == options
+
+
+#: A row whose two paths have register images of their own, for the tests of those columns alone.
+IMAGES = PvcRow(key='00112233445566aa', dtype='F32', form='dpas', kernel='synthetic images',
+                evidence='provisional: the register columns\' test row', lane_anchor=True,
+                registers='unguarded', dpas_registers='reloaded')
+
+
+@pytest.mark.parametrize('probe, options', [
+    (IGC_242, {'sycl_dpas': True, 'register_spill': 'remat'}),
+    (IGC_1X, {'sycl_lane_anchor': True, 'register_values': True, 'register_unguard': True})])
+def test_each_path_has_the_register_images_it_was_timed_with(igc, probe, options):
+    pvc_table.check([IMAGES])
+    igc(probe)
+    taken, note = pvc_table.resolve(IMAGES, _ctx())
+    assert taken == options
+    assert all(option in note for option in options if option != 'sycl_dpas')
+
+
+@pytest.mark.parametrize('by', ['keyword', 'environment'])
+@pytest.mark.parametrize('option, value', [('register_values', False), ('register_unguard', True),
+                                           ('register_spill', 'remat'), ('enable_move_loads', True)])
+def test_a_caller_says_what_the_register_images_are_and_keeps_the_row(igc, monkeypatch, option, value, by):
+    """The column's options belong together: who asks for one gets none of
+    them, and the row's other columns."""
+    igc(IGC_1X)
+    assert option in pvc_table.REGISTER_OPTIONS
+    if by == 'environment':
+        monkeypatch.setenv('TF_OPTIONS', f'{option}={value if isinstance(value, str) else int(value)}')
+    context = _ctx(**({option: value} if by == 'keyword' else {}))
+    assert pvc_table.resolve(IMAGES, context)[0] == {'sycl_lane_anchor': True}
+
+
+def test_every_form_of_the_register_images_is_a_text_of_its_own(igc):
+    """Over a kernel with images and loads: the options of each form
+    (`REGISTER_FORMS`) reach the generator."""
+    igc(NO_OCLOC)
+
+    def body(**options):
+        _, text = _kernel(HELD_ROW, pvc_table=False, **options)
+        return tuple(line for line in text.splitlines()
+                     if not line.strip().startswith('//') and 'kernel_' not in line)
+    texts = {name: body(**options) for name, options in pvc_table.REGISTER_FORMS.items()}
+    texts['today'] = body()
+    assert len(set(texts.values())) == len(texts)
 
 
 #: The variant mechanism's row, for its tests alone: no row of the table takes the variant's cut now (seissol63's

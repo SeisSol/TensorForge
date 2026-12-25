@@ -19,7 +19,10 @@ every operand is stored and laid out) and its precision, and says
   its own whose other FMA columns are not taken with it.  They apply wherever
   the kernel is built on the FMA path: an `fma` row, and a `dpas` row the gate
   or the accuracy class turns back (`resolve`);
-* the window loads of its DPAS form (`dpas_window`), where DPAS is taken;
+* what its register images are and where its loads stand (`registers`,
+  `REGISTER_FORMS`), beside those columns;
+* the window loads of its DPAS form (`dpas_window`) and that form's register
+  images (`dpas_registers`), where DPAS is taken;
 * where its key was taken (`kernel`) and its evidence: the jobs, the ratios,
   the IGC it was measured under, and whether it is provisional.
 
@@ -33,7 +36,8 @@ The table is static, measured offline: nothing is compiled at generation to
 choose, the build is reproducible, and a kernel without a row keeps today's
 text.  A caller who asked for any option a row sets (`TABLE_OPTIONS`), or for
 `autotune`, gets no row: what was asked is built as asked.  Who asks for
-`pack_reads` alone (`CALLERS_OWN`) gets the row without that column.
+`pack_reads` alone (`CALLERS_OWN`), or for a register image's form
+(`REGISTER_OPTIONS`), gets the row without that column.
 
 DPAS is taken only with IGC 2.42 or later (`intel_spmd.dpas_available`):
 2.40.13 and 2.41.5 give one register to a value one arm of a lane-divergent
@@ -79,6 +83,35 @@ CALLERS_OWN: Tuple[str, ...] = ('pack_reads',)
 #: `cutwin`), or over any window (the elastic derivative, 569362's `cutop`).
 FISSION: Tuple[str, ...] = ('window_rereads', 'operator_rereads')
 
+#: What a row says of the register images -- a local array of the lane, which
+#: IGC places in registers or in scratch space -- and of the loads, by the
+#: options that make it: the image's blocks as values (`values`); that, and a
+#: store whose guard keeps nothing that is read writing every lane
+#: (`unguarded`); values with loads put back where the budget is passed
+#: (`reloaded`, `reloaded_unguarded`); every load written one load ahead of its
+#: place (`ahead`), and that with the values unguarded (`ahead_unguarded`).
+#: Which is the fastest is a matter of what IGC's allocator makes of the
+#: kernel, no rule found: over the 100 kernels of SeisSol's time step each of
+#: them alone takes 0.98 to 1.10 of the time in the mean, 2.7 to 4.1 for the
+#: worst, the fastest of each kernel 0.91 (SNG2 582240, IGC 2.42.6); under
+#: the driver's compiler, IGC 1.0.15468, 0.94 to 1.04, 1.3 to 2.3 and 0.91
+#: (SNG2 582268).
+REGISTER_FORMS: Dict[str, Dict[str, object]] = {
+    'values': {'register_values': True},
+    'unguarded': {'register_values': True, 'register_unguard': True},
+    'reloaded': {'register_spill': 'remat'},
+    'reloaded_unguarded': {'register_spill': 'remat',
+                           'register_unguard': True},
+    'ahead': {'enable_move_loads': True},
+    'ahead_unguarded': {'register_values': True, 'register_unguard': True,
+                        'enable_move_loads': True},
+}
+
+#: The options of `REGISTER_FORMS`.  Who asks for one of them gets the row
+#: without its register column, whose options belong together.
+REGISTER_OPTIONS: Tuple[str, ...] = tuple(dict.fromkeys(
+    option for options in REGISTER_FORMS.values() for option in options))
+
 #: Every option a row may set but the `CALLERS_OWN`.  A caller who asked for
 #: one of them -- by keyword or by the environment -- gets no row, nor does one
 #: who asked for `autotune`.
@@ -120,9 +153,15 @@ class PvcRow:
     #: `Options.pack_reads` on the FMA path: `held`, or None: today's, which
     #: reads whole blocks.
     pack_reads: Optional[str] = None
+    #: The register images and the loads on the FMA path (`REGISTER_FORMS`);
+    #: None: today's, local arrays and every load where it is written.
+    registers: Optional[str] = None
     #: `Options.unguard_window_loads` where the row's DPAS is taken; None:
     #: today's, auto.
     dpas_window: Optional[bool] = None
+    #: The register images and the loads where the row's DPAS is taken
+    #: (`REGISTER_FORMS`); None: today's.
+    dpas_registers: Optional[str] = None
     #: The cut on the FMA path, F32 (`FISSION`); None: uncut.  Where it is
     #: taken the row's other FMA columns are not: the cut was timed alone.
     fission: Optional[str] = None
@@ -133,12 +172,15 @@ class PvcRow:
 
     def fma_options(self) -> Dict[str, object]:
         """The FMA path's options this row sets: its cut (`FISSION`) where it
-        has one and the variant takes it, else its `FMA_COLUMNS`."""
+        has one and the variant takes it, else its `FMA_COLUMNS` and its
+        register images' (`registers`)."""
         if self.fission is not None and (CUT_FALLBACKS
                                          or not self.fission_variant):
             return {'fission': 2, 'fission_cut': self.fission}
-        return {option: getattr(self, field) for field, option in FMA_COLUMNS
-                if getattr(self, field) is not None}
+        columns = {option: getattr(self, field)
+                   for field, option in FMA_COLUMNS
+                   if getattr(self, field) is not None}
+        return {**columns, **REGISTER_FORMS.get(self.registers, {})}
 
 
 # --------------------------------------------------------------------------- #
@@ -341,7 +383,7 @@ def resolve(row: PvcRow, context) -> Tuple[Dict[str, object], str]:
     PATH has IGC 2.42 or later (`intel_spmd.dpas_available`); otherwise the
     FMA path with the row's FMA columns, and the note says why.  A `lanes`
     row asks `multi_element` `auto`.  An `fma` row sets its FMA columns, but
-    for what the caller asked for (`CALLERS_OWN`)."""
+    for what the caller asked for (`CALLERS_OWN`, `REGISTER_OPTIONS`)."""
     from tensorforge.backend.instructions.compute.primitives import intel_spmd
     from tensorforge.backend.pir import terms
     form = row.form
@@ -365,16 +407,28 @@ def resolve(row: PvcRow, context) -> Tuple[Dict[str, object], str]:
             options = {'sycl_dpas': True}
             if row.dpas_window is not None:
                 options['unguard_window_loads'] = row.dpas_window
+            options.update(REGISTER_FORMS.get(row.dpas_registers, {}))
+            options = _without_asked(options, context)
             return options, _note(row, 'DPAS' + _said(options, 'sycl_dpas'),
                                   said)
         said.append(f'DPAS not taken: {why}')
         form = 'fma'
     if form == 'lanes':
         return {'multi_element': 'auto'}, _note(row, 'the lanes form', said)
-    own = _asked(context)
-    options = {option: value for option, value in row.fma_options().items()
-               if option not in own}
+    options = _without_asked(row.fma_options(), context)
     return options, _note(row, 'the FMA path' + _said(options), said)
+
+
+def _without_asked(options: Dict[str, object], context) -> Dict[str, object]:
+    """A row's options but those the caller asked for otherwise: how packed
+    operands are read (`CALLERS_OWN`), and the register images' as one
+    (`REGISTER_OPTIONS`)."""
+    asked = _asked(context)
+    if any(option in asked for option in REGISTER_OPTIONS):
+        options = {option: value for option, value in options.items()
+                   if option not in REGISTER_OPTIONS}
+    return {option: value for option, value in options.items()
+            if option not in asked}
 
 
 def _said(options: Dict[str, object], *leave: str) -> str:
@@ -440,6 +494,10 @@ WIN = 0.95
 #: by.
 NOISE = 1.01
 
+#: The most a form of the register images may cost under one of the two
+#: compilers, by floors and by medians, where both together gain by it.
+LOSS = 1.03
+
 
 def choose(floors: Mapping[str, float], medians: Mapping[str, float],
            today: str = 'd') -> Optional[str]:
@@ -463,11 +521,13 @@ def check(rows: Sequence[PvcRow]) -> None:
     precision, DPAS or the lanes form in double precision (no F64 DPAS on the
     part; the lanes form lost F64), a row that says nothing today's text does
     not, a column that is not a bool, operands read any way but `held` (blocks
-    are the default, vectors were never timed), a DPAS window on a row without
-    DPAS, a cut that is not one of `FISSION` or is in F64 (never timed), a
-    variant cut that is not a DPAS row's fallback, a DPAS row that is neither
-    provisional nor names its device check (`DEVICE_CHECK`), and two rows for
-    one key."""
+    are the default, vectors were never timed), a DPAS window or DPAS's
+    register images on a row without DPAS, register images that are none of
+    `REGISTER_FORMS` or stand beside a cut (never timed together) or on a row
+    of the lanes form, a cut that is not one of `FISSION` or is in F64 (never
+    timed), a variant cut that is not a DPAS row's fallback, a DPAS row that
+    is neither provisional nor names its device check (`DEVICE_CHECK`), and
+    two rows for one key."""
     seen = set()
     for row in rows:
         where = f'pvc table row {row.kernel} {row.dtype}'
@@ -487,6 +547,18 @@ def check(rows: Sequence[PvcRow]) -> None:
                              f'held')
         if row.dpas_window is not None and row.form != 'dpas':
             raise ValueError(f'{where}: a DPAS window on a {row.form} row')
+        for field in ('registers', 'dpas_registers'):
+            value = getattr(row, field)
+            if value is not None and value not in REGISTER_FORMS:
+                raise ValueError(f'{where}: {field} {value!r} is not one of '
+                                 f'{tuple(REGISTER_FORMS)}')
+        if row.dpas_registers is not None and row.form != 'dpas':
+            raise ValueError(f'{where}: DPAS\'s register images on a '
+                             f'{row.form} row')
+        if row.registers is not None and (row.form == 'lanes'
+                                          or row.fission is not None):
+            raise ValueError(f'{where}: register images on a row of the '
+                             f'lanes form or beside a cut, never timed')
         if row.fission is not None and row.fission not in FISSION:
             raise ValueError(f'{where}: fission {row.fission!r} is not one '
                              f'of {FISSION}')
@@ -559,6 +631,20 @@ CUT_FALLBACKS = False
 #: neither computes it wrong: one text serves both.  The lane anchor is the one
 #: the row has in blocks; two kernels that go without it there take it with
 #: `held`, by the anchor's own rule among the texts that are read so.
+#:
+#: SNG2 582240 (IGC 2.42.6) and 582268 (the driver's compiler) timed the
+#: forms of the register images (`REGISTER_FORMS`) on the 100 kernels of a
+#: time step, elastic and viscoelastic, each beside the options its row had.
+#: On the FMA path a row takes the form with the least time of both compilers
+#: multiplied, where that is less than 0.95 (`WIN`) in the geometric mean, by
+#: floors and by medians, and neither compiler loses more than 3 % (`LOSS`);
+#: of forms within 1 % of each other the one that sets fewer options.  Where
+#: DPAS computes the kernel under 2.42.6, that compiler decides on DPAS's own
+#: (`dpas_registers`) and the driver's on the fallback's.  A form is out where
+#: either compiler computed the kernel wrong with it or with the same form
+#: unguarded or guarded: with values put back past the budget the driver's
+#: compiler gets the order-8 elastic and the order-6 viscoelastic derivative
+#: in double precision wrong, with values the order-7 viscoelastic one.
 ROWS: Tuple[PvcRow, ...] = (
     # ROWS-BEGIN
     PvcRow('ea48864791b98006', 'F64', 'fma',
@@ -573,8 +659,10 @@ ROWS: Tuple[PvcRow, ...] = (
            lane_anchor=True),
     PvcRow('0423a796d3db6845', 'F64', 'fma',
            'bench:seissol63/oneapi/elastic-4-d-s1 gpu_localFluxAll',
-           'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.498 [0.472] (high)',
-           lane_anchor=True),
+           'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.498 [0.472] (high); '
+           'register images unguarded (SNG2 582240 and 582268) x0.635 [0.630] under IGC 2.42.6, '
+           'x0.744 [0.781] under IGC 1.0.15468',
+           lane_anchor=True, registers='unguarded'),
     PvcRow('dc6973e415024e3e', 'F64', 'fma',
            'bench:seissol63/oneapi/elastic-4-d-s1 gpu_projectToDR[0]',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.890 [0.936] (high)',
@@ -605,6 +693,12 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/elastic-5-d-s1 gpu_fsgKernel[0]',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.883 [0.888] (high)',
            lane_anchor=True),
+    PvcRow('40afd8fd4ed42478', 'F64', 'fma',
+           'bench:seissol63/oneapi/elastic-5-d-s1 gpu_localFluxAll',
+           'SNG2 582240 and 582268, seissol63 oneapi, batch 262144, over today\'s text: '
+           'register images values x0.830 [0.884] under IGC 2.42.6 (NEO 40196.8), '
+           'x0.982 [0.980] under IGC 1.0.15468 (NEO 27642)',
+           registers='values'),
     PvcRow('8810be1f5d065523', 'F64', 'fma',
            'bench:seissol63/oneapi/elastic-5-d-s1 gpu_neighboringFlux[0]',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 262144, read in blocks: '
@@ -634,8 +728,9 @@ ROWS: Tuple[PvcRow, ...] = (
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dp x0.908 [0.916] (medium); '
            'devcheck dp 0 of 16 and 1024 elements off NumPy (d 0), 0 of 1024 off d; xlane2 0; '
            'FMA fallback: d, no FMA-path build 5 % ahead, '
-           'and read in blocks (SNG2 581728) a x0.883 [0.909] under IGC 1.0.15468 (NEO 27642)',
-           lane_anchor=True),
+           'and read in blocks (SNG2 581728) a x0.883 [0.909] under IGC 1.0.15468 (NEO 27642); '
+           'DPAS with register images values (SNG2 582240) x0.948 [0.949] under IGC 2.42.6',
+           lane_anchor=True, dpas_registers='values'),
     PvcRow('3e2a441efa990e51', 'F32', 'dpas',
            'bench:seissol63/oneapi/elastic-5-s-s1 gpu_projectToDR[0]',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dp x0.566 [0.559] (high); '
@@ -648,12 +743,20 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/elastic-6-d-s1 gpu_derivative',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 220416: '
            'held over blocks x0.922 [0.929] under IGC 2.42.6 (NEO 40196.8), '
-           'x0.982 [0.996] under IGC 1.0.15468 (NEO 27642)',
-           pack_reads='held'),
+           'x0.982 [0.996] under IGC 1.0.15468 (NEO 27642); '
+           'register images reloaded (SNG2 582240 and 582268) x0.767 [0.768] under IGC 2.42.6, '
+           'x1.003 [1.007] under IGC 1.0.15468',
+           pack_reads='held', registers='reloaded'),
     PvcRow('8c1be56d0a74eeeb', 'F64', 'fma',
            'bench:seissol63/oneapi/elastic-6-d-s1 gpu_fsgKernel[0]',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.540 [0.541] (high)',
            lane_anchor=True),
+    PvcRow('73fb007694bb7c9e', 'F64', 'fma',
+           'bench:seissol63/oneapi/elastic-6-d-s1 gpu_localFluxAll',
+           'SNG2 582240 and 582268, seissol63 oneapi, batch 262144, over today\'s text: '
+           'register images ahead x0.846 [0.843] under IGC 2.42.6 (NEO 40196.8), '
+           'x1.015 [1.012] under IGC 1.0.15468 (NEO 27642)',
+           registers='ahead'),
     PvcRow('552891c1d4c3509e', 'F64', 'fma',
            'bench:seissol63/oneapi/elastic-6-d-s1 gpu_neighboringFlux[0]',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: ar0 x0.805 [0.798] (medium)',
@@ -664,16 +767,19 @@ ROWS: Tuple[PvcRow, ...] = (
            'a x0.786 [0.783] under IGC 2.42.6 (NEO 40196.8), '
            'x0.919 [0.923] under IGC 1.0.15468 (NEO 27642); '
            'held over blocks (SNG2 581727 and 581728) x0.769 [0.773] under IGC 2.42.6, x1.032 [1.033] under IGC '
-           '1.0.15468',
-           lane_anchor=True, pack_reads='held'),
+           '1.0.15468; '
+           'register images unguarded (SNG2 582240 and 582268) x0.789 [0.786] under IGC 2.42.6, '
+           'x0.971 [0.971] under IGC 1.0.15468',
+           lane_anchor=True, pack_reads='held', registers='unguarded'),
     PvcRow('10cf8a7b425cce8a', 'F32', 'dpas',
            'bench:seissol63/oneapi/elastic-6-s-s1 gpu_derivative',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dpu x0.785 [0.785] (medium); '
            'devcheck dpu 0 of 16 and 1024 elements off NumPy (d 0), 0 of 1024 off d; xlane2 0; '
            'FMA fallback: d, no FMA-path build 5 % ahead, '
            'and read in blocks (SNG2 581728) a x0.945 [0.948] under IGC 1.0.15468 (NEO 27642); '
-           'the fallback held over blocks (SNG2 581728) x0.940 [0.937] under IGC 1.0.15468',
-           lane_anchor=True, dpas_window=True, pack_reads='held'),
+           'the fallback held over blocks (SNG2 581728) x0.940 [0.937] under IGC 1.0.15468; '
+           'the fallback with register images unguarded (SNG2 582268) x0.912 [0.912] under IGC 1.0.15468',
+           lane_anchor=True, dpas_window=True, pack_reads='held', registers='unguarded'),
     PvcRow('c2736098738e9873', 'F32', 'fma',
            'bench:seissol63/oneapi/elastic-6-s-s1 gpu_fsgKernel[0]',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.619 [0.611] (high)',
@@ -682,7 +788,10 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/elastic-6-s-s1 gpu_localFluxAll',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dp x0.720 [0.718] (high); '
            'devcheck dp 0 of 16 and 1024 elements off NumPy (d 0), 0 of 1024 off d; xlane2 0; '
-           'FMA fallback: d, no FMA-path build 5 % ahead'),
+           'FMA fallback: d, no FMA-path build 5 % ahead; '
+           'DPAS with register images ahead_unguarded (SNG2 582240) x0.913 [0.916] under IGC 2.42.6; '
+           'the fallback with register images ahead_unguarded (SNG2 582268) x0.932 [0.931] under IGC 1.0.15468',
+           dpas_registers='ahead_unguarded', registers='ahead_unguarded'),
     PvcRow('552891c1d4c3509e', 'F32', 'fma',
            'bench:seissol63/oneapi/elastic-6-s-s1 gpu_neighboringFlux[0]',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: ar0 x0.715 [0.734] (medium)',
@@ -699,15 +808,18 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/elastic-7-d-s1 gpu_neighboringFlux[0]',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 262144, read in blocks: '
            'a x0.957 [0.956] under IGC 2.42.6 (NEO 40196.8), '
-           'x0.869 [0.890] under IGC 1.0.15468 (NEO 27642)',
-           lane_anchor=True),
+           'x0.869 [0.890] under IGC 1.0.15468 (NEO 27642); '
+           'register images values (SNG2 582240 and 582268) x0.949 [0.935] under IGC 2.42.6, '
+           'x0.822 [0.840] under IGC 1.0.15468',
+           lane_anchor=True, registers='values'),
     PvcRow('69bf32a7180a15e6', 'F32', 'dpas',
            'bench:seissol63/oneapi/elastic-7-s-s1 gpu_localFluxAll',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dp x0.876 [0.873] (high); '
            'devcheck dp 0 of 16 and 1024 elements off NumPy (d 0), 0 of 1024 off d; xlane2 0; '
            'FMA fallback: du x0.906, '
-           'and read in blocks (SNG2 581728) a x0.895 [0.893] under IGC 1.0.15468 (NEO 27642)',
-           lane_anchor=True, window=True),
+           'and read in blocks (SNG2 581728) a x0.895 [0.893] under IGC 1.0.15468 (NEO 27642); '
+           'the fallback with register images reloaded_unguarded (SNG2 582268) x0.818 [0.818] under IGC 1.0.15468',
+           lane_anchor=True, window=True, registers='reloaded_unguarded'),
     PvcRow('1313995ecf9c925b', 'F32', 'dpas',
            'bench:seissol63/oneapi/elastic-7-s-s1 gpu_neighboringFlux[0]',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dp x0.607 [0.622] (medium); '
@@ -722,7 +834,9 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/elastic-7-s-s1 gpu_volume',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dp x0.816 [0.789] (high); '
            'devcheck dp 0 of 16 and 1024 elements off NumPy (d 0), 0 of 1024 off d; xlane2 0; '
-           'FMA fallback: d, no FMA-path build 5 % ahead'),
+           'FMA fallback: d, no FMA-path build 5 % ahead; '
+           'DPAS with register images values (SNG2 582240) x0.835 [0.827] under IGC 2.42.6',
+           dpas_registers='values'),
     PvcRow('5769aa83fd7c880b', 'F64', 'fma',
            'bench:seissol63/oneapi/elastic-8-d-s1 gpu_derivative',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 95104, read in blocks: '
@@ -733,6 +847,12 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/elastic-8-d-s1 gpu_localFluxAll',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.942 [0.944] (high)',
            lane_anchor=True),
+    PvcRow('93cd05c980ff0e94', 'F64', 'fma',
+           'bench:seissol63/oneapi/elastic-8-d-s1 gpu_neighboringFlux[0]',
+           'SNG2 582240 and 582268, seissol63 oneapi, batch 223104, over today\'s text: '
+           'register images values x0.783 [0.778] under IGC 2.42.6 (NEO 40196.8), '
+           'x0.825 [0.831] under IGC 1.0.15468 (NEO 27642)',
+           registers='values'),
     PvcRow('df4a43d9120612fa', 'F64', 'fma',
            'bench:seissol63/oneapi/elastic-8-d-s1 gpu_projectToDR[0]',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.948 [0.949] (high)',
@@ -741,15 +861,19 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/elastic-8-s-s1 gpu_derivative',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 182720: '
            'held over blocks x0.903 [0.903] under IGC 2.42.6 (NEO 40196.8), '
-           'x0.807 [0.809] under IGC 1.0.15468 (NEO 27642); held with a over held x1.008 [1.007] and x0.517 [0.520]',
-           lane_anchor=True, pack_reads='held'),
+           'x0.807 [0.809] under IGC 1.0.15468 (NEO 27642); held with a over held x1.008 [1.007] and x0.517 [0.520]; '
+           'register images reloaded (SNG2 582240 and 582268) x0.859 [0.855] under IGC 2.42.6, '
+           'x0.818 [0.821] under IGC 1.0.15468',
+           lane_anchor=True, pack_reads='held', registers='reloaded'),
     PvcRow('c2f5924393f4b7c7', 'F32', 'dpas',
            'bench:seissol63/oneapi/elastic-8-s-s1 gpu_localFluxAll',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dp x0.873 [0.875] (high); '
            'devcheck dp 0 of 16 and 1024 elements off NumPy (d 0), 0 of 1024 off d; xlane2 0; '
            'FMA fallback: ar0 x0.919; '
-           'the fallback held over blocks (SNG2 581728) x0.776 [0.777] under IGC 1.0.15468',
-           lane_anchor=True, block_runs=False, pack_reads='held'),
+           'the fallback held over blocks (SNG2 581728) x0.776 [0.777] under IGC 1.0.15468; '
+           'DPAS with register images values (SNG2 582240) x0.920 [0.920] under IGC 2.42.6; '
+           'the fallback with register images reloaded (SNG2 582268) x0.914 [0.924] under IGC 1.0.15468',
+           lane_anchor=True, block_runs=False, pack_reads='held', dpas_registers='values', registers='reloaded'),
     PvcRow('fbeaba2a95b9924e', 'F32', 'fma',
            'bench:seissol63/oneapi/elastic-8-s-s1 gpu_neighboringFlux[0]',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.893 [0.895] (medium)',
@@ -764,12 +888,26 @@ ROWS: Tuple[PvcRow, ...] = (
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dpu x0.791 [0.793] (high); '
            'devcheck dpu 0 of 16 and 1024 elements off NumPy (d 0), 0 of 1024 off d; xlane2 0; '
            'FMA fallback: d, no FMA-path build 5 % ahead', dpas_window=True),
+    PvcRow('605a449ca79f3ef8', 'F64', 'fma',
+           'bench:seissol63/oneapi/viscoelastic-4-d-s1 gpu_derivative',
+           'SNG2 582240 and 582268, seissol63 oneapi, batch 241856, over today\'s text: '
+           'register images values x0.845 [0.848] under IGC 2.42.6 (NEO 40196.8), '
+           'x1.027 [1.017] under IGC 1.0.15468 (NEO 27642)',
+           registers='values'),
+    PvcRow('cc4f62038fe7c308', 'F64', 'fma',
+           'bench:seissol63/oneapi/viscoelastic-4-d-s1 gpu_fluxLocalAll',
+           'SNG2 582240 and 582268, seissol63 oneapi, batch 239424, over today\'s text: '
+           'register images values x0.840 [0.847] under IGC 2.42.6 (NEO 40196.8), '
+           'x0.833 [0.856] under IGC 1.0.15468 (NEO 27642)',
+           registers='values'),
     PvcRow('dd4bc5d2bbe9afde', 'F64', 'fma',
            'bench:seissol63/oneapi/viscoelastic-4-d-s1 gpu_local',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 262144, read in blocks: '
            'a x0.894 [0.895] under IGC 2.42.6 (NEO 40196.8), '
-           'x0.931 [0.930] under IGC 1.0.15468 (NEO 27642)',
-           lane_anchor=True),
+           'x0.931 [0.930] under IGC 1.0.15468 (NEO 27642); '
+           'register images unguarded (SNG2 582240 and 582268) x0.961 [0.961] under IGC 2.42.6, '
+           'x0.629 [0.630] under IGC 1.0.15468',
+           lane_anchor=True, registers='unguarded'),
     PvcRow('e6e46d4db84749d6', 'F64', 'fma',
            'bench:seissol63/oneapi/viscoelastic-4-d-s1 gpu_neighborFluxExt[0]',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.395 [0.403] (high)',
@@ -780,8 +918,10 @@ ROWS: Tuple[PvcRow, ...] = (
            lane_anchor=True),
     PvcRow('7d4d7600e545ea87', 'F32', 'fma',
            'bench:seissol63/oneapi/viscoelastic-4-s-s1 gpu_fluxLocalAll',
-           'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.912 [0.890] (high)',
-           lane_anchor=True),
+           'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.912 [0.890] (high); '
+           'register images values (SNG2 582240 and 582268) x0.899 [0.913] under IGC 2.42.6, '
+           'x0.945 [0.949] under IGC 1.0.15468',
+           lane_anchor=True, registers='values'),
     PvcRow('23516876acdf8650', 'F32', 'fma',
            'bench:seissol63/oneapi/viscoelastic-4-s-s1 gpu_local',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 262144, read in blocks: '
@@ -794,20 +934,26 @@ ROWS: Tuple[PvcRow, ...] = (
            'a x0.996 [0.995] under IGC 2.42.6 (NEO 40196.8), '
            'x0.801 [0.803] under IGC 1.0.15468 (NEO 27642); '
            'held over blocks (SNG2 581727 and 581728) x0.962 [0.964] under IGC 2.42.6, x0.919 [0.919] under IGC '
-           '1.0.15468',
-           lane_anchor=True, pack_reads='held'),
+           '1.0.15468; '
+           'register images values (SNG2 582240 and 582268) x0.659 [0.657] under IGC 2.42.6, '
+           'x0.774 [0.778] under IGC 1.0.15468',
+           lane_anchor=True, pack_reads='held', registers='values'),
     PvcRow('89ff8c007563d979', 'F64', 'fma',
            'bench:seissol63/oneapi/viscoelastic-5-d-s1 gpu_fluxLocalAll',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 156608, read in blocks: '
            'a x0.572 [0.572] under IGC 2.42.6 (NEO 40196.8), '
-           'x0.870 [0.873] under IGC 1.0.15468 (NEO 27642)',
-           lane_anchor=True),
+           'x0.870 [0.873] under IGC 1.0.15468 (NEO 27642); '
+           'register images unguarded (SNG2 582240 and 582268) x0.428 [0.432] under IGC 2.42.6, '
+           'x0.919 [0.917] under IGC 1.0.15468',
+           lane_anchor=True, registers='unguarded'),
     PvcRow('987a1834b031536d', 'F64', 'fma',
            'bench:seissol63/oneapi/viscoelastic-5-d-s1 gpu_local',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 214720, read in blocks: '
            'a x0.972 [0.968] under IGC 2.42.6 (NEO 40196.8), '
-           'x0.919 [0.924] under IGC 1.0.15468 (NEO 27642)',
-           lane_anchor=True),
+           'x0.919 [0.924] under IGC 1.0.15468 (NEO 27642); '
+           'register images values (SNG2 582240 and 582268) x0.978 [0.978] under IGC 2.42.6, '
+           'x0.869 [0.866] under IGC 1.0.15468',
+           lane_anchor=True, registers='values'),
     PvcRow('6e2bc932de062683', 'F64', 'fma',
            'bench:seissol63/oneapi/viscoelastic-5-d-s1 gpu_neighborFluxExt[0]',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.938 [0.890] (high); '
@@ -822,14 +968,18 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/viscoelastic-5-s-s1 gpu_derivative',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dpu x0.373 [0.387] (medium); '
            'devcheck dpu 0 of 16 and 1024 elements off NumPy (d 0), 0 of 1024 off d; xlane2 0; '
-           'FMA fallback: a x0.833', lane_anchor=True, dpas_window=True),
+           'FMA fallback: a x0.833; '
+           'DPAS with register images ahead (SNG2 582240) x0.489 [0.489] under IGC 2.42.6; '
+           'the fallback with register images values (SNG2 582268) x0.766 [0.765] under IGC 1.0.15468',
+           lane_anchor=True, dpas_window=True, dpas_registers='ahead', registers='values'),
     PvcRow('63d02d6c3860776b', 'F32', 'dpas',
            'bench:seissol63/oneapi/viscoelastic-5-s-s1 gpu_fluxLocalAll',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dpu x0.907 [0.916] (medium); '
            'devcheck dpu 0 of 16 elements off NumPy (d 0), 0 of 1024 off d; xlane2 0; '
            'FMA fallback: d, no FMA-path build 5 % ahead, '
-           'and read in blocks (SNG2 581728) a x0.850 [0.852] under IGC 1.0.15468 (NEO 27642)',
-           lane_anchor=True, dpas_window=True),
+           'and read in blocks (SNG2 581728) a x0.850 [0.852] under IGC 1.0.15468 (NEO 27642); '
+           'the fallback with register images values (SNG2 582268) x0.584 [0.559] under IGC 1.0.15468',
+           lane_anchor=True, dpas_window=True, registers='values'),
     PvcRow('f59e65f4ed72c08e', 'F32', 'fma',
            'bench:seissol63/oneapi/viscoelastic-5-s-s1 gpu_fsgKernel[0]',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.936 [0.936] (medium)',
@@ -838,8 +988,10 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/viscoelastic-5-s-s1 gpu_local',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 262144, read in blocks: '
            'a x0.996 [0.997] under IGC 2.42.6 (NEO 40196.8), '
-           'x0.878 [0.893] under IGC 1.0.15468 (NEO 27642)',
-           lane_anchor=True),
+           'x0.878 [0.893] under IGC 1.0.15468 (NEO 27642); '
+           'register images values (SNG2 582240 and 582268) x0.978 [0.973] under IGC 2.42.6, '
+           'x0.798 [0.684] under IGC 1.0.15468',
+           lane_anchor=True, registers='values'),
     PvcRow('f13f0841059f46df', 'F32', 'fma',
            'bench:seissol63/oneapi/viscoelastic-5-s-s1 gpu_neighborFluxExt[0]',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.899 [0.888] (high)',
@@ -861,8 +1013,10 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/viscoelastic-6-d-s1 gpu_fluxLocalAll',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 109312, read in blocks: '
            'a x1.001 [1.004] under IGC 2.42.6 (NEO 40196.8), '
-           'x0.844 [0.841] under IGC 1.0.15468 (NEO 27642)',
-           lane_anchor=True),
+           'x0.844 [0.841] under IGC 1.0.15468 (NEO 27642); '
+           'register images ahead_unguarded (SNG2 582240 and 582268) x0.732 [0.734] under IGC 2.42.6, '
+           'x0.971 [0.990] under IGC 1.0.15468',
+           lane_anchor=True, registers='ahead_unguarded'),
     PvcRow('387ffa00cdfbe4c9', 'F64', 'fma',
            'bench:seissol63/oneapi/viscoelastic-6-d-s1 gpu_fsgKernel[0]',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.598 [0.593] (high)',
@@ -871,8 +1025,10 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/viscoelastic-6-d-s1 gpu_local',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 141696, read in blocks: '
            'a x0.994 [0.995] under IGC 2.42.6 (NEO 40196.8), '
-           'x0.811 [0.819] under IGC 1.0.15468 (NEO 27642)',
-           lane_anchor=True),
+           'x0.811 [0.819] under IGC 1.0.15468 (NEO 27642); '
+           'register images unguarded (SNG2 582240 and 582268) x0.974 [0.972] under IGC 2.42.6, '
+           'x0.805 [0.844] under IGC 1.0.15468',
+           lane_anchor=True, registers='unguarded'),
     PvcRow('90116732f23b8093', 'F64', 'fma',
            'bench:seissol63/oneapi/viscoelastic-6-d-s1 gpu_neighbor',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 212288, read in blocks: '
@@ -883,14 +1039,17 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/viscoelastic-6-d-s1 gpu_neighborFluxExt[0]',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 262144, read in blocks: '
            'a x0.861 [0.857] under IGC 2.42.6 (NEO 40196.8), '
-           'x0.793 [0.833] under IGC 1.0.15468 (NEO 27642)',
-           lane_anchor=True),
+           'x0.793 [0.833] under IGC 1.0.15468 (NEO 27642); '
+           'register images values (SNG2 582240 and 582268) x0.824 [0.816] under IGC 2.42.6, '
+           'x0.880 [0.899] under IGC 1.0.15468',
+           lane_anchor=True, registers='values'),
     PvcRow('098876d1637416ca', 'F32', 'dpas',
            'bench:seissol63/oneapi/viscoelastic-6-s-s1 gpu_derivative',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dp x0.365 [0.367] (high); '
            'devcheck dp 0 of 16 elements off NumPy (d 0), 0 of 1024 off d; xlane2 0; FMA fallback: ar0 x0.860; '
-           'the fallback held over blocks (SNG2 581728) x0.936 [0.936] under IGC 1.0.15468',
-           lane_anchor=True, block_runs=False, pack_reads='held'),
+           'the fallback held over blocks (SNG2 581728) x0.936 [0.936] under IGC 1.0.15468; '
+           'DPAS with register images ahead_unguarded (SNG2 582240) x0.698 [0.697] under IGC 2.42.6',
+           lane_anchor=True, block_runs=False, pack_reads='held', dpas_registers='ahead_unguarded'),
     PvcRow('9ec9a24d36e16405', 'F32', 'fma',
            'bench:seissol63/oneapi/viscoelastic-6-s-s1 gpu_fluxLocalAll',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.906 [0.901] (high)',
@@ -899,16 +1058,26 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/viscoelastic-6-s-s1 gpu_fsgKernel[0]',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.802 [0.800] (high)',
            lane_anchor=True),
+    PvcRow('5fe49978e9891d2f', 'F32', 'fma',
+           'bench:seissol63/oneapi/viscoelastic-6-s-s1 gpu_local',
+           'SNG2 582240 and 582268, seissol63 oneapi, batch 262144, over today\'s text: '
+           'register images values x0.964 [0.963] under IGC 2.42.6 (NEO 40196.8), '
+           'x0.798 [0.832] under IGC 1.0.15468 (NEO 27642)',
+           registers='values'),
     PvcRow('90116732f23b8093', 'F32', 'fma',
            'bench:seissol63/oneapi/viscoelastic-6-s-s1 gpu_neighbor',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 262144, read in blocks: '
            'a x0.999 [0.999] under IGC 2.42.6 (NEO 40196.8), '
-           'x0.875 [0.874] under IGC 1.0.15468 (NEO 27642)',
-           lane_anchor=True),
+           'x0.875 [0.874] under IGC 1.0.15468 (NEO 27642); '
+           'register images values (SNG2 582240 and 582268) x0.979 [0.979] under IGC 2.42.6, '
+           'x0.679 [0.681] under IGC 1.0.15468',
+           lane_anchor=True, registers='values'),
     PvcRow('42c2f780d7cfc9a9', 'F32', 'fma',
            'bench:seissol63/oneapi/viscoelastic-6-s-s1 gpu_neighborFluxExt[0]',
-           'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.775 [0.745] (medium)',
-           lane_anchor=True),
+           'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.775 [0.745] (medium); '
+           'register images values (SNG2 582240 and 582268) x0.919 [0.916] under IGC 2.42.6, '
+           'x0.957 [0.950] under IGC 1.0.15468',
+           lane_anchor=True, registers='values'),
     PvcRow('0bdfff10cb22888a', 'F32', 'dpas',
            'bench:seissol63/oneapi/viscoelastic-6-s-s1 gpu_projectToDR[0]',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dp x0.549 [0.584] (high); '
@@ -925,6 +1094,12 @@ ROWS: Tuple[PvcRow, ...] = (
            'held over blocks (SNG2 581727 and 581728) x0.743 [0.744] under IGC 2.42.6, x0.924 [0.921] under IGC '
            '1.0.15468',
            lane_anchor=True, block_runs=False, pack_reads='held'),
+    PvcRow('bba44c9370edb146', 'F64', 'fma',
+           'bench:seissol63/oneapi/viscoelastic-7-d-s1 gpu_local',
+           'SNG2 582240 and 582268, seissol63 oneapi, batch 96000, over today\'s text: '
+           'register images ahead_unguarded x0.854 [0.856] under IGC 2.42.6 (NEO 40196.8), '
+           'x0.876 [0.878] under IGC 1.0.15468 (NEO 27642)',
+           registers='ahead_unguarded'),
     PvcRow('c301f0ee408d677c', 'F64', 'fma',
            'bench:seissol63/oneapi/viscoelastic-7-d-s1 gpu_neighbor',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 141568, read in blocks: '
@@ -935,8 +1110,10 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/viscoelastic-7-d-s1 gpu_neighborFluxExt[0]',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 232448, read in blocks: '
            'a x0.986 [0.986] under IGC 2.42.6 (NEO 40196.8), '
-           'x0.830 [0.829] under IGC 1.0.15468 (NEO 27642)',
-           lane_anchor=True),
+           'x0.830 [0.829] under IGC 1.0.15468 (NEO 27642); '
+           'register images ahead_unguarded (SNG2 582240 and 582268) x0.720 [0.724] under IGC 2.42.6, '
+           'x0.761 [0.744] under IGC 1.0.15468',
+           lane_anchor=True, registers='ahead_unguarded'),
     PvcRow('b2da999e9e02f8c1', 'F64', 'fma',
            'bench:seissol63/oneapi/viscoelastic-7-d-s1 gpu_volumeExt',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: r0 x0.936 [0.944] (medium); '
@@ -946,14 +1123,28 @@ ROWS: Tuple[PvcRow, ...] = (
     PvcRow('adea6fe18476d4c8', 'F32', 'dpas',
            'bench:seissol63/oneapi/viscoelastic-7-s-s1 gpu_derivative',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 65536: dp x0.319 [0.318] (medium); '
-           'devcheck dp 0 of 16 elements off NumPy (d 0), 0 of 1024 off d; xlane2 0; FMA fallback: ar0 x0.907',
-           lane_anchor=True, block_runs=False),
+           'devcheck dp 0 of 16 elements off NumPy (d 0), 0 of 1024 off d; xlane2 0; FMA fallback: ar0 x0.907; '
+           'the fallback with register images reloaded (SNG2 582268) x0.935 [0.936] under IGC 1.0.15468',
+           lane_anchor=True, block_runs=False, registers='reloaded'),
     PvcRow('82220a9b94511661', 'F32', 'dpas',
            'bench:seissol63/oneapi/viscoelastic-7-s-s1 gpu_fluxLocalAll',
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dp x0.573 [0.578] (high); '
            'devcheck dp 0 of 16 elements off NumPy (d 0), 0 of 1024 off d; xlane2 0; FMA fallback: du x0.696, '
-           'and read in blocks (SNG2 581728) a x0.890 [0.887] under IGC 1.0.15468 (NEO 27642)',
-           lane_anchor=True, window=True),
+           'and read in blocks (SNG2 581728) a x0.890 [0.887] under IGC 1.0.15468 (NEO 27642); '
+           'DPAS with register images unguarded (SNG2 582240) x0.747 [0.744] under IGC 2.42.6',
+           lane_anchor=True, window=True, dpas_registers='unguarded'),
+    PvcRow('dcd352ae1391c06f', 'F32', 'fma',
+           'bench:seissol63/oneapi/viscoelastic-7-s-s1 gpu_local',
+           'SNG2 582240 and 582268, seissol63 oneapi, batch 183552, over today\'s text: '
+           'register images values x0.986 [0.985] under IGC 2.42.6 (NEO 40196.8), '
+           'x0.863 [0.881] under IGC 1.0.15468 (NEO 27642)',
+           registers='values'),
+    PvcRow('8059a208232e36ac', 'F32', 'fma',
+           'bench:seissol63/oneapi/viscoelastic-7-s-s1 gpu_neighborFluxExt[0]',
+           'SNG2 582240 and 582268, seissol63 oneapi, batch 262144, over today\'s text: '
+           'register images ahead_unguarded x0.986 [0.982] under IGC 2.42.6 (NEO 40196.8), '
+           'x0.795 [0.795] under IGC 1.0.15468 (NEO 27642)',
+           registers='ahead_unguarded'),
     PvcRow('ee5994b8bb769563', 'F32', 'dpas',
            'bench:seissol63/oneapi/viscoelastic-7-s-s1 gpu_projectToDR[0]',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dpu x0.591 [0.593] (medium); '
@@ -963,7 +1154,15 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/viscoelastic-7-s-s1 gpu_volumeExt',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dpu x0.581 [0.605] (medium); '
            'devcheck dpu 0 of 16 and 1024 elements off NumPy (d 0), 0 of 1024 off d; xlane2 0; '
-           'FMA fallback: du x0.867', window=True, dpas_window=True),
+           'FMA fallback: du x0.867; '
+           'the fallback with register images values (SNG2 582268) x0.923 [0.923] under IGC 1.0.15468',
+           window=True, dpas_window=True, registers='values'),
+    PvcRow('3b16e3e090793f9f', 'F64', 'fma',
+           'bench:seissol63/oneapi/viscoelastic-8-d-s1 gpu_fluxLocalAll',
+           'SNG2 582240 and 582268, seissol63 oneapi, batch 55616, over today\'s text: '
+           'register images values x0.570 [0.593] under IGC 2.42.6 (NEO 40196.8), '
+           'x0.787 [0.792] under IGC 1.0.15468 (NEO 27642)',
+           registers='values'),
     PvcRow('41c43861ea194a5f', 'F64', 'fma',
            'bench:seissol63/oneapi/viscoelastic-8-d-s1 gpu_neighbor',
            'SNG2 581727 and 581728, seissol63 oneapi, batch 99136, read in blocks: '
@@ -974,12 +1173,20 @@ ROWS: Tuple[PvcRow, ...] = (
            'bench:seissol63/oneapi/viscoelastic-8-d-s1 gpu_neighborFluxExt[0]',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.915 [0.918] (medium); '
            'held over blocks (SNG2 581727 and 581728) x0.934 [0.939] under IGC 2.42.6, x0.951 [0.968] under IGC '
-           '1.0.15468',
-           lane_anchor=True, pack_reads='held'),
+           '1.0.15468; '
+           'register images values (SNG2 582240 and 582268) x0.536 [0.537] under IGC 2.42.6, '
+           'x0.631 [0.620] under IGC 1.0.15468',
+           lane_anchor=True, pack_reads='held', registers='values'),
     PvcRow('67d3558f9753a420', 'F64', 'fma',
            'bench:seissol63/oneapi/viscoelastic-8-d-s1 gpu_projectToDR[0]',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: a x0.869 [0.869] (high)',
            lane_anchor=True),
+    PvcRow('17cde54c7a317808', 'F64', 'fma',
+           'bench:seissol63/oneapi/viscoelastic-8-d-s1 gpu_volumeExt',
+           'SNG2 582240 and 582268, seissol63 oneapi, batch 167808, over today\'s text: '
+           'register images values x0.989 [0.985] under IGC 2.42.6 (NEO 40196.8), '
+           'x0.688 [0.655] under IGC 1.0.15468 (NEO 27642)',
+           registers='values'),
     PvcRow('eef1610ffd25ef0c', 'F32', 'dpas',
            'bench:seissol63/oneapi/viscoelastic-8-s-s1 gpu_derivative',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 65536: dp x0.329 [0.330] (high); '
@@ -991,6 +1198,24 @@ ROWS: Tuple[PvcRow, ...] = (
            'SNG2 570315, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dp x0.530 [0.531] (high); '
            'devcheck dp 0 of 16 elements off NumPy (d 0), 0 of 1024 off d; xlane2 0; '
            'FMA fallback: d, no FMA-path build 5 % ahead'),
+    PvcRow('e11345e23b5c835d', 'F32', 'fma',
+           'bench:seissol63/oneapi/viscoelastic-8-s-s1 gpu_local',
+           'SNG2 582240 and 582268, seissol63 oneapi, batch 135680, over today\'s text: '
+           'register images values x1.003 [1.005] under IGC 2.42.6 (NEO 40196.8), '
+           'x0.851 [0.866] under IGC 1.0.15468 (NEO 27642)',
+           registers='values'),
+    PvcRow('41c43861ea194a5f', 'F32', 'fma',
+           'bench:seissol63/oneapi/viscoelastic-8-s-s1 gpu_neighbor',
+           'SNG2 582240 and 582268, seissol63 oneapi, batch 198272, over today\'s text: '
+           'register images values x0.987 [0.987] under IGC 2.42.6 (NEO 40196.8), '
+           'x0.871 [0.891] under IGC 1.0.15468 (NEO 27642)',
+           registers='values'),
+    PvcRow('b765476de6eecf19', 'F32', 'fma',
+           'bench:seissol63/oneapi/viscoelastic-8-s-s1 gpu_neighborFluxExt[0]',
+           'SNG2 582240 and 582268, seissol63 oneapi, batch 262144, over today\'s text: '
+           'register images values x0.786 [0.780] under IGC 2.42.6 (NEO 40196.8), '
+           'x0.817 [0.787] under IGC 1.0.15468 (NEO 27642)',
+           registers='values'),
     PvcRow('67d3558f9753a420', 'F32', 'dpas',
            'bench:seissol63/oneapi/viscoelastic-8-s-s1 gpu_projectToDR[0]',
            'SNG2 570314, IGC 2.42.6 (NEO 40196.8), seissol63 oneapi, batch 262144: dp x0.626 [0.620] (high); '
