@@ -3689,8 +3689,9 @@ declare('form_dispatch',
         parse=parse_form_dispatch,
         codegen=False,
         doc='Where `multi_element` `auto` takes a section in a multi-element '
-            'form and a row of `element_group.DISPATCH_CHOICES` gives the '
-            'rounds of the per-element kernel up to which it was measured '
+            'form and a row of `element_group.DISPATCH_CHOICES` or '
+            '`LANES_ONLY_CHOICES` gives the rounds of the per-element kernel '
+            'up to which it was measured '
             'faster, build that kernel too and let the launcher pick by the '
             'launch\'s element count: the per-element kernel for as many times '
             'the elements the device holds of it at once, the runtime asked at '

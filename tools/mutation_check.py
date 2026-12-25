@@ -11889,11 +11889,9 @@ GROUPS = {
     # step's value into the copy that takes it alone (`walks_into`); the estimate counts the held rows
     # (`mixed_rows`); the walk holds the column while the product or the output's mixing runs (`_LaneTrip.hold`),
     # copies scaled, reads an operator stored sparse at its entry where it reads memory; a phase that reads another's
-    # intermediate refused (`phase_refusal`).  And `auto`'s picks of such sections (Horizon 139553, Vista 1243959): no
-    # row of FORM_CHOICES naming one on NVIDIA; one that mixes an intermediate in the slot form up to o6's 56 rows of
-    # output and per element past them on every NVIDIA target (`AUTO_LANES_ONLY_ROWS`), one that mixes none where it
-    # won alone (`AUTO_LANES_ONLY_UNMIXED`: GB200 to 56 rows, at 56 in F64 the elastic one, GH200 nowhere); the
-    # table's own sections as before.  Each mutant has a test of its own.
+    # intermediate refused (`phase_refusal`).  And `auto`'s picks of such sections: no row of FORM_CHOICES naming one on
+    # NVIDIA, but those of their own table (`LANES_ONLY_CHOICES`), by kind, architecture, element type, rows and
+    # columns; the other tables' sections as before.  Each mutant has a test of its own.
     'nodalslots': ('tests/test_nodal_corrector.py tests/test_nodal_corrector_oracle.py -n 4', [
         ("the warp form and the tile taking a copy into an intermediate",
          sub(ME_GROUP, "        if p.kind is Kind.SCALE and p.dest.tensor.is_tmp:\n"
@@ -11941,10 +11939,17 @@ GROUPS = {
                        "            tensor = p.first.tensor\n",
              "            if False:\n                continue\n"
              "            tensor = p.first.tensor\n", 1)),
-        ("`auto` taking the slot form of a section that mixes an intermediate past its rows",
-         sub(ME_GROUP, "        if rows > AUTO_LANES_ONLY_ROWS:\n", "        if False:\n", 1)),
-        ("`auto` declining a section that mixes an intermediate at o6's 56 rows",
-         sub(ME_GROUP, "        if rows > AUTO_LANES_ONLY_ROWS:\n", "        if rows >= AUTO_LANES_ONLY_ROWS:\n", 1)),
+        ("the least rows of a row not read: the predictor at o5 by the one from o6 on",
+         sub(ME_GROUP, "                 and row.rows[0] <= rows <= row.rows[1]\n",
+             "                 and rows <= row.rows[1]\n", 1)),
+        ("a row's most rows left out",
+         sub(ME_GROUP, "                 and row.rows[0] <= rows <= row.rows[1]\n",
+             "                 and row.rows[0] <= rows < row.rows[1]\n", 1)),
+        ("the kind of a section not read",
+         sub(ME_GROUP, "                 if row.kind == kind and arch.startswith(row.arch)\n",
+             "                 if arch.startswith(row.arch)\n", 1)),
+        ("the element type of a row not read",
+         sub(ME_GROUP, "                 and dtype in row.dtypes\n", "", 1)),
         ("FORM_CHOICES naming such a section: localFluxAll's row takes the corrector at o6 in F64",
          sub(ME_GROUP, "    if lanes_only_nvidia(section, context):\n        return None\n",
              "    if False:\n        return None\n", 1)),
@@ -11956,21 +11961,17 @@ GROUPS = {
         ("the corrector taken for a section that mixes none",
          sub(ME_GROUP, "    return any(p.kind is Kind.MIXING and p.first.tensor.is_tmp\n",
              "    return False and any(p.kind is Kind.MIXING and p.first.tensor.is_tmp\n", 1)),
-        ("the Taylor expansion at o4 in F32 on GB200 per element",
-         sub(ME_GROUP, "    LanesOnlyWin('sm_100', Datatype.F32, (1, AUTO_LANES_ONLY_ROWS)),\n",
-             "    LanesOnlyWin('sm_100', Datatype.F32, (56, 56)),\n", 1)),
-        ("the elastic Taylor expansion at o6 in F64 on GB200 per element",
-         sub(ME_GROUP, "    LanesOnlyWin('sm_100', Datatype.F64, (56, 56), MANY),\n)\n", ")\n", 1)),
-        ("the columns of a win not read: the acoustic one at o6 in F64 in the slot form",
-         sub(ME_GROUP, "           and (won.columns is None\n                or won.columns[0] <= columns <= won.columns[1])\n",
-             "", 1)),
+        ("the columns of a row not read: the elastic corrector at o8 in the slot form",
+         sub(ME_GROUP, "                 and (row.columns is None\n"
+                       "                      or row.columns[0] <= columns <= row.columns[1])), None)\n",
+             "                 ), None)\n", 1)),
         ("the Taylor expansion on GH200 in the slot form, where GB200 won",
-         sub(ME_GROUP, "    if any(arch.startswith(won.arch) and won.dtype is section.dtype\n",
-             "    if any(won.dtype is section.dtype\n", 1)),
+         sub(ME_GROUP, "                 if row.kind == kind and arch.startswith(row.arch)\n",
+             "                 if row.kind == kind\n", 1)),
     ]),
     # `Options.form_dispatch` (R5a): beside the slot form `auto` takes, the per-element kernel where a row of
-    # `element_group.DISPATCH_CHOICES` names the section -- its signature, columns, work, lanes_only, element type and
-    # architecture (R5V2, Horizon 141985) -- built with every operand stored as the form stores it, and the launcher
+    # `element_group.DISPATCH_CHOICES` names the section -- its signature, columns, work, element type and
+    # architecture -- or one of `LANES_ONLY_CHOICES`, built with every operand stored as the form stores it, and the launcher
     # and `launch_config_<kernel>` handing it the rounds the row names; `off`, and no part of the options line.
     # Each mutant has a test of its own.
     'formdispatch': ('tests/test_form_dispatch.py -n 4', [
@@ -12011,9 +12012,12 @@ GROUPS = {
          sub(GEN, "      if tuple(getattr(twin, field) for field in _STORAGE_FIELDS) != state:\n"
                   "        return f'storage of {tensor.alias}', None\n",
              "      if False:\n        return f'storage of {tensor.alias}', None\n", 1)),
-        ("only the lanes forms' sections not keyed: localFluxAll takes the corrector's row",
-         sub(ME_GROUP, "        if entry.lanes_only is not None and entry.lanes_only != only:\n",
-             "        if False:\n", 1)),
+        ("a section only the lanes forms take by the row of its signature: the corrector takes localFluxAll's",
+         sub(ME_GROUP, "    if lanes_only_nvidia(section, context):\n        choice = lanes_only_choice(section, context)\n",
+             "    if False:\n        choice = lanes_only_choice(section, context)\n", 1)),
+        ("such a row of no rounds taken for a dispatch",
+         sub(ME_GROUP, "        return (choice if choice is not None and choice.rounds\n",
+             "        return (choice if choice is not None\n", 1)),
         ("the operator work not keyed: localFluxNodal takes nodalFlux's row",
          sub(ME_GROUP, "        if entry.work is not None and not (\n", "        if False and not (\n", 1)),
         ("the rows on every architecture",
@@ -12032,7 +12036,7 @@ GROUPS = {
     # (`GroupSection.phases`, `_feeding`) -- the volume's Horner sums wait for the phase into `Q` that reads them, a
     # step left out that would read a later value keeps its run whole, an assignment ends what fed it; the copy after
     # the raise (`_raised_first`) where a section reads an element's tensor and then adds into it; `auto` where GB200
-    # measured it (`AUTO_LANES_ONLY_ADDED`) and the batch it dispatches below.  Each mutant has a test of its own.
+    # measured it (`LANES_ONLY_CHOICES`) and the batch it dispatches below.  Each mutant has a test of its own.
     'bernpred': ('tests/test_bernstein_predictor.py -n 4', [
         ("a run's phase kept whole, as `_steps` closed it",
          sub(ME_GROUP, "                mine = _feeding(run)\n", "                mine = {id(s) for s in run}\n", 1)),
@@ -12054,20 +12058,16 @@ GROUPS = {
          sub(ME_GROUP, "    if updated:\n        products = _raised_first(products)\n",
              "    if True:\n        products = _raised_first(products)\n", 1)),
         ("the predictor's rule on every architecture",
-         sub(ME_GROUP, "    LanesOnlyWin('sm_100', Datatype.F32, (56, 56), FEW),\n"
-                       "    LanesOnlyWin('sm_100', Datatype.F64, (56, 56)),\n",
-             "    LanesOnlyWin('', Datatype.F32, (56, 56), FEW),\n    LanesOnlyWin('', Datatype.F64, (56, 56)),\n", 1)),
-        ("the elastic predictor at o6 in F32 in the slot form",
-         sub(ME_GROUP, "    LanesOnlyWin('sm_100', Datatype.F32, (56, 56), FEW),\n",
-             "    LanesOnlyWin('sm_100', Datatype.F32, (56, 56)),\n", 1)),
+         sub(ME_GROUP, "    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (56, 120), 2,\n",
+             "    LanesOnlyChoice('added', '', (Datatype.F32,), (56, 120), 2,\n", 1)),
+        ("the predictor at o6 in F64 in the slot form",
+         sub(ME_GROUP, "    LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (84, 84), 2,\n",
+             "    LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (56, 84), 2,\n", 1)),
         ("the predictor taken for a section that mixes none and adds into nothing",
-         sub(ME_GROUP, "    added = read_then_added(section)\n    table, name, what = (\n",
-             "    added = None\n    table, name, what = (\n", 1)),
+         sub(ME_GROUP, "    return 'copied' if read_then_added(section) is None else 'added'\n", "    return 'copied'\n", 1)),
         ("the predictor's rounds halved",
-         sub(ME_GROUP, "                   'slots', 7,\n"
-                       "                   'the Bernstein basis\\' predictor and Taylor expansion at '\n",
-             "                   'slots', 3,\n"
-             "                   'the Bernstein basis\\' predictor and Taylor expansion at '\n", 1)),
+         sub(ME_GROUP, "    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (56, 120), 2,\n",
+             "    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (56, 120), 1,\n", 1)),
     ]),
     # A sum's numbers made ones its instructions hold: the factor its numbers share and the runs it is cut into, what a
     # sum is and what ends it, what a scaled one costs, what stands in its place, which target holds which number, and

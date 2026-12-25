@@ -1104,12 +1104,12 @@ class Generator:
     #: The per-element kernel `Options.form_dispatch` may build beside this
     #: one: copies of the caller's descriptors made before any build, and its
     #: build once made (`_hold_element_twin`, `_attach_element`) -- shared
-    #: with the siblings; None where no row of
-    #: `element_group.DISPATCH_CHOICES` may name the kernel.
+    #: with the siblings; None where no row of a table may name the kernel
+    #: (`element_group.dispatch_choice`).
     self._element_twin: Optional[dict] = None
-    #: The row of `element_group.DISPATCH_CHOICES` this kernel's launcher
-    #: dispatches by, or would where `_small_refused` says why not; None
-    #: where no row names it.
+    #: The row of a table (`element_group.dispatch_choice`) this kernel's
+    #: launcher dispatches by, or would where `_small_refused` says why not;
+    #: None where no row names it.
     self._dispatch_row = None
     #: What the launch bounds of the kernel's second function ask for, which
     #: large batches run (`Options.ceiling_dispatch`, `_settle_ceiling`), or
@@ -4512,8 +4512,8 @@ class Generator:
     """Copies of the caller's descriptors for the per-element kernel
     `Options.form_dispatch` may build beside this one (`_attach_element`),
     made before any build stores its order on the tensors, as `_autotune`
-    copies them for the small batches' kernel -- only where a row of
-    `element_group.DISPATCH_CHOICES` may name the kernel: `auto`'s
+    copies them for the small batches' kernel -- only where a row of a table
+    may name the kernel (`element_group.dispatch_choice`): `auto`'s
     multi-element layout asked for, the tuner not (`Options.batch_dispatch`
     is its own), the target and the element type of a row, and the list's
     section of a row's kind, whatever form the build then takes.  Not on a
@@ -4552,8 +4552,8 @@ class Generator:
 
   def _attach_element(self) -> None:
     """The per-element kernel the launcher runs up to the rounds of it a row of
-    `element_group.DISPATCH_CHOICES` names (`Options.form_dispatch`), where
-    this build takes the row's form (`element_group.plan_form`) and the row
+    a table names (`Options.form_dispatch`, `element_group.dispatch_choice`),
+    where this build takes the row's form (`element_group.plan_form`) and it
     names its section -- the copies held (`_hold_element_twin`) built once
     with `ELEMENT_OPTIONS` on the caller's options, under this kernel's name
     and `ELEMENT_SUFFIX`, announced by neither.  Kept where it is per
@@ -6874,7 +6874,7 @@ class Generator:
     form = element_group.FORM_WORDS[row.form]
     if self._small is None:
       return (f'not taken ({self._small_refused}); the {form} at every '
-              f'batch (DISPATCH_CHOICES: {row.why})')
+              f'batch ({row.table}: {row.why})')
     built = ', '.join(
         f'{name}={int(value) if isinstance(value, bool) else value}'
         for name, value in ELEMENT_OPTIONS.items())
@@ -6882,7 +6882,7 @@ class Generator:
             f'every operand as this kernel stores it) up to '
             f'{row.rounds} round{"" if row.rounds == 1 else "s"} of what the '
             f'device holds of it, the {form} past that '
-            f'(DISPATCH_CHOICES: {row.why})')
+            f'({row.table}: {row.why})')
 
   def register_param_table(self, table) -> None:
     """Take a table into the kernel's signature in place of its members.

@@ -16,8 +16,8 @@ later value keeps its run whole; an assignment ends what the steps before it
 fed -- the copy after the raise (`_raised_first`): the time integral's copy
 in its phase, the raise assigning and the copy adding, the section the one of
 the two terms swapped in the description, the Taylor expansion in its own
-order; `auto` where GB200 measured it (`AUTO_LANES_ONLY_ADDED`) and the rounds
-it dispatches by; the slot form, and the lanes form forced, against the
+order; `auto` where GB200 measured it (`LANES_ONLY_CHOICES`) and the rounds it
+dispatches by; the slot form, and the lanes form forced, against the
 per-element kernel and NumPy on the host oracle.  CPU only."""
 
 from __future__ import annotations
@@ -181,43 +181,50 @@ def test_the_taylor_expansion_keeps_its_order():
 
 # -- auto, and the dispatch ------------------------------------------------------ #
 
-AUTO = [('elastic', 6, 's', 'sm_100a', 'element'),
-        ('acoustic', 6, 's', 'sm_100a', 'slots'),
-        ('elastic', 4, 's', 'sm_100a', 'element'),
-        ('elastic', 6, 'd', 'sm_100a', 'slots'),
-        ('elastic', 8, 's', 'sm_100a', 'element'),
-        ('acoustic', 6, 's', 'sm_90a', 'element'),
-        ('elastic', 6, 'd', 'sm_90a', 'element'),
-        ('acoustic', 6, 's', 'sm_120', 'element')]
+#: Predictors on a target, and up to how many rounds of the per-element kernel
+#: the launcher takes that instead of the slot form; None where `auto` builds
+#: the per-element kernel alone.
+AUTO = [('elastic', 4, 's', 'sm_100a', 0),
+        ('elastic', 6, 's', 'sm_100a', 2),
+        ('acoustic', 6, 's', 'sm_100a', 2),
+        ('elastic', 8, 's', 'sm_100a', 2),
+        ('elastic', 6, 'd', 'sm_100a', None),
+        ('acoustic', 6, 's', 'sm_90a', None),
+        ('elastic', 6, 'd', 'sm_90a', None),
+        ('acoustic', 6, 's', 'sm_120', None)]
 
 
-@pytest.mark.parametrize('system,order,precision,arch,form', AUTO,
+@pytest.mark.parametrize('system,order,precision,arch,rounds', AUTO,
                          ids=[f'{s}-o{o}{p}-{a}' for s, o, p, a, _ in AUTO])
 def test_auto_takes_the_predictor_where_gb200_measured_it(system, order,
                                                           precision, arch,
-                                                          form):
-    """The slot form at o6 on GB200, acoustic in F32 and either in F64; per
-    element everywhere else, as before the slot form took it -- on sm_100
-    by the predictor's own rule, which its reason names."""
+                                                          rounds):
+    """The slot form in F32 on GB200, at o4 for every batch; per element in
+    F64 at o6 and on every other target -- by the predictor's own rows, which
+    the reason names."""
+    context = me._context(arch, precision, multi_element='auto')
     section = _section(_description(system, order, precision))
-    group, why = eg.auto_plan(section, me._context(arch, precision,
-                                                   multi_element='auto'))
-    assert eg.plan_form(group) == form, why
-    if form == 'slots':
-        assert '(AUTO_LANES_ONLY_ADDED)' in group.form_note
-    elif arch == 'sm_100a':
-        assert '(`AUTO_LANES_ONLY_ADDED`)' in why
+    group, why = eg.auto_plan(section, context)
+    if rounds is None:
+        assert group is None and '(`LANES_ONLY_CHOICES`)' in why
+        return
+    assert eg.plan_form(group) == 'slots', why
+    assert '(LANES_ONLY_CHOICES)' in group.form_note
+    row = eg.dispatch_choice(section, context, 'slots')
+    assert (0 if row is None else row.rounds) == rounds
 
 
-@pytest.mark.parametrize('system,precision', [('elastic', 'd'),
-                                              ('acoustic', 's')])
-def test_the_predictor_dispatches_up_to_its_rounds(system, precision):
-    """Up to the seven rounds the sweep gave the per-element kernel, past them
-    the slot form (`DISPATCH_CHOICES`; `test_form_dispatch` runs the
-    launcher)."""
-    info = fd._built(DERIVATIVE, system,
-                     precision=precision).kernel_info()['dispatch']
-    assert info['rounds'] == 7 and 'launch' in info
+def test_the_predictor_dispatches_up_to_its_rounds():
+    """Up to two rounds of the per-element kernel at o6, past them the slot
+    form (`test_form_dispatch` runs the launcher); at o4 the slot form
+    alone."""
+    gen = fd._built(DERIVATIVE, 'elastic')
+    info = gen.kernel_info()['dispatch']
+    assert info['rounds'] == 2 and 'launch' in info
+    assert '(LANES_ONLY_CHOICES: the predictor at o6 to ' in gen.get_kernel()
+    gen = fd._built(DERIVATIVE, 'elastic', order=4)
+    assert eg.plan_form(gen.built._element_group) == 'slots'
+    assert 'dispatch' not in gen.kernel_info()
 
 
 # -- the oracle -------------------------------------------------------------------- #

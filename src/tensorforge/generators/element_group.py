@@ -101,7 +101,7 @@ import dataclasses
 import enum
 import functools
 from dataclasses import dataclass
-from typing import Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import ClassVar, Dict, List, Optional, Sequence, Set, Tuple
 
 from tensorforge.backend.pir import terms
 from tensorforge.common.basic_types import Addressing, Datatype
@@ -6725,80 +6725,142 @@ AUTO_SLOT_TARGETS = (('cuda', 'nvidia'),)
 AUTO_READ_THEN_ADDED = True
 
 #: The columns of an output a row of `FORM_CHOICES`, `DISPATCH_CHOICES` or
-#: `AUTO_LANES_ONLY_UNMIXED` may hold for alone (`output_columns`), the least
-#: and the most: an acoustic element's four quantities; an elastic one's nine
+#: `LANES_ONLY_CHOICES` may hold for alone (`output_columns`), the least and
+#: the most: an acoustic element's four quantities; an elastic one's nine
 #: and more, up to the lanes of a warp.
 FEW, MANY = (1, 4), (5, 32)
 
-#: The most rows of its output at which `Options.multi_element` `auto`
-#: takes the slot form of a section only the lanes forms take (`lanes_only`:
-#: a scaled copy into an intermediate, an operator stored sparse) that mixes
-#: an intermediate (`mixes_intermediate`) -- the nodal branch's corrector,
-#: the Bernstein basis' too -- on every NVIDIA target: past them the
-#: per-element kernel (`lanes_only_decline`).  No row of `FORM_CHOICES`,
-#: whose rows measured sections of neither kind, names a section only the
-#: lanes forms take (`form_choice`): localFluxAll's at o6 in F64 named the
-#: corrector by its signature alone, four mixing and eight operator products
-#: over 56 rows.  The slot form holds a lane's column of the intermediate in
-#: registers and brings the others by shuffles, where the per-element
-#: kernel stages it through shared memory.  Measured, the slot form against
-#: the per-element kernel, ns an element at 262144, elastic and acoustic, in
-#: F32 and F64: over 20 and 56 rows (o4, o6) 0.15-0.77 of d's time on GB200
-#: (Horizon 139553) and 0.22-0.89 on GH200 (Vista 1243959) -- at o6 in F64,
-#: its build spilling 292 to 1232 bytes, 0.770 and 0.472, 0.892 and 0.760;
-#: over 120 rows (o8) 1.005x-2.09x and 1.30x-2.03x, each build at 255
-#: registers and spilling 184 to 6780 bytes.  Both GPUs lost there: the
-#: per-element kernel on every target, as the table declines where both
-#: lost, and what each target built before classify took the corrector.
-#: Neither the rows the slot form holds of the intermediate
-#: (`Cones.mixed_rows`) nor its register estimate (265 words won, 132 lost)
-#: part the wins from the losses; the output's rows do.
-AUTO_LANES_ONLY_ROWS = 56
+#: The kinds of section only the lanes forms take (`lanes_only`) that
+#: `LANES_ONLY_CHOICES` tells apart (`lanes_only_kind`), as SeisSol's nodal
+#: branch has them: `mixed`, one that mixes an intermediate
+#: (`mixes_intermediate`), the corrector; `added`, one that mixes none and
+#: reads an element's tensor and then adds into it (`read_then_added`), the
+#: Bernstein basis' predictor, gpu_derivative; `copied`, any other one, that
+#: basis' Taylor expansion, its Horner sums copied into intermediates and
+#: raised in degree.
+LANES_ONLY_KINDS = {
+    'mixed': 'mixes an intermediate',
+    'added': 'mixes none and adds into a tensor it has read',
+    'copied': 'mixes no intermediate'}
 
 
-class LanesOnlyWin(NamedTuple):
-    """Where `auto` takes the slot form of a section only the lanes forms take
-    that mixes no intermediate: the architecture, as a prefix of the target's
-    (`sm_100` takes `sm_100a`), the element type, the least and the most rows
-    of its output, and its columns (`output_columns`; None for any)."""
+@dataclass(frozen=True)
+class LanesOnlyChoice:
+    """A kind of section only the lanes forms take (`lanes_only`: a scaled
+    copy into an intermediate, an operator stored sparse) that
+    `Options.multi_element` `auto` builds in the slot form
+    (`lanes_only_choice`): its kind (`LANES_ONLY_KINDS`), the architecture as
+    a prefix of the target's (`sm_100` takes `sm_100a`, the empty one any),
+    the element types, the least and the most rows of its output, and where
+    the row states them the columns (`columns`, `FEW` or `MANY` of
+    `output_columns`).  `rounds` and `why`: up to which batch the launcher
+    runs the per-element kernel instead, and what that leaves
+    (`DispatchChoice`)."""
+    kind: str
     arch: str
-    dtype: Datatype
+    dtypes: Tuple[Datatype, ...]
     rows: Tuple[int, int]
+    rounds: int
+    why: str
     columns: Optional[Tuple[int, int]] = None
 
+    #: The form, and the table's name in the kernel's comment.
+    form: ClassVar[str] = 'slots'
+    table: ClassVar[str] = 'LANES_ONLY_CHOICES'
 
-#: Where `auto` takes the slot form of a section only the lanes forms take
-#: that mixes no intermediate -- the Bernstein basis' Taylor expansion, its
-#: Horner sums copied into intermediates and raised in degree, no mixing
-#: product; per element on every other target and at every other size, as
-#: before classify took such a section.  With no mixing to hold in registers
-#: the slot form spares the per-element kernel no staging.  On GB200 it won
-#: all the same: past 65536 elements at o6 0.75 and 0.80 of the per-element
-#: kernel's time in F32, elastic and acoustic, and 0.90 in F64 elastic, where
-#: acoustic it ran 1.02 (Horizon 151954), at o4 0.66-0.85 (Horizon 139553).  On
-#: GH200 that kernel's reads of an element won at o6 in every case, by 1.11 to
-#: 1.62 (Vista 1263411) -- in F32 the slot form ran 0.916 of a kernel that
-#: tested an element mask SeisSol does not hand over (Vista 1243959) --, and
-#: at o4 by 1.22 and 1.28; so it did on the A5000 (sm_86, one round), by 1.59
-#: at o6 in F32, and over 120 rows on both GPUs, by 1.14 to 2.83.
-AUTO_LANES_ONLY_UNMIXED: Tuple[LanesOnlyWin, ...] = (
-    LanesOnlyWin('sm_100', Datatype.F32, (1, AUTO_LANES_ONLY_ROWS)),
-    LanesOnlyWin('sm_100', Datatype.F64, (1, 35)),
-    LanesOnlyWin('sm_100', Datatype.F64, (56, 56), MANY),
-)
 
-#: Where `auto` takes the slot form of a section only the lanes forms take
-#: that mixes no intermediate and reads an element's tensor and then adds
-#: into it (`read_then_added`) -- the Bernstein basis' predictor,
-#: gpu_derivative, which the phases by data flow (`_feeding`) and the copy
-#: after the raise (`_raised_first`) let the slot form take; per element on
-#: every other target, order and element type, as before it took it.  At o6 on
-#: GB200 past 65536 elements it ran 0.55 of the per-element kernel's time
-#: acoustic in F32, 0.84 in F64, and 0.96 elastic in F64; elastic in F32 it ran
-#: 1.13 (Horizon 151954).  On GH200 1.26 to 1.77 (Vista 1263411).
-AUTO_LANES_ONLY_ADDED: Tuple[LanesOnlyWin, ...] = (
-    LanesOnlyWin('sm_100', Datatype.F32, (56, 56), FEW),
-    LanesOnlyWin('sm_100', Datatype.F64, (56, 56)),
+#: Both element types, of a row of a table.
+_F32_F64 = (Datatype.F32, Datatype.F64)
+
+#: Where `auto` takes the slot form of a section only the lanes forms take on
+#: NVIDIA (`lanes_only_nvidia`): the first row that holds.  Where none does,
+#: the per-element kernel (`lanes_only_decline`).  `FORM_CHOICES` names no such
+#: section (`form_choice`): its rows measured others, and localFluxAll's at o6
+#: in F64 has the corrector's signature.
+#:
+#: The rows of GB200 (Horizon 155725, 155740): the kernels of a run of the
+#: nodal branch in the Bernstein basis, elastic and acoustic, o2 to o8, F32 and
+#: F64, their tensors stored as TensorForge asks for it, without padding
+#: between the columns, and bound as SeisSol binds them -- the predictor's
+#: elements by an index, the others' by tables of pointers.  Launched one after
+#: another by the wall clock, 256 to 262144 elements.  A row's `why` states
+#: the time over the fastest kernel measured at each batch, of either form with
+#: room for one to five blocks on an SM: the geometric mean over the batches,
+#: from the least to the most of the kernels; what the launcher takes with the
+#: row, what it would take with other rounds, and the per-element kernel, each
+#: form with the second function it gets (`generators.ceiling`).
+#: Per element stay the elastic corrector at o8 (1.00 and 1.10, the form at
+#: its best 1.19 and 1.22), the predictor at o5 (1.01-1.12 to 1.00-1.26) and
+#: in F64 at o6 and o8 (1.00-1.07 to 1.00-1.20), and the Taylor expansion in
+#: F32 at o3 (1.00-1.03 to 1.01-1.02) and past o6.
+#:
+#: The columns' distance decides here.  Padded to 64 bytes the columns of o4
+#: and o6 in F32 lie 128 and 256 bytes apart: the lanes of a warp, each at a
+#: column of its own, then read the same banks of the L1 cache in turn, and
+#: the elastic predictor at o6 took 1.13 times the per-element kernel's time
+#: past 65536 elements in the slot form (Horizon 151954).  Without the
+#: padding it takes 0.69.
+#:
+#: The rows of GH200 are of that padding (Vista 1243959, 1263411): the
+#: corrector to o6, where at o8 both GPUs lost, and no predictor nor Taylor
+#: expansion, which ran 1.11 to 1.77 times as long in the slot form.  Any
+#: other target takes the corrector as they do; the A5000 (sm_86) ran the
+#: Taylor expansion at o6 1.59 times as long.
+LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
+    LanesOnlyChoice('mixed', 'sm_100', _F32_F64, (1, 20), 0,
+                    'the corrector at o2 to o4: the form at every batch '
+                    'leaves 1.00-1.14, a round of the per-element kernel '
+                    '1.01-1.54, that kernel alone 1.33-2.36'),
+    LanesOnlyChoice('mixed', 'sm_100', _F32_F64, (35, 84), 1,
+                    'the corrector at o5 to o7: leaves 1.00-1.06, the form '
+                    'alone 1.02-1.24, the per-element kernel alone '
+                    '1.16-2.31'),
+    LanesOnlyChoice('mixed', 'sm_100', _F32_F64, (120, 120), 1,
+                    'the acoustic corrector at o8: leaves 1.01-1.03, the '
+                    'form alone 1.19-1.29, the per-element kernel alone '
+                    '1.36-1.46', FEW),
+    LanesOnlyChoice('mixed', 'sm_90', _F32_F64, (1, 56), 2,
+                    'the acoustic corrector at o6: leaves 1.00-1.01, the '
+                    'form alone 1.19-1.43', FEW),
+    LanesOnlyChoice('mixed', 'sm_90', _F32_F64, (56, 56), 1,
+                    'the elastic corrector at o6, as localFluxAll of its '
+                    'signature: leaves 1.00-1.13, the form alone 1.00-1.30'),
+    LanesOnlyChoice('mixed', '', _F32_F64, (1, 56), 0,
+                    'the corrector at o4 and o6: 0.15-0.89 of the '
+                    'per-element kernel\'s time at 262144 elements'),
+    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (1, 20), 0,
+                    'the predictor at o2 to o4 in F32: the form at every '
+                    'batch leaves 1.00-1.05, a round of the per-element '
+                    'kernel 1.00-1.24, that kernel alone 1.25-1.64'),
+    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (56, 120), 2,
+                    'the predictor at o6 to o8 in F32: leaves 1.00-1.02, the '
+                    'form alone 1.05-1.35, the per-element kernel alone '
+                    '1.07-1.31'),
+    LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (1, 20), 0,
+                    'the elastic predictor at o2 to o4 in F64: the form at '
+                    'every batch leaves 1.01-1.04, a round of the '
+                    'per-element kernel 1.00-1.14, that kernel alone '
+                    '1.12-1.24', MANY),
+    LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (1, 20), 1,
+                    'the acoustic predictor at o2 to o4 in F64: leaves '
+                    '1.01-1.06, the form alone 1.00-1.22, the per-element '
+                    'kernel alone 1.10-1.33'),
+    LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (84, 84), 2,
+                    'the predictor at o7 in F64: leaves 1.00-1.04, the form '
+                    'alone 1.12-1.47, the per-element kernel alone '
+                    '1.05-1.10'),
+    LanesOnlyChoice('copied', 'sm_100', (Datatype.F32,), (1, 4), 0,
+                    'the Taylor expansion at o2 in F32: the form at every '
+                    'batch leaves 1.01-1.11, the per-element kernel alone '
+                    '1.16-1.41'),
+    LanesOnlyChoice('copied', 'sm_100', (Datatype.F32,), (20, 56), 2,
+                    'the Taylor expansion at o4 to o6 in F32: leaves '
+                    '1.02-1.06, the form alone 1.01-1.28, the per-element '
+                    'kernel alone 1.10-1.20'),
+    LanesOnlyChoice('copied', 'sm_100', (Datatype.F64,), (1, 56), 8,
+                    'the Taylor expansion at o2 to o6 in F64: leaves '
+                    '1.00-1.19, the form alone 1.07-2.00, the per-element '
+                    'kernel alone 1.02-1.16'),
 )
 
 
@@ -7715,43 +7777,51 @@ def mixes_intermediate(section: GroupSection) -> bool:
                for p in section.products)
 
 
+def lanes_only_kind(section: GroupSection) -> str:
+    """Which of `LANES_ONLY_KINDS` a section only the lanes forms take is."""
+    if mixes_intermediate(section):
+        return 'mixed'
+    return 'copied' if read_then_added(section) is None else 'added'
+
+
+def lanes_only_row(kind: str, arch: str, dtype: Datatype, rows: int,
+                   columns: int) -> Optional[LanesOnlyChoice]:
+    """The first row of `LANES_ONLY_CHOICES` that holds for a section of
+    `kind` on `arch`, in `dtype`, its output over `rows` rows and `columns`
+    columns, or None."""
+    return next((row for row in LANES_ONLY_CHOICES
+                 if row.kind == kind and arch.startswith(row.arch)
+                 and dtype in row.dtypes
+                 and row.rows[0] <= rows <= row.rows[1]
+                 and (row.columns is None
+                      or row.columns[0] <= columns <= row.columns[1])), None)
+
+
+def lanes_only_choice(section: GroupSection,
+                      context) -> Optional[LanesOnlyChoice]:
+    """The row of `LANES_ONLY_CHOICES` for `section`, one only the lanes
+    forms take, on the context's target, or None."""
+    return lanes_only_row(lanes_only_kind(section),
+                          str(getattr(context.target.hw, 'model', '')),
+                          section.dtype, Cones(section).rows[1],
+                          output_columns(section))
+
+
 def lanes_only_decline(section: GroupSection, context) -> Optional[str]:
     """Why `Options.multi_element` `auto` takes no slot form of `section`,
-    a section only the lanes forms take on NVIDIA (`lanes_only_nvidia`), by
-    the measurements of such sections, or None: one that mixes an
-    intermediate past `AUTO_LANES_ONLY_ROWS` rows of its output, on every
-    target; one that mixes none but where `AUTO_LANES_ONLY_UNMIXED` names
-    the architecture, its element type, rows and columns -- where it reads an
-    element's tensor and then adds into it (`read_then_added`, the
-    Bernstein predictor), `AUTO_LANES_ONLY_ADDED`.  None too for any other
-    section or target."""
-    if not lanes_only_nvidia(section, context):
+    a section only the lanes forms take on NVIDIA (`lanes_only_nvidia`):
+    no row of `LANES_ONLY_CHOICES` holds for it.  None where one does, and
+    for any other section or target."""
+    if (not lanes_only_nvidia(section, context)
+            or lanes_only_choice(section, context) is not None):
         return None
-    rows = Cones(section).rows[1]
-    if mixes_intermediate(section):
-        if rows > AUTO_LANES_ONLY_ROWS:
-            return (f'a section only the lanes forms take, its output over '
-                    f'{rows} rows: past the {AUTO_LANES_ONLY_ROWS} at which '
-                    f'`auto` takes its slot form (`AUTO_LANES_ONLY_ROWS`)')
-        return None
-    added = read_then_added(section)
-    table, name, what = (
-        (AUTO_LANES_ONLY_UNMIXED, 'AUTO_LANES_ONLY_UNMIXED', '')
-        if added is None else
-        (AUTO_LANES_ONLY_ADDED, 'AUTO_LANES_ONLY_ADDED',
-         f' and reads {added.alias}, then adds into it'))
-    arch = str(getattr(context.target.hw, 'model', ''))
-    columns = output_columns(section)
-    if any(arch.startswith(won.arch) and won.dtype is section.dtype
-           and won.rows[0] <= rows <= won.rows[1]
-           and (won.columns is None
-                or won.columns[0] <= columns <= won.columns[1])
-           for won in table):
-        return None
-    return (f'a section only the lanes forms take that mixes no '
-            f'intermediate{what}, in {section.dtype.name} over {rows} rows '
-            f'and {columns} columns on {arch}: `auto` takes its slot form '
-            f'where it was measured to win alone (`{name}`)')
+    return (f'a section only the lanes forms take that '
+            f'{LANES_ONLY_KINDS[lanes_only_kind(section)]}, in '
+            f'{section.dtype.name} over {Cones(section).rows[1]} rows and '
+            f'{output_columns(section)} columns on '
+            f'{getattr(context.target.hw, "model", "")}: `auto` takes its '
+            f'slot form where it was measured to win alone '
+            f'(`LANES_ONLY_CHOICES`)')
 
 
 def form_choice(section: GroupSection, context) -> Optional[FormChoice]:
@@ -7823,12 +7893,12 @@ class DispatchChoice:
     `signature` as `FORM_CHOICES` keys a section (`slot_signature`), None
     for any value of a part of it.  Besides, where the row states them: the
     section's columns (`columns`, `FEW` or `MANY` of `output_columns`), the
-    most rows of its output (`rows`), whether only the lanes forms take it
-    (`lanes_only`: the corrector, not localFluxAll of its signature), and
-    its operator work within `WORK_SPAN` of `work`.  Always: its element
-    type, the architectures by prefix, and the form `auto` took
-    (`plan_form`).  `why`: the kernels measured, and what the row's rounds
-    cost them (`DISPATCH_CHOICES`)."""
+    most rows of its output (`rows`), and its operator work within
+    `WORK_SPAN` of `work`.  Always: its element type, the architectures by
+    prefix, and the form `auto` took (`plan_form`).  `why`: the kernels
+    measured, and what the row's rounds cost them (`DISPATCH_CHOICES`).  A
+    section only the lanes forms take on NVIDIA has its rounds from its own
+    table (`LANES_ONLY_CHOICES`)."""
     signature: Tuple[Optional[bool], Optional[int], Optional[int],
                      Optional[int], Optional[bool]]
     dtypes: Tuple[Datatype, ...]
@@ -7838,13 +7908,13 @@ class DispatchChoice:
     why: str
     columns: Optional[Tuple[int, int]] = None
     rows: Optional[int] = None
-    lanes_only: Optional[bool] = None
     work: Optional[int] = None
 
+    #: The table's name in the kernel's comment.
+    table: ClassVar[str] = 'DISPATCH_CHOICES'
 
-#: Both element types, of a row of `DISPATCH_CHOICES`, and both architectures
-#: it was measured on.
-_F32_F64 = (Datatype.F32, Datatype.F64)
+
+#: Both architectures the rows of `DISPATCH_CHOICES` were measured on.
 _GB_GH = ('sm_100', 'sm_90')
 
 #: Where `Options.form_dispatch` builds the per-element kernel beside the
@@ -7874,18 +7944,6 @@ _GB_GH = ('sm_100', 'sm_90')
 #: follows the time of a round of d0 against the form's first, and an estimate
 #: of the two from the work and the memory missed them by more than half.
 DISPATCH_CHOICES: Tuple[DispatchChoice, ...] = (
-    # The nodal branch's corrector, gpu_faceCorrectors: four faces, a mixing
-    # and two operator products each, a section only the lanes forms take.  The
-    # elastic one takes localFluxAll's round but for F64 on GB200.
-    DispatchChoice((False, 4, 8, None, False), _F32_F64, _GB_GH, 'slots', 2,
-                   'the acoustic corrector at o6: leaves 1.00-1.02 on GB200 '
-                   'and 1.00-1.01 on GH200, the form alone 1.34-1.39 and '
-                   '1.19-1.43', columns=FEW, lanes_only=True),
-    DispatchChoice((False, 4, 8, None, False), (Datatype.F64,), ('sm_100',),
-                   'slots', 0,
-                   'the elastic corrector at o6 in F64 on GB200: the form at '
-                   'every batch leaves 1.05-1.11, a round of the per-element '
-                   'kernel 1.01-1.19', lanes_only=True),
     # nodalFlux, a DR face's flux: one mixing and one operator product, 56 x
     # 33 = 1848 of operator work at o6 -- not localFluxNodal (1176) nor
     # neighboringFlux (3136) of its signature.  The elastic one stays per
@@ -7895,14 +7953,6 @@ DISPATCH_CHOICES: Tuple[DispatchChoice, ...] = (
                    'the acoustic nodalFlux at o6 in F32: leaves 1.00 on GB200 '
                    'and 1.00 on GH200, the form alone 1.49-1.63 and 1.60-1.69',
                    work=1848),
-    # The Bernstein basis' predictor, gpu_derivative, in the slot form by the
-    # phases by data flow and the copy after the raise, and its Taylor
-    # expansion (`AUTO_LANES_ONLY_ADDED`, `AUTO_LANES_ONLY_UNMIXED`).
-    DispatchChoice((True, None, None, 56, None), _F32_F64, ('sm_100',),
-                   'slots', 7,
-                   'the Bernstein basis\' predictor and Taylor expansion at '
-                   'o6 on GB200: leaves 1.00, the form alone 1.20-2.08',
-                   lanes_only=True),
     # plConvertToModal, the plasticity's conversion: one operator product.
     DispatchChoice((False, 0, 1, 56, False), (Datatype.F32,), _GB_GH,
                    'slots', 3,
@@ -7946,10 +7996,9 @@ DISPATCH_CHOICES: Tuple[DispatchChoice, ...] = (
                    'round of the per-element kernel 1.01-1.14 and 1.00-1.26',
                    columns=MANY, rows=35),
     DispatchChoice((False, 4, None, None, False), _F32_F64, _GB_GH, 'slots', 1,
-                   'the acoustic localFluxAll at o4 to o6, the elastic one '
-                   'and the elastic corrector at o6: leaves 1.00-1.08 on '
-                   'GB200 and 1.00-1.13 on GH200, the form alone 1.00-1.33 '
-                   'and 1.00-1.30', rows=56),
+                   'the acoustic localFluxAll at o4 to o6 and the elastic one '
+                   'at o6: leaves 1.00-1.08 on GB200 and 1.00-1.13 on GH200, '
+                   'the form alone 1.00-1.33 and 1.00-1.30', rows=56),
     DispatchChoice((False, 4, None, None, False), _F32_F64, _GB_GH, 'slots', 2,
                    'the acoustic localFluxAll at o7 and o8: leaves 1.00-1.10 '
                    'on GB200 and 1.00-1.11 on GH200, the form alone 1.45-1.87 '
@@ -8017,15 +8066,20 @@ def dispatch_rows(context) -> Tuple[DispatchChoice, ...]:
 
 
 def dispatch_choice(section: GroupSection, context,
-                    form: Optional[str] = None) -> Optional[DispatchChoice]:
+                    form: Optional[str] = None):
     """The first row of `DISPATCH_CHOICES` that names `section` on the
     context's target (`dispatch_rows`): its element type, the form `auto`
     took (`plan_form`), what the row states of its signature, its output's
-    columns and rows, whether only the lanes forms take it, its operator
-    work within `WORK_SPAN` of the row's -- or None, and where that row
+    columns and rows, its operator work within `WORK_SPAN` of the row's --
+    or for a section only the lanes forms take the row of its own table
+    (`lanes_only_choice`).  None where there is none, and where that row
     gives the form every batch (`rounds` 0).  `form` None leaves the form
     out: what a generator asks before it builds, to know whether to keep a
     copy of the description for the per-element kernel."""
+    if lanes_only_nvidia(section, context):
+        choice = lanes_only_choice(section, context)
+        return (choice if choice is not None and choice.rounds
+                and form in (None, choice.form) else None)
     rows = [entry for entry in dispatch_rows(context)
             if section.dtype in entry.dtypes
             and (form is None or entry.form == form)]
@@ -8033,7 +8087,6 @@ def dispatch_choice(section: GroupSection, context,
         return None
     signature = slot_signature(section)
     columns = output_columns(section)
-    only = lanes_only(section) is not None
     work = operator_work(section)
     for entry in rows:
         if any(want is not None and want != have
@@ -8043,8 +8096,6 @@ def dispatch_choice(section: GroupSection, context,
                 entry.columns[0] <= columns <= entry.columns[1]):
             continue
         if entry.rows is not None and signature[3] > entry.rows:
-            continue
-        if entry.lanes_only is not None and entry.lanes_only != only:
             continue
         if entry.work is not None and not (
                 entry.work / WORK_SPAN <= work <= entry.work * WORK_SPAN):
@@ -8258,7 +8309,7 @@ def auto_plan(section: GroupSection, context,
         if lanes_only_nvidia(section, context):
             note = (f'{added.alias} read, then added into: the '
                     f'{FORM_WORDS[plan_form(group)]} where it was measured '
-                    f'with the adds (AUTO_LANES_ONLY_ADDED)')
+                    f'with the adds (LANES_ONLY_CHOICES)')
         group = dataclasses.replace(group, form_note=(
             f'{group.form_note}; {note}' if group.form_note else note))
     return group, why
@@ -8450,8 +8501,9 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'slot_one_round', 'slot_read', 'slot_signature',
            'WORK_SPAN', 'operator_work', 'read_then_added',
            'AUTO_READ_THEN_ADDED', 'copy_refusal', 'lanes_only',
-           'phase_refusal', 'AUTO_LANES_ONLY_ROWS', 'AUTO_LANES_ONLY_UNMIXED',
-           'lanes_only_nvidia', 'mixes_intermediate', 'lanes_only_decline',
-           'DispatchChoice', 'DISPATCH_CHOICES', 'output_columns',
-           'dispatch_rows', 'dispatch_choice', 'AUTO_LANES_ONLY_ADDED',
+           'phase_refusal', 'LANES_ONLY_CHOICES', 'LANES_ONLY_KINDS',
+           'LanesOnlyChoice', 'lanes_only_kind', 'lanes_only_row',
+           'lanes_only_choice', 'lanes_only_nvidia', 'mixes_intermediate',
+           'lanes_only_decline', 'DispatchChoice', 'DISPATCH_CHOICES',
+           'output_columns', 'dispatch_rows', 'dispatch_choice',
            'FEW', 'MANY']

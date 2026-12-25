@@ -24,11 +24,11 @@ jump for the shuffles that bring the other lanes its other columns
 (`Cones.mixed_rows`), and its register estimate grows by those rows; the
 lanes form, the warp form and the high-order tile refuse it; what `auto`
 takes by GB200's and GH200's measurements, no row of `FORM_CHOICES`
-naming such a section -- the corrector, which mixes an intermediate, in
-the slot form up to o6's 56 rows and per element past them on every
-NVIDIA target (`AUTO_LANES_ONLY_ROWS`), the Taylor expansion, which mixes
-none, in the slot form only where it was measured to win
-(`AUTO_LANES_ONLY_UNMIXED`); and what the copies and the mixing of an
+naming such a section but those of `LANES_ONLY_CHOICES` -- the corrector,
+which mixes an intermediate, in the slot form up to o6 on every NVIDIA
+target and past that where GB200 measured it to win, the Taylor
+expansion, which mixes none, on GB200 alone; and what the copies and the
+mixing of an
 intermediate still leave per element, each with its reason -- the
 viscoelastic correctors, the projection of the traces onto a fault, a
 phase reading an intermediate of another (the Bernstein basis' derivative
@@ -53,6 +53,7 @@ import pytest
 
 import test_multi_element as me
 import test_slot_mapping as sm
+from tensorforge.common.basic_types import Datatype
 from tensorforge.frontend.yateto import DescriptionReader
 from tensorforge.generators import element_group as eg
 
@@ -383,8 +384,8 @@ def test_a_sum_the_cell_takes_once_is_the_same_section(system, order,
     assert eg.slots_plan(summed, context) == eg.slots_plan(plain, context)
     taken, why = eg.auto_plan(summed, context)
     given, _ = eg.auto_plan(plain, context)
-    assert eg.plan_form(taken) == eg.plan_form(given) == (
-        'slots' if order <= 6 else 'element'), why
+    assert eg.plan_form(taken) == eg.plan_form(given) == _picked(
+        'gpu_faceCorrectors', system, order, precision, 'sm_100a'), why
     assert (eg.dispatch_choice(summed, context)
             is eg.dispatch_choice(plain, context))
 
@@ -637,9 +638,8 @@ def test_the_lanes_form_plans_the_jump():
 
 TAYLOR = 'gpu_derivativeTaylorExpansion'
 
-#: The sections GB200 and GH200 measured `auto` by (Horizon 139553 and 151954,
-#: Vista 1243959 and 1263411): the corrector, elastic and acoustic, and the
-#: Bernstein basis' Taylor expansion, elastic, at o4, o6 and o8 in F32 and F64.
+#: The corrector, elastic and acoustic, and the Bernstein basis' Taylor
+#: expansion, elastic, at o4, o6 and o8 in F32 and F64.
 AUTO_CASES = [(kernel, system, order, precision)
               for kernel, system in (('gpu_faceCorrectors', 'elastic'),
                                      ('gpu_faceCorrectors', 'acoustic'),
@@ -647,29 +647,62 @@ AUTO_CASES = [(kernel, system, order, precision)
               for order in (4, 6, 8) for precision in 'sd']
 AUTO_IDS = [f'{s}-o{o}{p}' for _, s, o, p in AUTO_CASES]
 
-#: Where `auto` takes the slot form of the elastic Taylor expansion, which
-#: mixes no intermediate (`AUTO_LANES_ONLY_UNMIXED`): the orders and precisions
-#: it won at, by target -- on GB200 at o4 and o6, on GH200 at none.
-TAYLOR_SLOTS = {'sm_100a': {(4, 's'), (4, 'd'), (6, 's'), (6, 'd')},
-                'sm_90a': set(), 'sm_86': set()}
+#: Up to how many rounds of the per-element kernel the launcher takes that
+#: instead of the slot form (`LANES_ONLY_CHOICES`), of a kind of section, the
+#: elastic and the acoustic one, at o2 to o8 -- a digit an order, `-` where
+#: `auto` builds the per-element kernel alone.
+ROUNDS = {
+    ('mixed', 'sm_100a', 's'): ('000111-', '0001111'),
+    ('mixed', 'sm_100a', 'd'): ('000111-', '0001111'),
+    ('added', 'sm_100a', 's'): ('000-222', '000-222'),
+    ('added', 'sm_100a', 'd'): ('000--2-', '111--2-'),
+    ('copied', 'sm_100a', 's'): ('0-222--', '0-222--'),
+    ('copied', 'sm_100a', 'd'): ('88888--', '88888--'),
+    ('mixed', 'sm_90a', 's'): ('00001--', '22222--'),
+    ('mixed', 'sm_90a', 'd'): ('00001--', '22222--'),
+    ('mixed', 'sm_86', 's'): ('00000--', '00000--'),
+    ('mixed', 'sm_86', 'd'): ('00000--', '00000--')}
+NONE = ('-' * 7,) * 2
 
-#: Why `auto` takes the per-element kernel of the corrector over o8's 120
-#: rows, on every NVIDIA target (`AUTO_LANES_ONLY_ROWS`).
-PAST_THE_ROWS = ('a section only the lanes forms take, its output over 120 '
-                 'rows: past the 56 at which `auto` takes its slot form '
-                 '(`AUTO_LANES_ONLY_ROWS`)')
+#: The rows of a cell's basis by order.
+CELL_ROWS = {2: 4, 3: 10, 4: 20, 5: 35, 6: 56, 7: 84, 8: 120}
 
 
-def _picked(kernel, order, precision, arch):
-    """The form `auto` is to take of a measured section on `arch`: the
-    corrector, which mixes an intermediate, the slot form up to o6's 56 rows
-    on every NVIDIA target; the Taylor expansion the slot form where it won
-    alone."""
-    if kernel == TAYLOR:
-        won = (order, precision) in TAYLOR_SLOTS[arch]
-    else:
-        won = order <= 6
-    return 'slots' if won else 'element'
+@pytest.mark.parametrize('kind', eg.LANES_ONLY_KINDS)
+@pytest.mark.parametrize('arch', ['sm_100a', 'sm_90a', 'sm_86'])
+def test_the_rounds_by_kind_order_and_target(kind, arch):
+    """The rows of `LANES_ONLY_CHOICES`, over every order: a predictor or a
+    Taylor expansion in the slot form on GB200 alone."""
+    for precision, dtype in (('s', Datatype.F32), ('d', Datatype.F64)):
+        want = ROUNDS.get((kind, arch, precision), NONE)
+        for columns, rounds in zip((9, 4), want):
+            rows = [eg.lanes_only_row(kind, arch, dtype, n, columns)
+                    for n in CELL_ROWS.values()]
+            assert ''.join('-' if row is None else str(row.rounds)
+                           for row in rows) == rounds, (precision, columns)
+
+
+def test_no_row_hides_behind_the_earlier_ones():
+    """Each row is the first that holds for some section."""
+    first = {eg.lanes_only_row(kind, arch, dtype, rows, columns)
+             for kind in eg.LANES_ONLY_KINDS
+             for arch in ('sm_100a', 'sm_90a', 'sm_86')
+             for dtype in (Datatype.F32, Datatype.F64)
+             for rows in CELL_ROWS.values() for columns in (4, 9)}
+    assert first - {None} == set(eg.LANES_ONLY_CHOICES)
+
+
+def _rounds(kernel, system, order, precision, arch):
+    """What `ROUNDS` states of a kernel of `AUTO_CASES`."""
+    kind = 'copied' if kernel == TAYLOR else 'mixed'
+    return ROUNDS.get((kind, arch, precision), NONE)[
+        system == 'acoustic'][order - 2]
+
+
+def _picked(kernel, system, order, precision, arch):
+    """The form `auto` is to take of a kernel of `AUTO_CASES` on `arch`."""
+    return ('element' if _rounds(kernel, system, order, precision, arch)
+            == '-' else 'slots')
 
 
 def _taken(kernel, system, order, precision, arch):
@@ -712,19 +745,22 @@ def test_only_the_corrector_mixes_an_intermediate(kernel, system):
 
 @pytest.mark.parametrize('kernel,system,order,precision', AUTO_CASES,
                          ids=AUTO_IDS)
-def test_auto_on_gb200_takes_the_slot_form_up_to_56_rows(kernel, system,
-                                                         order, precision):
-    """GB200's measurements (Horizon 139553, 151954): the corrector and the
-    elastic Taylor expansion in the slot form over the 20 and 56 rows of o4
-    and o6, in F64 too, and per element over o8's 120 rows, where the slot
-    form ran slower -- whose rows held of a mixed intermediate (21 and 0 at
-    o6) and register estimates do not part their wins from their losses."""
+def test_auto_on_gb200_takes_what_its_rows_name(kernel, system, order,
+                                                precision):
+    """The corrector and the elastic Taylor expansion in the slot form, up to
+    o7 the elastic corrector, at o8 the acoustic one still, the Taylor
+    expansion to o6; up to the row's rounds of the per-element kernel the
+    launcher runs that."""
     form, why, group = _taken(kernel, system, order, precision, 'sm_100a')
-    assert form == _picked(kernel, order, precision, 'sm_100a'), why
-    if form == 'slots':
-        assert group.form_note == ''
-    else:
-        assert '(`AUTO_LANES_ONLY_' in why
+    assert form == _picked(kernel, system, order, precision, 'sm_100a'), why
+    if form != 'slots':
+        assert '(`LANES_ONLY_CHOICES`)' in why
+        return
+    assert group.form_note == ''
+    row = eg.dispatch_choice(group.section, me._context(
+        'sm_100a', precision, multi_element='auto'), 'slots')
+    assert str(0 if row is None else row.rounds) == _rounds(
+        kernel, system, order, precision, 'sm_100a')
 
 
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_86'])
@@ -732,44 +768,13 @@ def test_auto_on_gb200_takes_the_slot_form_up_to_56_rows(kernel, system,
                          ids=AUTO_IDS)
 def test_elsewhere_auto_takes_them_where_they_won(arch, kernel, system,
                                                   order, precision):
-    """GH200's measurements (Vista 1243959, 1263411), and per element where
-    nothing measured them: the corrector, which mixes an intermediate, as on
-    GB200 on every NVIDIA target -- the slot form up to 56 rows, at o6 in F64
-    too, the per-element kernel past them; the Taylor expansion, which mixes
-    none and won nowhere there, per element, as before classify took it
-    (`AUTO_LANES_ONLY_UNMIXED`)."""
+    """The corrector, which mixes an intermediate, in the slot form up to o6
+    on every NVIDIA target, in F64 too; the Taylor expansion, which mixes
+    none and won nowhere on GH200, per element."""
     form, why, _ = _taken(kernel, system, order, precision, arch)
-    assert form == _picked(kernel, order, precision, arch), why
+    assert form == _picked(kernel, system, order, precision, arch), why
     if form == 'element':
-        assert '(`AUTO_LANES_ONLY_' in why
-
-
-def _acoustic(d):
-    """The elastic Taylor expansion over the acoustic system's four
-    quantities: the two captures differ in the columns of their boxes
-    alone."""
-    for t in d['tensors']:
-        for box in (t['storage'].get(k) for k in ('shape', 'sizes')):
-            if box is not None and box[1:] == [9]:
-                box[1] = 4
-    for op in d['operations']:
-        for view in (*op['args'], op['result']):
-            if view['bbox'][1][1:] == [9]:
-                view['bbox'][1][1] = 4
-    return d
-
-
-def test_the_acoustic_taylor_expansion_at_o6_takes_the_slot_form_in_f32():
-    """Its four columns part it from the elastic one in F64
-    (`LanesOnlyWin.columns`): the slot form 1.02 times the per-element
-    kernel's time on GB200 where elastic it ran 0.90."""
-    for columns, precision, won in ((4, 's', True), (4, 'd', False),
-                                    (9, 'd', True)):
-        d = _description('bernstein', 6, precision, TAYLOR)
-        section = _section(_acoustic(d) if columns == 4 else d)
-        assert eg.output_columns(section) == columns
-        why = eg.lanes_only_decline(section, me._context('sm_100a', precision))
-        assert (why is None) == won, (columns, precision, why)
+        assert '(`LANES_ONLY_CHOICES`)' in why
 
 
 def test_no_row_of_the_table_names_them():
@@ -785,20 +790,22 @@ def test_no_row_of_the_table_names_them():
 
 @pytest.mark.parametrize('arch', ['sm_80', 'sm_86', 'sm_90a', 'sm_100a',
                                   'sm_120'])
-def test_the_rows_hold_on_every_nvidia_target(arch):
-    """The corrector per element past `AUTO_LANES_ONLY_ROWS` on every target
-    of `auto`'s table, measured or not -- what lost over o8's rows on GB200
-    and on GH200 is the cap of 255 registers every NVIDIA target shares --
-    and the Taylor expansion there by `AUTO_LANES_ONLY_UNMIXED`."""
-    corrector = _section(_description('elastic', 8, 's'))
-    taylor = _section(_description('bernstein', 8, 's', TAYLOR))
+def test_what_lost_at_o8_is_per_element_on_every_nvidia_target(arch):
+    """The elastic corrector and the Taylor expansion, on the targets of
+    `auto`'s table that were measured and on the others: over o8's rows the
+    slot form's bodies reach the 255 registers a thread can name on any of
+    them."""
     context = me._context(arch, 's')
-    assert eg.lanes_only_nvidia(corrector, context)
-    assert eg.lanes_only_decline(corrector, context) == PAST_THE_ROWS
-    assert eg.lanes_only_decline(taylor, context) == (
-        f'a section only the lanes forms take that mixes no intermediate, in '
-        f'F32 over 120 rows and 9 columns on {arch}: `auto` takes its slot '
-        f'form where it was measured to win alone (`AUTO_LANES_ONLY_UNMIXED`)')
+    for section, kind in (
+            (_section(_description('elastic', 8, 's')),
+             'mixes an intermediate'),
+            (_section(_description('bernstein', 8, 's', TAYLOR)),
+             'mixes no intermediate')):
+        assert eg.lanes_only_nvidia(section, context)
+        assert eg.lanes_only_decline(section, context) == (
+            f'a section only the lanes forms take that {kind}, in F32 over '
+            f'120 rows and 9 columns on {arch}: `auto` takes its slot form '
+            f'where it was measured to win alone (`LANES_ONLY_CHOICES`)')
 
 
 def test_the_measurements_hold_on_nvidia_alone():
