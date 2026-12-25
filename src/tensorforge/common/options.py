@@ -236,6 +236,17 @@ def parse_slot_access(text: str) -> str:
   return text
 
 
+def parse_slot_carry(text: str):
+  """`auto`, `off`, or how many registers (`Options.slot_carry`)."""
+  value = str(text).strip().lower()
+  if value in ('auto', 'off'):
+    return value
+  if not value.isdigit() or not int(value):
+    raise ValueError(f'slot_carry is auto, off or a number of registers, got '
+                     f'{text!r}')
+  return int(value)
+
+
 #: What `Options.slot_output_read` takes.
 SLOT_OUTPUT_READ = ('auto', 'ahead', 'masked')
 
@@ -3868,6 +3879,23 @@ declare('slot_output_read',
             'cost the section (`element_group.slot_read`).  A chained '
             'section\'s phase whose scaled copies read the column as written '
             'reads ahead.')
+
+declare('slot_carry',
+        default='auto',
+        env='TF_SLOT_CARRY',
+        parse=parse_slot_carry,
+        doc='What a lane of the slot form (`multi_element_fma` `slots`) keeps '
+            'in registers from one phase of a chained section to the next -- '
+            'the column of an order\'s derivative the next one is made of, '
+            'the time integral every order adds to: as much as leaves no '
+            'phase with more registers than this number, its own among them, '
+            'by the plan\'s estimate (`element_group.slot_carry`).  `off`: '
+            'each phase reads the element\'s memory; `auto`: '
+            '`element_group.SLOT_CARRY` of the architecture and the element '
+            'type, so far on GB200 alone.  There 30 of SeisSol\'s predictors, '
+            'of orders 3 to 8, took 0.79 of the time without at 4096 '
+            'elements and 0.77 from 16384 on, 1.08 the worst (Horizon '
+            '156409).')
 
 declare('slot_access',
         default='auto',

@@ -102,8 +102,9 @@ from __future__ import annotations
 import dataclasses
 import enum
 import functools
-from dataclasses import dataclass
-from typing import ClassVar, Dict, List, Optional, Sequence, Set, Tuple
+from dataclasses import dataclass, field
+from typing import (ClassVar, Dict, FrozenSet, List, NamedTuple, Optional,
+                    Sequence, Set, Tuple)
 
 from tensorforge.backend.pir import terms
 from tensorforge.common.basic_types import Addressing, Datatype
@@ -5396,6 +5397,9 @@ class Lanes:
     exchange: Optional['Exchange'] = None
     #: The slot form's warps a block, each its own elements (`SLOT_WARPS`).
     units: int = 0
+    #: What a lane of a chained section's slot form holds from one pass to
+    #: the next (`slot_carry`), or None: each reads the element's memory.
+    carry: Optional['Carry'] = None
 
     @property
     def warps(self) -> int:
@@ -5520,6 +5524,22 @@ class Cones:
     def cols(self) -> Range:
         """The output's columns its steps write."""
         return _union([step.cols for step in self.outputs])
+
+    def written(self, rows) -> List[int]:
+        """Those of the output's `rows` its steps write: all of them where
+        the first assigns them, else the ones an operator product has a
+        nonzero in or another product adds into."""
+        steps = self.outputs
+        if steps[0].assigns:
+            return list(rows)
+        touched: Set[int] = set()
+        for step in steps:
+            for p in step.products:
+                touched |= {i for i in rows
+                            if (self.nonzeros[id(p)].get(i)
+                                if p.kind is Kind.OPERATOR
+                                else p.rows[0] <= i < p.rows[1])}
+        return sorted(touched)
 
     def need(self, rows) -> Dict[int, Set[int]]:
         """The rows of every value, by the `id` of the step that writes it,
@@ -6345,8 +6365,291 @@ def _chained_slots(section: GroupSection,
         return None, ('phases of other columns, which no one lead lays '
                       'out')
     first = taken[0]
-    return Lanes(1, first.ranges, max(p.registers for p in taken), 1,
-                 tuple(plans), first.mapping, first.exchange, SLOT_WARPS), ''
+    carry = slot_carry(section, plans, context)
+    return Lanes(1, first.ranges, max(p.registers for p in taken)
+                 if carry is None else carry.registers, 1, tuple(plans),
+                 first.mapping, first.exchange, SLOT_WARPS, carry), ''
+
+
+#: The registers a lane of the slot form may hold in a pass of a chained
+#: section, what it carries from others among them, where
+#: `Options.slot_carry` is `auto`: by architecture, by prefix, and by the
+#: bytes of an element of the tensors.  On GB200, over 30 of SeisSol's
+#: predictors of orders 3 to 8, elastic and acoustic, a launch of 65536
+#: elements took 0.80 of the time without in F32, where 130 and 250 registers
+#: took 0.84 and 0.82, and 0.82 in F64, where 170 and 400 took 0.85 (Horizon
+#: 156369).  Elsewhere every pass reads the element's memory: not measured.
+SLOT_CARRY = {'sm_100': {4: 170, 8: 250}}
+
+#: The architectures, by prefix, on which the slot form stores a tile it
+#: assigns in part by halves and asks L2 for the sectors of its columns ahead
+#: (`slot_halves`, `slot_asks`).
+SLOT_HALVES = ('sm_100',)
+
+#: The bytes an L2 cache fills and evicts as one (`slot_asks`).
+SECTOR = 32
+
+
+def _architecture(context) -> str:
+    return str(getattr(context.target.hw, 'model', ''))
+
+
+def slot_budget(context) -> int:
+    """The registers a lane may hold in a pass with what it carries from
+    others (`Options.slot_carry`), in 32-bit words by the plan's estimate; 0
+    where it carries nothing."""
+    asked = context.get_user_options().slot_carry
+    if asked == 'auto':
+        return next((most.get(context.fp_type.size(), 0)
+                     for arch, most in SLOT_CARRY.items()
+                     if _architecture(context).startswith(arch)), 0)
+    return 0 if asked == 'off' else asked
+
+
+def slot_halves(context) -> bool:
+    """Whether a tile the slot form assigns in part is stored by halves, an
+    access each, and what is left of it -- most often a column's padding --
+    stays as it is in memory, where else it is read first for one access to
+    write the tile whole.  The read is a wait in every phase of a chained
+    section, and a store into a line of 128 bytes that a load is under way
+    from waits for the load: on GB200 61 ps a lane where the store went out at
+    once and 37 where the lane waited first (Horizon 156307).  The sectors
+    come by `slot_asks` instead."""
+    return _architecture(context).startswith(SLOT_HALVES)
+
+
+class SlotAsk(NamedTuple):
+    """What each lane of the slot form asks L2 for at the head of a trip: the
+    sector that holds `row` of its column of `tensor`, `first` the column of
+    the lanes of quantity zero."""
+
+    tensor: object
+    first: int
+    row: int
+
+
+def slot_asks(section: GroupSection, plans: Sequence[Optional[Lanes]],
+              context, align) -> List[SlotAsk]:
+    """The sectors L2 is asked for at the head of a trip of the slot form:
+    those that a lane writes in part of the columns the section assigns and
+    has not read -- a column's last one where it ends inside a sector, whose
+    rest is padding or the next lane's, written at another time, and its
+    first one likewise.  `align(tensor)`: the bytes an element of it starts
+    on.
+
+    L2 fills a sector written in part from memory before it can write it back
+    or answer a read of it; asked for ahead of the first store, it is whole by
+    then, and nothing waits for it.  Columns of 48 to 224 bytes with their
+    last 8 left out, written into memory no cache held, took 0.50 to 0.75 of
+    the time on GB200 at 65,536 elements and 0.80 to 0.88 at 4,096 (Horizon
+    156307)."""
+    if not slot_halves(context):
+        return []
+    size = section.dtype.size()
+    tensors = {id(step.dest): step.dest for step in section.steps}
+    seen: Set[int] = set()
+    fresh: Dict[int, Tuple[int, Set[int]]] = {}
+    for each in slot_passes(section, plans):
+        seen.update(each.reads, each.adds)
+        for t, rows in each.assigns.items():
+            if t not in seen:
+                fresh[t] = each.first, set()
+            if t in fresh:
+                fresh[t][1].update(rows)
+            seen.add(t)
+    columns = next(plan.mapping.lanes for plan in plans if plan is not None)
+    asks = []
+    for t, (first, rows) in fresh.items():
+        tensor = tensors[t]
+        if tensor.is_tmp or not tensor.is_dense():
+            continue
+        lower = [int(x) for x in tensor.bbox.lower()]
+        stride = int(tensor.bbox.sizes()[0]) * size
+        low = (min(rows) - lower[0]) * size
+        high = (max(rows) + 1 - lower[0]) * size
+        if stride == high - low and stride <= 16:
+            # A tile a column: one store writes the sector for two lanes.
+            continue
+        starts = [(first + c - lower[1]) * stride for c in range(columns)]
+        known = align(tensor) >= SECTOR
+        ends = {(s + high) % SECTOR for s in starts}
+        if not known or ends != {0}:
+            asks.append(SlotAsk(tensor, first, max(rows)))
+        if any((s + low) % SECTOR and
+               (n == 0 or (s + low) // SECTOR
+                != (starts[n - 1] + high - 1) // SECTOR)
+               for n, s in enumerate(starts)):
+            asks.append(SlotAsk(tensor, first, min(rows)))
+    return asks
+
+
+@dataclass(frozen=True)
+class Carry:
+    """What a lane of a chained section's slot form holds in registers past
+    its passes (`slot_carry`): rows of its column of the element's tensors,
+    each a cell `(number, row)`, the number the tensor's in `tensors`.  A
+    phase's product steps are one pass and each scaled copy after them is
+    one (`slot_passes`)."""
+
+    #: By pass, the cells held into the next.
+    keep: Tuple[FrozenSet[Tuple[int, int]], ...]
+    #: Those of them the pass that reads them next adds to: what is written
+    #: of them waits for it, so that memory is given each once.
+    late: Tuple[FrozenSet[Tuple[int, int]], ...]
+    #: The most a lane holds in a pass by the plan's estimate, in 32-bit
+    #: words.
+    registers: int
+    tensors: tuple = field(compare=False)
+
+
+class SlotPass(NamedTuple):
+    """One pass of a chained section in the slot form: the rows it reads,
+    adds to and assigns of its lanes' columns, by the tensor's `id`, the
+    column its first lane holds, and what a lane holds for the pass alone,
+    in 32-bit words by the plan's estimate."""
+
+    reads: Dict[int, Set[int]]
+    adds: Dict[int, Set[int]]
+    assigns: Dict[int, Set[int]]
+    first: int
+    registers: int
+
+
+def _rows_read(section: GroupSection, cones: Cones, rows
+               ) -> Dict[int, Set[int]]:
+    """The rows a lane reads of its own column of each of the element's
+    tensors, by the tensor's `id`, for the output's `rows`: a mixing
+    product's at the rows it mixes, an operator product's at the contraction
+    indices of its nonzeros."""
+    need = cones.need(rows)
+    reads: Dict[int, Set[int]] = {}
+    for step in section.steps:
+        for p in step.products:
+            tensor = cones.operand(p).tensor
+            if tensor.is_tmp or cones.source(p) is not None:
+                continue
+            here = {i for i in need.get(id(step), ())
+                    if p.rows[0] <= i < p.rows[1]}
+            if p.kind is Kind.OPERATOR:
+                nonzeros = cones.nonzeros[id(p)]
+                here = {k for i in here for k, _ in nonzeros.get(i, ())}
+            elif p.kind is Kind.SCALE:
+                low, high = _range(p.first, 0)
+                here = {i for i in here if low <= i < high}
+            reads.setdefault(id(tensor), set()).update(here)
+    return reads
+
+
+def slot_passes(section: GroupSection,
+                plans: Sequence[Optional[Lanes]]) -> List[SlotPass]:
+    """The passes of a chained section in the slot form, in order
+    (`multi_element._slots`): of each phase the steps that compute its
+    output, then its scaled copies one by one, which find that output in
+    registers."""
+    size = 2 if section.dtype is Datatype.F64 else 1
+    passes = []
+    for phase, plan in zip(section.phases(), plans):
+        output, held = None, 0
+        if phase.main:
+            sub = section.phase_section(phase)
+            cones = Cones(sub)
+            output, first = cones.outputs[0].dest, cones.cols[0]
+            rows = [i for i in range(*plan.ranges[0])
+                    if cones.rows[0] <= i < cones.rows[1]]
+            written = {id(output): set(cones.written(rows))}
+            held = len(rows) * size
+            assigns = cones.outputs[0].assigns
+            passes.append(SlotPass(
+                _rows_read(sub, cones, range(*plan.ranges[0])),
+                {} if assigns else written, written if assigns else {},
+                first, plan.registers))
+        else:
+            last = phase.scales[-1].dest
+            first = min(step.cols[0] for step in phase.scales
+                        if step.dest is last)
+        for n, step in enumerate(phase.scales):
+            reads, adds, assigns = {}, {}, {}
+            for p in step.products:
+                rows = set(range(*_range(p.first, 0)))
+                if p.first.tensor is not output:
+                    reads.setdefault(id(p.first.tensor), set()).update(rows)
+                into = adds if p.add else assigns
+                into.setdefault(id(p.dest.tensor), set()).update(rows)
+            # The phase's output stays for the last copy of it.
+            later = any(p.first.tensor is output
+                        for s in phase.scales[n:] for p in s.products)
+            passes.append(SlotPass(reads, adds, assigns, first,
+                                   8 + (held if later else 0)))
+    return passes
+
+
+def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
+               context) -> Optional[Carry]:
+    """What the lanes of a chained section's slot form hold of one pass for a
+    later one (`Options.slot_carry`), or None where each reads the element's
+    memory: the rows of a column from the pass that reads or writes them to
+    the next that reads them, the shortest ways first, as long as no pass
+    comes to more than `slot_budget` registers, its own among them.
+
+    Adding to rows of a tile reads those of the others the section has
+    touched as well: the tile is then written whole.  Not a tensor the
+    passes hold columns of from another first one on: a lane's column of it
+    is another in each."""
+    budget = slot_budget(context)
+    if not budget:
+        return None
+    size = 2 if section.dtype is Datatype.F64 else 1
+    width = slot_widths(section, context)[0]
+    passes = slot_passes(section, plans)
+    tensors: Dict[int, object] = {}
+    for step in section.steps:
+        for tensor in (*(p.first.tensor for p in step.products),
+                       *(p.second.tensor for p in step.products
+                         if p.second is not None), step.dest):
+            tensors.setdefault(id(tensor), tensor)
+    first: Dict[int, Set[int]] = {}
+    for each in passes:
+        for t in {*each.reads, *each.adds, *each.assigns}:
+            first.setdefault(t, set()).add(each.first)
+    held = [t for t in tensors if len(first.get(t, ())) == 1]
+    number = {t: n for n, t in enumerate(held)}
+
+    def cells(rows: Dict[int, Set[int]]) -> Set[Tuple[int, int]]:
+        return {(number[t], i) for t, mine in rows.items() if t in number
+                for i in mine}
+
+    def tile(cell):
+        lower = int(tensors[held[cell[0]]].bbox.lower()[0])
+        return cell[0], (cell[1] - lower) // width
+
+    # The way of each cell from one pass to the next that reads it, together
+    # with those of its tensor that go the same.
+    ways: Dict[Tuple[int, int, int], Set[Tuple[int, int]]] = {}
+    last: Dict[Tuple[int, int], int] = {}
+    tiles: List[Set[tuple]] = []
+    for z, each in enumerate(passes):
+        adds = cells(each.adds)
+        tiles.append({tile(cell) for cell in adds})
+        mine = cells(each.reads) | adds | {
+            cell for cell in last if tile(cell) in tiles[z]}
+        for cell in mine:
+            if cell in last:
+                ways.setdefault((last[cell], z, cell[0]), set()).add(cell)
+        last.update((cell, z) for cell in mine | cells(each.assigns))
+    load = [each.registers for each in passes]
+    keep: List[Set[Tuple[int, int]]] = [set() for _ in passes]
+    late: List[Set[Tuple[int, int]]] = [set() for _ in passes]
+    for (a, z, n), way in sorted(ways.items(), key=lambda item: (
+            item[0][1] - item[0][0], len(item[1]), item[0])):
+        cost = len(way) * size
+        if any(load[p] + cost > budget for p in range(a + 1, z + 1)):
+            continue
+        for p in range(a, z):
+            load[p + 1] += cost
+            keep[p] |= way
+            late[p] |= {cell for cell in way if tile(cell) in tiles[z]}
+    return Carry(tuple(map(frozenset, keep)), tuple(map(frozenset, late)),
+                 max(load), tuple(tensors[t] for t in held))
 
 
 def _slots_plan(section: GroupSection,
@@ -8665,6 +8968,8 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'tile_pass_chunks',
            'tile_lowered', 'tile_notes', 'tile_plan', 'tile_refusal',
            'scaled_product',
+           'Carry', 'SlotAsk', 'SlotPass', 'slot_asks', 'slot_budget',
+           'slot_carry', 'slot_halves', 'slot_passes',
            'tile_warps',
            'TF32_HALVES_BY_WHOLE', 'async_plan', 'async_terms',
            'BF16X6_PLAN', 'SPLITS', 'SPLIT_PARTS', 'SPLIT_BYTES',
