@@ -7662,6 +7662,46 @@ def _gh200_rules(context) -> bool:
     return any(arch.startswith(a) for a in SLOT_GH200_RULES)
 
 
+#: Where a lane's accesses of 32 bytes lose to those of 16 (`slot_widths`):
+#: SeisSol's flux over an element's own four faces in one section -- a mixing
+#: product each --, whose rows read stay in registers over all of them.  By
+#: the element type and the output's columns, the rows of the output from
+#: which on.  Over the time with 16 bytes on GB200, in batches of 2048 to 4096,
+#: 8192 to 16384 and from 32768 elements on (Horizon 155725 and 155779):
+SLOT_NARROW = (
+    # 1.42, 2.01 and 2.21 at o6, where the compiler spills 2 kB a lane for
+    # it, and 0.94, 1.03 and 1.12 at o7; at o5 0.78 to 0.80.
+    (Datatype.F64, MANY, 56),
+    # 0.96, 1.32 and 1.81 at o7, acoustic; at o6 0.81 to 0.86.
+    (Datatype.F64, FEW, 84),
+    # 1.04, 1.62 and 1.60 at o8; at o6 0.95 to 0.98.
+    (Datatype.F32, MANY, 120))
+
+
+def _slot_narrow(section: GroupSection) -> bool:
+    """Whether `SLOT_NARROW` has a row for the section.  The nodal branch's
+    corrector mixes over four faces as well, a trace of each and not the
+    element's rows (`lanes_only`): 0.91 of the time with 32 bytes at o6 in
+    F64."""
+    chained, mixing, _, rows, _ = slot_signature(section)
+    if chained or mixing != 4 or lanes_only(section) is not None:
+        return False
+    return any(dtype is section.dtype and rows >= least
+               and columns[0] <= output_columns(section) <= columns[1]
+               for dtype, columns, least in SLOT_NARROW)
+
+
+def slot_widths(section: GroupSection, context) -> Tuple[int, ...]:
+    """How many rows of a column a lane of the slot form takes in one access,
+    the widest first (`Options.slot_access`)."""
+    size = section.dtype.size()
+    asked = context.get_user_options().slot_access
+    most = context.target.widest_access if asked == 'auto' else int(asked)
+    if asked == 'auto' and most > 16 and _slot_narrow(section):
+        most = 16
+    return tuple(max(1, n // size) for n in (32, 16) if n <= most)
+
+
 def slot_read(section: GroupSection, context) -> str:
     """Where the slot form reads the output it adds into
     (`Options.slot_output_read`): as asked, and under `auto` by what the

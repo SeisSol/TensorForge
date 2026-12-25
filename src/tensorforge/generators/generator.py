@@ -5676,7 +5676,14 @@ class Generator:
 
   def _emit_ir(self, descr_list):
     # find local data from batches
-    builder = GetElementPtrBuilder(self._context, self._scopes)
+    # The slot form reads its elements from global memory where the other
+    # kernels read their copies, and gains by a compiler that knows it: 1 % on
+    # GB200 over 156 kernels, and accesses of 32 bytes (`slot_widths`).  The
+    # per-element ones lose as much, up to 20 % (Horizon 155712).
+    builder = GetElementPtrBuilder(
+        self._context, self._scopes,
+        hinted=(self._element_group is not None and
+                element_group.plan_form(self._element_group) == 'slots'))
     self._scopes.add_scope()
     for symbol in self._scopes.get_global_scope().values():
       if getattr(symbol.obj, 'is_variant', False):

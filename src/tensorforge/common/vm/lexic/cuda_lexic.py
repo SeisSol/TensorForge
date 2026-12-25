@@ -24,6 +24,17 @@ class CudaLexic(Lexic):
     # sm_70 and up; below it the annotation does not exist and the parameter
     # is copied per thread, which is the behavior without it anyway.
 
+  def kept_value(self, value, datatype):
+    return (f'tensorforge::opaque({value})'
+            if datatype in (Datatype.F32, Datatype.F64) else None)
+
+  def global_hint(self, name):
+    """An element's pointer is read from a table, and nvcc takes it for one
+    into any space: `LD` and `ST`, which look the space up at each access,
+    order against those of shared memory, and take 16 bytes at most where
+    `LDG` and `STG` take 32 (sm_100)."""
+    return f'__builtin_assume(__isGlobal({name}));'
+
   def get_launch_size(self, func_name, block, shmem, resident=False):
     # The kernel's dynamic shared memory allowed first, as `set_shmem_size`
     # allows it before the launch: until then CUDA answers 0 blocks for more

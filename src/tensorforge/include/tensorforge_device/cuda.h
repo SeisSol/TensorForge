@@ -86,6 +86,21 @@ template <typename T, std::size_t N> struct VectorOf {
 template <typename T, std::size_t N>
 using VectorT = typename VectorOf<T, N>::type;
 
+/// `x`, and nothing the compiler knows of it any more: that a number about to
+/// be stored is the one just read from there, say, which would have it store
+/// the other numbers of a wide access in several narrow ones
+/// (`Lexic.kept_value`).
+__device__ __forceinline__ float opaque(float x) {
+  float y;
+  asm("mov.f32 %0, %1;" : "=f"(y) : "f"(x));
+  return y;
+}
+__device__ __forceinline__ double opaque(double x) {
+  double y;
+  asm("mov.f64 %0, %1;" : "=d"(y) : "d"(x));
+  return y;
+}
+
 /// An operand passed by value (`Residence.ARGUMENT`): its numbers, not their
 /// address.  A struct so that the array stays a value -- an array parameter
 /// decays to a pointer -- and so that it lives where kernel arguments live,

@@ -39,6 +39,13 @@ class HipLexic(CudaLexic):
     # that does need the annotation.
     return ''
 
+  def kept_value(self, value, datatype):
+    return None
+
+  def global_hint(self, name):
+    # The pointer's type says it (`pointer_type`).
+    return None
+
   #: `hip.h`'s names for the address spaces clang numbers.
   MEMSPACE = {'GLOBAL': 'tensorforge::GlobalMemspace',
               'CONSTANT': 'tensorforge::ConstantMemspace',

@@ -10,8 +10,11 @@ from .abstract_builder import AbstractBuilder
 
 
 class GetElementPtrBuilder(AbstractBuilder):
-  def __init__(self, context: Context, scopes: Scopes):
+  def __init__(self, context: Context, scopes: Scopes, hinted: bool = False):
+    """`hinted`: the compiler is told what an element's own pointer points
+    into (`GetElementPtr`)."""
     super(GetElementPtrBuilder, self).__init__(context, scopes)
+    self._hinted = hinted
 
   def build(self, src: Symbol, include_extra_offset: bool = True,
             table=None, variant=None, name=None, obj=None):
@@ -77,6 +80,7 @@ class GetElementPtrBuilder(AbstractBuilder):
     if src.stype != SymbolType.Data:
       self._instructions.append(GetElementPtr(self._context, src, dest,
                                              include_extra_offset,
-                                             table=table, variant=variant))
+                                             table=table, variant=variant,
+                                             hinted=self._hinted))
 
     src.add_user(self)

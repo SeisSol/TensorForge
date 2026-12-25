@@ -1856,6 +1856,11 @@ class Emitter:
                     self.bind(v, extern)
                 w(f'{decl} = '
                   f'{s.text.format(*[self.operand(a) for a in s.args])};')
+                hint = (self._lexic().global_hint(
+                            re.search(r'\w+$', decl).group())
+                        if s.attr('hinted') else None)
+                if hint is not None:
+                    w(hint)
                 return
             text = s.text.format(*[self.operand(a) for a in s.args])
             self.declare(v, text, s)

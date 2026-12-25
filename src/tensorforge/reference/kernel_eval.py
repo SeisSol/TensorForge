@@ -4863,6 +4863,9 @@ class Interp:
             _PLAIN[text] = am.group(1), am.group(2), rhs, False
             self._plain(*_PLAIN[text], stmt)
             return
+        if stmt.startswith('__builtin_assume(__isGlobal('):
+            # What a pointer points into is the compiler's to know.
+            return
         if re.match(r'^(__syncthreads|__syncwarp|__threadfence)\s*\(', stmt):
             return
         if re.match(r'^__builtin_amdgcn_sched_barrier\s*\(', stmt):

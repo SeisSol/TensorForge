@@ -5859,8 +5859,13 @@ class _LaneTrip:
         #: The output's columns at the warp's rows, as its steps add into
         #: them (`_column`): (row, slot) -> value, None for zero.
         self.acc: Dict[tuple, object] = {}
-        #: Rows of a column a lane reads in one access (`own`): 16 bytes.
-        self.width = max(1, 16 // self.section.dtype.size())
+        #: Rows of a column a lane reads in one access (`own`), the widest
+        #: first: 16 bytes, and more in the slot form (`_SlotTrip`).
+        self.widths = (max(1, 16 // self.section.dtype.size()),)
+        self.width = self.widths[0]
+        #: The rows the walk is about to read of its operands (`tile`), or
+        #: None.
+        self.reading = None
         #: Those reads, by `(tensor, first row, column)`, while their rows
         #: are being used.
         self.tiles: Dict[tuple, object] = {}
@@ -5870,13 +5875,31 @@ class _LaneTrip:
         """The column of the slot being written (`slot`)."""
         return self.cols[self.slot]
 
-    def claim(self, tensor, row) -> Optional[int]:
+    def tile(self, tensor, row, rows=None):
+        """The rows of a column of `tensor` around `row` that are one access:
+        the first, their number and its alignment (`claim`), the widest of
+        `widths` that is one -- and wider than the narrowest only where each
+        part of it as long as that holds one of `rows`, those the caller
+        takes.  `(row, 1, None)` where the row is an access of its own."""
+        lower = int(tensor.bbox.lower()[0])
+        least = self.widths[-1]
+        for width in self.widths:
+            first = row - (row - lower) % width
+            if width > least and rows is not None and not all(
+                    any(r in rows for r in range(part, part + least))
+                    for part in range(first, first + width, least)):
+                continue
+            claim = self.claim(tensor, first, width)
+            if claim is not None:
+                return first, width, claim
+        return row, 1, None
+
+    def claim(self, tensor, row, width) -> Optional[int]:
         """The alignment, in bytes, of `width` rows of a column of
         `tensor` from `row` -- or None where they are not one access: past
-        the column's box, or proving less than the access needs.  The base's
-        promise (`Symbol.linear_align_bytes`), the row's offset into the
-        column and the column's stride bound it."""
-        width = self.width
+        the column's box, or proving less than the access needs.  What the
+        element starts on (`Symbol.start_align_bytes`), the row's offset into
+        the column and the column's stride bound it."""
         lower = int(tensor.bbox.lower()[0])
         height = int(tensor.bbox.sizes()[0])
         if width < 2 or (row - lower) % width or row + width > lower + height:
@@ -5889,7 +5912,7 @@ class _LaneTrip:
         def bound(nbytes):
             return nbytes & -nbytes if nbytes else 1 << 20
 
-        claim = min(self.symbols[id(tensor)].linear_align_bytes(),
+        claim = min(self.symbols[id(tensor)].start_align_bytes(),
                     bound((row - lower) * elem), bound(height * elem))
         return claim if claim >= width * elem else None
 
@@ -5909,19 +5932,17 @@ class _LaneTrip:
                                 tensor, self.anchored(
                                     _address(b, tensor, row, col)),
                                 self.fp, uniform=Uniformity.LANE, hint='e')
-        lower = int(tensor.bbox.lower()[0])
-        first = row - (row - lower) % self.width
-        claim = self.claim(tensor, first)
+        first, width, claim = self.tile(tensor, row, self.reading)
         if claim is None:
             return b.load(source, self.anchored(_address(b, tensor, row, col)),
                           type_=self.fp, uniform=Uniformity.LANE, hint='e')
-        key = (id(tensor), first,
+        key = (id(tensor), first, width,
                col if isinstance(col, int) else ('col', self.slot))
         if key not in self.tiles:
             # The anchor is zero: the claim is the address's without it.
             self.tiles[key] = b.load(
                 source, self.anchored(_address(b, tensor, first, col)),
-                type_=ScalarType(self.section.dtype, self.width),
+                type_=ScalarType(self.section.dtype, width),
                 align=claim, uniform=Uniformity.LANE, hint='e')
         return b.extract(self.tiles[key], row - first, hint='e')
 
@@ -6337,7 +6358,7 @@ class _LaneTrip:
             for i in rows:
                 for k, value in nonzeros[id(p)].get(i, ()):
                     together.setdefault(k, []).append((p, i, value))
-        tile = None
+        tile, self.reading = None, set(together)
         for k in sorted(together):
             self.here = {}
             if k // self.width != tile:
@@ -6348,7 +6369,7 @@ class _LaneTrip:
                 tile, self.tiles = k // self.width, {}
             for p, i, value in together[k]:
                 each(p, i, k, value, lambda j, p=p, k=k: self.entry(p, k))
-        self.here, self.tiles = {}, {}
+        self.here, self.tiles, self.reading = {}, {}, None
         self.slot = 0
         return acc
 
@@ -6479,7 +6500,6 @@ def _write(trip, tensor, write, values, held=None, masked=True) -> None:
     the tile it is packed into: the vectorizer's tree ends there."""
     b, fp = trip.builder, trip.fp
     target = _bound(b, trip.symbols[id(tensor)])
-    width = trip.width
     lower = int(tensor.bbox.lower()[0])
     held = held or (lambda value, type_: value)
     spelled = _holds(trip)
@@ -6499,10 +6519,16 @@ def _write(trip, tensor, write, values, held=None, masked=True) -> None:
         for i in write:
             if i in done or (i, j) not in values:
                 continue
-            first = i - (i - lower) % width
-            tile = list(range(first, first + width))
-            claim = trip.claim(tensor, first)
-            if claim is not None and all((r, j) in values for r in tile):
+            for width in trip.widths:
+                first = i - (i - lower) % width
+                tile = list(range(first, first + width))
+                claim = trip.claim(tensor, first, width)
+                if claim is not None and all((r, j) in values and r not in done
+                                             for r in tile):
+                    break
+            else:
+                claim = None
+            if claim is not None:
                 # A whole tile written: one access.
                 parts = [each(values[(r, j)]) for r in tile]
                 vector = ScalarType(trip.section.dtype, width)
@@ -6728,10 +6754,12 @@ class _SlotTrip(_LaneTrip):
 
     def __init__(self, builder, context, group, symbols):
         super().__init__(builder, context, group, symbols)
-        from tensorforge.generators.element_group import slot_terms
+        from tensorforge.generators import element_group
         plan = group.lanes
         self.mapping, self.exchange = plan.mapping, plan.exchange
-        self.slot_terms = slot_terms
+        self.slot_terms = element_group.slot_terms
+        self.widths = element_group.slot_widths(self.section, context)
+        self.width = self.widths[0]
         b = builder
         #: The lane, its quantity in its element and its element's first
         #: lane; the output's first column, and the one the lane holds.
@@ -6898,12 +6926,11 @@ def _slot_column(trip) -> None:
                 else:
                     touched |= {i for i in rows if p.rows[0] <= i < p.rows[1]}
         write = sorted(touched)
-    lower = int(tensor.bbox.lower()[0])
     kept = set()
     for i in write:
-        first = i - (i - lower) % trip.width
-        if trip.claim(tensor, first) is not None:
-            kept |= {r for r in range(first, first + trip.width)
+        first, width, claim = trip.tile(tensor, i, write)
+        if claim is not None:
+            kept |= {r for r in range(first, first + width)
                      if r not in write}
     rows = sorted(set(write) | kept)
     reads = [i for i in rows if not (steps[0].assigns and i in write)]
@@ -6914,16 +6941,25 @@ def _slot_column(trip) -> None:
               and trip.mask is not None and not trip.fused)
 
     def read():
-        trip.tiles, trip.slot = {}, 0
+        trip.tiles, trip.slot, trip.reading = {}, 0, set(reads)
         old = {i: trip.own(tensor, i, trip.col) for i in reads}
-        trip.tiles = {}
+        trip.tiles, trip.reading = {}, None
         return old
+
+    spelled = trip.context.target.lexic.kept_value('{0}', trip.section.dtype)
+
+    def back(value):
+        """A row written back as it was read."""
+        return (value if spelled is None else
+                b.rawexpr(spelled, value, type_=fp, hint='q', pure=True,
+                          movable=True))
 
     def added(old):
         values = {}
         for i in rows:
             part = trip.acc.get((i, 0))
-            values[(i, 0)] = (part if i not in old else old[i] if part is None
+            values[(i, 0)] = (part if i not in old
+                              else back(old[i]) if part is None
                               else b.op('add', fp, old[i], part, hint='q'))
         return values
 

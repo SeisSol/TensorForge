@@ -223,6 +223,19 @@ def parse_ceiling_dispatch(text: str):
   return blocks
 
 
+#: What `Options.slot_access` takes.
+SLOT_ACCESSES = ('auto', '16', '32')
+
+
+def parse_slot_access(text: str) -> str:
+  """`auto`, `16` or `32` (`Options.slot_access`)."""
+  text = str(text).strip().lower()
+  if text not in SLOT_ACCESSES:
+    raise ValueError(f'slot_access takes one of {", ".join(SLOT_ACCESSES)}, '
+                     f'not {text!r}')
+  return text
+
+
 #: What `Options.slot_output_read` takes.
 SLOT_OUTPUT_READ = ('auto', 'ahead', 'masked')
 
@@ -3830,6 +3843,20 @@ declare('slot_output_read',
             'cost the section (`element_group.slot_read`).  A chained '
             'section\'s phase whose scaled copies read the column as written '
             'reads ahead.')
+
+declare('slot_access',
+        default='auto',
+        env='TF_SLOT_ACCESS',
+        parse=parse_slot_access,
+        doc='The bytes of a column a lane of the slot form '
+            '(`multi_element_fma` `slots`) reads and writes in one access, '
+            'where its rows and their alignment allow it: `16`, `32`, or '
+            '`auto`, the widest access the target has (`Target.widest_access`)'
+            ', 32 bytes on sm_100 and later and 16 elsewhere, and 16 where '
+            '32 were measured to lose (`element_group.SLOT_NARROW`).  '
+            'SeisSol\'s kernels whose columns allow it took 0.84 to 0.86 of '
+            'the time with 32 bytes on GB200, the geometric mean over 190 of '
+            'them from 256 to 262144 elements.')
 
 declare('slot_rows',
         default='auto',
