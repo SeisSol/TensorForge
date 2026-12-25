@@ -149,15 +149,19 @@ def _output(src, alias):
 def test_the_volume_reads_and_writes_its_output_once(precision):
     """No epilogue tile, and every access of `Q` outside the products:
     the old value read ahead of the first `mma.sync`, the sum written
-    behind the last."""
+    behind the last.  In one function: the one in fewer registers beside
+    it (`Options.ceiling_dispatch`) has a body, and the accesses, of its
+    own."""
     chains = []
-    src = _source(_volume(precision), precision, chains=chains, **CHAIN)
+    src = _source(_volume(precision), precision, chains=chains,
+                  ceiling_dispatch='off', **CHAIN)
     assert chains == [3]
     assert 'ctile' not in src
     q = _output(src, 'Q')
     body = src[src.index('mma.sync'):src.rindex('mma.sync')]
     assert not re.search(r'\bglb_' + q + r'\[', body)
-    plain = _source(_volume(precision), precision, **PLAIN)
+    plain = _source(_volume(precision), precision, ceiling_dispatch='off',
+                    **PLAIN)
     assert 'ctile' in plain
 
 

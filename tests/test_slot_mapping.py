@@ -523,7 +523,8 @@ def test_auto_takes_the_slot_form_on_nvidia_where_it_pays(
         lanes, why = eg.auto_takes(section, me._context(arch, precision,
                                                         **AUTO))
         assert lanes is None and re.search(
-            r"slower|no faster|\dx the per-element kernel's time", why)
+            r"slower|no faster|\dx the per-element kernel's time"
+            r"|times over the faster form's: the slot form", why)
 
 
 def test_auto_takes_no_other_form_on_nvidia():

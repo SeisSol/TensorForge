@@ -25,9 +25,13 @@ class GetElementPtr(AbstractInstruction):
                dest,
                include_extra_offset=True,
                table=None,
-               variant=None):
+               variant=None,
+               hinted=False):
     super(GetElementPtr, self).__init__(context)
     self._src = src
+    # Whether the compiler is told that a pointer read from the batch is one
+    # into global memory (`Lexic.global_hint`).
+    self._hinted = hinted
     # Where the base pointer is read from, when it is not the argument itself.
     # A run whose operand changes between iterations reaches it through a table
     # the kernel builds from arguments it already has, so only the *name* on
@@ -298,6 +302,14 @@ class GetElementPtr(AbstractInstruction):
     """
     addressing = getattr(self._src.obj, 'addressing', None)
     return addressing is not None and addressing.follows_pointer()
+
+  def _reads_pointer(self) -> bool:
+    """Whether an element's address is a pointer read from memory -- the
+    launch's array of them, or a table of the kernel's own -- and not one
+    made from an argument, which the compiler knows to be global."""
+    addressing = getattr(self._src.obj, 'addressing', None)
+    return self.dereferences_the_batch() and (
+        self._table is not None or addressing.to_pointer() == '**')
 
   def _indexed(self) -> bool:
     """Whether this binding reads the launch's index list."""
@@ -796,6 +808,8 @@ class GetElementPtr(AbstractInstruction):
           # pass that the address is a pointer of the element's own, valid to
           # follow for an element the caller did not mask.
           attrs=((('element_pointer', True),) if owns else ())
+          + ((('hinted', True),) if self._hinted and self._reads_pointer()
+             else ())
           + ((('per_mult', True),) if per_mult else ())
           # What `element_pointer` does not say: the address reads the
           # index list and not an array of pointers, so a hint for the

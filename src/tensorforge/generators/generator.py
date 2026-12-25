@@ -1104,12 +1104,12 @@ class Generator:
     #: The per-element kernel `Options.form_dispatch` may build beside this
     #: one: copies of the caller's descriptors made before any build, and its
     #: build once made (`_hold_element_twin`, `_attach_element`) -- shared
-    #: with the siblings; None where no row of
-    #: `element_group.DISPATCH_CHOICES` may name the kernel.
+    #: with the siblings; None where no row of a table may name the kernel
+    #: (`element_group.dispatch_choice`).
     self._element_twin: Optional[dict] = None
-    #: The row of `element_group.DISPATCH_CHOICES` this kernel's launcher
-    #: dispatches by, or would where `_small_refused` says why not; None
-    #: where no row names it.
+    #: The row of a table (`element_group.dispatch_choice`) this kernel's
+    #: launcher dispatches by, or would where `_small_refused` says why not;
+    #: None where no row names it.
     self._dispatch_row = None
     #: What the launch bounds of the kernel's second function ask for, which
     #: large batches run (`Options.ceiling_dispatch`, `_settle_ceiling`), or
@@ -4512,8 +4512,8 @@ class Generator:
     """Copies of the caller's descriptors for the per-element kernel
     `Options.form_dispatch` may build beside this one (`_attach_element`),
     made before any build stores its order on the tensors, as `_autotune`
-    copies them for the small batches' kernel -- only where a row of
-    `element_group.DISPATCH_CHOICES` may name the kernel: `auto`'s
+    copies them for the small batches' kernel -- only where a row of a table
+    may name the kernel (`element_group.dispatch_choice`): `auto`'s
     multi-element layout asked for, the tuner not (`Options.batch_dispatch`
     is its own), the target and the element type of a row, and the list's
     section of a row's kind, whatever form the build then takes.  Not on a
@@ -4552,8 +4552,8 @@ class Generator:
 
   def _attach_element(self) -> None:
     """The per-element kernel the launcher runs up to the rounds of it a row of
-    `element_group.DISPATCH_CHOICES` names (`Options.form_dispatch`), where
-    this build takes the row's form (`element_group.plan_form`) and the row
+    a table names (`Options.form_dispatch`, `element_group.dispatch_choice`),
+    where this build takes the row's form (`element_group.plan_form`) and it
     names its section -- the copies held (`_hold_element_twin`) built once
     with `ELEMENT_OPTIONS` on the caller's options, under this kernel's name
     and `ELEMENT_SUFFIX`, announced by neither.  Kept where it is per
@@ -4633,15 +4633,14 @@ class Generator:
       for section in self._sections:
         section.need = registers_needed(self._context, section.body,
                                         self._num_threads)
-      need = max(section.need for section in self._sections)
-      blocks = None if asked == 'auto' else asked
-      if blocks is None and self._element_group is not None:
-        blocks = ceiling.slot_blocks(self._context.target.hw, need,
-                                     self._context.fp_type)
+      hw = self._context.target.hw
       self._ceiling = ceiling.choose(
-          self._context.target.hw,
-          self._num_threads * self._launch.mults_per_block, need,
-          held=self._resident_blocks(), blocks=blocks)
+          hw, self._num_threads * self._launch.mults_per_block,
+          max(section.need for section in self._sections),
+          held=self._resident_blocks(),
+          blocks=None if asked == 'auto' else asked,
+          least=(ceiling.LEAST if self._element_group is None
+                 else ceiling.slot_least(hw, self._context.fp_type)))
       if self._ceiling is None:
         why = 'no ceiling for what the body needs and the blocks an SM takes'
     self._ceiling_refused = why
@@ -4669,35 +4668,30 @@ class Generator:
       return why
     if not slots and (not self._launch.persistent or options.resident_grid > 0
                       or self._one_round(self._launch.cooperative)):
-      # Its grid is not the device's, which the rounds are counted in.  The
-      # slot form's are of the elements its blocks take.
+      # Its grid is not the device's, which the rounds are counted in.
       return 'grid'
     if any(ceiling.rolled(section.body) for section in self._sections):
       return 'a loop inside of the element\'s body'
     return None
 
-  def _large_from(self) -> str:
-    return f'large_from_{self._base_kernel_name}()'
-
   def _fewer_rounds(self, count: str) -> str:
+    """The launcher's test for the batches the second function runs
+    (`_generate_fewer_rounds`)."""
     return f'fewer_rounds_{self._base_kernel_name}({count})'
 
-  def _large_test(self, counts: List[str]) -> str:
-    """The launcher's test for the batches the second function runs: the
-    count from which on it is faster, asked at the first launch
-    (`_generate_large_from`), or for the slot form whether it needs fewer
-    rounds (`_generate_fewer_rounds`)."""
-    if self._element_group is not None:
-      return self._fewer_rounds(counts[0])
-    return f'{counts[0]} >= {self._large_from()}'
+  def _ceiling_spill(self) -> int:
+    """The bytes of local memory a thread of the second function may take on
+    top of one of the first (`ceiling.SPILL`)."""
+    return (ceiling.SPILL if self._element_group is None
+            else ceiling.SLOT_SPILL)
 
   def _generate_rooms(self, writer, lexic, kernel_name, shmemsize) -> str:
     """Statements that ask the runtime how many multiprocessors the device
     has (`smCount`) and how many blocks of the kernel's first and of its
     second function one holds at once (`held`, `heldLarge`).  Returned: the
-    condition the second is worth a launch under at all (`ceiling.SPILL`) --
-    an SM holds more of its blocks, and the compiler did not spill more than
-    that for it."""
+    condition the second is worth a launch under at all -- an SM holds more
+    of its blocks, and the compiler did not spill more for it than it may
+    (`_ceiling_spill`)."""
     x, y, z = self._launch.block
     writer(f'{lexic.kernel_range_object("block", f"{x}, {y}, {z}")};')
     writer(lexic.multiprocessor_count('smCount'))
@@ -4707,17 +4701,19 @@ class Generator:
                                kernel_name + Generator.LARGE_SUFFIX,
                                'block', shmemsize))
     return (f'heldLarge > held && localLarge <= local + '
-            f'{ceiling.SPILL}')
+            f'{self._ceiling_spill()}')
 
   def _generate_fewer_rounds(self, writer, lexic, kernel_name,
                              shmemsize) -> None:
-    """Whether the launcher takes the slot form's second function for a
-    batch (`Options.ceiling_dispatch`): where the device, which holds more of
-    its blocks at once, needs fewer rounds of them for it
-    (`generators.ceiling`) -- and never where it gains nothing, which the
-    runtime says at the first launch (`_generate_rooms`).  A round is what
-    the device holds of a function at once, in elements."""
-    elements = self._element_group.elements
+    """Whether the launcher takes the second function for a batch
+    (`Options.ceiling_dispatch`): where the device, which holds more of its
+    blocks at once, needs fewer rounds of them for it (`generators.ceiling`)
+    -- and never where it gains nothing, which the runtime says at the first
+    launch (`_generate_rooms`).  A round is what the device holds of a
+    function at once, in elements."""
+    elements = (self._launch.mults_per_block * max(1, self._stack)
+                if self._element_group is None
+                else self._element_group.elements)
     with writer.Block(f'static bool {self._fewer_rounds("std::size_t count")}'):
       writer('struct Round { std::size_t first, second; };')
       with Block(writer, 'static const Round round = []', '();'):
@@ -4731,27 +4727,6 @@ class Generator:
         writer('return Round{first, first};')
       writer('return (count + round.second - 1) / round.second '
              '< (count + round.first - 1) / round.first;')
-
-  def _generate_large_from(self, writer, lexic, kernel_name,
-                           shmemsize) -> None:
-    """The count from which on the launcher takes the second function
-    (`Options.ceiling_dispatch`): past `ceiling.ROUNDS` rounds of the
-    elements the device holds of the first -- and none where the compiler
-    spilled more than `ceiling.SPILL` for the second or an SM holds no more
-    of its blocks, which the runtime says at the first launch."""
-    launch = self._launch
-    elements = (ceiling.ROUNDS * launch.mults_per_block
-                * max(1, self._stack))
-    with writer.Block(f'static std::size_t {self._large_from()}'):
-      writer('static std::size_t from = 0;')
-      with writer.If('from == 0'):
-        gains = self._generate_rooms(writer, lexic, kernel_name, shmemsize)
-        with writer.If(gains):
-          writer(f'from = static_cast<std::size_t>({elements}) * smCount * '
-                 f'held + 1;')
-        with writer.Block('else'):
-          writer('from = ~static_cast<std::size_t>(0);')
-      writer('return from;')
 
   def _write_large_function(self, writer, body: str) -> None:
     """The kernel's second function: the first one's body, under launch
@@ -4956,7 +4931,7 @@ class Generator:
           writer(f'return launch_config_{self._small._base_kernel_name}'
                  f'({given});')
       if self._ceiling is not None and not large:
-        with writer.If(self._large_test(counts)):
+        with writer.If(self._fewer_rounds(counts[0])):
           writer(f'return launch_config_{self._base_kernel_name}'
                  f'{Generator.LARGE_SUFFIX}({given});')
       for i in self.count_heads():
@@ -5074,10 +5049,7 @@ class Generator:
       self._generate_dispatch(writer, lexic)
     large_name = kernel_name + Generator.LARGE_SUFFIX
     if self._ceiling is not None:
-      if self._element_group is not None:
-        self._generate_fewer_rounds(writer, lexic, kernel_name, shmemsize)
-      else:
-        self._generate_large_from(writer, lexic, kernel_name, shmemsize)
+      self._generate_fewer_rounds(writer, lexic, kernel_name, shmemsize)
       self._generate_launch_config(writer, lexic, large_name, shmemsize,
                                    large=True)
     groups = self._launch_groups()
@@ -5121,7 +5093,7 @@ class Generator:
                                      shmem=shmem, coop=coop)
 
       if self._ceiling is not None:
-        with writer.If(self._large_test(counts)):
+        with writer.If(self._fewer_rounds(counts[0])):
           writer(lexic.set_shmem_size(large_name, 'config.sharedMemBytes'))
           writer(f'{call(large_name, "grid", "block", "config.sharedMemBytes")};')
           writer('CHECK_ERR;')
@@ -5704,7 +5676,14 @@ class Generator:
 
   def _emit_ir(self, descr_list):
     # find local data from batches
-    builder = GetElementPtrBuilder(self._context, self._scopes)
+    # The slot form reads its elements from global memory where the other
+    # kernels read their copies, and gains by a compiler that knows it: 1 % on
+    # GB200 over 156 kernels, and accesses of 32 bytes (`slot_widths`).  The
+    # per-element ones lose as much, up to 20 % (Horizon 155712).
+    builder = GetElementPtrBuilder(
+        self._context, self._scopes,
+        hinted=(self._element_group is not None and
+                element_group.plan_form(self._element_group) == 'slots'))
     self._scopes.add_scope()
     for symbol in self._scopes.get_global_scope().values():
       if getattr(symbol.obj, 'is_variant', False):
@@ -6691,16 +6670,13 @@ class Generator:
     if self._dispatch_row is not None:
       writer(f'// form_dispatch: {self._dispatch_note()}')
     if self._ceiling is not None:
-      when = (f'past {ceiling.ROUNDS} rounds of what the device holds of '
-              f'this function' if self._element_group is None else
-              'where the device needs fewer rounds of it than of this '
-              'function')
-      writer(f'// ceiling_dispatch: {when}, '
+      writer(f'// ceiling_dispatch: where the device needs fewer rounds of '
+             f'it than of this function, '
              f'kernel_{self._base_kernel_name}{Generator.LARGE_SUFFIX}, the '
              f'same body in at most {self._ceiling.registers} registers a '
              f'thread, {self._ceiling.blocks} blocks an SM -- where that '
-             f'spills no more than {ceiling.SPILL} B a thread on top of this '
-             f'one')
+             f'spills no more than {self._ceiling_spill()} B a thread on top '
+             f'of this one')
     elif (self._ceiling_refused is not None and self._context
           .get_user_options().ceiling_dispatch != 'auto'):
       # Asked for by number.
@@ -6860,10 +6836,7 @@ class Generator:
       # The function large batches run (`Options.ceiling_dispatch`).
       info['ceiling'] = dict(blocks=self._ceiling.blocks,
                              registers=self._ceiling.registers,
-                             rounds=(ceiling.ROUNDS
-                                     if self._element_group is None
-                                     else 'fewer'),
-                             spill=ceiling.SPILL)
+                             spill=self._ceiling_spill())
     return info
 
   def _dispatch_note(self) -> str:
@@ -6874,7 +6847,7 @@ class Generator:
     form = element_group.FORM_WORDS[row.form]
     if self._small is None:
       return (f'not taken ({self._small_refused}); the {form} at every '
-              f'batch (DISPATCH_CHOICES: {row.why})')
+              f'batch ({row.table}: {row.why})')
     built = ', '.join(
         f'{name}={int(value) if isinstance(value, bool) else value}'
         for name, value in ELEMENT_OPTIONS.items())
@@ -6882,7 +6855,7 @@ class Generator:
             f'every operand as this kernel stores it) up to '
             f'{row.rounds} round{"" if row.rounds == 1 else "s"} of what the '
             f'device holds of it, the {form} past that '
-            f'(DISPATCH_CHOICES: {row.why})')
+            f'({row.table}: {row.why})')
 
   def register_param_table(self, table) -> None:
     """Take a table into the kernel's signature in place of its members.

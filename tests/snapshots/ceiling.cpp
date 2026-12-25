@@ -63,9 +63,9 @@ struct LaunchConfig {
 };
 } // namespace tensorforge
 #endif
-static std::size_t large_from_kernel() {
-  static std::size_t from = 0;
-  if (from == 0) {
+static bool fewer_rounds_kernel(std::size_t count) {
+  struct Round { std::size_t first, second; };
+  static const Round round = [] {
     dim3 block (16, 8, 1);
     int smCount = 0;
         {
@@ -99,14 +99,13 @@ static std::size_t large_from_kernel() {
           CHECK_ERR;
           localLarge = attributes.localSizeBytes;
         }
+    const std::size_t first = std::max<std::size_t>(1, static_cast<std::size_t>(8) * smCount * held);
     if (heldLarge > held && localLarge <= local + 64) {
-      from = static_cast<std::size_t>(24) * smCount * held + 1;
+      return Round{first, static_cast<std::size_t>(8) * smCount * heldLarge};
     }
-    else {
-      from = ~static_cast<std::size_t>(0);
-    }
-  }
-  return from;
+    return Round{first, first};
+  }();
+  return (count + round.second - 1) / round.second < (count + round.first - 1) / round.first;
 }
 static tensorforge::LaunchConfig launch_config_kernel_large(size_t numElements0, void* streamPtr) {
   (void)numElements0;
@@ -141,7 +140,7 @@ static tensorforge::LaunchConfig launch_config_kernel_large(size_t numElements0,
   return config;
 }
 tensorforge::LaunchConfig launch_config_kernel(size_t numElements0, void* streamPtr) {
-  if (numElements0 >= large_from_kernel()) {
+  if (fewer_rounds_kernel(numElements0)) {
     return launch_config_kernel_large(numElements0, streamPtr);
   }
   (void)numElements0;
@@ -189,7 +188,7 @@ void launcher_kernel(
   dim3 grid (config.grid[0], config.grid[1], config.grid[2]);
   cudaStream_t stream = (streamPtr != nullptr) ? static_cast<cudaStream_t>(streamPtr) : 0;
   const unsigned * flags0Arg = (const unsigned *)flags0;
-  if (numElements0 >= large_from_kernel()) {
+  if (fewer_rounds_kernel(numElements0)) {
     static bool shmemsizeset = false;
         if (!shmemsizeset) {
           cudaFuncSetAttribute(kernel_kernel_large, cudaFuncAttributeMaxDynamicSharedMemorySize, config.sharedMemBytes);
@@ -224,7 +223,7 @@ __launch_bounds__(128, 1)
    {
     using namespace tensorforge::literals;
     // options: multi_element=off
-    // ceiling_dispatch: past 3 rounds of what the device holds of this function, kernel_kernel_large, the same body in at most 96 registers a thread, 5 blocks an SM -- where that spills no more than 64 B a thread on top of this one
+    // ceiling_dispatch: where the device needs fewer rounds of it than of this function, kernel_kernel_large, the same body in at most 96 registers a thread, 5 blocks an SM -- where that spills no more than 64 B a thread on top of this one
     // launch: 16 lanes x 8 per block = block 16x8x1, 8704 B shared, occupancy grid
     // operands:
     //   m0 16×16(16×16) {0..16}×{0..16} strided

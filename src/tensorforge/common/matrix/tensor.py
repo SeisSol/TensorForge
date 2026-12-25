@@ -166,6 +166,11 @@ class Tensor:
         self.spp = spp
         self.datatype = datatype
         self.alignment = alignment
+        #: What each element starts on, in bytes, where that is more than a
+        #: column (`alignment`); 0 where nothing says so.  A reader that knows
+        #: the columns' distance finds from it which of them are aligned
+        #: further than all are: past 224 bytes a column, on 32.
+        self.start_alignment = 0
         #: What the caller states about the data beyond what a kernel is built
         #: from: the tensor attributes yateto exports, as far as the frontend
         #: reads them (`DescriptionReader.TENSOR_ATTRIBUTES`).

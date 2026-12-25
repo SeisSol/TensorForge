@@ -487,6 +487,22 @@ class DescriptionReader(Reader):
                                values, datatype, d.get('alignment', 0),
                                residence=residence,
                                attrs=self._tensor_attrs(name, d.get('attrs')))
+    self._cache[name].start_alignment = self._starts_on(d, datatype)
+
+  def _starts_on(self, d, datatype) -> int:
+    """What each element of a tensor starts on, in bytes: the base of the
+    layout rule the build follows (`YatetoFrontend.device_layout_rule`), and
+    0 -- nothing said -- for a build without one or a tensor that does not
+    align.  A description does not tell a tensor that aligns from one whose
+    columns happen to be as long, and those are small, so a column has to be
+    as long as the base."""
+    rule = getattr(self._arch, 'layoutRule', None)
+    storage = d['storage']
+    if (rule is None or storage['type'] != 'bbox' or not storage['sizes']
+            or d.get('alignment', 0) < rule.columns
+            or storage['sizes'][0] * datatype.size() < rule.base):
+      return 0
+    return rule.base
 
   #: The tensor attributes this side reads, and the values it reads them as.
   #:
@@ -982,9 +998,12 @@ class YatetoFrontend:
   #: The device layout rule's parameters, in bytes (`device_layout_rule`).
   #:
   #: Columns padded to 16 bytes: one 16-byte access, the widest a lane reads
-  #: in one instruction on every target.  Elements starting on 64 bytes: what
-  #: PVC's 2D block messages want of a base, and harmless elsewhere; NVIDIA
-  #: and AMD are to be measured, which is why these are parameters.
+  #: in one instruction on every target but NVIDIA's from sm_100 on, which has
+  #: 32 (`Target.widest_access`).  Padding for it as well costs more than it
+  #: gives; the columns of order 6 and 8, and in double precision of order 4
+  #: and up, are multiples of 32 bytes without.  Elements starting on 64 bytes:
+  #: what PVC's 2D block messages want of a base, and what tells which columns
+  #: start on 32 (`Tensor.start_alignment`).
   LAYOUT_COLUMNS = 16
   LAYOUT_BASE = 64
 

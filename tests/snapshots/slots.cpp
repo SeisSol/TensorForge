@@ -55,10 +55,15 @@ __launch_bounds__(128, 1)
         __syncwarp();
         const auto batchId2 = batchId1 + (gridDim.x * 12) < numElements0 ? batchId1 + (gridDim.x * 12) : batchId1;
         const float *const __restrict__ glb_m0 = &m0[batchId0][0 + m0_extraOffset];
+        __builtin_assume(__isGlobal(glb_m0));
         const float *const __restrict__ glb_m1 = &m1[batchId0][0 + m1_extraOffset];
+        __builtin_assume(__isGlobal(glb_m1));
         float *const __restrict__ glb_m2 = &m2[batchId0][0 + m2_extraOffset];
+        __builtin_assume(__isGlobal(glb_m2));
         const float *const __restrict__ glb_m4 = &m4[batchId0][0 + m4_extraOffset];
+        __builtin_assume(__isGlobal(glb_m4));
         const float *const __restrict__ glb_m6 = &m6[batchId0][0 + m6_extraOffset];
+        __builtin_assume(__isGlobal(glb_m6));
         int32_t q = threadIdx.x % 9;
         int32_t f = threadIdx.x - q;
         int32_t c = q * 16;
@@ -66,8 +71,6 @@ __launch_bounds__(128, 1)
         int32_t a = 4 + c;
         tensorforge::VectorT<float, 4> e = *(tensorforge::VectorT<float, 4>*)&glb_m2[a];
         ... 1 more like these 2 lines
-        float e = e[2];
-        float e = e[3];
         tensorforge::VectorT<float, 4> e = *(tensorforge::VectorT<float, 4>*)&glb_m0[c];
         float e = e[0];
         float r = tensorforge::gather<32>(e, f);
@@ -160,17 +163,16 @@ __launch_bounds__(128, 1)
         float x = 10.5f * t + (-5.833333333333333f * t);
         float q = (e[0]) + x;
         ... 5 more like it
-        tensorforge::VectorT<float, 4> q = {(e[0]), ((e[1]) + x), ((e[2]) + x), ((e[3]) + (6.666666666666667f * t))};
+        float q = tensorforge::opaque((e[2]));
+        float q = tensorforge::opaque((e[3]));
+        tensorforge::VectorT<float, 4> q = {(tensorforge::opaque((e[0]))), ((e[1]) + x), ((e[2]) + x), ((e[3]) + (6.666666666666667f * t))};
         if (batchIdActive0) {
           *(tensorforge::VectorT<float, 4>*)&glb_m2[c] = q;
         }
         tensorforge::VectorT<float, 4> q = {q, q, q, q};
         if (batchIdActive0) {
           *(tensorforge::VectorT<float, 4>*)&glb_m2[a] = q;
-        }
-        tensorforge::VectorT<float, 4> q = {q, q, e, e};
-        if (batchIdActive0) {
-          *(tensorforge::VectorT<float, 4>*)&glb_m2[a] = q;
+        ... 1 more like these 4 lines
         }
         __syncwarp();
       }

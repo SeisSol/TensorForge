@@ -223,6 +223,19 @@ def parse_ceiling_dispatch(text: str):
   return blocks
 
 
+#: What `Options.slot_access` takes.
+SLOT_ACCESSES = ('auto', '16', '32')
+
+
+def parse_slot_access(text: str) -> str:
+  """`auto`, `16` or `32` (`Options.slot_access`)."""
+  text = str(text).strip().lower()
+  if text not in SLOT_ACCESSES:
+    raise ValueError(f'slot_access takes one of {", ".join(SLOT_ACCESSES)}, '
+                     f'not {text!r}')
+  return text
+
+
 #: What `Options.slot_output_read` takes.
 SLOT_OUTPUT_READ = ('auto', 'ahead', 'masked')
 
@@ -3646,40 +3659,35 @@ declare('ceiling_dispatch',
             'gives a thread what the body can use, and of blocks of 128 '
             'threads two fit an SM: two warps a scheduler, which both wait '
             'on memory at times.  With 168, 128 or 96 registers a thread, '
-            'three, four or five warps share it, each a little slower.  In '
-            'time over the one function, as the geometric mean over 152 of '
-            'SeisSol\'s per-element kernels, elastic and acoustic, orders 4 '
-            'to 8, both precisions: 0.98 at 16384 elements, 0.92 at 65536 '
-            'and 0.91 at 262144 on GB200, 1.07 the worst there (Horizon '
-            '152949), and 0.95, 0.93 and 0.92, 1.01 the worst, on GH200 '
-            '(Vista 1264881); and 1.00 up to 3 rounds of what the device '
-            'holds of the first function, where the launcher keeps it '
-            '(`ceiling.ROUNDS`).  On an RTX 3080, whose SMs have less than '
-            'half the memory bandwidth, 39 kernels ran at 1.02 of the time, '
-            'the worst at 1.6: `auto` leaves other architectures their one '
-            'function (`ceiling.ARCHS`).\n'
-            'The blocks are the most whose registers lie no more than '
-            '`ceiling.MARGIN` below what the body is estimated to need '
-            '(`abstract_instruction.registers_needed`).  Whether the '
-            'compiler spilled for them is asked of the runtime at the first '
-            'launch: a second function that takes more than `ceiling.SPILL` '
-            'bytes of local memory on top of the first one\'s, or of which '
-            'an SM holds no more blocks, is not launched.  In one launch '
-            'over one element count, with no loop inside of the element\'s '
-            'body (a rolled reduction, a merged run), and not in a kernel '
-            'the tuner picked (`autotune`) or one built for small batches.  '
-            'nvcc took 1.1 times as long over 39 of such kernels, 1.5 at '
-            'most.\n'
+            'three, four or five warps share it, each a little slower, and '
+            'the launcher takes that function where the device needs fewer '
+            'rounds of it for the batch, as many elements as it holds at '
+            'once a round.  In time over the one function, as the geometric '
+            'mean over 163 of SeisSol\'s per-element kernels, elastic and '
+            'acoustic, both precisions: 0.94 at 16384 elements, 0.88 at '
+            '65536 and 0.87 at 262144 on GB200, 1.18 the worst from 4096 on '
+            '(Horizon 155725, 155740); on GH200, over 152 of them, 0.95 at '
+            '16384 and 0.93 at 65536 (Vista 1264257).  On an RTX 3080, whose '
+            'SMs have less than half the memory bandwidth, 39 kernels ran at '
+            '1.02 of the time, the worst at 1.6: `auto` leaves other '
+            'architectures their one function (`ceiling.ARCHS`).\n'
+            'How many blocks follows from what the body is estimated to need '
+            '(`abstract_instruction.registers_needed`, `ceiling.WARPS`).  '
+            'Whether the compiler spilled for them is asked of the runtime '
+            'at the first launch: a second function that takes more than '
+            '`ceiling.SPILL` bytes of local memory on top of the first '
+            'one\'s, or of which an SM holds no more blocks, is not '
+            'launched.  In one launch over one element count, with no loop '
+            'inside of the element\'s body (a rolled reduction, a merged '
+            'run), and not in a kernel the tuner picked (`autotune`) or one '
+            'built for small batches.  nvcc took 1.1 times as long over 39 '
+            'of such kernels, 1.5 at most.\n'
             'Of the multi-element forms (`multi_element`) the slot form '
-            'alone has one, for three blocks an SM and where the estimate '
-            'lies in the band those were measured in (`ceiling.SLOT_NEED`).  '
-            'A batch is a few rounds of its blocks, and the launcher takes '
-            'the second function where the device needs fewer rounds of it: '
-            '43 of 140 of SeisSol\'s kernels in that form gain by it, on '
-            'GB200 the elastic ones to 0.81 of the time at 4096 elements and '
-            '0.87 at 65536, the acoustic ones from 32768 on, to 0.93 at '
-            '65536 (Horizon 153557); on GH200 in single precision alone, to '
-            '0.75 and 0.95 (Vista 1266044).\n'
+            'alone has one, by the same rule, and none that spills more '
+            '(`ceiling.SLOT_SPILL`): 128 kernels take 0.985 of the time at '
+            '16384 elements and 0.97 at 262144 on GB200, 1.10 the worst.  On '
+            'GH200 it has one in single precision alone, for large bodies '
+            '(`ceiling.SLOT_LEAST_SM90`).\n'
             'Not part of the options a kernel\'s comment lists; its own line '
             'there says what the second function is.')
 
@@ -3689,8 +3697,9 @@ declare('form_dispatch',
         parse=parse_form_dispatch,
         codegen=False,
         doc='Where `multi_element` `auto` takes a section in a multi-element '
-            'form and a row of `element_group.DISPATCH_CHOICES` gives the '
-            'rounds of the per-element kernel up to which it was measured '
+            'form and a row of `element_group.DISPATCH_CHOICES` or '
+            '`LANES_ONLY_CHOICES` gives the rounds of the per-element kernel '
+            'up to which it was measured '
             'faster, build that kernel too and let the launcher pick by the '
             'launch\'s element count: the per-element kernel for as many times '
             'the elements the device holds of it at once, the runtime asked at '
@@ -3708,7 +3717,12 @@ declare('form_dispatch',
             'that take the slot form, F32 and F64, on GB200 and GH200, the rows '
             'leave 2.2 % against the faster of the two kernels at each batch '
             'from 64 to 65536 elements, one round for every kernel 5.2 %, the '
-            'form alone 27 % (Horizon 151954, Vista 1263411).  The '
+            'form alone 27 % (Horizon 151954, Vista 1263411); on GB200 with '
+            '32 bytes an access and a second function in each form (`slot_'
+            'access`, `ceiling_dispatch`), over 381 of these kernels at o2 to '
+            'o8 from 256 to 262144 elements, 1.5 %, one round 6.6 %, the form '
+            'alone 16 % and the per-element kernel alone 36 % (Horizon '
+            '155843, 155882).  The '
             'per-element kernel is built with '
             '`multi_element` off, `pack_operands` off and `prepare_operands` '
             'off, so that it reads every operand as the form stores it: the '
@@ -3854,6 +3868,20 @@ declare('slot_output_read',
             'cost the section (`element_group.slot_read`).  A chained '
             'section\'s phase whose scaled copies read the column as written '
             'reads ahead.')
+
+declare('slot_access',
+        default='auto',
+        env='TF_SLOT_ACCESS',
+        parse=parse_slot_access,
+        doc='The bytes of a column a lane of the slot form '
+            '(`multi_element_fma` `slots`) reads and writes in one access, '
+            'where its rows and their alignment allow it: `16`, `32`, or '
+            '`auto`, the widest access the target has (`Target.widest_access`)'
+            ', 32 bytes on sm_100 and later and 16 elsewhere, and 16 where '
+            '32 were measured to lose (`element_group.SLOT_NARROW`).  '
+            'SeisSol\'s kernels whose columns allow it took 0.84 to 0.86 of '
+            'the time with 32 bytes on GB200, the geometric mean over 190 of '
+            'them from 256 to 262144 elements.')
 
 declare('slot_rows',
         default='auto',

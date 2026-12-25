@@ -327,6 +327,7 @@ AUTO_FORMS = [
     ('gpu_localFlux[0]', 8, 's', 'sm_100a', 'element'),
     ('gpu_localFlux[0]', 8, 'd', 'sm_90a', 'element'),
     ('gpu_derivative', 8, 's', 'sm_90a', 'element'),
+    ('gpu_derivative', 8, 's', 'sm_100a', 'slots'),
     ('gpu_derivative', 8, 'd', 'sm_100a', 'slots'),
     ('gpu_derivative', 8, 'd', 'sm_90a', 'slots'),
     ('gpu_derivative/sparse', 6, 's', 'sm_90a', 'slots'),
@@ -342,11 +343,12 @@ AUTO_FORMS = [
     ('gpu_neighboringFluxPre[0]', 10, 's', 'sm_90a', 'element'),
     ('gpu_neighboringFluxPre[0]', 10, 's', 'sm_100a', 'tile'),
     # SeisSol's own kernels (the seissol63 set): the fluxes in F64 per
-    # element on every NVIDIA target, where the slot form lost; the rows of
-    # the slot form's wins, `auto`'s rule's form.
+    # element on every NVIDIA target the jobs left out, where the slot form
+    # lost; the rows of the slot form's wins, `auto`'s rule's form.
     ('gpu_localFluxAllPre', 6, 'd', 'sm_90a', 'element'),
     ('gpu_localFluxAllPre', 6, 'd', 'sm_80', 'element'),
-    ('gpu_neighboringFluxPre[0]', 8, 'd', 'sm_100a', 'element'),
+    ('gpu_neighboringFluxPre[0]', 8, 'd', 'sm_100a', 'slots'),
+    ('gpu_neighboringFluxPre[0]', 8, 'd', 'sm_80', 'element'),
     ('gpu_localFluxAllPre', 4, 's', 'sm_100a', 'slots'),
     ('gpu_neighboringFluxPre[0]', 4, 'd', 'sm_90a', 'element'),
     ('gpu_derivative/sparse', 8, 'd', 'sm_100a', 'slots')]
@@ -402,38 +404,38 @@ MASTER = {
     ('gpu_localFluxAll', 'Pre', 6): ('ssss', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 7): ('ssse', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 8): ('sses', 'ssss'),
-    ('gpu_neighboringFlux[0]', 'Pre', 4): ('sese', 'ssss'),
+    ('gpu_neighboringFlux[0]', 'Pre', 4): ('ssse', 'ssss'),
     ('gpu_neighboringFlux[0]', 'Pre', 5): ('ssse', 'ssse'),
     ('gpu_neighboringFlux[0]', 'Pre', 6): ('eeee', 'ssee'),
-    ('gpu_neighboringFlux[0]', 'Pre', 7): ('eeee', 'ssse'),
-    ('gpu_neighboringFlux[0]', 'Pre', 8): ('sees', 'sess'),
+    ('gpu_neighboringFlux[0]', 'Pre', 7): ('esee', 'ssse'),
+    ('gpu_neighboringFlux[0]', 'Pre', 8): ('sses', 'ssss'),
     ('gpu_neighboringFlux[1]', 'Pre', 5): ('ssss', 'ssss'),
     ('gpu_neighboringFlux[1]', 'Pre', 6): ('ssss', 'ssss'),
     ('gpu_neighboringFlux[1]', 'Pre', 7): ('ssss', 'ssss'),
     ('gpu_neighboringFlux[1]', 'Pre', 8): ('ssss', 'ssss'),
-    ('gpu_neighboringFlux[5]', 'Pre', 4): ('sese', 'ssss'),
+    ('gpu_neighboringFlux[5]', 'Pre', 4): ('ssse', 'ssss'),
     ('gpu_neighboringFlux[5]', 'Pre', 6): ('eeee', 'ssss'),
-    ('gpu_neighboringFlux[5]', 'Pre', 7): ('eses', 'ssss'),
+    ('gpu_neighboringFlux[5]', 'Pre', 7): ('sses', 'ssss'),
     ('gpu_neighboringFlux[5]', 'Pre', 8): ('eeee', 'eeee'),
-    ('gpu_neighboringFlux[6]', 'Pre', 8): ('eeee', 'seee'),
-    ('gpu_neighboringFlux[11]', 'Pre', 6): ('eeee', 'ssss'),
+    ('gpu_neighboringFlux[6]', 'Pre', 8): ('eeee', 'eeee'),
+    ('gpu_neighboringFlux[11]', 'Pre', 6): ('ssee', 'ssss'),
     ('gpu_neighboringFlux[11]', 'Pre', 7): ('sses', 'ssss'),
     ('gpu_neighboringFlux[11]', 'Pre', 8): ('eeee', 'sese'),
     ('gpu_localFluxAll', '', 4): ('ssss', 'ssss'),
     ('gpu_localFluxAll', '', 5): ('ssss', 'ssss'),
     ('gpu_localFluxAll', '', 6): ('ssse', 'ssss'),
     ('gpu_localFluxAll', '', 7): ('esee', 'sses'),
-    ('gpu_localFluxAll', '', 8): ('eees', 'sses'),
+    ('gpu_localFluxAll', '', 8): ('eees', 'eses'),
     ('gpu_localFlux[0]', '', 4): ('ssse', 'ssse'),
     ('gpu_localFlux[2]', '', 4): ('ssss', 'ssss'),
-    ('gpu_localFlux[0]', '', 5): ('sese', 'ssse'),
+    ('gpu_localFlux[0]', '', 5): ('ssse', 'ssse'),
     ('gpu_localFlux[2]', '', 5): ('ssss', 'ssss'),
-    ('gpu_localFlux[0]', '', 6): ('eeee', 'seee'),
-    ('gpu_localFlux[2]', '', 6): ('eeee', 'ssse'),
-    ('gpu_localFlux[0]', '', 7): ('eeee', 'eeee'),
-    ('gpu_localFlux[2]', '', 7): ('eeee', 'ssse'),
+    ('gpu_localFlux[0]', '', 6): ('eeee', 'ssee'),
+    ('gpu_localFlux[2]', '', 6): ('ssee', 'ssse'),
+    ('gpu_localFlux[0]', '', 7): ('eeee', 'ssee'),
+    ('gpu_localFlux[2]', '', 7): ('esee', 'ssse'),
     ('gpu_localFlux[0]', '', 8): ('eeee', 'eeee'),
-    ('gpu_localFlux[2]', '', 8): ('eeee', 'sese')}
+    ('gpu_localFlux[2]', '', 8): ('seee', 'ssse')}
 
 
 @pytest.mark.parametrize('kernel,pre,order', MASTER,
@@ -463,10 +465,10 @@ RELATIONS = {20: ((70, 70, 145), 162), 35: ((138, 140, 344), 398),
 #: Where these relations stay per element and the others take the slot form:
 #: (rows, precision, architecture, columns).
 PARTING = [(20, 'd', 'sm_90a', 9), (20, 'd', 'sm_90a', 4),
-           (35, 'd', 'sm_100a', 9), (56, 'd', 'sm_100a', 4),
-           (56, 's', 'sm_90a', 4),
-           *[(rows, 's', arch, 4) for rows in (84, 120)
-             for arch in ('sm_90a', 'sm_100a')], (84, 'd', 'sm_100a', 4)]
+           *[(rows, 's', 'sm_90a', 4) for rows in (56, 84, 120)],
+           (56, 's', 'sm_100a', 9), (56, 'd', 'sm_100a', 9),
+           (84, 'd', 'sm_100a', 9), (120, 's', 'sm_100a', 9),
+           (120, 's', 'sm_100a', 4), (120, 'd', 'sm_100a', 4)]
 
 
 @pytest.mark.parametrize('rows', RELATIONS)

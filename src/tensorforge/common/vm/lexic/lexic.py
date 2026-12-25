@@ -146,6 +146,19 @@ class Lexic(ABC):
     stars = ('*const ' * (depth - 1) + '*') if inner_const else '*' * depth
     return f'{lhs}{elem} {stars}{ptr}{qual}'
 
+  def kept_value(self, value: str, datatype) -> 'str | None':
+    """`value`, of `datatype`, an entry of a wide access that is written back
+    as it was read, where the compiler would otherwise leave it out and split
+    the access around it; None where it does not, or does no harm by it."""
+    return None
+
+  def global_hint(self, name: str) -> 'str | None':
+    """A statement that tells the compiler that the pointer `name` is one
+    into global memory, where neither the pointer's type says so
+    (`pointer_type`) nor the compiler finds out; None where there is none to
+    give."""
+    return None
+
   def shared_pointer_type(self, elem: str, restrict: bool = False) -> str:
     """The declarator for a window into the shared arena, without the name.
 

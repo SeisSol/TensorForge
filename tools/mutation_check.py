@@ -6924,8 +6924,9 @@ GROUPS = {
          sub(ME_SECTION, '            trip.acc[(i, j)] = (None if steps[0].assigns or late\n',
              '            trip.acc[(i, j)] = (None if True\n', 1)),
         ('a tile written where a row of it is not',
-         sub(ME_SECTION, '            if claim is not None and all((r, j) in values for r in tile):\n',
-             '            if claim is not None:\n', 1)),
+         sub(ME_SECTION, '                if claim is not None and all((r, j) in values and r not in done\n'
+                         '                                             for r in tile):\n',
+             '                if claim is not None:\n', 1)),
         ('a lane\'s write without its mask',
          sub(ME_SECTION, '                    _address(b, tensor, i, col), predicate=predicate)\n',
              '                    _address(b, tensor, i, col))\n', 1)),
@@ -8908,7 +8909,7 @@ GROUPS = {
          sub(ME_SECTION, '    trip.acc = {(i, 0): None for i in write}\n',
              '    trip.acc = {(i, 0): trip.own(tensor, i, trip.col) for i in write}\n', 1)),
         ('a tile the column writes in part written row by row',
-         sub(ME_SECTION, '            kept |= {r for r in range(first, first + trip.width)\n'
+         sub(ME_SECTION, '            kept |= {r for r in range(first, first + width)\n'
                          '                     if r not in write}\n',
              '            kept |= set()\n', 1)),
         ('the idle lanes holding an element',
@@ -10997,8 +10998,8 @@ GROUPS = {
     # copies' rows -- a padding row copied into a logical cell.
     'padding': ('tests/test_poisoned_padding.py -n 6', [
         ("the slot form's straddled tile written back with zeros",
-         sub(ME_SECTION, "            values[(i, 0)] = (part if i not in old else old[i] if part is None\n",
-             "            values[(i, 0)] = (part if i not in old else None if part is None\n", 1)),
+         sub(ME_SECTION, "                              else back(old[i]) if part is None\n",
+             "                              else None if part is None\n", 1)),
         ("a scaled copy over its source's stored rows",
          sub(ME_SECTION, "        rows = range(int(p.first.bbox.lower()[0]),\n                     int(p.first.bbox.upper()[0]))\n",
              "        rows = range(int(p.first.bbox.lower()[0]),\n                     int(source.bbox.upper()[0]))\n", 1)),
@@ -11655,8 +11656,8 @@ GROUPS = {
              "               'slots',\n"
              "               'neighboringFlux premultiplied at o8 in F32 on GB200, 1936 and '\n", 1)),
         ("its fallback the per-element kernel",
-         sub(ME_GROUP, "               'tile of [0] 0.706 (Horizon 117336)', 'slots',\n",
-             "               'tile of [0] 0.706 (Horizon 117336)', 'element',\n", 1)),
+         sub(ME_GROUP, "               '(Horizon 117336)', 'slots', work=14400, numbers=4400),\n",
+             "               '(Horizon 117336)', 'element', work=14400, numbers=4400),\n", 1)),
         ("localFluxAll at o6 in F64 in the slot form",
          sub(ME_GROUP, "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'element',\n",
              "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'slots',\n", 1)),
@@ -11678,12 +11679,11 @@ GROUPS = {
              "               'acoustic 0.19 and 0.45 (Horizon 150377, Vista 1261133)',\n"
              "               numbers=5000, columns=FEW),\n", 1)),
         ("neighboringFlux[11] at o7 on GB200 taken for [0], too sparse for the slot form",
-         sub(ME_GROUP, "work=7056, numbers=1200, columns=MANY),\n", "work=7056, columns=MANY),\n", 1)),
+         sub(ME_GROUP, "               '155882)', work=7056, numbers=1200, columns=MANY),\n",
+             "               '155882)', work=7056, columns=MANY),\n", 1)),
         ("neighboringFlux[1] at o8 in F64 per element",
-         sub(ME_GROUP, "               '1.35x and 1.29x (Horizon 151954, Vista 1263411)', work=14400,\n"
-                       "               numbers=4400),\n",
-             "               '1.35x and 1.29x (Horizon 151954, Vista 1263411)', work=14400,\n"
-             "               numbers=2000),\n", 1)),
+         sub(ME_GROUP, "               'and 1.99 (Horizon 155882)', work=14400, numbers=4400),\n",
+             "               'and 1.99 (Horizon 155882)', work=14400, numbers=2000),\n", 1)),
         ("neighboringFlux[1] at o8 in F32 on GH200 per element",
          sub(ME_GROUP, "               'time, [11], 6996 of them, 1.93x (Vista 1265158, 1265720)',\n"
                        "               work=14400, numbers=4400),\n",
@@ -11696,29 +11696,53 @@ GROUPS = {
          sub(ME_GROUP, "               '1265158, 1265720, 1265780)', work=14400, numbers=7000,\n",
              "               '1265158, 1265720, 1265780)', work=14400,\n", 1)),
     ]),
-    # The rows measured a relation at a time (Horizon 153171, 153183, 153599, Vista 1265158, 1265720, 1265780): each
-    # holds up to the nonzeros that part the relations, for the columns and on the GPU it names.
+    # The rows measured a relation at a time (Horizon 155882, Vista 1265158, 1265720, 1265780): each holds up to the
+    # nonzeros that part the relations, for the columns and on the GPU it names.
     'formrelations': ('tests/test_form_choices.py -n 4', [
-        ("the premultiplied neighboringFlux at o4 in F64 in the slot form",
-         sub(ME_GROUP, "    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), TILE_ARCHS,\n"
+        ("the premultiplied neighboringFlux at o4 in F64 on GH200 in the slot form",
+         sub(ME_GROUP, "    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), ('sm_90',),\n"
+                       "               'element',\n",
+             "    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), ('sm_90',),\n"
+             "               'slots',\n", 1)),
+        ("on GB200 per element too",
+         sub(ME_GROUP, "    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), ('sm_90',),\n"
                        "               'element',\n",
              "    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), TILE_ARCHS,\n"
-             "               'slots',\n", 1)),
+             "               'element',\n", 1)),
         ("the acoustic one per element with it",
-         sub(ME_GROUP, "               'and 0.89-0.92', work=400, columns=MANY),\n",
-             "               'and 0.89-0.92', work=400),\n", 1)),
+         sub(ME_GROUP, "               '(Vista 1265158, 1265720); acoustic 0.89-0.92', work=400,\n"
+                       "               columns=MANY),\n",
+             "               '(Vista 1265158, 1265720); acoustic 0.89-0.92', work=400),\n", 1)),
         ("every relation at o5 in F64 on GH200 taken for [0]",
          sub(ME_GROUP, "work=1225, numbers=300),\n", "work=1225),\n", 1)),
         ("every relation at o6 on GH200 taken for [0]",
          sub(ME_GROUP, "               '1265720)', work=3136, numbers=600),\n",
              "               '1265720)', work=3136),\n", 1)),
         ("[0] at o6 on GB200 per element for an acoustic element too",
-         sub(ME_GROUP, "               '153171)', work=3136, numbers=600, columns=MANY),\n",
-             "               '153171)', work=3136, numbers=600),\n", 1)),
-        ("the slot form at o6 in F32 past [1]'s nonzeros",
-         sub(ME_GROUP, "               'and 0.91 on GH200 (Horizon 153171, Vista 1265720)', work=3136,\n"
-                       "               numbers=1000),\n",
-             "               'and 0.91 on GH200 (Horizon 153171, Vista 1265720)', work=3136),\n", 1)),
+         sub(ME_GROUP, "               'and 1.15-1.17 (Horizon 155882)', work=3136, numbers=600,\n"
+                       "               columns=MANY),\n",
+             "               'and 1.15-1.17 (Horizon 155882)', work=3136, numbers=600),\n", 1)),
+        ("the slot form at o6 on GB200 for the densest relations",
+         sub(ME_GROUP, "               '155882)', work=3136, numbers=2000, columns=MANY),\n",
+             "               '155882)', work=3136, numbers=3000, columns=MANY),\n", 1)),
+        ("[11] at o6 on GB200 per element",
+         sub(ME_GROUP, "               '155882)', work=3136, numbers=2000, columns=MANY),\n",
+             "               '155882)', work=3136, numbers=1500, columns=MANY),\n", 1)),
+        ("[6] at o8 in F32 on GB200, acoustic, in the slot form",
+         sub(ME_GROUP, "               'of it (Horizon 117336)', 'slots', work=14400, numbers=7000,\n"
+                       "               columns=FEW),\n",
+             "               'of it (Horizon 117336)', 'slots', work=14400,\n"
+             "               columns=FEW),\n", 1)),
+        ("[0] at o7 on GB200 in F64 taken for the one in F32",
+         sub(ME_GROUP, "    FormChoice((False, 1, 1, 84, False), (Datatype.F32,), ('sm_100',),\n"
+                       "               'element',\n"
+                       "               'neighboringFlux[0] premultiplied at o7 in F32 on GB200, 1074 '\n",
+             "    FormChoice((False, 1, 1, 84, False), (Datatype.F32, Datatype.F64), ('sm_100',),\n"
+             "               'element',\n"
+             "               'neighboringFlux[0] premultiplied at o7 in F32 on GB200, 1074 '\n", 1)),
+        ("the slot form at o6 in F32 on GH200 past [1]'s nonzeros",
+         sub(ME_GROUP, "               '(Vista 1265720)', work=3136, numbers=1000),\n",
+             "               '(Vista 1265720)', work=3136),\n", 1)),
         ("[1] at o7 in F32 on GH200 per element",
          sub(ME_GROUP, "work=7056, numbers=1400, columns=MANY),\n", "work=7056, numbers=1300, columns=MANY),\n", 1)),
         ("every relation at o7 in F64 on GH200, acoustic, taken for [0]",
@@ -11728,14 +11752,23 @@ GROUPS = {
              "               '1265158, 1265720)', numbers=100),\n", 1)),
         ("two factors, [3] at o5 in F64 on GH200 in the slot form",
          sub(ME_GROUP, "               numbers=500),\n", "               numbers=400),\n", 1)),
-        ("two factors, an acoustic element at o5 in F64 on GB200 per element",
-         sub(ME_GROUP, "numbers=380, columns=MANY),\n", "numbers=380),\n", 1)),
-        ("two factors, [12] at o6 in F64 on GB200 in the slot form",
-         sub(ME_GROUP, "               numbers=800, columns=FEW),\n",
-             "               numbers=600, columns=FEW),\n", 1)),
-        ("two factors, [12] at o6 in F32 in the slot form",
-         sub(ME_GROUP, "               '153183, Vista 1265158, 1265720)', numbers=800),\n",
-             "               '153183, Vista 1265158, 1265720)', numbers=600),\n", 1)),
+        ("two factors, [12] at o6 on GB200 in the slot form",
+         sub(ME_GROUP, "               '1.00-1.05 (Horizon 155882)', numbers=800, columns=MANY),\n",
+             "               '1.00-1.05 (Horizon 155882)', numbers=600, columns=MANY),\n", 1)),
+        ("two factors, an acoustic element at o6 on GB200 per element",
+         sub(ME_GROUP, "               '1.00-1.05 (Horizon 155882)', numbers=800, columns=MANY),\n",
+             "               '1.00-1.05 (Horizon 155882)', numbers=800),\n", 1)),
+        ("two factors, [12] at o7 in F64 on GB200 in the slot form",
+         sub(ME_GROUP, "               'kernel 1.00 (Horizon 155882)', numbers=1500),\n",
+             "               'kernel 1.00 (Horizon 155882)', numbers=1000),\n", 1)),
+        ("two factors, [12] at o8 on GB200 in the slot form",
+         sub(ME_GROUP, "               '1.00-1.05 (Horizon 155882)', numbers=2600),\n",
+             "               '1.00-1.05 (Horizon 155882)', numbers=2000),\n", 1)),
+        ("two factors, the elastic element at o8 in F64 on GB200 in the slot form",
+         sub(ME_GROUP, "               '155882)', columns=MANY),\n", "               '155882)', columns=FEW),\n", 1)),
+        ("two factors, [12] at o6 in F32 on GH200 in the slot form",
+         sub(ME_GROUP, "               '1265158, 1265720)', numbers=800),\n",
+             "               '1265158, 1265720)', numbers=600),\n", 1)),
         ("two factors, the elastic element at o6 in F32 on GH200 in the slot form",
          sub(ME_GROUP, "               'the per-element kernel\\'s time (Vista 1265158, 1265720)',\n"
                        "               columns=FEW),\n",
@@ -11743,8 +11776,7 @@ GROUPS = {
         ("two factors, [12] at o7 in the slot form",
          sub(ME_GROUP, "numbers=1500, columns=FEW),\n", "numbers=1000, columns=FEW),\n", 1)),
         ("two factors, [12] at o8 in the slot form",
-         sub(ME_GROUP, "               numbers=2600, columns=FEW),\n",
-             "               numbers=2000, columns=FEW),\n", 1)),
+         sub(ME_GROUP, "numbers=2600, columns=FEW),\n", "numbers=2000, columns=FEW),\n", 1)),
     ]),
     # The rows keyed by the operator work they measured (`FormChoice.work`, `WORK_SPAN`, `operator_work`): SeisSol's
     # DR fluxes on the nodal branch past neighboringFlux's row at o6, and the rows of their own (the nodal study, N1,
@@ -11923,11 +11955,9 @@ GROUPS = {
     # step's value into the copy that takes it alone (`walks_into`); the estimate counts the held rows
     # (`mixed_rows`); the walk holds the column while the product or the output's mixing runs (`_LaneTrip.hold`),
     # copies scaled, reads an operator stored sparse at its entry where it reads memory; a phase that reads another's
-    # intermediate refused (`phase_refusal`).  And `auto`'s picks of such sections (Horizon 139553, Vista 1243959): no
-    # row of FORM_CHOICES naming one on NVIDIA; one that mixes an intermediate in the slot form up to o6's 56 rows of
-    # output and per element past them on every NVIDIA target (`AUTO_LANES_ONLY_ROWS`), one that mixes none where it
-    # won alone (`AUTO_LANES_ONLY_UNMIXED`: GB200 to 56 rows, at 56 in F64 the elastic one, GH200 nowhere); the
-    # table's own sections as before.  Each mutant has a test of its own.
+    # intermediate refused (`phase_refusal`).  And `auto`'s picks of such sections: no row of FORM_CHOICES naming one on
+    # NVIDIA, but those of their own table (`LANES_ONLY_CHOICES`), by kind, architecture, element type, rows and
+    # columns; the other tables' sections as before.  Each mutant has a test of its own.
     'nodalslots': ('tests/test_nodal_corrector.py tests/test_nodal_corrector_oracle.py -n 4', [
         ("the warp form and the tile taking a copy into an intermediate",
          sub(ME_GROUP, "        if p.kind is Kind.SCALE and p.dest.tensor.is_tmp:\n"
@@ -11975,10 +12005,17 @@ GROUPS = {
                        "            tensor = p.first.tensor\n",
              "            if False:\n                continue\n"
              "            tensor = p.first.tensor\n", 1)),
-        ("`auto` taking the slot form of a section that mixes an intermediate past its rows",
-         sub(ME_GROUP, "        if rows > AUTO_LANES_ONLY_ROWS:\n", "        if False:\n", 1)),
-        ("`auto` declining a section that mixes an intermediate at o6's 56 rows",
-         sub(ME_GROUP, "        if rows > AUTO_LANES_ONLY_ROWS:\n", "        if rows >= AUTO_LANES_ONLY_ROWS:\n", 1)),
+        ("the least rows of a row not read: the predictor at o5 by the one from o6 on",
+         sub(ME_GROUP, "                 and row.rows[0] <= rows <= row.rows[1]\n",
+             "                 and rows <= row.rows[1]\n", 1)),
+        ("a row's most rows left out",
+         sub(ME_GROUP, "                 and row.rows[0] <= rows <= row.rows[1]\n",
+             "                 and row.rows[0] <= rows < row.rows[1]\n", 1)),
+        ("the kind of a section not read",
+         sub(ME_GROUP, "                 if row.kind == kind and arch.startswith(row.arch)\n",
+             "                 if arch.startswith(row.arch)\n", 1)),
+        ("the element type of a row not read",
+         sub(ME_GROUP, "                 and dtype in row.dtypes\n", "", 1)),
         ("FORM_CHOICES naming such a section: localFluxAll's row takes the corrector at o6 in F64",
          sub(ME_GROUP, "    if lanes_only_nvidia(section, context):\n        return None\n",
              "    if False:\n        return None\n", 1)),
@@ -11990,21 +12027,17 @@ GROUPS = {
         ("the corrector taken for a section that mixes none",
          sub(ME_GROUP, "    return any(p.kind is Kind.MIXING and p.first.tensor.is_tmp\n",
              "    return False and any(p.kind is Kind.MIXING and p.first.tensor.is_tmp\n", 1)),
-        ("the Taylor expansion at o4 in F32 on GB200 per element",
-         sub(ME_GROUP, "    LanesOnlyWin('sm_100', Datatype.F32, (1, AUTO_LANES_ONLY_ROWS)),\n",
-             "    LanesOnlyWin('sm_100', Datatype.F32, (56, 56)),\n", 1)),
-        ("the elastic Taylor expansion at o6 in F64 on GB200 per element",
-         sub(ME_GROUP, "    LanesOnlyWin('sm_100', Datatype.F64, (56, 56), MANY),\n)\n", ")\n", 1)),
-        ("the columns of a win not read: the acoustic one at o6 in F64 in the slot form",
-         sub(ME_GROUP, "           and (won.columns is None\n                or won.columns[0] <= columns <= won.columns[1])\n",
-             "", 1)),
+        ("the columns of a row not read: the elastic corrector at o8 in the slot form",
+         sub(ME_GROUP, "                 and (row.columns is None\n"
+                       "                      or row.columns[0] <= columns <= row.columns[1])), None)\n",
+             "                 ), None)\n", 1)),
         ("the Taylor expansion on GH200 in the slot form, where GB200 won",
-         sub(ME_GROUP, "    if any(arch.startswith(won.arch) and won.dtype is section.dtype\n",
-             "    if any(won.dtype is section.dtype\n", 1)),
+         sub(ME_GROUP, "                 if row.kind == kind and arch.startswith(row.arch)\n",
+             "                 if row.kind == kind\n", 1)),
     ]),
     # `Options.form_dispatch` (R5a): beside the slot form `auto` takes, the per-element kernel where a row of
-    # `element_group.DISPATCH_CHOICES` names the section -- its signature, columns, work, lanes_only, element type and
-    # architecture (R5V2, Horizon 141985) -- built with every operand stored as the form stores it, and the launcher
+    # `element_group.DISPATCH_CHOICES` names the section -- its signature, columns, work, element type and
+    # architecture -- or one of `LANES_ONLY_CHOICES`, built with every operand stored as the form stores it, and the launcher
     # and `launch_config_<kernel>` handing it the rounds the row names; `off`, and no part of the options line.
     # Each mutant has a test of its own.
     'formdispatch': ('tests/test_form_dispatch.py -n 4', [
@@ -12045,16 +12078,29 @@ GROUPS = {
          sub(GEN, "      if tuple(getattr(twin, field) for field in _STORAGE_FIELDS) != state:\n"
                   "        return f'storage of {tensor.alias}', None\n",
              "      if False:\n        return f'storage of {tensor.alias}', None\n", 1)),
-        ("only the lanes forms' sections not keyed: localFluxAll takes the corrector's row",
-         sub(ME_GROUP, "        if entry.lanes_only is not None and entry.lanes_only != only:\n",
-             "        if False:\n", 1)),
+        ("a section only the lanes forms take by the row of its signature: the corrector takes localFluxAll's",
+         sub(ME_GROUP, "    if lanes_only_nvidia(section, context):\n        choice = lanes_only_choice(section, context)\n",
+             "    if False:\n        choice = lanes_only_choice(section, context)\n", 1)),
+        ("such a row of no rounds taken for a dispatch",
+         sub(ME_GROUP, "        return (choice if choice is not None and choice.rounds\n",
+             "        return (choice if choice is not None\n", 1)),
         ("the operator work not keyed: localFluxNodal takes nodalFlux's row",
          sub(ME_GROUP, "        if entry.work is not None and not (\n", "        if False and not (\n", 1)),
         ("the rows on every architecture",
          sub(ME_GROUP, "                 and any(arch.startswith(a) for a in entry.archs))\n",
              "                 and True)\n", 1)),
-        ("the rows on GB200 alone",
-         sub(ME_GROUP, "_GB_GH = ('sm_100', 'sm_90')\n", "_GB_GH = ('sm_100',)\n", 1)),
+        ("GH200's last row on GB200",
+         sub(ME_GROUP, "    DispatchChoice((None, None, None, None, None), _F32_F64, ('sm_90',),\n",
+             "    DispatchChoice((None, None, None, None, None), _F32_F64, ('sm_100',),\n", 1)),
+        ("GB200's fluxes of one face by a round more",
+         sub(ME_GROUP, "    DispatchChoice((False, 1, None, None, False), _F32_F64, ('sm_100',),\n"
+                       "                   'slots', 2,\n",
+             "    DispatchChoice((False, 1, None, None, False), _F32_F64, ('sm_100',),\n"
+             "                   'slots', 3,\n", 1)),
+        ("nodalFlux at o2 in F64 on GB200 behind a round of the per-element kernel",
+         sub(ME_GROUP, "                   rows=4),\n", "                   rows=3),\n", 1)),
+        ("nodalFlux at o3 in F32 on GB200 behind a round of the per-element kernel",
+         sub(ME_GROUP, "                   '1.03-1.18', rows=10),\n", "                   '1.03-1.18', rows=4),\n", 1)),
         ("`off` in the options line, renaming every kernel",
          sub(OPTIONS, "        parse=parse_form_dispatch,\n        codegen=False,\n",
              "        parse=parse_form_dispatch,\n        codegen=True,\n", 1)),
@@ -12066,7 +12112,7 @@ GROUPS = {
     # (`GroupSection.phases`, `_feeding`) -- the volume's Horner sums wait for the phase into `Q` that reads them, a
     # step left out that would read a later value keeps its run whole, an assignment ends what fed it; the copy after
     # the raise (`_raised_first`) where a section reads an element's tensor and then adds into it; `auto` where GB200
-    # measured it (`AUTO_LANES_ONLY_ADDED`) and the batch it dispatches below.  Each mutant has a test of its own.
+    # measured it (`LANES_ONLY_CHOICES`) and the batch it dispatches below.  Each mutant has a test of its own.
     'bernpred': ('tests/test_bernstein_predictor.py -n 4', [
         ("a run's phase kept whole, as `_steps` closed it",
          sub(ME_GROUP, "                mine = _feeding(run)\n", "                mine = {id(s) for s in run}\n", 1)),
@@ -12088,20 +12134,16 @@ GROUPS = {
          sub(ME_GROUP, "    if updated:\n        products = _raised_first(products)\n",
              "    if True:\n        products = _raised_first(products)\n", 1)),
         ("the predictor's rule on every architecture",
-         sub(ME_GROUP, "    LanesOnlyWin('sm_100', Datatype.F32, (56, 56), FEW),\n"
-                       "    LanesOnlyWin('sm_100', Datatype.F64, (56, 56)),\n",
-             "    LanesOnlyWin('', Datatype.F32, (56, 56), FEW),\n    LanesOnlyWin('', Datatype.F64, (56, 56)),\n", 1)),
-        ("the elastic predictor at o6 in F32 in the slot form",
-         sub(ME_GROUP, "    LanesOnlyWin('sm_100', Datatype.F32, (56, 56), FEW),\n",
-             "    LanesOnlyWin('sm_100', Datatype.F32, (56, 56)),\n", 1)),
+         sub(ME_GROUP, "    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (56, 120), 2,\n",
+             "    LanesOnlyChoice('added', '', (Datatype.F32,), (56, 120), 2,\n", 1)),
+        ("the predictor at o6 in F64 per element",
+         sub(ME_GROUP, "    LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (35, 84), 1,\n",
+             "    LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (35, 35), 1,\n", 1)),
         ("the predictor taken for a section that mixes none and adds into nothing",
-         sub(ME_GROUP, "    added = read_then_added(section)\n    table, name, what = (\n",
-             "    added = None\n    table, name, what = (\n", 1)),
+         sub(ME_GROUP, "    return 'copied' if read_then_added(section) is None else 'added'\n", "    return 'copied'\n", 1)),
         ("the predictor's rounds halved",
-         sub(ME_GROUP, "                   'slots', 7,\n"
-                       "                   'the Bernstein basis\\' predictor and Taylor expansion at '\n",
-             "                   'slots', 3,\n"
-             "                   'the Bernstein basis\\' predictor and Taylor expansion at '\n", 1)),
+         sub(ME_GROUP, "    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (56, 120), 2,\n",
+             "    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (56, 120), 1,\n", 1)),
     ]),
     # A sum's numbers made ones its instructions hold: the factor its numbers share and the runs it is cut into, what a
     # sum is and what ends it, what a scaled one costs, what stands in its place, which target holds which number, and
@@ -12382,8 +12424,74 @@ GROUPS = {
         ("the anchor with held operands where it costs the reference IGC",
          sub(PVC_TABLE, "held with a over held x1.008 [1.007]", "held with a over held x1.018 [1.007]", 1)),
     ]),
+    # `Options.slot_access`: the slot form's accesses of 32 bytes, what an element starts on, and what nvcc is told.
+    'slotaccess': ('tests/test_slot_access.py -n 4', [
+        ('32 bytes taken for the widest access of any NVIDIA target',
+         sub(TARGET, "        return 32 if level is not None and level >= 100 else 16\n",
+             "        return 32 if level is not None else 16\n", 1)),
+        ('the option not asked',
+         sub(ME_GROUP, "    most = context.target.widest_access if asked == 'auto' else int(asked)\n",
+             "    most = context.target.widest_access\n", 1)),
+        ('16 bytes over all faces where 32 are asked for',
+         sub(ME_GROUP, "    if asked == 'auto' and most > 16 and _slot_narrow(section):\n",
+             "    if most > 16 and _slot_narrow(section):\n", 1)),
+        ('32 bytes at the least rows of an exception',
+         sub(ME_GROUP, "    return any(dtype is section.dtype and rows >= least\n",
+             "    return any(dtype is section.dtype and rows > least\n", 1)),
+        ("another element type's exceptions",
+         sub(ME_GROUP, "    return any(dtype is section.dtype and rows >= least\n", "    return any(rows >= least\n", 1)),
+        ('the exceptions for every section with as many rows',
+         sub(ME_GROUP, "    if chained or mixing != 4 or lanes_only(section) is not None:\n        return False\n", "", 1)),
+        ("the exceptions for the corrector too",
+         sub(ME_GROUP, "    if chained or mixing != 4 or lanes_only(section) is not None:\n",
+             "    if chained or mixing != 4:\n", 1)),
+        ('no narrower access beside the widest',
+         sub(ME_GROUP, "    return tuple(max(1, n // size) for n in (32, 16) if n <= most)\n",
+             "    return tuple(max(1, n // size) for n in (32, 16) if n == most)\n", 1)),
+        ("the columns' distance left out of what a row starts on",
+         sub(ME_SECTION, "        claim = min(self.symbols[id(tensor)].start_align_bytes(),\n"
+                         "                    bound((row - lower) * elem), bound(height * elem))\n",
+             "        claim = min(self.symbols[id(tensor)].start_align_bytes(),\n"
+             "                    bound((row - lower) * elem))\n", 1)),
+        ("the base of the layout rule not asked for a column's rows",
+         sub(ME_SECTION, "        claim = min(self.symbols[id(tensor)].start_align_bytes(),\n",
+             "        claim = min(self.symbols[id(tensor)].linear_align_bytes(),\n", 1)),
+        ('a wide access for the rows of one half of it',
+         sub(ME_SECTION, "            if width > least and rows is not None and not all(\n",
+             "            if width > least and rows is None and not all(\n", 1)),
+        ('a tile written in the narrower accesses',
+         sub(ME_SECTION, "            for width in trip.widths:\n                first = i - (i - lower) % width\n",
+             "            for width in trip.widths[-1:]:\n                first = i - (i - lower) % width\n", 1)),
+        ('an element said to start on the base without a layout rule for it',
+         sub(YATETO, "    if (rule is None or storage['type'] != 'bbox' or not storage['sizes']\n"
+                     "            or d.get('alignment', 0) < rule.columns\n",
+             "    if (rule is None or storage['type'] != 'bbox' or not storage['sizes']\n", 1)),
+        ('a small matrix taken for a tensor that aligns',
+         sub(YATETO, "            or storage['sizes'][0] * datatype.size() < rule.base):\n",
+             "            or storage['sizes'][0] * datatype.size() < rule.columns):\n", 1)),
+        ("the start read and not kept",
+         sub(YATETO, "    self._cache[name].start_alignment = self._starts_on(d, datatype)\n", "", 1)),
+        ('the hint left out',
+         sub(EMIT, "                if hint is not None:\n                    w(hint)\n", "", 1)),
+        ('the hint for the per-element form too',
+         sub(GEN, "        hinted=(self._element_group is not None and\n"
+                  "                element_group.plan_form(self._element_group) == 'slots'))\n",
+             "        hinted=True)\n", 1)),
+        ('the hint for an address made from an argument',
+         sub(PTR, "        self._table is not None or addressing.to_pointer() == '**')\n",
+             "        True)\n", 1)),
+        ('a row written back as read left to the compiler',
+         sub(CUDA_LEXIC, "    return (f'tensorforge::opaque({value})'\n"
+                         "            if datatype in (Datatype.F32, Datatype.F64) else None)\n",
+             "    return None\n", 1)),
+        ("NVIDIA's hold on a kept row in HIP's text",
+         sub(HIP_LEXIC, "  def kept_value(self, value, datatype):\n    return None\n\n", "", 1)),
+        ("NVIDIA's hint in HIP's text",
+         sub(HIP_LEXIC, "  def global_hint(self, name):\n"
+                        "    # The pointer's type says it (`pointer_type`).\n    return None\n\n", "", 1)),
+    ]),
     # `Options.ceiling_dispatch`: the kernel's body a second time under launch bounds that leave a thread fewer
-    # registers, which bounds and for which kernels, and the launcher that takes that function past three rounds.
+    # registers, which bounds and for which kernels, and the launcher that takes that function where it saves a round.
     'ceilingdispatch': ('tests/test_ceiling_dispatch.py -n 4', [
         ('the room asked about without its shared memory allowed',
          sub(CUDA_LEXIC, '      cudaFuncSetAttribute({func_name}, cudaFuncAttributeMaxDynamicSharedMemorySize, {shmem});\n'
@@ -12401,17 +12509,19 @@ GROUPS = {
         ("more registers than a thread can name",
          sub(CEILING, "    return min(hw.max_reg_per_thread // 4, a_lane // held // 8 * 8)\n",
              "    return a_lane // held // 8 * 8\n", 1)),
-        ("the margin above the need instead of below it",
-         sub(CEILING, "        if blocks is not None or left >= need - MARGIN:\n",
-             "        if blocks is not None or left >= need + MARGIN:\n", 1)),
+        ("a body at the bound of an estimate given the next one's registers",
+         sub(CEILING, "        warps = next(count for count, most in WARPS if need <= most)\n",
+             "        warps = next(count for count, most in WARPS if need < most)\n", 1)),
+        ("as many blocks asked for as a part is to hold warps",
+         sub(CEILING, "        blocks = warps * PARTS // _warps(hw, threads)\n", "        blocks = warps\n", 1)),
         ("a ceiling for a body smaller than any measured",
-         sub(CEILING, "    if blocks is None and need < LEAST:\n", "    if False:\n", 1)),
+         sub(CEILING, "        if need < least:\n            return None\n", "", 1)),
         ("more blocks than the shared memory has room for",
-         sub(CEILING, "    if held is not None:\n        most = min(most, held)\n", "", 1)),
+         sub(CEILING, "    if held is not None:\n        blocks = min(blocks, held)\n", "", 1)),
         ("a second function with every register the first one has",
-         sub(CEILING, "            return (None if left >= hw.max_reg_per_thread // 4\n"
-                      "                    else Ceiling(count, left))\n",
-             "            return Ceiling(count, left)\n", 1)),
+         sub(CEILING, "    return (None if left >= hw.max_reg_per_thread // 4\n"
+                      "            else Ceiling(blocks, left))\n",
+             "    return Ceiling(blocks, left)\n", 1)),
         ("a transfer's loop taken for a rolled one",
          sub(CEILING, " and s.attr('unroll') is not True\n", "\n", 1)),
         ("a loop ahead of the one over the batch taken for the element's",
@@ -12444,28 +12554,29 @@ GROUPS = {
         ("the slot form refused for the per-element kernel of its small batches",
          sub(GEN, "    if self._tuned is not None or (self._small is not None and not slots):\n",
              "    if self._tuned is not None or self._small is not None:\n", 1)),
-        ("the slot form's bodies by the rule of the per-element kernels",
-         sub(GEN, "      if blocks is None and self._element_group is not None:\n"
-                  "        blocks = ceiling.slot_blocks(self._context.target.hw, need,\n"
-                  "                                     self._context.fp_type)\n", "", 1)),
-        ("a second function for every body in the slot form",
-         sub(CEILING, "    return (SLOT_BLOCKS if any(least <= need <= most for least, most in bands)\n",
-             "    return (SLOT_BLOCKS if bands\n", 1)),
-        ("the band of single precision for double",
-         sub(CEILING, "             if str(hw.model).startswith(arch) and size == fp_type.size()]\n",
-             "             if str(hw.model).startswith(arch) and size == 4]\n", 1)),
-        ("GB200's bands of the slot form for every GPU",
-         sub(CEILING, "             if str(hw.model).startswith(arch) and size == fp_type.size()]\n",
-             "             if size == fp_type.size()]\n", 1)),
-        ("the slot form's second function launched for as many rounds",
+        ("the slot form's bodies on GH200 by the least estimate of the per-element kernels",
+         sub(GEN, "          least=(ceiling.LEAST if self._element_group is None\n"
+                  "                 else ceiling.slot_least(hw, self._context.fp_type)))\n",
+             "          least=ceiling.LEAST)\n", 1)),
+        ("the slot form's least estimate of single precision for double",
+         sub(CEILING, "    return SLOT_LEAST_SM90.get(fp_type.size(), float('inf'))\n",
+             "    return SLOT_LEAST_SM90[4]\n", 1)),
+        ("GH200's least estimate of the slot form for every GPU",
+         sub(CEILING, "    if not str(hw.model).startswith('sm_90'):\n        return LEAST\n", "", 1)),
+        ("a second function launched for as many rounds",
          sub(GEN, "             '< (count + round.first - 1) / round.first;')\n",
              "             '<= (count + round.first - 1) / round.first;')\n", 1)),
         ("a round that is full taken for one more",
          sub(GEN, "      writer('return (count + round.second - 1) / round.second '\n",
              "      writer('return (count + round.second) / round.second '\n", 1)),
         ("a round of the slot form counted in its blocks' warps",
-         sub(GEN, "    elements = self._element_group.elements\n",
-             "    elements = self._launch.mults_per_block\n", 1, within='Generator._generate_fewer_rounds')),
+         sub(GEN, "    elements = (self._launch.mults_per_block * max(1, self._stack)\n"
+                  "                if self._element_group is None\n"
+                  "                else self._element_group.elements)\n",
+             "    elements = self._launch.mults_per_block * max(1, self._stack)\n", 1)),
+        ("a round of the per-element kernel counted in blocks, not in their elements",
+         sub(GEN, "    elements = (self._launch.mults_per_block * max(1, self._stack)\n",
+             "    elements = (max(1, self._stack)\n", 1)),
         ("a round of no elements where an SM holds no block",
          sub(GEN, "        writer(f'const std::size_t first = std::max<std::size_t>(1, '\n"
                   "               f'static_cast<std::size_t>({elements}) * smCount * held);')\n",
@@ -12478,19 +12589,14 @@ GROUPS = {
          sub(GEN, "      twin._may_ceiling = False\n", "", 1)),
         ("the second function under the bounds of the first",
          sub(GEN, "      min_blocks = self._ceiling.blocks\n", "      pass\n", 1)),
-        ("the last element of the third round handed to the second function",
-         sub(GEN, "          writer(f'from = static_cast<std::size_t>({elements}) * smCount * '\n"
-                  "                 f'held + 1;')\n",
-             "          writer(f'from = static_cast<std::size_t>({elements}) * smCount * '\n"
-             "                 f'held;')\n", 1)),
-        ("the ceiling's rounds counted in blocks, not in their elements",
-         sub(GEN, "    elements = (ceiling.ROUNDS * launch.mults_per_block\n"
-                  "                * max(1, self._stack))\n",
-             "    elements = ceiling.ROUNDS * max(1, self._stack)\n", 1)),
         ("a second function launched that the compiler spilled for",
          sub(GEN, "    return (f'heldLarge > held && localLarge <= local + '\n"
-                  "            f'{ceiling.SPILL}')\n",
+                  "            f'{self._ceiling_spill()}')\n",
              "    return 'heldLarge > held'\n", 1)),
+        ("as much spilled for the slot form's second function as per element",
+         sub(GEN, "    return (ceiling.SPILL if self._element_group is None\n"
+                  "            else ceiling.SLOT_SPILL)\n",
+             "    return ceiling.SPILL\n", 1)),
         ("a second function launched of which an SM holds no more",
          sub(GEN, "    return (f'heldLarge > held && localLarge <= local + '\n",
              "    return (f'localLarge <= local + '\n", 1)),
@@ -12501,8 +12607,9 @@ GROUPS = {
              "          writer(f'{call(large_name, \"grid\", \"block\", \"config.sharedMemBytes\")};')\n"
              "          writer('CHECK_ERR;')\n", 1)),
         ("the second function over the grid of the first",
-         sub(GEN, "      if self._ceiling is not None and not large:\n        with writer.If(self._large_test(counts)):\n",
-             "      if False:\n        with writer.If(self._large_test(counts)):\n", 1)),
+         sub(GEN, "      if self._ceiling is not None and not large:\n"
+                  "        with writer.If(self._fewer_rounds(counts[0])):\n",
+             "      if False:\n        with writer.If(self._fewer_rounds(counts[0])):\n", 1)),
         ("the option in the line of the options",
          sub(OPTIONS, "        parse=parse_ceiling_dispatch,\n        codegen=False,\n",
              "        parse=parse_ceiling_dispatch,\n        codegen=True,\n", 1)),

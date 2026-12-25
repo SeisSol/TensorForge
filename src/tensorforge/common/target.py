@@ -507,6 +507,14 @@ class Target:
         explicit vector reads a `simd` at element alignment."""
         return not self.sycl or self.explicit_simd
 
+    @property
+    def widest_access(self) -> int:
+        """The bytes a lane reads or writes of global memory in one access: 32
+        on NVIDIA from sm_100 on (`ld.global.v8.f32`, PTX ISA 8.8), 16
+        elsewhere."""
+        level = self.hw.sm_level() if self.hw.vendor == 'nvidia' else None
+        return 32 if level is not None and level >= 100 else 16
+
     # -- arithmetic --------------------------------------------------------- #
 
     def packed_fma_width(self, datatype: Datatype) -> int:
