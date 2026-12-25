@@ -3258,6 +3258,21 @@ class Symbol:
                     local_load = writer.op('select', ScalarType(self.get_fptype()),
                                            cond, local_load, wrote, hint='masked')
                   wrote = local_load
+                elif context.get_user_options().split_predicated_load:
+                  # No branch where the target's compiler breaks one
+                  # (`Options.split_predicated_load`).  Every lane reads, the
+                  # ones outside the run the first number of the storage, and
+                  # what they take instead counts: the zero the operand has in
+                  # their row, or what an earlier run gave them.
+                  fp = ScalarType(self.get_fptype())
+                  cond = self._lanes_in_rows(writer, context, lead, offset,
+                                             rngS, rngE)
+                  local_load = writer.load(self, validx, type_=fp, hint='data',
+                                          layout=layout_of(index, self.num_threads),
+                                          predicate=cond, unstored=True)
+                  wrote = (local_load if wrote is None
+                           else writer.op('select', fp, cond, local_load, wrote,
+                                          hint='masked'))
                 else:
                   cond = self._lanes_in_rows(writer, context, lead, offset,
                                              rngS, rngE)
@@ -3300,28 +3315,45 @@ class Symbol:
               idxvar = writer.op('sub', INDEX, strindex, offset, hint='idx')
             cond = writer.op('eq', BOOL, idxvar, i, hint='cond')
 
-            # The condition is this dimension's index, the same on every lane,
-            # so a branch is right; what comes out of it is spread the way the
-            # load in it is, and the explicitly vectorized emitter needs to be
-            # told so to declare it.
-            sel = writer.if_else(cond, (ScalarType(self.get_fptype()),),
-                                 layouts=(layout_of(index, self.num_threads),))
-
-            with sel.then():
+            if (isinstance(index[pos], LeadIndex)
+                and not _explicit_simd_writer(writer)
+                and context.get_user_options().split_predicated_load):
+              # One of two dimensions on the lanes (`Options.lead_split`): the
+              # condition is a lane's own, and so no branch, as for a run.
+              # What is read here is at a number, which every lane may read.
+              fp = ScalarType(self.get_fptype())
               wrote_here = self.encode_values(pos + 1, runIdx, writer, context, index, nontemp, leadidx)
               if wrote_here is None:
                 spec.discard()
-                sel.yield_(writer.const(0.0, ScalarType(self.get_fptype())))
               else:
-                sel.yield_(wrote_here)
-            with sel.otherwise():
-              if wrote is None:
-                sel.yield_(writer.const(0.0, ScalarType(self.get_fptype())))
-              else:
-                sel.yield_(wrote)
+                chosen = writer.op('select', fp, cond, wrote_here,
+                                   (wrote if wrote is not None
+                                    else writer.const(0.0, fp)),
+                                   hint='masked')
+            else:
+              # The condition is this dimension's index, the same on every lane,
+              # so a branch is right; what comes out of it is spread the way the
+              # load in it is, and the explicitly vectorized emitter needs to be
+              # told so to declare it.
+              sel = writer.if_else(cond, (ScalarType(self.get_fptype()),),
+                                   layouts=(layout_of(index, self.num_threads),))
+
+              with sel.then():
+                wrote_here = self.encode_values(pos + 1, runIdx, writer, context, index, nontemp, leadidx)
+                if wrote_here is None:
+                  spec.discard()
+                  sel.yield_(writer.const(0.0, ScalarType(self.get_fptype())))
+                else:
+                  sel.yield_(wrote_here)
+              with sel.otherwise():
+                if wrote is None:
+                  sel.yield_(writer.const(0.0, ScalarType(self.get_fptype())))
+                else:
+                  sel.yield_(wrote)
+              chosen = sel.result
 
           if wrote_here is not None:
-            wrote = sel.result
+            wrote = chosen
 
     return wrote
 

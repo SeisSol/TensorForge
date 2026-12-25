@@ -1120,6 +1120,9 @@ class _Trip:
         self.group = group
         self.section = group.section
         self.fp = ScalarType(self.section.dtype)
+        #: No branch by a lane whose two arms both give a value, which
+        #: Intel's compiler breaks (`Options.split_predicated_load`).
+        self.unbranched = context.get_user_options().split_predicated_load
         self.lane = builder.thread_id('x')
         # The warp's element where a warp is one; in the tile's layouts
         # (`_rowless`), where the warps are their roles' members, its place
@@ -1331,13 +1334,24 @@ def _per_output(trip, step) -> None:
                         'and', BOOL, inside, edge, hint='in')
                 window = ((product.rows[1] - product.rows[0])
                           * (product.cols[1] - product.cols[0]))
-                guard = b.if_else(inside, types=(trip.fp,),
-                                  attrs=_lanes_active(window, count))
-                with guard.then():
-                    guard.yield_(_product(trip, product, row, col))
-                with guard.otherwise():
-                    guard.yield_(b.const(0.0, trip.fp))
-                contrib = guard.result
+                if trip.unbranched:
+                    # A lane outside the window computes its first output,
+                    # which is stored, and drops it.
+                    held = [b.op('select', INDEX, inside, value, lo, hint=name)
+                            for value, (lo, _), name in (
+                                (row, product.rows, 'i'),
+                                (col, product.cols, 'j'))]
+                    contrib = b.op('select', trip.fp, inside,
+                                   _product(trip, product, *held),
+                                   b.const(0.0, trip.fp), hint='x')
+                else:
+                    guard = b.if_else(inside, types=(trip.fp,),
+                                      attrs=_lanes_active(window, count))
+                    with guard.then():
+                        guard.yield_(_product(trip, product, row, col))
+                    with guard.otherwise():
+                        guard.yield_(b.const(0.0, trip.fp))
+                    contrib = guard.result
             total = contrib if total is None else b.op(
                 'add', trip.fp, total, contrib, hint='q')
         trip.write(step, row, col, total)
@@ -1589,22 +1603,30 @@ def _sparse(trip, step) -> None:
                     if inside is not None:
                         held_here = b.op('and', BOOL, held_here, inside,
                                          hint='in')
-                    guard = b.if_else(held_here, types=(fp,),
-                                      attrs=_lanes_active(sum(held),
-                                                          steps * live))
-                    with guard.then():
+
+                    def added(**held_off):
                         e = b.op('add', INDEX, first_term, t, hint='e')
-                        k = b.load(cols, e, type_=INDEX, hint='l')
+                        k = b.load(cols, e, type_=INDEX, hint='l', **held_off)
                         g = b.load(source, b.op('add', INDEX, base, k,
                                                 hint='a'),
-                                   type_=fp, hint='g')
-                        guard.yield_(b.op('fma', fp,
-                                          b.load(values, e, type_=fp,
-                                                 hint='k'),
-                                          g, walk.iter_args[0], hint='x'))
-                    with guard.otherwise():
-                        guard.yield_(walk.iter_args[0])
-                    walk.yield_(guard.result)
+                                   type_=fp, hint='g', **held_off)
+                        return b.op('fma', fp,
+                                    b.load(values, e, type_=fp, hint='k',
+                                           **held_off),
+                                    g, walk.iter_args[0], hint='x')
+
+                    if trip.unbranched:
+                        # A lane whose row has fewer terms adds a zero.
+                        walk.yield_(added(predicate=held_here, unstored=True))
+                    else:
+                        guard = b.if_else(held_here, types=(fp,),
+                                          attrs=_lanes_active(sum(held),
+                                                              steps * live))
+                        with guard.then():
+                            guard.yield_(added())
+                        with guard.otherwise():
+                            guard.yield_(walk.iter_args[0])
+                        walk.yield_(guard.result)
                 total = walk.result
             trip.write(step, row, col, total)
 

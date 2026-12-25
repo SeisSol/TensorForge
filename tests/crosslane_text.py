@@ -395,3 +395,39 @@ def exposed(src: str) -> List[str]:
     each, the value and the statement -- or read those registers
     themselves."""
     return list(_Reading(src).found)
+
+
+def chosen(src: str) -> List[str]:
+    """What the SYCL kernel `src` gives a value in both arms of a branch that
+    the lanes of a sub-group take differently: a line each, the name and the
+    branch."""
+    reading = _Reading(src)
+    found: Dict[str, None] = {}
+
+    def given(nodes: List[_Node]) -> Iterator[str]:
+        """The names and private arrays that `nodes` set, but do not make."""
+        for n in nodes:
+            if not isinstance(n, str):
+                yield from given(n[1])
+            elif _ASSIGNED.match(n):
+                yield _ASSIGNED.match(n).group(1)
+            else:
+                m = _STORED.match(n) or _WIDELY.match(n)
+                if m and m.group(1) in reading.arrays:
+                    yield m.group(1)
+
+    def walk(nodes: List[_Node]) -> None:
+        before: Tuple[str, Set[str]] = ('', set())
+        for n in nodes:
+            if isinstance(n, str):
+                before = '', set()
+                continue
+            head, inner = n
+            walk(inner)
+            if head.startswith('else'):
+                found.update((f'{name}: {before[0]}', None)
+                             for name in sorted(before[1] & set(given(inner))))
+            before = ((head, set(given(inner))) if reading._guards(head)
+                      else ('', set()))
+    walk(reading.tree)
+    return list(found)

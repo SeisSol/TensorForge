@@ -375,11 +375,14 @@ class ReductionInstruction(CrossLaneFold, ComputeInstruction):
             lo = slot * self._num_threads
             if lo + self._num_threads <= extent:
                 contrib = fold(slot)
-            elif writer._explicit_simd():
-                # A lane-varying condition is a mask here, not a branch: the
-                # load is held to the lanes that own an element (`valid`, the
-                # full-lane tail's mechanism), and the rest take the neutral
-                # element by selection.
+            elif (writer._explicit_simd()
+                  or self._context.get_user_options().split_predicated_load):
+                # No branch: a lane-varying condition is a mask under an
+                # explicit vector, and one with a value in both arms is what
+                # Intel's compiler breaks (`Options.split_predicated_load`).
+                # The load is held to the lanes that own an element (`valid`,
+                # the full-lane tail's mechanism), and the rest take the
+                # neutral element by selection.
                 owned = extent - lo
                 contrib = writer.op(
                     'select', acc_type,

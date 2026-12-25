@@ -15678,6 +15678,73 @@ GROUPS['repeats'] = ('tests/test_repeats.py -n 4', [
               'def _one_axis(', 1)),
 ])
 
+# What some lanes read and the others have another value for, without a branch
+# (`Options.split_predicated_load`): a run of rows of an operand stored by its
+# nonzeros, an axis of it that is on the lanes as well, a reduction's last
+# round and the products of a group of elements.
+REDUCTION = Path(
+    'src/tensorforge/backend/instructions/compute/reduction.py')
+GROUPS['lanechoices'] = ('tests/test_lane_choices.py -n 4', [
+    ('a run of rows chosen by a branch',
+     sub(SYM, '                elif context.get_user_options()'
+              '.split_predicated_load:\n',
+         '                elif False:\n', 1)),
+    ('a lane without an entry that reads where it would be',
+     sub(SYM, '                                          predicate=cond, '
+              'unstored=True)\n',
+         '                                          )\n', 1)),
+    ('a second run that forgets the first',
+     sub(SYM, '                  wrote = (local_load if wrote is None\n'
+              "                           else writer.op('select', fp, cond, "
+              'local_load, wrote,\n'
+              "                                          hint='masked'))\n",
+         '                  wrote = local_load\n', 1)),
+    ('the column of a lane chosen by a branch',
+     sub(SYM, '            if (isinstance(index[pos], LeadIndex)\n'
+              '                and not _explicit_simd_writer(writer)\n',
+         '            if (False\n', 1)),
+    ('a column of its own that forgets the ones ahead of it',
+     sub(SYM, '                                   (wrote if wrote is not None\n'
+              '                                    else writer.const(0.0, '
+              'fp)),\n',
+         '                                   writer.const(0.0, fp),\n', 1)),
+    ('the last round of a reduction in a branch',
+     sub(REDUCTION, '            elif (writer._explicit_simd()\n'
+                    '                  or self._context.get_user_options()'
+                    '.split_predicated_load):\n',
+         '            elif writer._explicit_simd():\n', 1)),
+    ('a reduction that reads past the last row',
+     sub(REDUCTION, '                    fold(slot, valid=owned),\n',
+         '                    fold(slot),\n', 1)),
+    ('a reduction that adds what it read past the last row',
+     sub(REDUCTION, "                    writer.op('lt', BOOL, lead, owned, "
+                    "hint='own'),\n                    fold(slot, "
+                    'valid=owned),\n',
+         "                    writer.op('ge', BOOL, lead, 0, "
+         "hint='own'),\n                    fold(slot),\n", 1)),
+    ('the products of a group in branches',
+     sub(ME_SECTION, '        self.unbranched = context.get_user_options()'
+                     '.split_predicated_load\n',
+         '        self.unbranched = False\n', 1)),
+    ('an output outside of a product that computes it all the same',
+     sub(ME_SECTION, "                    held = [b.op('select', INDEX, "
+                     'inside, value, lo, hint=name)\n',
+         '                    held = [value\n', 1)),
+    ('an output outside of a product that adds it',
+     sub(ME_SECTION, "                    contrib = b.op('select', trip.fp, "
+                     'inside,\n'
+                     '                                   _product(trip, '
+                     'product, *held),\n'
+                     '                                   b.const(0.0, '
+                     "trip.fp), hint='x')\n",
+         '                    contrib = _product(trip, product, *held)\n',
+         1)),
+    ('a term past the end of its row added',
+     sub(ME_SECTION, '                        walk.yield_(added(predicate='
+                     'held_here, unstored=True))\n',
+         '                        walk.yield_(added())\n', 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.
