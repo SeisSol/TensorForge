@@ -246,6 +246,31 @@ def test_auto_leaves_what_a_coupled_face_takes_per_element():
     assert ops.wrong('sm_100a', **cover.SLOTS) == {}
 
 
+@pytest.mark.parametrize('arch', ['sm_100a', 'sm_90a', 'sm_86'])
+@pytest.mark.parametrize('rows', [4, 21, 56])
+def test_auto_leaves_operators_alone_per_element(rows, arch):
+    """`toCanonical`: columns through a change of basis stored sparse, and
+    none of them mixed.  It has the Taylor expansion's kind but for the
+    chain, and not its rows: in large launches the slot form took up to four
+    times the per-element kernel's time."""
+    shapes = {'X': (rows, 9), 'P': (rows, rows), 'Y': (rows, 9)}
+    cells = [(i, j) for i in range(rows) for j in range(i, rows, 3)]
+    numbers = np.zeros((rows, rows))
+    for i, j in cells:
+        numbers[i, j] = 1. + i + 2 * j
+    ops = Operations(temporaries='', constants='P', shapes=shapes,
+                     cells={'P': cells}, numbers={'P': numbers})
+    ops.product('Y', 'P', 'X')
+    section, _ = eg.classify([op for d in ops.descriptions
+                              for op in d.operations()])
+    assert eg.lanes_only(section) is not None and not section.chained
+    assert eg.lanes_only_kind(section) == 'applied'
+    group, why = eg.auto_plan(section, me._context(
+        arch, 's', multi_element='auto'))
+    assert eg.plan_form(group) == 'element'
+    assert 'applies operators alone' in why
+
+
 def test_a_predictor_keeps_its_order():
     """Its orders one behind the other, each from the columns a lane holds of
     the one before (`GroupSection.chained`): not searched."""
@@ -359,6 +384,32 @@ def test_a_list_without_a_count_is_kept():
     out = fewest(ops.descriptions, asked.append)
     assert len(asked) == 1
     assert all(a is b for a, b in zip(out, ops.descriptions))
+
+
+@pytest.mark.parametrize('system,order,precision,kernel,read', [
+    # On four faces up to 56 registers a column of the output.
+    ('elastic', 6, 's', 'gpu_localFluxAll', 'ahead'),
+    ('elastic', 5, 'd', 'gpu_localFluxAll', 'masked'),
+    ('elastic', 7, 's', 'gpu_localFluxAll', 'masked'),
+    ('nodal elastic', 6, 's', 'gpu_faceCorrectors', 'ahead'),
+    ('nodal elastic', 6, 'd', 'gpu_faceCorrectors', 'masked'),
+    # So a chained section.
+    ('elastic', 7, 's', 'gpu_derivative', 'masked'),
+    # One that mixes the element on a face or in space: up to 84.
+    ('elastic', 5, 'd', 'gpu_volume', 'ahead'),
+    ('elastic', 7, 's', 'gpu_volume', 'ahead'),
+    ('elastic', 6, 'd', 'gpu_volume', 'masked'),
+    ('elastic', 8, 's', 'gpu_volume', 'masked'),
+    # One that mixes what it took to a face: always.
+    ('elastic', 8, 'd', 'gpu_neighboringFlux[0]', 'ahead'),
+    ('viscoelastic', 8, 'd', 'gpu_neighborFluxExt[0]', 'ahead')])
+def test_the_output_is_read_ahead_as_long_as_registers_reach(
+        system, order, precision, kernel, read):
+    """On GB200 (`element_group.slot_read`); the order of the products says
+    which of them a flux is."""
+    gen = _built(system, order, precision, kernel)
+    section = gen.built._element_group.section
+    assert eg.slot_read(section, me._context('sm_100a', precision)) == read
 
 
 def test_a_list_without_a_pair_is_not_counted():

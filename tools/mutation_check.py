@@ -9055,14 +9055,14 @@ GROUPS = {
          sub(ME_GROUP, '            kinds.count(Kind.OPERATOR), Cones(section).rows[1], bool(sparse))\n',
              '            kinds.count(Kind.OPERATOR), Cones(section).rows[1], False)\n', 1)),
         ('a held F32 section read masked',
-         sub(ME_GROUP, "        return 'masked' if section.dtype is Datatype.F64 else 'ahead'\n",
-             "        return 'masked'\n", 1)),
+         sub(ME_GROUP, "        masked = section.dtype is Datatype.F64 if held else long\n",
+             "        masked = True if held else long\n", 1)),
         ("GH200's short outputs read masked",
-         sub(ME_GROUP, "    if _gh200_rules(context) and not long:\n        return 'ahead'\n",
-             "    if False:\n        return 'ahead'\n", 1)),
-        ('every target reading short outputs ahead',
-         sub(ME_GROUP, "    if _gh200_rules(context) and not long:\n        return 'ahead'\n",
-             "    if not long:\n        return 'ahead'\n", 1)),
+         sub(ME_GROUP, "        masked = section.dtype is Datatype.F64 if held else long\n",
+             "        masked = section.dtype is Datatype.F64 if held else True\n", 1)),
+        ("GH200's rule of the output's read on every target",
+         sub(ME_GROUP, "    if _gh200_rules(context):\n        held, long = _slot_shape(section)\n",
+             "    if True:\n        held, long = _slot_shape(section)\n", 1)),
         ('GH200\'s rules on every target',
          sub(ME_GROUP, '    return any(arch.startswith(a) for a in SLOT_GH200_RULES)\n', '    return True\n', 1)),
         ('a section holding columns not seen',
@@ -11627,28 +11627,26 @@ GROUPS = {
               (f"the viscoelastic localFluxExt at o{order} on GB200 per element",
                sub(ME_GROUP, old, old.replace('500', '700').replace('NINE', 'MORE'), 1))]],
         ("two factors, [12] at o8 in F64 on GB200, acoustic, in the slot form",
-         sub(ME_GROUP, "               'kernel 1.33-1.76, that kernel 1.00 (Horizon 157570, 157636)',\n"
-                       "               numbers=2600),\n",
-             "               'kernel 1.33-1.76, that kernel 1.00 (Horizon 157570, 157636)',\n"
-             "               numbers=2000),\n", 1)),
+         sub(ME_GROUP, "               'kernel 1.11-1.14, that kernel 1.00 (Horizon 157745, 157788)',\n"
+                       "               numbers=2600, columns=FEW),\n",
+             "               'kernel 1.11-1.14, that kernel 1.00 (Horizon 157745, 157788)',\n"
+             "               numbers=2000, columns=FEW),\n", 1)),
         *[(f"localFluxAll in two factors at o{order} in F32 on GB200 per element",
            sub(ME_GROUP, f"    FormChoice((False, 4, 8, {rows}, False), (Datatype.F32,), ('sm_100',),\n"
                          "               'slots',\n",
                f"    FormChoice((False, 4, 8, {rows}, False), (Datatype.F32,), ('sm_100',),\n"
                "               'element',\n", 1)) for order, rows in ((7, 84), (8, 120))],
-        ("neighborFluxExt at o8 in F64 in the slot form",
-         sub(ME_GROUP, "    FormChoice((False, 1, 3, 120, False), (Datatype.F64,), ('sm_100',),\n"
-                       "               'element',\n",
-             "    FormChoice((False, 1, 3, 120, False), (Datatype.F64,), ('sm_100',),\n"
-             "               'slots',\n", 1)),
+        ("the viscoelastic localFluxExt at o8 in F64 per element",
+         sub(ME_GROUP, "               '(Horizon 157745, 157788)', columns=NINE),\n",
+             "               '(Horizon 157745, 157788)', columns=MANY),\n", 1)),
         ("neighborFluxExt behind a round of the per-element kernel",
          sub(ME_GROUP, "    DispatchChoice((False, 1, 3, None, False), _F32_F64, ('sm_100',),\n"
                        "                   'slots', 0,\n",
              "    DispatchChoice((False, 1, 3, None, False), _F32_F64, ('sm_100',),\n"
              "                   'slots', 1,\n", 1)),
         ("localFluxExt behind a round of the per-element kernel",
-         sub(ME_GROUP, "                   '1.01-1.25 (Horizon 157595)', columns=MORE),\n",
-             "                   '1.01-1.25 (Horizon 157595)', columns=FEW),\n", 1)),
+         sub(ME_GROUP, "                   '1.00-1.25', columns=MORE),\n",
+             "                   '1.00-1.25', columns=FEW),\n", 1)),
         *[(f"the viscoelastic nodalFlux at o{order} in F64 on GB200 in the slot form",
            sub(ME_GROUP, f"    FormChoice((False, 1, 1, {rows}, False), (Datatype.F64,), ('sm_100',),\n"
                          "               'element',\n"
@@ -11657,8 +11655,8 @@ GROUPS = {
                "               'slots',\n"
                "               'the viscoelastic nodalFlux", 1)) for order, rows in ((5, 35), (7, 84))],
         ("two factors, the elastic element at o8 in F64 on GB200 in the slot form",
-         sub(ME_GROUP, "               'and 1.00 (Horizon 157595)', columns=MANY),\n",
-             "               'and 1.00 (Horizon 157595)', columns=FEW),\n", 1)),
+         sub(ME_GROUP, "               '(Horizon 157745, 157788)', columns=NINE),\n",
+             "               '(Horizon 157745, 157788)', columns=FEW),\n", 1)),
         ("two factors, [12] at o6 in F32 on GH200 in the slot form",
          sub(ME_GROUP, "               '1265158, 1265720)', numbers=800),\n",
              "               '1265158, 1265720)', numbers=600),\n", 1)),
@@ -11669,7 +11667,8 @@ GROUPS = {
         ("two factors, [12] at o7 in the slot form",
          sub(ME_GROUP, "numbers=1500, columns=FEW),\n", "numbers=1000, columns=FEW),\n", 1)),
         ("two factors, [12] at o8 in the slot form",
-         sub(ME_GROUP, "numbers=2600, columns=FEW),\n", "numbers=2000, columns=FEW),\n", 1)),
+         sub(ME_GROUP, "               '1265780)', numbers=2600, columns=FEW),\n",
+             "               '1265780)', numbers=2000, columns=FEW),\n", 1)),
     ]),
     # The rows keyed by the operator work they measured (`FormChoice.work`, `WORK_SPAN`, `operator_work`): SeisSol's
     # DR fluxes on the nodal branch past neighboringFlux's row at o6, and the rows of their own (the nodal study, N1,
@@ -11734,9 +11733,6 @@ GROUPS = {
         ("plConvertToNodal's row at o6 for every size",
          sub(ME_GROUP, "               '(Horizon 150529)', work=4424),\n",
              "               '(Horizon 150529)'),\n", 1)),
-        ("plConvertToNodal at o5 in F64 in the slot form on GB200",
-         sub(ME_GROUP, "               'elements on, 1.39-2.61x below (Horizon 157438)', work=1610),\n",
-             "               'elements on, 1.39-2.61x below (Horizon 157438)', work=161),\n", 1)),
         ("plConvertToNodal at o4 per element on GB200 too",
          sub(ME_GROUP, "    FormChoice((True, 0, 1, 24, False), (Datatype.F32,), ('sm_90',),\n",
              "    FormChoice((True, 0, 1, 24, False), (Datatype.F32,), None,\n", 1)),
@@ -11898,7 +11894,7 @@ GROUPS = {
                        "            tensor = p.first.tensor\n",
              "            if False:\n                continue\n"
              "            tensor = p.first.tensor\n", 1)),
-        ("the least rows of a row not read: the predictor at o5 by the one from o6 on",
+        ("the least rows of a row not read",
          sub(ME_GROUP, "                 and row.rows[0] <= rows <= row.rows[1]\n",
              "                 and rows <= row.rows[1]\n", 1)),
         ("a row's most rows left out",
@@ -11934,12 +11930,14 @@ GROUPS = {
     # and `launch_config_<kernel>` handing it the rounds the row names; `off`, and no part of the options line.
     # Each mutant has a test of its own.
     'formdispatch': ('tests/test_form_dispatch.py -n 4', [
-        ("plConvertToNodal at o4 in F64 in the slot form at every batch",
-         sub(ME_GROUP, "    DispatchChoice((True, 0, 1, 24, None), (Datatype.F64,), ('sm_100',),\n",
-             "    DispatchChoice((True, 0, 1, 24, None), (Datatype.F32,), ('sm_90',),\n", 1)),
-        ("plConvertToNodal's rounds at o5 in F64 alone",
-         sub(ME_GROUP, "    DispatchChoice((True, 0, 1, 46, None), (Datatype.F32,), ('sm_100',),\n",
-             "    DispatchChoice((True, 0, 1, 46, None), (Datatype.F64,), ('sm_100',),\n", 1)),
+        ("plConvertToNodal at o3 on GB200 behind a round of the per-element kernel",
+         sub(ME_GROUP, "                   rows=14),\n", "                   rows=13),\n", 1)),
+        ("plConvertToNodal at o4 on GB200 at every batch",
+         sub(ME_GROUP, "    DispatchChoice((True, 0, 1, None, None), _F32_F64, ('sm_100',), 'slots', 1,\n",
+             "    DispatchChoice((True, 0, 1, None, None), _F32_F64, ('sm_100',), 'slots', 0,\n", 1)),
+        ("plConvertToNodal at o5 on GB200 behind one round",
+         sub(ME_GROUP, "    DispatchChoice((True, 0, 1, None, None), _F32_F64, ('sm_100',), 'slots', 2,\n",
+             "    DispatchChoice((True, 0, 1, None, None), _F32_F64, ('sm_100',), 'slots', 1,\n", 1)),
         ("the last element of the last round handed to the form",
          sub(GEN, "          writer(f'below = {elements} * held + 1;')\n",
              "          writer(f'below = {elements} * held;')\n", 1)),
@@ -11982,33 +11980,44 @@ GROUPS = {
          sub(ME_GROUP, "    if lanes_only_nvidia(section, context):\n        choice = lanes_only_choice(section, context)\n",
              "    if False:\n        choice = lanes_only_choice(section, context)\n", 1)),
         ("localFluxAll in two factors at o6 on GB200 behind a round",
-         sub(ME_GROUP, "                   'per-element kernel 1.03-1.13 (Horizon 157568, 157569)',\n"
-                       "                   rows=56),\n",
-             "                   'per-element kernel 1.03-1.13 (Horizon 157568, 157569)',\n"
-             "                   rows=35),\n", 1)),
+         sub(ME_GROUP, "    DispatchChoice((False, 4, 8, None, False), _F32_F64, ('sm_100',),\n"
+                       "                   'slots', 0,\n",
+             "    DispatchChoice((False, 4, 8, None, False), _F32_F64, ('sm_100',),\n"
+             "                   'slots', 1,\n", 1)),
         ("the acoustic localFluxAll in two factors at o8 on GB200 behind two rounds",
-         sub(ME_GROUP, "                   '1.00-1.02, the form alone 1.03-1.29 (Horizon 157569, '\n"
-                       "                   '157570)'),\n",
-             "                   '1.00-1.02, the form alone 1.03-1.29 (Horizon 157569, '\n"
-             "                   '157570)', columns=MANY),\n", 1)),
+         sub(ME_GROUP, "    DispatchChoice((False, 4, 8, None, False), _F32_F64, ('sm_100',),\n"
+                       "                   'slots', 1,\n",
+             "    DispatchChoice((False, 4, 8, None, False), _F32_F64, ('sm_100',),\n"
+             "                   'slots', 2,\n", 1)),
+        ("localFluxAll premultiplied at o6 on GB200 at every batch",
+         sub(ME_GROUP, "    DispatchChoice((False, 4, None, None, False), _F32_F64, ('sm_100',),\n"
+                       "                   'slots', 1,\n",
+             "    DispatchChoice((False, 4, None, None, False), _F32_F64, ('sm_100',),\n"
+             "                   'slots', 0,\n", 1)),
         ("neighboringFlux in two factors on GB200 taken for localFluxExt",
-         sub(ME_GROUP, "                   '1.01-1.25 (Horizon 157595)', columns=MORE),\n",
-             "                   '1.01-1.25 (Horizon 157595)'),\n", 1)),
-        ("neighboringFlux in two factors at o6 in F32 on GB200 at every batch",
-         sub(ME_GROUP, "                   'the per-element kernel 1.01-1.17 (Horizon 157568, '\n"
-                       "                   '157611)', rows=35),\n",
-             "                   'the per-element kernel 1.01-1.17 (Horizon 157568, '\n"
-             "                   '157611)', rows=56),\n", 1)),
+         sub(ME_GROUP, "columns=MORE),\n    DispatchChoice((False, 1, 2, None, False), _F32_F64, ('sm_100',),\n",
+             "columns=MANY),\n    DispatchChoice((False, 1, 2, None, False), _F32_F64, ('sm_100',),\n", 1)),
+        ("neighboringFlux in two factors at o6 in F64 on GB200 at every batch",
+         sub(ME_GROUP, "                   'per-element kernel 1.00-1.18', rows=35),\n",
+             "                   'per-element kernel 1.00-1.18', rows=56),\n", 1)),
+        ("the acoustic neighboringFlux in two factors at o6 in F32 on GB200 at every batch",
+         sub(ME_GROUP, "                   'round of the per-element kernel 1.00-1.10', columns=MANY),\n",
+             "                   'round of the per-element kernel 1.00-1.10'),\n", 1)),
+        ("the elastic volume at o6 in F64 on GB200 at every batch",
+         sub(ME_GROUP, "                   'per-element kernel 1.00-1.02', columns=MANY, rows=35),\n",
+             "                   'per-element kernel 1.00-1.02', columns=MANY),\n", 1)),
+        ("the acoustic derivative at o6 on GB200 at every batch",
+         sub(ME_GROUP, "                   '1.04-1.07', rows=35),\n", "                   '1.04-1.07', rows=56),\n", 1)),
         ("neighboringFlux in two factors at o8 in F64 on GB200 behind one round",
          sub(ME_GROUP, "    DispatchChoice((False, 1, 2, 120, False), (Datatype.F64,), ('sm_100',),\n"
                        "                   'slots', 2,\n",
              "    DispatchChoice((False, 1, 2, 120, False), (Datatype.F64,), ('sm_100',),\n"
              "                   'slots', 1,\n", 1)),
         ("neighboringFlux in two factors from o6 on by the row of the premultiplied one",
-         sub(ME_GROUP, "                   'the form alone 1.00-1.29 (Horizon 157568-157570, 157611, '\n"
-                       "                   '157612, 157636)'),\n",
-             "                   'the form alone 1.00-1.29 (Horizon 157568-157570, 157611, '\n"
-             "                   '157612, 157636)', rows=35),\n", 1)),
+         sub(ME_GROUP, "    DispatchChoice((False, 1, 2, None, False), _F32_F64, ('sm_100',),\n"
+                       "                   'slots', 1,\n",
+             "    DispatchChoice((False, 1, 2, None, False), _F32_F64, ('sm_100',),\n"
+             "                   'slots', 2,\n", 1)),
         ("such a row of no rounds taken for a dispatch",
          sub(ME_GROUP, "        return (choice if choice is not None and choice.rounds\n",
              "        return (choice if choice is not None\n", 1)),
@@ -12033,8 +12042,12 @@ GROUPS = {
              "                   'slots', 3,\n", 1)),
         ("nodalFlux at o2 in F64 on GB200 behind a round of the per-element kernel",
          sub(ME_GROUP, "                   rows=4),\n", "                   rows=3),\n", 1)),
-        ("nodalFlux at o3 in F32 on GB200 behind a round of the per-element kernel",
-         sub(ME_GROUP, "                   '1.03-1.18', rows=10),\n", "                   '1.03-1.18', rows=4),\n", 1)),
+        ("nodalFlux at o4 in F32 on GB200 behind a round of the per-element kernel",
+         sub(ME_GROUP, "                   'kernel 1.00-1.24, 1.08 on the mean', rows=20),\n",
+             "                   'kernel 1.00-1.24, 1.08 on the mean', rows=10),\n", 1)),
+        ("nodalFlux at o5 in F32 on GB200 at every batch",
+         sub(ME_GROUP, "                   'kernel 1.00-1.24, 1.08 on the mean', rows=20),\n",
+             "                   'kernel 1.00-1.24, 1.08 on the mean', rows=35),\n", 1)),
         ("`off` in the options line, renaming every kernel",
          sub(OPTIONS, "        env='TF_FORM_DISPATCH',\n        parse=parse_auto_or_off,\n        codegen=False,\n",
              "        env='TF_FORM_DISPATCH',\n        parse=parse_auto_or_off,\n        codegen=True,\n", 1)),
@@ -12068,16 +12081,16 @@ GROUPS = {
          sub(ME_GROUP, "    if updated:\n        products = _raised_first(products)\n",
              "    if True:\n        products = _raised_first(products)\n", 1)),
         ("the predictor's rule on every architecture",
-         sub(ME_GROUP, "    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (35, 120), 1,\n",
-             "    LanesOnlyChoice('added', '', (Datatype.F32,), (35, 120), 1,\n", 1)),
+         sub(ME_GROUP, "    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (56, 120), 1,\n",
+             "    LanesOnlyChoice('added', '', (Datatype.F32,), (56, 120), 1,\n", 1)),
         ("the elastic predictor at o6 in F64 by the acoustic one's row",
-         sub(ME_GROUP, "    LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (20, 84), 0,\n",
-             "    LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (20, 35), 0,\n", 1)),
+         sub(ME_GROUP, "    LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (56, 84), 0,\n",
+             "    LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (84, 84), 0,\n", 1)),
         ("the predictor taken for a section that mixes none and adds into nothing",
-         sub(ME_GROUP, "    return 'copied' if read_then_added(section) is None else 'added'\n", "    return 'copied'\n", 1)),
+         sub(ME_GROUP, "    if read_then_added(section) is not None:\n        return 'added'\n", "", 1)),
         ("the predictor's rounds doubled",
-         sub(ME_GROUP, "    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (35, 120), 1,\n",
-             "    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (35, 120), 2,\n", 1)),
+         sub(ME_GROUP, "    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (56, 120), 1,\n",
+             "    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (56, 120), 2,\n", 1)),
     ]),
     # A sum's numbers made ones its instructions hold: the factor its numbers share and the runs it is cut into, what a
     # sum is and what ends it, what a scaled one costs, what stands in its place, which target holds which number, and
@@ -12401,10 +12414,14 @@ GROUPS = {
          sub(ME_GROUP, "    if asked == 'auto' and most > 16 and _slot_narrow(section):\n",
              "    if most > 16 and _slot_narrow(section):\n", 1)),
         ('32 bytes at the least rows of an exception',
-         sub(ME_GROUP, "    return any(dtype is section.dtype and rows >= least\n",
-             "    return any(dtype is section.dtype and rows > least\n", 1)),
+         sub(ME_GROUP, "    return any(operators == factors * mixing and dtype is section.dtype\n               and rows >= least\n",
+             "    return any(operators == factors * mixing and dtype is section.dtype\n               and rows > least\n", 1)),
         ("another element type's exceptions",
-         sub(ME_GROUP, "    return any(dtype is section.dtype and rows >= least\n", "    return any(rows >= least\n", 1)),
+         sub(ME_GROUP, "    return any(operators == factors * mixing and dtype is section.dtype\n",
+             "    return any(operators == factors * mixing\n", 1)),
+        ("the exceptions of a flux whose matrices are multiplied ahead for one in two factors",
+         sub(ME_GROUP, "    return any(operators == factors * mixing and dtype is section.dtype\n",
+             "    return any(dtype is section.dtype\n", 1)),
         ('the exceptions for every section with as many rows',
          sub(ME_GROUP, "    if chained or mixing != 4 or lanes_only(section) is not None:\n        return False\n", "", 1)),
         ("the exceptions for the corrector too",
@@ -12608,10 +12625,10 @@ GROUPS = {
     # The accesses that cover a column which may start anywhere (`Options.slot_cover`).
     'fewercolumns': ('tests/test_fewer_columns.py -n 8', [
         ('a round of the per-element kernel ahead of the viscoelastic corrector',
-         sub(ME_GROUP, "    LanesOnlyChoice('mixed', 'sm_100', _F32_F64, (35, 84), 0,\n",
-             "    LanesOnlyChoice('mixed', 'sm_100', _F32_F64, (35, 84), 1,\n", 1)),
+         sub(ME_GROUP, "    LanesOnlyChoice('mixed', 'sm_100', (Datatype.F64,), (35, 84), 0,\n",
+             "    LanesOnlyChoice('mixed', 'sm_100', (Datatype.F64,), (35, 84), 1,\n", 1)),
         ('the corrector of 15 columns in the slot form at o8',
-         sub(ME_GROUP, "                    '1.17-4.77', (27, 27)),\n", "                    '1.17-4.77', MORE),\n", 1)),
+         sub(ME_GROUP, "                    '1.55-4.75', (27, 27)),\n", "                    '1.55-4.75', MORE),\n", 1)),
         ('a shuffle for every quantity of the output',
          sub(ME_GROUP, "    depth = quantities if depth is None else depth\n", "    depth = quantities\n", 1)),
         ('a lane past the columns taken to need no more than one that has its own',
@@ -14851,6 +14868,26 @@ GROUPS['guardedpairs'] = ('tests/test_reassociate.py -n 4', [
 
 #: The order of a slot-form kernel's products with the fewest shuffles.
 GROUPS['slotorder'] = ('tests/test_slot_order.py -n 4', [
+    ('the registers of a column the output takes counted as its rows',
+     sub(ME_GROUP, "    return 'ahead' if rows * section.dtype.size() <= 4 * most "
+                   "else 'masked'\n",
+         "    return 'ahead' if rows <= most else 'masked'\n", 1)),
+    ('four faces held as long as one',
+     sub(ME_GROUP, '    most = SLOT_HELD[0 if chained or mixing == 4 else 1]\n',
+         '    most = SLOT_HELD[0 if chained else 1]\n', 1)),
+    ('a chained section held as long as any',
+     sub(ME_GROUP, '    most = SLOT_HELD[0 if chained or mixing == 4 else 1]\n',
+         '    most = SLOT_HELD[0 if mixing == 4 else 1]\n', 1)),
+    ('every section held as short as four faces',
+     sub(ME_GROUP, '    most = SLOT_HELD[0 if chained or mixing == 4 else 1]\n',
+         '    most = SLOT_HELD[0]\n', 1)),
+    ('a flux that mixes what it took to its face read masked where long',
+     sub(ME_GROUP, '    if not chained and mixing == mixed_projections(section) '
+                   "== 1:\n        return 'ahead'\n", '', 1)),
+    ('a flux that mixes what it took to four faces read ahead at any length',
+     sub(ME_GROUP, '    if not chained and mixing == mixed_projections(section) '
+                   '== 1:\n',
+         '    if not chained and mixing == mixed_projections(section):\n', 1)),
     ("a slot-form kernel's products in the order they are given",
      sub(GEN, '          lambda descrs: self._slot_shuffles(descrs, '
               'context))\n', '          lambda descrs: None)\n', 1)),
@@ -14921,6 +14958,9 @@ GROUPS['slotorder'] = ('tests/test_slot_order.py -n 4', [
      sub(ME_GROUP, '    most = max((words for name, words in SLOT_AHEAD.items()'
                    '\n                if arch.startswith(name)), default=0)\n',
          '    most = max(SLOT_AHEAD.values())\n', 1)),
+    ('an operator alone taken for a Taylor expansion',
+     sub(ME_GROUP, "    return 'copied' if section.chained else 'applied'\n",
+         "    return 'copied'\n", 1)),
     ("a coupled face's traces taken for a corrector",
      sub(ME_GROUP, "        return 'projected' if mixed_projections(section) "
                    "else 'mixed'\n", "        return 'mixed'\n", 1)),

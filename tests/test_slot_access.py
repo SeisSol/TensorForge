@@ -220,22 +220,49 @@ def test_16_bytes_everywhere_else(what):
 @pytest.mark.parametrize('order,precision,asked,widest', [
     (6, 'd', 'auto', 2), (6, 'd', '32', 4), (6, 's', 'auto', 8),
     (4, 'd', 'auto', 4)])
-def test_a_flux_over_all_faces_takes_16_bytes_where_32_lose(
-        order, precision, asked, widest):
-    """The elastic one from order 6 on in F64: it holds the rows it read
-    over four faces, and the compiler spilled for the wider reads
-    (`element_group.SLOT_NARROW`)."""
+def test_the_accesses_of_a_flux_over_all_faces(order, precision, asked,
+                                               widest):
+    """With the face's matrices multiplied ahead."""
     found = _accesses(_built(order, precision, 'gpu_localFluxAll',
                              slot_access=asked))
     assert max(found) == widest
 
 
-def test_the_corrector_over_all_faces_takes_32():
+@pytest.mark.parametrize('factors,order,precision,columns,narrow', [
+    (1, 5, 'd', 9, False), (1, 6, 'd', 9, True), (1, 8, 'd', 9, True),
+    (1, 6, 'd', 4, False), (1, 7, 'd', 4, True),
+    (1, 6, 's', 9, False), (1, 7, 's', 9, True), (1, 8, 's', 4, False),
+    (2, 6, 'd', 9, False), (2, 7, 'd', 9, True), (2, 7, 'd', 4, True),
+    (2, 8, 's', 9, False)])
+def test_a_flux_over_all_faces_takes_16_bytes_where_32_lose(
+        monkeypatch, factors, order, precision, columns, narrow):
+    """It holds the rows it read over four faces, and the compiler spilled
+    for the wider reads (`element_group.SLOT_NARROW`): with the face's
+    matrices multiplied ahead from order 6 on in F64, in two factors from
+    order 7 on, where a lane holds the element's trace and not its rows."""
+    dtype = Datatype.F64 if precision == 'd' else Datatype.F32
+    rows = order * (order + 1) * (order + 2) // 6
+    monkeypatch.setattr(element_group, 'slot_signature',
+                        lambda section: (False, 4, 4 * factors, rows, False))
+    monkeypatch.setattr(element_group, 'lanes_only', lambda section: None)
+    monkeypatch.setattr(element_group, 'output_columns',
+                        lambda section: columns)
+    context = Context(arch='sm_100a', backend='cuda', fp_type=dtype)
+    widest = 16 if narrow else 32
+    assert element_group.slot_widths(SimpleNamespace(dtype=dtype), context
+                                     )[0] * dtype.size() == widest
+
+
+def test_the_corrector_over_all_faces_takes_32(monkeypatch):
     """The nodal branch's: it mixes the traces of a face at a time and holds
-    none of the element's rows over them."""
+    none of the element's rows over them -- nor at order 7, where a flux of
+    its signature takes 16."""
     context = Context(arch='sm_100a', backend='cuda', fp_type=Datatype.F64)
     section = nodal._section(nodal._description('elastic', 6, 'd'))
     assert element_group.slot_signature(section)[:2] == (False, 4)
+    assert element_group.slot_widths(section, context) == (4, 2)
+    monkeypatch.setattr(element_group, 'slot_signature',
+                        lambda section: (False, 4, 8, 84, False))
     assert element_group.slot_widths(section, context) == (4, 2)
 
 
@@ -314,7 +341,7 @@ def test_a_row_written_back_as_read_is_kept_from_the_compiler():
     """Row 0 of `Q` is none the volume changes.  A compiler that sees the
     number stored where it was read from leaves it out, and stores the rest
     of its tile in three pieces."""
-    text = _built().get_kernel()
+    text = _built(slot_output_read='masked').get_kernel()
     assert text.count('opaque(') == 1
     kept = re.search(r'VectorT<float, 8> \w+ = '
                      r'\{\(tensorforge::opaque\(\((\w+)\[0\]\)\)\), ', text)

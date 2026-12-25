@@ -369,15 +369,15 @@ def test_the_lanes_form_takes_no_copy_of_fewer_columns():
 
 #: The rounds of the per-element kernel ahead of the slot form for the
 #: viscoelastic correctors at o2 to o8 (`LANES_ONLY_CHOICES`), of 15 columns
-#: and of 27, in F32 and in F64 alike: a digit an order, `-` where `auto`
-#: builds the per-element kernel alone.
-ROUNDS = {'sm_100a': ('000000-', '0000000')}
+#: and of 27, by the element type: a digit an order, `-` where `auto` builds
+#: the per-element kernel alone.
+ROUNDS = {('sm_100a', 's'): ('0000001', '0000000'),
+          ('sm_100a', 'd'): ('000000-', '0000000')}
 
 
-@pytest.mark.parametrize('arch', ROUNDS)
-@pytest.mark.parametrize('precision', 'sd')
+@pytest.mark.parametrize('arch,precision', ROUNDS)
 def test_the_rows_of_the_viscoelastic_correctors(arch, precision):
-    for columns, rounds in zip((15, 27), ROUNDS[arch]):
+    for columns, rounds in zip((15, 27), ROUNDS[arch, precision]):
         rows = [eg.lanes_only_row('mixed', arch, cover.TYPES[precision], n,
                                   columns)
                 for n in nodal.CELL_ROWS.values()]

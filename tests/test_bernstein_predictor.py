@@ -223,7 +223,7 @@ def test_the_predictor_dispatches_up_to_its_rounds():
     gen = fd._built(DERIVATIVE, 'acoustic')
     info = gen.kernel_info()['dispatch']
     assert info['rounds'] == 1 and 'launch' in info
-    assert ('(LANES_ONLY_CHOICES: the acoustic predictor at o5 to '
+    assert ('(LANES_ONLY_CHOICES: the acoustic predictor at o6 to '
             in gen.get_kernel())
     gen = fd._built(DERIVATIVE, 'elastic', order=4)
     assert eg.plan_form(gen.built._element_group) == 'slots'

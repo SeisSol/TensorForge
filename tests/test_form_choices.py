@@ -289,7 +289,6 @@ MEASURED_NODAL = [
     ('elastic-8-s-s1', 'gpu_localFluxNodal[0]'),
     ('elastic-6-d-s1', 'gpu_plConvertToModal'),
     ('elastic-6-s-s1', 'gpu_plConvertToNodal'),
-    ('elastic-5-d-s1', 'gpu_plConvertToNodal'),
     ('elastic-4-s-s1', 'gpu_plConvertToNodal'),
     ('elastic-3-s-s1', 'gpu_plConvertToNodal'),
     ('elastic-8-d-s1', 'gpu_addVelocity[0]')]
@@ -512,8 +511,8 @@ def test_the_relations_of_the_fewest_nonzeros_stay_per_element(rows, lookups):
 #: their operator products, two (localFluxExt), three (neighborFluxExt) and
 #: one (nodalFlux): in F32 and in F64 from o3 to o8, the rounds of the
 #: per-element kernel ahead of the slot form, or `e`, that kernel alone.
-VISCOELASTIC = {2: ('000000', '00000e'), 3: ('000000', '00000e'),
-                1: ('01122e', '11eeee')}
+VISCOELASTIC = {2: ('000000', '000000'), 3: ('000000', '000000'),
+                1: ('00122e', '11eeee')}
 #: The nonzeros of their operators by the rows of the basis, and nodalFlux's
 #: operator work: a dense one, a face's points by those rows.
 NONZEROS = {2: (40, 100, 206, 384, 660, 1064),

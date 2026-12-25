@@ -64,9 +64,9 @@ CORRECTOR, FLUX = 'gpu_faceCorrectors', 'gpu_nodalFlux[0]'
 #: (kernel, system, the rounds of the per-element kernel it runs up to) -- the
 #: predictor in the slot form by the phases by data flow
 #: (`test_bernstein_predictor`).  The elastic nodalFlux runs per element at
-#: every batch.
-ROWS = [(CORRECTOR, 'elastic', 1), (CORRECTOR, 'acoustic', 1),
-        (FLUX, 'acoustic', 2), ('gpu_derivative', 'acoustic', 1)]
+#: every batch, the elastic corrector in the slot form.
+ROWS = [(CORRECTOR, 'acoustic', 1), (FLUX, 'acoustic', 2),
+        ('gpu_derivative', 'acoustic', 1)]
 ROW_IDS = [f'{k[4:]}-{s}' for k, s, _ in ROWS]
 
 
@@ -231,7 +231,7 @@ def test_gh200_s_own_rounds():
     """The acoustic nodalFlux by twelve rounds on GH200 and by two on GB200,
     the corrector by one on both; the Bernstein predictor, which ran slower
     in the slot form there at o6, per element."""
-    for (kernel, system, _), rounds in zip(ROWS, (1, 1, 12, None)):
+    for (kernel, system, _), rounds in zip(ROWS, (1, 12, None)):
         form = eg.plan_form(eg.plan(_read(kernel, system), _context(
             'sm_90a', multi_element='auto')))
         assert form == ('element' if rounds is None else 'slots'), (kernel,
@@ -267,24 +267,31 @@ def test_the_two_gpus_part_where_their_rounds_do(kernel, pre, order, system):
 MASTER = {
     ('gpu_volume', '', 4, 's'): ((None, 1), (None, 1)),
     ('gpu_volume', '', 4, 'd'): ((None, 1), (None, 1)),
-    ('gpu_volume', '', 6, 'd'): ((None, 1), (1, 1)),
-    ('gpu_volume', '', 6, 's'): ((1, 1), (1, 1)),
-    ('gpu_volume', '', 8, 'd'): ((None, 1), (1, 1)),
-    ('gpu_derivative', '', 4, 's'): ((None, 1), (None, 1)),
+    ('gpu_volume', '', 6, 'd'): ((1, 1), (1, 1)),
+    ('gpu_volume', '', 6, 's'): ((None, 1), (1, 1)),
+    ('gpu_volume', '', 8, 's'): ((1, 1), (1, 1)),
+    ('gpu_volume', '', 5, 'd'): ((None, 1), (1, 1)),
+    ('gpu_volume', '', 8, 'd'): ((1, 1), (1, 1)),
+    ('gpu_derivative', '', 4, 's'): ((None, None), (None, 1)),
+    ('gpu_derivative', '', 5, 'd'): ((None, None), (None, 1)),
     ('gpu_derivative', '', 6, 'd'): ((None, 1), (1, 1)),
     ('gpu_derivative', '', 8, 'd'): ((None, 1), (1, 1)),
     ('gpu_localFluxAll', '', 4, 's'): ((None, None), (None, 1)),
     ('gpu_localFluxAll', '', 6, 'd'): ((None, None), (1, 1)),
     ('gpu_localFluxAll', '', 8, 's'): ((1, 1), (4, 2)),
-    ('gpu_localFluxAll', 'Pre', 5, 'd'): ((None, 1), (None, 1)),
+    ('gpu_localFluxAll', 'Pre', 5, 'd'): ((None, None), (None, 1)),
+    ('gpu_localFluxAll', 'Pre', 6, 's'): ((1, 1), (1, 1)),
     ('gpu_localFluxAll', 'Pre', 7, 's'): ((1, 2), (4, 2)),
     ('gpu_localFluxAll', 'Pre', 8, 's'): ((1, 2), (4, 2)),
     ('gpu_localFluxAll', 'Pre', 8, 'd'): ((1, 2), (None, 2)),
     ('gpu_localFlux[0]', '', 5, 's'): ((None, None), (8, 1)),
-    ('gpu_localFlux[0]', '', 5, 'd'): ((1, 1), (8, 1)),
-    ('gpu_localFlux[0]', '', 6, 's'): ((1, 1), (8, 3)),
-    ('gpu_localFlux[0]', '', 8, 's'): ((1, 1), (1, 3)),
+    ('gpu_localFlux[0]', '', 5, 'd'): ((None, None), (8, 1)),
+    ('gpu_localFlux[0]', '', 6, 's'): ((None, 1), (8, 3)),
+    ('gpu_localFlux[0]', '', 6, 'd'): ((1, 1), (8, 3)),
+    ('gpu_localFlux[0]', '', 8, 's'): ((None, 1), (1, 3)),
     ('gpu_localFlux[0]', '', 8, 'd'): ((2, 2), (1, 3)),
+    ('gpu_neighboringFlux[0]', 'Pre', 4, 's'): ((None, None), (8, 3)),
+    ('gpu_neighboringFlux[0]', 'Pre', 4, 'd'): ((1, 1), (8, 3)),
     ('gpu_neighboringFlux[0]', 'Pre', 5, 's'): ((1, 1), (8, 3)),
     ('gpu_neighboringFlux[0]', 'Pre', 6, 's'): ((2, 2), (8, 3)),
     ('gpu_neighboringFlux[0]', 'Pre', 7, 'd'): ((2, 2), (1, 3)),
@@ -294,7 +301,8 @@ MASTER = {
 #: nodalFlux where its dispatch rows part GB200's least orders, by order and
 #: precision: the rounds elastic and acoustic there.
 NODAL = {(2, 's'): (None, None), (2, 'd'): (None, None),
-         (3, 's'): (None, None), (3, 'd'): (1, 1), (4, 's'): (1, 1)}
+         (3, 's'): (None, None), (3, 'd'): (1, 1), (4, 's'): (None, None),
+         (5, 's'): (1, 1)}
 
 
 def _seissol(kernel, pre, order, precision, system):
@@ -315,8 +323,8 @@ def test_seissols_kernels_run_per_element_up_to_their_rounds(
 
 
 def test_nodalflux_of_the_least_orders_takes_the_form_at_every_batch(lookups):   # noqa: F811,E501
-    """Its rows the 4, 10 and 20 values of the element: on GB200 the slot form
-    at every batch at o2, and in F32 at o3; from there on behind a round of
+    """Its rows the 4 to 35 values of the element: on GB200 the slot form at
+    every batch at o2, and in F32 up to o4; from there on behind a round of
     the per-element kernel."""
     _, choice = lookups
     for (order, precision), rounds in NODAL.items():
@@ -330,12 +338,12 @@ def test_nodalflux_of_the_least_orders_takes_the_form_at_every_batch(lookups):  
 
 
 @pytest.mark.parametrize('order,precision,rounds', [
-    (3, 's', None), (3, 'd', None), (4, 's', None), (4, 'd', 1), (5, 's', 2),
-    (6, 's', 2)])
+    (3, 's', None), (3, 'd', None), (4, 's', 1), (4, 'd', 1), (5, 's', 2),
+    (5, 'd', 2), (6, 's', 2)])
 def test_the_plasticity_s_projection_by_order(order, precision, rounds):
-    """plConvertToNodal on GB200: the slot form at every batch up to o4 in
-    F32, from there on behind rounds of the per-element kernel -- in F64 from
-    o5 on that one alone (`test_form_work.FORMS`)."""
+    """plConvertToNodal on GB200: the slot form at every batch at o3, from
+    there on behind rounds of the per-element kernel -- at o6 in F64 that one
+    alone (`FORM_CHOICES`)."""
     section = _section(tfc._seissol63(f'elastic-{order}-{precision}-s1',
                                       'gpu_plConvertToNodal'))
     assert _rounds(section, precision) == rounds
@@ -344,8 +352,8 @@ def test_the_plasticity_s_projection_by_order(order, precision, rounds):
 def test_the_standard_corrector_takes_the_rows_of_its_kind():
     """No feature of a section parts the nodal branch's standard corrector
     from the Bernstein one: the same kind, rows and columns, the same rows of
-    the table -- a round at o6 and none at o4, but for F64 on GH200, which
-    has one at either."""
+    the table -- a round at o6 and none at o4, but for the elastic one in F32
+    on GB200, which has none at either, and F64 on GH200, which has one."""
     for order, precision in itertools.product((4, 6), 'sd'):
         for arch in ('sm_100a', 'sm_90a'):
             got = tuple(_rounds(corrector._section(corrector._description(
@@ -353,7 +361,8 @@ def test_the_standard_corrector_takes_the_rows_of_its_kind():
                 for system in ('elastic', 'acoustic'))
             one = 1 if order == 6 or (arch, precision) == (
                 'sm_90a', 'd') else None
-            assert got == (one, one), (order, precision, arch)
+            elastic = None if (arch, precision) == ('sm_100a', 's') else one
+            assert got == (elastic, one), (order, precision, arch)
 
 
 def test_localfluxall_of_the_corrector_s_signature_takes_its_own_row():
@@ -386,7 +395,7 @@ def test_localfluxnodal_of_nodalflux_s_signature_takes_no_row_of_it():
 def test_the_rows_hold_on_the_two_measured_gpus_alone():
     """On CUDA, on the architectures the jobs ran on, GB200's and GH200's,
     each at its element types."""
-    section = _section(_read(CORRECTOR, 'elastic'))
+    section = _section(_read(CORRECTOR, 'acoustic'))
     for arch in ('sm_80', 'sm_86', 'sm_120'):
         assert eg.dispatch_rows(_context(arch)) == ()
         assert eg.dispatch_choice(section, _context(arch)) is None
@@ -471,7 +480,7 @@ def test_no_dispatch_row_hides_behind_the_earlier_ones(
 def test_auto_builds_both_kernels_in_one_launcher():
     """The slot form, then the per-element kernel under the form's name and
     `_element`; the header the form's alone; the record of both."""
-    gen = _built(CORRECTOR, 'elastic')
+    gen = _built(CORRECTOR, 'acoustic')
     built = gen.built
     assert eg.plan_form(built._element_group) == 'slots'
     twin = built._small
@@ -493,9 +502,9 @@ def test_auto_builds_both_kernels_in_one_launcher():
 
 @pytest.mark.parametrize('kernel,pre,order,precision,system', [
     ('gpu_volume', '', 4, 's', 'acoustic'),
-    ('gpu_derivative', '', 4, 'd', 'acoustic'),
-    ('gpu_localFluxAll', 'Pre', 4, 's', 'acoustic'),
-    ('gpu_neighboringFlux[0]', 'Pre', 4, 's', 'elastic')],
+    ('gpu_derivative', '', 6, 'd', 'acoustic'),
+    ('gpu_localFluxAll', 'Pre', 6, 's', 'acoustic'),
+    ('gpu_neighboringFlux[0]', 'Pre', 4, 'd', 'elastic')],
     ids=['volume', 'derivative', 'localFluxAll', 'neighboringFlux'])
 def test_seissols_own_kernels_get_their_per_element_kernel(
         kernel, pre, order, precision, system):
@@ -512,7 +521,7 @@ def test_seissols_own_kernels_get_their_per_element_kernel(
 def test_the_launcher_and_its_report_take_the_same_test():
     """`launcher_<kernel>` hands the batch over, and `launch_config_<kernel>`
     reports it, below what `dispatch_below_<kernel>` answers."""
-    gen = _built(CORRECTOR, 'elastic')
+    gen = _built(CORRECTOR, 'acoustic')
     name, launcher = _name(gen), gen.get_launcher()
     test = re.escape(f'if (numElements0 < dispatch_below_{name}()) {{')
     assert re.search(test + rf'\s*launcher_{name}_element\(', launcher)
@@ -549,7 +558,7 @@ def test_the_per_element_kernel_takes_its_rounds_and_the_form_the_rest(
 def test_a_per_element_kernel_whose_grid_covers_the_batch_is_refused():
     """One round over any batch (`one_round_grid`): its grid says nothing of
     what the device holds, which the row's rounds are of."""
-    gen = me._generate(_read(CORRECTOR, 'elastic'),
+    gen = me._generate(_read(CORRECTOR, 'acoustic'),
                        _context(**dict(PALU), one_round_grid=True))
     assert gen.built._small is None
     assert (gen.kernel_info()['dispatch']['refused']
@@ -560,7 +569,7 @@ def test_a_programmatic_launch_launches_both_kernels_so():
     """Both kernels built under the caller's programmatic launch: each waits
     for the grid ahead of it, each launcher launches its kernel as that
     grid's dependent."""
-    gen = _built(CORRECTOR, 'elastic')
+    gen = _built(CORRECTOR, 'acoustic')
     kernel, launcher = gen.get_kernel(), gen.get_launcher()
     assert kernel.count('tensorforge::gridDependencyWait();') == 2
     assert launcher.count('tensorforge::launchProgrammatic(') == 2
@@ -573,7 +582,7 @@ def test_the_per_element_kernel_stores_every_operand_as_the_form():
     slot form takes the operators' nonzeros as literals and stores none
     in an order of its own, and the host fills one buffer per operand --
     where d, built alone, puts the lift (`traceLift`) in one."""
-    gen = _built(CORRECTOR, 'elastic')
+    gen = _built(CORRECTOR, 'acoustic')
     twin = gen.built._small
     asked = twin._context.get_asked_options().asked()
     assert all(asked[k] == v
@@ -581,7 +590,7 @@ def test_the_per_element_kernel_stores_every_operand_as_the_form():
     assert asked['programmatic_launch'] is True
     lift = {t.alias: t for t, _ in twin._stored_operands().values()}
     assert lift['traceLift(0)'].storage_order is None
-    d = _built(CORRECTOR, 'elastic', options=(('programmatic_launch', True),))
+    d = _built(CORRECTOR, 'acoustic', options=(('programmatic_launch', True),))
     alone = {t.alias: t for t, _ in d.built._stored_operands().values()}
     assert alone['traceLift(0)'].storage_order is not None
 
@@ -591,7 +600,7 @@ def test_a_per_element_kernel_stored_otherwise_is_refused(monkeypatch):
     packed where the form does not: no dispatch, and why on record."""
     monkeypatch.setattr(generator_module, 'ELEMENT_OPTIONS',
                         {'multi_element': 'off'})
-    gen = me._generate(_read(CORRECTOR, 'elastic'), _context(**dict(PALU)))
+    gen = me._generate(_read(CORRECTOR, 'acoustic'), _context(**dict(PALU)))
     assert gen.built._small is None
     info = gen.kernel_info()['dispatch']
     assert info['rounds'] == 1 and info['refused'].startswith(
@@ -633,7 +642,7 @@ def test_both_kernels_against_numpy_on_the_oracle(kernel):
     builds it, its kernel alone in its file: the same kernel
     (`test_off_builds_the_form_alone_and_the_same_form`)."""
     import numpy as np
-    system = 'elastic' if kernel == CORRECTOR else 'acoustic'
+    system = 'acoustic'
     twin = _built(kernel, system).built._small
     form = _built(kernel, system, options=PALU + (('form_dispatch', 'off'),))
     count = form.built._element_group.elements + 7
@@ -668,8 +677,8 @@ def _stripped(text, name):
 def test_off_builds_the_form_alone_and_the_same_form():
     """`off`: one kernel, no branch, no record -- the form's kernel as with
     the dispatch, but for the dispatch's own comment lines and the name."""
-    on = _built(CORRECTOR, 'elastic')
-    off = _built(CORRECTOR, 'elastic',
+    on = _built(CORRECTOR, 'acoustic')
+    off = _built(CORRECTOR, 'acoustic',
                  options=PALU + (('form_dispatch', 'off'),))
     assert off.built._small is None and off.built._dispatch_row is None
     assert 'dispatch' not in off.kernel_info()

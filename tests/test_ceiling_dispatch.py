@@ -253,7 +253,7 @@ def test_which_kernels_get_a_second_function(kernel):
 
 
 @pytest.mark.parametrize('kernel,blocks', [
-    (SLOT_FLUX, 12), (('gpu_volume', 4, 'sm_100a', 'd'), 16),
+    (SLOT_FLUX, 12), (('gpu_volume', 4, 'sm_100a'), 16),
     (('gpu_localFluxAll', 4, 'sm_90a', 'd'), None), (SLOT_VOLUME, 3),
     (('gpu_volume', 4, 'sm_90a'), None),
     (('gpu_localFluxAll', 4, 'sm_86', 'd'), None)],

@@ -420,7 +420,7 @@ def test_the_kernel_small_batches_run_reads_what_the_other_stores(monkeypatch):
         return check(self)
 
     monkeypatch.setattr(Generator, '_check_storage', recorded)
-    gen = fd.me._generate(fd._read(fd.CORRECTOR, 'elastic'),
+    gen = fd.me._generate(fd._read(fd.CORRECTOR, 'acoustic'),
                           fd._context(**dict(fd.PALU)))
     small = gen.built._small
     assert small in asked and asked[-1] is gen.built

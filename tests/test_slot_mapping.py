@@ -19,6 +19,8 @@ shape the form takes, and on the local GPU against NumPy.
 
 from __future__ import annotations
 
+import copy
+import functools
 import re
 import types
 
@@ -30,6 +32,7 @@ from harness import machine
 from small_lists import Operations
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.exceptions import InternalError
+from tensorforge.frontend.yateto import DescriptionReader
 from tensorforge.generators import element_group as eg
 
 #: The slot form, where the layout is forced.
@@ -260,17 +263,16 @@ def test_a_stored_diagonal_keeps_the_own_term_and_zeroes_the_rest():
 
 
 def test_the_option_keeps_the_description_unreassociated():
-    """`reassociate_products` would put the operator first and mix its
-    intermediate after it, which the slot form does not take: the form
-    taken, as the lanes form, keeps the description as yateto wrote it.
-    `localFlux`, whose face matrix has fewer rows than the element's
-    operand -- the volume's operators have more, and the rewrite leaves it
-    as it is anyway."""
-    gen = me._generate(me._descrs('localFlux', 4, 's'), me._context(
-        'sm_90', 's', reassociate_products=True, **SLOTS))
-    group = gen.built._element_group
-    assert group is not None and group.lanes is not None
-    assert group.lanes.mapping is not None
+    """`reassociate_products` puts the operator first and mixes its
+    intermediate after it: of the derivative the slot form then mixes three
+    intermediates an order where it mixes the order before once for the
+    three directions.  The form taken, as the lanes form, keeps the
+    description as yateto wrote it."""
+    shuffles = [me._generate(
+        me._descrs('derivative', 4, 's'), me._context(
+            'sm_90', 's', reassociate_products=asked, **SLOTS)
+        ).get_kernel().count('gather<') for asked in (False, True)]
+    assert shuffles[0] == shuffles[1] > 0
 
 
 def test_an_operator_section_takes_as_many_lanes_as_columns():
@@ -453,22 +455,40 @@ def test_auto_keeps_amds_own_rule_on_hip():
     assert eg.form_choice(section, nvidia) is not None
 
 
-@pytest.mark.parametrize('shape,options,why', [
-    ('volume', {'multi_element_values': 'table'}, 'reads no table'),
-    ('chain', {}, 'an intermediate, is mixed'),
-], ids=['table', 'mixed-intermediate'])
-def test_what_the_slot_form_does_not_take_says_why(shape, options, why):
-    context = me._context('sm_90', 's', **{**SLOTS, **options})
-    section, _ = eg.classify(me._descrs(shape, 4, 's'))
+def _mixed_twice():
+    """The volume at o4, its second mixing product of what the first one
+    computes."""
+    description = copy.deepcopy(me._volume_description(4, 's'))
+    first, second = [op for op in description['operations']
+                     if op['result']['name'] != 'Q'][:2]
+    operand, = [arg for arg in second['args'] if arg['name'] == 'I']
+    operand['name'] = first['result']['name']
+    return DescriptionReader(None, {}).read(description)[0]
+
+
+@pytest.mark.parametrize('descrs,options,why', [
+    (functools.partial(me._descrs, 'volume', 4, 's'),
+     {'multi_element_values': 'table'}, 'reads no table'),
+    (_mixed_twice, {}, 'not of the mixing step that writes it')],
+    ids=['table', 'mixed-twice'])
+def test_what_the_slot_form_does_not_take_says_why(descrs, options, why):
+    context = me._context('sm_90', 's', **SLOTS, **options)
+    section, _ = eg.classify(descrs())
     plan, said = eg.slots_plan(section, context)
     assert plan is None and why in said
 
 
 def test_a_section_it_refuses_falls_back_to_the_warp_form():
     """As the lanes form does: the warp form's plan, where the section is no
-    chained one (the operator first, its intermediate mixed after)."""
-    (group, why), _, _ = _plan('chain', 6, 's')
+    chained one."""
+    (group, why), _, _ = _plan('volume', 6, 's', multi_element_values='table')
     assert group is not None and group.lanes is None, why
+
+
+def test_it_mixes_what_an_operator_computes():
+    """The operator first, its intermediate mixed after."""
+    (group, why), _, _ = _plan('chain', 6, 's')
+    assert group is not None and eg.plan_form(group) == 'slots', why
 
 
 def test_the_derivative_takes_its_phases_in_each_warp():
@@ -649,15 +669,18 @@ DEFAULTS = [
     ('gpu_localFluxAll', 4, 's', 'sm_90a', 'ahead', True),
     ('gpu_localFluxAll', 4, 'd', 'sm_90a', 'masked', True),
     ('gpu_localFluxAll', 6, 's', 'sm_90a', 'ahead', True),
-    ('gpu_volume', 4, 's', 'sm_100a', 'masked', False),
-    ('gpu_volume', 4, 'd', 'sm_100a', 'masked', False),
-    ('gpu_volume', 6, 's', 'sm_100a', 'masked', True),
+    ('gpu_volume', 4, 's', 'sm_100a', 'ahead', False),
+    ('gpu_volume', 4, 'd', 'sm_100a', 'ahead', False),
+    ('gpu_volume', 6, 's', 'sm_100a', 'ahead', True),
+    ('gpu_volume', 6, 'd', 'sm_100a', 'masked', True),
     ('gpu_localFlux[0]', 4, 's', 'sm_100a', 'ahead', True),
-    ('gpu_localFlux[0]', 4, 'd', 'sm_100a', 'masked', True),
+    ('gpu_localFlux[0]', 4, 'd', 'sm_100a', 'ahead', True),
     ('gpu_localFluxAll', 4, 's', 'sm_100a', 'ahead', True),
-    ('gpu_localFluxAll', 4, 'd', 'sm_100a', 'masked', True),
+    ('gpu_localFluxAll', 4, 'd', 'sm_100a', 'ahead', True),
+    ('gpu_localFluxAll', 6, 's', 'sm_100a', 'ahead', True),
+    ('gpu_localFluxAll', 6, 'd', 'sm_100a', 'masked', True),
     ('gpu_derivative', 4, 's', 'sm_100a', 'ahead', True),
-    ('gpu_volume', 4, 's', 'sm_120', 'masked', False)]
+    ('gpu_volume', 4, 's', 'sm_120', 'ahead', False)]
 
 
 @pytest.mark.parametrize('kernel,order,precision,arch,read,one_round',
@@ -665,12 +688,12 @@ DEFAULTS = [
                                         in DEFAULTS])
 def test_the_slot_forms_defaults_follow_the_measured_rule(
         kernel, order, precision, arch, read, one_round):
-    """`slot_output_read=auto` (`slot_read`): a section that holds columns
-    -- the fluxes' faces, the derivative's orders -- reads masked in F64
-    and ahead in F32; any other masked, on GH200 only past 32 rows of
-    output.  `one_round_grid=auto` (`slot_one_round`): one round on GH200,
-    elsewhere where the section holds columns or its output is long.
-    Asked, as asked."""
+    """`slot_output_read=auto` (`slot_read`): ahead as long as registers
+    reach for the output's column; on GH200 a section that holds columns --
+    the fluxes' faces, the derivative's orders -- masked in F64 and ahead in
+    F32, any other masked past 32 rows of output.  `one_round_grid=auto`
+    (`slot_one_round`): one round on GH200, elsewhere where the section
+    holds columns or its output is long.  Asked, as asked."""
     descrs = _seissol(kernel, order, precision)
     section = eg.classify(descrs)[0]
     context = me._context(arch, precision)

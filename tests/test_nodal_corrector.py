@@ -654,12 +654,12 @@ AUTO_IDS = [f'{s}-o{o}{p}' for _, s, o, p in AUTO_CASES]
 #: elastic and the acoustic one, at o2 to o8 -- a digit an order, `-` where
 #: `auto` builds the per-element kernel alone.
 ROUNDS = {
-    ('mixed', 'sm_100a', 's'): ('000111-', '0001111'),
+    ('mixed', 'sm_100a', 's'): ('0000001', '0000111'),
     ('mixed', 'sm_100a', 'd'): ('000111-', '0001111'),
-    ('added', 'sm_100a', 's'): ('0000000', '0001111'),
-    ('added', 'sm_100a', 'd'): ('000000-', '001111-'),
-    ('copied', 'sm_100a', 's'): ('0000066', '0000066'),
-    ('copied', 'sm_100a', 'd'): ('000001-', '000001-'),
+    ('added', 'sm_100a', 's'): ('0000000', '0000111'),
+    ('added', 'sm_100a', 'd'): ('000000-', '000011-'),
+    ('copied', 'sm_100a', 's'): ('0000000', '0000011'),
+    ('copied', 'sm_100a', 'd'): ('000000-', '000001-'),
     ('mixed', 'sm_90a', 's'): ('000111-', '0001111'),
     ('mixed', 'sm_90a', 'd'): ('001111-', '0011111'),
     ('added', 'sm_90a', 's'): ('000----', '000----'),
@@ -686,6 +686,17 @@ def test_the_rounds_by_kind_order_and_target(kind, arch):
                     for n in CELL_ROWS.values()]
             assert ''.join('-' if row is None else str(row.rounds)
                            for row in rows) == rounds, (precision, columns)
+
+
+def test_a_row_holds_from_its_least_to_its_most_rows(monkeypatch):
+    """Both of them within.  The table as it stands could not tell: each of
+    its rows follows the one for fewer rows, and the first one holds."""
+    row = eg.LanesOnlyChoice('mixed', 'sm_100', (Datatype.F32,), (35, 84), 0,
+                             'measured')
+    monkeypatch.setattr(eg, 'LANES_ONLY_CHOICES', (row,))
+    assert [rows for rows in CELL_ROWS.values()
+            if eg.lanes_only_row('mixed', 'sm_100a', Datatype.F32, rows, 9)
+            is row] == [35, 56, 84]
 
 
 def test_no_row_hides_behind_the_earlier_ones():
@@ -800,7 +811,7 @@ def test_what_lost_at_o8_is_per_element_on_every_nvidia_target(arch):
     """The elastic corrector and the Taylor expansion, on the targets of
     `auto`'s table that were measured and on the others: over o8's rows the
     slot form's bodies reach the 255 registers a thread can name on any of
-    them.  On GB200 the Taylor expansion in F32 wins past six rounds of the
+    them.  On GB200 both win in F32, the corrector past a round of the
     per-element kernel."""
     context = me._context(arch, 's')
     for section, kind in (
@@ -809,8 +820,9 @@ def test_what_lost_at_o8_is_per_element_on_every_nvidia_target(arch):
             (_section(_description('bernstein', 8, 's', TAYLOR)),
              'mixes no intermediate')):
         assert eg.lanes_only_nvidia(section, context)
-        if arch == 'sm_100a' and kind == 'mixes no intermediate':
-            assert eg.lanes_only_choice(section, context).rounds == 6
+        if arch == 'sm_100a':
+            assert eg.lanes_only_choice(section, context).rounds == (
+                0 if kind == 'mixes no intermediate' else 1)
             continue
         assert eg.lanes_only_decline(section, context) == (
             f'a section only the lanes forms take that {kind}, in F32 over '
