@@ -78,14 +78,13 @@ resource an access names is its binding's by construction.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import (Callable, Dict, FrozenSet, Iterable, List, Mapping,
                     Optional, Tuple)
 
 from tensorforge.common.basic_types import Datatype
 
 from .core import (BufferType, Effect, MemSpace, Op, Stmt, Uniformity, Value,
-                   def_use)
+                   def_use, replace)
 from .engines import ResourceType
 
 #: Bytes a lane moves through the engine at once: `buffer_load_dword`,

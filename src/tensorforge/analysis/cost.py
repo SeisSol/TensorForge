@@ -50,6 +50,8 @@ from dataclasses import dataclass, field
 from math import prod
 from typing import Dict, List, Optional, Sequence
 
+import numpy as np
+
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.operation import Operation
@@ -565,6 +567,103 @@ def list_flops(descr_list: List) -> int:
             descr, MultilinearDescr) else None)
         total += counts.get('mults', 0) + counts.get('adds', 0)
     return total
+
+
+def _least_points(descr, ranges: Dict[int, tuple]) -> int:
+    """The points of the iteration space `ranges` of a multilinear `descr` at
+    which it cannot do without a product, at least: where none of its operands
+    is zero (`Tensor.nonzero_pattern`) or, among the numbers the generator
+    has, one.
+
+    Without the walk that counts them (`_nonzero_points`): what an operand
+    spares is taken off the whole space as if it met nothing another one
+    spares.  That is the same number where one operand alone has zeros, and a
+    smaller one elsewhere."""
+    points = left = _points(ranges)
+    for view, target in zip(descr.ops, descr.target):
+        tensor = getattr(view, 'tensor', None)
+        if tensor is None or tensor.addressing == Addressing.SCALAR:
+            continue
+        lower = [ranges[t][0] + view.offset[j] for j, t in enumerate(target)]
+        upper = [ranges[t][1] + view.offset[j] for j, t in enumerate(target)]
+        entries = prod(max(0, u - l) for l, u in zip(lower, upper))
+        if not entries or len(set(target)) < len(target):
+            # Nothing to run over, or a diagonal, which is no box of entries.
+            return 0
+        spared = entries - tensor.nonzero_pattern.count_in(lower, upper)
+        if tensor.has_values():
+            if 0 not in target:
+                # Every lane reads the same numbers, which the code spells
+                # out: of the products by equal ones it holds one.
+                return 0
+            box = tensor.get_values()[tuple(map(slice, lower, upper))]
+            spared += np.count_nonzero(np.abs(box) == 1)
+        left -= int(spared) * (points // entries)
+    return max(0, left)
+
+
+def _least_arithmetic(descr) -> int:
+    """The products and sums of a contraction of two operands over the points
+    of `_least_points`, and none of any other operation: in a contraction of
+    more operands, how many there are depends on the order they are
+    multiplied in."""
+    from tensorforge.generators.descriptions import MultilinearDescr
+
+    if not isinstance(descr, MultilinearDescr) or sum(
+            getattr(o, 'tensor', None) is not None
+            and o.tensor.addressing != Addressing.SCALAR
+            for o in descr.ops) != 2:
+        return 0
+    ranges = _multilinear_ranges(descr)
+    if ranges is None:
+        return 0
+    points = _least_points(descr, ranges)
+    # Assigning writes the first term of every sum.
+    first = 0 if descr.add else prod(
+        max(0, ranges[j][1] - ranges[j][0])
+        for j in range(descr.dest.bbox.rank()))
+    return points + max(0, points - first)
+
+
+def least_flops(descr_list: List) -> int:
+    """The arithmetic a build of `descr_list` performs at least, whatever it
+    leaves out for a zero or a one and shares between the operations.  All
+    that the operations compute is taken to be read.
+
+    `list_flops` is what a dense implementation performs of each operation on
+    its own.  Here a contraction counts at the points where it has to
+    multiply (`_least_arithmetic`), and of several that read the same numbers
+    the largest alone, since what one computed the next may read.  Two
+    operands hold the same numbers where they are one tensor nothing has
+    written in between, where the generator has the numbers and they are
+    equal, or where they were computed from the same numbers by the same kind
+    of operation: numbers that differ may pass for the same by that, and
+    never the other way round."""
+    numbers: Dict[object, int] = {}
+    holds: Dict[int, int] = {}
+
+    def number(of) -> int:
+        return numbers.setdefault(of, len(numbers))
+
+    def held(view) -> int:
+        tensor = getattr(view, 'tensor', view)
+        if id(tensor) in holds:
+            return holds[id(tensor)]
+        told = getattr(tensor, 'data', None)
+        return number(id(tensor) if told is None
+                      else (told.shape, told.tobytes()))
+
+    least: Dict[int, int] = {}
+    for descr in (op for d in descr_list for op in d.operations()):
+        computed = number((type(descr), *sorted(map(held, descr.reads()))))
+        least[computed] = max(least.get(computed, 0),
+                              _least_arithmetic(descr))
+        dest = descr.writes()
+        if dest is not None:
+            holds[id(dest.tensor)] = (
+                number((held(dest), computed))
+                if getattr(descr, 'add', False) else computed)
+    return sum(least.values())
 
 
 def list_element_bytes(descr_list: List,

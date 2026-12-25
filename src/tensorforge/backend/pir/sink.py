@@ -28,9 +28,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional, Set, Tuple
 
-from dataclasses import replace
-
-from .core import Effect, MemSpace, Op, Stmt, Value, walk_stmts
+from .core import Effect, MemSpace, Op, Stmt, Value, replace, walk_stmts
 from .flow import Flow, TooLarge
 
 

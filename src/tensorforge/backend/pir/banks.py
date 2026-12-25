@@ -110,61 +110,107 @@ def _definitions(body: Sequence[Stmt]) -> Dict[int, object]:
     return out
 
 
-def evaluate(operand, tid: int, defs: Dict[int, Stmt], depth: int = 0,
-             tables: Optional[Dict[str, Sequence[int]]] = None):
-    """The value this operand takes on lane `tid`.
+class Lanes:
+    """The values a body's operands take on the lanes of a wave.
 
-    Raises `NotStatic` rather than guessing.  An address the analysis cannot
-    read is one it must not count, and saying so is the difference between a
-    number and a number-shaped thing.
+    The addresses of a body are made of the same few pieces -- the lane, a
+    row's number, the start of a loop --, so what a value is on the lanes
+    asked about is computed once and kept for the next address that reads it.
     """
-    try:
-        # `operator.index` and not `isinstance(..., int)`: shapes and offsets
-        # arrive as `numpy.int64`, which is an integer everywhere except to
-        # `isinstance`.
-        return operator.index(operand)
-    except TypeError:
-        pass
-    if depth > 64 or not isinstance(operand, Value):
-        raise NotStatic(repr(operand))
-    stmt = defs.get(id(operand))
-    if stmt is None:
-        raise NotStatic(f'no definition for {operand}')
-    if isinstance(stmt, tuple):
-        return evaluate(stmt[1], tid, defs, depth + 1, tables)   # a loop bound
-    name = str(stmt.op)
-    if name == 'call':
-        callee = stmt.attr('callee')
-        if callee == 'thread_idx_x':
-            return tid
-        if callee in ('thread_idx_y', 'thread_idx_z'):
-            return 0          # uniform within a wave
-        raise NotStatic(callee or 'call')
-    if name == 'const':
-        value = stmt.attr('value')
-        if isinstance(value, int):
-            return value
-        raise NotStatic(f'const {value!r}')
-    if name == 'rawexpr' and tables and len(stmt.args) == 1:
-        # A read of a table of the generated file (`module_tables`): the
-        # numbers are the generator's, so the entry a lane reads is known --
-        # the column an ELL gather takes is one (`MultilinearInstruction.
-        # _ell_term`).
-        m = _TABLE_READ.match(stmt.text or '')
-        values = tables.get(m.group(1)) if m else None
-        if values is not None:
-            at = evaluate(stmt.args[0], tid, defs, depth + 1, tables)
-            if 0 <= at < len(values):
-                return int(values[at])
-            raise NotStatic(f'{m.group(1)}[{at}] past its {len(values)}')
-    g = _UN.get(name)
-    if g is not None and len(stmt.args) == 1:
-        return g(evaluate(stmt.args[0], tid, defs, depth + 1, tables))
-    f = _BIN.get(name)
-    if f is None or len(stmt.args) != 2:
-        raise NotStatic(name)
-    return f(evaluate(stmt.args[0], tid, defs, depth + 1, tables),
-             evaluate(stmt.args[1], tid, defs, depth + 1, tables))
+
+    #: How many operations deep an address is followed.
+    DEEPEST = 64
+
+    def __init__(self, defs: Dict[int, object],
+                 tables: Optional[Dict[str, Sequence[int]]] = None):
+        self._defs = defs
+        self._tables = tables or {}
+        # By the lanes asked about, then by the value: what it is on each of
+        # them, and how many operations below its own that took.
+        self._known: Dict[Tuple[int, ...], Dict[int, Tuple[tuple, int]]] = {}
+
+    def __call__(self, operand, lanes: Sequence[int]) -> tuple:
+        """The value `operand` takes on each of `lanes`.
+
+        Raises `NotStatic` rather than guessing.  An address the analysis
+        cannot read is one it must not count, and saying so is the difference
+        between a number and a number-shaped thing.
+        """
+        lanes = tuple(lanes)
+        if not lanes:
+            return ()
+        return self._at(operand, lanes, self._known.setdefault(lanes, {}),
+                        0)[0]
+
+    def _at(self, operand, lanes: Tuple[int, ...],
+            known: Dict[int, Tuple[tuple, int]],
+            depth: int) -> Tuple[tuple, int]:
+        """`operand` on `lanes`, `depth` operations below the address asked
+        for, and how many more it reaches down: -1 for a plain integer."""
+        found = known.get(id(operand))
+        if found is not None and depth + found[1] <= self.DEEPEST:
+            return found
+        try:
+            # `operator.index` and not `isinstance(..., int)`: shapes and
+            # offsets arrive as `numpy.int64`, which is an integer everywhere
+            # except to `isinstance`.
+            return (operator.index(operand),) * len(lanes), -1
+        except TypeError:
+            pass
+        if depth > self.DEEPEST or not isinstance(operand, Value):
+            raise NotStatic(repr(operand))
+        stmt = self._defs.get(id(operand))
+        if stmt is None:
+            raise NotStatic(f'no definition for {operand}')
+        if isinstance(stmt, tuple):         # a loop bound
+            values, below = self._at(stmt[1], lanes, known, depth + 1)
+        else:
+            values, below = self._computed(stmt, lanes, known, depth + 1)
+        found = known[id(operand)] = (values, below + 1)
+        return found
+
+    def _computed(self, stmt: Stmt, lanes: Tuple[int, ...],
+                  known: Dict[int, Tuple[tuple, int]],
+                  depth: int) -> Tuple[tuple, int]:
+        """What `stmt` yields on `lanes`, its operands `depth` operations
+        below the address, and the most any of them reaches down."""
+        name = str(stmt.op)
+        if name == 'call':
+            callee = stmt.attr('callee')
+            if callee == 'thread_idx_x':
+                return lanes, -1
+            if callee in ('thread_idx_y', 'thread_idx_z'):
+                return (0,) * len(lanes), -1        # uniform within a wave
+            raise NotStatic(callee or 'call')
+        if name == 'const':
+            value = stmt.attr('value')
+            if isinstance(value, int):
+                return (value,) * len(lanes), -1
+            raise NotStatic(f'const {value!r}')
+        if name == 'rawexpr' and self._tables and len(stmt.args) == 1:
+            # A read of a table of the generated file (`module_tables`): the
+            # numbers are the generator's, so the entry a lane reads is known
+            # -- the column an ELL gather takes is one
+            # (`MultilinearInstruction._ell_term`).
+            m = _TABLE_READ.match(stmt.text or '')
+            table = self._tables.get(m.group(1)) if m else None
+            if table is not None:
+                entries, below = self._at(stmt.args[0], lanes, known, depth)
+                for at in entries:
+                    if not 0 <= at < len(table):
+                        raise NotStatic(f'{m.group(1)}[{at}] past its '
+                                        f'{len(table)}')
+                return tuple(int(table[at]) for at in entries), below
+        g = _UN.get(name)
+        if g is not None and len(stmt.args) == 1:
+            values, below = self._at(stmt.args[0], lanes, known, depth)
+            return tuple(map(g, values)), below
+        f = _BIN.get(name)
+        if f is None or len(stmt.args) != 2:
+            raise NotStatic(name)
+        left, below = self._at(stmt.args[0], lanes, known, depth)
+        right, other = self._at(stmt.args[1], lanes, known, depth)
+        return tuple(map(f, left, right)), max(below, other)
 
 
 def ways(addresses: Sequence[int], base_bytes: int, width: int = 1,
@@ -191,8 +237,7 @@ def ways(addresses: Sequence[int], base_bytes: int, width: int = 1,
     return worst
 
 
-def _active(stmt: Stmt, parents: Tuple[Stmt, ...], defs: Dict[int, Stmt],
-            tables: Optional[Dict[str, Sequence[int]]] = None) -> List[int]:
+def _active(stmt: Stmt, parents: Tuple[Stmt, ...], at: Lanes) -> List[int]:
     """Which lanes reach `stmt`, an access, under the guards enclosing it.
 
     The staging steps here are guarded to a quarter or a half of the wave, and
@@ -211,8 +256,8 @@ def _active(stmt: Stmt, parents: Tuple[Stmt, ...], defs: Dict[int, Stmt],
             continue
         holds = in_first_arm(parent, inner)
         try:
-            lanes = [t for t in lanes
-                     if bool(evaluate(parent.cond, t, defs, 0, tables)) == holds]
+            lanes = [t for t, held in zip(lanes, at(parent.cond, lanes))
+                     if bool(held) == holds]
         except NotStatic:
             continue
     return lanes or list(range(LANES))
@@ -220,7 +265,7 @@ def _active(stmt: Stmt, parents: Tuple[Stmt, ...], defs: Dict[int, Stmt],
 
 def analyze(body: Sequence[Stmt], banks: int = 32) -> Tuple[List[Access], int]:
     """Every shared access in this body, and how many were not static."""
-    defs = _definitions(body)
+    at = Lanes(_definitions(body))
     found: List[Access] = []
     unresolved = 0
     for stmt, parents in walk(body):
@@ -234,9 +279,9 @@ def analyze(body: Sequence[Stmt], banks: int = 32) -> Tuple[List[Access], int]:
             if not isinstance(t, BufferType):
                 continue
             index = stmt.args[-1] if stmt.args else None
-            lanes = _active(stmt, parents, defs)
+            lanes = _active(stmt, parents, at)
             try:
-                addrs = [evaluate(index, i, defs) for i in lanes]
+                addrs = at(index, lanes)
             except NotStatic:
                 unresolved += 1
                 continue
@@ -278,7 +323,7 @@ def recommend(body: Sequence[Stmt], banks: int = 32):
     way: the volume rule is wrong there, or the pattern is one this scoring
     does not capture.
     """
-    defs = _definitions(body)
+    at = Lanes(_definitions(body))
     per_buffer = {}
     for stmt, parents in walk(body):
         if stmt.op not in (Op.LOAD, Op.STORE):
@@ -291,9 +336,9 @@ def recommend(body: Sequence[Stmt], banks: int = 32):
             if not isinstance(t, BufferType):
                 continue
             index = stmt.args[-1] if stmt.args else None
-            lanes = _active(stmt, parents, defs)
+            lanes = _active(stmt, parents, at)
             try:
-                addrs = [evaluate(index, i, defs) for i in lanes]
+                addrs = at(index, lanes)
             except NotStatic:
                 continue
             carrier = (stmt.target[0] if stmt.op == Op.LOAD and stmt.target
@@ -502,6 +547,7 @@ def propose(body: Sequence[Stmt], lanes: int = LANES, banks: int = 32,
         return {}
 
     kind = _index_kinds(defs, loops)
+    at = Lanes(defs, tables)
     span = max(1, min(lanes, LANES))
     for stmt, parents in walk(body):
         for access in stmt.accesses:
@@ -526,10 +572,9 @@ def propose(body: Sequence[Stmt], lanes: int = LANES, banks: int = 32,
                 # fold.
                 f['accesses'].append((None, width, runs, k == 1))
                 continue
-            active = [t for t in _active(stmt, parents, defs, tables)
-                      if t < span]
+            active = [t for t in _active(stmt, parents, at) if t < span]
             try:
-                addrs = [evaluate(index, t, defs, 0, tables) for t in active]
+                addrs = at(index, active)
             except NotStatic as e:
                 f['unread'] = f'an index this cannot evaluate ({e})'
                 continue

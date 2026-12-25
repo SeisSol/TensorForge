@@ -35,10 +35,11 @@ shared memory and a load into registers do not hold each other back.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence
 
-from .core import Access, Effect, MemSpace, Op, Stmt, Value, walk_stmts, retires
+from .core import (Access, Effect, MemSpace, Op, Stmt, Value, replace, retires,
+                   walk_stmts)
 from .engines import units_of
 
 
@@ -56,9 +57,11 @@ def tagged(s: Stmt, transfer: int) -> Stmt:
     return replace(s, attrs=s.attrs + (('transfer', transfer),))
 
 
-#: `Effect.WRITE | Effect.ATOMIC` as a plain integer: asked of every access
-#: of every statement, where the flag's own `&` would build a flag each time.
+#: The effects as plain integers: asked of every access of every statement,
+#: where the flag's own `&` would build a flag each time.
 _WRITTEN = int(Effect.WRITE | Effect.ATOMIC)
+_READ = int(Effect.READ)
+_BARRIER = int(Effect.BARRIER)
 
 
 def writes(a: Access) -> bool:
@@ -109,14 +112,19 @@ def fill_target(s: Stmt, fetched=frozenset()) -> Optional[Value]:
     distance is a number of.  `fetched` are values loaded from global memory
     by statements of their own, ahead of this one.
     """
+    if not s.regions:
+        for a in s.accesses:
+            if a.space is MemSpace.GLOBAL and not writes(a):
+                break
+        else:
+            # Nothing read from global memory, in a statement with nothing
+            # inside: the one question that answers most statements of a
+            # body.
+            if not (fetched and s.op is Op.STORE
+                    and isinstance(s.args[1], Value)
+                    and s.args[1].id in fetched):
+                return None
     if retires(s) or s.op in (Op.COMMIT_ASYNC, Op.MARK, Op.ALLOC, Op.YIELD):
-        return None
-    if not s.regions and not any(a.space is MemSpace.GLOBAL and not writes(a)
-                                 for a in s.accesses) and not (
-            s.op is Op.STORE and isinstance(s.args[1], Value)
-            and s.args[1].id in fetched):
-        # Nothing read from global memory, in a statement with nothing
-        # inside: the one question that answers most statements of a body.
         return None
     dest = None
     fetches = False
@@ -126,13 +134,13 @@ def fill_target(s: Stmt, fetched=frozenset()) -> Optional[Value]:
         fetches = isinstance(s.args[1], Value) and s.args[1].id in fetched
     for x in walk_stmts((s,)):
         if (retires(x) or x.op in (Op.LOAD_ASYNC, Op.COMMIT_ASYNC, Op.MARK,
-                     Op.ALLOC) or x.effect & Effect.BARRIER):
+                     Op.ALLOC) or int(x.effect) & _BARRIER):
             return None
         for a in x.accesses:
             if opaque(a):
                 return None
             if writes(a):
-                if (a.kind & Effect.READ
+                if (int(a.kind) & _READ
                         or a.space not in (MemSpace.REGISTER, MemSpace.SHARED)
                         or not isinstance(a.base, Value)):
                     return None
@@ -181,6 +189,15 @@ def fetch(s: Stmt) -> bool:
                 for a in s.accesses))
 
 
+def _reads(scope: Sequence[Stmt]) -> Dict[int, int]:
+    """How often each value is read in `scope`, by its id."""
+    uses: Dict[int, int] = {}
+    for x in walk_stmts(tuple(scope)):
+        for v in x.operands():
+            uses[v.id] = uses.get(v.id, 0) + 1
+    return uses
+
+
 def transfers(scope: Sequence[Stmt]) -> List[Transfer]:
     """The transfers of `scope`, in body order.
 
@@ -194,16 +211,14 @@ def transfers(scope: Sequence[Stmt]) -> List[Transfer]:
     to decide.  Anything else between two pieces ends the transfer, and the
     buffer is then filled by two -- as it is by two pieces of different tags.
     """
-    uses: Dict[int, int] = {}
-    for x in walk_stmts(tuple(scope)):
-        for v in x.operands():
-            uses[v.id] = uses.get(v.id, 0) + 1
+    # How often each value is read, counted once a transfer asks.
+    uses: Optional[Dict[int, int]] = None
     out: List[Transfer] = []
     current: Optional[Transfer] = None
     between: List[Stmt] = []
     fetched: Dict[int, Stmt] = {}
     for s in scope:
-        dest = fill_target(s, frozenset(fetched))
+        dest = fill_target(s, fetched)
         if dest is None:
             if neutral(s) or glue(s) or s.op is Op.MARK:
                 between.append(s)
@@ -215,12 +230,15 @@ def transfers(scope: Sequence[Stmt]) -> List[Transfer]:
             continue
         stored = {x.args[1].id for x in walk_stmts((s,))
                   if x.op is Op.STORE and isinstance(x.args[1], Value)}
-        if any(uses.get(vid, 0) != 1 for vid in stored & set(fetched)):
+        taken = stored & fetched.keys()
+        if taken and uses is None:
+            uses = _reads(scope)
+        if any(uses.get(vid, 0) != 1 for vid in taken):
             # It stores a value something else reads as well, and the load
             # cannot leave with it.
             current, between, fetched = None, [], {}
             continue
-        halves = {id(fetched[vid]) for vid in stored & set(fetched)}
+        halves = {id(fetched[vid]) for vid in taken}
 
         def joins(x):
             return id(x) in halves or neutral(x) or defines_whole(x, dest)

@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
+from collections import deque
 from math import ceil
 from typing import Optional
 
@@ -72,6 +73,15 @@ class Context:
     #: the swizzle decision reads an address taken from one.  A name is a
     #: hash of the numbers, so one map serves every kernel of a context.
     self.module_tables: dict = {}
+    #: The last bodies whose register pressure was counted, with the count
+    #: (`abstract_instruction.body_pressure`).
+    self.measured: deque = deque(maxlen=4)
+    #: The registers a thread may need for the kernel to be taken at all,
+    #: None where it is whatever it needs (`Generator._narrow_build`), and
+    #: whether a body that comes past them for certain was left as it was
+    #: first built (`abstract_instruction._refused_anyway`).
+    self.refused_past: Optional[float] = None
+    self.cut_short: bool = False
 
   def set_fp_type(self, fp_type: Datatype):
     self.fp_type = fp_type

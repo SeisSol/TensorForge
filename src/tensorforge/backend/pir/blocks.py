@@ -44,7 +44,6 @@ from __future__ import annotations
 import itertools
 import math
 import re
-from dataclasses import replace
 from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from tensorforge.common.basic_types import Datatype
@@ -52,7 +51,7 @@ from tensorforge.common.basic_types import Datatype
 from .ahead import Clone
 from .engines import FenceKind, fence_stmt
 from .core import (Access, BufferType, MemSpace, Op, ScalarType, Stmt,
-                   TokenType, Value, walk_stmts)
+                   TokenType, Value, replace, walk_stmts)
 from .passes import substitute
 
 #: The most trips written out around one access: the trips of the loops its

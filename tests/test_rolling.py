@@ -9,6 +9,7 @@ matters more than what it does -- a loop that hides a barrier or that tidies
 away a repetition nobody asked about is worse than no loop.
 """
 
+import numpy as np
 import pytest
 
 from tensorforge.analysis.antiunify import skeleton
@@ -1131,6 +1132,138 @@ def test_between_the_bounds_the_written_out_size_decides(
     assert len(builds) == 2
     assert _unnamed(gen) == _unnamed(_with_option(_flux(),
                                                   merge_variants=merged))
+
+
+@pytest.mark.parametrize('arch,backend,builds', [('sm_86', 'cuda', 1),
+                                                 ('gfx942', 'hip', 2)])
+def test_a_run_over_by_its_arithmetic_is_not_built_written_out(
+        arch, backend, builds, monkeypatch):
+    """A long run fits as a loop, and the products each trip has of its own
+    written out do not: the merged build counts them, and is the kernel
+    without the list written out.  Where a matrix instruction may do a tile
+    of them at once the list is built to find its size, and the merged build
+    is the kernel all the same."""
+    from tensorforge.analysis.icache import code_bytes
+    merged = _with_option(_flux(32), arch, backend, merge_variants=True)
+    hw = merged._context.target.hw
+    fits = 1.05 * code_bytes(merged.metrics.code_units, hw) / hw.icache_size
+    counted = _counting_builds(monkeypatch)
+    gen = _with_option(_flux(32), arch, backend, merge_icache_fraction=fits)
+    assert len(counted) == builds
+    assert _merged(gen) and _unnamed(gen) == _unnamed(merged)
+
+
+def _least(contributions, **options):
+    """What the arithmetic of the contributions written out comes to at least
+    (`Generator._least_written_out`), with the build of them written out and
+    the merged one that says it."""
+    written = _with_option(contributions(), merge_variants=False, **options)
+    merged = _with_option(contributions(), merge_variants=True, **options)
+    assert _merged(merged) and not _merged(written)
+    return written._least_written_out(merged), written, merged
+
+
+def _over_full_lanes(count=4, dest='Q', operand='D'):
+    """As many rows as there are lanes, so that each computes one."""
+    return [gemm(make(f'{operand}{i}', [32, 6]), make('S', [6, 4]),
+                 make(dest, [32, 4]), add=(i > 0)) for i in range(count)]
+
+
+def test_a_list_over_by_its_arithmetic_merges_the_runs_it_takes(monkeypatch):
+    """Here the long one of two, which the arithmetic says as well: that not
+    every run is needed is for the size of the list written out to say."""
+    from tensorforge.analysis.icache import code_bytes
+
+    def two_runs():
+        return _over_full_lanes(48) + _over_full_lanes(5, 'P', 'E')
+    least, written, merged = _least(two_runs)
+    hw = written._context.target.hw
+    # Seven contributions stand in the code with the long run merged.
+    budget = code_bytes(written.metrics.code_units, hw) * 12 // 53
+    assert (code_bytes(merged.metrics.code_units, hw) < budget
+            < code_bytes(least, hw))
+    counted = _counting_builds(monkeypatch)
+    gen = _with_option(two_runs(),
+                       merge_icache_fraction=budget / hw.icache_size)
+    assert len(counted) == 3
+    assert _kinds(gen.built._sections[0].ir).count('VariantLoop') == 1
+
+
+def _through_the_same(count=4):
+    """The first product of every contribution is one and the same."""
+    out = []
+    for i in range(count):
+        scratch = make(f'scratch{i}', [9, 4], is_tmp=True)
+        out.append(gemm(make('W', [9, 9]), make('I', [9, 4]), scratch))
+        out.append(gemm(make(f'fPrT{i}', [9, 9]), scratch, make('Q', [9, 4]),
+                        add=(i > 0)))
+    return out
+
+
+def _operator(name, data):
+    """An operator whose numbers the generator has."""
+    return SubTensor(Tensor(list(data.shape), Addressing.NONE,
+                            BoundingBox([0, 0], list(data.shape)), alias=name,
+                            data=data, datatype=DTYPE))
+
+
+def _by_sparse_operators(count=4):
+    """The numbers of each operator are in two columns of its own: a merged
+    run multiplies by what any of them holds."""
+    out = []
+    for i in range(count):
+        data = np.zeros((32, 6))
+        data[:, i:i + 2] = 2 + np.arange(64).reshape(32, 2) / 100
+        out.append(gemm(_operator(f'L{i}', data), make(f'X{i}', [6, 4]),
+                        make('Q', [32, 4]), add=(i > 0)))
+    return out
+
+
+def _by_equal_numbers(count=4):
+    """Every column of an operator is the same number throughout: the list
+    computes one of its sums and takes it for all of them."""
+    return [gemm(make('D', [32, 6]), _operator(f'R{i}', np.full((6, 6), i + .5)),
+                 make('Q', [32, 6]), add=(i > 0)) for i in range(count)]
+
+
+@pytest.mark.parametrize('contributions,fewer', [
+    (_flux, False), (_flux_through_scratch, False), (_read_first, False),
+    (_through_the_same, True), (_by_sparse_operators, True),
+    (_by_equal_numbers, True)])
+def test_the_arithmetic_counted_is_no_more_than_the_list_lays_down(
+        contributions, fewer):
+    """What the trips have in common the list computes once, by a zero of a
+    trip's own operator it does not multiply, and by the numbers in the code
+    as often as they differ; the merged build does all of it."""
+    least, written, merged = _least(contributions)
+    laid_down = written.metrics.written_work
+    assert least <= laid_down
+    assert (least == 0) is (contributions is _by_equal_numbers)
+    assert (laid_down < merged.metrics.written_work) is fewer
+
+
+def test_the_arithmetic_counted_is_all_there_is():
+    """Where the trips have nothing in common, no operand has a zero and
+    every lane a row."""
+    least, written, merged = _least(_over_full_lanes)
+    assert least == written.metrics.written_work == merged.metrics.written_work
+
+
+def test_where_the_arithmetic_says_nothing(monkeypatch):
+    """Where a statement may do more than one lane's product: on AMD, on the
+    tensor cores, and in a form over several elements.  Nor where the build
+    counted none."""
+    for arch in ('gfx906', 'gfx942'):
+        assert _least(_flux, arch=arch, backend='hip')[0] == 0
+    options = dict(arch='sm_100a', multi_element='off')
+    assert _least(_flux, tensor_cores=True, **options)[0] == 0
+    least, written, merged = _least(_flux, **options)
+    assert least > 0
+    with monkeypatch.context() as patch:
+        patch.setattr(merged.built, '_element_group', object())
+        assert written._least_written_out(merged) == 0
+    monkeypatch.setattr(merged.metrics, 'emitted_flops', None)
+    assert written._least_written_out(merged) == 0
 
 
 def test_a_build_taken_over_leaves_the_operands_named_as_it_spells_them():

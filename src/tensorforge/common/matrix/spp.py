@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 from functools import reduce
+from itertools import product
 import numpy as np
 
 class SparsityPattern:
@@ -13,12 +14,34 @@ class SparsityPattern:
     release to the next (`count_nonzero` does from 2.3 on): the kernel would
     depend on the numpy it was generated with."""
 
+    def entries_in(self, lower, upper):
+        """The entries of the box from `lower` up to `upper` that `is_nz`,
+        the last index the fastest."""
+        return [index for index in product(*map(range, lower, upper))
+                if self.is_nz(index)]
+
+    def count_in(self, lower, upper):
+        """How many `entries_in` the box there are."""
+        return len(self.entries_in(lower, upper))
+
+
+def _entries(mask, lower, upper):
+    """`SparsityPattern.entries_in` of a pattern that is an array, zero
+    where an entry is not: without asking for one at a time."""
+    found = np.argwhere(mask[tuple(map(slice, lower, upper))])
+    return [tuple(index) for index in
+            (found + np.array(lower, dtype=found.dtype)).tolist()]
+
+
 class FullSPP(SparsityPattern):
     def __init__(self, shape, permute=None):
         self.shape = shape
 
     def is_nz(self, index):
         return all(i < s for i, s in zip(index, self.shape))
+
+    def entries_in(self, lower, upper):
+        return list(product(*map(range, lower, map(min, upper, self.shape))))
 
     def count_nz(self):
         return reduce(lambda x,y: x*y, self.shape, 1)
@@ -72,6 +95,9 @@ class MaskSPP(SparsityPattern):
         return bool(all(i < s for i, s in zip(index, self.mask.shape))
                     and self.mask[tuple(index)])
 
+    def entries_in(self, lower, upper):
+        return _entries(self.mask, lower, upper)
+
     def count_nz(self):
         return int(np.count_nonzero(self.mask))
 
@@ -97,6 +123,9 @@ class ListSPP(SparsityPattern):
     def is_nz(self, index):
         return bool(all(i < s for i, s in zip(index, self.indexmask.shape))
                     and self.indexmask[tuple(index)] > 0)
+
+    def entries_in(self, lower, upper):
+        return _entries(self.indexmask, lower, upper)
 
     def count_nz(self):
         return int(np.count_nonzero(self.indexmask))
@@ -141,6 +170,13 @@ class NonzeroSPP(SparsityPattern):
 
     def count_nz(self):
         return int(np.count_nonzero(self.mask))
+
+    def entries_in(self, lower, upper):
+        return _entries(self.mask, lower, upper)
+
+    def count_in(self, lower, upper):
+        return int(np.count_nonzero(
+            self.mask[tuple(map(slice, lower, upper))]))
 
     def linear_index(self, tupleindex):
         raise NotImplementedError(

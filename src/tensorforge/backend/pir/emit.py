@@ -39,11 +39,12 @@ _ATOM = __import__('re').compile(r'^(?:[A-Za-z_][A-Za-z0-9_.:]*|\d[\w.]*)$')
 # keep a real branch, or the effect would happen when it must not.  A test on
 # the *shape* of the statement (does it have a target?) would silently fold a
 # value-returning atomic into a ternary.
-_MUST_BRANCH = Effect.WRITE | Effect.ATOMIC | Effect.BARRIER | Effect.UNKNOWN
+_MUST_BRANCH = int(Effect.WRITE | Effect.ATOMIC | Effect.BARRIER
+                   | Effect.UNKNOWN)
 
 
 def _folds_predicate(s: Stmt) -> bool:
-    if s.effect & _MUST_BRANCH or s.regions:
+    if int(s.effect) & _MUST_BRANCH or s.regions:
         return False
     return bool(s.target) or s.op in Op.DECLARING
 
@@ -403,6 +404,10 @@ class Emitter:
             flops = (_WORK_FLOPS.get(op, 0) * (width or 1)
                      * self._work_scale * self._lane_scale)
         record(self._work_scale if work else 0, flops)
+        # The statement in the code, beside what it is worth over its runs.
+        written = getattr(self.metrics, 'record_written_work', None)
+        if flops and written is not None:
+            written(self._written_scale)
 
     def _record_code(self, op, s: Optional[Stmt] = None) -> None:
         """What a statement puts into the instruction stream

@@ -26,13 +26,12 @@ same way, its trips standing in for the elements.
 from __future__ import annotations
 
 import re
-from dataclasses import replace
 from typing import Callable, Dict, List, Sequence, Tuple
 
 from tensorforge.common.basic_types import Datatype
 
 from .core import (BOOL, SCALAR_LAYOUT, SIZE, Effect, MemSpace, Op, Region,
-                   ScalarType, Stmt, Value, walk_stmts)
+                   ScalarType, Stmt, Value, replace, walk_stmts)
 from .transfers import Transfer, opaque, same, writes
 
 #: The effects a statement computed again for another element may not have.

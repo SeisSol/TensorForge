@@ -41,12 +41,11 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from dataclasses import replace
 from fractions import Fraction
 from functools import lru_cache
 from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
-from .core import Op, Operand, ScalarType, Stmt, Value, walk_stmts
+from .core import Op, Operand, ScalarType, Stmt, Value, replace, walk_stmts
 from .passes import _written, dce
 
 #: The numbers the instruction does not hold that every statement more of a

@@ -143,6 +143,33 @@ def test_a_broadcast_the_target_folds_holds_no_register():
     assert folded > 0
 
 
+def test_the_arrays_have_a_peak_of_their_own():
+    """Two images of eight numbers, one behind the other, and four numbers
+    live across both.  Under SPMD a slot is free behind its last read, so the
+    images hold one at their peak; under an explicit vector they are whole
+    for the whole body.  The numbers count for the body and not for them."""
+    from tensorforge.backend.pir.build import IRBuilder
+    b = IRBuilder(fptype=Datatype.F32)
+    g = b.alloc(Datatype.F32, (64,), MemSpace.GLOBAL, hint='g')
+    across = [b.load(g, 48 + i) for i in range(4)]
+    for first in (0, 8):
+        image = b.alloc(Datatype.F32, (8,), MemSpace.REGISTER, hint='r')
+        for i in range(8):
+            b.store(image, b.load(g, first + i), i)
+        for i in range(8):
+            b.store(g, b.load(image, i), 32 + first + i)
+    for i, v in enumerate(across):
+        b.store(g, v, 56 + i)
+    body = b.finish()
+    for simd, held in ((False, 8 * 4), (True, 2 * 8 * 4)):
+        arrays = []
+        total = pressure(body, in_bytes=True, explicit_simd=simd,
+                         arrays=arrays)
+        assert total == pressure(body, in_bytes=True, explicit_simd=simd)
+        assert arrays == [held]
+        assert total >= held + len(across) * 4
+
+
 def test_which_targets_fold_a_broadcast():
     """Intel under SPMD does; an instruction that writes a register does not."""
     from tensorforge.common.target import Target

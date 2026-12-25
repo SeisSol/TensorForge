@@ -202,14 +202,14 @@ fills is what ``k - 1`` read.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from math import prod
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from .ahead import Clone, ElementLoop, Refusal, behind_defs, counted
 from .asyncmem import strip_commits
 from .core import (BOOL, INDEX, Effect, MemSpace, Op, Region, Stmt, Value,
-                   walk_stmts, retires)
+                   replace, retires, walk_stmts)
 from .entries import Pressure, cheap_to_hold, is_entry
 from .passes import substitute
 from .transfers import (Transfer, executed, memory_path, neutral, opaque,
@@ -451,18 +451,26 @@ def _drop_unread(body: Tuple[Stmt, ...],
     #: move.
     among: Dict[int, set] = {sid: set() for sid in names}
     for x in walk_stmts(body):
+        if len(read) == len(names):
+            return body
         hits = {by_value[v.id] for v in x.operands() if v.id in by_value}
         # A comment names what it describes, and reads nothing.
-        texts = [] if (x.text or '').lstrip().startswith('//') else [x.text or '']
-        texts += [a for a in x.args if isinstance(a, str)]
-        texts += [str(getattr(a, 'name', '')) for a in x.args
-                  if not isinstance(a, Value)]
-        texts += [v for k, v in x.attrs if isinstance(v, str)]
-        for sid, name in names.items():
-            if sid not in hits and sid != id(x) and any(
-                    _names_in(t, name) for t in texts if t):
+        texts = ([x.text] if x.text and not x.text.lstrip().startswith('//')
+                 else [])
+        for a in x.args:
+            if isinstance(a, str):
+                texts.append(a)
+            elif not isinstance(a, Value):
+                texts.append(str(getattr(a, 'name', '')))
+        texts = [t for t in texts + [v for _, v in x.attrs
+                                     if isinstance(v, str)] if t]
+        binds = id(x) in names
+        for sid, name in names.items() if texts else ():
+            if (sid not in hits and sid != id(x)
+                    and (binds or sid not in read)
+                    and any(_names_in(t, name) for t in texts)):
                 hits.add(sid)
-        if id(x) in names:
+        if binds:
             among[id(x)] |= hits - {id(x)}
         else:
             read |= hits

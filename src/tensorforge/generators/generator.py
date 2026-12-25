@@ -1977,9 +1977,13 @@ class Generator:
     Where the upper bound fits, nothing is merged and this generator builds
     the list as given.  Where even the lower bound takes every run, every run
     is merged, since the runs it takes only grow with the size, and the probe
-    is the build.  Between the two only the written-out size says, and the
+    is the build.  So it is where the arithmetic each trip has to have of its
+    own takes every run (`_least_written_out`), the other bound from below:
+    a run's loop is a small part of what a probe of a few long runs lays
+    down.  Between the two sides only the written-out size says, and the
     list is built written out to find it (`_merge_by_written_out`) -- 24 % of
-    those kernels, against every one of them otherwise.
+    those kernels by the first two bounds, against every one of them
+    otherwise.
 
     Written out, the list starts from what the probe stored.  An order is
     offered for the one operation that reads a constant
@@ -2023,7 +2027,9 @@ class Generator:
       self._merge_note = refused
       return False
 
+    context = self._context
     given = self._operand_storage(self._given, self._descr_list)
+    decided = dict(context.swizzle_decisions)
     probe = self._sibling(merge_within=Generator.EVERY_RUN)
     try:
       probe.generate()
@@ -2032,13 +2038,68 @@ class Generator:
     budget = opts.merge_icache_fraction * capacity
     above = code_bytes(probe.metrics.written_code_units, hw)
     below = code_bytes(probe.metrics.code_units, hw)
-    if (above is None or below is None or above <= budget
-            or not list_flops(list(self._given))):
+    fits = (above is None or below is None or above <= budget
+            or not list_flops(list(self._given)))
+
+    def takes_every_run(size) -> bool:
+      return (size > budget
+              and len(self._runs_to_merge(budget, size)) == len(everything))
+
+    every_run = not fits and (
+        takes_every_run(below) or takes_every_run(
+            code_bytes(self._least_written_out(probe), hw)))
+    if context.cut_short and not every_run:
+      # The kernel need not be this probe, and the size of a body left as it
+      # was first built does not say which one it is.  From the start, in
+      # full.
+      context.refused_past, context.cut_short = None, False
+      context.swizzle_decisions = decided
+      _store_as(given)
+      self._merge_decided = False
+      return self._auto_merge()
+    if fits:
       return self._keep_written_out()
-    if (below > budget
-            and len(self._runs_to_merge(budget, below)) == len(everything)):
+    if every_run:
       return self._take_over(probe)
     return self._merge_by_written_out(given, merged=probe)
+
+  def _least_written_out(self, merged: 'Generator') -> float:
+    """The code units of the arithmetic this list lays down at least written
+    out, by `merged`, its build with every run merged; 0 where that build
+    does not say.
+
+    A merged run lays its products and sums down once for all of its trips
+    (`BuildMetrics.written_work` counts them once a trip), and written out
+    each trip has its own, the numbers it multiplies being no other trip's.
+    What the list written out may leave out against that is an operation two
+    trips have in common, the products with a zero of its own operator that a
+    trip shares with one whose operator holds a number there, and products by
+    equal numbers, which its code can spell out trip by trip.  So the count
+    is taken for the share of its flops the list cannot do without
+    (`cost.least_flops`), and nothing but arithmetic is counted: of SeisSol's
+    kernels with a repeated run, at orders 3 to 8 on sm_100, that is a fifth
+    to a quarter of the list written out in the median and less than half of
+    it at most.  It decides the order-8 `projectTracesToDR`, whose code
+    written out is six times what takes every run and takes 27 s to build, by
+    a merged build of 3 s.
+
+    Not where one statement may be several products -- a matrix instruction's
+    tile, or AMD's packed pair --, which the merged build need not take where
+    the list written out does; and not for a build of several elements a
+    multiplication, whose statements hold as many elements as its form
+    chose."""
+    from tensorforge.analysis.cost import least_flops
+    from tensorforge.analysis.pipeline import executed_flops
+    from tensorforge.backend.instructions.compute.primitives import nvidia
+    if (str(self._context.target.hw.vendor).lower() != 'nvidia'
+        or nvidia.enabled(self._context)
+        or merged.built._element_group is not None):
+      return 0
+    performed = executed_flops(merged)
+    if not performed:
+      return 0
+    share = min(1, least_flops(self._descr_list) / performed)
+    return share * (merged.metrics.written_work or 0)
 
   def _keep_written_out(self) -> bool:
     """Leave this generator to build the list as given, after a probe.
@@ -2309,6 +2370,8 @@ class Generator:
     from tensorforge.analysis.icache import code_bytes
     opts = self._context.get_user_options()
     hw = self._context.target.hw
+    # The size asked for is that of a build in full.
+    self._context.refused_past = None
     probe = self._sibling()
     try:
       self._build_beside(probe)
@@ -2772,6 +2835,8 @@ class Generator:
     cuts = [i for i in cuts if 0.02 < share[i] < 0.98]
     if not cuts:
       return False
+    # By the code of builds in full, and a cut one may need fewer registers.
+    self._context.refused_past = None
     probe = self._sibling(merge_within=self._merge_within)
     probe._fission_pieces = 0
     try:
@@ -4864,6 +4929,8 @@ class Generator:
       twin._owns_operators = True
       twin._base_kernel_name = (self._base_kernel_name
                                 + Generator.NARROW_SUFFIX)
+      # Past these registers it is refused whatever it costs.
+      twin._context.refused_past = narrow.NEED
       import warnings
       try:
         twin.generate()

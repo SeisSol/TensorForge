@@ -28,7 +28,8 @@ Design decisions (see the region-vs-CFG discussion):
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+import dataclasses
+from dataclasses import dataclass, field
 from functools import lru_cache
 from enum import IntEnum, IntFlag, auto, Enum
 from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Tuple, Union
@@ -1500,6 +1501,29 @@ class Stmt:
         return self.args[0] if self.args else None
 
 
+def replace(x, **changes):
+    """`dataclasses.replace`, a statement's and a region's fields written
+    out: every pass builds the statements it changes, and the loops around
+    them, by it, and looked up by name the fields take twice as long as the
+    statement."""
+    kind = type(x)
+    if kind is not Stmt and kind is not Region:
+        return dataclasses.replace(x, **changes)
+    take = changes.pop
+    if kind is Stmt:
+        out = Stmt(take('op', x.op), take('target', x.target),
+                   take('args', x.args), take('regions', x.regions),
+                   take('predicate', x.predicate), take('pure', x.pure),
+                   take('movable', x.movable), take('effect', x.effect),
+                   take('accesses', x.accesses), take('text', x.text),
+                   take('attrs', x.attrs))
+    else:
+        out = Region(take('args', x.args), take('body', x.body))
+    if changes:
+        raise TypeError(f'{kind.__name__} has no {", ".join(changes)}')
+    return out
+
+
 def retires(s: Stmt) -> bool:
     """Does `s` retire completion tokens: a `wait`, or a wait of the engines
     on an object or a counter that names the tokens it retires?
@@ -1662,6 +1686,11 @@ def _deep(s: Stmt) -> Tuple[int, Tuple[Access, ...]]:
     statement (`Stmt._deep`)."""
     got = s._deep
     if got is None:
+        if not s.regions and len(s.accesses) < 2:
+            # Nearly every statement: what it says itself.
+            got = (int(s.effect), tuple(s.accesses))
+            object.__setattr__(s, '_deep', got)
+            return got
         acc = int(s.effect)
         out: List[Access] = []
         seen = set()
@@ -1671,7 +1700,7 @@ def _deep(s: Stmt) -> Tuple[int, Tuple[Access, ...]]:
                 out.append(a)
         for r in s.regions:
             for x in r.body:
-                e, xs = _deep(x)
+                e, xs = x._deep or _deep(x)
                 acc |= e
                 for a in xs:
                     if a not in seen:
@@ -1690,6 +1719,9 @@ def collect_effect(body: Tuple[Stmt, ...]) -> Effect:
 
 
 def collect_accesses(body: Tuple[Stmt, ...]) -> Tuple[Access, ...]:
+    if len(body) == 1:
+        # What the statement keeps, each once already.
+        return _deep(body[0])[1]
     out: List[Access] = []
     seen = set()
     for s in body:

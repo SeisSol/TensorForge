@@ -133,6 +133,7 @@ EMPTY: FrozenSet[int] = frozenset()
 #: The flags as numbers: tested on every access, where the flag arithmetic
 #: of `Effect` is the cost of the test.
 _READ = int(Effect.READ)
+_ATOMIC = int(Effect.ATOMIC)
 _WRITTEN = int(Effect.WRITE | Effect.ATOMIC)
 _READ_OR_ATOMIC = int(Effect.READ | Effect.ATOMIC)
 
@@ -1594,7 +1595,7 @@ class Flow:
             # A promise of a zero (`mark zeros`) as the store of that zero.
             a = s.accesses[0]
             parts = [(s.args[0], a, s.args[2:], _width(s.args[1], a, s.args[0]),
-                      'rmw' if a.kind & Effect.ATOMIC else 'write')]
+                      'rmw' if int(a.kind) & _ATOMIC else 'write')]
         elif s.op == Op.LOAD_ASYNC and len(s.accesses) == 1:
             a = s.accesses[0]
             parts = [(s.load_base, a, s.load_index,
@@ -1616,9 +1617,11 @@ class Flow:
     def _part_of(self, binding, a, index, width: int, kind: str,
                  env) -> Optional['_Part']:
         """One access of `_plan`'s, None where nothing tells the element."""
-        if (a.space not in _PLACED or a.base is None
-                or not all(self._static(i, env) for i in index)):
+        if a.space not in _PLACED or a.base is None:
             return None
+        for i in index:
+            if not self._static(i, env):
+                return None
         named = self._named(a, binding)
         if named is None:
             return None

@@ -77,6 +77,11 @@ class BuildMetrics:
         #: (`record_written_code`).
         self.written_code_units: Optional[int] = None
 
+        #: Of those, the products and sums (`record_written_work`), whose
+        #: flops `emitted_flops` counts: that one goes by how often a
+        #: statement runs, this one by the copies of it in the code.
+        self.written_work: Optional[int] = None
+
         #: `code_units` per section, in the order the kernel runs them
         #: (`record_section_code`): what each piece of a cut kernel
         #: (`Options.fission`) lays down, its loop and what runs ahead of it
@@ -180,6 +185,11 @@ class BuildMetrics:
         and no counter for it.  A build that merged nothing counts the same
         as `record_code`."""
         self.written_code_units = (self.written_code_units or 0) + value
+
+    def record_written_work(self, value: int = 1) -> None:
+        """Count a product or a sum among what `record_written_code` counts
+        (`written_work`)."""
+        self.written_work = (self.written_work or 0) + value
 
     def record_mix(self, category: str, issued: int, copies: int) -> None:
         """Count one statement by what it occupies (`analysis.pipeline`).

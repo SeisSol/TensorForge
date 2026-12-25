@@ -48,12 +48,11 @@ behind this pass.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from .ahead import Clone, ElementLoop, Refusal, behind_defs
 from .core import (BOOL, INDEX, BufferType, MemSpace, Op, Region, Stmt,
-                   Value, walk_stmts)
+                   Value, replace, walk_stmts)
 from .transfers import transfers, writes
 
 

@@ -5307,11 +5307,12 @@ def operator_nonzeros(product: Product) -> Dict[int, List[Tuple[int, float]]]:
     import numpy as np
     tensor = product.first.tensor
     data = np.asarray(tensor.get_values()) if tensor.has_values() else None
-    pattern = tensor.nonzero_pattern
     (r0, r1), (k0, k1) = product.rows, product.depth
-    return {i: [(k, float('nan') if data is None else float(data[i, k]))
-                for k in range(k0, k1) if pattern.is_nz((i, k))]
-            for i in range(r0, r1)}
+    rows = {i: [] for i in range(r0, r1)}
+    for i, k in tensor.nonzero_pattern.entries_in((r0, k0), (r1, k1)):
+        rows[i].append((k, float('nan') if data is None
+                        else float(data[i, k])))
+    return rows
 
 
 class Cones:

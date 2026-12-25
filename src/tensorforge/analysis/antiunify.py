@@ -38,7 +38,6 @@ lowerings with three different costs, and none of them is a structural fact.
 
 import copy
 from dataclasses import dataclass
-from itertools import product
 from typing import (Dict, FrozenSet, List, Optional, Sequence, Tuple,
                     Union)
 
@@ -78,8 +77,7 @@ def _spp_key(tensor) -> Tuple:
     if spp is None:
         key = ('full', shape)
     else:
-        nz = tuple(idx for idx in product(*(range(d) for d in shape))
-                   if spp.is_nz(idx))
+        nz = tuple(spp.entries_in((0,) * len(shape), shape))
         key = ('full', shape) if len(nz) == _prod(shape) else ('nz', nz)
     try:
         tensor._spp_key_cache = (spp, shape, key)

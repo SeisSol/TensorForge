@@ -33,11 +33,10 @@ read through the same place and are given theirs alike.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Callable, Dict, List, Sequence, Tuple
 
 from .ahead import Clone
-from .core import Effect, Stmt, Value, walk_stmts
+from .core import Effect, Stmt, Value, replace, walk_stmts
 
 #: What a statement does that a copy for another multiplication may not do
 #: again.

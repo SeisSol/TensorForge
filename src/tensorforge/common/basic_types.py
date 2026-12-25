@@ -457,20 +457,7 @@ class Datatype(enum.Enum):
 
   @classmethod
   def as_str(cls, fp):
-    map = {Datatype.F32: 'float',
-           Datatype.F64: 'double',
-           Datatype.F128: '__float128',
-           Datatype.F16: 'half',
-           Datatype.BF16: 'bfloat16',
-           Datatype.BOOL: 'bool',
-           Datatype.I8: 'int8_t',
-           Datatype.I16: 'int16_t',
-           Datatype.I32: 'int32_t',
-           Datatype.I64: 'int64_t',
-           Datatype.U32: 'uint32_t',
-           Datatype.SIZE: 'size_t',
-           Datatype.TF32: 'tensorforge::tf32',}
-    return map[fp]
+    return _SPELLING[fp]
 
   def ctype(self):
     return self.as_str(self)
@@ -505,6 +492,22 @@ class Datatype(enum.Enum):
            'i32': Datatype.I32,
            'i64': Datatype.I64}
     return map[as_str]
+
+
+#: How generated code spells a type (`Datatype.as_str`).
+_SPELLING = {Datatype.F32: 'float',
+             Datatype.F64: 'double',
+             Datatype.F128: '__float128',
+             Datatype.F16: 'half',
+             Datatype.BF16: 'bfloat16',
+             Datatype.BOOL: 'bool',
+             Datatype.I8: 'int8_t',
+             Datatype.I16: 'int16_t',
+             Datatype.I32: 'int32_t',
+             Datatype.I64: 'int64_t',
+             Datatype.U32: 'uint32_t',
+             Datatype.SIZE: 'size_t',
+             Datatype.TF32: 'tensorforge::tf32'}
 
 
 #: The floating types a computation is carried out in, by how wide they are.

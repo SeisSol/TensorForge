@@ -13,7 +13,6 @@ input it was handed.
 from __future__ import annotations
 
 import re
-from dataclasses import replace
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from tensorforge.common.basic_types import Datatype
@@ -22,8 +21,8 @@ from .schedule import can_reorder
 from .core import (Access, BufferType, Effect, IRError, MemSpace, Op, Operand,
                    Region, ScalarType, Stmt, TokenType, Value,
                    accesses_conflict, base_elem, collect_accesses,
-                   collect_effect, deep_uses, def_use, walk_stmts, Uniformity,
-                   Participants)
+                   collect_effect, deep_uses, def_use, replace, walk_stmts,
+                   Uniformity, Participants)
 from .asyncmem import check_commits, check_tokens
 from . import engines
 from . import roles as role_split
@@ -771,41 +770,43 @@ def substitute(body: Tuple[Stmt, ...], mapping: Dict[int, Value]) -> Tuple[Stmt,
     if not mapping:
         return body
 
-    def sub(x: Operand) -> Operand:
-        return mapping.get(x.id, x) if isinstance(x, Value) else x
-
     out: List[Stmt] = []
     changed = False
-    keys = mapping.keys()
+    keys, named = mapping.keys(), mapping.get
     for s in body:
-        if keys.isdisjoint(deep_uses(s)):
+        if keys.isdisjoint(s._uses or deep_uses(s)):
             # None of the values is read here, nor anywhere inside: a loop
             # of thousands is passed over whole.
             out.append(s)
             continue
-        # Scanning before rebuilding, rather than rebuilding and comparing: a
-        # mapping names a handful of values and the body is thirty thousand
-        # statements, so the answer is almost always that this one is not
-        # among them, and reaching it should not cost a tuple.
-        hit = ((s.predicate is not None and s.predicate.id in mapping)
-               or any(a.id in mapping for a in s.args
-                      if isinstance(a, Value)))
-        t = _map_regions(s, lambda b: substitute(b, mapping))
-        if not hit and t is s:
-            out.append(s)
-            continue
-        out.append(replace(
-            t,
-            args=tuple(sub(a) for a in s.args),
-            predicate=(sub(s.predicate) if s.predicate is not None else None),
-        ))
         changed = True
+        if s.regions:
+            s = _map_regions(s, lambda b: substitute(b, mapping))
+            if keys.isdisjoint([v.id for v in s.operands()]):
+                # Read inside alone.
+                out.append(s)
+                continue
+        pred = s.predicate
+        out.append(replace(
+            s,
+            args=tuple([named(a.id, a) if isinstance(a, Value) else a
+                        for a in s.args]),
+            predicate=None if pred is None else named(pred.id, pred)))
     return tuple(out) if changed else body
 
 
 # --------------------------------------------------------------------------- #
 # Dead code elimination
 # --------------------------------------------------------------------------- #
+
+#: The operations `dce` leaves whatever reads them: control flow, and hints.
+_CONTROL = frozenset({Op.YIELD, Op.EXIT, Op.WHILE})
+_HINTS = frozenset({Op.PREFETCH, Op.SET_PRIORITY, Op.REGISTER_BUDGET})
+#: The effects that keep a statement where it stands, as an integer: an
+#: effect's `&` and `|` build an effect.
+_M_FIXED = int(Effect.WRITE | Effect.ATOMIC | Effect.BARRIER | Effect.UNKNOWN)
+_M_UNKNOWN = int(Effect.UNKNOWN)
+
 
 def _dce_protected(s: Stmt) -> bool:
     """Whether ``s`` has to stay whatever its results are read by.
@@ -814,13 +815,13 @@ def _dce_protected(s: Stmt) -> bool:
     pass removes is one with no effect, so removing any number of them leaves
     the mask this asks about exactly as it was.
     """
-    if s.op in (Op.YIELD, Op.EXIT, Op.WHILE) or s.has_side_effects:
+    if s.op in _CONTROL or s.has_side_effects:
         # Control flow, not a value.  An `exit` produces nothing and would
         # otherwise fall to the rule below, and a `while` may not
         # terminate, so whether its body is observable says nothing about
         # whether the loop is.
         return True
-    if s.op in (Op.PREFETCH, Op.SET_PRIORITY, Op.REGISTER_BUDGET):
+    if s.op in _HINTS:
         # A hint has no result and no side effect, which is precisely the
         # shape the last rule below deletes.  Deleting it is always
         # *correct* -- and always wrong, since a statement whose entire
@@ -834,8 +835,7 @@ def _dce_protected(s: Stmt) -> bool:
         # target, no region and no effect, and dropping it would silently
         # change the generated source.
         return True
-    if s.regions and collect_effect(s.regions[0].body) & (
-            Effect.WRITE | Effect.ATOMIC | Effect.BARRIER | Effect.UNKNOWN):
+    if s.regions and int(collect_effect(s.regions[0].body)) & _M_FIXED:
         return True
     # A region with no target is the shape of a scope: there is no result to
     # find unread, so nothing below applies to it.
@@ -852,29 +852,26 @@ def dce(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
     reader goes -- instead of re-deriving every def-use edge in the body to
     find out whether the previous pass over it changed anything.
     """
+    #: How often each value is read.
     counts: Dict[int, int] = {}
     producer: Dict[int, Stmt] = {}
-    for s in walk_stmts(body):
-        for r in s.regions:
-            for a in r.args:
-                counts.setdefault(a.id, 0)
+    work = walk_stmts(body)
+    for s in work:
         for x in s.target:
-            counts.setdefault(x.id, 0)
             producer[x.id] = s
-    for s in walk_stmts(body):
-        for v in s.operands():
+        for v in s._operands or s.operands():
             counts[v.id] = counts.get(v.id, 0) + 1
 
-    def unread(s: Stmt) -> bool:
-        if s.target:
-            return not any(counts.get(x.id) for x in s.target)
-        return not s.regions
+    def read(s: Stmt) -> bool:
+        for x in s.target:
+            if counts.get(x.id):
+                return True
+        return not s.target and bool(s.regions)
 
     dead: Set[int] = set()
-    work: List[Stmt] = [s for s in walk_stmts(body)]
     while work:
         s = work.pop()
-        if id(s) in dead or _dce_protected(s) or not unread(s):
+        if read(s) or id(s) in dead or _dce_protected(s):
             continue
         # Everything the statement read loses a reader -- including the reads
         # inside a region that goes with it.  What is inside goes with it, and
@@ -1043,13 +1040,20 @@ def _bump(versions: Dict[int, int], written: Sequence[int]) -> None:
         versions[vid] = versions.get(vid, 0) + 1
 
 
-def _cse_body(body: Tuple[Stmt, ...], available: Dict[Any, Tuple[Value, ...]],
-              versions: Dict[int, int]):
+def _cse_body(body: Tuple[Stmt, ...],
+              available: Dict[Any, Tuple[int, Tuple[Value, ...]]],
+              versions: Dict[int, int], depth: int = 0,
+              forming: Tuple[int, Optional[Stmt]] = (0, None)):
     """One sweep of `cse` over `body`, `available` what the scopes around it
     computed, `versions` the writes so far of each value written in place
     (`_written`).  A statement's key carries the writes so far of the
     operands it reads that are written, and nothing for the others -- the
     key of a statement over values never written is what it always was.
+
+    `available` is one table for all the scopes, a result in it with how many
+    of them stand around its own (`depth`), and a scope takes out of it at its
+    end what it put there: a table a scope is a copy of all there is ahead of
+    it, and a body of thousands of loops has as many scopes.
 
     A statement counts its own writes behind it; one with regions every
     write in them.  A loop's body counts the writes anywhere in it ahead of
@@ -1059,11 +1063,16 @@ def _cse_body(body: Tuple[Stmt, ...], available: Dict[Any, Tuple[Value, ...]],
     a write behind a read in it cannot reach the read.
 
     A loop that forms what the lane decides itself (`_lane_formed`) takes
-    none of it from ahead of it."""
-    available = dict(available)
+    none of it from ahead of it: `forming` is the innermost one around `body`,
+    behind the depth its own body is at.
+
+    A body in which nothing is computed twice comes back itself."""
     versions = dict(versions)
     mapping: Dict[int, Value] = {}
     out: List[Stmt] = []
+    changed = False
+    added: List[Tuple[Any, Optional[Tuple[int, Tuple[Value, ...]]]]] = []
+    ahead, loop = forming
 
     for s in body:
         if s.regions:
@@ -1072,15 +1081,11 @@ def _cse_body(body: Tuple[Stmt, ...], available: Dict[Any, Tuple[Value, ...]],
             if written and _repeats(s):
                 inside = dict(versions)
                 _bump(inside, written)
-            reached = available
-            if s.attr('lane_anchor'):
-                reached = {k: v for k, v in available.items()
-                           if not _lane_formed(s, v)}
-            regions = []
-            for r in s.regions:
-                inner, inner_map = _cse_body(r.body, reached, inside)
-                regions.append(replace(r, body=substitute(inner, inner_map)))
-            out.append(replace(s, regions=tuple(regions)))
+            within = (depth + 1, s) if s.attr('lane_anchor') else forming
+            t = _map_regions(s, lambda b: substitute(
+                *_cse_body(b, available, inside, depth + 1, within)))
+            changed = changed or t is not s
+            out.append(t)
             _bump(versions, written)
             continue
 
@@ -1089,18 +1094,28 @@ def _cse_body(body: Tuple[Stmt, ...], available: Dict[Any, Tuple[Value, ...]],
             stamp = (tuple((v.id, versions[v.id]) for v in s.operands()
                            if v.id in versions) if versions else ())
             key = _cse_key(s) + (stamp,)
-            prev = available.get(key)
-            if prev is not None and len(prev) == len(s.target):
-                for old, new in zip(s.target, prev):
-                    mapping[old.id] = new
-                continue
-            available[key] = s.target
+            known = available.get(key)
+            if known is not None:
+                at, prev = known
+                if (len(prev) == len(s.target)
+                        and (at >= ahead or not _lane_formed(loop, prev))):
+                    for old, new in zip(s.target, prev):
+                        mapping[old.id] = new
+                    changed = True
+                    continue
+            added.append((key, known))
+            available[key] = depth, s.target
 
         out.append(s)
         if s.accesses:
             _bump(versions, _written(s.accesses))
 
-    return tuple(out), mapping
+    for key, known in reversed(added):
+        if known is None:
+            del available[key]
+        else:
+            available[key] = known
+    return tuple(out) if changed else body, mapping
 
 
 # --------------------------------------------------------------------------- #
@@ -1350,23 +1365,18 @@ def _load_cse_body(body: Tuple[Stmt, ...], available: '_Avail',
     available = _Avail(available)
     mapping: Dict[int, Value] = {}
     out: List[Stmt] = []
+    changed = False
 
     for s in body:
         if s.regions:
             # A loop body runs again, so its own writes have to kill *before*
             # the descent as well as after it; doing both with one kill keeps
             # the fixed point trivial.
-            inner = tuple(a for r in s.regions
-                          for a in collect_accesses(r.body))
-            eff = int(s.effect)
-            for r in s.regions:
-                eff |= int(collect_effect(r.body))
-            available.kill(inner + s.accesses, Effect(eff))
-            regions = []
-            for r in s.regions:
-                sub, sub_map = _load_cse_body(r.body, available, handed_on)
-                regions.append(replace(r, body=substitute(sub, sub_map)))
-            out.append(replace(s, regions=tuple(regions)))
+            available.kill(collect_accesses((s,)), collect_effect((s,)))
+            t = _map_regions(s, lambda b: substitute(
+                *_load_cse_body(b, available, handed_on)))
+            changed = changed or t is not s
+            out.append(t)
             continue
 
         if _reusable_load(s):
@@ -1380,6 +1390,7 @@ def _load_cse_body(body: Tuple[Stmt, ...], available: '_Avail',
                     and _may_stand_in(prev[2], s)):
                 for old, new in zip(s.target, prev[0]):
                     mapping[old.id] = new
+                changed = True
                 continue
             # An entry this one may not stand in for is replaced by it, so a
             # read that is available under fewer conditions gives way to one
@@ -1392,7 +1403,7 @@ def _load_cse_body(body: Tuple[Stmt, ...], available: '_Avail',
         available.kill(s.accesses, s.effect)
         out.append(s)
 
-    return tuple(out), mapping
+    return tuple(out) if changed else body, mapping
 
 
 # --------------------------------------------------------------------------- #
@@ -1667,16 +1678,15 @@ def _fold_body(body: Tuple[Stmt, ...], consts: Dict[int, Any], vector: bool):
     #: Not carried into a region: a loop body would read on its second trip
     #: what it stored on its first, and the walk here sees the body once.
     untouched: Dict[int, Set[Tuple]] = {}
+    changed = False
 
     for s in body:
         if s.regions:
-            regions = []
-            for r in s.regions:
-                inner, inner_map = _fold_body(r.body, consts, vector)
-                regions.append(replace(r, body=substitute(inner, inner_map)))
-            s = replace(s, regions=tuple(regions))
-            _poison(untouched, collect_accesses((s,)))
-            out.append(s)
+            t = _map_regions(s, lambda b: substitute(
+                *_fold_body(b, consts, vector)))
+            changed = changed or t is not s
+            _poison(untouched, collect_accesses((t,)))
+            out.append(t)
             continue
 
         if s.op == Op.CONST and s.target:
@@ -1718,6 +1728,7 @@ def _fold_body(body: Tuple[Stmt, ...], consts: Dict[int, Any], vector: bool):
                 out.append(replace(s, op=Op.CONST, args=(), accesses=(),
                                    effect=Effect.NONE, pure=True,
                                    attrs=(('value', zero),)))
+                changed = True
                 continue
 
         _poison(untouched, s.accesses)
@@ -1746,6 +1757,7 @@ def _fold_body(body: Tuple[Stmt, ...], consts: Dict[int, Any], vector: bool):
             consts[target.id] = value
             out.append(replace(s, op=Op.CONST, args=(),
                                attrs=(('value', value),)))
+            changed = True
             continue
 
         # 2. algebraic identity -> drop and forward the surviving operand
@@ -1754,11 +1766,12 @@ def _fold_body(body: Tuple[Stmt, ...], consts: Dict[int, Any], vector: bool):
                 and not (vector and s.target[0].distributed
                          and not s.args[keep].distributed)):
             mapping[s.target[0].id] = _resolve(mapping, s.args[keep])
+            changed = True
             continue
 
         out.append(s)
 
-    return tuple(out), mapping
+    return tuple(out) if changed else body, mapping
 
 
 # --------------------------------------------------------------------------- #
@@ -1773,15 +1786,17 @@ def licm(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
     so does a statement whose result the loop writes.  Nor is what a loop
     forms from the lane on every trip (`_lane_formed`)."""
     out: List[Stmt] = []
+    changed = False
     for s in body:
-        s = _map_regions(s, lambda __b: licm(__b))
-        if s.op != Op.FOR:
-            out.append(s)
-            continue
-        hoisted, rest = _split_invariant(s)
-        out.extend(hoisted)
-        out.append(replace(s, regions=(replace(s.regions[0], body=rest),)))
-    return tuple(out)
+        t = _map_regions(s, licm)
+        if t.op == Op.FOR:
+            hoisted, rest = _split_invariant(t)
+            if hoisted:
+                out.extend(hoisted)
+                t = replace(t, regions=(replace(t.regions[0], body=rest),))
+        changed = changed or t is not s
+        out.append(t)
+    return tuple(out) if changed else body
 
 
 def _loop_runs_at_least_once(s: Stmt) -> bool:
@@ -1796,7 +1811,7 @@ def _split_invariant(loop: Stmt) -> Tuple[List[Stmt], Tuple[Stmt, ...]]:
 
     # everything the loop body may write to
     body_writes = tuple(a for a in collect_accesses(inner) if a.writes)
-    body_effect = collect_effect(inner)
+    body_effect = int(collect_effect(inner))
     # The values the body writes in place: defined by no statement in it,
     # and still different from one trip to the next.
     written = set(_written(body_writes))
@@ -1806,13 +1821,11 @@ def _split_invariant(loop: Stmt) -> Tuple[List[Stmt], Tuple[Stmt, ...]]:
     defined_inside = set(bound) | written
 
     for s in inner:
-        movable = (s.movable
-                   and not (s.effect & (Effect.WRITE | Effect.ATOMIC |
-                                        Effect.BARRIER | Effect.UNKNOWN))
-                   and s.op not in (Op.YIELD,)
-                   and not s.regions
-                   and s.target)
-        invariant = movable and all(v.id not in defined_inside for v in s.operands())
+        invariant = (s.movable and s.target and not s.regions
+                     and not int(s.effect) & _M_FIXED
+                     and s.op != Op.YIELD
+                     and defined_inside.isdisjoint(
+                         [v.id for v in s.operands()]))
         if invariant and any(t.id in written for t in s.target):
             # Its result is written in place behind it in the loop: computed
             # once ahead, every trip after the first would start from the
@@ -1827,7 +1840,7 @@ def _split_invariant(loop: Stmt) -> Tuple[List[Stmt], Tuple[Stmt, ...]]:
             # we would introduce a load that never happened before).
             if not _loop_runs_at_least_once(loop):
                 invariant = False
-            elif body_effect & Effect.UNKNOWN:
+            elif body_effect & _M_UNKNOWN:
                 invariant = False
             elif loop.attr('rolled'):
                 # A merged run's loop keeps its reads.  It is rolled so that
@@ -1982,7 +1995,8 @@ def pressure(body: Tuple[Stmt, ...], in_bytes: bool = False,
              profile: Optional[List[Tuple[Stmt, int]]] = None,
              by_file: Optional[List[int]] = None,
              wave_uniform: Uniformity = Uniformity.MULT,
-             folded_crosslane: bool = False) -> int:
+             folded_crosslane: bool = False,
+             arrays: Optional[List[int]] = None) -> int:
     """Peak simultaneously live SSA values, or the bytes they occupy.
 
     `in_bytes` is what a caller comparing against a register budget has to
@@ -2029,7 +2043,9 @@ def pressure(body: Tuple[Stmt, ...], in_bytes: bool = False,
     program points and do not add up to the total.
 
     Register arrays count as lane-varying whatever their uniformity: they are
-    the distributed image of a tensor, one slot per lane.
+    the distributed image of a tensor, one slot per lane.  `arrays` takes the
+    bytes they hold on their own at their peak, which is at most the peak of
+    the whole.
 
     `folded_crosslane` leaves out what the target spells as an operand rather
     than as a value.  A broadcast of one lane's element is a *region* on Intel
@@ -2141,11 +2157,9 @@ def pressure(body: Tuple[Stmt, ...], in_bytes: bool = False,
             if by_file is not None:
                 uniform = values.get(vid, v_none).uniformity >= wave_uniform
                 split[int(uniform)].extend(span_events)
+    slots: List[Tuple[int, int]] = []
     if in_bytes and not explicit_simd:
         slots = _register_slot_events(order, span, enclosing, values, reach)
-        events += slots
-        if by_file is not None:
-            split[0].extend(slots)
     elif in_bytes:
         # Under an explicit vector the array stays whole for the whole body.
         # Not because slots cannot be freed there but because nobody has
@@ -2154,10 +2168,10 @@ def pressure(body: Tuple[Stmt, ...], in_bytes: bool = False,
         # understood the warning counts the whole array.
         floor = sum(register_bytes(v, explicit_simd) for v in values.values()
                     if isinstance(v.type, BufferType))
-        raised = [(0, floor), (len(order), -floor)] if floor else []
-        events += raised
-        if by_file is not None:
-            split[0].extend(raised)
+        slots = [(0, floor), (len(order), -floor)] if floor else []
+    events += slots
+    if by_file is not None:
+        split[0].extend(slots)
     events.sort()
     if profile is not None:
         # The same sweep, sampled at every statement: what is live across
@@ -2179,6 +2193,8 @@ def pressure(body: Tuple[Stmt, ...], in_bytes: bool = False,
 
     if by_file is not None:
         by_file[:] = [sweep(split[0]), sweep(split[1])]
+    if arrays is not None:
+        arrays[:] = [sweep(slots)]
     return sweep(events)
 
 

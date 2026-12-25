@@ -56,12 +56,11 @@ arrive at it.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .ahead import counted
 from .core import (INDEX, Access, Effect, MemSpace, ScalarType, Stmt,
-                   Uniformity, Value, walk_stmts)
+                   Uniformity, Value, replace, walk_stmts)
 from .engines import GLOBAL_POLICY
 from .shards import _Indices, _NotStatic
 from .transfers import fetch, glue, opaque, transfers, writes

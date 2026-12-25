@@ -142,6 +142,25 @@ class ScheduleAsync(Pass):
         pc.put('scheduled', True)
 
 
+class PinCrosslane(Pass):
+    """Hand what comes of a cross-lane read through an asm ahead of the lane
+    guard it enters (`values.pin_crosslane_sources`).  The fact it leaves is
+    what it found out of the body, which `CheckPins` goes by."""
+
+    name = 'pin-crosslane'
+    provides = ('pinned',)
+    preserves = ('flat', 'scheduled')
+    is_transform = True
+
+    def __init__(self, where: str):
+        self._where = where
+
+    def run(self, pc: BodyContext) -> None:
+        known: list = []
+        pc.body = pin_crosslane_sources(pc.body, self._where, known)
+        pc.put('pinned', known)
+
+
 class CheckPins(Pass):
     """Refuse a body in which what comes of a cross-lane read enters a lane
     guard unpinned (`values.check_crosslane_pins`)."""
@@ -150,7 +169,7 @@ class CheckPins(Pass):
     requires = ('pinned',)
 
     def run(self, pc: BodyContext) -> None:
-        check_crosslane_pins(pc.body, where=pc.where)
+        check_crosslane_pins(pc.body, where=pc.where, known=pc.get('pinned'))
 
 
 class PlaceBuffers(Pass):
@@ -923,11 +942,7 @@ def standard_pipeline(debug: str = '',
     if pin_crosslane:
         # Last: nothing behind it moves a statement, and what it adds reads a
         # value without adding a use any pass would need to know of.
-        pm.add(Rewrite('pin-crosslane',
-                       lambda body: pin_crosslane_sources(body,
-                                                          pin_crosslane),
-                       provides=('pinned',),
-                       preserves=('flat', 'scheduled')))
+        pm.add(PinCrosslane(pin_crosslane))
         pm.add(CheckPins())
     return pm
 

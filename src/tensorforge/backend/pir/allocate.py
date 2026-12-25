@@ -60,10 +60,11 @@ starts on.  Equal sizes keep the order of their allocation.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from .core import BufferType, Effect, MemSpace, Op, Stmt, Value, walk_stmts
+from .core import (BufferType, Effect, MemSpace, Op, Stmt, Value, replace,
+                   walk_stmts)
 
 #: The flags `info` tests, as plain integers (a flag's `&` builds a flag).
 _WRITTEN = int(Effect.WRITE | Effect.ATOMIC)
@@ -122,8 +123,11 @@ def _binds(s: Stmt) -> bool:
     window's.  Not a buffer of tensor memory: no arena holds it, and the
     statement that allocates one (`Op.TMEM_ALLOC`) touches the shared slot
     it hands the address through, which has to be occupied there."""
-    return any(isinstance(t.type, BufferType)
-               and t.type.space is not MemSpace.TMEM for t in s.target)
+    for t in s.target:
+        if (isinstance(t.type, BufferType)
+                and t.type.space is not MemSpace.TMEM):
+            return True
+    return False
 
 
 def _loops(s: Stmt) -> bool:

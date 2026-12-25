@@ -28,15 +28,25 @@ def body_pressure(context, body, simd: bool,
   is then not wave-uniform.  `Participants.WAVE.arrival` answers exactly that
   question for barriers, and the answer is the same one here.  `num_threads`
   is how many lanes a multiplication is spread over, a wave where not said.
+
+  A finished body is asked for it by everything that goes by its registers
+  -- whether to build it again, how to write it, what to record, whether a
+  second kernel is worth it -- and counted once (`Context.measured`).
   """
   from tensorforge.backend.pir.core import Participants
   wave = context.target.hw.vec_unit_length
   threads = num_threads or wave
+  measured = getattr(context, 'measured', None)
+  for known, how, peak, files in measured or ():
+    if known is body and how == (simd, threads):
+      return peak, list(files)
   split: List[int] = []
   total = pir.pressure(body, in_bytes=True, explicit_simd=simd,
                        by_file=split,
                        wave_uniform=Participants.WAVE.arrival(threads, wave),
                        folded_crosslane=context.target.folds_broadcast())
+  if measured is not None:
+    measured.append((body, (simd, threads), total, tuple(split)))
   return total, split
 
 
@@ -852,6 +862,32 @@ def _names_values(context, body, num_threads, need: Optional[float] = None,
   return need >= budget / 4 - NAMES_MARGIN
 
 
+def _refused_anyway(context, body, lanes: Optional[int] = None) -> bool:
+  """Whether the kernel `body` belongs to is refused for its registers
+  (`Context.refused_past`) whatever a build of the body again would save,
+  which `Context.cut_short` then says: where its register arrays alone need
+  more by the estimate (`PTXAS_NEED`).
+
+  A build again (`_ell_tables_if_over_budget`, `_reread_if_over_budget`)
+  reads where they are used the numbers this one holds, and computes what
+  this one does, in the same arrays.  Of the bodies of SeisSol's nodal branch
+  on sm_100, 50 are built again, on 32 lanes or on eight: none holds less in
+  its arrays at their peak than the first build of it, and none needs fewer
+  registers in all than those arrays do.  On eight lanes three need more than
+  `narrow.NEED` for them, among them elastic order-8 `faceCorrectors` in
+  single precision, 477, whose every build takes 10 s."""
+  limit = getattr(context, 'refused_past', None)
+  if (limit is None or _explicit_simd(context)
+      or registers_needed(context, body, lanes) <= limit):
+    return False
+  held: List[int] = []
+  pir.pressure(body, in_bytes=True, explicit_simd=False, arrays=held)
+  if PTXAS_NEED[0] + PTXAS_NEED[1] * held[0] / 4 <= limit:
+    return False
+  context.cut_short = True
+  return True
+
+
 def _fused_if_over_budget(context, attempt, finish,
                           lanes: Optional[int] = None,
                           operations: Optional[_LatestBuild] = None):
@@ -881,7 +917,8 @@ def _fused_if_over_budget(context, attempt, finish,
   their operands again comes first (`_reread_if_over_budget`); `lanes` is how
   many lanes a multiplication spans.  Ahead of both, a build that reads the
   gathered products' tables where used, where the body spills with them
-  held (`_ell_tables_if_over_budget`).
+  held (`_ell_tables_if_over_budget`).  And none of them where the kernel is
+  not taken, whatever they would save (`_refused_anyway`).
   """
   context.materialized_broadcast = False
   reread = getattr(context, 'reread_per_operation', False)
@@ -890,6 +927,8 @@ def _fused_if_over_budget(context, attempt, finish,
   try:
     builder, body = attempt()
     body = finish(builder, body)
+    if _refused_anyway(context, body, lanes):
+      return builder, body
     builder, body = _ell_tables_if_over_budget(context, attempt, finish,
                                                builder, body, lanes)
     if operations is not None:

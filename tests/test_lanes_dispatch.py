@@ -30,13 +30,18 @@ import seissol_suite
 from harness import launcher, syntax
 from harness.subject import Subject
 from tensorforge.analysis import pipeline
+from tensorforge.analysis.icache import code_bytes
+from tensorforge.backend import pir
+from tensorforge.backend.instructions import abstract_instruction as ai
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
+from tensorforge.generators import generator as generators
 from tensorforge.generators import narrow, tuning
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.lanes import LaneConfig
 from test_ceiling_dispatch import _function, _lines
 from test_operand_packing import _band, _multiplied
+from test_rolling import gemm, make
 
 #: Kernels over one element a multiplication, whatever a target's default is.
 pytestmark = pytest.mark.usefixtures('per_element')
@@ -671,6 +676,137 @@ def test_the_builds_of_a_kernel_share_the_narrow_one(any_kernel, monkeypatch):
     assert len(asked) == 2 and asked[0] is asked[1]
     assert gen.built._narrow is asked[0]
     assert len(asked[0]._own_tables) == 1
+
+
+# -- a narrow build past help ------------------------------------------------- #
+
+@pytest.fixture
+def twice(monkeypatch):
+    """Every body over its registers by as much as a build of it that reads
+    its operands again, so that each is built twice and stays the first one.
+    The lanes of every body built, in order."""
+    monkeypatch.setattr(ai, '_register_excess',
+                        lambda context, body, lanes=None: 1)
+    monkeypatch.setattr(ai._LatestBuild, 'repeats', lambda self, body: False)
+    built, optimize = [], ai.AbstractInstruction._optimize_shared_body
+    monkeypatch.setattr(
+        ai.AbstractInstruction, '_optimize_shared_body',
+        staticmethod(lambda *args, **kwargs: (
+            built.append(kwargs['lanes']), optimize(*args, **kwargs))[1]))
+    return built
+
+
+def test_a_narrow_build_past_help_is_built_once(twice, monkeypatch):
+    """Where its register arrays alone need more than a narrow kernel may:
+    a build again would hold the same arrays, and be refused as this one is.
+    SeisSol's order-8 `faceCorrectors` took 19 s for two of them."""
+    gen = _subject(*VOLUME).build('sm_100a', 'cuda')
+    assert twice == [32, 32, 8, 8] and gen.built._narrow is not None
+    del twice[:]
+    monkeypatch.setattr(narrow, 'NEED', 80)
+    refused = _subject(*VOLUME).build('sm_100a', 'cuda')
+    assert twice == [32, 32, 8]
+    assert re.fullmatch(r'the narrow kernel: \d+ registers a thread',
+                        refused.built._narrow_refused)
+    alone = _subject(*VOLUME).build('sm_100a', 'cuda', lanes_dispatch='off')
+    assert _file(refused) == _file(alone)
+
+
+def test_a_narrow_build_whose_values_are_too_many_is_built_again(
+        twice, monkeypatch):
+    """Those a build again may not hold: only what its register arrays need
+    is certain."""
+    gen = _subject(*VOLUME).build('sm_100a', 'cuda')
+    slim = gen.built._narrow
+    body, held = slim._sections[0].body, []
+    pir.pressure(body, in_bytes=True, explicit_simd=False, arrays=held)
+    least = ai.PTXAS_NEED[0] + ai.PTXAS_NEED[1] * held[0] / 4
+    need = ai.registers_needed(slim._context, body, 8)
+    assert 66 < least < need - 2
+    for most, builds in ((least - 1, 1), (least + 1, 2)):
+        del twice[:]
+        monkeypatch.setattr(narrow, 'NEED', most)
+        gen = _subject(*VOLUME).build('sm_100a', 'cuda')
+        assert twice.count(8) == builds and gen.built._narrow is None
+
+
+def _contributions(count=8):
+    """`C += A_i B`, which merge into one loop."""
+    make.pool = {}
+    return [gemm(make(f'A{i}', [16, 7]), make('B', [7, 5]),
+                 make('C', [16, 5]), add=True) for i in range(count)]
+
+
+def _sized(**options):
+    gen = Generator(_contributions(), _context(**options))
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        gen.generate()
+    return gen
+
+
+@pytest.mark.parametrize('side,builds,past_help', [
+    # of the list with its run merged: it is the kernel, and refused
+    ('merged', 2, 1),
+    # that one says nothing, and is built in full, and the list written out
+    ('over', 4, 5), ('fits', 4, 5)])
+def test_a_probe_past_help_decides_nothing_else(any_kernel, twice, monkeypatch,
+                                                side, builds, past_help):
+    """Which runs are merged goes by the code of a build in full.  A narrow
+    build past help, taken here all the same, is what it would have been."""
+    whole, merged = (_sized(lanes_per_mult=8, merge_variants=merge).built
+                     for merge in (False, True))
+    hw = whole._context.target.hw
+    size, below, least, above = (code_bytes(units, hw) for units in (
+        whole.metrics.code_units, merged.metrics.code_units,
+        whole._least_written_out(merged),
+        merged.metrics.written_code_units))
+    assert max(below, least) < size < above < hw.icache_size
+    fraction = {'merged': 1e-6, 'fits': (size + above) / 2 / hw.icache_size,
+                'over': (max(below, least) + size) / 2 / hw.icache_size}[side]
+    files = []
+    for need, expected in ((narrow.NEED, builds), (0, past_help)):
+        del twice[:]
+        monkeypatch.setattr(narrow, 'NEED', need)
+        gen = _sized(merge_icache_fraction=fraction)
+        assert twice.count(8) == expected
+        assert (len(gen.built._narrow._descr_list) == 1) is (side != 'fits')
+        files.append(_file(gen))
+    assert files[0] == files[1]
+
+
+def test_a_list_whose_size_is_asked_for_is_built_in_full(any_kernel, twice,
+                                                         monkeypatch):
+    """Where merging its runs fails, the list written out alone says what it
+    comes to."""
+    bound = Generator._generate_bound
+
+    def failing(self):
+        if self._merge_within == Generator.EVERY_RUN:
+            raise ValueError('no way to merge it')
+        return bound(self)
+    monkeypatch.setattr(Generator, '_generate_bound', failing)
+    monkeypatch.setattr(narrow, 'NEED', 0)
+    gen = _sized()
+    assert gen.built._narrow is not None and twice.count(8) == 2
+
+
+def test_a_kernel_that_may_be_cut_is_built_in_full(any_kernel, twice,
+                                                   monkeypatch):
+    """What its code comes to decides whether it is (`fission='auto'`), and
+    each of the pieces may need fewer registers than the whole."""
+    monkeypatch.setattr(generators, 'FISSION_PROBE_FLOPS', 0)
+    monkeypatch.setattr(narrow, 'NEED', 0)
+    make.pool = {}
+    chain = [make(f'Q{i}', [41, 7]) for i in range(4)]
+    descrs = [gemm(left, make(f'S{i}', [7, 7]), right)
+              for i, (left, right) in enumerate(zip(chain, chain[1:]))]
+    assert generators.fission_cuts(descrs) == [1, 2]
+    gen = Generator(descrs, _context(merge_variants=False))
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        gen.generate()
+    assert gen.built._narrow is not None and twice.count(8) == 2
 
 
 # -- the option --------------------------------------------------------------- #

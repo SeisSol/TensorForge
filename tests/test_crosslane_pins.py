@@ -41,8 +41,10 @@ from tensorforge.backend.pir import (BOOL, INDEX, BodyContext, IRBuilder,
 from tensorforge.backend.pir.core import (IRError, ScalarType, Uniformity,
                                           walk_stmts)
 from tensorforge.backend.pir.passes import converge_crosslane
+from tensorforge.backend.pir import values
 from tensorforge.backend.pir.pipeline import Rewrite
-from tensorforge.backend.pir.values import (PIN, check_crosslane_pins,
+from tensorforge.backend.pir.values import (PIN, PinFacts,
+                                            check_crosslane_pins,
                                             pin_crosslane_sources)
 from tensorforge.backend.writer import Writer
 from tensorforge.common.basic_types import Datatype
@@ -201,6 +203,20 @@ def _the_right_of_a_conjunction(t):
 def _what_a_predicated_load_has_instead(t):
     t.keep(t.b.load(t.glb, t.lane, predicate=t.inside, other=t.across,
                     hint='y'), at=32)
+
+
+@_enters(('across', 'store', 0))
+def _a_store_behind_one_of_all_lanes(t):
+    t.keep(t.across)
+    t.keep(t.across, at=32, predicate=t.inside)
+
+
+@_enters(('across', 'load', 0))
+def _what_a_load_has_instead_and_all_lanes_stored(t):
+    """It is no operand of the load: the last statement that has it as one is
+    the store."""
+    t.keep(t.across)
+    _what_a_predicated_load_has_instead(t)
 
 
 @_enters(('across', 'rawexpr', 0))
@@ -793,6 +809,92 @@ def test_the_other_place_for_a_pin():
     check_crosslane_pins(out)
 
 
+# -- what the walks know of a body ------------------------------------------- #
+
+BODIES = {**{name: build for name, (build, _) in ENTERS.items()},
+          **{name: build for name, (build, _) in GATHERS.items()}, **KEEPS}
+
+
+def _told(facts, body):
+    """All `facts` says of `body`, in the order of its statements."""
+    order = walk_stmts(body)
+    defined = [v for s in order
+               for v in (*s.target, *(a for r in s.regions for a in r.args))]
+    return dict(
+        of=[None if fact is None else
+            {name: getattr(fact, name) for name in fact.__slots__}
+            for fact in (facts.of.get(id(s)) for s in order)],
+        behind=[id(facts.behind(v)) for v in defined],
+        partial=[order.index(s) for s in facts.partial],
+        mutable=facts.mutable, made=facts.made, level=facts.level)
+
+
+@pytest.mark.parametrize('where', ['use', 'definition'])
+@pytest.mark.parametrize('name', BODIES)
+def test_what_is_known_of_a_body_holds_with_its_pins_in_it(name, where):
+    """A pin computes nothing and opens no guard, so the walk behind the one
+    that places the first pins, and the check of them all, need not read the
+    body again: what they go by is what a body read afresh says."""
+    t = _Body()
+    BODIES[name](t)
+    known = []
+    out = pin_crosslane_sources(t.b.finish(), where, known)
+    facts, = known
+    assert facts.body is out
+    assert _told(facts, out) == _told(PinFacts(out), out)
+    pins = [s for s in walk_stmts(out) if s.text == PIN]
+    assert not any(id(s) in facts.of for s in pins)
+    assert len(facts.of) == len(walk_stmts(out)) - len(pins)
+
+
+def test_a_body_is_read_once_for_its_pins(monkeypatch):
+    """What the statements read, write and guard, which the pins, those of
+    what several pins feed, and the check each go by: 3 % of the time SeisSol's
+    order-6 kernels take to generate for PVC where each finds it for
+    itself."""
+    read = []
+    registers = values._Registers
+    monkeypatch.setattr(values, '_Registers', lambda *a: (
+        read.append(1), registers(*a))[1])
+    t = _Body()
+    _a_sum_a_guard_takes(t)
+    assert 'tensorforge::pin(' in _text(optimize(t.b.finish(),
+                                                 pin_crosslane='use'))
+    assert len(read) == 1
+
+
+def test_what_nothing_reads_any_more_is_let_go(monkeypatch):
+    """A loop is walked from a copy of what is loose ahead of it, until a trip
+    adds nothing: of a body that goes on for thousands of statements nearly
+    all of that is read no more."""
+    loose = []
+    walked = values._Loose._loop
+    monkeypatch.setattr(values._Loose, '_loop', lambda self, *a: (
+        loose.append(len(self.loose)), walked(self, *a))[1])
+    t = _Body()
+    for i in range(8):
+        t.keep(t.b.op('mul', F32, t.across, i + 2.0, hint='y'), at=i)
+        with t.b.for_(0, 2, hint='i') as loop:
+            t.keep(t.own, at=loop.induction)
+    t.keep(t.across, predicate=t.inside)
+    assert _pins(pin_crosslane_sources(t.b.finish())) == [
+        ('across', 'store', 0)]
+    assert set(loose) == {1}
+
+
+def test_a_check_goes_by_the_body_it_is_given():
+    """What was found of the body with its pins says nothing of another one,
+    which a pass behind them may have made of it."""
+    t = _Body()
+    t.keep(t.across, predicate=t.inside)
+    known = []
+    out = pin_crosslane_sources(t.b.finish(), known=known)
+    check_crosslane_pins(out, known=known)
+    without = tuple(s for s in out if s.text != PIN)
+    with pytest.raises(IRError, match='enters a lane guard with `store`'):
+        check_crosslane_pins(without, known=known)
+
+
 # -- in the pipeline --------------------------------------------------------- #
 
 @pytest.mark.parametrize('name', ENTERS)
@@ -808,7 +910,7 @@ def test_a_body_is_pinned_behind_the_other_passes(name):
 
 def test_a_value_the_pins_leave_out_is_refused(monkeypatch):
     monkeypatch.setattr(pipeline, 'pin_crosslane_sources',
-                        lambda body, where: body)
+                        lambda body, where, known: body)
     t = _Body()
     t.keep(t.across, predicate=t.inside)
     with pytest.raises(IRError, match='somewhere: .*across.* enters a lane '

@@ -100,11 +100,11 @@ count needs no such care: the commit runs whether its copies did or not.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from . import engines
-from .core import Effect, Op, Stmt, TokenType, Value, retires, walk, walk_stmts
+from .core import (Effect, Op, Stmt, TokenType, Value, replace, retires, walk,
+                   walk_stmts)
 
 
 class _Unit(NamedTuple):

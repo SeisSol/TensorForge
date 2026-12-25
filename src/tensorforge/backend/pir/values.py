@@ -41,18 +41,18 @@ uses: which column is live where, and across what (`passes.pressure`).
 
 from __future__ import annotations
 
+import copy
 import functools
 import itertools
 import math
 import operator
 import re
-from dataclasses import replace
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .blocks import _JUMPS, _Body, _comment, _flat, _is_buffer, _width
 from .core import (BOOL, SCALAR_LAYOUT, Effect, IRError, LaneAxis, MemSpace,
                    Op, Operand, Region, RegisterLayout, ScalarType, Stmt,
-                   Uniformity, Value, walk, walk_stmts)
+                   Uniformity, Value, deep_uses, replace, walk, walk_stmts)
 
 
 class _Block:
@@ -693,10 +693,11 @@ class _Registers:
 
 
 class _Fact:
-    """What a walk of `_Loose` asks of a statement, once."""
+    """What the walks of `_Loose` ask of a statement, found once."""
 
     __slots__ = ('splits', 'masked', 'under', 'arms', 'crosses', 'fills',
-                 'takes', 'within', 'written')
+                 'takes', 'written', 'reads', 'gives', 'truth', 'guarded',
+                 'inside', 'last')
 
     def __init__(self, s: Stmt, registers: _Registers, alike,
                  entry_uniformity):
@@ -718,16 +719,143 @@ class _Fact:
                      and not alike(s.args[0]))
         self.crosses = _reads_lanes(s)
         #: What it stores into register buffers and what it loads from them,
-        #: how many guards stand around the innermost load of what it stores
-        #: (`_Loose`), and the declared values it assigns to or adds into.
+        #: and the declared values it assigns to or adds into.
         self.fills = registers.fills.get(id(s), 0)
         self.takes = registers.takes.get(id(s), 0)
-        self.within = 0
         self.written = [
             a.base.id for a in s.accesses
             if a.space is MemSpace.REGISTER and a.writes
             and isinstance(a.base, Value)
             and isinstance(a.base.type, ScalarType)]
+        #: The values it reads and those it defines, by id, and whether one of
+        #: these is a condition.
+        self.reads = tuple(v.id for v in s.operands())
+        self.gives = tuple(t.id for t in s.target)
+        self.truth = any(t.type == BOOL for t in s.target)
+        #: The values some lanes only read here and all had where they were
+        #: made, in the order it reads them, what each of its regions defines
+        #: for itself, by id, and what nothing behind it reads (`PinFacts`).
+        self.guarded: Tuple[Value, ...] = ()
+        self.inside: List[List[int]] = []
+        self.last: List[int] = []
+
+
+class PinFacts:
+    """A body and what the walks that place its pins, and the one that checks
+    them, ask of its statements (`_Fact`), found once.  A pin computes nothing
+    and opens no guard, so the facts of a body are those of the same body with
+    its pins in it (`_with_pins`)."""
+
+    def __init__(self, body: Tuple[Stmt, ...]):
+        from .flow import _Alike
+        from .passes import _entry_uniformity
+        self.body = body
+        order = walk_stmts(body)
+        own = {s.target[0].id for s in order
+               if s.op == Op.ALLOC and s.target and s.attr('own')}
+        registers = _Registers(body, order, own)
+        defs = {v.id: s for s in order
+                for v in itertools.chain(s.target, *(r.args for r in s.regions))}
+        alike = _Alike(defs)
+        #: By a statement's `id`; a pin has none.
+        self.of: Dict[int, _Fact] = {
+            id(s): _Fact(s, registers, alike, _entry_uniformity)
+            for s in order if _pinned(s) is None}
+        #: The values that are written in place, by id.
+        self.mutable = {t.id for s in order if s.op == Op.DECLARE
+                        for t in s.target}
+        #: By a value's id: how many guards and how many statements stand
+        #: around its definition.
+        self.made: Dict[int, int] = {}
+        self.level: Dict[int, int] = {}
+        #: The cross-lane reads that only some lanes make.  No pin helps one:
+        #: it stands in the arm itself.
+        self.partial: List[Stmt] = []
+        self._behind: Optional[Dict[int, Optional[Stmt]]] = None
+        #: What is loaded from register buffers under how many guards.
+        self._loaded: Dict[int, int] = {}
+        #: What the loads under a predicate have in their other lanes, by id:
+        #: no operand of theirs.
+        self._others = {other.id for other in (s.attr('other') for s in order)
+                        if isinstance(other, Value)}
+        around: List[Tuple[Stmt, _Fact, int]] = []
+        self._look(body, 0, 0, around)
+        for s, fact, guards in around:
+            self._guard(s, fact, guards)
+
+    def _look(self, stmts: Tuple[Stmt, ...], guards: int, level: int,
+              around: List[Tuple[Stmt, _Fact, int]],
+              args: Tuple[Value, ...] = ()) -> None:
+        """Take down what stands where: of one list, under `guards` guards and
+        `level` statements, of a region with the arguments `args`."""
+        own = {v.id for v in args}
+        last: Dict[int, Stmt] = {}
+        for s in stmts:
+            fact = self.of.get(id(s))
+            if fact is None:
+                continue
+            around.append((s, fact, guards))
+            if guards and fact.takes:
+                self._loaded[guards] = self._loaded.get(guards, 0) | fact.takes
+            for r in s.regions:
+                for v in r.args:
+                    self.made[v.id] = guards + fact.splits
+                    self.level[v.id] = level + 1
+                fact.inside.append([v.id for v in r.args]
+                                   + [t.id for x in r.body for t in x.target])
+                self._look(r.body, guards + fact.splits, level + 1, around,
+                           r.args)
+            for t in s.target:
+                self.made[t.id] = guards
+                self.level[t.id] = level
+            for v in own & deep_uses(s):
+                last[v] = s
+            own.update(fact.gives)
+        for v, s in last.items():
+            # What a region hands on is asked about behind its last statement
+            # (`_Loose._region`).
+            if s.op != Op.YIELD and v not in self._others:
+                self.of[id(s)].last.append(v)
+
+    def _guard(self, s: Stmt, fact: _Fact, guards: int) -> None:
+        """What `s`, under `guards` guards, reads in some of the lanes that
+        have it."""
+        under = guards + fact.under
+        if fact.crosses and under:
+            self.partial.append(s)
+        # Where it stores into a register buffer that is loaded under more.
+        under = max(under, *(held for held, taken in self._loaded.items()
+                             if taken & fact.fills), 0)
+        asked = [(v, under + (fact.arms and i > 0))
+                 for i, v in enumerate(s.args)]
+        asked.append((s.predicate, guards))
+        asked.append((s.attr('other'), under))
+        fact.guarded = tuple(v for v, held in asked if isinstance(v, Value)
+                             and self.made.get(v.id, 0) < held)
+
+    def behind(self, v: Value) -> Optional[Stmt]:
+        """What follows the definition of `v` in its list, None at its end."""
+        if self._behind is None:
+            self._behind = {}
+            self._follow(self.body)
+        return self._behind.get(v.id)
+
+    def _follow(self, stmts: Tuple[Stmt, ...]) -> None:
+        for s, after in zip(stmts, (*stmts[1:], None)):
+            for r in s.regions:
+                for v in r.args:
+                    self._behind[v.id] = r.body[0] if r.body else None
+                self._follow(r.body)
+            for t in s.target:
+                self._behind[t.id] = after
+
+    def with_pins(self, body: Tuple[Stmt, ...], of: Dict[int, _Fact]
+                  ) -> 'PinFacts':
+        """The facts of `body`, this one with pins in it, `of` what its
+        statements took over from the ones they stand for."""
+        out = copy.copy(self)
+        out.body, out.of, out._behind = body, of, None
+        return out
 
 
 class _Loose:
@@ -767,78 +895,41 @@ class _Loose:
 
     The lanes agree on a condition where its value says so and nothing it is
     computed from was read out of registers, which are each lane's own
-    (`flow._Alike`).
+    (`flow._Alike`)."""
 
-    `partial` lists the cross-lane reads that only some lanes make.  No pin
-    helps one: it stands in the arm itself."""
-
-    def __init__(self, body: Tuple[Stmt, ...], meet=None):
-        from .flow import _Alike
-        from .passes import _entry_uniformity
-        self.body = body
+    def __init__(self, facts: PinFacts, meet=None):
+        self.facts = facts
         self.meet = meet
         #: The values pinned right ahead of a statement, by its `id`, and the
         #: loads that pin what they select from.
         self.placed: Dict[int, List[Value]] = {}
         self.loads: Set[int] = set()
-        order = walk_stmts(body)
-        own = {s.target[0].id for s in order
-               if s.op == Op.ALLOC and s.target and s.attr('own')}
-        registers = _Registers(body, order, own)
-        defs = {v.id: s for s in order
-                for v in itertools.chain(s.target, *(r.args for r in s.regions))}
-        alike = _Alike(defs)
-        self.facts = {id(s): _Fact(s, registers, alike, _entry_uniformity)
-                      for s in order}
-        #: The values that are written in place, by id.
-        self.mutable = {t.id for s in order if s.op == Op.DECLARE
-                        for t in s.target}
-        #: What is loaded from register buffers under how many guards.
-        loaded: Dict[int, int] = {}
-
-        def look(stmts, guards: int):
-            for s in stmts:
-                fact = self.facts[id(s)]
-                if guards and fact.takes:
-                    loaded[guards] = loaded.get(guards, 0) | fact.takes
-                for r in s.regions:
-                    look(r.body, guards + fact.splits)
-        look(body, 0)
-        for fact in self.facts.values():
-            fact.within = max((guards for guards, taken in loaded.items()
-                               if taken & fact.fills), default=0)
 
     def walk(self) -> bool:
         """Walk the body once.  Has a loose value been met?"""
         self.loose: Set[int] = set()
         #: The elements of register buffers that hold one (`_Registers`).
         self.filled = 0
-        #: By a value's id: how many guards stand around its definition, how
-        #: many statements, and what follows it there.
-        self.made: Dict[int, int] = {}
-        self.level: Dict[int, int] = {}
-        self.behind: Dict[int, Optional[Stmt]] = {}
-        #: The statement the walk is at, behind the ones around it.
+        #: The statements around the one the walk is at.
         self.path: List[Stmt] = []
         #: What of `placed` and `loads` found something loose.
         self.needed: Set = set()
-        #: The cross-lane reads some lanes do not make.
-        self.partial: List[Stmt] = []
         self.met = False
-        self._list(self.body, 0)
+        self._list(self.facts.body)
         return self.met
 
-    def place(self, v: Value, where: str) -> Stmt:
-        """The statement a pin of `v` goes ahead of, met where the walk is:
-        the first of `v`'s own list that takes it into a guard (`use`), or
-        the one behind its definition (`definition`).  Of a value written in
-        place, the one that opens the guard: each write makes it another."""
-        around = self.path[self.level.get(v.id, 0):]
-        if v.id in self.mutable:
-            return next((s for s in around if self.facts[id(s)].splits),
+    def place(self, v: Value, s: Stmt, where: str) -> Stmt:
+        """The statement a pin of `v` goes ahead of, which `s`, where the walk
+        is, takes into a guard: the first of `v`'s own list that does (`use`),
+        or the one behind its definition (`definition`).  Of a value written
+        in place, the one that opens the guard: each write makes it
+        another."""
+        around = [*self.path, s][self.facts.level.get(v.id, 0):]
+        if v.id in self.facts.mutable:
+            return next((x for x in around if self.facts.of[id(x)].splits),
                         around[-1])
         if where == 'definition':
-            return self.behind.get(v.id) or around[0]
+            return self.facts.behind(v) or around[0]
         return around[0]
 
     def _met(self, v: Optional[Value], s: Stmt) -> None:
@@ -849,89 +940,70 @@ class _Loose:
         """A pin takes `v` and hands it on."""
         self.loose.discard(v.id)
 
-    def _comes(self, s: Stmt) -> bool:
+    def _comes(self, s: Stmt, fact: _Fact) -> bool:
         """Do the operands of `s` make what it computes loose?"""
-        return any(v.id in self.loose for v in s.operands())
+        return not self.loose.isdisjoint(fact.reads)
 
-    def _read(self, v, s: Stmt, guards: int) -> None:
-        """`v` is read by `s` under `guards` guards."""
-        if (isinstance(v, Value) and v.id in self.loose
-                and self.made.get(v.id, 0) < guards):
-            self._met(v, s)
-            self.loose.discard(v.id)
-
-    def _list(self, stmts: Tuple[Stmt, ...], guards: int) -> List[int]:
-        """Walk one list under `guards` guards; the ids it defines."""
-        defined: List[int] = []
-        for j, s in enumerate(stmts):
-            self.path.append(s)
+    def _list(self, stmts: Tuple[Stmt, ...]) -> None:
+        """Walk one list.  A value is let go behind the last statement that
+        reads it: the loops start from a copy of what is loose, and of a body
+        of thousands most is read no more."""
+        for s in stmts:
             for v in self.placed.get(id(s), ()):
                 if v.id in self.loose:
                     self.needed.add((id(s), v.id))
                     self._held(v)
-            loose = self._statement(s, self.facts[id(s)], guards)
-            self.path.pop()
-            for t, hit in zip(s.target, loose):
-                (self.loose.add if hit else self.loose.discard)(t.id)
-                self.made[t.id] = guards
-                self.level[t.id] = len(self.path)
-                self.behind[t.id] = stmts[j + 1] if j + 1 < len(stmts) else None
-                defined.append(t.id)
-        return defined
+            fact = self.facts.of.get(id(s))
+            if fact is None:
+                self._held(_pinned(s))
+                continue
+            for v in fact.guarded:
+                if v.id in self.loose:
+                    self._met(v, s)
+                    self.loose.discard(v.id)
+            hit = self._comes(s, fact)
+            if self.filled & fact.takes:
+                if s.op != Op.LOAD or not fact.masked:
+                    hit = True
+                elif id(s) in self.loads:
+                    self.needed.add((id(s), None))
+                elif not s.attr('pinned'):
+                    self._met(None, s)
+            if hit:
+                self.filled |= fact.fills
+                self.loose.update(fact.written)
+            if s.regions:
+                self.path.append(s)
+                loose = (self._branch if s.op == Op.IF else self._loop)(s, fact)
+                self.path.pop()
+                for t, hit in zip(s.target, loose):
+                    (self.loose.add if hit else self.loose.discard)(t.id)
+            elif hit or fact.crosses:
+                self.loose.update(fact.gives)
+            else:
+                self.loose.difference_update(fact.gives)
+            self.loose.difference_update(fact.last)
 
-    def _statement(self, s: Stmt, fact: _Fact, guards: int) -> List[bool]:
-        """Walk `s`; whether each of its results is loose."""
-        pinned = _pinned(s)
-        if pinned is not None:
-            self._held(pinned)
-            return []
-        under = guards + fact.under
-        if fact.crosses and under:
-            self.partial.append(s)
-        under = max(under, fact.within)
-        for i, v in enumerate(s.args):
-            self._read(v, s, under + (fact.arms and i > 0))
-        self._read(s.predicate, s, guards)
-        self._read(s.attr('other'), s, under)
-        hit = self._comes(s)
-        if self.filled & fact.takes:
-            if s.op != Op.LOAD or not fact.masked:
-                hit = True
-            elif id(s) in self.loads:
-                self.needed.add((id(s), None))
-            elif not s.attr('pinned'):
-                self._met(None, s)
-        if hit:
-            self.filled |= fact.fills
-            self.loose.update(fact.written)
-        if not s.regions:
-            return [hit or fact.crosses] * len(s.target)
-        if s.op == Op.IF:
-            return self._branch(s, guards + fact.splits)
-        return self._loop(s, guards + fact.splits)
-
-    def _region(self, r: Region, guards: int, args: Sequence[bool]
+    def _region(self, r: Region, inside: List[int], args: Sequence[bool]
                 ) -> List[bool]:
-        """Walk the region `r` of the statement the walk is at, its arguments
-        loose as `args` says; whether each value it yields is."""
+        """Walk the region `r` of the innermost statement around the walk, its
+        arguments loose as `args` says, which defines `inside`; whether each
+        value it yields is loose."""
         for v, hit in zip(r.args, args):
             (self.loose.add if hit else self.loose.discard)(v.id)
-            self.made[v.id] = guards
-            self.level[v.id] = len(self.path)
-            self.behind[v.id] = r.body[0] if r.body else None
-        defined = self._list(r.body, guards)
+        self._list(r.body)
         handed = [isinstance(v, Value) and v.id in self.loose
                   for v in r.yielded]
         # Nothing behind the region reads what it defines.
-        self.loose.difference_update(defined, (v.id for v in r.args))
+        self.loose.difference_update(inside)
         return handed
 
-    def _branch(self, s: Stmt, guards: int) -> List[bool]:
+    def _branch(self, s: Stmt, fact: _Fact) -> List[bool]:
         before = self.loose, self.filled
         ends, handed = ([before] if len(s.regions) < 2 else []), []
-        for r in s.regions:
+        for r, inside in zip(s.regions, fact.inside):
             self.loose, self.filled = set(before[0]), before[1]
-            handed.append(self._region(r, guards, ()))
+            handed.append(self._region(r, inside, ()))
             ends.append((self.loose, self.filled))
         self.loose = set().union(*(loose for loose, _ in ends))
         # What a register was given counts until the end: the arms add to it.
@@ -940,7 +1012,7 @@ class _Loose:
         return [any(h[i] for h in handed if i < len(h))
                 for i in range(len(s.target))]
 
-    def _loop(self, s: Stmt, guards: int) -> List[bool]:
+    def _loop(self, s: Stmt, fact: _Fact) -> List[bool]:
         """A loop, or a block of raw text that may be one: walked until a trip
         adds nothing to what the next one starts from."""
         given = [isinstance(a, Value) and a.id in self.loose for a in s.args]
@@ -955,8 +1027,8 @@ class _Loose:
         while True:
             self.loose, self.filled = set(loose), filled
             after = list(args)
-            for r in s.regions:
-                handed = self._region(r, guards, args)
+            for r, inside in zip(s.regions, fact.inside):
+                handed = self._region(r, inside, args)
                 if apart:
                     after[1:] = [a or h for a, h in zip(after[1:], handed)]
                 elif any(handed):
@@ -993,21 +1065,21 @@ class _Gathered(_Loose):
         super()._held(v)
         self.only[v.id] = v.id
 
-    def _comes(self, s: Stmt) -> bool:
-        if any(t.type == BOOL for t in s.target):
+    def _comes(self, s: Stmt, fact: _Fact) -> bool:
+        if fact.truth:
             return False
-        pins = {self.only[v.id] for v in s.operands() if v.id in self.only}
-        if s.attr('pinned'):
+        pins = {self.only[v] for v in fact.reads if v in self.only}
+        if fact.takes and s.attr('pinned'):
             pins.add(s.target[0].id)
-        if super()._comes(s) or len(pins) > 1:
+        if super()._comes(s, fact) or len(pins) > 1:
             return True
         if pins and not s.regions:
-            self.only.update((t.id, min(pins)) for t in s.target)
+            self.only.update((t, min(pins)) for t in fact.gives)
         return False
 
-    def _region(self, r: Region, guards: int, args: Sequence[bool]
+    def _region(self, r: Region, inside: List[int], args: Sequence[bool]
                 ) -> List[bool]:
-        handed = super()._region(r, guards, args)
+        handed = super()._region(r, inside, args)
         if self.path[-1].op != Op.FOR:
             return handed
         # What a loop hands on may have a pin of every trip in it.
@@ -1015,8 +1087,9 @@ class _Gathered(_Loose):
                 for v, hit in zip(r.yielded, handed)]
 
 
-def pin_crosslane_sources(body: Tuple[Stmt, ...],
-                          where: str = 'use') -> Tuple[Stmt, ...]:
+def pin_crosslane_sources(body: Tuple[Stmt, ...], where: str = 'use',
+                          known: Optional[List[PinFacts]] = None
+                          ) -> Tuple[Stmt, ...]:
     """`body` with every value that comes of a cross-lane read handed through
     a volatile asm (`PIN`) ahead of the lane guard it enters (`_Loose`).
 
@@ -1057,22 +1130,29 @@ def pin_crosslane_sources(body: Tuple[Stmt, ...],
     itself, ahead of the select over it (`pinned`).
 
     What a guard takes and several pins feed gets one more, for the registers'
-    sake alone (`_Gathered`)."""
+    sake alone (`_Gathered`).
+
+    `known` takes what the walks found out of the body returned, for the check
+    of it (`check_crosslane_pins`)."""
     if not any(_reads_lanes(s) for s in walk_stmts(body)):
         return body
-    return _with_pins(_Gathered, _with_pins(_Loose, body, where), where)
+    facts = _with_pins(_Loose, PinFacts(body), where)
+    facts = _with_pins(_Gathered, facts, where)
+    if known is not None:
+        known.append(facts)
+    return facts.body
 
 
-def _with_pins(follow, body: Tuple[Stmt, ...], where: str
-               ) -> Tuple[Stmt, ...]:
-    """`body` with a pin for each value the walk `follow` meets."""
-    walk = follow(body)
+def _with_pins(follow, facts: PinFacts, where: str) -> PinFacts:
+    """The body of `facts` with a pin for each value the walk `follow` meets,
+    and what is known of it."""
+    walk = follow(facts)
 
     def meet(v: Optional[Value], s: Stmt) -> None:
         if v is None:
             walk.loads.add(id(s))
             return
-        at = walk.placed.setdefault(id(walk.place(v, where)), [])
+        at = walk.placed.setdefault(id(walk.place(v, s, where)), [])
         if v not in at:
             at.append(v)
     walk.meet = meet
@@ -1085,7 +1165,8 @@ def _with_pins(follow, body: Tuple[Stmt, ...], where: str
         if placed == before:
             raise IRError('a value enters a lane guard behind its own pin')
     if not walk.needed:
-        return body
+        return facts
+    of: Dict[int, _Fact] = {}
 
     def rewrite(stmts: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
         out: List[Stmt] = []
@@ -1095,25 +1176,34 @@ def _with_pins(follow, body: Tuple[Stmt, ...], where: str
                             accesses=(), attrs=(('fmt', True),))
                        for v in walk.placed.get(id(s), ())
                        if (id(s), v.id) in walk.needed)
-            pinned = (id(s), None) in walk.needed
+            pinned, fact = (id(s), None) in walk.needed, facts.of.get(id(s))
             if s.regions:
                 s = replace(s, regions=tuple(replace(r, body=rewrite(r.body))
                                              for r in s.regions))
-            out.append(s.with_attr('pinned', True) if pinned else s)
+            if pinned:
+                s = s.with_attr('pinned', True)
+            if fact is not None:
+                of[id(s)] = fact
+            out.append(s)
         return tuple(out)
 
-    return rewrite(body)
+    return facts.with_pins(rewrite(facts.body), of)
 
 
-def check_crosslane_pins(body: Tuple[Stmt, ...], where: str = '') -> None:
+def check_crosslane_pins(body: Tuple[Stmt, ...], where: str = '',
+                         known: Sequence[PinFacts] = ()) -> None:
     """Raise where a value that comes of a cross-lane read enters a lane guard
     unpinned (`pin_crosslane_sources`): IGC may compute it in the lanes of the
     guard alone, from registers the other arm has written, and the kernel
     would be wrong without a word.  And where the read itself stands in a
     guard, which `passes.converge_crosslane` takes out of one wherever it can.
-    `where` names what built the body."""
-    if not any(_reads_lanes(s) for s in walk_stmts(body)):
-        return
+    `where` names what built the body, and `known` holds what the pins of it
+    were placed by, where they were (`pin_crosslane_sources`)."""
+    facts = next((f for f in known if f.body is body), None)
+    if facts is None:
+        if not any(_reads_lanes(s) for s in walk_stmts(body)):
+            return
+        facts = PinFacts(body)
     named = where + ': ' if where else ''
 
     def refuse(v: Optional[Value], s: Stmt) -> None:
@@ -1123,10 +1213,9 @@ def check_crosslane_pins(body: Tuple[Stmt, ...], where: str = '') -> None:
                       f'lane guard with `{s.op}`, and nothing pins it ahead: '
                       f'IGC may compute it in the lanes of the guard alone, '
                       f'from registers the other lanes have overwritten')
-    walk = _Loose(body, refuse)
-    walk.walk()
-    if walk.partial:
-        s = walk.partial[0]
+    _Loose(facts, refuse).walk()
+    if facts.partial:
+        s = facts.partial[0]
         raise IRError(f'{named}{s.target[0] if s.target else s.op!r} is read '
                       f'across the lanes by some of them only: the others '
                       f'may have overwritten by then what it reads')

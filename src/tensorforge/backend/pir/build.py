@@ -234,7 +234,8 @@ def _names_in(code: str, name: str) -> bool:
     nothing to do with the buffer and callers learn to pass the argument that
     turns it off.
     """
-    return re.search(rf'\b{re.escape(name)}\b', code) is not None
+    return (name in code
+            and re.search(rf'\b{re.escape(name)}\b', code) is not None)
 
 
 class Ring(NamedTuple):
@@ -633,7 +634,9 @@ class IRBuilder:
             return key
         version = self._version
         parts = key[2]
-        if not any(isinstance(p, int) and p in version for p in parts):
+        if (version.keys().isdisjoint(parts)
+                or not any(isinstance(p, int) and p in version
+                           for p in parts)):
             return key
         # Behind the next write it is another read, also of an image, whose
         # writes alone say nothing (`_wrote`).

@@ -13,6 +13,7 @@ is built.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import gc
 import importlib.util
 import io
@@ -23,11 +24,13 @@ from types import SimpleNamespace
 import pytest
 
 from tensorforge.analysis import cost
+from tensorforge.analysis.pipeline import executed_flops
 from tensorforge.backend.instructions import abstract_instruction as ai
 from tensorforge.backend.instructions.abstract_instruction import (
     AbstractInstruction, _LatestBuild)
-from tensorforge.backend.pir import atomics, sink
+from tensorforge.backend.pir import atomics, core, passes, sink
 from tensorforge.backend.writer import VarAlloc
+from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.generators import generator as generators
 from tensorforge.generators import narrow
@@ -51,6 +54,10 @@ def _generator(names, arch, backend, **options):
     return Generator(descrs, Context(
         arch=arch, backend=backend, fp_type=case.DTYPE,
         options=Options(**options)))
+
+
+def _context(arch, backend):
+    return Context(arch=arch, backend=backend, fp_type=Datatype.F32)
 
 
 def _generate(generator):
@@ -175,6 +182,112 @@ def test_no_decision_of_a_build_walks_an_iteration_space(monkeypatch):
                          multi_element='off'))
     assert len(asked) == 1 and asked[0] > 0
     assert not walked
+
+
+# -- what no build does without ---------------------------------------------- #
+
+@pytest.mark.parametrize('arch', ['sm_90', 'sm_100a'])
+@pytest.mark.parametrize('name', ['square_notrans', 'local_flux',
+                                  'chain_five', 'sparsity_band',
+                                  'accumulate_chain'])
+def test_no_build_performs_less(name, arch):
+    """Than `cost.least_flops` says of its list, whatever it leaves out for a
+    zero and computes once."""
+    generator = _generate(_generator(name, arch, 'cuda', multi_element='off'))
+    least = cost.least_flops(generator.built._descr_list)
+    assert 0 < least <= executed_flops(generator)
+
+
+# -- what the passes hand on ------------------------------------------------- #
+
+@pytest.fixture(scope='module')
+def finished():
+    """The body of a kernel behind every pass, loops or guards in it."""
+    body = _generate(_generator('local_flux', 'sm_90', 'cuda',
+                                multi_element='off')).built._sections[0].body
+    assert any(s.regions for s in body)
+    return body
+
+
+@pytest.mark.parametrize('name', ['cse', 'load_cse', 'fold', 'licm'])
+def test_a_body_a_pass_changes_nothing_in_comes_back_itself(finished, name):
+    """And so does every loop in it, which a pass otherwise builds anew for
+    the next one to read from the start."""
+    run = getattr(passes, name)
+    body = run(finished)
+    assert run(body) is body
+    sums = tuple(
+        core.Stmt('add', (core.Value((1 << 30) + i, core.INDEX),), (1, 2))
+        for i in range(2))
+    changed = run(body + sums)
+    assert [s.op for s in changed[len(body):]] == dict(
+        cse=['add'], fold=['const', 'const']).get(name, ['add', 'add'])
+    assert all(a is b for a, b in zip(body, changed) if a.regions)
+
+
+def test_every_field_of_a_statement_can_be_replaced():
+    """`core.replace` writes the fields of a statement and of a region out,
+    and one it does not name would be lost without a word."""
+    one, two = (core.Value(i, core.INDEX) for i in (1, 2))
+    region = core.Region((one,), (core.Stmt('add', (two,), (one, 1)),))
+    read, write = (core.Access(kind, core.MemSpace.GLOBAL, one)
+                   for kind in (core.Effect.READ, core.Effect.WRITE))
+    statement = dict(
+        op=('add', 'mul'), target=((one,), (two,)), args=((two, 1), (one, 2)),
+        regions=((region,), ()), predicate=(two, one), pure=(False, True),
+        movable=(False, True), effect=(read.kind, write.kind),
+        accesses=((read,), (write,)), text=('here', 'there'),
+        attrs=((('a', 1),), (('b', 2),)))
+    for kind, given in ((core.Stmt, statement), (core.Region, dict(
+            args=((one,), (two,)), body=(region.body, ())))):
+        names = [f.name for f in dataclasses.fields(kind) if f.init]
+        assert set(names) == set(given)
+        first = kind(**{name: given[name][0] for name in names})
+        for changed in names:
+            got = core.replace(first, **{changed: given[changed][1]})
+            assert type(got) is kind
+            for name in names:
+                assert getattr(got, name) is given[name][name == changed]
+        with pytest.raises(TypeError, match='nothing'):
+            core.replace(first, nothing=1)
+    # Any other one as it always was.
+    assert core.replace(one, hint='a').hint == 'a'
+
+
+# -- the registers of a body ------------------------------------------------- #
+
+def test_the_registers_of_a_body_are_counted_once(monkeypatch):
+    """Whether to build it again, how to write it, what to say of it and
+    whether a second kernel is worth building go by them, and each asks."""
+    asked, counted = [], []
+    body_pressure, pressure = ai.body_pressure, ai.pir.pressure
+    monkeypatch.setattr(ai, 'body_pressure', lambda context, body, *a, **k: (
+        asked.append(body), body_pressure(context, body, *a, **k))[1])
+    monkeypatch.setattr(ai.pir, 'pressure', lambda body, *a, **k: (
+        counted.append(body), pressure(body, *a, **k))[1])
+    _generate(_generator('local_flux', 'sm_100a', 'cuda',
+                         multi_element='off'))
+    assert len(asked) > len(counted) > 0
+    assert len({id(body) for body in counted}) == len(counted)
+
+
+def test_a_count_is_of_the_body_and_the_lanes_it_was_asked_for():
+    """What a wave agrees on is in the scalar registers, and of two
+    multiplications side by side in one it agrees on less."""
+    generator = _generate(_generator('chain_five+square_notrans', 'gfx942',
+                                     'hip'))
+    first, second = (s.body for s in generator.built._sections)
+    ways = [(first, False, 64), (first, False, 32), (first, True, 64),
+            (second, False, 64)]
+    wanted = [ai.body_pressure(_context('gfx942', 'hip'), *way)
+              for way in ways]
+    assert not any(a == b for i, a in enumerate(wanted) for b in wanted[:i])
+    context = _context('gfx942', 'hip')
+    for _ in range(2):
+        for way, want in zip(ways, wanted):
+            total, files = ai.body_pressure(context, *way)
+            assert (total, files) == want
+            files.clear()           # the caller's own
 
 
 # -- flows nothing hangs on -------------------------------------------------- #

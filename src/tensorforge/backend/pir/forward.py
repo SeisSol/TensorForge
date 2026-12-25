@@ -71,15 +71,14 @@ register read that takes its place as well.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from functools import cached_property
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .core import (BOOL, Access, BufferType, Effect, IRError, MemSpace, Op,
-                   ScalarType, Stmt, Uniformity, Value, walk_stmts)
+                   ScalarType, Stmt, Uniformity, Value, replace, walk_stmts)
 from .demand import Demand
 from .flow import Flow, TooLarge
-from .passes import _zero_like, dce, substitute
+from .passes import _map_regions, _strip, _zero_like, dce, substitute
 
 _SPACES = (MemSpace.GLOBAL, MemSpace.SHARED, MemSpace.REGISTER)
 
@@ -318,18 +317,6 @@ def drop_promises(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
     dead = {id(x) for x in walk_stmts(body)
             if x.op == Op.MARK and x.attr('mark') == 'zeros'}
     return dce(_strip(body, dead)) if dead else body
-
-
-def _strip(body: Sequence[Stmt], dead: Set[int]) -> Tuple[Stmt, ...]:
-    out: List[Stmt] = []
-    for s in body:
-        if id(s) in dead:
-            continue
-        if s.regions:
-            s = replace(s, regions=tuple(replace(r, body=_strip(r.body, dead))
-                                         for r in s.regions))
-        out.append(s)
-    return tuple(out)
 
 
 class _Forward:
@@ -960,18 +947,19 @@ class _Forward:
 
     # -- the rewrite ------------------------------------------------------ #
 
-    def _rewrite(self, stmts: Sequence[Stmt]) -> Tuple[Stmt, ...]:
+    def _rewrite(self, stmts: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
         out: List[Stmt] = []
+        changed = False
         for s in stmts:
             new = self.rebuilt.get(id(s))
             if new is not None:
                 out.extend(new)
+                changed = True
                 continue
-            if s.regions:
-                s = replace(s, regions=tuple(replace(r, body=self._rewrite(
-                    r.body)) for r in s.regions))
-            out.append(s)
-        return tuple(out)
+            t = _map_regions(s, self._rewrite)
+            changed = changed or t is not s
+            out.append(t)
+        return tuple(out) if changed else stmts
 
 
 class _Positions:

@@ -58,12 +58,11 @@ goes up the list there.  Across a back edge is `wrap`'s.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Dict, List, Sequence, Tuple
 
 from .ahead import counted
 from .core import (BufferType, Effect, MemSpace, Op, Stmt, accesses_conflict,
-                   walk_stmts, retires)
+                   replace, retires, walk_stmts)
 from .schedule import Footprint, crosses
 from .transfers import (Transfer, executed, glue, memory_path, neutral,
                         transfers, writes)

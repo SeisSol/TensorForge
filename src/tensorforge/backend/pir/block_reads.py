@@ -51,14 +51,13 @@ own.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from tensorforge.common.basic_types import Datatype
 
 from .core import (Access, BufferType, Effect, IRError, LaneAxis, MemSpace, Op,
                    RegisterLayout, ScalarType, Stmt, Uniformity, Value,
-                   walk_stmts)
+                   replace, walk_stmts)
 
 #: The widest window, in elements: 64 registers of 64 bytes.
 WINDOW_MAX = 1024

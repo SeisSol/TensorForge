@@ -23,10 +23,9 @@ computed by every wave and taken by the one that issues the copy.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Callable, List, Optional, Tuple
 
-from .core import Effect, Op, Stmt, Uniformity, Value, walk_stmts
+from .core import Effect, Op, Stmt, Uniformity, Value, replace, walk_stmts
 from . import engines
 
 

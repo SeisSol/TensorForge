@@ -360,6 +360,27 @@ def test_cse_keeps_a_read_behind_a_branch_that_writes():
     assert _count(branch.regions[0].body) == 0
 
 
+def test_cse_takes_nothing_from_a_scope_that_has_ended():
+    """What a branch or a loop computed for itself nothing behind it has."""
+    b = _builder()
+    r, s = _operands(b, 'r', 's')
+    cond = b.op('lt', BOOL, b.thread_id('x'), 6)
+    with b.if_(cond):
+        _sum(b, r, s, 'x')
+    with b.for_(0, 4):
+        _sum(b, r, s, 'y')
+        with b.if_(cond):
+            _sum(b, r, s, 'z')
+        _sum(b, r, s, 'w')
+    _sum(b, r, s, 'v')
+    with b.if_(cond):
+        _sum(b, r, s, 'u')
+    body = passes.cse(b.finish())
+    # One each in the branch, in the loop and behind it.
+    assert [_count((st,)) for st in body
+            if st.regions or st.op == 'add'] == [1, 1, 1, 0]
+
+
 def test_cse_keeps_each_dpas_written_back_into_its_accumulator():
     """ESIMD's DPAS (`intel.dpas_matmul`): D written into the assignment to
     the accumulator, a pure matrix op over A, B and the accumulator.  The

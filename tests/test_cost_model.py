@@ -18,15 +18,18 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import itertools
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from tensorforge.analysis.cost import (
-    Cost, descr_cost, list_cost, list_element_bytes, list_flops)
+    Cost, descr_cost, least_flops, list_cost, list_element_bytes, list_flops)
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
+from tensorforge.common.matrix.spp import (BoundingBoxSPP, FullSPP, ListSPP,
+                                           MaskSPP, NonzeroSPP)
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.generators.descriptions import MultilinearDescr
 
@@ -303,6 +306,165 @@ def test_a_constant_operands_zeros_leave_the_nonzero_count():
     assert cost.nonzero_mults == 16 and cost.nonzero_adds == 0
     assert cost.nonzero_flops == 16
     assert cost.nonzero_exact
+
+
+# -- what no build does without --------------------------------------------- #
+
+def _product(dest, left, right, add=False):
+    return MultilinearDescr(SubTensor(dest), [SubTensor(left), SubTensor(right)],
+                            [[0, -1], [-1, 1]], [[0, 1], [0, 1]], add=add)
+
+
+def _numbers(name, data):
+    """An operator whose numbers the generator has."""
+    data = np.asarray(data, dtype=float)
+    return Tensor(list(data.shape), Addressing.NONE,
+                  BoundingBox([0] * data.ndim, list(data.shape)), alias=name,
+                  data=data, datatype=Datatype.F32)
+
+
+def _holes(name, mask):
+    """An element's own numbers, zeros where `mask` is zero."""
+    mask = np.asarray(mask, dtype=bool)
+    return Tensor(list(mask.shape), Addressing.STRIDED,
+                  BoundingBox([0] * mask.ndim, list(mask.shape)), alias=name,
+                  spp=MaskSPP(mask), datatype=Datatype.F32)
+
+
+def test_a_dense_product_cannot_do_without_any_of_its_arithmetic():
+    a, b, c = (_tensor(name, [6, 6]) for name in 'ABC')
+    for add in (False, True):
+        descr = _product(c, a, b, add)
+        assert least_flops([descr]) == list_flops([descr]) == (
+            6 * 6 * (12 if add else 11))
+
+
+def test_the_zeros_of_the_operands_are_left_out():
+    """One operand's as they are; of both, each one's as if the other had a
+    number there, which leaves out more than there is."""
+    a, c = _tensor('A', [4, 4]), _tensor('C', [4, 4])
+    upper, lower = _holes('B', np.tri(4).T), _holes('L', np.tri(4))
+    assert least_flops([_product(c, a, upper)]) == 40 + 40 - 16 == descr_cost(
+        _product(c, a, upper)).nonzero_flops
+    both = _product(c, lower, upper, add=True)
+    assert least_flops([both]) == 2 * (64 - 24 - 24)
+    assert descr_cost(both).nonzero_flops == 2 * 30
+    # Never less than nothing.
+    single = np.zeros((4, 4))
+    single[0, 0] = 1
+    assert least_flops([_product(c, _holes('L', single),
+                                 _holes('B', single))]) == 0
+
+
+def test_the_zeros_are_those_of_the_window_that_is_read():
+    """Two columns by two rows of a triangle: all numbers above its diagonal,
+    and none below it."""
+    upper = _holes('B', np.tri(4).T)
+    for offset, least in (([0, 2], 4 * 2 * 3), ([2, 0], 0)):
+        assert least_flops([MultilinearDescr(
+            SubTensor(_tensor('C', [4, 2])),
+            [SubTensor(_tensor('A', [4, 2])),
+             SubTensor(upper, BoundingBox([0, 0], [2, 2]), offset)],
+            [[0, -1], [-1, 1]], [[0, 1], [0, 1]])]) == least
+
+
+def test_a_product_by_one_is_none():
+    """Nor one by minus one, of the numbers the generator has: twelve of these
+    sixteen take a product, five of them in the first two rows."""
+    a, c = _tensor('A', [4, 4]), _tensor('C', [4, 4])
+    numbers = np.arange(1., 17).reshape(4, 4)
+    numbers[1, 0], numbers[1, 1], numbers[3, 3] = 1, -1, 0
+    operator = _numbers('L', numbers)
+    assert least_flops([_product(c, operator, a, add=True)]) == 2 * 4 * 12
+    for offset, products in (([0, 0], 5), ([2, 0], 7)):
+        assert least_flops([MultilinearDescr(
+            SubTensor(_tensor('D', [2, 4])),
+            [SubTensor(operator, BoundingBox([0, 0], [2, 4]), offset),
+             SubTensor(a)],
+            [[0, -1], [-1, 1]], [[0, 1], [0, 1]], add=True)]) == (
+                2 * 4 * products)
+
+
+def test_a_product_by_a_number_all_lanes_read_counts_for_nothing():
+    """The code spells it out, and of the products by equal ones it holds
+    one."""
+    a, c = _tensor('A', [4, 4]), _tensor('C', [4, 4])
+    assert least_flops([_product(c, a, _numbers('R', 2 + np.eye(4)))]) == 0
+
+
+def test_what_two_products_have_in_common_counts_once():
+    """A build may compute it once.  Of the same numbers alone, though: not
+    of a tensor that was written in between, nor of one summed up from
+    others."""
+    a, b, c, d, e, t, u = (_tensor(name, [6, 6]) for name in 'ABCDETU')
+    one = least_flops([_product(c, a, b)])
+    assert least_flops([_product(c, a, b), _product(d, a, b)]) == one
+    assert least_flops([_product(c, a, b), _product(d, a, e)]) == 2 * one
+    assert least_flops([_product(c, a, b), _product(a, e, e),
+                        _product(d, a, b)]) == 3 * one
+    # Through temporaries that hold the same.
+    assert least_flops([_product(t, a, b), _product(c, t, e),
+                        _product(u, a, b), _product(d, u, e)]) == 2 * one
+    # Not through a sum, whichever term of it the other one holds.
+    for first, second in itertools.permutations(((a, b), (d, e))):
+        assert least_flops([_product(t, a, b), _product(u, *first),
+                            _product(u, *second, add=True), _product(c, t, e),
+                            _product(d, u, e)]) == 4 * one + 6 * 6
+    # Two operators of the same numbers are one in the code.
+    left, same, other = (_numbers(name, first + np.arange(36).reshape(6, 6))
+                         for name, first in (('L', 2), ('M', 2), ('N', 3)))
+    assert least_flops([_product(c, left, a), _product(d, same, a)]) == one
+    assert least_flops([_product(c, left, a), _product(d, other, a)]) == (
+        2 * one)
+
+
+def test_products_of_more_than_two_and_what_is_no_product_count_nothing():
+    """In which order three are multiplied is the build's to choose."""
+    from tensorforge.generators.descriptions import GridBarrierDescr
+    a, b, c, d = (_tensor(name, [6, 6]) for name in 'ABCD')
+    three = MultilinearDescr(
+        SubTensor(d), [SubTensor(x) for x in (a, b, c)],
+        [[0, -1], [-1, -2], [-2, 1]], [[0, 1]] * 3)
+    assert list_flops([three]) > 0
+    assert least_flops([three]) == least_flops([GridBarrierDescr()]) == 0
+
+
+def test_a_diagonal_is_no_box_of_entries():
+    """What is read of it is six numbers, and which of a box's 36 are zeros
+    says nothing about them."""
+    a, b, c = (_tensor(name, [6, 6]) for name in 'ABC')
+    assert least_flops([MultilinearDescr(
+        SubTensor(c), [SubTensor(a), SubTensor(b)], [[0, 0], [0, 1]],
+        [[0, 1], [0, 1]])]) == 0
+
+
+# -- which entries ---------------------------------------------------------- #
+
+def _patterns():
+    mask = np.zeros((5, 4), dtype=bool, order='F')
+    mask[[0, 1, 2, 4, 4], [1, 1, 3, 0, 3]] = True
+    entries = [(4, 3), (0, 1), (2, 3)]
+    return dict(full=FullSPP([5, 4]),
+                box=BoundingBoxSPP(BoundingBox([1, 0], [4, 3])),
+                mask=MaskSPP(mask), list=ListSPP(entries, (5, 4)),
+                nonzero=NonzeroSPP(mask))
+
+
+@pytest.mark.parametrize('name', _patterns())
+def test_the_entries_of_a_box_are_those_asked_for_one_by_one(name):
+    """In the order of the box, of a box that ends past the tensor too."""
+    pattern = _patterns()[name]
+    found = 0
+    for lower, upper in (((0, 0), (5, 4)), ((1, 1), (5, 4)), ((1, 0), (3, 2)),
+                         ((3, 1), (8, 9)), ((2, 2), (2, 4))):
+        want = [index for index in itertools.product(*map(range, lower, upper))
+                if pattern.is_nz(index)]
+        got = pattern.entries_in(lower, upper)
+        assert got == want
+        assert all(type(i) is int for index in got for i in index)
+        assert pattern.count_in(lower, upper) == len(want)
+        found += len(want)
+    assert found > 5
 
 
 # -- corpus ----------------------------------------------------------------- #

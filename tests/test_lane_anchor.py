@@ -460,6 +460,40 @@ def test_an_anchored_loop_reads_no_place_of_the_lane_from_ahead_of_it():
     assert 'thread_idx_x' not in inside and inside.count('mul') == 1
 
 
+@pytest.mark.parametrize('deep', [False, True])
+def test_a_place_of_the_lane_is_hidden_from_the_anchored_loop_alone(deep):
+    """However far ahead of it the place was computed, and from the loops in
+    it as well.  Those behind the place it forms read that one, and what is
+    behind it the one from ahead of it."""
+    from tensorforge.backend.pir.build import IRBuilder
+    from tensorforge.backend.pir.core import (INDEX, SIZE, MemSpace, Op,
+                                              Uniformity, walk_stmts)
+    from tensorforge.backend.pir.passes import cse, flatten_scopes
+    b = IRBuilder(fptype=Datatype.F32)
+    out = b.alloc(Datatype.F32, (4096,), MemSpace.GLOBAL, hint='out')
+    count = b.extern_value('numElements0', SIZE)
+
+    def store(value):
+        with b.AnonymousScope():
+            b.store(out, b.const(value),
+                    b.op('mul', INDEX, b.thread_id('x'), 5))
+    store(0.0)
+    with b.for_(0, 4) if deep else contextlib.nullcontext():
+        with b.for_('start', count, 'stride', hint='batchId0',
+                    index_type=SIZE, uniform=Uniformity.MULT,
+                    lane_anchor=True):
+            with b.for_(0, 4):
+                store(1.0)
+            store(2.0)
+            with b.for_(0, 4):
+                store(3.0)
+    store(4.0)
+    body = cse(flatten_scopes(b.finish()))
+    loops = [s.regions[0].body for s in walk_stmts(body) if s.op == Op.FOR]
+    assert [[s.op for s in walk_stmts(part)].count('mul')
+            for part in (body, *loops[-3:])] == [3, 2, 1, 0]
+
+
 # --------------------------------------------------------------------------
 # Where it does not go
 # --------------------------------------------------------------------------

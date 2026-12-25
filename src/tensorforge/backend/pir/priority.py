@@ -35,11 +35,10 @@ controls differ from ``loads`` in the marker and nothing else.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Callable, List, Sequence, Tuple
 
 from . import engines
-from .core import Op, Stmt
+from .core import Op, Stmt, replace
 from .engines import FenceKind
 from .transfers import glue, neutral, transfers
 

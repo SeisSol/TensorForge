@@ -190,6 +190,93 @@ def test_a_loop_variable_resolves_to_its_bound():
     assert unresolved == 0 and accesses[0].ways == 1
 
 
+def _chain(b, length):
+    """The lane, and `length` sums, each of the one before it."""
+    values = [b.thread_id('x')]
+    for i in range(length):
+        values.append(b.op('add', INDEX, values[-1], i + 1, hint='a'))
+    return values
+
+
+def test_a_value_on_some_lanes_is_what_each_of_them_has():
+    """Whatever was asked before, of the same value on other lanes or of
+    another one on the same."""
+    b = builder()
+    lane = b.thread_id('x')
+    row = b.op('add', INDEX, b.op('mul', INDEX, lane, 4, hint='a'), 3,
+               hint='row')
+    values = {lane: lambda t: t, row: lambda t: 4 * t + 3,
+              b.op('rem', INDEX, row, 7, hint='c'): lambda t: (4 * t + 3) % 7,
+              b.op('lt', BOOL, row, 40, hint='d'): lambda t: 4 * t + 3 < 40,
+              12: lambda t: 12}
+    at = banks.Lanes(banks._definitions(b.finish()))
+    for lanes in (range(32), (0, 5, 9), [31], (0, 5, 9), range(32)):
+        for value, on in values.items():
+            assert at(value, lanes) == tuple(map(on, lanes))
+
+
+def test_no_lanes_have_no_values():
+    """Of an address nothing can be said about as well: nobody asks it."""
+    b = builder()
+    raw = b.rawexpr('somewhere()', type_=INDEX, hint='a')
+    at = banks.Lanes(banks._definitions(b.finish()))
+    assert at(raw, ()) == ()
+    with pytest.raises(banks.NotStatic):
+        at(raw, (0,))
+
+
+def test_what_addresses_have_in_common_is_computed_once(monkeypatch):
+    """Ten addresses a stride apart, off one row's number: that number and
+    each address, on all the lanes at once.  Followed to the lane for each
+    address and each of 32 lanes, they are 3 % of the time SeisSol's kernels
+    for GB200 take to generate."""
+    b = builder()
+    row = _chain(b, 20)[-1]
+    addresses = [b.op('add', INDEX, row, 64 * (i + 1), hint='b')
+                 for i in range(10)]
+    at = banks.Lanes(banks._definitions(b.finish()))
+    computed = []
+    one = banks.Lanes._computed
+    monkeypatch.setattr(banks.Lanes, '_computed', lambda self, stmt, *a: (
+        computed.append(id(stmt)), one(self, stmt, *a))[1])
+    for i, address in enumerate(addresses):
+        assert at(address, range(32)) == tuple(
+            t + sum(range(21)) + 64 * (i + 1) for t in range(32))
+    assert len(computed) == len(set(computed)) == 1 + 20 + 10
+    # What the first eight have is no answer for all of them.
+    assert at(addresses[0], range(8)) == at(addresses[0], range(32))[:8]
+
+
+def test_an_address_is_followed_so_deep_and_no_deeper():
+    """Whatever of it is known already: which addresses are read decides
+    which windows are permuted, and the order they are asked in must not."""
+    b = builder()
+    values = _chain(b, banks.Lanes.DEEPEST + 1)
+    at = banks.Lanes(banks._definitions(b.finish()))
+    with pytest.raises(banks.NotStatic):
+        at(values[-1], (3,))
+    for known in (banks.Lanes.DEEPEST // 2, banks.Lanes.DEEPEST):
+        assert at(values[known], (3,)) == (3 + sum(range(known + 1)),)
+        with pytest.raises(banks.NotStatic):
+            at(values[-1], (3,))
+
+
+def test_a_table_is_read_where_the_lanes_read_it():
+    """An entry past its end is a number nobody has, and says nothing of the
+    lanes that read ahead of it."""
+    b = builder()
+    entry = b.rawexpr('table[{0}]', b.op('mul', INDEX, b.thread_id('x'), 2,
+                                         hint='a'), type_=INDEX, hint='e')
+    defs = banks._definitions(b.finish())
+    at = banks.Lanes(defs, {'table': list(range(100, 110))})
+    for _ in range(2):
+        assert at(entry, range(5)) == (100, 102, 104, 106, 108)
+        with pytest.raises(banks.NotStatic, match=r'table\[10\] past its 10'):
+            at(entry, range(6))
+    with pytest.raises(banks.NotStatic):
+        banks.Lanes(defs)(entry, range(5))
+
+
 def test_the_analysis_belongs_after_the_passes():
     """A freshly finished body still holds what `dce` and `cse` will remove.
 
