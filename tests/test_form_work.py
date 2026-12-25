@@ -8,12 +8,12 @@ A row names a kind of section by its signature -- its products and the rows
 of its output -- and the signature does not say how large the products are:
 SeisSol's DR fluxes, nodalFlux and localFluxNodal, have neighboringFlux's,
 their operator a sixth to a half of its, and ran fastest in other forms than
-its rows name, both ways (Horizon 133292, Vista 1216364).  What is checked
-here: the keyed rows are the kernels the jobs measured, each stating its own
-kernel's work, and each such kernel takes its row on the row's targets, by its
-columns and its nonzeros where these part the rows of one work; `auto`'s forms
-of the DR fluxes, the plasticity's conversions and the DR's addVelocity on the
-nodal branch -- the seissol63 set's, of the same operators -- beside
+its rows name, both ways (Horizon 133292, 155843, Vista 1216364).  What is
+checked here: the keyed rows are the kernels the jobs measured, each stating
+its own kernel's work, and each such kernel takes its row on the row's targets,
+by its columns and its nonzeros where these part the rows of one work; `auto`'s
+forms of the DR fluxes, the plasticity's conversions and the DR's addVelocity
+on the nodal branch -- the seissol63 set's, of the same operators -- beside
 neighboringFlux's and localFlux's; a section past a keyed row takes a later
 row of its signature; the span's ends are inside it.  CPU only: the plans.
 """
@@ -70,31 +70,40 @@ def _nodal(kernel, *tags):
 #: architectures these take it on -- a row of every one, those no earlier row
 #: takes them on.
 KEYED = [
-    (_face(20), 400, _fluxes((0, 1, 5, 11), 4, 'd'), GB200 + GH200),
+    # GB200, both kinds of flux and every relation measured
+    (_face(56), 1848, _nodal('gpu_nodalFlux[0]', 'elastic-6-s-s1'), GB200),
+    (_face(84), 3528, _nodal('gpu_nodalFlux[0]', 'elastic-7-d-s1'), GB200),
+    (_face(84), 3528, _nodal('gpu_nodalFlux[0]', 'elastic-7-s-s1'), GB200),
+    (_face(120), 7320, _nodal('gpu_nodalFlux[0]', 'elastic-8-s-s1'), GB200),
+    (_face(56), 3136, _fluxes((0,), 6, 'sd'), GB200),
+    (_face(56), 3136, _fluxes((1, 6, 11, 15), 6, 'sd'), GB200),
+    (_face(56), 3136, _fluxes((2, 3, 5), 6, 'sd'), GB200),
+    (_face(56), 3136, _fluxes((0, 1, 5, 11), 6, 'sd', 'acoustic'), GB200),
+    (_face(84), 7056, _fluxes((0,), 7), GB200),
+    (_face(84), 7056, _fluxes((1, 5, 11), 7)
+     + _fluxes((0, 1, 5, 11), 7, 'd')
+     + _fluxes((0, 1, 5), 7, 'sd', 'acoustic'), GB200),
+    (_face(120), 14400, _fluxes((0, 1, 11), 8, system='acoustic'), GB200),
+    (_face(120), 14400, _fluxes((0, 1), 8), GB200),
+    (_face(120), 14400, _fluxes((5, 11), 8)
+     + _fluxes((5, 6), 8, system='acoustic'), GB200),
+    # GH200, and the rows of both
+    (_face(20), 400, _fluxes((0, 1, 5, 11), 4, 'd'), GH200),
     (_face(35), 1225, _fluxes((0,), 5, 'd')
      + _fluxes((0,), 5, 'd', 'acoustic'), GH200),
     (_face(56), 3136, _fluxes((0,), 6, 'sd')
      + _fluxes((0,), 6, 'sd', 'acoustic'), GH200),
-    (_face(56), 3136, _fluxes((0,), 6, 'sd'), GB200),
-    (_face(56), 3136, _fluxes((1, 5, 11), 6, system='acoustic'),
-     GB200 + GH200),
-    (_face(56), 3136, _fluxes((1,), 6), GB200 + GH200),
-    (_face(56), 3136, _fluxes((2, 5, 11), 6), GB200 + GH200),
-    (_face(56), 3136, _fluxes((1,), 6, 'd'), GB200 + GH200),
-    (_face(56), 3136, _fluxes((5, 11), 6, 'd'), GB200 + GH200),
-    (_face(84), 7056, _fluxes((0,), 7, 'sd'), GB200 + GH200),
-    (_face(84), 7056, _fluxes((1, 10, 11), 7), GB200),
-    (_face(84), 7056, _fluxes((3, 5), 7), GB200),
+    (_face(56), 3136, _fluxes((1, 5, 11), 6, system='acoustic'), GH200),
+    (_face(56), 3136, _fluxes((1,), 6), GH200),
+    (_face(56), 3136, _fluxes((2, 5, 11), 6), GH200),
+    (_face(56), 3136, _fluxes((1,), 6, 'd'), GH200),
+    (_face(56), 3136, _fluxes((5, 11), 6, 'd'), GH200),
+    (_face(84), 7056, _fluxes((0,), 7, 'sd'), GH200),
     (_face(84), 7056, _fluxes((1,), 7), GH200),
     (_face(84), 7056, _fluxes((5, 11), 7), GH200),
     (_face(84), 7056, _fluxes((0,), 7, 'd', 'acoustic'), GH200),
-    (_face(120), 14400, _fluxes((0, 1, 11), 8, system='acoustic'), GB200),
-    (_face(120), 14400, _fluxes((0, 1), 8), GB200),
-    (_face(120), 14400, _fluxes((11,), 8), GB200),
-    (_face(120), 14400, _fluxes((0,), 8, 'd')
-     + _fluxes((0,), 8, 'd', 'acoustic'), GB200),
-    (_face(120), 14400, _fluxes((1,), 8, 'd')
-     + _fluxes((1,), 8, 'd', 'acoustic'), GB200 + GH200),
+    (_face(120), 14400, _fluxes((0, 1), 8, 'd')
+     + _fluxes((0, 1), 8, 'd', 'acoustic'), GB200 + GH200),
     (_face(120), 14400, _fluxes((0,), 8), GH200),
     (_face(120), 14400, _fluxes((1,), 8)
      + _fluxes((0, 1), 8, system='acoustic'), GH200),
@@ -103,7 +112,8 @@ KEYED = [
     (_face(56), 1176, _nodal('gpu_localFluxNodal[0]', 'elastic-6-s-s1',
                              'elastic-6-d-s1'), NVIDIA),
     (_face(56), 1848, _nodal('gpu_nodalFlux[0]', 'elastic-6-d-s1'), NVIDIA),
-    (_face(56), 1848, _nodal('gpu_nodalFlux[0]', 'elastic-6-s-s1'), NVIDIA),
+    (_face(56), 1848, _nodal('gpu_nodalFlux[0]', 'elastic-6-s-s1'),
+     ('sm_80', 'sm_90a', 'sm_120')),
     (_face(120), 7320, _nodal('gpu_nodalFlux[0]', 'elastic-8-s-s1'), GH200),
     ((False, 0, 1, 56, False), 4424,
      _nodal('gpu_plConvertToModal', 'elastic-6-d-s1'), NVIDIA),
@@ -165,10 +175,12 @@ def test_every_kernel_a_keyed_row_measured_takes_it():
 #: (capture, kernel, precision, arch, form): `auto` on SeisSol's kernels of
 #: the seissol63 set -- the nodal branch's DR fluxes, plasticity conversions
 #: and addVelocity, of the same operators, as the jobs measured them
-#: (Horizon 133292 and 151954, Vista 1216364 and 1263411) -- and
+#: (Horizon 133292 and 155843, Vista 1216364 and 1263411) -- and
 #: neighboringFlux and the premultiplied localFlux on their rows.
 FORMS = [('elastic-6-s-s1', 'gpu_nodalFlux[0]', 's', 'sm_90a', 'element'),
-         ('elastic-6-s-s1', 'gpu_nodalFlux[0]', 's', 'sm_100a', 'element'),
+         ('elastic-6-s-s1', 'gpu_nodalFlux[0]', 's', 'sm_100a', 'slots'),
+         ('elastic-7-s-s1', 'gpu_nodalFlux[0]', 's', 'sm_100a', 'element'),
+         ('elastic-7-d-s1', 'gpu_nodalFlux[0]', 'd', 'sm_100a', 'element'),
          ('elastic-6-s-s1', 'gpu_localFluxNodal[0]', 's', 'sm_100a',
           'element'),
          ('elastic-6-s-s1', 'gpu_localFluxNodal[0]', 's', 'sm_90a', 'element'),

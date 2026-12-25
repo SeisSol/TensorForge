@@ -654,10 +654,10 @@ AUTO_IDS = [f'{s}-o{o}{p}' for _, s, o, p in AUTO_CASES]
 ROUNDS = {
     ('mixed', 'sm_100a', 's'): ('000111-', '0001111'),
     ('mixed', 'sm_100a', 'd'): ('000111-', '0001111'),
-    ('added', 'sm_100a', 's'): ('000-222', '000-222'),
-    ('added', 'sm_100a', 'd'): ('000--2-', '111--2-'),
-    ('copied', 'sm_100a', 's'): ('0-222--', '0-222--'),
-    ('copied', 'sm_100a', 'd'): ('88888--', '88888--'),
+    ('added', 'sm_100a', 's'): ('000-111', '000-222'),
+    ('added', 'sm_100a', 'd'): ('000111-', '111122-'),
+    ('copied', 'sm_100a', 's'): ('0-11188', '0-11188'),
+    ('copied', 'sm_100a', 'd'): ('881122-', '881122-'),
     ('mixed', 'sm_90a', 's'): ('00001--', '22222--'),
     ('mixed', 'sm_90a', 'd'): ('00001--', '22222--'),
     ('mixed', 'sm_86', 's'): ('00000--', '00000--'),
@@ -794,7 +794,8 @@ def test_what_lost_at_o8_is_per_element_on_every_nvidia_target(arch):
     """The elastic corrector and the Taylor expansion, on the targets of
     `auto`'s table that were measured and on the others: over o8's rows the
     slot form's bodies reach the 255 registers a thread can name on any of
-    them."""
+    them.  On GB200 the Taylor expansion in F32 wins past eight rounds of the
+    per-element kernel."""
     context = me._context(arch, 's')
     for section, kind in (
             (_section(_description('elastic', 8, 's')),
@@ -802,6 +803,9 @@ def test_what_lost_at_o8_is_per_element_on_every_nvidia_target(arch):
             (_section(_description('bernstein', 8, 's', TAYLOR)),
              'mixes no intermediate')):
         assert eg.lanes_only_nvidia(section, context)
+        if arch == 'sm_100a' and kind == 'mixes no intermediate':
+            assert eg.lanes_only_choice(section, context).rounds == 8
+            continue
         assert eg.lanes_only_decline(section, context) == (
             f'a section only the lanes forms take that {kind}, in F32 over '
             f'120 rows and 9 columns on {arch}: `auto` takes its slot form '

@@ -11622,8 +11622,8 @@ GROUPS = {
              "               'slots',\n"
              "               'neighboringFlux premultiplied at o8 in F32 on GB200, 1936 and '\n", 1)),
         ("its fallback the per-element kernel",
-         sub(ME_GROUP, "               'tile of [0] 0.706 (Horizon 117336)', 'slots',\n",
-             "               'tile of [0] 0.706 (Horizon 117336)', 'element',\n", 1)),
+         sub(ME_GROUP, "               '(Horizon 117336)', 'slots', work=14400, numbers=4400),\n",
+             "               '(Horizon 117336)', 'element', work=14400, numbers=4400),\n", 1)),
         ("localFluxAll at o6 in F64 in the slot form",
          sub(ME_GROUP, "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'element',\n",
              "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'slots',\n", 1)),
@@ -11645,12 +11645,11 @@ GROUPS = {
              "               'acoustic 0.19 and 0.45 (Horizon 150377, Vista 1261133)',\n"
              "               numbers=5000, columns=FEW),\n", 1)),
         ("neighboringFlux[11] at o7 on GB200 taken for [0], too sparse for the slot form",
-         sub(ME_GROUP, "work=7056, numbers=1200, columns=MANY),\n", "work=7056, columns=MANY),\n", 1)),
+         sub(ME_GROUP, "               '155882)', work=7056, numbers=1200, columns=MANY),\n",
+             "               '155882)', work=7056, columns=MANY),\n", 1)),
         ("neighboringFlux[1] at o8 in F64 per element",
-         sub(ME_GROUP, "               '1.35x and 1.29x (Horizon 151954, Vista 1263411)', work=14400,\n"
-                       "               numbers=4400),\n",
-             "               '1.35x and 1.29x (Horizon 151954, Vista 1263411)', work=14400,\n"
-             "               numbers=2000),\n", 1)),
+         sub(ME_GROUP, "               'and 1.99 (Horizon 155882)', work=14400, numbers=4400),\n",
+             "               'and 1.99 (Horizon 155882)', work=14400, numbers=2000),\n", 1)),
         ("neighboringFlux[1] at o8 in F32 on GH200 per element",
          sub(ME_GROUP, "               'time, [11], 6996 of them, 1.93x (Vista 1265158, 1265720)',\n"
                        "               work=14400, numbers=4400),\n",
@@ -11663,29 +11662,53 @@ GROUPS = {
          sub(ME_GROUP, "               '1265158, 1265720, 1265780)', work=14400, numbers=7000,\n",
              "               '1265158, 1265720, 1265780)', work=14400,\n", 1)),
     ]),
-    # The rows measured a relation at a time (Horizon 153171, 153183, 153599, Vista 1265158, 1265720, 1265780): each
-    # holds up to the nonzeros that part the relations, for the columns and on the GPU it names.
+    # The rows measured a relation at a time (Horizon 155882, Vista 1265158, 1265720, 1265780): each holds up to the
+    # nonzeros that part the relations, for the columns and on the GPU it names.
     'formrelations': ('tests/test_form_choices.py -n 4', [
-        ("the premultiplied neighboringFlux at o4 in F64 in the slot form",
-         sub(ME_GROUP, "    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), TILE_ARCHS,\n"
+        ("the premultiplied neighboringFlux at o4 in F64 on GH200 in the slot form",
+         sub(ME_GROUP, "    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), ('sm_90',),\n"
+                       "               'element',\n",
+             "    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), ('sm_90',),\n"
+             "               'slots',\n", 1)),
+        ("on GB200 per element too",
+         sub(ME_GROUP, "    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), ('sm_90',),\n"
                        "               'element',\n",
              "    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), TILE_ARCHS,\n"
-             "               'slots',\n", 1)),
+             "               'element',\n", 1)),
         ("the acoustic one per element with it",
-         sub(ME_GROUP, "               'and 0.89-0.92', work=400, columns=MANY),\n",
-             "               'and 0.89-0.92', work=400),\n", 1)),
+         sub(ME_GROUP, "               '(Vista 1265158, 1265720); acoustic 0.89-0.92', work=400,\n"
+                       "               columns=MANY),\n",
+             "               '(Vista 1265158, 1265720); acoustic 0.89-0.92', work=400),\n", 1)),
         ("every relation at o5 in F64 on GH200 taken for [0]",
          sub(ME_GROUP, "work=1225, numbers=300),\n", "work=1225),\n", 1)),
         ("every relation at o6 on GH200 taken for [0]",
          sub(ME_GROUP, "               '1265720)', work=3136, numbers=600),\n",
              "               '1265720)', work=3136),\n", 1)),
         ("[0] at o6 on GB200 per element for an acoustic element too",
-         sub(ME_GROUP, "               '153171)', work=3136, numbers=600, columns=MANY),\n",
-             "               '153171)', work=3136, numbers=600),\n", 1)),
-        ("the slot form at o6 in F32 past [1]'s nonzeros",
-         sub(ME_GROUP, "               'and 0.91 on GH200 (Horizon 153171, Vista 1265720)', work=3136,\n"
-                       "               numbers=1000),\n",
-             "               'and 0.91 on GH200 (Horizon 153171, Vista 1265720)', work=3136),\n", 1)),
+         sub(ME_GROUP, "               'and 1.15-1.17 (Horizon 155882)', work=3136, numbers=600,\n"
+                       "               columns=MANY),\n",
+             "               'and 1.15-1.17 (Horizon 155882)', work=3136, numbers=600),\n", 1)),
+        ("the slot form at o6 on GB200 for the densest relations",
+         sub(ME_GROUP, "               '155882)', work=3136, numbers=2000, columns=MANY),\n",
+             "               '155882)', work=3136, numbers=3000, columns=MANY),\n", 1)),
+        ("[11] at o6 on GB200 per element",
+         sub(ME_GROUP, "               '155882)', work=3136, numbers=2000, columns=MANY),\n",
+             "               '155882)', work=3136, numbers=1500, columns=MANY),\n", 1)),
+        ("[6] at o8 in F32 on GB200, acoustic, in the slot form",
+         sub(ME_GROUP, "               'of it (Horizon 117336)', 'slots', work=14400, numbers=7000,\n"
+                       "               columns=FEW),\n",
+             "               'of it (Horizon 117336)', 'slots', work=14400,\n"
+             "               columns=FEW),\n", 1)),
+        ("[0] at o7 on GB200 in F64 taken for the one in F32",
+         sub(ME_GROUP, "    FormChoice((False, 1, 1, 84, False), (Datatype.F32,), ('sm_100',),\n"
+                       "               'element',\n"
+                       "               'neighboringFlux[0] premultiplied at o7 in F32 on GB200, 1074 '\n",
+             "    FormChoice((False, 1, 1, 84, False), (Datatype.F32, Datatype.F64), ('sm_100',),\n"
+             "               'element',\n"
+             "               'neighboringFlux[0] premultiplied at o7 in F32 on GB200, 1074 '\n", 1)),
+        ("the slot form at o6 in F32 on GH200 past [1]'s nonzeros",
+         sub(ME_GROUP, "               '(Vista 1265720)', work=3136, numbers=1000),\n",
+             "               '(Vista 1265720)', work=3136),\n", 1)),
         ("[1] at o7 in F32 on GH200 per element",
          sub(ME_GROUP, "work=7056, numbers=1400, columns=MANY),\n", "work=7056, numbers=1300, columns=MANY),\n", 1)),
         ("every relation at o7 in F64 on GH200, acoustic, taken for [0]",
@@ -11695,14 +11718,23 @@ GROUPS = {
              "               '1265158, 1265720)', numbers=100),\n", 1)),
         ("two factors, [3] at o5 in F64 on GH200 in the slot form",
          sub(ME_GROUP, "               numbers=500),\n", "               numbers=400),\n", 1)),
-        ("two factors, an acoustic element at o5 in F64 on GB200 per element",
-         sub(ME_GROUP, "numbers=380, columns=MANY),\n", "numbers=380),\n", 1)),
-        ("two factors, [12] at o6 in F64 on GB200 in the slot form",
-         sub(ME_GROUP, "               numbers=800, columns=FEW),\n",
-             "               numbers=600, columns=FEW),\n", 1)),
-        ("two factors, [12] at o6 in F32 in the slot form",
-         sub(ME_GROUP, "               '153183, Vista 1265158, 1265720)', numbers=800),\n",
-             "               '153183, Vista 1265158, 1265720)', numbers=600),\n", 1)),
+        ("two factors, [12] at o6 on GB200 in the slot form",
+         sub(ME_GROUP, "               '1.00-1.05 (Horizon 155882)', numbers=800, columns=MANY),\n",
+             "               '1.00-1.05 (Horizon 155882)', numbers=600, columns=MANY),\n", 1)),
+        ("two factors, an acoustic element at o6 on GB200 per element",
+         sub(ME_GROUP, "               '1.00-1.05 (Horizon 155882)', numbers=800, columns=MANY),\n",
+             "               '1.00-1.05 (Horizon 155882)', numbers=800),\n", 1)),
+        ("two factors, [12] at o7 in F64 on GB200 in the slot form",
+         sub(ME_GROUP, "               'kernel 1.00 (Horizon 155882)', numbers=1500),\n",
+             "               'kernel 1.00 (Horizon 155882)', numbers=1000),\n", 1)),
+        ("two factors, [12] at o8 on GB200 in the slot form",
+         sub(ME_GROUP, "               '1.00-1.05 (Horizon 155882)', numbers=2600),\n",
+             "               '1.00-1.05 (Horizon 155882)', numbers=2000),\n", 1)),
+        ("two factors, the elastic element at o8 in F64 on GB200 in the slot form",
+         sub(ME_GROUP, "               '155882)', columns=MANY),\n", "               '155882)', columns=FEW),\n", 1)),
+        ("two factors, [12] at o6 in F32 on GH200 in the slot form",
+         sub(ME_GROUP, "               '1265158, 1265720)', numbers=800),\n",
+             "               '1265158, 1265720)', numbers=600),\n", 1)),
         ("two factors, the elastic element at o6 in F32 on GH200 in the slot form",
          sub(ME_GROUP, "               'the per-element kernel\\'s time (Vista 1265158, 1265720)',\n"
                        "               columns=FEW),\n",
@@ -11710,8 +11742,7 @@ GROUPS = {
         ("two factors, [12] at o7 in the slot form",
          sub(ME_GROUP, "numbers=1500, columns=FEW),\n", "numbers=1000, columns=FEW),\n", 1)),
         ("two factors, [12] at o8 in the slot form",
-         sub(ME_GROUP, "               numbers=2600, columns=FEW),\n",
-             "               numbers=2000, columns=FEW),\n", 1)),
+         sub(ME_GROUP, "numbers=2600, columns=FEW),\n", "numbers=2000, columns=FEW),\n", 1)),
     ]),
     # The rows keyed by the operator work they measured (`FormChoice.work`, `WORK_SPAN`, `operator_work`): SeisSol's
     # DR fluxes on the nodal branch past neighboringFlux's row at o6, and the rows of their own (the nodal study, N1,
@@ -12024,8 +12055,18 @@ GROUPS = {
         ("the rows on every architecture",
          sub(ME_GROUP, "                 and any(arch.startswith(a) for a in entry.archs))\n",
              "                 and True)\n", 1)),
-        ("the rows on GB200 alone",
-         sub(ME_GROUP, "_GB_GH = ('sm_100', 'sm_90')\n", "_GB_GH = ('sm_100',)\n", 1)),
+        ("GH200's last row on GB200",
+         sub(ME_GROUP, "    DispatchChoice((None, None, None, None, None), _F32_F64, ('sm_90',),\n",
+             "    DispatchChoice((None, None, None, None, None), _F32_F64, ('sm_100',),\n", 1)),
+        ("GB200's fluxes of one face by a round more",
+         sub(ME_GROUP, "    DispatchChoice((False, 1, None, None, False), _F32_F64, ('sm_100',),\n"
+                       "                   'slots', 2,\n",
+             "    DispatchChoice((False, 1, None, None, False), _F32_F64, ('sm_100',),\n"
+             "                   'slots', 3,\n", 1)),
+        ("nodalFlux at o2 in F64 on GB200 behind a round of the per-element kernel",
+         sub(ME_GROUP, "                   rows=4),\n", "                   rows=3),\n", 1)),
+        ("nodalFlux at o3 in F32 on GB200 behind a round of the per-element kernel",
+         sub(ME_GROUP, "                   '1.03-1.18', rows=10),\n", "                   '1.03-1.18', rows=4),\n", 1)),
         ("`off` in the options line, renaming every kernel",
          sub(OPTIONS, "        parse=parse_form_dispatch,\n        codegen=False,\n",
              "        parse=parse_form_dispatch,\n        codegen=True,\n", 1)),
@@ -12061,9 +12102,9 @@ GROUPS = {
         ("the predictor's rule on every architecture",
          sub(ME_GROUP, "    LanesOnlyChoice('added', 'sm_100', (Datatype.F32,), (56, 120), 2,\n",
              "    LanesOnlyChoice('added', '', (Datatype.F32,), (56, 120), 2,\n", 1)),
-        ("the predictor at o6 in F64 in the slot form",
-         sub(ME_GROUP, "    LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (84, 84), 2,\n",
-             "    LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (56, 84), 2,\n", 1)),
+        ("the predictor at o6 in F64 per element",
+         sub(ME_GROUP, "    LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (35, 84), 1,\n",
+             "    LanesOnlyChoice('added', 'sm_100', (Datatype.F64,), (35, 35), 1,\n", 1)),
         ("the predictor taken for a section that mixes none and adds into nothing",
          sub(ME_GROUP, "    return 'copied' if read_then_added(section) is None else 'added'\n", "    return 'copied'\n", 1)),
         ("the predictor's rounds halved",
