@@ -195,16 +195,7 @@ class Cost:
         if self.batch != other.batch:
             raise ValueError(f'cannot merge costs at batch {self.batch} and '
                              f'{other.batch}')
-        by_name: Dict[str, TensorTraffic] = {t.name: t for t in self.tensors}
-        for t in other.tensors:
-            prev = by_name.get(t.name)
-            by_name[t.name] = t if prev is None else TensorTraffic(
-                name=t.name,
-                read_box=_unite(prev.read_box, t.read_box),
-                write_box=_unite(prev.write_box, t.write_box),
-                elem_bytes=t.elem_bytes, per_batch=t.per_batch,
-                density=t.density, stored=t.stored)
-        tensors = [by_name[k] for k in sorted(by_name)]
+        tensors = _united(self.tensors, other.tensors)
         scale = {True: self.batch, False: 1}
         return Cost(
             mults=self.mults + other.mults,
@@ -236,6 +227,22 @@ def _unite(a: Optional[BoundingBox],
     if b is None:
         return a
     return a.unite(b)
+
+
+def _united(mine: List[TensorTraffic],
+            others: List[TensorTraffic]) -> List[TensorTraffic]:
+    """The traffic of two together, an entry a tensor: what both touch is
+    moved once."""
+    by_name = {t.name: t for t in mine}
+    for t in others:
+        prev = by_name.get(t.name)
+        by_name[t.name] = t if prev is None else TensorTraffic(
+            name=t.name,
+            read_box=_unite(prev.read_box, t.read_box),
+            write_box=_unite(prev.write_box, t.write_box),
+            elem_bytes=t.elem_bytes, per_batch=t.per_batch,
+            density=t.density, stored=t.stored)
+    return [by_name[k] for k in sorted(by_name)]
 
 
 def _bucket(op: Operation, count: int) -> Dict[str, int]:
@@ -558,6 +565,27 @@ def list_flops(descr_list: List) -> int:
             descr, MultilinearDescr) else None)
         total += counts.get('mults', 0) + counts.get('adds', 0)
     return total
+
+
+def list_element_bytes(descr_list: List,
+                       datatype: Optional[Datatype] = None) -> int:
+    """The bytes each element of a batch adds to `list_cost(descr_list)`: its
+    own tensors, read and written once each.
+
+    Without the walk for the zeros, as `list_flops`: a build that weighs the
+    memory against its instructions (`generators.narrow`) asks for every
+    kernel.
+    """
+    from tensorforge.generators.descriptions import (
+        ElementwiseDescr, MultilinearDescr, ReductionDescr)
+
+    moved: List[TensorTraffic] = []
+    for descr in descr_list:
+        # What `descr_cost` has a model for.
+        if isinstance(descr, (ElementwiseDescr, MultilinearDescr,
+                              ReductionDescr)):
+            moved = _united(moved, _traffic(descr, datatype))
+    return sum(t.read + t.write for t in moved if t.per_batch)
 
 
 def sequence_cost(costs: Sequence[Cost]) -> Cost:

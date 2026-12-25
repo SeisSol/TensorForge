@@ -198,15 +198,15 @@ def parse_multi_element_fma(text: str) -> str:
   return value
 
 
-#: What `Options.form_dispatch` takes.
-FORM_DISPATCH = ('auto', 'off')
+#: What `Options.form_dispatch` and `Options.lanes_dispatch` take.
+AUTO_OR_OFF = ('auto', 'off')
 
 
-def parse_form_dispatch(text: str) -> str:
-  """`auto` or `off` (`Options.form_dispatch`)."""
+def parse_auto_or_off(text: str) -> str:
+  """`auto` or `off` (`Options.form_dispatch`, `Options.lanes_dispatch`)."""
   value = str(text).strip().lower()
-  if value not in FORM_DISPATCH:
-    raise ValueError(f'expected one of {FORM_DISPATCH}, got {text!r}')
+  if value not in AUTO_OR_OFF:
+    raise ValueError(f'expected one of {AUTO_OR_OFF}, got {text!r}')
   return value
 
 
@@ -3657,7 +3657,7 @@ declare('ceiling_dispatch',
 declare('form_dispatch',
         default='auto',
         env='TF_FORM_DISPATCH',
-        parse=parse_form_dispatch,
+        parse=parse_auto_or_off,
         codegen=False,
         doc='Where `multi_element` `auto` takes a section in a multi-element '
             'form and a row of `element_group.DISPATCH_CHOICES` or '
@@ -3696,6 +3696,38 @@ declare('form_dispatch',
             'goes into the kernel\'s comment.  Not part of the kernel\'s '
             'options line (`codegen`): a kernel no row names is the same text '
             'either way, so `off` renames only the kernels that dispatch.')
+
+declare('lanes_dispatch',
+        default='auto',
+        env='TF_LANES_DISPATCH',
+        parse=parse_auto_or_off,
+        codegen=False,
+        doc='CUDA only: build a per-element kernel a second time on eight '
+            'lanes an element, four elements a warp, where that is expected '
+            'to gain at large batches (`auto`, the default, on sm_100), and '
+            'let the launcher take that kernel past the elements the device '
+            'holds of the first one at once, the runtime asked at the first '
+            'launch; `off` builds the one kernel.\n'
+            'On fewer lanes an instruction the warp issues once for all of '
+            'them -- the read of a number every row is multiplied by, a '
+            'barrier -- serves four elements, and fewer lanes are idle; an '
+            'element\'s chain is longer, which a batch of many rounds does '
+            'not see.  Of 338 per-element kernels of SeisSol\'s nodal branch '
+            'at orders 2 to 8, elastic and acoustic, in both precisions, 81 '
+            'get the second kernel; with it they take 0.83 of the time at '
+            '4096 elements on GB200, 0.70 at 14336, 0.61 at 65536 and 0.54 '
+            'at 262144 (geometric means, Horizon 156794).\n'
+            'Expected from what the two builds issue, read and write '
+            '(`narrow.cost`), of its registers and of the blocks an SM holds.  '
+            'The second kernel reads the operators from tables the generated '
+            'file defines, so that the host stores them for the first one '
+            'alone.  In one launch over one element count, not where the '
+            'lanes are asked for or tuned (`lanes_per_mult`, `autotune`), '
+            'nor beside a multi-element form.  Where there is one, the first '
+            'kernel has no function for large batches (`ceiling_dispatch`), '
+            'and the second one its own.\n'
+            'Not part of the options a kernel\'s comment lists; its own line '
+            'there names the second kernel.')
 
 declare('autotune_jobs',
         default=1,

@@ -390,10 +390,12 @@ def pytest_generate_tests(metafunc):
 def one_function(monkeypatch):
     """A kernel's text as that of one function, for a test that counts in it.
     On sm_90 and sm_100 many a kernel is written twice, under two launch
-    bounds (`Options.ceiling_dispatch`), and what a test finds in its text it
-    finds twice.  Asked for by the tests that need it alone: all others build
-    what a caller gets."""
+    bounds (`Options.ceiling_dispatch`), and on sm_100 many a one is built
+    again on fewer lanes (`Options.lanes_dispatch`): what a test finds in its
+    text it finds twice.  Asked for by the tests that need it alone: all
+    others build what a caller gets."""
     monkeypatch.setenv("TF_CEILING_DISPATCH", "off")
+    monkeypatch.setenv("TF_LANES_DISPATCH", "off")
 
 
 @pytest.fixture

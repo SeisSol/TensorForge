@@ -273,7 +273,8 @@ def test_a_compilation_that_fails_leaves_the_static_price(monkeypatch, taken):
     assert _surfaces(gen) == _surfaces(static)
 
 
-def test_nothing_is_compiled_where_the_static_price_took_nothing(monkeypatch):
+def test_nothing_is_compiled_where_the_static_price_took_nothing(
+        monkeypatch, one_function):
     """Order 4: four blocks an SM by the estimate, the read left in its
     element by the static price; nothing for the compiler to confirm."""
     asked = []

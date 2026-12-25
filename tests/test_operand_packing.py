@@ -921,12 +921,12 @@ def test_a_form_larger_than_the_box_is_taken_where_that_is_asked_for():
 
 
 def _multiplied(values, window=None, first=0, datatype=Datatype.F64,
-                whole=False, **options):
+                whole=False, kernel=lambda gen: gen, **options):
     """`C = A B` over the rows `window` of `A`, whose box begins in row
     `first`: the conditional loads of `A`, all of them, and whether the host
     oracle finds NumPy's numbers.  For several `values` `C += A B` with each;
     `whole`: every row of `C` takes the sum, which has nothing outside the
-    window."""
+    window; `kernel`: which of the kernels a build holds is looked at."""
     import contextlib
     import io
 
@@ -957,11 +957,14 @@ def _multiplied(values, window=None, first=0, datatype=Datatype.F64,
             for a in operators], operators, (b, c)
 
     descrs, operators, (b, c) = products()
+    # The loads of one kernel, not of one on fewer lanes beside it.
+    options.setdefault("lanes_dispatch", "off")
     gen = Generator(descrs, Context(arch="sm_100a", backend="cuda",
                                     fp_type=datatype,
                                     options=Options(**options)))
     with contextlib.redirect_stdout(io.StringIO()):
         gen.generate()
+    gen = kernel(gen)
     text = gen.get_kernel()
     lanes, mults = kernel_eval.launch_geometry(gen.get_launcher())
     memory = kernel_eval.evaluate_wave(

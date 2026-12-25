@@ -4985,13 +4985,21 @@ def _kernel_start(src: str) -> int:
 
 
 def _first_kernel(src: str) -> str:
-    """`src` without the kernels behind its first: a file may hold others,
-    the same body under other launch bounds (`Options.ceiling_dispatch`) or
-    one for small batches (`Options.batch_dispatch`), whose operands have
-    names of their own."""
+    """`src` up to the end of its first kernel where others are behind it: a
+    file may hold the same body under other launch bounds
+    (`Options.ceiling_dispatch`), or a kernel for small batches or for large
+    ones (`Options.batch_dispatch`, `Options.lanes_dispatch`), whose operands
+    and tables have names of their own."""
     head = src.find('__global__')
     behind = src.find('__global__', head + 1)
-    return src if head < 0 or behind < 0 else src[:behind]
+    if head < 0 or behind < 0:
+        return src
+    depth = 0
+    for brace in re.finditer('[{}]', src[head:behind]):
+        depth += 1 if brace[0] == '{' else -1
+        if depth == 0:
+            return src[:head + brace.end()]
+    return src[:behind]
 
 
 #: A table of numbers at namespace scope, as `Lexic.module_constant` spells

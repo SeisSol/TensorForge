@@ -381,16 +381,15 @@ def executed_flops(generator) -> Optional[int]:
     return int(round(metrics.emitted_flops * lanes / stack))
 
 
-def stream_bytes(descr_list) -> float:
+def stream_bytes(descr_list, datatype=None) -> int:
     """Bytes one element has to bring through DRAM at least: its own tensors
     read and written once each, the union of what the descriptors touch
     (`analysis.cost`).  A batch-invariant operator is not in it -- it is read
     once for the whole batch, and from a cache after that.  Not the loads the
     emitter counted, which include every reuse, and would make the bound one
-    only by accident."""
-    from tensorforge.analysis.cost import list_cost
-    return list_cost(descr_list, batch=2).bytes - list_cost(descr_list,
-                                                            batch=1).bytes
+    only by accident.  `datatype` is that of a tensor that carries none."""
+    from tensorforge.analysis.cost import list_element_bytes
+    return list_element_bytes(descr_list, datatype)
 
 
 def spilled(issue_mix: Optional[dict], memory_bytes: Optional[dict],

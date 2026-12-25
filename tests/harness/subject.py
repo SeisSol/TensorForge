@@ -269,12 +269,23 @@ class Subject:
     def judged(self, gen: Generator, mults: Optional[int] = None,
                padding_kept: bool = False) -> str:
         """What the oracle has to say of `gen`'s kernel: `right`, or what is
-        not, or that it is `NOT_READ`.
+        not, or that it is `NOT_READ`; and of every other kernel the launcher
+        hands some batches to (`Generator._beside`).
 
         It runs on `mults` multiplications of the block, and where it does
         not come out right there, on all that the launch has: a copy that
         the block shares is made by all of it, and a part of them leaves a
         part out."""
+        said = self._judged(gen, mults, padding_kept)
+        for other in gen.built._beside() if said == 'right' else ():
+            said = self._judged(other, mults, padding_kept)
+            if said != 'right':
+                return f'{other.get_base_name()}: {said}'
+        return said
+
+    def _judged(self, gen: Generator, mults: Optional[int],
+                padding_kept: bool) -> str:
+        """`judged` of one kernel."""
         whole = kernel_eval.launch_geometry(gen.get_launcher())[1]
         for some in sorted({min(whole, mults or whole), whole}):
             try:

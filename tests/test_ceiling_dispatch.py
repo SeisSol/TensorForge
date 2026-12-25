@@ -21,14 +21,13 @@ from __future__ import annotations
 
 import functools
 import re
-import subprocess
 import warnings
 from types import SimpleNamespace
 
 import pytest
 
 import seissol_suite
-from harness import syntax
+from harness import launcher
 from harness.subject import Subject
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
@@ -76,9 +75,11 @@ def _subject(kernel, order, precision='s'):
 @functools.lru_cache(maxsize=None)
 def _built(kernel=VOLUME, backend='cuda', **options):
     """The kernel generated with `options` -- cached: the tests only read
-    it."""
+    it.  Where large batches run on fewer lanes (`Options.lanes_dispatch`),
+    the kernel has no second function: not here."""
     name, order, arch, *precision = kernel
     options.setdefault('ceiling_dispatch', 'auto')
+    options.setdefault('lanes_dispatch', 'off')
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         return _subject(name, order, *precision).build(arch, backend,
@@ -334,97 +335,10 @@ def test_a_number_asks_for_as_many_blocks():
 
 # -- the launcher ------------------------------------------------------------ #
 
-#: What the launcher asks of the CUDA runtime, answered for a device of
-#: `multiprocessors`, each holding `held[0]` blocks of the kernel and `held[1]`
-#: of its second function at once, a thread of which takes `local` bytes of
-#: local memory; and, for every count of the command line, which function the
-#: launcher launches over how many blocks.  An SM holds no block of a kernel
-#: that was not allowed the shared memory it is asked about, as CUDA has it
-#: past 48 KB.
-HOST_SIDE = r'''
-#include <algorithm>
-#include <cstddef>
-#include <cstdio>
-#include <cstdlib>
-#define CHECK_ERR
-struct dim3 {
-  unsigned x, y, z;
-  dim3(unsigned a, unsigned b, unsigned c) : x(a), y(b), z(c) {}
-};
-using cudaStream_t = int *;
-struct cudaFuncAttributes { std::size_t localSizeBytes; };
-enum { cudaDevAttrMultiProcessorCount,
-       cudaFuncAttributeMaxDynamicSharedMemorySize };
-static int multiprocessors, held[2];
-static std::size_t local[2], allowed[2];
-static void NAME() {}
-static void NAME_large() { std::abort(); }
-static int which(void (*kernel)()) { return kernel == NAME_large; }
-static void cudaGetDevice(int *device) { *device = 0; }
-static void cudaDeviceGetAttribute(int *value, int, int) {
-  *value = multiprocessors;
-}
-static void cudaFuncSetAttribute(void (*kernel)(), int, std::size_t bytes) {
-  allowed[which(kernel)] = bytes;
-}
-static void cudaOccupancyMaxActiveBlocksPerMultiprocessor(
-    int *blocks, void (*kernel)(), unsigned, std::size_t bytes) {
-  *blocks = allowed[which(kernel)] == bytes ? held[which(kernel)] : 0;
-}
-static void cudaFuncGetAttributes(cudaFuncAttributes *attributes,
-                                  void (*kernel)()) {
-  attributes->localSizeBytes = local[which(kernel)];
-}
-namespace tensorforge {
-template <typename... Arguments>
-void launchProgrammatic(void (*kernel)(), dim3 grid, dim3, std::size_t,
-                        cudaStream_t, Arguments...) {
-  std::printf("%d %u\n", which(kernel), grid.x);
-}
-}
-LAUNCHER
-int main(int argc, char **argv) {
-  multiprocessors = std::atoi(argv[1]);
-  for (int i = 0; i < 2; ++i) {
-    held[i] = std::atoi(argv[2 + i]);
-    local[i] = std::atoi(argv[4 + i]);
-  }
-  for (int i = 6; i < argc; ++i) {
-    const std::size_t count = std::strtoull(argv[i], nullptr, 10);
-    CALL;
-  }
-}
-'''
-
-
 def _launches(gen, where):
-    """`(multiprocessors, blocks an SM of the first and of the second
-    function, bytes of local memory of each, counts)` to `(whether the second
-    one is launched, the grid)` at each count, by `gen`'s launcher."""
-    if syntax.compiler() is None:
-        pytest.skip('no host C++ compiler')
-    text, (name, _) = gen.get_launcher(), _names(gen)
-    launcher = 'launcher_' + name.removeprefix('kernel_')
-    params = re.search(rf'void {launcher}\(([^)]*)\)', text).group(1)
-    call = ', '.join('count' if p.split()[-1] == 'numElements0' else '{}'
-                     for p in params.split(','))
-    (where / 'host.cpp').write_text(
-        HOST_SIDE.replace('LAUNCHER', text).replace(
-            'CALL', f'{launcher}({call})').replace('NAME', name))
-    built = subprocess.run(
-        [syntax.compiler(), '-std=c++17', str(where / 'host.cpp'), '-o',
-         str(where / 'host')], capture_output=True, text=True, timeout=120)
-    assert built.returncode == 0, built.stderr
-
-    def of(multiprocessors, held, local, counts):
-        ran = subprocess.run(
-            [str(where / 'host'), *map(str, (multiprocessors, *held, *local,
-                                             *counts))],
-            capture_output=True, text=True, timeout=60)
-        assert ran.returncode == 0, ran.stderr
-        return [tuple(map(int, line.split()))
-                for line in ran.stdout.splitlines()]
-    return of
+    """The launcher's choice between the kernel's two functions
+    (`harness.launcher.launches`)."""
+    return launcher.launches(gen, _names(gen), where)
 
 
 @pytest.fixture(
@@ -626,11 +540,16 @@ def test_both_functions_compute_what_numpy_does():
 
 
 def test_the_oracle_reads_the_first_kernel_alone():
+    """Not the second one, and not the tables between them, which are its."""
     first = '''__global__ void one(float *m0) {
-  m0[0] = 1.0f;
+  {
+    m0[0] = 1.0f;
+  }
 }'''
+    table = '__device__ __align__(256) const float numbers[2] = {3.0f, 4.0f};'
     second = '''__global__ void two(float *const *m0) {
-  m0[0][0] = 2.0f;
+  m0[0][0] = numbers[1];
 }'''
-    memory = kernel_eval.evaluate(f'{first}\n{second}\n', globals_only=True)
+    memory = kernel_eval.evaluate(f'{first}\n{table}\n{second}\n',
+                                  globals_only=True)
     assert memory == {('m0', 0): 1.0}

@@ -1,0 +1,653 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""`Options.lanes_dispatch`: a per-element kernel built a second time on eight
+lanes an element, and the launcher that hands it the batches past one round of
+the first.
+
+Checked: what a build is taken to cost, and what the wide and the narrow build
+may need for there to be a narrow one (`generators.narrow`); which of
+SeisSol's kernels get one; the first kernel the one it is without the option,
+and the narrow one the build on eight lanes to the letter, but for the
+operators, which it reads from tables of the file in its own order; the
+launcher, compiled against a stand-in for the runtime, on devices of several
+sizes; what keeps a kernel to one build; and both kernels on the host oracle
+against NumPy.  CPU only."""
+
+from __future__ import annotations
+
+import copy
+import functools
+import re
+import warnings
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+import seissol_suite
+from harness import launcher, syntax
+from harness.subject import Subject
+from tensorforge.analysis import pipeline
+from tensorforge.common.basic_types import Addressing, Datatype
+from tensorforge.common.context import Context, Options
+from tensorforge.generators import narrow, tuning
+from tensorforge.generators.generator import Generator
+from tensorforge.generators.lanes import LaneConfig
+from test_ceiling_dispatch import _function, _lines
+from test_operand_packing import _band, _multiplied
+
+#: Kernels over one element a multiplication, whatever a target's default is.
+pytestmark = pytest.mark.usefixtures('per_element')
+
+GRAVITY = ('gpu_fsgKernel[0]', 3, 's')
+VOLUME = ('gpu_volume', 4, 's')
+ROTATION = ('gpu_rotateFaceDisplacement', 6, 's')
+#: Its elements stack (`Options.stack_elements`).
+FLUX = ('gpu_dirichletFlux[0]', 4, 's')
+
+#: The kernels: (kernel, order, precision) of SeisSol's elastic ones on GB200,
+#: and why there is no narrow one, None where there is.
+KERNELS = {
+    GRAVITY: None,
+    ('gpu_nodalFlux[0]', 4, 'd'): None,
+    ('gpu_plConvertToModal', 6, 's'): None,
+    VOLUME: None,
+    # no operator among its operands
+    ROTATION: None,
+    ('gpu_derivativeTaylorExpansion', 4, 's'): 'the memory binds it',
+    ('gpu_projectNodalToVtkFace[1]', 3, 's'): 'lanes',
+    ('gpu_plConvertToModal', 6, 'd'): r'\d+ blocks an SM',
+    ('gpu_rotateFaceDisplacement', 4, 's'): 'the narrow kernel: the cost',
+    ('gpu_localFluxNodal[1]', 6, 'd'):
+        r'the narrow kernel: \d+ registers a thread',
+}
+
+
+def _ids(kernels):
+    return [f'{k[4:]}-o{o}{p}' for k, o, p in kernels]
+
+
+NARROW = [kernel for kernel, reason in KERNELS.items() if reason is None]
+OWNING = [kernel for kernel in NARROW if kernel != ROTATION]
+
+
+@functools.lru_cache(maxsize=None)
+def _subject(kernel, order, precision):
+    return Subject(
+        seissol_suite.description('seissol63/cuda',
+                                  f'elastic-{order}-{precision}-s1', kernel),
+        Datatype.F64 if precision == 'd' else Datatype.F32)
+
+
+@functools.lru_cache(maxsize=None)
+def _built(kernel=GRAVITY, arch='sm_100a', backend='cuda', **options):
+    """The kernel generated with `options` -- cached: the tests only read
+    it."""
+    options.setdefault('multi_element', 'off')
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        return _subject(*kernel).build(arch, backend, **options)
+
+
+def _functions(text):
+    """The functions of a file, in order."""
+    return re.findall(r'__launch_bounds__\([^)]*\)\s*(\w+)\(', text)
+
+
+@pytest.fixture
+def any_kernel(monkeypatch):
+    """Every kernel worth a narrow one, and every narrow one taken."""
+    for rule in ('no_use', 'refusal'):
+        monkeypatch.setattr(narrow, rule, lambda gen, wide: None)
+
+
+def _file(gen):
+    """The kernels, the launcher and the header, without the name, which is
+    made of all they say."""
+    return [text.replace(gen.get_base_name(), 'NAME') for text in (
+        gen.get_kernel(), gen.get_launcher(), gen.get_header())]
+
+
+def _tables(text):
+    """The numbers of the tables of operators the file defines, by name."""
+    return {name: [float(x.rstrip('f')) for x in values.split(',')]
+            for name, values in re.findall(
+                r'const (?:float|double) (tf_op_\w+)\[\d+\] = \{([^}]*)\};',
+                text)}
+
+
+def _bindings(body):
+    """The operands a function reads from a table: name to table."""
+    return dict(re.findall(
+        r'^ *const (?:float|double) \*const (\w+) = (tf_op_\w+);$', body,
+        re.M))
+
+
+# -- the rule ---------------------------------------------------------------- #
+
+def _context(arch='sm_100a', backend='cuda', fp_type=Datatype.F32, **options):
+    return Context(arch=arch, backend=backend, fp_type=fp_type,
+                   options=Options(**options))
+
+
+def test_the_rates_are_of_what_was_measured():
+    """GB200's, by the bytes of a number."""
+    single, double = (narrow.rates(_context(fp_type=kind))
+                      for kind in (Datatype.F32, Datatype.F64))
+    assert single and double and single != double
+    for arch in ('sm_90a', 'sm_120'):
+        assert narrow.rates(_context(arch)) is None
+
+
+def _counted(lanes, mix, stream=1000, monkeypatch=None, context=None):
+    """A build on `lanes` lanes whose emitter counted `mix`, a statement one
+    instruction, for elements of `stream` bytes."""
+    monkeypatch.setattr(pipeline, 'instructions_per_element',
+                        lambda issued, hw, on: {
+                            what: n * on / hw.vec_unit_length
+                            for what, (n, _) in issued.items()})
+    monkeypatch.setattr(pipeline, 'stream_bytes', lambda given, kind: stream)
+    return SimpleNamespace(
+        _context=context or _context(), _num_threads=lanes, _given=(),
+        _metrics=SimpleNamespace(issue_mix=mix))
+
+
+def test_what_an_element_costs(monkeypatch):
+    """A warp's instructions and accesses are an element's share of it: a warp
+    of eight lanes an element serves four, whose data lie apart, so that each
+    of its accesses counts four times."""
+    issue, kilobyte, access = narrow.rates(_context())
+    wide = narrow.cost(_counted(32, {'fp32': (300, 0), 'global.load': (40, 0),
+                                     'global.store': (10, 0)},
+                                monkeypatch=monkeypatch))
+    assert wide.issue == pytest.approx(350 * issue)
+    assert wide.stream == pytest.approx(kilobyte)
+    assert wide.accesses == pytest.approx(50 * access)
+    assert wide.total == wide.issue + wide.stream + wide.accesses
+    # four times the statements a lane, on a quarter of the lanes
+    eight = _counted(8, {'fp32': (1200, 0), 'global.load': (160, 0),
+                         'global.store': (40, 0)}, monkeypatch=monkeypatch)
+    slim = narrow.cost(eight)
+    assert slim.issue == pytest.approx(wide.issue)
+    assert slim.stream == pytest.approx(wide.stream)
+    assert slim.accesses == pytest.approx(4 * wide.accesses)
+    # the bytes are taken as given where they are known
+    assert narrow.cost(eight, 0.25).stream == 0.25
+    # nothing measured, or nothing counted
+    assert narrow.cost(_counted(32, {'fp32': (1, 0)}, context=_context(
+        'sm_90a'), monkeypatch=monkeypatch)) is None
+    assert narrow.cost(_counted(32, {}, monkeypatch=monkeypatch)) is None
+
+
+def _asked(monkeypatch, need, blocks, lanes=32, mults=4, total=1.0):
+    """A build whose bodies need `need` registers and of which an SM holds
+    `blocks`, and which costs `total`."""
+    monkeypatch.setattr(narrow, '_need', lambda gen: need)
+    monkeypatch.setattr(narrow, 'cost', lambda gen, stream=None: (
+        None if total is None else narrow.Cost(total - stream, stream, 0.0)))
+    return SimpleNamespace(
+        _context=_context(), _num_threads=lanes,
+        _launch=SimpleNamespace(mults_per_block=mults),
+        _resident_blocks=lambda: blocks)
+
+
+def test_when_a_narrow_build_is_not_worth_its_time(monkeypatch):
+    """Where the memory binds the wide kernel, where that needs so many
+    registers that the narrow one has no chance, and where its shared memory
+    leaves an SM fewer blocks than its threads would."""
+    most, less = narrow.Cost(0.55, 0.35, 0.1), narrow.Cost(0.54, 0.36, 0.1)
+    assert narrow.no_use(_asked(monkeypatch, 230, 16), most) is None
+    assert narrow.no_use(_asked(monkeypatch, 230, 16),
+                         less) == 'the memory binds it'
+    assert narrow.no_use(_asked(monkeypatch, 231, 16),
+                         most) == '231 registers a thread'
+    assert narrow.no_use(_asked(monkeypatch, 90, 15),
+                         most) == '15 blocks an SM'
+    # sixteen of 128 threads, thirty-two of 64, and no more than an SM takes
+    takes = _context().target.hw.max_block_per_sm
+    for mults, blocks in ((2, min(32, takes)), (1, takes)):
+        assert narrow.no_use(_asked(monkeypatch, 90, blocks, mults=mults),
+                             most) is None
+        assert narrow.no_use(_asked(monkeypatch, 90, blocks - 1, mults=mults),
+                             most) == f'{blocks - 1} blocks an SM'
+
+
+def test_which_narrow_build_is_taken(monkeypatch):
+    """One the registers and the shared memory leave room for, at 0.85 of the
+    wide one's cost and less."""
+    wide = narrow.Cost(0.8, 0.2, 0.0)
+    assert narrow.refusal(_asked(monkeypatch, 310, 6, total=0.85),
+                          wide) is None
+    assert narrow.refusal(_asked(monkeypatch, 311, 6, total=0.5),
+                          wide) == '311 registers a thread'
+    assert narrow.refusal(_asked(monkeypatch, 100, 5, total=0.5),
+                          wide) == '5 blocks an SM'
+    for total in (0.86, None):
+        assert narrow.refusal(_asked(monkeypatch, 100, 6, total=total),
+                              wide) == 'the cost'
+
+
+# -- which kernels, and what their files hold --------------------------------- #
+
+@pytest.mark.parametrize('kernel', KERNELS, ids=_ids(KERNELS))
+def test_which_kernels_get_a_narrow_one(kernel):
+    """The file, its comment and its metadata say so, and the header does
+    not: the launcher is the caller's one entry."""
+    gen, reason = _built(kernel), KERNELS[kernel]
+    name, text = gen.get_base_name(), gen.get_kernel()
+    if reason is not None:
+        assert re.fullmatch(reason, gen.built._narrow_refused)
+        assert f'{name}_narrow' not in text + gen.get_launcher()
+        assert '// lanes_dispatch:' not in text
+        assert 'narrow' not in gen.kernel_info()
+        return
+    slim = gen.built._narrow
+    assert gen.built._narrow_refused is None
+    large = [f'kernel_{name}_narrow_large'] * (slim._ceiling is not None)
+    assert _functions(text) == [f'kernel_{name}', f'kernel_{name}_narrow',
+                                *large]
+    said, = (line.strip() for line in text.splitlines()
+             if '// lanes_dispatch:' in line)
+    assert said == (
+        f'// lanes_dispatch: past 1 round of what the device holds of this '
+        f'kernel, {name}_narrow, on 8 lanes instead of '
+        f'{gen.launch_config().block[0]} and with tables of its own for the '
+        f'operators')
+    assert gen.kernel_info()['narrow'] == dict(rounds=1,
+                                               launch=slim._launch.to_dict())
+    assert '_narrow' not in gen.get_header()
+
+
+@pytest.mark.parametrize('kernel', NARROW, ids=_ids(NARROW))
+def test_the_first_kernel_is_the_one_without_the_option(kernel):
+    """And what the host stores for it: the record of every operand.  Only
+    its second function is gone (`Options.ceiling_dispatch`), whose batches
+    are the narrow kernel's."""
+    gen, alone = _built(kernel), _built(kernel, lanes_dispatch='off')
+    (bounds, params, body), own = (
+        _function(x.get_kernel(), f'kernel_{x.get_base_name()}')
+        for x in (gen, alone))
+    assert (bounds, params) == own[:2]
+    assert len(_lines(body)) > 20 and _lines(body) == _lines(own[2])
+    assert _file(gen)[2] == _file(alone)[2]
+    assert gen.launch_config() == alone.launch_config()
+    info, was = gen.kernel_info(), alone.kernel_info()
+    assert ('ceiling' in was) == (len(_functions(alone.get_kernel())) == 2)
+    was.pop('ceiling', None)
+    assert 'ceiling' not in info and info.pop('narrow')
+    assert info == was
+    assert gen.metrics.issue_mix == alone.metrics.issue_mix
+    assert gen.metrics.memory_bytes == alone.metrics.memory_bytes
+
+
+@pytest.mark.parametrize('kernel', NARROW, ids=_ids(NARROW))
+def test_the_narrow_kernel_is_the_build_on_eight_lanes(kernel):
+    """Each of its functions, to the letter, but for the operators: they are
+    no parameters, and their names are bound to the file's tables ahead of
+    the body."""
+    gen, eight = _built(kernel), _built(kernel, lanes_per_mult=8)
+    assert gen.built._narrow._launch == eight.built._launch
+    names, own_names = (_functions(x.get_kernel()) for x in (gen, eight))
+    assert len(names) == len(own_names) + 1
+    tables = _tables(gen.get_kernel())
+    for name, own_name in zip(names[1:], own_names):
+        (bounds, params, body), (own_bounds, own_params, own) = (
+            _function(x.get_kernel(), which)
+            for x, which in ((gen, name), (eight, own_name)))
+        assert bounds == own_bounds
+        bound = _bindings(body)
+        assert set(bound.values()) <= set(tables)
+        assert [p.strip() for p in params.split(',')] == [
+            p.strip() for p in own_params.split(',')
+            if p.split()[-1] not in bound]
+        assert len(_lines(own)) > 20
+        assert [line for line in _lines(body)
+                if not _bindings(line)] == _lines(own)
+        # ahead of everything the body computes
+        first, = (i for i, line in enumerate(_lines(body))
+                  if '=' in line and '=' not in ''.join(_lines(body)[:i]))
+        assert all(_bindings(line)
+                   for line in _lines(body)[first:first + len(bound)])
+
+
+@pytest.mark.parametrize('kernel', OWNING, ids=_ids(OWNING))
+def test_the_tables_hold_the_operators_as_the_narrow_kernel_reads_them(kernel):
+    """Every operator with numbers has one, in the order of the narrow build
+    and with zeros behind it, which a lane past the last row reads.  The
+    launcher takes the host's pointers all the same and hands them on."""
+    gen = _built(kernel)
+    slim, text = gen.built._narrow, gen.get_kernel()
+    tables = _tables(text)
+    bound = _bindings(_function(
+        text, f'kernel_{gen.get_base_name()}_narrow')[2])
+    operators = {
+        symbol.name: symbol.obj
+        for symbol in slim._scopes.get_global_scope().values()
+        if getattr(symbol.obj, 'addressing', None) == Addressing.NONE}
+    assert bound and set(bound) == set(operators)
+    fp_type = _subject(*kernel).datatype
+    for name, tensor in operators.items():
+        numbers = np.asarray(tensor.storage_values(), dtype=np.float64)
+        held = np.asarray(tables[bound[name]])
+        assert len(held) == len(numbers) + Generator.COPY_TAIL
+        kind = np.float32 if fp_type is Datatype.F32 else np.float64
+        assert np.array_equal(held[:len(numbers)].astype(kind),
+                              numbers.astype(kind))
+        assert not held[len(numbers):].any()
+    # which its own metadata says of them
+    assert {row['name'] for row in slim.kernel_info()['operands']
+            if row.get('residence') == 'module'} == set(operators)
+    # the caller's launcher and the narrow one take the same arguments
+    calls = gen.get_launcher()
+    base = gen.get_base_name()
+    given, own = (re.search(rf'void launcher_{which}\(([^)]*)\)',
+                            calls).group(1)
+                  for which in (base, f'{base}_narrow'))
+    assert given == own and set(operators) <= {
+        p.split()[-1] for p in given.split(',')}
+    handed = re.search(rf'  launcher_{base}_narrow\(([^)]*)\);', calls)
+    assert handed.group(1).split(', ') == [p.split()[-1]
+                                           for p in given.split(',')]
+
+
+def test_the_narrow_kernel_stores_an_operator_in_an_order_of_its_own():
+    """Which is why it does not read the host's."""
+    gen = _built(VOLUME)
+    theirs, own = ({
+        symbol.obj.alias: tuple(symbol.obj.storage_values())
+        for symbol in build._scopes.get_global_scope().values()
+        if getattr(symbol.obj, 'addressing', None) == Addressing.NONE}
+        for build in (gen.built, gen.built._narrow))
+    assert theirs.keys() == own.keys()
+    assert all(theirs[alias] != own[alias] for alias in own)
+
+
+@pytest.mark.parametrize('rows,count,options', [
+    (20, 3, dict(merge_variants=True)), (41, 3, dict(merge_variants=True)),
+    (64, 4, dict(merge_variants=True)),
+    # by itself, which builds a sibling and takes that over
+    (41, 3, dict(merge_icache_fraction=1e-6))],
+    ids=['20', '41', '64', 'auto'])
+def test_a_merged_run_reads_the_file_s_tables(any_kernel, rows, count,
+                                              options):
+    """Of one loop over the products with several operators, each trip the
+    next one's table."""
+    values = [_band(rows=rows, cols=7, seed=i,
+                    runs=[(c, min(rows - 1, c + 12 + i)) for c in range(7)])
+              for i in range(count)]
+    seen = []
+
+    def slim(gen):
+        seen.append(gen.built._narrow)
+        return seen[0]
+    *_, right = _multiplied(values, lanes_dispatch='auto', kernel=slim,
+                            **options)
+    kernel, = seen
+    assert right and len(kernel._own_tables) == count
+    body = _function(kernel.get_kernel(),
+                     f'kernel_{kernel.get_base_name()}')[2]
+    assert len(_bindings(body)) == count
+    assert len(kernel._descr_list) < count
+
+
+@pytest.mark.parametrize('kernel', [GRAVITY, VOLUME],
+                         ids=_ids([GRAVITY, VOLUME]))
+def test_the_file_is_well_formed(kernel):
+    """Both kernels in one, each definition once."""
+    if syntax.compiler() is None:
+        pytest.skip('no host C++ compiler')
+    result = syntax.check_kernel(_built(kernel).get_kernel(), 'cuda',
+                                 kernel[0])
+    assert result.ok, result.errors()
+
+
+def test_a_definition_that_several_kernels_hold_is_in_the_file_once():
+    def kernel(name, *definitions):
+        return SimpleNamespace(
+            _kernel='\n'.join([*definitions, name]),
+            _definitions=lambda: tuple(definitions))
+    gen = kernel('wide', 'table a', 'table b')
+    gen._beside = lambda: [kernel('small', 'table b', 'table c'),
+                           kernel('narrow', 'table a', 'table c', 'table d')]
+    Generator._append_kernels_beside(gen)
+    assert gen._kernel.split() == (
+        'table a table b wide table c small table d narrow'.split())
+
+
+def test_what_the_narrow_kernel_includes_the_file_does():
+    gen = _subject(*GRAVITY).build('sm_100a', 'cuda')
+    gen.built._narrow.get_helper_headers = lambda: ['of_the_narrow.h']
+    assert 'of_the_narrow.h' in gen.get_helper_headers()
+
+
+def test_the_first_kernel_is_written_twice_and_said_once(monkeypatch):
+    """Its comment names the narrow one, which its first writing decided: a
+    warning of the second is one the caller has seen, and what a body names
+    while it is written it names alike."""
+    written, write, first = [], Generator._generate_kernel, []
+
+    def warning(self):
+        written.append(self._base_kernel_name)
+        first.append(self._names.counter)
+        warnings.warn(f'writing {self._base_kernel_name}')
+        write(self)
+        self._names.next_index()
+    monkeypatch.setattr(Generator, '_generate_kernel', warning)
+    gen = _subject(*GRAVITY).generator('sm_100a', 'cuda')
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter('always')
+        gen.generate()
+    wide, slim = written[0], f'{written[0]}_narrow'
+    assert written == [wide, slim, wide] and first[0] == first[2]
+    assert [str(x.message) for x in said
+            if 'writing' in str(x.message)] == [f'writing {wide}',
+                                                f'writing {slim}']
+
+
+# -- the launcher ------------------------------------------------------------ #
+
+@pytest.fixture(scope='module', params=[GRAVITY, VOLUME],
+                ids=_ids([GRAVITY, VOLUME]))
+def launched(request, tmp_path_factory):
+    """`harness.launcher.launches` of a kernel and its narrow one's two
+    functions, and the elements a block of each kernel takes at once."""
+    gen = _built(request.param, programmatic_launch=True)
+    name = f'kernel_{gen.get_base_name()}'
+    return (launcher.launches(gen, _functions(gen.get_kernel()),
+                              tmp_path_factory.mktemp(name)),
+            gen.launch_config().mults_per_block,
+            gen.built._narrow._launch.mults_per_block)
+
+
+@pytest.mark.parametrize('multiprocessors,held', [(152, 16), (152, 5),
+                                                  (132, 14), (1, 1)])
+def test_the_launcher_hands_on_what_is_past_a_round_of_the_first_kernel(
+        launched, multiprocessors, held):
+    """A round is what the device holds of it at once, asked of the runtime:
+    up to its last element the launch is the first kernel's, over the blocks
+    the batch fills, and from the next one on the narrow kernel's, over as
+    many as it fills of those or the device holds.
+    `launch_config_<kernel>` says the same of every count."""
+    run, wide, slim = launched
+    assert wide < slim == 16
+    whole = multiprocessors * held * wide
+    counts = (1, whole, whole + 1, 100 * whole)
+    assert run(multiprocessors, (held, 9, 9), (0, 0, 0), counts) == [
+        (0, 1), (0, multiprocessors * held),
+        *((1, min(-(-n // slim), multiprocessors * 9)) for n in counts[2:])]
+
+
+def test_the_narrow_kernel_s_own_second_function(launched):
+    """Taken where the device holds more blocks of it and the batch wants
+    fewer rounds, as a kernel's own is (`Options.ceiling_dispatch`)."""
+    run, wide, slim = launched
+    held, whole = (16, 3, 6), 16 * 152 * wide
+    assert run(152, held, (0, 0, 0), (whole, whole + 1, 10**6)) == [
+        (0, 16 * 152), (2, min(-(-(whole + 1) // slim), 6 * 152)),
+        (2, 6 * 152)]
+    # and not where the compiler spilled for it
+    assert run(152, held, (0, 0, 10**4), (10**6,)) == [(1, 3 * 152)]
+
+
+def test_a_device_that_holds_no_block_of_the_first_kernel(launched):
+    """The launch of a single element says so, and a larger batch does not
+    wait for it."""
+    assert launched[0](152, (0, 2, 2), (0, 0, 0), (1, 2)) == [(0, 1), (1, 1)]
+
+
+# -- one build ---------------------------------------------------------------- #
+
+@pytest.mark.parametrize('arch,backend,options', [
+    ('sm_100a', 'cuda', dict(lanes_dispatch='off')),
+    # the lanes the caller's, though they are the ones it would have
+    ('sm_100a', 'cuda', dict(lanes_per_mult=32)),
+    ('sm_100a', 'cuda', dict(stack_elements=2)),
+    # a runtime it is not written for, and devices without rates
+    ('sm_100a', 'acpp', {}),
+    ('sm_90a', 'cuda', {}), ('sm_120', 'cuda', {}),
+    ('gfx942', 'hip', {}), ('pvc', 'oneapi', {})],
+    ids=lambda x: (x if isinstance(x, str) else '-'.join(x) or 'default'))
+def test_where_no_narrow_kernel_is_considered(arch, backend, options):
+    gen = _built(FLUX, arch, backend, **options)
+    assert gen.built._narrow_twin is None
+    assert gen.built._narrow is gen.built._narrow_refused is None
+    assert '_narrow' not in gen.get_kernel() + gen.get_launcher()
+
+
+@pytest.mark.parametrize('lanes', [None, LaneConfig(16, 16, 1)],
+                         ids=['deduced', 'given'])
+def test_a_build_the_tuner_picked_has_none(monkeypatch, lanes):
+    """Whether the pick states the lanes or leaves them to the generator."""
+    monkeypatch.setattr(tuning, 'autotune', lambda *args, **kwargs:
+                        tuning.Candidate(lanes=lanes))
+    gen = _subject(*GRAVITY).build('sm_100a', 'cuda', autotune='static')
+    assert gen.built._tuned is not None and gen.built._narrow_twin is None
+    assert '_narrow' not in gen.get_kernel() + gen.get_launcher()
+
+
+def test_a_multi_element_kernel_has_none():
+    """Not where the form takes the section, nor beside the one that is built
+    for a single round (`Options.form_dispatch`)."""
+    gen = _built(VOLUME, multi_element='force', multi_element_fma='lanes')
+    assert gen.built._element_group is not None
+    assert gen.built._narrow_twin is None
+
+
+def test_a_build_that_is_asked_about_has_none():
+    """The candidates of a search, whose registers the compiler is asked for,
+    and a build on lanes that were given."""
+    subject = _subject(*GRAVITY)
+    lanes = LaneConfig(32, 32, 1)
+    for gen in (Generator.trial(subject.descrs(), _context()),
+                Generator(subject.descrs(), _context(), lanes=lanes)):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            gen.generate()
+        assert gen.built._narrow_twin is None
+        assert '_narrow' not in gen.get_kernel()
+
+
+@pytest.mark.parametrize('options', [dict(resident_grid=8),
+                                     dict(one_round_grid=True)],
+                         ids=lambda x: '-'.join(x))
+def test_a_kernel_whose_grid_is_not_the_device_s_has_none(options):
+    """The rounds are counted in what the device holds of it."""
+    gen = _built(GRAVITY, **options)
+    assert gen.built._narrow is None
+    assert gen.built._narrow_refused == 'grid'
+
+
+@pytest.mark.parametrize('what,refused,reason', [
+    ('_launch_refusal', lambda gen: 'launches', 'launches'),
+    ('_launch_refusal',
+     lambda gen: 'counts' if gen._owns_operators else None,
+     'the narrow kernel: counts'),
+    ('_adoption', lambda self, small, memo: ('storage of Q', None),
+     'storage of Q')], ids=['launch', 'narrow-launch', 'storage'])
+def test_what_the_launcher_cannot_hand_over(monkeypatch, what, refused,
+                                            reason):
+    """More than a launch over one count, of either kernel, and an operand
+    the two would want stored otherwise: one kernel, and it is written with
+    the second function it would have."""
+    monkeypatch.setattr(Generator, what,
+                        staticmethod(refused) if what == '_launch_refusal'
+                        else refused)
+    gen, alone = (_subject(*GRAVITY).build('sm_100a', 'cuda', **options)
+                  for options in ({}, dict(lanes_dispatch='off')))
+    assert gen.built._narrow is None
+    assert gen.built._narrow_refused == reason
+    assert _file(gen) == _file(alone)
+
+
+def test_a_narrow_build_that_fails_leaves_one_kernel(monkeypatch):
+    generate = Generator.generate
+
+    def failing(self):
+        if self._owns_operators:
+            raise ValueError('no way to build it')
+        return generate(self)
+    monkeypatch.setattr(Generator, 'generate', failing)
+    gen = _subject(*GRAVITY).generator('sm_100a', 'cuda')
+    with pytest.warns(UserWarning, match='lanes_dispatch: the build on 8 '
+                      'lanes failed, one kernel instead: no way to build it'):
+        gen.generate()
+    assert gen.built._narrow_refused == 'the build failed'
+    assert _file(gen) == _file(_built(GRAVITY, lanes_dispatch='off'))
+
+
+def test_the_builds_of_a_kernel_share_the_narrow_one(any_kernel, monkeypatch):
+    """A kernel is built more than once where a pass is tried out, and each
+    build asks for its narrow one: the first makes it, itself of more than
+    one build, each with tables of its own for the operators."""
+    asked = []
+    monkeypatch.setattr(narrow, 'refusal',
+                        lambda gen, wide: asked.append(gen))
+    gen = _subject('gpu_projectToDR[0]', 3, 's').build('sm_100a', 'cuda')
+    assert len(asked) == 2 and asked[0] is asked[1]
+    assert gen.built._narrow is asked[0]
+    assert len(asked[0]._own_tables) == 1
+
+
+# -- the option --------------------------------------------------------------- #
+
+def test_the_option_takes_auto_and_off(monkeypatch):
+    """And is no part of a kernel's options line (`codegen`)."""
+    target = _context().target
+    default = Options().resolve(target)
+    assert default.lanes_dispatch == 'auto'
+    resolved = Options(lanes_dispatch='off').resolve(target)
+    assert resolved.lanes_dispatch == 'off'
+    assert resolved.delta() == default.delta()
+    monkeypatch.setenv('TF_LANES_DISPATCH', ' OFF')
+    assert Options().resolve(target).lanes_dispatch == 'off'
+    monkeypatch.setenv('TF_LANES_DISPATCH', '8')
+    with pytest.raises(ValueError):
+        Options().resolve(target)
+
+
+def test_a_kernel_without_a_narrow_one_is_the_same_either_way():
+    """The name with it."""
+    for kernel in (k for k, reason in KERNELS.items() if reason is not None):
+        on, off = _built(kernel), _built(kernel, lanes_dispatch='off')
+        assert on.get_base_name() == off.get_base_name(), kernel
+        assert _file(on) == _file(off), kernel
+
+
+# -- both kernels on the oracle ----------------------------------------------- #
+
+@pytest.mark.oracle
+@pytest.mark.parametrize('kernel', NARROW, ids=_ids(NARROW))
+def test_both_kernels_compute_what_numpy_does(kernel):
+    """And the narrow one whatever the caller stores for the operators, of
+    which the first one reads every number."""
+    gen, subject = _built(kernel), _subject(*kernel)
+    slim = gen.built._narrow
+    # of every kernel in the file (`Subject.judged`)
+    assert subject.judged(gen) == 'right'
+    other = copy.copy(subject)
+    other.before = {
+        alias: 3 * box + 7 if subject.tensors[alias].addressing.kind
+        is Addressing.NONE else box for alias, box in subject.before.items()}
+    assert other.judged(slim) == 'right'
+    assert (other.judged(gen) == 'right') is (kernel == ROTATION)

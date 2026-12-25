@@ -23,7 +23,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tensorforge.analysis.cost import Cost, descr_cost, list_cost, list_flops
+from tensorforge.analysis.cost import (
+    Cost, descr_cost, list_cost, list_element_bytes, list_flops)
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
@@ -360,6 +361,40 @@ def test_the_arithmetic_asked_for_alone_is_the_cost_s():
     # No iteration space to count in, and no arithmetic.
     from tensorforge.generators.descriptions import GridBarrierDescr
     assert list_flops([GridBarrierDescr()]) == list_flops([]) == 0
+
+
+def test_an_elements_bytes_asked_for_alone_are_the_cost_s():
+    """`list_element_bytes` against `list_cost`, over the corpus: what one
+    more element of the batch moves, and nothing of an operator shared by the
+    batch or of a descriptor that has no model."""
+    moved = shared = 0
+    for path in sorted(CASES.rglob("*.py")):
+        if path.name.startswith("_"):
+            continue
+        mod = _case(str(path.relative_to(CASES)))
+        if not hasattr(mod, "descr_list") or not hasattr(mod, "NAME"):
+            continue
+        try:
+            descrs = mod.descr_list()
+        except Exception:
+            continue          # a case whose descriptors refuse to construct
+        one, two = (list_cost(descrs, batch=n, datatype=mod.DTYPE).bytes
+                    for n in (1, 2))
+        assert list_element_bytes(descrs, mod.DTYPE) == two - one, mod.NAME
+        moved += two > one
+        shared += two < 2 * one
+    assert moved >= 60 and shared >= 20, (moved, shared)
+    from tensorforge.generators.descriptions import GridBarrierDescr
+    assert list_element_bytes([GridBarrierDescr()]) == 0
+    # Index lists that do not line up with the operands leave no iteration
+    # space to count in, and `list_cost` states no traffic for them.
+    descr = MultilinearDescr(
+        SubTensor(_tensor("C", [8, 8])),
+        [SubTensor(_tensor("A", [8, 8])), SubTensor(_tensor("B", [8, 8]))],
+        [[0, -1], [-1, 1]], [[0, 1], [0, 1]])
+    assert list_element_bytes([descr]) == list_cost([descr]).bytes > 0
+    descr.target = [[0, -1]]
+    assert list_element_bytes([descr]) == list_cost([descr]).bytes == 0
 
 
 def test_intensity_is_none_rather_than_zero_when_nothing_moves():

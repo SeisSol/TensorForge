@@ -32,6 +32,7 @@ from tensorforge.generators.legalize import legalize
 from tensorforge.generators import ceiling
 from tensorforge.generators import stacking
 from tensorforge.generators import element_group
+from tensorforge.generators import narrow
 from tensorforge.generators import pvc_table
 from tensorforge.backend.temporaries import Temporaries
 from tensorforge.backend.symbol import DataView, Symbol, SymbolType, passed_by_value
@@ -236,13 +237,13 @@ ELEMENT_OPTIONS = {'multi_element': 'off', 'pack_operands': 'off',
                    'prepare_operands': False}
 
 
-def _per_element(context: Context) -> Context:
-  """`context` with `ELEMENT_OPTIONS` on top of what was asked: the
-  per-element kernel `Options.form_dispatch` builds beside the form."""
+def _with_options(context: Context, **options) -> Context:
+  """`context` with `options` on top of what was asked: what a kernel the
+  launcher picks beside the caller's is built with."""
   from tensorforge.common.context import Options
   hw = context.target.hw
   asked = dict(context.get_asked_options().asked())
-  asked.update(ELEMENT_OPTIONS)
+  asked.update(options)
   return Context(arch=hw.model, backend=context.target.backend,
                  fp_type=context.fp_type, options=Options(**asked))
 
@@ -1111,6 +1112,22 @@ class Generator:
     #: launcher dispatches by, or would where `_small_refused` says why not;
     #: None where no row names it.
     self._dispatch_row = None
+    #: The kernel on fewer lanes `Options.lanes_dispatch` may build beside
+    #: this one: copies of the caller's descriptors made before any build,
+    #: and its build once made (`_hold_narrow_twin`, `_attach_narrow`) --
+    #: shared with the siblings; None where there can be none.
+    self._narrow_twin: Optional[dict] = None
+    #: That kernel, where the launcher hands it the large batches; this
+    #: launcher's parameters in the order its launcher takes them; and why
+    #: there is none, where one was considered.
+    self._narrow: Optional['Generator'] = None
+    self._narrow_args: List[str] = []
+    self._narrow_refused: Optional[str] = None
+    #: Whether this kernel reads the operators from tables the generated file
+    #: defines, whichever way the host stores them, and those it does: each
+    #: tensor's identity to its table's name (`_settle_own_operands`).
+    self._owns_operators: bool = False
+    self._own_tables: Dict[int, str] = {}
     #: What the launch bounds of the kernel's second function ask for, which
     #: large batches run (`Options.ceiling_dispatch`, `_settle_ceiling`), or
     #: None where the kernel is one function; and why it is.
@@ -1189,6 +1206,8 @@ class Generator:
     #: Why there is no plan where the options ask for one, for the kernel's
     #: comment -- '' elsewhere, None before it is asked (`_ask_refusal`).
     self._group_refusal: Optional[str] = None
+    #: Whether it took the caller's list, asked there too (`_ask_refusal`).
+    self._grouped: bool = False
     #: Whether this build measures each body's peak register footprint
     #: (`BuildMetrics.pressure`): a liveness walk per body, which only a
     #: caller searching over configurations reads.
@@ -1497,6 +1516,8 @@ class Generator:
     other._tuned = self._tuned
     other._small_pick = self._small_pick
     other._element_twin = self._element_twin
+    other._narrow_twin = self._narrow_twin
+    other._owns_operators = self._owns_operators
     other._group_refusal = self._group_refusal
     other._may_ceiling = self._may_ceiling
     if emit_loops is not None:
@@ -1543,6 +1564,8 @@ class Generator:
     # beside this one, before any build stores its order on the tensors.
     self._hold_element_twin()
     self._ask_refusal()
+    # And for the one on fewer lanes, where this one runs per element.
+    self._hold_narrow_twin()
     # The name is announced once, for the build that is the kernel: after
     # the compiler confirmed or refused the reads ahead (`_check_outputs`).
     deferred, self._defer_announce = self._defer_announce, self._checks_outputs
@@ -2035,6 +2058,56 @@ class Generator:
       self._module_names[self._scopes.get_symbol(tensor).name] = name
       self._module_tables[name] = (datatype, tuple(values))
 
+  def _settle_own_operands(self) -> None:
+    """Where the kernel owns its operators (`_owns_operators`), a table of the
+    generated file for each batch-constant operand it only reads and has the
+    numbers of, in the order the build laid it out (`Tensor.storage_values`).
+
+    The build is the one an operand in memory gets, to the letter: the kernel
+    binds the operand's name to the table where it otherwise takes the
+    parameter of that name (`_own_bindings`), and its launcher ignores the
+    pointer the caller passes.  Behind each table as many zeros as behind an
+    operator copy no order was laid over (`_settle_module_operands`): a lane
+    past the operand's last row may read there, which in the caller's buffer
+    is a harmless read."""
+    self._own_tables = {}
+    if not self._owns_operators:
+      return
+    from tensorforge.backend.instructions.compute.multilinear import (
+        _module_table_name)
+    from tensorforge.common.basic_types import DataFlowDirection
+    for symbol in self._scopes.get_global_scope().values():
+      tensor = symbol.obj
+      if (symbol.stype != SymbolType.Batch or passed_by_value(symbol)
+          or getattr(tensor, 'is_variant', False)
+          or getattr(tensor, 'residence', None) is not Residence.MEMORY
+          or tensor.addressing != Addressing.NONE
+          or tensor.direction != DataFlowDirection.SOURCE):
+        continue
+      values = tensor.storage_values()
+      if values is None:
+        continue
+      values = tuple(values) + (0.0,) * Generator.COPY_TAIL
+      datatype = tensor.datatype or self._context.fp_type
+      name = _module_table_name('op', datatype, values)
+      self._module_tables[name] = (datatype, values)
+      self._own_tables[id(tensor)] = name
+
+  def _own_bindings(self) -> List[str]:
+    """The operands of the kernel's own tables (`_settle_own_operands`) under
+    the names their parameters would have, for the head of a function's
+    body."""
+    lexic = self._context.target.lexic
+    lines = []
+    for symbol in self._scopes.get_global_scope().values():
+      table = self._own_tables.get(id(symbol.obj))
+      if table is not None:
+        datatype = symbol.obj.datatype or self._context.fp_type
+        pointer = lexic.pointer_type(f'{datatype}', pir.MemSpace.CONSTANT,
+                                     readonly=True, const=True)
+        lines.append(f'{pointer} {symbol.name} = {table};')
+    return lines
+
   def _name_module_operands(self, text: str) -> str:
     """`text` with each copy's placeholder spelled as its name
     (`_settle_module_operands`) where it names the table.  Not in a
@@ -2455,12 +2528,15 @@ class Generator:
 
     self._check_index_list()
     self._settle_module_operands()
+    self._settle_own_operands()
     self._launch = self._make_launch_config()
     self._attach_small()
     self._settle_ceiling()
     self._place_grid_wait()
     self._generate_kernel()
-    self._append_small_kernel()
+    if self._attach_narrow():
+      self._write_again()
+    self._append_kernels_beside()
     self._generate_launcher()
     self._generate_header()
 
@@ -4222,6 +4298,8 @@ class Generator:
                  f'{", ".join(map(str, group))} of the kernel above')
           writer.new_line()
         mark = writer.mark()
+        for line in self._own_bindings():
+          writer(line)
         sections = [self._sections[i] for i in group]
         prologue = self._barrier_prologue(sections)
         if prologue:
@@ -4256,6 +4334,22 @@ class Generator:
     self._warn_icache()
     self._lane_config = LaneConfig(self._num_threads,
                                    self._num_active_threads, self._lead_width)
+
+  def _write_again(self) -> None:
+    """The kernel written a second time, after what its first writing decided
+    (`_attach_narrow`) and its comment says: the same bodies under the same
+    names, and what they counted stands."""
+    import warnings
+    counted, self._metrics = self._metrics, BuildMetrics(
+        self._measure_pressure)
+    self._names.counter = self._names_before_kernel
+    try:
+      with warnings.catch_warnings():
+        # Said once, of the first writing.
+        warnings.simplefilter('ignore')
+        self._generate_kernel()
+    finally:
+      self._metrics = counted
 
   @_of_the_build
   def emitted_with_pin(self, pin: int, shared: Optional[bool] = None):
@@ -4479,9 +4573,10 @@ class Generator:
     """Whether this launcher can hand batches to `small`, built from copies
     of the caller's descriptors (`memo`, the caller's tensors to theirs):
     `(None, its arguments)` where it stores every operand as this build
-    does -- the host lays them out once, for both -- asks for no argument
-    this launcher is not given, each of the same type, and defines no table
-    under a name this build defines otherwise; else `(why not, None)`."""
+    does -- the host lays them out once, for both -- or reads it from a table
+    of its own (`_settle_own_operands`), asks for no argument this launcher
+    is not given, each of the same type, and defines no table under a name
+    this build defines otherwise; else `(why not, None)`."""
     for tensor, state in self._stored_operands().values():
       twin = memo.get(id(tensor))
       if twin is None:
@@ -4493,6 +4588,9 @@ class Generator:
             or getattr(tensor, 'is_tmp', False)):
           continue
         return f'storage of {tensor.alias}: no copy', None
+      if id(twin) in small._own_tables:
+        # Read from a table of its own, whatever the host stores.
+        continue
       if tuple(getattr(twin, field) for field in _STORAGE_FIELDS) != state:
         return f'storage of {tensor.alias}', None
     args = self._arguments_for(small, memo)
@@ -4538,10 +4636,11 @@ class Generator:
 
   @staticmethod
   def _launch_refusal(gen: 'Generator') -> Optional[str]:
-    """Why the launcher of `Options.form_dispatch` does not branch around
-    `gen`'s launch: one launch over one count, not cooperative -- a launch
-    boundary, a second count or a grid barrier, none of which the measured
-    kernels have, would each want the branch of its own."""
+    """Why the launcher of `Options.form_dispatch` and of
+    `Options.lanes_dispatch` does not branch around `gen`'s launch: one
+    launch over one count, not cooperative -- a launch boundary, a second
+    count or a grid barrier, none of which the measured kernels have, would
+    each want the branch of its own."""
     if len(gen.count_heads()) != 1:
       return 'counts'
     if len(gen._launch_groups()) != 1:
@@ -4576,7 +4675,8 @@ class Generator:
     if 'built' not in holder:
       # Once for every sibling: what it builds does not depend on theirs.
       holder['built'] = None
-      twin = Generator(holder['descrs'], _per_element(self._context),
+      twin = Generator(holder['descrs'],
+                       _with_options(self._context, **ELEMENT_OPTIONS),
                        self._thread_block_policy_type, lanes=self._lanes,
                        attrs=self._attrs,
                        measure_pressure=self._measure_pressure)
@@ -4614,6 +4714,109 @@ class Generator:
       self._small_refused = why
       return
     self._small, self._small_args = twin, args
+
+  #: What the name of the kernel on fewer lanes carries on top of this one's
+  #: (`Options.lanes_dispatch`).
+  NARROW_SUFFIX = '_narrow'
+
+  def _hold_narrow_twin(self) -> None:
+    """Copies of the caller's descriptors for the kernel on fewer lanes
+    `Options.lanes_dispatch` may build beside this one (`_attach_narrow`),
+    made before any build stores its order on the tensors -- only where the
+    rule has rates for the target (`narrow.rates`), the kernel runs per
+    element, and its lanes are the generator's to pick: none given or asked
+    for, and an element a multiplication.  Not on a generator built to answer
+    a question (`trial`), for some batches alone or as the tuner's pick
+    (`_may_tune`): a sibling takes the holder of the one it stands beside
+    (`_sibling`)."""
+    context, opts = self._context, self._context.get_user_options()
+    if (self._narrow_twin is not None or not self._may_tune
+        or not self._may_ceiling or self._small_pick is not None
+        or opts.lanes_dispatch != 'auto' or self._grouped
+        or self._stack > 1 or self._lanes is not None
+        or 'lanes_per_mult' in context.get_asked_options().asked()
+        or context.target.backend != 'cuda'
+        or narrow.rates(context) is None):
+      return
+    memo = {}
+    self._narrow_twin = {'descrs': copy.deepcopy(self._unstacked, memo),
+                         'memo': memo}
+
+  def _attach_narrow(self) -> bool:
+    """The kernel on fewer lanes the launcher runs past the first round of
+    this one (`Options.lanes_dispatch`, `generators.narrow`), and whether
+    there is one.
+
+    Once this kernel is written, which is what counts its instructions: where
+    those bind it (`narrow.no_use`), the copies held (`_hold_narrow_twin`)
+    are built on `narrow.LANES` lanes, once for every sibling, under this
+    kernel's name and `NARROW_SUFFIX`, reading the operators from tables of
+    its own.  Kept where the rule takes it (`narrow.refusal`), both kernels
+    are one launch over a grid of the device's (`_launch_refusal`), and this
+    launcher can hand it its batches (`_adoption`); why not is on record
+    (`_narrow_refused`).
+
+    It takes every batch the second function of this one would
+    (`Options.ceiling_dispatch`), which is then not written, and has one of
+    its own."""
+    holder = self._narrow_twin
+    if holder is None:
+      return False
+    twin, why = self._narrow_build(holder)
+    if why is None:
+      why, args = self._adoption(twin, holder['memo'])
+    self._narrow_refused = why
+    if why is not None:
+      return False
+    self._narrow, self._narrow_args = twin, args
+    self._ceiling = None
+    self._ceiling_refused = 'large batches run on fewer lanes'
+    return True
+
+  def _narrow_build(self, holder: dict
+                    ) -> Tuple[Optional['Generator'], Optional[str]]:
+    """The build on fewer lanes from what `_hold_narrow_twin` held, or why it
+    is none of this kernel's (`_attach_narrow`)."""
+    why = ('a multi-element form' if self._element_group is not None
+           else 'lanes' if self._num_threads <= narrow.LANES
+           else Generator._launch_refusal(self))
+    if why is None and (
+        not self._launch.persistent
+        or self._context.get_user_options().resident_grid > 0):
+      # Its grid is not the device's, which the rounds are counted in.
+      why = 'grid'
+    if why is not None:
+      return None, why
+    wide = narrow.cost(self)
+    if wide is None:
+      return None, 'the instructions were not counted'
+    why = narrow.no_use(self, wide)
+    if why is not None:
+      return None, why
+    if 'built' not in holder:
+      holder['built'] = None
+      twin = Generator(holder['descrs'],
+                       _with_options(self._context, multi_element='off',
+                                     lanes_per_mult=narrow.LANES),
+                       self._thread_block_policy_type, attrs=self._attrs,
+                       measure_pressure=self._measure_pressure)
+      twin._may_tune = False
+      twin._announce_identity = False
+      twin._owns_operators = True
+      twin._base_kernel_name = (self._base_kernel_name
+                                + Generator.NARROW_SUFFIX)
+      import warnings
+      try:
+        twin.generate()
+        holder['built'] = twin.built
+      except Exception as exc:                 # noqa: BLE001
+        warnings.warn(f'lanes_dispatch: the build on {narrow.LANES} lanes '
+                      f'failed, one kernel instead: {exc}')
+    twin = holder['built']
+    if twin is None:
+      return None, 'the build failed'
+    why = Generator._launch_refusal(twin) or narrow.refusal(twin, wide)
+    return twin, (None if why is None else f'the narrow kernel: {why}')
 
   #: What the name of the function large batches run carries on top of the
   #: kernel's (`Options.ceiling_dispatch`).
@@ -4796,19 +4999,25 @@ class Generator:
     return (self.param_table_types() + self.packing_table_definitions()
             + self.module_table_definitions())
 
-  def _append_small_kernel(self) -> None:
-    """The small batches' kernel after this one, without the definitions
-    this one's text holds already: the module tables are guarded, the
-    packing tables and the structs are not."""
-    small = self._small
-    if small is None:
-      return
-    text = small._kernel
+  def _beside(self) -> List['Generator']:
+    """The kernels the launcher hands some batches to instead of this one:
+    the small batches' (`_attach_small`) and the one on fewer lanes
+    (`_attach_narrow`)."""
+    return [kernel for kernel in (self._small, self._narrow)
+            if kernel is not None]
+
+  def _append_kernels_beside(self) -> None:
+    """The other kernels of the launcher after this one, without the
+    definitions this one's text holds already: the module tables are guarded,
+    the packing tables and the structs are not."""
     mine = set(self._definitions())
-    for definition in small._definitions():
-      if definition in mine:
-        text = text.replace(f'{definition}\n', '', 1)
-    self._kernel = f'{self._kernel}\n{text}'
+    for kernel in self._beside():
+      text = kernel._kernel
+      for definition in kernel._definitions():
+        if definition in mine:
+          text = text.replace(f'{definition}\n', '', 1)
+        mine.add(definition)
+      self._kernel = f'{self._kernel}\n{text}'
 
   def _dispatch_below(self) -> str:
     return f'dispatch_below_{self._base_kernel_name}()'
@@ -4860,6 +5069,35 @@ class Generator:
         writer(lexic.multiprocessor_count('smCount'))
         writer(f'below = static_cast<std::size_t>({per_sm!r} * smCount);')
       writer('return below;')
+
+  def _past_test(self, counts: List[str]) -> str:
+    """The launcher's test for the batches it hands to the kernel on fewer
+    lanes (`_generate_past`)."""
+    return f'{counts[0]} > dispatch_past_{self._base_kernel_name}()'
+
+  def _generate_past(self, writer, lexic, kernel_name, shmemsize) -> None:
+    """The entry points of the kernel on fewer lanes, declared, and the count
+    past which the launcher takes it (`Options.lanes_dispatch`): the elements
+    of `narrow.ROUNDS` rounds of this kernel, as many blocks of it as the
+    runtime says at the first launch that the device holds at once."""
+    kernel = self._narrow
+    writer(f'{kernel._launch_config_proto(with_defaults=False)};')
+    writer(f'{kernel._generate_launcher_proto(with_defaults=False)};')
+    elements = narrow.ROUNDS * self._launch.mults_per_block
+    x, y, z = self._launch.block
+    with writer.Block(f'static std::size_t '
+                      f'dispatch_past_{self._base_kernel_name}()'):
+      writer('static std::size_t past = 0;')
+      with writer.If('past == 0'):
+        writer(f'{lexic.kernel_range_object("block", f"{x}, {y}, {z}")};')
+        writer(lexic.multiprocessor_count('smCount'))
+        writer(lexic.function_room('held', 'local', kernel_name, 'block',
+                                   shmemsize))
+        writer('(void)local;')
+        # One element where an SM holds no block, which the launch reports.
+        writer(f'past = std::max<std::size_t>(1, '
+               f'static_cast<std::size_t>({elements}) * smCount * held);')
+      writer('return past;')
 
   @_of_the_build
   def launch_config(self) -> LaunchConfig:
@@ -4928,6 +5166,10 @@ class Generator:
       if self._small is not None:
         with writer.If(self._dispatch_test(counts)):
           writer(f'return launch_config_{self._small._base_kernel_name}'
+                 f'({given});')
+      if self._narrow is not None:
+        with writer.If(self._past_test(counts)):
+          writer(f'return launch_config_{self._narrow._base_kernel_name}'
                  f'({given});')
       if self._ceiling is not None and not large:
         with writer.If(self._fewer_rounds(counts[0])):
@@ -5046,6 +5288,8 @@ class Generator:
     writer(launch_types())
     if self._small is not None:
       self._generate_dispatch(writer, lexic)
+    if self._narrow is not None:
+      self._generate_past(writer, lexic, kernel_name, shmemsize)
     large_name = kernel_name + Generator.LARGE_SUFFIX
     if self._ceiling is not None:
       self._generate_fewer_rounds(writer, lexic, kernel_name, shmemsize)
@@ -5064,6 +5308,11 @@ class Generator:
         with writer.If(self._dispatch_test(counts)):
           writer(f'launcher_{self._small._base_kernel_name}'
                  f'({", ".join(self._small_args)});')
+          writer('return;')
+      if self._narrow is not None:
+        with writer.If(self._past_test(counts)):
+          writer(f'launcher_{self._narrow._base_kernel_name}'
+                 f'({", ".join(self._narrow_args)});')
           writer('return;')
       writer(f'const tensorforge::LaunchConfig config = '
              f'launch_config_{self._base_kernel_name}'
@@ -5119,10 +5368,10 @@ class Generator:
           writer(f'{call(kernel_name + suffix, f"grid{launch}", f"block{launch}", f"{config}.sharedMemBytes")};')
           writer('CHECK_ERR;')
     self._launcher = writer.get_src()
-    if self._small is not None:
+    for kernel in self._beside():
       # After this one's: tests and `kernel_eval.launch_geometry` read the
       # first `block (`.
-      self._launcher = f'{self._launcher}\n{self._small._launcher}'
+      self._launcher = f'{self._launcher}\n{kernel._launcher}'
 
   def _generate_header(self):
     """The launcher's prototype, and what host code may ask about the launch
@@ -5151,7 +5400,8 @@ class Generator:
     asked (`_sibling`)."""
     if self._group_refusal is None:
       flat = [op for descr in self._given for op in descr.operations()]
-      self._group_refusal = self._group_plan(flat, self._context)[1]
+      plan, self._group_refusal = self._group_plan(flat, self._context)
+      self._grouped = plan is not None
 
   def _lanes_take(self, context) -> bool:
     """Whether the multi-element layout takes the description as yateto
@@ -6478,8 +6728,8 @@ class Generator:
   def entry_functions(self) -> Tuple[str, ...]:
     """The kernel's own functions as the file names them, a launch each
     (`_generate_kernel_proto`), and not the others it may hold: the one small
-    batches run (`_append_small_kernel`) and the one large batches do
-    (`_write_large_function`)."""
+    batches run, the one on fewer lanes (`_append_kernels_beside`) and the
+    one large batches do (`_write_large_function`)."""
     name = f'kernel_{self._base_kernel_name}'
     return tuple(name + self._launch_suffix(launch)
                  for launch in range(len(self._launch_groups())))
@@ -6668,6 +6918,13 @@ class Generator:
              f'({self._small_pick[0].label()})')
     if self._dispatch_row is not None:
       writer(f'// form_dispatch: {self._dispatch_note()}')
+    if self._narrow is not None:
+      writer(f'// lanes_dispatch: past {narrow.ROUNDS} round of what the '
+             f'device holds of this kernel, '
+             f'{self._narrow._base_kernel_name}, on '
+             f'{self._narrow._num_threads} lanes instead of '
+             f'{self._num_threads} and with tables of its own for the '
+             f'operators')
     if self._ceiling is not None:
       writer(f'// ceiling_dispatch: where the device needs fewer rounds of '
              f'it than of this function, '
@@ -6760,6 +7017,8 @@ class Generator:
       if (getattr(obj, 'passed_by_value', False)
               or getattr(obj, 'residence', None) is Residence.MODULE):
         row['residence'] = str(obj.residence)
+      if id(obj) in self._own_tables:
+        row['residence'] = str(Residence.MODULE)
       # The elements of the batch its last axis holds side by side
       # (`Options.stack_elements`): what the caller passes is still elements
       # of the shape without that axis.
@@ -6831,6 +7090,11 @@ class Generator:
     elif self._small_refused is not None:
       info['dispatch'] = dict(small=self._small_pick[0].label(),
                               refused=self._small_refused)
+    if self._narrow is not None:
+      # The kernel on fewer lanes past the rounds of this one
+      # (`Options.lanes_dispatch`).
+      info['narrow'] = dict(rounds=narrow.ROUNDS,
+                            launch=self._narrow._launch.to_dict())
     if self._ceiling is not None:
       # The function large batches run (`Options.ceiling_dispatch`).
       info['ceiling'] = dict(blocks=self._ceiling.blocks,
@@ -6900,6 +7164,11 @@ class Generator:
               symbol, symbol.obj.datatype or self._context.fp_type))
         continue
       datatype = self._context.fp_type if symbol.obj.datatype is None else symbol.obj.datatype
+      if id(symbol.obj) in self._own_tables:
+        # In a table of the file: the kernel takes no pointer, and the
+        # launcher ignores the caller's.
+        params.append(KernelParam.host_only(symbol, datatype))
+        continue
       if passed_by_value(symbol):
         # Its numbers, by value: nothing to offset into.
         params.append(KernelParam.value(symbol, datatype))
@@ -7084,8 +7353,8 @@ class Generator:
       for irinst in section.ir:
         for header in irinst.get_headers():
           headerset.add(header)
-    if self._small is not None:
-      headerset.update(self._small.get_helper_headers())
+    for kernel in self._beside():
+      headerset.update(kernel.get_helper_headers())
     # Sorted, not set order.  Iteration over a set of strings depends on
     # `PYTHONHASHSEED`, so the include list this produces varies between
     # processes -- which puts a run-to-run difference into the emitted file,

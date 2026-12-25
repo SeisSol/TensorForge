@@ -30,6 +30,7 @@ from tensorforge.backend.pir import atomics, sink
 from tensorforge.backend.writer import VarAlloc
 from tensorforge.common.context import Context, Options
 from tensorforge.generators import generator as generators
+from tensorforge.generators import narrow
 from tensorforge.generators.descriptions import GridBarrierDescr
 from tensorforge.generators.generator import Generator
 
@@ -164,6 +165,15 @@ def test_no_decision_of_a_build_walks_an_iteration_space(monkeypatch):
                                      merge_icache_fraction=1e-6))
     assert generator.built is not generator, 'nothing was merged'
     assert len(weighed) > 2
+    assert not walked
+    # Nor whether to build a kernel on fewer lanes beside it, which goes by
+    # the bytes of an element (`generators.narrow`).
+    asked, no_use = [], narrow.no_use
+    monkeypatch.setattr(narrow, 'no_use', lambda gen, wide: (
+        asked.append(wide.stream), no_use(gen, wide))[1])
+    _generate(_generator('local_flux', 'sm_100a', 'cuda',
+                         multi_element='off'))
+    assert len(asked) == 1 and asked[0] > 0
     assert not walked
 
 
