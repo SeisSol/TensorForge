@@ -7,10 +7,11 @@ dense copy in the generated file where the lanes run along its rows.
 Checked: which operators are copied and which of their readers read the copy,
 decided from the descriptions (`operator_copies.dense_copies`); what the file
 then holds -- a table named after its numbers, no such parameter, and no lane
-that looks for its entry; which kernels keep the operator as it is stored; and
-the numbers, on the host oracle against NumPy, for the kernel and for the one
-on fewer lanes beside it, no lane reading outside of a table.  CPU only;
-`tests/cases/dense_copies_*` run on the GPU."""
+that looks for its entry; which kernels keep the operator as it is stored, and
+which targets copy one without being asked; and the numbers, on the host oracle
+against NumPy, for the kernel and for the one on fewer lanes beside it, no lane
+reading outside of a table.  CPU only; `tests/cases/dense_copies_*` run on the
+GPU."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ import re
 import numpy as np
 import pytest
 
+import sycl_oracle
 from tensorforge.common.basic_types import Addressing, Datatype, Residence
 from tensorforge.common.context import Context
 from tensorforge.common.matrix.boundingbox import BoundingBox
@@ -205,6 +207,46 @@ def test_a_copy_has_so_many_cells_at_most(monkeypatch):
     assert dense_copies(descrs) == (descrs, [])
 
 
+def _in_runs(columns):
+    """An operator whose columns are stored in so many runs of rows each."""
+    mask = np.zeros((ROWS, len(columns)), dtype=bool, order='F')
+    for c, runs in enumerate(columns):
+        for run in range(runs):
+            start = c % 10 + 12 * run
+            mask[start:start + 7, c] = True
+    return mask
+
+
+@pytest.mark.parametrize('columns,first,copied', [
+    ([1] * 6, 0, False), ([1, 1, 2] * 2, 0, False), ([1, 2] * 3, 0, True),
+    # a column that holds nothing asks a lane nothing
+    ([2, 0, 0, 1], 0, True),
+    # a run that began ahead of the window is one of its runs
+    ([1, 2] * 3, 3, True), ([1] * 6, 3, False)])
+def test_an_operator_of_few_runs_a_column_is_read_as_it_is_stored(
+        columns, first, copied):
+    descrs = [_product(_operator(_in_runs(columns)), cols=(0, len(columns)),
+                       first=first)]
+    assert len(dense_copies(descrs, runs=1.5)[1]) == copied
+    assert len(dense_copies(descrs)[1]) == 1
+
+
+@pytest.mark.parametrize('cols,copied', [
+    # 6 and 4 + 3 * 3 runs in 6 and 7 columns
+    ((0, 7), False),
+    # 6 and 3 * 3 in 6 and 3
+    ((4, 7), True)], ids=['whole', 'window'])
+def test_one_decision_for_all_operators_of_a_kernel(cols, copied):
+    """By the runs its products find in the windows they read, all together:
+    a kernel with copies of some of its operators was never timed."""
+    few = _operator(_in_runs([1] * 6))
+    many = _operator(_in_runs([1] * 4 + [3] * 3), 'T')
+    descrs = [_product(few, 'C', (0, 6)), _product(many, 'D', cols)]
+    out, copies = dense_copies(descrs, runs=1.5)
+    assert len(copies) == 2 * copied
+    assert [d.ops[0].tensor for d in out] == (copies or [few, many])
+
+
 def _shifted(operator, dest='E', first=11):
     """`dest[i,j] = operator[i + first,k] B[k,j]`."""
     return MultilinearDescr(
@@ -248,8 +290,8 @@ def _built(descrs, arch='sm_100a', backend='cuda', datatype=F64, **options):
 def _tables(text):
     return {name: [float(x.rstrip('f')) for x in values.split(',')]
             for name, values in re.findall(
-                r'const (?:float|double) (tf_op_\w+)\[\d+\] = \{([^}]*)\};',
-                text)}
+                r'const(?:expr)? (?:float|double) (tf_op_\w+)\[\d+\] = '
+                r'\{([^}]*)\};', text)}
 
 
 def _pointers(gen):
@@ -276,12 +318,17 @@ def _nameless(text):
         line for line in text.split('\n') if not line.lstrip().startswith('//')))
 
 
-def test_the_file_holds_the_copy_and_no_lane_looks_for_its_entry():
+@pytest.mark.parametrize('arch,backend,given', [
+    ('sm_100a', 'cuda', {}), ('pvc', 'oneapi', dict(dense_copies='on')),
+    ('sm_90', 'acpp', dict(dense_copies='on'))])
+def test_the_file_holds_the_copy_and_no_lane_looks_for_its_entry(
+        arch, backend, given):
     """One table with every entry of the box, and nothing asked of the caller;
     the kernel asks no more questions than that of an operator stored
     dense."""
-    gen, stored = _built(_pair()), _built(_pair(), dense_copies='off')
-    whole = _built(_pair(dense=True))
+    gen = _built(_pair(), arch, backend, **given)
+    stored = _built(_pair(), arch, backend, dense_copies='off')
+    whole = _built(_pair(dense=True), arch, backend)
     table, = _tables(gen.get_kernel()).values()
     entries = _numbers(_mask())[:, :17]
     np.testing.assert_allclose(sorted(x for x in table if x),
@@ -378,10 +425,61 @@ def _texts(gen):
 
 @pytest.mark.parametrize('arch,backend', [
     ('gfx942', 'hip'), ('pvc', 'oneapi'), ('sm_100a', 'acpp')])
-def test_only_under_cuda(arch, backend):
+def test_unasked_only_under_cuda(arch, backend):
     gen, stored = (_built(_pair(), arch, backend, dense_copies=asked)
                    for asked in ('auto', 'off'))
     assert not gen._spread and _texts(gen) == _texts(stored)
+    assert _built(_pair(), arch, backend, dense_copies='on')._spread
+
+
+def test_asked_for_cuda_reads_what_it_does_unasked():
+    asked, unasked = (_built(_pair(), dense_copies=word)
+                      for word in ('on', 'auto'))
+    assert unasked._spread and _texts(asked) == _texts(unasked)
+
+
+def test_the_explicit_vector_reads_no_copy():
+    """Every element of its operator is one of its kernel's reads by name."""
+    gen, stored = (_built(_pair(F32), 'pvc', 'esimd', F32, dense_copies=asked)
+                   for asked in ('on', 'off'))
+    assert not gen._spread and _texts(gen) == _texts(stored)
+
+
+@pytest.mark.parametrize('entries', [1, 3])
+def test_an_operator_of_few_entries_has_its_copy_where_no_lane_gathers(
+        entries):
+    """A work-item reads no register of another's by an index of its own
+    (`Lexic.gather`): the product goes through all columns, and does so
+    through a copy."""
+    descrs = [_product(_operator(_few(entries), datatype=F32), datatype=F32)]
+    gen = _built(descrs, 'pvc', 'oneapi', F32, dense_copies='on')
+    assert gen._spread and gen._context.get_user_options().ell_gather == 3
+    assert len(_tables(gen.get_kernel())) == 1
+    assert 'tf_ell' not in gen.get_kernel()
+    _judge(gen, _few(entries), dests=('C',))
+
+
+@pytest.mark.parametrize('columns,copied', [
+    ([1] * COLS, False), ([1, 1, 2, 1] * 5, False), ([1, 2] * 10, True)],
+    ids=['one run', 'five in four columns', 'three in two'])
+@pytest.mark.parametrize('arch,backend,options', [
+    ('pvc', 'oneapi', {}), ('pvc', 'acpp', {}),
+    ('pvc', 'oneapi', dict(split_predicated_load=False)),
+    ('sm_90', 'acpp', {}), ('gfx942', 'hip', {})],
+    ids=lambda given: ' '.join(f'{k}={v}' for k, v in given.items())
+    if isinstance(given, dict) else given)
+def test_where_a_run_takes_no_branch_an_operator_of_one_a_column_has_no_copy(
+        arch, backend, options, columns, copied):
+    """On Intel (`Options.split_predicated_load`)."""
+    mask = _in_runs(columns)
+    gen, stored = (_built([_product(_operator(mask))], arch, backend,
+                          dense_copies=asked, **options)
+                   for asked in ('on', 'off'))
+    unbranched = gen._context.get_user_options().split_predicated_load
+    assert unbranched is (arch == 'pvc' and not options)
+    assert gen._spread is (copied or not unbranched)
+    assert (_texts(gen) == _texts(stored)) is not gen._spread
+    _judge(gen, mask, stored=not gen._spread, dests=('C',))
 
 
 def test_a_multi_element_kernel_reads_the_operator_as_it_is_stored():
@@ -399,12 +497,13 @@ def test_a_multi_element_kernel_reads_the_operator_as_it_is_stored():
         _judge(alone, SMALL, dests=[d.dest.tensor.alias for d in descrs])
 
 
-def test_the_option_takes_auto_and_off(monkeypatch):
+def test_the_option_takes_auto_on_and_off(monkeypatch):
     target = Context(arch='sm_100a', backend='cuda', fp_type=F32).target
     assert Options().resolve(target).dense_copies == 'auto'
-    monkeypatch.setenv('TF_DENSE_COPIES', ' OFF')
-    assert Options().resolve(target).dense_copies == 'off'
-    monkeypatch.setenv('TF_DENSE_COPIES', 'on')
+    for word in (' OFF', 'On'):
+        monkeypatch.setenv('TF_DENSE_COPIES', word)
+        assert Options().resolve(target).dense_copies == word.strip().lower()
+    monkeypatch.setenv('TF_DENSE_COPIES', '1')
     with pytest.raises(ValueError):
         Options().resolve(target)
 
@@ -423,11 +522,14 @@ def _judge(gen, mask, stored=False, dests=('C', 'D'), above=0, windows=None):
     held = [float(entries[r, c]) for c in range(mask.shape[1])
             for r in range(mask.shape[0]) if mask[r, c]]
     names = {tensor.alias: tensor.name for tensor in gen._matrix_list}
-    # The whole block: a matrix instruction reads the lanes of a warp, which
-    # several multiplications may share.
+    src = gen.get_kernel()
+    if 'sycl::queue' in src:
+        src = sycl_oracle.restated(src, lanes)
+    # The whole block: a matrix instruction reads the lanes of a warp or a
+    # wave, which several multiplications may share.
     memory = kernel_eval.evaluate_wave(
-        gen.get_kernel(), lanes, seed=5, globals_only=True, mults=mults,
-        block=True, preset={names['S']: held} if stored else {})
+        src, lanes, seed=5, globals_only=True, mults=mults, block=True,
+        preset={names['S']: held} if stored else {})
     seed = kernel_eval.Slot(5)
     if windows is None:
         windows = {'C': (0, 12), 'D': (3, 17)} if len(dests) > 1 else {}
@@ -471,6 +573,23 @@ def test_on_every_architecture(arch):
     _judge(gen, SMALL)
 
 
+@pytest.mark.parametrize('datatype', [F32, F64], ids=['F32', 'F64'])
+@pytest.mark.parametrize('mask', [SMALL, WHOLE], ids=['41 rows', '120 rows'])
+@pytest.mark.parametrize('arch,backend,options', [
+    ('pvc', 'oneapi', {}), ('pvc', 'oneapi', dict(lanes_per_mult=32)),
+    ('pvc', 'oneapi', dict(pack_operands='off', prepare_operands=False)),
+    ('pvc', 'acpp', {}), ('sm_90', 'acpp', {}), ('gfx942', 'hip', {}),
+    ('gfx90a', 'hip', {}), ('gfx1150', 'hip', {})],
+    ids=lambda given: ' '.join(f'{k}={v}' for k, v in given.items())
+    if isinstance(given, dict) else given)
+def test_on_every_target_that_is_asked_for_copies(arch, backend, options, mask,
+                                                  datatype):
+    gen = _built(_pair(datatype, mask), arch, backend, datatype,
+                 dense_copies='on', **options)
+    assert gen._spread and len(_tables(gen.get_kernel())) == 1
+    _judge(gen, mask)
+
+
 def _reads_ahead(gen):
     """Of each table of operators, whether it begins with the zeros for the
     lanes ahead of the first number."""
@@ -487,21 +606,29 @@ def _reads_ahead(gen):
 #: of enough rows and columns on the matrix path.
 COPIES = dict(ell_gather=0)
 MATRIX = dict(ell_gather=0, tensor_cores=True)
+ASKED = dict(ell_gather=0, dense_copies='on')
+#: AMD's products read the rows of other lanes from their registers.
+SHARED = dict(ell_gather=0, dense_copies='on', preload_shards=False)
 
 
 @pytest.mark.parametrize('datatype', [F32, F64], ids=['F32', 'F64'])
 @pytest.mark.parametrize('first', [0, 5, 37])
-@pytest.mark.parametrize('arch,options', [
-    ('sm_100a', COPIES), ('sm_100a', MATRIX), ('sm_90', MATRIX),
-    ('sm_80', MATRIX)],
-    ids=['sm_100a', 'sm_100a tiles', 'sm_90 tiles', 'sm_80 tiles'])
-def test_a_copy_that_begins_at_a_later_row(arch, options, first, datatype):
+@pytest.mark.parametrize('arch,backend,options', [
+    ('sm_100a', 'cuda', COPIES), ('sm_100a', 'cuda', MATRIX),
+    ('sm_90', 'cuda', MATRIX), ('sm_80', 'cuda', MATRIX),
+    ('pvc', 'oneapi', ASKED), ('gfx942', 'hip', ASKED),
+    ('gfx942', 'hip', SHARED), ('gfx90a', 'hip', SHARED),
+    ('gfx1100', 'hip', SHARED)],
+    ids=['sm_100a', 'sm_100a tiles', 'sm_90 tiles', 'sm_80 tiles', 'pvc',
+         'gfx942', 'gfx942 shared', 'gfx90a shared', 'gfx1100 shared'])
+def test_a_copy_that_begins_at_a_later_row(arch, backend, options, first,
+                                           datatype):
     """The lanes ahead of it use none of its numbers.  A product by matrix
     tiles reads the rows of whole tiles, theirs with the others': in the first
     column those are zeros in front of the copy, and the oracle lets no lane
     read what is in front of a table."""
     gen = _built([_product(_operator(WHOLE, datatype=datatype), 'C', (0, 40),
-                           datatype, first)], arch, datatype=datatype,
+                           datatype, first)], arch, backend, datatype,
                  **options)
     clone, = gen._module_operands
     assert gen._spread and list(clone.bbox.lower()) == [first, 0]
@@ -540,11 +667,14 @@ def test_the_narrow_kernel_s_own_table_begins_with_zeros_too(monkeypatch,
     _judge(slim, WHOLE, dests=('C',), above=first)
 
 
-@pytest.mark.parametrize('name', ['dense_copies_windows',
-                                  'dense_copies_narrow_f64'])
-def test_the_cases_for_the_gpu_read_copies(name):
+@pytest.mark.parametrize('arch,backend,name', [
+    ('sm_100a', 'cuda', 'dense_copies_windows'),
+    ('sm_100a', 'cuda', 'dense_copies_narrow_f64'),
+    ('pvc', 'oneapi', 'dense_copies_asked'),
+    ('sm_90', 'acpp', 'dense_copies_asked')])
+def test_the_cases_for_the_gpu_read_copies(arch, backend, name):
     case = importlib.import_module(f'cases.{name}')
-    gen = _built(case.descr_list(), datatype=case.DTYPE,
+    gen = _built(case.descr_list(), arch, backend, case.DTYPE,
                  **getattr(case, 'OPTIONS', {}))
     table, = _tables(gen.get_kernel()).values()
     assert gen._spread and len(table) >= case.MASK.sum()

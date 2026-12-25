@@ -210,6 +210,18 @@ def parse_auto_or_off(text: str) -> str:
   return value
 
 
+#: What `Options.dense_copies` takes.
+DENSE_COPIES = ('auto', 'on', 'off')
+
+
+def parse_dense_copies(text: str) -> str:
+  """`auto`, `on` or `off` (`Options.dense_copies`)."""
+  value = str(text).strip().lower()
+  if value not in DENSE_COPIES:
+    raise ValueError(f'expected one of {DENSE_COPIES}, got {text!r}')
+  return value
+
+
 def parse_ceiling_dispatch(text: str):
   """`auto`, `off`, or how many blocks an SM is to hold of the second
   function (`Options.ceiling_dispatch`)."""
@@ -4784,12 +4796,13 @@ declare('mma_fragment_ld',
 declare('dense_copies',
         default='auto',
         env='TF_DENSE_COPIES',
-        parse=parse_auto_or_off,
-        doc='CUDA only: read a batch-constant operator the caller stores '
-            'sparse, and whose numbers the description carries, from a dense '
-            'copy in the generated file (`Residence.MODULE`) in the products '
-            'that spread its rows over the lanes (`auto`, the default); '
-            '`off` reads it as it is stored.\n'
+        parse=parse_dense_copies,
+        doc='Read a batch-constant operator the caller stores sparse, and '
+            'whose numbers the description carries, from a dense copy in the '
+            'generated file (`Residence.MODULE`) in the products that spread '
+            'its rows over the lanes: under CUDA (`auto`, the default), on '
+            'every target but the explicit vector (`on`), or nowhere, the '
+            'operator read as it is stored (`off`).\n'
             'Stored sparse, a lane compares its row with every run of a '
             'column to find its entry, and reads it behind a branch near the '
             'ends of the storage (`Symbol.encode_values`).  The copy is laid '
@@ -4797,12 +4810,22 @@ declare('dense_copies',
             '(`pack_operands`, `prepare_operands`).  Not where a product '
             'gathers the few entries of a row from tables of its own '
             '(`ell_gather`), nor beside a multi-element form, which walks '
-            'the operator\'s entries.\n'
+            'the operator\'s entries.  Nor, on Intel, in a kernel whose '
+            'products find fewer than three runs in two columns of their '
+            'operators (`Generator.COPY_RUNS`): a run is read without a branch '
+            'there (`split_predicated_load`), and one a column costs what a '
+            'column of the copy does.\n'
             'The 37 kernels of SeisSol\'s nodal branch with a copy, '
             'faceDerivatives at orders 3 to 8 and the changes of basis, take '
             '0.82 of the time at 1024 elements on GB200, 0.76 at 4096 and '
             '0.72 from 32768 on, the most 1.05 (geometric means, Horizon '
-            '156977).')
+            '156977).  On the Max 1550 it is 38 of 138 kernels, '
+            'faceDerivatives from order 5 on and toCanonical, and they take '
+            '0.58, 0.74, 0.79 and 0.80 of it at 1024, 8192, 65536 and 262144 '
+            'elements with IGC 2.42.6, the most 1.21, and 0.65, 0.80, 0.84 '
+            'and 0.85 with the driver\'s own compiler, the most 1.21.  The '
+            'other 100 would take 0.94 to 0.99 of it with a copy, but one of '
+            'them 0.41 and another 2.34 (SNG2 582501).')
 
 declare('mma_operator_copies',
         default=None,

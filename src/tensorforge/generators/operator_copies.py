@@ -274,22 +274,37 @@ def _entries(tensor) -> np.ndarray:
     return numbers
 
 
+def _window(numbers: np.ndarray, box) -> np.ndarray:
+    """Where an operator of these numbers holds an entry in the window
+    `box`."""
+    return numbers[tuple(slice(int(first), int(last)) for first, last
+                         in zip(box.lower(), box.upper()))] != 0
+
+
 def _gathered(numbers: np.ndarray, box, most: int) -> bool:
     """Whether a product over the window `box` of an operator is expected to
     take its entries from tables of its own, each lane those of its row, and
     not to read the operator (`MultilinearInstruction._ell_plan`): where no
     row has more than `most` of them, and that halves the steps at least.
     Counted for 32 lanes; or where there is no entry at all."""
-    held = numbers[tuple(slice(int(first), int(last)) for first, last
-                         in zip(box.lower(), box.upper()))] != 0
+    held = _window(numbers, box)
     slots = [held[row:row + 32] for row in range(0, len(held), 32)]
     widest = [int(slot.sum(axis=1).max()) for slot in slots]
     return max(widest) <= most and 2 * sum(widest) <= sum(
         int(slot.any(axis=0).sum()) for slot in slots)
 
 
-def dense_copies(descrs: List, number: int = 0,
-                 gather: int = 0) -> Tuple[List, List]:
+def _runs(held: np.ndarray) -> int:
+    """In how many runs of rows the entries of a window's columns are stored.
+    Reading them as they are stored, a lane compares its row with the ends of
+    each run and has a load for each (`Symbol.encode_values`)."""
+    begins = held.copy()
+    begins[1:] &= ~held[:-1]
+    return int(begins.sum())
+
+
+def dense_copies(descrs: List, number: int = 0, gather: int = 0,
+                 runs: float = 0) -> Tuple[List, List]:
     """`descrs` with every operator stored sparse, of numbers the description
     carries, read from a dense copy where the lanes run along its rows
     (`_lanes_along_rows`), and the copies, counted from `number`.
@@ -300,7 +315,9 @@ def dense_copies(descrs: List, number: int = 0,
     reading the operator as it is stored: a product's second operand is read
     entry by entry, each for all lanes, and a product that gathers the few
     entries of a row does not read the operator (`gather`,
-    `Options.ell_gather`: `_gathered`).  Not past `DENSE_CELLS`."""
+    `Options.ell_gather`: `_gathered`).  Not past `DENSE_CELLS`.  And no copy
+    at all where the columns those readers go through are stored in fewer than
+    `runs` runs of rows each, in the mean over all of them."""
     windows: Dict[int, list] = {}
     entries: Dict[int, np.ndarray] = {}
     readers = set()
@@ -318,11 +335,16 @@ def dense_copies(descrs: List, number: int = 0,
         readers.add(id(descr))
         windows.setdefault(id(tensor), [tensor]).append(box)
     copies: Dict[int, object] = {}
+    found = columns = 0
     for key, (tensor, *boxes) in windows.items():
         lower = [min(int(box.lower()[axis]) for box in boxes) for axis in (0, 1)]
         upper = [max(int(box.upper()[axis]) for box in boxes) for axis in (0, 1)]
         if (upper[0] - lower[0]) * (upper[1] - lower[1]) > DENSE_CELLS:
             continue
+        for box in boxes:
+            held = _window(entries[key], box)
+            found += _runs(held)
+            columns += int(held.any(axis=0).sum())
         clone = _clone(tensor, number + len(copies))
         clone.bbox = BoundingBox(lower, upper)
         clone.spp = FullSPP(clone.shape)
@@ -331,6 +353,8 @@ def dense_copies(descrs: List, number: int = 0,
         # (`_offer_packing`, `_offer_simt_order`).
         clone.dense_copy = True
         copies[key] = clone
+    if found < runs * columns:
+        return descrs, []
     out = [_with_first(descr, copies[id(descr.ops[0].tensor)])
            if (id(descr) in readers
                and id(descr.ops[0].tensor) in copies) else descr
