@@ -310,8 +310,17 @@ class Icpx(Compiler):
 
 @dataclass(frozen=True)
 class Acpp(Compiler):
+    #: What AdaptiveCpp calls the way to a vendor's devices, by how the
+    #: vendor's architectures begin.
+    WAYS = {'sm_': 'cuda', 'gfx': 'hip'}
+
     def target_flags(self, arch):
-        return [f'--acpp-targets={arch}']
+        """NVIDIA's devices and AMD's are named with the way to them,
+        `cuda:sm_90` and `hip:gfx942`; every other one is reached by
+        `generic`, the code AdaptiveCpp compiles when the kernels run."""
+        way = next((way for prefix, way in self.WAYS.items()
+                    if arch.startswith(prefix)), None)
+        return ['--acpp-targets=' + (f'{way}:{arch}' if way else 'generic')]
 
 
 #: Keyed by the generator backend.  `oneapi` and `esimd` are one compiler and

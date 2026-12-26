@@ -310,8 +310,8 @@ def _built(descrs, arch='sm_100a', backend='cuda', datatype=F64, **options):
 def _tables(text):
     return {name: [float(x.rstrip('f')) for x in values.split(',')]
             for name, values in re.findall(
-                r'const(?:expr)? (?:float|double) (tf_op_\w+)\[\d+\] = '
-                r'\{([^}]*)\};', text)}
+                r'(?:const|constexpr|static __device__) (?:float|double) '
+                r'(tf_op_\w+)\[\d+\] = \{([^}]*)\};', text)}
 
 
 def _pointers(gen):

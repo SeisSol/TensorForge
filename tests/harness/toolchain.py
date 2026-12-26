@@ -62,19 +62,27 @@ def installed(backend: str) -> Optional[str]:
     return shutil.which(named) if named else None
 
 
-def _sycl_aot_flags(arch: str) -> List[str]:
-    """Ahead-of-time flags for icpx, or none.
+def _sycl_flags(backend: str, arch: str) -> List[str]:
+    """What a SYCL compiler builds the device code for, and how.
 
-    JIT by default: the harness runs on whatever device the queue selector
-    finds.  `TF_SYCL_AOT=1` compiles for the detected device instead, which
-    moves IGC's work from the first launch of every test binary to the build
-    -- worth it on a machine that runs the whole corpus, and it reports a
-    spill at build time rather than never.  `TF_ICPX_DEVICE_OPTIONS` reaches
-    the device compiler (`toolchain.Icpx`).
+    icpx: nothing by default, a JIT build, for the harness runs on whatever
+    device the queue selector finds.  `TF_SYCL_AOT=1` compiles for the
+    detected device instead, which moves IGC's work from the first launch of
+    every test binary to the build -- worth it on a machine that runs the
+    whole corpus, and it reports a spill at build time rather than never.
+    `TF_ICPX_DEVICE_OPTIONS` reaches the device compiler (`toolchain.Icpx`).
+
+    AdaptiveCpp: the detected device, by name.  Left to itself it takes the
+    target its installation was configured with, and a kernel written for one
+    device is not one for every older: `mma.sync` stopped the assembler where
+    that was an sm_60.  With `-O3`, as an application is built: unasked,
+    AdaptiveCpp does not optimize at all.
     """
+    if backend == "acpp":
+        return ["-O3", *toolchain.COMPILERS[backend].target_flags(arch)]
     if os.environ.get("TF_SYCL_AOT", "") not in ("1", "true", "yes", "on"):
         return []
-    return toolchain.COMPILERS["oneapi"].target_flags(arch)
+    return toolchain.COMPILERS[backend].target_flags(arch)
 
 
 def _probe_compile(backend: str, arch: str, scratch: Path) -> bool:
@@ -102,10 +110,10 @@ def _probe_compile(backend: str, arch: str, scratch: Path) -> bool:
         obj = scratch / "probe.o"
         cmd = [cc, *entry.language_flags(), *entry.target_flags(arch), "-c",
                str(src), "-o", str(obj)]
-    elif backend in ("oneapi", "esimd"):
-        # icpx -fsycl with the JIT path, or ahead of time where asked
-        # (`_sycl_aot_flags`).  The ESIMD probe includes the ESIMD header: a
-        # toolchain without it builds SPMD SYCL and not a line of the other.
+    elif backend in ("oneapi", "esimd", "acpp"):
+        # For the device `_sycl_flags` names.  The ESIMD probe includes the
+        # ESIMD header: a toolchain without it builds SPMD SYCL and not a
+        # line of the other.
         src = scratch / f"probe_{backend}.cpp"
         src.write_text(
             "#include <sycl/sycl.hpp>\n"
@@ -113,16 +121,8 @@ def _probe_compile(backend: str, arch: str, scratch: Path) -> bool:
             + "int main() { sycl::queue q; q.wait(); return 0; }\n"
         )
         obj = scratch / f"probe_{backend}.bin"
-        cmd = ([cc, *entry.language_flags()] + _sycl_aot_flags(arch)
-               + [str(src), "-o", str(obj)])
-    elif backend == "acpp":
-        src = scratch / "probe.cpp"
-        src.write_text(
-            "#include <sycl/sycl.hpp>\n"
-            "int main() { sycl::queue q; q.wait(); return 0; }\n"
-        )
-        obj = scratch / "probe.bin"
-        cmd = [cc, *entry.language_flags(), str(src), "-o", str(obj)]
+        cmd = [cc, *entry.language_flags(), *_sycl_flags(backend, arch),
+               str(src), "-o", str(obj)]
     else:
         _probe_cache[key] = False
         return False
@@ -197,8 +197,9 @@ def _cache_hash(b: BuildInputs) -> str:
     h.update(b.target.id.encode())
     # the device flags as well: the same source compiled otherwise is another
     # binary, and a cache keyed on the text alone would return the first
-    if b.target.backend in ("oneapi", "esimd"):
-        h.update(" ".join(_sycl_aot_flags(b.target.arch)).encode())
+    if b.target.backend in ("oneapi", "esimd", "acpp"):
+        h.update(" ".join(_sycl_flags(b.target.backend,
+                                      b.target.arch)).encode())
     elif b.target.backend == "hip":
         # `TF_HIPCC_OPTIONS` rides along with the target (`toolchain.Hipcc`)
         h.update(" ".join(toolchain.COMPILERS["hip"].target_flags(
@@ -309,12 +310,8 @@ def _compile_hip(b: BuildInputs, kernel: Path, driver: Path, exe: Path) -> None:
 def _compile_sycl(b: BuildInputs, kernel: Path, driver: Path, exe: Path) -> None:
     """Build a SYCL test binary.
 
-    ``oneapi`` and ``acpp`` differ mainly in the JIT/AOT flag soup, but
-    for a JIT build (sufficient for the harness — we run on whatever
-    device the queue selector finds) the command lines are nearly the
-    same. Targeting a specific arch (sm_86, gfx90a, pvc) would mean
-    ``-fsycl-targets=...``; we don't enforce that here, leaving it to
-    runtime device selection.
+    ``oneapi`` and ``acpp`` differ in what names the device they build for
+    (`_sycl_flags`); the rest of the command line is the same.
     """
     cc = installed(b.target.backend)
     if cc is None:
@@ -322,9 +319,8 @@ def _compile_sycl(b: BuildInputs, kernel: Path, driver: Path, exe: Path) -> None
 
     entry = toolchain.COMPILERS[b.target.backend]
     aux = b.tensorforge_include / entry.aux
-    aot = (_sycl_aot_flags(b.target.arch)
-           if b.target.backend in ("oneapi", "esimd") else [])
-    cmd = [cc, *entry.language_flags(), *aot,
+    cmd = [cc, *entry.language_flags(),
+           *_sycl_flags(b.target.backend, b.target.arch),
            "-I", str(b.tensorforge_include),
            "-I", str(exe.parent),
            str(driver), str(kernel), str(aux),

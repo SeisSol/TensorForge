@@ -81,6 +81,19 @@ class SyclLexic(Lexic):
     #: Whether a body may pin what comes of a cross-lane read
     #: (`Options.crosslane_pins`, `tensorforge::pin`), which the context sets.
     self.pins = False
+    #: Whether a kernel for an NVIDIA device may take the tensor cores
+    #: (`primitives.nvidia.enabled`), which the context sets: the terms their
+    #: operands are split into are declared in a header of their own.
+    self.tensor_cores = False
+
+  @property
+  def _compiled_twice(self) -> bool:
+    """Whether a kernel is compiled for the host and then again for its
+    device, as AdaptiveCpp does for an NVIDIA or AMD device
+    (`tensorforge_device/acpp.h`).  Every other device it reaches in one
+    pass (`generic`)."""
+    return (self._backend == 'acpp'
+            and self._underlying_hardware in ('nvidia', 'amd'))
 
   @staticmethod
   def kernel_name_class(func_name: str) -> str:
@@ -231,7 +244,11 @@ class SyclLexic(Lexic):
       raise ValueError(f'sycl_grf={grf!r}: 128, 256, auto or default')
     return f'sycl::ext::oneapi::experimental::properties{{{what}}}, '
 
-  def kernel_definition(self, file, kernel_bounds, base_name, params, precision=None, total_shared_mem_size=None, global_symbols=None, lanes=None, grf=None):
+  #: Whether `kernel_definition` asks for the names of the kernel's parameters
+  #: (`captures`).
+  takes_captures = True
+
+  def kernel_definition(self, file, kernel_bounds, base_name, params, precision=None, total_shared_mem_size=None, global_symbols=None, lanes=None, grf=None, captures=()):
     if self._explicit_simd:
       # The arena is reserved inside the kernel instead; see
       # `declare_shared_memory`.  Declaring an accessor as well would reserve
@@ -282,10 +299,24 @@ class SyclLexic(Lexic):
       name = f'<{self.kernel_name_class(f"kernel_{base_name}")}>'
     # `group_count` and `group_size` come in CUDA order (x, y, z) and go out in
     # SYCL order, x last; see the index spellings in `__init__`.
+    closure, inside = '=', ((), ())
+    if self._compiled_twice:
+      # A body the host's pass sees is code for the host too, and `mma.sync`
+      # stopped its assembler: that pass sees none.  What the closure holds is
+      # then written out, for the two passes have to lay it out alike, and `=`
+      # takes what the body it sees names, in that order.
+      held = [*captures, *([] if localmem is None
+                           else [GeneralLexicon.TOTAL_SHR_MEM])]
+      closure = ', '.join(held)
+      inside = (('#ifndef TENSORFORGE_HOST_PASS',),
+                ('#else', *(f'static_cast<void>({name});'
+                            for name in ('item', *held)),
+                 f'tensorforge::noHostKernel("kernel_{base_name}");',
+                 '#endif'))
     l3 = (f"cgh.parallel_for{name}(sycl::nd_range<3>{{{{group_count.get(2) * group_size.get(2), "
           f"group_count.get(1) * group_size.get(1), group_count.get(0) * group_size.get(0)}}, "
           f"{{group_size.get(2), group_size.get(1), group_size.get(0)}}}}, "
-          f"{props}[=](sycl::nd_item<3> item) {add_items}")
+          f"{props}[{closure}](sycl::nd_item<3> item) {add_items}")
 
     if self._explicit_simd and total_shared_mem_size and precision is not None:
       # Once, before any section binds a window into it; see
@@ -295,9 +326,10 @@ class SyclLexic(Lexic):
                  f'sizeof({precision})>();')
       return MultiBlock(file, [l1, l2, l3, reserve], ["", ");", ");", ""])
     if localmem is None:
-      return MultiBlock(file, [l1, l2, l3], ["", ");", ");"])
+      return MultiBlock(file, [l1, l2, l3], ["", ");", ");"], inside)
     else:
-      return MultiBlock(file, [l1, l2, localmem, l3], ["", ");", "", ");"])
+      return MultiBlock(file, [l1, l2, localmem, l3], ["", ");", "", ");"],
+                        inside)
 
   def sync_block(self):
     return "item.barrier();"
@@ -445,7 +477,13 @@ class SyclLexic(Lexic):
         # `tensorforge::pin`, what enters a lane guard.
         headers.append('tensorforge_device/sycl_spmd.h')
       return headers
-    return ['sycl/sycl.hpp']
+    headers = ['sycl/sycl.hpp']
+    if self._compiled_twice:
+      headers.append('tensorforge_device/acpp.h')
+      if self._underlying_hardware == 'nvidia' and self.tensor_cores:
+        # `tensorforge::tf32` and its neighbors, which `mma.sync` multiplies.
+        headers.append('tensorforge_device/cuda_mma.h')
+    return headers
 
   def atomic_store(self, ctx, access, variable, op, datatype, length=1):
     """A relaxed, device-scope `atomic_ref` over the destination element.
@@ -508,8 +546,15 @@ class SyclLexic(Lexic):
                       space=None) -> str:
     """`Lexic.module_constant`, aligned where asked: an operator copy is
     read in vectors of eight floats a work-item (`intel_spmd`), and a
-    `constexpr` array of floats is only as aligned as a float."""
+    `constexpr` array of floats is only as aligned as a float.
+
+    In device memory for an NVIDIA device under AdaptiveCpp, and not `const`:
+    clang keeps every array it knows to be constant in constant memory,
+    `__device__` or not, of which a file has 64 kB -- the operators of one
+    kernel were 84."""
     out = super().module_constant(elem, name, values)
+    if self._compiled_twice and self._underlying_hardware == 'nvidia':
+      out = f"static __device__ {out.removeprefix('constexpr ')}"
     return f'alignas({int(align)}) {out}' if align else out
 
   def get_fptype(self, fptype, length=1, relaxed=False):

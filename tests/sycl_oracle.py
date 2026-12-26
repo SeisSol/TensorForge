@@ -49,6 +49,11 @@ _MATH = re.compile(r'\bsycl::(?=(?:fabs|fmin|fmax|sqrt|exp|log|pow|tanh|sin|'
 #: (`pir.values.pin_crosslane_sources`): nothing a program computes.
 _PINNED = re.compile(r'tensorforge::pin\((\w+)\);')
 
+#: What a GPU's kernel holds under AdaptiveCpp for the pass over the host
+#: (`tensorforge_device/acpp.h`); what runs here is the device's.
+_HOST_PASS = re.compile(r' *#else\n(?: *static_cast<void>\(\w+\);\n)*'
+                        r' *tensorforge::noHostKernel\("\w+"\);\n *#endif\n')
+
 #: Lane `L` of the reader's own run of `B` lanes, as `SyclLexic.broadcast`
 #: writes it where the sub-group's size is not stated.
 _OWN_RUN = re.compile(r'\(' + re.escape(_GROUP)
@@ -128,7 +133,8 @@ def restated(src: str, lanes: int) -> str:
         raise Abort('no SYCL kernel')
     params = src[head.end():_closing(src, src.index('(', head.start()))]
     opened = src.index('{', src.index('(sycl::nd_item<3> item)', head.end()))
-    body = _PINNED.sub('', src[opened + 1:_closing(src, opened, '{}')])
+    body = _HOST_PASS.sub('', _PINNED.sub(
+        '', src[opened + 1:_closing(src, opened, '{}')]))
     stated = re.search(r'reqd_sub_group_size\((\d+)\)', src[:opened])
     # An unstated size is the device's to pick; such a kernel names the
     # reader's own run of lanes at every read, whatever the size.

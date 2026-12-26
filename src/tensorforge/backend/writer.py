@@ -70,9 +70,13 @@ class Block:
 
 
 class MultiBlock:
-  def __init__(self, writer, arguments, foot=None):
+  """Blocks one in the other.  `inside` are lines of the innermost: those it
+  begins with, and those it ends with."""
+
+  def __init__(self, writer, arguments, foot=None, inside=((), ())):
     self.writer = writer
     self.arguments = arguments
+    self.inside = inside
     if foot is None:
       self.foot = [''] * len(self.arguments)
     else:
@@ -82,8 +86,12 @@ class MultiBlock:
     for arg in self.arguments:
       self.writer(arg + ' {')
       self.writer.indent += 1
+    for line in self.inside[0]:
+      self.writer(line)
 
   def __exit__(self, type, value, traceback):
+    for line in self.inside[1]:
+      self.writer(line)
     # Blocks are closed in reverse order, thus reverse footer
     for arg, foot in zip(self.arguments, reversed(self.foot)):
       self.writer.indent -= 1

@@ -7431,8 +7431,8 @@ class Generator:
                              large: bool = False):
     global_symbols = self._scopes.get_global_scope().values()
 
-    str_params = ', '.join(self._declare(
-        self._base_params(global_symbols, substitute_tables=True)))
+    params = self._base_params(global_symbols, substitute_tables=True)
+    str_params = ', '.join(self._declare(params))
 
     mults_per_block = self._launch.mults_per_block
     shr_total_size = self._launch.shared_elements
@@ -7468,6 +7468,9 @@ class Generator:
     budgets = (None if self._element_group is None
                else element_group.register_budgets(self._element_group))
     extra = {} if budgets is None else {'maxnreg': budgets[0]}
+    if getattr(lexic, 'takes_captures', False):
+      extra['captures'] = [p.name for p in params
+                           if p.declaration(lexic) is not None]
     return lexic.kernel_definition(writer, launch_bounds,
                                    self._base_kernel_name
                                    + (Generator.LARGE_SUFFIX if large else '')

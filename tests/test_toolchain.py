@@ -409,6 +409,9 @@ def test_the_stack_frame_is_the_scratch_size_on_nvidia_too():
 @pytest.mark.parametrize("backend,arch,flag", [
     ("cuda", "sm_90", "-arch=sm_90"),
     ("hip", "gfx942", "--offload-arch=gfx942"),
+    ("acpp", "sm_86", "--acpp-targets=cuda:sm_86"),
+    ("acpp", "gfx942", "--acpp-targets=hip:gfx942"),
+    ("acpp", "pvc", "--acpp-targets=generic"),
     ("acpp", "generic", "--acpp-targets=generic"),
 ])
 def test_each_compiler_names_the_target_its_own_way(backend, arch, flag,

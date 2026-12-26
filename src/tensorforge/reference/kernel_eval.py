@@ -5051,9 +5051,11 @@ def _first_kernel(src: str) -> str:
 
 
 #: A table of numbers at namespace scope, as `Lexic.module_constant` spells
-#: one on CUDA and HIP or anywhere else.
+#: one on CUDA and HIP, for an NVIDIA device under AdaptiveCpp, or anywhere
+#: else.
 _MODULE_ARRAY = re.compile(
-    r'(?:__device__\s+)?(?:const|constexpr)\s+[\w:]+\s+(?P<name>\w+)\s*'
+    r'(?:static\s+__device__|(?:__device__\s+)?(?:const|constexpr))\s+'
+    r'[\w:]+\s+(?P<name>\w+)\s*'
     r'\[\s*\d+\s*\]\s*=\s*\{(?P<values>[^}]*)\}\s*;')
 
 

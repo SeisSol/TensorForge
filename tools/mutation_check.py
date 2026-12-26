@@ -124,6 +124,7 @@ TERMS = Path('src/tensorforge/backend/pir/terms.py')
 GRIDDEP = Path('src/tensorforge/backend/pir/griddep.py')
 CUDA_LEXIC = Path('src/tensorforge/common/vm/lexic/cuda_lexic.py')
 CUDA_H = Path('src/tensorforge/include/tensorforge_device/cuda.h')
+CUDA_MMA_H = Path('src/tensorforge/include/tensorforge_device/cuda_mma.h')
 BATCHLOOP = Path('src/tensorforge/backend/instructions/batch_loop.py')
 TUNING = Path('src/tensorforge/generators/tuning.py')
 BOUND = Path('src/tensorforge/analysis/pipeline.py')
@@ -8572,18 +8573,18 @@ GROUPS = {
     # such a GPU none is caught.
     'bfsplit': ('tests/test_tcgen05.py -k split', [
         ("cvt's sources in the order the halves are",
-         sub(CUDA_H, '  asm("cvt.rn.bf16x2.f32 %0, %1, %2;\\n" : "=r"(word) : "f"(second), "f"(first));\n',
+         sub(CUDA_MMA_H, '  asm("cvt.rn.bf16x2.f32 %0, %1, %2;\\n" : "=r"(word) : "f"(second), "f"(first));\n',
              '  asm("cvt.rn.bf16x2.f32 %0, %1, %2;\\n" : "=r"(word) : "f"(first), "f"(second));\n', 1)),
         ("the integer rounding's halves swapped",
-         sub(CUDA_H, '  return half(first) | (half(second) << 16);\n', '  return half(second) | (half(first) << 16);\n', 1)),
+         sub(CUDA_MMA_H, '  return half(first) | (half(second) << 16);\n', '  return half(second) | (half(first) << 16);\n', 1)),
         ("the integer rounding's ties away",
-         sub(CUDA_H, '    return ((bits + 0x7FFFu + ((bits >> 16) & 1u)) >> 16) & 0xFFFFu;\n',
+         sub(CUDA_MMA_H, '    return ((bits + 0x7FFFu + ((bits >> 16) & 1u)) >> 16) & 0xFFFFu;\n',
              '    return ((bits + 0x8000u) >> 16) & 0xFFFFu;\n', 1)),
         ("the second value's remainder off the first's term",
-         sub(CUDA_H, '  const float s1 = second - __uint_as_float(hi & 0xFFFF0000u);\n',
+         sub(CUDA_MMA_H, '  const float s1 = second - __uint_as_float(hi & 0xFFFF0000u);\n',
              '  const float s1 = second - __uint_as_float(hi << 16);\n', 1)),
         ('the last term with the middle one left in',
-         sub(CUDA_H, '  lo = packBF16x2(r1 - __uint_as_float(mid << 16),\n', '  lo = packBF16x2(r1,\n', 1)),
+         sub(CUDA_MMA_H, '  lo = packBF16x2(r1 - __uint_as_float(mid << 16),\n', '  lo = packBF16x2(r1,\n', 1)),
     ]),
     # The high-order tile in 6xBF16 (`Options.matrix_split`, step 7): the
     # split's constants and option, the plan -- its stages, products, tensor
@@ -13857,6 +13858,68 @@ GROUPS['knownfailures'] = ('tests/test_known_failures.py --runxfail -n 4', [
      sub(Path('tests/conftest.py'),
          '    config.stash[COLLECTED] = set(ids)\n',
          '    config.stash[COLLECTED] = set()\n', 1)),
+])
+
+ACPP_H = Path('src/tensorforge/include/tensorforge_device/acpp.h')
+#: A kernel AdaptiveCpp compiles for a device by name: its two passes, what
+#: it includes, and how the device is told.
+GROUPS['adaptivecpp'] = (
+    'tests/test_adaptivecpp.py '
+    'tests/test_toolchain.py::test_each_compiler_names_the_target_its_own_way '
+    '-n 4', [
+    ('the closure left to what each pass sees',
+     sub(SYCL_LEXIC, "      closure = ', '.join(held)\n", '', 1)),
+    ('the shared memory not held by name',
+     sub(SYCL_LEXIC, "      held = [*captures, *([] if localmem is None\n"
+                     "                           else [GeneralLexicon.TOTAL_SHR_MEM])]\n",
+         "      held = [*captures]\n", 1)),
+    ("a parameter the host's pass does not name",
+     sub(SYCL_LEXIC, "for name in ('item', *held)),\n",
+         "for name in ('item', *held[1:])),\n", 1)),
+    ("the body code of the host's pass as well",
+     sub(SYCL_LEXIC, "      inside = (('#ifndef TENSORFORGE_HOST_PASS',),\n",
+         "      inside = (('#if 1',),\n", 1)),
+    ('the header with the passes left out',
+     sub(SYCL_LEXIC, "      headers.append('tensorforge_device/acpp.h')\n",
+         '', 1)),
+    ('the tables in constant memory',
+     sub(SYCL_LEXIC, 'out = f"static __device__ {out',
+         'out = f"static __device__ const {out', 1)),
+    ("an AMD device's tables as an NVIDIA device's",
+     sub(SYCL_LEXIC, "    if self._compiled_twice and self._underlying_hardware == 'nvidia':\n",
+         '    if self._compiled_twice:\n', 1)),
+    ('a kernel of one pass without a body for the host',
+     sub(SYCL_LEXIC, "            and self._underlying_hardware in ('nvidia', 'amd'))\n",
+         '            )\n', 1)),
+    ('nothing in place of the body, in silence',
+     sub(SYCL_LEXIC, """                 f'tensorforge::noHostKernel("kernel_{base_name}");',\n""",
+         '', 1)),
+    ("the body kept for the host's pass alone",
+     sub(ACPP_H, '#if !ACPP_LIBKERNEL_IS_DEVICE_PASS\n',
+         '#if ACPP_LIBKERNEL_IS_DEVICE_PASS\n', 1)),
+    ('the terms of the tensor cores for a device without any',
+     sub(SYCL_LEXIC, "      if self._underlying_hardware == 'nvidia' and self.tensor_cores:\n",
+         '      if self.tensor_cores:\n', 1)),
+    ('the terms of the tensor cores nowhere',
+     sub(Path('src/tensorforge/common/context.py'),
+         '      self.target.lexic.tensor_cores = nvidia.enabled(self)\n',
+         '      self.target.lexic.tensor_cores = False\n', 1)),
+    ('a term under a name no kernel calls',
+     sub(Path('src/tensorforge/include/tensorforge_device/cuda_mma.h'),
+         '__device__ __forceinline__ void splitFloatTF32(',
+         '__device__ __forceinline__ void splitTF32(', 1)),
+    ('a device without the way to it',
+     sub(Path('src/tensorforge/toolchain.py'),
+         "(f'{way}:{arch}' if way else 'generic')]",
+         "(arch if way else 'generic')]", 1)),
+    ('a device of another vendor by its own name',
+     sub(Path('src/tensorforge/toolchain.py'),
+         "(f'{way}:{arch}' if way else 'generic')]",
+         "(f'{way}:{arch}' if way else arch)]", 1)),
+    ("the installation's own target built for",
+     sub(Path('tests/harness/toolchain.py'),
+         '        return ["-O3", *toolchain.COMPILERS[backend].target_flags(arch)]\n',
+         '        return ["-O3"]\n', 1)),
 ])
 
 #: The parts of a run (`--part`): a test in none of them is one that no

@@ -92,7 +92,8 @@ def test_generated_kernel_is_well_formed(any_case, backend, sources, request):
 
 INCLUDE = Path(__file__).resolve().parent.parent / "src" / "tensorforge" / "include"
 DEVICE_HEADERS = (INCLUDE / "tensorforge_device" / "hip.h",
-                  INCLUDE / "tensorforge_device" / "cuda.h")
+                  INCLUDE / "tensorforge_device" / "cuda.h",
+                  INCLUDE / "tensorforge_device" / "cuda_mma.h")
 
 #: Names the shim declares that also exist in the device headers.  Anything
 #: outside this set is either a compiler builtin (no declaration anywhere to

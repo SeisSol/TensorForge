@@ -43,6 +43,9 @@ class Context:
     if hasattr(self.target.lexic, 'dpas'):
       from tensorforge.backend.instructions.compute.primitives import intel_spmd
       self.target.lexic.dpas = intel_spmd.asked(self._options.sycl_dpas)
+    if hasattr(self.target.lexic, 'tensor_cores'):
+      from tensorforge.backend.instructions.compute.primitives import nvidia
+      self.target.lexic.tensor_cores = nvidia.enabled(self)
     if hasattr(self.target.lexic, 'block2d'):
       # The DPAS path's operator copies read as 2D surfaces
       # (`Options.sycl_dpas_block2d`): their header is the DPAS one.

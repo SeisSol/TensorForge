@@ -25,6 +25,21 @@ from .runner import _generate
 BACKENDS = (("cuda", "sm_86"), ("hip", "gfx90a"), ("acpp", "pvc"),
             ("oneapi", "pvc"), ("esimd", "pvc"))
 
+#: What a backend refuses, `(case, backend)`, and what it says:
+#: `test_corpus.py` holds the list to the generator, `test_kernels.py` runs
+#: nothing of it.
+REFUSED = {
+    ("barrier_two_gemms_16x16", "acpp"): "a grid barrier was requested, and "
+                                         "this target has none",
+    ("barrier_two_gemms_16x16", "oneapi"): "a grid barrier was requested, "
+                                           "and this target has none",
+    ("barrier_two_gemms_16x16", "esimd"): "a grid barrier was requested, and "
+                                          "this target has none",
+    ("elementwise_expm1_16x16", "esimd"): "EXPM1 has no ESIMD intrinsic",
+    ("elementwise_log1p_16x16", "esimd"): "LOG1P has no ESIMD intrinsic",
+    ("mma_wide_f32", "hip"): "128 lanes spans 2 waves of 64",
+}
+
 
 @dataclasses.dataclass(frozen=True)
 class Source:

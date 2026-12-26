@@ -27,7 +27,7 @@ SHIM = ROOT / "tests" / "shim"
 #: The headers a kernel includes, for each backend of `harness.corpus`, and
 #: those they include.
 HEADERS = {
-    "cuda": ("base.h", "cuda.h"),
+    "cuda": ("base.h", "cuda_mma.h", "cuda.h"),
     "hip": ("base.h", "hip.h", "hip_wave.h"),
     "acpp": ("base.h", "isycl.h"),
     "oneapi": ("base.h", "sycl_spmd.h"),
@@ -36,7 +36,8 @@ HEADERS = {
 
 #: Each shim, and the headers it stands in for.
 SHIMS = {
-    "tensorforge_host.h": ("base.h", "cuda.h", "hip.h", "hip_wave.h"),
+    "tensorforge_host.h": ("base.h", "cuda_mma.h", "cuda.h", "hip.h",
+                           "hip_wave.h"),
     "tensorforge_sycl.h": ("base.h", "isycl.h", "sycl_spmd.h"),
 }
 

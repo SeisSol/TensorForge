@@ -17,23 +17,10 @@ import pytest
 
 from harness import corpus
 
-#: What a backend refuses, `(case, backend)`, and what it says.
-REFUSED = {
-    ("barrier_two_gemms_16x16", "acpp"): "a grid barrier was requested, and "
-                                         "this target has none",
-    ("barrier_two_gemms_16x16", "oneapi"): "a grid barrier was requested, "
-                                           "and this target has none",
-    ("barrier_two_gemms_16x16", "esimd"): "a grid barrier was requested, and "
-                                          "this target has none",
-    ("elementwise_expm1_16x16", "esimd"): "EXPM1 has no ESIMD intrinsic",
-    ("elementwise_log1p_16x16", "esimd"): "LOG1P has no ESIMD intrinsic",
-    ("mma_wide_f32", "hip"): "128 lanes spans 2 waves of 64",
-}
-
 
 @pytest.mark.parametrize("backend", [b for b, _ in corpus.BACKENDS])
 def test_a_case_generates_or_is_refused_as_listed(any_case, backend, sources):
-    said = REFUSED.get((any_case.NAME, backend))
+    said = corpus.REFUSED.get((any_case.NAME, backend))
     source = sources(any_case, backend)
     if said is None:
         assert not source.refused
@@ -44,7 +31,7 @@ def test_a_case_generates_or_is_refused_as_listed(any_case, backend, sources):
 def test_every_refusal_is_of_a_case():
     from conftest import _discover_cases          # same directory as this file
     names = {case.NAME for case in _discover_cases()}
-    assert {case for case, _ in REFUSED} <= names
+    assert {case for case, _ in corpus.REFUSED} <= names
 
 
 def test_generation_is_deterministic(any_case, sources):
