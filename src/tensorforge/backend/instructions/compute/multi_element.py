@@ -5801,7 +5801,11 @@ class _LaneTrip:
         `tensor` from `row` -- or None where they are not one access: past
         the column's box, or proving less than the access needs.  What the
         element starts on (`Symbol.start_align_bytes`), the row's offset into
-        the column and the column's stride bound it."""
+        the column and the column's stride bound it.  None of what nothing
+        stores (`element_group.unstored`)."""
+        from tensorforge.generators.element_group import unstored
+        if unstored(tensor):
+            return None
         lower = int(tensor.bbox.lower()[0])
         height = int(tensor.bbox.sizes()[0])
         if width < 2 or (row - lower) % width or row + width > lower + height:
@@ -6415,6 +6419,9 @@ def _write(trip, tensor, write, values, held=None, masked=True) -> None:
     b, fp = trip.builder, trip.fp
     if trip.carried is not None:
         write, values = trip.carried.settle(trip, tensor, write, values)
+    from tensorforge.generators.element_group import unstored
+    if unstored(tensor):
+        return
     target = _bound(b, trip.symbols[id(tensor)])
     lower = int(tensor.bbox.lower()[0])
     held = held or (lambda value, type_: value)
@@ -6739,6 +6746,11 @@ class _SlotTrip(_LaneTrip):
                                                                    row)
         if value is not None:
             return value
+        from tensorforge.generators.element_group import unstored
+        if unstored(tensor):
+            raise InternalError(f'the slot form reads row {row} of '
+                                f'{tensor.alias}, which nothing stores and '
+                                f'no register holds')
         if (self.whole is None or col is not self.column
                 or row not in self.whole.get(id(tensor), ())):
             value = super().own(tensor, row, col)
@@ -7143,8 +7155,17 @@ class _Carried:
     def settle(self, trip, tensor, rows, values):
         """The rows of the column memory is given now, and the values, where
         the pass writes `values` at `rows` (`_write`): not those a later pass
-        adds to (`Carry.late`), but those an earlier one left to this."""
+        adds to (`Carry.late`), but those an earlier one left to this.  None
+        of what nothing stores (`element_group.unstored`)."""
+        from tensorforge.generators.element_group import unstored
         n = self.number.get(id(tensor))
+        if unstored(tensor):
+            for i in rows:
+                if (i, 0) in values:
+                    value = values[(i, 0)]
+                    self.put(tensor, i, trip.builder.const(0.0, trip.fp)
+                             if value is None else value)
+            return [], {}
         if n is None:
             return rows, values
         fresh = {i: values[(i, 0)] for i in rows if (i, 0) in values}

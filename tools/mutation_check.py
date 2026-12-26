@@ -12777,10 +12777,11 @@ GROUPS = {
     # tiles it stores by halves and the sectors it asks L2 for ahead of them (`element_group.slot_asks`).
     'slotcarry': ('tests/test_slot_carry.py -n 8', [
         ("a pass that comes to more registers than it may",
-         sub(ME_GROUP, "        if any(load[p] + cost > budget for p in within):\n",
-             "        if any(load[p] + cost > budget for p in within[1:]):\n", 1)),
+         sub(ME_GROUP, "        if any(load[p] + cost > most for p in within):\n",
+             "        if any(load[p] + cost > most for p in within[1:]):\n", 1)),
         ("a double held in one register",
-         sub(ME_GROUP, "        cost = len(way) * size\n", "        cost = len(way)\n", 1)),
+         sub(ME_GROUP, "        cost, alone = len(way) * size, unstored(tensors[held[n]])\n",
+             "        cost, alone = len(way), unstored(tensors[held[n]])\n", 1)),
         ("rows a later pass adds to stored by both",
          sub(ME_GROUP, "            late[p] |= {cell for cell in way if tile(cell) in tiles[z]}\n", "", 1)),
         ("a column held for a pass whose lanes have another one",
@@ -14565,7 +14566,7 @@ GROUPS['gathered'] = (
          sub(ME_GROUP, '            add=copy.add or m != first) for m in members}\n',
              '            add=True) for m in members}\n', 1)),
         ('the sum left in the section unmarked',
-         sub(ME_GROUP, '    gathered = len(at) < len(ops)\n', '    gathered = False\n', 1)),
+         sub(ME_GROUP, '    gathered = len(at) < len(read)\n', '    gathered = False\n', 1)),
         ("a refusal's operation counted without the copies",
          sub(ME_GROUP, "                return None, (f'operation {at[n]} adds into {t.alias}, '\n",
              "                return None, (f'operation {n} adds into {t.alias}, '\n", 1)),
@@ -16531,6 +16532,95 @@ GROUPS['slotparts'] = (
      sub(ME_SECTION, '        trip.need, trip.kept = trip.cones.need(range('
                      '*trip.rows)), {}\n',
          '        trip.need = trip.cones.need(range(*trip.rows))\n', 1)),
+])
+
+# The orders of a chain that nothing stores (`element_group.unstored`), held
+# from one pass of the slot form to the next.
+GROUPS['unstored'] = (
+    'tests/test_unstored_orders.py tests/test_slot_carry.py -n 4', [
+    ('an order that one output reads',
+     sub(ME_GROUP, '        if dest in mixed and len(into) > 1:\n',
+         '        if dest in mixed:\n', 1)),
+    ('an order that no product has mixed',
+     sub(ME_GROUP, '        if dest in mixed and len(into) > 1:\n',
+         '        if dest is not None and len(into) > 1:\n', 1)),
+    ('a name assigned again taken for the one before',
+     sub(ME_GROUP, '            assigned[key] = assigned.get(key, 0) + 1\n',
+         '            assigned[key] = 1\n', 1)),
+    ('what an order is read for taken for what its operands are',
+     sub(ME_GROUP, '        if dest in orders:\n            into = {dest}\n',
+         '', 1)),
+    ('what follows an output taken for mixed',
+     sub(ME_GROUP, '        if dest is not None and (p.kind is Kind.MIXING or '
+                   'first in mixed\n                                 or second '
+                   'in mixed):\n',
+         '        if (p.kind is Kind.MIXING or first in mixed\n'
+         '                or second in mixed):\n', 1)),
+    ('what nothing reads computed',
+     sub(ME_GROUP, '        if dest.is_tmp and id(dest) not in needed:\n'
+                   '            continue\n        places.append(n)\n',
+         '        places.append(n)\n', 1)),
+    ('what is not computed taken for a sum that was gathered',
+     sub(ME_GROUP, '    gathered = len(at) < len(read)\n',
+         '    gathered = len(at) < len(ops)\n', 1)),
+    ('the operations counted without what nothing reads',
+     sub(ME_GROUP, '    at = [read[n] for n in at]\n', '', 1)),
+    ('another stand-in in every classification',
+     sub(ME_GROUP, '    if value not in standing:\n', '    if True:\n', 1)),
+    ('the orders among the outputs',
+     sub(ME_GROUP, '        elif not unstored(t) and not any(o is t for o in '
+                   'outputs):\n',
+         '        elif not any(o is t for o in outputs):\n', 1)),
+    ('the orders among the inputs',
+     sub(ME_GROUP, '        if unstored(tensor):\n            continue\n'
+                   '        buffer = Buffer(',
+         '        buffer = Buffer(', 1)),
+    ('the lanes form reading them from memory',
+     sub(ME_GROUP, '    lost = next((s.dest for s in section.steps if '
+                   'unstored(s.dest)), None)\n', '    lost = None\n', 1)),
+    ('a slot form without the registers for them',
+     sub(ME_GROUP, '        carry is None or id(s.dest) in carry.lost)), '
+                   'None)\n', '        carry is None)), None)\n', 1)),
+    ('a slot form that holds nothing',
+     sub(ME_GROUP, '        carry is None or id(s.dest) in carry.lost)), '
+                   'None)\n',
+         '        carry is not None and id(s.dest) in carry.lost)), None)\n',
+         1)),
+    ('their sectors asked for',
+     sub(ME_GROUP, '        if tensor.is_tmp or unstored(tensor) or not '
+                   'tensor.is_dense():\n',
+         '        if tensor.is_tmp or not tensor.is_dense():\n', 1)),
+    ('the shortest way first, whoever stores it',
+     sub(ME_GROUP, '            not unstored(tensors[held[item[0][2]]]),\n',
+         '', 1)),
+    ('the orders held to the budget',
+     sub(ME_GROUP, '        most = (max(budget, SLOT_UNSTORED) if alone\n',
+         '        most = (budget if alone\n', 1)),
+    ('the rest held to the budget beside them',
+     sub(ME_GROUP, '                else max(budget, *load) if kept_alone else '
+                   'budget)\n', '                else budget)\n', 1)),
+    ('as much as the fullest pass without them',
+     sub(ME_GROUP, '                else max(budget, *load) if kept_alone else '
+                   'budget)\n', '                else max(budget, *load))\n',
+         1)),
+    ('an order whose lanes change not missed',
+     sub(ME_GROUP, '    lost = {t for t, tensor in tensors.items()\n'
+                   '            if unstored(tensor) and t not in number}\n',
+         '    lost = set()\n', 1)),
+    ('an order written to memory',
+     sub(ME_SECTION, '    if unstored(tensor):\n        return\n', '', 1)),
+    ('a row neither stored nor held read from memory',
+     sub(ME_SECTION, "        if unstored(tensor):\n"
+                     "            raise InternalError(f'the slot form reads",
+         "        if False:\n"
+         "            raise InternalError(f'the slot form reads", 1)),
+    ('a row of zeros not held',
+     sub(ME_SECTION, '                    self.put(tensor, i, '
+                     'trip.builder.const(0.0, trip.fp)\n'
+                     '                             if value is None else '
+                     'value)\n            return [], {}\n',
+         '                    self.put(tensor, i, value)\n'
+         '            return [], {}\n', 1)),
 ])
 
 GROUPS['lanechoices'] = ('tests/test_lane_choices.py -n 4', [

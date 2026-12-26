@@ -99,6 +99,7 @@ Intel at F32 the lanes form, where its plan holds the output in one row range
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import enum
 import functools
@@ -1099,10 +1100,13 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
 
     # The sums an intermediate gathers for an element's tensor, as products
     # into that tensor; `at`, the operation each product is of.
-    products, at, why = _gathered(products)
+    read = _read_later(products)
+    products, at, why = _gathered(_unstored_orders([products[n]
+                                                    for n in read]))
     if why:
         return None, why
-    gathered = len(at) < len(ops)
+    gathered = len(at) < len(read)
+    at = [read[n] for n in at]
     # An element's own tensor the section writes and reads: every write
     # ahead of every read, and read only where written -- an output read back
     # whole by a later phase (`GroupSection.phases`), the order before as
@@ -1266,6 +1270,106 @@ def _gathered(products: Sequence[Product]
     return [p for _, p in out], [m for m, _ in out], ''
 
 
+def unstored(tensor) -> bool:
+    """Whether `tensor` is an order of a chain that nothing stores
+    (`_unstored_orders`): the lanes hold it in registers, or no form of the
+    layout takes the section."""
+    return getattr(tensor, 'unstored', False)
+
+
+def _stand_in(tensor, value: int):
+    """The tensor of the element's that nothing stores which stands for a
+    `value` of `tensor`, an intermediate -- the first it is assigned, or the
+    second: one for all classifications of a description, whose plan and
+    lowering tell tensors apart by identity."""
+    standing = vars(tensor).setdefault('stand_ins', {})
+    if value not in standing:
+        order = copy.copy(tensor)
+        order.is_tmp, order.unstored = False, True
+        standing[value] = order
+    return standing[value]
+
+
+def _read_later(products: Sequence[Product]) -> List[int]:
+    """The places of the `products` a kernel needs: those that write a tensor
+    of the element's, and an intermediate that one of them reads further on.
+    The others are no part of a section: a phase of theirs would have no
+    output (`GroupSection.phases`)."""
+    needed: Set[int] = set()
+    places = []
+    for n in reversed(range(len(products))):
+        dest = products[n].dest.tensor
+        if dest.is_tmp and id(dest) not in needed:
+            continue
+        places.append(n)
+        needed.update(id(sub.tensor) for sub in products[n].operands
+                      if sub.tensor.is_tmp)
+    return places[::-1]
+
+
+def _unstored_orders(products: Sequence[Product]) -> List[Product]:
+    """`products` with each intermediate that is an order of a chain taken as
+    a tensor of the element's that nothing stores (`unstored`): what a
+    mixing product computes, or what is computed from one, and that is read
+    for more than one output, an order among them -- the derivatives of the
+    nodal branch's fused predictor where no neighbor asks for them,
+    `gpu_derivative[1]`, which its next order, `I` and `Q` read.  So the
+    section has the phases it has where they are stored
+    (`GroupSection.phases`), and its slot form holds from one to the next
+    what no memory does (`slot_carry`).
+
+    Not an intermediate that a single output's steps read: they compute it,
+    or hold its column to mix it (`Cones`).  A name assigned again is another
+    intermediate from there on."""
+    assigned: Dict[int, int] = {}
+
+    def value(sub):
+        """The intermediate that `sub` is a window of, `(id, value)`: None
+        for the element's tensors."""
+        if sub is None or not sub.tensor.is_tmp:
+            return None
+        return id(sub.tensor), assigned.get(id(sub.tensor), 0)
+
+    # The intermediates each product reads and writes, and those computed
+    # from one that is mixed.
+    named, mixed = [], set()
+    for p in products:
+        first, second = value(p.first), value(p.second)
+        if p.dest.tensor.is_tmp and not p.add:
+            key = id(p.dest.tensor)
+            assigned[key] = assigned.get(key, 0) + 1
+        dest = value(p.dest)
+        named.append((first, second, dest))
+        if dest is not None and (p.kind is Kind.MIXING or first in mixed
+                                 or second in mixed):
+            mixed.add(dest)
+    # What each is read for, from the last product back.
+    read_for: Dict[tuple, Set[object]] = {}
+    orders: Dict[tuple, object] = {}
+    for p, (first, second, dest) in zip(reversed(products), reversed(named)):
+        into = {id(p.dest.tensor)} if dest is None else read_for.get(dest,
+                                                                     set())
+        if dest in mixed and len(into) > 1:
+            orders.setdefault(dest, _stand_in(p.dest.tensor, dest[1]))
+        if dest in orders:
+            into = {dest}
+        for each in (first, second):
+            if each is not None:
+                read_for.setdefault(each, set()).update(into)
+    if not orders:
+        return list(products)
+
+    def taken(sub, key):
+        if key not in orders:
+            return sub
+        return SubTensor(orders[key], sub.bbox, sub.offset, sub.sliced)
+
+    return [dataclasses.replace(p, **{
+        name: taken(getattr(p, name), key)
+        for name, key in zip(('first', 'second', 'dest'), keys)})
+            for p, keys in zip(products, named)]
+
+
 def _raised_first(products: Sequence[Product]) -> List[Product]:
     """`products` with each copy that assigns an element's tensor and the
     product right after it that adds into it taken the other way round --
@@ -1358,7 +1462,8 @@ def _section(steps: Tuple[Step, ...], dtype) -> GroupSection:
                 scalars.append(p.second.tensor)
             if p.dest.tensor.is_tmp:
                 keep(p.dest.tensor, Role.INTERMEDIATE, p.dest)
-            elif not any(o is p.dest.tensor for o in outputs):
+            elif not unstored(p.dest.tensor) and not any(
+                    o is p.dest.tensor for o in outputs):
                 outputs.append(p.dest.tensor)
             continue
         if p.scalar is not None and not any(
@@ -1377,10 +1482,12 @@ def _section(steps: Tuple[Step, ...], dtype) -> GroupSection:
         t = p.dest.tensor
         if t.is_tmp:
             keep(t, Role.INTERMEDIATE, p.dest)
-        elif not any(o is t for o in outputs):
+        elif not unstored(t) and not any(o is t for o in outputs):
             outputs.append(t)
     inputs, intermediates = [], []
     for tensor, role, rows, cols in boxes.values():
+        if unstored(tensor):
+            continue
         buffer = Buffer(tensor, role, _union(rows), _union(cols))
         (intermediates if role is Role.INTERMEDIATE else inputs).append(
             buffer)
@@ -5775,7 +5882,13 @@ def _chained_plan(section: GroupSection,
     columns, one range of its rows -- so that a column of a phase reads what
     the same lane wrote in the phases before, with no barrier between.  A
     phase that holds no warp's share alone the form does not take yet, nor
-    one that reads another's intermediate (`phase_refusal`)."""
+    one that reads another's intermediate (`phase_refusal`), nor a section
+    with an order nothing stores (`unstored`)."""
+    lost = next((s.dest for s in section.steps if unstored(s.dest)), None)
+    if lost is not None:
+        return None, (f'{lost.alias}, an order of the chain, is stored '
+                      f'nowhere, and the lanes form reads the orders before '
+                      f'from memory')
     plans: List[Optional[Lanes]] = []
     for phase in section.phases():
         if not phase.main:
@@ -6414,6 +6527,12 @@ def _chained_slots(section: GroupSection,
                       'out')
     first = taken[0]
     carry = slot_carry(section, plans, context)
+    lost = next((s.dest for s in section.steps if unstored(s.dest) and (
+        carry is None or id(s.dest) in carry.lost)), None)
+    if lost is not None:
+        return None, (f'{lost.alias}, an order of the chain, is stored '
+                      f'nowhere, and the registers a lane may hold across '
+                      f'the phases do not take it (`Options.slot_carry`)')
     registers = (max(p.registers for p in taken) if carry is None
                  else carry.registers)
     return Lanes(1, first.ranges, registers, 1, tuple(plans),
@@ -6434,6 +6553,10 @@ def _chained_slots(section: GroupSection,
 #: took 0.82 in F32 and 170 took 0.89 in F64 (Vista 1269748).  Elsewhere every
 #: pass reads the element's memory: not measured.
 SLOT_CARRY = {'sm_100': {4: 170, 8: 250}, 'sm_90': {4: 170, 8: 250}}
+
+#: The registers a pass may come to for the orders nothing stores
+#: (`unstored`), where that is more: held, or the section has no slot form.
+SLOT_UNSTORED = 250
 
 #: The architectures, by prefix, on which the slot form stores a tile it
 #: assigns in part by halves and asks L2 for the sectors of its columns ahead
@@ -6542,7 +6665,7 @@ def slot_asks(section: GroupSection, plans: Sequence[Optional[Lanes]],
     asks = []
     for t, (first, rows) in fresh.items():
         tensor = tensors[t]
-        if tensor.is_tmp or not tensor.is_dense():
+        if tensor.is_tmp or unstored(tensor) or not tensor.is_dense():
             continue
         lower = [int(x) for x in tensor.bbox.lower()]
         stride = int(tensor.bbox.sizes()[0]) * size
@@ -6581,6 +6704,9 @@ class Carry:
     #: words.
     registers: int
     tensors: tuple = field(compare=False)
+    #: The `id`s of the tensors nothing stores (`unstored`) of which some
+    #: rows found no room.
+    lost: FrozenSet[int] = field(default=frozenset(), compare=False)
 
 
 class SlotPass(NamedTuple):
@@ -6675,6 +6801,9 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
     the next that reads them, the shortest ways first, as long as no pass
     comes to more than `slot_budget` registers, its own among them.
 
+    What nothing stores (`unstored`) goes before all others: a pass finds it
+    held, or no slot form is planned (`Carry.lost`).
+
     Adding to rows of a tile reads those of the others the section has
     touched as well: the tile is then written whole.  Not a tensor the
     passes hold columns of from another first one on: a lane's column of it
@@ -6723,13 +6852,24 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
     load = [each.registers for each in passes]
     keep: List[Set[Tuple[int, int]]] = [set() for _ in passes]
     late: List[Set[Tuple[int, int]]] = [set() for _ in passes]
+    lost = {t for t, tensor in tensors.items()
+            if unstored(tensor) and t not in number}
+    kept_alone = False
     for (a, z, n), way in sorted(ways.items(), key=lambda item: (
+            not unstored(tensors[held[item[0][2]]]),
             item[0][1] - item[0][0], len(item[1]), item[0])):
         # A pass that holds the rows it reads by itself has them in its own.
         within = range(a + 1, z if passes[z].whole and all(
             i in passes[z].reads.get(held[n], ()) for _, i in way) else z + 1)
-        cost = len(way) * size
-        if any(load[p] + cost > budget for p in within):
+        cost, alone = len(way) * size, unstored(tensors[held[n]])
+        # They come first: with one of them held, the rest may come to as
+        # much as the pass that holds the most of them.
+        kept_alone = kept_alone or alone
+        most = (max(budget, SLOT_UNSTORED) if alone
+                else max(budget, *load) if kept_alone else budget)
+        if any(load[p] + cost > most for p in within):
+            if alone:
+                lost.add(held[n])
             continue
         for p in within:
             load[p] += cost
@@ -6737,7 +6877,7 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
             keep[p] |= way
             late[p] |= {cell for cell in way if tile(cell) in tiles[z]}
     return Carry(tuple(map(frozenset, keep)), tuple(map(frozenset, late)),
-                 max(load), tuple(tensors[t] for t in held))
+                 max(load), tuple(tensors[t] for t in held), frozenset(lost))
 
 
 def _slots_plan(section: GroupSection, context,

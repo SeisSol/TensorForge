@@ -408,7 +408,10 @@ def _read_again(d):
 
 
 def _added_behind(d):
-    d['operations'].insert(-2, d['operations'].pop())
+    """And read behind it: what nothing reads is not computed."""
+    taken = d['operations'].pop()
+    d['operations'].insert(-2, taken)
+    d['operations'].append(copy.deepcopy(taken))
 
 
 def _cell_between(d):
@@ -482,12 +485,13 @@ def test_what_is_no_sum_the_cell_takes_once(name):
 def test_a_refusal_behind_a_sum_names_the_operation_handed_over():
     """An operation behind the copy keeps its number, the copy counted."""
     d = _variant('summed')
-    later = copy.deepcopy(_tensor(d, 'faceSum'))
-    later['name'] = 'later'
+    flux, lift = (copy.deepcopy(d['operations'][n]) for n in (8, 9))
+    later = copy.deepcopy(_tensor(d, flux['result']['name']))
+    later['name'] = lift['args'][1]['name'] = 'later'
+    flux['result']['name'], flux['linear']['add'] = 'later', [0, 1]
+    lift['result']['name'] = 'Q'
     d['tensors'].append(later)
-    added = copy.deepcopy(d['operations'][9])
-    added['result']['name'] = 'later'
-    d['operations'].append(added)
+    d['operations'] += [flux, lift]
     section, why = eg.classify(_read(d))
     assert section is None
     assert why == 'operation 21 adds into later, which nothing assigned'
