@@ -9,6 +9,12 @@ name: pre-commit
 on:
   - push
 
+# A push takes the place of the one before it on its branch.  On master what
+# has started finishes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_name != 'master' }}
+
 jobs:
   pre-commit:
     name: pre-commit
