@@ -873,6 +873,26 @@ def _whole(sub) -> bool:
             == tuple(int(x) for x in box.upper()))
 
 
+def own_number(view) -> bool:
+    """Whether a factor -- a view over no axis -- is one number of a matrix
+    each element has of its own, at the view's offset: the geometry the
+    derivatives along the reference axes are taken to the physical ones by."""
+    tensor = view.tensor
+    return (len(view.bbox.lower()) == 0 and tensor.bbox is not None
+            and len(tensor.bbox.lower()) == len(view.offset) > 0
+            and _addressed(tensor) is None and tensor.is_dense())
+
+
+def known_number(view) -> float:
+    """A factor's number, where the description holds it: its tensor's, or of
+    a matrix the entry at the view's offset."""
+    import numpy as np
+    values = np.asarray(view.tensor.get_values())
+    at = tuple(int(x) for x in view.offset)
+    return float(values[at] if at and len(at) == values.ndim
+                 else values.reshape(-1)[0])
+
+
 def _scaled(op) -> Optional[Tuple[object, object]]:
     """A scaled copy -- `dest (+)= src`, or `dest (+)= src * s` with `s` a
     scalar -- as `(src, s)`, `s` None for a plain copy; else None."""
@@ -950,7 +970,9 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
                     return None, 'the operands are of more than one type'
             if scalar is not None and (
                     scalar.tensor.addressing is not Addressing.SCALAR
-                    and not scalar.tensor.has_values()):
+                    and not scalar.tensor.has_values()
+                    and not (own_number(scalar)
+                             and scalar.tensor.datatype is dtype)):
                 return None, (f'operation {n} scales by '
                               f'{scalar.tensor.alias}, which is no scalar '
                               f'the kernel is handed or holds')
@@ -5286,6 +5308,9 @@ class Lanes:
     #: What a lane of a chained section's slot form holds from one pass to
     #: the next (`slot_carry`), or None: each reads the element's memory.
     carry: Optional['Carry'] = None
+    #: How many rows of the output the slot form computes at a time
+    #: (`slot_part`), 0 for all.
+    part: int = 0
 
     @property
     def warps(self) -> int:
@@ -6095,8 +6120,35 @@ def _shuffle_kind(width: int, sources: Sequence[int],
 BROADCASTS = True
 
 
+def _tables_apart(needs: Dict[int, Set[int]], count: int,
+                  apart: Sequence[Dict[int, Set[int]]]
+                  ) -> Dict[int, Dict[int, int]]:
+    """By lane, the shuffle of `count` that brings each quantity it needs,
+    where the products mix operands of their own (`apart`, each one's needs):
+    an operand is shuffled by every one that brings some lane a quantity of
+    it, so that those of one operand are to share theirs.  Operand by
+    operand, the lanes that have the fewest shuffles left first, each into
+    one its operand has already where the lane has that one free."""
+    taken: Dict[int, Dict[int, int]] = {lane: {} for lane in needs}
+    for mine in apart:
+        used: Set[int] = {taken[lane][x] for lane, xs in mine.items()
+                          for x in xs if x in taken[lane]}
+        for lane in sorted(mine, key=lambda lane: (
+                -len(taken[lane]) - len(mine[lane]), lane)):
+            for x in sorted(mine[lane]):
+                if x in taken[lane]:
+                    continue
+                free = [k for k in range(count)
+                        if k not in taken[lane].values()]
+                k = next((k for k in free if k in used), free[0])
+                taken[lane][x] = k
+                used.add(k)
+    return taken
+
+
 def plan_exchange(mapping: SlotMapping, needs: Dict[int, Set[int]],
-                  depth: Optional[int] = None) -> Exchange:
+                  depth: Optional[int] = None,
+                  apart: Sequence[Dict[int, Set[int]]] = ()) -> Exchange:
     """The shuffles that bring every lane the quantities of its element it
     needs from other lanes (`needs`, by lane), one slot a lane: as many as
     the most a lane needs -- a provider hands its one register to whoever
@@ -6118,10 +6170,20 @@ def plan_exchange(mapping: SlotMapping, needs: Dict[int, Set[int]],
     count = max((len(n) for n in needs.values()), default=0)
     sources = [list(range(width)) for _ in range(count)]
     received = [[-1] * width for _ in range(count)]
-    for lane, _, element, quantity in mapping.items:
-        order = sorted(needs.get(lane, ()),
-                       key=lambda x: ((x - quantity) % quantities, x))
-        for k, x in enumerate(order):
+    tables = {lane: {x: k for k, x in enumerate(sorted(
+        needs.get(lane, ()), key=lambda x: ((x - quantity) % quantities, x)))}
+        for lane, _, _, quantity in mapping.items}
+
+    def shuffles(tables):
+        return sum(len({tables[lane][x] for lane, xs in mine.items()
+                        for x in xs}) for mine in apart)
+
+    if len(apart) > 1:
+        other = _tables_apart(needs, count, apart)
+        if shuffles(other) < shuffles(tables):
+            tables = other
+    for lane, _, element, _ in mapping.items:
+        for x, k in tables[lane].items():
             sources[k][lane] = mapping.place(element, x)[0]
             received[k][lane] = x
     kinds = tuple(_shuffle_kind(width, s, r)
@@ -6159,13 +6221,13 @@ def _possible(tensor, row: int, col: int) -> bool:
     return tensor.is_dense() or bool(tensor.spp.is_nz((row, col)))
 
 
-def slot_needs(section: GroupSection, mapping: SlotMapping,
-               first: int) -> Dict[int, Set[int]]:
+def slot_needs(section: GroupSection, mapping: SlotMapping, first: int,
+               operand=None) -> Dict[int, Set[int]]:
     """By lane, the quantities its output column's mixing products read
     from other lanes: each contraction index whose cell of the small
     operand may be nonzero at the lane's column, `first` the output's first
     column -- every one for a dense star, two or three for SeisSol's
-    sparse one."""
+    sparse one.  `operand`: of the products alone that mix this tensor."""
     needs: Dict[int, Set[int]] = {}
     for lane, _, _, quantity in mapping.items:
         mine = needs.setdefault(lane, set())
@@ -6174,6 +6236,8 @@ def slot_needs(section: GroupSection, mapping: SlotMapping,
             for p in step.products:
                 if p.kind is not Kind.MIXING or not (
                         p.cols[0] <= col < p.cols[1]):
+                    continue
+                if operand is not None and p.first.tensor is not operand:
                     continue
                 for k in range(*p.depth):
                     if k != col and _possible(p.second.tensor, k, col):
@@ -6238,14 +6302,17 @@ def slot_shuffles(section: GroupSection, plan: 'Lanes') -> int:
     return len(shuffles)
 
 
-def slot_registers(section: GroupSection, plan: 'Lanes') -> int:
+def slot_registers(section: GroupSection, plan: 'Lanes',
+                   part: int = 0) -> int:
     """The plan's estimate of what a lane of the slot form holds, in 32-bit
     words: its output column's rows, the mixing products' coefficients, a
     row's shuffled values and own tile, the column it holds of an
     intermediate it mixes (`Cones.mixed_rows`: the corrector's jump of a
     face, 21 rows at o6), a source lane a shuffle, and a few
     temporaries -- not a value it keeps for several products
-    (`multi_element._LaneTrip.kept`)."""
+    (`multi_element._LaneTrip.kept`).  Where it computes the intermediates
+    `part` rows at a time (`slot_part`), those rows of them, and the column
+    of the element's they are formed from."""
     cones = Cones(section)
     first = cones.cols[0]
     size = 2 if section.dtype is Datatype.F64 else 1
@@ -6255,7 +6322,14 @@ def slot_registers(section: GroupSection, plan: 'Lanes') -> int:
     tile = max(1, 16 // section.dtype.size())
     rows = cones.rows[1] - cones.rows[0]
     held = rows + coefficients + plan.exchange.count + tile
-    held += cones.mixed_rows()
+    if part:
+        lo, hi = cones.rows
+        held += max(cones.mixed_rows(cones.need(range(i, min(i + part, hi))))
+                    for i in range(lo, hi, part))
+        held += sum(map(len, _rows_read(section, cones,
+                                        range(lo, hi)).values()))
+    else:
+        held += cones.mixed_rows()
     return held * size + plan.exchange.count + 8
 
 
@@ -6322,7 +6396,7 @@ def _chained_slots(section: GroupSection,
         if why is not None:
             return None, (f'the phase into {phase.main[-1].dest.alias}: '
                           f'{why}')
-        plan, why = _slots_plan(section.phase_section(phase), context)
+        plan, why = _slots_plan(section.phase_section(phase), context, True)
         if plan is None:
             return None, (f'the phase into {phase.main[-1].dest.alias}: '
                           f'{why}')
@@ -6508,13 +6582,16 @@ class SlotPass(NamedTuple):
     """One pass of a chained section in the slot form: the rows it reads,
     adds to and assigns of its lanes' columns, by the tensor's `id`, the
     column its first lane holds, and what a lane holds for the pass alone,
-    in 32-bit words by the plan's estimate."""
+    in 32-bit words by the plan's estimate -- the rows it reads among it
+    where it computes its intermediates a few rows at a time (`whole`,
+    `slot_part`)."""
 
     reads: Dict[int, Set[int]]
     adds: Dict[int, Set[int]]
     assigns: Dict[int, Set[int]]
     first: int
     registers: int
+    whole: bool = False
 
 
 def _rows_read(section: GroupSection, cones: Cones, rows
@@ -6542,8 +6619,8 @@ def _rows_read(section: GroupSection, cones: Cones, rows
     return reads
 
 
-def slot_passes(section: GroupSection,
-                plans: Sequence[Optional[Lanes]]) -> List[SlotPass]:
+def slot_passes(section: GroupSection, plans: Sequence[Optional[Lanes]]
+                ) -> List[SlotPass]:
     """The passes of a chained section in the slot form, in order
     (`multi_element._slots`): of each phase the steps that compute its
     output, then its scaled copies one by one, which find that output in
@@ -6564,7 +6641,7 @@ def slot_passes(section: GroupSection,
             passes.append(SlotPass(
                 _rows_read(sub, cones, range(*plan.ranges[0])),
                 {} if assigns else written, written if assigns else {},
-                first, plan.registers))
+                first, plan.registers, plan.part > 0))
         else:
             last = phase.scales[-1].dest
             first = min(step.cols[0] for step in phase.scales
@@ -6643,20 +6720,25 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
     late: List[Set[Tuple[int, int]]] = [set() for _ in passes]
     for (a, z, n), way in sorted(ways.items(), key=lambda item: (
             item[0][1] - item[0][0], len(item[1]), item[0])):
+        # A pass that holds the rows it reads by itself has them in its own.
+        within = range(a + 1, z if passes[z].whole and all(
+            i in passes[z].reads.get(held[n], ()) for _, i in way) else z + 1)
         cost = len(way) * size
-        if any(load[p] + cost > budget for p in range(a + 1, z + 1)):
+        if any(load[p] + cost > budget for p in within):
             continue
+        for p in within:
+            load[p] += cost
         for p in range(a, z):
-            load[p + 1] += cost
             keep[p] |= way
             late[p] |= {cell for cell in way if tile(cell) in tiles[z]}
     return Carry(tuple(map(frozenset, keep)), tuple(map(frozenset, late)),
                  max(load), tuple(tensors[t] for t in held))
 
 
-def _slots_plan(section: GroupSection,
-                context) -> Tuple[Optional[Lanes], str]:
-    """The slot form's plan of a section of one output (`slots_plan`)."""
+def _slots_plan(section: GroupSection, context,
+                chained: bool = False) -> Tuple[Optional[Lanes], str]:
+    """The slot form's plan of a section of one output (`slots_plan`), or of
+    a phase of a `chained` one."""
     if len(section.outputs) != 1:
         return None, (f'the slot form writes one output, not '
                       f'{len(section.outputs)}')
@@ -6718,12 +6800,17 @@ def _slots_plan(section: GroupSection,
     depth = max((p.depth[1] - first for step in section.steps
                  for p in step.products if p.kind is Kind.MIXING),
                 default=quantities)
-    exchange = plan_exchange(mapping, slot_needs(section, mapping, first),
-                             depth)
+    mixed = {id(p.first.tensor): p.first.tensor for step in section.steps
+             for p in step.products if p.kind is Kind.MIXING}
+    exchange = plan_exchange(
+        mapping, slot_needs(section, mapping, first), depth,
+        [slot_needs(section, mapping, first, t) for t in mixed.values()])
     plan = Lanes(1, (cones.rows,), 0, 1, (), mapping, exchange)
-    registers = slot_registers(section, plan)
-    return dataclasses.replace(plan, registers=registers, units=slot_warps(
-        context, mapping.elements, registers)), ''
+    part = slot_part(section, context, chained)
+    registers = slot_registers(section, plan, part)
+    return dataclasses.replace(
+        plan, registers=registers, part=part,
+        units=slot_warps(context, mapping.elements, registers)), ''
 
 
 def fill(section: GroupSection, context,
@@ -8020,6 +8107,20 @@ def slot_widths(section: GroupSection, context) -> Tuple[int, ...]:
     if asked == 'auto' and most > 16 and _slot_narrow(section):
         most = 16
     return tuple(max(1, n // size) for n in (32, 16) if n <= most)
+
+
+def slot_part(section: GroupSection, context, chained: bool = False) -> int:
+    """How many rows at a time a pass of the slot form computes the
+    intermediates it mixes (`Options.slot_part`), 0 for all: where every step
+    into the output mixes one, and under `auto` in a phase of a `chained`
+    section alone, whose later phases need the registers."""
+    asked = context.get_user_options().slot_part
+    if asked == 'off' or not all(
+            step.kind is Kind.MIXING and all(
+                p.first.tensor.is_tmp for p in step.products)
+            for step in Cones(section).outputs):
+        return 0
+    return int(chained) if asked == 'auto' else asked
 
 
 def slot_ahead(section: GroupSection, context) -> bool:

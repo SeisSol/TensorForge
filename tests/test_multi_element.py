@@ -2861,9 +2861,11 @@ def _padding_cells(gen):
                 t = getattr(m, 'tensor', m)
                 tensors.setdefault(t.alias, t)
                 if m is not t:
+                    # A view over no axis, a copy's factor, is one entry.
                     held.setdefault(t.alias, []).append(
                         [(int(lo), int(hi)) for lo, hi in zip(m.bbox.lower(),
-                                                              m.bbox.upper())])
+                                                              m.bbox.upper())]
+                        or [(int(at), int(at) + 1) for at in m.offset])
     masks = {}
     for alias, t in tensors.items():
         if (t.is_tmp or not t.bbox.lower() or not t.is_dense()

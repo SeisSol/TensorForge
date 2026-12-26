@@ -7372,7 +7372,7 @@ GROUPS = {
          sub(ME_SECTION, '        held = trip.holds is not None and trip.holds is source\n',
              '        held = False\n', 1)),
         ('a scaled copy without its factor',
-         sub(ME_SECTION, '        scale = None if p.second is None else _scalar(trip, p.second.tensor)\n',
+         sub(ME_SECTION, '        scale = None if p.second is None else _scalar(trip, p.second)\n',
              '        scale = None\n', 1)),
         ('a scaled sum assigning',
          sub(ME_SECTION, '                if p.add:\n                    old = trip.own(dest, i, trip.col)\n',
@@ -8917,8 +8917,8 @@ GROUPS = {
          sub(TUNING, '    return tuple(count * SLOT_WARPS // warps for count in SLOT_MIN_BLOCKS)\n',
              '    return SLOT_MIN_BLOCKS\n', 1)),
         ('the exchange taking its needs unrotated',
-         sub(ME_GROUP, '                       key=lambda x: ((x - quantity) % quantities, x))\n',
-             '                       key=lambda x: x)\n', 1)),
+         sub(ME_GROUP, '        needs.get(lane, ()), key=lambda x: ((x - quantity) % quantities, x)))}\n',
+             '        needs.get(lane, ()), key=lambda x: x))}\n', 1)),
         ("a shuffle reading the first element's lane",
          sub(ME_GROUP, '            sources[k][lane] = mapping.place(element, x)[0]\n',
              '            sources[k][lane] = mapping.place(0, x)[0]\n', 1)),
@@ -10488,7 +10488,8 @@ GROUPS = {
              "                if scaled:\n"
              "                    x = self.scaled(product, k, x)\n", 1)),
         ("one factor for every product",
-         sub(ME_SECTION, "        key = ('factor', id(product.scalar.tensor))\n",
+         sub(ME_SECTION, "        key = ('factor', id(product.scalar.tensor),\n"
+                         "               *map(int, product.scalar.offset))\n",
              "        key = ('factor', 0)\n", 1)),
         ("a scaled operand taken for every contraction index",
          sub(ME_SECTION, "        key = (id(product), k, self.slot)\n        if key not in self.times:\n",
@@ -10509,11 +10510,11 @@ GROUPS = {
          sub(ME_SECTION, "        factor = _star_factor(trip, m, p)\n        if factor is not None:\n",
              "        factor = _star_factor(trip, m, p)\n        if False:\n", 1)),
         ("the star step's factor dropped from the folded A",
-         sub(ME_SECTION, "    factors = [_scalar(trip, p.scalar.tensor) for p in (mixing, product)\n",
-             "    factors = [_scalar(trip, p.scalar.tensor) for p in (product,)\n", 1)),
+         sub(ME_SECTION, "    factors = [_scalar(trip, p.scalar) for p in (mixing, product)\n",
+             "    factors = [_scalar(trip, p.scalar) for p in (product,)\n", 1)),
         ("the product's own factor dropped from the folded A",
-         sub(ME_SECTION, "    factors = [_scalar(trip, p.scalar.tensor) for p in (mixing, product)\n",
-             "    factors = [_scalar(trip, p.scalar.tensor) for p in (mixing,)\n", 1)),
+         sub(ME_SECTION, "    factors = [_scalar(trip, p.scalar) for p in (mixing, product)\n",
+             "    factors = [_scalar(trip, p.scalar) for p in (mixing,)\n", 1)),
         ("two factors taken for one",
          sub(ME_SECTION, "    return trip.builder.op('mul', trip.fp, factors[0], factors[1], hint='f')\n",
              "    return factors[0]\n", 1)),
@@ -11918,8 +11919,7 @@ GROUPS = {
          sub(ME_SECTION, "                  else int(tensor.linear_index((row, k))))\n",
              "                  else _address(b, tensor, row, k))\n", 1)),
         ("a scaled copy's factor left out",
-         sub(ME_SECTION, "            scale = None if p.second is None else _scalar(self,\n"
-                         "                                                          p.second.tensor)\n",
+         sub(ME_SECTION, "            scale = None if p.second is None else _scalar(self, p.second)\n",
              "            scale = None\n", 1)),
         ("the jump not held for the output's own mixing",
          sub(ME_SECTION, "    kept = trip.hold(step)\n", "    kept = []\n", 1)),
@@ -12776,8 +12776,8 @@ GROUPS = {
     # tiles it stores by halves and the sectors it asks L2 for ahead of them (`element_group.slot_asks`).
     'slotcarry': ('tests/test_slot_carry.py -n 8', [
         ("a pass that comes to more registers than it may",
-         sub(ME_GROUP, "        if any(load[p] + cost > budget for p in range(a + 1, z + 1)):\n",
-             "        if any(load[p] + cost > budget for p in range(a + 2, z + 1)):\n", 1)),
+         sub(ME_GROUP, "        if any(load[p] + cost > budget for p in within):\n",
+             "        if any(load[p] + cost > budget for p in within[1:]):\n", 1)),
         ("a double held in one register",
          sub(ME_GROUP, "        cost = len(way) * size\n", "        cost = len(way)\n", 1)),
         ("rows a later pass adds to stored by both",
@@ -16423,6 +16423,115 @@ GROUPS['repeats'] = ('tests/test_repeats.py -n 4', [
 # round and the products of a group of elements.
 REDUCTION = Path(
     'src/tensorforge/backend/instructions/compute/reduction.py')
+#: One entry of a matrix as the factor of a copy or a product.
+GROUPS['ownnumber'] = (
+    'tests/test_gradient_predictor.py tests/test_host_reference.py -n 4', [
+    ('an entry of a matrix the batch shares taken for the element\'s own',
+     sub(ME_GROUP, "            and _addressed(tensor) is None and "
+                   "tensor.is_dense())\n",
+         "            and tensor.is_dense())\n", 1)),
+    ('an entry of a matrix stored by its entries taken for one in place',
+     sub(ME_GROUP, "            and _addressed(tensor) is None and "
+                   "tensor.is_dense())\n",
+         "            and _addressed(tensor) is None)\n", 1)),
+    ('a whole matrix taken for a number',
+     sub(ME_GROUP, '    return (len(view.bbox.lower()) == 0 and tensor.bbox '
+                   'is not None\n', '    return (tensor.bbox is not None\n', 1)),
+    ('a number of another type taken',
+     sub(ME_GROUP, '                             and scalar.tensor.datatype '
+                   'is dtype)):\n', '                             )):\n', 1)),
+    ('the first number of a matrix the description holds taken for any',
+     sub(ME_GROUP, '    return float(values[at] if at and len(at) == '
+                   'values.ndim\n', '    return float(values[at] if False\n',
+         1)),
+    ('an entry of the element\'s own read at the matrix\'s first',
+     sub(ME_SECTION, '                int(tensor.linear_index(at)), '
+                     'type_=trip.fp,\n',
+         '                0, type_=trip.fp,\n', 1)),
+    ('two entries of one matrix read as one',
+     sub(ME_SECTION, "        key = ('number', id(tensor), at)\n",
+         "        key = ('number', id(tensor))\n", 1)),
+    ('two products\' factors out of one matrix taken for one',
+     sub(ME_SECTION, "        key = ('factor', id(product.scalar.tensor),\n"
+                     "               *map(int, product.scalar.offset))\n",
+         "        key = ('factor', id(product.scalar.tensor))\n", 1)),
+    ('per element, a factor read at the matrix\'s first entry',
+     sub(EPILOGUE, '                                [int(o) for o in '
+                   'view.offset or ()], False)\n',
+         '                                [], False)\n', 1)),
+    ('per element, a factor staged like an operand',
+     sub(MLB, '        len(symbol.obj.shape) == 0 or self._ops[i].bbox.rank() '
+              '== 0)\n', '        len(symbol.obj.shape) == 0)\n', 1)),
+    ('the reads ahead of a window asked of a factor',
+     sub(OPERATOR_COPIES, '                    len(tensor.shape) and '
+                          'len(window.lower())\n'
+                          '                    and len(view.bbox.lower())):\n',
+         '                    len(tensor.shape) and len(window.lower())):\n',
+         1)),
+    ('the reference taking the first entry',
+     sub(Path('src/tensorforge/reference/descriptors.py'),
+         '            scalar = scalar * (arr[at] if at and len(at) == '
+         'arr.ndim\n', '            scalar = scalar * (arr[at] if False\n',
+         1)),
+])
+
+#: The shuffles of a section whose products mix several operands, and its
+#: intermediates computed a few rows at a time.
+GROUPS['slotparts'] = (
+    'tests/test_gradient_predictor.py tests/test_slot_carry.py -n 4', [
+    ('every operand\'s columns by whatever shuffle comes first',
+     sub(ME_GROUP, '        if shuffles(other) < shuffles(tables):\n',
+         '        if False:\n', 1)),
+    ('the operands kept apart where that saves nothing',
+     sub(ME_GROUP, '        if shuffles(other) < shuffles(tables):\n',
+         '        if True:\n', 1)),
+    ('a lane\'s column by the first shuffle it has left',
+     sub(ME_GROUP, '                k = next((k for k in free if k in used), '
+                   'free[0])\n', '                k = free[0]\n', 1)),
+    ('the shuffles an operand shares with one before forgotten',
+     sub(ME_GROUP, '        used: Set[int] = {taken[lane][x] for lane, xs in '
+                   'mine.items()\n'
+                   '                          for x in xs if x in '
+                   'taken[lane]}\n', '        used: Set[int] = set()\n', 1)),
+    ('the lanes choosing in order',
+     sub(ME_GROUP, '                -len(taken[lane]) - len(mine[lane]), '
+                   'lane)):\n', '                lane,)):\n', 1)),
+    ('each operand\'s needs those of all',
+     sub(ME_GROUP, '                if operand is not None and p.first.tensor '
+                   'is not operand:\n                    continue\n', '', 1)),
+    ('in parts where a step mixes the element',
+     sub(ME_GROUP, '                p.first.tensor.is_tmp for p in '
+                   'step.products)\n', '                True for p in '
+                                       'step.products)\n', 1)),
+    ('four rows by default',
+     sub(ME_GROUP, "    return int(chained) if asked == 'auto' else asked\n",
+         "    return 4 * chained if asked == 'auto' else asked\n", 1)),
+    ('a section that is no chain in parts by default',
+     sub(ME_GROUP, "    return int(chained) if asked == 'auto' else asked\n",
+         "    return 1 if asked == 'auto' else asked\n", 1)),
+    ('what is held for the parts not counted',
+     sub(ME_GROUP, '        held += sum(map(len, _rows_read(section, cones,\n'
+                   '                                        range(lo, hi)).'
+                   'values()))\n', '', 1)),
+    ('a pass\'s own rows counted twice',
+     sub(ME_GROUP, '        within = range(a + 1, z if passes[z].whole and '
+                   'all(\n            i in passes[z].reads.get(held[n], ()) '
+                   'for _, i in way) else z + 1)\n',
+         '        within = range(a + 1, z + 1)\n', 1)),
+    ('what the last pass holds of another counted for none',
+     sub(ME_GROUP, '        within = range(a + 1, z if passes[z].whole and '
+                   'all(\n            i in passes[z].reads.get(held[n], ()) '
+                   'for _, i in way) else z + 1)\n',
+         '        within = range(a + 1, z)\n', 1)),
+    ('the element\'s column read again for every part',
+     sub(ME_SECTION, '    trip.whole = _rows_read(trip.section, trip.cones, '
+                     'range(*rows))\n', '    trip.whole = None\n', 1)),
+    ('the intermediates of one part taken for the next\'s',
+     sub(ME_SECTION, '        trip.need, trip.kept = trip.cones.need(range('
+                     '*trip.rows)), {}\n',
+         '        trip.need = trip.cones.need(range(*trip.rows))\n', 1)),
+])
+
 GROUPS['lanechoices'] = ('tests/test_lane_choices.py -n 4', [
     ('a run of rows chosen by a branch',
      sub(SYM, '                elif context.get_user_options()'

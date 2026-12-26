@@ -2881,7 +2881,7 @@ def _star_factor(trip, mixing, product):
     step's product's (`mixing`) times the asynchronous step's (`product`),
     each a number or the value the kernel is handed (`_scalar`) -- a
     product of the two alone none -- or None where neither is scaled."""
-    factors = [_scalar(trip, p.scalar.tensor) for p in (mixing, product)
+    factors = [_scalar(trip, p.scalar) for p in (mixing, product)
                if p.scalar is not None]
     if not factors:
         return None
@@ -6054,9 +6054,10 @@ class _LaneTrip:
         """A scaled product's factor (`element_group.Product.scalar`): its
         number where the description has it, else the value the kernel is
         handed (`_scalar`) -- once a pass."""
-        key = ('factor', id(product.scalar.tensor))
+        key = ('factor', id(product.scalar.tensor),
+               *map(int, product.scalar.offset))
         if key not in self.small:
-            self.small[key] = _scalar(self, product.scalar.tensor)
+            self.small[key] = _scalar(self, product.scalar)
         return self.small[key]
 
     def folds(self, product) -> bool:
@@ -6142,8 +6143,7 @@ class _LaneTrip:
                 acc = self.walk(source, mine, acc)
                 continue
             held = None if source is None else self.value(source, mine)
-            scale = None if p.second is None else _scalar(self,
-                                                          p.second.tensor)
+            scale = None if p.second is None else _scalar(self, p.second)
             self.tiles, self.covers = {}, {}
             for j in slots:
                 self.slot = j
@@ -6468,7 +6468,7 @@ def _scaled(trip, step) -> None:
     b, fp = trip.builder, trip.fp
     for p in step.products:
         source, dest = p.first.tensor, p.dest.tensor
-        scale = None if p.second is None else _scalar(trip, p.second.tensor)
+        scale = None if p.second is None else _scalar(trip, p.second)
         rows = range(int(p.first.bbox.lower()[0]),
                      int(p.first.bbox.upper()[0]))
         held = trip.holds is not None and trip.holds is source
@@ -6498,19 +6498,28 @@ def _scaled(trip, step) -> None:
 
 def _factor_value(product) -> float:
     """A scaled product's factor as the description holds it."""
-    import numpy as np
-    return float(np.asarray(product.scalar.tensor.get_values()).reshape(-1)[0])
+    from tensorforge.generators.element_group import known_number
+    return known_number(product.scalar)
 
 
-def _scalar(trip, tensor):
+def _scalar(trip, view):
     """A scaled copy's factor, or a scaled product's: its number where the
-    description has it, else the value the kernel is handed
+    description has it, one of the element's own (`element_group.
+    own_number`), read once a trip, or the value the kernel is handed
     (`element_group.Role.SCALAR`)."""
-    b = trip.builder
+    from tensorforge.generators.element_group import known_number, own_number
+    b, tensor = trip.builder, view.tensor
+    if own_number(view):
+        at = tuple(int(x) for x in view.offset)
+        key = ('number', id(tensor), at)
+        if key not in trip.small:
+            trip.small[key] = b.load(
+                _bound(b, trip.symbols[id(tensor)]),
+                int(tensor.linear_index(at)), type_=trip.fp,
+                uniform=Uniformity.LANE, hint='c')
+        return trip.small[key]
     if tensor.has_values():
-        import numpy as np
-        return b.const(float(np.asarray(tensor.get_values()).reshape(-1)[0]),
-                       trip.fp)
+        return b.const(known_number(view), trip.fp)
     # As `ScalarContractionInstruction` reads one: the number its binding
     # published in this body, else the parameter by its name.
     symbol = trip.symbols[id(tensor)]
@@ -6704,6 +6713,11 @@ class _SlotTrip(_LaneTrip):
         #: The column read of a tensor of fewer than the output has
         #: (`narrowed`), by where its own end.
         self.narrow: Dict[int, object] = {}
+        #: Where the pass works its rows a few at a time (`_parts`): the rows
+        #: it reads of the lane's columns, by tensor, and the tiles read of
+        #: them, held for the parts behind; None elsewhere.
+        self.whole: Optional[Dict[int, Set[int]]] = None
+        self.whole_tiles: Dict[tuple, object] = {}
         #: Each shuffle's source lane, read from its table (`source`).
         self.sources: Dict[int, object] = {}
         #: Each mixing product's terms (`element_group.slot_terms`).
@@ -6721,11 +6735,20 @@ class _SlotTrip(_LaneTrip):
         if tensor.is_tmp:
             return super().own(tensor, row, col)
         col = self.narrowed(tensor, col)
-        if self.carried is None:
-            return super().own(tensor, row, col)
-        value = self.carried.get(tensor, row)
-        if value is None:
+        value = None if self.carried is None else self.carried.get(tensor,
+                                                                   row)
+        if value is not None:
+            return value
+        if (self.whole is None or col is not self.column
+                or row not in self.whole.get(id(tensor), ())):
             value = super().own(tensor, row, col)
+        else:
+            tiles, reading = self.tiles, self.reading
+            self.tiles, self.reading = self.whole_tiles, self.whole[id(
+                tensor)]
+            value = super().own(tensor, row, col)
+            self.tiles, self.reading = tiles, reading
+        if self.carried is not None:
             self.carried.put(tensor, row, value)
         return value
 
@@ -7023,8 +7046,9 @@ def _slot_column(trip) -> None:
     old = {} if masked else read()
     trip.tiles, trip.slot = {}, 0
     trip.acc = {(i, 0): None for i in write}
-    for step in steps:
-        LOWERINGS[step.lowering](trip, step)
+    for _ in _parts(trip):
+        for step in steps:
+            LOWERINGS[step.lowering](trip, step)
     trip.tiles = {}
     if masked:
         with b.if_(trip.mask):
@@ -7036,6 +7060,26 @@ def _slot_column(trip) -> None:
     # What a scaled copy of the output then reads where the pass holds it
     # (`_scaled`): the column as written.
     trip.acc = values
+
+
+def _parts(trip):
+    """The pass's rows a few at a time (`element_group.Lanes.part`), where all
+    its steps mix intermediates: the rows of the intermediates that a few
+    rows of the output take are computed, shuffled and dropped, and what
+    they are computed from is held from its first reading on."""
+    from tensorforge.generators.element_group import _rows_read
+    count = trip.group.lanes.part
+    if not count:
+        yield
+        return
+    rows, need, kept = trip.rows, trip.need, trip.kept
+    trip.whole = _rows_read(trip.section, trip.cones, range(*rows))
+    trip.whole_tiles = {}
+    for first in range(*rows, count):
+        trip.rows = (first, min(first + count, rows[1]))
+        trip.need, trip.kept = trip.cones.need(range(*trip.rows)), {}
+        yield
+    trip.rows, trip.need, trip.kept, trip.whole = rows, need, kept, None
 
 
 def _slots(trip) -> None:

@@ -93,6 +93,18 @@ def test_an_accumulation_defines_nothing():
     assert _run(row, [9, 9, 9, 9]).tolist() == [14, 9, 9, 9]
 
 
+def test_a_factor_is_the_entry_its_view_names():
+    """`M = b S[1, 2]`: a view over no axis, at an offset into a matrix."""
+    row = _copy(_view("M", ((0,), (4,))), _view("b", ((0,), (4,))))
+    row["ops"].append(_view("S", ((), ()), tbbox=((0, 0), (2, 3)),
+                            offset=(1, 2), sliced=True, shape=(2, 3)))
+    row["target"].append([])
+    arrays = {"M": np.zeros(4), "b": np.arange(4.0),
+              "S": np.arange(6.0).reshape(2, 3)}
+    reference.apply(row, arrays)
+    assert arrays["M"].tolist() == [0, 5, 10, 15]
+
+
 def test_a_seed_lands_where_the_tensor_is_stored():
     rows = [_copy(_view("M", ((1,), (3,)), tbbox=((1,), (3,))), NARROW),
             _copy(_view("T", ((0,), (4,)), is_tmp=True), NARROW)]

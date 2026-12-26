@@ -259,6 +259,17 @@ def parse_slot_carry(text: str):
   return int(value)
 
 
+def parse_slot_part(text: str):
+  """`auto`, `off`, or how many rows (`Options.slot_part`)."""
+  value = str(text).strip().lower()
+  if value in ('auto', 'off'):
+    return value
+  if not value.isdigit() or not int(value):
+    raise ValueError(f'slot_part is auto, off or a number of rows, got '
+                     f'{text!r}')
+  return int(value)
+
+
 def parse_slot_cover(text: str):
   """`auto`, `off`, or from how many rows on (`Options.slot_cover`)."""
   value = str(text).strip().lower()
@@ -3927,6 +3938,20 @@ declare('slot_carry',
             'elements on GB200 and 0.77 from 16384 on, 1.08 the worst '
             '(Horizon 156409); on GH200 0.79 in F32 and 0.89 in F64 at 65536 '
             'elements, 1.17 the worst (Vista 1269748).')
+
+declare('slot_part',
+        default='auto',
+        env='TF_SLOT_PART',
+        parse=parse_slot_part,
+        doc='How many rows at a time a lane of the slot form '
+            '(`multi_element_fma` `slots`) computes of the intermediates its '
+            'products mix, where nothing else adds into the output: the '
+            'predictor\'s derivatives along the physical axes, which the '
+            'lane forms of its own column ahead of the shuffles.  The rows '
+            'are computed, shuffled, added into the output and dropped, and '
+            'the column they are formed from is held instead of the '
+            'intermediates\' (`element_group.slot_part`).  `off`: every row '
+            'at once; `auto`: a row in the phases of a chain, else every row.')
 
 declare('slot_access',
         default='auto',

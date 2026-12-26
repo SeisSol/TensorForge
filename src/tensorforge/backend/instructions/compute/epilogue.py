@@ -128,17 +128,23 @@ class MultilinearEpilogue(ComputeInstruction):
         out = [self._acc] + [s.symbol for s in self._scalars]
         return out + ([self._prev] if self._prev is not None else [])
 
+    def _factor(self, writer: Writer, view):
+        """The number a view over no axis holds: a tensor's without an axis,
+        or the entry of a tensor's that the view's offset names."""
+        return view.symbol.load(writer, self._context, None,
+                                [int(o) for o in view.offset or ()], False)
+
     def gen_code_inner(self, writer: Writer):
         from tensorforge.backend.pir.core import ScalarType
         ftype = ScalarType(self._acc.get_fptype())
         lanes_beside = self._beside() if self._beside is not None else {}
 
         if len(self._scalars) > 0:
-            scalar_var = self._scalars[0].symbol.load(writer, self._context, None, [], False)
+            scalar_var = self._factor(writer, self._scalars[0])
             assert scalar_var is not None
 
             for scalar in self._scalars[1:]:
-                scalar_add = scalar.symbol.load(writer, self._context, None, [], False)
+                scalar_add = self._factor(writer, scalar)
                 scalar_var = _emit_binop(writer, ftype, self._productOperation, scalar_add, scalar_var)
                 assert scalar_var is not None
 

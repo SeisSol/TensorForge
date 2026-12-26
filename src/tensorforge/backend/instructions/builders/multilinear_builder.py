@@ -252,9 +252,12 @@ class MultilinearBuilder(OperationBuilder):
     # hardware can read the operand in place anyway.
     lane_axis_needs_moving = transpose or not has_lead_dim
 
+    # A number of the element's own is read where the products take it: a
+    # tensor without an axis, or one entry of a tensor (a view over no axis).
+    number = isinstance(symbol.obj, Tensor) and (
+        len(symbol.obj.shape) == 0 or self._ops[i].bbox.rank() == 0)
     addressable = not (
-        symbol.stype in (SymbolType.Scalar, SymbolType.Data)
-        or (isinstance(symbol.obj, Tensor) and len(symbol.obj.shape) == 0)
+        symbol.stype in (SymbolType.Scalar, SymbolType.Data) or number
         or getattr(symbol.obj, 'addressing', None) == Addressing.NONE)
     image_bytes, budget = (self._register_image_cost(i, lead_pos)
                            if addressable else (None, None))
@@ -361,8 +364,8 @@ class MultilinearBuilder(OperationBuilder):
       else:
         self._ops[i].symbol = copy.image
 
-    if self._ops[i].symbol.stype == SymbolType.Scalar or self._ops[i].symbol.stype == SymbolType.Data \
-      or (isinstance(self._ops[i].symbol.obj, Tensor) and len(self._ops[i].symbol.obj.shape) == 0): # <-- quasi-scalar
+    if (self._ops[i].symbol.stype in (SymbolType.Scalar, SymbolType.Data)
+            or number):
       self._mem_regions[i] = self._ops[i]
     else:
 

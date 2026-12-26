@@ -244,7 +244,12 @@ def apply(d, arrays):
             continue
         arr = arrays[op["name"]]
         if not tgt:
-            scalar = scalar * np.asarray(arr).reshape(-1)[0]
+            # A number of its own, or one of a tensor's (`SubTensor`, a view
+            # over no axis at an offset).
+            at = tuple(op["offset"])
+            arr = np.asarray(arr)
+            scalar = scalar * (arr[at] if at and len(at) == arr.ndim
+                               else arr.reshape(-1)[0])
             continue
         sl = tuple(slice(rng[t][0] + op["offset"][j], rng[t][1] + op["offset"][j])
                    for j, t in enumerate(tgt))

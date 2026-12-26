@@ -76,7 +76,7 @@ class Operations:
     # -- the operations --------------------------------------------------- #
 
     def product(self, dest, a, b, add=False, when='', at=None, of=None,
-                permuted=(), rows=None):
+                permuted=(), rows=None, factor=None):
         """`dest[i, j] (+)= a[i, k] b[k, j]`, a vector being one column, or
         one row where it is `a`.
         `at` = (first row, first column, rows, columns) writes that slice of
@@ -84,7 +84,8 @@ class Operations:
         many steps as it has rows; `permuted` names operands that are
         transposed, as `GemmDescr` says it.  `rows`: the product has that
         many rows of `a` alone, and `dest`, or its slice, is zero in the
-        others."""
+        others.  `factor`: (matrix, (row, column)), the entry the product is
+        scaled by."""
         operands = [self._view(a), self._view(b, of)]
         written = self._view(dest, at)
         if rows is not None:
@@ -94,17 +95,22 @@ class Operations:
         first = operands[0].bbox.rank() - 1             # the columns' index
         places = [[0, -1][1 - first:], [-1, first][:operands[1].bbox.rank()]]
         swapped = [name in permuted for name in (a, b)]
+        scaled = [] if factor is None else [self._entry(*factor)]
         self._note(MultilinearDescr(
-            written, operands,
-            [p[::-1] if s else p for p, s in zip(places, swapped)],
+            written, operands + scaled,
+            [p[::-1] if s else p for p, s in zip(places, swapped)]
+            + [[] for _ in scaled],
             [[1, 0] if s else list(range(len(p)))
-             for p, s in zip(places, swapped)], add=add), when)
+             for p, s in zip(places, swapped)] + [[] for _ in scaled],
+            add=add), when)
 
         def compute(now):
             left, right = now[a], now[b] if of is None else now[b][_window(of)]
             left, right = [x.T if s else x
                            for x, s in zip((left, right), swapped)]
             product = left[..., :len(right)][:rows] @ right
+            if factor is not None:
+                product = product * now[factor[0]][factor[1]]
             self._put(now, dest, product, add, at)
         self.computed.append((compute, self._literals(when)))
         self._written(dest)
@@ -120,6 +126,15 @@ class Operations:
         self._compute(dest, lambda now: functools.reduce(
             np.matmul, [now[name] for name in factors])
             + (now[dest] if add else 0), '')
+
+    def scaled(self, dest, a, factor, at, add=False):
+        """`dest (+)= a factor[at]`: times one entry of the matrix
+        `factor`."""
+        self._note(MultilinearDescr(
+            self._view(dest), [self._view(a), self._entry(factor, at)],
+            [[0, 1], []], [[0, 1], []], add=add), '')
+        self._compute(dest, lambda now: now[a] * now[factor][at] + (
+            now[dest] if add else 0), '')
 
     def maximum(self, dest, a, b, when='', at=None):
         """`dest = max(a, b)`, cell by cell."""
@@ -186,6 +201,11 @@ class Operations:
                              [row, column], sliced=True)
         return SubTensor(self.tensors[name],
                          BoundingBox(list(lower), list(upper)))
+
+    def _entry(self, name, at):
+        """One entry of a matrix: a view over no axis."""
+        return SubTensor(self._view(name).tensor, BoundingBox([], []),
+                         list(at), sliced=True)
 
     def _first(self, name, rows):
         """`name` over its first `rows` rows, in its own coordinates."""

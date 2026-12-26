@@ -248,7 +248,8 @@ def read_ahead(descrs: List) -> List:
         for view in _views(descr):
             tensor = getattr(view, 'tensor', None)
             if tensor is None or window is None or not (
-                    len(tensor.shape) and len(window.lower())):
+                    len(tensor.shape) and len(window.lower())
+                    and len(view.bbox.lower())):
                 continue
             if (int(view.storage_box().lower()[0]) - int(window.lower()[0])
                     < int(tensor.get_bbox().lower()[0])):
