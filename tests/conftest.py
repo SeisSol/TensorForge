@@ -311,8 +311,24 @@ def pytest_runtest_setup(item):
     machine.asking = item
 
 
+def _tell_github(terminalreporter):
+    """The names of the tests that failed as a notice of the run, by one of
+    GitHub's workflow commands: it stands beside the job, for everybody, where
+    the log takes a login."""
+    if not os.environ.get("GITHUB_ACTIONS"):
+        return
+    failed = [report.nodeid for kind in ("failed", "error")
+              for report in terminalreporter.stats.get(kind, ())]
+    if failed:
+        # A line break and a percent sign as the command spells them.
+        names = "%0A".join(name.replace("%", "%25") for name in failed)
+        terminalreporter.write_line(
+            f"::error title={len(failed)} failed::{names}")
+
+
 def pytest_terminal_summary(terminalreporter, config):
     """The listed tests that passed, so that they can be taken off the list."""
+    _tell_github(terminalreporter)
     known = known_failures.read()
     passed = {known_failures.listed_id(report.nodeid, config.rootpath)
               for report in terminalreporter.stats.get("xpassed", ())}

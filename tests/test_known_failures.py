@@ -95,6 +95,32 @@ def test_any_other_failure_does(tmp_path, workers):
     assert "FAILED test_sample.py::test_other" in out, out
 
 
+_BROKEN = """
+import pytest
+
+@pytest.fixture
+def missing():
+    raise RuntimeError
+
+def test_error(missing):
+    pass
+"""
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_github_is_told_what_failed(tmp_path, monkeypatch, workers):
+    """In a line of its own, a failure and an error alike, and none that is
+    on the list; nobody else is told."""
+    sample = _TESTS.replace("{holds}", "False") + _BROKEN
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    _, out = session(tmp_path / "there", sample, "-n", workers, known=_LIST)
+    assert ("::error title=2 failed::test_sample.py::test_other%0A"
+            "test_sample.py::test_error") in out.splitlines(), out
+    monkeypatch.delenv("GITHUB_ACTIONS")
+    _, out = session(tmp_path / "here", sample, "-n", workers, known=_LIST)
+    assert "::error" not in out, out
+
+
 _DEVICES = """
 import pytest
 
