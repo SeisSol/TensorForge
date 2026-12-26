@@ -1106,12 +1106,14 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
     # An element's own tensor the section writes and reads: every write
     # ahead of every read, and read only where written -- an output read back
     # whole by a later phase (`GroupSection.phases`), the order before as
-    # SeisSol's derivative reads it.  Or every read ahead of every write,
-    # and every write an accumulation (`updated`): the element's tensor read
-    # as it is stored, then added into -- the nodal branch's fused predictor
-    # reads `Q` as the derivative's order 0 and adds the volume's sum of the
-    # orders into it last.  Its phases read it before the first of them adds
-    # into it, each lane the columns of its own element.
+    # SeisSol's derivative reads it.  Or every read ahead of every write
+    # (`updated`): the element's tensor read as it is stored, then added into
+    # -- the nodal branch's fused predictor reads `Q` as the derivative's
+    # order 0 and adds the volume's sum of the orders into it last -- or
+    # assigned as a whole, as that predictor does where the corrector ahead
+    # of it is part of the same section, whose sum with `Q` is the order 0.
+    # Its phases read it before the first of them writes it, each lane the
+    # columns of its own element.
     writes: Dict[int, List[int]] = {}
     spans_of: Dict[int, List[Tuple[Range, Range]]] = {}
     for n, p in enumerate(products):
@@ -1120,7 +1122,10 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
             spans_of.setdefault(id(p.dest.tensor), []).append(
                 (_range(p.dest, 0), _range(p.dest, 1)))
     updated = {key for key, ns in writes.items()
-               if all(products[m].add for m in ns)
+               if (all(products[m].add for m in ns)
+                   or not products[ns[0]].add
+                   and any(id(sub.tensor) == key for q in products[:ns[0]]
+                           for sub in q.operands))
                and not any(id(sub.tensor) == key for q in products[ns[0]:]
                            for sub in q.operands)}
     rereads = False
@@ -1241,9 +1246,9 @@ def _gathered(products: Sequence[Product]
                 _covers(window[axis], _range(products[m].dest, axis))
                 for m in members for axis in (0, 1)):
             why = 'the copy leaves cells of it'
-        if not why and not copy.add and not (_whole(copy.dest) and all(
+        if not why and not copy.add and not all(
                 _range(products[first].dest, axis) == window[axis]
-                for axis in (0, 1))):
+                == _range(copy.dest, axis) for axis in (0, 1)):
             why = f'its first product leaves cells of {dest.alias}'
         if why:
             return [], [], refused + why

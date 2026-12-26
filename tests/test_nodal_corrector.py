@@ -440,7 +440,11 @@ def _written_anew(d):
 
 
 def _part_assigned(d):
-    d['operations'][-1]['linear']['add'] = False
+    """All of `Q` assigned the sum, whose first product is a row short."""
+    _assigned(d)
+    lift = d['operations'][4]
+    for view in (lift['result'], lift['args'][0]):
+        view['bbox'][1][0] -= 1
 
 
 #: What is no sum the cell takes once: how `_summed`'s corrector is changed,

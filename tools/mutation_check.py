@@ -11783,8 +11783,9 @@ GROUPS = {
     'readupdate': ('tests/test_read_update.py -n 4', [
         ("an element's tensor read, then added into, refused",
          sub(ME_GROUP, "            if id(t) in updated:\n", "            if False:\n", 1)),
-        ("an assignment after a read taken",
-         sub(ME_GROUP, "               if all(products[m].add for m in ns)\n", "               if True\n", 1)),
+        ("an assignment after a read refused",
+         sub(ME_GROUP, "               if (all(products[m].add for m in ns)\n",
+             "               if all(products[m].add for m in ns) and (True\n", 1)),
         ("a read after the first add taken",
          sub(ME_GROUP, "               and not any(id(sub.tensor) == key for q in products[ns[0]:]\n",
              "               and not any(id(sub.tensor) == key for q in products[len(products):]\n", 1)),
@@ -14548,8 +14549,8 @@ GROUPS['gathered'] = (
              "        if False and not all(\n"
              "                _covers(window[axis], _range(products[m].dest, axis))\n", 1)),
         ('a part of the cell assigned for all of it',
-         sub(ME_GROUP, '        if not why and not copy.add and not (_whole(copy.dest) and all(\n',
-             '        if False and not (_whole(copy.dest) and all(\n', 1)),
+         sub(ME_GROUP, '        if not why and not copy.add and not all(\n',
+             '        if False and not all(\n', 1)),
         ('a sum of more than one step taken',
          sub(ME_GROUP, '        if len(steps) > 1:\n', '        if False:\n', 1)),
         ('a sum nothing begins taken from the first operation on',

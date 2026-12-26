@@ -10,10 +10,10 @@ with those adds appended, `Q += power(d - 1) dQ(d)` for each order `d`.
 What is checked here: the predictor classifies, a chained section whose
 phases read `Q` -- the copies' phase and the first order's -- ahead of every
 add into it, each order's add after its time integral's in the order's
-phase; what the rule refuses -- a read after an add or between two, an
-assignment after a read; that the warp form and the tile refuse it and the
-lanes forms take it where they are asked for; that the lanes form adds into
-`Q` after the first order's column passes, which read it, in a pass of its
+phase; what the rule refuses -- a read after an add or between two; that the
+first of the writes may assign it; that the warp form and the tile refuse it
+and the lanes forms take it where they are asked for; that the lanes form adds
+into `Q` after the first order's column passes, which read it, in a pass of its
 own; that `auto` takes it as the derivative, whose signature it has, in the
 derivative's forms, and declines it where `AUTO_READ_THEN_ADDED` is off; and
 the slot form and the lanes form on the host oracle, every output against
@@ -70,20 +70,21 @@ def _changed(change, order=4, precision='s'):
     """The predictor with one thing changed: `assigned`, its first add into
     `Q` an assignment, of the rows it copies (a scaled copy assigns its
     window onto the same rows); `after`, the time integral's copy of `Q`
-    moved behind the adds; `between`, moved between the first two."""
+    moved behind the adds; `between`, moved between the first two; `behind`,
+    `assigned` and `after`."""
     d = _predictor_description(order, precision)
     ops = d['operations']
     adds = [n for n, op in enumerate(ops) if op['result']['name'] == 'Q']
-    if change == 'assigned':
+    if change in ('assigned', 'behind'):
         op = ops[adds[0]]
         op.setdefault('linear', {})['add'] = False
         op['result']['bbox'] = copy.deepcopy(op['args'][0]['bbox'])
-    else:
+    if change != 'assigned':
         first = next(n for n, op in enumerate(ops)
                      if op['result']['name'] == 'I'
                      and op['args'][0]['name'] == 'Q')
         moved = ops.pop(first)
-        ops.insert(len(ops) if change == 'after' else adds[1] - 1, moved)
+        ops.insert(adds[1] - 1 if change == 'between' else len(ops), moved)
     return _read(d)
 
 
@@ -120,13 +121,27 @@ def test_the_predictor_is_a_chained_section(order, precision):
     assert reads == {0, 1}
 
 
-@pytest.mark.parametrize('change', ['assigned', 'after', 'between'])
-def test_a_tensor_is_read_only_ahead_of_its_adds(change):
-    """Every read of the tensor ahead of the first write into it, and every
-    write an add: an assignment after the reads, or a read after an add --
-    behind them all or between two -- is the old rule's refusal."""
+@pytest.mark.parametrize('change', ['after', 'between', 'behind'])
+def test_a_tensor_is_read_only_ahead_of_its_writes(change):
+    """Every read of the tensor ahead of the first write into it: a read
+    after an add -- behind them all or between two -- or behind what is
+    assigned after a read is the old rule's refusal."""
     section, why = eg.classify(_changed(change))
     assert section is None and 'Q is written and read in the section' in why
+
+
+def test_the_first_of_the_writes_may_assign_it():
+    """The section's phases are those of the adds, `Q` an input and an
+    output of it still."""
+    assigned, added = (eg.classify(descrs)[0] for descrs in (
+        _changed('assigned'), _descrs()))
+    for section in (assigned, added):
+        assert any(b.tensor.alias == 'Q' for b in section.inputs)
+        assert any(t.alias == 'Q' for t in section.outputs)
+    one, other = ([[s.dest.alias for s in phase.main + phase.scales]
+                   for phase in section.phases()]
+                  for section in (assigned, added))
+    assert one == other
 
 
 def test_the_warp_form_and_the_tile_refuse_it():
@@ -214,36 +229,46 @@ def test_auto_declines_it_where_the_switch_is_off(monkeypatch):
                              context)) == 'slots'
 
 
-#: (arch, order, precision, form): the slot form and the lanes form on CUDA
-#: and on CDNA's wave of 64.
-ORACLE = [('sm_90', 4, 's', 'slots'), ('sm_90', 4, 'd', 'slots'),
-          ('sm_90', 6, 's', 'slots'), ('gfx942', 4, 'd', 'slots'),
-          ('sm_90', 4, 's', 'lanes'), ('sm_90', 6, 's', 'lanes'),
-          ('gfx942', 4, 'd', 'lanes')]
+#: (arch, order, precision, form, how `Q` is written): the slot form and the
+#: lanes form on CUDA and on CDNA's wave of 64.
+ORACLE = [('sm_90', 4, 's', 'slots', 'added'),
+          ('sm_90', 4, 'd', 'slots', 'added'),
+          ('sm_90', 6, 's', 'slots', 'added'),
+          ('gfx942', 4, 'd', 'slots', 'added'),
+          ('sm_90', 4, 's', 'lanes', 'added'),
+          ('sm_90', 6, 's', 'lanes', 'added'),
+          ('gfx942', 4, 'd', 'lanes', 'added'),
+          ('sm_90', 4, 's', 'slots', 'assigned'),
+          ('sm_90', 4, 's', 'lanes', 'assigned'),
+          ('gfx942', 4, 'd', 'slots', 'assigned'),
+          ('gfx942', 4, 'd', 'lanes', 'assigned')]
 
 
 @pytest.mark.oracle
-@pytest.mark.parametrize('arch,order,precision,form', ORACLE,
-                         ids=[f'{a}-o{o}{p}-{f}' for a, o, p, f in ORACLE])
-def test_the_predictor_on_the_oracle(arch, order, precision, form):
+@pytest.mark.parametrize('arch,order,precision,form,how', ORACLE, ids=[
+    f'{a}-o{o}{p}-{f}-{h}' for a, o, p, f, h in ORACLE])
+def test_the_predictor_on_the_oracle(arch, order, precision, form, how):
     """The predictor's phases on the host oracle over a group and seven
     elements more, every output against NumPy: the time integral, each
     order's derivative and `Q` -- read as the oracle filled it and added
-    into, each order from the column the lane holds; and no access to shared
-    memory that no barrier orders."""
+    into, or the first of its terms assigned, each order from the column the
+    lane holds; and no access to shared memory that no barrier orders."""
     import numpy as np
     backend = 'cuda' if arch.startswith('sm_') else 'hip'
     options = ts.SLOTS if form == 'slots' else me.LANES
-    descrs = _descrs(order, precision)
-    gen = me._generate(descrs, me._context(arch, precision, backend=backend,
-                                           **options))
+
+    def given():
+        return (_descrs(order, precision) if how == 'added'
+                else _changed('assigned', order, precision))
+    gen = me._generate(given(), me._context(arch, precision, backend=backend,
+                                            **options))
     group = gen.built._element_group
     assert group is not None and group.lanes is not None
     assert group.lanes.phases
     assert (group.lanes.mapping is not None) == (form == 'slots')
     count = group.elements + 7
     tensors, inputs, scalars, after = me._on_the_oracle(gen, count)
-    want = me._reference_all(_descrs(order, precision))(inputs, scalars)
+    want = me._reference_all(given())(inputs, scalars)
     assert sorted(want) == sorted(['I', 'Q'] + [f'dQ({d})'
                                                 for d in range(order)])
     tolerance = 1e-12 if precision == 'd' else 1e-6
