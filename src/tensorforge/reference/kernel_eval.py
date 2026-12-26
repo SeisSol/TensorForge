@@ -325,6 +325,7 @@ def _top_level(text: str, sep: str) -> List[str]:
     return out
 
 
+@functools.lru_cache(maxsize=None)
 def _mma_statement(stmt: str) -> Optional[_Mma]:
     """`stmt` as an `mma.sync`, or None where it is something else.
 
@@ -468,24 +469,29 @@ ACCUMULATION: Dict[str, str] = {}
 
 
 def _accumulate(engine: str, current: Optional[Sequence[float]],
-                products: Sequence[Sequence[float]], depth: int
-                ) -> List[float]:
-    """D of one instruction, a row of `products` (in double) an element of
-    D: the products summed in their order, plus what D holds (`current`,
-    None where the instruction writes D fresh) -- or, for an engine
+                a: Sequence[Sequence[float]], b: Sequence[Sequence[float]],
+                rows: Sequence[int], columns: Sequence[int]) -> List[float]:
+    """D of one instruction, an element of it for each of `rows` and
+    `columns`: the products of that row of `a` and that row of `b`, K of them
+    in double, summed in their order, plus what D holds (`current`, None
+    where the instruction writes D fresh) -- or, for an engine
     `ACCUMULATION` names, as its model adds them, the accumulator first."""
-    model = ACCUMULATION.get(engine)
-    if model is None:
-        sums = [sum(row) for row in products]
-        return sums if current is None else [
-            value + float(held) for value, held in zip(sums, current)]
     import numpy as np
-    from tensorforge.reference import accumulation
-    start = np.zeros(len(products)) if current is None else np.asarray(
-        [float(held) for held in current], dtype=np.float64)
-    return [float(v) for v in np.asarray(accumulation.mma(
-        start, np.asarray(products, dtype=np.float64), model, depth),
-        dtype=np.float64)]
+    start = np.zeros(len(rows)) if current is None else np.asarray(
+        current, dtype=np.float64)
+    a, b = (np.asarray(x, dtype=np.float64) for x in (a, b))
+    # An infinity times a zero is a NaN here as on the device.
+    with np.errstate(all='ignore'):
+        products = a[np.asarray(rows)] * b[np.asarray(columns)]
+        model = ACCUMULATION.get(engine)
+        if model is None:
+            total = np.zeros(len(products))
+            for step in products.T:
+                total += step
+            return (total + start).tolist()
+        from tensorforge.reference import accumulation
+        return np.asarray(accumulation.mma(start, products, model, a.shape[1]),
+                          dtype=np.float64).tolist()
 
 
 #: `uint64_t d = tensorforge::matrixDescriptor(&buf[i], 0x...ull);` (`cuda.h`):
@@ -562,6 +568,7 @@ class _InFlight:
         return f'<{self.name} in flight>'
 
 
+@functools.lru_cache(maxsize=None)
 def _wgmma_statement(stmt: str) -> Optional[_Wgmma]:
     """`stmt` as a `wgmma.mma_async`, or None where it is something else.
 
@@ -1123,6 +1130,23 @@ def _fill(mem: 'Slot', preset: Dict) -> None:
             mem.write(name, idx, value)
 
 
+class _Held(NamedTuple):
+    """What an operand that an engine reads by itself held when the
+    instruction was issued: its slots in the buffer `base`, and the value of
+    each."""
+    base: str
+    slots: Tuple[int, ...]
+    values: Tuple
+
+    @classmethod
+    def of(cls, reads: Sequence[Tuple[str, int, object]]) -> '_Held':
+        """Of `reads`, the base, the slot and the value of each: a slot of
+        two BF16 terms once."""
+        (base,) = {base for base, _, _ in reads}
+        cells = {slot: value for _, slot, value in reads}
+        return cls(base, tuple(cells), tuple(cells.values()))
+
+
 class Slot:
     """Flat memory, addressed by ``(base, index)``."""
 
@@ -1139,6 +1163,9 @@ class Slot:
         self.strays: Dict[Tuple[str, str], 'Stray'] = {}
         #: The statement the lanes are at, for those.
         self.statement = ''
+        #: The operands `reread` found as they were, by identity, since a
+        #: value was last written.
+        self._unchanged: Dict[int, _Held] = {}
 
     def _stray(self, does: str, slot: int) -> None:
         """An access to `slot` of shared memory, which the block does not
@@ -1163,6 +1190,28 @@ class Slot:
             self.data[key] = (struct.unpack('<Q', h)[0] % 20011) / 1009.0 - 9.9
         return self.data[key]
 
+    def reread(self, held: _Held) -> Optional[int]:
+        """Reads the slots of `held` once more: the first that holds another
+        value now, or None.  Each is an access of the lane at hand, as by
+        `read`, but all in one go: a tile multiplication reads thousands of
+        slots, and each of the 128 lanes that wait for it reads them all."""
+        base, slots, values = held
+        if self.end is not None and base == Races.SHARED:
+            # The farthest of a statement's is what is kept.
+            for idx in (min(slots), max(slots)):
+                if not 0 <= idx < self.end:
+                    self._stray('reads', idx)
+        if self.tracker is not None:
+            self.tracker.reread(held)
+        if id(held) not in self._unchanged:
+            data = self.data
+            for idx, value in zip(slots, values):
+                now = data[base, idx]
+                if now is not value and not _same(now, value):
+                    return idx
+            self._unchanged[id(held)] = held
+        return None
+
     def peek(self, base: str, idx: int) -> float:
         """What `read` returns, without an access of its own: the check of a
         value an access read before (`Interp._tc_land`)."""
@@ -1184,6 +1233,8 @@ class Slot:
             slot = self.tracker.slot_of(key)
             if slot is not None:
                 self.tracker.write(slot, self.data.get(key), value)
+        if self._unchanged:
+            self._unchanged.clear()
         self.data[key] = value
 
 
@@ -1493,6 +1544,13 @@ class Races:
         #: one, behind those of the same bits that nothing orders with it.
         self._writes: Dict[int, Tuple[Tuple[int, int], ...]] = {}
         self._reads: Dict[int, Dict[int, int]] = {}
+        #: What was last stored and copied into an operand (`_last`), by its
+        #: identity, and the readers of each of its slots, once there is one
+        #: (`reread`): since a slot was last written.  A copy that landed
+        #: since leaves them, since its operand has none: each slot is asked.
+        self._stored: Dict[int, Tuple[_Held, Optional[Dict[int, int]],
+                                      Dict[str, int],
+                                      List[Dict[int, int]]]] = {}
         #: slot -> the stores of what it held before those, and the reads
         #: of it (`lane -> when`).  No entry where the last was a copy.
         self._before: Dict[int, Tuple[Tuple[Tuple[int, int], ...],
@@ -1881,8 +1939,59 @@ class Races:
                 break
         self._reads.setdefault(slot, {})[self.lane] = self.time
 
+    def _last(self, slots: Sequence[int]
+              ) -> Tuple[Optional[Dict[int, int]], Dict[str, int]]:
+        """The last store of each lane into one of `slots` of shared memory,
+        and the last bulk copy through each cursor; for the first None where
+        another copy is still in flight into one of them."""
+        stores: Optional[Dict[int, int]] = {}
+        copies: Dict[str, int] = {}
+        for slot in slots:
+            copy = self._bulk_flight.get(slot)
+            if copy is not None:
+                cursor, when = copy
+                copies[cursor] = max(copies.get(cursor, -1), when)
+                continue
+            if slot in self._flight or slot in self._dma_flight:
+                return None, copies
+            for lane, when in self._writes.get(slot, ()):
+                stores[lane] = max(stores.get(lane, -1), when)
+        return stores, copies
+
+    def reread(self, held: _Held) -> None:
+        """`read` of each slot of `held`, by the lane at hand.  Behind the
+        last store of a lane it lies behind all of them, so what it asks is
+        that, and not each slot; where it does not, each slot says what is
+        wrong with it."""
+        lane, time = self.lane, self.time
+        if (held.base != self.SHARED or self.adding or self.outside
+                or self.unread):
+            for idx in held.slots:
+                slot = self.slot_of((held.base, idx))
+                if slot is not None:
+                    self.read(slot)
+            return
+        if id(held) not in self._stored:
+            self._stored[id(held)] = (held, *self._last(held.slots), [])
+        _, stores, copies, readers = self._stored[id(held)]
+        if (stores is None
+                or not all(self._ordered(0, other, when)
+                           for other, when in stores.items())
+                or not all(self._landed_for(cursor, lane, when)
+                           for cursor, when in copies.items())):
+            for slot in held.slots:
+                self.read(slot)
+            return
+        if not readers:
+            readers += [self._reads.setdefault(slot, {})
+                        for slot in held.slots]
+        for seen in readers:
+            seen[lane] = time
+
     def write(self, slot, was=None, value=None) -> None:
         """A store of `value` into `slot`, which held `was`."""
+        if self._stored:
+            self._stored.clear()
         if slot in self._reduce_flight:
             # Over a box the accelerator may still be reading.
             self._report('FLIGHT', slot, self._reduce_flight[slot])
@@ -1919,8 +2028,11 @@ class Races:
                 if not (self._ordered(slot, other, when)
                         or self._dropped(slot, other)):
                     self._report('WAR', slot, other, when=when)
+        met = self._met.get(self.lane, {})
         for other, when in self._reads.get(slot, {}).items():
-            if not (self._ordered(slot, other, when)
+            # A slot of an operand has 128 readers, all met as a rule.
+            if not (met.get(other, -1) > when
+                    or self._ordered(slot, other, when)
                     or self._dropped(slot, other)):
                 self._report('WAR', slot, other, when=when)
         if self.issuing:
@@ -2624,8 +2736,8 @@ def _forget() -> None:
     reads in other lanes by their keys (`_text_key`)."""
     if max(len(_PLAIN), _compiled.cache_info().currsize) <= KEPT:
         return
-    for read in (_compiled, _dpp_statement, _tile_statement,
-                 _matrix_arguments, _merge_call):
+    for read in (_compiled, _mma_statement, _wgmma_statement, _dpp_statement,
+                 _tile_statement, _matrix_arguments, _merge_call):
         read.cache_clear()
     for kept in (_PLAIN, _WAVE_TEXTS, _WAVE_KEYS):
         kept.clear()
@@ -3335,7 +3447,7 @@ class Interp:
             if wg.a_desc:
                 A, got = self._descriptor_operand(lanes, wg.a[0], m, k, 'A',
                                                   stmt, element=wg.atype)
-                reads += got
+                reads.append(_Held.of(got))
             else:
                 A = [[0.0] * k for _ in range(m)]
                 for l, it in lanes.items():
@@ -3345,27 +3457,27 @@ class Interp:
                             _tf32(it.ev(text))
             B, got = self._descriptor_operand(lanes, wg.b, n, k, 'B', stmt,
                                               element=wg.atype)
-            reads += got
+            reads.append(_Held.of(got))
             scales = {bool(it.ev(wg.scale)) for it in lanes.values()}
             if len(scales) != 1:
                 raise Abort(f'the warpgroup\'s lanes disagree on scale-d: '
                             f'{stmt!r}')
             accumulate = scales.pop()
-            result = {}
+            rows, columns, held = [], [], []
             for l, it in lanes.items():
                 w, g, t = l // 32, (l % 32) // 4, l % 4
-                products, held = [], []
                 for i, text in enumerate(wg.d):
-                    r = 16 * w + g + 8 * ((i % 4) // 2)
-                    c = 8 * (i // 4) + 2 * t + i % 2
-                    products.append([A[r][x] * B[c][x] for x in range(k)])
+                    rows.append(16 * w + g + 8 * ((i % 4) // 2))
+                    columns.append(8 * (i // 4) + 2 * t + i % 2)
                     if accumulate:
                         held.append(it._wgmma_current(text))
-                out = _accumulate('wgmma', held if accumulate else None,
-                                  products, k)
+            out = _accumulate('wgmma', held if accumulate else None, A, B,
+                              rows, columns)
+            result = {}
+            for at, (l, it) in enumerate(lanes.items()):
                 a_regs = () if wg.a_desc else tuple(
                     (text, it.ev(text)) for text in wg.a)
-                result[l] = (out, a_regs)
+                result[l] = (out[at * len(wg.d):(at + 1) * len(wg.d)], a_regs)
             cached = (result, tuple(reads))
             run.wave_cache[key] = cached
         result, reads = cached
@@ -3715,11 +3827,15 @@ class Interp:
     def _tc_state(self) -> Dict:
         """What tcgen05 has in flight in the block: the products issued and
         not committed (`open`), those committed onto each cursor's mbarrier
-        and not landed (`bound`), and the value each cell of tensor memory a
-        product in flight writes will hold, with how many write it."""
+        and not landed (`bound`), and for each cell of tensor memory how many
+        products in flight write it (`writers`) and what the last of them
+        leaves there (`values`)."""
         state = getattr(self.mem, 'tc_state', None)
         if state is None:
-            state = {'open': [], 'bound': [], 'overlay': {}, 'writers': {}}
+            import numpy as np
+            cells = 128 * _TMEM_ROW
+            state = {'open': [], 'bound': [], 'values': np.zeros(cells),
+                     'writers': np.zeros(cells, dtype=np.int64)}
             self.mem.tc_state = state
         return state
 
@@ -3765,6 +3881,7 @@ class Interp:
         Nothing is written here: the product is noted as in flight, and its
         cells of tensor memory hold its values from the wait for the phase
         of the mbarrier its commit named on (`_tc_land`)."""
+        import numpy as np
         setp = re.search(r'setp\.ne\.b32\s+e\s*,\s*%(\d+)\s*,\s*0\s*;',
                          template)
         if setp is None:
@@ -3799,7 +3916,7 @@ class Interp:
                     cell = self._tmem_cell(r + (a_address >> 16),
                                            (a_address & 0xFFFF) + x // per,
                                            stmt, 'A')
-                    if cell in state['overlay']:
+                    if state['writers'][cell]:
                         raise Abort(f'tcgen05.mma reads A from tensor memory '
                                     f'a product in flight writes: {stmt!r}')
                     value = self.mem.read('tmem', cell)
@@ -3826,25 +3943,23 @@ class Interp:
             enable = bool(self.ev(ins[int(pset.group(1))]))
         else:
             enable = en == '1'
-        writes, cells, products, held = [], [], [], []
-        for r in range(m):
-            for c in range(n):
-                cell = self._tmem_cell(r, d_column + c, stmt, 'D')
-                cells.append(cell)
-                products.append([A[r][x] * B[c][x] for x in range(k)])
-                if enable:
-                    # What D holds: the value of a product in flight that
-                    # writes it -- products accumulate in their order --,
-                    # tensor memory's otherwise.
-                    held.append(state['overlay'][cell]
-                                if cell in state['overlay']
-                                else self.mem.read('tmem', cell))
-        values = _accumulate('tcgen05', held if enable else None, products, k)
-        for cell, value in zip(cells, values):
-            state['overlay'][cell] = value
-            state['writers'][cell] = state['writers'].get(cell, 0) + 1
-            writes.append(cell)
-        state['open'].append((tuple(writes), tuple(reads), stmt))
+        # All of D lies in what the block allocated where two corners do.
+        first = self._tmem_cell(0, d_column, stmt, 'D')
+        self._tmem_cell(m - 1, d_column + n - 1, stmt, 'D')
+        rows, columns = (x.ravel() for x in np.indices((m, n)))
+        cells = first + rows * _TMEM_ROW + columns
+        held = None
+        if enable:
+            # What D holds: the value of a product in flight that writes it
+            # -- products accumulate in their order --, tensor memory's
+            # otherwise.
+            held = state['values'][cells]
+            for i in np.flatnonzero(state['writers'][cells] == 0).tolist():
+                held[i] = self.mem.read('tmem', int(cells[i]))
+        state['values'][cells] = _accumulate('tcgen05', held, A, B, rows,
+                                             columns)
+        state['writers'][cells] += 1
+        state['open'].append((cells, tuple(reads), stmt))
 
     def _tc_land(self, cursor: str) -> None:
         """The products committed onto `cursor`'s mbarrier -- a cursor's
@@ -3872,16 +3987,16 @@ class Interp:
         landing = [record for _, records in bound[:last + 1]
                    for record in records]
         del bound[:last + 1]
-        for writes, reads, issued in landing:
+        writers, values = state['writers'], state['values']
+        for cells, reads, issued in landing:
             for base, slot, value in reads:
                 if not _same(self.mem.peek(base, slot), value):
                     raise Abort(f'{base}[{slot}] written while the tcgen05 '
                                 f'product reading it is in flight: {issued!r}')
-            for cell in writes:
-                state['writers'][cell] -= 1
-                if not state['writers'][cell]:
-                    del state['writers'][cell]
-                    self.mem.write('tmem', cell, state['overlay'].pop(cell))
+            writers[cells] -= 1
+            done = cells[writers[cells] == 0]
+            for cell, value in zip(done.tolist(), values[done].tolist()):
+                self.mem.write('tmem', cell, value)
 
     def _tmem_ldst(self, ls, outs, ins, stmt: str) -> None:
         """A warp's `tcgen05.ld` or `tcgen05.st` of `.32x32b.x{N}`: thread t
@@ -3905,7 +4020,7 @@ class Interp:
         for i, text in enumerate(exprs):
             cell = self._tmem_cell(lane, (address & 0xFFFF) + i, stmt,
                                    ls.group('op'))
-            if cell in state['overlay']:
+            if state['writers'][cell]:
                 raise Abort(f'tensor memory at lane {lane}, column '
                             f'{(address & 0xFFFF) + i} reached while a '
                             f'product writes it: {stmt!r}')
@@ -3925,10 +4040,12 @@ class Interp:
         mem = self.mem
         while len(self.wg_groups) > pending:
             for written, a_regs, reads, issued in self.wg_groups.pop(0):
-                for base, slot, value in reads:
-                    if not _same(mem.read(base, slot), value):
-                        raise Abort(f'{base}[{slot}] written while the wgmma '
-                                    f'reading it is in flight: {issued!r}')
+                for held in reads:
+                    slot = mem.reread(held)
+                    if slot is not None:
+                        raise Abort(f'{held.base}[{slot}] written while the '
+                                    f'wgmma reading it is in flight: '
+                                    f'{issued!r}')
                 for text, value in a_regs:
                     if not _same(self.ev(text), value):
                         raise Abort(f'{text} written while the wgmma reading '
@@ -4564,7 +4681,7 @@ class Interp:
             state = self._tc_state()
             if state['open'] or any(records for _, records
                                     in state['bound']) \
-                    or state['overlay']:
+                    or state['writers'].any():
                 raise Abort(f'tensor memory freed with products in flight: '
                             f'{stmt!r}')
             if self.lane == 0:

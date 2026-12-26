@@ -1363,8 +1363,8 @@ GROUPS = {
          sub(ORACLE, '_compiled.cache_info().currsize) <= KEPT:',
              '_compiled.cache_info().currsize) >= 0:', 1)),
         ('the translations held, and the texts they name dropped',
-         sub(ORACLE, '    for read in (_compiled, _dpp_statement,',
-             '    for read in (_dpp_statement,', 1)),
+         sub(ORACLE, '    for read in (_compiled, _mma_statement, _wgmma_statement, _dpp_statement,',
+             '    for read in (_mma_statement, _wgmma_statement, _dpp_statement,', 1)),
         ('the texts dropped, and the numbers they go by held',
          sub(ORACLE, '    for kept in (_PLAIN, _WAVE_TEXTS, _WAVE_KEYS):',
              '    for kept in (_PLAIN, _WAVE_TEXTS):', 1)),
@@ -6250,14 +6250,14 @@ GROUPS = {
          sub(ORACLE, '            self._store_register(reg, _InFlight(text))\n',
              '            self._store_register(reg, value)\n', 1)),
         ('the interpreter not checking the operands at the wait',
-         sub(ORACLE, '                for base, slot, value in reads:\n',
-             '                for base, slot, value in ():\n', 1)),
+         sub(ORACLE, '                for held in reads:\n',
+             '                for held in ():\n', 1)),
         ('a wait retiring every group',
          sub(ORACLE, '        while len(self.wg_groups) > pending:\n',
              '        while len(self.wg_groups) > 0:\n', 1)),
         ('the rows of D laid out as A\'s',
-         sub(ORACLE, '                    r = 16 * w + g + 8 * ((i % 4) // 2)\n',
-             '                    r = 16 * w + g + 8 * (i % 2)\n', 1)),
+         sub(ORACLE, '                    rows.append(16 * w + g + 8 * ((i % 4) // 2))\n',
+             '                    rows.append(16 * w + g + 8 * (i % 2))\n', 1)),
         ('the columns of A laid out as D\'s',
          sub(ORACLE, '                        A[16 * w + g + 8 * (i % 2)][t + 4 * (i // 2)] = \\\n',
              '                        A[16 * w + g + 8 * (i % 2)][2 * t + i % 2] = \\\n', 1)),
@@ -6337,21 +6337,21 @@ GROUPS = {
          sub(TARGET, "                and getattr(self.hw, 'tmem_columns', None) is not None)\n",
              "                and (self.hw.sm_level() or 0) >= 90)\n", 1)),
         ('the interpreter not checking the operands at the phase',
-         sub(ORACLE, "        for writes, reads, issued in landing:\n            for base, slot, value in reads:\n",
-             "        for writes, reads, issued in landing:\n            for base, slot, value in ():\n", 1)),
+         sub(ORACLE, "        for cells, reads, issued in landing:\n            for base, slot, value in reads:\n",
+             "        for cells, reads, issued in landing:\n            for base, slot, value in ():\n", 1)),
         ('the interpreter reading a cell a product writes',
-         sub(ORACLE, "            if cell in state['overlay']:\n                raise Abort(f'tensor memory at lane {lane}, column '\n",
+         sub(ORACLE, "            if state['writers'][cell]:\n                raise Abort(f'tensor memory at lane {lane}, column '\n",
              "            if False:\n                raise Abort(f'tensor memory at lane {lane}, column '\n", 1)),
         ('the rows of D along the columns',
-         sub(ORACLE, "                cell = self._tmem_cell(r, d_column + c, stmt, 'D')\n",
-             "                cell = self._tmem_cell(c, d_column + r, stmt, 'D')\n", 1)),
+         sub(ORACLE, '        cells = first + rows * _TMEM_ROW + columns\n',
+             '        cells = first + columns * _TMEM_ROW + rows\n', 1)),
         ('a warp reaching every quarter',
          sub(ORACLE, '        if address >> 16 != quarter:\n', '        if False:\n', 1)),
         ('A in tensor memory read along the lanes',
          sub(ORACLE, "                    cell = self._tmem_cell(r + (a_address >> 16),\n                                           (a_address & 0xFFFF) + x // per,\n",
              "                    cell = self._tmem_cell(x // per + (a_address >> 16),\n                                           (a_address & 0xFFFF) + r,\n", 1)),
         ('tensor memory freed in flight taken',
-         sub(ORACLE, "            if state['open'] or any(records for _, records\n                                    in state['bound']) \\\n                    or state['overlay']:\n",
+         sub(ORACLE, "            if state['open'] or any(records for _, records\n                                    in state['bound']) \\\n                    or state['writers'].any():\n",
              "            if False:\n", 1)),
         ('the commit helper committing nothing',
          sub(Path('src/tensorforge/include/tensorforge_device/cuda.h'), '    asm volatile("tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::"\n'
@@ -8565,8 +8565,14 @@ GROUPS = {
         ("an engine's accumulation model never asked",
          sub(ORACLE, '    model = ACCUMULATION.get(engine)\n', '    model = None\n', 1)),
         ("the model's accumulator dropped",
-         sub(ORACLE, '    start = np.zeros(len(products)) if current is None else np.asarray(\n',
-             '    start = np.zeros(len(products)) if True else np.asarray(\n', 1)),
+         sub(ORACLE, '    start = np.zeros(len(rows)) if current is None else np.asarray(\n',
+             '    start = np.zeros(len(rows)) if True else np.asarray(\n', 1)),
+        ('the last product of a sum left out',
+         sub(ORACLE, '            for step in products.T:\n',
+             '            for step in products.T[:-1]:\n', 1)),
+        ('a product adding to what D held ahead of the one in flight',
+         sub(ORACLE, "            for i in np.flatnonzero(state['writers'][cells] == 0).tolist():\n",
+             "            for i in range(len(cells)):\n", 1)),
     ]),
     # `splitFloatBF16x3` and `packBF16x2` in `cuda.h`, run on a local GPU of
     # sm_80 or newer (the harness's `target`: found, or handed in by
@@ -17233,6 +17239,67 @@ GROUPS['benchforms'] = ('tests/test_bench_suite.py -n 4', [
          "multi_element='auto'", 1)),
     ('several elements in the form of a warp each',
      sub(Path('tools/bench/suite.py'), ", multi_element_fma='slots'", '', 1)),
+])
+
+GROUPS['reread'] = ('tests/test_races.py -k read_again', [
+    ('an operand read again ahead of the stores of it',
+     sub(ORACLE, '                or not all(self._ordered(0, other, when)\n'
+                 '                           for other, when in '
+                 'stores.items())\n', '', 1)),
+    ('an operand read again behind the first store of a lane',
+     sub(ORACLE, 'stores[lane] = max(stores.get(lane, -1), when)',
+         'stores[lane] = min(stores.get(lane, when), when)', 1)),
+    ('an operand read again before its copies have landed',
+     sub(ORACLE, '                or not all(self._landed_for(cursor, lane, '
+                 'when)\n'
+                 '                           for cursor, when in '
+                 'copies.items())):\n', '                ):\n', 1)),
+    ('an operand read again behind the first copy through a cursor',
+     sub(ORACLE, 'copies[cursor] = max(copies.get(cursor, -1), when)',
+         'copies[cursor] = min(copies.get(cursor, when), when)', 1)),
+    ('an operand read again while a copy into it is in flight',
+     sub(ORACLE, '            if slot in self._flight or slot in '
+                 'self._dma_flight:\n'
+                 '                return None, copies\n', '', 1)),
+    ('an operand read again that a store behind it does not see',
+     sub(ORACLE, '        for seen in readers:\n'
+                 '            seen[lane] = time\n', '', 1)),
+    ('an operand read again that the store behind the first lane sees',
+     sub(ORACLE, '        for seen in readers:\n'
+                 '            seen[lane] = time\n',
+         '        for seen in readers:\n'
+         '            seen.setdefault(min(seen, default=lane), time)\n', 1)),
+    ('an operand of global memory read again unseen',
+     sub(ORACLE, '                slot = self.slot_of((held.base, idx))\n'
+                 '                if slot is not None:\n'
+                 '                    self.read(slot)\n',
+         '                pass\n', 1)),
+    ('a slot of an operand that changed taken for the one it was',
+     sub(ORACLE, '                if now is not value and not _same(now, '
+                 'value):\n',
+         '                if False:\n', 1)),
+    ('an operand taken for unchanged over a store into it',
+     sub(ORACLE, '        if self._unchanged:\n'
+                 '            self._unchanged.clear()\n', '', 1)),
+    ('the stores into an operand known from before the last',
+     sub(ORACLE, '        if self._stored:\n'
+                 '            self._stored.clear()\n', '', 1)),
+    ('an operand read again past the end of the memory',
+     sub(ORACLE, 'if self.end is not None and base == Races.SHARED:\n'
+                 '            # The farthest',
+         'if False:\n            # The farthest', 1)),
+    ('the nearest slot past the end told instead of the farthest',
+     sub(ORACLE, 'for idx in (min(slots), max(slots)):',
+         'for idx in (min(slots),):', 1)),
+])
+
+GROUPS['readers'] = ('tests/test_races.py -n 4', [
+    ('a store that asks none of the readers of its slot',
+     sub(ORACLE, '            if not (met.get(other, -1) > when\n',
+         '            if not (met.get(other, -1) > -2\n', 1)),
+    ('a store that lies behind a reader it met before the read',
+     sub(ORACLE, '            if not (met.get(other, -1) > when\n',
+         '            if not (met.get(other, -1) > 0\n', 1)),
 ])
 
 BENCH_COMPARE = Path('tools/bench/compare.py')

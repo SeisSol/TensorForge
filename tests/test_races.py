@@ -23,6 +23,7 @@ import contextlib
 import importlib.util
 import io
 import math
+import random
 import re
 from pathlib import Path
 
@@ -214,6 +215,73 @@ def test_what_comes_behind_such_stores_lies_behind_each():
     assert read.found == [('RAW', 1, 0)]
     stored.store(0.2, 1)
     assert stored.found == [('WAW', 1, 0)]
+
+
+def _history(seed, reread):
+    """What a tracker finds, and what it keeps, over a history of stores,
+    copies, barriers and waits drawn from `seed`, in which lanes read whole
+    operands again: by `reread`, or slot by slot."""
+    rng = random.Random(seed)
+    memory = ke.Slot()
+    memory.end = 9
+    races = memory.tracker = ke.Races(limit=10 ** 6)
+    base = 'm0' if seed % 5 == 4 else ke.Races.SHARED
+    lanes = range(4)
+    held, changed = [], []
+    for _ in range(120):
+        races.tick(f'statement {races.time}')
+        memory.statement = races.statement
+        races.lane = rng.choice(lanes)
+        what = rng.choice(('store', 'store', 'add', 'meet', 'bulk', 'landed',
+                           'copy', 'wait', 'hold', 'reread', 'reread'))
+        slots = tuple(sorted(rng.sample(range(10), rng.randrange(1, 7))))
+        if what in ('store', 'bulk', 'copy'):
+            races.bulk = rng.choice('cd') if what == 'bulk' else None
+            races.issuing = what == 'copy'
+            for slot in slots[:3]:
+                memory.write(base, slot, rng.choice((0.5, 1.5)))
+            races.bulk, races.issuing = None, False
+            if what == 'copy':
+                races.commit(races.lane)
+        elif what == 'add':
+            races.adding = True
+            memory.write(base, slots[0], memory.read(base, slots[0]) + 1)
+            races.adding = False
+        elif what == 'meet':
+            races.barrier(rng.sample(lanes, rng.randrange(2, 5)))
+        elif what == 'landed':
+            races.bulk_wait(races.lane, rng.choice('cd'))
+        elif what == 'wait':
+            races.wait(races.lane, '__pipeline_wait_prior(0)')
+        elif what == 'hold':
+            held.append(ke._Held.of([(base, slot, memory.read(base, slot))
+                                     for slot in slots]))
+        elif held:
+            operand = rng.choice(held)
+            for races.lane in rng.sample(lanes, rng.randrange(1, 5)):
+                if reread:
+                    changed.append(memory.reread(operand))
+                    continue
+                changed.append(next(
+                    (slot for slot, now, was in
+                     [(slot, memory.read(base, slot), was)
+                      for slot, was in zip(operand.slots, operand.values)]
+                     if now != was), None))
+    return (changed, races.found, races._reads, races._writes, races._before,
+            memory.strays)
+
+
+def test_an_operand_read_again_is_each_of_its_slots_read():
+    """A wait reads what the multiplication read in one go: it finds what
+    `read` of each slot finds, the races and the values that changed, and a
+    store behind it races with it alike."""
+    found = [_history(seed, True) for seed in range(200)]
+    assert found == [_history(seed, False) for seed in range(200)]
+    # Each kind was among them, and a value that changed and one that did not.
+    assert {r.kind for f in found for r in f[1]} == {
+        'RAW', 'WAR', 'WAW', 'FLIGHT'}
+    assert {c is None for f in found for c in f[0]} == {True, False}
+    assert any(f[5] for f in found)
 
 
 @pytest.mark.parametrize('between', [(), (0,)], ids=['at-once', 'again'])
