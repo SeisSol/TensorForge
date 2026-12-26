@@ -67,6 +67,7 @@ SHARDS = Path('src/tensorforge/backend/pir/shards.py')
 LOAD = Path('src/tensorforge/backend/instructions/memory/load.py')
 PASSES = Path('src/tensorforge/backend/pir/passes.py')
 GEN = Path('src/tensorforge/generators/generator.py')
+HW_DESCR = Path('src/tensorforge/common/vm/hw_descr.py')
 PTR = Path('src/tensorforge/backend/instructions/ptr_manip.py')
 ASYNCMEM = Path('src/tensorforge/backend/pir/asyncmem.py')
 MLB = Path('src/tensorforge/backend/instructions/builders/multilinear_builder.py')
@@ -791,7 +792,9 @@ GROUPS = {
         ('the copy stepping by the block the body was first built for',
          sub(GEN, '                or section.shards) else None,', '                or False) else None,', 1)),
         ('the budget taking blocks off the SM',
-         sub(GEN, '      allowed = cap // max(1, min(limits)) - taken', '      allowed = cap - taken', 1)),
+         sub(GEN, '      allowed = (min(cap, hw.local_mem_size_per_sm '
+                  '// max(1, min(limits)))\n                 - taken)\n',
+             '      allowed = cap - taken\n', 1)),
     ]),
 
     # The host oracle runs the block: every multiplication's threads take
@@ -922,6 +925,37 @@ GROUPS = {
          sub(GEN, '    if group > 1 and asked <= cap and '
                   'self._num_threads <= threads:\n',
              '    if False:\n')),
+    ]),
+
+    # What a block may ask for where nobody raises the maximum of the kernel's
+    # function, and that what a core has is another number.
+    'blockshared': ('tests/test_hw_descr.py', [
+        ('a launch without CUDA asks for all a core has',
+         sub(HW_DESCR, "    if param_table['name'] == 'nvidia' and "
+                       "backend != 'cuda':\n",
+             '    if False:\n')),
+        ('one through CUDA for 48 kB as well',
+         sub(HW_DESCR, "    if param_table['name'] == 'nvidia' and "
+                       "backend != 'cuda':\n",
+             "    if param_table['name'] == 'nvidia':\n")),
+        ('and one on another device',
+         sub(HW_DESCR, "    if param_table['name'] == 'nvidia' and "
+                       "backend != 'cuda':\n",
+             "    if backend != 'cuda':\n")),
+        ('the blocks of a core counted by what one may ask for',
+         sub(GEN, '      limits.append(hw.local_mem_size_per_sm '
+                  '// per_block)\n',
+             '      limits.append(hw.max_local_mem_size_per_block '
+             '// per_block)\n')),
+        ('and those among which the shards divide its memory',
+         sub(GEN, '        limits.append(hw.local_mem_size_per_sm '
+                  '// taken)\n',
+             '        limits.append(cap // taken)\n')),
+        ('shards for more than a block may ask for',
+         sub(GEN, '      allowed = (min(cap, hw.local_mem_size_per_sm '
+                  '// max(1, min(limits)))\n',
+             '      allowed = (hw.local_mem_size_per_sm '
+             '// max(1, min(limits))\n')),
     ]),
 
     'staging': ('tests/test_staging.py', [
