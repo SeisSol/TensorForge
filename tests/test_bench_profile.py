@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -232,6 +233,108 @@ def test_every_normalized_key_a_metric_claims_is_in_the_declared_set():
         for metric in profiler.metrics:
             assert metric.key in bench_profile.NORMALIZED, (
                 f"{name}: {metric.expr} normalizes to {metric.key!r}")
+
+
+# -- metrics of one's own ---------------------------------------------------- #
+
+STAGE = "l1tex__data_pipe_lsu_wavefronts.avg.pct_of_peak_sustained_elapsed"
+
+
+def test_a_metric_asked_for_by_name_keeps_its_place_in_the_table():
+    """`--metrics` names the vendor's metrics.  One that the default set has,
+    under either of its spellings, is still the normalized quantity: without
+    that the time and the bytes read 0.0 beside the counter asked for."""
+    ncu = bench_profile.PROFILERS["ncu"].metrics
+    time, reads, own = bench_profile.asked_metrics(
+        f"gpu__time_duration.sum,dram__bytes_read.sum,{STAGE}", ncu)
+    assert (time, reads) == tuple(
+        m for m in ncu if m.key in ("duration_ns", "dram_read_bytes"))
+    assert own == bench_profile.Metric(STAGE, STAGE)
+
+
+def test_a_plus_adds_to_the_default_set_and_repeats_none_of_it():
+    ncu = bench_profile.PROFILERS["ncu"].metrics
+    asked = bench_profile.asked_metrics(f"+{STAGE},lts__t_bytes.sum", ncu)
+    assert asked == (*ncu, bench_profile.Metric(STAGE, STAGE))
+    for nothing in (None, ""):
+        assert bench_profile.asked_metrics(nothing, ncu) == ncu
+
+
+def _collection(workload, config, **row):
+    return bench_profile.Collection(
+        workload=workload, symbol="k", commands=[], outdir=Path("out"),
+        rows=[{"kernel": "kernel_1", **row}], config=config)
+
+
+def test_the_metrics_asked_for_are_printed_beside_the_normalized_ones(capsys):
+    """In a table of their own, by number, as their names are longer than
+    their values; a kernel that has none of one says so."""
+    metrics = bench_profile.asked_metrics(
+        f"+{STAGE},sm__inst_issued.sum",
+        bench_profile.PROFILERS["ncu"].metrics)
+    bench_profile.report(
+        [_collection("volume", "one-element", duration_ns=2.0, **{
+            STAGE: 86.31, "sm__inst_issued.sum": 1234567.0}),
+         _collection("volume", "multi-element", duration_ns=1.0,
+                     **{STAGE: 72.76})], False, metrics)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].split()[:4] == ["workload", "config", "kernel", "dur"]
+    assert lines[2].split()[:4] == ["volume", "one-element", "kernel_1",
+                                    "2.0"]
+    assert lines[5:7] == [f"[1] {STAGE}", "[2] sm__inst_issued.sum"]
+    assert lines[7].split() == ["workload", "config", "[1]", "[2]"]
+    assert [line.split() for line in lines[9:]] == [
+        ["volume", "one-element", "86.31", "1.23457e+06"],
+        ["volume", "multi-element", "72.76", "-"]]
+
+
+def test_one_configuration_needs_no_column_and_the_default_set_no_table(
+        capsys):
+    bench_profile.report([_collection("volume", "baseline", duration_ns=2.0)],
+                         False, bench_profile.PROFILERS["ncu"].metrics)
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 3 and "config" not in lines[0]
+    assert "baseline" not in lines[2]
+
+
+def test_a_run_collects_and_prints_what_it_was_asked_for(
+        monkeypatch, tmp_path, capsys):
+    ncu = type(bench_profile.PROFILERS["ncu"])
+    monkeypatch.setattr(ncu, "binary", lambda self: "ncu")
+    monkeypatch.setattr(ncu, "version", lambda self: "")
+    monkeypatch.setattr(ncu, "validate", lambda self, metrics: (metrics, []))
+    monkeypatch.setattr(bench_profile.bench_run, "detect_devices",
+                        lambda *a: [bench_profile.bench_run.Device(
+                            bench_profile.suite_mod.TargetSpec(
+                                "cuda", "sm_90"), "nvidia", 0, "GH200")])
+    monkeypatch.setattr(bench_profile.bench_build, "build",
+                        lambda unit, jobs: SimpleNamespace(exe="bench"))
+    monkeypatch.setattr(
+        bench_profile, "profile_unit",
+        lambda built, device, profiler, metrics, args: [_collection(
+            "volume", "baseline", **{m.key: 7.0 for m in metrics})])
+    monkeypatch.setattr(sys, "argv", [
+        "profile.py", str(TOOLS / "bench" / "suites" / "corpus.py"),
+        "--configs", "baseline", "--metrics", STAGE, "--out", str(tmp_path)])
+    assert bench_profile.main() == 0
+    out = capsys.readouterr().out
+    assert f"[1] {STAGE}" in out
+    volume = [line.split() for line in out.splitlines()
+              if line.startswith("volume")]
+    # A line a unit of the suite in the first table and in the second.
+    assert volume[0][2] == "0.0" and volume[-1] == ["volume", "7"]
+
+
+def test_a_collection_says_which_configuration_it_is_of(tmp_path):
+    unit = SimpleNamespace(workloads=(), label="unit",
+                           config=SimpleNamespace(label="one-element"))
+    built = SimpleNamespace(unit=unit, exe=None, workloads=[
+        SimpleNamespace(name="volume", symbol="k", launches=1)])
+    args = SimpleNamespace(dry_run=True, out=tmp_path, batch=BATCH,
+                           iters=ITERS, warmup=WARMUP)
+    ncu = bench_profile.PROFILERS["ncu"]
+    found, = bench_profile.profile_unit(built, None, ncu, ncu.metrics, args)
+    assert found.config == "one-element"
 
 
 def test_each_vendor_has_a_profiler_and_each_profiler_a_metric_set():

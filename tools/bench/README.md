@@ -804,6 +804,31 @@ hit, so near one means the cache did its job and near the block count means it
 did not. No timing run can tell those apart; they differ in where the bytes
 came from, not in how many arrived.
 
+Once the traffic is what it has to be, the next question is what the kernel
+waits for. `--metrics` takes the vendor's own names for that, a leading `+`
+adds them to the short set, and the figures stand in a table below it:
+
+```bash
+P=pct_of_peak_sustained_elapsed
+M=l1tex__data_pipe_lsu_wavefronts.avg.$P,lts__throughput.avg.$P
+M=$M,dram__throughput.avg.$P,sm__inst_issued.avg.$P
+python3 tools/bench/profile.py suites/seissol.py --tool ncu \
+    --configs one-element,multi-element --batch 131072 --metrics +$M
+```
+
+The first of these is the one nothing else shows on NVIDIA: how busy the data
+stage of the L1 cache is, which every access passes, those to shared memory as
+well, a cycle for each group of threads whose addresses it takes at once. On a
+GH200 it is 74 to 86 % busy in the kernels of one element a block of SeisSol's
+predictor at orders 5 to 7 and of its volume integral at orders 6 and 7, with
+L2 and the memory at no more than half of what they can do: fewer and wider
+accesses are what makes those faster, not fewer operations. Where none of the
+four is near its peak, the threads wait for results of their own and for loads
+that are under way, and what is left is more of them on a multiprocessor, or
+fewer steps that depend on each other. The predictors of several elements a
+block at orders 6 and 7 are such kernels: 14 and 10 % of the instructions a
+multiprocessor can issue, 26 and 17 % of the data stage.
+
 Intel has two entries. `unitrace` is the default because it needs no license
 and gives kernel timings; the memory counters are behind `--tool vtune`, which
 collects and then reports, hence two commands. A roofline on that stack is

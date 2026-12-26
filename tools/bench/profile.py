@@ -113,6 +113,7 @@ class Collection:
     symbol: Optional[str]
     commands: List[List[str]]
     outdir: Path
+    config: str = ''
     rows: List[Dict] = field(default_factory=list)
     raw: List[str] = field(default_factory=list)
     dropped: List[str] = field(default_factory=list)
@@ -259,6 +260,24 @@ def normalize(per_kernel: Dict[str, Dict[str, float]],
                 row[metric.key] = value * metric.scale
         out.append(row)
     return out
+
+
+def asked_metrics(names: Optional[str],
+                  defaults: Sequence[Metric]) -> Tuple[Metric, ...]:
+    """The metrics `--metrics` asks for by their vendor names: instead of the
+    tool's default set, or with it where the list starts with a `+`.  One the
+    default set has keeps its normalized key and its scale, so that the
+    figures made of it are there as they are without the option."""
+    if not names:
+        return tuple(defaults)
+    adds = names.startswith('+')
+    known = {expr: m for m in defaults for expr in (m.expr, *m.alternatives)}
+    out = list(defaults) if adds else []
+    for expr in names[adds:].split(','):
+        metric = known.get(expr) or Metric(key=expr, expr=expr)
+        if metric not in out:
+            out.append(metric)
+    return tuple(out)
 
 
 # ----------------------------------------------------------------------
@@ -789,7 +808,8 @@ def profile_unit(unit_build: bench_build.UnitBuild,
             exe, record.name, args.batch, args.iters, args.warmup,
             record.symbol, outdir, metrics)
         collection = Collection(workload=record.name, symbol=record.symbol,
-                                commands=commands, outdir=outdir)
+                                commands=commands, outdir=outdir,
+                                config=unit_build.unit.config.label)
         if args.dry_run:
             out.append(collection)
             continue
@@ -850,7 +870,10 @@ def profile_unit(unit_build: bench_build.UnitBuild,
     return out
 
 
-def report(collections: Sequence[Collection], dry_run: bool) -> None:
+def report(collections: Sequence[Collection], dry_run: bool,
+           metrics: Sequence[Metric] = ()) -> None:
+    """The normalized figures of every kernel, and those of `metrics` that
+    are none of them in a table of their own."""
     if dry_run:
         for c in collections:
             print(f'# {c.workload}')
@@ -859,8 +882,18 @@ def report(collections: Sequence[Collection], dry_run: bool) -> None:
         return
 
     good = [(c, r) for c in collections for r in c.rows]
+    # The configuration only where there are several to tell apart.
+    wide = max((len(c.config) for c, _ in good), default=0)
+    if len({c.config for c, _ in good}) < 2:
+        wide = 0
+
+    def name(c):
+        return f'{c.workload[:28]:28s} ' + (f'{c.config:{wide}s} '
+                                            if wide else '')
+
     if good:
-        head = (f'{"workload":28s} {"kernel":22s} {"dur ns":>10s} '
+        config = f'{"config":{wide}s} ' if wide else ''
+        head = (f'{"workload":28s} {config}{"kernel":22s} {"dur ns":>10s} '
                 f'{"DRAM MB":>9s} {"compulsory MB":>14s} {"x":>6s} '
                 f'{"GFLOP/s":>9s} {"occ":>5s}')
         print(head)
@@ -868,13 +901,28 @@ def report(collections: Sequence[Collection], dry_run: bool) -> None:
         for c, r in good:
             measured = ((r.get('dram_read_bytes') or 0.0)
                         + (r.get('dram_write_bytes') or 0.0))
-            print(f'{c.workload[:28]:28s} {str(r["kernel"])[:22]:22s} '
+            print(f'{name(c)}{str(r["kernel"])[:22]:22s} '
                   f'{(r.get("duration_ns") or 0):10.1f} '
                   f'{measured / 1e6:9.2f} '
                   f'{(r.get("compulsory_bytes") or 0) / 1e6:14.2f} '
                   f'{(r.get("traffic_amplification") or 0):6.2f} '
                   f'{(r.get("gflops") or 0):9.1f} '
                   f'{(r.get("occupancy") or 0):5.2f}')
+
+    own = [m for m in metrics if m.key not in NORMALIZED]
+    if good and own:
+        print()
+        for n, m in enumerate(own, 1):
+            print(f'[{n}] {m.expr}')
+        head = (f'{"workload":28s} ' + (f'{"config":{wide}s} ' if wide else '')
+                + ' '.join(f'{f"[{n}]":>12s}'
+                           for n in range(1, len(own) + 1)))
+        print(head)
+        print('-' * len(head))
+        for c, r in good:
+            print(name(c) + ' '.join(
+                f'{r[m.key]:12.6g}' if m.key in r else f'{"-":>12s}'
+                for m in own))
 
     failed = [c for c in collections if c.error]
     if failed:
@@ -907,7 +955,8 @@ def main() -> int:
     ap.add_argument('--warmup', type=int, default=5)
     ap.add_argument('--metrics', default=None,
                     help='comma-separated vendor metric names, replacing the '
-                         'default set for the chosen tool')
+                         'default set for the chosen tool; a leading + adds '
+                         'them to it')
     ap.add_argument('--timeout', type=float, default=1800.0)
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
     ap.add_argument('--out', type=Path, default=Path('profile-out'))
@@ -958,10 +1007,7 @@ def main() -> int:
               f'tools/bench/run.py, which needs no profiler', file=sys.stderr)
         return 2
 
-    metrics = profiler.metrics
-    if args.metrics:
-        metrics = tuple(Metric(key=expr, expr=expr)
-                        for expr in args.metrics.split(','))
+    metrics = asked_metrics(args.metrics, profiler.metrics)
     dropped: List[str] = []
     if not args.dry_run:
         metrics, dropped = profiler.validate(metrics)
@@ -994,7 +1040,7 @@ def main() -> int:
         collections.extend(
             profile_unit(built, device, profiler, metrics, args))
 
-    report(collections, args.dry_run)
+    report(collections, args.dry_run, metrics)
 
     if not args.dry_run:
         blob = {

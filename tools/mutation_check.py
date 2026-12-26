@@ -17485,6 +17485,42 @@ GROUPS['benchstreams'] = ('tests/test_bench_streams.py -n 4', [
      sub(BENCH_COMPARE, "streams=said.get('streams')", 'streams=None', 1)),
 ])
 
+#: The metrics `profile.py` is asked for, and the tables it prints them in.
+BENCH_PROFILE = Path('tools/bench/profile.py')
+
+GROUPS['benchmetrics'] = ('tests/test_bench_profile.py -n 4', [
+    ('an asked metric of the default set taken for one of its own',
+     sub(BENCH_PROFILE, 'metric = known.get(expr) or Metric(',
+         'metric = Metric(', 1)),
+    ('its other spelling not known',
+     sub(BENCH_PROFILE, 'for expr in (m.expr, *m.alternatives)}',
+         'for expr in (m.expr,)}', 1)),
+    ('a plus that replaces the set',
+     sub(BENCH_PROFILE, 'out = list(defaults) if adds else []', 'out = []',
+         1)),
+    ('a list without a plus that adds to it',
+     sub(BENCH_PROFILE, 'out = list(defaults) if adds else []',
+         'out = list(defaults)', 1)),
+    ('a metric of the set twice',
+     sub(BENCH_PROFILE, '        if metric not in out:\n            out.append',
+         '        if True:\n            out.append', 1)),
+    ('no configuration named',
+     sub(BENCH_PROFILE, 'config=unit_build.unit.config.label', "config=''",
+         1)),
+    ('the only configuration named',
+     sub(BENCH_PROFILE, '    if len({c.config for c, _ in good}) < 2:\n'
+                        '        wide = 0\n', '', 1)),
+    ('the normalized metrics printed a second time',
+     sub(BENCH_PROFILE, 'own = [m for m in metrics if m.key not in NORMALIZED]',
+         'own = list(metrics)', 1)),
+    ('a value that is not there printed as zero',
+     sub(BENCH_PROFILE, "if m.key in r else f'{\"-\":>12s}'",
+         "if m.key in r else f'{0:12.6g}'", 1)),
+    ('the metrics asked for not handed on to the report',
+     sub(BENCH_PROFILE, '    report(collections, args.dry_run, metrics)\n',
+         '    report(collections, args.dry_run)\n', 1)),
+])
+
 WHOLE_FILES = Path('tests/harness/whole_files.py')
 BENCH_BUILD = Path('tools/bench/build.py')
 HARNESS_BUILD = Path('tests/harness/toolchain.py')
