@@ -245,6 +245,37 @@ def test_gh200_s_rows_hold_where_nothing_was_measured(monkeypatch, lookups):
         assert [choice(here, arch) for arch in ARCHS] == list(taken)
 
 
+def test_an_rtx_a5000_parts_from_gh200_where_its_rows_say(lookups):
+    """`s` the slot form, `e` the per-element kernel, on sm_86 and on GH200:
+    in F32 plConvertToNodal at o3, the elastic derivative at o3 and at o7,
+    the acoustic one at o4, nodalFlux at o5, elastic and acoustic -- and what
+    the rows leave to GH200's: the other system's derivatives and the flux at
+    o4 and o6.  In F64 as GH200."""
+    choice, _ = lookups
+
+    def forms(signature, columns, dtype=Datatype.F32):
+        rows = [choice(Section(signature, dtype, columns=columns, work=875),
+                       arch) for arch in ('sm_86', 'sm_90a')]
+        return ''.join('s' if row is None else row.form[0] for row in rows)
+    raised, flux = (True, 0, 1), (False, 1, 1)
+    assert [forms(signature, columns) for signature, columns in (
+        ((*raised, 14, False), 9), ((True, 6, 6, 10, True), 9),
+        ((True, 18, 18, 84, True), 9), ((True, 9, 9, 20, True), 4),
+        ((*flux, 35, False), 9), ((*flux, 35, False), 4))
+        ] == ['es', 'es', 'se', 'se', 'se', 'se']
+    assert [forms(signature, columns) for signature, columns in (
+        ((*raised, 46, False), 9), ((True, 6, 6, 10, True), 4),
+        ((True, 18, 18, 84, True), 4), ((True, 9, 9, 20, True), 9),
+        ((*flux, 20, False), 9), ((*flux, 56, False), 9))
+        ] == ['ee', 'ss', 'ss', 'ss', 'ss', 'ee']
+    for signature, columns in (((*raised, 14, False), 9),
+                               ((True, 6, 6, 10, True), 9),
+                               ((True, 9, 9, 20, True), 4),
+                               ((*flux, 35, False), 9)):
+        here, there = forms(signature, columns, Datatype.F64)
+        assert here == there, signature
+
+
 def test_a_row_holds_for_its_columns_and_up_to_its_nonzeros(monkeypatch,
                                                              lookups):
     """`columns` holds from its least to its most and `numbers` up to its
@@ -337,8 +368,9 @@ MEASURED_MASTER = [('gpu_localFluxAll', 7), ('gpu_neighboringFlux[0]', 7),
 #: SeisSol's kernels the nodal branch's jobs measured (Horizon 133292, Vista
 #: 1216364) -- its DR fluxes, the plasticity's conversions and the DR's
 #: addVelocity -- as the seissol63 set holds them, of the same operators:
-#: (capture, kernel).
+#: (capture, kernel).  And the derivative at the order the store has not.
 MEASURED_NODAL = [
+    ('elastic-3-s-s1', 'gpu_derivative'),
     ('elastic-6-s-s1', 'gpu_nodalFlux[0]'),
     ('elastic-6-s-s1', 'gpu_localFluxNodal[0]'),
     ('elastic-8-s-s1', 'gpu_nodalFlux[0]'),

@@ -7261,7 +7261,9 @@ AUTO_SLOT_TARGETS = (('cuda', 'nvidia'),)
 #: and the predictor of SeisSol's nodal branch at o4 and o6 in F32 as GH200's
 #: rows say, over 1024 to 65536 elements: the corrector in the slot form 1.09
 #: to 1.48 times as fast as per element, the predictor so at o4 (0.99 to 1.50
-#: times), and at o6 per element 1.05 to 1.9 times as fast.
+#: times), and at o6 per element 1.05 to 1.9 times as fast.  On an RTX A5000
+#: (sm_86) they came within 5 % of the faster form for 173 of 194 kernels in
+#: F32, and rows of its own (`FORM_CHOICES`) hold for most of the others.
 MEASURED = ('sm_90', 'sm_100')
 STAND_IN = 'sm_90'
 
@@ -7736,6 +7738,38 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'the acoustic derivative at o4 on GH200, times over the faster '
                'form\'s: the per-element kernel 1.04, the slot form 1.10 in '
                'F32 and 1.19 in F64 (Vista 1273343)', columns=FEW),
+    # Ampere in F32: 194 kernels of SeisSol's master and of its nodal branch
+    # on an RTX A5000, o3 to o8, in both forms from 4096 to 65536 elements,
+    # each launch on elements no cache holds.  Asked ahead of GH200's rows
+    # there (`table_rows`), these say where the two part; times over the
+    # faster form's as above.  With them `auto` leaves 1.013, the per-element
+    # kernels alone 1.217.  F64 was not measured.
+    FormChoice((True, 0, 1, None, False), (Datatype.F32,), ('sm_86',),
+               'element',
+               'plConvertToNodal at o3 to o6 in F32 on an RTX A5000, times '
+               'over the faster form\'s: the per-element kernel 1.00, the '
+               'slot form 1.29-2.01 (local run, 2026-12-26)'),
+    FormChoice((True, 6, 6, 10, True), (Datatype.F32,), ('sm_86',),
+               'element',
+               'the elastic derivative at o3 in F32 on an RTX A5000, times '
+               'over the faster form\'s: the per-element kernel 1.00, the '
+               'slot form 1.16 (local run, 2026-12-26)', columns=MANY),
+    FormChoice((True, 9, 9, 20, True), (Datatype.F32,), ('sm_86',), 'slots',
+               'the acoustic derivative at o4 in F32 on an RTX A5000, times '
+               'over the faster form\'s: the slot form 1.00, the per-element '
+               'kernel 1.21 (local run, 2026-12-26)', columns=FEW),
+    FormChoice((True, 18, 18, 84, True), (Datatype.F32,), ('sm_86',),
+               'slots',
+               'the elastic derivative at o7 in F32 on an RTX A5000, its '
+               'stars sparse, times over the faster form\'s: the slot form '
+               '1.00, the per-element kernel 2.33 (local run, 2026-12-26)',
+               columns=MANY),
+    FormChoice((False, 1, 1, 35, False), (Datatype.F32,), ('sm_86',),
+               'slots',
+               'the fluxes of one face with one operator at o5 in F32 on an '
+               'RTX A5000, times over the faster form\'s: the slot form '
+               '1.00-1.04, 1.01 on the mean, the per-element kernel '
+               '1.01-1.16, 1.05 on the mean (local run, 2026-12-26)'),
     # SeisSol's fluxes as its master exports them (December 2026): the slot
     # form against the faster of the two per-element kernels, the operands
     # packed and not, elastic (`MANY` columns, nine) and acoustic (`FEW`,

@@ -3877,7 +3877,10 @@ declare('multi_element',
             'GH200; up to 1024 elements, where the launcher takes the '
             'per-element kernel (`form_dispatch`), 0.99 to 1.02 (Horizon '
             '154133, Vista 1266441).  `off` elsewhere, so that a form no job '
-            'has measured reaches only a build that asks for it.')
+            'has measured reaches only a build that asks for it.  In F32 an '
+            'RTX A5000 (sm_86) ran 194 of SeisSol\'s kernels under `auto` in '
+            '0.83 of the time of the per-element ones, over 4096 to 65536 '
+            'elements; F64 was not measured there, nor sm_80 and sm_89.')
 
 declare('multi_element_fma',
         default='auto',
