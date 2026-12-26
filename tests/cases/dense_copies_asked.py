@@ -4,8 +4,8 @@
 """An operator stored sparse with a few entries a row, as SeisSol's changes of
 basis have them, read from a dense copy on every target that reads one.
 
-``D[3:38, :] = S[3:38, :] B``.  Only CUDA makes such a copy unasked
-(`Options.dense_copies`), and there a lane gathers the entries of its row from
+``D[3:38, :] = S[3:38, :] B``.  CUDA makes such a copy unasked
+(`Options.dense_copies`), but there a lane gathers the entries of its row from
 tables of its own instead.  Where no lane reads another's register by an index
 of its own, as under SYCL, all lanes go through all columns of the copy.  It
 begins at row 3, with lanes ahead of it that have no number there.

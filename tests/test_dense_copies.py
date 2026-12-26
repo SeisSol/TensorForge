@@ -247,6 +247,26 @@ def test_one_decision_for_all_operators_of_a_kernel(cols, copied):
     assert [d.ops[0].tensor for d in out] == (copies or [few, many])
 
 
+def _beside(count, mask=None):
+    """A product with an operator stored sparse, and `count` of its size with
+    one stored dense."""
+    whole = Tensor([ROWS, COLS], Addressing.NONE, alias='W', datatype=F64,
+                   data=_numbers(np.ones((ROWS, COLS), dtype=bool)))
+    return [_product(_operator(mask))] + [_product(whole, dest)
+                                          for dest in 'DE'[:count]]
+
+
+@pytest.mark.parametrize('count,copied', [(0, True), (1, True), (2, False)])
+def test_copies_for_less_than_half_of_a_kernel_are_not_made(count, copied):
+    """By the operations of its products, all of them."""
+    descrs = _beside(count)
+    out, copies = dense_copies(descrs, part=0.5)
+    assert len(copies) == copied
+    assert [new is not old for old, new in zip(descrs, out)] == (
+        [copied] + [False] * count)
+    assert len(dense_copies(descrs)[1]) == 1
+
+
 def _shifted(operator, dest='E', first=11):
     """`dest[i,j] = operator[i + first,k] B[k,j]`."""
     return MultilinearDescr(
@@ -424,18 +444,37 @@ def _texts(gen):
 
 
 @pytest.mark.parametrize('arch,backend', [
-    ('gfx942', 'hip'), ('pvc', 'oneapi'), ('sm_100a', 'acpp')])
-def test_unasked_only_under_cuda(arch, backend):
-    gen, stored = (_built(_pair(), arch, backend, dense_copies=asked)
+    ('gfx942', 'hip'), ('pvc', 'acpp'), ('sm_100a', 'acpp'),
+    ('sm_90', 'oneapi')])
+def test_no_copy_unasked(arch, backend):
+    descrs = _pair(mask=_in_runs([3] * COLS))
+    gen, stored = (_built(descrs, arch, backend, dense_copies=asked)
                    for asked in ('auto', 'off'))
     assert not gen._spread and _texts(gen) == _texts(stored)
-    assert _built(_pair(), arch, backend, dense_copies='on')._spread
+    assert _built(descrs, arch, backend, dense_copies='on')._spread
 
 
-def test_asked_for_cuda_reads_what_it_does_unasked():
-    asked, unasked = (_built(_pair(), dense_copies=word)
-                      for word in ('on', 'auto'))
+@pytest.mark.parametrize('arch,backend', [('sm_100a', 'cuda'),
+                                          ('pvc', 'oneapi')])
+def test_a_copy_unasked_is_the_one_that_is_asked_for(arch, backend):
+    asked, unasked = (_built(_pair(mask=_in_runs([3] * COLS)), arch, backend,
+                             dense_copies=word) for word in ('on', 'auto'))
     assert unasked._spread and _texts(asked) == _texts(unasked)
+
+
+@pytest.mark.parametrize('columns,others,copied', [
+    ([3] * COLS, 0, True), ([3] * 19 + [2], 0, False),
+    ([3] * COLS, 1, True), ([3] * COLS, 2, False)],
+    ids=['three runs a column', 'fewer', 'half of the kernel', 'a third'])
+def test_on_intel_a_copy_unasked_takes_runs_and_a_part_of_the_kernel(
+        columns, others, copied):
+    """More than one that is asked for, and than one under CUDA."""
+    descrs = _beside(others, _in_runs(columns))
+    gen, stored, asked = (_built(descrs, 'pvc', 'oneapi', dense_copies=word)
+                          for word in ('auto', 'off', 'on'))
+    assert gen._spread is copied
+    assert (_texts(gen) == _texts(stored)) is not copied
+    assert asked._spread and _built(descrs)._spread
 
 
 def test_the_explicit_vector_reads_no_copy():

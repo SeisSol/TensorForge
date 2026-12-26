@@ -304,7 +304,7 @@ def _runs(held: np.ndarray) -> int:
 
 
 def dense_copies(descrs: List, number: int = 0, gather: int = 0,
-                 runs: float = 0) -> Tuple[List, List]:
+                 runs: float = 0, part: float = 0) -> Tuple[List, List]:
     """`descrs` with every operator stored sparse, of numbers the description
     carries, read from a dense copy where the lanes run along its rows
     (`_lanes_along_rows`), and the copies, counted from `number`.
@@ -317,7 +317,8 @@ def dense_copies(descrs: List, number: int = 0, gather: int = 0,
     entries of a row does not read the operator (`gather`,
     `Options.ell_gather`: `_gathered`).  Not past `DENSE_CELLS`.  And no copy
     at all where the columns those readers go through are stored in fewer than
-    `runs` runs of rows each, in the mean over all of them."""
+    `runs` runs of rows each, in the mean over all of them, or where those
+    readers are less than `part` of all operations."""
     windows: Dict[int, list] = {}
     entries: Dict[int, np.ndarray] = {}
     readers = set()
@@ -359,4 +360,10 @@ def dense_copies(descrs: List, number: int = 0, gather: int = 0,
            if (id(descr) in readers
                and id(descr.ops[0].tensor) in copies) else descr
            for descr in descrs]
+    if part:
+        from tensorforge.analysis.cost import list_flops
+        reading = [old for old, new in zip(descrs, out) if new is not old]
+        whole = [op for descr in descrs for op in descr.operations()]
+        if list_flops(reading) < part * list_flops(whole):
+            return descrs, []
     return out, list(copies.values())

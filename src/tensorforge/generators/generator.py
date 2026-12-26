@@ -1049,6 +1049,10 @@ class Generator:
   #: from which on dense copies of them are worth it where a run is read
   #: without a branch (`Options.dense_copies`).
   COPY_RUNS = 1.5
+  #: From how many on they are made there unasked, and which part of the
+  #: kernel's operations the products that read them have to be: below, some
+  #: kernels take longer with copies, others under each IGC that was timed.
+  COPY_UNASKED = (3, 0.5)
   #: Bytes an operator copy's table is aligned to: what `cudaMalloc` and
   #: `hipMalloc` give the buffer it stands in for.
   COPY_ALIGN = 256
@@ -1307,8 +1311,12 @@ class Generator:
     #: (`Options.dense_copies`).  Not where the multi-element layout takes the
     #: list with its operators as they are stored.
     self._spread: bool = False
+    unasked = options.dense_copies == 'auto' and (
+        context.target.backend == 'cuda'
+        or (context.target.backend == 'oneapi'
+            and context.target.hw.vendor == 'intel'))
     if (options.dense_copies == 'on' and not context.target.explicit_simd
-        or options.dense_copies == 'auto' and context.target.backend == 'cuda'):
+        or unasked):
       from .operator_copies import dense_copies
       # Where no lane reads a register of another's, a product gathers from
       # memory alone (`MultilinearInstruction._ell_source`), and most hold
@@ -1317,11 +1325,14 @@ class Generator:
       gathers = context.target.lexic.gather('', '', 32) is not None
       # Without a branch a run of rows is two comparisons and a load, and
       # operators of one run a column are read as fast as they are stored.
-      runs = Generator.COPY_RUNS if options.split_predicated_load else 0
+      runs = part = 0
+      if options.split_predicated_load:
+        runs, part = (Generator.COPY_UNASKED if unasked
+                      else (Generator.COPY_RUNS, 0))
       descrs, dense = dense_copies(self._descr_list,
                                    len(self._module_operands),
                                    (options.ell_gather or 0) if gathers else 0,
-                                   runs)
+                                   runs, part)
       flat = [op for descr in self._descr_list for op in descr.operations()]
       if dense and self._group_plan(flat, context)[0] is None:
         self._descr_list, self._spread = descrs, True
