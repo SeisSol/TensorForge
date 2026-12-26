@@ -287,6 +287,15 @@ CONFIGS: Dict[str, Config] = {
     # and the row times `baseline`'s code again.  Its build compiles several
     # candidates a kernel, so the row's build time is the rule's as well.
     'lanes': Config('lanes', Options(autotune='lanes')),
+    # What a thread block computes under CUDA: one element, or several side
+    # by side, each on a slot of a few lanes.  `baseline` takes one or the
+    # other per kernel and size of launch, by the tables measured on sm_90 and
+    # sm_100 (`Options.multi_element` `auto`), and one element everywhere
+    # else; these two build the form they are named for wherever it exists.
+    # Where it does not, the row times `baseline`'s code again.
+    'one-element': Config('one-element', Options(multi_element='off')),
+    'multi-element': Config('multi-element', Options(
+        multi_element='force', multi_element_fma='slots')),
     # The launches the generators before TensorForge made of a kernel, built
     # by TensorForge and by them, as a ladder of single steps.  `chains` cuts
     # the kernel where gemmforge-chainforge does and changes nothing else, so

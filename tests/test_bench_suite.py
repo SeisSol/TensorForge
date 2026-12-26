@@ -13,6 +13,8 @@ nothing.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import sys
 from pathlib import Path
 
@@ -24,7 +26,8 @@ if str(BENCH) not in sys.path:
 
 import suite  # noqa: E402
 from tensorforge.common.basic_types import Datatype  # noqa: E402
-from tensorforge.common.context import Options  # noqa: E402
+from tensorforge.common.context import Context, Options  # noqa: E402
+from tensorforge.generators.generator import Generator  # noqa: E402
 
 
 def _suite(*configs):
@@ -60,6 +63,29 @@ def test_a_campaign_adds_the_lane_rule_beside_the_matrix_units():
     assert ([c.label for c in chosen.configs]
             == ['baseline', 'tensor-cores', 'lanes'])
     assert chosen.configs[2].options.asked() == {'autotune': 'lanes'}
+
+
+@pytest.mark.parametrize('arch, kernel, label, several', [
+    ('sm_90', 'gpu_volume', 'baseline', True),
+    ('sm_90', 'gpu_volume', 'one-element', False),
+    ('sm_90', 'gpu_plConvertToModal', 'baseline', False),
+    ('sm_90', 'gpu_plConvertToModal', 'multi-element', True),
+    ('sm_86', 'gpu_localFluxAll', 'baseline', False),
+    ('sm_86', 'gpu_localFluxAll', 'multi-element', True)])
+def test_a_form_is_built_where_its_configuration_asks(arch, kernel, label,
+                                                      several):
+    """Several elements a block, or one, whatever the tables would take:
+    `baseline` beside them says what that is."""
+    workload, = suite.from_dump(BENCH / 'data' / 'elastic-4-s-s1.json',
+                                pattern=kernel)
+    gen = Generator(workload.descrs(),
+                    Context(arch=arch, backend='cuda',
+                            fp_type=workload.datatype,
+                            options=suite.CONFIGS[label].options),
+                    attrs=workload.attrs)
+    with contextlib.redirect_stdout(io.StringIO()):
+        gen.generate()
+    assert ('one block per element group' in gen.get_kernel()) is several
 
 
 def test_an_unknown_label_is_refused():

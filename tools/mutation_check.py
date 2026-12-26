@@ -17224,6 +17224,17 @@ GROUPS['capturefiles'] = (
                    'seissolsplit')),
 ])
 
+GROUPS['benchforms'] = ('tests/test_bench_suite.py -n 4', [
+    ('one element a block where the tables say so alone',
+     sub(Path('tools/bench/suite.py'), "Options(multi_element='off')",
+         'Options()', 1)),
+    ('several elements a block where the tables say so alone',
+     sub(Path('tools/bench/suite.py'), "multi_element='force'",
+         "multi_element='auto'", 1)),
+    ('several elements in the form of a warp each',
+     sub(Path('tools/bench/suite.py'), ", multi_element_fma='slots'", '', 1)),
+])
+
 GROUPS['lanechoices'] = ('tests/test_lane_choices.py -n 4', [
     ('a run of rows chosen by a branch',
      sub(SYM, '                elif context.get_user_options()'
