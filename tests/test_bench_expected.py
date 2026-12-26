@@ -66,6 +66,9 @@ template <typename T> int cudaFree(T* p) { std::free((void*)p); return 0; }
 inline int cudaMemcpy(void* to, const void* from, size_t n, int) {
   std::memcpy(to, from, n); return 0;
 }
+enum { cudaSuccess };
+inline int cudaPeekAtLastError() { return cudaSuccess; }
+inline const char* cudaGetErrorName(int) { return ""; }
 inline int cudaSetDevice(int) { return 0; }
 inline int cudaStreamCreate(int*) { return 0; }
 inline int cudaStreamDestroy(int) { return 0; }

@@ -979,6 +979,8 @@ _DRIVER_PREAMBLE_CUDA = r"""
 #define DEV_EVENT_SYNC(e)      (void)cudaEventSynchronize((e))
 #define DEV_EVENT_MS(o,a,b)    (void)cudaEventElapsedTime(&(o),(a),(b))
 #define DEV_EVENTS_LAST_ONLY   0
+#define DEV_ERROR()            (cudaPeekAtLastError() == cudaSuccess \
+    ? nullptr : cudaGetErrorName(cudaPeekAtLastError()))
 """
 
 _DRIVER_PREAMBLE_HIP = r"""
@@ -997,6 +999,8 @@ _DRIVER_PREAMBLE_HIP = r"""
 #define DEV_EVENT_SYNC(e)      (void)hipEventSynchronize((e))
 #define DEV_EVENT_MS(o,a,b)    (void)hipEventElapsedTime(&(o),(a),(b))
 #define DEV_EVENTS_LAST_ONLY   0
+#define DEV_ERROR()            (hipPeekAtLastError() == hipSuccess \
+    ? nullptr : hipGetErrorName(hipPeekAtLastError()))
 """
 
 # The queue is in-order and owned here; the workload TUs allocate through it.
@@ -1022,6 +1026,8 @@ sycl::queue* tfb_queue = nullptr;
 #define DEV_STREAM_DESTROY(s)  do { delete (s); tfb_queue = nullptr; } while(0)
 #define DEV_STREAM_SYNC(s)     (s)->wait()
 #define DEV_STREAM_PTR(s)      ((void*)(s))
+/* An error is an exception. */
+#define DEV_ERROR()            (const char*)nullptr
 #ifdef SYCL_EXT_ONEAPI_IN_ORDER_QUEUE_EVENTS
 #include <optional>
 /* The last event as an event: DPC++ 2025.0 returns one, 2025.2 an
@@ -1094,6 +1100,18 @@ static size_t asked(const char* variable) {
   return how == nullptr ? (size_t)0 : (size_t)std::strtoull(how, nullptr, 10);
 }
 
+/* Ends the run where the device refused memory or a launch, or faulted in one:
+   behind a fault every launch returns at once, which by the clock would be the
+   fastest kernel of all. */
+static void unless_failed(const TfbWorkload& w, size_t batch) {
+  const char* error = DEV_ERROR();
+  if (error == nullptr) return;
+  std::fflush(stdout);
+  std::fprintf(stderr, "%%s at %%zu elements: the device says %%s\n", w.name,
+               batch, error);
+  std::exit(4);
+}
+
 typedef std::vector<DEV_STREAM_T> Streams;
 
 /* The launches of a run: each goes to the next of the streams and takes the
@@ -1132,6 +1150,7 @@ static void compare_one(const TfbWorkload& w, size_t batch,
   const size_t launches = walk.elements / batch;
   for (size_t i = 0; i < launches; ++i) walk.launch();
   walk.wait();
+  unless_failed(w, batch);
   std::printf("{\"workload\": \"%%s\", \"batch\": %%zu, \"elements\": %%zu}\n",
               w.name, batch, launches * batch);
   w.compare(walk.elements, launches * batch, dir);
@@ -1152,6 +1171,7 @@ static void run_one(const TfbWorkload& w, bool timing, size_t batch,
        warm-up, so a kernel-iteration filter has a fixed range to name. */
     for (size_t i = 0; i < iters; ++i) walk.launch();
     walk.wait();
+    unless_failed(w, batch);
     w.teardown();
     return;
   }
@@ -1189,6 +1209,7 @@ static void run_one(const TfbWorkload& w, bool timing, size_t batch,
   DEV_EVENT_DESTROY(b);
   }
 #endif
+  unless_failed(w, batch);
 
   std::printf("{\"workload\": \"%%s\", \"symbol\": \"%%s\", \"batch\": %%zu, "
               "\"elements\": %%zu, \"streams\": %%zu, \"iters\": %%zu, "
@@ -1271,6 +1292,7 @@ int main(int argc, char** argv) {
       w.setup(batch);
       w.launch(DEV_STREAM_PTR(stream), batch);
       DEV_STREAM_SYNC(stream);
+      unless_failed(w, batch);
       double magnitude = 0.0;
       const double checksum = w.checksum(batch, &magnitude);
       std::printf("{\"workload\": \"%%s\", \"batch\": %%zu, "

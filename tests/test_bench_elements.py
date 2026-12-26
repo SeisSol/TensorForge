@@ -126,6 +126,9 @@ def test_the_launches_of_a_sequence_start_at_the_same_element():
 RUNTIME = r'''
 #pragma once
 typedef int cudaStream_t; typedef int cudaEvent_t;
+enum { cudaSuccess };
+inline int cudaPeekAtLastError() { return cudaSuccess; }
+inline const char* cudaGetErrorName(int) { return ""; }
 inline int cudaSetDevice(int) { return 0; }
 inline int cudaStreamCreate(int*) { return 0; }
 inline int cudaStreamDestroy(int) { return 0; }

@@ -36,11 +36,19 @@ import run as bench_run  # noqa: E402
 
 #: A runtime that numbers its streams and says which of them is waited for,
 #: and a workload that says what is asked of it: `s` the elements set up,
-#: `first+batch@stream` a launch, `w` a wait, `d` a stream destroyed.
+#: `first+batch@stream` a launch, `w` a wait, `d` a stream destroyed.  The
+#: launch whose number `$FAILS` gives, counted from 0, is one the device
+#: faults in; those after it do nothing.
 RUNTIME = r'''
 #pragma once
 #include <cstdio>
 typedef long cudaStream_t; typedef int cudaEvent_t;
+enum { cudaSuccess, cudaErrorIllegalAddress = 700 };
+extern "C" int launches_left();
+inline int cudaPeekAtLastError() {
+  return launches_left() < 0 ? cudaErrorIllegalAddress : cudaSuccess;
+}
+inline const char* cudaGetErrorName(int) { return "cudaErrorIllegalAddress"; }
 inline int cudaSetDevice(int) { return 0; }
 inline int cudaStreamCreate(long* s) {
   static long last = 0;
@@ -62,10 +70,15 @@ inline int cudaEventElapsedTime(float* ms, int, int) { *ms = 1.0f; return 0; }
 WORKLOAD = r'''
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 static size_t at = 0;
+static const char* fails = std::getenv("FAILS");
+static int left = fails ? std::atoi(fails) : 1 << 30;
+extern "C" int launches_left() { return left; }
 extern "C" void tfb_setup_w(size_t n) { std::fprintf(stderr, "s%zu ", n); }
 extern "C" void tfb_start_w(size_t first) { at = first; }
 extern "C" void tfb_launch_w(void* stream, size_t n) {
+  --left;
   std::fprintf(stderr, "%zu+%zu@%ld ", at, n, (long)stream);
 }
 extern "C" void tfb_teardown_w() {}
@@ -92,14 +105,33 @@ def driver(tmp_path_factory):
          str(where / 'driver')], capture_output=True, text=True, timeout=120)
     assert built.returncode == 0, built.stderr
 
-    def run(mode, batch, iters, warmup, **env):
+    def run(mode, batch, iters, warmup, ends=0, **env):
         ran = subprocess.run(
             [str(where / 'driver'), mode, 'w', str(batch), str(iters),
              str(warmup), '0'], capture_output=True, text=True, timeout=60,
             env=env)
-        assert ran.returncode == 0, ran.stderr
+        assert ran.returncode == ends, ran.stderr
         return ran.stdout, ran.stderr.split()
     return run
+
+
+@pytest.mark.parametrize('mode,iters,warmup', [
+    ('time', 4, 2), ('profile', 4, 2), ('check', 1, 0), ('compare', 1, 0)])
+def test_a_launch_that_failed_is_no_measurement(driver, mode, iters, warmup):
+    """Behind a fault every launch returns at once: the run says what the
+    device says and ends as one that failed, with nothing printed that could
+    be taken for its result -- whichever of its launches it was, the clock's
+    own too."""
+    count = {'time': warmup + 2 * iters, 'profile': warmup + iters}.get(mode, 1)
+    for number in range(count):
+        out, said = driver(mode, 3, iters, warmup, ends=4, FAILS=str(number),
+                           TFB_EXPECTED='.')
+        assert out == ''
+        assert ' '.join(said).endswith(
+            'w at 3 elements: the device says cudaErrorIllegalAddress')
+    out, _ = driver(mode, 3, iters, warmup, FAILS=str(count),
+                    TFB_EXPECTED='.')
+    assert bool(out) is (mode != 'profile')
 
 
 def test_the_launches_take_the_streams_in_turn(driver):
