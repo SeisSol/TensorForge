@@ -1360,7 +1360,8 @@ class MultilinearInstruction(ComputeInstruction):
             return atom
         parts = self.companions
         store, epilogue = parts.store, parts.epilogue
-        if (not isinstance(store, StoreRegToGlb) or store._zero_fill
+        if (not isinstance(store, StoreRegToGlb)
+                or store._zero_fill and not store.closes
                 or store._src is not self._dest
                 or store._dest.stype is not SymbolType.Global
                 or store._dest.stack() > 1):

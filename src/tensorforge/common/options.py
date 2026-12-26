@@ -5007,6 +5007,18 @@ declare('full_lane_tails',
             'a slice of a larger image (theta) never has its neighboring rows '
             'overwritten.')
 
+declare('closing_zeros',
+        rule=lambda target: target.hw.vendor == 'nvidia',
+        env='TF_CLOSING_ZEROS',
+        parse=parse_bool,
+        doc='Whether the last of the terms added onto an assignment stores '
+            'the zeros the assignment owes past its box: of a column of 56 '
+            'rows kept as 64 the last eight.  The terms hand their sum on in '
+            'registers, and the first store then has nothing left that is '
+            'read -- without, it writes the whole last round of the lanes, '
+            'which the last store writes again.  Where it was measured, on '
+            'NVIDIA.')
+
 #: What `Options.register_tails` takes (`register_tails_mode`).
 REGISTER_TAILS = ('select', 'auto', 'branch')
 

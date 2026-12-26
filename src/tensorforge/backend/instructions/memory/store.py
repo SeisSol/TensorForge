@@ -407,7 +407,8 @@ class StoreRegToGlb(AbstractInstruction):
                lead_width: int = 1,
                dest_offset=None,
                dest_bbox=None,
-               zero_fill=True):
+               zero_fill=True,
+               closes=False):
     super(StoreRegToGlb, self).__init__(context)
 
     if src.stype != SymbolType.Register:
@@ -462,6 +463,10 @@ class StoreRegToGlb(AbstractInstruction):
     # `_analyze` narrowed away be filled with zeros.
     self._promise = dest_bbox if zero_fill else None
     self._zero_fill = zero_fill
+    #: Whether the zeros are an assignment's ahead of this store, which adds
+    #: onto it and writes them again (`MultilinearBuilder._closes`): left
+    #: out, they are in memory all the same.
+    self.closes = closes
 
   def gen_ir(self, writer: Writer) -> None:
     writer.new_line()

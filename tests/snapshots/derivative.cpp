@@ -145,14 +145,6 @@ __launch_bounds__(128, 1)
             int32_t lead = lead + (z0 * 4);
             #pragma unroll
             for (int32_t z1 = 0; z1 < 4; ++z1) {
-              glb_m0[(lead + (z1 * 16))] = 0.0f;
-            }
-          }
-          #pragma unroll
-          for (int32_t z0 = 1; z0 < 4; ++z0) {
-            int32_t lead = lead + (z0 * 4);
-            #pragma unroll
-            for (int32_t z1 = 0; z1 < 4; ++z1) {
               glb_m3[(lead + (z1 * 16))] = 0.0f;
             }
           }
@@ -197,21 +189,8 @@ __launch_bounds__(128, 1)
           // r7 = ir7
           bool g = lead < 1;
           // glb_m5 = store{r>g}(r7);
-          #pragma unroll
-          for (int32_t i1 = 0; i1 < 4; ++i1) {
-            float data = ir7[i1];
-            glb_m5[(lead + (i1 * 16))] = (g ? data : 0.0f);
-          }
           // r8 = load{g>r}(glb_m5);
           // s4 = load{g>s}(glb_m9[0, 1])
-          #pragma unroll
-          for (int32_t z0 = 1; z0 < 4; ++z0) {
-            int32_t lead = lead + (z0 * 4);
-            #pragma unroll
-            for (int32_t z1 = 0; z1 < 4; ++z1) {
-              glb_m5[(lead + (z1 * 16))] = 0.0f;
-            }
-          }
           __pipeline_memcpy_async(&s4[0 + 0 + 1 * threadIdx.x + 0], &glb_m9[0 + 0 + 1 * threadIdx.x + 0], 4);
           ... 3 more like it
           __pipeline_commit();
@@ -346,12 +325,10 @@ __launch_bounds__(128, 1)
             }
           }
           // glb_m5 = store{r>g}(r14);
-          if (g) {
-            #pragma unroll
-            for (int32_t i1 = 0; i1 < 4; ++i1) {
-              float data = r14[i1];
-              glb_m5[(lead + (i1 * 16))] = data;
-            }
+          #pragma unroll
+          for (int32_t i1 = 0; i1 < 4; ++i1) {
+            float data = r14[i1];
+            glb_m5[(lead + (i1 * 16))] = (g ? data : 0.0f);
           }
           // r15 = load{g>r}(glb_m5);
           // r16 = load{g>r}(glb_m0);
@@ -373,6 +350,22 @@ __launch_bounds__(128, 1)
             for (int32_t i1 = 0; i1 < 4; ++i1) {
               float data = r17[(i0 + i1)];
               glb_m0[(lead + (i1 * 16))] = data;
+            }
+          }
+          #pragma unroll
+          for (int32_t z0 = 1; z0 < 4; ++z0) {
+            int32_t lead = lead + (z0 * 4);
+            #pragma unroll
+            for (int32_t z1 = 0; z1 < 4; ++z1) {
+              glb_m5[(lead + (z1 * 16))] = 0.0f;
+            }
+          }
+          #pragma unroll
+          for (int32_t z0 = 1; z0 < 4; ++z0) {
+            int32_t lead = lead + (z0 * 4);
+            #pragma unroll
+            for (int32_t z1 = 0; z1 < 4; ++z1) {
+              glb_m0[(lead + (z1 * 16))] = 0.0f;
             }
           }
           __syncwarp(0x0000000fu << (threadIdx.y % 8 * 4));

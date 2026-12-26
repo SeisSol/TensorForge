@@ -86,6 +86,10 @@ class SectionPlan:
         #: id(tensor) -> whether each of those writes accumulates, in the same
         #: order: what tells an accumulation chain from pieces.
         self._write_adds = {}
+        #: id(tensor) -> the operation that writes it last, and the tensors
+        #: one of whose writes stands under a condition.
+        self._last_write = {}
+        self._guarded_writes = set()
         #: tensor -> effective read box, and id(tensor) -> effective write
         #: boxes.  These are what coverage is judged on.
         self._eff_reads = {}
@@ -160,6 +164,9 @@ class SectionPlan:
         self._write_adds.setdefault(id(tensor), []).append(
             (bool(getattr(descr, 'add', False)),
              bool(getattr(tensor, 'is_tmp', False))))
+        self._last_write[id(tensor)] = descr
+        if descr.condition:
+            self._guarded_writes.add(id(tensor))
         return tensor
 
     def _add_effective(self, descr, tensor) -> None:
@@ -470,6 +477,19 @@ class SectionPlan:
         if adds[0]:
             return not temporary
         return same(eff[0], first)
+
+    def closes_assignment(self, tensor, descr) -> bool:
+        """Is `descr` the last of the terms added onto an assignment of
+        `tensor` as a whole, in the elements that take any of them?
+
+        Then `tensor` holds behind it what these writes gave it and nothing
+        else: past their box the zeros the assignment owes
+        (`MultilinearBuilder._closes`)."""
+        key = id(tensor)
+        return (self._last_write.get(key) is descr
+                and key not in self._guarded_writes
+                and self._accumulation_chain(key)
+                and not self._write_adds[key][0][0])
 
     def _assembled(self, key) -> bool:
         """`written_in_slices` for one tensor, by its id."""

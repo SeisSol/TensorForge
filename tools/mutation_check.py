@@ -17137,6 +17137,52 @@ GROUPS['lanefirst'] = (
          r'''(?:(?<!\w)(?:{array}))''', 1)),
 ])
 
+GROUPS['closingzeros'] = (
+    'tests/test_closing_zeros.py -n 4', [
+    ('the zeros left to the assignment whatever is asked',
+     sub(MLB, 'or not self._context.get_user_options().closing_zeros',
+         'or True', 1)),
+    ('the zeros in the last store whatever is asked',
+     sub(MLB, 'or not self._context.get_user_options().closing_zeros',
+         'or False', 1)),
+    ('zeros behind the rows a term has of its own',
+     sub(MLB, '    return held.rank() == box.rank() and all(\n'
+         '        hl <= bl and bu <= hu for',
+         '    return held.rank() == box.rank() and all(\n'
+         '        True for', 1)),
+    ('no zeros within the rows of the term',
+     sub(MLB, 'if (self._add and not closes) or',
+         'if self._add or', 1)),
+    ('a store that has them in its box and does not write them',
+     sub(MLB, 'zero_fill=closes or not self._add',
+         'zero_fill=not self._add', 1)),
+    ('every term writes them',
+     sub(PLAN, 'return (self._last_write.get(key) is descr\n'
+         '                and key', 'return (True\n                and key',
+         1)),
+    ('the first write taken for the last',
+     sub(PLAN, 'self._last_write[id(tensor)] = descr',
+         'self._last_write.setdefault(id(tensor), descr)', 1)),
+    ('a condition not looked at',
+     sub(PLAN, '                and key not in self._guarded_writes\n',
+         '', 1)),
+    ('pieces of a tensor taken for terms',
+     sub(PLAN, '                and self._accumulation_chain(key)\n'
+         '                and not', '                and not', 1)),
+    ("the caller's rows taken for an assignment's",
+     sub(PLAN, '                and not self._write_adds[key][0][0])',
+         '                )', 1)),
+    ('a chain on the matrix unit that wants none of it',
+     sub(Path('src/tensorforge/backend/instructions/compute/multilinear.py'),
+         'or store._zero_fill and not store.closes', 'or store._zero_fill',
+         1)),
+    ('asked of every vendor',
+     sub(OPTIONS, "        rule=lambda target: target.hw.vendor == 'nvidia',\n"
+                  "        env='TF_CLOSING_ZEROS'",
+         "        rule=lambda target: True,\n        env='TF_CLOSING_ZEROS'",
+         1)),
+])
+
 GROUPS['capturefiles'] = (
     'tests/test_bench_capture.py tests/test_bench_evaluate.py '
     'tests/test_bench_seissol63.py -n 4', [

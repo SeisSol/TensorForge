@@ -1175,7 +1175,42 @@ class MultilinearBuilder(OperationBuilder):
     return [o - (self._theta if j == 0 else 0)
             for j, o in enumerate(self._dest_obj.offset)]
 
-  def _promised_box(self):
+  def _closes(self) -> bool:
+    """Whether the store of this term writes the zeros again that an
+    assignment ahead of it in the section owes past its box
+    (`Options.closing_zeros`).
+
+    `I = dQ(0) c_0` and `I += dQ(k) c_k` hand their sum on in registers, and
+    of their stores the last one's is left (`pir.forward`) -- but for the
+    first one's, which has the zeros behind the 56 rows of a column of 64 in
+    the write of its last rows.  With the zeros in the last store as well,
+    the first has nothing left that is read."""
+    if (not self._add or getattr(self._dest_obj, 'sliced', False)
+        or not self._context.get_user_options().closing_zeros
+        or not self._plan.closes_assignment(self._dest_obj.tensor,
+                                            self._descr)):
+      return False
+    held, box = self._temp_regs.data_view.get_bbox(), self._promised_box()
+    return held.rank() == box.rank() and all(
+        hl <= bl and bu <= hu for hl, hu, bl, bu in zip(
+            held.lower(), held.upper(), box.lower(), box.upper()))
+
+  def _store_to_memory(self, dest_symbol):
+    """The store of the result into the tensor's own memory, with the zeros
+    this operation owes past what it computed (`_promised_box`), or closes
+    an assignment with (`_closes`)."""
+    closes = self._closes()
+    return StoreRegToGlb(context=self._context,
+                         src=self._temp_regs,
+                         dest=dest_symbol,
+                         num_threads=self._num_threads,
+                         lead_width=self._lead_width,
+                         dest_offset=self._store_offset(),
+                         dest_bbox=self._promised_box(closes),
+                         zero_fill=closes or not self._add,
+                         closes=closes)
+
+  def _promised_box(self, closes=False):
     """What this operation undertakes to define, in the accumulator's frame.
 
     Two different things can look like a narrow destination box, and they want
@@ -1197,13 +1232,14 @@ class MultilinearBuilder(OperationBuilder):
     time --- so the flag carries it instead.
 
     An accumulation never zero-fills either way: it is defined in terms of
-    what is already there.
+    what is already there.  But where it ``closes`` an assignment
+    (`_closes`), which defined the tensor's box.
 
     `_analyze` may narrow the accumulator below whichever box applies --- a
     sparse operand, an intersection with what the operands support --- and
     that difference is what the store legitimately fills with zeros.
     """
-    if self._add or getattr(self._dest_obj, 'sliced', False):
+    if (self._add and not closes) or getattr(self._dest_obj, 'sliced', False):
       bbox = self._dest_obj.bbox
     else:
       bbox = self._dest_obj.tensor.get_bbox()
@@ -1281,14 +1317,7 @@ class MultilinearBuilder(OperationBuilder):
         self._instructions.append(self._store_whole(dest_symbol))
         self._store_home(dest_symbol)
       elif dest_symbol.stype == SymbolType.Global:
-        store = StoreRegToGlb(context=self._context,
-                              src=self._temp_regs,
-                              dest=dest_symbol,
-                              num_threads=self._num_threads,
-                              lead_width=self._lead_width,
-                              dest_offset=self._store_offset(),
-                              dest_bbox=self._promised_box(),
-                              zero_fill=not self._add)
+        store = self._store_to_memory(dest_symbol)
         self._instructions.append(store)
         if getattr(self, '_companions', None) is not None:
           self._companions.store = store
@@ -1324,14 +1353,7 @@ class MultilinearBuilder(OperationBuilder):
     home = self._home_symbol(self._dest_obj.tensor, copy)
     if home is None:
       return
-    self._instructions.append(StoreRegToGlb(context=self._context,
-                                            src=self._temp_regs,
-                                            dest=home,
-                                            num_threads=self._num_threads,
-                                            lead_width=self._lead_width,
-                                            dest_offset=self._store_offset(),
-                                            dest_bbox=self._promised_box(),
-                                            zero_fill=not self._add))
+    self._instructions.append(self._store_to_memory(home))
 
   def _store_whole(self, dest_symbol):
     """The store of a shared buffer one write defines whole: the

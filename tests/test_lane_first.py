@@ -262,8 +262,10 @@ def test_an_atomic_add_keeps_its_index():
 @pytest.mark.toolchain
 def test_the_registers_of_the_taylor_expansion(tmp_path):
     """Five operands of up to 56 rows and 9 columns: one address each and not
-    one a column, with which it took 168."""
-    gen, source = _built(), tmp_path / 'taylor.cu'
+    one a column, with which it took 168.  Without a store ahead of the
+    others' loads (`Options.closing_zeros`) ptxas reads all of them at once,
+    and takes more for that."""
+    gen, source = _built(closing_zeros=False), tmp_path / 'taylor.cu'
     source.write_text('\n'.join(
         f'#include "{header}"' for header in
         [*Target('sm_90', 'cuda').headers(), *gen.get_helper_headers()])
