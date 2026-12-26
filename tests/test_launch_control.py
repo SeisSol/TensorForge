@@ -338,9 +338,9 @@ def _bodies(**options):
     out = []
     real = pir.emit
 
-    def capture(body, writer, context=None, metrics=None):
+    def capture(body, writer, *more):
         out.append(body)
-        return real(body, writer, context, metrics)
+        return real(body, writer, *more)
 
     pir.emit = capture
     try:

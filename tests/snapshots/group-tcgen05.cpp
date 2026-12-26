@@ -25,7 +25,6 @@ __launch_bounds__(512, 1)
     //   m0[i,j] = m1[i,k] × m2[k,j]
     {
       auto* totalShrMem = reinterpret_cast<float*>(totalShrMemPtr);
-      float* localShrMem0 = &totalShrMem[0 * threadIdx.y + 5896];
       float * tcmma_barrier = &totalShrMem[0];
       tensorforge::BulkCursor tcmma_bulk = tensorforge::bulk_arm(tcmma_barrier, threadIdx.x == 0 && threadIdx.y == 0);
       __syncthreads();
@@ -97,8 +96,6 @@ __launch_bounds__(512, 1)
         size_t row = batchIdGroup0 + batchIdLane0;
         const bool batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
         size_t batchId0 = batchIdActive0 ? row : batchIdGroup0;
-        size_t ahead1 = batchId0 + (gridDim.x * blockDim.y);
-        size_t batchId1 = (ahead1 < numElements0) ? ahead1 : batchId0;
         float *const __restrict__ glb_m0 = &m0[batchId0 * 240 + 0 + m0_extraOffset];
         int64_t * pC = reinterpret_cast<int64_t*>(&totalShrMem[1928]);
         __pipeline_wait_prior(0);

@@ -2223,19 +2223,19 @@ class Generator:
       self._module_tables[name] = (datatype, values)
       self._own_tables[id(tensor)] = f'&{name}[{head}]' if head else name
 
-  def _own_bindings(self) -> List[str]:
+  def _own_bindings(self) -> Dict[str, str]:
     """The operands of the kernel's own tables (`_settle_own_operands`) under
     the names their parameters would have, for the head of a function's
-    body."""
+    body: the declaration by the name."""
     lexic = self._context.target.lexic
-    lines = []
+    lines = {}
     for symbol in self._scopes.get_global_scope().values():
       table = self._own_tables.get(id(symbol.obj))
       if table is not None:
         datatype = symbol.obj.datatype or self._context.fp_type
         pointer = lexic.pointer_type(f'{datatype}', pir.MemSpace.CONSTANT,
                                      readonly=True, const=True)
-        lines.append(f'{pointer} {symbol.name} = {table};')
+        lines[symbol.name] = f'{pointer} {symbol.name} = {table};'
     return lines
 
   def _name_module_operands(self, text: str) -> str:
@@ -4433,8 +4433,6 @@ class Generator:
                  f'{", ".join(map(str, group))} of the kernel above')
           writer.new_line()
         mark = writer.mark()
-        for line in self._own_bindings():
-          writer(line)
         sections = [self._sections[i] for i in group]
         prologue = self._barrier_prologue(sections)
         if prologue:
@@ -4446,20 +4444,27 @@ class Generator:
         # (`amd.dpp_block`) -- the compiler may bring an MFMA of one section
         # behind a block of another.
         self._context.kernel_bodies = tuple(s.body for s in sections)
+        # What the bodies read from around them; None where one does not say.
+        read = set()
         try:
           for section in sections:
             # What each section lays down, for `fission='auto'`
             # (`BuildMetrics.section_code_units`).
             before = self._metrics.code_units or 0
             with writer.AnonymousScope():
-              AbstractInstruction._emit_shared_body(
+              outside = AbstractInstruction._emit_shared_body(
                   self._context, writer, section.body, self._metrics,
                   self._num_threads, section.need,
-                  self._element_group is not None)
+                  self._element_group is not None, whole=True)
+            read = None if None in (read, outside) else read | outside
             self._metrics.record_section_code(
                 (self._metrics.code_units or 0) - before)
         finally:
           self._context.kernel_bodies = None
+        # An operator the bodies read in another form -- its nonzeros' tables,
+        # or literals in the text -- leaves this name of its table unread.
+        writer.insert(mark, [line for name, line in self._own_bindings().items()
+                             if read is None or name in read])
         body = writer.since(mark)
     if self._ceiling is not None:
       # One launch, so what was written last is the kernel's body.

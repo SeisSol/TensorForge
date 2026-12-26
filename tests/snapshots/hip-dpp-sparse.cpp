@@ -24,8 +24,6 @@ __launch_bounds__(256)
     // operations:
     //   m0[i,j] = m1[i,k] × m2[k,j]
     {
-      auto* totalShrMem = reinterpret_cast<float*>(totalShrMemPtr);
-      float* localShrMem0 = &totalShrMem[16 * threadIdx.y + 0];
       size_t batchId1 = ((threadIdx.y + blockDim.y * (blockIdx.x)) < numElements0) ? (threadIdx.y + blockDim.y * (blockIdx.x)) : 0u;
       float r0[16]{};
       const uint32_t flagWordFirst = flags0 == nullptr ? 1 : flags0[batchId1];
@@ -55,12 +53,10 @@ __launch_bounds__(256)
         if (allowed) {
           tensorforge::SpacePtrRestrict<float, tensorforge::GlobalMemspace> const glb_m0 = (tensorforge::SpacePtrRestrict<float, tensorforge::GlobalMemspace>)&m0[batchId0 * 256 + 0 + m0_extraOffset];
           tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace> const glb_m2 = (tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace>)&m2[batchId0 * 46 + 0 + m2_extraOffset];
-          float r1[16]{};
           // r1 = load{g>r}(glb_m2);
           float lin = glb_m2[0 + threadIdx.x * 1];
           float lin = glb_m2[16 + threadIdx.x * 1];
           float lin = glb_m2[32 + ((threadIdx.x * 1) < 14 ? (threadIdx.x * 1) : 14 - 1)];
-          float r2[16]{};
           // ir2 = +(r0 * r1)
           // [(0, 16), (0, 16)] [(0, 16)]
           float ir2[16]{};

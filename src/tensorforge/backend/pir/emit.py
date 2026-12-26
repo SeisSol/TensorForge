@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from tensorforge.common.basic_types import Addressing, Datatype
 
@@ -28,6 +28,7 @@ from . import block_reads, engines
 from .core import (BufferType, Effect, IRError, MemSpace, Op, Operand,
                    Participants, Qual, ScalarType, Stmt, TokenType, Uniformity,
                    Value, base_elem, def_use, retires, walk_stmts)
+from .passes import unread
 from .values import PIN
 
 _ATOM = __import__('re').compile(r'^(?:[A-Za-z_][A-Za-z0-9_.:]*|\d[\w.]*)$')
@@ -351,6 +352,9 @@ class Emitter:
         self._prefetch_lex = None
         self._prefetch_note = ''
         self._inline: set = set()
+        #: The statements of the body that are not written: declarations of
+        #: names nothing in it reads (`passes.unread`), by their id.
+        self._unread: FrozenSet[int] = frozenset()
         self._pending: Dict[int, str] = {}   # load.async token id -> C++ name
         #: Every how many loads from memory a fence keeps the compiler to the
         #: body's order (`pin_loads`), 0 where nothing is pinned; the loads
@@ -1360,7 +1364,8 @@ class Emitter:
         scan(body)
         return inline
 
-    def run(self, body: Tuple[Stmt, ...]) -> None:
+    def run(self, body: Tuple[Stmt, ...], whole: bool = False
+            ) -> FrozenSet[str]:
         self._pin_every = int(getattr(self.context, 'pin_loads', 0) or 0)
         self._pin_count = 0
         options = getattr(self.context, 'get_user_options', None)
@@ -1387,6 +1392,9 @@ class Emitter:
             body = block_reads.block_reads(body, windows=False, runs=False,
                                            spmd_lanes=lanes)
         self._inline = self._plan_inlining(body)
+        outside: FrozenSet[str] = frozenset()
+        if whole:
+            self._unread, outside = unread(body)
         self._bind_objects(body)
         self._decide_async(body)
         if self._async_lex is None and self._async_note:
@@ -1397,6 +1405,7 @@ class Emitter:
             self.writer.Comment(f'prefetch hints dropped: '
                                 f'{self._prefetch_note}')
         self._emit_body(body, ())
+        return outside
 
     def _emit_body(self, body: Tuple[Stmt, ...],
                    yield_to: Tuple[Optional[str], ...]) -> None:
@@ -1808,6 +1817,10 @@ class Emitter:
         if op == Op.MATRIX_MAC:
             self._record_code_units(self._issues(s) - 1)
         self._record_mix(s)
+        if id(s) in self._unread:
+            # Left out of the text alone: what the body was weighed at, its
+            # values named and written into their readers, stands.
+            return
 
         if block_reads.is_block2d(s):
             self._emit_block2d(s)
@@ -2734,7 +2747,8 @@ class Emitter:
 
 
 def emit(body: Tuple[Stmt, ...], writer, context: Any = None,
-         metrics: Any = None) -> None:
+         metrics: Any = None, whole: bool = False
+         ) -> Optional[FrozenSet[str]]:
     """Lower ``body`` into ``writer``, in whichever model the lexic asks for.
 
     The choice is the lexic's because the lexic is where the rest of the
@@ -2743,6 +2757,10 @@ def emit(body: Tuple[Stmt, ...], writer, context: Any = None,
     an ESIMD kernel attribute on an SPMD body.
 
     ``metrics`` counts what is written (`common.metrics.BuildMetrics`).
+    ``whole``: the body is a scope of its own in the text, so that a name
+    it declares is read in it or nowhere, and the declarations nothing
+    reads are left out (`passes.unread`).  The answer is then which names
+    from around it the body spells, None where nobody looked.
     """
     target = getattr(context, 'target', None)
     simd = False
@@ -2754,5 +2772,6 @@ def emit(body: Tuple[Stmt, ...], writer, context: Any = None,
     if simd:
         from .emit_esimd import EsimdEmitter
         EsimdEmitter(writer, context, metrics=metrics).run(body)
-    else:
-        Emitter(writer, context, metrics).run(body)
+        return None
+    outside = Emitter(writer, context, metrics).run(body, whole)
+    return outside if whole else None

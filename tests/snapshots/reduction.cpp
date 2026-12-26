@@ -22,10 +22,7 @@ __launch_bounds__(128, 1)
     //   TMP = +(A, dims=[0])
     //   m1[i] = t0[i]
     {
-      size_t batchId1 = ((threadIdx.y + blockDim.y * (blockIdx.x)) < numElements0) ? (threadIdx.y + blockDim.y * (blockIdx.x)) : 0u;
       for (size_t batchId0 = (threadIdx.y + blockDim.y * (blockIdx.x)); batchId0 < numElements0; batchId0 += (gridDim.x * blockDim.y)) {
-        size_t ahead1 = batchId0 + (gridDim.x * blockDim.y);
-        size_t batchId1 = (ahead1 < numElements0) ? ahead1 : batchId0;
         const bool allowed = flags0 == nullptr ? true : static_cast<bool>(flags0[batchId0]);
         if (allowed) {
           float own_s0[1]{};
@@ -72,10 +69,8 @@ __launch_bounds__(128, 1)
             float data = own_s0[0];
             r1[0] = data;
           }
-          float r2[1]{};
           // ir2 = +(r1)
           // [(0, 6)] []
-          float ir2[1]{};
           float data = r1[0];
           // r2 = ir2
           // glb_m1 = store{r>g}(r2);

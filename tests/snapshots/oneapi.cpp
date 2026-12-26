@@ -125,10 +125,7 @@ inline void kernel_kernel(
         // operations:
         //   m0[i,j] = m1[i,k] × m2[k,j]
         {
-          float* localShrMem0 = &totalShrMem[16 * item.get_local_id(1) + 0];
           for (size_t batchId0 = (item.get_local_id(1) + item.get_group().get_local_range(1) * (item.get_group().get_group_id(2))); batchId0 < numElements0; batchId0 += (item.get_group_range(2) * item.get_group().get_local_range(1))) {
-            size_t ahead1 = batchId0 + (item.get_group_range(2) * item.get_group().get_local_range(1));
-            size_t batchId1 = (ahead1 < numElements0) ? ahead1 : batchId0;
             const bool allowed = flags0 == nullptr ? true : static_cast<bool>(flags0[batchId0]);
             if (allowed) {
               float *const __restrict__ glb_m0 = &m0[batchId0 * 256 + 0 + m0_extraOffset];
@@ -157,7 +154,6 @@ inline void kernel_kernel(
                   r1[(i0 + i1)] = data;
                 }
               }
-              float r2[16]{};
               // ir2 = +(r0 * r1)
               // [(0, 16), (0, 16)] [(0, 16)]
               float ir2[16]{};

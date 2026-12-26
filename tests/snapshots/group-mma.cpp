@@ -61,7 +61,6 @@ __launch_bounds__(512, 1)
     //   m0[i,j] = m1[i,k] × m2[k,j]
     {
       auto* totalShrMem = reinterpret_cast<float*>(totalShrMemPtr);
-      float* localShrMem0 = &totalShrMem[0 * threadIdx.y + 1696];
       const float *const __restrict__ glb_m1 = &m1[0];
       float * bA = &totalShrMem[0];
       for (int32_t i = (threadIdx.x + (threadIdx.y * 32)); i < 256; i += 512) {
@@ -124,8 +123,6 @@ __launch_bounds__(512, 1)
         size_t row = batchIdGroup0 + batchIdLane0;
         const bool batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
         size_t batchId0 = batchIdActive0 ? row : batchIdGroup0;
-        size_t ahead1 = batchId0 + (gridDim.x * blockDim.y);
-        size_t batchId1 = (ahead1 < numElements0) ? ahead1 : batchId0;
         float *const __restrict__ glb_m0 = &m0[batchId0 * 240 + 0 + m0_extraOffset];
         int64_t * pC = reinterpret_cast<int64_t*>(&totalShrMem[1664]);
         __pipeline_wait_prior(0);

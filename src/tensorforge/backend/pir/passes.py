@@ -13,7 +13,8 @@ input it was handed.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from enum import Enum
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from tensorforge.common.basic_types import Datatype
 
@@ -24,6 +25,7 @@ from .core import (Access, BufferType, Effect, IRError, MemSpace, Op, Operand,
                    collect_effect, deep_uses, def_use, replace, walk_stmts,
                    Uniformity, Participants)
 from .asyncmem import check_commits, check_tokens
+from .block_reads import is_comment
 from . import engines
 from . import roles as role_split
 from . import rings as ring_acts
@@ -907,6 +909,132 @@ def _strip(body: Tuple[Stmt, ...], dead: Set[int]) -> Tuple[Stmt, ...]:
         kept = kept and t is s
         out.append(t)
     return body if kept else tuple(out)
+
+
+# --------------------------------------------------------------------------- #
+# Declarations nothing reads
+# --------------------------------------------------------------------------- #
+
+#: The operations that write the declaration of their one result and nothing
+#: else: arithmetic and what is spelled like it, and the descriptors, which
+#: read no memory.  Not a call, whose answer may be more than its arguments'.
+_NAMING = Op.ARITH | {Op.MATH, Op.PACK, Op.EXTRACT, Op.SLICE, Op.RESOURCE,
+                      Op.MATRIX_DESC, Op.TENSOR_DESC}
+#: The attributes that hold a value for the passes alone and that no emitter
+#: writes: the index of a loop one trip ahead and that of its first trip
+#: (`wrap`), and the buffer a window is one of the windows of (`allocate`).
+_UNWRITTEN = frozenset(('next', 'first', 'identity'))
+#: What says how much, how wide or which way, and names nothing.
+_NAMELESS = (int, float, type(None), Enum)
+_WORD = re.compile(r'[A-Za-z_]\w*')
+
+
+def _only_declares(s: Stmt) -> bool:
+    """Whether all `s` does is to give one name a value or a place: an
+    allocation, a pure operation, or a binding whose text reads memory at
+    most.  Not a load, which counts where a body pins or fences its loads,
+    and nothing that reads other lanes: all of them run it, or none does."""
+    if len(s.target) != 1 or s.regions or s.predicate is not None:
+        return False
+    if s.op == Op.ALLOC or s.op == Op.DECLARE:
+        return True
+    return ((s.op in _NAMING
+             or s.op == Op.RAWEXPR and s.attr('decl') is not None)
+            and not s.has_side_effects and not s.attr('crosslane'))
+
+
+def _spelled(x: Any):
+    """The names and the raw text in `x`, and the values it holds."""
+    if isinstance(x, (str, Value)):
+        yield x
+    elif isinstance(x, (tuple, list)):
+        for part in x:
+            if not isinstance(part, _NAMELESS):
+                yield from _spelled(part)
+    elif isinstance(getattr(x, 'name', None), str):
+        yield x.name
+
+
+def _beside_operands(s: Stmt):
+    """What `s` may name beside the values it takes: its raw text, what its
+    attributes hold, and an operand that is no value -- the macro layer's
+    `Symbol`, or a name as it stands."""
+    if s.text:
+        yield s.text
+    for x in s.args:
+        if not isinstance(x, Value):
+            yield from _spelled(x)
+    for key, x in s.attrs:
+        if not isinstance(x, _NAMELESS) and key not in _UNWRITTEN:
+            yield from _spelled(x)
+
+
+def unread(body: Tuple[Stmt, ...]) -> Tuple[FrozenSet[int], FrozenSet[str]]:
+    """The statements of `body`, by their `id`, that declare a name nothing
+    in it reads -- what a compiler warns of (`-Wunused-variable`) -- and the
+    names the others spell that it does not declare itself.
+
+    For a body that is a scope of its own, where a name it declares is read
+    or nowhere, and for its emitter, behind the last pass and behind what the
+    emitter itself makes of the body: a load that became a part of a block
+    read (`block_reads`) leaves the index it had.  `dce` leaves the others.  A
+    declaration that raw text may name (`escapes`) stays for it whether any
+    text does or not: the element after this one, which the loop names for a
+    pass (`next`), the binding of an operand every access of which went to a
+    staged copy, a register buffer whose loads and stores `forward` took
+    away, and the window of shared memory nothing is staged in.
+
+    A name is read where a statement that is written takes its value as an
+    operand, holds it in an attribute, or spells it -- in raw text that is no
+    comment, or as the macro layer's `Symbol` -- within the region that
+    declares it: the arms of a condition may each have an array of the same
+    name.  An array something writes is read by that.
+    """
+    #: The declarations nothing has read so far, by their value, each with
+    #: the regions around it; so are the statements that are written.
+    left: Dict[int, Tuple[Stmt, Tuple[int, ...]]] = {}
+    by_name: Dict[str, List[Tuple[int, Tuple[int, ...]]]] = {}
+    work: List[Tuple[Stmt, Tuple[int, ...]]] = []
+
+    def enter(stmts: Tuple[Stmt, ...], around: Tuple[int, ...]) -> None:
+        for s in stmts:
+            if _only_declares(s):
+                v = s.target[0]
+                left[v.id] = s, around
+                if s.op == Op.ALLOC or s.attr('escapes'):
+                    by_name.setdefault(s.attr('extern') or str(v), []).append(
+                        (v.id, around))
+            elif s.op != Op.MARK and not (s.op == Op.RAWSTMT
+                                          and (not s.text or is_comment(s))):
+                work.append((s, around))
+            for r in s.regions:
+                enter(r.body, around + (id(r),))
+
+    def read(value: int) -> None:
+        found = left.pop(value, None)
+        if found is not None:
+            work.append(found)
+
+    enter(body, ())
+    texts: Set[Tuple[str, Tuple[int, ...]]] = set()
+    outside: Set[str] = set()
+    while work:
+        s, around = work.pop()
+        for v in s._operands or s.operands():
+            read(v.id)
+        for x in _beside_operands(s):
+            if isinstance(x, Value):
+                read(x.id)
+            elif (x, around) not in texts:
+                texts.add((x, around))
+                for word in _WORD.findall(x):
+                    seen = [value for value, there in by_name.get(word, ())
+                            if around[:len(there)] == there]
+                    for value in seen:
+                        read(value)
+                    if not seen:
+                        outside.add(word)
+    return frozenset(id(s) for s, _ in left.values()), frozenset(outside)
 
 
 # --------------------------------------------------------------------------- #

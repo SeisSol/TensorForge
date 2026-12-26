@@ -515,7 +515,7 @@ def test_the_judge_finds_it_on_every_backend(arch, backend, monkeypatch):
     also where the kernel is put into the oracle's words first; of the
     launcher of one kernel, without the one on eight lanes beside it."""
     subject = Subject(suite.description('seissol63/cuda', 'elastic-3-d-s1',
-                                        'gpu_volume'), Datatype.F64)
+                                        'gpu_fsgKernel[0]'), Datatype.F64)
     gen = subject.build(arch, backend, lanes_dispatch='off')
     memory = gen.built._sections[0].shr_mem_obj
     asked, told = kernel_eval.launch_shared, []

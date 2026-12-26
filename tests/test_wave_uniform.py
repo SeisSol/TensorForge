@@ -34,6 +34,7 @@ from tensorforge.backend.instructions.compute.primitives import amd
 from tensorforge.backend.instructions.compute.strategy import Strategy
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
+from tensorforge.common.helper import generate_tmp_matrix
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.options import Options
@@ -47,25 +48,29 @@ ROW = re.compile(r'const unsigned tfMult = '
                  r'tensorforge::wave_uniform<(\d+), unsigned>\(threadIdx\.y\);')
 
 
-def _gemm(backend, arch, rows, **options):
-    """`C[b] = A[b] B` over arrays of pointers, `rows` the lead extent, and `B`
-    the batch's alike -- staged by the whole block, which numbers its threads
-    by the row as well."""
-    k = 9
-    a, c = (Tensor([rows, k], Addressing.PTR_BASED,
-                   BoundingBox([0, 0], [rows, k]), alias=alias,
-                   datatype=Datatype.F32) for alias in 'AC')
-    b = Tensor([k, k], Addressing.NONE, BoundingBox([0, 0], [k, k]),
-               alias='B', datatype=Datatype.F32)
-    context = Context(arch=arch, backend=backend, fp_type=Datatype.F32,
-                      options=Options(**options))
-    generator = Generator([GemmDescr(False, False, SubTensor(a), SubTensor(b),
-                                     SubTensor(c), alpha=1.0, beta=0.0)],
-                          context)
+def _tensor(alias, shape, addressing=Addressing.PTR_BASED):
+    return SubTensor(Tensor(shape, addressing, BoundingBox([0, 0], shape),
+                            alias=alias, datatype=Datatype.F32))
+
+
+def _built(descrs, backend, arch, **options):
+    generator = Generator(descrs, Context(
+        arch=arch, backend=backend, fp_type=Datatype.F32,
+        options=Options(**options)))
     with warnings.catch_warnings(), contextlib.redirect_stdout(io.StringIO()):
         warnings.simplefilter('ignore')
         generator.generate()
     return generator
+
+
+def _gemm(backend, arch, rows, **options):
+    """`C[b] = A[b] B` over arrays of pointers, `rows` the lead extent, and `B`
+    the batch's alike -- staged by the whole block, which numbers its threads
+    by the row as well."""
+    return _built([GemmDescr(
+        False, False, _tensor('A', [rows, 9]),
+        _tensor('B', [9, 9], Addressing.NONE), _tensor('C', [rows, 9]),
+        alpha=1.0, beta=0.0)], backend, arch, **options)
 
 
 def _code(generator):
@@ -106,8 +111,15 @@ def test_the_element_pointers_are_read_as_the_waves(arch, rows, options):
 
 def test_the_row_comes_ahead_of_the_arena():
     """A multiplication's window into shared memory starts at the row times
-    its share, so the row is declared before the first window."""
-    code = _code(_gemm('hip', 'gfx1150', 32))
+    its share, so the row is declared before the first window.  The window is
+    that of `(A B)' C`, whose sum over the rows goes through it."""
+    a, c = _tensor('A', [32, 32]), _tensor('C', [32, 16])
+    b = _tensor('B', [32, 16], Addressing.NONE)
+    ab = SubTensor(generate_tmp_matrix(a, b))
+    code = _code(_built([
+        GemmDescr(False, False, a, b, ab),
+        GemmDescr(True, False, ab, c, _tensor('D', [16, 16]), alpha=1.0,
+                  beta=0.0)], 'hip', 'gfx1150'))
     declaration = ROW.search(code)
     named = declaration.start() + len('const unsigned ')
     uses = [m.start() for m in re.finditer(r'\btfMult\b', code)

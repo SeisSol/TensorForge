@@ -41,9 +41,6 @@ __launch_bounds__(32, 1)
     //   t2[i,j]@{0..4}×{0..9} = m0[i,k]@{0..4}×{0..9} × m6[k,j]
     //   m2[i,j]@{1..10}×{0..9} += m7[i,k]@{1..10}×{0..4} × t2[k,j]@{0..4}×{0..9}
     {
-      const float *const __restrict__ glb_m3 = &m3[0];
-      const float *const __restrict__ glb_m5 = &m5[0];
-      const float *const __restrict__ glb_m7 = &m7[0];
       const auto batchIdLane0 = 3 * threadIdx.y + threadIdx.x / 9;
       __syncwarp();
       for (size_t batchIdGroup0 = 3 * (blockIdx.x); batchIdGroup0 < numElements0; batchIdGroup0 += (gridDim.x * 3)) {

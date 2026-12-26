@@ -53,7 +53,6 @@ inline void kernel_kernel(
             if (allowed) {
               float *const __restrict__ glb_m0 = &m0[batchId0 * 256 + 0 + m0_extraOffset];
               const float *const __restrict__ glb_m1 = &m1[batchId0 * 256 + 0 + m1_extraOffset];
-              float r0[256]{};
               // ir0 = +(glb_m1 * s0)
               // [(0, 16), (0, 16)] [(0, 16)]
               float ir0[256]{};

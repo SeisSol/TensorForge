@@ -1463,13 +1463,16 @@ class AbstractInstruction(ABC):
 
   @staticmethod
   def _emit_shared_body(context, writer, body, metrics=None,
-                        num_threads=None, need=None, grouped=False) -> None:
+                        num_threads=None, need=None, grouped=False,
+                        whole=False):
     """Write `body`, counting into `metrics` (`common.metrics.BuildMetrics`)
     where it is given: what the emitter lays down, and the body's register
     footprint where the build asked for it.  `num_threads` is how many lanes
     a multiplication is spread over, `need` the body's `registers_needed`
     where the caller asked already, `grouped` whether the body serves a group
-    of elements (`Options.multi_element`)."""
+    of elements (`Options.multi_element`), `whole` whether it is a scope of
+    its own in the text, whose names from around it are the answer
+    (`pir.emit`)."""
     _check_register_budget(body, _explicit_simd(context), context,
                            'shared body')
     if metrics is not None and metrics.pressure:
@@ -1482,7 +1485,7 @@ class AbstractInstruction(ABC):
     # (`Emitter._spmd_run_lanes`).
     context.mult_lanes = num_threads
     try:
-      pir.emit(body, writer, context, metrics)
+      return pir.emit(body, writer, context, metrics, whole)
     finally:
       context.pin_loads = 0
       context.names_values = False

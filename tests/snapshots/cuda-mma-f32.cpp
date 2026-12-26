@@ -88,12 +88,9 @@ __launch_bounds__(128, 1)
         size_t row = batchIdGroup0 + batchIdLane0;
         const bool batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
         size_t batchId0 = batchIdActive0 ? row : batchIdGroup0;
-        size_t ahead1 = batchId0 + (gridDim.x * blockDim.y);
-        size_t batchId1 = (ahead1 < numElements0) ? ahead1 : batchId0;
         float *const __restrict__ glb_m0 = &m0[batchId0 * 256 + 0 + m0_extraOffset];
         // wait(s0 = load{g>s}(glb_m2[0, 1]));
         __pipeline_wait_prior(0);
-        float r0[16]{};
         // ir0 = +(glb_m1 * s0)
         // [(0, 16), (0, 16)] [(0, 16)]
         float ir0[16]{};

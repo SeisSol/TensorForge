@@ -25,7 +25,6 @@ inline void kernel_kernel(
         // operations:
         //   m0[i,j] = m1[i,k] × m2[k,j]
         {
-          float* localShrMem0 = &totalShrMem[8 * item.get_local_id(1) + 0];
           const float *const __restrict__ glb_m1 = &m1[0];
           size_t batchIdLane0 = item.get_local_id(1) % 2;
           size_t batchIdGroup0First = ((item.get_local_id(1) - item.get_local_id(1) % 2) + item.get_group().get_local_range(1) * (item.get_group().get_group_id(2)) < numElements0) ? (item.get_local_id(1) - item.get_local_id(1) % 2) + item.get_group().get_local_range(1) * (item.get_group().get_group_id(2)) : 0u;
@@ -56,10 +55,7 @@ inline void kernel_kernel(
             size_t row = batchIdGroup0 + batchIdLane0;
             const bool batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
             size_t batchId0 = batchIdActive0 ? row : batchIdGroup0;
-            size_t ahead1 = batchId0 + (item.get_group_range(2) * item.get_group().get_local_range(1));
-            size_t batchId1 = (ahead1 < numElements0) ? ahead1 : batchId0;
             float *const __restrict__ glb_m0 = &m0[batchId0 * 72 + 0 + m0_extraOffset];
-            float r1[9]{};
             // ir1 = +(glb_m1 * r0)
             // [(0, 8), (0, 9)] [(9, 13)]
             float ir1[9]{};

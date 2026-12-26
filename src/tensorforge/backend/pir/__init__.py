@@ -33,7 +33,7 @@ from .asyncmem import (check_tokens, place_commits, schedule_async,
 from .build import IRBuilder, access_of
 from .passes import (check_barrier_budget, cluster_loads, flatten_scopes,
                      if_convert, pressure, cse, dce, fold, licm, load_cse,
-                     substitute, verify)
+                     substitute, unread, verify)
 from .barriers import Arena
 from .blocks import RegisterBlocks
 from .priority import set_priority

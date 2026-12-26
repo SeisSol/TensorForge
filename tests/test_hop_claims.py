@@ -88,9 +88,9 @@ def _generate(descr, arch, backend, monkeypatch, attrs=None, dtype=None,
     bodies = []
     emit = pir.emit
 
-    def keep(body, writer, context=None, metrics=None):
+    def keep(body, writer, *more):
         bodies.append(body)
-        return emit(body, writer, context, metrics)
+        return emit(body, writer, *more)
 
     monkeypatch.setattr(pir, 'emit', keep)
     ctx = Context(arch=arch, backend=backend, fp_type=dtype,

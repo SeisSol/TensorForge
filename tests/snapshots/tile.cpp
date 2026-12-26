@@ -60,7 +60,6 @@ __launch_bounds__(480, 1)
     //   m2[i,j]@{1..56}×{0..9} += m7[i,k]@{1..56}×{0..35} × t2[k,j]@{0..35}×{0..9}
     {
       auto* totalShrMem = reinterpret_cast<float*>(totalShrMemPtr);
-      float* localShrMem0 = &totalShrMem[0 * threadIdx.y + 28229];
       float * bk3Ring = &totalShrMem[0];
       uint64_t * bk3_ring = reinterpret_cast<uint64_t *>(&bk3Ring[0]);
       if (threadIdx.x == 0 && threadIdx.y == 0) {
@@ -97,9 +96,6 @@ __launch_bounds__(480, 1)
         }
       }
       __syncthreads();
-      const float *const __restrict__ glb_m3 = &m3[0];
-      const float *const __restrict__ glb_m5 = &m5[0];
-      const float *const __restrict__ glb_m7 = &m7[0];
       int32_t tid = threadIdx.x + (threadIdx.y * 32);
       float * bk3 = &totalShrMem[64];
       float * rI = &totalShrMem[12352 + (0) * 4536];
@@ -126,7 +122,6 @@ __launch_bounds__(480, 1)
       uint32_t tmem = tensorforge::tmemAlloc<512>(&tmemSlot[0]);
       __syncthreads();
       size_t batchIdLane0 = threadIdx.y % 14;
-      size_t batchIdGroup0First = (14 * (blockIdx.x) < numElements0) ? 14 * (blockIdx.x) : 0u;
       bool first = threadIdx.x == 0;
       bool star = threadIdx.y < 8;
       bool epilogue = (threadIdx.y >= 8) && (threadIdx.y < 12);
@@ -136,13 +131,6 @@ __launch_bounds__(480, 1)
         size_t row = batchIdGroup0 + batchIdLane0;
         const bool batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
         size_t batchId0 = batchIdActive0 ? row : batchIdGroup0;
-        size_t ahead1 = batchId0 + (gridDim.x * 14);
-        size_t batchId1 = (ahead1 < numElements0) ? ahead1 : batchId0;
-        const float *const __restrict__ glb_m0 = &m0[batchId0][0 + m0_extraOffset];
-        const float *const __restrict__ glb_m1 = &m1[batchId0][0 + m1_extraOffset];
-        float *const __restrict__ glb_m2 = &m2[batchId0][0 + m2_extraOffset];
-        const float *const __restrict__ glb_m4 = &m4[batchId0][0 + m4_extraOffset];
-        const float *const __restrict__ glb_m6 = &m6[batchId0][0 + m6_extraOffset];
         int32_t k = ((batchIdGroup0 / 14) - blockIdx.x) / gridDim.x;
         int32_t rs = k % 2;
         int32_t rp = (k / 2) % 2;
@@ -303,8 +291,6 @@ __launch_bounds__(480, 1)
               bool pw = threadIdx.y == 12;
               bool ie = tensorforge::electOne();
               bool ie = pw && ie;
-              size_t e = batchIdGroup0 + threadIdx.x;
-              const bool batchIdActive0e2 = e < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[e]));
               if (pw) {
                 int32_t me = threadIdx.x % 14;
                 int32_t sh = threadIdx.x / 14;

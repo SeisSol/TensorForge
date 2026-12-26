@@ -111,11 +111,11 @@ def test_a_value_without_axes_is_stored_structurally_too():
     seen = []
     original = pirmod.emit
 
-    def watch(body, writer, context=None, metrics=None):
+    def watch(body, writer, *more):
         for s in walk_stmts(body):
             if s.op == Op.STORE and 'r1' in str(s.args[0]):
                 seen.append('store')
-        return original(body, writer, context, metrics)
+        return original(body, writer, *more)
 
     pirmod.emit = watch
     try:
@@ -148,7 +148,7 @@ def test_a_value_without_axes_in_shared_memory_is_stored_structurally(backend,
     stores, texts = [], []
     original = pirmod.emit
 
-    def watch(body, writer, context=None, metrics=None):
+    def watch(body, writer, *more):
         for s in walk_stmts(body):
             if (s.op == Op.STORE
                     and getattr(s.args[0], 'stype', None) == SymbolType.SharedMem
@@ -158,7 +158,7 @@ def test_a_value_without_axes_in_shared_memory_is_stored_structurally(backend,
                     a.kind & Effect.WRITE and a.space == MemSpace.SHARED
                     for a in s.accesses or ()):
                 texts.append(s.text)
-        return original(body, writer, context, metrics)
+        return original(body, writer, *more)
 
     pirmod.emit = watch
     try:

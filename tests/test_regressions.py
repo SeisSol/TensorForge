@@ -807,7 +807,8 @@ def test_accumulator_slot_count_follows_the_window(theta, blocks):
              for m in (re.search(r"float (i?r\d+)\[(\d+)\]", l)
                        for l in src.splitlines()) if m}
     inner = {k: v for k, v in sizes.items() if k.startswith("ir")}
-    assert inner, "expected an inner accumulation buffer"
+    # At the box's start every slot goes on as a value, and no array is left.
+    assert bool(inner) is bool(theta), "expected an inner accumulation buffer"
     for name, size in inner.items():
         outer = sizes.get(name[1:])
         assert outer == size, (

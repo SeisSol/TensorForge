@@ -109,12 +109,10 @@ __launch_bounds__(128, 1)
           float *const __restrict__ glb_m5 = &m5[batchId0][0 + m5_extraOffset];
           const float *const __restrict__ glb_m7 = &m7[batchId0][0 + m7_extraOffset];
           const float *const __restrict__ glb_m9 = &m9[batchId0][0 + m9_extraOffset];
-          float r1[4]{};
           // r1 = load{g>r}(glb_m1);
           float r2[4]{};
           // ir2 = +(r0)
           // [(0, 4), (0, 4)] []
-          float ir2[4]{};
           float data = r0[0];
           ... 3 more like it
           // r2 = ir2 * glb_m2
@@ -127,12 +125,9 @@ __launch_bounds__(128, 1)
             }
           }
           // glb_m0 = store{r>g}(r2);
-          float r3[4]{};
           // r3 = load{g>r}(glb_m1);
-          float r4[4]{};
           // ir4 = +(r1)
           // [(0, 4), (0, 4)] []
-          float ir4[4]{};
           // r4 = ir4
           // glb_m3 = store{r>g}(r4);
           #pragma unroll
@@ -144,7 +139,6 @@ __launch_bounds__(128, 1)
               glb_m3[(lead + (i1 * 16))] = data;
             }
           }
-          float r5[4]{};
           // r5 = load{g>r}(glb_m1);
           // s2 = load{g>s}(glb_m7[0, 1])
           #pragma unroll
@@ -193,7 +187,6 @@ __launch_bounds__(128, 1)
               s1[(a + i1)] = data;
             }
           }
-          float r7[4]{};
           // ir7 = +(glb_m6 * s1)
           // [(0, 1), (0, 4)] [(1, 2)]
           float ir7[4]{};
@@ -210,7 +203,6 @@ __launch_bounds__(128, 1)
             float data = ir7[i1];
             glb_m5[(lead + (i1 * 16))] = (g ? data : 0.0f);
           }
-          float r8[4]{};
           // r8 = load{g>r}(glb_m5);
           // s4 = load{g>s}(glb_m9[0, 1])
           #pragma unroll
@@ -295,7 +287,6 @@ __launch_bounds__(128, 1)
             }
           }
           // glb_m5 = store{r>g}(r10);
-          float r12[4]{};
           // r12 = load{g>r}(glb_m5);
           // wait(s4 = load{g>s}(glb_m9[0, 1]));
           __pipeline_wait_prior(0);
@@ -364,14 +355,11 @@ __launch_bounds__(128, 1)
               glb_m5[(lead + (i1 * 16))] = data;
             }
           }
-          float r15[4]{};
           // r15 = load{g>r}(glb_m5);
-          float r16[4]{};
           // r16 = load{g>r}(glb_m0);
           float r17[4]{};
           // ir17 = +(r15)
           // [(0, 1), (0, 4)] []
-          float ir17[4]{};
           // r17 = ir17 * glb_m11 + r16
           #pragma unroll
           for (int32_t n1 = 0; n1 < 4; ++n1) {

@@ -140,6 +140,15 @@ class Writer:
     """What was written from `mark` on, as it stands."""
     return self.stream.getvalue()[mark:]
 
+  def insert(self, mark: int, lines) -> None:
+    """Write `lines` at `mark`, ahead of what was written since."""
+    since = self.since(mark)
+    self.stream.seek(mark)
+    self.stream.truncate()
+    for line in lines:
+      self(line)
+    self.raw(since)
+
   def raw(self, text: str) -> None:
     """`text` as it stands, its indentation in it (`since`)."""
     self.stream.write(text)

@@ -896,12 +896,12 @@ def test_a_caller_says_what_the_register_images_are_and_keeps_the_row(igc, monke
 
 
 def test_every_form_of_the_register_images_is_a_text_of_its_own(igc):
-    """Over a kernel with images and loads: the options of each form
-    (`REGISTER_FORMS`) reach the generator."""
+    """Over a kernel with images and with loads to move ahead: the options of
+    each form (`REGISTER_FORMS`) reach the generator."""
     igc(NO_OCLOC)
 
     def body(**options):
-        _, text = _kernel(HELD_ROW, pvc_table=False, **options)
+        _, text = _kernel(HELD_ANCHOR_ROW, pvc_table=False, **options)
         return tuple(line for line in text.splitlines()
                      if not line.strip().startswith('//') and 'kernel_' not in line)
     texts = {name: body(**options) for name, options in pvc_table.REGISTER_FORMS.items()}

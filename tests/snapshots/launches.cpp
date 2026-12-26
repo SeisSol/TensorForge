@@ -257,11 +257,8 @@ __launch_bounds__(128, 1)
         const bool allowed = static_cast<bool>(flagWord);
         if (allowed) {
           float *const __restrict__ glb_m0 = &m0[batchId0 * 256 + 0 + m0_extraOffset];
-          float *const __restrict__ glb_m3 = &m3[batchId0 * 256 + 0 + m3_extraOffset];
-          const float *const __restrict__ glb_m4 = &m4[batchId0 * 256 + 0 + m4_extraOffset];
           // wait(s0 = load{g>s}(glb_m2[0, 1]));
           __pipeline_wait_prior(0);
-          float r1[16]{};
           // ir1 = +(r0 * s0)
           // [(0, 16), (0, 16)] [(0, 16)]
           float ir1[16]{};
@@ -382,12 +379,9 @@ __launch_bounds__(128, 1)
         const uint32_t flagWordAhead = flags1 == nullptr ? 1 : flags1[((flagAheadAhead < numElements1) ? flagAheadAhead : batchId1)];
         const bool allowed = static_cast<bool>(flagWord);
         if (allowed) {
-          const float *const __restrict__ glb_m1 = &m1[batchId0 * 256 + 0 + m1_extraOffset];
-          const float *const __restrict__ glb_m2 = &m2[batchId0 * 256 + 0 + m2_extraOffset];
           float *const __restrict__ glb_m3 = &m3[batchId0 * 256 + 0 + m3_extraOffset];
           // wait(s0 = load{g>s}(glb_m4[0, 1]));
           __pipeline_wait_prior(0);
-          float r1[16]{};
           // ir1 = +(r0 * s0)
           // [(0, 16), (0, 16)] [(0, 16)]
           float ir1[16]{};

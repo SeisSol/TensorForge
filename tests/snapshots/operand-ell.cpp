@@ -34,7 +34,6 @@ __launch_bounds__(128, 1)
       auto* totalShrMem = reinterpret_cast<float*>(totalShrMemPtr);
       float* localShrMem0 = &totalShrMem[384 * threadIdx.y + 0];
       size_t batchId1 = ((threadIdx.y + blockDim.y * (blockIdx.x)) < numElements0) ? (threadIdx.y + blockDim.y * (blockIdx.x)) : 0u;
-      const float *const __restrict__ glb_m1 = &m1[0];
       float * __restrict__ s0 = &localShrMem0[0];
       const uint32_t flagWordFirst = flags0 == nullptr ? 1 : flags0[batchId1];
       size_t flagSecondAhead = batchId1 + (gridDim.x * blockDim.y);
@@ -64,7 +63,6 @@ __launch_bounds__(128, 1)
           float *const __restrict__ glb_m0 = &m0[batchId0 * 360 + 0 + m0_extraOffset];
           // wait(s0 = load{g>s}(glb_m2[0, 1]));
           __pipeline_wait_prior(0);
-          float r0[18]{};
           // ir0 = +(glb_m1 * s0)
           // [(0, 40), (0, 9)] [(0, 40)]
           float ir0[18]{};

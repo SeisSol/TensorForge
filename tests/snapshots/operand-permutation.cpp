@@ -50,7 +50,6 @@ inline void kernel_kernel(
             const bool allowed = static_cast<bool>(flagWord);
             if (allowed) {
               float *const __restrict__ glb_m0 = &m0[batchId0 * 384 + 0 + m0_extraOffset];
-              float r1[16]{};
               // ir1 = +(r0 * glb_m2)
               // [(0, 24), (0, 16)] [(0, 16)]
               float ir1[16]{};

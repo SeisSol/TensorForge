@@ -199,9 +199,9 @@ def test_a_generated_bodys_waits_name_tokens_in_scope(stem, monkeypatch):
     bodies = []
     emit = pir.emit
 
-    def keep(body, writer, context=None, metrics=None):
+    def keep(body, writer, *more):
         bodies.append(body)
-        return emit(body, writer, context, metrics)
+        return emit(body, writer, *more)
 
     monkeypatch.setattr(pir, 'emit', keep)
     path = next(Path(__file__).parent.joinpath('cases').rglob(f'{stem}.py'))

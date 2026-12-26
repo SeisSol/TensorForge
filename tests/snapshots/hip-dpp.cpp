@@ -25,8 +25,6 @@ __launch_bounds__(256)
     //   m0[i,j] = m1[i,k] × m2[k,j]
     {
       const unsigned tfMult = tensorforge::wave_uniform<32, unsigned>(threadIdx.y);
-      auto* totalShrMem = reinterpret_cast<float*>(totalShrMemPtr);
-      float* localShrMem0 = &totalShrMem[32 * tfMult + 0];
       size_t batchId1 = ((tfMult + blockDim.y * (blockIdx.x)) < numElements0) ? (tfMult + blockDim.y * (blockIdx.x)) : 0u;
       float r0[24]{};
       const uint32_t flagWordFirst = flags0 == nullptr ? 1 : flags0[batchId1];
@@ -60,7 +58,6 @@ __launch_bounds__(256)
             float data = g ? (__builtin_nontemporal_load(&glb_m2[(lead + (i1 * 24))])) : (0.0f);
             r1[i1] = data;
           }
-          float r2[9]{};
           // ir2 = +(r0 * r1)
           // [(0, 24), (0, 9)] [(0, 24)]
           float ir2[9]{};

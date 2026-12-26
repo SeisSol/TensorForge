@@ -124,7 +124,6 @@ inline void kernel_kernel(
         // operations:
         //   m0[i,j] = m1[i,k] × m2[k,j]
         {
-          float* localShrMem0 = &totalShrMem[16 * item.get_local_id(1) + 0];
           size_t batchId1 = ((item.get_local_id(1) + item.get_group().get_local_range(1) * (item.get_group().get_group_id(2))) < numElements0) ? (item.get_local_id(1) + item.get_group().get_local_range(1) * (item.get_group().get_group_id(2))) : 0u;
           float r0[16]{};
           const uint32_t flagWordFirst = flags0 == nullptr ? 1 : flags0[batchId1];
@@ -165,7 +164,6 @@ inline void kernel_kernel(
                   r1[(i0 + i1)] = data;
                 }
               }
-              float r2[16]{};
               // ir2 = +(r0 * r1)
               // [(0, 16), (0, 16)] [(0, 16)]
               float ir2[16]{};

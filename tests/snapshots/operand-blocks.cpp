@@ -26,11 +26,8 @@ inline void kernel_kernel(
         // operations:
         //   m0[i,j] = m1[i,k] × m2[k,j]
         {
-          float* localShrMem0 = &totalShrMem[16 * item.get_local_id(1) + 0];
           const float *const __restrict__ glb_m1 = &m1[0];
           for (size_t batchId0 = (item.get_local_id(1) + item.get_group().get_local_range(1) * (item.get_group().get_group_id(2))); batchId0 < numElements0; batchId0 += (item.get_group_range(2) * item.get_group().get_local_range(1))) {
-            size_t ahead1 = batchId0 + (item.get_group_range(2) * item.get_group().get_local_range(1));
-            size_t batchId1 = (ahead1 < numElements0) ? ahead1 : batchId0;
             const bool allowed = flags0 == nullptr ? true : static_cast<bool>(flags0[batchId0]);
             if (allowed) {
               float *const __restrict__ glb_m0 = &m0[batchId0 * 240 + 0 + m0_extraOffset];
@@ -45,7 +42,6 @@ inline void kernel_kernel(
                 float data = g ? (data_pre) : (0.0f);
                 r0[i1] = data;
               }
-              float r1[18]{};
               // ir1 = +(glb_m1 * r0)
               // [(0, 40), (0, 6)] [(0, 8)]
               float ir1[18]{};
@@ -58,19 +54,15 @@ inline void kernel_kernel(
               float p = (data * bc ... 2 terms);
               ... 1 more like these 2 lines
               int32_t lead = lead + 16_i32;
-              int32_t off = lead + 16;
               sycl::vec<float, 2> glb_m1_run0 = tensorforge::subGroupRun<2>(item.get_sub_group(), &glb_m1[32]);
               float data = glb_m1_run0[0];
-              int32_t off = lead + 32;
               float data = glb_m1_run0[1];
               float bc = sycl::group_broadcast(item.get_sub_group(), data, 2);
               float p = (data * bc ... 2 terms);
               ... 1 more like these 2 lines
               int32_t lead = lead + 32_i32;
-              int32_t off = lead + 32;
               sycl::vec<float, 2> glb_m1_run1 = tensorforge::subGroupRun<2>(item.get_sub_group(), &glb_m1[64]);
               float data = glb_m1_run1[0];
-              int32_t off = lead + 48;
               float data = glb_m1_run1[1];
               float bc = sycl::group_broadcast(item.get_sub_group(), data, 3);
               float p = (data * bc ... 2 terms);
@@ -80,23 +72,19 @@ inline void kernel_kernel(
               float p = p + (data * bc);
               ... 1 more like these 4 lines
               ... 1 more like these 2 lines
-              int32_t off = lead + 112;
               sycl::vec<float, 2> glb_m1_run2 = tensorforge::subGroupRun<2>(item.get_sub_group(), &glb_m1[128]);
               float data = glb_m1_run2[0];
               float p = p + (data * bc);
               float p = p + (data * bc);
-              int32_t off = lead + 128;
               float data = glb_m1_run2[1];
               float bc = sycl::group_broadcast(item.get_sub_group(), data, 6);
               float p = p + (data * bc);
               ... 1 more like these 2 lines
-              int32_t off = lead + 128;
               sycl::vec<float, 2> glb_m1_run3 = tensorforge::subGroupRun<2>(item.get_sub_group(), &glb_m1[160]);
               float data = glb_m1_run3[0];
               float p = p + (data * bc);
               ir1[2] = p;
               ... 1 more like these 2 lines
-              int32_t off = lead + 176;
               float data = glb_m1_run3[1];
               float bc = sycl::group_broadcast(item.get_sub_group(), data, 7);
               float p = p + (data * bc);

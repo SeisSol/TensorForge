@@ -24,7 +24,6 @@ __launch_bounds__(256)
     //   m0[i,j] = m1[i,k] × m2[k,j]
     {
       auto* totalShrMem = reinterpret_cast<double*>(totalShrMemPtr);
-      double* localShrMem0 = &totalShrMem[16 * threadIdx.y + 1152];
       tensorforge::SpacePtrRestrict<const double, tensorforge::ConstantMemspace> const ptr_glb_m1 = (tensorforge::SpacePtrRestrict<const double, tensorforge::ConstantMemspace>)&m1[0];
       double * __restrict__ glb_m1 = &totalShrMem[0];
       // glb_m1 = load{g>s}(ptr_glb_m1[0, 1])
@@ -82,11 +81,8 @@ __launch_bounds__(256)
         size_t row = batchIdGroup0 + batchIdLane0;
         const bool batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
         size_t batchId0 = batchIdActive0 ? row : batchIdGroup0;
-        size_t ahead1 = batchId0 + (gridDim.x * blockDim.y);
-        size_t batchId1 = (ahead1 < numElements0) ? ahead1 : batchId0;
         __builtin_amdgcn_sched_barrier(0);
         tensorforge::SpacePtrRestrict<double, tensorforge::GlobalMemspace> const glb_m0 = (tensorforge::SpacePtrRestrict<double, tensorforge::GlobalMemspace>)&m0[batchId0 * 384 + 0 + m0_extraOffset];
-        double r1[24]{};
         // ir1 = +(glb_m1 * r0)
         // [(0, 48), (0, 8)] [(0, 24)]
         double ir1[24]{};

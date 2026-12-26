@@ -186,7 +186,6 @@ __launch_bounds__(128, 1)
           float *const __restrict__ glb_m0 = &m0[batchId0 * 256 + 0 + m0_extraOffset];
           // wait(s0 = load{g>s}(glb_m2[0, 1]));
           __pipeline_wait_prior(0);
-          float r1[16]{};
           // ir1 = +(r0 * s0)
           // [(0, 16), (0, 16)] [(0, 16)]
           float ir1[16]{};

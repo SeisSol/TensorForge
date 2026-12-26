@@ -84,7 +84,6 @@ __launch_bounds__(128, 1)
           float *const glb_m0_s1 = &m0[elementIndex_s1 * 136 + 0 + 4 + m0_extraOffset];
           // wait(s0 = load{g>s}(glb_m2[0, 1, 2]));
           __pipeline_wait_prior(0);
-          float r0[16]{};
           // ir0 = +(glb_m1 * s0)
           // [(0, 16), (0, 8), (0, 2)] [(0, 16)]
           float ir0[16]{};

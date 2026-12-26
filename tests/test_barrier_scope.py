@@ -343,10 +343,10 @@ def test_a_fold_over_every_lane_is_the_same_on_all_of_them(rows, alike,
     seen = []
     real = pirmod.emit
 
-    def watch(body, writer, context=None, metrics=None):
+    def watch(body, writer, *more):
         seen.extend(s for s in walk_stmts(body)
                     if s.op == Op.RAWEXPR and 'reduction<' in (s.text or ''))
-        return real(body, writer, context, metrics)
+        return real(body, writer, *more)
     monkeypatch.setattr(pirmod, 'emit', watch)
     _fold(32, rows)
     assert seen

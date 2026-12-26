@@ -476,9 +476,9 @@ def test_the_broadcasts_of_a_generated_explicit_vector_body_verify(
     bodies = []
     emit = pir.emit
 
-    def keep(body, writer, context=None, metrics=None):
+    def keep(body, writer, *more):
         bodies.append(body)
-        return emit(body, writer, context, metrics)
+        return emit(body, writer, *more)
 
     monkeypatch.setattr(pir, 'emit', keep)
     path = Path(__file__).resolve().parent / 'cases' / f'{stem}.py'
@@ -562,9 +562,9 @@ def test_no_lane_varying_value_of_a_generated_body_claims_to_be_replicated(
     bodies = []
     emit = pir.emit
 
-    def keep(body, writer, context=None, metrics=None):
+    def keep(body, writer, *more):
         bodies.append(body)
-        return emit(body, writer, context, metrics)
+        return emit(body, writer, *more)
 
     monkeypatch.setattr(pir, 'emit', keep)
     path = Path(__file__).resolve().parent / 'cases' / f'{stem}.py'
