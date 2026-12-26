@@ -444,6 +444,10 @@ class HipLexic(CudaLexic):
     else:
       return f'{lhs} = {rhs};'
 
+  #: `__builtin_nontemporal_load` is a load with an attribute, which the
+  #: compiler addresses like any other.
+  HINTED_ACCESS_IS_ASM = False
+
   def glb_load(self, rhs, *, datatype, length=1, nontemporal=False):
     if nontemporal:
       return f'__builtin_nontemporal_load(&{rhs})'

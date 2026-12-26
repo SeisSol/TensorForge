@@ -352,6 +352,10 @@ class Emitter:
         self._prefetch_lex = None
         self._prefetch_note = ''
         self._inline: set = set()
+        #: The accesses whose address is spelled as a pointer and an index,
+        #: by their id, with the addends of either (`_plan_addresses`).
+        self._addresses: Dict[int, Tuple[Tuple[Operand, ...],
+                                         Tuple[Operand, ...]]] = {}
         #: The statements of the body that are not written: declarations of
         #: names nothing in it reads (`passes.unread`), by their id.
         self._unread: FrozenSet[int] = frozenset()
@@ -1223,8 +1227,83 @@ class Emitter:
             return self.name(base)
         return getattr(base, 'name', str(base))
 
+    def _splits(self, s: Stmt) -> bool:
+        """Whether a load clamps its address and stands ahead of the select
+        its predicate is, where the target asks for it: the read then happens
+        in every lane, at an address the predicate keeps in bounds, and the
+        predicate decides only the value.  `split_predicated_load` says why.
+        What is pinned ahead of the select has to stand ahead of it."""
+        return (s.predicate is not None and _folds_predicate(s)
+                and (self._split_predicated_load()
+                     or bool(s.attr('pinned'))))
+
+    def _plan_addresses(self, body: Tuple[Stmt, ...]
+                        ) -> Dict[int, Tuple[Tuple[Operand, ...],
+                                             Tuple[Operand, ...]]]:
+        """The accesses of `body` that spell `base[lane + column]` as `(base +
+        lane)[column]`, by their `id`: the addends of the index its lanes
+        differ in, and those they agree on.
+
+        They are the ones the compiler sees as an inline asm, the address an
+        operand (`Lexic.HINTED_ACCESS_IS_ASM`).  An index is `lane + rows *
+        column`, the column a number once its loop is unrolled.  Beside a
+        pointer that changes with the element, nvcc lifts that sum out of the
+        loop over the elements, one for every column, and adds the pointer to
+        each inside it: a pair of registers a column of every operand, held as
+        long as the kernel runs, and two instructions an access.  A plain
+        access it takes apart again, an asm's operand it does not.  With the
+        lane added to the pointer there is one sum an operand, and ptxas puts
+        the column into the instruction (`LDG [R+0x100]`): SeisSol's Taylor
+        expansion at o6 in F32 takes 106 registers for 222.
+        """
+        lex = self._lexic()
+        if lex is None or not lex.HINTED_ACCESS_IS_ASM:
+            return {}
+        defs, _ = def_use(body)
+
+        def addends(x: Operand) -> Tuple[Operand, ...]:
+            s = defs.get(x.id) if isinstance(x, Value) else None
+            if s is None or s.op != 'add' or s.predicate is not None:
+                return (x,)
+            return tuple(part for y in s.args for part in addends(y))
+
+        out = {}
+        for s in walk_stmts(body):
+            if s.op == Op.LOAD:
+                value, index = s.target[0], s.args[1:]
+                hinted = s.attr('nontemporal') and not self._splits(s)
+            elif s.op == Op.STORE:
+                value, index = s.args[1], s.args[2:]
+                hinted = (s.accesses and not s.effect & Effect.ATOMIC
+                          and s.accesses[0].space is MemSpace.GLOBAL)
+            else:
+                continue
+            if (not hinted or len(index) != 1 or not self._cache_policy(
+                    s, *self.access_type(getattr(value, 'type', None),
+                                         s.args[0]))):
+                continue
+            lanes, others = [], []
+            for x in addends(index[0]):
+                (lanes if isinstance(x, Value)
+                 and x.uniformity <= Uniformity.LANE else others).append(x)
+            if lanes and others:
+                out[id(s)] = tuple(lanes), tuple(others)
+        return out
+
+    def _placed(self, s: Stmt, addr: str) -> Tuple[Optional[str], str]:
+        """The pointer the access `s` counts from in the place of its base,
+        and the index behind it (`_plan_addresses`): None and `addr` where it
+        is spelled as it stands."""
+        parts = self._addresses.get(id(s))
+        if parts is None:
+            return None, addr
+        lanes, others = (' + '.join(self.operand(x) for x in part)
+                         for part in parts)
+        return f'({self.base_name(s.args[0])} + {lanes})', others
+
     def elem_access(self, base: Operand, addr: str, t,
-                    relaxed: bool = False, volatile: bool = False) -> str:
+                    relaxed: bool = False, volatile: bool = False,
+                    pointer: Optional[str] = None) -> str:
         """``base[addr]``, reinterpreted when the value is wider than one element.
 
         A buffer is typed by its element, so a vector-typed access reads or
@@ -1244,8 +1323,11 @@ class Emitter:
         (`budget.spill_shared`), whose load back a compiler would otherwise
         take from the store or from the load before, and keep the register
         the spill was for.
+
+        ``pointer``: what `addr` counts from in the place of `base`
+        (`_placed`).
         """
-        access = f'{self.base_name(base)}[{addr}]'
+        access = f'{pointer or self.base_name(base)}[{addr}]'
         if isinstance(t, ScalarType) and t.length is not None:
             cv = 'volatile ' if volatile else ''
             return f'*({cv}{self._vector_ctype(t, relaxed)}*)&{access}'
@@ -1392,9 +1474,10 @@ class Emitter:
             body = block_reads.block_reads(body, windows=False, runs=False,
                                            spmd_lanes=lanes)
         self._inline = self._plan_inlining(body)
+        self._addresses = self._plan_addresses(body)
         outside: FrozenSet[str] = frozenset()
         if whole:
-            self._unread, outside = unread(body)
+            self._unread, outside = unread(body, self._addresses)
         self._bind_objects(body)
         self._decide_async(body)
         if self._async_lex is None and self._async_note:
@@ -2035,14 +2118,7 @@ class Emitter:
                 if named:
                     self.bind(v, named)
                 return
-            # Clamp the address and hoist the load out of the select, where the
-            # target asks for it: the read then happens in every lane, at an
-            # address the predicate keeps in bounds, and the predicate decides
-            # only the value.  `split_predicated_load` says why.  What is
-            # pinned ahead of the select has to stand ahead of it.
-            split = (s.predicate is not None and _folds_predicate(s)
-                     and (self._split_predicated_load()
-                          or bool(s.attr('pinned'))))
+            split = self._splits(s)
             if split and not self._in_registers(s):
                 # Memory only.  A register image has no address to keep in
                 # bounds, and a clamped subscript is one that varies by lane:
@@ -2052,15 +2128,6 @@ class Emitter:
                 # through `r6[g ? i : 0]` (`GlbToRegLoader._fresh_window`).
                 addr = f'{self.operand(s.predicate)} ? ({addr}) : (0)'
             nontemporal = s.attr('nontemporal')
-            access = self.elem_access(s.args[0], addr, v.type,
-                                      s.attr('align') == 'relaxed',
-                                      bool(s.attr('volatile')))
-            # `extern` is the name the macro layer already gave this value.
-            # Emitting under it is what lets a named load take the structured
-            # path: the consumer still spells `v58_data`, while the address is
-            # an operand rather than a string, so aliasing, liveness and the
-            # swizzle all see the access.
-            named = s.attr('extern')
             if nontemporal:
                 # The attribute is the kind of hint (`hints.cache_hint`), and
                 # the lexic spells whichever it has -- where the target has one
@@ -2068,6 +2135,16 @@ class Emitter:
                 # knew the target (`cache`, `IRBuilder._transfer`).
                 dt, width = self.access_type(v.type, s.args[0])
                 nontemporal = self._cache_policy(s, dt, width)
+            pointer, addr = self._placed(s, addr)
+            access = self.elem_access(s.args[0], addr, v.type,
+                                      s.attr('align') == 'relaxed',
+                                      bool(s.attr('volatile')), pointer)
+            # `extern` is the name the macro layer already gave this value.
+            # Emitting under it is what lets a named load take the structured
+            # path: the consumer still spells `v58_data`, while the address is
+            # an operand rather than a string, so aliasing, liveness and the
+            # swizzle all see the access.
+            named = s.attr('extern')
             if nontemporal:
                 # Passed only when asked for: `declare` is overridden by the
                 # explicit-vector emitter, which never splits and whose
@@ -2101,9 +2178,10 @@ class Emitter:
             if _through_buffer(s):
                 w(self._buffer_access(s, addr, vt, self.operand(val)))
                 return
+            pointer, addr = self._placed(s, addr)
             access = self.elem_access(s.args[0], addr, vt,
                                       s.attr('align') == 'relaxed',
-                                      bool(s.attr('volatile')))
+                                      bool(s.attr('volatile')), pointer)
             # A store to global memory goes through the lexic, the same way
             # `Op.LOAD` above goes through `glb_load`: the nontemporal hint is
             # `__stcg` on NVIDIA and `__builtin_nontemporal_store` on AMD, and

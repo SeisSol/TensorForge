@@ -28,6 +28,7 @@ import re
 import numpy as np
 import pytest
 
+from harness.accesses import access
 from harness.compare import apart
 from tensorforge.common.basic_types import (RUNTIME, Addressing, Datatype,
                                             ElementAddressing,
@@ -279,10 +280,12 @@ def test_an_indexed_address_is_followed_under_the_flag():
     pointer-based element's pointer is: the peeled and wrapped copies of the
     binding read it only behind the element's flag."""
     gen = _generate(_gemm(MIXED), enable_wrap_loads=True)
-    kernel = gen.get_kernel()
-    for line in kernel.splitlines():
-        if "peel_glb_m1[" in line or "wrap_glb_m1[" in line:
-            assert "allowed" in line, line
+    ahead = re.compile(access("(?:peel|wrap)_glb_m1"))
+    reads = [line for line in gen.get_kernel().splitlines()
+             if ahead.search(line)]
+    assert reads
+    for line in reads:
+        assert "allowed" in line, line
 
 
 def test_the_alignment_holds_only_as_far_as_the_offset_keeps_it():

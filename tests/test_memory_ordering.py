@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 from harness import UNSUPPORTED
+from harness.accesses import access
 from small_lists import Operations
 from tensorforge.backend.instructions.memory.store import StoreRegToShr
 from tensorforge.backend.pir.core import Effect, Op
@@ -80,7 +81,7 @@ def _accesses(src: str, array: str):
     wide_store = re.compile(rf"\*\s*\([^)]*\)\s*&\s*{name}\s*\[[^\]]*\]\s*=(?!=)")
     copy_to = re.compile(rf"\.copy_to\(\s*{name}\b")
     copy_from = re.compile(rf"\.copy_from\(\s*{name}\b")
-    subscript = re.compile(rf"(?:^|[^\w]){name}\s*\[")
+    subscript = re.compile(access(name))
 
     out = []
     for i, raw in enumerate(src.splitlines()):

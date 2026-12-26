@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.accesses import access
 from harness.compare import normwise
 from tensorforge.common.basic_types import Datatype
 
@@ -160,7 +161,8 @@ def test_the_volume_reads_and_writes_its_output_once(precision):
     assert 'ctile' not in src
     q = _output(src, 'Q')
     body = src[src.index('mma.sync'):src.rindex('mma.sync')]
-    assert not re.search(r'\bglb_' + q + r'\[', body)
+    assert not re.search(access('glb_' + q), body)
+    assert re.search(access('glb_' + q), src)
     plain = _source(_volume(precision), precision, ceiling_dispatch='off',
                     **PLAIN)
     assert 'ctile' in plain

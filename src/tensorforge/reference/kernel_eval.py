@@ -1033,10 +1033,26 @@ _TMA_LOAD = re.compile(
     r'\s*&\s*(?P<map>\w+)\s*,\s*(?P<bytes>\d+)\s*,(?P<coords>.+)\)$')
 
 
-#: A store under an L2 policy (`tensorforge::stL2<P>(&x, v)`, `cuda.h`):
-#: the element after the `&`, then the value.
-_STORE_L2 = re.compile(
-    r'^tensorforge::stL2\s*<\s*[\w:]+\s*>\s*\(\s*&(?P<rest>.*)\)$')
+#: A store with a cache hint: `__stcg(&x, v)`, `__stcs`, or one under an L2
+#: policy (`tensorforge::stL2<P>(&x, v)`, `cuda.h`).  The element after the
+#: `&`, then the value.
+_STORE_HINTED = re.compile(
+    r'^(?:__stc[gs]|tensorforge::stL2\s*<\s*[\w:]+\s*>)'
+    r'\s*\(\s*&(?P<rest>.*)\)$')
+
+
+def _from_pointer(text: str) -> Optional[Tuple[str, str]]:
+    """`(p + a)[i]`, an element counted from a pointer the text puts together
+    (`Emitter._plan_addresses`), as `(p + a)` and `i`; None for any other."""
+    depth = 0
+    for at, ch in enumerate(text if text.startswith('(') else ''):
+        depth += (ch == '(') - (ch == ')')
+        if depth == 0:
+            index = text[at + 1:].strip()
+            if index.startswith('[') and index.endswith(']'):
+                return text[:at + 1], index[1:-1]
+            break
+    return None
 
 
 def _first_operand(text: str) -> Tuple[str, str]:
@@ -2363,7 +2379,7 @@ def _py(expr: str) -> str:
                r'(?:,\s*(\d+)\s*(?:,\s*(?:true|false)\s*)?)?>\s*\(',
                lambda m: (f'BUFLOAD({m.group(2) or 1}, '
                           f'{_BUFFER_ELEMENT.get(m.group(1), 0)}, '), e)
-    e = re.sub(r'\b__ldcg\s*\(\s*&', 'DEREF(', e)
+    e = re.sub(r'\b__ldc[gs]\s*\(\s*&', 'DEREF(', e)
     # A load under an L2 policy (`tensorforge::ldL2<P>`): a policy, never a
     # value.
     e = re.sub(r'\btensorforge::ldL2\s*<\s*[\w:]+\s*>\s*\(\s*&', 'DEREF(', e)
@@ -4505,11 +4521,16 @@ class Interp:
             self._plain(*plain, stmt)
             return
         text = stmt
-        sl = _STORE_L2.match(stmt)
-        if sl:
-            # A store under an L2 policy is the assignment it hints.
-            lhs, rhs = _first_operand(sl.group('rest'))
-            self.assign(f'{lhs} = {rhs}')
+        sh = _STORE_HINTED.match(stmt)
+        if sh:
+            # A store with a hint is the assignment it hints.
+            lhs, rhs = _first_operand(sh.group('rest'))
+            counted = _from_pointer(lhs)
+            if counted is None:
+                self.assign(f'{lhs} = {rhs}')
+            else:
+                value = self.ev(rhs)
+                self.ev(counted[0])[self.ev(counted[1])] = value
             return
         mma = _mma_statement(stmt)
         if mma is not None:

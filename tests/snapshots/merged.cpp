@@ -81,7 +81,7 @@ __launch_bounds__(128, 1)
       if (g) {
         #pragma unroll
         for (int32_t i1 = 0; i1 < 9; ++i1) {
-          float data = allowed_peel ? (__ldcg(&peel_glb_m0[(lead + (i1 * 16))])) : (0.0f);
+          float data = allowed_peel ? (__ldcg(&(peel_glb_m0 + lead)[(i1 * 16)])) : (0.0f);
           r0[i1] = data;
         }
       }
@@ -262,7 +262,7 @@ __launch_bounds__(128, 1)
           if (g) {
             #pragma unroll
             for (int32_t i1 = 0; i1 < 9; ++i1) {
-              float data = allowed_next ? (__ldcg(&wrap_glb_m0[(lead + (i1 * 16))])) : (0.0f);
+              float data = allowed_next ? (__ldcg(&(wrap_glb_m0 + lead)[(i1 * 16)])) : (0.0f);
               r0[i1] = data;
             }
           }
@@ -281,7 +281,7 @@ __launch_bounds__(128, 1)
           if (g) {
             #pragma unroll
             for (int32_t i1 = 0; i1 < 9; ++i1) {
-              float data = allowed_next ? (__ldcg(&wrap_glb_m0[(lead + (i1 * 16))])) : (0.0f);
+              float data = allowed_next ? (__ldcg(&(wrap_glb_m0 + lead)[(i1 * 16)])) : (0.0f);
               r0[i1] = data;
             }
           }

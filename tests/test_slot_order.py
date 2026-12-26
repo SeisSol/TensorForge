@@ -26,6 +26,7 @@ import seissol_suite as suite
 import test_multi_element as me
 import test_nodal_corrector as nodal
 import test_slot_cover as cover
+from harness.accesses import access
 from harness.subject import Subject
 from small_lists import Operations
 from tensorforge.generators import element_group as eg
@@ -187,7 +188,7 @@ def _reads_and_shuffles(gen):
              if p.kind is eg.Kind.MIXING}
     text = gen.get_kernel()
     return [[m.start() for m in re.finditer(pattern, text)] for pattern in (
-        '|'.join(rf'\bglb_{name}\[' for name in small),
+        '|'.join(access(f'glb_{name}') for name in small),
         r'tensorforge::gather<32>\(', r'__syncwarp\(\);')]
 
 

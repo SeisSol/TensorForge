@@ -371,6 +371,10 @@ class CudaLexic(Lexic):
     return (f'tensorforge::reduction<{op}, {block}, {subblock}, {ctype}>'
             f'({variable})')
 
+  #: `__ldcg` and `__stcg` are inline asm in CUDA's headers
+  #: (`ld.global.cg.f32 %0, [%1];`), as `tensorforge::ldL2` is in `cuda.h`.
+  HINTED_ACCESS_IS_ASM = True
+
   @staticmethod
   def _hint_kind(nontemporal):
     """`cs` where the access asked to stream (`Options.cache_hints`), `cg`

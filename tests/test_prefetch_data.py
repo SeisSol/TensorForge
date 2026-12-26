@@ -20,6 +20,7 @@ import re
 import warnings
 from pathlib import Path
 
+from harness.accesses import access
 from tensorforge.common.context import Context, Options
 from tensorforge.generators.generator import Generator
 
@@ -96,8 +97,8 @@ def test_the_transfers_stay_where_they_are():
     on = _kernel('cuda', 'sm_100', prefetch_data=True)
     for name in ('glb_m1', 'glb_m3', 'glb_m9'):
         # the name standing alone: the hints read through `pf_glb_m1`
-        read = re.compile(rf'(?<!\w){name}\[')
-        assert len(read.findall(off)) == len(read.findall(on)), name
+        read = re.compile(access(name))
+        assert len(read.findall(off)) == len(read.findall(on)) > 0, name
 
 
 def test_pointer_hints_stand_beside_a_wrapped_transfer():

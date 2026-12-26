@@ -157,10 +157,9 @@ __launch_bounds__(128, 1)
       // r0 = load{g>r}(peel_glb_m1);
       #pragma unroll
       for (int32_t i0 = 0; i0 < 1; ++i0) {
-        int32_t lead = lead + (i0 * 16);
         #pragma unroll
         for (int32_t i1 = 0; i1 < 16; ++i1) {
-          float data = __ldcg(&peel_glb_m1[(lead + (i1 * 16))]);
+          float data = __ldcg(&(peel_glb_m1 + lead)[(i0 * 16) + (i1 * 16)]);
           r0[(i0 + i1)] = data;
         }
       }
@@ -202,10 +201,9 @@ __launch_bounds__(128, 1)
           // r0 = load{g>r}(wrap_glb_m1);
           #pragma unroll
           for (int32_t i0 = 0; i0 < 1; ++i0) {
-            int32_t lead = lead + (i0 * 16);
             #pragma unroll
             for (int32_t i1 = 0; i1 < 16; ++i1) {
-              float data = __ldcg(&wrap_glb_m1[(lead + (i1 * 16))]);
+              float data = __ldcg(&(wrap_glb_m1 + lead)[(i0 * 16) + (i1 * 16)]);
               r0[(i0 + i1)] = data;
             }
           }
@@ -230,10 +228,9 @@ __launch_bounds__(128, 1)
           // r0 = load{g>r}(wrap_glb_m1);
           #pragma unroll
           for (int32_t i0 = 0; i0 < 1; ++i0) {
-            int32_t lead = lead + (i0 * 16);
             #pragma unroll
             for (int32_t i1 = 0; i1 < 16; ++i1) {
-              float data = __ldcg(&wrap_glb_m1[(lead + (i1 * 16))]);
+              float data = __ldcg(&(wrap_glb_m1 + lead)[(i0 * 16) + (i1 * 16)]);
               r0[(i0 + i1)] = data;
             }
           }

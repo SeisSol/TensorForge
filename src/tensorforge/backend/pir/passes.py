@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import re
 from enum import Enum
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import (Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set,
+                    Tuple)
 
 from tensorforge.common.basic_types import Datatype
 
@@ -22,8 +23,8 @@ from .schedule import can_reorder
 from .core import (Access, BufferType, Effect, IRError, MemSpace, Op, Operand,
                    Region, ScalarType, Stmt, TokenType, Value,
                    accesses_conflict, base_elem, collect_accesses,
-                   collect_effect, deep_uses, def_use, replace, walk_stmts,
-                   Uniformity, Participants)
+                   collect_effect, deep_uses, def_use, replace,
+                   value_operands, walk_stmts, Uniformity, Participants)
 from .asyncmem import check_commits, check_tokens
 from .block_reads import is_comment
 from . import engines
@@ -969,7 +970,9 @@ def _beside_operands(s: Stmt):
             yield from _spelled(x)
 
 
-def unread(body: Tuple[Stmt, ...]) -> Tuple[FrozenSet[int], FrozenSet[str]]:
+def unread(body: Tuple[Stmt, ...],
+           addresses: Optional[Mapping[int, Tuple[Tuple[Operand, ...], ...]]]
+           = None) -> Tuple[FrozenSet[int], FrozenSet[str]]:
     """The statements of `body`, by their `id`, that declare a name nothing
     in it reads -- what a compiler warns of (`-Wunused-variable`) -- and the
     names the others spell that it does not declare itself.
@@ -989,6 +992,9 @@ def unread(body: Tuple[Stmt, ...]) -> Tuple[FrozenSet[int], FrozenSet[str]]:
     comment, or as the macro layer's `Symbol` -- within the region that
     declares it: the arms of a condition may each have an array of the same
     name.  An array something writes is read by that.
+
+    ``addresses``: the accesses, by their `id`, that spell the addends of
+    their index and not the index (`Emitter._plan_addresses`).
     """
     #: The declarations nothing has read so far, by their value, each with
     #: the regions around it; so are the statements that are written.
@@ -1020,7 +1026,10 @@ def unread(body: Tuple[Stmt, ...]) -> Tuple[FrozenSet[int], FrozenSet[str]]:
     outside: Set[str] = set()
     while work:
         s, around = work.pop()
-        for v in s._operands or s.operands():
+        parts = addresses.get(id(s)) if addresses else None
+        for v in (s._operands or s.operands() if parts is None else
+                  value_operands((*s.args[:-1], s.predicate, *parts[0],
+                                  *parts[1]))):
             read(v.id)
         for x in _beside_operands(s):
             if isinstance(x, Value):

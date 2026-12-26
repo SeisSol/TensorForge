@@ -598,6 +598,11 @@ class Lexic(ABC):
   # not a plainer access but a kernel that does not compile.  So `nontemporal`
   # is passed only where `Target.nontemporal` agreed for the type.
 
+  #: Whether an access with a cache hint is an inline asm to the compiler,
+  #: its address an operand: no offset goes into the instruction then that the
+  #: text does not put last (`pir.emit.Emitter._plan_addresses`).
+  HINTED_ACCESS_IS_ASM = False
+
   def glb_store(self, lhs, rhs, *, datatype, length=1, nontemporal=False):
     return f'{lhs} = {rhs};'
 

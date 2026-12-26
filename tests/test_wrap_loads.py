@@ -29,6 +29,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.accesses import access
 from tensorforge.common.context import Context, Options
 from tensorforge.generators.generator import Generator
 
@@ -62,14 +63,6 @@ def _loop_start(lines) -> int:
     # first one's, `batchIdGroup0`.
     return next(i for i, l in enumerate(lines)
                 if re.search(r"for \(size_t \w*batchId(Group)?0\b", l))
-
-
-def _wrapped_buffers(kernel: str):
-    """Register buffers the pass moved, read back off the generated text."""
-    return sorted({m.group(1) for m in
-                   re.finditer(r'\bwrap_glb_\w+\[', kernel)} |
-                  {m.group(1) for m in
-                   re.finditer(r'(\br\d+)\[[^\]]*\]\s*=', kernel)})
 
 
 # ---------------------------------------------------------------------- #
@@ -283,7 +276,8 @@ def test_the_next_elements_pointer_is_followed_where_its_flag_holds(
     blocks = [i for i in loads if "if (allowed_next)" in lines[i - 1]]
     assert bool(blocks) == block
     if not block:
-        assert re.search(r"allowed_next \? \(__ldcg\(&wrap_glb_", kernel)
+        assert re.search(r"allowed_next \? \(__ldcg\(&"
+                         + access(r"wrap_glb_\w+"), kernel)
 
 
 # ---------------------------------------------------------------------- #
@@ -326,14 +320,17 @@ def _guard_span(lines):
     raise AssertionError("the guard does not close")
 
 
+#: A load for the next element into registers.
+_NEXT_LOAD = re.compile(r"=\s*(__ldcg\()?&?" + access(r"wrap_glb_\w+"))
+
+
 def test_the_next_elements_registers_are_loaded_inside_the_guard():
     """`wrap_early`, the default: the transfer into registers for the next
     element goes behind the last read of its buffer inside the element
     guard, and a masked element issues it in the guard's other arm."""
     lines = _generate(CHAIN, "cuda", "sm_86").splitlines()
     start, end = _guard_span(lines)
-    loads = [i for i, l in enumerate(lines)
-             if re.search(r"=\s*(__ldcg\()?&?wrap_glb_\w+\[", l)]
+    loads = [i for i, l in enumerate(lines) if _NEXT_LOAD.search(l)]
     assert any(start < i < end for i in loads), (
         "no load for the next element inside the guard")
     assert "else" in lines[end] or "else" in lines[end + 1]
@@ -343,8 +340,7 @@ def test_the_next_elements_registers_are_loaded_at_the_tail_unless_asked():
     lines = _generate(CHAIN, "cuda", "sm_86",
                       wrap_early=False).splitlines()
     start, end = _guard_span(lines)
-    loads = [i for i, l in enumerate(lines)
-             if re.search(r"=\s*(__ldcg\()?&?wrap_glb_\w+\[", l)]
+    loads = [i for i, l in enumerate(lines) if _NEXT_LOAD.search(l)]
     assert loads and all(i > end for i in loads)
 
 

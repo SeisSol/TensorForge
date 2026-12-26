@@ -22,6 +22,7 @@ import re
 
 import pytest
 
+from harness.accesses import access
 from small_lists import N, Operations
 from tensorforge.backend.instructions.ptr_manip import VariantLoop
 from tensorforge.common.matrix.boundingbox import BoundingBox
@@ -166,8 +167,8 @@ def test_no_array_has_less_than_a_slot(stated, backend, arch):
 def test_its_operands_are_not_read():
     ops = _operations(_added_on_a_product)
     kernel = ops.build().get_kernel()
-    assert not re.search(rf'glb_{ops.tensors["A"].name}\[', kernel)
-    assert re.search(rf'glb_{ops.tensors["E"].name}\[', kernel)
+    assert not re.search(access(rf'\w*glb_{ops.tensors["A"].name}'), kernel)
+    assert re.search(access(rf'\w*glb_{ops.tensors["E"].name}'), kernel)
 
 
 def test_in_every_trip_of_a_merged_run():

@@ -35,6 +35,7 @@ from pathlib import Path
 import pytest
 
 from harness import machine
+from harness.accesses import access
 from harness.compare import furthest, normwise
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
@@ -876,7 +877,7 @@ def test_where_the_lanes_forms_numbers_come_from(backend, arch, precision,
             if not line.strip().startswith(('//', '#', 'constexpr',
                                             '__device__ const'))]
     reads = [n for n in names
-             if any(re.search(rf'\bglb_{n}\[', line) for line in code)]
+             if any(re.search(access(f'glb_{n}'), line) for line in code)]
     assert reads == (names if values == 'memory' else [])
     operator = section.steps[-1].products[0].first.tensor
     value = next(v for v in operator.storage_values() if abs(v) > 1.5)
@@ -938,7 +939,8 @@ def test_the_lanes_form_anchors_its_reads_to_the_walk(backend, arch,
         of = dict(re.findall(r'(v\d+_a) = [^;]*\b(v\d+_anc)\b', kernel))
         at = [set(re.findall(r'v\d+_anc\b', read))
               | {of[a] for a in re.findall(r'v\d+_a\b', read) if a in of}
-              for read in re.findall(r'glb_m0\[([^\]]+)\]', kernel)]
+              for read in re.findall(access(r'\w*glb_m0') + r'([^\]]+)\]',
+                                     kernel)]
         assert at and all(at)
         assert len(set().union(*at)) >= walks
 
@@ -1187,7 +1189,8 @@ def test_the_lanes_form_reads_a_tile_after_the_one_before_on_amd(
                     if re.search(rf'\b{value} = ', line))
         assert made < i and value.endswith('_x')
         # ... and read through by the element's rows that follow it.
-        reads = [line for line in lines[i + 1:i + 40] if 'glb_m0[' in line]
+        reads = [line for line in lines[i + 1:i + 40]
+                 if re.search(access('glb_m0'), line)]
         assert reads and any(name in line or re.search(r'v\d+_a\]', line)
                              for line in reads)
 
@@ -1402,9 +1405,9 @@ def test_the_lanes_form_takes_the_derivative_a_phase_a_warp(arch, backend,
     orders = [m for m in dict.fromkeys(dests) if m != dests[-1]]
     assert len(orders) == 6
     last, before = orders[-1], orders[-2]
-    assert re.search(rf'glb_{last}\[[^]]*\] = ', kernel)
-    assert not re.search(rf'= [^;]*glb_{last}\[', kernel)
-    assert re.search(rf'= [^;]*glb_{before}\[', kernel)
+    assert re.search(access(f'glb_{last}') + r'[^]]*\] = ', kernel)
+    assert not re.search('= [^;]*' + access(f'glb_{last}'), kernel)
+    assert re.search('= [^;]*' + access(f'glb_{before}'), kernel)
 
 
 @pytest.mark.oracle
@@ -2377,7 +2380,7 @@ def test_a_lanes_block_takes_a_group_on_its_lanes(precision, warps):
     operators = {t.alias for t in section.operators}
     names = re.findall(r'//   (m\d+) \S+ \S+ none', kernel)
     assert len(names) == len(operators) == 3
-    assert not any(re.search(rf'glb_{n}\[', kernel) for n in names)
+    assert not any(re.search(access(f'glb_{n}'), kernel) for n in names)
 
 
 def test_a_lanes_walk_reads_the_element_for_itself():

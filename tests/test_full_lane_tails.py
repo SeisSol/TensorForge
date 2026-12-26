@@ -28,6 +28,7 @@ import numpy as np
 import pytest
 
 from harness import UNSUPPORTED
+from harness.accesses import access
 from harness.compare import apart
 from small_lists import Operations
 from tensorforge.backend.instructions.compute.multilinear import (
@@ -121,7 +122,8 @@ def _guarded_reads(kernel, operand):
     lines = kernel.splitlines()
     return sum(1 for i, line in enumerate(lines)
                if re.search(r'if \(v\d+_g\) \{', line)
-               and any(f'{operand}[' in x for x in lines[i + 1:i + 5]))
+               and any(re.search(access(operand), x)
+                       for x in lines[i + 1:i + 5]))
 
 
 def test_a_transfer_into_registers_reads_its_tail_on_every_lane():
@@ -134,7 +136,7 @@ def test_a_transfer_into_registers_reads_its_tail_on_every_lane():
                   full_lane_tails=False, inline_pir_values=True)
     on = _kernel(mod.descr_list(), backend='cuda', arch='sm_86',
                  full_lane_tails=True, inline_pir_values=True)
-    folded = re.compile(r'v\d+_g \? \(__ldcg\(&peel_glb_m0\[')
+    folded = re.compile(r'v\d+_g \? \(__ldcg\(&' + access('peel_glb_m0'))
     assert folded.search(on) and not folded.search(off)
     assert _guarded_reads(off, 'peel_glb_m0') and not _guarded_reads(
         on, 'peel_glb_m0')
@@ -635,7 +637,8 @@ def _rows_into_registers(rows):
 
 #: `I`'s tail read under a select on the lane, or in a branch on it (`I` is
 #: `m1`: the operands are named in order, the destination first).
-_SELECT = re.compile(r'v\d+_g \? \((?:__ldcg\(&)?(?:peel_|wrap_)?glb_m1\[')
+_SELECT = re.compile(r'v\d+_g \? \((?:__ldcg\(&)?'
+                     + access('(?:peel_|wrap_)?glb_m1'))
 
 
 def _tail_form(kernel):

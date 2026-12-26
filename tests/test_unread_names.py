@@ -98,7 +98,7 @@ def test_the_hosts_compiler_finds_no_unread_name(any_case, backend, sources):
 
 def _whole(monkeypatch):
     """Every declaration written."""
-    monkeypatch.setattr(EMIT, 'unread', lambda body: (frozenset(), None))
+    monkeypatch.setattr(EMIT, 'unread', lambda *_: (frozenset(), None))
 
 
 #: Kernels of SeisSol, and what goes from each, by the letters of the names:
@@ -191,8 +191,8 @@ def test_an_operators_table_has_its_name_where_a_body_spells_it(monkeypatch):
     name, = set(names())
     held = len(names())
 
-    def silent(body):
-        left, outside = unread(body)
+    def silent(*body):
+        left, outside = unread(*body)
         assert name in outside or f'glb_{name}' in outside
         return left, frozenset()
     monkeypatch.setattr(EMIT, 'unread', silent)
