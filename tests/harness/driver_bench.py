@@ -180,14 +180,18 @@ def _fill(ctype: str, host: str, count: str, once: str, alias: str) -> str:
     buffer contents on every run and on every host, so a timing difference
     between two runs is not a difference in what was in the arrays.  From
     another index on for every tensor, so that two of one shape hold
-    different numbers.  `filled` has the same for NumPy.
+    different numbers.  A condition holds for some elements and not for
+    others.  `filled` has the same for NumPy.
     """
+    value = (f"0.5 + (double)(((i + {_start(alias)}u) * 2654435761u) "
+             f"& 65535u) / 65536.0")
+    value = (f"{value} >= 1.0" if ctype == "bool"
+             else f"static_cast<{ctype}>({value})")
     return (f"        {{ {ctype}* q = ({ctype}*){host};\n"
             f"          const size_t n = {count};\n"
             f"          const size_t once = std::min(n, {once});\n"
             f"          for (size_t i = 0; i < once; ++i)\n"
-            f"            q[i] = static_cast<{ctype}>(0.5 + (double)(((i + "
-            f"{_start(alias)}u) * 2654435761u) & 65535u) / 65536.0);\n"
+            f"            q[i] = {value};\n"
             f"          for (size_t i = once; i < n; i += once)\n"
             f"            std::memcpy(q + i, q, "
             f"std::min(once, n - i) * sizeof({ctype})); }}")
@@ -197,7 +201,8 @@ def filled(count: int, dtype, alias: str) -> np.ndarray:
     """The first `count` of the values `_fill` writes into the buffer of
     `alias`, one of `dtype`."""
     hashed = (np.arange(count, dtype=np.int64) + _start(alias)) * 2654435761
-    return (0.5 + (hashed & 65535) / 65536.0).astype(dtype)
+    values = 0.5 + (hashed & 65535) / 65536.0
+    return values >= 1 if np.dtype(dtype) == bool else values.astype(dtype)
 
 
 @dataclass(frozen=True)

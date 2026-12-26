@@ -15,7 +15,9 @@ from __future__ import annotations
 import argparse
 import ast
 import functools
+import json
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -244,6 +246,33 @@ def test_a_kernel_as_it_was_generated_is_right():
     verdict = subject.on_host(gen, mults=2)
     assert verdict.right, verdict
     assert verdict.cells == 3 * 8 * 9
+
+
+@pytest.mark.parametrize('arch,backend', [
+    ('sm_80', 'cuda'), ('gfx90a', 'hip'), ('pvc', 'oneapi')])
+@pytest.mark.parametrize('file,name,datatype', [
+    ('guards', 'guards_0', Datatype.F64),
+    ('ternary', 'ternary_rank0', Datatype.F32),
+    ('ternary', 'ternary_rank0_t', Datatype.F32),
+    ('ternary', 'ternary_rank0_s', Datatype.F32),
+    ('yateto_codegen_gaps', 'conditional_3', Datatype.F32),
+    ('yateto_codegen_gaps', 'conditional_7', Datatype.F32),
+    ('yateto_codegen_gaps', 'conditional_9', Datatype.F32)])
+def test_a_condition_decides_for_each_element(file, name, datatype, arch,
+                                              backend):
+    """A condition that only a guard names is an operand like the others.  It
+    holds for one element and not for another, and each is computed by its
+    own."""
+    recorded = json.loads((Path(__file__).parent / 'fixtures' / 'kernels' /
+                           f'{file}.json').read_text())['descriptions'][name]
+    subject = Subject(recorded, datatype, batch=4)
+    conditions = [subject.before[alias]
+                  for alias, tensor in subject.tensors.items()
+                  if tensor.datatype is Datatype.BOOL
+                  and alias not in subject.written]
+    assert conditions
+    assert all({0., 1.} == set(c.ravel()) for c in conditions)
+    assert subject.judged(subject.build(arch, backend)) == 'right'
 
 
 #: What is done to the kernel's text: a pattern and what the first match of it

@@ -150,7 +150,7 @@ class Subject:
             for op in d.operations():
                 if isinstance(op, BarrierDescription):
                     continue
-                for view in op.matrix_list():
+                for view in (*op.matrix_list(), *op.condition_reads()):
                     if not view.tensor.is_tmp:
                         self.tensors.setdefault(view.tensor.alias, view.tensor)
                         views.setdefault(view.tensor.alias, []).append(view)
@@ -211,9 +211,13 @@ class Subject:
         if shared and tensor.has_values():
             values = np.asarray(tensor.get_values(), dtype=np.float64)
             return values[self._box(tensor)].reshape(1, *shape)
-        out = _rng(alias, shape).standard_normal(
-            (1 if shared else self.batch, *shape)).astype(
-                layout.np_dtype(tensor.datatype)).astype(np.float64)
+        draw = _rng(alias, shape)
+        count = (1 if shared else self.batch, *shape)
+        # A condition holds for every other element, in an order of its own.
+        out = (draw.permutation(int(np.prod(count))).reshape(count) % 2
+               if tensor.datatype is Datatype.BOOL
+               else draw.standard_normal(count)).astype(
+                   layout.np_dtype(tensor.datatype)).astype(np.float64)
         cells = tensor.storage_map()
         if cells is not None:
             # A cell that is not stored is a zero no memory holds.

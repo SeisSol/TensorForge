@@ -200,6 +200,8 @@ def test_the_fill_is_the_one_numpy_starts_from(ctype, dtype, tmp_path):
         assert 0.5 <= once.min() and once.max() < 1.5
         assert len(np.unique(once)) == 300
         assert not np.isin(filled(300, dtype, 'star(1)')[:20], once[:20]).any()
+    else:
+        assert 100 < np.count_nonzero(once) < 200
 
 
 @pytest.mark.parametrize('kind', KINDS)
@@ -394,6 +396,21 @@ def test_an_output_stored_by_its_entries_is_compared_in_their_order():
     dense, sparse = added(), added([[i % 16, i // 16] for i in cells])
     assert dense.shape == (PERIOD, 16 * 9) and np.nanmax(dense) > 1
     np.testing.assert_allclose(sparse, dense[:, cells], atol=1e-12)
+
+
+def test_a_condition_holds_for_some_of_the_elements():
+    """`A = sqrt(B)` under a condition that no operation reads: NumPy has it
+    from the driver's numbers, and leaves the others as they were."""
+    recorded = json.loads((
+        Path(__file__).parent / 'fixtures' / 'kernels' / 'guards.json'
+    ).read_text())['descriptions']['guards_0']
+    want = Expected(recorded, Datatype.F64)
+    holds = want.before['X'].ravel() == 1
+    assert 20 < holds.sum() < 41
+    np.testing.assert_array_equal(
+        want.expected['A'], np.where(holds[:, None, None],
+                                     np.sqrt(want.before['B']),
+                                     want.before['A']))
 
 
 def test_two_outputs_of_one_name_in_the_driver_are_refused(tmp_path):

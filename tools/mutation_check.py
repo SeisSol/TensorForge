@@ -14227,6 +14227,9 @@ GROUPS['numbersharness'] = ('tests/test_numbers_harness.py -n 4', [
      sub(EVALUATE, '        element.update((alias, np.zeros(shape))\n',
          "        element.update((alias, evaluate.__dict__.setdefault(\n"
          "            f'{alias}{shape}', np.zeros(shape)))\n", 1)),
+    ('a condition that holds for every element',
+     sub(SUBJECT, 'draw.permutation(int(np.prod(count))).reshape(count) % 2',
+         'np.ones(count)', 1)),
     ('an input that changed not looked at',
      sub(SUBJECT, '            if op.alias not in self.written and '
                   'not np.array_equal(\n'
@@ -16948,8 +16951,16 @@ GROUPS['benchexpected'] = ('tests/test_bench_expected.py '
      sub(BENCH_DRIVER, '    return zlib.crc32(alias.encode()) & 0xffff\n',
          '    return 0\n', 1)),
     ('a fill from another place than the numbers of NumPy',
-     sub(BENCH_DRIVER, 'f"{_start(alias)}u) * 2654435761u)',
-         'f"0u) * 2654435761u)', 1)),
+     sub(BENCH_DRIVER, '(((i + {_start(alias)}u) * 2654435761u) ',
+         '(((i + 0u) * 2654435761u) ', 1)),
+    ('a condition that holds for every element',
+     sub(BENCH_DRIVER, 'if ctype == "bool"\n', 'if ctype == ""\n', 1)),
+    ('a condition that holds for every element, in NumPy as well',
+     subs(BENCH_DRIVER, ('if ctype == "bool"\n', 'if ctype == ""\n'),
+          ('if np.dtype(dtype) == bool else', 'if False else'))),
+    ('a condition only a guard names not known',
+     sub(SUBJECT, '(*op.matrix_list(), *op.condition_reads())',
+         'op.matrix_list()', 1)),
     ('numbers that do not repeat',
      sub(BENCH_DRIVER, 'f"          const size_t once = std::min(n, '
                        '{once});\\n"',
