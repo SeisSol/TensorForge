@@ -180,6 +180,9 @@ class Point:
     #: How many elements the launches of its run walked through
     #: (`run.py --elements`), None where every launch took the same ones.
     walked: Optional[int] = None
+    #: How many streams they went to in turn (`run.py --streams`), None where
+    #: each launch had the device to itself.
+    streams: Optional[int] = None
 
     @property
     def kernel(self) -> str:
@@ -288,17 +291,20 @@ class Field:
     def split_walks(self) -> None:
         """A launch that takes other elements than the one before
         (`run.py --elements`) reads its data from memory, one that takes the
-        same finds them in the cache as far as they fit.  Where the runs
-        differ in that, how many elements a run's launches walked through is
-        part of the configuration, `baseline, 262144 elements` beside
-        `baseline`: every view keys a measurement by its configuration, and
-        would hold one time against the other as if the code had changed."""
+        same finds them in the cache as far as they fit; and launches on
+        several streams (`run.py --streams`) share the device.  Where the runs
+        differ in either, how many elements a run's launches walked through,
+        or the streams they went to, are part of the configuration,
+        `baseline, 262144 elements` beside `baseline`: every view keys a
+        measurement by its configuration, and would hold one time against the
+        other as if the code had changed."""
         rows = self.points + self.failed
-        if len({p.walked for p in rows}) < 2:
-            return
-        for p in rows:
-            if p.walked:
-                p.config = f'{p.config}, {p.walked} elements'
+        for field, word in (('walked', 'elements'), ('streams', 'streams')):
+            if len({getattr(p, field) for p in rows}) < 2:
+                continue
+            for p in rows:
+                if getattr(p, field):
+                    p.config = f'{p.config}, {getattr(p, field)} {word}'
 
     def machine_name(self, arch: str, backend: str) -> str:
         """What the views call the machine of a row of `arch` and
@@ -505,8 +511,7 @@ def collect(targets: Sequence[Path]) -> Field:
             except (OSError, ValueError):
                 continue
             rows = _results(blob)
-            walked = ((blob.get('run') or {}).get('elements')
-                      if isinstance(blob, dict) else None)
+            said = (blob.get('run') or {}) if isinstance(blob, dict) else {}
             # Per row, since one file may hold several exports; the
             # directory only for rows that do not say.
             by_path = capture_of(bench.parent, [])
@@ -533,7 +538,7 @@ def collect(targets: Sequence[Path]) -> Field:
                     datatype=row.get('datatype') or '',
                     batch=int(row.get('batch') or 0),
                     row=row, order=order, run=run, capture=captured,
-                    walked=walked))
+                    walked=said.get('elements'), streams=said.get('streams')))
             for name in ('ceiling.json', 'roofline.json'):
                 ceiling = _load_ceiling(bench.parent / name)
                 if ceiling:

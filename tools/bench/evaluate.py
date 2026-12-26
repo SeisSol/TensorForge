@@ -285,7 +285,8 @@ def bench_command(suite: Path, out: Path, args, *extra: str) -> List[str]:
                '--out', str(out), '--repeat', str(args.repeat),
                '--iters', str(args.iters), *extra]
     for flag, value in (('--backend', args.backend), ('--arch', args.arch),
-                        ('--elements', args.elements)):
+                        ('--elements', args.elements),
+                        ('--streams', args.streams)):
         if value:
             command += [flag, str(value)]
     return command
@@ -339,6 +340,9 @@ def main() -> int:
     ap.add_argument('--elements', type=int, default=0,
                     help='the elements the launches of every timing run walk '
                          'through, as run.py takes them (default: a batch)')
+    ap.add_argument('--streams', type=int, default=0,
+                    help='the streams they go to in turn, as run.py takes '
+                         'them (default: one)')
     ap.add_argument('--timeout', type=float, default=7200.0)
     ap.add_argument('--archive', action='store_true',
                     help='pack the tree into <out>.tar.xz when done')
@@ -503,6 +507,7 @@ def main() -> int:
             'suite': str(args.suite),
             'repeat': args.repeat, 'iters': args.iters,
             'elements': args.elements or None,
+            'streams': args.streams if args.streams > 1 else None,
             'configs': configs,
             'batches': args.batches or {'one simulation': sweep,
                                         'several': 'the suite\'s'},

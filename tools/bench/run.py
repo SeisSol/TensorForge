@@ -35,6 +35,14 @@ card with 126 MB of it -- where a solver's launch reads most of its data from
 memory. `--elements N` sets N elements up and lets every launch take the next
 batch of them.
 
+## What a launch shares the device with
+
+Every launch waits for the one before, so that it has the whole device: the
+time of a small batch is mostly one element's chain of operations, and the
+kernel that spreads an element over more threads wins it. A solver with
+several streams has launches of several kernels there at once. `--streams N`
+sends the launches to N streams in turn, each over a batch of its own.
+
 ## A kernel is checked before it is timed
 
 A time says nothing about a kernel that computes something else. So every
@@ -47,6 +55,7 @@ leaves it out.
     python3 tools/bench/run.py suites/corpus.py
     python3 tools/bench/run.py suites/corpus.py --configs baseline,wave -v
     python3 tools/bench/run.py suites/corpus.py --elements 262144
+    python3 tools/bench/run.py suites/corpus.py --batches 1024,4096 --streams 3
     TF_BENCH_DUMP=descriptors.json python3 tools/bench/run.py suites/seissol.py
 """
 
@@ -117,7 +126,8 @@ def detect_devices(explicit_backend: Optional[str],
 
 
 def run_binary(exe: Path, workload: str, batch: int, iters: int, warmup: int,
-               device: Device, timeout: float, elements: int = 0) -> Dict:
+               device: Device, timeout: float, elements: int = 0,
+               streams: int = 0) -> Dict:
     """One invocation, one workload.
 
     One process per measurement rather than a loop inside the binary. It costs
@@ -128,9 +138,11 @@ def run_binary(exe: Path, workload: str, batch: int, iters: int, warmup: int,
     same way.
 
     `elements`: how many are set up for the launches to walk through, a batch
-    if fewer than that (`TFB_ELEMENTS` of `driver_bench`).
+    if fewer than that (`TFB_ELEMENTS` of `driver_bench`); `streams`: how many
+    streams they go to in turn (`TFB_STREAMS`).
     """
-    variables = {'TFB_ELEMENTS': str(elements)} if elements else {}
+    variables = {name: str(value) for name, value in (
+        ('TFB_ELEMENTS', elements), ('TFB_STREAMS', streams)) if value}
     return _invoke(exe, ['time', workload, str(batch), str(iters),
                          str(warmup)], device, timeout, **variables)
 
@@ -492,7 +504,8 @@ def time_rows(rows: List[Dict], args) -> None:
         for row in jobs:
             exe, name, batch, device = row['_run']
             timing = run_binary(exe, name, batch, args.iters, args.warmup,
-                                device, args.timeout, args.elements)
+                                device, args.timeout, args.elements,
+                                args.streams)
             row.setdefault('_samples', []).append(timing)
         if args.verbose and args.repeat > 1:
             print(f'  pass {pass_no + 1}/{args.repeat} done', file=sys.stderr)
@@ -527,6 +540,14 @@ def time_rows(rows: List[Dict], args) -> None:
             row['gflops'] = cost.flops / nanos
             row['gbytes'] = cost.bytes / nanos
             row['ns_per_element'] = nanos / row['batch']
+
+
+def launches_said(args) -> Dict:
+    """What a run's file says of its launches: `compare.py` tells runs apart
+    by it whose times are none of the same thing."""
+    return {'iters': args.iters, 'warmup': args.warmup, 'repeat': args.repeat,
+            'elements': args.elements or None,
+            'streams': args.streams if args.streams > 1 else None}
 
 
 def report(rows: List[Dict], verbose: bool) -> None:
@@ -618,6 +639,11 @@ def main() -> int:
                          'memory and not what the launch before left in the '
                          'cache (default: a batch, the same elements every '
                          'time)')
+    ap.add_argument('--streams', type=int, default=0,
+                    help='send the launches to this many streams in turn, so '
+                         'that as many of them share the device, each over a '
+                         'batch of its own (default: one stream, one launch '
+                         'after the other)')
     ap.add_argument('--timeout', type=float, default=300.0)
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
     ap.add_argument('--out', type=Path, default=None,
@@ -669,6 +695,8 @@ def main() -> int:
     if args.elements:
         print(f'  every launch takes the next batch of {args.elements} '
               f'elements')
+    if args.streams > 1:
+        print(f'  the launches go to {args.streams} streams in turn')
 
     started = time.time()
     rows: List[Dict] = []
@@ -737,9 +765,7 @@ def main() -> int:
                 'tensorforge': interop.get_version(),
                 'started': started,
                 'elapsed_s': time.time() - started,
-                'iters': args.iters, 'warmup': args.warmup,
-                'elements': args.elements or None,
-                'repeat': args.repeat,
+                **launches_said(args),
                 'checked': checked,
                 'generators': _generators(spec),
                 'devices': [asdict(d) for d in devices],

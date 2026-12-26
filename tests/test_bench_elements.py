@@ -229,7 +229,7 @@ def test_the_runner_hands_the_elements_to_the_binary(monkeypatch):
 
 def test_the_evaluation_hands_them_to_the_runner():
     args = SimpleNamespace(repeat=3, iters=200, backend='cuda', arch=None,
-                           elements=0)
+                           elements=0, streams=0)
     command = bench_evaluate.bench_command(Path('s.py'), Path('out'), args)
     assert '--elements' not in command
     args.elements = 262144

@@ -968,6 +968,21 @@ of the time at 16384 to 32768 elements on a GB200 with the data in the cache,
 and 0.92 without. A profile takes the variable the option sets,
 `TFB_ELEMENTS=262144`.
 
+## What a launch shares the device with
+
+A launch of the benchmark waits for the one before and has the whole device.
+The time of a small batch is then little more than one element's chain of
+operations, and the kernel that spreads an element over more threads wins it.
+A solver that hands the parts of a time step to several streams has launches
+of several kernels on the device at once, each with a part of it, and what
+counts is how much a kernel gets done with that.
+
+`run.py --streams N` (`evaluate.py` hands it on) sends the launches to N
+streams in turn, each over a batch of its own; a row's `wall_ns` is the run's
+time over its launches, and there is no `event_ns`. `compare.py` keeps such
+runs apart from the others as it does those of `--elements`: `baseline, 3
+streams` beside `baseline`. For a profile the variable is `TFB_STREAMS=3`.
+
 ## What has to be warmed up
 
 The launcher caches its grid size in a function-local `static` and does the

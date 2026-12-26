@@ -47,13 +47,24 @@ and every launch takes the next `batch` of them, from the first again where
 fewer are left; with more bytes in them than the last cache holds, a launch
 reads memory.  Kernels that wait for memory change places between the two.
 
+## Launches that run at once
+
+The launches of a run follow each other on one stream, and each has the whole
+device.  A solver that hands the parts of a time step to several streams has
+some of its launches there at once, and each has a part of it.
+`TFB_STREAMS=n` at run time sends the launches to `n` streams in turn, every
+one over elements of its own: at least `n` batches are set up.  A form that is
+fast because it spreads over the device, and one that does more with less of
+it, change places between the two.
+
 ## Two clocks, because they answer different things
 
 Wall time over `iters` back-to-back launches on one stream, divided by `iters`,
 includes the launch overhead -- which is what SeisSol pays, launching thousands
 of small kernels per timestep. Event time around a single launch excludes the
 queueing and is what a roofline wants. Neither is "the" time and both are
-reported.
+reported. Of launches on several streams there is wall time only: the run's,
+divided by its launches.
 
 SYCL gets wall time only. The launcher submits internally and does not hand its
 event back, so there is nothing to query; reported as absent rather than as a
@@ -1032,27 +1043,37 @@ static double percentile(std::vector<double>& xs, double q) {
   return xs[i];
 }
 
-/* `TFB_ELEMENTS`: how many elements are set up, a batch unless more are asked
-   for. */
-static size_t elements_for(size_t batch) {
-  const char* how = std::getenv("TFB_ELEMENTS");
-  return std::max(batch, how == nullptr
-                             ? (size_t)0
-                             : (size_t)std::strtoull(how, nullptr, 10));
+/* The number the environment gives `variable`, 0 where it gives none. */
+static size_t asked(const char* variable) {
+  const char* how = std::getenv(variable);
+  return how == nullptr ? (size_t)0 : (size_t)std::strtoull(how, nullptr, 10);
 }
 
-/* The launches of a run: each takes the next `batch` of the `elements` set
-   up, from the first again where fewer are left -- the same ones every time
-   where a batch is all there is. */
+typedef std::vector<DEV_STREAM_T> Streams;
+
+/* The launches of a run: each goes to the next of the streams and takes the
+   next `batch` of the elements set up -- `TFB_ELEMENTS` of them, no fewer
+   than a batch a stream --, from the first again where fewer are left than a
+   batch a stream: the same ones every time where a batch is all there is, and
+   no two streams ever have an element in common. */
 struct Walk {
   const TfbWorkload& w;
-  const size_t batch, elements;
-  size_t next;
-  void launch(DEV_STREAM_T stream) {
-    if (next + batch > elements) next = 0;
+  const size_t batch;
+  const Streams& streams;
+  const size_t elements;
+  size_t next = 0, turn = 0;
+  Walk(const TfbWorkload& w, size_t batch, const Streams& streams)
+      : w(w), batch(batch), streams(streams),
+        elements(std::max(asked("TFB_ELEMENTS"), batch * streams.size())) {}
+  void launch() {
+    if (turn == 0 && next + batch * streams.size() > elements) next = 0;
     w.start(next);
-    w.launch(DEV_STREAM_PTR(stream), batch);
+    w.launch(DEV_STREAM_PTR(streams[turn]), batch);
     next += batch;
+    turn = (turn + 1) %% streams.size();
+  }
+  void wait() const {
+    for (DEV_STREAM_T stream : streams) DEV_STREAM_SYNC(stream);
   }
 };
 
@@ -1060,12 +1081,12 @@ struct Walk {
    batches cover, and each output held against NumPy's numbers for it
    (`tfb_against`): a line of JSON for the batch, and one an output. */
 static void compare_one(const TfbWorkload& w, size_t batch,
-                        DEV_STREAM_T stream, const char* dir) {
-  Walk walk{w, batch, elements_for(batch), 0};
+                        const Streams& streams, const char* dir) {
+  Walk walk(w, batch, streams);
   w.setup(walk.elements);
   const size_t launches = walk.elements / batch;
-  for (size_t i = 0; i < launches; ++i) walk.launch(stream);
-  DEV_STREAM_SYNC(stream);
+  for (size_t i = 0; i < launches; ++i) walk.launch();
+  walk.wait();
   std::printf("{\"workload\": \"%%s\", \"batch\": %%zu, \"elements\": %%zu}\n",
               w.name, batch, launches * batch);
   w.compare(walk.elements, launches * batch, dir);
@@ -1074,27 +1095,27 @@ static void compare_one(const TfbWorkload& w, size_t batch,
 }
 
 static void run_one(const TfbWorkload& w, bool timing, size_t batch,
-                    size_t iters, size_t warmup, DEV_STREAM_T stream) {
-  Walk walk{w, batch, elements_for(batch), 0};
+                    size_t iters, size_t warmup, const Streams& streams) {
+  Walk walk(w, batch, streams);
   w.setup(walk.elements);
 
-  for (size_t i = 0; i < warmup; ++i) walk.launch(stream);
-  DEV_STREAM_SYNC(stream);
+  for (size_t i = 0; i < warmup; ++i) walk.launch();
+  walk.wait();
 
   if (!timing) {
     /* The profiler is the clock. Exactly `iters` dispatches follow the
        warm-up, so a kernel-iteration filter has a fixed range to name. */
-    for (size_t i = 0; i < iters; ++i) walk.launch(stream);
-    DEV_STREAM_SYNC(stream);
+    for (size_t i = 0; i < iters; ++i) walk.launch();
+    walk.wait();
     w.teardown();
     return;
   }
 
-  /* Wall: back to back on one stream, synchronized once at the end, so the
-     launch overhead is inside the measurement the way it is in a solve. */
+  /* Wall: back to back, synchronized once at the end, so the launch overhead
+     is inside the measurement the way it is in a solve. */
   auto t0 = std::chrono::steady_clock::now();
-  for (size_t i = 0; i < iters; ++i) walk.launch(stream);
-  DEV_STREAM_SYNC(stream);
+  for (size_t i = 0; i < iters; ++i) walk.launch();
+  walk.wait();
   auto t1 = std::chrono::steady_clock::now();
   double wall_ns =
       (double)std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0)
@@ -1103,14 +1124,16 @@ static void run_one(const TfbWorkload& w, bool timing, size_t batch,
   std::vector<double> ev;
 #if DEV_HAS_EVENTS
   /* An event that stands for the last command of the queue times the last
-     of several launches, which is no time of the workload's. */
-  if (!(DEV_EVENTS_LAST_ONLY && w.launches() > 1)) {
+     of several launches, which is no time of the workload's; and one launch
+     at a time is none of launches that run at once. */
+  if (streams.size() == 1 && !(DEV_EVENTS_LAST_ONLY && w.launches() > 1)) {
+  const DEV_STREAM_T stream = streams[0];
   DEV_EVENT_T a, b;
   DEV_EVENT_CREATE(a);
   DEV_EVENT_CREATE(b);
   for (size_t i = 0; i < iters; ++i) {
     DEV_EVENT_RECORD(a, stream);
-    walk.launch(stream);
+    walk.launch();
     DEV_EVENT_RECORD(b, stream);
     DEV_EVENT_SYNC(b);
     float ms = 0.0f;
@@ -1123,10 +1146,10 @@ static void run_one(const TfbWorkload& w, bool timing, size_t batch,
 #endif
 
   std::printf("{\"workload\": \"%%s\", \"symbol\": \"%%s\", \"batch\": %%zu, "
-              "\"elements\": %%zu, \"iters\": %%zu, \"warmup\": %%zu, "
-              "\"launches\": %%u, \"wall_ns\": %%.3f",
-              w.name, w.symbol(), batch, walk.elements, iters, warmup,
-              w.launches(), wall_ns);
+              "\"elements\": %%zu, \"streams\": %%zu, \"iters\": %%zu, "
+              "\"warmup\": %%zu, \"launches\": %%u, \"wall_ns\": %%.3f",
+              w.name, w.symbol(), batch, walk.elements, streams.size(), iters,
+              warmup, w.launches(), wall_ns);
   if (ev.empty()) {
     std::printf(", \"event_ns\": null");
   } else {
@@ -1169,8 +1192,13 @@ int main(int argc, char** argv) {
   const int device    = (argc >= 7) ? std::atoi(argv[6]) : 0;
 
   DEV_SET_DEVICE(device);
-  DEV_STREAM_T stream;
-  DEV_STREAM_CREATE(stream);
+  /* What a kernel computes is looked at on one stream, launches are timed on
+     `TFB_STREAMS` of them in turn, one unless more are asked for. */
+  Streams streams(1);
+  if (mode == "time" || mode == "profile")
+    streams.resize(std::max(asked("TFB_STREAMS"), (size_t)1));
+  for (DEV_STREAM_T& each : streams) DEV_STREAM_CREATE(each);
+  const DEV_STREAM_T stream = streams[0];
 
   bool ran = false;
   for (size_t i = 0; i < tfb_count; ++i) {
@@ -1180,7 +1208,7 @@ int main(int argc, char** argv) {
         char* end = nullptr;
         const size_t size = (size_t)std::strtoull(list, &end, 10);
         if (size == 0) usage();
-        compare_one(tfb_table[i], size, stream, expected);
+        compare_one(tfb_table[i], size, streams, expected);
         list = *end == ',' ? end + 1 : end;
       }
       ran = true;
@@ -1207,11 +1235,11 @@ int main(int argc, char** argv) {
       ran = true;
       continue;
     }
-    run_one(tfb_table[i], mode == "time", batch, iters, warmup, stream);
+    run_one(tfb_table[i], mode == "time", batch, iters, warmup, streams);
     ran = true;
   }
 
-  DEV_STREAM_DESTROY(stream);
+  for (DEV_STREAM_T each : streams) DEV_STREAM_DESTROY(each);
   if (!ran) {
     std::fprintf(stderr, "no workload named %%s in this binary\n",
                  which.c_str());
