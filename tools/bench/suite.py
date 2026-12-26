@@ -150,10 +150,9 @@ class Suite:
     targets: Optional[Tuple[TargetSpec, ...]]   # None: detect at run time
     datatypes: Tuple[Datatype, ...]
     description: str = ''
-    #: Whether a run checks every exported workload's outputs against the
-    #: reference configuration's before timing it (`run.check_units`): for a
-    #: suite whose configurations compute one thing in several ways.
-    check: bool = False
+    #: Whether a run holds every exported workload's outputs against NumPy's
+    #: before it times it (`run.check_units`).
+    check: bool = True
 
 
 @dataclass(frozen=True)
@@ -821,7 +820,7 @@ def load(path: Path) -> Suite:
                                 sorted({w.datatype for w in workloads},
                                        key=lambda d: d.name))),
         description=getattr(mod, 'DESCRIPTION', ''),
-        check=bool(getattr(mod, 'CHECK', False)))
+        check=bool(getattr(mod, 'CHECK', True)))
 
 
 def expand(suite: Suite, targets: Sequence[TargetSpec]) -> List[BuildUnit]:

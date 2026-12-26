@@ -387,7 +387,7 @@ def run_case(case, target: Target, cache_root: Path,
     batch = int(getattr(case, "BATCH", 8))
     gen = _generate(case, target.arch, target.backend)
     # The scalars passed by value the case names (`SCALARS`, by alias), the
-    # driver's 0.5 for the others.
+    # driver's own numbers for the others.
     exe = _program(gen, target, cache_root, tensorforge_include, batch,
                    scalars=getattr(case, "SCALARS", None))
     try:

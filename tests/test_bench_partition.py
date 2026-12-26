@@ -7,8 +7,8 @@ sequence of them and checked against the whole (`build.py`, `run.py`).
 The cut is the one gemmforge-chainforge makes only if it is the one yateto
 makes.  So it is checked against a recording of yateto doing it
 (`tests/fixtures/forge`), and the rest -- that a sequence of launches shares
-one buffer per tensor, that it costs what its launches move, that a build
-whose outputs differ from the reference's is kept out of the timing -- on
+one buffer per tensor, that it costs what its launches move, that builds are
+compared with each other where NumPy cannot say which of them is right -- on
 SeisSol's exports.  No GPU and no compiler.
 """
 
@@ -32,7 +32,7 @@ if str(BENCH) not in sys.path:
 import build as bench_build  # noqa: E402
 import run as bench_run  # noqa: E402
 import suite  # noqa: E402
-from harness import driver_bench  # noqa: E402
+from harness import driver_bench, evaluate  # noqa: E402
 from tensorforge.analysis.cost import Cost, sequence_cost  # noqa: E402
 from tensorforge.common.basic_types import Datatype  # noqa: E402
 
@@ -228,12 +228,20 @@ def test_only_an_export_is_cut():
 
 
 # ----------------------------------------------------------------------
-# The check before a configuration is timed
+# The check before a configuration is timed, where NumPy has nothing to say
+# (`test_bench_expected.py` has it where it does)
 # ----------------------------------------------------------------------
 
 DEVICE = bench_run.Device(suite.TargetSpec('cuda', 'sm_80'), 'nvidia', 0,
                           'device')
-ARGS = type('Args', (), {'check_batch': 64, 'timeout': 60.0})()
+ARGS = type('Args', (), {'check_batch': 64, 'timeout': 60.0, 'elements': 0})()
+
+
+@pytest.fixture
+def unevaluable(monkeypatch):
+    def refuse(*_):
+        raise evaluate.Unevaluable('a permuted operand')
+    monkeypatch.setattr(bench_run, 'Expected', refuse)
 
 
 def _built(workload, programs):
@@ -254,7 +262,8 @@ def _by_config(built):
     return {configs[key[0]]: v for key, v in verdicts.items()}, verdicts
 
 
-def test_a_build_that_computes_something_else_is_not_timed(monkeypatch):
+def test_a_build_that_computes_something_else_is_not_timed(monkeypatch,
+                                                           unevaluable):
     workload = _workload('elastic-4-d-s1.json', 'gpu_volume')
     checksums = {'baseline': 1.0, 'chains': 1.0 + 1e-13, 'ops': 1.5}
     built = _built(workload, {label: Path(label) for label in checksums})
@@ -264,8 +273,13 @@ def test_a_build_that_computes_something_else_is_not_timed(monkeypatch):
 
     monkeypatch.setattr(bench_run, 'check_binary', check)
     by_config, verdicts = _by_config(built)
-    assert by_config['baseline']['check'] == 'reference'
-    assert not by_config['chains']['failed']
+    reason = 'not checked (Unevaluable: a permuted operand)'
+    assert by_config['baseline']['check'] == reason
+    assert by_config['chains']['check'] == f'agrees with baseline, {reason}'
+    assert not any(by_config[label]['failed']
+                   for label in ('baseline', 'chains'))
+    assert set(bench_run.summary(verdicts)['left']) == {
+        f'{unit.label}: gpu_volume' for unit, _ in built[:2]}
     assert by_config['ops']['failed']
     assert 'differs from baseline' in by_config['ops']['check']
     unit, unit_build = built[-1]
@@ -274,7 +288,8 @@ def test_a_build_that_computes_something_else_is_not_timed(monkeypatch):
 
 
 @pytest.mark.parametrize('word', ['nan', '-nan', 'inf'])
-def test_a_checksum_that_is_no_number_fails_its_build_alone(word, tmp_path):
+def test_a_checksum_that_is_no_number_fails_its_build_alone(word, tmp_path,
+                                                            unevaluable):
     """C prints words that JSON does not have."""
     workload = _workload('elastic-4-d-s1.json', 'gpu_volume')
     programs = {}

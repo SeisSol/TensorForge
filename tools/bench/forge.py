@@ -44,8 +44,9 @@ launchers in the workload's namespace, every routine once.  A tensor is one
 buffer for every launch that names it, laid out as the export stores it --
 the layout TensorForge's kernels read -- and filled the same way: the
 pattern, or the description's numbers for a batch-constant operand.  A
-factor known only at run time is 0.5, as the TensorForge driver passes it.
-So the checksum of `check` compares the generators on equal inputs.
+factor known only at run time is the number the TensorForge driver passes
+(`driver_emit.runtime_scalar`).  So every generator computes on the same
+inputs, and `compare` holds each against the same numbers.
 
 `CHECK_ERR` is defined empty, which is what `-DNDEBUG` makes of
 TensorForge's: the measurement build checks nothing either way.
@@ -73,6 +74,7 @@ for extra in (str(HERE), str(ROOT / 'src'), str(ROOT / 'tests')):
 
 from harness import driver_bench                                # noqa: E402
 from harness.driver_bench import Buffer, Region                 # noqa: E402
+from harness.driver_emit import runtime_scalar                  # noqa: E402
 
 from suite import Launch                                        # noqa: E402
 
@@ -100,10 +102,6 @@ def _forge_addressing(tensor: Dict) -> str:
 
 #: Bytes per element of the exported datatypes.
 ELEMENT = {'f64': 8, 'f32': 4}
-
-#: What a factor known only at run time is passed as, the TensorForge
-#: driver's value (`driver_emit.collect_operands`).
-RUNTIME_FACTOR = 0.5
 
 
 def missing() -> Optional[str]:
@@ -411,7 +409,7 @@ def _buffers(pieces: Sequence[Dict], datatype: str,
 
 
 def _literal(value, ctype: str) -> str:
-    number = RUNTIME_FACTOR if isinstance(value, str) else float(value)
+    number = runtime_scalar(value) if isinstance(value, str) else float(value)
     return f'static_cast<{ctype}>({number!r})'
 
 
@@ -500,6 +498,5 @@ def build(pieces: Sequence[Tuple[Launch, Dict]], workload, unit,
                   tag, decls, allocs, fills, frees,
                   driver_bench.start_code(tag, list(buffers.values()))
                   + launches,
-                  driver_bench.checksum_code(list(buffers.values())),
-                  symbol, len(launches), body))
+                  list(buffers.values()), symbol, len(launches), body))
     return Built(source, symbol, [r.kernel for r in routines])

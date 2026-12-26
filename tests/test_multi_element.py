@@ -3315,8 +3315,8 @@ def _described(descrs):
 def _derivative_case(order, precision, output, options, batch=4099,
                      name='multi_element_lanes'):
     """The harness's case of the derivative, compared at `output` -- the
-    time integral or an order's derivative: the factors the driver's 0.5
-    (`driver_emit.collect_operands`), and the rows of the output past its
+    time integral or an order's derivative: the factors the driver's numbers
+    (`driver_emit.runtime_scalar`), and the rows of the output past its
     order's window as the kernel found them, as the forms with several
     elements to a multiplication leave them (`element_group.classify`).  The
     rows grow by orders of magnitude from an order to the next, up to 1e9 at
@@ -3324,6 +3324,8 @@ def _derivative_case(order, precision, output, options, batch=4099,
     batch, 1e-5 of it in F32 and 1e-13 in F64 -- the GPUs' worst is 2e-7 and
     6e-16."""
     import numpy as np
+
+    from harness.driver_emit import runtime_scalar
     descrs = _descrs('derivative', order, precision)
     outputs, scalars = {}, {}
     for descr in descrs:
@@ -3333,7 +3335,7 @@ def _derivative_case(order, precision, output, options, batch=4099,
                 t = scaled[1].tensor
                 scalars[t.alias] = (
                     float(np.asarray(t.get_values()).reshape(-1)[0])
-                    if t.has_values() else 0.5)
+                    if t.has_values() else runtime_scalar(t.alias))
             if not op.dest.tensor.is_tmp:
                 outputs.setdefault(op.dest.tensor.alias, op.dest.tensor)
     every = _reference_all(descrs)

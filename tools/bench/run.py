@@ -35,6 +35,15 @@ card with 126 MB of it -- where a solver's launch reads most of its data from
 memory. `--elements N` sets N elements up and lets every launch take the next
 batch of them.
 
+## A kernel is checked before it is timed
+
+A time says nothing about a kernel that computes something else. So every
+exported kernel first computes each batch it is timed at, and a small one no
+block divides, in the binary that is timed, and its outputs are held against
+NumPy's (`harness.expected`). One that differs has no time in the results but
+an error that says where; the others say how far off they were. `--no-check`
+leaves it out.
+
     python3 tools/bench/run.py suites/corpus.py
     python3 tools/bench/run.py suites/corpus.py --configs baseline,wave -v
     python3 tools/bench/run.py suites/corpus.py --elements 262144
@@ -46,13 +55,15 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import math
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -62,6 +73,8 @@ for extra in (str(HERE), str(ROOT / 'src'), str(ROOT / 'tests')):
 
 import build as bench_build                                     # noqa: E402
 import suite as suite_mod                                       # noqa: E402
+from harness.driver_bench import PERIOD                         # noqa: E402
+from harness.expected import Expected                           # noqa: E402
 from tensorforge import interop                                 # noqa: E402
 
 
@@ -130,8 +143,34 @@ def check_binary(exe: Path, workload: str, batch: int, device: Device,
                    timeout)
 
 
+def compare_binary(exe: Path, workload: str, batches: Sequence[int],
+                   expected: Path, device: Device, timeout: float,
+                   elements: int = 0) -> Tuple[List[Dict], str]:
+    """Every element of each of `batches` computed once, and the outputs held
+    against NumPy's numbers for them, which are in `expected`: the lines the
+    driver printed of it (`driver_bench`), and what went wrong with the run,
+    '' where nothing did.  The elements lie in order, whatever order a timing
+    is asked to have them in: an operand that has no pointers to its elements
+    has none to put in another."""
+    variables = {'TFB_EXPECTED': str(expected), 'TFB_ELEMENT_ORDER': ''}
+    if elements:
+        variables['TFB_ELEMENTS'] = str(elements)
+    return _lines(exe, ['compare', workload, ','.join(map(str, batches)), '1',
+                        '0'], device, timeout, **variables)
+
+
 def _invoke(exe: Path, args: List[str], device: Device,
             timeout: float, **variables: str) -> Dict:
+    """The first line of JSON a run of the binary prints, or the error it
+    ends in."""
+    lines, error = _lines(exe, args, device, timeout, **variables)
+    return {'error': error} if error else lines[0]
+
+
+def _lines(exe: Path, args: List[str], device: Device, timeout: float,
+           **variables: str) -> Tuple[List[Dict], str]:
+    """The lines of JSON a run of the binary prints, and what went wrong with
+    it, '' where nothing did."""
     env = {**os.environ, **variables}
     if device.vendor == 'nvidia':
         env['CUDA_VISIBLE_DEVICES'] = str(device.index)
@@ -145,20 +184,21 @@ def _invoke(exe: Path, args: List[str], device: Device,
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               timeout=timeout, check=False, env=env)
     except subprocess.TimeoutExpired:
-        return {'error': f'timeout after {timeout}s'}
+        return [], f'timeout after {timeout}s'
     if proc.returncode != 0:
         tail = (proc.stderr.strip().splitlines() or ['(no output)'])[-3:]
-        return {'error': f'exit {proc.returncode}: ' + ' / '.join(tail)}
+        return [], f'exit {proc.returncode}: ' + ' / '.join(tail)
+    lines = []
     for line in proc.stdout.splitlines():
         line = line.strip()
         if line.startswith('{'):
             try:
-                return json.loads(line)
+                lines.append(json.loads(line))
             except json.JSONDecodeError:
                 # A checksum that is no number: C prints it as `nan` or
                 # `inf`, and JSON has neither word.
-                return {'error': f'no measurement: {line}'}
-    return {'error': 'the driver printed no measurement'}
+                return lines, f'no measurement: {line}'
+    return lines, '' if lines else 'the driver printed no measurement'
 
 
 #: How far apart two builds' checksums may lie, as a share of their
@@ -167,66 +207,191 @@ def _invoke(exe: Path, args: List[str], device: Device,
 #: magnitude below what a wrong row, column or factor moves.
 CHECK_TOLERANCE = {'F64': 1e-10, 'F32': 1e-4}
 
+#: How far a number of an output may be from NumPy's, as a share of the
+#: output's largest.  A kernel adds a sum up in another order than NumPy, and
+#: in its own precision: the farthest of SeisSol's, the high derivatives of
+#: the high orders, come to a tenth of it.
+NUMPY_TOLERANCE = {'F64': 1e-11, 'F32': 1e-4}
+
+#: What a verdict leaves in a row and in the manifest: what was said, how far
+#: the farthest number was off as a share of its output's largest, and the
+#: batches it was held against NumPy at; or, where NumPy could not say, what
+#: the checksums were.
+VERDICT = ('check', 'deviation', 'checked', 'checksum', 'magnitude')
+
 
 def check_units(built: List, device: Device, args) -> Dict[Tuple[str, str],
                                                               Dict]:
-    """Every exported workload's outputs after one launch, in every
-    configuration, against the reference configuration's: `baseline` where
-    it was built, else the first.
+    """Whether every exported workload computes what its description says, in
+    every configuration, by unit and workload.
 
     A configuration that cuts a kernel into launches, or builds it with
-    another generator, computes the same thing in another order: the same
-    outputs, up to rounding, from the same inputs (`driver_bench`).  One
-    that does not has a number that is not the kernel's, and timing it would
-    measure a defect.  So the verdict is kept per unit and workload, and a
-    failed one keeps the workload out of the timing.  A kernel that is not
-    an export has no description to know its outputs by, and is left alone.
+    another generator, computes the same thing in another order, and so does
+    TensorForge itself: the numbers NumPy has of the same inputs, up to
+    rounding.  A kernel that does not has a time that is not the kernel's,
+    and a failed verdict keeps it out of the timing.  A workload that is no
+    export has no description to know its outputs by, and is left alone.
+
+    Checked is the binary that is timed, at the batches it is timed at --
+    the launcher picks a kernel by the batch -- and at `check_batch`.  Where
+    NumPy has no meaning for an operation of the kernel, the configurations
+    are compared with each other instead (`_against_reference`).
     """
-    found: Dict[Tuple[str, str], Dict[str, Tuple]] = {}
+    found: Dict[Tuple[str, str], Tuple] = {}
     for unit, unit_build in built:
         if unit_build.exe is None:
             continue
-        exported = {w.name for w in unit.workloads
+        exported = {w.name: w for w in unit.workloads
                     if w.description is not None}
         for record in unit_build.usable:
-            if record.name not in exported:
-                continue
-            result = check_binary(unit_build.exe, record.name,
-                                  args.check_batch, device, args.timeout)
-            found.setdefault((unit.datatype.name, record.name), {})[
-                unit.config.label] = (unit.label, result)
+            if record.name in exported:
+                found.setdefault((unit.datatype.name, record.name),
+                                 (exported[record.name], []))[1].append(
+                                     (unit, unit_build))
     verdicts: Dict[Tuple[str, str], Dict] = {}
-    for (datatype, name), by_config in found.items():
-        reference = ('baseline' if 'baseline' in by_config
-                     else sorted(by_config)[0])
-        _, ref = by_config[reference]
-        tolerance = CHECK_TOLERANCE.get(datatype, 1e-4)
-        for label, (unit_label, got) in by_config.items():
-            verdict = {'reference': reference,
-                       'checksum': got.get('checksum'),
-                       'magnitude': got.get('magnitude')}
-            if got.get('error'):
-                verdict.update(failed=True,
-                               check=f'check failed: {got["error"]}')
-            elif label == reference:
-                verdict.update(failed=False, check='reference')
-            elif ref.get('error') or ref.get('checksum') is None:
-                verdict.update(failed=False,
-                               check=f'{reference} has no checksum to '
-                                     'compare with')
-            else:
-                scale = max(abs(ref.get('magnitude') or 0.0),
-                            abs(got.get('magnitude') or 0.0))
-                off = abs(got['checksum'] - ref['checksum'])
-                share = off / scale if scale else (0.0 if not off
-                                                  else float('inf'))
-                verdict.update(
-                    failed=share > tolerance, share=share,
-                    check=(f'agrees with {reference}' if share <= tolerance
-                           else f'differs from {reference} by {share:.1e} '
-                                f'of the magnitude'))
-            verdicts[(unit_label, name)] = verdict
+    shift = int(os.environ.get('TFB_ELEMENT_SHIFT') or 0)
+    for (_, name), (workload, units) in found.items():
+        with tempfile.TemporaryDirectory(prefix='tfb-') as scratch:
+            try:
+                outputs = Expected(workload.description, units[0][0].datatype,
+                                   shift).write(Path(scratch))
+            except Exception as exc:                      # noqa: BLE001
+                verdicts.update(_against_reference(
+                    name, units, device, args,
+                    f'{type(exc).__name__}: {exc}'))
+                continue
+            for unit, unit_build in units:
+                verdicts[unit.label, name] = _against_numpy(
+                    name, unit, unit_build.exe, outputs, Path(scratch),
+                    device, args)
     return verdicts
+
+
+def _against_numpy(name: str, unit, exe: Path, outputs: Dict[str, str],
+                   expected: Path, device: Device, args) -> Dict:
+    """What the comparison with NumPy's numbers in `expected` comes to
+    (`compare_binary`), for the `outputs` they are of: the driver's name for
+    each and its own."""
+    batches = sorted({args.check_batch, *unit.batches})
+    lines, error = compare_binary(exe, name, batches, expected, device,
+                                  args.timeout, args.elements)
+    found, batch = {}, None
+    for line in lines:
+        if 'output' in line:
+            found[batch, line['output']] = line
+        else:
+            batch = line.get('batch')
+    tolerance = NUMPY_TOLERANCE.get(unit.datatype.name, 1e-4)
+    deviation, wrong = 0.0, []
+    for batch in batches if not error else ():
+        for output, alias in outputs.items():
+            line = found.get((batch, output)) or {'error': 'not an output'}
+            if line.get('error'):
+                wrong.append(f'{alias} at {batch} elements: {line["error"]}')
+                continue
+            share = _share(line)
+            deviation = max(deviation, share)
+            if not share <= tolerance:
+                wrong.append(
+                    f'{alias} at {batch} elements: '
+                    + (f'{line["lost"]} of {line["cells"]} are no numbers'
+                       if line['lost'] else
+                       f'{share:.1e} of its largest number off')
+                    + f', element {line["element"]}, number {line["slot"]}: '
+                      f'{line["found"]} for {line["expected"]}')
+    verdict = {'failed': bool(error or wrong), 'checked': batches,
+               'deviation': deviation if math.isfinite(deviation) else None}
+    if error:
+        verdict['check'] = f'check failed: {error}'
+    elif wrong:
+        more = f' (and {len(wrong) - 1} more)' if len(wrong) > 1 else ''
+        verdict['check'] = f'differs from NumPy: {wrong[0]}{more}'
+    else:
+        verdict['check'] = 'agrees with NumPy'
+    return verdict
+
+
+def _share(line: Dict) -> float:
+    """How far an output is off by the driver's line of it, as a share of its
+    largest number."""
+    if line['lost'] or line['off'] is None:
+        return math.inf
+    if not line['off']:
+        return 0.0
+    return line['off'] / line['largest'] if line['largest'] else math.inf
+
+
+def _against_reference(name: str, units: List, device: Device, args,
+                       reason: str) -> Dict[Tuple[str, str], Dict]:
+    """The outputs of one launch in every configuration against the reference
+    configuration's, by a checksum: `baseline` where it was built, else the
+    first.  `reason` is why NumPy could not say, which leaves the reference
+    itself unchecked."""
+    by_config = {unit.config.label: (unit.label, check_binary(
+                     unit_build.exe, name, args.check_batch, device,
+                     args.timeout))
+                 for unit, unit_build in units}
+    reference = 'baseline' if 'baseline' in by_config else sorted(by_config)[0]
+    _, ref = by_config[reference]
+    tolerance = CHECK_TOLERANCE.get(units[0][0].datatype.name, 1e-4)
+    verdicts: Dict[Tuple[str, str], Dict] = {}
+    for label, (unit_label, got) in by_config.items():
+        verdict = {'checksum': got.get('checksum'),
+                   'magnitude': got.get('magnitude')}
+        if got.get('error'):
+            verdict.update(failed=True,
+                           check=f'check failed: {got["error"]}')
+        elif label == reference:
+            verdict.update(failed=False, check=f'not checked ({reason})')
+        elif ref.get('error') or ref.get('checksum') is None:
+            verdict.update(failed=False,
+                           check=f'not checked ({reason}), and {reference} '
+                                 f'has no checksum to compare with')
+        else:
+            scale = max(abs(ref.get('magnitude') or 0.0),
+                        abs(got.get('magnitude') or 0.0))
+            off = abs(got['checksum'] - ref['checksum'])
+            share = off / scale if scale else (0.0 if not off else math.inf)
+            verdict.update(
+                failed=share > tolerance,
+                check=(f'agrees with {reference}, not checked ({reason})'
+                       if share <= tolerance
+                       else f'differs from {reference} by {share:.1e} '
+                            f'of the magnitude'))
+        verdicts[unit_label, name] = verdict
+    return verdicts
+
+
+def summary(verdicts: Dict[Tuple[str, str], Dict]) -> Dict:
+    """The verdicts of a run: how many of the `kernels` agree with NumPy, how
+    far off the farthest of their numbers is, and by name what was said of
+    those that are `wrong` and of those `left`, which NumPy did not
+    compute."""
+    right = [v for v in verdicts.values() if 'deviation' in v
+             and not v['failed']]
+    return {'kernels': len(verdicts), 'right': len(right),
+            'deviation': max((v['deviation'] for v in right), default=None),
+            **{key: {f'{unit}: {name}': v['check']
+                     for (unit, name), v in verdicts.items()
+                     if v['failed'] is failed and v not in right}
+               for key, failed in (('wrong', True), ('left', False))}}
+
+
+def say_checked(said: Dict) -> str:
+    """The check in a line (`summary`)."""
+    text = f'{said["right"]} of {said["kernels"]} kernels agree with NumPy'
+    if said['right']:
+        text += (f', the farthest number {said["deviation"]:.1e} of its '
+                 f'output\'s largest off')
+    if said['wrong']:
+        text += f'; {len(said["wrong"])} did not pass and are not timed'
+    if said['left']:
+        text += f'; {len(said["left"])} NumPy did not compute'
+    return text
+
+
+def _said(verdict: Dict) -> Dict:
+    return {key: verdict[key] for key in VERDICT if key in verdict}
 
 
 def measure(unit_build: bench_build.UnitBuild, device: Device,
@@ -269,8 +434,7 @@ def measure(unit_build: bench_build.UnitBuild, device: Device,
             base.update(captured.fields())
         verdict = (verdicts or {}).get((unit_build.unit.label, record.name))
         if verdict is not None:
-            base.update(check=verdict['check'],
-                        checksum=verdict.get('checksum'))
+            base.update(_said(verdict))
             if verdict['failed']:
                 rows.append({**base, 'error': verdict['check']})
                 continue
@@ -461,12 +625,14 @@ def main() -> int:
     ap.add_argument('--build-only', action='store_true')
     ap.add_argument('--check', action=argparse.BooleanOptionalAction,
                     default=None,
-                    help='run every exported workload once first and keep '
-                         'out of the timing a configuration whose outputs '
-                         'differ from the reference configuration\'s '
-                         '(default: what the suite says, CHECK)')
-    ap.add_argument('--check-batch', type=int, default=256,
-                    help='the batch the check runs at')
+                    help='hold every exported workload\'s outputs against '
+                         'NumPy\'s first, at every batch, and keep a kernel '
+                         'that differs out of the timing (default: what the '
+                         'suite says, CHECK, and yes where it says nothing)')
+    ap.add_argument('--check-batch', type=int, default=PERIOD,
+                    help='a batch the check runs at beside those that are '
+                         'timed (default: %(default)s, which leaves the last '
+                         'block a part of its elements)')
     ap.add_argument('-v', '--verbose', action='store_true')
     args = ap.parse_args()
 
@@ -507,6 +673,7 @@ def main() -> int:
     started = time.time()
     rows: List[Dict] = []
     manifest: List[Dict] = []
+    said: Dict[Tuple[str, str], Dict] = {}
     captures = {w.name: w.capture for w in spec.workloads}
     check = spec.check if args.check is None else args.check
     for device in devices:
@@ -544,9 +711,8 @@ def main() -> int:
         verdicts = (check_units(built_units, device, args)
                     if check and not args.build_only else {})
         for key, verdict in verdicts.items():
-            entries[key].update(check=verdict['check'],
-                                checksum=verdict.get('checksum'),
-                                magnitude=verdict.get('magnitude'))
+            entries[key].update(_said(verdict))
+        said.update(verdicts)
         manifest.extend(entries.values())
         if args.build_only:
             continue
@@ -556,6 +722,9 @@ def main() -> int:
             rows.extend(measure(built, device, list(unit.workloads), args,
                                 verdicts))
 
+    checked = summary(said) if said else None
+    if checked:
+        print(say_checked(checked))
     if not args.build_only:
         time_rows(rows, args)
         report(rows, args.verbose)
@@ -571,7 +740,7 @@ def main() -> int:
                 'iters': args.iters, 'warmup': args.warmup,
                 'elements': args.elements or None,
                 'repeat': args.repeat,
-                'checked': bool(check and not args.build_only),
+                'checked': checked,
                 'generators': _generators(spec),
                 'devices': [asdict(d) for d in devices],
             },

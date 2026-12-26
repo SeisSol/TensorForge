@@ -27,9 +27,9 @@ The elastic system with one simulation only: products of several
 simulations are of a rank the old generators do not take.  The workloads
 carry the kernel's name with a suffix (`capture.Legacy`), so that no reader
 of the timing run sees a second measurement of a kernel, from another run on
-another clock.  Every configuration's outputs are checked against
-`baseline`'s before anything is timed (`CHECK`): a kernel of the old
-generators that computes something else is a finding, not a number.
+another clock.  Every configuration's outputs are held against NumPy's before
+anything is timed (`run.check_units`): a kernel of the old generators that
+computes something else is a finding, not a number.
 
 The batches are the ramp-up's ends and its middle: the launches a sequence
 adds weigh most at the small ones, where local time stepping's clusters are.
@@ -53,7 +53,6 @@ DESCRIPTION = ('captured kernels against gemmforge and chainforge, whole, '
 
 BATCHES = (256, 1024, 4096, 16384, 65536, 262144)
 CONFIGS = ['baseline', 'chains', 'gemmforge-chainforge', 'ops', 'gemmforge']
-CHECK = True
 
 #: The equations the old generators are measured on.
 EQUATIONS = ('elastic',)

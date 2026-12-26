@@ -148,6 +148,7 @@ extern "C" void tfb_launch_w(void*, size_t n) {
 extern "C" void tfb_teardown_w() {}
 extern "C" const char* tfb_symbol_w() { return "w"; }
 extern "C" double tfb_checksum_w(size_t, double*) { return 0.0; }
+extern "C" void tfb_compare_w(size_t, size_t, const char*) {}
 extern "C" unsigned tfb_launches_w() { return 1u; }
 '''
 

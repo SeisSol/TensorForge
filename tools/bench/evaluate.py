@@ -51,7 +51,9 @@ What it does, skipping anything the machine cannot do and saying so:
    in `<out>/publish`, compiled where pdflatex is at hand.  `--seissol` and
    `--clustering` go to `publish.py`.
 9. **manifest**: `<out>/evaluation.json` -- what ran, what was skipped and
-   why, and the version of everything involved.
+   why, the version of everything involved, and what each run said of its
+   kernels before it timed them: every one of them is held against NumPy on
+   the machine it is timed on, and one that is wrong has no time (`run.py`).
 
 The manifest is the point of doing this in one command rather than nine. A
 directory of SVGs says what a kernel did; it does not say which generator
@@ -263,6 +265,17 @@ def forge_skipped(captured: Optional[Capture], backend: Optional[str],
         if not any(gpu.vendor in ('nvidia', 'amd') for gpu in detect_all()):
             return 'no NVIDIA or AMD device, which is what the two emit for'
     return forge.missing()
+
+
+def checked(out: Path) -> Dict[str, Dict]:
+    """What the runs under `out` said of their kernels (`run.summary`), by
+    the run's directory."""
+    said = {}
+    for path in sorted(out.glob('*/*/bench.json')):
+        summary = json.loads(path.read_text())['run'].get('checked')
+        if summary:
+            said[str(path.parent.relative_to(out))] = summary
+    return said
 
 
 def bench_command(suite: Path, out: Path, args, *extra: str) -> List[str]:
@@ -497,6 +510,7 @@ def main() -> int:
             'profiled': bool(args.profile),
             'published': bool(args.publish),
         },
+        'checked': checked(out),
         'steps': [s.to_dict() for s in steps],
     }
     (out / 'evaluation.json').write_text(json.dumps(manifest, indent=2))
@@ -508,13 +522,21 @@ def main() -> int:
           f'cached; {out / "evaluation.json"}')
     for s in bad:
         print(f'  {s.name}: {s.note}')
+    wrong = {f'{run}, {name}': what
+             for run, summary in manifest['checked'].items()
+             for name, what in summary['wrong'].items()}
+    if wrong:
+        print(f'{len(wrong)} kernels do not compute what NumPy does and were '
+              f'not timed:')
+        for name, what in wrong.items():
+            print(f'  {name}: {what}')
 
     if args.archive:
         base = str(out)
         shutil.make_archive(base, 'xztar', root_dir=out.parent,
                             base_dir=out.name)
         print(f'archive: {base}.tar.xz')
-    return 1 if bad else 0
+    return 1 if bad or wrong else 0
 
 
 def _capture_of(path: Path) -> Optional[Capture]:

@@ -33,6 +33,7 @@ for extra in (str(BENCH), str(BENCH / 'suites')):
 import build as bench_build  # noqa: E402
 import suite  # noqa: E402
 from capture import Legacy  # noqa: E402
+from harness import driver_emit  # noqa: E402
 from tensorforge.common.basic_types import Datatype  # noqa: E402
 
 DATA = BENCH / 'data'
@@ -125,8 +126,10 @@ def test_the_old_generators_build_a_translation_unit(backend, arch):
     lines = launch.splitlines()
     assert len(lines) == launch.count('tfb_first') + 8
     assert not any('tfb_first' in line for line in lines[-8:])
-    # The integral's copies take the factor the TensorForge driver passes.
-    assert launch.count('static_cast<double>(0.5)') == 4
+    # The integral's copies take the factors the TensorForge driver passes.
+    for j in range(4):
+        factor = driver_emit.runtime_scalar(f'power({j})')
+        assert launch.count(f'static_cast<double>({factor!r})') == 1
     # Every routine once, however often it is launched.
     for kernel in set(record.kernels):
         # Defined once; the launcher names it without a parenthesis after.

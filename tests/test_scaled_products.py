@@ -326,7 +326,8 @@ def _derivative_case(order, precision, output, by_value):
     """The harness's case of the scaled derivative, compared at `output`:
     the products' factors the description's numbers, or handed to the
     kernel as `SCALARS` names them; the Taylor sum's `power(j)` the
-    driver's 0.5 (`test_multi_element._derivative_case`)."""
+    driver's numbers (`test_multi_element._derivative_case`)."""
+    from harness.driver_emit import runtime_scalar
     descrs = _descrs('derivative', order, precision, by_value)
     section, _ = eg.classify(descrs)
     values = _factors(section)
@@ -335,7 +336,8 @@ def _derivative_case(order, precision, output, by_value):
         for op in descr.operations():
             scaled = eg._scaled(op)
             if scaled is not None and scaled[1] is not None:
-                scalars.setdefault(scaled[1].tensor.alias, 0.5)
+                alias = scaled[1].tensor.alias
+                scalars.setdefault(alias, runtime_scalar(alias))
             if not op.dest.tensor.is_tmp:
                 outputs.setdefault(op.dest.tensor.alias, op.dest.tensor)
     every = me._reference_all(descrs)

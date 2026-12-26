@@ -24,6 +24,7 @@ backend-selection block at the top picks between them.
 
 from __future__ import annotations
 
+import zlib
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
@@ -34,6 +35,13 @@ from tensorforge.common.basic_types import (RUNTIME, DataFlowDirection,
 from tensorforge.generators import stacking
 
 from .layout import ctype, element_bytes
+
+
+def runtime_scalar(name: Optional[str]) -> float:
+    """What a scalar known only at run time is passed as: a number of its
+    own, the same every time and never 1, so that a factor left out or taken
+    for another shows in the numbers."""
+    return (300 + zlib.crc32((name or '').encode()) % 600) / 1024
 
 
 @dataclass
@@ -208,12 +216,12 @@ def collect_operands(generator, scalars=None) -> List[DriverOperand]:
         if sym.stype == SymbolType.Scalar:
             # A scalar literal (alpha) passes its value.  A runtime scalar --
             # SeisSol's `power(k)` in the time derivative -- has none: the
-            # driver passes a fixed 0.5, deterministic and not 1, so a missed
-            # factor still shows in the numbers -- or the value a case asks
-            # for by alias (`scalars`, a case's `SCALARS`).
+            # driver passes `runtime_scalar`, or the value a case asks for by
+            # alias (`scalars`, a case's `SCALARS`).
             known = (getattr(t, 'has_values', lambda: False)()
                      and t.get_values() is not None)
-            value = float(t.get_values()[0]) if known else 0.5
+            value = (float(t.get_values()[0]) if known
+                     else runtime_scalar(t.alias))
             if scalars and t.alias in scalars:
                 value = float(scalars[t.alias])
             ops.append(DriverOperand(

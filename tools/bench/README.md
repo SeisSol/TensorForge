@@ -111,7 +111,8 @@ every job script without touching a machine; an entry that still has a
 
 A suite is a Python module, the same shape a test case is. It defines `NAME`
 and `workloads()`, and may set `BATCHES`, `CONFIGS`, `TARGETS`, `DATATYPES`
-and `CHECK`.
+and `CHECK` (whether its kernels are checked before they are timed, below;
+they are where it says nothing).
 
 ```bash
 TF_BENCH_DUMP=descriptors.json python3 tools/bench/run.py suites/seissol.py
@@ -169,14 +170,36 @@ launches' added up (`analysis.cost.sequence_cost`): a temporary between two
 launches is written by one and read by the other, an input read again by
 every launch that reads it.
 
-Before anything is timed, every configuration's outputs after one launch are
-checked against `baseline`'s (`CHECK`, `run.py --check`): the same inputs --
-the pattern, and the description's numbers in every batch-constant operator --
-and a checksum over the box each output is written over, weighted by place,
-beside the same sum of absolute values to read a difference against. A
-configuration further from `baseline` than rounding (`run.CHECK_TOLERANCE`)
-computes something else, and is kept out of the timing with the difference as
-its error.
+## Checked before it is timed
+
+A time says nothing about a kernel that computes something else. So before
+anything is timed, every exported kernel, in every configuration, is held
+against NumPy on the machine it is timed on (`run.check_units`; `CHECK` in a
+suite and `--no-check` leave it out):
+
+* the binary is the one that is timed, and it computes every batch it is timed
+  at, since a launcher may have another kernel for a large batch or a small
+  one, and 61 elements besides, which leave a block a part of its elements;
+* NumPy evaluates the exported description (`harness.expected`), from the
+  numbers the driver fills the buffers with. They repeat after 61 elements, so
+  that is how many NumPy computes, and the driver compares every element of a
+  launch (`compare`);
+* every output counts, over the cells its operations name. A number may be
+  1e-4 of its output's largest off in F32, and 1e-11 in F64
+  (`run.NUMPY_TOLERANCE`).
+
+A kernel further off is kept out of the timing, with the first output that
+differs, the batch, the element and both numbers as its error. The rows of
+the others say how far off their farthest number was (`deviation`) and at
+which batches it was looked at (`checked`); the `run` block of `bench.json`
+sums it up, and `evaluate.py` collects it in `evaluation.json` and ends in
+an error where a kernel was wrong. On a failed launch -- a device out of
+memory, more shared memory than a runtime gives -- the outputs keep the
+numbers they had, which are not NumPy's either: it has no time.
+
+An operation NumPy has no meaning for leaves the configurations to be
+compared with each other, by a checksum of the outputs of one launch
+(`run.CHECK_TOLERANCE`), and their rows say so.
 
 ## Against the generators before TensorForge: `forge.py`
 
@@ -201,8 +224,7 @@ it into what fusing the whole kernel is worth (against `baseline`) and what
 the code is worth (against `gemmforge-chainforge`), at the launches the old
 generators made. Where a kernel is one chain, it is one launch in both, and
 the comparison is of the code alone. `suites/seissolforge.py` measures the
-kernels of a time step in all five, in one run, and checks them before it
-times them (`CHECK`).
+kernels of a time step in all five, in one run.
 
 What the two generators are handed -- every matrix's box and region, the
 alignment a GEMM's rows are rounded to, the factors -- is yateto's
@@ -218,8 +240,8 @@ elastic export of one simulation and refuses any other.
 The generators are optional: `pip install -r
 tools/bench/requirements-forge.txt` installs the commits the lowering was
 checked with, and without them the two configurations build nothing and say
-why. The check before the timing compares them with `baseline` like any other
-configuration: their buffers are filled as TensorForge's are. Like the split
+why. Their kernels are held against NumPy like any others: their buffers are
+filled as TensorForge's are. Like the split
 suite's, the workloads carry the kernel's name with a suffix,
 `gpu_volume~legacy` (`capture.Legacy`), so that no other reader sees a second
 measurement of a kernel. `publish.py` draws what the comparison is worth

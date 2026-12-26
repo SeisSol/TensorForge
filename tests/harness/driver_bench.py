@@ -23,6 +23,12 @@ is one argument away from short.
 `list` prints the workloads the binary holds and the symbol each generated,
 which is what a manifest is checked against.
 
+`compare` says whether the kernels compute what they are timed for: every
+element is computed once, at every batch of a list, and each output held
+against what NumPy makes of the same numbers (`harness.expected`), which
+`TFB_EXPECTED` names the directory of.  `check` needs no such numbers and
+says less: a checksum of the outputs, by which to tell two builds apart.
+
 ## What the warm-up is for
 
 The launcher caches its grid size in a function-local `static` and performs the
@@ -56,10 +62,12 @@ zero, so a caller can tell "no device clock here" from "took no time".
 ## Inputs
 
 Filled on the host with a deterministic pattern in [0.5, 1.5) and copied once,
-outside the timed region. The values do not matter for correctness -- nothing
-is compared against a reference -- but they matter for speed: zeros and
-denormals are not representative on any of these machines, and a buffer left
-uninitialized can contain both.
+outside the timed region. The values matter for speed: zeros and denormals are
+not representative on any of these machines, and a buffer left uninitialized
+can contain both. And they matter for `compare`: every tensor and every
+scalar passed at run time has values of its own, so that one taken for
+another shows, and they repeat after `PERIOD` elements, so that NumPy has
+that many to compute whatever the batch is.
 
 A batch-constant operand whose numbers the description gives holds those
 numbers instead (`host_values`).  SeisSol's operators are those numbers, so
@@ -81,6 +89,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import zlib
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -151,17 +160,44 @@ def _macros(backend: str) -> str:
         "#define DEV_STREAM_PTR(s)      ((void*)(s))\n")
 
 
-def _fill(ctype: str, host: str, count: str) -> str:
-    """Deterministic non-degenerate values, cast to the operand's own type.
+#: The elements after which the numbers of a batch repeat (`_fill`).  Few,
+#: since NumPy computes a kernel for each of them; and a prime, so that an
+#: element taken for another one a block's or a warp's elements away is one
+#: with other numbers.
+PERIOD = 61
+
+
+def _start(alias: str) -> int:
+    """Where in the pattern a tensor's values begin, by its name."""
+    return zlib.crc32(alias.encode()) & 0xffff
+
+
+def _fill(ctype: str, host: str, count: str, once: str, alias: str) -> str:
+    """Deterministic non-degenerate values, cast to the operand's own type:
+    `once` of them, and from there on the same again.
 
     Knuth's multiplicative hash over the index rather than an RNG: the same
     buffer contents on every run and on every host, so a timing difference
-    between two runs is not a difference in what was in the arrays.
+    between two runs is not a difference in what was in the arrays.  From
+    another index on for every tensor, so that two of one shape hold
+    different numbers.  `filled` has the same for NumPy.
     """
     return (f"        {{ {ctype}* q = ({ctype}*){host};\n"
-            f"          for (size_t i = 0; i < {count}; ++i)\n"
-            f"            q[i] = static_cast<{ctype}>("
-            f"0.5 + (double)((i * 2654435761u) & 1023u) / 1024.0); }}")
+            f"          const size_t n = {count};\n"
+            f"          const size_t once = std::min(n, {once});\n"
+            f"          for (size_t i = 0; i < once; ++i)\n"
+            f"            q[i] = static_cast<{ctype}>(0.5 + (double)(((i + "
+            f"{_start(alias)}u) * 2654435761u) & 65535u) / 65536.0);\n"
+            f"          for (size_t i = once; i < n; i += once)\n"
+            f"            std::memcpy(q + i, q, "
+            f"std::min(once, n - i) * sizeof({ctype})); }}")
+
+
+def filled(count: int, dtype, alias: str) -> np.ndarray:
+    """The first `count` of the values `_fill` writes into the buffer of
+    `alias`, one of `dtype`."""
+    hashed = (np.arange(count, dtype=np.int64) + _start(alias)) * 2654435761
+    return (0.5 + (hashed & 65535) / 65536.0).astype(dtype)
 
 
 @dataclass(frozen=True)
@@ -190,7 +226,8 @@ class Buffer:
 
     `stem` names it in the source -- `d_<stem>`, and `d_p_<stem>` for the
     pointer table of a `pointer_based` one.  `written` makes the table's
-    pointees mutable, which a launch writing through it needs.  `host` is
+    pointees mutable, which a launch writing through it needs, and holds the
+    buffer against NumPy's numbers where there are any.  `host` is
     what a batch-constant operand holds, in its storage order, where the
     description gave the numbers: SeisSol's operators are those numbers, and
     a kernel that takes them from the description and one that reads the
@@ -294,15 +331,19 @@ def _literal(value: float, ctype: str) -> str:
     return text + "f" if ctype == "float" else text
 
 
-def _span(b: Buffer) -> str:
-    elem = layout.element_bytes(b.ctype)
-    if b.addressing == "none":
-        return f"(size_t){b.per}u * {elem}"
+def _slab(b: Buffer) -> Tuple[str, str]:
+    """The scalars from one element of the buffer to the next, and how many
+    lie ahead of an element's data: `TFB_ELEMENT_SHIFT` in both for a pointer
+    table (`tfb_element_shift`, 0 unless asked)."""
     if b.addressing == "pointer_based":
-        # A slab an element, `TFB_ELEMENT_SHIFT` scalars longer than its data
-        # (`tfb_element_shift`, 0 unless asked).
-        return f"((size_t){b.per}u + tfb_element_shift()) * batch * {elem}"
-    return f"(size_t){b.per}u * batch * {elem}"
+        return (f"((size_t){b.per}u + tfb_element_shift())",
+                "tfb_element_shift()")
+    return f"(size_t){b.per}u", "(size_t)0"
+
+
+def _span(b: Buffer) -> str:
+    elements = "" if b.addressing == "none" else " * batch"
+    return f"{_slab(b)[0]}{elements} * {layout.element_bytes(b.ctype)}"
 
 
 def buffer_code(buffers: Sequence[Buffer]) -> Tuple[List[str], List[str],
@@ -348,21 +389,18 @@ def buffer_code(buffers: Sequence[Buffer]) -> Tuple[List[str], List[str],
             reorder = ("      tfb_reorder(h, batch);\n"
                        if b.addressing == "pointer_based" else "")
             # `TFB_ELEMENT_SHIFT=k` at run time: each element `k` scalars into
-            # a slab `k` longer than its data (`_span`), so that the elements'
+            # a slab `k` longer than its data (`_slab`), so that the elements'
             # alignment steps through the batch -- a layout of the element
             # blocks' fallback (`Options.sycl_element_blocks`).  A pointer
             # table of the batch's own only: an index list's cells are not
             # slabs of this buffer's.
-            step = (f"((size_t){b.per}u + tfb_element_shift())"
-                    if b.addressing == "pointer_based" else f"(size_t){b.per}u")
-            into = (" + tfb_element_shift()" if b.addressing == "pointer_based"
-                    else "")
+            step, into = _slab(b)
             fills.append(
                 f"    {{ void** h = (void**)std::malloc({ptr_bytes});\n"
                 f"      if (!h) {{ std::fprintf(stderr, \"host alloc\\n\"); "
                 f"std::exit(2); }}\n"
                 f"      for (size_t i = 0; i < batch; ++i)\n"
-                f"        h[i] = d_{b.stem} + i * {step}{into};\n"
+                f"        h[i] = d_{b.stem} + i * {step} + {into};\n"
                 + reorder +
                 f"      DEV_MEMCPY_H2D(d_p_{b.stem}, h, {ptr_bytes});\n"
                 f"      std::free(h); }}")
@@ -386,7 +424,8 @@ def buffer_code(buffers: Sequence[Buffer]) -> Tuple[List[str], List[str],
                 f"    {{ void* h = std::malloc({span});\n"
                 f"      if (!h) {{ std::fprintf(stderr, \"host alloc\\n\"); "
                 f"std::exit(2); }}\n"
-                + _fill(b.ctype, "h", f"({span}) / {elem}") + "\n"
+                + _fill(b.ctype, "h", f"({span}) / {elem}",
+                        f"(size_t){PERIOD}u * {_slab(b)[0]}", b.alias) + "\n"
                 f"      DEV_MEMCPY_H2D(d_{b.stem}, h, {span});\n"
                 f"      std::free(h); }}")
         frees.append(f"    DEV_FREE(d_{b.stem}); d_{b.stem} = nullptr;")
@@ -482,13 +521,8 @@ def _region_sum(b: Buffer, span: str) -> str:
     offset = " + ".join(f"(x{d} - {r.starts[d]}u) * {strides[d]}u"
                         for d in range(len(r.lo))) or "0"
     indent += "  "
-    # An element's slab, and where in it its data starts: `TFB_ELEMENT_SHIFT`
-    # scalars in, for a pointer table (`_span`).
-    slab, into = ((f"((size_t){b.per}u + tfb_element_shift())",
-                   "tfb_element_shift() + ")
-                  if b.addressing == "pointer_based"
-                  else (f"(size_t){b.per}u", ""))
-    lines.append(f"{indent}{{ const size_t i = e * {slab} + {into}"
+    slab, into = _slab(b)
+    lines.append(f"{indent}{{ const size_t i = e * {slab} + {into} + "
                  f"{offset};")
     lines.append(f"{indent}  const double w = (double)((i % 1021u) + 1u);")
     lines.append(f"{indent}  acc += (double)p[i] * w; "
@@ -531,16 +565,39 @@ def checksum_code(buffers: Sequence[Buffer]) -> List[str]:
     return out
 
 
+def compare_code(buffers: Sequence[Buffer]) -> List[str]:
+    """The statements that hold the first `done` elements of every written
+    buffer against NumPy's numbers for them, by the name of its tensor
+    (`tfb_against`)."""
+    out = []
+    for b in buffers:
+        if not b.written:
+            continue
+        slab, into = _slab(b)
+        count = "done" if b.addressing != "none" else "(size_t)1"
+        out.append(
+            f"  {{ void* h = std::malloc({_span(b)});\n"
+            f"    if (!h) {{ std::fprintf(stderr, \"host alloc\\n\"); "
+            f"std::exit(2); }}\n"
+            f"    DEV_MEMCPY_D2H(h, d_{b.stem}, {_span(b)});\n"
+            f"    tfb_against<{b.ctype}>(dir, \"{slug(b.alias)}\", "
+            f"(const {b.ctype}*)h, {count}, (size_t){b.per}u, {slab}, "
+            f"{into});\n"
+            f"    std::free(h); }}")
+    return out
+
+
 def entry_points(tag: str, decls: Sequence[str], allocs: Sequence[str],
                  fills: Sequence[str], frees: Sequence[str],
-                 launch: Sequence[str], sums: Sequence[str], symbol: str,
-                 launches: int, code: str = "") -> str:
+                 launch: Sequence[str], buffers: Sequence[Buffer],
+                 symbol: str, launches: int, code: str = "") -> str:
     """The entry points every workload's translation unit defines, with the
-    buffers in `namespace tfb_<tag>`, and beside them `code` -- what a
+    `buffers` in `namespace tfb_<tag>`, and beside them `code` -- what a
     sequence of launches puts there of its own.  `launch` takes the elements
     from the first on, or from the one `start` named since the setup
     (`start_code`, which opens the launch's lines)."""
     nl = "\n"
+    sums, compares = checksum_code(buffers), compare_code(buffers)
     return (
         f"\nnamespace tfb_{tag} {{\nstatic size_t tfb_first = 0;\n"
         f"{nl.join(decls)}\n{code}\n}}\n"
@@ -558,6 +615,10 @@ def entry_points(tag: str, decls: Sequence[str], allocs: Sequence[str],
         f"  using namespace tfb_{tag};\n  double acc = 0.0, mag = 0.0;\n"
         f"{nl.join(sums) if sums else '  (void)batch;'}\n"
         f"  if (magnitude) *magnitude = mag;\n  return acc;\n}}\n"
+        f"\nextern \"C\" void tfb_compare_{tag}(size_t batch, size_t done, "
+        f"const char* dir) {{\n"
+        f"  using namespace tfb_{tag};\n"
+        f"  (void)batch; (void)done; (void)dir;\n{nl.join(compares)}\n}}\n"
         f"\nextern \"C\" const char* tfb_symbol_{tag}() {{\n"
         f"  return \"{symbol}\";\n}}\n"
         f"\nextern \"C\" unsigned tfb_launches_{tag}() {{\n"
@@ -603,15 +664,86 @@ static inline void tfb_reorder(void** h, size_t batch) {
 """
 
 
+#: What `compare` has of an output, a line of JSON.
+_AGAINST = r"""
+/* Whether `x` is a number, by its bits: a compiler told that everything is
+   (icpx, unless asked otherwise) has one answer to any other question. */
+static inline bool tfb_number(double x) {
+  unsigned long long bits = 0;
+  std::memcpy(&bits, &x, sizeof(bits));
+  return ((bits >> 52) & 0x7ffu) != 0x7ffu;
+}
+static inline void tfb_field(const char* name, double x) {
+  if (tfb_number(x)) std::printf(", \"%s\": %.9g", name, x);
+  else std::printf(", \"%s\": null", name);
+}
+/* An output, `elements` of `per` numbers, each `into` a slab of `slab`, held
+   against NumPy's, which are in the file of its name in `dir`: a row of `per`
+   doubles for every element until the inputs repeat, NaN for a cell there is
+   nothing to say of.  Prints how many `cells` were compared, how many of them
+   are `lost`, no number where NumPy has one, how far the farthest of the
+   others is `off`, and one of them: the first lost, or else the farthest. */
+template <typename T>
+static void tfb_against(const char* dir, const char* name, const T* p,
+                        size_t elements, size_t per, size_t slab,
+                        size_t into) {
+  const size_t rows = @PERIOD@u;
+  std::vector<double> want(rows * per + 1);
+  FILE* f = std::fopen((std::string(dir) + "/" + name + ".bin").c_str(),
+                       "rb");
+  const size_t held =
+      f ? std::fread(want.data(), sizeof(double), want.size(), f) : 0;
+  if (f) std::fclose(f);
+  std::printf("{\"output\": \"%s\"", name);
+  if (held != rows * per) {
+    std::printf(", \"error\": \"%s\"}\n",
+                f ? "NumPy's numbers are of another layout"
+                  : "no numbers of NumPy's");
+    return;
+  }
+  size_t cells = 0, lost = 0, element = 0, slot = 0;
+  double off = 0.0, largest = 0.0;
+  for (size_t i = 0; i < held; ++i)
+    if (tfb_number(want[i])) largest = std::max(largest, std::fabs(want[i]));
+  for (size_t e = 0; e < elements; ++e) {
+    const double* row = want.data() + (e % rows) * per;
+    const T* found = p + e * slab + into;
+    for (size_t i = 0; i < per; ++i) {
+      if (!tfb_number(row[i])) continue;
+      ++cells;
+      const double x = (double)found[i];
+      const bool number = tfb_number(x);
+      const double by = number ? std::fabs(x - row[i]) : 0.0;
+      if (number ? lost == 0 && by > off : lost == 0) {
+        element = e;
+        slot = i;
+      }
+      if (!number) ++lost;
+      off = std::max(off, by);
+    }
+  }
+  std::printf(", \"cells\": %zu, \"lost\": %zu", cells, lost);
+  tfb_field("off", off);
+  tfb_field("largest", largest);
+  std::printf(", \"element\": %zu, \"slot\": %zu", element, slot);
+  tfb_field("expected", want[(element % rows) * per + slot]);
+  tfb_field("found", (double)p[element * slab + into + slot]);
+  std::printf("}\n");
+}
+""".replace('@PERIOD@', str(PERIOD))
+
+
 def tu_head(backend: str, includes_src: str) -> str:
     """What every workload's translation unit starts with."""
     lang = "sycl" if backend in ("oneapi", "acpp", "esimd", "sycl") else backend
     return ("// generated by tests/harness/driver_bench.py -- do not edit\n"
-            "#include <cmath>\n#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n#include <string>\n"
+            "#include <algorithm>\n#include <cmath>\n#include <cstdio>\n"
+            "#include <cstdlib>\n#include <cstring>\n#include <string>\n"
             "#include <vector>\n"
             + _TU_PREAMBLE[lang]
             + _macros(lang)
             + _ELEMENT_ORDER
+            + _AGAINST
             + "\n" + includes_src + "\n")
 
 
@@ -650,8 +782,7 @@ def emit_workload_tu(generator, backend: str, name: str,
                               stream="DEV_STREAM_PTR(stream)", flags="d_flags")
     body = entry_points(tag, decls, allocs, fills, frees,
                         [*start_code(tag, buffers, tables), f"  {call};"],
-                        checksum_code(buffers),
-                        f"kernel_{generator.get_base_name()}", 1)
+                        buffers, f"kernel_{generator.get_base_name()}", 1)
     return (tu_head(backend, includes_src)
             + generator.get_header() + "\n"
             + generator.get_kernel() + "\n"
@@ -763,8 +894,7 @@ def emit_sequence_tu(generators: Sequence, backend: str, name: str,
                         start_code(tag, list(buffers.values()),
                                    ["d_flags"] if needs_flags else [])
                         + launches,
-                        checksum_code(list(buffers.values())), symbol,
-                        len(launches), code)
+                        list(buffers.values()), symbol, len(launches), code)
     return tu_head(backend, includes_src) + found.group(0) + body, symbol
 
 
@@ -871,6 +1001,7 @@ struct TfbWorkload {
   void (*teardown)();
   const char* (*symbol)();
   double (*checksum)(size_t, double*);
+  void (*compare)(size_t, size_t, const char*);
   unsigned (*launches)();
 };
 
@@ -883,8 +1014,9 @@ static const size_t tfb_count = sizeof(tfb_table) / sizeof(tfb_table[0]);
 
 static void usage() {
   std::fprintf(stderr,
-      "usage: driver <time|profile|check|list> [workload|all] [batch] "
-      "[iters] [warmup] [device]\n");
+      "usage: driver <time|profile|check|compare|list> [workload|all] "
+      "[batch] [iters] [warmup] [device]\n"
+      "       compare takes several batches, by commas, and $TFB_EXPECTED\n");
   std::exit(2);
 }
 
@@ -918,6 +1050,23 @@ struct Walk {
     next += batch;
   }
 };
+
+/* Every element set up computed by one launch, as many of them as whole
+   batches cover, and each output held against NumPy's numbers for it
+   (`tfb_against`): a line of JSON for the batch, and one an output. */
+static void compare_one(const TfbWorkload& w, size_t batch,
+                        DEV_STREAM_T stream, const char* dir) {
+  Walk walk{w, batch, elements_for(batch), 0};
+  w.setup(walk.elements);
+  const size_t launches = walk.elements / batch;
+  for (size_t i = 0; i < launches; ++i) walk.launch(stream);
+  DEV_STREAM_SYNC(stream);
+  std::printf("{\"workload\": \"%%s\", \"batch\": %%zu, \"elements\": %%zu}\n",
+              w.name, batch, launches * batch);
+  w.compare(walk.elements, launches * batch, dir);
+  std::fflush(stdout);
+  w.teardown();
+}
 
 static void run_one(const TfbWorkload& w, bool timing, size_t batch,
                     size_t iters, size_t warmup, DEV_STREAM_T stream) {
@@ -1001,7 +1150,10 @@ int main(int argc, char** argv) {
                   tfb_table[i].launches());
     return 0;
   }
-  if (mode != "time" && mode != "profile" && mode != "check") usage();
+  const char* expected = std::getenv("TFB_EXPECTED");
+  if (mode != "time" && mode != "profile" && mode != "check" &&
+      (mode != "compare" || expected == nullptr))
+    usage();
   if (argc < 3) usage();
 
   const std::string which = argv[2];
@@ -1018,6 +1170,17 @@ int main(int argc, char** argv) {
   bool ran = false;
   for (size_t i = 0; i < tfb_count; ++i) {
     if (which != "all" && which != tfb_table[i].name) continue;
+    if (mode == "compare") {
+      for (const char* list = argc >= 4 ? argv[3] : "1024"; *list;) {
+        char* end = nullptr;
+        const size_t size = (size_t)std::strtoull(list, &end, 10);
+        if (size == 0) usage();
+        compare_one(tfb_table[i], size, stream, expected);
+        list = *end == ',' ? end + 1 : end;
+      }
+      ran = true;
+      continue;
+    }
     if (mode == "check") {
       /* One launch, then the sinks read back and reduced.  Not a reference
          comparison -- the driver has no oracle -- but enough to tell two
@@ -1077,12 +1240,14 @@ def emit_driver(names: Sequence[str], backend: str) -> str:
             f'extern "C" void tfb_teardown_{tag}();\n'
             f'extern "C" const char* tfb_symbol_{tag}();\n'
             f'extern "C" double tfb_checksum_{tag}(size_t, double*);\n'
+            f'extern "C" void tfb_compare_{tag}(size_t, size_t, '
+            f'const char*);\n'
             f'extern "C" unsigned tfb_launches_{tag}();')
         escaped = name.replace('\\', '\\\\').replace('"', '\\"')
         table.append(f'  {{"{escaped}", tfb_setup_{tag}, tfb_start_{tag}, '
                      f'tfb_launch_{tag}, tfb_teardown_{tag}, '
                      f'tfb_symbol_{tag}, tfb_checksum_{tag}, '
-                     f'tfb_launches_{tag}}},')
+                     f'tfb_compare_{tag}, tfb_launches_{tag}}},')
 
     return preamble + (_DRIVER_BODY % {
         "decls": "\n".join(decls),

@@ -28,9 +28,10 @@ from publish import RAMPUP_BATCHES  # noqa: E402
 SWEEP = ','.join(map(str, RAMPUP_BATCHES))
 
 
-def _plan(monkeypatch, tmp_path, *argv):
+def _plan(monkeypatch, tmp_path, *argv, wrong=None):
     """The steps `evaluate.py` takes for two exports, one of a single
-    simulation and one of eight, by name: the command each would run."""
+    simulation and one of eight, by name: the command each would run.
+    `wrong`: what the timing runs say of a kernel they checked."""
     exports = tmp_path / 'exports'
     exports.mkdir()
     for tag in ('elastic-4-d-s1', 'elastic-4-d-s8'):
@@ -39,6 +40,12 @@ def _plan(monkeypatch, tmp_path, *argv):
 
     def record(name, command, *rest):
         plan[name] = command
+        if wrong and name.startswith('run '):
+            out = Path(_flag(command, '--out'))
+            out.mkdir(parents=True)
+            (out / 'bench.json').write_text(json.dumps({'run': {'checked': {
+                'kernels': 2, 'right': 1, 'deviation': 1e-7,
+                'wrong': {'cuda: gpu_volume': wrong}, 'left': {}}}}))
         return evaluate.Step(name, command, 'ok')
 
     # The comparison with gemmforge and chainforge is planned as though both
@@ -52,7 +59,7 @@ def _plan(monkeypatch, tmp_path, *argv):
     monkeypatch.setattr(sys, 'argv', ['evaluate.py', '--out',
                                       str(tmp_path / 'eval'), '--exports',
                                       str(exports), *argv])
-    assert evaluate.main() == 0
+    assert evaluate.main() == (1 if wrong else 0)
     return plan
 
 
@@ -89,6 +96,19 @@ def test_one_command_plans_everything_the_publication_reads(monkeypatch,
     assert str(tmp_path / 'eval' / 'split') not in plan['compare']
     assert all(_flag(c, '--arch') == 'sm_90' for name, c in plan.items()
                if name.startswith(('run', 'split', 'buildcost')) and c)
+
+
+def test_a_kernel_that_is_wrong_is_the_result(monkeypatch, tmp_path, capsys):
+    """Beside what was timed, by the run that found it: in the manifest, at
+    the end of the output, and in the exit status."""
+    _plan(monkeypatch, tmp_path, '--arch', 'sm_90', wrong='differs by 0.3')
+    manifest = json.loads((tmp_path / 'eval' / 'evaluation.json').read_text())
+    assert set(manifest['checked']) == {'runs/elastic-4-d-s1',
+                                        'runs/elastic-4-d-s8'}
+    assert manifest['checked']['runs/elastic-4-d-s1']['wrong'] == {
+        'cuda: gpu_volume': 'differs by 0.3'}
+    assert ('runs/elastic-4-d-s8, cuda: gpu_volume: differs by 0.3'
+            in capsys.readouterr().out)
 
 
 def test_amd_is_timed_in_the_suites_configurations_alone(monkeypatch,
