@@ -109,7 +109,8 @@ def _source(description, precision, arch='sm_90', chains=None, **options):
 
 
 def _build(description, precision, arch='sm_90', chains=None, **options):
-    """The generator of a build (`_source`)."""
+    """The generator of a build (`_source`), without the kernel on eight
+    lanes beside it, whose chains would come last."""
     from tensorforge.backend.instructions.compute import dchain
     from tensorforge.common.context import Context, Options
     from tensorforge.generators.generator import Generator
@@ -127,7 +128,7 @@ def _build(description, precision, arch='sm_90', chains=None, **options):
     try:
         gen = Generator(kernel.descrs(), Context(
             arch=arch, backend='cuda', fp_type=kernel._dtype,
-            options=Options(**options)))
+            options=Options(lanes_dispatch='off', **options)))
         with warnings.catch_warnings(), \
                 contextlib.redirect_stdout(io.StringIO()):
             warnings.simplefilter('ignore')

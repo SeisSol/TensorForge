@@ -173,9 +173,11 @@ def test_a_list_of_few_flops_is_not_built_twice_to_decide(monkeypatch):
 
 
 def _sm90(**options):
+    """GH200, without the second kernel on eight lanes that one of these may
+    get there: the tests count the builds."""
     from tensorforge.common.basic_types import Datatype
     return Context(arch='sm_90', backend='cuda', fp_type=Datatype.F32,
-                   options=Options(**options))
+                   options=Options(lanes_dispatch='off', **options))
 
 
 def _whole_code(ctx_options=None):

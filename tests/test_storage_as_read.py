@@ -210,10 +210,15 @@ PATHS = {
 }
 
 
+#: No second kernel of eight lanes: it merges by a budget of its own, and its
+#: builds would stand among those that are counted.
+ONE_KERNEL = {'lanes_dispatch': 'off'}
+
+
 def _generated(descrs, **options):
     gen = Generator(descrs, Context(arch=ARCH, backend='cuda',
                                     fp_type=Datatype.F64,
-                                    options=Options(**options)))
+                                    options=Options(**ONE_KERNEL, **options)))
     gen.generate()
     return gen
 
@@ -252,7 +257,7 @@ def test_every_path_to_a_kernel_computes_what_numpy_does(
     built, asked = builds
     built.clear()
     wrong = _wrong(_kernel(TWO_RUNS, pattern),
-                   {'merge_icache_fraction': fraction})
+                   {'merge_icache_fraction': fraction, **ONE_KERNEL})
     gen, = asked
     trace = ' '.join(f'{_runs(b)}{"*" * (b is gen.built)}' for b in built)
     assert trace == PATHS[path][1]

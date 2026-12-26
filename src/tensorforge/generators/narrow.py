@@ -38,8 +38,8 @@ elastic kernels alone rank the acoustic ones as well as their own do.
 The narrow kernel gets every batch past that round where the instructions are
 at least 0.55 of the wide one's cost (`ISSUE`), it costs at most 0.85 of it
 (`MARGIN`), its registers do not outgrow the file by much (`NEED`) and an SM
-holds blocks enough of it (`BLOCKS`).  Of the 338 per-element kernels of those
-two jobs these are 81.  They take 0.58 of the time at 65536 and 262144
+holds blocks enough of it (`BLOCKS`).  Of GB200's 338 per-element kernels of
+those two jobs these are 81.  They take 0.58 of the time at 65536 and 262144
 elements, geometric mean, and none of them longer.  Up to one round of the
 wide kernel they take 1.20 times as long, which is why the launcher leaves
 those batches to it.  What it takes past them with both, over the wide kernel
@@ -52,18 +52,32 @@ A launch whose data come from memory is another matter.  Each read takes
 longer, and what the wide kernel then lacks is elements that wait side by
 side: of a kernel that issues little an SM holds as many elements as its
 blocks do, and those of the narrow one are up to four times as many.  So where
-the instructions are but 0.40 of the cost (`FAR_ISSUE`), or the narrow kernel
-costs up to as much as the wide one, it gets the launches that move more than
-half of what the cache holds (`least`): a smaller one may find its data in the
-cache, and then it would take longer.  Of those kernels, 82 of the grid, the
-narrow one over the wide one, by the bytes a launch moves past its first
-round, with the data of every launch in memory (Horizon 156920) and with those
-of the launch before still in the cache as far as they fit (Horizon 156711,
-156731):
+the instructions are but 0.40 of the cost (0.30 on GH200, `FAR_ISSUE`), or the
+narrow kernel costs up to as much as the wide one, it gets the launches that
+move more than half of what the cache holds (`least`): a smaller one may find
+its data in the cache, and then it would take longer.  Of those kernels, 82 of
+the grid, the narrow one over the wide one, by the bytes a launch moves past
+its first round, with the data of every launch in memory (Horizon 156920) and
+with those of the launch before still in the cache as far as they fit (Horizon
+156711, 156731):
 
     MB        up to 16   16-32   32-63   63-126   more
     memory      0.92      0.92    0.90     0.87   0.86
     cache       1.04      1.08    1.03     0.91   0.84
+
+GH200 has rates of its own, from 313 kernels of orders 2 to 8 on their own
+lanes and on eight, with the data of every launch in memory (Vista 1270817).
+A warp's reads cost no more there than their bytes, and its stores ten times
+what an access does on GB200: the narrow kernels of SeisSol's changes of
+basis, whose instructions are few beside the four elements they write at once,
+take up to twice as long.  The rule takes 76 of the 313, 21 of them from the
+first round on.  At 65536 elements and more those take 0.79 of the time, one
+of them 1.24 times as long, five 1.05 to 1.11 times and the rest 1.03 at most;
+all 313, those left to one kernel among them:
+
+    elements    4096   8192  16384  32768  65536  131072  262144
+    rule        0.98   0.97   0.97   0.96   0.95    0.94    0.94
+    best        0.96   0.94   0.94   0.93   0.92    0.91    0.91
 
 The operators: the host stores each in one order, the one the wide kernel
 offers it (`layout_offerings`), and a kernel on fewer lanes reads another --
@@ -78,7 +92,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple, TypeVar
 
 #: The lanes an element takes in the narrow kernel.  With sixteen to choose
 #: as well, and a third build, all kernels would be at 0.877 instead of 0.879.
@@ -87,14 +101,20 @@ LANES = 8
 #: What an element costs at a large batch on the whole device, in nanoseconds,
 #: by architecture, by prefix, and by the bytes of a number: a warp
 #: instruction, 1000 bytes of the element's own tensors read or written, and a
-#: global access of a warp for every element it serves (`cost`).  Where an
-#: architecture has none, nothing was measured, and no narrow kernel is built.
-RATES = {'sm_100': {4: (0.000663, 0.117, 0.000534),
-                    8: (0.00118, 0.0962, 0.000575)}}
+#: global read and a global store of a warp for every element it serves
+#: (`cost`).  Where an architecture has none, nothing was measured, and no
+#: narrow kernel is built.  With rates of their own the stores alone would
+#: carry the accesses of GB200, too (0.0030 and 0.0038): the fit is as much
+#: better as on GH200, and what the rule then takes is not.
+RATES: Dict[str, Dict[int, Tuple[float, float, float, float]]] = {
+    'sm_90': {4: (0.000672, 0.229, 0.0, 0.00713),
+              8: (0.000995, 0.237, 0.0, 0.0047)},
+    'sm_100': {4: (0.000663, 0.117, 0.000534, 0.000534),
+               8: (0.00118, 0.0962, 0.000575, 0.000575)}}
 
 #: The bytes the L2 cache of a device holds, by architecture, by prefix
-#: (NVIDIA's tuning guide for Blackwell).
-CACHE = {'sm_100': 126e6}
+#: (NVIDIA's tuning guides for Hopper and Blackwell).
+CACHE = {'sm_90': 50e6, 'sm_100': 126e6}
 
 #: The least share of the instructions in what the wide kernel costs for which
 #: the narrow one gets every batch past a round: below it the memory binds.
@@ -113,11 +133,13 @@ WIDE_NEED = 230
 MARGIN = 0.85
 
 #: The share of the instructions from which on a narrow kernel is built for
-#: the launches whose data the cache does not hold (`least`).  Those from 0.30
-#: to this, ten more, take as long as before in the mean, up to 1.24 times,
-#: and without those up to 0.50, which are 37, all kernels of the grid would be
-#: at 0.86 instead of 0.85 there (Horizon 156920).
-FAR_ISSUE = 0.40
+#: the launches whose data the cache does not hold (`least`), by architecture,
+#: by prefix.  On GB200 those from 0.30 to 0.40, ten more, take as long as
+#: before in the mean, up to 1.24 times, and without those up to 0.50, which
+#: are 37, all kernels of the grid would be at 0.86 instead of 0.85 there
+#: (Horizon 156920).  On GH200 the thirty from 0.30 to 0.40 take 0.93 of the
+#: time, and the nine from 0.20 to 0.30 as long as before (Vista 1270817).
+FAR_ISSUE = {'sm_90': 0.30, 'sm_100': 0.40}
 
 #: What a narrow kernel may cost for those launches, over the wide one's cost,
 #: without a look at its registers, and those it may need where it costs more,
@@ -157,13 +179,21 @@ class Cost:
         return self.issue + self.stream + self.accesses
 
 
-def rates(context) -> Optional[Tuple[float, float, float]]:
+_T = TypeVar('_T')
+
+
+def _by_model(table: Dict[str, _T], context) -> Optional[_T]:
+    """What `table`, keyed by the prefix of an architecture, has for
+    `context`'s."""
+    model = str(context.target.hw.model)
+    return next((entry for prefix, entry in table.items()
+                 if model.startswith(prefix)), None)
+
+
+def rates(context) -> Optional[Tuple[float, float, float, float]]:
     """The rates of `context`'s architecture and element type (`RATES`), or
     None where nothing was measured."""
-    for prefix, by_size in RATES.items():
-        if str(context.target.hw.model).startswith(prefix):
-            return by_size.get(context.fp_type.size())
-    return None
+    return (_by_model(RATES, context) or {}).get(context.fp_type.size())
 
 
 def cost(gen, stream: Optional[float] = None) -> Optional[Cost]:
@@ -177,14 +207,13 @@ def cost(gen, stream: Optional[float] = None) -> Optional[Cost]:
     hw, lanes = gen._context.target.hw, gen._num_threads
     issued = pipeline.instructions_per_element(mix, hw, lanes)
     served = max(1, hw.vec_unit_length // lanes)
-    accesses = sum(issued.get(category, 0)
-                   for category in ('global.load', 'global.store'))
-    instruction, kilobyte, access = known
+    instruction, kilobyte, read, store = known
     if stream is None:
         stream = kilobyte / 1000 * pipeline.stream_bytes(
             gen._given, gen._context.fp_type)
     return Cost(issue=instruction * sum(issued.values()), stream=stream,
-                accesses=access * accesses * served)
+                accesses=served * (read * issued.get('global.load', 0)
+                                   + store * issued.get('global.store', 0)))
 
 
 def _need(gen) -> float:
@@ -203,7 +232,7 @@ def no_use(gen, wide: Cost) -> Optional[str]:
     shared memory leaves an SM fewer blocks than its threads: four elements a
     warp take up to four times of it, and of 28 such kernels 27 were left
     with five narrow blocks or fewer."""
-    if wide.issue < FAR_ISSUE * wide.total:
+    if wide.issue < _by_model(FAR_ISSUE, gen._context) * wide.total:
         return 'the memory binds it'
     need = _need(gen)
     if need > WIDE_NEED:
@@ -239,7 +268,5 @@ def least(gen, wide: Cost) -> int:
     if (wide.issue >= ISSUE * wide.total and gen._resident_blocks() >= BLOCKS
             and cost(gen, wide.stream).total <= MARGIN * wide.total):
         return 0
-    cache, = (size for prefix, size in CACHE.items()
-              if str(gen._context.target.hw.model).startswith(prefix))
-    return math.ceil(cache / 2 / max(1, pipeline.stream_bytes(
-        gen._given, gen._context.fp_type)))
+    return math.ceil(_by_model(CACHE, gen._context) / 2 / max(
+        1, pipeline.stream_bytes(gen._given, gen._context.fp_type)))

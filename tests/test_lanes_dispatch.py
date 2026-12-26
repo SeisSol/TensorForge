@@ -74,7 +74,20 @@ KERNELS = {
     ('gpu_localFluxNodal[1]', 6, 'd'):
         r'the narrow kernel: \d+ registers a thread',
 }
-LATE = {SURFACE, TURN}
+#: GH200's, where the instructions need but 0.30 of the cost, a store counts
+#: ten times what it does on GB200 and a read nothing.
+HOPPER = {
+    GRAVITY: None,
+    # 0.39 of the cost
+    FLUX: None,
+    # few instructions beside the elements a warp would write one by one
+    TURN: 'the narrow kernel: the cost',
+    ('gpu_plConvertToNodal', 3, 's'): 'the memory binds it',
+}
+CASES = [('sm_100a', *kernel, reason) for kernel, reason in KERNELS.items()
+         ] + [('sm_90a', *kernel, reason)
+              for kernel, reason in HOPPER.items()]
+LATE = {('sm_100a', *SURFACE), ('sm_100a', *TURN), ('sm_90a', *FLUX)}
 
 
 def _ids(kernels):
@@ -145,14 +158,16 @@ def _context(arch='sm_100a', backend='cuda', fp_type=Datatype.F32, **options):
 
 
 def test_the_rates_are_of_what_was_measured():
-    """GB200's, by the bytes of a number."""
-    single, double = (narrow.rates(_context(fp_type=kind))
-                      for kind in (Datatype.F32, Datatype.F64))
-    assert single and double and single != double
-    for arch in ('sm_90a', 'sm_120'):
+    """GH200's and GB200's, by the bytes of a number."""
+    rates = [narrow.rates(_context(arch, fp_type=kind))
+             for arch in ('sm_90a', 'sm_100a')
+             for kind in (Datatype.F32, Datatype.F64)]
+    assert all(rates) and len(set(rates)) == 4
+    for arch in ('sm_86', 'sm_120'):
         assert narrow.rates(_context(arch)) is None
-    # and what the cache holds of every one
-    assert narrow.RATES.keys() == narrow.CACHE.keys()
+    # and what the cache holds of every one, and where its memory binds
+    assert (narrow.RATES.keys() == narrow.CACHE.keys()
+            == narrow.FAR_ISSUE.keys())
 
 
 def _counted(lanes, mix, stream=1000, monkeypatch=None, context=None):
@@ -168,21 +183,26 @@ def _counted(lanes, mix, stream=1000, monkeypatch=None, context=None):
         _metrics=SimpleNamespace(issue_mix=mix))
 
 
-def test_what_an_element_costs(monkeypatch):
+@pytest.mark.parametrize('arch', ['sm_100a', 'sm_90a'])
+def test_what_an_element_costs(monkeypatch, arch):
     """A warp's instructions and accesses are an element's share of it: a warp
     of eight lanes an element serves four, whose data lie apart, so that each
-    of its accesses counts four times."""
-    issue, kilobyte, access = narrow.rates(_context())
+    of its accesses counts four times.  Reads and stores have rates of their
+    own."""
+    issue, kilobyte, read, store = narrow.rates(_context(arch))
+    assert (read == store) is (arch == 'sm_100a')
     wide = narrow.cost(_counted(32, {'fp32': (300, 0), 'global.load': (40, 0),
                                      'global.store': (10, 0)},
+                                context=_context(arch),
                                 monkeypatch=monkeypatch))
     assert wide.issue == pytest.approx(350 * issue)
     assert wide.stream == pytest.approx(kilobyte)
-    assert wide.accesses == pytest.approx(50 * access)
+    assert wide.accesses == pytest.approx(40 * read + 10 * store)
     assert wide.total == wide.issue + wide.stream + wide.accesses
     # four times the statements a lane, on a quarter of the lanes
     eight = _counted(8, {'fp32': (1200, 0), 'global.load': (160, 0),
-                         'global.store': (40, 0)}, monkeypatch=monkeypatch)
+                         'global.store': (40, 0)}, context=_context(arch),
+                     monkeypatch=monkeypatch)
     slim = narrow.cost(eight)
     assert slim.issue == pytest.approx(wide.issue)
     assert slim.stream == pytest.approx(wide.stream)
@@ -191,18 +211,19 @@ def test_what_an_element_costs(monkeypatch):
     assert narrow.cost(eight, 0.25).stream == 0.25
     # nothing measured, or nothing counted
     assert narrow.cost(_counted(32, {'fp32': (1, 0)}, context=_context(
-        'sm_90a'), monkeypatch=monkeypatch)) is None
+        'sm_120'), monkeypatch=monkeypatch)) is None
     assert narrow.cost(_counted(32, {}, monkeypatch=monkeypatch)) is None
 
 
-def _asked(monkeypatch, need, blocks, lanes=32, mults=4, total=1.0):
+def _asked(monkeypatch, need, blocks, lanes=32, mults=4, total=1.0,
+           arch='sm_100a'):
     """A build whose bodies need `need` registers and of which an SM holds
     `blocks`, and which costs `total`."""
     monkeypatch.setattr(narrow, '_need', lambda gen: need)
     monkeypatch.setattr(narrow, 'cost', lambda gen, stream=None: (
         None if total is None else narrow.Cost(total - stream, stream, 0.0)))
     return SimpleNamespace(
-        _context=_context(), _num_threads=lanes,
+        _context=_context(arch), _num_threads=lanes,
         _launch=SimpleNamespace(mults_per_block=mults),
         _resident_blocks=lambda: blocks)
 
@@ -215,6 +236,10 @@ def test_when_a_narrow_build_is_not_worth_its_time(monkeypatch):
     assert narrow.no_use(_asked(monkeypatch, 230, 16), most) is None
     assert narrow.no_use(_asked(monkeypatch, 230, 16),
                          less) == 'the memory binds it'
+    # from 0.30 on where it was measured to pay
+    for issue, reason in ((3.0, None), (2.9, 'the memory binds it')):
+        assert narrow.no_use(_asked(monkeypatch, 230, 16, arch='sm_90a'),
+                             narrow.Cost(issue, 6.0, 1.0)) == reason
     assert narrow.no_use(_asked(monkeypatch, 231, 16),
                          most) == '231 registers a thread'
     assert narrow.no_use(_asked(monkeypatch, 90, 15),
@@ -250,23 +275,28 @@ def test_from_how_many_elements_on(monkeypatch):
     else from as many on as fill half of the cache."""
     monkeypatch.setattr(pipeline, 'stream_bytes', lambda given, kind: 1001)
 
-    def least(blocks=6, issue=0.55, total=0.85):
-        gen = _asked(monkeypatch, 100, blocks, total=total)
+    def least(blocks=6, issue=0.55, total=0.85, arch='sm_100a'):
+        gen = _asked(monkeypatch, 100, blocks, total=total, arch=arch)
         gen._given = ()
         return narrow.least(gen, narrow.Cost(issue, 0.2, 0.8 - issue))
     assert least() == least(16, 0.7, 0.5) == 0
     late = -(-narrow.CACHE['sm_100'] // 2002)
     assert least(blocks=5) == least(issue=0.54) == least(total=0.86) == late
     assert late == 62938
+    assert least(blocks=5, arch='sm_90a') == 24976
 
 
 # -- which kernels, and what their files hold --------------------------------- #
 
-@pytest.mark.parametrize('kernel', KERNELS, ids=_ids(KERNELS))
-def test_which_kernels_get_a_narrow_one(kernel):
+@pytest.mark.parametrize(
+    'arch,kernel,order,precision,reason', CASES,
+    ids=[f'{a}-{_ids([k])[0]}' for a, *k, _ in CASES])
+def test_which_kernels_get_a_narrow_one(arch, kernel, order, precision,
+                                        reason):
     """The file, its comment and its metadata say so, and the header does
     not: the launcher is the caller's one entry."""
-    gen, reason = _built(kernel), KERNELS[kernel]
+    kernel = (kernel, order, precision)
+    gen = _built(kernel, arch)
     name, text = gen.get_base_name(), gen.get_kernel()
     if reason is not None:
         assert re.fullmatch(reason, gen.built._narrow_refused)
@@ -282,11 +312,12 @@ def test_which_kernels_get_a_narrow_one(kernel):
     said, = (line.strip() for line in text.splitlines()
              if '// lanes_dispatch:' in line)
     least = gen.built._narrow_least
-    assert (least > 0) is (kernel in LATE)
+    assert (least > 0) is ((arch, *kernel) in LATE)
     if least:
         moved = pipeline.stream_bytes(gen.built._given,
                                       _subject(*kernel).datatype)
-        assert (least - 1) * moved < 63e6 <= least * moved
+        half = {'sm_100a': 63e6, 'sm_90a': 25e6}[arch]
+        assert (least - 1) * moved < half <= least * moved
     far = (f' and past {least} elements, whose data fill half of its cache'
            if least else '')
     assert said == (
@@ -574,7 +605,7 @@ def test_a_device_that_holds_no_block_of_the_first_kernel(launched):
     ('sm_100a', 'cuda', dict(stack_elements=2)),
     # a runtime it is not written for, and devices without rates
     ('sm_100a', 'acpp', {}),
-    ('sm_90a', 'cuda', {}), ('sm_120', 'cuda', {}),
+    ('sm_86', 'cuda', {}), ('sm_120', 'cuda', {}),
     ('gfx942', 'hip', {}), ('pvc', 'oneapi', {})],
     ids=lambda x: (x if isinstance(x, str) else '-'.join(x) or 'default'))
 def test_where_no_narrow_kernel_is_considered(arch, backend, options):

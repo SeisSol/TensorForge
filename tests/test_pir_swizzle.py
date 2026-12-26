@@ -684,7 +684,8 @@ def _windows(monkeypatch, descrs, arch='sm_90', backend='cuda', **options):
         warnings.simplefilter('ignore')
         Generator(descrs, Context(arch=arch, backend=backend,
                                   fp_type=Datatype.F32,
-                                  options=Options(**options))).generate()
+                                  options=Options(lanes_dispatch='off',
+                                                  **options))).generate()
     return seen
 
 

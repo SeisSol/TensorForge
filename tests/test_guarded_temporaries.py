@@ -183,7 +183,7 @@ def _operations(stated):
 
 
 def _plan(ops, monkeypatch):
-    """The plan of the kernel's one section."""
+    """The plan of the kernel's one section, on its own lanes alone."""
     from tensorforge.generators import generator
     made = []
 
@@ -192,7 +192,7 @@ def _plan(ops, monkeypatch):
             super().__init__(*args)
             made.append(self)
     monkeypatch.setattr(generator, 'SectionPlan', Plan)
-    ops.build()
+    ops.build(lanes_dispatch='off')
     return made[-1]
 
 
