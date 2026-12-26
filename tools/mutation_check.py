@@ -9454,12 +9454,24 @@ GROUPS = {
              '            if mults != self._group_size + self._producer_rows:\n', 1)),
     ]),
     # --- the high-order tile, H2: B in kept spans (tensorforge-hotile)
-    'hispans': ('tests/test_hiorder_tile.py -n 6', [
+    'hispans': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
+        'test_the_spans_option_defaults_to_kept',
+        'test_every_entry_of_b_is_in_exactly_one_kept_piece',
+        'test_dense_spans_are_whole_widths',
+        'test_the_spans_are_dense_where_known_zeros_are_not_skipped',
+        'test_a_block_of_no_entry_is_refused',
+        'test_the_table_holds_each_kept_piece_as_its_descriptors_read_it',
+        'test_the_kernel_multiplies_each_span_at_its_width',
+        'test_the_kernel_says_what_the_spans_keep',
+        'test_the_group_loop_takes_one_width_a_block',
+        'test_the_first_block_s_first_piece_is_whole',
+        'test_kept_and_dense_spans_compute_alike_on_the_oracle',
+        'test_two_trips_of_kept_spans_on_tcgen05_on_the_oracle')) + ' -n 6', [
         ("a span starting where its first entry is, off the engine's granule",
-         sub(ME_GROUP, '    lo = found[0] - found[0] % granule\n', '    lo = found[0]\n', 1)),
+         sub(ME_GROUP, '    return first - first % granule, hi\n', '    return first, hi\n', 1)),
         ("a span's last granule dropped",
-         sub(ME_GROUP, '    hi = min(stage.width, -(-(found[-1] + 1) // granule) * granule)\n',
-             '    hi = min(stage.width, (found[-1] + 1) // granule * granule)\n', 1)),
+         sub(ME_GROUP, '    hi = min(stage.width, -(-(last + 1) // granule) * granule)\n',
+             '    hi = min(stage.width, (last + 1) // granule * granule)\n', 1)),
         ("the first block's first piece not whole",
          sub(ME_GROUP, '            if not out and not pieces:\n                span = (0, stages[p].width)\n',
              '', 1)),

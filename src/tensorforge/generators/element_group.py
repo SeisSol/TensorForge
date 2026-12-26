@@ -3209,15 +3209,14 @@ def kept_span(section: GroupSection, step: Step, product: int, k0: int,
     if pattern is None:
         return 0, stage.width
     (r0, r1), (d0, d1) = stage.window
-    cols = range(d0 + k0, min(d1, d0 + k0 + rows))
-    found = [n for n in range(stage.width)
-             if r0 <= stage.n0 + n < r1
-             and any(pattern.is_nz((stage.n0 + n, kk)) for kk in cols)]
+    found = pattern.entries_in(
+        (max(r0, stage.n0), d0 + k0),
+        (min(r1, stage.n0 + stage.width), min(d1, d0 + k0 + rows)))
     if not found:
         return None
-    lo = found[0] - found[0] % granule
-    hi = min(stage.width, -(-(found[-1] + 1) // granule) * granule)
-    return lo, hi
+    first, last = found[0][0] - stage.n0, found[-1][0] - stage.n0
+    hi = min(stage.width, -(-(last + 1) // granule) * granule)
+    return first - first % granule, hi
 
 
 def _tile_pieces(section: GroupSection, step: Step) -> Tuple[
