@@ -473,7 +473,7 @@ def test_the_kernel_of_small_batches_is_one_function():
     """The twin a form of several elements hands a round to
     (`Options.form_dispatch`) runs no more than that.  The launcher asks for
     it first, and then which of the form's own functions the batch wants."""
-    gen = _built(('gpu_volume', 6, 'sm_90a'), multi_element='auto',
+    gen = _built(('gpu_volume', 8, 'sm_90a'), multi_element='auto',
                  ceiling_dispatch=12)
     text, (name, large) = gen.get_kernel(), _names(gen)
     assert _function(text, f'{name}_element')[0] == '128, 1'

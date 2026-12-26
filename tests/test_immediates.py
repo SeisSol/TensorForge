@@ -568,7 +568,7 @@ LITERAL = {'multi_element_values': 'literal'}
 KERNELS = {
     'corrector': lambda p: corrector._read(
         corrector._description('elastic', 4, p)),
-    'predictor': lambda p: nodal._descrs('acoustic', 4, p),
+    'predictor': lambda p: nodal._descrs('elastic', 4, p),
     'volume': lambda p: tfc._kernel('gpu_volume/sparse', 4, p),
 }
 

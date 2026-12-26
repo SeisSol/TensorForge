@@ -672,8 +672,8 @@ ROUNDS = {
     ('mixed', 'sm_90a', 'd'): ('000111-', '0001111'),
     ('added', 'sm_90a', 's'): ('000----', '000----'),
     ('added', 'sm_90a', 'd'): ('00-----', '00-----'),
-    ('copied', 'sm_90a', 's'): ('0000---', '00000--'),
-    ('copied', 'sm_90a', 'd'): ('0000---', '0000---')}
+    ('copied', 'sm_90a', 's'): ('000----', '000----'),
+    ('copied', 'sm_90a', 'd'): ('00-----', '00-----')}
 NONE = ('-' * 7,) * 2
 
 #: The rows of a cell's basis by order.
@@ -801,7 +801,7 @@ def test_elsewhere_auto_takes_them_where_they_won(arch, kernel, system,
     """On GH200, and on a target that was not measured by its rows: the
     corrector, which mixes an intermediate, in the slot form at o4 and o6, the
     acoustic one at o8 as well; the elastic Taylor expansion, which mixes
-    none, at o4."""
+    none, at o4 in F32."""
     form, why, _ = _taken(kernel, system, order, precision, arch)
     assert form == _picked(kernel, system, order, precision, arch), why
     if form == 'element':
@@ -986,12 +986,14 @@ def test_a_phase_reading_another_s_intermediate_is_refused():
 def test_the_bernstein_taylor_expansion_takes_the_slot_form(precision):
     """Its Horner sum alone, copies into intermediates and the operators
     that raise their degree: the slot form plans it, and `auto` takes it at
-    o4 on GB200 and GH200, where it won, and on the targets that take GH200's
-    rows."""
+    o4 where it won, on GB200, and in F32 on GH200 and the targets that take
+    GH200's rows."""
     descrs = _read(_description('bernstein', 4, precision,
                                 'gpu_derivativeTaylorExpansion'))
     assert eg.plan_form(eg.plan(descrs, me._context(
         'sm_90a', precision, **SLOTS))) == 'slots'
     for arch in ('sm_100a', 'sm_90a', 'sm_86'):
-        assert eg.plan_form(eg.plan(descrs, me._context(
-            arch, precision, multi_element='auto'))) == 'slots', arch
+        group = eg.plan(descrs, me._context(arch, precision,
+                                            multi_element='auto'))
+        assert (group is not None and eg.plan_form(group) == 'slots') is (
+            precision == 's' or arch == 'sm_100a'), arch

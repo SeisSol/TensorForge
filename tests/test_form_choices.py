@@ -330,7 +330,8 @@ MEASURED = ([(k, o) for k in ('gpu_volume', 'gpu_volume/sparse',
 
 #: The premultiplied fluxes measured at orders the fixture does not hold.
 MEASURED_MASTER = [('gpu_localFluxAll', 7), ('gpu_neighboringFlux[0]', 7),
-                   ('gpu_neighboringFlux[0]', 5)]
+                   ('gpu_neighboringFlux[0]', 5),
+                   ('gpu_neighboringFlux[0]', 3)]
 
 
 #: SeisSol's kernels the nodal branch's jobs measured (Horizon 133292, Vista
@@ -460,25 +461,27 @@ def test_auto_takes_the_form_its_table_names(kernel, order, precision, arch,
 #: operators: at o6 [0] 552, [1] 686, [11] 1540 and [5] 2698 premultiplied, [0]
 #: 384 and [2] 1608 in two.
 MASTER = {
+    ('gpu_derivative/sparse', '', 4): ('ssss', 'ssee'),
     ('gpu_derivative/sparse', '', 5): ('ssss', 'ssss'),
     ('gpu_derivative/sparse', '', 6): ('ssss', 'ssss'),
-    ('gpu_derivative/sparse', '', 7): ('sses', 'sses'),
+    ('gpu_derivative/sparse', '', 7): ('sses', 'ssss'),
     ('gpu_derivative', '', 7): ('ssee', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 4): ('ssss', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 5): ('ssss', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 6): ('ssss', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 7): ('ssse', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 8): ('sses', 'ssss'),
-    ('gpu_neighboringFlux[0]', 'Pre', 4): ('ssse', 'ssss'),
-    ('gpu_neighboringFlux[0]', 'Pre', 5): ('ssse', 'ssse'),
+    ('gpu_neighboringFlux[0]', 'Pre', 3): ('ssse', 'ssss'),
+    ('gpu_neighboringFlux[0]', 'Pre', 4): ('ssse', 'ssse'),
+    ('gpu_neighboringFlux[0]', 'Pre', 5): ('ssse', 'ssee'),
     ('gpu_neighboringFlux[0]', 'Pre', 6): ('eeee', 'ssee'),
     ('gpu_neighboringFlux[0]', 'Pre', 7): ('esee', 'ssse'),
     ('gpu_neighboringFlux[0]', 'Pre', 8): ('ssee', 'ssee'),
-    ('gpu_neighboringFlux[1]', 'Pre', 5): ('ssse', 'ssse'),
+    ('gpu_neighboringFlux[1]', 'Pre', 5): ('ssse', 'ssee'),
     ('gpu_neighboringFlux[1]', 'Pre', 6): ('ssee', 'ssee'),
     ('gpu_neighboringFlux[1]', 'Pre', 7): ('ssee', 'ssse'),
     ('gpu_neighboringFlux[1]', 'Pre', 8): ('ssee', 'ssee'),
-    ('gpu_neighboringFlux[5]', 'Pre', 4): ('ssse', 'ssss'),
+    ('gpu_neighboringFlux[5]', 'Pre', 4): ('ssse', 'ssse'),
     ('gpu_neighboringFlux[5]', 'Pre', 6): ('eeee', 'ssee'),
     ('gpu_neighboringFlux[5]', 'Pre', 7): ('ssee', 'ssse'),
     ('gpu_neighboringFlux[5]', 'Pre', 8): ('eeee', 'eeee'),
@@ -491,14 +494,14 @@ MASTER = {
     ('gpu_localFluxAll', '', 6): ('ssss', 'ssss'),
     ('gpu_localFluxAll', '', 7): ('ssse', 'ssss'),
     ('gpu_localFluxAll', '', 8): ('sess', 'ssss'),
-    ('gpu_localFlux[0]', '', 4): ('ssse', 'ssss'),
-    ('gpu_localFlux[2]', '', 4): ('ssse', 'ssss'),
+    ('gpu_localFlux[0]', '', 4): ('ssse', 'ssse'),
+    ('gpu_localFlux[2]', '', 4): ('ssse', 'ssse'),
     ('gpu_localFlux[0]', '', 5): ('ssse', 'ssse'),
     ('gpu_localFlux[2]', '', 5): ('ssse', 'ssse'),
     ('gpu_localFlux[0]', '', 6): ('sese', 'ssee'),
     ('gpu_localFlux[2]', '', 6): ('ssse', 'ssee'),
-    ('gpu_localFlux[0]', '', 7): ('ssee', 'ssse'),
-    ('gpu_localFlux[2]', '', 7): ('ssee', 'ssse'),
+    ('gpu_localFlux[0]', '', 7): ('ssee', 'ssee'),
+    ('gpu_localFlux[2]', '', 7): ('ssee', 'ssee'),
     ('gpu_localFlux[0]', '', 8): ('seee', 'seee'),
     ('gpu_localFlux[2]', '', 8): ('seee', 'ssee')}
 
@@ -518,6 +521,22 @@ def test_auto_takes_the_kernels_of_seissols_master_in_their_forms(
         for arch in ('sm_100a', 'sm_90a') for precision in 'sd')
         for system in ('elastic', 'acoustic')}
     assert (got['elastic'], got['acoustic']) == MASTER[kernel, pre, order]
+
+
+@pytest.mark.parametrize('order,clean,noisy', [(6, 3836, 7063),
+                                               (7, 8316, 15769)])
+def test_the_rounding_s_entries_keep_a_flux_per_element(order, clean, noisy):
+    """SeisSol multiplies localFluxAll's matrices out, and what the rounding
+    leaves in the place of a zero is a multiply-add of the slot form as any
+    other entry.  On GH200 in F32 the kernel without those entries takes that
+    form, and the one with them stays per element."""
+    for descrs, numbers, form in (
+            (_master('gpu_localFluxAll', order), clean, 'slots'),
+            (_seissol63(f'elastic-{order}-s-s1', 'gpu_localFluxAll'), noisy,
+             'element')):
+        assert eg.operator_numbers(eg.classify(descrs)[0]) == numbers
+        assert _form(eg.plan(descrs, me._context('sm_90a', 's',
+                                                 **AUTO))) == form
 
 
 #: neighboringFlux in two factors, by the rows of the basis: the nonzeros of
@@ -571,22 +590,60 @@ NONZEROS = {2: (40, 100, 206, 384, 660, 1064),
 POINTS = {10: 160, 20: 500, 35: 1260, 56: 2744, 84: 5376, 120: 9720}
 
 
+def _launched(lookups, section, arch):
+    """What a section takes on `arch`, a row's tile refused: `e`, the
+    per-element kernel alone, or the rounds of it ahead of the slot form."""
+    form, rounds = lookups
+    row = form(section, arch)
+    if row is not None and 'element' in (row.form, row.fallback):
+        return 'e'
+    row = rounds(section, arch)
+    return '0' if row is None else str(row.rounds)
+
+
 @pytest.mark.parametrize('operators', VISCOELASTIC)
 def test_the_viscoelastic_fluxes_of_a_face_on_gb200(operators, lookups):
-    form, rounds = lookups
-
-    def built(rows, dtype, numbers):
-        section = Section((False, 1, operators, rows, False), dtype,
-                          columns=15, numbers=numbers, work=POINTS[rows])
-        row = form(section, 'sm_100a')
-        if row is not None and 'element' in (row.form, row.fallback):
-            return 'e'
-        row = rounds(section, 'sm_100a')
-        return '0' if row is None else str(row.rounds)
     assert tuple(
-        ''.join(built(rows, dtype, numbers) for rows, numbers
-                in zip(POINTS, NONZEROS[operators]))
+        ''.join(_launched(lookups, Section(
+            (False, 1, operators, rows, False), dtype, columns=15,
+            numbers=numbers, work=POINTS[rows]), 'sm_100a')
+            for rows, numbers in zip(POINTS, NONZEROS[operators]))
         for dtype in (Datatype.F32, Datatype.F64)) == VISCOELASTIC[operators]
+
+
+#: The fluxes of a face on GH200 by element type, operator products and
+#: columns of the output -- four acoustic, nine elastic, 15 viscoelastic --
+#: from o2 to o8, as `_launched` says it.
+FACES = {('s', 1, 4): '0 0 0 e e 12 e', ('s', 1, 9): '0 0 8 e e e e',
+         ('s', 1, 15): '0 0 8 e e e e', ('s', 2, 4): '0 0 0 0 e e e',
+         ('s', 2, 9): '0 0 0 0 4 e e', ('s', 2, 15): '0 0 0 0 e e e',
+         ('s', 3, 15): '0 0 0 0 e e e', ('d', 1, 4): '0 0 e e e e e',
+         ('d', 1, 9): '0 e e e e e e', ('d', 1, 15): '0 e e e e e e',
+         ('d', 2, 4): '0 0 e e e e e', ('d', 2, 9): '0 0 e e e e e',
+         ('d', 2, 15): '0 0 e e e e e', ('d', 3, 15): '0 0 e e e e e'}
+#: nodalFlux's operator work by the rows of the basis: a face's points by
+#: those rows.
+NODAL_WORK = {4: 24, 10: 120, 20: 320, 35: 875, 56: 1848, 84: 3528, 120: 7320}
+
+
+@pytest.mark.parametrize('precision,operators,columns', FACES)
+def test_the_fluxes_of_a_face_on_gh200(precision, operators, columns,
+                                       lookups):
+    dtype = Datatype.F32 if precision == 's' else Datatype.F64
+    assert ' '.join(_launched(lookups, Section(
+        (False, 1, operators, rows, False), dtype, columns=columns,
+        work=work), 'sm_90a') for rows, work in NODAL_WORK.items()
+        ) == FACES[precision, operators, columns]
+
+
+def test_the_elastic_neighboring_flux_at_o5_on_gh200(lookups):
+    """Premultiplied and in F32 the one flux of a face with one operator there
+    that takes the slot form: its operator work tells it from nodalFlux, its
+    columns from the acoustic one and from neighborFluxExt."""
+    assert [_launched(lookups, Section((False, 1, 1, 35, False),
+                                       columns=columns, work=work), 'sm_90a')
+            for columns, work in ((9, 1225), (9, 875), (4, 1225), (15, 1225))
+            ] == ['3', 'e', 'e', 'e']
 
 
 #: (kernel, order, arch, form): where the tile refuses the section, the

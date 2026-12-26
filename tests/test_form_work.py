@@ -70,8 +70,9 @@ def _nodal(kernel, *tags):
 #: architectures these take it on -- a row of every one, those no earlier row
 #: takes them on.
 KEYED = [
-    # GH200, the tile's
+    # GH200, the tile's and neighboringFlux's at o5
     (_face(120), 7320, _nodal('gpu_nodalFlux[0]', 'elastic-8-s-s1'), GH200),
+    (_face(35), 1500, _fluxes((0, 1, 5, 11), 5), GH200),
     # GB200, both kinds of flux and every relation measured
     (_face(56), 1848, _nodal('gpu_nodalFlux[0]', 'elastic-6-s-s1'), GB200),
     (_face(84), 3528, _nodal('gpu_nodalFlux[0]', 'elastic-7-d-s1'), GB200),
@@ -105,6 +106,11 @@ KEYED = [
      _nodal('gpu_addVelocity[0]', 'elastic-8-d-s1'), NVIDIA)]
 
 
+#: The work of the kernels of a row that states more, by what it states: with
+#: its own the span would reach nodalFlux's 875.
+BEYOND = {1500: 1225}
+
+
 @functools.lru_cache(maxsize=None)
 def _measured(kind, *key):
     """`(section, precision)` of a kernel a `KEYED` entry names."""
@@ -128,14 +134,14 @@ def test_operator_work_sums_the_operator_boxes(kernel, order, work):
 
 def test_the_keyed_rows_are_the_kernels_the_jobs_measured():
     """The rows that state their work are `KEYED`'s, in its order, and each
-    states the work of the kernels it names, of its signature."""
+    states the work of the kernels it names (`BEYOND`), of its signature."""
     assert [(r.signature, r.work) for r in _keyed()] == [
         (signature, work) for signature, work, _, _ in KEYED]
     for signature, work, kernels, _ in KEYED:
         for kernel in kernels:
             section, _ = _measured(*kernel)
             assert eg.slot_signature(section) == signature, kernel
-            assert eg.operator_work(section) == work, kernel
+            assert eg.operator_work(section) == BEYOND.get(work, work), kernel
 
 
 def test_every_kernel_a_keyed_row_measured_takes_it():
@@ -181,7 +187,9 @@ FORMS = [('elastic-6-s-s1', 'gpu_nodalFlux[0]', 's', 'sm_90a', 'element'),
          ('elastic-6-s-s1', 'gpu_plConvertToModal', 's', 'sm_90a', 'slots'),
          ('elastic-6-s-s1', 'gpu_plConvertToNodal', 's', 'sm_100a', 'slots'),
          ('elastic-6-s-s1', 'gpu_plConvertToNodal', 's', 'sm_90a', 'element'),
-         ('elastic-4-s-s1', 'gpu_plConvertToNodal', 's', 'sm_90a', 'slots'),
+         ('elastic-4-s-s1', 'gpu_plConvertToNodal', 's', 'sm_90a', 'element'),
+         ('elastic-3-s-s1', 'gpu_plConvertToNodal', 's', 'sm_90a', 'slots'),
+         ('elastic-3-d-s1', 'gpu_plConvertToNodal', 'd', 'sm_90a', 'element'),
          ('elastic-4-s-s1', 'gpu_plConvertToNodal', 's', 'sm_100a', 'slots'),
          ('elastic-4-d-s1', 'gpu_plConvertToNodal', 'd', 'sm_100a', 'slots'),
          ('elastic-4-d-s1', 'gpu_plConvertToNodal', 'd', 'sm_90a', 'element'),

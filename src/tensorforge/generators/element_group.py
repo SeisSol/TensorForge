@@ -7381,12 +7381,12 @@ _F32_F64 = (Datatype.F32, Datatype.F64)
 #: columns held in registers 0.34 at 262144 elements.
 #:
 #: The rows of GH200 are of the same kernels, stored and bound as GB200's,
-#: with 16 bytes an access, 256 to 131072 elements (Vista 1271265).  Per
-#: element stay there the elastic corrector and the viscoelastic one of 15
-#: columns at o8 (1.00, the form behind a round of that kernel 1.12-1.33), the
-#: predictor from o5 on and in F64 from o4 on (1.00-1.06, 1.02-1.53), and the
-#: Taylor expansion from o7 on, in F64 and the elastic one from o6 on
-#: (1.00-1.10, 1.03-1.81).
+#: with 16 bytes an access, 256 to 131072 elements (Vista 1273231, 1273343).
+#: Per element stay there the elastic corrector and the viscoelastic one of 15
+#: columns at o8 (1.00, the form behind a round of that kernel 1.12-1.43), the
+#: predictor from o5 on and in F64 from o4 on (1.00-1.15, 1.03 on the mean,
+#: and 1.00-1.56, 1.23 on the mean), and the Taylor expansion from o5 on and
+#: in F64 from o4 on (1.00-1.10, 1.02 on the mean, and 1.07-2.21).
 #:
 #: Any other target takes GH200's rows (`MEASURED`): the A5000 (sm_86), too,
 #: ran the elastic Taylor expansion at o6 slower in the slot form, 1.59 times
@@ -7430,32 +7430,33 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
     LanesOnlyChoice('mixed', 'sm_90', (Datatype.F32,), (1, 35), 0,
                     'the corrector at o2 to o5 in F32: the form at every '
                     'batch leaves 1.00, a round of the per-element kernel '
-                    '1.07-2.03, that kernel alone 1.51-2.25'),
+                    '1.04-1.90, that kernel alone 1.17-2.20'),
     LanesOnlyChoice('mixed', 'sm_90', (Datatype.F64,), (1, 20), 0,
                     'the corrector at o2 to o4 in F64: the form at every '
                     'batch leaves 1.00, a round of the per-element kernel '
-                    '1.03-1.87, that kernel alone 1.30-2.04'),
+                    '1.06-1.83, that kernel alone 1.25-2.05'),
     LanesOnlyChoice('mixed', 'sm_90', (Datatype.F32,), (56, 84), 0,
                     'the elastic and the viscoelastic corrector at o6 and o7 '
-                    'in F32: the form at every batch leaves 1.00, a round of '
-                    'the per-element kernel 1.03-1.22, that kernel alone '
-                    '1.28-1.83', MANY),
+                    'in F32: the form at every batch leaves 1.00-1.02, a '
+                    'round of the per-element kernel 1.00-1.18, that kernel '
+                    'alone 1.31-1.95', MANY),
     LanesOnlyChoice('mixed', 'sm_90', (Datatype.F64,), (35, 84), 0,
                     'the viscoelastic corrector at o5 to o7 in F64: the form '
                     'at every batch leaves 1.00, a round of the per-element '
-                    'kernel 1.04-1.34, that kernel alone 1.27-2.36',
+                    'kernel 1.04-1.33, that kernel alone 1.28-2.55',
                     MORE),
     LanesOnlyChoice('mixed', 'sm_90', _F32_F64, (35, 84), 1,
                     'the corrector at o5 to o7 in F64, and the acoustic one '
-                    'at o6 and o7: leaves 1.00-1.02, the form alone '
-                    '1.00-1.24, the per-element kernel alone 1.05-1.51'),
+                    'at o6 and o7: leaves 1.00-1.03, the form alone '
+                    '1.00-1.19, the per-element kernel alone 1.09-1.41'),
     LanesOnlyChoice('mixed', 'sm_90', _F32_F64, (120, 120), 1,
-                    'the acoustic corrector at o8: leaves 1.00-1.01, the form '
-                    'alone 1.21, the per-element kernel alone 1.18-1.31', FEW),
+                    'the acoustic corrector at o8: leaves 1.00, the form '
+                    'alone 1.11-1.21, the per-element kernel alone '
+                    '1.25-1.40', FEW),
     LanesOnlyChoice('mixed', 'sm_90', _F32_F64, (120, 120), 0,
                     'the viscoelastic corrector of 27 columns at o8: the form '
                     'at every batch leaves 1.00, a round of the per-element '
-                    'kernel 1.17-1.74, that kernel alone 1.38-4.41',
+                    'kernel 1.15-1.68, that kernel alone 1.35-4.54',
                     (27, 27)),
     LanesOnlyChoice('added', 'sm_100', _F32_F64, (1, 35), 0,
                     'the predictor at o2 to o5: the form at every batch '
@@ -7479,12 +7480,13 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     '1.42-1.69'),
     LanesOnlyChoice('added', 'sm_90', (Datatype.F32,), (1, 20), 0,
                     'the predictor at o2 to o4 in F32: the form at every '
-                    'batch leaves 1.00, a round of the per-element kernel '
-                    '1.08-1.27, that kernel alone 1.22-1.60'),
+                    'batch leaves 1.00-1.11, 1.01 on the mean, a round of '
+                    'the per-element kernel 1.04-1.62, that kernel alone '
+                    '1.12-1.79'),
     LanesOnlyChoice('added', 'sm_90', (Datatype.F64,), (1, 10), 0,
                     'the predictor at o2 and o3 in F64: the form at every '
-                    'batch leaves 1.00-1.06, a round of the per-element '
-                    'kernel 1.05-1.14, that kernel alone 1.07-1.18'),
+                    'batch leaves 1.00-1.08, a round of the per-element '
+                    'kernel 1.08-1.28, that kernel alone 1.14-1.32'),
     LanesOnlyChoice('copied', 'sm_100', _F32_F64, (1, 56), 0,
                     'the Taylor expansion at o2 to o6: the form at every '
                     'batch leaves 1.00-1.04, a round of the per-element '
@@ -7506,19 +7508,14 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'the acoustic Taylor expansion at o7 in F64: leaves '
                     '1.00, the form alone 1.06, the per-element kernel alone '
                     '1.17'),
-    LanesOnlyChoice('copied', 'sm_90', (Datatype.F32,), (1, 35), 0,
-                    'the Taylor expansion at o2 to o5 in F32: the form at '
-                    'every batch leaves 1.00-1.13, 1.02 on the mean, a round '
-                    'of the per-element kernel 1.19-1.35, that kernel alone '
-                    '1.11-1.56'),
-    LanesOnlyChoice('copied', 'sm_90', (Datatype.F32,), (56, 56), 0,
-                    'the acoustic Taylor expansion at o6 in F32: the form at '
-                    'every batch leaves 1.00, a round of the per-element '
-                    'kernel 1.11, that kernel alone 1.20', FEW),
-    LanesOnlyChoice('copied', 'sm_90', (Datatype.F64,), (1, 35), 0,
-                    'the Taylor expansion at o2 to o5 in F64: the form at '
-                    'every batch leaves 1.00-1.05, a round of the per-element '
-                    'kernel 1.10-1.30, that kernel alone 1.09-1.30'),
+    LanesOnlyChoice('copied', 'sm_90', (Datatype.F32,), (1, 20), 0,
+                    'the Taylor expansion at o2 to o4 in F32: the form at '
+                    'every batch leaves 1.00-1.04, a round of the per-element '
+                    'kernel 1.13-1.35, that kernel alone 1.21-1.67'),
+    LanesOnlyChoice('copied', 'sm_90', (Datatype.F64,), (1, 10), 0,
+                    'the Taylor expansion at o2 and o3 in F64: the form at '
+                    'every batch leaves 1.00-1.13, a round of the per-element '
+                    'kernel 1.22-1.32, that kernel alone 1.15-1.26'),
 )
 
 
@@ -7615,14 +7612,16 @@ WORK_SPAN = 1.5
 #: the times and the jobs that measured them, and the fallback where the form
 #: is the tile.
 FORM_CHOICES: Tuple[FormChoice, ...] = (
-    # GH200: 499 kernels of SeisSol's master and of its nodal branch, elastic,
+    # GH200: 691 kernels of SeisSol's master and of its nodal branch, elastic,
     # acoustic and viscoelastic, o2 to o8 in F32 and F64, each in both forms
-    # from 256 to 131072 elements, the slot form in blocks of one warp, each
-    # launch on elements no cache holds (Vista 1271265).  The rows name what
-    # stays per element there, `DISPATCH_CHOICES` how many rounds of that
-    # kernel the slot form of the others comes behind.  A row's times are
-    # those over the faster form's at each launch, the geometric mean of a
-    # kernel's launches, from the least to the most of the row's kernels.
+    # from 256 to 131072 elements, the slot form in blocks of one warp, the
+    # per-element kernel with the one on eight lanes beside it where it has
+    # one (`Options.lanes_dispatch`), each launch on elements no cache holds
+    # (Vista 1273231, 1273343).  The rows name what stays per element there,
+    # `DISPATCH_CHOICES` how many rounds of that kernel the slot form of the
+    # others comes behind.  A row's times are those over the faster form's at
+    # each launch, the geometric mean of a kernel's launches, from the least
+    # to the most of the row's kernels.
     #
     # nodalFlux at o8 (120 x 61 = 7320): its per-element kernel spills there,
     # 255 registers and 376 bytes, and the tile ran 0.749 of its time (Vista
@@ -7634,79 +7633,109 @@ FORM_CHOICES: Tuple[FormChoice, ...] = (
                'literals 0.957 (Vista 1216364)',
                'element', work=7320),
     # The fluxes of one face: nodalFlux, neighboringFlux premultiplied and in
-    # two factors, the viscoelastic ones in up to three.
+    # two factors, the viscoelastic ones in up to three.  The row for
+    # neighboringFlux premultiplied at o5, 35 x 35 = 1225, states a work
+    # beyond that, so that nodalFlux's, 35 x 25 = 875, lies outside its span.
     FormChoice((False, 1, 2, 56, False), (Datatype.F32,), ('sm_90',), 'slots',
                'the elastic neighboringFlux in two factors at o6 in F32 on '
                'GH200, times over the faster form\'s: the slot form behind '
-               'four rounds of the per-element kernel 1.01-1.04, from 4096 '
-               'elements on 1.00-1.01, that kernel alone 1.03-1.09 and '
-               '1.04-1.11 (Vista 1271265)', columns=NINE),
-    FormChoice((False, 1, None, 84, False), (Datatype.F32,), ('sm_90',),
+               'four rounds of the per-element kernel 1.01-1.06, 1.03 on the '
+               'mean, that kernel alone 1.00-1.10, 1.04 on the mean (Vista '
+               '1273231, 1273343)', columns=NINE),
+    FormChoice((False, 1, 1, 84, False), (Datatype.F32,), ('sm_90',),
                'slots',
-               'the acoustic fluxes of one face at o7 in F32 on GH200, times '
-               'over the faster form\'s: the slot form behind twelve rounds '
-               'of the per-element kernel 1.00-1.04, from 4096 elements on '
-               '1.00-1.09, that kernel alone 1.00-1.16 and 1.00-1.34 (Vista '
-               '1271265)', columns=FEW),
+               'the acoustic fluxes of one face at o7 in F32 on GH200, '
+               'nodalFlux and neighboringFlux premultiplied, times over the '
+               'faster form\'s: the slot form behind twelve rounds of the '
+               'per-element kernel 1.00-1.03, that kernel alone 1.00-1.28 '
+               '(Vista 1273231, 1273343)', columns=FEW),
     FormChoice((False, 1, None, None, False), (Datatype.F32,), ('sm_90',),
                'element',
                'the other fluxes of one face at o6 to o8 in F32 on GH200, '
                'times over the faster form\'s: the per-element kernel '
-               '1.00-1.07, 1.01 on the mean, the slot form behind a round of '
-               'it 1.01-1.60 (Vista 1271265)', least=56),
+               '1.00-1.08, 1.01 on the mean, the slot form behind a round of '
+               'it 1.00-1.59, 1.21 on the mean (Vista 1273231, 1273343)',
+               least=56),
     FormChoice((False, 1, None, None, False), (Datatype.F64,), ('sm_90',),
                'element',
-               'the fluxes of one face at o5 to o8 in F64 on GH200, times '
-               'over the faster form\'s: the per-element kernel 1.00-1.10, '
+               'the fluxes of one face at o4 to o8 in F64 on GH200, times '
+               'over the faster form\'s: the per-element kernel 1.00-1.19, '
                '1.01 on the mean, the slot form behind a round of it '
-               '1.00-3.28 (Vista 1271265)', least=35),
-    FormChoice((False, 1, None, 20, False), (Datatype.F64,), ('sm_90',),
+               '1.00-3.87, 1.31 on the mean (Vista 1273231, 1273343)',
+               least=20),
+    FormChoice((False, 1, 1, 10, False), (Datatype.F64,), ('sm_90',),
                'element',
-               'the fluxes of one face at o4 in F64 on GH200, elastic and '
-               'viscoelastic, times over the faster form\'s: the per-element '
-               'kernel 1.00-1.08, the slot form behind a round of it '
-               '1.02-1.14 (Vista 1271265)', columns=MANY),
+               'nodalFlux, localFluxNodal and neighboringFlux premultiplied '
+               'at o3 in F64 on GH200, elastic and viscoelastic, times over '
+               'the faster form\'s: the per-element kernel 1.02-1.07, the '
+               'slot form 1.04-1.19 (Vista 1273231, 1273343)', columns=MANY),
+    FormChoice((False, 1, 1, 35, False), (Datatype.F32,), ('sm_90',),
+               'slots',
+               'the elastic neighboringFlux premultiplied at o5 in F32 on '
+               'GH200, times over the faster form\'s: the slot form behind '
+               'three rounds of the per-element kernel 1.01-1.02, that '
+               'kernel alone 1.03-1.37 (Vista 1273231, 1273343)', work=1500,
+               columns=NINE),
     FormChoice((False, 1, 1, 35, False), (Datatype.F32,), ('sm_90',),
                'element',
-               'the viscoelastic nodalFlux at o5 in F32 on GH200, times over '
-               'the faster form\'s: the per-element kernel 1.00, the slot '
-               'form behind a round of it 1.12 (Vista 1271265)', columns=MORE),
+               'the other fluxes of one face with one operator at o5 in F32 '
+               'on GH200, nodalFlux and localFluxNodal, neighboringFlux '
+               'acoustic and neighborFluxExt, times over the faster form\'s: '
+               'the per-element kernel 1.00-1.03, the slot form 1.05-1.24 '
+               '(Vista 1273231, 1273343)'),
     # localFluxAll: the slot form in two factors, but for the elastic one at
-    # o7 in F64, which stays per element in either.
+    # o7 in F64, which stays per element in either.  Premultiplied at o7 in
+    # F32 its operators hold 8316 nonzeros, with the rounding's entries 15769.
     FormChoice((False, 4, None, 84, False), (Datatype.F64,), ('sm_90',),
                'element',
                'the elastic localFluxAll at o7 in F64 on GH200, times over '
-               'the faster form\'s: the per-element kernel 1.00-1.01, the '
-               'slot form behind a round of it 1.06-1.14 (Vista 1271265)',
+               'the faster form\'s: the per-element kernel 1.00, the slot '
+               'form behind a round of it 1.10-1.89 (Vista 1273231, 1273343)',
                columns=MANY),
+    FormChoice((False, 4, 4, 84, False), (Datatype.F32,), ('sm_90',),
+               'slots',
+               'the elastic localFluxAll premultiplied at o7 in F32 on '
+               'GH200, 8316 nonzeros, times over the faster form\'s: the '
+               'slot form behind a round of the per-element kernel 1.00, '
+               'that kernel alone 1.05 (Vista 1273231, 1273343)',
+               numbers=11000, columns=MANY),
+    FormChoice((False, 4, 4, 84, False), (Datatype.F32,), ('sm_90',),
+               'element',
+               'the elastic localFluxAll premultiplied at o7 in F32 on '
+               'GH200, 15769 nonzeros, times over the faster form\'s: the '
+               'per-element kernel 1.00, the slot form behind a round of it '
+               '1.17 (Vista 1273343)', columns=MANY),
     # The plasticity's conversion to nodal values, one operator product.
     FormChoice((True, 0, 1, None, False), (Datatype.F32,), ('sm_90',),
                'element',
-               'plConvertToNodal at o5 and o6 in F32 on GH200, times over the '
-               'faster form\'s: the per-element kernel 1.00-1.01, the slot '
-               'form behind a round of it 1.01-1.06 (Vista 1271265)',
-               least=46),
+               'plConvertToNodal at o4 to o6 in F32 on GH200, times over the '
+               'faster form\'s: the per-element kernel 1.00-1.10, 1.02 on the '
+               'mean, the slot form 1.05-1.42, behind a round of that kernel '
+               '1.04-1.20 (Vista 1273231, 1273343)', least=24),
     FormChoice((True, 0, 1, None, False), (Datatype.F64,), ('sm_90',),
                'element',
-               'plConvertToNodal at o4 and o5 in F64 on GH200, times over the '
-               'faster form\'s: the per-element kernel 1.00, the slot form '
-               'behind a round of it 1.09-1.14 (Vista 1271265)', least=24),
+               'plConvertToNodal at o3 to o6 in F64 on GH200, times over the '
+               'faster form\'s: the per-element kernel 1.00-1.07, 1.01 on the '
+               'mean, the slot form 1.12-2.59, behind a round of that kernel '
+               '1.09-1.76 (Vista 1273231, 1273343)', least=14),
     # The derivative, an order a phase, its columns held in registers: past
     # 4096 elements the per-element kernel wins at the high orders.
     FormChoice((True, 18, 18, 84, False), _F32_F64, ('sm_90',), 'element',
                'the elastic derivative at o7 on GH200, its stars dense, times '
-               'over the faster form\'s: the per-element kernel 1.01-1.11, '
-               'the slot form behind a round of it 1.10-1.17 (Vista 1271265)',
+               'over the faster form\'s: the per-element kernel 1.00-1.03, '
+               'the slot form 1.09-1.19 (Vista 1273231, 1273343)',
                columns=MANY),
     FormChoice((True, None, None, None, True), (Datatype.F32,), ('sm_90',),
                'element',
-               'the derivative at o7 and o8 in F32 on GH200, its stars '
-               'sparse, times over the faster form\'s: the per-element kernel '
-               '1.01-1.03, the slot form behind a round of it 1.03-1.07, '
-               'acoustic (Vista 1271265); elastic the slot form 1.06x and '
-               '1.12x the per-element kernel\'s time from 256 to 131072 '
-               'elements, 1.16-1.27x from 16384 on (Vista 1271152)',
-               least=84),
+               'the elastic derivative at o7 and o8 in F32 on GH200, its '
+               'stars sparse, times over the faster form\'s: the per-element '
+               'kernel 1.06-1.10, the slot form 1.10-1.14, from 16384 '
+               'elements on 1.16-1.27x that kernel\'s time (Vista 1271152, '
+               '1273343)', columns=MANY, least=84),
+    FormChoice((True, 9, 9, 20, True), _F32_F64, ('sm_90',), 'element',
+               'the acoustic derivative at o4 on GH200, times over the faster '
+               'form\'s: the per-element kernel 1.04, the slot form 1.10 in '
+               'F32 and 1.19 in F64 (Vista 1273343)', columns=FEW),
     # SeisSol's fluxes as its master exports them (December 2026): the slot
     # form against the faster of the two per-element kernels, the operands
     # packed and not, elastic (`MANY` columns, nine) and acoustic (`FEW`,
@@ -8580,10 +8609,10 @@ class DispatchChoice:
 #: multi-element form `auto` takes, and up to how many rounds of it the
 #: launcher runs it: the first row that matches (`dispatch_choice`); nowhere
 #: else.  Measured on GB200 (Horizon 157743 to 157745 and 157788) and on GH200
-#: (Vista 1271265), under programmatic launch, SeisSol's kernels elastic,
-#: acoustic and viscoelastic, F32 and F64 -- its master's volume, derivative
-#: and fluxes at o4 to o8, the nodal branch's at o2 to o8 --, handed over as
-#: SeisSol hands them over.  The per-element kernel the dispatch builds
+#: (Vista 1273231, 1273343), under programmatic launch, SeisSol's kernels
+#: elastic, acoustic and viscoelastic, F32 and F64 -- its master's volume,
+#: derivative and fluxes at o4 to o8, the nodal branch's at o2 to o8 --, handed
+#: over as SeisSol hands them over.  The per-element kernel the dispatch builds
 #: (`generator.ELEMENT_OPTIONS`) and the form, launches one after another by
 #: the wall clock -- an event resolves 2 us on GB200, as long as the shortest
 #: launch lasts --, on GB200 from 512 to 262144 elements, on GH200 from 256 to
@@ -8597,16 +8626,18 @@ class DispatchChoice:
 #: rows and the forms' (`FORM_CHOICES`, `LANES_ONLY_CHOICES`) leave 1.008 on
 #: the mean, the slot form at every batch 1.082, behind one round 1.086, the
 #: per-element kernel alone 1.383 and the best rounds of each 1.001; over the
-#: 499 measured on GH200 1.007, 1.171, 1.139, 1.176 and 1.004.  The crossing
+#: 691 measured on GH200 1.012, 1.245, 1.182, 1.153 and 1.007.  The crossing
 #: came down since a first measurement (Horizon 151954, Vista 1263411), for a
-#: flux of one face from eight rounds to two and less on GB200 and to none on
-#: GH200 up to o5, past which most stay per element there: with a second
+#: flux of one face from eight rounds to two and less on GB200: with a second
 #: function of more blocks (`ceiling`), blocks of one warp (`SLOT_WARPS_ARCH`),
 #: the order of the products (`reassociate.fewest`) and on GB200 32 bytes an
-#: access (`Options.slot_access`).  Nothing else a section says parts them
-#: further: the crossing follows the time of a round of the per-element kernel
-#: against the form's first, and an estimate of the two from the work and the
-#: memory missed them by more than half.
+#: access (`Options.slot_access`).  On GH200 most fluxes of one face stay per
+#: element from o6 on, in F64 from o4 on: since the kernels address their
+#: accesses by the lane (`HINTED_ACCESS_IS_ASM`) the per-element one takes
+#: 0.92 to 0.95 of the time, and GB200's rows are older than that.  Nothing
+#: else a section says parts them further: the crossing follows the time of a
+#: round of the per-element kernel against the form's first, and an estimate of
+#: the two from the work and the memory missed them by more than half.
 DISPATCH_CHOICES: Tuple[DispatchChoice, ...] = (
     # -- GB200 (Horizon 157743-157745, 157788)
     # The derivative, an order a phase, and the plasticity's conversion to
@@ -8732,64 +8763,89 @@ DISPATCH_CHOICES: Tuple[DispatchChoice, ...] = (
                    'at o6 to o8 in F64 and at o7 and o8 in F32, and the '
                    'elastic localFluxAll premultiplied at o7 and o8: leaves '
                    '1.00-1.06, the form alone 1.00-1.28'),
-    # -- GH200 (Vista 1271265)
+    # -- GH200 (Vista 1273231, 1273343)
     # The derivative, an order a phase, and the plasticity's conversion to
     # nodal values, one operator product, their columns held in registers.
     DispatchChoice((True, None, None, None, None), _F32_F64, ('sm_90',),
                    'slots', 0,
-                   'the derivative at o4 on GH200, and plConvertToNodal at o3 '
-                   'and o4: the form at every batch leaves 1.00-1.06, a round '
-                   'of the per-element kernel 1.05-1.21', rows=24),
+                   'the elastic derivative at o3 to o8 on GH200, and '
+                   'plConvertToNodal at o3: the form at every batch leaves '
+                   '1.00-1.09, 1.02 on the mean, a round of the per-element '
+                   'kernel 1.01-1.29', columns=MANY),
     DispatchChoice((True, None, None, None, None), _F32_F64, ('sm_90',),
                    'slots', 0,
-                   'the elastic derivative at o5 on GH200: the form at every '
-                   'batch leaves 1.00, a round of the per-element kernel '
-                   '1.04-1.09',
-                   columns=MANY, rows=35),
+                   'the acoustic derivative at o5 on GH200: the form at every '
+                   'batch leaves 1.00-1.03, a round of the per-element kernel '
+                   '1.01-1.04', rows=35),
+    DispatchChoice((False, 3, 3, None, None), (Datatype.F32,), ('sm_90',),
+                   'slots', 0,
+                   'the elastic volume at o3 to o6 in F32 on GH200: the form '
+                   'at every batch leaves 1.00, a round of the per-element '
+                   'kernel 1.02-1.19', columns=MANY, rows=56),
     DispatchChoice((False, 3, 3, None, None), _F32_F64, ('sm_90',), 'slots',
-                   0, 'the volume at o4 and o5 on GH200: the form at every '
-                      'batch leaves 1.00-1.01, a round of the per-element '
-                      'kernel 1.00-1.27', rows=35),
+                   0, 'the volume at o3 to o5 in F64 on GH200, and the '
+                      'acoustic one at o4 and o5: the form at every batch '
+                      'leaves 1.00-1.11, 1.01 on the mean, a round of the '
+                      'per-element kernel 1.01-1.14', rows=35),
     # localFluxAll, its matrices premultiplied (four operator products) and in
     # two factors (eight).
+    DispatchChoice((False, 4, 4, 35, False), (Datatype.F32,), ('sm_90',),
+                   'slots', 1,
+                   'localFluxAll premultiplied at o5 in F32 on GH200: leaves '
+                   '1.00-1.03, the form alone 1.01-1.09'),
     DispatchChoice((False, 4, None, None, False), _F32_F64, ('sm_90',),
                    'slots', 0,
-                   'localFluxAll at o4 and o5 on GH200: the form at every '
-                   'batch leaves 1.00-1.01, a round of the per-element kernel '
-                   '1.00-1.15', rows=35),
+                   'localFluxAll at o3 to o5 on GH200: the form at every '
+                   'batch leaves 1.00-1.13, 1.00 on the mean, a round of the '
+                   'per-element kernel 1.01-1.25', rows=35),
     DispatchChoice((False, 4, 8, None, False), _F32_F64, ('sm_90',), 'slots',
                    0,
                    'the elastic localFluxAll in two factors at o6 on GH200: '
-                   'the form at every batch leaves 1.00-1.03, a round of the '
-                   'per-element kernel 1.02-1.03, that kernel alone 1.40-1.53',
+                   'the form at every batch leaves 1.00-1.01, a round of the '
+                   'per-element kernel 1.03-1.05, that kernel alone 1.37-1.56',
                    columns=MANY, rows=56),
     DispatchChoice((False, 4, None, 120, False), _F32_F64, ('sm_90',),
                    'slots', 2,
                    'the acoustic localFluxAll at o8 on GH200: leaves '
-                   '1.00-1.01, a round of the per-element kernel 1.03-1.06, '
-                   'the form alone 1.43-1.74',
+                   '1.00-1.02, the form alone 1.32-1.55; a round of the '
+                   'per-element kernel 1.03-1.06 (Vista 1271265)',
                    columns=FEW),
     # The fluxes of one face, where `FORM_CHOICES` leaves them the form.
     DispatchChoice((False, 1, 2, 56, False), (Datatype.F32,), ('sm_90',),
                    'slots', 4,
                    'the elastic neighboringFlux in two factors at o6 in F32 '
-                   'on GH200: leaves 1.01-1.04, a round of the per-element '
-                   'kernel 1.01-1.06, that kernel alone 1.03-1.09',
+                   'on GH200: leaves 1.01-1.06, a round of the per-element '
+                   'kernel 1.02-1.13, that kernel alone 1.00-1.10',
                    columns=NINE),
-    DispatchChoice((False, 1, None, 84, False), (Datatype.F32,), ('sm_90',),
+    DispatchChoice((False, 1, 1, 84, False), (Datatype.F32,), ('sm_90',),
                    'slots', 12,
-                   'the acoustic fluxes of one face at o7 in F32 on GH200: '
-                   'leaves 1.00-1.04, four rounds of the per-element kernel '
-                   '1.00-1.08, the form alone 1.10-1.54, the per-element '
-                   'kernel alone 1.00-1.16',
+                   'the acoustic fluxes of one face at o7 in F32 on GH200, '
+                   'nodalFlux and neighboringFlux premultiplied: leaves '
+                   '1.00-1.03, a round of the per-element kernel 1.00-1.07, '
+                   'the form alone 1.24-1.43, the per-element kernel alone '
+                   '1.00-1.28',
                    columns=FEW),
+    DispatchChoice((False, 1, 1, 35, False), (Datatype.F32,), ('sm_90',),
+                   'slots', 3,
+                   'the elastic neighboringFlux premultiplied at o5 in F32 on '
+                   'GH200: leaves 1.01-1.02, the form alone 1.02-1.05, the '
+                   'per-element kernel alone 1.03-1.37', columns=NINE),
+    DispatchChoice((False, 1, 1, 20, False), (Datatype.F32,), ('sm_90',),
+                   'slots', 8,
+                   'the fluxes of one face with one operator at o4 in F32 on '
+                   'GH200, elastic and viscoelastic: leaves 1.00-1.08, 1.02 '
+                   'on the mean, a round of the per-element kernel 1.01-1.13, '
+                   'the form alone 1.00-1.10, that kernel alone 1.02-1.16',
+                   columns=MANY),
     DispatchChoice((False, 1, None, None, False), _F32_F64, ('sm_90',),
                    'slots', 0,
-                   'the fluxes of one face at o2 to o5 in F32 on GH200, and '
-                   'in F64 at o2 and o3, acoustic at o4: the form at every '
-                   'batch leaves 1.00-1.10, 1.01 on the mean, a round of the '
-                   'per-element kernel 1.00-1.36, 1.11 on the mean'),
-    # plConvertToModal, the plasticity's conversion back.
+                   'the other fluxes of one face at o2 to o5 in F32 on GH200, '
+                   'and in F64 at o2 and o3: the form at every batch leaves '
+                   '1.00-1.08, 1.02 on the mean, a round of the per-element '
+                   'kernel 1.01-1.31, 1.12 on the mean'),
+    # plConvertToModal, the plasticity's conversion back, where its launch
+    # takes no mask of the elements (Vista 1271265): with one, as SeisSol
+    # launches it, it stays per element.
     DispatchChoice((False, 0, 1, None, False), _F32_F64, ('sm_90',), 'slots',
                    0, 'plConvertToModal at o3 and o4 on GH200: the form at '
                       'every batch leaves 1.00, a round of the per-element '
@@ -8799,9 +8855,9 @@ DISPATCH_CHOICES: Tuple[DispatchChoice, ...] = (
     DispatchChoice((None, None, None, None, None), _F32_F64, ('sm_90',),
                    'slots', 1,
                    'the volume and localFluxAll at o6 to o8 on GH200, the '
-                   'elastic derivative at o6 and the acoustic one from o5 on, '
-                   'and plConvertToModal at o6: leaves 1.00-1.04, the form '
-                   'alone 1.00-1.43'),
+                   'acoustic derivative from o6 on, and plConvertToModal at '
+                   'o6: leaves 1.00-1.05, 1.01 on the mean, the form alone '
+                   '1.00-1.36'),
 )
 
 

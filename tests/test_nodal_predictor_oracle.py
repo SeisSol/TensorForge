@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import pytest
 
-import test_form_choices as tfc
 import test_multi_element as me
 import test_nodal_predictor as nodal
 
@@ -61,7 +60,8 @@ def test_the_slot_form_against_the_per_element_kernel_on_the_oracle(
     # form stands the kernel of the small batches (`Options.form_dispatch`)
     slots = me._generate(nodal._descrs(system, order, precision),
                          me._context('sm_90', precision, form_dispatch='off',
-                                     **tfc.AUTO))
+                                     multi_element='force',
+                                     multi_element_fma='slots'))
     group = slots.built._element_group
     assert group is not None and group.lanes.mapping is not None
     element = me._generate(nodal._descrs(system, order, precision),

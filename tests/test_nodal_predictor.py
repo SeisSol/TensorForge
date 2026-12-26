@@ -173,43 +173,48 @@ def test_what_the_layout_still_refuses(store, order, precision, form, why):
                                        **tfc.AUTO)) is None
 
 
-#: (arch, order, precision, form): the form `auto` takes the branch's
-#: predictor in, the derivative's with its stars sparse: the slot form, by
-#: `auto`'s rule or the rows of the derivative (`FORM_CHOICES`), and the
-#: per-element kernel by its row at o8 in F32 on GH200, whose rows sm_86 takes.
-AUTO_PICKS = [(arch, order, precision,
-               'element' if (order, precision) == (8, 's')
-               and arch != 'sm_100a' else 'slots')
-              for arch in ('sm_90a', 'sm_100a', 'sm_86')
+AUTO_PICKS = [(arch, order, precision) for arch in ('sm_90a', 'sm_100a',
+                                                    'sm_86')
               for order in (4, 6, 8) for precision in 'sd']
+
+#: The orders and precisions at which the derivative with its stars sparse
+#: stays per element on GH200, whose rows sm_86 takes, by its rows of
+#: `FORM_CHOICES`.  Elsewhere the slot form, by a row or `auto`'s rule.
+PER_ELEMENT = {'elastic': ((8, 's'),), 'acoustic': ((4, 's'), (4, 'd'))}
+
+
+def _picked(system, arch, order, precision):
+    """The form `auto` takes the branch's predictor in: the derivative's."""
+    return ('element' if arch != 'sm_100a'
+            and (order, precision) in PER_ELEMENT[system] else 'slots')
 
 
 @pytest.mark.parametrize('system', list(SYSTEMS))
-@pytest.mark.parametrize('arch,order,precision,form', AUTO_PICKS,
-                         ids=[f'o{o}{p}-{a}' for a, o, p, _ in AUTO_PICKS])
+@pytest.mark.parametrize('arch,order,precision', AUTO_PICKS,
+                         ids=[f'o{o}{p}-{a}' for a, o, p in AUTO_PICKS])
 def test_auto_takes_the_predictor_as_the_derivative(system, arch, order,
-                                                    precision, form):
+                                                    precision):
     """`auto` takes the predictor (`AUTO_READ_THEN_ADDED`) in the form of
     the derivative of its signature, in the slot form the group `force`
     takes in it."""
     descrs = _descrs(system, order, precision)
     group = eg.plan(descrs, me._context(arch, precision, **tfc.AUTO))
-    assert tfc._form(group) == form
-    if form == 'slots':
+    assert tfc._form(group) == _picked(system, arch, order, precision)
+    if group is not None:
         forced = eg.plan(descrs, me._context(arch, precision, **ts.SLOTS))
         assert (group.elements, group.lanes) == (forced.elements,
                                                  forced.lanes)
 
 
-@pytest.mark.parametrize('arch,order,precision,form', AUTO_PICKS,
-                         ids=[f'o{o}{p}-{a}' for a, o, p, _ in AUTO_PICKS])
-def test_the_derivative_keeps_its_form(arch, order, precision, form):
+@pytest.mark.parametrize('arch,order,precision', AUTO_PICKS,
+                         ids=[f'o{o}{p}-{a}' for a, o, p in AUTO_PICKS])
+def test_the_derivative_keeps_its_form(arch, order, precision):
     """The derivative itself, its stars sparse, in the forms the predictor
     takes, and its comment says nothing of an add."""
     descrs = ru._read(_sparse(_store('elastic', order, precision),
                               'elastic'))
     group = eg.plan(descrs, me._context(arch, precision, **tfc.AUTO))
-    assert tfc._form(group) == form
+    assert tfc._form(group) == _picked('elastic', arch, order, precision)
     assert group is None or 'added into' not in group.form_note
 
 
