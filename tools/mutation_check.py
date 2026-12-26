@@ -16642,6 +16642,81 @@ GROUPS['unstored'] = (
          '            return [], {}\n', 1)),
 ])
 
+GROUPS['foldzeros'] = ('tests/test_fold_zeros.py -n 4', [
+    ('what a box leaves out ahead of it is no zero',
+     sub(DESCRIPTIONS, '    return any(lower[d] > 0 or (d < len(shape) and '
+                       'upper[d] < shape[d])\n',
+         '    return any((d < len(shape) and upper[d] < shape[d])\n', 1)),
+    ('what a box leaves out behind it is no zero',
+     sub(DESCRIPTIONS, '    return any(lower[d] > 0 or (d < len(shape) and '
+                       'upper[d] < shape[d])\n',
+         '    return any(lower[d] > 0\n', 1)),
+    ('what a box leaves out along an axis the fold keeps',
+     sub(DESCRIPTIONS, '    self.zeros = (self._leaves_out(var, self.dims) '
+                       'if zeros is None\n',
+         '    self.zeros = (self._leaves_out(var, range(rank)) '
+         'if zeros is None\n', 1)),
+    ('a slice that ends where its tensor does',
+     sub(DESCRIPTIONS, '    shape = [] if var.sliced else '
+                       'list(var.tensor.shape)\n',
+         '    shape = list(var.tensor.shape)\n', 1)),
+    ('the views say it where the frontend does',
+     sub(DESCRIPTIONS, '    self.zeros = (self._leaves_out(var, self.dims) '
+                       'if zeros is None\n',
+         '    self.zeros = (self._leaves_out(var, self.dims) '
+         'if not zeros\n', 1)),
+    ('a fold into a scratch that forgets the zero',
+     sub(LEGALIZE, '                          prefer_align=d.prefer_align, '
+                   'zeros=d.zeros)]\n',
+         '                          prefer_align=d.prefer_align)]\n', 1)),
+    ('a fold of a stack that forgets the zero',
+     sub(STACKING, 'prefer_align=d.prefer_align, zeros=d.zeros)\n',
+         'prefer_align=d.prefer_align)\n', 1)),
+    ('a member of a family that forgets the zero',
+     sub(ANTIUNIFY, "                              getattr(descr, "
+                    "'prefer_align', False),\n"
+                    '                              zeros=descr.zeros)\n',
+         "                              getattr(descr, "
+         "'prefer_align', False))\n", 1)),
+    ('a fold with the zero and one without it are alike',
+     sub(ANTIUNIFY, "getattr(descr, 'prefer_align', False)), descr.zeros)\n",
+         "getattr(descr, 'prefer_align', False)))\n", 1)),
+    ('the instruction is not told',
+     sub(POINTWISE, 'self._num_threads, zeros=descr.zeros))\n',
+         'self._num_threads))\n', 1)),
+    ('only a lane without a row brings the zero',
+     sub(REDUCTION, '        acc = (writer.const(self._start(), acc_type)\n'
+                    '               if self._zeros and not rest else None)\n',
+         '        acc = None\n', 1)),
+    ('a loop that starts from the identity',
+     sub(REDUCTION, 'inits=(self._start(),),\n',
+         'inits=(self._neutral(),),\n', 1)),
+    ('every fold starts from a zero',
+     sub(REDUCTION, '        return 0.0 if self._zeros else '
+                    'self._neutral()\n',
+         '        return 0.0\n', 1)),
+    ('the padding of a column is a zero',
+     sub(YATETO, '      if extents and not view.sliced and '
+                 'view.tensor.bbox.upper()[0] >= extents[0]:\n',
+         '      if False:\n', 1)),
+    ('the rows of a tensor are never left out',
+     sub(YATETO, '      if extents and not view.sliced and '
+                 'view.tensor.bbox.upper()[0] >= extents[0]:\n',
+         '      if extents and not view.sliced:\n', 1)),
+    ('a slice goes as far as its tensor',
+     sub(YATETO, '      extents = list(upper if view.sliced else '
+                 'view.tensor.shape)\n',
+         '      extents = list(view.tensor.shape)\n', 1)),
+    ('what a description says of the extents is not read',
+     sub(YATETO, "zeros=self._leaves_out(args[0], dims, "
+                 "d.get('extents'))))\n",
+         'zeros=self._leaves_out(args[0], dims, None)))\n', 1)),
+    ('the rows ahead of a box are not looked for',
+     sub(YATETO, '    return any(lower[axis] > 0 or upper[axis] < '
+                 'extents[axis] for axis in dims)\n',
+         '    return any(upper[axis] < extents[axis] for axis in dims)\n',
+         1)),
+])
 GROUPS['lanechoices'] = ('tests/test_lane_choices.py -n 4', [
     ('a run of rows chosen by a branch',
      sub(SYM, '                elif context.get_user_options()'

@@ -45,12 +45,16 @@ class ReductionInstruction(CrossLaneFold, ComputeInstruction):
                  operation: ReductionOperator,
                  prefer_align: bool,
                  num_threads: int,
-                 permute: List[int] = None):
+                 permute: List[int] = None,
+                 zeros: bool = False):
         super(ReductionInstruction, self).__init__(context)
         self._dest = dest
         self._op = src
         self._dims = sorted(dims)
         self._operation = operation
+        #: Whether a zero takes part that the operand's box leaves out
+        #: (`ReductionDescr`).
+        self._zeros = zeros
         self._permute = permute
         self._prefer_align = prefer_align
         self._num_threads = num_threads
@@ -370,7 +374,11 @@ class ReductionInstruction(CrossLaneFold, ComputeInstruction):
                                         valid=valid)
             return self._fold_axes(writer, inner, rest, 0)
 
-        acc = None
+        # The zero an operand's box leaves out: no lane need be without an
+        # element (`_exchange_width`), so every lane starts from it.  A loop
+        # over the other contracted axes does so by itself.
+        acc = (writer.const(self._start(), acc_type)
+               if self._zeros and not rest else None)
         for slot in range(self._slots(src_lead)):
             lo = slot * self._num_threads
             if lo + self._num_threads <= extent:
@@ -473,9 +481,9 @@ class ReductionInstruction(CrossLaneFold, ComputeInstruction):
         if lo >= hi:
             # An empty contraction is the neutral element by definition.  It
             # cannot come out of the loop below, which would never run.
-            return writer.const(self._neutral(), acc_type)
+            return writer.const(self._start(), acc_type)
 
-        loop = writer.for_(lo, hi, 1, inits=(self._neutral(),),
+        loop = writer.for_(lo, hi, 1, inits=(self._start(),),
                            types=(acc_type,), unroll=True, hint=f'r{axis}')
         with loop:
             index[axis] = Variable(str(loop.induction), Datatype.I32,
@@ -497,6 +505,11 @@ class ReductionInstruction(CrossLaneFold, ComputeInstruction):
         # by accident for the infinities, since `float('-INFINITY')` parses,
         # and not at all for `0.0f`, which does not.
         return self._operation.neutral(self._dtype)
+
+    def _start(self):
+        """What a fold starts from: a zero where the operand's box leaves one
+        out, as one zero does for any number of them, else the identity."""
+        return 0.0 if self._zeros else self._neutral()
 
     def _combine(self, writer: Writer, acc, value):
         from tensorforge.backend.pir.core import ScalarType

@@ -274,4 +274,4 @@ class _Stacker:
       raise self.refuse(f'`{d}` lands in a destination shaped otherwise than '
                         f'what it keeps')
     return ReductionDescr(self.view(d.dest), self.view(d.var), list(d.dims),
-                          d.op, prefer_align=d.prefer_align)
+                          d.op, prefer_align=d.prefer_align, zeros=d.zeros)

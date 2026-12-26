@@ -148,6 +148,8 @@ def _reduction(d: ReductionDescr):
 
     def run(arrays):
         value = fold.reduce(arrays[source['name']][_cells(source)], axis=axes)
+        if d.zeros:
+            value = fold(value, 0)
         # A full reduction may land in a buffer of one entry.
         _assign(dest, np.reshape(value, [
             hi - lo for lo, hi in zip(*dest['bbox'])]), arrays)

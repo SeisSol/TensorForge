@@ -349,7 +349,7 @@ class _Legalizer:
   def _reduction(self, d):
     dest, accumulate = self._accumulator(d)
     out = [ReductionDescr(dest, d.var, d.dims, d.op,
-                          prefer_align=d.prefer_align)]
+                          prefer_align=d.prefer_align, zeros=d.zeros)]
     out += self._scale(dest, d.alpha)
     out += accumulate()
     return out

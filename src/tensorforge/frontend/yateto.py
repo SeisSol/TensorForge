@@ -192,6 +192,24 @@ class DescriptionReader(Reader):
         f'ReductionDescr.')
     return dims
 
+  @staticmethod
+  def _leaves_out(view, dims, extents):
+    """Whether a reduction over `dims` meets entries of its operand that the
+    box of `view` leaves out, all of them zero (`ReductionDescr.zeros`).
+
+    `extents` is how far the operand's axes go, where the description states
+    it.  Where not, its tensor's shape is, with two exceptions.  A slice has
+    axes of its own, and the shape says nothing of them.  And a first axis
+    that is stored to its end may end in the padding of a column, which is no
+    entry: a maximum over negative rows must not become zero for it.
+    """
+    lower, upper = view.bbox.lower(), view.bbox.upper()
+    if extents is None:
+      extents = list(upper if view.sliced else view.tensor.shape)
+      if extents and not view.sliced and view.tensor.bbox.upper()[0] >= extents[0]:
+        extents[0] = upper[0]
+    return any(lower[axis] > 0 or upper[axis] < extents[axis] for axis in dims)
+
   def add_operation_new(self, d):
     kind = d['type']
     result = self.tensor_ref(d['result'])
@@ -267,13 +285,15 @@ class DescriptionReader(Reader):
                                                alpha=self._factor(linear)))
     elif kind == 'reduction':
       assert len(args) == 1
+      dims = self._reduction_dims(d['result'], d['args'][0])
       self._descr_list.append(ReductionDescr(result,
                                              args[0],
-                                             self._reduction_dims(d['result'], d['args'][0]),
+                                             dims,
                                              self.convert_reduction_op(d['optype']),
                                              prefer_align=False,
                                              add=add,
-                                             alpha=self._factor(linear)))
+                                             alpha=self._factor(linear),
+                                             zeros=self._leaves_out(args[0], dims, d.get('extents'))))
     else:
       raise NotImplementedError(f'yateto exported an operation of type {kind!r}')
 

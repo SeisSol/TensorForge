@@ -145,9 +145,17 @@ class Operations:
 
     def largest(self, dest, a, when=''):
         """`dest[i] = max over j of a[i, j]`."""
-        self._note(ReductionDescr(self._view(dest), self._view(a), [1],
-                                  MaxOperator()), when)
-        self._compute(dest, lambda now: now[a].max(axis=1), when)
+        self.folded(dest, a, 1, MaxOperator(), when)
+
+    def folded(self, dest, a, axis, operator, when='', add=False):
+        """`dest (+)=` the fold of `a` by `operator` along `axis`, which may
+        be several."""
+        fold = {'max': np.max, 'min': np.min, 'mul': np.prod}[operator.irop()]
+        axes = list(axis) if isinstance(axis, tuple) else [axis]
+        self._note(ReductionDescr(self._view(dest), self._view(a), axes,
+                                  operator, add=add), when)
+        self._compute(dest, lambda now: fold(now[a], axis=axis) + (
+            now[dest] if add else 0), when)
 
     def decide(self, flag, a, b, when=''):
         """`flag = a > b`, of two numbers."""

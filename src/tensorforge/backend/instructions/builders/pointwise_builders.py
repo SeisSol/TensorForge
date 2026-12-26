@@ -202,4 +202,4 @@ class ReductionBuilder(OperationBuilder):
         var, = operands
         self._instructions.append(ReductionInstruction(
             self._context, dest, var, descr.dims, descr.op,
-            descr.prefer_align, self._num_threads))
+            descr.prefer_align, self._num_threads, zeros=descr.zeros))

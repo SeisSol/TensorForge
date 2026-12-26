@@ -230,7 +230,7 @@ def _attrs(descr) -> Tuple:
                 bool(getattr(descr, 'prefer_align', False)))
     if isinstance(descr, ReductionDescr):
         return ('reduction', _op_key(descr.op), tuple(descr.dims),
-                bool(getattr(descr, 'prefer_align', False)))
+                bool(getattr(descr, 'prefer_align', False)), descr.zeros)
     if isinstance(descr, BarrierDescription):
         return ('barrier', bool(descr.trueBarrier()))
     if isinstance(descr, RegionDescription):
@@ -560,7 +560,8 @@ def rebuild(descr: OperationDescription,
 
     if isinstance(descr, ReductionDescr):
         return ReductionDescr(views[0], views[1], descr.dims, descr.op,
-                              getattr(descr, 'prefer_align', False))
+                              getattr(descr, 'prefer_align', False),
+                              zeros=descr.zeros)
 
     raise ValueError(f'no way to rebuild a {type(descr).__name__}')
 

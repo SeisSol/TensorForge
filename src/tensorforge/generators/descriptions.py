@@ -526,10 +526,16 @@ class ReductionDescr(OperationDescription):
   destination's is that minus ``dims``.  Folding it into ElementwiseDescr would
   require unifying ranges across operands, which a pointwise operation does
   without, so it keeps its own descriptor carrying ``op`` and ``dims``.
+
+  ``zeros`` says that the operand has entries along ``dims`` which its box
+  leaves out.  They are zero, and the fold takes a zero for them: the largest
+  of three negative numbers and a zero is zero.  A frontend that knows how far
+  the axes go states it; otherwise the views do (`_leaves_out`).
   """
 
   def __init__(self, dest, var, dims: List[int], op: ReductionOperator,
-               prefer_align: bool = False, add=False, alpha=None):
+               prefer_align: bool = False, add=False, alpha=None,
+               zeros: Optional[bool] = None):
     self.dest = dest
     self.var = var
     self.dims = list(dims)
@@ -548,6 +554,8 @@ class ReductionDescr(OperationDescription):
             f'reduction: axis {d} out of range for a rank-{rank} operand')
     if len(set(self.dims)) != len(self.dims):
       raise InternalError(f'reduction: repeated axis in {self.dims}')
+    self.zeros = (self._leaves_out(var, self.dims) if zeros is None
+                  else bool(zeros))
 
     kept = [var.bbox.size(i) for i in range(rank) if i not in self.dims]
     got = list(dest.bbox.sizes())
@@ -563,6 +571,16 @@ class ReductionDescr(OperationDescription):
     var.tensor.set_data_flow_direction(DataFlowDirection.SOURCE)
     dest.tensor.set_data_flow_direction(DataFlowDirection.SINK)
     _note_write(dest.tensor, self.add)
+
+  @staticmethod
+  def _leaves_out(var, dims) -> bool:
+    """Whether the box of `var` leaves out entries along one of `dims`: ahead
+    of it, or up to the tensor's extent behind it.  Behind the box of a slice
+    there may be some too, and nothing here says so."""
+    lower, upper = var.bbox.lower(), var.bbox.upper()
+    shape = [] if var.sliced else list(var.tensor.shape)
+    return any(lower[d] > 0 or (d < len(shape) and upper[d] < shape[d])
+               for d in dims)
 
   def legal(self) -> bool:
     """Whether the builder takes this as it is: overwriting, unscaled."""
@@ -606,7 +624,8 @@ class ReductionDescr(OperationDescription):
                 ops=[view_dict(self.var, data, pack)],
                 target=[kept],
                 permute=[list(range(self.var.bbox.rank()))],
-                add=False)
+                add=False,
+                **({'zeros': True} if self.zeros else {}))
 
 class GemmDescr(MultilinearDescr):
   def __init__(self,
