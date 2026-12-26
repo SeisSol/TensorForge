@@ -17,6 +17,8 @@ rewritten exactly as one from yateto's reader.
 
 Per descriptor, in list order:
 
+* a number among the operands, or as a factor, is of the type the tensors
+  beside it are computed in (`_typed`);
 * a multilinear that adds on a product with an operand that stores nothing
   (`0.0 * C`) adds zero and is dropped (`_adds_zero`);
 * a `SELECT` whose condition is one value per batch element becomes two
@@ -50,7 +52,7 @@ from typing import List
 
 import numpy as np
 
-from tensorforge.common.basic_types import Addressing
+from tensorforge.common.basic_types import Addressing, Datatype, work_type
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import Operation
@@ -69,6 +71,27 @@ def legalize(descr_list: List) -> List:
 def _is_num(x) -> bool:
   """A constant operand, as `ElementwiseDescr.scalar_srcs` counts one."""
   return isinstance(x, (int, float, np.integer, np.floating))
+
+
+def _is_literal(x) -> bool:
+  """An operand without axes whose value is known: a number written into the
+  kernel, as yateto hands one over."""
+  tensor = getattr(x, 'tensor', None)
+  return (tensor is not None and tensor.addressing is Addressing.SCALAR
+          and not tensor.shape and tensor.has_values())
+
+
+def _holds(datatype, view) -> bool:
+  """Whether `datatype` has the number a literal stands for, up to rounding.
+  Not where single precision has it as zero or as infinity, nor a type that
+  few numbers are near enough in, half precision."""
+  if datatype is not Datatype.F32:
+    return datatype is Datatype.F64
+  data = view.tensor.get_values()
+  value, = np.ravel(list(data.values()) if isinstance(data, dict) else data)
+  single = np.finfo(np.float32)
+  return (value == 0 or not np.isfinite(value)
+          or single.tiny <= abs(value) <= single.max)
 
 
 def _empty(view) -> bool:
@@ -111,6 +134,7 @@ class _Legalizer:
     uses = _uses(descr_list)
     out = []
     for descr in descr_list:
+      descr = _typed(descr)
       if isinstance(descr, ElementwiseDescr):
         descr = _simplify(descr)
       if isinstance(descr, MultilinearDescr) and _adds_zero(descr):
@@ -525,6 +549,54 @@ def _stacked_rows(d, a, c):
                          [[0, 1], [0, 1]] + [list(p) for p in d.permute[2:]],
                          add=False, strict_match=False, prefer_align=False)
   out.condition = d.condition
+  return out
+
+
+# --------------------------------------------------------------------------- #
+# Numbers
+# --------------------------------------------------------------------------- #
+
+def _typed(d):
+  """`d` with the numbers it names, operands and factor, in the type its
+  tensors are computed in (`work_type`).
+
+  A number has no type of its own, but it arrives as a tensor with one:
+  yateto gives it the architecture's, and one without takes the context's.
+  In a kernel of single precision tensors built for double precision a
+  factor of -1 was a double so, and with it every product it scales, sums
+  and all.  A number in single precision beside doubles is taken as the
+  double it was written as.
+
+  Left alone where a tensor has no type yet, and where that type does not
+  have the number (`_holds`)."""
+  tensors = [view for view in d.matrix_list() if not _is_literal(view)]
+  factor = getattr(d, 'alpha', None)
+  kinds = [view.tensor.datatype for view in tensors]
+  if None in kinds:
+    return d
+  work = work_type(kinds, None)
+
+  def typed(x):
+    if (not _is_literal(x) or x.tensor.datatype is work
+        or not _holds(work, x)):
+      return x
+    view = copy.copy(x)
+    view.tensor = copy.copy(x.tensor)
+    view.tensor.datatype = work
+    view.tensor.restates = x.tensor
+    return view
+
+  operands = 'ops' if isinstance(d, MultilinearDescr) else 'srcs'
+  before = getattr(d, operands, [])
+  after = [typed(x) for x in before]
+  scaled = typed(factor)
+  if scaled is factor and all(x is y for x, y in zip(before, after)):
+    return d
+  out = copy.copy(d)
+  if before:
+    setattr(out, operands, after)
+  if factor is not None:
+    out.alpha = scaled
   return out
 
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import io
 import math
+import re
 import warnings
 
 import numpy as np
@@ -36,7 +37,7 @@ from tensorforge.generators.generator import Generator
 from tensorforge.generators.legalize import legalize
 from tensorforge.reference import kernel_eval
 
-F32 = Datatype.F32
+F16, F32, F64 = Datatype.F16, Datatype.F32, Datatype.F64
 
 
 def _view(alias, shape, box=None, datatype=F32):
@@ -258,6 +259,94 @@ def test_an_identity_keeps_the_rest_of_the_statement():
     assert computed.op == Operation.COPY and computed.srcs == [copy.dest]
     assert put.add and put.dest.tensor is c.tensor
     assert all(x.condition is d.condition for x in (copy, computed, put))
+
+
+# --------------------------------------------------------------------------- #
+# Numbers
+# --------------------------------------------------------------------------- #
+
+def _number(value, datatype=F64):
+    """A number as yateto hands it over: of the architecture's type."""
+    return SubTensor(Tensor([], Addressing.SCALAR, data=np.array(value),
+                            datatype=datatype))
+
+
+def _scaled(number, types=(F32, F32, F32)):
+    """`C[i,j] += number A[i,k] B[k,j]`, `types` those of C, A and B."""
+    c, a, b = (_view(alias, shape, datatype=datatype) for alias, shape,
+               datatype in zip('CAB', ([8, 4], [8, 4], [4, 4]), types))
+    return MultilinearDescr(c, [a, b, number], [[0, -1], [-1, 1], []],
+                            [[0, 1], [0, 1], []], add=True,
+                            strict_match=False, prefer_align=False)
+
+
+@pytest.mark.parametrize('types,value,came,typed', [
+    ((F32, F32, F32), -1.0, F64, F32),
+    ((F32, F32, F32), 0.1, F64, F32),
+    ((F32, F32, F32), 0.0, F64, F32),
+    ((F32, F32, F32), 0.1, None, F32),
+    ((F32, F64, F32), 0.1, F32, F64),
+    ((F64, F32, F32), 0.1, F32, F64),
+    ((F32, F64, F32), 0.1, F64, F64),
+    ((F32, F32, F32), 1e-39, F64, F64),
+    ((F32, F32, F32), 1e39, F64, F64),
+    ((F16, F16, F16), 0.5, F64, F64),
+    ((F32, None, F32), 0.5, F64, F64),
+], ids=['single', 'rounded', 'zero', 'none stated', 'a double operand',
+        'a double result', 'as it came', 'too small', 'too large', 'half',
+        'a tensor without a type'])
+def test_a_number_is_of_the_type_its_tensors_are_computed_in(types, value,
+                                                            came, typed):
+    number = _number(value, came)
+    d = _scaled(number, types)
+    out, = legalize([d])
+    kept = out.ops[2].tensor
+    assert kept.datatype is typed and kept.get_values() == value
+    # the caller's is as it was, and named where there is another
+    assert number.tensor.datatype is came and d.ops[2] is number
+    assert (out is d) == (came is typed)
+    assert (getattr(kept, 'restates', None) is number.tensor) == (
+        came is not typed)
+
+
+def test_a_factor_and_an_operand_of_an_operation_are_numbers_too():
+    c, a = _view('C', [8]), _view('A', [8, 4])
+    _, scaled = legalize([ReductionDescr(c, a, [1], AddOperator(),
+                                         alpha=_number(0.5))])
+    assert [op.tensor.datatype for op in scaled.ops] == [F32, F32]
+    least, = legalize([ElementwiseDescr(Operation.MIN, c,
+                                        [_view('B', [8]), _number(0.5)])])
+    assert [x.tensor.datatype for x in least.srcs] == [F32, F32]
+
+
+def test_a_number_the_caller_passes_keeps_its_type():
+    """Its value is not known, and the caller's type is the parameter's."""
+    w = SubTensor(Tensor([], Addressing.SCALAR, alias='w', datatype=F64))
+    d = _scaled(w)
+    assert legalize([d]) == [d]
+
+
+@pytest.mark.parametrize('arch,backend', [('sm_100a', 'cuda'),
+                                          ('gfx942', 'hip')])
+def test_a_factor_makes_no_double_of_a_product_of_floats(arch, backend):
+    """In a kernel built for double precision.  Its shared memory is counted
+    in doubles still, but none is declared as a value or an image."""
+    gen = Generator([_scaled(_number(-1.0))],
+                    Context(arch=arch, backend=backend, fp_type=F64))
+    with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        gen.generate()
+    body = re.sub(r'//.*', '', gen.get_kernel())
+    assert '-1.0f' in body and not re.search(r'\bdouble \w', body)
+
+
+def test_a_factor_of_minus_one_is_computed():
+    d = _scaled(_number(-1.0))
+    d.add = False
+    read = _computed([d])
+    out, x, y = read(d.dest, 32), read(d.ops[0], 32), read(d.ops[1], 16)
+    want = -(x.reshape(4, 8).T @ y.reshape(4, 4).T).T.ravel()
+    assert np.allclose(out, want, rtol=1e-6), out
 
 
 # --------------------------------------------------------------------------- #
