@@ -959,6 +959,8 @@ and lets every launch take the next batch of them, from the first again where
 fewer are left; every row says how many there were (`elements`). Take N such
 that its elements hold several times the cache's bytes -- 262144 for SeisSol's
 kernels -- and at least two batches, or the launch is the warm one again.
+`compare.py` keeps the two apart where it is given runs of both kinds: the
+configuration is then `baseline, 262144 elements` beside `baseline`.
 
 For most kernels the two agree on what is faster. The ones that wait for
 memory change places: eight lanes an element instead of 32 took 1.04 to 1.08

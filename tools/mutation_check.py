@@ -17235,6 +17235,21 @@ GROUPS['benchforms'] = ('tests/test_bench_suite.py -n 4', [
      sub(Path('tools/bench/suite.py'), ", multi_element_fma='slots'", '', 1)),
 ])
 
+BENCH_COMPARE = Path('tools/bench/compare.py')
+GROUPS['benchwalks'] = ('tests/test_bench_compare.py -n 4', [
+    ('launches that walk under the name of those that do not',
+     sub(BENCH_COMPARE, '    out.split_walks()\n', '', 1)),
+    ('launches that walk named so where all of them do',
+     sub(BENCH_COMPARE, 'if len({p.walked for p in rows}) < 2:',
+         'if False:', 1)),
+    ('a kernel that gave no time left under the plain name',
+     sub(BENCH_COMPARE, '        rows = self.points + self.failed\n',
+         '        rows = self.points\n', 1)),
+    ('a walk whose elements nobody can read',
+     sub(BENCH_COMPARE, "f'{p.config}, {p.walked} elements'",
+         "f'{p.config}, walked'", 1)),
+])
+
 GROUPS['lanechoices'] = ('tests/test_lane_choices.py -n 4', [
     ('a run of rows chosen by a branch',
      sub(SYM, '                elif context.get_user_options()'

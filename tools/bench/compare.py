@@ -177,6 +177,9 @@ class Point:
     #: The export the kernel was captured from, where the row or the run's
     #: directory says (`capture.capture_of`).
     capture: Optional[Capture] = None
+    #: How many elements the launches of its run walked through
+    #: (`run.py --elements`), None where every launch took the same ones.
+    walked: Optional[int] = None
 
     @property
     def kernel(self) -> str:
@@ -281,6 +284,21 @@ class Field:
             for p in self.points + self.failed:
                 if p.arch == arch:
                     p.arch = f'{p.backend}-{arch}'
+
+    def split_walks(self) -> None:
+        """A launch that takes other elements than the one before
+        (`run.py --elements`) reads its data from memory, one that takes the
+        same finds them in the cache as far as they fit.  Where the runs
+        differ in that, how many elements a run's launches walked through is
+        part of the configuration, `baseline, 262144 elements` beside
+        `baseline`: every view keys a measurement by its configuration, and
+        would hold one time against the other as if the code had changed."""
+        rows = self.points + self.failed
+        if len({p.walked for p in rows}) < 2:
+            return
+        for p in rows:
+            if p.walked:
+                p.config = f'{p.config}, {p.walked} elements'
 
     def machine_name(self, arch: str, backend: str) -> str:
         """What the views call the machine of a row of `arch` and
@@ -483,9 +501,12 @@ def collect(targets: Sequence[Path]) -> Field:
                 continue
             seen.add(bench.resolve())
             try:
-                rows = _results(json.loads(bench.read_text()))
+                blob = json.loads(bench.read_text())
             except (OSError, ValueError):
                 continue
+            rows = _results(blob)
+            walked = ((blob.get('run') or {}).get('elements')
+                      if isinstance(blob, dict) else None)
             # Per row, since one file may hold several exports; the
             # directory only for rows that do not say.
             by_path = capture_of(bench.parent, [])
@@ -511,7 +532,8 @@ def collect(targets: Sequence[Path]) -> Field:
                     device=row.get('device') or '',
                     datatype=row.get('datatype') or '',
                     batch=int(row.get('batch') or 0),
-                    row=row, order=order, run=run, capture=captured))
+                    row=row, order=order, run=run, capture=captured,
+                    walked=walked))
             for name in ('ceiling.json', 'roofline.json'):
                 ceiling = _load_ceiling(bench.parent / name)
                 if ceiling:
@@ -528,6 +550,7 @@ def collect(targets: Sequence[Path]) -> Field:
         _name_machines(out, out.points[first_point:] + out.failed[first_failed:],
                        ceilings)
     out.split_backends()
+    out.split_walks()
     return out
 
 

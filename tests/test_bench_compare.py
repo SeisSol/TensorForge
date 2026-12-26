@@ -154,6 +154,29 @@ def test_one_gpu_under_two_backends_is_two_machines(tmp_path):
     assert got.ceiling_archs == ['esimd-Max 1550', 'oneapi-Max 1550']
 
 
+def test_launches_that_walk_are_a_configuration_of_their_own(tmp_path):
+    """The same kernel timed with its data in the cache and from memory:
+    under one name a view would keep one of the two, or hold one against
+    the other as if the code had changed."""
+    for name, elements, ns in (('elastic-4-s-s1', None, 80.0),
+                               ('elastic-4-s-s1-cold', 262144, 100.0)):
+        _write(tmp_path, name,
+               [_row('k', 'baseline', 'sm_90', 4096, ns),
+                {'workload': 'k', 'config': 'narrow', 'error': 'not built'}])
+        path = tmp_path / name / 'bench.json'
+        path.write_text(json.dumps(
+            {'run': {'elements': elements}, **json.loads(path.read_text())}))
+    got = compare.collect([tmp_path])
+    assert sorted((p.config, p.row['event_ns']) for p in got.points) == [
+        ('baseline', 80.0), ('baseline, 262144 elements', 100.0)]
+    assert sorted(p.config for p in got.failed) == [
+        'narrow', 'narrow, 262144 elements']
+    assert got.reference == 'baseline'
+    # One kind of launch alone needs no telling apart.
+    alone = compare.collect([tmp_path / 'elastic-4-s-s1-cold'])
+    assert alone.configs == ['baseline']
+
+
 # ----------------------------------------------------------------------
 # What the views say
 # ----------------------------------------------------------------------
