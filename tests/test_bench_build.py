@@ -92,7 +92,7 @@ def test_what_a_workload_cost_to_make_is_recorded(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(cmd, 0, '', '')
 
     monkeypatch.setattr(bench_build, '_compile_one', compile_one)
-    monkeypatch.setattr(bench_build.subprocess, 'run', link)
+    monkeypatch.setattr(subprocess, 'run', link)
     unit = _unit(('a', 'square_notrans'))
     built = bench_build.build(unit, cache=tmp_path)
     a, = built.workloads

@@ -46,7 +46,6 @@ import hashlib
 import io
 import json
 import os
-import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -59,7 +58,7 @@ for extra in (ROOT / 'src', ROOT / 'tests', ROOT / 'tools'):
     if str(extra) not in sys.path:
         sys.path.insert(0, str(extra))
 
-from harness import driver_bench                                # noqa: E402
+from harness import driver_bench, whole_files                   # noqa: E402
 from tensorforge import toolchain                               # noqa: E402
 from tensorforge.analysis.cost import (Cost, list_cost,         # noqa: E402
                                        sequence_cost)
@@ -440,12 +439,12 @@ def _restore_compile_cost(record: WorkloadBuild, path: Path) -> None:
 
 def _compile_one(cc: str, compiler: Compiler, arch: str, src: Path,
                  obj: Path) -> Tuple[bool, str]:
-    cmd = [cc, *compiler.compile_flags(arch), '-c', '-I', str(INCLUDE),
-           '-I', str(src.parent), str(src), '-o', str(obj)]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    proc = whole_files.make(
+        [cc, *compiler.compile_flags(arch), '-c', '-I', str(INCLUDE),
+         '-I', str(src.parent), str(src)], obj)
     if proc.returncode != 0:
         (src.with_suffix('.log')).write_text(
-            ' '.join(cmd) + '\n\n' + proc.stdout + '\n' + proc.stderr)
+            ' '.join(proc.args) + '\n\n' + proc.stdout + '\n' + proc.stderr)
         head = [ln for ln in proc.stderr.splitlines() if 'error' in ln.lower()]
         return False, '\n'.join(head[:3]) or 'compile failed'
     return True, proc.stderr
@@ -524,10 +523,8 @@ def build(unit: BuildUnit, cache: Path = CACHE,
     paths: Dict[str, Path] = {}
     for name, src in sources.items():
         path = out / f'{driver_bench.slug(name)}{compiler.source_suffix()}'
-        path.write_text(src)
+        whole_files.put(path, src)
         paths[name] = path
-    driver_path = out / f'driver{compiler.source_suffix()}'
-    driver_path.write_text(driver)
 
     by_name = {r.name: r for r in records}
 
@@ -552,22 +549,23 @@ def build(unit: BuildUnit, cache: Path = CACHE,
             record.compile_s = seconds
             record.object_bytes = obj.stat().st_size
             tag = driver_bench.slug(name)
-            (out / f'{tag}.remarks').write_text(message)
+            whole_files.put(out / f'{tag}.remarks', message)
             # Beside the remarks, so that a cache hit, which compiles
             # nothing, still says what the compilation cost.
-            (out / f'{tag}.cost.json').write_text(json.dumps(
+            whole_files.put(out / f'{tag}.cost.json', json.dumps(
                 {'compile_s': seconds, 'object_bytes': record.object_bytes}))
 
     objects = [str(r.obj) for r in records if r.ok]
     if not objects:
         return UnitBuild(unit, None, records, 'every workload refused to build')
 
-    # The driver is rewritten for the survivors only: a symbol declared in the
-    # table but never defined is a link error, and losing the whole binary to
-    # one workload is exactly what compiling them apart is there to avoid.
-    driver_path.write_text(
-        driver_bench.emit_driver([r.name for r in records if r.ok],
-                                 unit.target.backend))
+    # The driver names the survivors only: a symbol declared in the table but
+    # never defined is a link error, and losing the whole binary to one
+    # workload is exactly what compiling them apart is there to avoid.
+    driver_path = out / f'driver{compiler.source_suffix()}'
+    whole_files.put(driver_path,
+                    driver_bench.emit_driver([r.name for r in records if r.ok],
+                                             unit.target.backend))
 
     # The driver and the auxiliary are compiled first and the link is given
     # objects only.  Mixing the two kinds on one command line is what a
@@ -586,12 +584,11 @@ def build(unit: BuildUnit, cache: Path = CACHE,
                              f'see {out / "link.log"}')
         objects.append(str(obj))
 
-    link = [cc, *compiler.link_flags(unit.target.arch), *objects,
-            '-o', str(exe)]
-    proc = subprocess.run(link, capture_output=True, text=True, check=False)
+    proc = whole_files.make(
+        [cc, *compiler.link_flags(unit.target.arch), *objects], exe, keep=True)
     if proc.returncode != 0:
         (out / 'link.log').write_text(
-            ' '.join(link) + '\n\n' + proc.stdout + '\n' + proc.stderr)
+            ' '.join(proc.args) + '\n\n' + proc.stdout + '\n' + proc.stderr)
         return UnitBuild(unit, None, records,
                          f'link failed; see {out / "link.log"}')
     return UnitBuild(unit, exe, records)

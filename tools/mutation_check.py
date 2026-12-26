@@ -17485,6 +17485,61 @@ GROUPS['benchstreams'] = ('tests/test_bench_streams.py -n 4', [
      sub(BENCH_COMPARE, "streams=said.get('streams')", 'streams=None', 1)),
 ])
 
+WHOLE_FILES = Path('tests/harness/whole_files.py')
+BENCH_BUILD = Path('tools/bench/build.py')
+HARNESS_BUILD = Path('tests/harness/toolchain.py')
+
+# Two runs that build one program at the same time, in one directory
+# (`harness.whole_files`).
+GROUPS['wholefiles'] = ('tests/test_whole_files.py -n 4', [
+    ('a file written at its place',
+     sub(WHOLE_FILES, "    part = path.with_name(f'{path.stem}."
+                      "{uuid.uuid4().hex[:12]}{path.suffix}')\n",
+         '    part = path\n', 1)),
+    ('a program put over the one that is there',
+     sub(WHOLE_FILES, ' and not (keep and path.exists())', '', 1)),
+    ('one name for every run\'s own',
+     sub(WHOLE_FILES, '{uuid.uuid4().hex[:12]}', '{0:012x}', 1)),
+    ('a name of another kind',
+     sub(WHOLE_FILES, '{uuid.uuid4().hex[:12]}{path.suffix}',
+         '{uuid.uuid4().hex[:12]}', 1)),
+    ('what is not wanted left beside it',
+     sub(WHOLE_FILES, '    finally:\n        part.unlink(missing_ok=True)\n',
+         '    finally:\n        pass\n', 1)),
+    ('the output of a command that failed',
+     sub(WHOLE_FILES, '        if done.returncode != 0:\n'
+                      '            part.unlink(missing_ok=True)\n', '', 1)),
+    ('the benchmark\'s sources written in place',
+     sub(BENCH_BUILD, 'whole_files.put(path, src)', 'path.write_text(src)',
+         1)),
+    ('its driver written in place',
+     sub(BENCH_BUILD, 'whole_files.put(driver_path,\n',
+         'Path.write_text(driver_path,\n', 1)),
+    ('what its compiler said written in place',
+     sub(BENCH_BUILD, "whole_files.put(out / f'{tag}.remarks', message)",
+         "(out / f'{tag}.remarks').write_text(message)", 1)),
+    ('what its compilation cost written in place',
+     sub(BENCH_BUILD, "whole_files.put(out / f'{tag}.cost.json', ",
+         "Path.write_text(out / f'{tag}.cost.json', ", 1)),
+    ('its program put over the other run\'s',
+     sub(BENCH_BUILD, ', exe, keep=True)', ', exe)', 1)),
+    ('the tests\' header written in place',
+     sub(HARNESS_BUILD, 'whole_files.put(out_dir / "kernels.h", ',
+         'Path.write_text(out_dir / "kernels.h", ', 1)),
+    ('their driver written in place',
+     sub(HARNESS_BUILD, 'whole_files.put(out_dir / ("main.cu"',
+         'Path.write_text(out_dir / ("main.cu"', 1)),
+    ('their kernel written in place',
+     sub(HARNESS_BUILD, 'whole_files.put(kernel_file, b.includes_src',
+         'Path.write_text(kernel_file, b.includes_src', 2)),
+    ('their SYCL kernel written in place',
+     sub(HARNESS_BUILD, 'whole_files.put(\n            kernel_file, ',
+         'Path.write_text(\n            kernel_file, ', 1)),
+    ('their program put over the other worker\'s',
+     sub(HARNESS_BUILD, 'whole_files.make(cmd, exe, keep=True)',
+         'whole_files.make(cmd, exe)', 3)),
+])
+
 GROUPS['lanechoices'] = ('tests/test_lane_choices.py -n 4', [
     ('a run of rows chosen by a branch',
      sub(SYM, '                elif context.get_user_options()'

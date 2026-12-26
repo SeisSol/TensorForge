@@ -24,6 +24,7 @@ from typing import Dict, List, Optional, Tuple
 
 from tensorforge import toolchain
 
+from . import whole_files
 from .gpu_detect import DetectedGPU
 
 
@@ -237,26 +238,26 @@ def build(b: BuildInputs, cache_root: Path) -> Path:
     # Layout mirrors what the generator assumes: kernel+header together,
     # driver + launcher each as its own TU. Keeping the driver separate
     # makes retargeting to hipcc/acpp a one-file change.
-    (out_dir / "kernels.h").write_text(b.header_src)
-    (out_dir / "main.cu" if b.target.backend == "cuda" else
-     out_dir / "main.cpp").write_text(b.driver_src)
+    whole_files.put(out_dir / "kernels.h", b.header_src)
+    whole_files.put(out_dir / ("main.cu" if b.target.backend == "cuda"
+                               else "main.cpp"), b.driver_src)
 
     if b.target.backend == "cuda":
         kernel_file = out_dir / "kernels.cu"
-        kernel_file.write_text(b.includes_src + "\n" + b.kernel_src + "\n" + b.launcher_src)
+        whole_files.put(kernel_file, b.includes_src + "\n" + b.kernel_src + "\n" + b.launcher_src)
         driver_file = out_dir / "main.cu"
         _compile_cuda(b, kernel_file, driver_file, exe)
     elif b.target.backend == "hip":
         kernel_file = out_dir / "kernels.cpp"
-        kernel_file.write_text(b.includes_src + "\n" + b.kernel_src + "\n" + b.launcher_src)
+        whole_files.put(kernel_file, b.includes_src + "\n" + b.kernel_src + "\n" + b.launcher_src)
         driver_file = out_dir / "main.cpp"
         _compile_hip(b, kernel_file, driver_file, exe)
     elif b.target.backend in ("oneapi", "esimd", "acpp"):
         kernel_file = out_dir / "kernels.cpp"
         # SYCL launchers reference sycl::queue / sycl::range; the kernel
         # source itself is plain SYCL C++. Both go in one TU.
-        kernel_file.write_text(
-            "#include <sycl/sycl.hpp>\n#include \"kernels.h\"\n"
+        whole_files.put(
+            kernel_file, "#include <sycl/sycl.hpp>\n#include \"kernels.h\"\n"
             + b.includes_src + "\n" + b.kernel_src + "\n" + b.launcher_src
         )
         driver_file = out_dir / "main.cpp"
@@ -279,11 +280,10 @@ def _compile_cuda(b: BuildInputs, kernel: Path, driver: Path, exe: Path) -> None
         "-I", str(b.tensorforge_include),
         "-I", str(exe.parent),
         str(driver), str(kernel), str(aux_cu),
-        "-o", str(exe),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    res = whole_files.make(cmd, exe, keep=True)
     if res.returncode != 0:
-        _dump_failure(exe.parent, cmd, res)
+        _dump_failure(exe.parent, res)
         raise RuntimeError(f"nvcc failed; see {exe.parent}/compile.log")
 
 
@@ -299,11 +299,10 @@ def _compile_hip(b: BuildInputs, kernel: Path, driver: Path, exe: Path) -> None:
         "-I", str(b.tensorforge_include),
         "-I", str(exe.parent),
         str(driver), str(kernel), str(aux),
-        "-o", str(exe),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    res = whole_files.make(cmd, exe, keep=True)
     if res.returncode != 0:
-        _dump_failure(exe.parent, cmd, res)
+        _dump_failure(exe.parent, res)
         raise RuntimeError(f"hipcc failed; see {exe.parent}/compile.log")
 
 
@@ -323,18 +322,17 @@ def _compile_sycl(b: BuildInputs, kernel: Path, driver: Path, exe: Path) -> None
            *_sycl_flags(b.target.backend, b.target.arch),
            "-I", str(b.tensorforge_include),
            "-I", str(exe.parent),
-           str(driver), str(kernel), str(aux),
-           "-o", str(exe)]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+           str(driver), str(kernel), str(aux)]
+    res = whole_files.make(cmd, exe, keep=True)
     if res.returncode != 0:
-        _dump_failure(exe.parent, cmd, res)
+        _dump_failure(exe.parent, res)
         raise RuntimeError(f"{b.target.backend} compile failed; see {exe.parent}/compile.log")
 
 
-def _dump_failure(where: Path, cmd: List[str], res: subprocess.CompletedProcess) -> None:
+def _dump_failure(where: Path, res: subprocess.CompletedProcess) -> None:
     log = where / "compile.log"
     log.write_text(textwrap.dedent(f"""\
-        cmd: {' '.join(cmd)}
+        cmd: {' '.join(res.args)}
         returncode: {res.returncode}
 
         --- stdout ---
