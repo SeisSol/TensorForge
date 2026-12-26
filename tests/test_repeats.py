@@ -482,10 +482,11 @@ def _case(name):
 
 
 def _built(monkeypatch, descrs, arch, backend, width=1, **options):
-    """The kernel of `descrs`, `width` rows a lane, and every body built on
-    the way to it, ahead of the passes."""
+    """The per-element kernel of `descrs`, `width` rows a lane, and every
+    body built on the way to it, ahead of the passes."""
     context = Context(arch=arch, backend=backend, fp_type=F32,
-                      options=Options(lead_vectorize=width > 1, **options))
+                      options=Options(multi_element='off',
+                                      lead_vectorize=width > 1, **options))
     lanes = None if width == 1 else dataclasses.replace(
         lanes_mod.deduce(descrs(), context), lead_width=width)
     generator = Generator(descrs(), context, lanes=lanes)

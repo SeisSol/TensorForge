@@ -259,7 +259,7 @@ def test_the_mma_epilogue_tile_is_conflict_free_in_either_precision(config,
         fx.description("elastic-linearck", config, "gpu_localFluxAll"))[0]
     ctx = Context(arch="sm_90", backend="cuda",
                   fp_type=getattr(Datatype, dtype),
-                  options=Options(tensor_cores=True))
+                  options=Options(tensor_cores=True, multi_element='off'))
     gen = Generator(descrs, ctx)
     with contextlib.redirect_stdout(io.StringIO()):
         gen.generate()

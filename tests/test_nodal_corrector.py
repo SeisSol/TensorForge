@@ -660,27 +660,33 @@ ROUNDS = {
     ('added', 'sm_100a', 'd'): ('000000-', '000011-'),
     ('copied', 'sm_100a', 's'): ('0000000', '0000011'),
     ('copied', 'sm_100a', 'd'): ('000000-', '000001-'),
-    ('mixed', 'sm_90a', 's'): ('000111-', '0001111'),
-    ('mixed', 'sm_90a', 'd'): ('001111-', '0011111'),
+    ('mixed', 'sm_90a', 's'): ('000000-', '0000111'),
+    ('mixed', 'sm_90a', 'd'): ('000111-', '0001111'),
     ('added', 'sm_90a', 's'): ('000----', '000----'),
-    ('added', 'sm_90a', 'd'): ('0------', '0------'),
-    ('copied', 'sm_90a', 's'): ('0------', '0------'),
-    ('mixed', 'sm_86', 's'): ('00000--', '00000--'),
-    ('mixed', 'sm_86', 'd'): ('00000--', '00000--')}
+    ('added', 'sm_90a', 'd'): ('00-----', '00-----'),
+    ('copied', 'sm_90a', 's'): ('0000---', '00000--'),
+    ('copied', 'sm_90a', 'd'): ('0000---', '0000---')}
 NONE = ('-' * 7,) * 2
 
 #: The rows of a cell's basis by order.
 CELL_ROWS = {2: 4, 3: 10, 4: 20, 5: 35, 6: 56, 7: 84, 8: 120}
 
 
+def _stated(kind, arch, precision):
+    """`ROUNDS` of a kind on `arch`, GH200's where that was not measured."""
+    if arch not in ('sm_100a', 'sm_90a'):
+        arch = 'sm_90a'
+    return ROUNDS.get((kind, arch, precision), NONE)
+
+
 @pytest.mark.parametrize('kind', eg.LANES_ONLY_KINDS)
 @pytest.mark.parametrize('arch', ['sm_100a', 'sm_90a', 'sm_86'])
 def test_the_rounds_by_kind_order_and_target(kind, arch):
     """The rows of `LANES_ONLY_CHOICES`, over every order: a predictor or a
-    Taylor expansion in the slot form on GB200, on GH200 at the lowest orders,
-    and nowhere else."""
+    Taylor expansion in the slot form on GB200, on GH200 at the lowest orders;
+    a target that was not measured takes GH200's rows."""
     for precision, dtype in (('s', Datatype.F32), ('d', Datatype.F64)):
-        want = ROUNDS.get((kind, arch, precision), NONE)
+        want = _stated(kind, arch, precision)
         for columns, rounds in zip((9, 4), want):
             rows = [eg.lanes_only_row(kind, arch, dtype, n, columns)
                     for n in CELL_ROWS.values()]
@@ -712,8 +718,7 @@ def test_no_row_hides_behind_the_earlier_ones():
 def _rounds(kernel, system, order, precision, arch):
     """What `ROUNDS` states of a kernel of `AUTO_CASES`."""
     kind = 'copied' if kernel == TAYLOR else 'mixed'
-    return ROUNDS.get((kind, arch, precision), NONE)[
-        system == 'acoustic'][order - 2]
+    return _stated(kind, arch, precision)[system == 'acoustic'][order - 2]
 
 
 def _picked(kernel, system, order, precision, arch):
@@ -785,9 +790,10 @@ def test_auto_on_gb200_takes_what_its_rows_name(kernel, system, order,
                          ids=AUTO_IDS)
 def test_elsewhere_auto_takes_them_where_they_won(arch, kernel, system,
                                                   order, precision):
-    """The corrector, which mixes an intermediate, in the slot form up to o6
-    on every NVIDIA target, in F64 too; the Taylor expansion, which mixes
-    none and won nowhere on GH200, per element."""
+    """On GH200, and on a target that was not measured by its rows: the
+    corrector, which mixes an intermediate, in the slot form at o4 and o6, the
+    acoustic one at o8 as well; the elastic Taylor expansion, which mixes
+    none, at o4."""
     form, why, _ = _taken(kernel, system, order, precision, arch)
     assert form == _picked(kernel, system, order, precision, arch), why
     if form == 'element':
@@ -840,22 +846,25 @@ def test_the_measurements_hold_on_nvidia_alone():
         assert eg.lanes_only_decline(section, context) is None
 
 
-@pytest.mark.parametrize('arch,o6,o8', [('sm_100a', 'slots', 'element'),
-                                        ('sm_90a', 'element', 'slots'),
-                                        ('sm_86', 'element', 'element')])
-def test_localfluxall_takes_its_own_rows_in_f64(arch, o6, o8):
+@pytest.mark.parametrize('arch,o8', [('sm_100a', 'element'),
+                                     ('sm_90a', 'slots'),
+                                     ('sm_86', 'slots')])
+def test_localfluxall_takes_its_own_rows_in_f64(arch, o8):
     """localFluxAll copies into no intermediate and stores no operator
     sparse: the rows of its signature, the corrector's at o6, hold of it, and
-    nothing measured of the corrector -- at o6 the slot form on GB200, at o8
-    on GH200, and the per-element kernel elsewhere."""
-    for order, form in ((6, o6), (8, o8)):
+    nothing measured of the corrector.  GB200 alone has such rows, the
+    per-element kernel at o8; without one the slot form is taken."""
+    for order, form in ((6, 'slots'), (8, o8)):
         section = eg.classify(sm._seissol('gpu_localFluxAll', order, 'd'))[0]
         assert eg.lanes_only(section) is None
         context = me._context(arch, 'd', multi_element='auto')
         row = eg.form_choice(section, context)
+        assert (row is None) == (arch != 'sm_100a')
         group, why = eg.auto_plan(section, context)
-        assert row.form == form == eg.plan_form(group), why
-        assert group is not None or why == row.why
+        assert eg.plan_form(group) == form, why
+        if row is not None:
+            assert row.form == form
+            assert group is not None or why == row.why
 
 
 def test_a_copy_into_an_intermediate_chains_no_section():
@@ -969,11 +978,12 @@ def test_a_phase_reading_another_s_intermediate_is_refused():
 def test_the_bernstein_taylor_expansion_takes_the_slot_form(precision):
     """Its Horner sum alone, copies into intermediates and the operators
     that raise their degree: the slot form plans it, and `auto` takes it at
-    o4 on GB200, where it won, and not on GH200, where it lost."""
+    o4 on GB200 and GH200, where it won, and on the targets that take GH200's
+    rows."""
     descrs = _read(_description('bernstein', 4, precision,
                                 'gpu_derivativeTaylorExpansion'))
     assert eg.plan_form(eg.plan(descrs, me._context(
         'sm_90a', precision, **SLOTS))) == 'slots'
-    for arch, form in (('sm_100a', 'slots'), ('sm_90a', 'element')):
+    for arch in ('sm_100a', 'sm_90a', 'sm_86'):
         assert eg.plan_form(eg.plan(descrs, me._context(
-            arch, precision, multi_element='auto'))) == form, arch
+            arch, precision, multi_element='auto'))) == 'slots', arch

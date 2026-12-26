@@ -561,7 +561,7 @@ def test_f64_variant_cases_use_double_precision():
 
 def _gemm16(**opt_kw):
     """A 16x16 strided multiplication on sm_90, whose second operand goes
-    through shared memory as asynchronous copies."""
+    through shared memory as asynchronous copies: the per-element kernel."""
     from tensorforge.common.basic_types import Addressing, Datatype
     from tensorforge.common.context import Context, Options
     from tensorforge.common.matrix.boundingbox import BoundingBox
@@ -575,7 +575,7 @@ def _gemm16(**opt_kw):
                                 alias=alias, datatype=Datatype.F32))
 
     ctx = Context(arch="sm_90", backend="cuda", fp_type=Datatype.F32,
-                  options=Options(**opt_kw))
+                  options=Options(multi_element='off', **opt_kw))
     gen = Generator([GemmDescr(False, False, a=sub(16, 16, "A"),
                                b=sub(16, 16, "B"), c=sub(16, 16, "C"))], ctx)
     gen.generate()

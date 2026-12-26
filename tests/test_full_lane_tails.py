@@ -647,16 +647,18 @@ def _tail_form(kernel):
 
 def test_register_tails_is_auto_by_default():
     """auto by default: 20 unpadded rows on 32 lanes in the branch on
-    NVIDIA, as asked for; `select` keeps the select."""
+    NVIDIA, as asked for; `select` keeps the select.  Of the per-element
+    kernel, here and below: the form with several elements holds columns."""
     from tensorforge.common.options import registry
     assert registry()['register_tails'].default == 'auto'
     asked = _kernel(_rows_into_registers(20), backend='cuda', arch='sm_90a',
-                    register_tails='auto')
-    default = _kernel(_rows_into_registers(20), backend='cuda', arch='sm_90a')
+                    register_tails='auto', multi_element='off')
+    default = _kernel(_rows_into_registers(20), backend='cuda', arch='sm_90a',
+                      multi_element='off')
     assert asked == default
     assert _tail_form(default) == (False, True)
     select = _kernel(_rows_into_registers(20), backend='cuda', arch='sm_90a',
-                     register_tails='select')
+                     register_tails='select', multi_element='off')
     assert _tail_form(select) == (True, False)
 
 
@@ -666,17 +668,17 @@ def test_a_one_slot_transfer_takes_the_branch_on_nvidia(mode):
     branch on the lane as a window of a padded column is, under `auto` and
     `branch` alike."""
     kernel = _kernel(_rows_into_registers(20), backend='cuda', arch='sm_90a',
-                     register_tails=mode)
+                     register_tails=mode, multi_element='off')
     assert _tail_form(kernel) == (False, True)
 
 
 def test_a_transfer_of_several_slots_keeps_the_select_under_auto():
     """56 rows: two slots; `auto` keeps the select, `branch` takes it."""
     auto = _kernel(_rows_into_registers(56), backend='cuda', arch='sm_90a',
-                   register_tails='auto')
+                   register_tails='auto', multi_element='off')
     assert _tail_form(auto) == (True, False)
     branch = _kernel(_rows_into_registers(56), backend='cuda', arch='sm_90a',
-                     register_tails='branch')
+                     register_tails='branch', multi_element='off')
     assert _tail_form(branch) == (False, True)
 
 
@@ -709,6 +711,6 @@ def test_a_padded_column_is_read_in_its_branch_whatever_the_mode():
              SubTensor(tensor([9, 9], [9, 9], 'A'))],
         target=[[0, -1], [-1, 1]], permute=[[0, 1], [0, 1]])]
     kernels = {mode: _kernel(padded, backend='cuda', arch='sm_90a',
-                             register_tails=mode)
+                             register_tails=mode, multi_element='off')
                for mode in ('select', 'auto', 'branch')}
     assert kernels['select'] == kernels['auto'] == kernels['branch']

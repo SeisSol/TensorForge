@@ -9082,10 +9082,11 @@ GROUPS = {
          sub(ME_GROUP, '        if decline is not None:\n            return None, decline.why\n',
              '        if False:\n            return None, decline.why\n', 1)),
         ("one target's decline on every target",
-         sub(ME_GROUP, '                and (entry.archs is None\n', '                and (True\n', 1)),
+         sub(ME_GROUP, '        return [row for row in table if row.archs is None or row in named]\n',
+             '        return list(table)\n', 1)),
         ('a decline at every element type',
-         sub(ME_GROUP, '        if (entry.signature == signature and section.dtype in entry.dtypes\n',
-             '        if (entry.signature == signature\n', 1, within='form_choice')),
+         sub(ME_GROUP, '                and section.dtype in entry.dtypes):\n', '                and True):\n', 1,
+             within='form_choice')),
         ("the stars' storage left out of the signature",
          sub(ME_GROUP, '            kinds.count(Kind.OPERATOR), Cones(section).rows[1], bool(sparse))\n',
              '            kinds.count(Kind.OPERATOR), Cones(section).rows[1], False)\n', 1)),
@@ -10656,12 +10657,12 @@ GROUPS = {
          sub(ME_GROUP, "    if form == 'tile':\n        split = tile_split(context, section)\n",
              "    if False:\n        split = tile_split(context, section)\n", 1)),
         ("the row's fallback left to auto's rule",
-         sub(ME_GROUP, "        form = choice.fallback\n", "        form = None\n", 1)),
+         sub(ME_GROUP, "        form = choice.fallback\n    else:\n", "        form = None\n    else:\n", 1)),
         ("the table on every target",
          sub(ME_GROUP, "    if (context.target.backend, vendor) not in AUTO_SLOT_TARGETS:\n        return None\n"
-                       "    arch = str(getattr(context.target.hw, 'model', ''))\n",
+                       "    if lanes_only_nvidia(section, context):\n",
              "    if False:\n        return None\n"
-             "    arch = str(getattr(context.target.hw, 'model', ''))\n", 1)),
+             "    if lanes_only_nvidia(section, context):\n", 1)),
         ("the tile asked for refused under `off`",
          sub(ME_GROUP, "    if mode not in ('force', 'auto') and not asked:\n        return None, ''\n",
              "    if mode not in ('force', 'auto'):\n        return None, ''\n", 1)),
@@ -11155,7 +11156,7 @@ GROUPS = {
              "declare('matrix_input_stride',\n        default='packed',\n", 1)),
     ]),
     # FORM_CHOICES' twins: the derivative at o8 with its stars dense in the slot form on GB200 alone, and per element on
-    # GH200 at o7 and o8 with them sparse, the volume at o10 and o12 with its stars sparse on the tile.
+    # GH200 from o7 on in F32 with them sparse, the volume at o10 and o12 with its stars sparse on the tile.
     'formsparse': ('tests/test_form_choices.py -n 4', [
         ("the dense derivative at o8 per element",
          sub(ME_GROUP, "    FormChoice((True, 21, 21, 120, False), (Datatype.F32,), ('sm_100',),\n               'slots',\n",
@@ -11163,18 +11164,22 @@ GROUPS = {
         ("the dense derivative's row on GH200 too",
          sub(ME_GROUP, "    FormChoice((True, 21, 21, 120, False), (Datatype.F32,), ('sm_100',),\n",
              "    FormChoice((True, 21, 21, 120, False), (Datatype.F32,), TILE_ARCHS,\n", 1)),
-        ("the sparse derivative at o8 in the slot form",
-         sub(ME_GROUP, "    FormChoice((True, 21, 21, 120, True), (Datatype.F32,), ('sm_90',),\n               'element',\n",
-             "    FormChoice((True, 21, 21, 120, True), (Datatype.F32,), ('sm_90',),\n               'slots',\n", 1)),
-        ("the sparse derivative's row on every target",
-         sub(ME_GROUP, "    FormChoice((True, 21, 21, 120, True), (Datatype.F32,), ('sm_90',),\n",
-             "    FormChoice((True, 21, 21, 120, True), (Datatype.F32,), None,\n", 1)),
-        ("the sparse derivative at o7 in F64 per element on GH200",
-         sub(ME_GROUP, "    FormChoice((True, 18, 18, 84, True), (Datatype.F32,), ('sm_90',),\n",
-             "    FormChoice((True, 18, 18, 84, True), _F32_F64, ('sm_90',),\n", 1)),
+        *[(name, sub(ME_GROUP, "    FormChoice((True, None, None, None, True), (Datatype.F32,), ('sm_90',),\n"
+                               "               'element',\n", now, 1)) for name, now in (
+            ("the sparse derivative past o6 on GH200 in the slot form",
+             "    FormChoice((True, None, None, None, True), (Datatype.F32,), ('sm_90',),\n               'slots',\n"),
+            ("the sparse derivative past o6 per element on every target",
+             "    FormChoice((True, None, None, None, True), (Datatype.F32,), None,\n               'element',\n"),
+            ("the sparse derivative at o7 in F64 per element on GH200",
+             "    FormChoice((True, None, None, None, True), _F32_F64, ('sm_90',),\n               'element',\n"))],
         ("the acoustic derivative at o7 with its stars dense per element on GH200",
-         sub(ME_GROUP, "               'from 16384 on (Vista 1271152)', columns=MANY),\n",
-             "               'from 16384 on (Vista 1271152)'),\n", 1)),
+         sub(ME_GROUP, "               'the slot form behind a round of it 1.10-1.17 (Vista 1271265)',\n"
+                       "               columns=MANY),\n",
+             "               'the slot form behind a round of it 1.10-1.17 (Vista 1271265)'),\n", 1)),
+        ("the least rows a row states not kept",
+         sub(ME_GROUP, "                and signature[3] >= (entry.least or 0)\n", "", 1)),
+        ("a part of a signature a row leaves open compared",
+         sub(ME_GROUP, "    return all(want is None or want == have\n", "    return all(want == have\n", 1)),
         ("the sparse volume at o10 in the slot form",
          sub(ME_GROUP, "    FormChoice((False, 3, 3, 220, True), (Datatype.F32,), TILE_ARCHS, 'tile',\n",
              "    FormChoice((False, 3, 3, 220, True), (Datatype.F32,), TILE_ARCHS, 'slots',\n", 1)),
@@ -11552,12 +11557,9 @@ GROUPS = {
         ("neighboringFlux at o8 in F64 in the slot form",
          sub(ME_GROUP, "    FormChoice((False, 1, 1, 120, False), (Datatype.F64,), None, 'element',\n",
              "    FormChoice((False, 1, 1, 120, False), (Datatype.F64,), None, 'slots',\n", 1)),
-        ("the F64 rows on GH200 and GB200 alone",
+        ("the F64 rows on GB200 alone",
          sub(ME_GROUP, "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), None, 'element',\n",
-             "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), TILE_ARCHS, 'element',\n", 1)),
-        ("localFluxAll at o4 per element",
-         sub(ME_GROUP, "    FormChoice((False, 4, 4, 20, False), (Datatype.F32,), TILE_ARCHS, 'slots',\n",
-             "    FormChoice((False, 4, 4, 20, False), (Datatype.F32,), TILE_ARCHS, 'element',\n", 1)),
+             "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), ('sm_100',), 'element',\n", 1)),
         ("localFluxAll premultiplied at o6 in F64 per element",
          sub(ME_GROUP, "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), TILE_ARCHS, 'slots',\n",
              "    FormChoice((False, 4, 4, 56, False), (Datatype.F64,), TILE_ARCHS, 'element',\n", 1)),
@@ -11570,42 +11572,79 @@ GROUPS = {
          sub(ME_GROUP, "               '155882)', work=7056, numbers=1200, columns=MANY),\n",
              "               '155882)', work=7056, columns=MANY),\n", 1)),
         ("neighboringFlux[1] at o8 in F64 per element",
-         sub(ME_GROUP, "               'and 1.99 (Horizon 155882)', work=14400, numbers=4400),\n",
-             "               'and 1.99 (Horizon 155882)', work=14400, numbers=2000),\n", 1)),
-        ("neighboringFlux[1] at o8 in F32 on GH200 per element",
-         sub(ME_GROUP, "               'time, [11], 6996 of them, 1.93x (Vista 1265158, 1265720)',\n"
-                       "               work=14400, numbers=4400),\n",
-             "               'time, [11], 6996 of them, 1.93x (Vista 1265158, 1265720)',\n"
-             "               work=14400, numbers=2000),\n", 1)),
-        ("neighboringFlux[0] at o8 in F32 on GH200 in the slot form",
-         sub(ME_GROUP, "'acoustic 0.84 (Vista 1265720)', work=14400, numbers=2000,\n",
-             "'acoustic 0.84 (Vista 1265720)', work=14400, numbers=1000,\n", 1)),
-        ("neighboringFlux[6] at o8 in F32 on GH200, acoustic, in the slot form",
-         sub(ME_GROUP, "               '1265158, 1265720, 1265780)', work=14400, numbers=7000,\n",
-             "               '1265158, 1265720, 1265780)', work=14400,\n", 1)),
+         sub(ME_GROUP, "               'kernel\\'s time (Horizon 151954)', work=14400, numbers=4400),\n",
+             "               'kernel\\'s time (Horizon 151954)', work=14400, numbers=2000),\n", 1)),
     ]),
-    # The rows measured a relation at a time (Horizon 155882, Vista 1265158, 1265720, 1265780): each holds up to the
-    # nonzeros that part the relations, for the columns and on the GPU it names.
-    'formrelations': ('tests/test_form_choices.py -n 4', [
-        ("the premultiplied neighboringFlux at o4 in F64 on GH200 in the slot form",
-         sub(ME_GROUP, "    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), ('sm_90',),\n"
-                       "               'element',\n",
-             "    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), ('sm_90',),\n"
-             "               'slots',\n", 1)),
-        ("on GB200 per element too",
-         sub(ME_GROUP, "    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), ('sm_90',),\n"
-                       "               'element',\n",
-             "    FormChoice((False, 1, 1, 20, False), (Datatype.F64,), TILE_ARCHS,\n"
+    # The fluxes of one face and localFluxAll on GH200, by order, element type and columns (Vista 1271265).
+    'formgh200': ('tests/test_form_choices.py tests/test_form_work.py -n 4', [
+        ("the fluxes of one face at o6 in F32 in the slot form",
+         sub(ME_GROUP, "               'it 1.01-1.60 (Vista 1271265)', least=56),\n",
+             "               'it 1.01-1.60 (Vista 1271265)', least=84),\n", 1)),
+        ("the elastic ones at o6 in two factors per element",
+         sub(ME_GROUP, "    FormChoice((False, 1, 2, 56, False), (Datatype.F32,), ('sm_90',), 'slots',\n",
+             "    FormChoice((False, 1, 2, 56, False), (Datatype.F32,), ('sm_90',), 'element',\n", 1)),
+        ("the acoustic ones at o6 in two factors in the slot form",
+         sub(ME_GROUP, "               '1.04-1.11 (Vista 1271265)', columns=NINE),\n",
+             "               '1.04-1.11 (Vista 1271265)'),\n", 1)),
+        ("the acoustic ones at o7 in F32 per element",
+         sub(ME_GROUP, "    FormChoice((False, 1, None, 84, False), (Datatype.F32,), ('sm_90',),\n"
+                       "               'slots',\n",
+             "    FormChoice((False, 1, None, 84, False), (Datatype.F32,), ('sm_90',),\n"
              "               'element',\n", 1)),
-        ("the acoustic one per element with it",
-         sub(ME_GROUP, "               '(Vista 1265158, 1265720); acoustic 0.89-0.92', work=400,\n"
+        ("the elastic ones at o7 in F32 in the slot form",
+         sub(ME_GROUP, "               '1271265)', columns=FEW),\n", "               '1271265)'),\n", 1)),
+        ("the fluxes of one face at o5 in F64 in the slot form",
+         sub(ME_GROUP, "               '1.00-3.28 (Vista 1271265)', least=35),\n",
+             "               '1.00-3.28 (Vista 1271265)', least=56),\n", 1)),
+        ("the acoustic ones at o4 in F64 per element",
+         sub(ME_GROUP, "               '1.02-1.14 (Vista 1271265)', columns=MANY),\n",
+             "               '1.02-1.14 (Vista 1271265)'),\n", 1)),
+        ("the elastic nodalFlux at o5 in F32 per element",
+         sub(ME_GROUP, "               'form behind a round of it 1.12 (Vista 1271265)', columns=MORE),\n",
+             "               'form behind a round of it 1.12 (Vista 1271265)', columns=MANY),\n", 1)),
+        ("the elastic localFluxAll at o7 in F64 in the slot form",
+         sub(ME_GROUP, "    FormChoice((False, 4, None, 84, False), (Datatype.F64,), ('sm_90',),\n"
+                       "               'element',\n",
+             "    FormChoice((False, 4, None, 84, False), (Datatype.F64,), ('sm_90',),\n"
+             "               'slots',\n", 1)),
+        ("the acoustic localFluxAll at o7 in F64 per element",
+         sub(ME_GROUP, "               'slot form behind a round of it 1.06-1.14 (Vista 1271265)',\n"
                        "               columns=MANY),\n",
-             "               '(Vista 1265158, 1265720); acoustic 0.89-0.92', work=400),\n", 1)),
-        ("every relation at o5 in F64 on GH200 taken for [0]",
-         sub(ME_GROUP, "work=1225, numbers=300),\n", "work=1225),\n", 1)),
-        ("every relation at o6 on GH200 taken for [0]",
-         sub(ME_GROUP, "               '1265720)', work=3136, numbers=600),\n",
-             "               '1265720)', work=3136),\n", 1)),
+             "               'slot form behind a round of it 1.06-1.14 (Vista 1271265)'),\n", 1)),
+        ("plConvertToNodal at o4 in F32 per element",
+         sub(ME_GROUP, "               'form behind a round of it 1.01-1.06 (Vista 1271265)',\n"
+                       "               least=46),\n",
+             "               'form behind a round of it 1.01-1.06 (Vista 1271265)',\n"
+             "               least=24),\n", 1)),
+        ("plConvertToNodal at o4 in F64 in the slot form",
+         sub(ME_GROUP, "               'behind a round of it 1.09-1.14 (Vista 1271265)', least=24),\n",
+             "               'behind a round of it 1.09-1.14 (Vista 1271265)', least=46),\n", 1)),
+    ]),
+    # GH200's rows on the targets no job measured (`MEASURED`, `table_rows`), behind those that name the target.
+    'formstandin': ('tests/test_form_choices.py tests/test_form_dispatch.py tests/test_nodal_corrector.py -n 4', [
+        ("GH200's rows on GH200 alone",
+         sub(ME_GROUP, "    return named + [row for row in table\n"
+                       "                    if row.archs is None or STAND_IN.startswith(row.archs)]\n",
+             "    return named + [row for row in table if row.archs is None]\n", 1)),
+        ("the rows that name the target in the table's order",
+         sub(ME_GROUP, "    return named + [row for row in table\n"
+                       "                    if row.archs is None or STAND_IN.startswith(row.archs)]\n",
+             "    return [row for row in table if row in named\n"
+             "            or row.archs is None or STAND_IN.startswith(row.archs)]\n", 1)),
+        ("the rows that name the target left out",
+         sub(ME_GROUP, "    return named + [row for row in table\n", "    return [row for row in table\n", 1)),
+        ("GB200's rows in the place of GH200's",
+         sub(ME_GROUP, "STAND_IN = 'sm_90'\n", "STAND_IN = 'sm_100'\n", 1)),
+        ("a target taken for a measured one",
+         sub(ME_GROUP, "MEASURED = ('sm_90', 'sm_100')\n", "MEASURED = ('sm_90', 'sm_100', 'sm_8')\n", 1)),
+        ("a section only the lanes forms take per element there",
+         sub(ME_GROUP, "    if not arch.startswith(MEASURED):\n        arch = STAND_IN\n", "", 1)),
+        ("the tile asked of a target without its engine",
+         sub(ME_GROUP, "    if form == 'tile' and not arch.startswith(TILE_ARCHS):\n", "    if False:\n", 1)),
+    ]),
+    # The rows measured a relation at a time on GB200 (Horizon 155882): each holds up to the nonzeros that part the
+    # relations, for the columns it names.
+    'formrelations': ('tests/test_form_choices.py -n 4', [
         ("[0] at o6 on GB200 per element for an acoustic element too",
          sub(ME_GROUP, "               'and 1.15-1.17 (Horizon 155882)', work=3136, numbers=600,\n"
                        "               columns=MANY),\n",
@@ -11628,18 +11667,6 @@ GROUPS = {
              "    FormChoice((False, 1, 1, 84, False), (Datatype.F32, Datatype.F64), ('sm_100',),\n"
              "               'element',\n"
              "               'neighboringFlux[0] premultiplied at o7 in F32 on GB200, 1074 '\n", 1)),
-        ("the slot form at o6 in F32 on GH200 past [1]'s nonzeros",
-         sub(ME_GROUP, "               '(Vista 1265720)', work=3136, numbers=1000),\n",
-             "               '(Vista 1265720)', work=3136),\n", 1)),
-        ("[1] at o7 in F32 on GH200 per element",
-         sub(ME_GROUP, "work=7056, numbers=1400, columns=MANY),\n", "work=7056, numbers=1300, columns=MANY),\n", 1)),
-        ("every relation at o7 in F64 on GH200, acoustic, taken for [0]",
-         sub(ME_GROUP, "work=7056, numbers=1200, columns=FEW),\n", "work=7056, columns=FEW),\n", 1)),
-        ("two factors, [12] at o4 in F64 on GH200 in the slot form",
-         sub(ME_GROUP, "               '1265158, 1265720)', numbers=150),\n",
-             "               '1265158, 1265720)', numbers=100),\n", 1)),
-        ("two factors, [3] at o5 in F64 on GH200 in the slot form",
-         sub(ME_GROUP, "               numbers=500),\n", "               numbers=400),\n", 1)),
         *[mutant for order, stated, fewer in (
               (6, '1.02-1.04 and 1.13-1.14', 250), (7, '1.00-1.01 and 1.04-1.13', 415))
           for old in ["               '" + stated + " (Horizon 157569, 157636)', numbers=500,\n"
@@ -11684,18 +11711,6 @@ GROUPS = {
         ("two factors, the elastic element at o8 in F64 on GB200 in the slot form",
          sub(ME_GROUP, "               '(Horizon 157745, 157788)', columns=NINE),\n",
              "               '(Horizon 157745, 157788)', columns=FEW),\n", 1)),
-        ("two factors, [12] at o6 in F32 on GH200 in the slot form",
-         sub(ME_GROUP, "               '1265158, 1265720)', numbers=800),\n",
-             "               '1265158, 1265720)', numbers=600),\n", 1)),
-        ("two factors, the elastic element at o6 in F32 on GH200 in the slot form",
-         sub(ME_GROUP, "               'the per-element kernel\\'s time (Vista 1265158, 1265720)',\n"
-                       "               columns=FEW),\n",
-             "               'the per-element kernel\\'s time (Vista 1265158, 1265720)'),\n", 1)),
-        ("two factors, [12] at o7 in the slot form",
-         sub(ME_GROUP, "numbers=1500, columns=FEW),\n", "numbers=1000, columns=FEW),\n", 1)),
-        ("two factors, [12] at o8 in the slot form",
-         sub(ME_GROUP, "               '1265780)', numbers=2600, columns=FEW),\n",
-             "               '1265780)', numbers=2000, columns=FEW),\n", 1)),
     ]),
     # The rows keyed by the operator work they measured (`FormChoice.work`, `WORK_SPAN`, `operator_work`): SeisSol's
     # DR fluxes on the nodal branch past neighboringFlux's row at o6, and the rows of their own (the nodal study, N1,
@@ -11724,17 +11739,11 @@ GROUPS = {
         ("the mixing products counted too",
          sub(ME_GROUP, "               for p in section.products if p.kind is Kind.OPERATOR)\n",
              "               for p in section.products)\n", 1)),
-        ("row 23 unkeyed: the DR fluxes at o6 per element again",
-         sub(ME_GROUP, "               'refuses it, the tile 3.16x and 2.27x', work=3136),\n",
-             "               'refuses it, the tile 3.16x and 2.27x'),\n", 1)),
         ("neighboringFlux's tile row at o8 on GB200 keyed again: the DR fluxes off the tile",
          sub(ME_GROUP, "               'mixed), so it stays per element through the fallback',\n"
              "               'slots'),\n",
              "               'mixed), so it stays per element through the fallback',\n"
              "               'slots', work=14400),\n", 1)),
-        ("row 23 keyed at twice its work",
-         sub(ME_GROUP, "               'refuses it, the tile 3.16x and 2.27x', work=3136),\n",
-             "               'refuses it, the tile 3.16x and 2.27x', work=6272),\n", 1)),
     ]),
     # The rows of SeisSol's kernels on the nodal branch, each keyed by its operator work: its DR fluxes, the
     # plasticity's conversions and the DR's addVelocity (the nodal study's M1-M3, Horizon 133292, Vista 1216364; N1b).
@@ -11760,9 +11769,9 @@ GROUPS = {
         ("plConvertToNodal's row at o6 for every size",
          sub(ME_GROUP, "               '(Horizon 150529)', work=4424),\n",
              "               '(Horizon 150529)'),\n", 1)),
-        ("plConvertToNodal at o4 per element on GB200 too",
-         sub(ME_GROUP, "    FormChoice((True, 0, 1, 24, False), (Datatype.F32,), ('sm_90',),\n",
-             "    FormChoice((True, 0, 1, 24, False), (Datatype.F32,), None,\n", 1)),
+        ("plConvertToNodal at o4 and o5 in F64 per element on GB200 too",
+         sub(ME_GROUP, "    FormChoice((True, 0, 1, None, False), (Datatype.F64,), ('sm_90',),\n",
+             "    FormChoice((True, 0, 1, None, False), (Datatype.F64,), None,\n", 1)),
         ("addVelocity's row in F64 for every size",
          sub(ME_GROUP, "               'Vista 1216364)', work=4320),\n", "               'Vista 1216364)'),\n", 1)),
     ]),
@@ -11992,7 +12001,7 @@ GROUPS = {
         ("the output's rows not keyed: a row for the orders to o6 at every order",
          sub(ME_GROUP, "        if entry.rows is not None and signature[3] > entry.rows:\n", "        if False:\n", 1)),
         ("the parts of a signature a row leaves compared",
-         sub(ME_GROUP, "        if any(want is not None and want != have\n", "        if any(want != have\n", 1)),
+         sub(ME_GROUP, "    return all(want is None or want == have\n", "    return all(want == have\n", 1)),
         ("a row of no rounds left to the rows after it",
          sub(ME_GROUP, "        return entry if entry.rounds else None\n",
              "        if entry.rounds:\n            return entry\n", 1)),
@@ -12048,17 +12057,41 @@ GROUPS = {
         ("such a row of no rounds taken for a dispatch",
          sub(ME_GROUP, "        return (choice if choice is not None and choice.rounds\n",
              "        return (choice if choice is not None\n", 1)),
-        ("the operator work not keyed: localFluxNodal takes nodalFlux's row",
-         sub(ME_GROUP, "        if entry.work is not None and not (\n", "        if False and not (\n", 1)),
         ("the rows on every architecture",
-         sub(ME_GROUP, "                 and any(arch.startswith(a) for a in entry.archs))\n",
-             "                 and True)\n", 1)),
-        ("the elastic volume at o4 in F64 on GH200 behind a round of the per-element kernel",
-         sub(ME_GROUP, "                   'that kernel lasts (Vista 1271152)', columns=MANY,\n                   rows=20),\n",
-             "                   'that kernel lasts (Vista 1271152)', columns=MANY,\n                   rows=10),\n", 1)),
-        ("the elastic volume at o6 in F64 on GH200 at every batch",
-         sub(ME_GROUP, "                   'that kernel lasts (Vista 1271152)', columns=MANY,\n                   rows=20),\n",
-             "                   'that kernel lasts (Vista 1271152)', columns=MANY,\n                   rows=56),\n", 1)),
+         sub(ME_GROUP, "    return tuple(entry for entry in table_rows(DISPATCH_CHOICES, context)\n",
+             "    return tuple(entry for entry in DISPATCH_CHOICES\n", 1)),
+        *[(name, sub(ME_GROUP, "                      'kernel 1.00-1.27', rows=35),\n",
+                     f"                      'kernel 1.00-1.27', rows={rows}),\n", 1)) for name, rows in (
+            ("the volume at o5 on GH200 behind a round of the per-element kernel", 20),
+            ("the volume at o6 on GH200 at every batch", 56))],
+        *[(name, sub(ME_GROUP, old, new, 1)) for name, old, new in (
+            ("the acoustic derivative at o4 on GH200 behind a round",
+             "    DispatchChoice((True, None, None, None, None), _F32_F64, ('sm_90',),\n                   'slots', 0,\n"
+             "                   'the derivative at o4 on GH200",
+             "    DispatchChoice((True, None, None, None, None), _F32_F64, ('sm_90',),\n                   'slots', 1,\n"
+             "                   'the derivative at o4 on GH200"),
+            ("the elastic neighboringFlux in two factors at o6 on GH200 by one round",
+             "    DispatchChoice((False, 1, 2, 56, False), (Datatype.F32,), ('sm_90',),\n                   'slots', 4,\n",
+             "    DispatchChoice((False, 1, 2, 56, False), (Datatype.F32,), ('sm_90',),\n                   'slots', 1,\n"),
+            ("the acoustic fluxes of one face at o7 on GH200 by one round",
+             "    DispatchChoice((False, 1, None, 84, False), (Datatype.F32,), ('sm_90',),\n"
+             "                   'slots', 12,\n",
+             "    DispatchChoice((False, 1, None, 84, False), (Datatype.F32,), ('sm_90',),\n"
+             "                   'slots', 1,\n"),
+            ("the fluxes of one face on GH200 behind a round",
+             "    DispatchChoice((False, 1, None, None, False), _F32_F64, ('sm_90',),\n                   'slots', 0,\n",
+             "    DispatchChoice((False, 1, None, None, False), _F32_F64, ('sm_90',),\n                   'slots', 1,\n"),
+            ("localFluxAll at o4 and o5 on GH200 behind a round",
+             "    DispatchChoice((False, 4, None, None, False), _F32_F64, ('sm_90',),\n                   'slots', 0,\n",
+             "    DispatchChoice((False, 4, None, None, False), _F32_F64, ('sm_90',),\n                   'slots', 1,\n"),
+            ("the acoustic localFluxAll in two factors at o6 on GH200 at every batch",
+             "                   columns=MANY, rows=56),\n", "                   rows=56),\n"),
+            ("the acoustic localFluxAll at o8 on GH200 by one round",
+             "    DispatchChoice((False, 4, None, 120, False), _F32_F64, ('sm_90',),\n                   'slots', 2,\n",
+             "    DispatchChoice((False, 4, None, 120, False), _F32_F64, ('sm_90',),\n                   'slots', 1,\n"),
+            ("plConvertToModal at o4 on GH200 behind a round",
+             "    DispatchChoice((False, 0, 1, None, False), _F32_F64, ('sm_90',), 'slots',\n                   0, ",
+             "    DispatchChoice((False, 0, 1, None, False), _F32_F64, ('sm_90',), 'slots',\n                   1, "))],
         ("GH200's last row on GB200",
          sub(ME_GROUP, "    DispatchChoice((None, None, None, None, None), _F32_F64, ('sm_90',),\n",
              "    DispatchChoice((None, None, None, None, None), _F32_F64, ('sm_100',),\n", 1)),

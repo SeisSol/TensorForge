@@ -227,76 +227,58 @@ def test_the_rows_name_the_measured_sections(kernel, system, rounds):
         multi_element='auto'))) == 'slots'
 
 
-def test_gh200_s_own_rounds():
-    """The acoustic nodalFlux by twelve rounds on GH200 and by two on GB200,
-    the corrector by one on both; the Bernstein predictor, which ran slower
-    in the slot form there at o6, per element."""
-    for (kernel, system, _), rounds in zip(ROWS, (1, 12, None)):
-        form = eg.plan_form(eg.plan(_read(kernel, system), _context(
-            'sm_90a', multi_element='auto')))
-        assert form == ('element' if rounds is None else 'slots'), (kernel,
-                                                                    system)
-        if rounds is not None:
-            assert _rounds(_section(_read(kernel, system)),
-                           arch='sm_90a') == rounds, (kernel, system)
-
-
-#: Where the two GPUs' rounds part: (kernel, `Pre` or not, order, system) in
-#: F64, on GB200 and on GH200, None the form at every batch.
-PARTED = {(CORRECTOR, '', 4, 'acoustic'): (None, 1),
-          ('gpu_localFluxAll', 'Pre', 7, 'elastic'): (1, None)}
-
-
-@pytest.mark.parametrize('kernel,pre,order,system', PARTED,
-                         ids=['corrector', 'localFluxAll'])
-def test_the_two_gpus_part_where_their_rounds_do(kernel, pre, order, system):
-    """The corrector at o4, on GB200 at every batch, on GH200 past one round;
-    localFluxAll at o7, whose slot form `auto` takes on GB200 alone."""
-    section = (_section(_seissol(kernel, pre, order, 'd', system)) if pre
-               else corrector._section(corrector._description(system, order,
-                                                              'd')))
-    assert tuple(_rounds(section, 'd', arch) for arch in (
-        'sm_100a', 'sm_90a')) == PARTED[kernel, pre, order, system]
+def test_gh200_s_own_forms():
+    """The acoustic corrector at o6 by one round on GH200 as on GB200; the
+    acoustic nodalFlux and the Bernstein predictor, whose slot forms ran
+    slower there, per element."""
+    for (kernel, system, _), form in zip(ROWS, ('slots', 'element',
+                                                'element')):
+        assert eg.plan_form(eg.plan(_read(kernel, system), _context(
+            'sm_90a', multi_element='auto'))) == form, (kernel, system)
+    assert _rounds(_section(_read(CORRECTOR, 'acoustic')), arch='sm_90a') == 1
 
 
 #: SeisSol's kernels of its master, by kernel, order and precision: the rounds
-#: elastic and acoustic on GB200, then on GH200, None the form at every batch.
-#: `Pre`, the fluxes premultiplied (`test_form_choices._master`), the others
-#: the store's -- localFlux in the place of neighboringFlux in two factors,
-#: whose signature it has.
+#: elastic and acoustic on GB200, then on GH200, None the form at every batch
+#: -- or the per-element kernel at every one, where `FORM_CHOICES` says so: on
+#: GH200 most fluxes of one face from o6 on.  `Pre`, the fluxes premultiplied
+#: (`test_form_choices._master`), the others the store's -- localFlux in the
+#: place of neighboringFlux in two factors, whose signature it has.
 MASTER = {
-    ('gpu_volume', '', 4, 's'): ((None, 1), (None, 1)),
-    ('gpu_volume', '', 4, 'd'): ((None, 1), (None, 1)),
+    ('gpu_volume', '', 4, 's'): ((None, 1), (None, None)),
+    ('gpu_volume', '', 4, 'd'): ((None, 1), (None, None)),
     ('gpu_volume', '', 6, 'd'): ((1, 1), (1, 1)),
     ('gpu_volume', '', 6, 's'): ((None, 1), (1, 1)),
     ('gpu_volume', '', 8, 's'): ((1, 1), (1, 1)),
-    ('gpu_volume', '', 5, 'd'): ((None, 1), (1, 1)),
+    ('gpu_volume', '', 5, 'd'): ((None, 1), (None, None)),
     ('gpu_volume', '', 8, 'd'): ((1, 1), (1, 1)),
-    ('gpu_derivative', '', 4, 's'): ((None, None), (None, 1)),
+    ('gpu_derivative', '', 4, 's'): ((None, None), (None, None)),
     ('gpu_derivative', '', 5, 'd'): ((None, None), (None, 1)),
     ('gpu_derivative', '', 6, 'd'): ((None, 1), (1, 1)),
     ('gpu_derivative', '', 8, 'd'): ((None, 1), (1, 1)),
-    ('gpu_localFluxAll', '', 4, 's'): ((None, None), (None, 1)),
-    ('gpu_localFluxAll', '', 6, 'd'): ((None, None), (1, 1)),
-    ('gpu_localFluxAll', '', 8, 's'): ((1, 1), (4, 2)),
-    ('gpu_localFluxAll', 'Pre', 5, 'd'): ((None, None), (None, 1)),
+    ('gpu_localFluxAll', '', 4, 's'): ((None, None), (None, None)),
+    ('gpu_localFluxAll', '', 6, 'd'): ((None, None), (None, 1)),
+    ('gpu_localFluxAll', '', 8, 's'): ((1, 1), (1, 2)),
+    ('gpu_localFluxAll', 'Pre', 5, 'd'): ((None, None), (None, None)),
     ('gpu_localFluxAll', 'Pre', 6, 's'): ((1, 1), (1, 1)),
-    ('gpu_localFluxAll', 'Pre', 7, 's'): ((1, 2), (4, 2)),
-    ('gpu_localFluxAll', 'Pre', 8, 's'): ((1, 2), (4, 2)),
-    ('gpu_localFluxAll', 'Pre', 8, 'd'): ((1, 2), (None, 2)),
-    ('gpu_localFlux[0]', '', 5, 's'): ((None, None), (8, 1)),
-    ('gpu_localFlux[0]', '', 5, 'd'): ((None, None), (8, 1)),
-    ('gpu_localFlux[0]', '', 6, 's'): ((None, 1), (8, 3)),
-    ('gpu_localFlux[0]', '', 6, 'd'): ((1, 1), (8, 3)),
-    ('gpu_localFlux[0]', '', 8, 's'): ((None, 1), (1, 3)),
-    ('gpu_localFlux[0]', '', 8, 'd'): ((2, 2), (1, 3)),
-    ('gpu_neighboringFlux[0]', 'Pre', 4, 's'): ((None, None), (8, 3)),
-    ('gpu_neighboringFlux[0]', 'Pre', 4, 'd'): ((1, 1), (8, 3)),
-    ('gpu_neighboringFlux[0]', 'Pre', 5, 's'): ((1, 1), (8, 3)),
-    ('gpu_neighboringFlux[0]', 'Pre', 6, 's'): ((2, 2), (8, 3)),
-    ('gpu_neighboringFlux[0]', 'Pre', 7, 'd'): ((2, 2), (1, 3)),
-    ('gpu_neighboringFlux[0]', 'Pre', 8, 's'): ((2, 2), (1, 3)),
-    ('gpu_neighboringFlux[0]', 'Pre', 8, 'd'): ((2, 2), (1, 3))}
+    ('gpu_localFluxAll', 'Pre', 7, 's'): ((1, 2), (1, 1)),
+    ('gpu_localFluxAll', 'Pre', 8, 's'): ((1, 2), (1, 2)),
+    ('gpu_localFluxAll', 'Pre', 8, 'd'): ((1, 2), (1, 2)),
+    ('gpu_localFlux[0]', '', 5, 's'): ((None, None), (None, None)),
+    ('gpu_localFlux[0]', '', 5, 'd'): ((None, None), (None, None)),
+    ('gpu_localFlux[0]', '', 6, 's'): ((None, 1), (4, None)),
+    ('gpu_localFlux[0]', '', 6, 'd'): ((1, 1), (None, None)),
+    ('gpu_localFlux[0]', '', 7, 's'): ((None, 1), (None, 12)),
+    ('gpu_localFlux[0]', '', 8, 's'): ((None, 1), (None, None)),
+    ('gpu_localFlux[0]', '', 8, 'd'): ((2, 2), (None, None)),
+    ('gpu_neighboringFlux[0]', 'Pre', 4, 's'): ((None, None), (None, None)),
+    ('gpu_neighboringFlux[0]', 'Pre', 4, 'd'): ((1, 1), (None, None)),
+    ('gpu_neighboringFlux[0]', 'Pre', 5, 's'): ((1, 1), (None, None)),
+    ('gpu_neighboringFlux[0]', 'Pre', 6, 's'): ((2, 2), (None, None)),
+    ('gpu_neighboringFlux[0]', 'Pre', 7, 's'): ((2, 2), (None, 12)),
+    ('gpu_neighboringFlux[0]', 'Pre', 7, 'd'): ((2, 2), (None, None)),
+    ('gpu_neighboringFlux[0]', 'Pre', 8, 's'): ((2, 2), (None, None)),
+    ('gpu_neighboringFlux[0]', 'Pre', 8, 'd'): ((2, 2), (None, None))}
 
 #: nodalFlux where its dispatch rows part GB200's least orders, by order and
 #: precision: the rounds elastic and acoustic there.
@@ -349,19 +331,28 @@ def test_the_plasticity_s_projection_by_order(order, precision, rounds):
     assert _rounds(section, precision) == rounds
 
 
+@pytest.mark.parametrize('kernel,order,rounds', [
+    ('gpu_plConvertToNodal', 3, None), ('gpu_plConvertToNodal', 4, None),
+    ('gpu_plConvertToModal', 4, None), ('gpu_plConvertToModal', 6, 1)])
+def test_the_plasticity_s_projections_on_gh200(kernel, order, rounds):
+    """In F32 the slot form at every batch up to o4; past it plConvertToNodal
+    per element, and plConvertToModal behind a round of that kernel."""
+    section = _section(tfc._seissol63(f'elastic-{order}-s-s1', kernel))
+    assert _rounds(section, arch='sm_90a') == rounds
+
+
 def test_the_standard_corrector_takes_the_rows_of_its_kind():
     """No feature of a section parts the nodal branch's standard corrector
     from the Bernstein one: the same kind, rows and columns, the same rows of
-    the table -- a round at o6 and none at o4, but for the elastic one in F32
-    on GB200, which has none at either, and F64 on GH200, which has one."""
+    the table -- a round at o6 and none at o4, but for the elastic one in F32,
+    which has none at either."""
     for order, precision in itertools.product((4, 6), 'sd'):
         for arch in ('sm_100a', 'sm_90a'):
             got = tuple(_rounds(corrector._section(corrector._description(
                 system, order, precision)), precision, arch)
                 for system in ('elastic', 'acoustic'))
-            one = 1 if order == 6 or (arch, precision) == (
-                'sm_90a', 'd') else None
-            elastic = None if (arch, precision) == ('sm_100a', 's') else one
+            one = 1 if order == 6 else None
+            elastic = None if precision == 's' else one
             assert got == (elastic, one), (order, precision, arch)
 
 
@@ -379,30 +370,19 @@ def test_localfluxall_of_the_corrector_s_signature_takes_its_own_row():
     assert [_rounds(s, arch='sm_90a') for s in (flux, lift)] == [2, 1]
 
 
-def test_localfluxnodal_of_nodalflux_s_signature_takes_no_row_of_it():
-    """The DR's localFluxNodal has nodalFlux's signature and columns, and an
-    operator work of 1176 against nodalFlux's 1848, past `WORK_SPAN`: on
-    GH200, where nodalFlux has a row of its own, the rounds of any elastic
-    flux of a face at o6, neighboringFlux's."""
-    section = _section(tfc._seissol63('elastic-6-s-s1',
-                                      'gpu_localFluxNodal[0]'))
-    assert eg.slot_signature(section) == eg.slot_signature(_section(
-        _read(FLUX, 'elastic'))) == (False, 1, 1, 56, False)
-    assert eg.operator_work(section) == 1176
-    assert _rounds(section, arch='sm_90a') == 8
-
-
-def test_the_rows_hold_on_the_two_measured_gpus_alone():
-    """On CUDA, on the architectures the jobs ran on, GB200's and GH200's,
-    each at its element types."""
-    section = _section(_read(CORRECTOR, 'acoustic'))
-    for arch in ('sm_80', 'sm_86', 'sm_120'):
-        assert eg.dispatch_rows(_context(arch)) == ()
-        assert eg.dispatch_choice(section, _context(arch)) is None
+def test_the_rows_hold_on_cuda_gh200_s_where_nothing_was_measured():
+    """GB200's rows on GB200, GH200's on GH200 and on every other NVIDIA
+    target, each at its element types; none under HIP."""
+    section = corrector._section(corrector._description('acoustic', 8, 's'))
     amd = _context('gfx942', backend='hip')
     assert eg.dispatch_choice(section, amd) is None
     assert eg.dispatch_rows(amd) == ()
-    for arch, own in (('sm_100a', 'sm_100'), ('sm_90a', 'sm_90')):
+    gh200 = eg.dispatch_choice(section, _context('sm_90a'))
+    assert gh200.rounds == 1
+    for arch in ('sm_80', 'sm_86', 'sm_120'):
+        assert eg.dispatch_choice(section, _context(arch)) is gh200
+    for arch, own in (('sm_100a', 'sm_100'), ('sm_90a', 'sm_90'),
+                      ('sm_80', 'sm_90'), ('sm_120', 'sm_90')):
         for precision, dtype in (('s', Datatype.F32), ('d', Datatype.F64)):
             assert eg.dispatch_rows(_context(arch, precision)) == tuple(
                 row for row in eg.DISPATCH_CHOICES
@@ -415,32 +395,33 @@ ANY = eg.DispatchChoice((None,) * 5, (Datatype.F32, Datatype.F64),
 #: A row that states every key.
 STATED = eg.DispatchChoice((False, 1, None, None, False), (Datatype.F32,),
                            ('sm_100',), 'slots', 3, 'stated', columns=(2, 4),
-                           rows=56, work=1200)
+                           rows=56)
 
 
 def test_a_row_holds_for_what_it_states(monkeypatch, lookups):   # noqa: F811
-    """Of a section's signature the parts a row states, its columns and its
-    work from their least to their most, its rows up to the row's, its
-    element type and the architecture: a section past one of them takes a
-    later row."""
+    """Of a section's signature the parts a row states, its columns from
+    their least to their most, its rows up to the row's, its element type and
+    the architecture: a section past one of them takes a later row.  On a
+    target that was not measured the row that names it, then GH200's."""
     _, choice = lookups
     monkeypatch.setattr(eg, 'DISPATCH_CHOICES', (STATED, ANY))
-    here = tfc.Section((False, 1, 1, 56, False), work=1200, columns=4)
+    here = tfc.Section((False, 1, 1, 56, False), columns=4)
     assert choice(here, 'sm_100a') is STATED
-    for keys in ({'signature': (False, 1, 7, 20, False)}, {'columns': 2},
-                 {'work': 1800}, {'work': 800}):
+    for keys in ({'signature': (False, 1, 7, 20, False)}, {'columns': 2}):
         assert choice(dataclasses.replace(here, **keys),
                       'sm_100a') is STATED, keys
     for keys in ({'signature': (True, 1, 1, 56, False)},
                  {'signature': (False, 2, 1, 56, False)},
                  {'signature': (False, 1, 1, 57, False)},
                  {'signature': (False, 1, 1, 56, True)},
-                 {'columns': 1}, {'columns': 5}, {'work': 1801},
-                 {'work': 799}, {'dtype': Datatype.F64}):
+                 {'columns': 1}, {'columns': 5}, {'dtype': Datatype.F64}):
         assert choice(dataclasses.replace(here, **keys),
                       'sm_100a') is ANY, keys
     assert choice(here, 'sm_90a') is ANY
-    assert choice(here, 'sm_86') is None
+    assert choice(here, 'sm_86') is ANY
+    own = dataclasses.replace(ANY, archs=('sm_86',))
+    monkeypatch.setattr(eg, 'DISPATCH_CHOICES', (STATED, ANY, own))
+    assert choice(here, 'sm_86') is own and choice(here, 'sm_80') is ANY
 
 
 def test_a_row_of_no_rounds_is_the_form_at_every_batch(
@@ -449,7 +430,7 @@ def test_a_row_of_no_rounds_is_the_form_at_every_batch(
     _, choice = lookups
     monkeypatch.setattr(eg, 'DISPATCH_CHOICES', (
         dataclasses.replace(STATED, rounds=0), ANY))
-    here = tfc.Section((False, 1, 1, 56, False), work=1200, columns=4)
+    here = tfc.Section((False, 1, 1, 56, False), columns=4)
     assert choice(here, 'sm_100a') is None
     assert choice(dataclasses.replace(here, columns=5), 'sm_100a') is ANY
 
@@ -468,11 +449,10 @@ def test_no_dispatch_row_hides_behind_the_earlier_ones(
         signatures = itertools.product(*(
             free if stated is None else (stated,)
             for stated, free in zip(row.signature, some)))
-        works = (1, 10**9) if row.work is None else (row.work,)
-        assert any(choice(tfc.Section(signature, dtype, work, columns),
+        assert any(choice(tfc.Section(signature, dtype, columns=columns),
                           f'{row.archs[0]}a') is row
                    for signature in signatures for dtype in row.dtypes
-                   for work in works for columns in (4, 9, 15)), row.why
+                   for columns in (4, 9, 15)), row.why
 
 
 # -- the two kernels and the launcher ----------------------------------------- #

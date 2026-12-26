@@ -171,23 +171,78 @@ def test_every_row_is_a_form_on_its_targets():
             assert row.archs and set(row.archs) <= set(eg.TILE_ARCHS)
 
 
+def _signatures(row):
+    """Signatures `row` holds for: of a part it leaves open, whatever the
+    table's rows state of it, and a count past all of those."""
+    parts = [(False, True) if at in (0, 4) else
+             sorted({r.signature[at] for r in eg.FORM_CHOICES} - {None})
+             + [10**3] for at in range(5)]
+    return [s for s in itertools.product(*(
+        some if stated is None else (stated,)
+        for stated, some in zip(row.signature, parts)))
+        if s[3] >= (row.least or 0)]
+
+
 def test_no_row_hides_behind_the_earlier_ones(lookups):
-    """Each row is the first that matches some section: of its signature and
-    one of its element types, on an architecture of its, with an operator
-    work, columns of its output and nonzeros of its operators a row of the
-    signature states, or past all of them.  A row that states none of the
-    three may stand behind one that does, and a row may repeat another's keys
-    where it holds on an architecture or at an element type of its own."""
+    """Each row is the first that matches some section: of a signature it
+    holds for and one of its element types, on an architecture of its, with an
+    operator work, columns of its output and nonzeros of its operators a row
+    for the same sections states, or past all of them.  A row that states none
+    of the three may stand behind one that does, and a row may repeat
+    another's keys where it holds on an architecture or at an element type of
+    its own."""
     choice, _ = lookups
     for row in eg.FORM_CHOICES:
-        kin = [r for r in eg.FORM_CHOICES if r.signature == row.signature]
+        kin = [r for r in eg.FORM_CHOICES
+               if all(None in pair or pair[0] == pair[1]
+                      for pair in zip(r.signature, row.signature))]
         works = _around(kin, 'work', (1, 10**9))
         numbers = _around(kin, 'numbers', (1, 10**9))
-        assert any(choice(Section(row.signature, dtype, work, columns, count),
+        archs = [arch for arch in ARCHS
+                 if row.archs is None or arch.startswith(row.archs)]
+        assert any(choice(Section(signature, dtype, work, columns, count),
                           arch) is row
-                   for dtype in row.dtypes for arch in ARCHS
+                   for arch in archs for dtype in row.dtypes
+                   for signature in _signatures(row)
                    for work in works for columns in (4, 9, 15)
                    for count in numbers), row.why
+
+
+def test_a_row_holds_for_the_parts_of_a_signature_it_leaves_open(monkeypatch,
+                                                                 lookups):
+    """None for a part of the signature holds for any value of it, `least`
+    for the rows of the output from that many on; a part a row states, for
+    that value alone."""
+    choice, _ = lookups
+    row = eg.FormChoice((False, 1, None, None, False), (Datatype.F32,), None,
+                        'element', 'stated', least=56)
+    later = dataclasses.replace(row, signature=(None,) * 5, least=None,
+                                form='slots')
+    monkeypatch.setattr(eg, 'FORM_CHOICES', (row, later))
+    for signature, taken in (((False, 1, 1, 56, False), row),
+                             ((False, 1, 3, 120, False), row),
+                             ((False, 1, 1, 55, False), later),
+                             ((True, 1, 1, 56, False), later),
+                             ((False, 2, 1, 56, False), later),
+                             ((False, 1, 1, 56, True), later)):
+        assert choice(Section(signature), 'sm_80') is taken, signature
+
+
+def test_gh200_s_rows_hold_where_nothing_was_measured(monkeypatch, lookups):
+    """On GH200 and GB200 the rows that name them or no architecture, in the
+    table's order; on any other target those that name it, wherever they
+    stand, and behind them GH200's."""
+    choice, _ = lookups
+    gb200, gh200, every, own = rows = [
+        eg.FormChoice((None,) * 5, (Datatype.F32,), archs, 'element', 'stated')
+        for archs in (('sm_100',), ('sm_90',), None, ('sm_86',))]
+    here = Section((False, 1, 1, 56, False))
+    for table, taken in ((rows, (gh200, own, gh200, gb200, gh200)),
+                         ((every, gh200, own),
+                          (every, own, every, every, every)),
+                         ((gb200, own), (None, own, None, gb200, None))):
+        monkeypatch.setattr(eg, 'FORM_CHOICES', tuple(table))
+        assert [choice(here, arch) for arch in ARCHS] == list(taken)
 
 
 def test_a_row_holds_for_its_columns_and_up_to_its_nonzeros(monkeypatch,
@@ -279,8 +334,8 @@ MEASURED_MASTER = [('gpu_localFluxAll', 7), ('gpu_neighboringFlux[0]', 7),
 
 
 #: SeisSol's kernels the nodal branch's jobs measured (Horizon 133292, Vista
-#: 1216364, 1268894) -- its DR fluxes, the plasticity's conversions and the
-#: DR's addVelocity -- as the seissol63 set holds them, of the same operators:
+#: 1216364) -- its DR fluxes, the plasticity's conversions and the DR's
+#: addVelocity -- as the seissol63 set holds them, of the same operators:
 #: (capture, kernel).
 MEASURED_NODAL = [
     ('elastic-6-s-s1', 'gpu_nodalFlux[0]'),
@@ -289,8 +344,6 @@ MEASURED_NODAL = [
     ('elastic-8-s-s1', 'gpu_localFluxNodal[0]'),
     ('elastic-6-d-s1', 'gpu_plConvertToModal'),
     ('elastic-6-s-s1', 'gpu_plConvertToNodal'),
-    ('elastic-4-s-s1', 'gpu_plConvertToNodal'),
-    ('elastic-3-s-s1', 'gpu_plConvertToNodal'),
     ('elastic-8-d-s1', 'gpu_addVelocity[0]')]
 
 
@@ -309,14 +362,17 @@ def test_every_row_names_a_seissol_kernel_and_its_jobs():
         None, {}).read(fx.description(system, f'{system}-o8-d',
                                       'gpu_neighborFluxExt[0]'))[0])[0]))
     for row in eg.FORM_CHOICES:
-        assert row.signature in signatures, row.why
+        assert any(eg._states(row.signature, signature)
+                   and signature[3] >= (row.least or 0)
+                   for signature in signatures), row.why
         assert re.search(r'(Vista|Horizon) \d+|local run, \d{4}-\d\d-\d\d',
                          row.why), row.why
 
 
 #: (kernel, order, precision, arch, form): what `auto` takes, by the table
-#: and, where no row names the section, by its rule -- the slot form on the
-#: NVIDIA targets the jobs did not measure at o8.
+#: and, where no row names the section, by its rule.  On the targets no job
+#: measured GH200's rows, the slot form in the place of the tile, which has no
+#: engine there.
 AUTO_FORMS = [
     ('gpu_volume', 6, 's', 'sm_90a', 'slots'),
     ('gpu_volume', 6, 's', 'sm_100a', 'slots'),
@@ -351,8 +407,8 @@ AUTO_FORMS = [
     ('gpu_neighboringFluxPre[0]', 10, 's', 'sm_90a', 'element'),
     ('gpu_neighboringFluxPre[0]', 10, 's', 'sm_100a', 'tile'),
     # SeisSol's own kernels (the seissol63 set): the fluxes in F64 per
-    # element on every NVIDIA target the jobs left out, where the slot form
-    # lost; the rows of the slot form's wins, `auto`'s rule's form.
+    # element where the slot form lost, on a target no job measured as on
+    # GH200; the rows of the slot form's wins, `auto`'s rule's form.
     ('gpu_localFluxAllPre', 6, 'd', 'sm_90a', 'element'),
     ('gpu_localFluxAllPre', 6, 'd', 'sm_80', 'element'),
     ('gpu_neighboringFluxPre[0]', 8, 'd', 'sm_100a', 'slots'),
@@ -417,34 +473,34 @@ MASTER = {
     ('gpu_neighboringFlux[0]', 'Pre', 5): ('ssse', 'ssse'),
     ('gpu_neighboringFlux[0]', 'Pre', 6): ('eeee', 'ssee'),
     ('gpu_neighboringFlux[0]', 'Pre', 7): ('esee', 'ssse'),
-    ('gpu_neighboringFlux[0]', 'Pre', 8): ('sses', 'ssss'),
-    ('gpu_neighboringFlux[1]', 'Pre', 5): ('ssss', 'ssss'),
-    ('gpu_neighboringFlux[1]', 'Pre', 6): ('ssss', 'ssss'),
-    ('gpu_neighboringFlux[1]', 'Pre', 7): ('ssss', 'ssss'),
-    ('gpu_neighboringFlux[1]', 'Pre', 8): ('ssss', 'ssss'),
+    ('gpu_neighboringFlux[0]', 'Pre', 8): ('ssee', 'ssee'),
+    ('gpu_neighboringFlux[1]', 'Pre', 5): ('ssse', 'ssse'),
+    ('gpu_neighboringFlux[1]', 'Pre', 6): ('ssee', 'ssee'),
+    ('gpu_neighboringFlux[1]', 'Pre', 7): ('ssee', 'ssse'),
+    ('gpu_neighboringFlux[1]', 'Pre', 8): ('ssee', 'ssee'),
     ('gpu_neighboringFlux[5]', 'Pre', 4): ('ssse', 'ssss'),
-    ('gpu_neighboringFlux[5]', 'Pre', 6): ('eeee', 'ssss'),
-    ('gpu_neighboringFlux[5]', 'Pre', 7): ('sses', 'ssss'),
+    ('gpu_neighboringFlux[5]', 'Pre', 6): ('eeee', 'ssee'),
+    ('gpu_neighboringFlux[5]', 'Pre', 7): ('ssee', 'ssse'),
     ('gpu_neighboringFlux[5]', 'Pre', 8): ('eeee', 'eeee'),
     ('gpu_neighboringFlux[6]', 'Pre', 8): ('eeee', 'eeee'),
-    ('gpu_neighboringFlux[11]', 'Pre', 6): ('ssee', 'ssss'),
-    ('gpu_neighboringFlux[11]', 'Pre', 7): ('sses', 'ssss'),
-    ('gpu_neighboringFlux[11]', 'Pre', 8): ('eeee', 'sese'),
+    ('gpu_neighboringFlux[11]', 'Pre', 6): ('ssee', 'ssee'),
+    ('gpu_neighboringFlux[11]', 'Pre', 7): ('ssee', 'ssse'),
+    ('gpu_neighboringFlux[11]', 'Pre', 8): ('eeee', 'seee'),
     ('gpu_localFluxAll', '', 4): ('ssss', 'ssss'),
     ('gpu_localFluxAll', '', 5): ('ssss', 'ssss'),
-    ('gpu_localFluxAll', '', 6): ('ssse', 'ssss'),
-    ('gpu_localFluxAll', '', 7): ('ssee', 'sses'),
-    ('gpu_localFluxAll', '', 8): ('sees', 'sses'),
-    ('gpu_localFlux[0]', '', 4): ('ssse', 'ssse'),
-    ('gpu_localFlux[2]', '', 4): ('ssss', 'ssss'),
+    ('gpu_localFluxAll', '', 6): ('ssss', 'ssss'),
+    ('gpu_localFluxAll', '', 7): ('ssse', 'ssss'),
+    ('gpu_localFluxAll', '', 8): ('sess', 'ssss'),
+    ('gpu_localFlux[0]', '', 4): ('ssse', 'ssss'),
+    ('gpu_localFlux[2]', '', 4): ('ssse', 'ssss'),
     ('gpu_localFlux[0]', '', 5): ('ssse', 'ssse'),
-    ('gpu_localFlux[2]', '', 5): ('ssss', 'ssss'),
-    ('gpu_localFlux[0]', '', 6): ('seee', 'ssee'),
-    ('gpu_localFlux[2]', '', 6): ('ssee', 'ssse'),
-    ('gpu_localFlux[0]', '', 7): ('ssee', 'ssee'),
+    ('gpu_localFlux[2]', '', 5): ('ssse', 'ssse'),
+    ('gpu_localFlux[0]', '', 6): ('sese', 'ssee'),
+    ('gpu_localFlux[2]', '', 6): ('ssse', 'ssee'),
+    ('gpu_localFlux[0]', '', 7): ('ssee', 'ssse'),
     ('gpu_localFlux[2]', '', 7): ('ssee', 'ssse'),
     ('gpu_localFlux[0]', '', 8): ('seee', 'seee'),
-    ('gpu_localFlux[2]', '', 8): ('seee', 'ssse')}
+    ('gpu_localFlux[2]', '', 8): ('seee', 'ssee')}
 
 
 @pytest.mark.parametrize('kernel,pre,order', MASTER,
@@ -473,18 +529,15 @@ RELATIONS = {20: ((70, 70, 145), 162), 35: ((138, 140, 344), 398),
 
 #: Where the sparsest of these relations stay per element and the others take
 #: the slot form: (rows, precision, architecture, columns) -> how many do.
-PARTING = {(20, 'd', 'sm_90a', 9): 3, (20, 'd', 'sm_90a', 4): 3,
-           **{(rows, 's', 'sm_90a', 4): 3 for rows in (56, 84, 120)},
-           (56, 'd', 'sm_100a', 9): 2, (84, 'd', 'sm_100a', 9): 2,
+PARTING = {(56, 'd', 'sm_100a', 9): 2, (84, 'd', 'sm_100a', 9): 2,
            (120, 'd', 'sm_100a', 4): 3}
 
 
 @pytest.mark.parametrize('rows', RELATIONS)
 def test_the_relations_of_the_fewest_nonzeros_stay_per_element(rows, lookups):
-    """Two factors: the slot form lost at the two or three sparsest relations
-    where it won at the others.  Elsewhere the relations of an order take one
-    form, but for order 5 in F64 on GH200, where all below 500 nonzeros
-    lost."""
+    """Two factors on GB200: the slot form lost at the two or three sparsest
+    relations where it won at the others.  Elsewhere, and on GH200, the
+    relations of an order take one form."""
     choice, _ = lookups
     fewest, least = RELATIONS[rows]
     for precision, arch, columns in itertools.product(
@@ -500,9 +553,6 @@ def test_the_relations_of_the_fewest_nonzeros_stay_per_element(rows, lookups):
         if parted:
             assert (sparse, more) == (['element'] * parted
                                       + ['slots'] * (3 - parted), 'slots')
-        elif (rows, precision, arch) == (35, 'd', 'sm_90a'):
-            assert (sparse, more, form(468), form(618)) == (
-                ['element'] * 3, 'element', 'element', 'slots')
         else:
             assert set(sparse) == {more}
 
@@ -641,18 +691,20 @@ def test_auto_builds_a_kernel_its_launch_masks_per_element():
 
 
 def test_the_table_is_nvidias():
-    """Off CUDA no row names a section: on Intel under SPMD `auto` takes the
-    lanes form where it measured to pay -- localFlux at o6, which the table
-    builds per element on NVIDIA, included."""
-    descrs = _kernel('gpu_localFlux[0]', 6)
+    """Off CUDA no row names a section, and GH200's stand in for no target:
+    on Intel under SPMD `auto` takes the lanes form where it measured to pay
+    -- neighboringFlux premultiplied at o6 included, which a row of GH200's
+    builds per element on any NVIDIA target but GB200."""
+    descrs = _kernel('gpu_neighboringFluxPre[0]', 6)
     section = eg.classify(descrs)[0]
     pvc = me._context('pvc', 's', backend='oneapi', **AUTO)
     assert eg.form_choice(section, pvc) is None
     group = eg.plan(descrs, pvc)
     assert group is not None and group.lanes is not None
     assert group.lanes.mapping is None
-    cuda = me._context('sm_90a', 's', **AUTO)
-    assert eg.form_choice(section, cuda).form == 'element'
+    cuda = me._context('sm_80', 's', **AUTO)
+    row = eg.form_choice(section, cuda)
+    assert row.form == 'element' and row.archs == ('sm_90',)
     assert eg.plan(descrs, cuda) is None
 
 
