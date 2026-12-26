@@ -5,9 +5,8 @@
 slot form and a row of `element_group.DISPATCH_CHOICES`, or of
 `LANES_ONLY_CHOICES` for a section only the lanes forms take, gives the rounds
 of the per-element kernel up to which that one ran faster on GB200 and on
-GH200, the generator builds that kernel too, every operand
-stored as the form stores it, and the launcher picks one by the launch's
-element count.
+GH200, the generator builds that kernel too, with tables of its own for the
+operators, and the launcher picks one by the launch's element count.
 
 The kernels are the Bernstein basis' as SeisSol's nodal branch hands them over
 (`fixtures/seissol/bernsteinkernels.json.xz`), the nodal corrector fixture's
@@ -17,9 +16,9 @@ launcher, whose host side, compiled against a stand-in for the runtime, takes
 the per-element kernel for the last element of the row's last round and the
 form for the next one, on devices of several sizes; what
 `launch_config_<kernel>` reports; both kernels on the host oracle against
-NumPy; the operands stored alike, and a twin stored otherwise refused; `off`;
-and a kernel of one form at every batch the same text with the option either
-way.  CPU only."""
+NumPy; the operators in tables, or every operand stored alike where one can
+have none, and a twin stored otherwise refused; `off`; and a kernel of one
+form at every batch the same text with the option either way.  CPU only."""
 
 from __future__ import annotations
 
@@ -557,31 +556,88 @@ def test_a_programmatic_launch_launches_both_kernels_so():
     assert '<<<' not in launcher
 
 
+def _lift(built):
+    """The corrector's lift as `built` stores it."""
+    return next(t for t, _ in built._stored_operands().values()
+                if t.alias == 'traceLift(0)')
+
+
 @pytest.mark.usefixtures('per_element')
-def test_the_per_element_kernel_stores_every_operand_as_the_form():
-    """Built per element, packing and the operators' interleave off: the
-    slot form takes the operators' nonzeros as literals and stores none
-    in an order of its own, and the host fills one buffer per operand --
-    where d, built alone, puts the lift (`traceLift`) in one."""
+def test_the_per_element_kernel_has_tables_of_its_own_for_the_operators():
+    """Built with nothing but the caller's options and per element: the slot
+    form takes the operators' nonzeros as literals and stores none in an
+    order of its own, and the host fills one buffer per operand; the
+    per-element kernel packs the lift (`traceLift`) as it does built alone,
+    and reads it from a table of the file, whatever the caller passes."""
     gen = _built(CORRECTOR, 'acoustic')
+    form, twin = gen.built, gen.built._small
+    asked = twin._context.get_asked_options().asked()
+    assert asked['multi_element'] == 'off'
+    assert asked['programmatic_launch'] is True
+    assert not {'pack_operands', 'prepare_operands'} & set(asked)
+    alone = _built(CORRECTOR, 'acoustic',
+                   options=(('programmatic_launch', True),)).built
+    assert _lift(form).storage_order is None
+    assert _lift(alone).storage_order is not None
+    assert _lift(twin).storage_order == _lift(alone).storage_order
+    kernel = gen.get_kernel()
+    assert (f'// form_dispatch: the per-element kernel {_name(gen)}_element '
+            f'(multi_element=off: with tables of its own for the operators) '
+            f'up to 1 round of ') in kernel
+    body = kernel[kernel.index(f'kernel_{_name(gen)}_element('):]
+    lifts = [twin._own_tables[id(t)]
+             for t, _ in twin._stored_operands().values()
+             if t.alias.startswith('traceLift(')]
+    assert len(lifts) == 4
+    for name in lifts:
+        assert re.search(rf'\*const \w+ = {name};', body)
+        assert re.search(rf'\b{name}\[\d+\] = \{{', kernel)
+
+
+@pytest.mark.usefixtures('per_element')
+def test_a_table_nobody_reads_is_not_in_the_file():
+    """The per-element corrector has the few numbers of `traceReflection` in
+    its statements: no table for them, and each of the others read."""
+    gen = _built(CORRECTOR, 'acoustic')
+    twin, kernel = gen.built._small, gen.get_kernel()
+    spare, = (twin._own_names[id(t)]
+              for t, _ in twin._stored_operands().values()
+              if t.alias == 'traceReflection')
+    assert spare not in kernel
+    tables = re.findall(r'\b(tf_op_\w+)\[\d+\] = \{', kernel)
+    assert len(tables) == 4
+    for name in tables:
+        assert re.search(rf'= {name};', kernel)
+
+
+def _without_tables(monkeypatch):
+    """The corrector with an operator no table can hold."""
+    monkeypatch.setattr(generator_module, '_tabled',
+                        lambda tensor: tensor.alias != 'traceLift(0)')
+    return me._generate(_read(CORRECTOR, 'acoustic'), _context(**dict(PALU)))
+
+
+def test_without_a_table_every_operand_is_stored_as_the_form_stores_it(
+        monkeypatch):
+    """The packing and the operators' interleave off, no table at all."""
+    gen = _without_tables(monkeypatch)
     twin = gen.built._small
     asked = twin._context.get_asked_options().asked()
     assert all(asked[k] == v
-               for k, v in generator_module.ELEMENT_OPTIONS.items())
-    assert asked['programmatic_launch'] is True
-    lift = {t.alias: t for t, _ in twin._stored_operands().values()}
-    assert lift['traceLift(0)'].storage_order is None
-    d = _built(CORRECTOR, 'acoustic', options=(('programmatic_launch', True),))
-    alone = {t.alias: t for t, _ in d.built._stored_operands().values()}
-    assert alone['traceLift(0)'].storage_order is not None
+               for k, v in generator_module.ELEMENT_STORED.items())
+    assert _lift(twin).storage_order is None and not twin._own_tables
+    assert (f'{_name(gen)}_element (multi_element=off, pack_operands=off, '
+            f'prepare_operands=0: every operand as this kernel stores it) up '
+            f'to 1 round of ') in gen.get_kernel()
 
 
 def test_a_per_element_kernel_stored_otherwise_is_refused(monkeypatch):
-    """Built with the packing on, the per-element kernel stores the lift
-    packed where the form does not: no dispatch, and why on record."""
-    monkeypatch.setattr(generator_module, 'ELEMENT_OPTIONS',
-                        {'multi_element': 'off'})
-    gen = me._generate(_read(CORRECTOR, 'acoustic'), _context(**dict(PALU)))
+    """Built with the packing on and no tables, the per-element kernel stores
+    the lift packed where the form does not: no dispatch, and why on
+    record."""
+    monkeypatch.setattr(generator_module, 'ELEMENT_STORED',
+                        generator_module.ELEMENT_OPTIONS)
+    gen = _without_tables(monkeypatch)
     assert gen.built._small is None
     info = gen.kernel_info()['dispatch']
     assert info['rounds'] == 1 and info['refused'].startswith(

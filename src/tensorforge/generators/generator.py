@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-from typing import Dict, List, Optional, Sequence, Tuple, Union, Type
+from typing import Dict, List, Optional, Sequence, Set, Tuple, Union, Type
 import copy
 import dataclasses
 import functools
@@ -228,13 +228,25 @@ def _outputs_never(context: Context) -> Context:
 
 #: What the per-element kernel `Options.form_dispatch` builds beside a
 #: multi-element form is built with on top of the caller's options: per
-#: element, and every operand stored as the form stores it.  The host fills
-#: one buffer per operand, in the order the kernel offers it
-#: (`layout_offerings`); the slot form takes the operators' nonzeros as
-#: literals and offers none, where the per-element kernel would pack them
-#: (`pack_operands`) or interleave them (`prepare_operands`).
-ELEMENT_OPTIONS = {'multi_element': 'off', 'pack_operands': 'off',
-                   'prepare_operands': False}
+#: element, reading the operators from tables of its own in the order it
+#: chooses (`Generator._settle_own_operands`).
+ELEMENT_OPTIONS = {'multi_element': 'off'}
+
+#: And where it can have no table of one of them (`_tabled`): every operand
+#: stored as the form stores it.  The host fills one buffer per operand, in
+#: the order the kernel offers it (`layout_offerings`); the slot form takes
+#: the operators' nonzeros as literals and offers none, where the per-element
+#: kernel would pack them (`pack_operands`) or interleave them
+#: (`prepare_operands`).
+ELEMENT_STORED = {**ELEMENT_OPTIONS, 'pack_operands': 'off',
+                  'prepare_operands': False}
+
+
+def _tabled(tensor) -> bool:
+  """Whether a kernel that owns its operators can read `tensor`, a batch
+  constant, from a table of the generated file: its numbers are known, and
+  no variant table picks it (`Generator._settle_own_operands`)."""
+  return tensor.has_values() and not getattr(tensor, 'is_variant', False)
 
 
 def _with_options(context: Context, **options) -> Context:
@@ -1141,6 +1153,11 @@ class Generator:
     #: (`_settle_own_operands`).
     self._owns_operators: bool = False
     self._own_tables: Dict[int, str] = {}
+    #: Those of the file's tables that hold nothing else, by operand, and
+    #: the ones no function has read by that operand's name yet
+    #: (`_own_bindings`).
+    self._own_names: Dict[int, str] = {}
+    self._own_unread: Set[str] = set()
     #: What the launch bounds of the kernel's second function ask for, which
     #: large batches run (`Options.ceiling_dispatch`, `_settle_ceiling`), or
     #: None where the kernel is one function; and why it is.
@@ -2198,16 +2215,18 @@ class Generator:
     past the operand's last row may read there, which in the caller's buffer
     is a harmless read.  Ahead of it the zeros for a lane ahead of the first
     row (`_table_head`)."""
-    self._own_tables = {}
+    self._own_tables, self._own_names = {}, {}
+    self._own_unread = set()
     if not self._owns_operators:
       return
+    copies = frozenset(self._module_tables)
     from tensorforge.backend.instructions.compute.multilinear import (
         _module_table_name)
     from tensorforge.common.basic_types import DataFlowDirection
     for symbol in self._scopes.get_global_scope().values():
       tensor = symbol.obj
       if (symbol.stype != SymbolType.Batch or passed_by_value(symbol)
-          or getattr(tensor, 'is_variant', False)
+          or not _tabled(tensor)
           or getattr(tensor, 'residence', None) is not Residence.MEMORY
           or tensor.addressing != Addressing.NONE
           or tensor.direction != DataFlowDirection.SOURCE):
@@ -2222,20 +2241,31 @@ class Generator:
       name = _module_table_name('op', datatype, values)
       self._module_tables[name] = (datatype, values)
       self._own_tables[id(tensor)] = f'&{name}[{head}]' if head else name
+      if name not in copies:
+        self._own_names[id(tensor)] = name
+        self._own_unread.add(name)
 
-  def _own_bindings(self) -> Dict[str, str]:
+  def _own_bindings(self, read: Optional[set]) -> List[str]:
     """The operands of the kernel's own tables (`_settle_own_operands`) under
     the names their parameters would have, for the head of a function's
-    body: the declaration by the name."""
+    body: a declaration for each name in `read`, those the bodies take from
+    around them, or for every one where they do not say (None).  An operator
+    the bodies read in another form -- its nonzeros' tables, or literals in
+    the text -- leaves its name unread, and a table that no function reads by
+    any name is left out of the file."""
     lexic = self._context.target.lexic
-    lines = {}
+    lines = []
     for symbol in self._scopes.get_global_scope().values():
       table = self._own_tables.get(id(symbol.obj))
-      if table is not None:
-        datatype = symbol.obj.datatype or self._context.fp_type
-        pointer = lexic.pointer_type(f'{datatype}', pir.MemSpace.CONSTANT,
-                                     readonly=True, const=True)
-        lines[symbol.name] = f'{pointer} {symbol.name} = {table};'
+      if table is None:
+        continue
+      if read is not None and symbol.name not in read:
+        continue
+      self._own_unread.discard(self._own_names.get(id(symbol.obj)))
+      datatype = symbol.obj.datatype or self._context.fp_type
+      pointer = lexic.pointer_type(f'{datatype}', pir.MemSpace.CONSTANT,
+                                   readonly=True, const=True)
+      lines.append(f'{pointer} {symbol.name} = {table};')
     return lines
 
   def _name_module_operands(self, text: str) -> str:
@@ -4406,14 +4436,7 @@ class Generator:
     # The allocator the bodies were named from, so that what is written is
     # what was built.
     writer.alloc = self._names
-    # Ahead of the signature that names them, and ahead of the launcher that
-    # builds one: both sit in this translation unit, and the kernel comes
-    # first in it.
-    definitions = self._definitions()
-    for definition in definitions:
-      writer(definition)
-    if definitions:
-      writer.new_line()
+    top = writer.mark()
     # One `__global__` function a launch: all the sections, or each run of
     # them between two launch boundaries (`_launch_groups`), the first under
     # the kernel's name and the next ones under it with `_launch<k>`.
@@ -4461,14 +4484,20 @@ class Generator:
                 (self._metrics.code_units or 0) - before)
         finally:
           self._context.kernel_bodies = None
-        # An operator the bodies read in another form -- its nonzeros' tables,
-        # or literals in the text -- leaves this name of its table unread.
-        writer.insert(mark, [line for name, line in self._own_bindings().items()
-                             if read is None or name in read])
+        writer.insert(mark, self._own_bindings(read))
         body = writer.since(mark)
     if self._ceiling is not None:
       # One launch, so what was written last is the kernel's body.
       self._write_large_function(writer, body)
+    # Ahead of the signature that names them, and ahead of the launcher that
+    # builds one: both sit in this translation unit, and the kernel comes
+    # first in it.  Written last, when the functions have said which of the
+    # tables they read (`_own_bindings`).
+    for name in self._own_unread:
+      self._module_tables.pop(name, None)
+    definitions = self._definitions()
+    if definitions:
+      writer.insert(top, definitions + [''])
 
     self._kernel = self._name_module_operands(writer.get_src())
     self._warn_icache()
@@ -4795,11 +4824,14 @@ class Generator:
     where this build takes the row's form (`element_group.plan_form`) and it
     names its section -- the copies held (`_hold_element_twin`) built once
     with `ELEMENT_OPTIONS` on the caller's options, under this kernel's name
-    and `ELEMENT_SUFFIX`, announced by neither.  Kept where it is per
-    element, both kernels are one launch (`_launch_refusal`), and this
-    launcher can hand it its batches (`_adoption`: the operands stored
-    alike, the arguments, the tables); why not, where a row names the
-    section but not, goes on record (`_small_refused`, `kernel_info`)."""
+    and `ELEMENT_SUFFIX`, announced by neither.  It reads the operators from
+    tables of its own, as the kernel on fewer lanes does; where it can have
+    none of one of them (`_tabled`), it stores every operand as this kernel
+    (`ELEMENT_STORED`).  Kept where it is per element, both kernels are one
+    launch (`_launch_refusal`), and this launcher can hand it its batches
+    (`_adoption`: the operands stored alike or in tables, the arguments, the
+    tables); why not, where a row names the section but not, goes on record
+    (`_small_refused`, `kernel_info`)."""
     holder, group = self._element_twin, self._element_group
     if holder is None or group is None:
       return
@@ -4815,11 +4847,17 @@ class Generator:
     if 'built' not in holder:
       # Once for every sibling: what it builds does not depend on theirs.
       holder['built'] = None
+      holder['owns'] = all(
+          _tabled(t) for t in tuning._tensors(holder['descrs'])
+          if t.addressing == Addressing.NONE and not t.is_tmp)
       twin = Generator(holder['descrs'],
-                       _with_options(self._context, **ELEMENT_OPTIONS),
+                       _with_options(self._context, **(
+                           ELEMENT_OPTIONS if holder['owns']
+                           else ELEMENT_STORED)),
                        self._thread_block_policy_type, lanes=self._lanes,
                        attrs=self._attrs,
                        measure_pressure=self._measure_pressure)
+      twin._owns_operators = holder['owns']
       twin._may_tune = False
       twin._may_ceiling = False
       twin._announce_identity = False
@@ -7282,11 +7320,15 @@ class Generator:
     if self._small is None:
       return (f'not taken ({self._small_refused}); the {form} at every '
               f'batch ({row.table}: {row.why})')
+    owns = self._small._owns_operators
     built = ', '.join(
         f'{name}={int(value) if isinstance(value, bool) else value}'
-        for name, value in ELEMENT_OPTIONS.items())
+        for name, value in (ELEMENT_OPTIONS if owns
+                            else ELEMENT_STORED).items())
+    stored = ('with tables of its own for the operators' if owns
+              else 'every operand as this kernel stores it')
     return (f'the per-element kernel {self._small._base_kernel_name} ({built}: '
-            f'every operand as this kernel stores it) up to '
+            f'{stored}) up to '
             f'{row.rounds} round{"" if row.rounds == 1 else "s"} of what the '
             f'device holds of it, the {form} past that '
             f'({row.table}: {row.why})')

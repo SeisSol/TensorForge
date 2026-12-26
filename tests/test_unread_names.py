@@ -104,7 +104,8 @@ def _whole(monkeypatch):
 #: Kernels of SeisSol, and what goes from each, by the letters of the names:
 #: a register array (`r`, `ir`), the window of shared memory
 #: (`localShrMem`), the element ahead (`ahead`, `batchId`), the place a load
-#: of its own had (`off`) and an operand's binding (`glb_m`).
+#: of its own had (`off`), an operand's binding (`glb_m`) and the name of a
+#: table of the kernel's own (`m`).
 KERNELS = {
     ('oneapi', 'pvc', 'seissol63/oneapi', 'gpu_fsgFlux[0]'):
         {'ahead', 'batchId', 'ir', 'localShrMem', 'off', 'r'},
@@ -113,7 +114,7 @@ KERNELS = {
     ('hip', 'gfx942', 'seissol63/cuda', 'gpu_plConvertToModal'):
         {'ahead', 'batchId', 'localShrMem', 'r'},
     ('cuda', 'sm_100a', 'seissol63/cuda', 'gpu_fsgFlux[0]'): {'ir', 'r'},
-    ('cuda', 'sm_90a', 'seissol63/cuda', 'gpu_localFlux[1]'): {'glb_m'},
+    ('cuda', 'sm_90a', 'seissol63/cuda', 'gpu_localFlux[1]'): {'glb_m', 'm'},
 }
 
 
@@ -144,10 +145,15 @@ def _scopes(text):
 def test_only_whole_lines_go_each_of_a_name_nothing_spells(kernel,
                                                            monkeypatch):
     """Nothing in the scope of the declaration that went, that is: another
-    loop may declare the same name and read it."""
-    new = _built(*kernel).splitlines()
+    loop may declare the same name and read it.  And with the last name of a
+    table of the kernel's own the table, wherever it is defined."""
+    text = _built(*kernel)
     _whole(monkeypatch)
-    old = _built(*kernel).splitlines()
+    whole = re.sub(r'#ifndef TENSORFORGE_TABLE_(\w+)\n.*?\n#endif\n',
+                   lambda table: (table[0] if table[1].lower() in text
+                                  else ''), _built(*kernel), flags=re.S)
+    new, old = ([line for line in lines.splitlines() if line]
+                for lines in (text, whole))
 
     # The kernel's name is made of its text.
     def plain(line):
@@ -181,13 +187,16 @@ def test_only_whole_lines_go_each_of_a_name_nothing_spells(kernel,
 
 def test_an_operators_table_has_its_name_where_a_body_spells_it(monkeypatch):
     """The kernel of eight lanes owns the operator it reads, in both of the
-    forms it is written in, and says so of a name its bodies spell."""
+    forms it is written in, and says so of a name its bodies spell.  A table
+    without a name is not in the file."""
     def names():
         text = _built('cuda', 'sm_100a', 'seissol63/cuda', 'gpu_fsgFlux[0]',
                       multi_element='off')
-        assert len(re.findall(r'const float tf_op_\w+\[\d+\] = ', text)) == 1
-        return re.findall(r'^ *const float \*const (\w+) = tf_op_\w+;$',
-                          text, re.M)
+        named = re.findall(r'^ *const float \*const (\w+) = tf_op_\w+;$',
+                           text, re.M)
+        assert (len(re.findall(r'const float tf_op_\w+\[\d+\] = ', text))
+                == len(set(named)))
+        return named
     name, = set(names())
     held = len(names())
 

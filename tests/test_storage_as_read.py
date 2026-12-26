@@ -417,7 +417,9 @@ def test_a_section_built_again_reads_what_is_stored(monkeypatch):
 def test_the_kernel_small_batches_run_reads_what_the_other_stores(monkeypatch):
     """`Options.form_dispatch`: built beside the multi-element form from
     copies of the operands.  Its own generator holds its text to the copies,
-    and `Generator._adoption` those to the operands."""
+    and `Generator._adoption` those to the operands -- but the operators,
+    which it reads from tables of its own: the lift packed, where the form
+    has its nonzeros in the text."""
     check, asked = Generator._check_storage, []
 
     def recorded(self):
@@ -433,9 +435,12 @@ def test_the_kernel_small_batches_run_reads_what_the_other_stores(monkeypatch):
               for tensor, state in gen.built._stored_operands().values()}
     read = {tensor.alias: state for section in small._sections
             for tensor, state in section.stored.values()}
-    assert 'traceLift(0)' in read
-    assert all(stored[name] == state for name, state in read.items()
-               if name in stored)
+    own = {tensor.alias for tensor, _ in small._stored_operands().values()
+           if id(tensor) in small._own_tables}
+    assert read['traceLift(0)'] != stored['traceLift(0)']
+    assert 'traceLift(0)' in own
+    passed = (read.keys() & stored.keys()) - own
+    assert passed and all(stored[name] == read[name] for name in passed)
 
 
 @pytest.mark.slow

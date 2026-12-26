@@ -473,6 +473,32 @@ def test_a_merged_run_reads_the_file_s_tables(any_kernel, rows, count,
     assert len(kernel._descr_list) < count
 
 
+def test_a_table_is_read_by_the_name_of_any_operator_it_holds(any_kernel):
+    """An operator the bodies read in another form, its numbers in the
+    statements, has no declaration in the function, and its table is one
+    that nothing reads -- unless an operator of the same numbers, which has
+    the same table, is read under its own name."""
+    value = _band(rows=20, cols=7, seed=1)
+    seen = []
+
+    def slim(gen):
+        seen.append(gen.built._narrow)
+        return seen[0]
+    *_, right = _multiplied([value, value], lanes_dispatch='auto',
+                            merge_variants=False, kernel=slim)
+    kernel, = seen
+    names = [symbol.name
+             for symbol in kernel._scopes.get_global_scope().values()
+             if id(symbol.obj) in kernel._own_tables]
+    table, = set(kernel._own_names.values())
+    assert right and len(names) == 2
+    for read, lines in ((set(names), 2), (None, 2), ({names[1]}, 1),
+                        ({'x'}, 0)):
+        kernel._own_unread = {table}
+        assert len(kernel._own_bindings(read)) == lines
+        assert kernel._own_unread == (set() if lines else {table})
+
+
 @pytest.mark.parametrize('kernel', [GRAVITY, VOLUME],
                          ids=_ids([GRAVITY, VOLUME]))
 def test_the_file_is_well_formed(kernel):
