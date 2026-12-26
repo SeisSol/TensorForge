@@ -3780,9 +3780,12 @@ declare('lanes_dispatch',
             'file defines, so that the host stores them for the first one '
             'alone.  In one launch over one element count, not where the '
             'lanes are asked for or tuned (`lanes_per_mult`, `autotune`), '
-            'nor beside a multi-element form.  Where there is one, the first '
-            'kernel has no function for large batches (`ceiling_dispatch`), '
-            'and the second one its own.\n'
+            'nor beside a multi-element form.  Where the compiler spilled '
+            'more for the second kernel than for the first, by more than '
+            '`narrow.SPILL` bytes a thread, the first one runs every batch: '
+            'the runtime is asked at the first launch.  One of the two has a '
+            'function for large batches (`ceiling_dispatch`), on sm_100 the '
+            'second kernel and on sm_90 the first (`narrow.SECOND`).\n'
             'Not part of the options a kernel\'s comment lists; its own line '
             'there names the second kernel.')
 

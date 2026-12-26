@@ -100,6 +100,17 @@ class CudaLexic(Lexic):
       {local} = attributes.localSizeBytes;
     }}"""
 
+  def local_memory(self, local, func_name):
+    """Statements that leave in `local`, a `std::size_t` they declare, the
+    bytes of local memory a thread of `func_name` takes (`function_room`)."""
+    return f"""std::size_t {local} = 0;
+    {{
+      cudaFuncAttributes attributes;
+      cudaFuncGetAttributes(&attributes, {func_name});
+      CHECK_ERR;
+      {local} = attributes.localSizeBytes;
+    }}"""
+
   def set_shmem_size(self, func_name, shmem):
     return f"""static bool shmemsizeset = false;
     if (!shmemsizeset) {{

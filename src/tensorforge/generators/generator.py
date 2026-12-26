@@ -4896,9 +4896,11 @@ class Generator:
     launcher can hand it its batches (`_adoption`); why not is on record
     (`_narrow_refused`).
 
-    It takes every batch the second function of this one would
-    (`Options.ceiling_dispatch`), which is then not written, and has one of
-    its own."""
+    One of the two has a second function for large batches
+    (`Options.ceiling_dispatch`), the narrow one where it gains there
+    (`narrow.second`): this one's is then not written.  Elsewhere this one's
+    runs the batches short of the narrow kernel's (`narrow.least`), and all of
+    them where the compiler spilled for that one (`_generate_past`)."""
     holder = self._narrow_twin
     if holder is None:
       return False
@@ -4910,8 +4912,9 @@ class Generator:
       return False
     self._narrow, self._narrow_args = twin, args
     self._narrow_least = narrow.least(twin, narrow.cost(self))
-    self._ceiling = None
-    self._ceiling_refused = 'large batches run on fewer lanes'
+    if narrow.second(self._context):
+      self._ceiling = None
+      self._ceiling_refused = 'large batches run on fewer lanes'
     return True
 
   def _narrow_build(self, holder: dict
@@ -4944,6 +4947,7 @@ class Generator:
       twin._may_tune = False
       twin._announce_identity = False
       twin._owns_operators = True
+      twin._may_ceiling = narrow.second(self._context)
       twin._base_kernel_name = (self._base_kernel_name
                                 + Generator.NARROW_SUFFIX)
       # Past these registers it is refused whatever it costs.
@@ -5223,7 +5227,9 @@ class Generator:
     past which the launcher takes it (`Options.lanes_dispatch`): the elements
     of `narrow.ROUNDS` rounds of this kernel, as many blocks of it as the
     runtime says at the first launch that the device holds at once, and at
-    least those the narrow one asks for (`narrow.least`)."""
+    least those the narrow one asks for (`narrow.least`) -- or no count at
+    all, where the compiler spilled more for the narrow one than it may
+    (`narrow.SPILL`)."""
     kernel = self._narrow
     writer(f'{kernel._launch_config_proto(with_defaults=False)};')
     writer(f'{kernel._generate_launcher_proto(with_defaults=False)};')
@@ -5237,10 +5243,13 @@ class Generator:
         writer(lexic.multiprocessor_count('smCount'))
         writer(lexic.function_room('held', 'local', kernel_name, 'block',
                                    shmemsize))
-        writer('(void)local;')
+        writer(lexic.local_memory('localNarrow',
+                                  f'kernel_{kernel._base_kernel_name}'))
         # One element where an SM holds no block, which the launch reports.
         writer(f'past = std::max<std::size_t>({max(1, self._narrow_least)}, '
                f'static_cast<std::size_t>({elements}) * smCount * held);')
+        with writer.If(f'localNarrow > local + {narrow.SPILL}'):
+          writer('past = ~static_cast<std::size_t>(0);')
       writer('return past;')
 
   @_of_the_build
@@ -7084,7 +7093,8 @@ class Generator:
              f'{self._narrow._base_kernel_name}, on '
              f'{self._narrow._num_threads} lanes instead of '
              f'{self._num_threads} and with tables of its own for the '
-             f'operators')
+             f'operators -- where that spills no more than {narrow.SPILL} B a '
+             f'thread on top of this one')
     if self._ceiling is not None:
       writer(f'// ceiling_dispatch: where the device needs fewer rounds of '
              f'it than of this function, '
@@ -7254,6 +7264,7 @@ class Generator:
       # The kernel on fewer lanes past the rounds of this one
       # (`Options.lanes_dispatch`).
       info['narrow'] = dict(rounds=narrow.ROUNDS, least=self._narrow_least,
+                            spill=narrow.SPILL,
                             launch=self._narrow._launch.to_dict())
     if self._ceiling is not None:
       # The function large batches run (`Options.ceiling_dispatch`).

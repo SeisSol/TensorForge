@@ -79,6 +79,16 @@ all 313, those left to one kernel among them:
     rule        0.98   0.97   0.97   0.96   0.95    0.94    0.94
     best        0.96   0.94   0.94   0.93   0.92    0.91    0.91
 
+What the compiler spills for a narrow kernel no estimate says, and one that
+spills takes up to 2.7 times as long as the wide one.  The runtime says it, at
+the first launch, and the launcher then leaves that kernel out (`SPILL`).  Of
+162 units with a narrow kernel, SeisSol's master and its nodal branch, those
+on GH200 take 0.91 of the wide kernels' time at 4096 elements, 0.82 at 16384,
+0.80 at 65536 and 0.79 at 131072.  With all of the narrow kernels launched,
+and a second function for each of them (`SECOND`), it is 0.90, 0.87, 0.83 and
+0.81, and with the fastest function for each batch 0.88, 0.80, 0.77 and 0.75
+(Vista 1273343).
+
 The operators: the host stores each in one order, the one the wide kernel
 offers it (`layout_offerings`), and a kernel on fewer lanes reads another --
 interleaved by its lanes, say.  Stored plain, as both can read them, single
@@ -164,6 +174,34 @@ BLOCKS = 6
 #: The rounds of the wide kernel the launcher keeps for it.
 ROUNDS = 1
 
+#: The local memory the narrow kernel may take on top of the wide one's, in
+#: bytes a thread, for the launcher to hand it any batch: what the compiler
+#: spilled for it, which no estimate says and the runtime does, at the first
+#: launch.  The narrow kernels of 162 units on GH200 over the wide ones, by
+#: that memory, geometric means with the data of every launch in memory
+#: (Vista 1273343):
+#:
+#:     bytes      kernels    4096  16384  65536  131072 elements
+#:     none           124    0.91   0.79   0.77    0.75
+#:     1 to 48         15    0.80   0.79   0.82    0.80
+#:     to 128           7    0.88   0.93   0.94    0.93
+#:     more            16    1.02   1.49   1.49    1.48
+#:
+#: Of the seven one takes 1.46 times as long, with 64 bytes: SeisSol's flux
+#: over the faces of an element at order 6 in F32, its matrices premultiplied.
+SPILL = 48
+
+#: The architectures, by prefix, on which the narrow kernel has a second
+#: function of its own for large batches (`Options.ceiling_dispatch`) and the
+#: wide one beside it none, whose batches would be the narrow one's: GB200,
+#: on which the rule was fitted that way.  On GH200 the wide one keeps its own
+#: and the narrow one has none.  Told to get by with fewer registers, ptxas
+#: moves loads down to where their numbers are used, and one element then
+#: waits for the memory several times in turn: over the first function of 70
+#: narrow kernels their second one took 1.06 of the time at 16384 elements, up
+#: to 1.7, and 0.98 from 65536 on, up to 2.3 (Vista 1273343).
+SECOND = ('sm_100',)
+
 
 @dataclass(frozen=True)
 class Cost:
@@ -194,6 +232,12 @@ def rates(context) -> Optional[Tuple[float, float, float, float]]:
     """The rates of `context`'s architecture and element type (`RATES`), or
     None where nothing was measured."""
     return (_by_model(RATES, context) or {}).get(context.fp_type.size())
+
+
+def second(context) -> bool:
+    """Whether the narrow kernel is the one of the two that has a second
+    function for large batches (`SECOND`)."""
+    return str(context.target.hw.model).startswith(SECOND)
 
 
 def cost(gen, stream: Optional[float] = None) -> Optional[Cost]:

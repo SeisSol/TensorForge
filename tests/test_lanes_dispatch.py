@@ -10,10 +10,11 @@ may need for there to be a narrow one, and from how many elements on
 (`generators.narrow`); which of SeisSol's kernels get one; the first kernel
 the one it is without the option,
 and the narrow one the build on eight lanes to the letter, but for the
-operators, which it reads from tables of the file in its own order; the
-launcher, compiled against a stand-in for the runtime, on devices of several
-sizes; what keeps a kernel to one build; and both kernels on the host oracle
-against NumPy.  CPU only."""
+operators, which it reads from tables of the file in its own order; which of
+the two has a second function for large batches; the launcher, compiled
+against a stand-in for the runtime, on devices of several sizes and where the
+compiler spilled; what keeps a kernel to one build; and both kernels on the
+host oracle against NumPy.  CPU only."""
 
 from __future__ import annotations
 
@@ -306,9 +307,12 @@ def test_which_kernels_get_a_narrow_one(arch, kernel, order, precision,
         return
     slim = gen.built._narrow
     assert gen.built._narrow_refused is None
-    large = [f'kernel_{name}_narrow_large'] * (slim._ceiling is not None)
-    assert _functions(text) == [f'kernel_{name}', f'kernel_{name}_narrow',
-                                *large]
+    first, second = ([which, f'{which}_large'][:1 + (x._ceiling is not None)]
+                     for which, x in ((f'kernel_{name}', gen.built),
+                                      (f'kernel_{name}_narrow', slim)))
+    assert _functions(text) == first + second
+    # a function for large batches is the one kernel's or the other's
+    assert len(first if arch == 'sm_100a' else second) == 1
     said, = (line.strip() for line in text.splitlines()
              if '// lanes_dispatch:' in line)
     least = gen.built._narrow_least
@@ -324,9 +328,10 @@ def test_which_kernels_get_a_narrow_one(arch, kernel, order, precision,
         f'// lanes_dispatch: past 1 round of what the device holds of this '
         f'kernel{far}, {name}_narrow, on 8 lanes instead of '
         f'{gen.launch_config().block[0]} and with tables of its own for the '
-        f'operators')
+        f'operators -- where that spills no more than 48 B a thread on top of '
+        f'this one')
     assert gen.kernel_info()['narrow'] == dict(
-        rounds=1, least=least, launch=slim._launch.to_dict())
+        rounds=1, least=least, spill=48, launch=slim._launch.to_dict())
     assert '_narrow' not in gen.get_header()
 
 
@@ -588,6 +593,57 @@ def test_the_narrow_kernel_s_own_second_function(launched):
         (2, 6 * 152)]
     # and not where the compiler spilled for it
     assert run(152, held, (0, 0, 10**4), (10**6,)) == [(1, 3 * 152)]
+
+
+def test_the_launcher_leaves_out_a_narrow_kernel_that_spills(launched):
+    """Every batch is the first kernel's where the compiler gave the narrow
+    one more local memory than it, by more than `narrow.SPILL`: the estimate
+    that lets the narrow one be built does not see a spill coming."""
+    run, wide, _ = launched
+    whole, held = 152 * 16 * wide, (16, 9, 9)
+    for own in (0, 32):
+        for more, which in ((48, 1), (49, 0)):
+            ran = run(152, held, (own, own + more, own),
+                      (whole, whole + 1, 10**6))
+            assert [index for index, _ in ran] == [0, which, which]
+
+
+@pytest.mark.parametrize('kernel', [GRAVITY, FLUX], ids=_ids([GRAVITY, FLUX]))
+def test_the_first_kernel_keeps_its_second_function_on_gh200(kernel, tmp_path):
+    """It runs what the narrow kernel does not: the batches short of the one
+    that fills half of the cache, and all of them where the compiler spilled
+    for that one."""
+    gen = _built(kernel, 'sm_90a', programmatic_launch=True)
+    alone = _built(kernel, 'sm_90a', programmatic_launch=True,
+                   lanes_dispatch='off')
+    names, own = (_functions(x.get_kernel()) for x in (gen, alone))
+    assert [name.replace(gen.get_base_name(), '') for name in names] == [
+        'kernel_', 'kernel__large', 'kernel__narrow']
+    for name, its in zip(names, own):
+        (bounds, params, body), (own_bounds, own_params, own_body) = (
+            _function(x.get_kernel(), which)
+            for x, which in ((gen, name), (alone, its)))
+        assert (bounds, params) == (own_bounds, own_params)
+        assert _lines(body) == _lines(own_body)
+    assert gen.kernel_info()['ceiling'] == alone.kernel_info()['ceiling']
+
+    run = launcher.launches(gen, names, tmp_path)
+    wide = gen.launch_config().mults_per_block
+    slim = gen.built._narrow._launch.mults_per_block
+    least = gen.built._narrow_least
+    assert (least > 0) is (kernel == FLUX)
+    whole, held = 152 * 8 * wide, (8, 12, 5)
+    past = max(whole, least)
+    counts = (1, whole, whole + 1, past, past + 1)
+    assert run(152, held, (0, 0, 0), counts) == [
+        (0, -(-n // wide)) if n <= whole else
+        (1, min(-(-n // wide), 152 * 12)) if n <= past else
+        (2, min(-(-n // slim), 152 * 5)) for n in counts]
+    # past a round of the first function, one less of the second
+    assert run(152, held, (0, 0, 49), (whole, whole + 1, 10**7)) == [
+        (0, 152 * 8), (1, -(-(whole + 1) // wide)), (1, 152 * 12)]
+    # which is asked for its local memory as well
+    assert run(152, held, (0, 65, 49), (whole + 1,)) == [(0, 152 * 8)]
 
 
 def test_a_device_that_holds_no_block_of_the_first_kernel(launched):
