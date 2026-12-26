@@ -186,7 +186,9 @@ suite and `--no-check` leave it out):
   launch (`compare`);
 * every output counts, over the cells its operations name. A number may be
   1e-4 of its output's largest off in F32, and 1e-11 in F64
-  (`run.NUMPY_TOLERANCE`).
+  (`run.NUMPY_TOLERANCE`);
+* nothing else may have changed: the inputs, and an element that every buffer
+  has behind the last one of the batch, are to the bit what they were.
 
 A kernel further off is kept out of the timing, with the first output that
 differs, the batch, the element and both numbers as its error. The rows of

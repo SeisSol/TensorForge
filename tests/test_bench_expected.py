@@ -7,7 +7,8 @@
 
 A check that passes what it should not is worse than none.  So most of what is
 here is wrong on purpose: a number of one element far into the batch, one that
-is no number, a file of another layout, a program that dies.
+is no number, one written where the kernel has no business, a file of another
+layout, a program that dies.
 """
 
 from __future__ import annotations
@@ -77,7 +78,8 @@ inline int cudaEventElapsedTime(float* ms, int, int) { *ms = 1.0f; return 0; }
 '''
 
 #: The numbers of an element, and the kernel of the workloads: `C += 2 A`,
-#: and what `$FAULT` puts into C instead, `element,number,value` for each.
+#: what `$FAULT` puts into C instead, `element,number,value` for each, and
+#: what `$STRAY` adds to a number of a buffer, `buffer,place,value`.
 PER = 7
 KERNEL = r'''
   for (size_t e = 0; e < batch; ++e)
@@ -94,6 +96,17 @@ KERNEL = r'''
       fault += read + (fault[read] == ';');
     }
   }
+  if (const char* stray = std::getenv("STRAY")) {
+    char buffer = 0;
+    size_t at = 0;
+    double x = 0.0;
+    int read = 0;
+    while (tfb_first == 0 && std::sscanf(stray, "%%c,%%zu,%%lf%%n", &buffer,
+                                         &at, &x, &read) == 3) {
+      (buffer == 'A' ? tfb_%(kind)s::d_a : tfb_%(kind)s::d_c)[at] += (float)x;
+      stray += read + (stray[read] == ';');
+    }
+  }
 '''
 
 #: How the kernel finds an element of an operand, by its addressing.
@@ -105,12 +118,17 @@ ELEMENT = {'strided': '(d_{0} + e * {1})', 'pointer_based': 'd_p_{0}[e]',
 KINDS = {'strided': ('strided', 'strided'),
          'pointers': ('pointer_based', 'pointer_based'),
          'mixed': ('none', 'pointer_based'),
+         'given': ('none', 'strided'),
          'cells': ('strided', 'indexed')}
+
+#: The numbers of A where the description has them, an operator's.
+GIVEN = [0.25 * n for n in range(PER)]
 
 
 def _workload_tu(kind):
     held = [Buffer(name.lower(), name, 'float', PER, addressing,
-                   written=name == 'C')
+                   written=name == 'C',
+                   host=GIVEN if (kind, name) == ('given', 'A') else None)
             for name, addressing in zip('AC', KINDS[kind])]
     parts = driver_bench.buffer_code(held)
     tables = []
@@ -118,7 +136,7 @@ def _workload_tu(kind):
         tables.append('d_elementIndices')
         for part, extra in zip(parts, driver_bench.indices_code()):
             part.extend(extra)
-    body = KERNEL % {'per': PER, **{
+    body = KERNEL % {'per': PER, 'kind': kind, **{
         b.alias: ELEMENT[b.addressing].format(b.stem, PER) for b in held}}
     return (driver_bench.tu_head('cuda', '')
             + driver_bench.entry_points(
@@ -130,6 +148,8 @@ def _numbers(kind, shift=0):
     """C as the kernel leaves it, a row for each element until the numbers
     repeat."""
     def held(name, addressing):
+        if (kind, name) == ('given', 'A'):
+            return np.array(GIVEN)
         ahead = shift if addressing == 'pointer_based' else 0
         rows = 1 if addressing == 'none' else PERIOD
         values = filled(rows * (PER + ahead), np.float32, name)
@@ -280,6 +300,64 @@ def test_more_elements_than_a_launch_takes(compared, kind):
     assert line['off'] < 1e-6
     _, line = compared(kind, '30', TFB_ELEMENTS='100', FAULT='89,0,9')
     assert line['element'] == 89
+
+
+#: The elements A has in a batch of 200: a constant one.
+A_ELEMENTS = {'strided': 200, 'pointers': 200, 'mixed': 1, 'given': 1,
+              'cells': 200}
+
+
+@pytest.mark.parametrize('kind', KINDS)
+def test_what_a_kernel_writes_elsewhere_is_told(compared, kind):
+    """Into an input, its first number and its last, and behind the last
+    element of either buffer; the numbers of the output are right all the
+    same."""
+    last = A_ELEMENTS[kind] * PER
+    for stray, name, element, slot in (
+            ('A,0,1', 'A', 0, 0),
+            (f'A,{last - 1},1', 'A', A_ELEMENTS[kind] - 1, PER - 1),
+            (f'A,{last + 2},1', 'A', A_ELEMENTS[kind], 2),
+            (f'C,{200 * PER},1', 'C', 200, 0),
+            (f'C,{201 * PER - 1},1', 'C', 200, PER - 1)):
+        lines = compared(kind, '200', STRAY=stray)
+        line, = [line for line in lines if 'strays' in line]
+        assert line == {'strays': name, 'numbers': 1, 'element': element,
+                        'slot': slot}
+        output, = [line for line in lines if 'output' in line]
+        assert output['cells'] == 200 * PER and output['lost'] == 0
+        assert output['off'] < (3 if name == 'A' else 1e-6)
+
+
+def test_several_of_them_are_counted_and_the_first_is_named(compared):
+    """Whatever was written: one that is no number counts as another."""
+    end = 200 * PER
+    lines = compared('strided', '200',
+                     STRAY=f'C,{end + 6},1;C,{end + 3},nan;A,9,1;A,8,1')
+    assert [line for line in lines if 'strays' in line] == [
+        {'strays': 'A', 'numbers': 2, 'element': 1, 'slot': 1},
+        {'strays': 'C', 'numbers': 2, 'element': 200, 'slot': 3}]
+
+
+@pytest.mark.parametrize('kind', KINDS)
+def test_an_element_no_launch_computes_stays_as_it_was(compared, kind):
+    """Three launches of 30 elements leave ten of the 100 set up."""
+    def strays(place):
+        return [line for line in compared(kind, '30', TFB_ELEMENTS='100',
+                                          STRAY=f'C,{place},1')
+                if 'strays' in line]
+    assert strays(90 * PER - 1) == []           # Compared with NumPy's.
+    line, = strays(90 * PER)
+    assert (line['strays'], line['element'], line['slot']) == ('C', 90, 0)
+
+
+def test_what_lies_between_the_elements_stays_as_it_was(compared):
+    """Ahead of an element in its slab, where the slabs are longer."""
+    want = _numbers('pointers', shift=3)
+    for slot, told in ((0, True), (2, True), (3, False)):
+        lines = compared('pointers', '200', want, TFB_ELEMENT_SHIFT='3',
+                         STRAY=f'C,{130 * (PER + 3) + slot},1e-7')
+        assert [(line['element'], line['slot']) for line in lines
+                if 'strays' in line] == [(130, slot)] * told
 
 
 def test_elements_at_another_alignment(compared):
@@ -543,6 +621,30 @@ def test_a_kernel_that_differs_is_not(tmp_path, lines, said, deviation):
     summary = bench_run.summary(verdicts)
     assert summary['right'] == 0 and summary['deviation'] is None
     assert summary['wrong'] == {f'{unit.label}: gpu_volume': verdict['check']}
+
+
+def test_a_kernel_that_writes_elsewhere_is_not(tmp_path):
+    """Its outputs may be right; an input is named as the driver does."""
+    stray = {'strays': 'star_0_', 'numbers': 6, 'element': 256, 'slot': 1}
+    verdict, _ = _verdict(tmp_path, _line(61) + _line(256) + [stray]
+                          + _line(4096) + [{**stray, 'strays': 'Q'}])
+    assert verdict['failed'] and verdict['deviation'] == 5e-7
+    assert verdict['check'] == (
+        'differs from NumPy: star_0_ at 256 elements: 6 written that the '
+        'kernel has no business with, the first in element 256, number 1 '
+        '(and 1 more)')
+
+
+def test_an_output_numpy_has_no_number_for_is_not_checked(tmp_path):
+    """At any of the batches: nothing of it was looked at."""
+    empty = {'cells': 0, 'off': 0.0, 'largest': 0.0}
+    verdict, (unit, _, verdicts) = _verdict(
+        tmp_path, _line(61) + _line(256, **empty) + _line(4096))
+    assert verdict == {'failed': False, 'check': (
+        'not checked (NumPy has no number for Q)')}
+    summary = bench_run.summary(verdicts)
+    assert summary['right'] == 0 and not summary['wrong']
+    assert summary['left'] == {f'{unit.label}: gpu_volume': verdict['check']}
 
 
 def test_a_program_that_dies_has_no_verdict_but_a_failure(tmp_path):

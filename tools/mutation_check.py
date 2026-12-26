@@ -17091,8 +17091,8 @@ GROUPS['benchexpected'] = ('tests/test_bench_expected.py '
     ('the elements a launch did not compute compared as well',
      sub(BENCH_DRIVER, 'count = "done" if', 'count = "batch" if', 1)),
     ('the inputs compared as well',
-     sub(BENCH_DRIVER, '        if not b.written:\n            continue\n', '',
-         1)),
+     sub(BENCH_DRIVER, 'f"{into});\\n" if b.written else "")',
+         'f"{into});\\n")', 1)),
     ('one element that stands for all',
      sub(BENCH_DRIVER, 'want.data() + (e % rows) * per;',
          'want.data() + (e % 1u) * per;', 1)),
@@ -17483,6 +17483,47 @@ GROUPS['benchstreams'] = ('tests/test_bench_streams.py -n 4', [
          "                        ('--elements', args.elements)):\n", 1)),
     ('runs held against each other that shared the device or did not',
      sub(BENCH_COMPARE, "streams=said.get('streams')", 'streams=None', 1)),
+])
+
+#: What a kernel writes where it has no business, and the outputs NumPy has
+#: no number for.
+GROUPS['benchstrays'] = ('tests/test_bench_expected.py -n 4', [
+    ('no room behind the batch',
+     sub(BENCH_DRIVER, 'elements = "2u" if b.addressing == "none" else '
+                       '"(batch + 1u)"',
+         'elements = "2u" if b.addressing == "none" else "batch"', 1)),
+    ('none behind a constant',
+     sub(BENCH_DRIVER, "{'batch + 1u' if batched else '(size_t)2'}",
+         "{'batch + 1u' if batched else '(size_t)1'}", 1)),
+    ('the inputs not looked at',
+     sub(BENCH_DRIVER, '        batched = b.addressing != "none"\n',
+         '        batched = b.addressing != "none"\n'
+         '        if not b.written:\n            continue\n', 1)),
+    ('an input that counts as computed',
+     sub(BENCH_DRIVER, "{count if b.written else '(size_t)0'}", '{count}',
+         1)),
+    ('the elements no launch computed not looked at',
+     sub(BENCH_DRIVER, 'if (e < elements && i >= into && i < into + per)',
+         'if (i >= into && i < into + per)', 1)),
+    ('what lies ahead of an element in its slab not looked at',
+     sub(BENCH_DRIVER, 'if (e < elements && i >= into && i < into + per)',
+         'if (e < elements && i < into + per)', 1)),
+    ('the last of them named',
+     sub(BENCH_DRIVER, 'if (strays++ == 0) {', 'if (++strays) {', 1)),
+    ('the numbers of an operator not filled in',
+     sub(BENCH_DRIVER, '             if b.host is not None else "")\n'
+                       '    return (f"static void fill_',
+         '             if False else "")\n'
+         '    return (f"static void fill_', 1)),
+    ('what the driver says of them passed over',
+     sub(BENCH_RUN, '            strays.append((batch, line))\n',
+         '            pass\n', 1)),
+    ('an output that is not said by its own name',
+     sub(BENCH_RUN, "outputs.get(line[\"strays\"], line[\"strays\"])",
+         "outputs.get(line[\"strays\"])", 1)),
+    ('an output without a number of NumPy\'s taken for right',
+     sub(BENCH_RUN, "            if not line['cells']:\n"
+                    '                unsaid.add(alias)\n', '', 1)),
 ])
 
 #: The metrics `profile.py` is asked for, and the tables it prints them in.

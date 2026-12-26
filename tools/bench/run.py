@@ -287,20 +287,24 @@ def _against_numpy(name: str, unit, exe: Path, outputs: Dict[str, str],
     batches = sorted({args.check_batch, *unit.batches})
     lines, error = compare_binary(exe, name, batches, expected, device,
                                   args.timeout, args.elements)
-    found, batch = {}, None
+    found, strays, batch = {}, [], None
     for line in lines:
         if 'output' in line:
             found[batch, line['output']] = line
+        elif 'strays' in line:
+            strays.append((batch, line))
         else:
             batch = line.get('batch')
     tolerance = NUMPY_TOLERANCE.get(unit.datatype.name, 1e-4)
-    deviation, wrong = 0.0, []
+    deviation, wrong, unsaid = 0.0, [], set()
     for batch in batches if not error else ():
         for output, alias in outputs.items():
             line = found.get((batch, output)) or {'error': 'not an output'}
             if line.get('error'):
                 wrong.append(f'{alias} at {batch} elements: {line["error"]}')
                 continue
+            if not line['cells']:
+                unsaid.add(alias)
             share = _share(line)
             deviation = max(deviation, share)
             if not share <= tolerance:
@@ -311,6 +315,12 @@ def _against_numpy(name: str, unit, exe: Path, outputs: Dict[str, str],
                        f'{share:.1e} of its largest number off')
                     + f', element {line["element"]}, number {line["slot"]}: '
                       f'{line["found"]} for {line["expected"]}')
+    for batch, line in strays:
+        wrong.append(
+            f'{outputs.get(line["strays"], line["strays"])} at {batch} '
+            f'elements: {line["numbers"]} written that the kernel has no '
+            f'business with, the first in element {line["element"]}, number '
+            f'{line["slot"]}')
     verdict = {'failed': bool(error or wrong), 'checked': batches,
                'deviation': deviation if math.isfinite(deviation) else None}
     if error:
@@ -318,6 +328,11 @@ def _against_numpy(name: str, unit, exe: Path, outputs: Dict[str, str],
     elif wrong:
         more = f' (and {len(wrong) - 1} more)' if len(wrong) > 1 else ''
         verdict['check'] = f'differs from NumPy: {wrong[0]}{more}'
+    elif unsaid:
+        # Nothing was found wrong, and nothing of these was looked at.
+        verdict = {'failed': False, 'check': (
+            f'not checked (NumPy has no number for '
+            f'{", ".join(sorted(unsaid))})')}
     else:
         verdict['check'] = 'agrees with NumPy'
     return verdict

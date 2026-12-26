@@ -26,8 +26,10 @@ which is what a manifest is checked against.
 `compare` says whether the kernels compute what they are timed for: every
 element is computed once, at every batch of a list, and each output held
 against what NumPy makes of the same numbers (`harness.expected`), which
-`TFB_EXPECTED` names the directory of.  `check` needs no such numbers and
-says less: a checksum of the outputs, by which to tell two builds apart.
+`TFB_EXPECTED` names the directory of.  Everything else has to be as it was:
+the inputs, and an element of every buffer behind the last one computed.
+`check` needs no such numbers and says less: a checksum of the outputs, by
+which to tell two builds apart.
 
 ## What the warm-up is for
 
@@ -362,15 +364,34 @@ def _span(b: Buffer) -> str:
     return f"{_slab(b)[0]}{elements} * {layout.element_bytes(b.ctype)}"
 
 
+def _room(b: Buffer) -> str:
+    """The bytes a buffer has: `_span`, and an element behind them that no
+    launch may write (`tfb_strays`)."""
+    elements = "2u" if b.addressing == "none" else "(batch + 1u)"
+    return f"{_slab(b)[0]} * {elements} * {layout.element_bytes(b.ctype)}"
+
+
+def _fill_function(b: Buffer) -> str:
+    """`fill_<stem>`, which writes to the host what the buffer holds before
+    the first launch: the pattern, and over it the numbers the description
+    gives."""
+    pattern = _fill(b.ctype, "h", f"({_room(b)}) / "
+                    f"{layout.element_bytes(b.ctype)}",
+                    f"(size_t){PERIOD}u * {_slab(b)[0]}", b.alias)
+    given = (f"\n        std::memcpy(h, h_{b.stem}, sizeof(h_{b.stem}));"
+             if b.host is not None else "")
+    return (f"static void fill_{b.stem}(void* h, size_t batch) {{\n"
+            f"        (void)batch;\n{pattern}{given} }}")
+
+
 def buffer_code(buffers: Sequence[Buffer]) -> Tuple[List[str], List[str],
                                                      List[str], List[str]]:
     """Declarations, allocations, fills and frees for `buffers`."""
     decls, allocs, fills, frees = [], [], [], []
     for b in buffers:
-        elem = layout.element_bytes(b.ctype)
-        span = _span(b)
+        room = _room(b)
         decls.append(f"static {b.ctype}* d_{b.stem} = nullptr;")
-        allocs.append(f"    DEV_MALLOC(d_{b.stem}, {span});")
+        allocs.append(f"    DEV_MALLOC(d_{b.stem}, {room});")
         if b.addressing in ("pointer_based", "indexed_pointer"):
             # The pointers are *contiguous and in order*: element i lives at
             # `slab + i * per`, exactly where a STRIDED operand would put it.
@@ -424,26 +445,18 @@ def buffer_code(buffers: Sequence[Buffer]) -> Tuple[List[str], List[str],
         if b.host is not None:
             values = ", ".join(_literal(v, b.ctype) for v in b.host)
             decls.append(f"static const {b.ctype} h_{b.stem}[] = {{{values}}};")
-            # Through a heap copy, as every other input: on PVC (OpenCL) a
-            # copy straight out of the read-only array never completed once
-            # the large inputs were in place, and every benchmark from batch
-            # 4096 on sat in its setup until the timeout.
-            fills.append(
-                f"    {{ void* h = std::malloc({span});\n"
-                f"      if (!h) {{ std::fprintf(stderr, \"host alloc\\n\"); "
-                f"std::exit(2); }}\n"
-                f"      std::memcpy(h, h_{b.stem}, {span});\n"
-                f"      DEV_MEMCPY_H2D(d_{b.stem}, h, {span});\n"
-                f"      std::free(h); }}")
-        else:
-            fills.append(
-                f"    {{ void* h = std::malloc({span});\n"
-                f"      if (!h) {{ std::fprintf(stderr, \"host alloc\\n\"); "
-                f"std::exit(2); }}\n"
-                + _fill(b.ctype, "h", f"({span}) / {elem}",
-                        f"(size_t){PERIOD}u * {_slab(b)[0]}", b.alias) + "\n"
-                f"      DEV_MEMCPY_H2D(d_{b.stem}, h, {span});\n"
-                f"      std::free(h); }}")
+        decls.append(_fill_function(b))
+        # Through a heap copy where the numbers are given, too: on PVC
+        # (OpenCL) a copy straight out of the read-only array never completed
+        # once the large inputs were in place, and every benchmark from batch
+        # 4096 on sat in its setup until the timeout.
+        fills.append(
+            f"    {{ void* h = std::malloc({room});\n"
+            f"      if (!h) {{ std::fprintf(stderr, \"host alloc\\n\"); "
+            f"std::exit(2); }}\n"
+            f"      fill_{b.stem}(h, batch);\n"
+            f"      DEV_MEMCPY_H2D(d_{b.stem}, h, {room});\n"
+            f"      std::free(h); }}")
         frees.append(f"    DEV_FREE(d_{b.stem}); d_{b.stem} = nullptr;")
     return decls, allocs, fills, frees
 
@@ -584,22 +597,30 @@ def checksum_code(buffers: Sequence[Buffer]) -> List[str]:
 def compare_code(buffers: Sequence[Buffer]) -> List[str]:
     """The statements that hold the first `done` elements of every written
     buffer against NumPy's numbers for them, by the name of its tensor
-    (`tfb_against`)."""
+    (`tfb_against`), and the rest of it and every other buffer against what
+    the setup put there (`tfb_strays`)."""
     out = []
     for b in buffers:
-        if not b.written:
-            continue
         slab, into = _slab(b)
-        count = "done" if b.addressing != "none" else "(size_t)1"
+        batched = b.addressing != "none"
+        count = "done" if batched else "(size_t)1"
+        against = (f"    tfb_against<{b.ctype}>(dir, \"{slug(b.alias)}\", "
+                   f"(const {b.ctype}*)h, {count}, (size_t){b.per}u, {slab}, "
+                   f"{into});\n" if b.written else "")
         out.append(
-            f"  {{ void* h = std::malloc({_span(b)});\n"
-            f"    if (!h) {{ std::fprintf(stderr, \"host alloc\\n\"); "
+            f"  {{ const size_t room = {_room(b)};\n"
+            f"    void* h = std::malloc(room);\n"
+            f"    void* was = std::malloc(room);\n"
+            f"    if (!h || !was) {{ std::fprintf(stderr, \"host alloc\\n\"); "
             f"std::exit(2); }}\n"
-            f"    DEV_MEMCPY_D2H(h, d_{b.stem}, {_span(b)});\n"
-            f"    tfb_against<{b.ctype}>(dir, \"{slug(b.alias)}\", "
-            f"(const {b.ctype}*)h, {count}, (size_t){b.per}u, {slab}, "
-            f"{into});\n"
-            f"    std::free(h); }}")
+            f"    DEV_MEMCPY_D2H(h, d_{b.stem}, room);\n"
+            f"    fill_{b.stem}(was, batch);\n"
+            f"{against}"
+            f"    tfb_strays<{b.ctype}>(\"{slug(b.alias)}\", "
+            f"(const {b.ctype}*)h, (const {b.ctype}*)was, "
+            f"{count if b.written else '(size_t)0'}, (size_t){b.per}u, "
+            f"{slab}, {into}, {'batch + 1u' if batched else '(size_t)2'});\n"
+            f"    std::free(was);\n    std::free(h); }}")
     return out
 
 
@@ -745,6 +766,30 @@ static void tfb_against(const char* dir, const char* name, const T* p,
   tfb_field("expected", want[(element % rows) * per + slot]);
   tfb_field("found", (double)p[element * slab + into + slot]);
   std::printf("}\n");
+}
+/* The numbers of a buffer of `slabs` that are not, to the bit, what `was`
+   there before the launches, but for those the launches compute: `per` of
+   each of the first `elements`, `into` the slab.  Prints how many there are
+   of them, where there are any, and the place of the first: the element, and
+   the number in its slab. */
+template <typename T>
+static void tfb_strays(const char* name, const T* p, const T* was,
+                       size_t elements, size_t per, size_t slab, size_t into,
+                       size_t slabs) {
+  size_t strays = 0, element = 0, slot = 0;
+  for (size_t e = 0; e < slabs; ++e)
+    for (size_t i = 0; i < slab; ++i) {
+      if (e < elements && i >= into && i < into + per) continue;
+      const size_t at = e * slab + i;
+      if (std::memcmp(p + at, was + at, sizeof(T)) == 0) continue;
+      if (strays++ == 0) {
+        element = e;
+        slot = i;
+      }
+    }
+  if (strays)
+    std::printf("{\"strays\": \"%s\", \"numbers\": %zu, \"element\": %zu, "
+                "\"slot\": %zu}\n", name, strays, element, slot);
 }
 """.replace('@PERIOD@', str(PERIOD))
 

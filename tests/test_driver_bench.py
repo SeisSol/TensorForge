@@ -224,7 +224,9 @@ def test_a_tensor_of_integers_has_a_buffer_of_its_element_s_size(datatype,
              if not op.is_scalar]
     assert len(names) == 2
     for name in names:
-        assert f"DEV_MALLOC(d_{name}, (size_t)16u * batch * {size});" in tu
+        # One element more than the batch has, which nothing may write.
+        assert (f"DEV_MALLOC(d_{name}, (size_t)16u * (batch + 1u) * {size});"
+                in tu)
     checked = driver_emit.emit(gen, "cuda", default_batch=4)
     assert f"(size_t)16u * batch * {size}" in checked
 
