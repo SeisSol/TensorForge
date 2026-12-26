@@ -281,6 +281,18 @@ def parse_slot_cover(text: str):
   return int(value)
 
 
+#: What `Options.slot_lines` takes.
+SLOT_LINES = ('auto', 'off', 'on')
+
+
+def parse_slot_lines(text: str) -> str:
+  """`auto`, `off` or `on` (`Options.slot_lines`)."""
+  value = str(text).strip().lower()
+  if value not in SLOT_LINES:
+    raise ValueError(f'slot_lines is one of {SLOT_LINES}, got {text!r}')
+  return value
+
+
 #: What `Options.slot_output_read` takes.
 SLOT_OUTPUT_READ = ('auto', 'ahead', 'masked')
 
@@ -3991,6 +4003,21 @@ declare('slot_cover',
             'corrector took 0.86 of the time at o6 in F32, 0.93 to 0.96 at '
             'o5 in F32 and 0.95 to 0.98 at o6 in F64, 65536 elements on '
             'GB200 (Horizon 157147).')
+
+declare('slot_lines',
+        default='auto',
+        env='TF_SLOT_LINES',
+        parse=parse_slot_lines,
+        doc='Whether the lanes of the slot form (`multi_element_fma` '
+            '`slots`) write what a section assigns by way of shared memory. '
+            'A lane holds a column, and what it stores in one access lies in '
+            'a line of its own, which L2 fills from memory before it gives '
+            'it back; out of shared memory a warp writes its elements\' '
+            'columns one behind the other, whole lines at a time, zeros in '
+            'their padding (`element_group.slot_areas`).  `on`, there in '
+            'blocks of one warp whatever the architecture\'s are, `off`, or '
+            '`auto`: on the architectures of `element_group.SLOT_LINES`.  '
+            'Under CUDA alone.')
 
 declare('slot_rows',
         default='auto',

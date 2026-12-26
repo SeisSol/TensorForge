@@ -154,7 +154,8 @@ There are three tiers:
   order that has the forms of code of the larger ones, by measured time, as
   the defaults build it, and in part with every run of products written out
   (`merge_variants=False`) and in the slots of the multi-element form, there
-  with a whole group of elements and one of the next. They
+  with a whole group of elements and one of the next, and in blocks of one
+  warp that writes whole cache lines (`slot_lines`). They
   show 370 of the 416 forms of a line of code that all kernels of the step
   have at orders 3 to 6. It leaves out the other kernels and orders, the
   second precision of most, and every target but `sm_90`.

@@ -268,7 +268,7 @@ def test_the_predictor_on_the_oracle(arch, order, precision, form, how):
     assert (group.lanes.mapping is not None) == (form == 'slots')
     count = group.elements + 7
     tensors, inputs, scalars, after = me._on_the_oracle(gen, count)
-    want = me._reference_all(given())(inputs, scalars)
+    want = me._owed_zeros(gen, me._reference_all(given())(inputs, scalars))
     assert sorted(want) == sorted(['I', 'Q'] + [f'dQ({d})'
                                                 for d in range(order)])
     tolerance = 1e-12 if precision == 'd' else 1e-6

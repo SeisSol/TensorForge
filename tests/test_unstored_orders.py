@@ -536,12 +536,13 @@ PADDING = -7.25
 def _judged(gen, count, precision, padding_kept):
     """The kernel over `count` elements against NumPy; the cells that no
     operation names hold what they held, where the form does not zero them
-    (`padding_kept`)."""
+    (`padding_kept`), and zero where it writes an output by the line."""
     tensors, inputs, scalars, after = me._on_the_oracle(
         gen, count, padding=lambda alias: PADDING)
     descrs = gen.descr_list
     want = me._reference_all(descrs)(inputs, scalars)
     masks, unused = npo._written(descrs), me._padding_cells(gen)
+    lines = me._by_the_line(gen)
     assert {'I', 'Q'} <= set(want)
     for alias in want:
         got, mask = after(tensors[alias]), masks[alias]
@@ -550,8 +551,8 @@ def _judged(gen, count, precision, padding_kept):
             scale = np.abs(ref).max() or 1.0
             error = np.abs(got[e][mask] - ref).max() / scale
             assert error <= npo.TOLERANCE[precision], (alias, e, error)
-        assert not padding_kept or (
-            got[:, unused[alias]] == PADDING).all(), alias
+        assert not padding_kept or (got[:, unused[alias]] == (
+            0.0 if alias in lines else PADDING)).all(), alias
 
 
 ORACLE = [(*case, False, {}) for case in HELD] + [

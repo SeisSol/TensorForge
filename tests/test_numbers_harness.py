@@ -446,17 +446,18 @@ def test_a_constant_stored_otherwise_than_the_kernel_reads_it_is_noticed():
 SLOTS = {'multi_element': 'force', 'multi_element_fma': 'slots'}
 
 
-def test_a_group_leaves_the_padding_of_its_outputs():
+@pytest.mark.parametrize('lines', ['off', 'on'])
+def test_a_group_leaves_the_padding_of_its_outputs(lines):
     """The form that takes several elements to a multiplication does not
     write the rows a matrix is padded with, where yateto's `=` has zeros of
-    them (`element_group.classify`).  Allowed where asked for; once the form
-    writes them, this says so."""
+    them (`element_group.classify`), but for the outputs that it writes by
+    the line (`Options.slot_lines`).  Allowed where asked for."""
     subject = _subject('o3-s', 'gpu_derivative')
-    gen = subject.build('sm_90', 'cuda', **SLOTS)
+    gen = subject.build('sm_90', 'cuda', slot_lines=lines, **SLOTS)
     assert gen.built._element_group is not None
     assert subject.on_host(gen, padding_kept=True).right
     strict = subject.on_host(gen)
-    assert not strict.right
+    assert strict.right is (lines == 'on')
     assert strict.wrong <= sum(int(p.sum()) * subject.batch
                                for p in subject.padding.values())
 

@@ -395,6 +395,38 @@ def _bound(builder, symbol):
     return bound if bound is not None else symbol
 
 
+def _as_word(trip, tensor):
+    """The lane's pointer to the output `tensor` as a number (`WORD`), null
+    where its element is masked."""
+    b = trip.builder
+    word = b.rawexpr('reinterpret_cast<int64_t>({0})',
+                     _bound(b, trip.symbols[id(tensor)]), type_=WORD,
+                     hint='p', pure=True, movable=True)
+    if trip.mask is not None:
+        word = b.op('select', WORD, trip.mask, word, 0, hint='p')
+    return word
+
+
+def _of_word(trip, tensor, word, hinted=False):
+    """A number (`_as_word`) as the binding it was, a pointer to the output
+    `tensor` (`IRBuilder.decl_expr`); `hinted`, the compiler told that it is
+    one into global memory (`Lexic.global_hint`)."""
+    b = trip.builder
+    symbol = trip.symbols[id(tensor)]
+    bound = _bound(b, symbol)
+    if not isinstance(getattr(bound, 'type', None), BufferType):
+        raise InternalError(f'{tensor.alias}: no pointer bound in the body '
+                            f'to read another element\'s like')
+    ctype = trip.section.dtype.ctype()
+    name = f'{_hint("e", tensor)}_{b.next_index()}'
+    return b.decl_expr(f'{ctype} *const {name}',
+                       f'reinterpret_cast<{ctype}*>({{0}})',
+                       bound.type, symbol, args=(word,),
+                       kind=Effect.READ, hint=name, extern=name,
+                       alias_root=b.alias_root(symbol),
+                       attrs=(('hinted', True),) if hinted else ())
+
+
 def _positions(tensor) -> tuple:
     """Where each cell of a tensor stored sparse sits among its stored
     entries (`Tensor.linear_index`), column by column over its box -- the
@@ -1219,12 +1251,7 @@ class _Trip:
         block's table at the warp's slot, by one lane: null where the
         element is masked, so that nothing is written through it."""
         b = self.builder
-        word = b.rawexpr('reinterpret_cast<int64_t>({0})',
-                         _bound(b, self.symbols[id(tensor)]), type_=WORD,
-                         hint='p', pure=True, movable=True)
-        if self.mask is not None:
-            word = b.op('select', WORD, self.mask, word, 0, hint='p')
-        b.store(self.pointers[id(tensor)], word, self.slot,
+        b.store(self.pointers[id(tensor)], _as_word(self, tensor), self.slot,
                 predicate=b.op('eq', BOOL, self.lane, 0, hint='in'))
 
     def pointer(self, tensor, element):
@@ -1235,19 +1262,8 @@ class _Trip:
         b = self.builder
         word = b.load(self.pointers[id(tensor)], element, type_=WORD,
                       hint='p')
-        symbol = self.symbols[id(tensor)]
-        bound = _bound(b, symbol)
-        if not isinstance(getattr(bound, 'type', None), BufferType):
-            raise InternalError(f'{tensor.alias}: no pointer bound in the '
-                                f'body to read another element\'s like')
-        ctype = self.section.dtype.ctype()
-        name = f'{_hint("e", tensor)}_{b.next_index()}'
-        pointer = b.decl_expr(f'{ctype} *const {name}',
-                              f'reinterpret_cast<{ctype}*>({{0}})',
-                              bound.type, symbol, args=(word,),
-                              kind=Effect.READ, hint=name, extern=name,
-                              alias_root=b.alias_root(symbol))
-        return pointer, b.op('ne', BOOL, word, 0, hint='in')
+        return _of_word(self, tensor, word), b.op('ne', BOOL, word, 0,
+                                                  hint='in')
 
 
 def _product(trip, product, row, col):
@@ -5762,6 +5778,9 @@ class _LaneTrip:
         self.writes = self.widths
         #: What the lanes hold of the passes before (`_Carried`), or None.
         self.carried = None
+        #: What the warp holds in shared memory of its outputs (`_Areas`), or
+        #: None.
+        self.areas = None
         #: The rows the walk is about to read of its operands (`tile`), or
         #: None.
         self.reading = None
@@ -6422,6 +6441,9 @@ def _write(trip, tensor, write, values, held=None, masked=True) -> None:
     from tensorforge.generators.element_group import unstored
     if unstored(tensor):
         return
+    if trip.areas is not None and trip.areas.holds(tensor):
+        trip.areas.put(trip, tensor, write, values)
+        return
     target = _bound(b, trip.symbols[id(tensor)])
     lower = int(tensor.bbox.lower()[0])
     held = held or (lambda value, type_: value)
@@ -6753,16 +6775,23 @@ class _SlotTrip(_LaneTrip):
                                 f'no register holds')
         if (self.whole is None or col is not self.column
                 or row not in self.whole.get(id(tensor), ())):
-            value = super().own(tensor, row, col)
+            value = self.read(tensor, row, col)
         else:
             tiles, reading = self.tiles, self.reading
             self.tiles, self.reading = self.whole_tiles, self.whole[id(
                 tensor)]
-            value = super().own(tensor, row, col)
+            value = self.read(tensor, row, col)
             self.tiles, self.reading = tiles, reading
         if self.carried is not None:
             self.carried.put(tensor, row, value)
         return value
+
+    def read(self, tensor, row, col):
+        """As `_LaneTrip.own`, or out of the output's place in shared memory
+        (`_Areas`)."""
+        if self.areas is not None and self.areas.holds(tensor):
+            return self.areas.get(self, tensor, row)
+        return super().own(tensor, row, col)
 
     def narrowed(self, tensor, col):
         """The column a lane reads of a tensor of fewer columns than the
@@ -6852,7 +6881,8 @@ class _SlotTrip(_LaneTrip):
         b = self.builder
         for ask in slot_asks(
                 section, plans, self.context,
-                lambda t: self.symbols[id(t)].start_align_bytes()):
+                lambda t: self.symbols[id(t)].start_align_bytes(),
+                () if self.areas is None else self.areas.all):
             col = _index(b, 'add', self.quantity, ask.first, 'p')
             b.prefetch(_bound(b, self.symbols[id(ask.tensor)]),
                        _address(b, ask.tensor, ask.row, col), level='l2',
@@ -6862,6 +6892,8 @@ class _SlotTrip(_LaneTrip):
         """The end of a pass (`element_group.slot_passes`)."""
         if self.carried is not None:
             self.carried.advance()
+        if self.areas is not None:
+            self.areas.advance(self)
 
     def source(self, shuffle: int):
         """The lane shuffle `shuffle` reads for this one: under broadcasts
@@ -7012,6 +7044,7 @@ def _slot_column(trip) -> None:
     write = cones.written(
         [i for i in range(*trip.rows) if lo <= i < hi])
     carried = trip.carried
+    staged = trip.areas is not None and trip.areas.holds(tensor)
     kept = set()
     for i in write:
         first, width, claim = trip.tile(tensor, i, write)
@@ -7030,7 +7063,8 @@ def _slot_column(trip) -> None:
     from tensorforge.generators.element_group import slot_read
     masked = (slot_read(trip.section, trip.context) == 'masked'
               and trip.mask is not None and not trip.fused
-              and not (carried is not None and carried.holds(tensor)))
+              and not (carried is not None and carried.holds(tensor))
+              and not staged)
 
     def read():
         trip.tiles, trip.slot, trip.reading = {}, 0, set(reads)
@@ -7198,6 +7232,182 @@ class _Carried:
                                       ({}, {}))
 
 
+class _Areas:
+    """What a warp of the slot form writes of its outputs out of shared memory
+    (`element_group.slot_areas`): a lane its column there as the passes
+    compute it (`put`), where a later one reads it back (`get`), and behind
+    the last of them (`advance`) every lane the next access of the elements'
+    columns, one element behind the other (`flush`)."""
+
+    def __init__(self, areas):
+        self.all = tuple(areas)
+        self.areas = {id(area.tensor): area for area in areas}
+        #: The warp's shared memory, from the first write on, and the outputs
+        #: that have been written there.
+        self.buffer = None
+        self.begun: Set[int] = set()
+        #: The pass that runs, and the places the lanes have read since the
+        #: warp last met: another output's may be the same bytes.
+        self.at, self.read = 0, set()
+
+    def holds(self, tensor) -> bool:
+        return id(tensor) in self.areas
+
+    @staticmethod
+    def column(trip, area, row):
+        """Where `row` of the lane's column lies: of a lane past the
+        elements', which computes nothing, in one behind theirs."""
+        b, used = trip.builder, trip.mapping.elements * trip.mapping.lanes
+        lane = (b.op('min', INDEX, trip.lane, used, hint='n')
+                if used < trip.mapping.width else trip.lane)
+        lower = int(area.tensor.bbox.lower()[0])
+        return _index(b, 'add', b.op('mul', INDEX, lane, area.pitch,
+                                     hint='c'), area.place + row - lower, 'a')
+
+    def advance(self, trip) -> None:
+        """The end of a pass: what it wrote last goes out."""
+        done = [area for area in self.all if area.last == self.at]
+        self.at += 1
+        if not done:
+            return
+        trip.builder.barrier(Participants.WAVE)
+        for area in done:
+            self.flush(trip, area)
+        trip.builder.barrier(Participants.WAVE)
+        self.read = set()
+
+    def put(self, trip, tensor, write, values) -> None:
+        """`values` at the rows `write` of the lane's column, into its place
+        -- and with the first of them zeros at those the assignment leaves."""
+        b, fp = trip.builder, trip.fp
+        area = self.areas[id(tensor)]
+        size = trip.section.dtype.size()
+        lower = int(tensor.bbox.lower()[0])
+        if self.buffer is None:
+            # The warp meets ahead of the stores to memory and behind them:
+            # nothing for the block's barriers to order.
+            self.buffer = b.alloc(
+                trip.section.dtype,
+                (max(each.place + each.room for each in self.all),),
+                MemSpace.SHARED, arena=GeneralLexicon.TOTAL_SHR_MEM,
+                hint='a', place_align=max(each.width for each in self.all),
+                handed=True)
+        if id(tensor) not in self.begun:
+            self.begun.add(id(tensor))
+            if any(each.place < area.place + area.room
+                   and area.place < each.place + each.room
+                   for each in map(self.areas.get, self.read)):
+                b.barrier(Participants.WAVE)
+                self.read = set()
+            rest = {i for i in range(lower, lower + area.height)
+                    if i not in area.rows}
+            write = sorted(rest.union(write))
+            values = {**values, **{(i, 0): None for i in rest}}
+        done: Set[int] = set()
+        for i in write:
+            if i in done or (i, 0) not in values:
+                continue
+            width = area.unit
+            while True:
+                first = i - (i - lower) % width
+                rows = range(first, first + width)
+                if all((r, 0) in values and r not in done for r in rows):
+                    break
+                width //= 2
+            parts = [b.const(0.0, fp) if values[(r, 0)] is None
+                     else values[(r, 0)] for r in rows]
+            b.store(self.buffer,
+                    b.pack(ScalarType(trip.section.dtype, width), *parts,
+                           hint='q') if width > 1 else parts[0],
+                    self.column(trip, area, first), predicate=trip.mask,
+                    align=width * size if width > 1 else None)
+            done.update(rows)
+
+    def get(self, trip, tensor, row):
+        """The number at `row` of the lane's column, out of its place."""
+        b = trip.builder
+        area = self.areas[id(tensor)]
+        lower = int(tensor.bbox.lower()[0])
+        width = area.unit
+        first = row - (row - lower) % width
+        key = (id(tensor), 'area', first)
+        if key not in trip.tiles:
+            self.read.add(id(tensor))
+            dtype = trip.section.dtype
+            trip.tiles[key] = b.load(
+                self.buffer, self.column(trip, area, first),
+                type_=ScalarType(dtype, width) if width > 1 else trip.fp,
+                align=width * dtype.size() if width > 1 else None,
+                uniform=Uniformity.LANE, hint='e')
+        whole = trip.tiles[key]
+        return b.extract(whole, row - first, hint='e') if width > 1 else whole
+
+    def flush(self, trip, area) -> None:
+        """The group's elements of `area`'s tensor out of its place into their
+        memory: store `n` of them all in lane `n mod warp`, through the
+        pointer of the element it lies in, which that one's first lane hands
+        on; none where the element is masked."""
+        b, tensor = trip.builder, area.tensor
+        warp, elements = trip.mapping.width, trip.mapping.elements
+        columns, width = trip.mapping.lanes, area.width
+        stores, column = area.stores(columns), area.height // width
+        total, gap = elements * stores, area.pitch - area.height
+        wide = ScalarType(trip.section.dtype, width)
+        align = width * trip.section.dtype.size()
+        mine, words = _as_word(trip, tensor), {}
+
+        def word(element):
+            if element not in words:
+                words[element] = b.relayout(
+                    'shfl', {'width': warp}, mine, element * columns,
+                    type_=WORD, hint='p')
+            return words[element]
+        lane = b.op('mul', INDEX, trip.lane, width, hint='n')
+        begin = _address(b, tensor, int(tensor.bbox.lower()[0]), area.first)
+        for start in range(0, total, warp):
+            # The place of the lane's store: the ones ahead of it, and the
+            # gaps behind their columns.
+            place, ahead = lane, area.place + start * width
+            if gap:
+                behind = b.op('div', INDEX, _index(
+                    b, 'add', trip.lane, start % column, 'n'), column,
+                    hint='g')
+                place = b.op('add', INDEX, lane, b.op(
+                    'mul', INDEX, behind, gap, hint='g'), hint='a')
+                ahead += start // column * gap
+            value = b.load(self.buffer,
+                           _index(b, 'add', place, ahead, 'a'), type_=wide,
+                           align=align, uniform=Uniformity.LANE, hint='l')
+            # Of the elements the warp's stores lie in here, the lane's.
+            last = (min(start + warp, total) - 1) // stores
+            at, pointer = start - last * stores, word(last)
+            for element in reversed(range(start // stores, last)):
+                ahead = b.op('lt', BOOL, trip.lane,
+                             (element + 1) * stores - start, hint='in')
+                at = b.op('select', INDEX, ahead, start - element * stores,
+                          at, hint='n')
+                pointer = b.op('select', WORD, ahead, word(element), pointer,
+                               hint='p')
+            index = _index(b, 'add', _index(b, 'add', lane, _index(
+                b, 'mul', at, width, 'n'), 'n'), begin, 'n')
+            live = b.op('ne', BOOL, pointer, 0, hint='in')
+            if start + warp > total:
+                live = b.op('and', BOOL, live, b.op(
+                    'lt', BOOL, trip.lane, total - start, hint='in'),
+                    hint='in')
+            b.store(_of_word(trip, tensor, pointer, hinted=True), value,
+                    index, predicate=live, align=align)
+
+
+def _slot_areas(context, group, symbols) -> Optional[_Areas]:
+    """What the warp writes of the group's outputs out of shared memory, or
+    None where every lane writes its own."""
+    from tensorforge.generators.element_group import slot_areas
+    areas = slot_areas(group.section, group.lanes, context,
+                       lambda t: symbols[id(t)].start_align_bytes())
+    return _Areas(areas) if areas else None
+
+
 def _slot_chained(builder, context, group, symbols) -> list:
     """A trip of a chained section in the slot form
     (`element_group.Lanes.phases`): its phases one after another in each
@@ -7213,6 +7423,7 @@ def _slot_chained(builder, context, group, symbols) -> list:
     trips = []
     carry = group.lanes.carry
     carried = None if carry is None else _Carried(carry)
+    areas = _slot_areas(context, group, symbols)
     for phase, plan in zip(section.phases(), group.lanes.phases):
         if phase.main:
             sub = dataclasses.replace(
@@ -7230,6 +7441,7 @@ def _slot_chained(builder, context, group, symbols) -> list:
                                     phases=())))
         trip = _SlotTrip(builder, context, sub, symbols, carried)
         trip.written = {id(step.dest) for step in section.steps}
+        trip.areas = areas
         if not trips:
             trip.ask(section, group.lanes.phases)
         trip.fused = tuple(phase.scales)
@@ -7336,6 +7548,8 @@ class MultiElementSection(AbstractInstruction):
                 else:
                     trips = [_SlotTrip(builder, self._context, self._group,
                                        self._symbols)]
+                    trips[0].areas = _slot_areas(
+                        self._context, self._group, self._symbols)
                     trips[0].ask(section, [self._group.lanes])
                     _slots(trips[0])
             elif self._group.lanes.phases:

@@ -6051,10 +6051,14 @@ def slot_warps(context, elements: int, registers: int) -> int:
     (`SLOT_WARPS_ARCH`, else `SLOT_WARPS`, and that where a lane holds no
     more than `SLOT_LIGHT` words, `registers` the plan's estimate), each of
     `elements` elements: two at least where that is one -- more columns than
-    half the warp's lanes -- as a block's group is of several."""
+    half the warp's lanes -- as a block's group is of several.  One on every
+    architecture where whole lines are asked for (`Options.slot_lines` `on`):
+    they are of a block that is a warp (`slot_areas`)."""
     model = str(context.target.hw.model)
+    asked = (context.target.backend == 'cuda'
+             and context.get_user_options().slot_lines == 'on')
     warps = next((count for arch, count in SLOT_WARPS_ARCH.items()
-                  if model.startswith(arch)), SLOT_WARPS)
+                  if model.startswith(arch)), 1 if asked else SLOT_WARPS)
     if registers <= SLOT_LIGHT:
         warps = SLOT_WARPS
     return max(warps, 2) if elements == 1 else warps
@@ -6549,8 +6553,10 @@ def _chained_slots(section: GroupSection,
 #: took 0.84 and 0.82, and 0.82 in F64, where 170 and 400 took 0.85 (Horizon
 #: 156369).  On GH200 30 of them took 0.79 in F32 and 0.89 in F64, and 0.81
 #: and 0.86 over all batches from 256 to 131072 elements, where 250 registers
-#: took 0.82 in F32 and 170 took 0.89 in F64 (Vista 1269748).  Elsewhere every
-#: pass reads the element's memory: not measured.
+#: took 0.82 in F32 and 170 took 0.89 in F64 (Vista 1269748).  Where it writes
+#: whole lines (`SLOT_LINES`), 40 chained kernels took 0.99 to 1.01 of the time
+#: with 200, 215 and 230 registers in both, and 1.08 to 1.28 without (Vista
+#: 1274446).  Elsewhere every pass reads the element's memory: not measured.
 SLOT_CARRY = {'sm_100': {4: 170, 8: 250}, 'sm_90': {4: 170, 8: 250}}
 
 #: The registers a pass may come to for the orders nothing stores
@@ -6563,6 +6569,21 @@ SLOT_UNSTORED = 250
 #: are held in registers took 1.03 of the time without at 131072 elements, and
 #: 0.78 with their stores by halves (Vista 1269748).
 SLOT_HALVES = ('sm_100', 'sm_90')
+
+#: The architectures, by prefix, on which a warp of the slot form writes what
+#: a section assigns out of shared memory, whole lines at a time
+#: (`slot_lines`), where `Options.slot_lines` is `auto`.  On GH200 107 of
+#: SeisSol's kernels took 1.09, 0.94, 0.74, 0.68 and 0.67 of the time without
+#: at 256, 1024, 4096, 16384 and 65536 elements in the mean, the elastic
+#: derivative of order 6 0.44 in F32 and 0.47 in F64 at the last.  With star
+#: matrices stored dense that in F64 took 1.11: the compiler spills more for
+#: it (Vista 1274166, 1274446).
+SLOT_LINES = ('sm_90',)
+
+#: How many blocks of the slot form an SM is to have shared memory for
+#: (`slot_areas`): as many of one warp as its registers hold where a lane
+#: takes all it can name.
+SLOT_AREA_BLOCKS = 8
 
 #: From how many rows on a lane of the slot form reads a column that need not
 #: start on an access by those that cover it (`slot_cover`), where
@@ -6610,6 +6631,17 @@ def slot_halves(context) -> bool:
     return _architecture(context).startswith(SLOT_HALVES)
 
 
+def slot_lines(context) -> bool:
+    """Whether a warp of the slot form writes what a section assigns out of
+    shared memory (`Options.slot_lines`, `slot_areas`): under CUDA, whose
+    shuffles hand the lanes the pointers of the warp's other elements."""
+    asked = context.get_user_options().slot_lines
+    if context.target.backend != 'cuda':
+        return False
+    return (_architecture(context).startswith(SLOT_LINES) if asked == 'auto'
+            else asked == 'on')
+
+
 def slot_cover(context) -> int:
     """From how many rows on a lane of the slot form reads a column that need
     not start on an access by those that cover it (`Options.slot_cover`); 0
@@ -6633,14 +6665,32 @@ class SlotAsk(NamedTuple):
     row: int
 
 
+def _slot_fresh(passes: Sequence['SlotPass']
+                ) -> Dict[int, Tuple[int, Set[int]]]:
+    """The tensors the `passes` of a trip assign and have not read, by `id`:
+    the column of the first lane and the rows assigned."""
+    seen: Set[int] = set()
+    fresh: Dict[int, Tuple[int, Set[int]]] = {}
+    for each in passes:
+        seen.update(each.reads, each.adds)
+        for t, rows in each.assigns.items():
+            if t not in seen:
+                fresh[t] = each.first, set()
+            if t in fresh:
+                fresh[t][1].update(rows)
+            seen.add(t)
+    return fresh
+
+
 def slot_asks(section: GroupSection, plans: Sequence[Optional[Lanes]],
-              context, align) -> List[SlotAsk]:
+              context, align, areas: Sequence['SlotArea'] = ()
+              ) -> List[SlotAsk]:
     """The sectors L2 is asked for at the head of a trip of the slot form:
     those that a lane writes in part of the columns the section assigns and
     has not read -- a column's last one where it ends inside a sector, whose
     rest is padding or the next lane's, written at another time, and its
     first one likewise.  `align(tensor)`: the bytes an element of it starts
-    on.
+    on.  None of the tensors the warp writes in whole lines (`areas`).
 
     L2 fills a sector written in part from memory before it can write it back
     or answer a read of it; asked for ahead of the first store, it is whole by
@@ -6652,21 +6702,13 @@ def slot_asks(section: GroupSection, plans: Sequence[Optional[Lanes]],
         return []
     size = section.dtype.size()
     tensors = {id(step.dest): step.dest for step in section.steps}
-    seen: Set[int] = set()
-    fresh: Dict[int, Tuple[int, Set[int]]] = {}
-    for each in slot_passes(section, plans):
-        seen.update(each.reads, each.adds)
-        for t, rows in each.assigns.items():
-            if t not in seen:
-                fresh[t] = each.first, set()
-            if t in fresh:
-                fresh[t][1].update(rows)
-            seen.add(t)
     columns = next(plan.mapping.lanes for plan in plans if plan is not None)
+    whole = {id(area.tensor) for area in areas}
     asks = []
-    for t, (first, rows) in fresh.items():
+    for t, (first, rows) in _slot_fresh(slot_passes(section, plans)).items():
         tensor = tensors[t]
-        if tensor.is_tmp or unstored(tensor) or not tensor.is_dense():
+        if (tensor.is_tmp or unstored(tensor) or not tensor.is_dense()
+                or t in whole):
             continue
         lower = [int(x) for x in tensor.bbox.lower()]
         stride = int(tensor.bbox.sizes()[0]) * size
@@ -6686,6 +6728,149 @@ def slot_asks(section: GroupSection, plans: Sequence[Optional[Lanes]],
                for n, s in enumerate(starts)):
             asks.append(SlotAsk(tensor, first, min(rows)))
     return asks
+
+
+class SlotArea(NamedTuple):
+    """An output a warp of the slot form holds in shared memory until its
+    passes are done with it, and writes from there (`slot_areas`): the lanes'
+    columns one behind the other, as they lie in the elements' memory."""
+
+    tensor: object
+    #: The column of the lanes of quantity zero.
+    first: int
+    #: The rows of a column the pass that assigns it writes: the others are
+    #: zero until a pass adds to them.
+    rows: FrozenSet[int]
+    #: The pass behind which it is written out (`slot_passes`).
+    last: int
+    #: The rows of a column in memory.
+    height: int
+    #: The numbers a lane writes in one store.
+    width: int
+    #: What the warp's shared memory holds ahead of it and what it takes
+    #: there, in numbers.
+    place: int = 0
+    room: int = 0
+
+    @property
+    def pitch(self) -> int:
+        """The numbers from one lane's column to the next in shared memory:
+        those of an odd number of stores where a column is whole stores, so
+        that eight lanes' stores of one row fall into the banks of eight, and
+        not all of the warp's into those of one."""
+        stores, rest = divmod(self.height, self.width)
+        return self.height if rest else (stores | 1) * self.width
+
+    @property
+    def unit(self) -> int:
+        """The most numbers of its column a lane reaches in one access."""
+        unit = self.width
+        while self.pitch % unit:
+            unit //= 2
+        return unit
+
+    def stores(self, columns: int) -> int:
+        """The stores an element of so many `columns` takes."""
+        return self.height * columns // self.width
+
+    def numbers(self, stores: int) -> int:
+        """The shared memory, in numbers, that so many stores read."""
+        last = stores - 1
+        gap = self.pitch - self.height
+        return ((last + 1) * self.width
+                + (last * self.width // self.height * gap if gap else 0))
+
+
+def slot_areas(section: GroupSection, lanes: Lanes, context, align
+               ) -> List[SlotArea]:
+    """What a warp of the slot form writes out of shared memory
+    (`slot_lines`): the outputs its trip assigns and has not read, a lane's
+    store of a column into its place there, and behind the last pass that
+    writes one of them the elements' columns from their first number to their
+    last, the next access a lane.  `align(tensor)`: the bytes an element of it
+    starts on.
+
+    A lane's own stores lie in a line each.  L2 fills from memory what a
+    store leaves out of the 64 bytes around it before it gives them back, and
+    each store of sixteen bytes takes a sector of 32 on its way there: on a
+    GH200 SeisSol's predictor at o6 in F32 waited for that way in 54 % of the
+    cycles, and memory was read three times as much as its operands are.
+
+    The rows no pass writes are the padding, which the assignment owes zeros
+    (`SubTensor.owed_zeros`): not where the tensor is assigned as a slice,
+    unless that is all of a column.  Not a column of one store, whose lanes'
+    lie side by side as it is; not one whose elements start on less than a
+    store, or end inside one; only in blocks of one warp, whose shared memory
+    is the warp's; and only what leaves an SM room for `SLOT_AREA_BLOCKS`
+    blocks, the largest first, each at the lowest place clear of those a pass
+    holds with it.  One is held from the first pass that writes it to the
+    last that writes it or reads rows of it no register holds (`Carry`)."""
+    if not slot_lines(context) or lanes.warps != 1:
+        return []
+    plans = lanes.phases or (lanes,)
+    size, columns = section.dtype.size(), lanes.mapping.lanes
+    warp, elements = lanes.mapping.width, lanes.mapping.elements
+    passes = slot_passes(section, plans)
+    tensors = {id(step.dest): step.dest for step in section.steps}
+    sliced = {id(p.dest.tensor) for step in section.steps
+              for p in step.products if getattr(p.dest, 'sliced', False)}
+    number = {} if lanes.carry is None else {
+        id(tensor): n for n, tensor in enumerate(lanes.carry.tensors)}
+
+    def held(n, t):
+        """The rows of a lane's column pass `n` finds in registers."""
+        return {i for m, i in lanes.carry.keep[n - 1]
+                if m == number[t]} if n and t in number else set()
+    found = []
+    for t, (first, assigned) in _slot_fresh(passes).items():
+        tensor = tensors[t]
+        if (tensor.is_tmp or unstored(tensor) or not tensor.is_dense()
+                or getattr(tensor, 'row_blocks', None) is not None):
+            continue
+        writes = [n for n, each in enumerate(passes)
+                  if t in each.assigns or t in each.adds]
+        reads = [n for n, each in enumerate(passes) if t in each.reads]
+        if any(passes[n].first != first for n in writes + reads):
+            continue
+        uses = writes + [n for n in reads if not passes[n].reads[t]
+                         <= held(n, t)]
+        lower = [int(x) for x in tensor.bbox.lower()]
+        height = int(tensor.bbox.sizes()[0])
+        box = set(range(lower[0], lower[0] + height))
+        if t in sliced and assigned != box:
+            continue
+        widths = slot_widths(section, context)
+        if assigned == box and height in widths:
+            continue
+        width = next((n for n in widths if not any(
+            each % (n * size) for each in (
+                align(tensor), (first - lower[1]) * height * size,
+                columns * height * size))), 1)
+        if width < 2:
+            continue
+        rows = frozenset(next(each.assigns[t] for each in passes
+                              if t in each.assigns))
+        area = SlotArea(tensor, first, rows, max(writes), height, width)
+        steps = -(-elements * area.stores(columns) // warp)
+        # A lane past the elements' reads one column behind theirs.
+        found.append((area._replace(room=max(
+            area.numbers(steps * warp),
+            area.pitch * min(elements * columns + 1, warp))),
+            min(writes), max(uses)))
+    most = (context.target.hw.local_mem_size_per_sm // SLOT_AREA_BLOCKS
+            // size)
+    taken: List[Tuple[SlotArea, int, int]] = []
+    for area, begin, end in sorted(found, key=lambda each: -each[0].room):
+        at = 0
+        for other, start, stop in sorted(taken, key=lambda x: x[0].place):
+            if start > end or begin > stop:
+                continue
+            if at + area.room <= other.place:
+                break
+            at = max(at, other.place + other.room)
+        if at + area.room <= most:
+            taken.append((area._replace(place=at), begin, end))
+    return [area for area, _, _ in sorted(taken, key=lambda x: x[1:])]
 
 
 @dataclass(frozen=True)
@@ -9292,8 +9477,9 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'tile_pass_chunks',
            'tile_lowered', 'tile_notes', 'tile_plan', 'tile_refusal',
            'scaled_product',
-           'Carry', 'SlotAsk', 'SlotPass', 'slot_asks', 'slot_budget',
-           'slot_carry', 'slot_cover', 'slot_halves', 'slot_passes',
+           'Carry', 'SlotArea', 'SlotAsk', 'SlotPass', 'slot_areas',
+           'slot_asks', 'slot_budget', 'slot_carry', 'slot_cover',
+           'slot_halves', 'slot_lines', 'slot_passes',
            'tile_warps',
            'TF32_HALVES_BY_WHOLE', 'async_plan', 'async_terms',
            'BF16X6_PLAN', 'SPLITS', 'SPLIT_PARTS', 'SPLIT_BYTES',

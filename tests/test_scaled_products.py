@@ -191,7 +191,8 @@ def test_scaled_products_on_the_oracle(shape, order, precision, arch,
         gen, count, scalar_values=values)
     assert all(scalars[alias] == value for alias, value in values.items())
     if section.chained:
-        want = me._reference_all(descrs)(inputs, scalars)
+        want = me._owed_zeros(gen, me._reference_all(descrs)(inputs,
+                                                             scalars))
     else:
         output = next(t for t in tensors.values() if not t.is_tmp
                       and t.addressing.kind is not Addressing.NONE

@@ -2883,11 +2883,32 @@ def _padding_cells(gen):
     return masks
 
 
+def _by_the_line(gen):
+    """What the slot form writes out of shared memory
+    (`element_group.slot_areas`), by the outputs' aliases."""
+    group = gen.built._element_group
+    if eg.plan_form(group) != 'slots':
+        return {}
+    return {area.tensor.alias: area for area in eg.slot_areas(
+        group.section, group.lanes, gen._context, lambda t: 128)}
+
+
+def _owed_zeros(gen, want):
+    """`want`, NumPy's boxes by alias, with zeros in the padding of those
+    outputs: the assignment owes them, and a lane that stores its own column
+    leaves there what it finds."""
+    unused = _padding_cells(gen)
+    for alias in _by_the_line(gen):
+        want[alias][:, unused[alias]] = 0.0
+    return want
+
+
 def _on_the_oracle(gen, count, scalar_values=None, padding=None):
     """`gen`'s kernel run on the host oracle over `count` elements, from the
     oracle's own fill of memory, the operators their description's numbers,
     and no access to shared memory that no barrier orders
-    (`kernel_eval.Races`): `(tensors, inputs, scalars, after)` -- the
+    (`kernel_eval.Races`), nor a store past a tensor's box or the last
+    element: `(tensors, inputs, scalars, after)` -- the
     description's tensors by alias; each one's box but an intermediate's,
     element by element, as the kernel finds it; the scalar factors' values
     -- the oracle's fill, or those `scalar_values` names by alias, handed
@@ -2962,6 +2983,16 @@ def _on_the_oracle(gen, count, scalar_values=None, padding=None):
             mults=mults, block=True, preset=preset, elements=count,
             races=races)
     assert not races, races[:3]
+    size = {f'{t.name}@{e}': (math.prod(hi - lo for lo, hi in box(t))
+                              if e < count else 0)
+            for t in tensors.values()
+            if not t.is_tmp and t.bbox.lower() and t.is_dense()
+            for e in range(count + 64)}
+    # What a lane has read there is as it was: the words around a column.
+    beyond = [(name, s) for (name, s), value in mem.items()
+              if not 0 <= s < size.get(name, s + 1)
+              and value != fill.read(name, s)]
+    assert not beyond, beyond[:3]
 
     def after(t):
         return memory(t, lambda e, s: mem.get((f'{t.name}@{e}', s),

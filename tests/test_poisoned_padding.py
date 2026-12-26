@@ -42,7 +42,8 @@ FORMS = {'slots': sm.SLOTS, 'element': {},
 
 def _run(kernel, order, precision, form, padding):
     """The kernel in `form` on the oracle over two elements, each padding
-    cell `padding(alias)`: the outputs' boxes after it, NumPy's, the masks."""
+    cell `padding(alias)`: the outputs' boxes after it, NumPy's, the masks,
+    and the outputs written by the line."""
     descrs = sm._seissol(kernel, order, precision)
     gen = me._generate(descrs, me._context('sm_90', precision, **FORMS[form]))
     group = gen.built._element_group
@@ -51,7 +52,7 @@ def _run(kernel, order, precision, form, padding):
                                                         padding=padding)
     want = me._reference_all(descrs)(inputs, scalars)
     return ({a: after(tensors[a]) for a in want}, want,
-            me._padding_cells(gen))
+            me._padding_cells(gen), set(me._by_the_line(gen)))
 
 
 @pytest.mark.oracle
@@ -61,8 +62,8 @@ def test_no_padding_cell_reaches_a_logical_one(kernel, order, precision,
                                                form):
     """NaN in every padding cell of every element tensor, inputs and
     outputs: every logical cell agrees with NumPy and holds no NaN."""
-    got, want, masks = _run(kernel, order, precision, form,
-                            lambda alias: float('nan'))
+    got, want, masks, _ = _run(kernel, order, precision, form,
+                               lambda alias: float('nan'))
     tolerance = (1e-12 if precision == 'd' else
                  1e-5 if form == 'tilings' else 1e-6)
     for alias in want:
@@ -80,13 +81,15 @@ def test_no_padding_cell_reaches_a_logical_one(kernel, order, precision,
 def test_the_slot_form_leaves_its_outputs_padding_as_found(kernel, order,
                                                            precision):
     """Each tensor's padding a number of its own: after the slot form every
-    output's padding cell holds its own still -- the per-element kernel's
-    zero is not the slot form's, and no other tensor's number is copied
-    in."""
+    output's padding cell holds its own still, where the lanes store their
+    columns -- the per-element kernel's zero is only that of what a warp
+    writes by the line --, and no other tensor's number is copied in."""
     own = {}
-    got, want, masks = _run(kernel, order, precision, 'slots',
-                            lambda alias: own.setdefault(alias,
-                                                         1000.0 + len(own)))
+    got, want, masks, lines = _run(
+        kernel, order, precision, 'slots',
+        lambda alias: own.setdefault(alias, 1000.0 + len(own)))
+    assert bool(lines) == (kernel == 'gpu_derivative')
     for alias in want:
         for e in range(2):
-            assert (got[alias][e][masks[alias]] == own[alias]).all(), alias
+            assert (got[alias][e][masks[alias]] == (
+                0.0 if alias in lines else own[alias])).all(), alias

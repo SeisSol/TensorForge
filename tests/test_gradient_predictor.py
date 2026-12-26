@@ -457,7 +457,8 @@ def _judged(gen, system, order, precision, count, padding_kept=True):
     """The kernel over `count` elements against NumPy over SeisSol's own
     statement, `star(d)` what the geometry and the system's matrices make of
     it; the cells that no operation names hold what they held, where the form
-    does not zero them (`padding_kept`)."""
+    does not zero them (`padding_kept`), and zero where it writes an output
+    by the line."""
     tensors, inputs, scalars, after = me._on_the_oracle(
         gen, count, padding=lambda alias: PADDING)
     assert len(np.unique(inputs['metric'])) == 9 * count
@@ -467,6 +468,7 @@ def _judged(gen, system, order, precision, count, padding_kept=True):
     descrs = corrector._read(bernstein._description(system, order, precision))
     want = me._reference_all(descrs)({**inputs, **stars}, scalars)
     masks, unused = npo._written(descrs), me._padding_cells(gen)
+    lines = me._by_the_line(gen)
     assert sorted(want) == sorted(['I', 'Q'] + [f'dQ({k})'
                                                 for k in range(order)])
     for alias in want:
@@ -476,8 +478,8 @@ def _judged(gen, system, order, precision, count, padding_kept=True):
             scale = np.abs(ref).max() or 1.0
             error = np.abs(got[e][mask] - ref).max() / scale
             assert error <= npo.TOLERANCE[precision], (alias, e, error)
-        assert not padding_kept or (
-            got[:, unused[alias]] == PADDING).all(), alias
+        assert not padding_kept or (got[:, unused[alias]] == (
+            0.0 if alias in lines else PADDING)).all(), alias
 
 
 ORACLE = [('elastic', 4, 's', 'sm_100a', {'slot_part': rows, 'slot_carry': n})

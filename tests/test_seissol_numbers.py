@@ -65,6 +65,11 @@ BUILDS = {
     'written_out': Build({'multi_element': 'off', 'merge_variants': False}),
     'slots': Build({'multi_element': 'force', 'multi_element_fma': 'slots'},
                    mults=None, batch=None, grouped=True),
+    # Of the devices at hand none has blocks of one warp by itself, whose
+    # shuffles the warp's lanes have to run together.
+    'lines': Build({'multi_element': 'force', 'multi_element_fma': 'slots',
+                    'slot_lines': 'on'}, mults=None, batch=None,
+                   grouped=True),
 }
 
 #: What the kernels on the oracle are built for, where the run names nothing
@@ -85,7 +90,7 @@ _OF_THE_STEP: Mapping[str, Tuple[Tuple[str, str, str], ...]] = {
         ('o3-s', 'gpu_volume', 'default slots'),
         ('o3-s', 'gpu_localFlux[0]', 'slots'),
         ('o4-d', 'gpu_localFluxNodal[0]', 'slots'),
-        ('o4-s', 'gpu_derivative', 'slots'),
+        ('o4-s', 'gpu_derivative', 'slots lines'),
         ('o5-d', 'gpu_derivative', 'default'),
         ('o5-s', 'gpu_localFluxAll', 'slots'),
         ('o5-d', 'gpu_neighboringFlux[0]', 'default slots'),
@@ -93,6 +98,7 @@ _OF_THE_STEP: Mapping[str, Tuple[Tuple[str, str, str], ...]] = {
         ('o6-d', 'gpu_derivativeTaylorExpansion', 'default'),
     ),
     'elastic-linearck': (
+        ('o3-d', 'gpu_derivative', 'lines'),
         ('o5-s', 'gpu_derivative', 'default'),
         ('o5-d', 'gpu_localFluxAll', 'default'),
         ('o5-s', 'gpu_localFluxAll', 'written_out slots'),
@@ -269,11 +275,13 @@ def _hold(asked: Asked, said: str) -> None:
 
 
 def _all() -> Iterator[Asked]:
+    """Without the last build: `ARCH`'s `slots` have it."""
     for system, config in (*suite.configs(), *suite.current()):
         if suite.config(system, config)['order'] in range(3, 7):
             for kernel in suite.kernels(system, config):
                 for build in BUILDS:
-                    yield system, config, kernel, build
+                    if build != 'lines':
+                        yield system, config, kernel, build
 
 
 def _id(asked: Asked) -> str:

@@ -847,11 +847,13 @@ def test_masked_the_output_is_read_with_its_stores_in_one_block():
 def test_masked_a_phase_whose_copies_read_its_column_reads_ahead():
     """The derivative's phases each have scaled copies that read the column
     as written, behind its block: under `masked` the kernel is the one
-    `ahead` gives, its name and options line aside."""
-    def body(kernel):
-        return re.sub(r'kernel_\w+|// options:.*', '', kernel)
-    assert body(_kernel('derivative', 4, 's', slot_output_read='masked')) \
-        == body(_kernel('derivative', 4, 's'))
+    `ahead` gives, its name and options line aside.  Without shared memory
+    for the column, which nothing reads then (`slot_areas`)."""
+    ahead, masked = (
+        re.sub(r'kernel_\w+|// options:.*', '', _kernel(
+            'derivative', 4, 's', slot_lines='off', slot_output_read=read))
+        for read in ('ahead', 'masked'))
+    assert masked == ahead
 
 
 def test_every_fma_is_a_statement_where_it_is_computed():
@@ -1047,7 +1049,7 @@ def _chained_on_the_oracle(shape, order, precision, context):
     assert group.lanes.phases
     count = group.elements + 7
     tensors, inputs, scalars, after = me._on_the_oracle(gen, count)
-    want = me._reference_all(descrs)(inputs, scalars)
+    want = me._owed_zeros(gen, me._reference_all(descrs)(inputs, scalars))
     tolerance = 1e-12 if precision == 'd' else 1e-6
     for alias in want:
         got = after(tensors[alias])
