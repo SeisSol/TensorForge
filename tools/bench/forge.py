@@ -493,11 +493,13 @@ def build(pieces: Sequence[Tuple[Launch, Dict]], workload, unit,
     body = '\n'.join(code.values())
     symbol = 'forge_' + hashlib.sha256(
         '\n'.join([body] + launches).encode()).hexdigest()[:16]
+    tag = driver_bench.slug(workload.name)
     source = (driver_bench.tu_head(backend, '#ifndef CHECK_ERR\n'
                                    '#define CHECK_ERR\n#endif')
               + driver_bench.entry_points(
-                  driver_bench.slug(workload.name), decls, allocs, fills,
-                  frees, launches,
+                  tag, decls, allocs, fills, frees,
+                  driver_bench.start_code(tag, list(buffers.values()))
+                  + launches,
                   driver_bench.checksum_code(list(buffers.values())),
                   symbol, len(launches), body))
     return Built(source, symbol, [r.kernel for r in routines])

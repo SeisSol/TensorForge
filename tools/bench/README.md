@@ -921,6 +921,24 @@ The measurement path builds with `-O3 -DNDEBUG` through its own recipe.
 `-DNDEBUG` also turns `CHECK_ERR` into a no-op, so correctness has to have been
 established elsewhere before a number from this path means anything.
 
+## What a launch finds in the cache
+
+A launch takes the same elements every time, so that up to a batch of the
+last cache's size everything it reads is there: 126 MB on a GPU of a GB200,
+204 MB on a stack of a Max 1550. A solver's launch finds little of its data
+in the cache, since the rest of a time step has gone through it in between.
+`run.py --elements N` (`evaluate.py` hands it on) sets N elements up
+and lets every launch take the next batch of them, from the first again where
+fewer are left; every row says how many there were (`elements`). Take N such
+that its elements hold several times the cache's bytes -- 262144 for SeisSol's
+kernels -- and at least two batches, or the launch is the warm one again.
+
+For most kernels the two agree on what is faster. The ones that wait for
+memory change places: eight lanes an element instead of 32 took 1.04 to 1.08
+of the time at 16384 to 32768 elements on a GB200 with the data in the cache,
+and 0.92 without. A profile takes the variable the option sets,
+`TFB_ELEMENTS=262144`.
+
 ## What has to be warmed up
 
 The launcher caches its grid size in a function-local `static` and does the

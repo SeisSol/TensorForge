@@ -27,8 +27,17 @@ stopped falling, the grid is full and the number means what it looks like it
 means. A single batch would have produced one number and no way to tell which
 regime it came from.
 
+## What a small batch finds in the cache
+
+Every launch takes the same elements, so that a batch which fits the last
+cache is read from there -- up to some 50000 elements of order 4 in F32 on a
+card with 126 MB of it -- where a solver's launch reads most of its data from
+memory. `--elements N` sets N elements up and lets every launch take the next
+batch of them.
+
     python3 tools/bench/run.py suites/corpus.py
     python3 tools/bench/run.py suites/corpus.py --configs baseline,wave -v
+    python3 tools/bench/run.py suites/corpus.py --elements 262144
     TF_BENCH_DUMP=descriptors.json python3 tools/bench/run.py suites/seissol.py
 """
 
@@ -95,7 +104,7 @@ def detect_devices(explicit_backend: Optional[str],
 
 
 def run_binary(exe: Path, workload: str, batch: int, iters: int, warmup: int,
-               device: Device, timeout: float) -> Dict:
+               device: Device, timeout: float, elements: int = 0) -> Dict:
     """One invocation, one workload.
 
     One process per measurement rather than a loop inside the binary. It costs
@@ -104,9 +113,13 @@ def run_binary(exe: Path, workload: str, batch: int, iters: int, warmup: int,
     sweep, and the profiling path -- which wants exactly one workload per
     process so a counter collection stays small -- drives the same binary the
     same way.
+
+    `elements`: how many are set up for the launches to walk through, a batch
+    if fewer than that (`TFB_ELEMENTS` of `driver_bench`).
     """
+    variables = {'TFB_ELEMENTS': str(elements)} if elements else {}
     return _invoke(exe, ['time', workload, str(batch), str(iters),
-                         str(warmup)], device, timeout)
+                         str(warmup)], device, timeout, **variables)
 
 
 def check_binary(exe: Path, workload: str, batch: int, device: Device,
@@ -118,8 +131,8 @@ def check_binary(exe: Path, workload: str, batch: int, device: Device,
 
 
 def _invoke(exe: Path, args: List[str], device: Device,
-            timeout: float) -> Dict:
-    env = os.environ.copy()
+            timeout: float, **variables: str) -> Dict:
+    env = {**os.environ, **variables}
     if device.vendor == 'nvidia':
         env['CUDA_VISIBLE_DEVICES'] = str(device.index)
     elif device.vendor == 'amd':
@@ -315,7 +328,7 @@ def time_rows(rows: List[Dict], args) -> None:
         for row in jobs:
             exe, name, batch, device = row['_run']
             timing = run_binary(exe, name, batch, args.iters, args.warmup,
-                                device, args.timeout)
+                                device, args.timeout, args.elements)
             row.setdefault('_samples', []).append(timing)
         if args.verbose and args.repeat > 1:
             print(f'  pass {pass_no + 1}/{args.repeat} done', file=sys.stderr)
@@ -435,6 +448,12 @@ def main() -> int:
                          'spread across passes reported (1 to time each row '
                          'once, as before)')
     ap.add_argument('--warmup', type=int, default=10)
+    ap.add_argument('--elements', type=int, default=0,
+                    help='set this many elements up and let every launch '
+                         'take the next batch of them, so that it reads '
+                         'memory and not what the launch before left in the '
+                         'cache (default: a batch, the same elements every '
+                         'time)')
     ap.add_argument('--timeout', type=float, default=300.0)
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
     ap.add_argument('--out', type=Path, default=None,
@@ -481,6 +500,9 @@ def main() -> int:
           f'{len(spec.configs)} configs, batches {spec.batches}')
     for device in devices:
         print(f'  - {device.spec.backend}-{device.spec.arch} ({device.name})')
+    if args.elements:
+        print(f'  every launch takes the next batch of {args.elements} '
+              f'elements')
 
     started = time.time()
     rows: List[Dict] = []
@@ -547,6 +569,7 @@ def main() -> int:
                 'started': started,
                 'elapsed_s': time.time() - started,
                 'iters': args.iters, 'warmup': args.warmup,
+                'elements': args.elements or None,
                 'repeat': args.repeat,
                 'checked': bool(check and not args.build_only),
                 'generators': _generators(spec),

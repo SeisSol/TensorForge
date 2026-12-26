@@ -270,9 +270,10 @@ def bench_command(suite: Path, out: Path, args, *extra: str) -> List[str]:
     command = [sys.executable, str(HERE / 'run.py'), str(suite),
                '--out', str(out), '--repeat', str(args.repeat),
                '--iters', str(args.iters), *extra]
-    for flag, value in (('--backend', args.backend), ('--arch', args.arch)):
+    for flag, value in (('--backend', args.backend), ('--arch', args.arch),
+                        ('--elements', args.elements)):
         if value:
-            command += [flag, value]
+            command += [flag, str(value)]
     return command
 
 
@@ -321,6 +322,9 @@ def main() -> int:
                          '(repeatable)')
     ap.add_argument('--repeat', type=int, default=3)
     ap.add_argument('--iters', type=int, default=200)
+    ap.add_argument('--elements', type=int, default=0,
+                    help='the elements the launches of every timing run walk '
+                         'through, as run.py takes them (default: a batch)')
     ap.add_argument('--timeout', type=float, default=7200.0)
     ap.add_argument('--archive', action='store_true',
                     help='pack the tree into <out>.tar.xz when done')
@@ -484,6 +488,7 @@ def main() -> int:
             'exports_from': str(exports),
             'suite': str(args.suite),
             'repeat': args.repeat, 'iters': args.iters,
+            'elements': args.elements or None,
             'configs': configs,
             'batches': args.batches or {'one simulation': sweep,
                                         'several': 'the suite\'s'},

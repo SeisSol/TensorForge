@@ -31,6 +31,16 @@ launch is a different measurement from the rest, and at the batch sizes worth
 running it is also the slowest by a wide margin. Discarding it is not hygiene,
 it is the difference between measuring a kernel and measuring a one-off setup.
 
+## What a launch finds in the cache
+
+Every launch takes the same elements, unless asked otherwise: whatever of
+them fits a cache is there when the launch starts.  A solver's launch finds
+less.  Its elements were last touched a time step ago, and the rest of the
+step came in between.  `TFB_ELEMENTS=n` at run time sets `n` elements up,
+and every launch takes the next `batch` of them, from the first again where
+fewer are left; with more bytes in them than the last cache holds, a launch
+reads memory.  Kernels that wait for memory change places between the two.
+
 ## Two clocks, because they answer different things
 
 Wall time over `iters` back-to-back launches on one stream, divided by `iters`,
@@ -418,6 +428,27 @@ def flags_code() -> Tuple[List[str], List[str], List[str], List[str]]:
             ["    DEV_FREE(d_flags); d_flags = nullptr;"])
 
 
+def start_code(tag: str, buffers: Sequence[Buffer],
+               tables: Sequence[str] = ()) -> List[str]:
+    """What a launch opens with: what holds an entry an element -- the
+    batch's own buffers, its pointer tables, and `tables`, the index list and
+    the flags -- from the element on that `tfb_start_<tag>` named.  Under the
+    namespace's names, which these hide, so that the call behind them reads
+    as it does without.  The cells an index list names stay where they are:
+    the list moves, and picks others."""
+    lines = []
+    for b in buffers:
+        if b.addressing == "pointer_based":
+            name, step = f"d_p_{b.stem}", "tfb_first"
+        elif b.addressing == "strided":
+            name, step = f"d_{b.stem}", f"tfb_first * (size_t){b.per}u"
+        else:
+            continue
+        lines.append(f"  auto* const {name} = tfb_{tag}::{name} + {step};")
+    return lines + [f"  auto* const {name} = tfb_{tag}::{name} + tfb_first;"
+                    for name in tables]
+
+
 def _dump_line(stem: str, span: str) -> str:
     """Where `$TFB_DUMP` names a directory, the summed buffer's bytes as the
     device left them, `<stem>.bin` in it: what a checksum that differs
@@ -506,12 +537,18 @@ def entry_points(tag: str, decls: Sequence[str], allocs: Sequence[str],
                  launches: int, code: str = "") -> str:
     """The entry points every workload's translation unit defines, with the
     buffers in `namespace tfb_<tag>`, and beside them `code` -- what a
-    sequence of launches puts there of its own."""
+    sequence of launches puts there of its own.  `launch` takes the elements
+    from the first on, or from the one `start` named since the setup
+    (`start_code`, which opens the launch's lines)."""
     nl = "\n"
     return (
-        f"\nnamespace tfb_{tag} {{\n{nl.join(decls)}\n{code}\n}}\n"
+        f"\nnamespace tfb_{tag} {{\nstatic size_t tfb_first = 0;\n"
+        f"{nl.join(decls)}\n{code}\n}}\n"
         f"\nextern \"C\" void tfb_setup_{tag}(size_t batch) {{\n"
-        f"  using namespace tfb_{tag};\n{nl.join(allocs)}\n{nl.join(fills)}\n}}\n"
+        f"  using namespace tfb_{tag};\n  tfb_first = 0;\n"
+        f"{nl.join(allocs)}\n{nl.join(fills)}\n}}\n"
+        f"\nextern \"C\" void tfb_start_{tag}(size_t first) {{\n"
+        f"  tfb_{tag}::tfb_first = first;\n}}\n"
         f"\nextern \"C\" void tfb_launch_{tag}(void* stream, size_t batch) {{\n"
         f"  using namespace tfb_{tag};\n{nl.join(launch)}\n}}\n"
         f"\nextern \"C\" void tfb_teardown_{tag}() {{\n"
@@ -599,16 +636,20 @@ def emit_workload_tu(generator, backend: str, name: str,
     buffers = [operand_buffer(op, op.kernel_name, op.is_sink, regions)
                for op in ops if not op.is_scalar]
     decls, allocs, fills, frees = buffer_code(buffers)
+    tables = []
     if generator.flag_mode() is FlagMode.REQUIRED:
+        tables.append("d_flags")
         for part, extra in zip((decls, allocs, fills, frees), flags_code()):
             part.extend(extra)
     if reads_index_list(ops):
+        tables.append("d_elementIndices")
         for part, extra in zip((decls, allocs, fills, frees), indices_code()):
             part.extend(extra)
 
     call = launcher_call_expr(generator, ops, batch="batch",
                               stream="DEV_STREAM_PTR(stream)", flags="d_flags")
-    body = entry_points(tag, decls, allocs, fills, frees, [f"  {call};"],
+    body = entry_points(tag, decls, allocs, fills, frees,
+                        [*start_code(tag, buffers, tables), f"  {call};"],
                         checksum_code(buffers),
                         f"kernel_{generator.get_base_name()}", 1)
     return (tu_head(backend, includes_src)
@@ -718,7 +759,10 @@ def emit_sequence_tu(generators: Sequence, backend: str, name: str,
             part.extend(extra)
     symbol = "sequence_" + hashlib.sha256(
         "\n".join([code] + launches).encode()).hexdigest()[:16]
-    body = entry_points(tag, decls, allocs, fills, frees, launches,
+    body = entry_points(tag, decls, allocs, fills, frees,
+                        start_code(tag, list(buffers.values()),
+                                   ["d_flags"] if needs_flags else [])
+                        + launches,
                         checksum_code(list(buffers.values())), symbol,
                         len(launches), code)
     return tu_head(backend, includes_src) + found.group(0) + body, symbol
@@ -822,6 +866,7 @@ _DRIVER_BODY = r"""
 struct TfbWorkload {
   const char* name;
   void (*setup)(size_t);
+  void (*start)(size_t);
   void (*launch)(void*, size_t);
   void (*teardown)();
   const char* (*symbol)();
@@ -850,17 +895,42 @@ static double percentile(std::vector<double>& xs, double q) {
   return xs[i];
 }
 
+/* `TFB_ELEMENTS`: how many elements are set up, a batch unless more are asked
+   for. */
+static size_t elements_for(size_t batch) {
+  const char* how = std::getenv("TFB_ELEMENTS");
+  return std::max(batch, how == nullptr
+                             ? (size_t)0
+                             : (size_t)std::strtoull(how, nullptr, 10));
+}
+
+/* The launches of a run: each takes the next `batch` of the `elements` set
+   up, from the first again where fewer are left -- the same ones every time
+   where a batch is all there is. */
+struct Walk {
+  const TfbWorkload& w;
+  const size_t batch, elements;
+  size_t next;
+  void launch(DEV_STREAM_T stream) {
+    if (next + batch > elements) next = 0;
+    w.start(next);
+    w.launch(DEV_STREAM_PTR(stream), batch);
+    next += batch;
+  }
+};
+
 static void run_one(const TfbWorkload& w, bool timing, size_t batch,
                     size_t iters, size_t warmup, DEV_STREAM_T stream) {
-  w.setup(batch);
+  Walk walk{w, batch, elements_for(batch), 0};
+  w.setup(walk.elements);
 
-  for (size_t i = 0; i < warmup; ++i) w.launch(DEV_STREAM_PTR(stream), batch);
+  for (size_t i = 0; i < warmup; ++i) walk.launch(stream);
   DEV_STREAM_SYNC(stream);
 
   if (!timing) {
     /* The profiler is the clock. Exactly `iters` dispatches follow the
        warm-up, so a kernel-iteration filter has a fixed range to name. */
-    for (size_t i = 0; i < iters; ++i) w.launch(DEV_STREAM_PTR(stream), batch);
+    for (size_t i = 0; i < iters; ++i) walk.launch(stream);
     DEV_STREAM_SYNC(stream);
     w.teardown();
     return;
@@ -869,7 +939,7 @@ static void run_one(const TfbWorkload& w, bool timing, size_t batch,
   /* Wall: back to back on one stream, synchronized once at the end, so the
      launch overhead is inside the measurement the way it is in a solve. */
   auto t0 = std::chrono::steady_clock::now();
-  for (size_t i = 0; i < iters; ++i) w.launch(DEV_STREAM_PTR(stream), batch);
+  for (size_t i = 0; i < iters; ++i) walk.launch(stream);
   DEV_STREAM_SYNC(stream);
   auto t1 = std::chrono::steady_clock::now();
   double wall_ns =
@@ -886,7 +956,7 @@ static void run_one(const TfbWorkload& w, bool timing, size_t batch,
   DEV_EVENT_CREATE(b);
   for (size_t i = 0; i < iters; ++i) {
     DEV_EVENT_RECORD(a, stream);
-    w.launch(DEV_STREAM_PTR(stream), batch);
+    walk.launch(stream);
     DEV_EVENT_RECORD(b, stream);
     DEV_EVENT_SYNC(b);
     float ms = 0.0f;
@@ -899,10 +969,10 @@ static void run_one(const TfbWorkload& w, bool timing, size_t batch,
 #endif
 
   std::printf("{\"workload\": \"%%s\", \"symbol\": \"%%s\", \"batch\": %%zu, "
-              "\"iters\": %%zu, \"warmup\": %%zu, \"launches\": %%u, "
-              "\"wall_ns\": %%.3f",
-              w.name, w.symbol(), batch, iters, warmup, w.launches(),
-              wall_ns);
+              "\"elements\": %%zu, \"iters\": %%zu, \"warmup\": %%zu, "
+              "\"launches\": %%u, \"wall_ns\": %%.3f",
+              w.name, w.symbol(), batch, walk.elements, iters, warmup,
+              w.launches(), wall_ns);
   if (ev.empty()) {
     std::printf(", \"event_ns\": null");
   } else {
@@ -1002,15 +1072,17 @@ def emit_driver(names: Sequence[str], backend: str) -> str:
         tag = slug(name)
         decls.append(
             f'extern "C" void tfb_setup_{tag}(size_t);\n'
+            f'extern "C" void tfb_start_{tag}(size_t);\n'
             f'extern "C" void tfb_launch_{tag}(void*, size_t);\n'
             f'extern "C" void tfb_teardown_{tag}();\n'
             f'extern "C" const char* tfb_symbol_{tag}();\n'
             f'extern "C" double tfb_checksum_{tag}(size_t, double*);\n'
             f'extern "C" unsigned tfb_launches_{tag}();')
         escaped = name.replace('\\', '\\\\').replace('"', '\\"')
-        table.append(f'  {{"{escaped}", tfb_setup_{tag}, tfb_launch_{tag}, '
-                     f'tfb_teardown_{tag}, tfb_symbol_{tag}, '
-                     f'tfb_checksum_{tag}, tfb_launches_{tag}}},')
+        table.append(f'  {{"{escaped}", tfb_setup_{tag}, tfb_start_{tag}, '
+                     f'tfb_launch_{tag}, tfb_teardown_{tag}, '
+                     f'tfb_symbol_{tag}, tfb_checksum_{tag}, '
+                     f'tfb_launches_{tag}}},')
 
     return preamble + (_DRIVER_BODY % {
         "decls": "\n".join(decls),

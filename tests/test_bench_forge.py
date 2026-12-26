@@ -121,7 +121,10 @@ def test_the_old_generators_build_a_translation_unit(backend, arch):
     launch = re.search(r'tfb_launch_gpu_derivative\(void\* stream, size_t '
                        r'batch\) \{\n  using namespace tfb_gpu_derivative;\n'
                        r'(.*?)\n\}', src, re.S).group(1)
-    assert len(launch.splitlines()) == 8
+    # Ahead of the launches, what they read by from the element they start at.
+    lines = launch.splitlines()
+    assert len(lines) == launch.count('tfb_first') + 8
+    assert not any('tfb_first' in line for line in lines[-8:])
     # The integral's copies take the factor the TensorForge driver passes.
     assert launch.count('static_cast<double>(0.5)') == 4
     # Every routine once, however often it is launched.

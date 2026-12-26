@@ -16881,6 +16881,64 @@ GROUPS['foldzeros'] = ('tests/test_fold_zeros.py -n 4', [
          '    return any(upper[axis] < extents[axis] for axis in dims)\n',
          1)),
 ])
+#: Launches that walk through more elements than one takes: the addresses of
+#: a launch that starts elsewhere, and which elements a run's launches take.
+BENCH_DRIVER = Path('tests/harness/driver_bench.py')
+BENCH_RUN = Path('tools/bench/run.py')
+GROUPS['benchelements'] = ('tests/test_bench_elements.py -n 4', [
+    ('a strided operand moved by scalars',
+     sub(BENCH_DRIVER, 'f"tfb_first * (size_t){b.per}u"', '"tfb_first"', 1)),
+    ('a pointer table that stays',
+     sub(BENCH_DRIVER, '        if b.addressing == "pointer_based":\n'
+                       '            name, step = f"d_p_{b.stem}", '
+                       '"tfb_first"\n        elif b.addressing',
+         '        if b.addressing', 1)),
+    ('the cells of an index list moved with the list',
+     sub(BENCH_DRIVER, '        elif b.addressing == "strided":\n'
+                       '            name, step',
+         '        elif b.addressing != "none":\n            name, step', 1)),
+    ('an index list that stays',
+     sub(BENCH_DRIVER, '        tables.append("d_elementIndices")\n',
+         '        pass\n', 1)),
+    ('flags that stay',
+     sub(BENCH_DRIVER, '        tables.append("d_flags")\n', '        pass\n',
+         1)),
+    ('a sequence that starts where it was set up',
+     sub(BENCH_DRIVER, '                        start_code(tag, '
+                       'list(buffers.values()),\n'
+                       '                                   ["d_flags"] if '
+                       'needs_flags else [])\n                        + '
+                       'launches,\n',
+         '                        launches,\n', 1)),
+    ('the same elements at every launch',
+     sub(BENCH_DRIVER, '    next += batch;\n', '', 1)),
+    ('a launch over the end of what was set up',
+     sub(BENCH_DRIVER, '    if (next + batch > elements) next = 0;\n',
+         '    if (next >= elements) next = 0;\n', 1)),
+    ('the last batch of the elements left out',
+     sub(BENCH_DRIVER, '    if (next + batch > elements) next = 0;\n',
+         '    if (next + batch >= elements) next = 0;\n', 1)),
+    ('fewer elements set up than a launch takes',
+     sub(BENCH_DRIVER, '  return std::max(batch, how == nullptr\n',
+         '  return std::max((size_t)1, how == nullptr\n', 1)),
+    ('a check over more than its launch computes',
+     sub(BENCH_DRIVER, '      w.setup(batch);\n',
+         '      w.setup(elements_for(batch));\n', 1)),
+    ('a timing that says the batch for the elements',
+     sub(BENCH_DRIVER, 'w.name, w.symbol(), batch, walk.elements, iters',
+         'w.name, w.symbol(), batch, batch, iters', 1)),
+    ('a runner that keeps the option to itself',
+     sub(BENCH_RUN, "{'TFB_ELEMENTS': str(elements)} if elements else {}",
+         '{}', 1)),
+    ('a runner that overrides the caller\'s variable',
+     sub(BENCH_RUN, "{'TFB_ELEMENTS': str(elements)} if elements else {}",
+         "{'TFB_ELEMENTS': str(elements)}", 1)),
+    ('an evaluation that keeps it to itself',
+     sub(Path('tools/bench/evaluate.py'),
+         "                        ('--elements', args.elements)):\n",
+         '                        ):\n', 1)),
+])
+
 GROUPS['lanechoices'] = ('tests/test_lane_choices.py -n 4', [
     ('a run of rows chosen by a branch',
      sub(SYM, '                elif context.get_user_options()'
