@@ -124,6 +124,11 @@ def nvcc(arch: str) -> str:
     return found
 
 
+def nvcc_release() -> Tuple[int, int]:
+    """Of the nvcc that builds the tests' kernels: (12, 6)."""
+    return _nvcc_builds(compiler('cuda'))[1]
+
+
 def cuobjdump(binary: Path, listing: str = '-sass') -> str:
     """What is in an object nvcc built: its instructions, or with `-ptx` the
     text they were made of."""
