@@ -747,7 +747,7 @@ def shared_spill_bytes(context, lanes: Optional[int] = None) -> int:
   target = context.target
   hw = target.hw
   vendor = str(hw.vendor).lower()
-  total = getattr(hw, 'max_local_mem_size_per_block', 0) or 0
+  total = getattr(hw, 'local_mem_size_per_sm', 0) or 0
   if vendor == 'intel':
     grf = str(context.get_user_options().sycl_grf).strip()
     registers = 256 if grf in ('256', 'auto') else 128

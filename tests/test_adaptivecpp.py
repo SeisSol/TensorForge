@@ -21,6 +21,7 @@ from harness import corpus, syntax, toolchain
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.options import Options
+from tensorforge.generators.generator import Generator
 from tensorforge.toolchain import COMPILERS
 
 _HEAD = re.compile(
@@ -123,6 +124,78 @@ def test_a_table_is_where_the_device_has_room(arch, spelled):
     assert lexic.module_constant("float", "table", ["1.0f", "2.0f"],
                                  align=256) == (
         f"alignas(256) {spelled} float table[2] = {{1.0f, 2.0f}};")
+
+
+@pytest.mark.parametrize("arch", ["sm_86", "sm_90"])
+def test_a_block_asks_for_no_more_than_it_gets(any_case, arch):
+    """AdaptiveCpp launches with the 48 kB of shared memory a function has by
+    default, and drops a launch that asks for more in silence.  Of the corpus
+    `mma_chunked_f64_preload` asked for 66."""
+    if not _is_for_it(any_case):
+        pytest.skip(f"{any_case.NAME} is for {any_case.BACKENDS}")
+    kernel = corpus.source(any_case, "acpp", arch).kernel or ""
+    assert max(map(int, re.findall(r"(\d+) B shared", kernel)),
+               default=0) <= 48 * 1024
+
+
+def _built(backend, change=lambda hw: None, **options):
+    """The corpus's `local_flux` for an sm_90, on a device changed first."""
+    from conftest import _discover_cases          # same directory as this file
+    case = next(c for c in _discover_cases() if c.NAME == "local_flux")
+    context = Context(arch="sm_90", backend=backend, fp_type=Datatype.F64,
+                      options=Options(**options))
+    change(context.target.hw)
+    gen = Generator(case.descr_list(), context)
+    gen.generate()
+    return gen.built
+
+
+def test_the_blocks_of_a_core_share_all_it_has():
+    """What one of them may ask for is no measure of how many there are."""
+    cuda, acpp = (_built(backend, preload_shards=True)
+                  for backend in ("cuda", "acpp"))
+    assert 0 < acpp._launch.shared_bytes == cuda._launch.shared_bytes
+    assert acpp._resident_blocks() == cuda._resident_blocks() > 1
+
+
+def test_the_shards_of_an_operand_stay_within_a_block(monkeypatch):
+    """Also where so few blocks fit into a core that a block's share of its
+    memory is more than one may ask for."""
+    budgets = []
+    whole = Generator._shard_budget
+    monkeypatch.setattr(Generator, "_shard_budget", lambda self, body:
+                        budgets.append(whole(self, body)) or budgets[-1])
+
+    def one_block(hw):
+        hw.max_block_per_sm = 1
+    first = []
+    for backend in ("acpp", "cuda"):
+        del budgets[:]
+        _built(backend, one_block, preload_shards=True)
+        first.append(budgets[0])
+    acpp, cuda = first
+    assert acpp > 0
+    assert cuda - acpp == (227 - 48) * 1024 // 8
+
+
+def test_the_shards_take_no_block_from_a_core(monkeypatch):
+    """What they may take is what a block's share of the core's memory leaves,
+    not what one may ask for."""
+    asked = []
+    whole = Generator._shard_budget
+
+    def look(self, body):
+        arena = self._section.shr_mem_obj
+        block, mult = arena.get_global_size(), arena.get_size_per_mult()
+        mults, _ = self._mults_for(block, mult, stages=True)
+        asked.append((8 * (block + mult * mults), 8 * whole(self, body)))
+        return asked[-1][1] // 8
+    monkeypatch.setattr(Generator, "_shard_budget", look)
+    _built("acpp", preload_shards=True)
+    (taken, budget), *_ = asked
+    assert budget > 0
+    assert (227 * 1024 // (taken + budget) == 227 * 1024 // taken
+            > 227 // 48)
 
 
 def test_a_kernel_of_one_pass_includes_nothing_of_the_two():

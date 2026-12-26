@@ -31,13 +31,29 @@ def _int_or_none(value):
 #: the old name would only generate code no current toolchain builds.
 RENAMED = {'sm_101': 'sm_110', 'sm_101a': 'sm_110a'}
 
+#: Bytes of shared memory an NVIDIA device gives a block whose function never
+#: had its maximum raised (`cudaFuncSetAttribute`), as CUDA's launcher does.
+UNRAISED = 48 * 1024
+
 
 class HwDecription:
   def __init__(self, param_table, arch, backend):
     self.vec_unit_length = param_table['vec_unit_length']
     self.hw_fp_word_size = param_table['hw_fp_word_size']
     self.mem_access_align_size = param_table['mem_access_align_size']
-    self.max_local_mem_size_per_block = parseBytes(param_table['max_local_mem_size_per_block'])
+    #: Shared memory one core has, for all the blocks in it.
+    self.local_mem_size_per_sm = parseBytes(
+        param_table['max_local_mem_size_per_block'])
+    #: The most of it one block may ask for: all of it, but `UNRAISED` on an
+    #: NVIDIA device that something else than CUDA launches on.  AdaptiveCpp
+    #: raises no maximum, and drops a launch that asks for more: SeisSol's
+    #: viscoelastic `gpu_derivative` of order 6 in double precision, 92 kB,
+    #: did not run on an RTX A5000.  Its outputs were as they had been, and
+    #: nothing said so.
+    self.max_local_mem_size_per_block = self.local_mem_size_per_sm
+    if param_table['name'] == 'nvidia' and backend != 'cuda':
+      self.max_local_mem_size_per_block = min(self.local_mem_size_per_sm,
+                                              UNRAISED)
     self.max_threads_per_block = param_table['max_num_threads']
     self.max_reg_per_block = parseBytes(param_table['max_reg_per_block'])
     #: Register file one *thread* -- or, where the whole wave is one work-item,

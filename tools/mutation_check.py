@@ -88,6 +88,7 @@ MOVE = Path('src/tensorforge/backend/pir/move.py')
 TRANSFERS = Path('src/tensorforge/backend/pir/transfers.py')
 TARGET = Path('src/tensorforge/common/target.py')
 LEXIC = Path('src/tensorforge/common/vm/lexic/lexic.py')
+HW_DESCR = Path('src/tensorforge/common/vm/hw_descr.py')
 HIP_LEXIC = Path('src/tensorforge/common/vm/lexic/hip_lexic.py')
 CUDA_LEXIC = Path('src/tensorforge/common/vm/lexic/cuda_lexic.py')
 HIP_WAVE = Path('src/tensorforge/include/tensorforge_device/hip_wave.h')
@@ -1312,7 +1313,8 @@ GROUPS = {
         ('the copy stepping by the block the body was first built for',
          sub(GEN, '                or section.shards) else None,', '                or False) else None,', 1)),
         ('the budget taking blocks off the SM',
-         sub(GEN, '      allowed = cap // max(1, min(limits)) - taken', '      allowed = cap - taken', 1)),
+         sub(GEN, '      allowed = (min(cap, hw.local_mem_size_per_sm // max(1, min(limits)))\n                 - taken)\n',
+             '      allowed = cap - taken\n', 1)),
     ]),
 
     # The room (`shards._rest`): one set of cells for the copies of all
@@ -13864,7 +13866,7 @@ ACPP_H = Path('src/tensorforge/include/tensorforge_device/acpp.h')
 #: A kernel AdaptiveCpp compiles for a device by name: its two passes, what
 #: it includes, and how the device is told.
 GROUPS['adaptivecpp'] = (
-    'tests/test_adaptivecpp.py '
+    'tests/test_adaptivecpp.py tests/test_hw_descr.py '
     'tests/test_toolchain.py::test_each_compiler_names_the_target_its_own_way '
     '-n 4', [
     ('the closure left to what each pass sees',
@@ -13888,6 +13890,24 @@ GROUPS['adaptivecpp'] = (
     ("an AMD device's tables as an NVIDIA device's",
      sub(SYCL_LEXIC, "    if self._compiled_twice and self._underlying_hardware == 'nvidia':\n",
          '    if self._compiled_twice:\n', 1)),
+    ('a block that asks for all a core has',
+     sub(HW_DESCR, "    if param_table['name'] == 'nvidia' and backend != 'cuda':\n",
+         '    if False:\n', 1)),
+    ("a block held to CUDA's default where its launcher raises it",
+     sub(HW_DESCR, "    if param_table['name'] == 'nvidia' and backend != 'cuda':\n",
+         "    if param_table['name'] == 'nvidia':\n", 1)),
+    ('a block of any vendor held to it',
+     sub(HW_DESCR, "    if param_table['name'] == 'nvidia' and backend != 'cuda':\n",
+         "    if backend != 'cuda':\n", 1)),
+    ('as many blocks in a core as one may ask for memory',
+     sub(GEN, '      limits.append(hw.local_mem_size_per_sm // per_block)\n',
+         '      limits.append(hw.max_local_mem_size_per_block // per_block)\n', 1)),
+    ('shards from as few blocks as one may ask for memory',
+     sub(GEN, '        limits.append(hw.local_mem_size_per_sm // taken)\n',
+         '        limits.append(cap // taken)\n', 1)),
+    ('shards past what a block may ask for',
+     sub(GEN, '      allowed = (min(cap, hw.local_mem_size_per_sm // max(1, min(limits)))\n',
+         '      allowed = (hw.local_mem_size_per_sm // max(1, min(limits))\n', 1)),
     ('a kernel of one pass without a body for the host',
      sub(SYCL_LEXIC, "            and self._underlying_hardware in ('nvidia', 'amd'))\n",
          '            )\n', 1)),

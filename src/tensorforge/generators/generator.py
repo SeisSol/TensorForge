@@ -3715,11 +3715,12 @@ class Generator:
       limits = [hw.max_block_per_sm,
                 hw.max_threads_per_sm // (self._num_threads * mults)]
       if taken:
-        limits.append(cap // taken)
+        limits.append(hw.local_mem_size_per_sm // taken)
       registers = self._register_blocks_at_most(body, mults)
       if registers is not None:
         limits.append(registers)
-      allowed = cap // max(1, min(limits)) - taken
+      allowed = (min(cap, hw.local_mem_size_per_sm // max(1, min(limits)))
+                 - taken)
     return max(0, allowed // size - (start - block))
 
   def _register_blocks_at_most(self, body, mults: int) -> Optional[int]:
@@ -4574,7 +4575,7 @@ class Generator:
     threads = self._num_threads * self._launch.mults_per_block
     limits = [hw.max_block_per_sm]
     if per_block:
-      limits.append(hw.max_local_mem_size_per_block // per_block)
+      limits.append(hw.local_mem_size_per_sm // per_block)
     if threads:
       limits.append(hw.max_threads_per_sm // threads)
     return max(0, min(limits))

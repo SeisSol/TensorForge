@@ -64,13 +64,6 @@ class Machine:
     """The residency-relevant half of a hardware description."""
 
     #: Shared memory one CU or SM can hand out, in bytes.
-    #:
-    #: Taken from ``max_local_mem_size_per_block``, which is a per-*block*
-    #: ceiling and so a lower bound on the per-CU pool.  On every target in
-    #: the database the two coincide or nearly so -- 64 kB against 64 on
-    #: CDNA, 163 against 164 on sm_80 -- because the per-block ceiling is set
-    #: by the pool.  A target where they diverge would need its own field
-    #: rather than this reading.
     lds_capacity: int
     max_blocks: int
     max_threads: int
@@ -78,7 +71,7 @@ class Machine:
 
     @classmethod
     def from_hw(cls, hw) -> 'Machine':
-        return cls(lds_capacity=hw.max_local_mem_size_per_block,
+        return cls(lds_capacity=hw.local_mem_size_per_sm,
                    max_blocks=hw.max_block_per_sm,
                    max_threads=hw.max_threads_per_sm,
                    wave=hw.vec_unit_length)
