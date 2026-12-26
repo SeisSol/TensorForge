@@ -15229,16 +15229,16 @@ GROUPS['slotorder'] = ('tests/test_slot_order.py -n 4', [
      sub(ME_GROUP, '            and mixed_projections(section) > 1)\n',
          '            and mixed_projections(section) > 0)\n', 1)),
     ('the matrices read ahead at a column of any length',
-     sub(ME_GROUP, '            and (last - first) * section.dtype.size() <= '
-                   '4 * most\n', '', 1)),
-    ('the registers of a column counted without its type',
-     sub(ME_GROUP, '            and (last - first) * section.dtype.size() <= '
-                   '4 * most\n',
-         '            and last - first <= most\n', 1)),
+     sub(ME_GROUP, '    return (not section.chained and last - first <= most\n',
+         '    return (not section.chained\n', 1)),
+    ("the rows of F32 for both types",
+     sub(ME_GROUP, '    most = next((rows.get(section.dtype.size(), 0)\n',
+         '    most = next((rows.get(4, 0)\n', 1)),
     ('the matrices read ahead on any architecture',
-     sub(ME_GROUP, '    most = max((words for name, words in SLOT_AHEAD.items()'
-                   '\n                if arch.startswith(name)), default=0)\n',
-         '    most = max(SLOT_AHEAD.values())\n', 1)),
+     sub(ME_GROUP, '                 for arch, rows in SLOT_AHEAD.items()\n'
+                   '                 if _architecture(context).startswith('
+                   'arch)), 0)\n',
+         '                 for arch, rows in SLOT_AHEAD.items()), 0)\n', 1)),
     ('an operator alone taken for a Taylor expansion',
      sub(ME_GROUP, "    return 'copied' if section.chained else 'applied'\n",
          "    return 'copied'\n", 1)),

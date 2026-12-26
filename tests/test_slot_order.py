@@ -159,23 +159,24 @@ def _ordered(system, order, precision, kernel):
     return eg.classify([op for d in descrs for op in d.operations()])[0]
 
 
-@pytest.mark.parametrize('system,order,precision,kernel,ahead', [
-    ('elastic', 4, 's', 'gpu_localFluxAll', True),
-    ('elastic', 7, 's', 'gpu_localFluxAll', True),
-    # 56 rows in F64, 112 registers; 84 in F64, 168, and 120 in F32.
-    ('elastic', 6, 'd', 'gpu_localFluxAll', True),
-    ('elastic', 7, 'd', 'gpu_localFluxAll', False),
-    ('elastic', 8, 's', 'gpu_localFluxAll', False),
+@pytest.mark.parametrize('system,order,precision,kernel,archs', [
+    ('elastic', 4, 's', 'gpu_localFluxAll', ['sm_100a', 'sm_90a']),
+    # 84 rows on GB200 in F32, 56 on GH200 and in F64.
+    ('elastic', 6, 's', 'gpu_localFluxAll', ['sm_100a', 'sm_90a']),
+    ('elastic', 7, 's', 'gpu_localFluxAll', ['sm_100a']),
+    ('elastic', 6, 'd', 'gpu_localFluxAll', ['sm_100a', 'sm_90a']),
+    ('elastic', 7, 'd', 'gpu_localFluxAll', []),
+    ('elastic', 8, 's', 'gpu_localFluxAll', []),
     # One face, and one mixed ahead of the operator.
-    ('elastic', 5, 's', 'gpu_neighboringFlux[0]', False),
-    ('elastic', 4, 's', 'gpu_volume', False),
-    ('nodal elastic', 4, 's', 'gpu_faceCorrectors', False)])
+    ('elastic', 5, 's', 'gpu_neighboringFlux[0]', []),
+    ('elastic', 4, 's', 'gpu_volume', []),
+    ('nodal elastic', 4, 's', 'gpu_faceCorrectors', [])])
 def test_who_reads_the_small_matrices_ahead(system, order, precision, kernel,
-                                            ahead):
+                                            archs):
     section = _ordered(system, order, precision, kernel)
-    assert eg.slot_ahead(section, me._context('sm_100a', precision)) == ahead
-    # Not measured elsewhere.
-    assert not eg.slot_ahead(section, me._context('sm_90a', precision))
+    # Not measured on an sm_120.
+    assert [arch for arch in ('sm_100a', 'sm_90a', 'sm_120')
+            if eg.slot_ahead(section, me._context(arch, precision))] == archs
 
 
 def _reads_and_shuffles(gen):

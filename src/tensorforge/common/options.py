@@ -3979,10 +3979,10 @@ declare('slot_cover',
             '(`element_group.slot_cover`).  A number: columns of at least as '
             'many rows; `off`: none, a number an access; `auto`: '
             '`element_group.SLOT_COVER` of the architecture and the element '
-            'type, so far on GB200.  Under CUDA alone.  SeisSol\'s nodal '
+            'type, on GB200 and GH200.  Under CUDA alone.  SeisSol\'s nodal '
             'corrector took 0.86 of the time at o6 in F32, 0.93 to 0.96 at '
-            'o5 in F32 and 0.95 to 0.98 at o6 in F64, 65536 elements '
-            '(Horizon 157147).')
+            'o5 in F32 and 0.95 to 0.98 at o6 in F64, 65536 elements on '
+            'GB200 (Horizon 157147).')
 
 declare('slot_rows',
         default='auto',

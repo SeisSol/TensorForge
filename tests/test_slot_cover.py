@@ -132,7 +132,8 @@ def _singles(gen, operand):
 
 @pytest.mark.parametrize('precision,arch,backend,asked,rows', [
     ('s', 'sm_100a', 'cuda', 'auto', 15), ('d', 'sm_100a', 'cuda', 'auto', 21),
-    ('s', 'sm_90a', 'cuda', 'auto', 0), ('s', 'sm_120', 'cuda', 'auto', 0),
+    ('s', 'sm_90a', 'cuda', 'auto', 21), ('d', 'sm_90a', 'cuda', 'auto', 21),
+    ('s', 'sm_120', 'cuda', 'auto', 0),
     ('d', 'gfx942', 'hip', 'auto', 0), ('s', 'sm_100a', 'cuda', 'off', 0),
     ('d', 'sm_90a', 'cuda', 7, 7)])
 def test_from_how_many_rows_on_a_column_is_covered(precision, arch, backend,

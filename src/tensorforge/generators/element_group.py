@@ -6573,8 +6573,10 @@ SLOT_HALVES = ('sm_100', 'sm_90')
 #: 0.96-1.01 and 0.95-0.98 in F64; o5 0.95-1.02 and 0.93-0.96 in F32,
 #: 0.96-1.02 and 1.00-1.07 in F64; o4 in F32 0.93-0.98 and 1.01-1.06, o3
 #: 0.95-1.10 and 1.06-1.13: a column of few rows costs few reads, and what
-#: moves it a wait more.
-SLOT_COVER = {'sm_100': {4: 15, 8: 21}}
+#: moves it a wait more.  On GH200, the mean from 256 to 131072 elements
+#: (Vista 1272037): o6 0.96 to 0.99 in both types, o5 1.04 to 1.06 in F32 and
+#: 0.98 to 1.02 in F64, and shorter columns up to 1.19.
+SLOT_COVER = {'sm_100': {4: 15, 8: 21}, 'sm_90': {4: 21, 8: 21}}
 
 #: The bytes an L2 cache fills and evicts as one (`slot_asks`).
 SECTOR = 32
@@ -7307,10 +7309,10 @@ LANES_ONLY_KINDS = {
     'applied': 'applies operators alone'}
 
 
-#: How many 32-bit registers a column of the output takes at most where the
-#: slot form reads the small operands of all faces at the head of a trip
-#: (`slot_ahead`), by architecture as a prefix of the target's.
-SLOT_AHEAD: Dict[str, int] = {'sm_100': 112}
+#: How many rows the output has at most where the slot form reads the small
+#: operands of all faces at the head of a trip (`slot_ahead`), by
+#: architecture as a prefix of the target's and by the bytes of an element.
+SLOT_AHEAD = {'sm_100': {4: 112, 8: 56}, 'sm_90': {4: 56, 8: 56}}
 
 
 @dataclass(frozen=True)
@@ -8280,13 +8282,15 @@ def slot_ahead(section: GroupSection, context) -> bool:
     column of the output in up to 112 registers (`SLOT_AHEAD`) -- up to o6,
     and o7 in F32 -- 0.87 to 0.92 in launches of up to 2048 elements and 0.96
     to 1.00 in larger ones, 0.87 to 1.01 a kernel; past that 0.97 to 1.04,
-    1.19 at o7 in F64."""
-    arch = str(getattr(context.target.hw, 'model', ''))
-    most = max((words for name, words in SLOT_AHEAD.items()
-                if arch.startswith(name)), default=0)
+    1.19 at o7 in F64.  On GH200, the mean from 256 to 131072 elements
+    (Vista 1272037): 0.75 to 0.80 at o4 in F32 and 0.93 in F64, 0.92 to 0.94
+    and 1.01 at o5, 0.94 to 0.98 and 0.95 at o6, where an acoustic element's
+    took 1.07 in F32; past that 0.95 to 1.04."""
+    most = next((rows.get(section.dtype.size(), 0)
+                 for arch, rows in SLOT_AHEAD.items()
+                 if _architecture(context).startswith(arch)), 0)
     first, last = Cones(section).rows
-    return (not section.chained
-            and (last - first) * section.dtype.size() <= 4 * most
+    return (not section.chained and last - first <= most
             and mixed_projections(section) > 1)
 
 
