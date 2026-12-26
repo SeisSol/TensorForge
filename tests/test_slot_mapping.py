@@ -212,7 +212,7 @@ def test_several_slots_a_lane_are_not_exchanged_yet():
 # -- the fill rule ----------------------------------------------------------- #
 
 @pytest.mark.parametrize('order,precision,arch', [
-    (4, 's', 'sm_90'), (4, 'd', 'sm_120'), (6, 's', 'sm_90'),
+    (4, 's', 'sm_86'), (4, 'd', 'sm_120'), (6, 's', 'sm_86'),
     (6, 'd', 'sm_80')])
 def test_the_volume_takes_l9_in_blocks_of_four_warps(order, precision, arch):
     """L9 on CUDA whatever the order and the precision: a block of four
@@ -306,12 +306,12 @@ HIP_WAVES = [('gfx90a', 64), ('gfx942', 64), ('gfx950', 64), ('gfx1150', 32),
 
 @pytest.mark.parametrize('shape', ['volume', 'derivative'])
 @pytest.mark.parametrize('arch,warps,caps', [
-    ('sm_100a', 1, [4, 8, 12]), ('sm_90a', 4, [1, 2, 3]),
+    ('sm_100a', 1, [4, 8, 12]), ('sm_90a', 1, [4, 8, 12]),
     ('sm_120', 4, [1, 2, 3])])
 def test_a_block_is_a_warp_where_that_is_the_faster(arch, warps, caps, shape):
-    """On GB200 a warp a block, three elements; elsewhere four.  The register
-    caps the tuner tries are blocks an SM: as many warps of one as of the
-    other."""
+    """On GH200 and GB200 a warp a block, three elements; elsewhere four.  The
+    register caps the tuner tries are blocks an SM: as many warps of one as
+    of the other."""
     from tensorforge.generators import tuning
     descrs = me._descrs(shape, 4, 's')
     context = me._context(arch, 's', **SLOTS)
@@ -345,9 +345,10 @@ def _light(rows, chained):
 
 @pytest.mark.parametrize('chained,arch,rows,words,warps', [
     (False, 'sm_100a', 4, 28, 4), (False, 'sm_100a', 8, 32, 4),
-    (False, 'sm_100a', 9, 33, 1), (False, 'sm_90a', 9, 33, 4),
+    (False, 'sm_100a', 9, 33, 1), (False, 'sm_90a', 8, 32, 4),
+    (False, 'sm_90a', 9, 33, 1), (False, 'sm_86', 9, 33, 4),
     (True, 'sm_100a', 4, 32, 4), (True, 'sm_100a', 5, 34, 1),
-    (True, 'sm_90a', 5, 34, 4)])
+    (True, 'sm_90a', 5, 34, 1)])
 def test_a_light_body_keeps_four_warps_a_block(chained, arch, rows, words,
                                                warps):
     """An SM runs 32 blocks at a time: of one warp each they leave half of it
@@ -364,10 +365,11 @@ def test_a_light_body_keeps_four_warps_a_block(chained, arch, rows, words,
 
 
 @pytest.mark.parametrize('arch,warps,caps', [
-    ('sm_100a', 2, [2, 4, 6]), ('sm_90a', 4, [1, 2, 3])])
+    ('sm_100a', 2, [2, 4, 6]), ('sm_90a', 2, [2, 4, 6]),
+    ('sm_86', 4, [1, 2, 3])])
 def test_a_block_is_of_two_elements_at_least(arch, warps, caps):
-    """27 quantities, an element a warp: on GB200 a block is of two warps, as
-    a group of one element is none."""
+    """27 quantities, an element a warp: where a block is a warp it is of two
+    then, as a group of one element is none."""
     from tensorforge.generators import tuning
     descrs = _descrs('wide')
     context = me._context(arch, 's', **SLOTS)
@@ -498,7 +500,7 @@ def test_the_derivative_takes_its_phases_in_each_warp():
     (group, why), _, _ = _plan('derivative', 6, 'd')
     assert group is not None, why
     plans = group.lanes.phases
-    assert (group.elements, group.warps) == (12, 4) and plans[0] is None
+    assert (group.elements, group.warps) == (3, 1) and plans[0] is None
     assert len(plans) == 6 and all(
         p.mapping == eg.split_mapping(9, 9, 32) and p.exchange.count == 9
         and p.exchange.broadcast for p in plans[1:])
@@ -507,17 +509,16 @@ def test_the_derivative_takes_its_phases_in_each_warp():
 
 
 def test_the_tuner_tries_the_slot_forms_caps_reads_and_grids():
-    """Where the kernel takes the slot form: `min_blocks_per_sm` 1, 2 and 3
-    (255, 255 and 168 registers a thread of its block of four warps), the
-    output read ahead and masked, the grid by occupancy and in one round --
-    twelve builds where every one is tried; none of them where it does
-    not."""
+    """Where the kernel takes the slot form: `min_blocks_per_sm` 4, 8 and 12
+    (255, 255 and 168 registers a thread of its block of a warp), the output
+    read ahead and masked, the grid by occupancy and in one round -- twelve
+    builds where every one is tried; none of them where it does not."""
     from tensorforge.generators import tuning
     descrs = me._descrs('volume', 6, 's')
     knobs = {k.name: k for k in tuning.space(
         descrs, me._context('sm_90', 's', **SLOTS))}
     origin = tuning.Candidate()
-    assert list(knobs['min_blocks_per_sm'].values(origin)) == [1, 2, 3]
+    assert list(knobs['min_blocks_per_sm'].values(origin)) == [4, 8, 12]
     assert list(knobs['slot_output_read'].values(origin)) == ['ahead',
                                                               'masked']
     assert list(knobs['one_round_grid'].values(origin)) == [False, True]
@@ -656,19 +657,20 @@ def test_auto_takes_no_other_form_on_nvidia():
         assert eg.plan(descrs, context).lanes.mapping is not None
 
 
-#: (kernel, order, precision, arch, read, one round): the defaults' rule on
+#: (kernel, order, precision, arch, read, one round): the defaults' rules on
 #: GH200 (sm_90a), GB200 (sm_100a) and a target nobody measured, which takes
-#: GB200's.
+#: GB200's grid.
 DEFAULTS = [
     ('gpu_volume', 4, 's', 'sm_90a', 'ahead', True),
     ('gpu_volume', 4, 'd', 'sm_90a', 'ahead', True),
-    ('gpu_volume', 6, 's', 'sm_90a', 'masked', True),
+    ('gpu_volume', 6, 's', 'sm_90a', 'ahead', True),
     ('gpu_volume', 6, 'd', 'sm_90a', 'masked', True),
     ('gpu_localFlux[0]', 4, 's', 'sm_90a', 'ahead', True),
-    ('gpu_localFlux[0]', 4, 'd', 'sm_90a', 'masked', True),
+    ('gpu_localFlux[0]', 4, 'd', 'sm_90a', 'ahead', True),
     ('gpu_localFluxAll', 4, 's', 'sm_90a', 'ahead', True),
-    ('gpu_localFluxAll', 4, 'd', 'sm_90a', 'masked', True),
+    ('gpu_localFluxAll', 4, 'd', 'sm_90a', 'ahead', True),
     ('gpu_localFluxAll', 6, 's', 'sm_90a', 'ahead', True),
+    ('gpu_localFluxAll', 6, 'd', 'sm_90a', 'masked', True),
     ('gpu_volume', 4, 's', 'sm_100a', 'ahead', False),
     ('gpu_volume', 4, 'd', 'sm_100a', 'ahead', False),
     ('gpu_volume', 6, 's', 'sm_100a', 'ahead', True),
@@ -689,9 +691,7 @@ DEFAULTS = [
 def test_the_slot_forms_defaults_follow_the_measured_rule(
         kernel, order, precision, arch, read, one_round):
     """`slot_output_read=auto` (`slot_read`): ahead as long as registers
-    reach for the output's column; on GH200 a section that holds columns --
-    the fluxes' faces, the derivative's orders -- masked in F64 and ahead in
-    F32, any other masked past 32 rows of output.  `one_round_grid=auto`
+    reach for the output's column.  `one_round_grid=auto`
     (`slot_one_round`): one round on GH200, elsewhere where the section
     holds columns or its output is long.  Asked, as asked."""
     descrs = _seissol(kernel, order, precision)
@@ -716,14 +716,14 @@ def test_the_slot_forms_grid_covers_the_batch_in_one_round():
         return me._generate(me._descrs('volume', order, 's'),
                             me._context(arch, 's', **options)
                             ).get_launcher()
-    one_round = 'config.grid[0] = (numElements0 + 12 - 1) / 12;'
+    one_round = 'config.grid[0] = (numElements0 + 3 - 1) / 3;'
     occupancy = 'gridsize = smCount * blocksPerSM;'
     assert one_round in launcher(**SLOTS)
     assert occupancy in launcher(**SLOTS, one_round_grid=False)
     assert occupancy in launcher()
     assert occupancy in launcher(multi_element='force')  # the warp form
     assert occupancy in launcher(arch='sm_100a', **SLOTS)
-    assert one_round.replace('12', '3') in launcher(6, 'sm_100a', **SLOTS)
+    assert one_round in launcher(6, 'sm_100a', **SLOTS)
     resident = launcher(**SLOTS, resident_grid=1.0)
     assert 'static_cast<std::size_t>(1.0 * gridsize)' in resident
     kernel = me._generate(me._descrs('volume', 4, 's'),
@@ -753,7 +753,7 @@ def test_a_lane_binds_its_element_and_the_idle_lanes_none():
     """The loop's group on the lanes (`Trip.LANE_GROUP`) with a lane map:
     each warp's three elements, nine lanes each; lanes 27 to 31 masked, and
     asked first, so that they read no flag."""
-    kernel = _kernel()
+    kernel = _kernel(arch='sm_86')
     assert 'const auto batchIdLane0 = 3 * threadIdx.y + threadIdx.x / 9;' \
         in kernel
     assert re.search(r'batchIdActive0 = threadIdx\.x < 27 && batchIdGroup0 '

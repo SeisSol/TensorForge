@@ -2,7 +2,7 @@
 // elastic-linearck-o3-s gpu_volume for cuda sm_90, multi_element=force, multi_element_fma=slots
 
 __global__ void
-__launch_bounds__(128, 1)
+__launch_bounds__(32, 1)
  kernel_kernel(
      const float *const * __restrict__ m0,
      size_t m0_extraOffset,
@@ -23,7 +23,7 @@ __launch_bounds__(128, 1)
    {
     using namespace tensorforge::literals;
     // options: multi_element=force,multi_element_fma=slots
-    // launch: 32 lanes x 4 per block = block 32x4x1, 0 B shared, one block per element group
+    // launch: 32 lanes x 1 per block = block 32x1x1, 0 B shared, one block per element group
     // operands:
     //   m0 16×9(16×9) {0..16}×{0..9} pointer_based
     //   m1 9×9(9×9) {0..9}×{0..9} pointer_based
@@ -46,14 +46,14 @@ __launch_bounds__(128, 1)
       const float *const __restrict__ glb_m7 = &m7[0];
       const auto batchIdLane0 = 3 * threadIdx.y + threadIdx.x / 9;
       __syncwarp();
-      for (size_t batchIdGroup0 = 12 * (blockIdx.x); batchIdGroup0 < numElements0; batchIdGroup0 += (gridDim.x * 12)) {
+      for (size_t batchIdGroup0 = 3 * (blockIdx.x); batchIdGroup0 < numElements0; batchIdGroup0 += (gridDim.x * 3)) {
         const bool batchIdActive0 = threadIdx.x < 27 && batchIdGroup0 + batchIdLane0 < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[batchIdGroup0 + batchIdLane0]));
         __syncwarp();
         const size_t batchId0 = batchIdActive0 ? batchIdGroup0 + batchIdLane0 : batchIdGroup0;
         __syncwarp();
-        const auto batchId1 = batchId0 + (gridDim.x * 12) < numElements0 ? batchId0 + (gridDim.x * 12) : batchId0;
+        const auto batchId1 = batchId0 + (gridDim.x * 3) < numElements0 ? batchId0 + (gridDim.x * 3) : batchId0;
         __syncwarp();
-        const auto batchId2 = batchId1 + (gridDim.x * 12) < numElements0 ? batchId1 + (gridDim.x * 12) : batchId1;
+        const auto batchId2 = batchId1 + (gridDim.x * 3) < numElements0 ? batchId1 + (gridDim.x * 3) : batchId1;
         const float *const __restrict__ glb_m0 = &m0[batchId0][0 + m0_extraOffset];
         __builtin_assume(__isGlobal(glb_m0));
         const float *const __restrict__ glb_m1 = &m1[batchId0][0 + m1_extraOffset];

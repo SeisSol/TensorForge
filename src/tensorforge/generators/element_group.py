@@ -5887,8 +5887,10 @@ SLOT_WARPS = 4
 #: either way.  A small launch's spread over the SMs one at a time -- 2048
 #: elastic elements in blocks of twelve are one block for most of the 152 SMs
 #: and two for some of them, whose elements the launch waits for -- and at a
-#: large one the warps of a block no longer run in step.
-SLOT_WARPS_ARCH: Dict[str, int] = {'sm_100': 1}
+#: large one the warps of a block no longer run in step.  So does GH200: over
+#: 164 kernels 0.72, 0.79, 0.87, 0.99 and 1.00 of four warps' time at 512,
+#: 1024, 2048, 4096 and more elements, two warps between them (Vista 1270699).
+SLOT_WARPS_ARCH: Dict[str, int] = {'sm_100': 1, 'sm_90': 1}
 
 #: Up to how many 32-bit words a lane holds by the plan's estimate
 #: (`slot_registers`) a block has `SLOT_WARPS` warps on every architecture.
@@ -5896,7 +5898,9 @@ SLOT_WARPS_ARCH: Dict[str, int] = {'sm_100': 1}
 #: take half of its 64 warps, and a body this light, 64 registers at most as
 #: ptxas builds it, leaves room for more.  On GB200 the kernels of o2 and the
 #: Taylor expansion at o3 took 1.1 to 1.9 times as long in blocks of one warp
-#: from 8192 elements on, the heavier ones 0.97 (Horizon 157282).
+#: from 8192 elements on, the heavier ones 0.97 (Horizon 157282); on GH200
+#: such bodies 1.1 to 1.2 times as long at 4096 to 16384 elements (Vista
+#: 1270699).
 SLOT_LIGHT = 32
 
 
@@ -8152,7 +8156,7 @@ class SplitChoice:
 FFMA_SPLITS: Tuple[SplitChoice, ...] = ()
 
 #: The output's rows past which a section counts as long for the slot form's
-#: defaults (`slot_read` on GH200, `slot_one_round`): o6's 56 and not o4's 20.
+#: grid (`slot_one_round`): o6's 56 and not o4's 20.
 SLOT_AHEAD_ROWS = 32
 
 #: The registers a column of the output takes up to which the slot form reads
@@ -8160,18 +8164,17 @@ SLOT_AHEAD_ROWS = 32
 #: on four faces, and of any other.
 SLOT_HELD = (56, 84)
 
-#: The architectures, by prefix, whose own measurement the slot form's
-#: defaults follow where it differs from GB200's (`slot_read`,
-#: `slot_one_round`): GH200's.  Every other target takes GB200's, measured
-#: as well, and the newer of the two.
+#: The architectures, by prefix, whose own measurement the slot form's grid
+#: follows where it differs from GB200's (`slot_one_round`): GH200's.  Every
+#: other target takes GB200's, measured as well, and the newer of the two.
 SLOT_GH200_RULES = ('sm_90',)
 
 
 def _slot_shape(section: GroupSection) -> Tuple[bool, bool]:
-    """What the slot form's defaults read off a section: whether it holds
-    the columns its operator steps compute -- the fluxes' faces, the
-    derivative's orders, an operator step's output read by a later product
-    -- and whether its output is long (`SLOT_AHEAD_ROWS`)."""
+    """What the slot form's grid goes by (`slot_one_round`): whether a
+    section holds the columns its operator steps compute -- the fluxes'
+    faces, the derivative's orders, an operator step's output read by a later
+    product -- and whether its output is long (`SLOT_AHEAD_ROWS`)."""
     cones = Cones(section)
     held = any((cones.source(p) is not None
                 and cones.source(p).kind is Kind.OPERATOR)
@@ -8273,23 +8276,14 @@ def slot_read(section: GroupSection, context) -> str:
         others         .89/.95   .93/.98   .94/.98   .96/.97   1.00/1.02 1.09/1.19
 
     The rule leaves 1.007 of the better of the two in the mean, 1.063 at the
-    worst.
-
-    On GH200 (`SLOT_GH200_RULES`) a section that holds columns
-    (`_slot_shape`) reads masked in F64 and ahead in F32; any other masked
-    where its output is long, ahead short of that.  SeisSol's elastic
-    kernels, the time an element saved against the other placement (Vista
-    1161223): masked saved the volume 8-28 % at o6, localFluxAll at o4 in
-    F64 19 %; ahead saved localFluxAll in F32 26-30 % at o4 and 9 % at o6.
-    The volume at o4 is a wash: in one round ahead saves 4-5 % in two
-    kernels and loses 2 % in the other two."""
+    worst.  On GH200, over 386 kernels in blocks of one warp, on data the
+    cache does not hold (Vista 1271265), it leaves 1.011 in launches of 512
+    to 4096 elements and 1.020 in larger ones, the best one of its form
+    fitted there 1.011 and 1.013: a flux over one face at o8 in F64, 240
+    registers, wants its output masked -- which `auto` builds per element."""
     asked = context.get_user_options().slot_output_read
     if asked != 'auto':
         return asked
-    if _gh200_rules(context):
-        held, long = _slot_shape(section)
-        masked = section.dtype is Datatype.F64 if held else long
-        return 'masked' if masked else 'ahead'
     chained, mixing, _, rows, _ = slot_signature(section)
     if not chained and mixing == mixed_projections(section) == 1:
         return 'ahead'

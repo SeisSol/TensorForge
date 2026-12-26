@@ -574,13 +574,13 @@ def test_a_copy_s_jump_counts_its_rows_in_the_estimate():
 
 
 def test_the_slot_form_builds_the_corrector():
-    """The kernel of the slot form: a group of four warps of three
-    elements, the jump's columns brought by shuffles."""
+    """The kernel of the slot form: a group of one warp of three elements,
+    the jump's columns brought by shuffles."""
     gen = me._generate(_read(_description('elastic', 4, 's')),
                        me._context('sm_90a', 's', **SLOTS))
     group = gen.built._element_group
     assert group is not None and group.lanes.mapping is not None
-    assert group.elements == 12
+    assert group.elements == 3
     assert 'tensorforge::gather<32>(' in gen.get_kernel()
 
 

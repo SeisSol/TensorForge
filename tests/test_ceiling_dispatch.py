@@ -254,19 +254,19 @@ def test_which_kernels_get_a_second_function(kernel):
 
 @pytest.mark.parametrize('kernel,blocks', [
     (SLOT_FLUX, 12), (('gpu_volume', 4, 'sm_100a'), 16),
-    (('gpu_localFluxAll', 4, 'sm_90a', 'd'), None), (SLOT_VOLUME, 3),
+    (('gpu_localFluxAll', 4, 'sm_90a', 'd'), None), (SLOT_VOLUME, 12),
     (('gpu_volume', 4, 'sm_90a'), None),
     (('gpu_localFluxAll', 4, 'sm_86', 'd'), None)],
     ids=lambda x: f'{x[0][4:]}-{x[2]}' if isinstance(x, tuple) else '')
 def test_which_kernels_in_the_slot_form_get_one(kernel, blocks):
     """By the estimate, on GH200 in single precision alone, and there large
     bodies alone; and what the kernel's comment and its metadata say of it:
-    none that spills more.  On GB200, whose block is one warp, four times the
-    blocks for the same registers."""
+    none that spills more.  On GH200 and GB200, whose block is one warp, four
+    times the blocks for the same registers."""
     gen = _built(kernel, **SLOTS)
     name, large = _names(gen)
     text = gen.get_kernel()
-    threads = 32 if kernel[2] == 'sm_100a' else 128
+    threads = 128 if kernel[2] == 'sm_86' else 32
     assert _function(text, name)[0] == f'{threads}, 1'
     if blocks is None:
         assert large not in text and large not in gen.get_launcher()
@@ -347,7 +347,7 @@ def _launches(gen, where):
 @pytest.fixture(
     scope='module', ids=['element', 'slots-sm_90a', 'slots-sm_100a'],
     # Built ahead of `per_element`, which holds for a test's own time.
-    params=[(VOLUME, {'multi_element': 'off'}, 4), (SLOT_VOLUME, SLOTS, 12),
+    params=[(VOLUME, {'multi_element': 'off'}, 4), (SLOT_VOLUME, SLOTS, 3),
             (SLOT_FLUX, SLOTS, 3)])
 def launched(request, tmp_path_factory):
     """`_launches` of a kernel; the elements its block takes at once; and
@@ -474,10 +474,10 @@ def test_the_kernel_of_small_batches_is_one_function():
     (`Options.form_dispatch`) runs no more than that.  The launcher asks for
     it first, and then which of the form's own functions the batch wants."""
     gen = _built(('gpu_volume', 6, 'sm_90a'), multi_element='auto',
-                 ceiling_dispatch=3)
+                 ceiling_dispatch=12)
     text, (name, large) = gen.get_kernel(), _names(gen)
     assert _function(text, f'{name}_element')[0] == '128, 1'
-    assert _function(text, large)[0] == '128, 3'
+    assert _function(text, large)[0] == '32, 12'
     assert text.count('__launch_bounds__') == 3
     assert f'{name}_element_large' not in text
     launcher = gen.get_launcher()
