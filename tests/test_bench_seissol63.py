@@ -84,7 +84,7 @@ def test_the_stars_are_sparse_as_the_builds_store_them(backend):
     blob = _blob(SET / backend / 'elastic-6-s-s1.json.xz')
     stars = [t for t in blob['descriptions']['gpu_volume']['tensors'] if t['name'].startswith('star')]
     assert stars and all(t['storage']['type'] == 'spp' for t in stars)
-    first = json.loads((DATA / 'elastic-6-s-s1.json').read_text())
+    first = capture.read_capture(DATA / 'elastic-6-s-s1.json')
     assert all(t['storage']['type'] == 'bbox' for t in first['descriptions']['gpu_volume']['tensors']
                if t['name'].startswith('star'))
 
@@ -99,10 +99,10 @@ def test_the_fluxes_premultiplied_on_cuda_alone(backend, operations, matrices):
 
 def test_from_dump_reads_a_compressed_capture_as_the_plain_one(tmp_path):
     import suite
-    plain = DATA / 'elastic-3-s-s1.json'
-    packed = tmp_path / 'elastic-3-s-s1.json.xz'
-    packed.write_bytes(lzma.compress(plain.read_bytes()))
+    packed = DATA / 'elastic-3-s-s1.json.xz'
+    plain = tmp_path / 'elastic-3-s-s1.json'
+    plain.write_bytes(lzma.decompress(packed.read_bytes()))
     a, b = suite.from_dump(plain), suite.from_dump(packed)
     assert [w.name for w in a] == [w.name for w in b] and len(a) > 100
-    assert [(w.datatype, w.capture) for w in a] == [(w.datatype, w.capture) for w in b]
+    assert [(w.datatype, w.capture, w.origin) for w in a] == [(w.datatype, w.capture, w.origin) for w in b]
     assert all(x.description == y.description for x, y in zip(a, b))

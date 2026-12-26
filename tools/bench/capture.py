@@ -24,10 +24,11 @@ be placed by its directory.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Mapping, Optional, Sequence
+from typing import Dict, List, Mapping, Optional, Sequence
 
 #: `<equation>-<order>-<precision>-s<simulations>`, what `evaluate.py` writes.
 _TAG = re.compile(r'^(?P<equation>[A-Za-z][A-Za-z0-9]*)-(?P<order>\d+)-'
@@ -130,6 +131,49 @@ def capture_of(path: Path, rows: Sequence[Mapping]) -> Optional[Capture]:
         if found is not None:
             return found
     return None
+
+
+# ----------------------------------------------------------------------
+# A capture as a file
+# ----------------------------------------------------------------------
+# An export is up to twenty megabytes of JSON and a fiftieth of that
+# compressed, so `data/` keeps `NAME.json.xz`.  A capture goes by the name it
+# was written under all the same -- `NAME.json`, in `TF_BENCH_DUMP` as on a
+# command line -- and whoever reads one asks here.
+
+def stored(path: Path) -> Path:
+    """The file of the capture `path` names: that one, or the compressed one
+    beside it where only that is there."""
+    path = Path(path)
+    packed = path.with_name(path.name + '.xz')
+    return packed if packed.exists() and not path.exists() else path
+
+
+def read_capture(path: Path) -> Dict:
+    """What the capture `path` names holds; a `ValueError` where that is no
+    JSON, compressed or not."""
+    import lzma     # not above: who reads rows alone needs no liblzma
+    path = stored(path)
+    raw = path.read_bytes()
+    if path.suffix == '.xz':
+        try:
+            raw = lzma.decompress(raw)
+        except lzma.LZMAError as e:
+            raise ValueError(f'{path}: {e}') from e
+    return json.loads(raw)
+
+
+def captures_in(directory: Path) -> List[Path]:
+    """The captures of a directory, each once, however it is stored."""
+    names = {p.name for p in directory.glob('*.json')}
+    names |= {p.stem for p in directory.glob('*.json.xz')}
+    return [stored(directory / name) for name in sorted(names)]
+
+
+def capture_name(path: Path) -> str:
+    """What a capture's file is called, `elastic-6-s-s1`, without how it is
+    stored."""
+    return re.sub(r'\.json(\.xz)?$', '', Path(path).name)
 
 
 #: A piece of a kernel split into one launch per operation

@@ -350,9 +350,14 @@ so that what was measured on them stays reproducible.
 orders 7 and 8, as SeisSol's GPU builds generate them today: seissol63, each
 backend with its build's settings (`cuda`: the fluxes premultiplied; `oneapi`
 not; both the dunavant rule, plasticity `sq`, and TensorForge among the gemm
-tools, which stores the stars sparse).  They are xz-compressed, which
-`suite.from_dump` reads as it reads the plain ones.  sm_90a and sm_100a
-record the same descriptions, so `cuda` holds one set.
+tools, which stores the stars sparse).  sm_90a and sm_100a record the same
+descriptions, so `cuda` holds one set.
+
+Both sets are stored compressed, `<tag>.json.xz`: the first one's 170 MB of
+JSON are 3 MB then.  Every tool here takes a capture either way, and by the
+name it was written under: `data/elastic-4-d-s1.json` is the file with `.xz`
+behind it where only that is there (`capture.stored`).  `xz -dk` unpacks one
+to look at.
 
 A family of more than one parameter is numbered otherwise in these sets
 than SeisSol numbers it.  yateto, and SeisSol with it, calls the member of

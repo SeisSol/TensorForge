@@ -16,7 +16,6 @@ which the tests have.
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -28,6 +27,7 @@ if str(BENCH) not in sys.path:
     sys.path.insert(0, str(BENCH))
 
 import describe  # noqa: E402
+from capture import captures_in, read_capture  # noqa: E402
 
 DATA = BENCH / 'data'
 
@@ -119,7 +119,7 @@ def test_every_tensor_of_the_export_is_in_its_formula(export):
     """A tensor the kernel reads or writes and the formula does not name is
     a formula of another kernel.  Temporaries may vanish -- that is the
     point -- and so may a member 0 the recursion's copy stands for."""
-    blob = json.loads((DATA / f'{export}.json').read_text())
+    blob = read_capture(DATA / f'{export}.json')
     for name, description in blob['descriptions'].items():
         d = describe.describe(name, description, costs=False)
         used = {op_ref['name'] for op in description['operations']
@@ -134,9 +134,9 @@ def test_every_tensor_of_the_export_is_in_its_formula(export):
 def test_every_role_names_a_kernel_some_export_has():
     """The hand-written part is the part that goes stale."""
     families = set()
-    for path in sorted(DATA.glob('*.json')):
+    for path in captures_in(DATA):
         families |= {describe.family_of(n) for n in
-                     json.loads(path.read_text())['descriptions']}
+                     read_capture(path)['descriptions']}
     assert set(describe.ROLES) <= families, set(describe.ROLES) - families
 
 
@@ -159,7 +159,7 @@ def test_an_operator_every_element_shares_is_not_an_element_s_byte():
     from tensorforge.common.basic_types import Datatype
     from tensorforge.frontend.yateto import DescriptionReader
     d = _one('elastic-4-d-s1', 'gpu_localFluxAll', costs=True)
-    blob = json.loads((DATA / 'elastic-4-d-s1.json').read_text())
+    blob = read_capture(DATA / 'elastic-4-d-s1.json')
     descrs = DescriptionReader(arch=None).read(
         blob['descriptions']['gpu_localFluxAll'])[0]
     at = list_cost(descrs, batch=1000, datatype=Datatype.F64)

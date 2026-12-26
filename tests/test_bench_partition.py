@@ -32,6 +32,7 @@ if str(BENCH) not in sys.path:
 import build as bench_build  # noqa: E402
 import run as bench_run  # noqa: E402
 import suite  # noqa: E402
+from capture import read_capture  # noqa: E402
 from harness import driver_bench, evaluate  # noqa: E402
 from tensorforge.analysis.cost import Cost, sequence_cost  # noqa: E402
 from tensorforge.common.basic_types import Datatype  # noqa: E402
@@ -64,8 +65,7 @@ def test_the_cut_is_the_one_yateto_makes(recorded):
     """With chainforge and without: the same launches, of the same kinds,
     as yateto's code makes of each kernel."""
     blob = json.loads(recorded.read_text())
-    descriptions = json.loads((DATA / blob['export']).read_text())[
-        'descriptions']
+    descriptions = read_capture(DATA / blob['export'])['descriptions']
     for partition, cut in (('chains', suite.chain_partition),
                            ('ops', suite.ops_partition)):
         for kernel, routines in blob[partition].items():

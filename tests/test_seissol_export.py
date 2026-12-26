@@ -20,6 +20,7 @@ parameters is recorded under SeisSol's numbering.
 from __future__ import annotations
 
 import json
+import lzma
 import os
 import subprocess
 import sys
@@ -29,6 +30,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 EXPORT = ROOT / 'tools' / 'seissol_export.py'
+FIRST_CAPTURE = ROOT / 'tools' / 'bench' / 'data' / 'elastic-3-s-s1.json.xz'
 
 #: What the first captures asked generate.py, after the output directory.
 FIRST = ['--host_arch', 'hsw', '--device_backend', 'cuda', '--device_arch', 'sm_86', '--device_vendor', 'nvidia',
@@ -297,9 +299,10 @@ def _first_capture(tmp_path, *extra):
 @pytest.mark.skipif(not (SEISSOL21 / 'generate.py').exists(), reason='no SeisSol codegen (SEISSOL_CODEGEN)')
 def test_a_first_capture_re_exports_byte_for_byte(tmp_path):
     """elastic order 3, single precision: the committed capture is the
-    export with --pretty, under its numbering of a family's members."""
+    export with --pretty, under its numbering of a family's members, and
+    compressed."""
     out = _first_capture(tmp_path, '--member-order', 'iteration')
-    assert out.read_bytes() == (ROOT / 'tools' / 'bench' / 'data' / 'elastic-3-s-s1.json').read_bytes()
+    assert out.read_bytes() == lzma.decompress(FIRST_CAPTURE.read_bytes())
 
 
 @pytest.mark.skipif(not (SEISSOL21 / 'generate.py').exists(), reason='no SeisSol codegen (SEISSOL_CODEGEN)')
@@ -313,7 +316,7 @@ def test_seissols_neighbor_flux_is_named_as_seissol_names_it(tmp_path):
         return sorted(t['name'] for t in blob['descriptions'][f'gpu_neighboringFlux[{k}]']['tensors']
                       if t['name'].startswith(('fPrT(', 'rDivM(')))
     ours = json.loads(_first_capture(tmp_path).read_text())
-    first = json.loads((ROOT / 'tools' / 'bench' / 'data' / 'elastic-3-s-s1.json').read_text())
+    first = json.loads(lzma.decompress(FIRST_CAPTURE.read_bytes()))
     for k in range(16):
         assert reads(ours, k) == [f'fPrT({k % 4})', f'rDivM({k // 4})'], k
         assert reads(first, k) == [f'fPrT({k // 4})', f'rDivM({k % 4})'], k

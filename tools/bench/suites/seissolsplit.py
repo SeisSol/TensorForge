@@ -34,7 +34,7 @@ from pathlib import Path
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from capture import Piece  # noqa: E402
+from capture import Piece, stored  # noqa: E402
 from seissolbench import KERNELS  # noqa: E402
 from suite import from_dump  # noqa: E402
 
@@ -44,7 +44,7 @@ DESCRIPTION = 'captured kernels, whole and split into one launch per operation'
 BATCHES = (256, 262144)
 CONFIGS = ['baseline']
 
-DUMP = Path(os.environ.get('TF_BENCH_DUMP', 'descriptors.json'))
+DUMP = stored(Path(os.environ.get('TF_BENCH_DUMP', 'descriptors.json')))
 
 
 def workloads():

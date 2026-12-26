@@ -238,8 +238,6 @@ def test_the_volume_takes_no_dpas_with_the_moves():
     import sys
     from pathlib import Path
     bench = Path(__file__).resolve().parent.parent / 'tools' / 'bench'
-    if not (bench / 'data' / 'elastic-6-s-s1.json').exists():
-        pytest.skip('no capture elastic-6-s-s1')
     if str(bench) not in sys.path:
         sys.path.insert(0, str(bench))
     from suite import from_dump

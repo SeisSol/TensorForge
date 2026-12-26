@@ -16,6 +16,7 @@ long after it stopped describing what SeisSol generates.
 import os
 from pathlib import Path
 
+from capture import stored
 from suite import from_dump
 
 NAME = 'seissol'
@@ -24,7 +25,7 @@ DESCRIPTION = 'kernels from a SeisSol descriptor capture'
 BATCHES = (4096, 65536, 262144)
 CONFIGS = ['baseline', 'wave', 'wrap1', 'wrap2', 'multibuffer']
 
-DUMP = Path(os.environ.get('TF_BENCH_DUMP', 'descriptors.json'))
+DUMP = stored(Path(os.environ.get('TF_BENCH_DUMP', 'descriptors.json')))
 
 
 def workloads():

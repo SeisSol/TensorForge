@@ -31,6 +31,7 @@ if str(BENCH) not in sys.path:
 import compare  # noqa: E402
 import publish  # noqa: E402
 import texout  # noqa: E402
+from capture import captures_in, read_capture  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -174,10 +175,11 @@ def test_every_kernel_of_a_step_is_in_the_exports_of_its_equation():
     """A name in `STEP` that no export has would leave the breakdown and the
     time step out without a word of why but `skipped`."""
     for equation, step in publish.STEP.items():
-        exports = sorted((BENCH / 'data').glob(f'{equation}-*.json'))
+        exports = [p for p in captures_in(BENCH / 'data')
+                   if p.name.startswith(f'{equation}-')]
         assert exports, equation
         for path in exports:
-            names = set(json.loads(path.read_text())['descriptions'])
+            names = set(read_capture(path)['descriptions'])
             assert set(step) <= names, (path.name, set(step) - names)
 
 
@@ -613,18 +615,15 @@ def test_a_kernel_is_called_by_its_part_in_the_scheme():
 
 def _exports():
     """The workloads of every export the bench carries, by equation: the
-    paper's (`data/*.json`) and SeisSol's builds of today
-    (`data/seissol63/<backend>/*.json.xz`)."""
-    import lzma
+    paper's (`data`) and SeisSol's builds of today
+    (`data/seissol63/<backend>`)."""
     found = {}
-    paths = sorted((BENCH / 'data').glob('*.json')) + sorted(
-        (BENCH / 'data' / 'seissol63').glob('*/*.json.xz'))
-    for path in paths:
-        text = (lzma.open(path, 'rt').read() if path.suffix == '.xz'
-                else path.read_text())
-        equation = path.name.split('-')[0]
-        found.setdefault(equation, set()).update(
-            json.loads(text)['descriptions'])
+    data = BENCH / 'data'
+    for where in (data, *sorted((data / 'seissol63').iterdir())):
+        for path in captures_in(where):
+            equation = path.name.split('-')[0]
+            found.setdefault(equation, set()).update(
+                read_capture(path)['descriptions'])
     return found
 
 

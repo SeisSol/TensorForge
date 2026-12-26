@@ -88,9 +88,9 @@ is worth running on any new generation:
 
 The corpus files under `tools/bench/data` hold the descriptions yateto hands
 over, so a kernel can be built without SeisSol, as often as a comparison
-needs; those of current SeisSol, under `seissol63`, are compressed
-(`.json.xz`) and read as they are.  `corpus_check.py` builds a kernel once per
-set of options and runs every build from the same memory:
+needs; they are stored compressed (`.json.xz`) and found without the `.xz`
+too.  `corpus_check.py` builds a kernel once per set of options and runs every
+build from the same memory:
 
     python3 corpus_check.py \
         ../bench/data/viscoelastic-4-d-s1.json gpu_derivative \

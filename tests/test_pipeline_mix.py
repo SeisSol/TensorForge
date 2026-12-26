@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import sys
 import warnings
 from pathlib import Path
 
@@ -172,11 +173,12 @@ def test_executed_flops_counts_the_lanes_the_kernel_runs_on():
 
 def _exported(kernel, export, arch, backend):
     """A kernel of a SeisSol export (`tools/bench/data`), built."""
-    import json
     from tensorforge.frontend.yateto import DescriptionReader
-    path = (Path(__file__).resolve().parents[1] / 'tools' / 'bench' / 'data'
-            / f'{export}.json')
-    blob = json.loads(path.read_text())
+    bench = Path(__file__).resolve().parents[1] / 'tools' / 'bench'
+    if str(bench) not in sys.path:
+        sys.path.insert(0, str(bench))
+    from capture import read_capture
+    blob = read_capture(bench / 'data' / f'{export}.json')
     descrs = DescriptionReader(arch=None).read(
         blob['descriptions'][kernel])[0]
     dtype = {'s': Datatype.F32, 'd': Datatype.F64}[

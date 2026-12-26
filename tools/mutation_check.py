@@ -16888,6 +16888,7 @@ GROUPS['foldzeros'] = ('tests/test_fold_zeros.py -n 4', [
 #: a launch that starts elsewhere, and which elements a run's launches take.
 BENCH_DRIVER = Path('tests/harness/driver_bench.py')
 BENCH_RUN = Path('tools/bench/run.py')
+BENCH_CAPTURE = Path('tools/bench/capture.py')
 GROUPS['benchelements'] = ('tests/test_bench_elements.py -n 4', [
     ('a strided operand moved by scalars',
      sub(BENCH_DRIVER, 'f"tfb_first * (size_t){b.per}u"', '"tfb_first"', 1)),
@@ -17067,6 +17068,47 @@ GROUPS['benchexpected'] = ('tests/test_bench_expected.py '
     ('an evaluation that ends well with a wrong kernel',
      sub(Path('tools/bench/evaluate.py'), 'return 1 if bad or wrong else 0',
          'return 1 if bad else 0', 1)),
+])
+
+GROUPS['capturefiles'] = (
+    'tests/test_bench_capture.py tests/test_bench_evaluate.py '
+    'tests/test_bench_seissol63.py -n 4', [
+    ('the compressed capture beside one unpacked',
+     sub(BENCH_CAPTURE, 'if packed.exists() and not path.exists() else',
+         'if packed.exists() else', 1)),
+    ('a capture found by its whole file name alone',
+     sub(BENCH_CAPTURE, 'if packed.exists() and not path.exists() else',
+         'if False else', 1)),
+    ('a file that is cut off no value error',
+     sub(BENCH_CAPTURE, 'except lzma.LZMAError as e', 'except EOFError as e',
+         1)),
+    ('a directory without its compressed captures',
+     sub(BENCH_CAPTURE,
+         "    names |= {p.stem for p in directory.glob('*.json.xz')}\n", '',
+         1)),
+    ('a capture stored both ways listed as the compressed one',
+     sub(BENCH_CAPTURE, 'return [stored(directory / name) for name in',
+         "return [max(directory.glob(name + '*')) for name in", 1)),
+    ('a name that says how the file is stored',
+     sub(BENCH_CAPTURE, r"r'\.json(\.xz)?$'", r"r'\.json$'", 1)),
+    ('an export made again beside its compressed file',
+     sub(Path('tools/bench/evaluate.py'), 'if stored(target).exists()',
+         'if target.exists()', 1)),
+    ('a run named for how its export is stored',
+     sub(Path('tools/bench/evaluate.py'), 'tag = capture_name(capture)',
+         'tag = capture.stem', 1)),
+    ('an export that does not say what it is by its name',
+     sub(Path('tools/bench/evaluate.py'),
+         'Capture.from_tag(capture_name(path))', 'Capture.from_tag(path.stem)',
+         1)),
+    ('a workload whose origin is how its capture is stored',
+     sub(Path('tools/bench/suite.py'), "origin=f'dump:{capture_name(path)}'",
+         "origin=f'dump:{Path(path).name}'")),
+    *((f'{name}.py takes a file of that name alone',
+       sub(Path(f'tools/bench/suites/{name}.py'), 'DUMP = stored(', 'DUMP = (',
+           1))
+      for name in ('seissol', 'seissolbench', 'seissolforge',
+                   'seissolsplit')),
 ])
 
 GROUPS['lanechoices'] = ('tests/test_lane_choices.py -n 4', [

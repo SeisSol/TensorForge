@@ -28,5 +28,8 @@ gen_code
 dist
 
 
+# a capture unpacked to look at (tools/bench/README.md)
+tools/bench/data/**/*.json
+
 test-deployment
 .mutation-in-progress

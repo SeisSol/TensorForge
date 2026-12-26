@@ -39,7 +39,6 @@ import fnmatch
 import importlib.util
 import io
 import json
-import lzma
 import os
 import sys
 from collections import defaultdict
@@ -63,7 +62,8 @@ from tensorforge.frontend.yateto import DescriptionReader  # noqa: E402
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from capture import Capture, Piece  # noqa: E402
+from capture import (Capture, Piece, capture_name,  # noqa: E402
+                     read_capture)
 
 #: Where the case corpus lives.  `TF_TESTS` overrides, so a suite can be run
 #: against the corpus of another checkout.
@@ -682,12 +682,11 @@ def from_dump(path: Path, pattern: str = '*',
     (`split_description`), named for the kernel and its place in the chain
     (`capture.Piece`); the export format only.
 
-    A capture ending in `.xz` is read through lzma: the seissol63 set
-    (`tools/bench/data/seissol63/<backend>/<tag>.json.xz`) is stored
-    compressed, as the fixture store is.
+    A capture is read compressed or not, and under the name it was written
+    by where only `<name>.xz` is there (`capture.stored`), as in
+    `tools/bench/data`.
     """
-    raw = Path(path).read_bytes()
-    blob = json.loads(lzma.decompress(raw) if Path(path).suffix == '.xz' else raw)
+    blob = read_capture(path)
     datatype = datatype or dump_datatype(blob) or Datatype.F32
     capture = Capture.from_config(blob.get('config'))
 
@@ -707,13 +706,13 @@ def from_dump(path: Path, pattern: str = '*',
                     out.append(Workload(
                         name=Piece(symbol, index, len(pieces)).name,
                         descrs=factory, datatype=datatype, attrs=dict(attrs),
-                        origin=f'split:{Path(path).name}', capture=capture,
+                        origin=f'split:{capture_name(path)}', capture=capture,
                         description=piece))
                 continue
             def factory(description=description):
                 return DescriptionReader(arch=None).read(description)[0]
             out.append(Workload(name=symbol, descrs=factory, datatype=datatype,
-                                attrs=attrs, origin=f'dump:{Path(path).name}',
+                                attrs=attrs, origin=f'dump:{capture_name(path)}',
                                 capture=capture, description=description))
         return out
     if split:
@@ -765,7 +764,7 @@ def from_dump(path: Path, pattern: str = '*',
             return built
 
         out.append(Workload(name=symbol, descrs=factory, datatype=datatype,
-                            origin=f'dump:{Path(path).name}',
+                            origin=f'dump:{capture_name(path)}',
                             capture=capture))
     return out
 

@@ -13,6 +13,7 @@ the whole configuration built once, and the publication at the end.
 from __future__ import annotations
 
 import json
+import lzma
 import sys
 from pathlib import Path
 
@@ -30,12 +31,13 @@ SWEEP = ','.join(map(str, RAMPUP_BATCHES))
 
 def _plan(monkeypatch, tmp_path, *argv, wrong=None):
     """The steps `evaluate.py` takes for two exports, one of a single
-    simulation and one of eight, by name: the command each would run.
-    `wrong`: what the timing runs say of a kernel they checked."""
+    simulation and one of eight, stored compressed, by name: the command
+    each would run.  `wrong`: what the timing runs say of a kernel they
+    checked."""
     exports = tmp_path / 'exports'
     exports.mkdir()
-    for tag in ('elastic-4-d-s1', 'elastic-4-d-s8'):
-        (exports / f'{tag}.json').write_text('{}')
+    (exports / 'elastic-4-d-s1.json').write_text('{}')
+    (exports / 'elastic-4-d-s8.json.xz').write_bytes(lzma.compress(b'{}'))
     plan = {}
 
     def record(name, command, *rest):
@@ -109,6 +111,36 @@ def test_a_kernel_that_is_wrong_is_the_result(monkeypatch, tmp_path, capsys):
         'cuda: gpu_volume': 'differs by 0.3'}
     assert ('runs/elastic-4-d-s8, cuda: gpu_volume: differs by 0.3'
             in capsys.readouterr().out)
+
+
+def test_an_export_says_what_it_is_by_its_name_or_its_config(tmp_path):
+    """Read only where the name does not say it, compressed or not; what is
+    no export says nothing."""
+    named = tmp_path / 'viscoelastic-6-d-s1.json.xz'
+    assert evaluate._capture_of(named).tag == 'viscoelastic-6-d-s1'
+    config = {'config': {'equation': 'elastic', 'order': 5,
+                         'precision': 's'}}
+    unnamed = tmp_path / 'mine.json.xz'
+    unnamed.write_bytes(lzma.compress(json.dumps(config).encode()))
+    assert evaluate._capture_of(unnamed).tag == 'elastic-5-s-s1'
+    unnamed.write_bytes(b'cut off')
+    assert evaluate._capture_of(unnamed) is None
+
+
+def test_an_export_that_is_there_is_not_made_again(monkeypatch, tmp_path):
+    made = []
+    monkeypatch.setattr(evaluate, 'codegen_available', lambda: tmp_path)
+    monkeypatch.setattr(evaluate, 'run_step',
+                        lambda name, *rest: made.append(name))
+    (tmp_path / 'elastic-3-s-s1.json').touch()
+    (tmp_path / 'elastic-3-d-s1.json.xz').touch()
+    steps = []
+    evaluate.do_exports(tmp_path, 1.0, steps)
+    cached = [s.name for s in steps if s is not None]
+    assert cached == ['export elastic-3-s-s1.json',
+                      'export elastic-3-d-s1.json']
+    assert len(made) == len(evaluate.EXPORT_MATRIX) - 2
+    assert not set(made) & set(cached)
 
 
 def test_amd_is_timed_in_the_suites_configurations_alone(monkeypatch,

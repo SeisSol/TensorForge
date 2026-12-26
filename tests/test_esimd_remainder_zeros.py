@@ -15,14 +15,10 @@ the rest kept what the buffer held.  Spread over the lanes that store it
 
 import re
 
-import pytest
-
-from test_esimd_select_bounds import DATA, _esimd_kernel
+from test_esimd_select_bounds import _esimd_kernel
 
 
 def test_the_remainder_of_dq1_is_one_vector_of_zeros():
-    if not (DATA / 'elastic-4-s-s1.json').exists():
-        pytest.skip('no capture elastic-4-s-s1')
     src = _esimd_kernel('elastic-4-s-s1', 'gpu_derivative')
     # dQ(1) is m5: rows 0..9 computed, 16 stored per column.
     store = re.search(r'simd<float, (\d+)>\(0\.0f\)\.copy_to\('

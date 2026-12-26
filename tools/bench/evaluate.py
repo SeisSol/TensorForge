@@ -82,7 +82,8 @@ for extra in (str(HERE), str(ROOT / 'src'), str(ROOT / 'tests')):
     if extra not in sys.path:
         sys.path.insert(0, extra)
 
-from capture import Capture                                     # noqa: E402
+from capture import (Capture, capture_name, captures_in,        # noqa: E402
+                     read_capture, stored)
 from publish import RAMPUP_BATCHES                              # noqa: E402
 
 #: The configurations `tools/seissol_export_all.sh` produces, as the data they
@@ -213,7 +214,7 @@ def do_exports(out: Path, timeout: float, steps: List[Step]) -> None:
     for entry in EXPORT_MATRIX:
         equation, solver, order, precision, mechanisms, simcount = entry
         target = out / f'{export_name(*entry)}.json'
-        if target.exists():
+        if stored(target).exists():
             steps.append(Step(f'export {target.name}', [], 'cached'))
             continue
         command = [sys.executable, str(ROOT / 'tools' / 'seissol_export.py'),
@@ -353,15 +354,15 @@ def main() -> int:
     if args.export:
         do_exports(out / 'exports', args.timeout, steps)
         exports = out / 'exports'
-    if not exports.exists() or not sorted(exports.glob('*.json')):
+    if not captures_in(exports):
         fallback = HERE / 'data'
-        if sorted(fallback.glob('*.json')):
+        if captures_in(fallback):
             exports = fallback
         else:
             print(f'no exports in {exports} and none in {fallback}; '
                   f'pass --export or --exports', file=sys.stderr)
             return 2
-    captures = sorted(exports.glob('*.json'))
+    captures = captures_in(exports)
     print(f'{len(captures)} exports from {exports}')
 
     # 2. the ceilings, once for this machine and each precision the exports
@@ -390,7 +391,7 @@ def main() -> int:
 
     # 3..7. per export: run, split, buildcost, profile, plot
     for capture in captures:
-        tag = capture.stem
+        tag = capture_name(capture)
         captured = _capture_of(capture)
         single = captured is None or captured.simulations == 1
         env_dump = {'TF_BENCH_DUMP': str(capture)}
@@ -543,11 +544,11 @@ def _capture_of(path: Path) -> Optional[Capture]:
     """The configuration of an export: the one its file name spells, which
     is how this script names them, else the one it says it was generated
     at -- read only then, an export being up to twenty megabytes."""
-    named = Capture.from_tag(path.stem)
+    named = Capture.from_tag(capture_name(path))
     if named is not None:
         return named
     try:
-        blob = json.loads(path.read_text())
+        blob = read_capture(path)
     except (OSError, ValueError):
         return None
     return Capture.from_config(blob.get('config'))

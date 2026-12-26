@@ -43,7 +43,7 @@ from pathlib import Path
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from capture import Legacy  # noqa: E402
+from capture import Legacy, stored  # noqa: E402
 from seissolbench import KERNELS  # noqa: E402
 from suite import from_dump  # noqa: E402
 
@@ -57,7 +57,7 @@ CONFIGS = ['baseline', 'chains', 'gemmforge-chainforge', 'ops', 'gemmforge']
 #: The equations the old generators are measured on.
 EQUATIONS = ('elastic',)
 
-DUMP = Path(os.environ.get('TF_BENCH_DUMP', 'descriptors.json'))
+DUMP = stored(Path(os.environ.get('TF_BENCH_DUMP', 'descriptors.json')))
 
 
 def workloads():

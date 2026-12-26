@@ -16,6 +16,7 @@ Host-only: no GPU, no toolchain.
 from __future__ import annotations
 
 import json
+import lzma
 import sys
 from pathlib import Path
 
@@ -60,11 +61,13 @@ def test_a_tag_is_read_or_refused(tag, expected):
 def test_every_vendored_export_says_what_it_is():
     """And says it the way its file is named, which is what lets a run of
     it be placed by its directory."""
-    for path in sorted(DATA.glob('*.json')):
-        blob = json.loads(path.read_text())
-        got = capture.Capture.from_config(blob.get('config'))
+    exports = capture.captures_in(DATA)
+    assert len(exports) == 20
+    for path in exports:
+        got = capture.Capture.from_config(
+            capture.read_capture(path).get('config'))
         assert got is not None, path.name
-        assert got.tag == path.stem
+        assert got.tag == capture.capture_name(path)
 
 
 def test_a_row_carries_the_fields_flat():
@@ -97,6 +100,58 @@ def test_a_workload_from_an_export_knows_its_capture():
 
 
 # ----------------------------------------------------------------------
+# A capture as a file
+# ----------------------------------------------------------------------
+
+def test_a_capture_goes_by_its_name_however_it_is_stored(tmp_path):
+    """`NAME.json` is the compressed file where only that is there; where
+    both are, the one named is read, so that what somebody unpacked and
+    changed is what a run takes."""
+    plain, packed = tmp_path / 'a.json', tmp_path / 'a.json.xz'
+    packed.write_bytes(lzma.compress(b'{"a": 1}'))
+    assert capture.stored(plain) == capture.stored(packed) == packed
+    assert capture.read_capture(plain) == {'a': 1}
+    plain.write_text('{"a": 2}')
+    assert capture.stored(plain) == plain
+    assert capture.read_capture(str(plain)) == {'a': 2}
+    assert capture.read_capture(str(packed)) == {'a': 1}
+    assert capture.capture_name(plain) == 'a' == capture.capture_name(packed)
+
+
+def test_a_directory_holds_a_capture_once(tmp_path):
+    for name in ('b.json', 'a.json.xz', 'b.json.xz', 'c.json', 'a.log',
+                 'd.xz'):
+        (tmp_path / name).touch()
+    assert [p.name for p in capture.captures_in(tmp_path)] == [
+        'a.json.xz', 'b.json', 'c.json']
+    assert capture.captures_in(tmp_path / 'nowhere') == []
+
+
+@pytest.mark.parametrize('name, raw', [
+    ('a.json', b'{'), ('a.json.xz', b'{}'),
+    ('a.json.xz', lzma.compress(b'{}')[:-4]),
+    ('a.json.xz', lzma.compress(b'{'))])
+def test_what_is_no_capture_is_a_value_error(tmp_path, name, raw):
+    (tmp_path / name).write_bytes(raw)
+    with pytest.raises(ValueError):
+        capture.read_capture(tmp_path / name)
+
+
+@pytest.mark.parametrize('name', ['seissol', 'seissolbench', 'seissolforge',
+                                  'seissolsplit'])
+def test_a_suite_finds_a_capture_by_the_name_it_was_written_under(
+        monkeypatch, tmp_path, name):
+    """`TF_BENCH_DUMP=tools/bench/data/elastic-3-s-s1.json`, as every
+    command line written before the captures were compressed has it."""
+    import suite
+    packed = DATA / 'elastic-3-s-s1.json.xz'
+    (tmp_path / packed.name).write_bytes(packed.read_bytes())
+    monkeypatch.setenv('TF_BENCH_DUMP', str(tmp_path / 'elastic-3-s-s1.json'))
+    spec = suite.load(BENCH / 'suites' / f'{name}.py')
+    assert {w.capture.tag for w in spec.workloads} == {'elastic-3-s-s1'}
+
+
+# ----------------------------------------------------------------------
 # The interface of a kernel
 # ----------------------------------------------------------------------
 
@@ -118,7 +173,7 @@ def test_a_kernel_of_an_export_takes_the_mask_seissol_gives_it(split):
 
 def test_an_export_that_states_the_attributes_is_believed(tmp_path):
     import suite
-    blob = json.loads((DATA / 'elastic-3-s-s1.json').read_text())
+    blob = capture.read_capture(DATA / 'elastic-3-s-s1.json')
     blob['descriptions'] = {k: blob['descriptions'][k]
                             for k in ('gpu_volume', 'gpu_plConvertToModal')}
 

@@ -29,8 +29,8 @@ the device code generator's tool included: it picks the memory layout auto finds
 of them; gemm_tools and premultiply_flux, which the first captures did not carry, only where they are given.
 SEISSOL_CODEGEN names the codegen directory; --yateto a yateto to import ahead of it, for a SeisSol whose
 codegen does not link its own (seissol63: submodules/yateto).  --source replaces the first captures'
-description of where a recording comes from.  --pretty writes the format of tools/bench/data (indent 2 and
-a newline); without it, the compact JSON the first captures were recorded as."""
+description of where a recording comes from.  --pretty writes what tools/bench/data holds compressed (indent 2
+and a newline); without it, compact JSON."""
 import contextlib, io, json, os, pathlib, re, sys, tempfile, time
 
 CODEGEN = pathlib.Path(os.environ.get("SEISSOL_CODEGEN", pathlib.Path(__file__).resolve().parents[2] / "seissol21" / "codegen"))

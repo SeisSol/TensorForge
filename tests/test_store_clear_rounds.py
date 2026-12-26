@@ -29,8 +29,8 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
-import json
 import re
+import sys
 import warnings
 from pathlib import Path
 
@@ -41,7 +41,8 @@ from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 
 ROOT = Path(__file__).resolve().parent.parent
-CAPTURE = ROOT / 'tools' / 'bench' / 'data' / 'elastic-5-s-s1.json'
+BENCH = ROOT / 'tools' / 'bench'
+CAPTURE = BENCH / 'data' / 'elastic-5-s-s1.json'
 PARTIAL = ROOT / 'tests' / 'cases' / 'slicing' / 'temp_partial_write.py'
 GUARD = re.compile(r'bool (v\d+_\w+) = (v\d+_lead) (>=|<) (\d+);')
 STORE = re.compile(r'if \((v\d+_\w+)\) \{\s*\n\s*(\w+)\[[^\]]*\] = ')
@@ -67,10 +68,12 @@ def pairs(text):
 
 
 def _fsg(backend='oneapi', arch='pvc', **options):
+    if str(BENCH) not in sys.path:
+        sys.path.insert(0, str(BENCH))
+    from capture import read_capture
     from tensorforge.frontend.yateto import DescriptionReader
     from tensorforge.generators.generator import Generator
-    blob = json.loads(CAPTURE.read_text())
-    descrs = DescriptionReader(None, {}).read(blob['descriptions']['gpu_fsgKernel[0]'])[0]
+    descrs = DescriptionReader(None, {}).read(read_capture(CAPTURE)['descriptions']['gpu_fsgKernel[0]'])[0]
     gen = Generator(descrs, Context(arch=arch, backend=backend, fp_type=Datatype.F32,
                                     options=Options(pvc_table=False, **options)))
     with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():

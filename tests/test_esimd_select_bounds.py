@@ -98,6 +98,4 @@ def _reaches_past(src):
 
 @pytest.mark.parametrize('capture', ['elastic-4-s-s1', 'elastic-5-s-s1'])
 def test_the_derivative_reads_inside_its_vectors(capture):
-    if not (DATA / f'{capture}.json').exists():
-        pytest.skip(f'no capture {capture}')
     assert _reaches_past(_esimd_kernel(capture, 'gpu_derivative')) == []

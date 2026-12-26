@@ -55,7 +55,6 @@ import argparse
 import csv
 import fnmatch
 import itertools
-import json
 import re
 import sys
 from dataclasses import dataclass, field, replace
@@ -66,7 +65,8 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from capture import Capture  # noqa: E402
+from capture import (Capture, capture_name, captures_in,  # noqa: E402
+                     read_capture)
 
 # ----------------------------------------------------------------------
 # What only a person can say
@@ -1014,7 +1014,7 @@ def _attach_cost(out: Described, description: dict) -> None:
 def exports(paths: Sequence[Path]) -> List[Path]:
     out: List[Path] = []
     for p in paths:
-        out.extend(sorted(p.glob('*.json')) if p.is_dir() else [p])
+        out.extend(captures_in(p) if p.is_dir() else [p])
     return out
 
 
@@ -1024,9 +1024,9 @@ def describe_all(paths: Sequence[Path], kernels: Sequence[str] = ('*',),
     every export under `paths`."""
     out: List[Described] = []
     for path in exports(paths):
-        blob = json.loads(path.read_text())
+        blob = read_capture(path)
         captured = (Capture.from_config(blob.get('config'))
-                    or Capture.from_tag(path.stem))
+                    or Capture.from_tag(capture_name(path)))
         for name, description in sorted(
                 (blob.get('descriptions') or {}).items()):
             # The name first: a kernel name carries brackets, which a glob

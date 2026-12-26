@@ -30,7 +30,7 @@ for extra in (str(BENCH), str(BENCH / 'suites')):
         sys.path.insert(0, extra)
 
 import suite  # noqa: E402
-from capture import Piece  # noqa: E402
+from capture import Piece, read_capture  # noqa: E402
 from tensorforge.analysis.cost import list_cost  # noqa: E402
 from tensorforge.common.basic_types import Datatype  # noqa: E402
 from tensorforge.common.context import Context, Options  # noqa: E402
@@ -40,7 +40,7 @@ EXPORT = BENCH / 'data' / 'elastic-4-d-s1.json'
 
 
 def _description(kernel):
-    return json.loads(EXPORT.read_text())['descriptions'][kernel]
+    return read_capture(EXPORT)['descriptions'][kernel]
 
 
 def test_a_piece_names_its_kernel_and_its_place():
@@ -114,7 +114,7 @@ def test_the_split_suite_has_each_kernel_whole_and_in_pieces(monkeypatch):
     pieces = [Piece.of(n) for n in names]
     assert all(pieces)
     kernels = sorted({p.kernel for p in pieces})
-    exported = json.loads(EXPORT.read_text())['descriptions']
+    exported = read_capture(EXPORT)['descriptions']
     assert kernels == sorted(set(seissolbench.KERNELS) & set(exported))
     for kernel in kernels:
         count = len(_description(kernel)['operations'])

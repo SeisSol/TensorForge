@@ -129,15 +129,11 @@ def _capture_descrs(blob, kernel):
 
 def _descrs(source, kernel):
     """A kernel's descriptions: from the fixture store's configuration, or from
-    a capture of `tools/bench/data` (`bench:`), the seissol63 set's compressed
-    (`bench:seissol63/<backend>/<tag>`)."""
+    a capture of `tools/bench/data` (`bench:`, the seissol63 set's as
+    `bench:seissol63/<backend>/<tag>`)."""
     if source.startswith('bench:'):
-        path = BENCH / f'{source[len("bench:"):]}.json'
-        if path.exists():
-            blob = json.loads(path.read_text())
-        else:
-            blob = json.loads(lzma.decompress(path.with_name(path.name + '.xz').read_bytes()))
-        return _capture_descrs(blob, kernel)
+        path = BENCH / f'{source[len("bench:"):]}.json.xz'
+        return _capture_descrs(json.loads(lzma.decompress(path.read_bytes())), kernel)
     return _store_descrs(source, kernel)
 
 
