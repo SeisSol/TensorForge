@@ -6447,8 +6447,8 @@ def slot_registers(section: GroupSection, plan: 'Lanes',
         lo, hi = cones.rows
         held += max(cones.mixed_rows(cones.need(range(i, min(i + part, hi))))
                     for i in range(lo, hi, part))
-        held += sum(map(len, _rows_read(section, cones,
-                                        range(lo, hi)).values()))
+        held += sum(map(len, rows_read(section, cones,
+                                       range(lo, hi)).values()))
     else:
         held += cones.mixed_rows()
     return held * size + plan.exchange.count + 8
@@ -6990,8 +6990,8 @@ class SlotPass(NamedTuple):
     whole: bool = False
 
 
-def _rows_read(section: GroupSection, cones: Cones, rows
-               ) -> Dict[int, Set[int]]:
+def rows_read(section: GroupSection, cones: Cones, rows
+              ) -> Dict[int, Set[int]]:
     """The rows a lane reads of its own column of each of the element's
     tensors, by the tensor's `id`, for the output's `rows`: a mixing
     product's at the rows it mixes, an operator product's at the contraction
@@ -7035,7 +7035,7 @@ def slot_passes(section: GroupSection, plans: Sequence[Optional[Lanes]]
             held = len(rows) * size
             assigns = cones.outputs[0].assigns
             passes.append(SlotPass(
-                _rows_read(sub, cones, range(*plan.ranges[0])),
+                rows_read(sub, cones, range(*plan.ranges[0])),
                 {} if assigns else written, written if assigns else {},
                 first, plan.registers, plan.part > 0))
         else:

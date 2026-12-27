@@ -7114,13 +7114,13 @@ def _parts(trip):
     its steps mix intermediates: the rows of the intermediates that a few
     rows of the output take are computed, shuffled and dropped, and what
     they are computed from is held from its first reading on."""
-    from tensorforge.generators.element_group import _rows_read
+    from tensorforge.generators.element_group import rows_read
     count = trip.group.lanes.part
     if not count:
         yield
         return
     rows, need, kept = trip.rows, trip.need, trip.kept
-    trip.whole = _rows_read(trip.section, trip.cones, range(*rows))
+    trip.whole = rows_read(trip.section, trip.cones, range(*rows))
     trip.whole_tiles = {}
     for first in range(*rows, count):
         trip.rows = (first, min(first + count, rows[1]))
