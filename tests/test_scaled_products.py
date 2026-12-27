@@ -29,6 +29,7 @@ import pytest
 
 import test_multi_element as me
 from harness import machine
+from harness.element_group import every
 from tensorforge.common.basic_types import Addressing
 from tensorforge.generators import element_group as eg
 
@@ -335,7 +336,7 @@ def _derivative_case(order, precision, output, by_value):
     outputs, scalars = {}, dict(values)
     for descr in descrs:
         for op in descr.operations():
-            scaled = eg._scaled(op)
+            scaled = every._scaled(op)
             if scaled is not None and scaled[1] is not None:
                 alias = scaled[1].tensor.alias
                 scalars.setdefault(alias, runtime_scalar(alias))

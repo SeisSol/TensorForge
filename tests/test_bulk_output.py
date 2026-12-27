@@ -34,6 +34,7 @@ import pytest
 
 import test_multi_element as me
 from harness import machine
+from harness.element_group import every
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.generators import element_group as eg
 
@@ -225,8 +226,8 @@ def _run(shape, arch, precision, monkeypatch, order=4, count=7, preset=None,
     value of some slots, by `(name@element, slot)` -- the generated output's
     name, which the description's tensor has only once generated."""
     from tensorforge.reference import kernel_eval
-    monkeypatch.setattr(eg, 'ELEMENTS', {key: 4 for key in eg.ELEMENTS})
-    monkeypatch.setattr(eg, 'DEFAULT_ELEMENTS', 4)
+    monkeypatch.setattr(every, 'ELEMENTS', {key: 4 for key in eg.ELEMENTS})
+    monkeypatch.setattr(every, 'DEFAULT_ELEMENTS', 4)
     context = me._context(arch, precision, multi_element='force', **options)
     gen = me._generate(me._descrs(shape, order, precision), context)
     if preset is not None:
@@ -304,8 +305,8 @@ def test_a_staged_column_written_again_before_the_wait_is_a_race(form,
     wait retires its reductions (`bulkWaitRead`): without that wait the
     next trip's stores into them are a race the oracle names, `FLIGHT`, as
     it names a TMA box's (test_tma)."""
-    monkeypatch.setattr(eg, 'ELEMENTS', {key: 4 for key in eg.ELEMENTS})
-    monkeypatch.setattr(eg, 'DEFAULT_ELEMENTS', 4)
+    monkeypatch.setattr(every, 'ELEMENTS', {key: 4 for key in eg.ELEMENTS})
+    monkeypatch.setattr(every, 'DEFAULT_ELEMENTS', 4)
     context = me._context('sm_90', 's', multi_element='force',
                           matrix_output=form)
     gen = me._generate(me._descrs('volume', 4, 's'), context)

@@ -27,6 +27,7 @@ import pytest
 
 import test_form_choices as tfc
 import test_multi_element as me
+from harness.element_group import every
 from tensorforge.generators import element_group as eg
 
 AUTO = {'multi_element': 'auto'}
@@ -240,7 +241,7 @@ def test_the_span_holds_its_ends_and_past_it_a_later_row(monkeypatch):
     context = me._context('sm_90a', 's')
 
     def table(*rows):
-        monkeypatch.setattr(eg, 'FORM_CHOICES', tuple(rows))
+        monkeypatch.setattr(every, 'FORM_CHOICES', tuple(rows))
 
     for stated in (work * eg.WORK_SPAN, work / eg.WORK_SPAN, work * 1.2,
                    work / 1.2):

@@ -45,6 +45,7 @@ import test_multi_element as me
 import test_multi_element_async as tma
 import test_ring_object as tro
 from harness import machine
+from harness.element_group import every
 from tensorforge.backend.pir.passes import verify
 from tensorforge.common.basic_types import Datatype
 from tensorforge.generators import element_group as eg
@@ -116,7 +117,7 @@ def test_on_wgmma_two_consumer_warpgroups_of_seven_elements(order):
     assert section.star == 'engine' and section.ring >= 1
     (step,) = [s for s in section.steps if s.lowering == 'wgmma']
     assert all(st.prepared and st.streamed
-               for st in eg._step_stages(section, step))
+               for st in every._step_stages(section, step))
 
 
 def test_one_consumer_warpgroup_where_the_options_say_so():
@@ -228,7 +229,7 @@ def _capped(monkeypatch, cap):
     elements fits: the tile on fewer elements than its star warps, as four
     bands take it, or B's ring of eight slots at o8."""
     shared = eg.shared_bytes
-    monkeypatch.setattr(eg, 'shared_bytes', lambda section, elements: (
+    monkeypatch.setattr(every, 'shared_bytes', lambda section, elements: (
         shared(section, elements) if elements <= cap else 1 << 30))
 
 
@@ -582,7 +583,7 @@ def test_one_slot_of_the_input_ring_on_the_oracle(monkeypatch, groups):
     the second trip's inputs go into the slot the first trip's mixing
     read, the producer behind every consumer warp's last block of A
     (`_wgmma_tile`'s `done`) -- which the oracle's ring order checks."""
-    monkeypatch.setattr(eg, 'PRODUCER_SLOTS', ())
+    monkeypatch.setattr(every, 'PRODUCER_SLOTS', ())
     gen, _ = _on_the_oracle('sm_90a', 4, 17, matrix_groups=groups)
     assert gen.built._element_group.section.ring == 1
 
@@ -645,7 +646,7 @@ def test_every_entry_of_b_is_in_exactly_one_kept_piece(arch, order):
     granule = section.tile.granule
     assert granule == (16 if arch == 'sm_100a' else 8)
     assert section.tile.descending == (arch == 'sm_90a')
-    stages = eg._step_stages(section, step)
+    stages = every._step_stages(section, step)
     first = chunks[0][0]
     assert first[3:] == (0, stages[first[0]].width)
     for chunk in chunks:
@@ -680,7 +681,7 @@ def test_every_entry_of_b_is_in_exactly_one_kept_piece(arch, order):
 
 def test_dense_spans_are_whole_widths():
     section, step, chunks = _chunks(8, matrix_spans='dense')
-    stages = eg._step_stages(section, step)
+    stages = every._step_stages(section, step)
     assert section.tile.spans == 'dense'
     assert all((lo, hi) == (0, stages[p].width) for chunk in chunks
                for p, _, _, lo, hi in chunk)
@@ -699,7 +700,7 @@ def test_a_block_of_no_entry_is_refused(monkeypatch):
     def none_in_the_second_block(section, step, product, k0, rows, granule):
         return None if k0 == 8 else kept(section, step, product, k0, rows,
                                           granule)
-    monkeypatch.setattr(eg, 'kept_span', none_in_the_second_block)
+    monkeypatch.setattr(every, 'kept_span', none_in_the_second_block)
     group = _group(6)
     assert group.section.tile is None
     assert 'block 1 of K hold' in group.tile_note
@@ -720,7 +721,7 @@ def test_the_table_holds_each_kept_piece_as_its_descriptors_read_it(arch, sm):
     section, step, chunks = _chunks(6, arch)
     _, numbers, offsets = eg.prepared_table(section, step, sm)
     numbers = np.asarray(numbers, dtype=np.float32)
-    stages = eg._step_stages(section, step)
+    stages = every._step_stages(section, step)
     at = 0
     for chunk in chunks:
         size = 0
@@ -833,7 +834,7 @@ def test_the_group_loop_takes_one_width_a_block(arch, order):
     product's piece of its block -- the first block whole."""
     section, step, chunks = _chunks(order, arch, matrix_groups='loop')
     assert section.tile.groups == 'loop'
-    stages = eg._step_stages(section, step)
+    stages = every._step_stages(section, step)
     for chunk in chunks:
         assert len(chunk) == len(step.products)
         assert len({piece[3:] for piece in chunk}) == 1
@@ -964,9 +965,9 @@ def test_the_first_block_s_first_piece_is_whole(monkeypatch, arch):
     def narrowed(section, step, product, k0, rows, granule):
         span = kept(section, step, product, k0, rows, granule)
         return (0, granule) if k0 == 0 and span is not None else span
-    monkeypatch.setattr(eg, 'kept_span', narrowed)
+    monkeypatch.setattr(every, 'kept_span', narrowed)
     section, step, chunks = _chunks(6, arch)
-    stages = eg._step_stages(section, step)
+    stages = every._step_stages(section, step)
     assert chunks[0][0][3:] == (0, stages[chunks[0][0][0]].width)
 
 
@@ -1187,7 +1188,7 @@ def test_wgmma_takes_i_whole_where_it_keeps_the_elements(monkeypatch):
         one = _group(order, 'sm_90a', matrix_consumers=1).section.tile
         assert (one.chunk, one.tiles) == (0, 1)
     hw = me._context('sm_90a', 's').target.hw
-    monkeypatch.setattr(eg, 'SHARED_RESERVE',
+    monkeypatch.setattr(every, 'SHARED_RESERVE',
                         hw.max_local_mem_size_per_block - 175000)
     group = _group(12, 'sm_90a')
     assert (group.section.tile.chunk, group.section.tile.tiles) == (32, 2)
@@ -1219,7 +1220,7 @@ def test_tcgen05_takes_i_whole_where_its_last_chunk_is_short(monkeypatch):
     assert (red.section.tile.chunk, red.elements) == (0, 14)
     assert _group(6, 'sm_100a', matrix_input_chunks=32).section.tile.chunk \
         == 32
-    monkeypatch.setattr(eg, 'TILE_CHUNK', 40)
+    monkeypatch.setattr(every, 'TILE_CHUNK', 40)
     assert plans(8, 12) == {8: (0, 14, 'bulk'), 12: (40, 14, 'red')}
 
 
@@ -1283,7 +1284,7 @@ def test_a_pass_s_pieces_hold_its_rows_of_b(passes, spans):
     section, step, chunks = _chunks(6, 'sm_90a', matrix_passes=passes,
                                     matrix_spans=spans)
     bounds = eg.tile_pass_bounds(section, step)
-    stages = eg._step_stages(section, step)
+    stages = every._step_stages(section, step)
     assert len(bounds) == passes and bounds[0][0] == 0
     assert bounds[-1][1] == stages[0].width
     assert all(a[1] == b[0] for a, b in zip(bounds, bounds[1:]))
@@ -1333,7 +1334,7 @@ def test_a_pass_s_first_piece_is_whole_over_the_pass(monkeypatch, passes,
             return span
         return ((span[0] + granule, span[1]) if narrow == 'first'
                 else (span[1] - granule, span[1]))
-    monkeypatch.setattr(eg, 'kept_span', narrowed)
+    monkeypatch.setattr(every, 'kept_span', narrowed)
     section, step, chunks = _chunks(6, 'sm_90a', matrix_passes=passes,
                                     matrix_spans='kept')
     granule = section.tile.granule
@@ -1384,7 +1385,7 @@ def test_one_input_slot_through_the_passes_on_the_oracle(monkeypatch,
     inputs again -- so that the next trip's inputs land in it only once the
     last pass has read them; over three trips, against NumPy and bit for
     bit what one pass gives, which the oracle's ring order checks."""
-    monkeypatch.setattr(eg, 'PRODUCER_SLOTS', ())
+    monkeypatch.setattr(every, 'PRODUCER_SLOTS', ())
     _, one = _on_the_oracle('sm_90a', 4, 31, matrix_groups=groups)
     gen, got = _on_the_oracle('sm_90a', 4, 31, matrix_passes=2,
                               matrix_groups=groups)
@@ -1567,7 +1568,7 @@ def test_every_band_gives_every_chunk_back_on_the_oracle(monkeypatch, bands,
     block a chunk -- each chunk one band's to read, every band's to take
     and give back -- over three trips, the input ring at one slot, its
     slot back at once: bit for bit what I whole gives."""
-    monkeypatch.setattr(eg, 'PRODUCER_SLOTS', ())
+    monkeypatch.setattr(every, 'PRODUCER_SLOTS', ())
     _, whole = _on_the_oracle('sm_100a', 6, 31, matrix_groups=groups,
                               matrix_bands=bands,
                               matrix_input_chunks='whole')
@@ -1586,7 +1587,7 @@ def test_the_star_slot_back_at_once_on_the_oracle(monkeypatch, groups):
     trip's star matrices staged as soon as every consumer warp has read
     this trip's, under its blocks -- over three trips, bit for bit what I
     whole gives."""
-    monkeypatch.setattr(eg, 'PRODUCER_SLOTS', ())
+    monkeypatch.setattr(every, 'PRODUCER_SLOTS', ())
     _, whole = _on_the_oracle('sm_90a', 4, 31, matrix_groups=groups,
                               matrix_input_chunks='whole')
     gen, got = _on_the_oracle('sm_90a', 4, 31, matrix_groups=groups,
@@ -1716,7 +1717,7 @@ def test_wgmma_s_bulk_epilogue_in_rounds_on_the_oracle(monkeypatch, rows):
         lo, hi, stride, _ = geometry(section, step, plo, phi)
         return lo, hi, stride, rows
     _, red = _on_the_oracle('sm_90a', 4, 17, matrix_groups='loop')
-    monkeypatch.setattr(eg, 'wgmma_bulk_geometry', fewer)
+    monkeypatch.setattr(every, 'wgmma_bulk_geometry', fewer)
     gen, bulk = _on_the_oracle('sm_90a', 4, 17, matrix_output='bulk',
                                matrix_groups='loop')
     assert gen.get_kernel().count('tensorforge::bulkReduceAdd(') == (
@@ -2436,7 +2437,7 @@ def test_the_tile_in_6xbf16(arch, order):
     assert eg.split_of(section) == '6xbf16' and eg.block_rows(section) == 16
     (step,) = [s for s in section.steps if s.lowering in eg.ASYNC_LOWERINGS]
     assert step.lowering == ('tcgen05' if arch == 'sm_100a' else 'wgmma')
-    for stage in eg._step_stages(section, step):
+    for stage in every._step_stages(section, step):
         assert (stage.form, stage.parts, stage.size, stage.k) == (
             '6xbf16', 3, 2, 16)
         assert stage.split and stage.prepared and stage.streamed
@@ -2521,7 +2522,7 @@ def test_the_table_in_6xbf16_holds_each_piece_as_its_descriptors_read_it(
     _, numbers, offsets = eg.prepared_table(section, step, sm)
     assert all(isinstance(v, int) and 0 <= v < 1 << 32 for v in numbers)
     words = np.asarray(numbers, dtype=np.uint64)
-    stages = eg._step_stages(section, step)
+    stages = every._step_stages(section, step)
     at = 0
     for chunk in chunks:
         size = 0
@@ -2665,7 +2666,7 @@ def test_i_in_chunks_in_6xbf16_on_the_oracle(arch, groups):
     section = gen.built._element_group.section
     assert (section.tile.split, section.tile.chunk) == ('6xbf16', 16)
     (step,) = [s for s in section.steps if s.lowering in eg.ASYNC_LOWERINGS]
-    assert max(st.depth for st in eg._step_stages(section, step)) == 48
+    assert max(st.depth for st in every._step_stages(section, step)) == 48
     assert (got == whole).all()
 
 
@@ -2684,7 +2685,7 @@ def test_one_slot_of_b_s_ring_in_6xbf16_on_the_oracle(monkeypatch):
     assert eg.operator_slots_tried(context) == (4, 3, 2)
     tried = eg.operator_slots_tried
     monkeypatch.setattr(
-        eg, 'operator_slots_tried',
+        every, 'operator_slots_tried',
         lambda context, split='3xtf32', engine='wgmma': tried(
             context, split, engine)[-1:])
     gen, _ = _on_the_oracle('sm_100a', 4, 17, **BF16)
@@ -2737,7 +2738,7 @@ def test_the_tile_in_6xbf16_of_two_accumulators(arch, order):
     assert tile is not None and (tile.split, tile.restart) == ('6xbf16/2', 1)
     (step,) = [s for s in section.steps if s.lowering in eg.ASYNC_LOWERINGS]
     plan = eg.bf16x6_2_plan(1)
-    for stage in eg._step_stages(section, step):
+    for stage in every._step_stages(section, step):
         assert (stage.form, stage.restart, stage.parts, stage.k) == (
             '6xbf16/2', 1, 3, 16)
         assert eg.async_plan(stage) == plan

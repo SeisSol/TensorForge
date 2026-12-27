@@ -31,6 +31,7 @@ import pytest
 import test_form_choices as tfc
 import test_multi_element as me
 import test_slot_mapping as ts
+from harness.element_group import every
 from tensorforge.generators import element_group as eg
 
 
@@ -218,7 +219,7 @@ def test_auto_declines_it_where_the_switch_is_off(monkeypatch):
     """`AUTO_READ_THEN_ADDED` off: `auto` takes no section that reads a
     tensor and then adds into it -- the per-element kernel -- where it takes
     the derivative as before."""
-    monkeypatch.setattr(eg, 'AUTO_READ_THEN_ADDED', False)
+    monkeypatch.setattr(every, 'AUTO_READ_THEN_ADDED', False)
     context = me._context('sm_90a', 's', **tfc.AUTO)
     group, why = eg.auto_plan(eg.classify(_descrs(6))[0], context)
     assert group is None and why == ('`auto` takes no section that reads Q '

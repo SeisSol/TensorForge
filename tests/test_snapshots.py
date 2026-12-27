@@ -117,7 +117,7 @@ SHOWN = {
         "gemm_addressing_none_operator", "oneapi", "pvc",
         {"sycl_dpas": True}),
 
-    # Several elements in a block (generators/element_group.py).
+    # Several elements in a block (generators/element_group).
     "slots": Shown(
         "Three elements to a warp, a lane for each column of an element",
         _VOLUME, "cuda", "sm_90", _group(multi_element_fma="slots")),

@@ -30,6 +30,7 @@ import dataclasses
 import pytest
 
 import test_multi_element as me
+from harness.element_group import every
 from tensorforge.backend.instructions.compute.primitives import nvidia
 from tensorforge.common.exceptions import InternalError
 from tensorforge.generators import element_group as eg
@@ -183,10 +184,10 @@ def test_the_generator_refuses_a_tf32_plan(monkeypatch):
         kwargs = {**kwargs, 'split': False, 'engine': None}
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(eg, 'fill', lambda s, c, form=None: (
+    monkeypatch.setattr(every, 'fill', lambda s, c, form=None: (
         eg.ElementGroup(group.elements, whole,
                         eg.shared_bytes(whole, group.elements)), ''))
-    monkeypatch.setattr(eg, 'lower', lowered_whole)
+    monkeypatch.setattr(every, 'lower', lowered_whole)
     with pytest.raises(InternalError, match='TF32 alone'):
         me._generate(me._descrs('chain', 7, 's'), context)
 

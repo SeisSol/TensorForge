@@ -30,6 +30,7 @@ import test_form_dispatch as fd
 import test_multi_element as me
 import test_nodal_corrector as corrector
 import test_nodal_predictor_oracle as npo
+from harness.element_group import every
 from tensorforge.generators import element_group as eg
 
 DERIVATIVE = 'gpu_derivative'
@@ -48,7 +49,8 @@ def _section(d):
 
 def _unswapped(monkeypatch):
     """The order SeisSol hands over, the copy ahead of the raise."""
-    monkeypatch.setattr(eg, '_raised_first', lambda products: list(products))
+    monkeypatch.setattr(every, '_raised_first',
+                        lambda products: list(products))
 
 
 class _T:
@@ -76,12 +78,12 @@ X, Y, A, B, OUT = (_T('x', False), _T('y', False), _T('a'), _T('b'),
 
 def test_an_output_s_phase_takes_the_steps_it_reads_through():
     s1, s2, s3 = _S(A, [X]), _S(B, [X]), _S(OUT, [A], assigns=False)
-    assert eg._feeding([s1, s2, s3]) == {id(s1), id(s3)}
+    assert every._feeding([s1, s2, s3]) == {id(s1), id(s3)}
 
 
 def test_an_assignment_ends_what_the_steps_before_it_fed():
     s1, s2, s3 = _S(A, [X]), _S(A, [Y]), _S(OUT, [A], assigns=False)
-    assert eg._feeding([s1, s2, s3]) == {id(s2), id(s3)}
+    assert every._feeding([s1, s2, s3]) == {id(s2), id(s3)}
 
 
 def test_a_step_left_out_that_reads_a_later_value_keeps_the_run_whole():
@@ -89,7 +91,8 @@ def test_a_step_left_out_that_reads_a_later_value_keeps_the_run_whole():
     the later `a`."""
     s1, s2, s3 = _S(A, [X]), _S(B, [A]), _S(A, [Y])
     s4 = _S(OUT, [A], assigns=False)
-    assert eg._feeding([s1, s2, s3, s4]) == {id(s) for s in (s1, s2, s3, s4)}
+    assert every._feeding([s1, s2, s3, s4]) == {
+        id(s) for s in (s1, s2, s3, s4)}
 
 
 ORDERS = [('elastic', 4, 's'), ('elastic', 6, 's'), ('elastic', 6, 'd'),

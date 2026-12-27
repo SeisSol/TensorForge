@@ -37,6 +37,7 @@ import test_form_choices as tfc
 import test_multi_element as me
 import test_read_update as ru
 import test_slot_mapping as ts
+from harness.element_group import every
 from tensorforge.generators import element_group as eg
 
 #: The cells of an acoustic star SeisSol's GPU layout stores, as the nodal
@@ -223,7 +224,7 @@ def test_auto_s_comment_says_how_it_took_it(monkeypatch):
     """The kernel's comment: `Q` read and then added into, taken in the slot
     form by the rows and the rule of its signature, which were measured
     without the adds."""
-    monkeypatch.setattr(eg, 'AUTO_READ_THEN_ADDED', True)
+    monkeypatch.setattr(every, 'AUTO_READ_THEN_ADDED', True)
     descrs = _descrs('elastic', 4, 's')
     context = me._context('sm_90a', 's', **tfc.AUTO)
     note = ('Q read, then added into: the slot form by the rows and the '
@@ -236,7 +237,7 @@ def test_auto_s_comment_says_how_it_took_it(monkeypatch):
 
 def test_auto_declines_it_where_the_switch_is_off(monkeypatch):
     """`AUTO_READ_THEN_ADDED` off: the per-element kernel, and why."""
-    monkeypatch.setattr(eg, 'AUTO_READ_THEN_ADDED', False)
+    monkeypatch.setattr(every, 'AUTO_READ_THEN_ADDED', False)
     descrs = _descrs('elastic', 6, 's')
     context = me._context('sm_90a', 's', **tfc.AUTO)
     group, why = eg.auto_plan(eg.classify(descrs)[0], context)

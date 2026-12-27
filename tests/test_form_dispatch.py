@@ -39,6 +39,7 @@ import test_multi_element as me
 import test_nodal_corrector as corrector
 import test_nodal_predictor_oracle as npo
 from harness import syntax
+from harness.element_group import every
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Options
 from tensorforge.frontend.yateto import DescriptionReader
@@ -407,7 +408,7 @@ def test_a_row_holds_for_what_it_states(monkeypatch, lookups):   # noqa: F811
     the architecture: a section past one of them takes a later row.  On a
     target that was not measured the row that names it, then GH200's."""
     _, choice = lookups
-    monkeypatch.setattr(eg, 'DISPATCH_CHOICES', (STATED, ANY))
+    monkeypatch.setattr(every, 'DISPATCH_CHOICES', (STATED, ANY))
     here = tfc.Section((False, 1, 1, 56, False), columns=4)
     assert choice(here, 'sm_100a') is STATED
     for keys in ({'signature': (False, 1, 7, 20, False)}, {'columns': 2}):
@@ -423,7 +424,7 @@ def test_a_row_holds_for_what_it_states(monkeypatch, lookups):   # noqa: F811
     assert choice(here, 'sm_90a') is ANY
     assert choice(here, 'sm_86') is ANY
     own = dataclasses.replace(ANY, archs=('sm_86',))
-    monkeypatch.setattr(eg, 'DISPATCH_CHOICES', (STATED, ANY, own))
+    monkeypatch.setattr(every, 'DISPATCH_CHOICES', (STATED, ANY, own))
     assert choice(here, 'sm_86') is own and choice(here, 'sm_80') is ANY
 
 
@@ -431,7 +432,7 @@ def test_a_row_of_no_rounds_is_the_form_at_every_batch(
         monkeypatch, lookups):                                   # noqa: F811
     """`rounds` 0: no second kernel, and no later row's either."""
     _, choice = lookups
-    monkeypatch.setattr(eg, 'DISPATCH_CHOICES', (
+    monkeypatch.setattr(every, 'DISPATCH_CHOICES', (
         dataclasses.replace(STATED, rounds=0), ANY))
     here = tfc.Section((False, 1, 1, 56, False), columns=4)
     assert choice(here, 'sm_100a') is None
@@ -445,7 +446,7 @@ def test_no_dispatch_row_hides_behind_the_earlier_ones(
     _, choice = lookups
     table = tuple(dataclasses.replace(row, rounds=at + 1)
                   for at, row in enumerate(eg.DISPATCH_CHOICES))
-    monkeypatch.setattr(eg, 'DISPATCH_CHOICES', table)
+    monkeypatch.setattr(every, 'DISPATCH_CHOICES', table)
     some = ((False, True), (0, 7), (1, 99), (4, 10, 20, 35, 56, 84, 120),
             (False, True))
     for row in table:

@@ -29,6 +29,7 @@ import pytest
 
 import test_multi_element as me
 from harness import machine
+from harness.element_group import every
 from tensorforge import toolchain
 from tensorforge.common.basic_types import Datatype
 from tensorforge.generators import element_group as eg
@@ -110,7 +111,7 @@ def test_engine_elements_rounds_to_what_the_engines_take():
 
 
 def test_a_step_wider_than_the_instruction_stays_on_mma_sync(monkeypatch):
-    monkeypatch.setattr(eg, 'ASYNC_N', 32)
+    monkeypatch.setattr(every, 'ASYNC_N', 32)
     assert _operator_step(_group(arch='sm_90a')).lowering == 'mma_sync'
     assert _operator_step(_group(arch='sm_100a')).lowering == 'mma_sync'
 
@@ -119,7 +120,7 @@ def test_tcgen05_takes_no_step_whose_columns_four_elements_overfill(
         monkeypatch):
     """The lowering's own refusal, before the fill rule's group sizes
     (`engine_elements`) would fall back to mma_sync's tiling anyway."""
-    monkeypatch.setattr(eg, 'TCGEN05_ROWS', 32)
+    monkeypatch.setattr(every, 'TCGEN05_ROWS', 32)
     context = me._context('sm_100a', 's', multi_element='force', **AUTO)
     section, _ = eg.classify(me._descrs('volume', 6, 's'))
     lowered = eg.lower(section, context, split=True)
@@ -173,7 +174,7 @@ def test_a_group_the_engine_does_not_take_falls_back_to_mma_sync(
     """Where no group fits the asynchronous engine's tiling, mma_sync's
     takes the section, before the FMA forms."""
     real = eg.engine_elements
-    monkeypatch.setattr(eg, 'engine_elements', lambda section, elements: (
+    monkeypatch.setattr(every, 'engine_elements', lambda section, elements: (
         None if eg.asynchronous(section) else real(section, elements)))
     assert _operator_step(_group(arch='sm_90a')).lowering == 'mma_sync'
     assert _operator_step(_group(arch='sm_100a')).lowering == 'mma_sync'
@@ -185,7 +186,7 @@ def test_a_plan_held_to_mma_sync_is_built_on_it(arch, monkeypatch):
     has it (`Generator._emit_element_group`): a plan the fill rule held to
     mma_sync is built on mma_sync, and not on the target's engine."""
     real = eg.engine_elements
-    monkeypatch.setattr(eg, 'engine_elements', lambda section, elements: (
+    monkeypatch.setattr(every, 'engine_elements', lambda section, elements: (
         None if eg.asynchronous(section) else real(section, elements)))
     src = _kernel(arch).get_kernel()
     assert 'mma.sync' in src
@@ -458,8 +459,8 @@ def _two_trips(shape, arch, monkeypatch, streamed=False, group=4, count=7,
     import numpy as np
     from tensorforge.common.basic_types import Addressing
     from tensorforge.reference import kernel_eval
-    monkeypatch.setattr(eg, 'ELEMENTS', {key: group for key in eg.ELEMENTS})
-    monkeypatch.setattr(eg, 'DEFAULT_ELEMENTS', group)
+    monkeypatch.setattr(every, 'ELEMENTS', {key: group for key in eg.ELEMENTS})
+    monkeypatch.setattr(every, 'DEFAULT_ELEMENTS', group)
     if streamed:
         _streaming(monkeypatch, arch, shape, 4)
     gen = _kernel(arch, shape, 4, 's', **options)
@@ -660,10 +661,11 @@ def _streaming(monkeypatch, arch, shape='volume', order=6):
     a product takes several, and the block's room cut to one element less
     than the resident stage needs, so that the fill rule takes the ring at
     the same group size."""
-    monkeypatch.setattr(eg, 'RING_CHUNK', 8)
+    monkeypatch.setattr(every, 'RING_CHUNK', 8)
     resident = _group(shape, order, 's', arch)
     hw = me._context(arch, 's').target.hw
-    monkeypatch.setattr(eg, 'SHARED_RESERVE', hw.max_local_mem_size_per_block
+    monkeypatch.setattr(every, 'SHARED_RESERVE',
+                        hw.max_local_mem_size_per_block
                         - (resident.shared_bytes - 1))
     group = _group(shape, order, 's', arch)
     assert eg.streamed(group.section)

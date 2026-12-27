@@ -34,6 +34,7 @@ import test_multi_element as me
 import test_nodal_corrector as corrector
 import test_nodal_predictor_oracle as npo
 import test_slot_carry as carry
+from harness.element_group import every
 from small_lists import Operations
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.options import parse_slot_part
@@ -306,7 +307,7 @@ def test_the_shuffles_are_handed_out_operand_by_operand():
     second."""
     one, other = {0: {2}, 1: {2}}, {0: {1}, 1: {0}}
     both = {0: {1, 2}, 1: {0, 2}}
-    assert eg._tables_apart(both, 2, [one, other]) == {
+    assert every._tables_apart(both, 2, [one, other]) == {
         0: {2: 0, 1: 1}, 1: {2: 0, 0: 1}}
 
 
@@ -314,7 +315,7 @@ def test_a_column_that_two_operands_have_is_brought_once():
     """Lane 0 has column 3 of either operand by its second shuffle, so the
     second operand's of lane 1 comes by that one as well."""
     one, other = {0: {2, 3}}, {0: {3}, 1: {7}}
-    assert eg._tables_apart({0: {2, 3}, 1: {7}}, 2, [one, other]) == {
+    assert every._tables_apart({0: {2, 3}, 1: {7}}, 2, [one, other]) == {
         0: {2: 0, 3: 1}, 1: {7: 1}}
 
 
@@ -322,7 +323,7 @@ def test_the_lanes_with_the_fewest_shuffles_left_choose_first():
     """Lane 1 has one left when the second operand comes, lane 0 two: it takes
     the one lane 1 has to take."""
     needs = {0: {1}, 1: {0, 2}}
-    taken = eg._tables_apart(needs, 2, [{1: {2}}, {0: {1}, 1: {0}}])
+    taken = every._tables_apart(needs, 2, [{1: {2}}, {0: {1}, 1: {0}}])
     assert taken[1] == {2: 0, 0: 1} and taken[0] == {1: 1}
 
 

@@ -43,6 +43,7 @@ import test_nodal_corrector as corrector
 import test_nodal_predictor_oracle as npo
 import test_slot_carry as carry
 import test_slot_lines as lines
+from harness.element_group import every
 from small_lists import Operations
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.exceptions import InternalError
@@ -480,16 +481,17 @@ def test_no_slot_form_where_they_have_no_place(what, monkeypatch):
         _, _, areas = _shared(*case, options)
         rooms = sorted(area.room for area in areas)
         assert rooms[-2] < rooms[-1]
-        monkeypatch.setattr(eg, 'SLOT_ORDER_BLOCKS', carry._context(
+        monkeypatch.setattr(every, 'SLOT_ORDER_BLOCKS', carry._context(
             ).target.hw.local_mem_size_per_sm // 8 // (rooms[-1] - 1))
     elif what == 'cuda':
         # Where a GPU of AMD would have room for them.
         case = ('step', 'elastic', 4, 's')
-        monkeypatch.setattr(eg, 'SLOT_ORDER_BLOCKS', 1)
+        monkeypatch.setattr(every, 'SLOT_ORDER_BLOCKS', 1)
         options.update(arch='gfx942', backend='hip')
     elif what:
         split = eg.split_mapping
-        monkeypatch.setattr(eg, 'split_mapping', lambda lanes, columns, width:
+        monkeypatch.setattr(every, 'split_mapping',
+                            lambda lanes, columns, width:
                             split(lanes, columns, lanes))
     _, plan, why = _plan(*case, **options)
     if what:
@@ -551,7 +553,7 @@ def test_the_orders_are_given_room_first(monkeypatch):
     full = held(plan).index({'R', 'S', 'T'})
     room = max(n + 2 * 20 * ('T' in into) for n, into in zip(own, held(plan)))
     assert own[full] + 2 * 40 <= room < own[full] + 2 * 60
-    monkeypatch.setattr(eg, 'SLOT_UNSTORED', room)
+    monkeypatch.setattr(every, 'SLOT_UNSTORED', room)
     plan, why = eg.slots_plan(section, carry._context('d', 'sm_90',
                                                       slot_carry=room))
     assert plan is not None, why
@@ -565,8 +567,8 @@ def test_an_order_whose_lanes_change_is_lost(monkeypatch):
                             unstored=True)
     passes = [eg.SlotPass({id(moved): {0, 1}}, {}, {}, first, 0)
               for first in (0, 9)]
-    monkeypatch.setattr(eg, 'slot_passes', lambda *_: passes)
-    monkeypatch.setattr(eg, 'slot_widths', lambda *_: (4,))
+    monkeypatch.setattr(every, 'slot_passes', lambda *_: passes)
+    monkeypatch.setattr(every, 'slot_widths', lambda *_: (4,))
     section = SimpleNamespace(dtype=Datatype.F32, steps=[
         SimpleNamespace(products=(), dest=moved)])
     held = eg.slot_carry(section, (), carry._context())
@@ -683,7 +685,7 @@ def test_a_row_neither_stored_nor_held_is_an_error(monkeypatch):
         held = plan(*given)
         return dataclasses.replace(held, keep=tuple(
             frozenset() for _ in held.keep), late=held.keep)
-    monkeypatch.setattr(eg, 'slot_carry', forgetful)
+    monkeypatch.setattr(every, 'slot_carry', forgetful)
     with pytest.raises(InternalError, match='which nothing stores, no '
                                             'register holds and no shared'):
         me._generate(corrector._read(_predictor()), carry._context())
@@ -692,7 +694,7 @@ def test_a_row_neither_stored_nor_held_is_an_error(monkeypatch):
 def test_an_order_that_lies_in_no_place_is_an_error(monkeypatch):
     """Where others do."""
     plan = eg.slot_orders
-    monkeypatch.setattr(eg, 'slot_orders', lambda *given: plan(*given)[1:])
+    monkeypatch.setattr(every, 'slot_orders', lambda *given: plan(*given)[1:])
     with pytest.raises(InternalError, match='which nothing stores, no '
                                             'register holds and no shared'):
         me._generate(corrector._read(_predictor()),

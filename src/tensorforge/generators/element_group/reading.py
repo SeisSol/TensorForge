@@ -1,0 +1,661 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""From the descriptions of a kernel to a section of the layout: `classify`
+sorts operands and products, or says what the layout has no form for."""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+from typing import Dict, List, Optional, Sequence, Set, Tuple
+
+from tensorforge.common.basic_types import Addressing, Datatype
+from tensorforge.common.matrix.tensor import SubTensor
+from tensorforge.generators.element_group.engines import _staged
+from tensorforge.generators.element_group.model import (
+    SMALL_EXTENT, Buffer, GroupSection, Kind, Product, Range, Role, Step,
+    _covers, _range, _union, unstored)
+
+
+def _operations(descrs: Sequence) -> list:
+    out = []
+    for descr in descrs:
+        ops = getattr(descr, 'operations', None)
+        out.extend(ops() if ops is not None else [descr])
+    return out
+
+
+def _addressed(tensor) -> Optional[Role]:
+    """The role a tensor's kind gives it before the products say which an
+    element's own one plays: None for an element's own."""
+    if tensor.is_tmp:
+        return Role.INTERMEDIATE
+    if tensor.addressing.kind is Addressing.NONE:
+        return Role.OPERATOR
+    return None
+
+
+def _whole(sub) -> bool:
+    """Whether a view is its tensor's whole box."""
+    box = sub.tensor.bbox
+    return (tuple(int(x) for x in sub.bbox.lower())
+            == tuple(int(x) for x in box.lower())
+            and tuple(int(x) for x in sub.bbox.upper())
+            == tuple(int(x) for x in box.upper()))
+
+
+def own_number(view) -> bool:
+    """Whether a factor -- a view over no axis -- is one number of a matrix
+    each element has of its own, at the view's offset: the geometry the
+    derivatives along the reference axes are taken to the physical ones by."""
+    tensor = view.tensor
+    return (len(view.bbox.lower()) == 0 and tensor.bbox is not None
+            and len(tensor.bbox.lower()) == len(view.offset) > 0
+            and _addressed(tensor) is None and tensor.is_dense())
+
+
+def known_number(view) -> float:
+    """A factor's number, where the description holds it: its tensor's, or of
+    a matrix the entry at the view's offset."""
+    import numpy as np
+    values = np.asarray(view.tensor.get_values())
+    at = tuple(int(x) for x in view.offset)
+    return float(values[at] if at and len(at) == values.ndim
+                 else values.reshape(-1)[0])
+
+
+def _scaled(op) -> Optional[Tuple[object, object]]:
+    """A scaled copy -- `dest (+)= src`, or `dest (+)= src * s` with `s` a
+    scalar -- as `(src, s)`, `s` None for a plain copy; else None."""
+    target = [list(t) for t in op.target]
+    permute = [list(p) for p in op.permute]
+    if len(op.ops) == 1 and target == [[0, 1]] and permute == [[0, 1]]:
+        return op.ops[0], None
+    if (len(op.ops) == 2 and target == [[0, 1], []]
+            and permute == [[0, 1], []]
+            and len(op.ops[1].bbox.lower()) == 0):
+        return op.ops[0], op.ops[1]
+    return None
+
+
+def _product_factor(op) -> Optional[object]:
+    """A scaled product's factor -- `dest (+)= s first x second`, yateto's
+    alpha as the frontend hands it on: one more operand over no axis, last,
+    its target and permutation empty (`frontend.yateto`, `GemmDescr`) -- or
+    None."""
+    if (len(op.ops) == 3 and len(op.ops[2].bbox.lower()) == 0
+            and not list(op.target[2]) and not list(op.permute[2])):
+        return op.ops[2]
+    return None
+
+
+def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
+    """The section of `descrs` as the multi-element layout runs it, or None
+    and why not -- every product classified, or none."""
+    from tensorforge.generators.descriptions import MultilinearDescr
+    ops = _operations(descrs)
+    if not ops:
+        return None, 'the section has no operations'
+    dtype = None
+    roles: Dict[int, Role] = {}
+
+    def claim(tensor, role):
+        known = roles.setdefault(id(tensor), role)
+        if known is not role:
+            return (f'{tensor.alias} is both {known.value} and '
+                    f'{role.value}')
+        return None
+
+    products: List[Product] = []
+    # Assignments of a window of an element's tensor: a chained section's
+    # (SeisSol's derivatives, an order's rows of its buffer) -- what the
+    # rest holds nothing reads -- and refused in any other.
+    windows: List[str] = []
+    for n, op in enumerate(ops):
+        if not isinstance(op, MultilinearDescr):
+            return None, (f'operation {n} is a {type(op).__name__}, which '
+                          f'the layout does not lower yet')
+        if op.guarded():
+            return None, f'operation {n} is guarded'
+        scaled = _scaled(op)
+        if scaled is not None:
+            first, scalar = scaled
+            for sub in (first, op.dest):
+                t = sub.tensor
+                if len(sub.bbox.lower()) != 2:
+                    return None, f'{t.alias} is no matrix'
+                if not t.is_tmp and _addressed(t) is not None:
+                    return None, (f'operation {n} copies {first.tensor.alias}'
+                                  f' into {op.dest.tensor.alias}: a scaled '
+                                  f'copy is of an element\'s own matrices '
+                                  f'and intermediates')
+                if not t.is_dense():
+                    return None, f'{t.alias} is stored sparse'
+                if getattr(t, 'storage_order', None) is not None:
+                    return None, f'{t.alias} is stored in an order of its own'
+                if getattr(sub, 'sliced', False):
+                    return None, f'{t.alias} is read or written as a slice'
+                if dtype is None:
+                    dtype = t.datatype
+                elif t.datatype is not dtype:
+                    return None, 'the operands are of more than one type'
+            if scalar is not None and (
+                    scalar.tensor.addressing is not Addressing.SCALAR
+                    and not scalar.tensor.has_values()
+                    and not (own_number(scalar)
+                             and scalar.tensor.datatype is dtype)):
+                return None, (f'operation {n} scales by '
+                              f'{scalar.tensor.alias}, which is no scalar '
+                              f'the kernel is handed or holds')
+            rows, cols = _range(first, 0), _range(first, 1)
+            dest_rows, dest_cols = _range(op.dest, 0), _range(op.dest, 1)
+            if cols != dest_cols or not _covers(dest_rows, rows) or (
+                    not op.add and rows != dest_rows):
+                return None, (f'operation {n} copies a window of '
+                              f'{first.tensor.alias} onto another of '
+                              f'{op.dest.tensor.alias}')
+            # Into an intermediate, a copy is a value the lanes forms compute
+            # where it is read (`Cones`), as the nodal branch's corrector
+            # forms its jump, `faceTraces - R faceTracesNeighbor`; out of one
+            # into an element's tensor it is the end of a sum (`_gathered`),
+            # or would be a phase's copy of what no memory holds.
+            why = ((not first.tensor.is_tmp
+                    and claim(first.tensor, Role.GROUP))
+                   or (not op.dest.tensor.is_tmp
+                       and claim(op.dest.tensor, Role.GROUP))
+                   or (scalar is not None
+                       and claim(scalar.tensor, Role.SCALAR)))
+            if why:
+                return None, why
+            if (not op.add and not op.dest.tensor.is_tmp
+                    and not _whole(op.dest)):
+                windows.append(f'operation {n} assigns a window of '
+                               f'{op.dest.tensor.alias}, whose rest it would '
+                               f'have to zero')
+            products.append(Product(op, Kind.SCALE, first, scalar, op.dest,
+                                    op.add))
+            continue
+        factor = _product_factor(op)
+        if len(op.ops) != (2 if factor is None else 3):
+            return None, (f'operation {n} is not a product of two matrices '
+                          f'(another arity)')
+        if ([list(t) for t in op.target][:2] != [[0, -1], [-1, 1]]
+                or [list(p) for p in op.permute][:2] != [[0, 1], [0, 1]]):
+            return None, (f'operation {n} is not a product of two matrices '
+                          f'into a matrix in their order')
+        first, second = op.ops[:2]
+        if factor is not None:
+            # yateto's alpha: a number the description holds, or a scalar
+            # the kernel is handed, as a scaled copy's factor is.
+            if (factor.tensor.addressing is not Addressing.SCALAR
+                    and not factor.tensor.has_values()):
+                return None, (f'operation {n} scales its product by '
+                              f'{factor.tensor.alias}, which is no scalar '
+                              f'the kernel is handed or holds')
+            why = claim(factor.tensor, Role.SCALAR)
+            if why:
+                return None, why
+        for sub in (first, second, op.dest):
+            t = sub.tensor
+            if len(sub.bbox.lower()) != 2:
+                return None, f'{t.alias} is no matrix'
+            if getattr(t, 'storage_order', None) is not None:
+                return None, f'{t.alias} is stored in an order of its own'
+            if getattr(sub, 'sliced', False):
+                return None, f'{t.alias} is read or written as a slice'
+            if dtype is None:
+                dtype = t.datatype
+            elif t.datatype is not dtype:
+                return None, 'the operands are of more than one type'
+        if dtype not in (Datatype.F32, Datatype.F64):
+            return None, f'{dtype} is not a floating type the layout takes'
+        if _range(first, 1) != _range(second, 0):
+            return None, f'operation {n} contracts over two extents'
+        if (_range(first, 0) != _range(op.dest, 0)
+                or _range(second, 1) != _range(op.dest, 1)):
+            return None, (f'operation {n} writes another window than its '
+                          f'operands span')
+        a, b = _addressed(first.tensor), _addressed(second.tensor)
+        if a is Role.OPERATOR and b is not Role.OPERATOR:
+            kind = Kind.OPERATOR
+            why = claim(first.tensor, Role.OPERATOR)
+            if b is None:
+                why = why or claim(second.tensor, Role.GROUP)
+        elif a is not Role.OPERATOR and b is None:
+            kind = Kind.MIXING
+            extents = [hi - lo for lo, hi in (_range(second, 0),
+                                              _range(second, 1))]
+            if max(extents) > SMALL_EXTENT:
+                return None, (f'{second.tensor.alias} is an element\'s own '
+                              f'and too large for a small operand')
+            why = claim(second.tensor, Role.SMALL)
+            if a is None:
+                why = why or claim(first.tensor, Role.GROUP)
+        else:
+            return None, (f'operation {n} multiplies {first.tensor.alias} '
+                          f'and {second.tensor.alias}: neither an operator '
+                          f'times a group operand nor a group operand times '
+                          f'an element\'s small one')
+        # Stored sparse, only an element's small operand: its stored cells
+        # are read where they are, the rest are zeros (SeisSol's `star`
+        # under its GPU memory layout, 24 of 81).  And an operator that
+        # carries its numbers, whose nonzeros the lanes forms walk where it
+        # stores them -- the nodal branch's reflection of a face's trace,
+        # stored by its entries (`lanes_only`: the warp form and the
+        # tilings read an operator as a box).  A group operand stored so,
+        # or an operator without its numbers, the layout does not read.
+        walked = (first if kind is Kind.OPERATOR
+                  and first.tensor.has_values() else None)
+        for sub in (first, second, op.dest):
+            if sub is walked:
+                continue
+            if (not sub.tensor.is_dense()
+                    and not (kind is Kind.MIXING and sub is second)):
+                return None, f'{sub.tensor.alias} is stored sparse'
+        if why:
+            return None, why
+        dest = op.dest.tensor
+        if _addressed(dest) is Role.OPERATOR:
+            return None, f'operation {n} writes the batch\'s {dest.alias}'
+        if _addressed(dest) is None:
+            why = claim(dest, Role.GROUP)
+            if why:
+                return None, why
+            if not op.add and not _whole(op.dest):
+                windows.append(f'operation {n} assigns a window of '
+                               f'{dest.alias}, whose rest it would have to '
+                               f'zero')
+        products.append(Product(op, kind, first, second, op.dest, op.add,
+                                scalar=factor))
+
+    # The sums an intermediate gathers for an element's tensor, as products
+    # into that tensor; `at`, the operation each product is of.
+    read = _read_later(products)
+    products, at, why = _gathered(_unstored_orders([products[n]
+                                                    for n in read]))
+    if why:
+        return None, why
+    gathered = len(at) < len(read)
+    at = [read[n] for n in at]
+    # An element's own tensor the section writes and reads: every write
+    # ahead of every read, and read only where written -- an output read back
+    # whole by a later phase (`GroupSection.phases`), the order before as
+    # SeisSol's derivative reads it.  Or every read ahead of every write
+    # (`updated`): the element's tensor read as it is stored, then added into
+    # -- the nodal branch's fused predictor reads `Q` as the derivative's
+    # order 0 and adds the volume's sum of the orders into it last -- or
+    # assigned as a whole, as that predictor does where the corrector ahead
+    # of it is part of the same section, whose sum with `Q` is the order 0.
+    # Its phases read it before the first of them writes it, each lane the
+    # columns of its own element.
+    writes: Dict[int, List[int]] = {}
+    spans_of: Dict[int, List[Tuple[Range, Range]]] = {}
+    for n, p in enumerate(products):
+        if not p.dest.tensor.is_tmp:
+            writes.setdefault(id(p.dest.tensor), []).append(n)
+            spans_of.setdefault(id(p.dest.tensor), []).append(
+                (_range(p.dest, 0), _range(p.dest, 1)))
+    updated = {key for key, ns in writes.items()
+               if (all(products[m].add for m in ns)
+                   or not products[ns[0]].add
+                   and any(id(sub.tensor) == key for q in products[:ns[0]]
+                           for sub in q.operands))
+               and not any(id(sub.tensor) == key for q in products[ns[0]:]
+                           for sub in q.operands)}
+    rereads = False
+    for n, p in enumerate(products):
+        for sub in p.operands:
+            t = sub.tensor
+            if t.is_tmp or id(t) not in writes:
+                continue
+            if id(t) in updated:
+                # Read before anything adds into it: as stored.
+                continue
+            if max(writes[id(t)]) > n:
+                return None, (f'{t.alias} is written and read in the '
+                              f'section, read before its last write')
+            rows, cols = _range(sub, 0), _range(sub, 1)
+            if not any(_covers(r, rows) and _covers(c, cols)
+                       for r, c in spans_of[id(t)]):
+                return None, (f'operation {at[n]} reads {t.alias} where '
+                              f'nothing wrote it')
+            rereads = True
+    chained = rereads or any(p.kind is Kind.SCALE and not p.dest.tensor.is_tmp
+                             for p in products)
+    if windows and not chained:
+        return None, windows[0]
+    # Intermediates: assigned before anything reads or adds to them, and
+    # read only where written.
+    assigned: Dict[int, List[Tuple[Range, Range]]] = {}
+    for n, p in enumerate(products):
+        for sub in p.operands:
+            t = sub.tensor
+            if not t.is_tmp:
+                continue
+            spans = assigned.get(id(t))
+            if spans is None:
+                return None, (f'operation {at[n]} reads {t.alias} before '
+                              f'anything writes it')
+            rows, cols = _range(sub, 0), _range(sub, 1)
+            if not any(_covers(r, rows) and _covers(c, cols)
+                       for r, c in spans):
+                return None, (f'operation {at[n]} reads {t.alias} where '
+                              f'nothing wrote it')
+        t = p.dest.tensor
+        if t.is_tmp:
+            if p.add and id(t) not in assigned:
+                return None, (f'operation {at[n]} adds into {t.alias}, '
+                              f'which nothing assigned')
+            assigned.setdefault(id(t), []).append(
+                (_range(p.dest, 0), _range(p.dest, 1)))
+    if updated:
+        products = _raised_first(products)
+    section = _section(_steps(products), dtype)
+    if gathered:
+        section = dataclasses.replace(section, gathered=True)
+    return section, ''
+
+
+def _gathered(products: Sequence[Product]
+              ) -> Tuple[List[Product], List[int], str]:
+    """`products` with each sum an intermediate gathers for an element's
+    tensor taken as products into that tensor -- `T = A0 X0; T += A1 X1; ...;
+    Q += T` as `Q += A0 X0; Q += A1 X1; ...` -- and the operation each is of;
+    and why an intermediate copied into an element's tensor is no such sum,
+    or ''.
+
+    The nodal branch's corrector hands its four faces over so, to have their
+    contributions, which nearly cancel, summed before the cell's much larger
+    value takes them: in F32 a wave drifts otherwise, face after face
+    rounded to that value.  A step's products are summed before its output
+    takes them in every form of the layout -- the slot form's columns start
+    from zero, a matrix tiling's D and a warp's outputs are whole when they
+    are added, and the lanes form's columns are where the section says so
+    (`GroupSection.gathered`) -- so that the sum's products are one step into
+    the output, and the intermediate is nothing the section holds.
+
+    Of products alone, all of one kind and one step (`_steps`): the copy
+    unscaled and the intermediate's one reader, nothing touching the output
+    between the first product and the copy, and every product within the
+    window the copy takes; an assigning copy's first product over all of the
+    output, which it then assigns."""
+    out: List[Tuple[int, Product]] = list(enumerate(products))
+    for n, copy in enumerate(products):
+        if (copy.kind is not Kind.SCALE or not copy.first.tensor.is_tmp
+                or copy.dest.tensor.is_tmp):
+            continue
+        held, dest = copy.first.tensor, copy.dest.tensor
+        refused = (f'operation {n} copies the intermediate {held.alias} into '
+                   f'{dest.alias}: an intermediate is copied into an '
+                   f'intermediate alone, but at the end of a sum of products '
+                   f'it gathers -- ')
+        begins = [m for m in range(n) if products[m].dest.tensor is held
+                  and not products[m].add]
+        if not begins:
+            return [], [], f'{refused}nothing assigns it before'
+        first = begins[-1]
+        behind = next((m for m in range(n + 1, len(products))
+                       if products[m].dest.tensor is held
+                       and not products[m].add), len(products))
+        members = [m for m in range(first, n)
+                   if products[m].dest.tensor is held]
+        window = [_range(copy.first, axis) for axis in (0, 1)]
+        why = ''
+        if copy.second is not None:
+            why = 'the copy is scaled'
+        elif (len({products[m].kind for m in members}) > 1
+              or products[first].kind is Kind.SCALE):
+            why = 'it is more than products of one kind'
+        for m in range(first, behind):
+            q = products[m]
+            if m != n and any(sub.tensor is held for sub in q.operands):
+                why = why or f'operation {m} reads it too'
+            if m > n and q.dest.tensor is held:
+                why = why or f'operation {m} adds into it behind the copy'
+            if first <= m < n and (q.dest.tensor is dest or any(
+                    sub.tensor is dest for sub in q.operands)):
+                why = why or (f'operation {m} touches {dest.alias} before '
+                              f'the copy')
+        if not why and not all(
+                _covers(window[axis], _range(products[m].dest, axis))
+                for m in members for axis in (0, 1)):
+            why = 'the copy leaves cells of it'
+        if not why and not copy.add and not all(
+                _range(products[first].dest, axis) == window[axis]
+                == _range(copy.dest, axis) for axis in (0, 1)):
+            why = f'its first product leaves cells of {dest.alias}'
+        if why:
+            return [], [], refused + why
+        taken = {m: dataclasses.replace(
+            products[m], dest=SubTensor(dest, products[m].dest.bbox),
+            add=copy.add or m != first) for m in members}
+        out = [(m, taken.get(m, p)) for m, p in out if m != n]
+        # What a later product writes over closes the step that reads it
+        # (`_steps`), and the forms other than the lanes' add step by step.
+        steps = [s for s in _steps([p for _, p in out])
+                 if any(p is q for p in s.products for q in taken.values())]
+        if len(steps) > 1:
+            return [], [], (f'{refused}its products read an intermediate '
+                            f'written anew between them')
+    return [p for _, p in out], [m for m, _ in out], ''
+
+
+def _stand_in(tensor, value: int):
+    """The tensor of the element's that nothing stores which stands for a
+    `value` of `tensor`, an intermediate -- the first it is assigned, or the
+    second: one for all classifications of a description, whose plan and
+    lowering tell tensors apart by identity."""
+    standing = vars(tensor).setdefault('stand_ins', {})
+    if value not in standing:
+        order = copy.copy(tensor)
+        order.is_tmp, order.unstored = False, True
+        standing[value] = order
+    return standing[value]
+
+
+def _read_later(products: Sequence[Product]) -> List[int]:
+    """The places of the `products` a kernel needs: those that write a tensor
+    of the element's, and an intermediate that one of them reads further on.
+    The others are no part of a section: a phase of theirs would have no
+    output (`GroupSection.phases`)."""
+    needed: Set[int] = set()
+    places = []
+    for n in reversed(range(len(products))):
+        dest = products[n].dest.tensor
+        if dest.is_tmp and id(dest) not in needed:
+            continue
+        places.append(n)
+        needed.update(id(sub.tensor) for sub in products[n].operands
+                      if sub.tensor.is_tmp)
+    return places[::-1]
+
+
+def _unstored_orders(products: Sequence[Product]) -> List[Product]:
+    """`products` with each intermediate that is an order of a chain taken as
+    a tensor of the element's that nothing stores (`unstored`): what a
+    mixing product computes, or what is computed from one, and that is read
+    for more than one output, an order among them -- the derivatives of the
+    nodal branch's fused predictor where no neighbor asks for them,
+    `gpu_derivative[1]`, which its next order, `I` and `Q` read.  So the
+    section has the phases it has where they are stored
+    (`GroupSection.phases`), and its slot form holds from one to the next
+    what no memory does (`slot_carry`).
+
+    Not an intermediate that a single output's steps read: they compute it,
+    or hold its column to mix it (`Cones`).  A name assigned again is another
+    intermediate from there on."""
+    assigned: Dict[int, int] = {}
+
+    def value(sub):
+        """The intermediate that `sub` is a window of, `(id, value)`: None
+        for the element's tensors."""
+        if sub is None or not sub.tensor.is_tmp:
+            return None
+        return id(sub.tensor), assigned.get(id(sub.tensor), 0)
+
+    # The intermediates each product reads and writes, and those computed
+    # from one that is mixed.
+    named, mixed = [], set()
+    for p in products:
+        first, second = value(p.first), value(p.second)
+        if p.dest.tensor.is_tmp and not p.add:
+            key = id(p.dest.tensor)
+            assigned[key] = assigned.get(key, 0) + 1
+        dest = value(p.dest)
+        named.append((first, second, dest))
+        if dest is not None and (p.kind is Kind.MIXING or first in mixed
+                                 or second in mixed):
+            mixed.add(dest)
+    # What each is read for, from the last product back.
+    read_for: Dict[tuple, Set[object]] = {}
+    orders: Dict[tuple, object] = {}
+    for p, (first, second, dest) in zip(reversed(products), reversed(named)):
+        into = {id(p.dest.tensor)} if dest is None else read_for.get(dest,
+                                                                     set())
+        if dest in mixed and len(into) > 1:
+            orders.setdefault(dest, _stand_in(p.dest.tensor, dest[1]))
+        if dest in orders:
+            into = {dest}
+        for each in (first, second):
+            if each is not None:
+                read_for.setdefault(each, set()).update(into)
+    if not orders:
+        return list(products)
+
+    def taken(sub, key):
+        if key not in orders:
+            return sub
+        return SubTensor(orders[key], sub.bbox, sub.offset, sub.sliced)
+
+    return [dataclasses.replace(p, **{
+        name: taken(getattr(p, name), key)
+        for name, key in zip(('first', 'second', 'dest'), keys)})
+            for p, keys in zip(products, named)]
+
+
+def _raised_first(products: Sequence[Product]) -> List[Product]:
+    """`products` with each copy that assigns an element's tensor and the
+    product right after it that adds into it taken the other way round --
+    `X = a Y; X += A B` as `X = A B; X += a Y` -- where both write the same
+    window and neither reads `X`: the same two terms, the sum in the other
+    order.  Asked of a section that reads an element's tensor and then adds
+    into it (`classify`'s `updated`): the Bernstein basis' predictor, whose
+    `I = power(0) Q; I += elevateDegree x taylorSum_1` otherwise runs the
+    copy in a phase of copies ahead of the orders -- `I` written there,
+    read back five phases on and written again -- where the product then
+    assigns `I` and the copy adds into it in the same column pass, `I` read
+    back right after the pass wrote it (`multi_element._scaled`), from the
+    cache rather than from memory.  What SeisSol's hornerTaylor writes with the
+    two terms swapped (BP1's `sw`, 0.983x and 0.967x of the order as handed
+    over at o6 in F32 on GB200, elastic and acoustic, Horizon 140606).  The
+    Taylor expansion, of the same pair but nothing read and added into,
+    keeps its order, as it was measured."""
+    out = list(products)
+    for n in range(len(out) - 1):
+        copied, raised = out[n], out[n + 1]
+        dest = copied.dest.tensor
+        if (copied.kind is not Kind.SCALE or copied.add or dest.is_tmp
+                or raised.kind is Kind.SCALE or not raised.add
+                or raised.dest.tensor is not dest
+                or _range(raised.dest, 0) != _range(copied.dest, 0)
+                or _range(raised.dest, 1) != _range(copied.dest, 1)
+                or any(sub.tensor is dest
+                       for sub in copied.operands + raised.operands)):
+            continue
+        out[n] = dataclasses.replace(raised, add=False)
+        out[n + 1] = dataclasses.replace(copied, add=True)
+    return out
+
+
+#: Each kind's lowering, so far.
+LOWERING = {Kind.OPERATOR: 'fma', Kind.MIXING: 'rows', Kind.SCALE: 'scale'}
+
+
+def _steps(products: Sequence[Product]) -> Tuple[Step, ...]:
+    """The products as steps, in the order they run: a product joins the
+    open step into its destination where it accumulates, is of the step's
+    kind, and nothing since that step opened read its destination or
+    wrote what it reads.  A step runs where it closes."""
+    out: List[Step] = []
+    open_steps: List[List[Product]] = []
+
+    def close(members):
+        open_steps.remove(members)
+        out.append(Step(tuple(members), LOWERING[members[0].kind]))
+
+    for p in products:
+        reads = {id(sub.tensor) for sub in p.operands}
+        dest = id(p.dest.tensor)
+        for members in list(open_steps):
+            read_by = {id(sub.tensor) for m in members for sub in m.operands}
+            if id(members[0].dest.tensor) in reads or dest in read_by:
+                close(members)
+        into = [m for m in open_steps if id(m[0].dest.tensor) == dest]
+        # A scaled copy is a step of its own: a chained section's phases take
+        # each where what it copies is whole (`GroupSection.phases`).
+        if (into and p.add and p.kind is into[0][0].kind
+                and p.kind is not Kind.SCALE):
+            into[0].append(p)
+            continue
+        for members in into:
+            close(members)
+        open_steps.append([p])
+    for members in list(open_steps):
+        close(members)
+    return tuple(out)
+
+
+def _section(steps: Tuple[Step, ...], dtype) -> GroupSection:
+    operators, outputs, scalars = [], [], []
+    boxes: Dict[int, Tuple[object, Role, List[Range], List[Range]]] = {}
+
+    def keep(tensor, role, sub):
+        entry = boxes.setdefault(id(tensor), (tensor, role, [], []))
+        entry[2].append(_range(sub, 0))
+        entry[3].append(_range(sub, 1))
+
+    for p in (p for s in steps for p in s.products):
+        if p.kind is Kind.SCALE:
+            # A copy into an intermediate is no output: a value of the
+            # section (`Cones`), as an operator step's intermediate is.
+            keep(p.first.tensor, Role.INTERMEDIATE if p.first.tensor.is_tmp
+                 else Role.GROUP, p.first)
+            if p.second is not None and not any(
+                    t is p.second.tensor for t in scalars):
+                scalars.append(p.second.tensor)
+            if p.dest.tensor.is_tmp:
+                keep(p.dest.tensor, Role.INTERMEDIATE, p.dest)
+            elif not unstored(p.dest.tensor) and not any(
+                    o is p.dest.tensor for o in outputs):
+                outputs.append(p.dest.tensor)
+            continue
+        if p.scalar is not None and not any(
+                t is p.scalar.tensor for t in scalars):
+            scalars.append(p.scalar.tensor)
+        for sub in (p.first, p.second):
+            t = sub.tensor
+            if t.is_tmp:
+                keep(t, Role.INTERMEDIATE, sub)
+            elif t.addressing.kind is Addressing.NONE:
+                if not any(o is t for o in operators):
+                    operators.append(t)
+            else:
+                small = p.kind is Kind.MIXING and sub is p.second
+                keep(t, Role.SMALL if small else Role.GROUP, sub)
+        t = p.dest.tensor
+        if t.is_tmp:
+            keep(t, Role.INTERMEDIATE, p.dest)
+        elif not unstored(t) and not any(o is t for o in outputs):
+            outputs.append(t)
+    inputs, intermediates = [], []
+    for tensor, role, rows, cols in boxes.values():
+        if unstored(tensor):
+            continue
+        buffer = Buffer(tensor, role, _union(rows), _union(cols))
+        (intermediates if role is Role.INTERMEDIATE else inputs).append(
+            buffer)
+    section = GroupSection(steps, tuple(operators), tuple(inputs),
+                           tuple(intermediates), tuple(outputs), dtype,
+                           scalars=tuple(scalars))
+    return _staged(section, 0)

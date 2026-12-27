@@ -30,6 +30,7 @@ import test_slot_carry as carry
 import test_slot_order as order
 from harness import machine
 from harness.accesses import access
+from harness.element_group import every
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.options import parse_slot_lines
 from tensorforge.frontend.yateto import DescriptionReader
@@ -119,8 +120,8 @@ def _areas(passes, tensors, monkeypatch, size=4, align=128, warps=1,
     plan = SimpleNamespace(
         warps=warps, phases=(), carry=held, mapping=SimpleNamespace(
             lanes=lanes, elements=32 // lanes, width=32))
-    monkeypatch.setattr(eg, 'slot_passes', lambda *_: list(passes))
-    monkeypatch.setattr(eg, 'slot_widths',
+    monkeypatch.setattr(every, 'slot_passes', lambda *_: list(passes))
+    monkeypatch.setattr(every, 'slot_widths',
                         lambda *_: widths or (16 // size,))
     return eg.slot_areas(section, plan, _context(**options),
                          lambda t: align)

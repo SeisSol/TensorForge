@@ -54,6 +54,7 @@ import pytest
 
 import test_multi_element as me
 import test_slot_mapping as sm
+from harness.element_group import every
 from tensorforge.common.basic_types import Datatype
 from tensorforge.frontend.yateto import DescriptionReader
 from tensorforge.generators import element_group as eg
@@ -726,7 +727,7 @@ def test_a_row_holds_from_its_least_to_its_most_rows(monkeypatch):
     its rows follows the one for fewer rows, and the first one holds."""
     row = eg.LanesOnlyChoice('mixed', 'sm_100', (Datatype.F32,), (35, 84), 0,
                              'measured')
-    monkeypatch.setattr(eg, 'LANES_ONLY_CHOICES', (row,))
+    monkeypatch.setattr(every, 'LANES_ONLY_CHOICES', (row,))
     assert [rows for rows in CELL_ROWS.values()
             if _row('mixed', 'sm_100a', Datatype.F32, rows, 9)
             is row] == [35, 56, 84]

@@ -37,6 +37,7 @@ import hiorder_fixture as hf
 import seissol_suite as fx
 import test_multi_element as me
 import test_slot_mapping as sm
+from harness.element_group import every
 from tensorforge.common.basic_types import Datatype
 from tensorforge.frontend.yateto import DescriptionReader
 from tensorforge.generators import element_group as eg
@@ -140,7 +141,7 @@ def lookups(monkeypatch):
                        ('output_columns', lambda s: s.columns),
                        ('operator_numbers', lambda s: s.numbers),
                        ('lanes_only', lambda s: 'stated' if s.only else None)):
-        monkeypatch.setattr(eg, name, read)
+        monkeypatch.setattr(every, name, read)
     contexts = {(arch, precision): me._context(arch, precision)
                 for arch in ARCHS for precision in 'sd'}
 
@@ -219,7 +220,7 @@ def test_a_row_holds_for_the_parts_of_a_signature_it_leaves_open(monkeypatch,
                         'element', 'stated', least=56)
     later = dataclasses.replace(row, signature=(None,) * 5, least=None,
                                 form='slots')
-    monkeypatch.setattr(eg, 'FORM_CHOICES', (row, later))
+    monkeypatch.setattr(every, 'FORM_CHOICES', (row, later))
     for signature, taken in (((False, 1, 1, 56, False), row),
                              ((False, 1, 3, 120, False), row),
                              ((False, 1, 1, 55, False), later),
@@ -234,15 +235,15 @@ def test_gh200_s_rows_hold_where_nothing_was_measured(monkeypatch, lookups):
     table's order; on any other target those that name it, wherever they
     stand, and behind them GH200's."""
     choice, _ = lookups
-    gb200, gh200, every, own = rows = [
+    gb200, gh200, free, own = rows = [
         eg.FormChoice((None,) * 5, (Datatype.F32,), archs, 'element', 'stated')
         for archs in (('sm_100',), ('sm_90',), None, ('sm_86',))]
     here = Section((False, 1, 1, 56, False))
     for table, taken in ((rows, (gh200, own, gh200, gb200, gh200)),
-                         ((every, gh200, own),
-                          (every, own, every, every, every)),
+                         ((free, gh200, own),
+                          (free, own, free, free, free)),
                          ((gb200, own), (None, own, None, gb200, None))):
-        monkeypatch.setattr(eg, 'FORM_CHOICES', tuple(table))
+        monkeypatch.setattr(every, 'FORM_CHOICES', tuple(table))
         assert [choice(here, arch) for arch in ARCHS] == list(taken)
 
 
@@ -267,11 +268,11 @@ def test_rows_of_whole_lines_hold_where_the_form_writes_them(arch, asked,
     alone = eg.LanesOnlyChoice('added', 'sm_90', (Datatype.F32,), (1, 9), 0,
                                'stated', lines=True)
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(eg, 'LANES_ONLY_CHOICES', (alone,))
+        patch.setattr(every, 'LANES_ONLY_CHOICES', (alone,))
         for name, read in (('lanes_only_kind', lambda s: 'added'),
                            ('Cones', lambda s: SimpleNamespace(rows=(0, 9))),
                            ('output_columns', lambda s: 9)):
-            patch.setattr(eg, name, read)
+            patch.setattr(every, name, read)
         assert (eg.lanes_only_choice(Section(either.signature), context)
                 is (alone if held else None))
 
@@ -317,7 +318,7 @@ def test_a_row_holds_for_its_columns_and_up_to_its_nonzeros(monkeypatch,
                         'slots', 'stated', numbers=600, columns=(2, 9))
     later = dataclasses.replace(row, numbers=None, columns=None,
                                 form='element')
-    monkeypatch.setattr(eg, 'FORM_CHOICES', (row, later))
+    monkeypatch.setattr(every, 'FORM_CHOICES', (row, later))
     for columns, numbers, taken in ((2, 600, row), (9, 600, row),
                                     (9, 1, row), (1, 600, later),
                                     (10, 600, later), (9, 601, later)):
@@ -426,7 +427,7 @@ def test_every_row_names_a_seissol_kernel_and_its_jobs():
         None, {}).read(fx.description(system, f'{system}-o8-d',
                                       'gpu_neighborFluxExt[0]'))[0])[0]))
     for row in eg.FORM_CHOICES:
-        assert any(eg._states(row.signature, signature)
+        assert any(every._states(row.signature, signature)
                    and signature[3] >= (row.least or 0)
                    for signature in signatures), row.why
         assert re.search(r'(Vista|Horizon) \d+|local run, \d{4}-\d\d-\d\d',
@@ -730,7 +731,7 @@ def test_where_the_tile_refuses_auto_takes_the_rows_fallback(
     (`tile_refusal`, here made to) leaves it to the row's fallback, and the
     kernel's comment, or the plan's reason, says so -- under
     `accuracy=relaxed`, which takes the tile's 3xTF32."""
-    monkeypatch.setattr(eg, 'tile_plan',
+    monkeypatch.setattr(every, 'tile_plan',
                         lambda *args, **kwargs: (None, 'refused here'))
     descrs = _kernel(kernel, order)
     context = me._context(arch, 's', **AUTO, **RELAXED)
@@ -757,9 +758,9 @@ def test_a_row_without_a_fallback_leaves_the_section_to_autos_rule(
     descrs = _kernel('gpu_volume', 8)
     context = me._context('sm_100a', 's', **AUTO, **RELAXED)
     row = eg.form_choice(eg.classify(descrs)[0], context)
-    monkeypatch.setattr(eg, 'FORM_CHOICES',
+    monkeypatch.setattr(every, 'FORM_CHOICES',
                         (dataclasses.replace(row, fallback=None),))
-    monkeypatch.setattr(eg, 'tile_plan',
+    monkeypatch.setattr(every, 'tile_plan',
                         lambda *args, **kwargs: (None, 'refused here'))
     group = eg.plan(descrs, context)
     assert _form(group) == 'slots'

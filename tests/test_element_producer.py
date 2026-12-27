@@ -29,6 +29,7 @@ import warnings
 import pytest
 
 import test_multi_element as me
+from harness.element_group import every
 from tensorforge.common.basic_types import Datatype
 from tensorforge.generators import element_group as eg
 
@@ -110,7 +111,7 @@ def test_no_bulk_input_no_producer():
     section, _ = eg.classify(me._descrs('volume', 6, 's'))
     lowered = eg.lower(section, context, split=True, ring=2)
     assert eg.producer_refusal(lowered, context) is None
-    star_only = eg.dataclasses.replace(lowered, inputs=tuple(
+    star_only = dataclasses.replace(lowered, inputs=tuple(
         b for b in lowered.inputs if b.tensor.alias != 'I'))
     assert 'no input a bulk copy takes' in eg.producer_refusal(star_only,
                                                                context)
@@ -146,7 +147,7 @@ def test_a_star_stored_sparse_goes_through_the_ring(arch, elements):
 def test_the_ring_is_counted_in_the_blocks_room():
     group = _plan()
     section = group.section
-    single = eg.dataclasses.replace(section, ring=0)
+    single = dataclasses.replace(section, ring=0)
     inputs = sum(b.per_element for b in section.inputs)
     assert (group.shared_bytes - eg.shared_bytes(single, group.elements)
             == 4 * ((section.ring - 1) * inputs * group.elements
@@ -304,8 +305,8 @@ def _two_trips(shape, arch, monkeypatch, count=7, poison=False, order=4,
                 return float('nan')
             return read(self, base, idx)
         monkeypatch.setattr(kernel_eval.Slot, 'read', poisoned)
-    monkeypatch.setattr(eg, 'ELEMENTS', {key: group for key in eg.ELEMENTS})
-    monkeypatch.setattr(eg, 'DEFAULT_ELEMENTS', group)
+    monkeypatch.setattr(every, 'ELEMENTS', {key: group for key in eg.ELEMENTS})
+    monkeypatch.setattr(every, 'DEFAULT_ELEMENTS', group)
     gen = _kernel(arch, shape, order, **options)
     built = gen.built._element_group
     assert built.elements == group and built.section.ring

@@ -18,6 +18,7 @@ import warnings
 import pytest
 
 import seissol_suite as suite
+from harness.element_group import every
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.exceptions import GenerationError
@@ -106,7 +107,7 @@ def test_auto_one_round_yields_to_the_xe_cores(monkeypatch):
     held true here: no Intel kernel takes it yet).  Asked for a grid by the
     Xe-cores, the grid loops, and the launch says so."""
     from tensorforge.generators import element_group
-    monkeypatch.setattr(element_group, 'slot_one_round',
+    monkeypatch.setattr(every, 'slot_one_round',
                         lambda group, context: True)
     plain = _generate('oneapi')
     assert plain._grid_one_round()

@@ -28,6 +28,7 @@ import test_nodal_corrector as corrector
 import test_nodal_predictor as nodal
 import test_nodal_predictor_oracle as npo
 import test_slot_mapping as sm
+from harness.element_group import every
 from tensorforge.backend.instructions.compute.multi_element import _Carried
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.exceptions import InternalError
@@ -189,8 +190,8 @@ def test_a_column_is_held_for_lanes_that_have_the_same(monkeypatch):
         return eg.SlotPass({id(t): {0, 1, 2, 3} for t in tensors}, {}, {},
                            first, 0)
     passes = [one(0, same, moved), one(0, same), one(9, moved)]
-    monkeypatch.setattr(eg, 'slot_passes', lambda *_: passes)
-    monkeypatch.setattr(eg, 'slot_widths', lambda *_: (4,))
+    monkeypatch.setattr(every, 'slot_passes', lambda *_: passes)
+    monkeypatch.setattr(every, 'slot_widths', lambda *_: (4,))
     section = SimpleNamespace(dtype=Datatype.F32, steps=[
         SimpleNamespace(products=(), dest=t) for t in (same, moved)])
     carry = eg.slot_carry(section, (), _context(slot_carry=100))
@@ -282,11 +283,11 @@ def _asks(height, rows, size=4, align=64, columns=9, read=False, first=0):
     each = eg.SlotPass({id(tensor): {0}} if read else {}, {},
                        {id(tensor): set(rows)}, first, 0)
     plans = [None, SimpleNamespace(mapping=SimpleNamespace(lanes=columns))]
-    kept, eg.slot_passes = eg.slot_passes, lambda *_: [each]
+    kept, every.slot_passes = every.slot_passes, lambda *_: [each]
     try:
         asks = eg.slot_asks(section, plans, _context(), lambda t: align)
     finally:
-        eg.slot_passes = kept
+        every.slot_passes = kept
     assert all(ask.tensor is tensor and ask.first == first for ask in asks)
     return [ask.row for ask in asks]
 

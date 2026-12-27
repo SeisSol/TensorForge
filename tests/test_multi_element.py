@@ -37,6 +37,7 @@ import pytest
 from harness import machine
 from harness.accesses import access
 from harness.compare import furthest, normwise
+from harness.element_group import every
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.options import Options
@@ -317,7 +318,7 @@ def test_a_reused_intermediate_splits_the_steps():
 
 def test_a_small_operand_is_small(monkeypatch):
     """An element's own operand wider than `SMALL_EXTENT` mixes nothing."""
-    monkeypatch.setattr(eg, 'SMALL_EXTENT', 8)
+    monkeypatch.setattr(every, 'SMALL_EXTENT', 8)
     assert 'too large for a small operand' in eg.classify(_volume())[1]
 
 
@@ -467,7 +468,7 @@ def test_the_halving_tries_the_smallest_group_last(monkeypatch):
     need = min(eg.shared_bytes(eg.lower(section, context, split=halves), 7)
                for halves in (True, False))
     room = context.target.hw.max_local_mem_size_per_block
-    monkeypatch.setattr(eg, 'SHARED_RESERVE', room - need + 1)
+    monkeypatch.setattr(every, 'SHARED_RESERVE', room - need + 1)
     group, why = eg.fill(section, context)
     assert group is not None, why
     assert group.elements == eg.MIN_ELEMENTS
@@ -484,7 +485,7 @@ def test_the_matrix_engines_follow_the_switch(options, default, lowering,
     where it is not; the mixing steps stay on the FMA units either way --
     block-wide beside the tiling (`mix`), a warp an element beside the FMA
     form (`rows`)."""
-    monkeypatch.setattr(eg, 'MATRIX', default)
+    monkeypatch.setattr(every, 'MATRIX', default)
     section = eg.classify(_volume())[0]
     group = eg.fill(section, _context(**options))[0]
     mixing = 'mix' if lowering == 'mma_sync' else 'rows'
@@ -519,7 +520,7 @@ def test_the_star_step_beside_the_tiling_is_block_wide(arch, precision,
         dataclasses.replace(s, lowering='rows') if s.lowering == 'mix'
         else s for s in tiled.steps))
     assert [b.pitch for b in section.intermediates] == [
-        b.pitch for b in eg._pitched(plain).intermediates]
+        b.pitch for b in every._pitched(plain).intermediates]
     kernel = _generate(_descrs('volume', 6, precision), context).get_kernel()
     rows = group.elements * 9
     assert f'% {rows};' in kernel and f'/ {rows};' in kernel
@@ -586,7 +587,7 @@ def test_b_comes_split_where_it_costs_no_group_size(order, arch, elements,
     after A's (`Buffer.halves`) where the layout's switch takes those
     (`HALVES`), which spare the walk more splits: on sm_120 at o6 two of
     A's buffers then take the room B's halves would."""
-    monkeypatch.setattr(eg, 'HALVES', switch)
+    monkeypatch.setattr(every, 'HALVES', switch)
     section = eg.classify(_volume(order, 's'))[0]
     group = eg.fill(section, _context(arch))[0]
     assert group.elements == elements
@@ -1051,7 +1052,7 @@ def test_the_column_classes_share_the_blocks_warps(monkeypatch):
     """Classes times ranges are at most the block's warps (`LANE_WARPS`):
     at four warps the o6 F64 volume's two row ranges take two column
     classes, not the three a range alone would."""
-    monkeypatch.setattr(eg, 'LANE_WARPS', 4)
+    monkeypatch.setattr(every, 'LANE_WARPS', 4)
     section = eg.classify(_descrs('volume', 6, 'd'))[0]
     lanes, why = eg.lanes_plan(section, _context('sm_90', 'd'))
     assert lanes is not None, why
@@ -1528,7 +1529,7 @@ def test_auto_takes_one_row_range(monkeypatch):
     """Where the plan cuts the output into ranges -- here at a budget that
     holds no o6 volume in one -- `auto` takes nothing: each range computes
     again the rows of the intermediate the other needs too."""
-    monkeypatch.setattr(eg, 'LANE_REGISTERS', 120)
+    monkeypatch.setattr(every, 'LANE_REGISTERS', 120)
     section = eg.classify(_volume(6, 's'))[0]
     lanes = eg.lanes_plan(section, _pvc(**AUTO))[0]
     assert lanes is not None and len(lanes.ranges) == 2
@@ -1986,7 +1987,7 @@ def test_the_walk_in_slots_computes_on_the_oracle(monkeypatch):
     which o6 F32 on sm_90 takes three of where it may: A kept over the
     slots, a slot's tile multiplied where it holds one -- the walk that
     tests each slot's stored tile against -1."""
-    monkeypatch.setattr(eg, 'TILE_SLOTS', 3)
+    monkeypatch.setattr(every, 'TILE_SLOTS', 3)
     (_, units), = _walks()
     assert units.slots > 1 and any(
         place < 0 for walked in units.entries for entries in walked
@@ -2004,8 +2005,8 @@ def test_a_grid_aligned_to_the_tiles_computes_on_the_oracle(shape,
     outside the output's stored cells, where `Q` is stored from row 1
     (`assign-low`) as where it is not."""
     from tensorforge.reference import kernel_eval
-    staged = eg._staged
-    monkeypatch.setattr(eg, '_staged', lambda *args, **options: staged(
+    staged = every._staged
+    monkeypatch.setattr(every, '_staged', lambda *args, **options: staged(
         *args, **{**options, 'aligned': True}))
     group = eg.plan(_descrs(shape, 6, 's'), _context(multi_element='force'))
     assert {st.n0 for st in group.section.stages if st.window} == {0}
@@ -2099,7 +2100,7 @@ def test_ldmatrix_is_a_declared_read_of_its_buffer(halves, monkeypatch):
     halves' loads of each A tile where its buffers hold them (`HALVES`)."""
     from tensorforge.backend.instructions.compute.primitives import nvidia
     from tensorforge.backend.pir.core import Effect, MemSpace, Op, walk_stmts
-    monkeypatch.setattr(eg, 'HALVES', halves)
+    monkeypatch.setattr(every, 'HALVES', halves)
     gen = _generate(_volume(6, 's'), _context(multi_element='force'))
     loads = [st for section in gen.built._sections
              for st in walk_stmts(section.body)
@@ -2205,7 +2206,7 @@ def test_the_plans_room_is_the_kernels(order, precision, arch, halves,
     """The shared memory the fill rule sizes the group by (`shared_bytes`)
     is what the kernel's launch takes: every buffer at its room, both
     halves of each that holds A's (`HALVES`)."""
-    monkeypatch.setattr(eg, 'HALVES', halves)
+    monkeypatch.setattr(every, 'HALVES', halves)
     context = _context(arch, precision, multi_element='force')
     group = eg.plan(_volume(order, precision), context)
     kernel = _generate(_volume(order, precision), context).get_kernel()
@@ -2227,7 +2228,7 @@ def test_a_in_halves_costs_no_group_size(count, monkeypatch):
     assert eg.shared_bytes(eg.lower(section, context, split=True,
                                     halves=3), 8) <= need
     room = context.target.hw.max_local_mem_size_per_block
-    monkeypatch.setattr(eg, 'SHARED_RESERVE', room - need)
+    monkeypatch.setattr(every, 'SHARED_RESERVE', room - need)
     group, why = eg.fill(section, context)
     assert group is not None, why
     assert (group.elements, eg.halves(group.section),
@@ -2497,7 +2498,7 @@ def test_a_pass_of_several_columns(shape, order, precision, monkeypatch):
     one = eg.lanes_plan(section, _context('sm_90', precision))[0]
     flops = _executed(shape, order, precision, multi_element_fma='lanes')
     monkeypatch.setitem(eg.LANE_COLUMNS, 'nvidia', 3)
-    monkeypatch.setattr(eg, 'LANE_REGISTERS', 255)
+    monkeypatch.setattr(every, 'LANE_REGISTERS', 255)
     three = eg.lanes_plan(section, _context('sm_90', precision))[0]
     assert one.columns == 1 and three.columns == 3
     assert three.ranges == one.ranges and three.classes == 3
@@ -2648,12 +2649,12 @@ def _halves_on(monkeypatch):
     """The layout's switch for A in TF32 halves on (`element_group.HALVES`,
     off by default): the fill rule takes them where the group has the
     room."""
-    monkeypatch.setattr(eg, 'HALVES', True)
+    monkeypatch.setattr(every, 'HALVES', True)
 
 
 def _no_halves(monkeypatch):
     """The switch off: every plan splits A where the tiling reads it."""
-    monkeypatch.setattr(eg, 'HALVES', False)
+    monkeypatch.setattr(every, 'HALVES', False)
 
 
 @pytest.mark.oracle
@@ -2787,7 +2788,7 @@ def test_every_element_of_two_trips_on_the_oracle(shape, order, precision,
     if columns is not None:
         for vendor in ('nvidia', 'amd'):
             monkeypatch.setitem(eg.LANE_COLUMNS, vendor, columns)
-        monkeypatch.setattr(eg, 'LANE_REGISTERS', 255)
+        monkeypatch.setattr(every, 'LANE_REGISTERS', 255)
     backend = 'cuda' if arch.startswith('sm_') else 'hip'
     context = _context(arch, precision, backend=backend,
                        **{'multi_element': 'force', **options})
@@ -2797,9 +2798,9 @@ def test_every_element_of_two_trips_on_the_oracle(shape, order, precision,
         count = group + 7
     else:
         group, count = 4, 7
-        monkeypatch.setattr(eg, 'ELEMENTS',
+        monkeypatch.setattr(every, 'ELEMENTS',
                             {key: group for key in eg.ELEMENTS})
-        monkeypatch.setattr(eg, 'DEFAULT_ELEMENTS', group)
+        monkeypatch.setattr(every, 'DEFAULT_ELEMENTS', group)
     gen = _generate(_descrs(shape, order, precision), context)
     built = gen.built._element_group
     assert built.elements == group and (built.lanes is not None) is lanes
@@ -2827,7 +2828,7 @@ def test_a_row_of_the_next_warp_that_comes_along_is_not_read(monkeypatch):
     from another warp, with nothing that orders the two."""
     from tensorforge.reference import kernel_eval
     monkeypatch.setitem(eg.LANE_COLUMNS, 'nvidia', 3)
-    monkeypatch.setattr(eg, 'LANE_REGISTERS', 255)
+    monkeypatch.setattr(every, 'LANE_REGISTERS', 255)
     gen = _generate(_descrs('volume', 4, 'd'), _context('sm_90', 'd', **LANES))
     lanes, mults = kernel_eval.launch_geometry(gen.get_launcher())
     text = gen.get_kernel()
@@ -3009,7 +3010,7 @@ def _factor(op, scalars):
     number the description holds, else the value the kernel was handed, by
     alias in `scalars`; 1 for a product of the two alone."""
     import numpy as np
-    from tensorforge.generators.element_group import _product_factor
+    from tensorforge.generators.element_group.reading import _product_factor
     factor = _product_factor(op)
     if factor is None:
         return 1.0
@@ -3100,7 +3101,7 @@ def _reference_all(descrs):
 
         written = []
         for op in ops:
-            scaled = eg._scaled(op)
+            scaled = every._scaled(op)
             if scaled is not None:
                 src, factor = scaled
                 (r0, c0), (r1, c1) = src.bbox.lower(), src.bbox.upper()
@@ -3367,7 +3368,7 @@ def _derivative_case(order, precision, output, options, batch=4099,
     outputs, scalars = {}, {}
     for descr in descrs:
         for op in descr.operations():
-            scaled = eg._scaled(op)
+            scaled = every._scaled(op)
             if scaled is not None and scaled[1] is not None:
                 t = scaled[1].tensor
                 scalars[t.alias] = (

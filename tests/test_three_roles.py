@@ -31,6 +31,7 @@ import test_multi_element as me
 import test_multi_element_async as tma
 import test_ring_object as tro
 from harness import machine
+from harness.element_group import every
 from tensorforge.backend.pir.passes import verify
 from tensorforge.common.basic_types import Datatype
 from tensorforge.generators import element_group as eg
@@ -368,7 +369,7 @@ def test_the_roles_ring_of_a_holds_in_the_model(order):
     group, _ = _group(order)
     section = group.section
     (step,) = [s for s in section.steps if s.lowering == 'tcgen05']
-    depth = max(st.depth for st in eg._step_stages(section, step))
+    depth = max(st.depth for st in every._step_stages(section, step))
     blocks = -(-depth // eg.STAR_ROWS)
     assert ring_model.violations(group.elements // 4, _a_slots(
         _kernel(order)), blocks, sync='trip') == 0

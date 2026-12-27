@@ -190,6 +190,30 @@ def test_a_mutation_names_the_function_it_is_made_in(tmp_path):
         changed('a + 1', 'a - 1', 'first')
 
 
+def test_a_package_means_its_module_with_the_anchor(tmp_path):
+    """A path that is a package: the one module of it the anchor stands in,
+    with the statement `within` names; in none or in several the mutation does
+    not apply."""
+    harness = _harness()
+    package = tmp_path / 'package'
+    package.mkdir()
+    first, second = package / 'first.py', package / 'second.py'
+    first.write_text('A = 1\n\n\ndef one():\n    return A + 1\n')
+    second.write_text('B = 2\n\n\ndef two():\n    return A + 1\n')
+    assert harness.sub(package, 'B = 2', 'B = 3', 1)()[0] == second
+    assert harness.subs(package, ('A = 1', 'A = 2'),
+                        ('def one', 'def three'))()[0] == first
+    path, text = harness.sub(package, 'A + 1', 'A - 1', 1, within='two')()
+    assert path == second and 'A - 1' in text
+    for mutation, found in (
+            (harness.sub(package, 'A + 1', 'A - 1', 1), 2),
+            (harness.sub(package, 'A + 1', 'A - 1', 1, within='three'), 0),
+            (harness.subs(package, ('C = 3', 'C = 4')), 0)):
+        with pytest.raises(AssertionError,
+                           match=f'did not apply .*{found} modules'):
+            mutation()
+
+
 def test_a_hung_run_is_caught_and_named_apart(tmp_path, monkeypatch, capsys):
     """Tests a mutation hangs would hang CI as well: caught, but reported as
     timed out and named apart from the mutations that failed a test."""

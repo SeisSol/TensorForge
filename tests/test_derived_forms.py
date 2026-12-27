@@ -23,6 +23,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from harness.element_group import every
 from tensorforge.backend.pir import engines
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.matrix import forms
@@ -184,7 +185,7 @@ def _old_prepared_table(section, step, sm):
     from tensorforge.backend.instructions.compute.multilinear import \
         _module_table_name
     from tensorforge.generators import element_group as eg
-    stages = eg._step_stages(section, step)
+    stages = every._step_stages(section, step)
     if stages[0].streamed:
         pieces = [piece for chunk in eg.ring_chunks(section, step)
                   for piece in chunk]
@@ -241,7 +242,7 @@ def test_the_prepared_tables_are_the_numbers_they_were(arch, order, shape):
     for step in group.section.steps:
         if step.lowering not in eg.ASYNC_LOWERINGS:
             continue
-        if not eg._step_stages(group.section, step)[0].prepared:
+        if not every._step_stages(group.section, step)[0].prepared:
             continue
         assert eg.prepared_table(group.section, step, sm) == \
             _old_prepared_table(group.section, step, sm)

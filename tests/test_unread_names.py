@@ -34,6 +34,7 @@ import pytest
 
 import seissol_suite
 from harness import corpus, syntax
+from harness.element_group import every
 from harness.subject import Subject
 from small_lists import Operations
 from tensorforge.backend.pir import unread
@@ -151,7 +152,7 @@ def test_only_whole_lines_go_each_of_a_name_nothing_spells(kernel,
     table of the kernel's own the table, wherever it is defined: on sm_90a
     the slot form behind the per-element kernel, which has its own."""
     if kernel[1] == 'sm_90a':
-        monkeypatch.setattr(element_group, 'DISPATCH_CHOICES', (
+        monkeypatch.setattr(every, 'DISPATCH_CHOICES', (
             element_group.DispatchChoice((None,) * 5, (F32,), ('sm_90',),
                                          'slots', 8, 'stated'),))
     # Which kernels go through the lanes' places by themselves is up to the

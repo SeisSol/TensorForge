@@ -34,6 +34,7 @@ import warnings
 
 import pytest
 
+from harness.element_group import every
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.options import Options, registry
@@ -170,8 +171,8 @@ def test_shared_bytes_compute_every_element_on_the_oracle(
     from tensorforge.common.basic_types import Addressing
     from tensorforge.reference import kernel_eval
     group, count = 4, 7
-    monkeypatch.setattr(eg, 'ELEMENTS', {key: group for key in eg.ELEMENTS})
-    monkeypatch.setattr(eg, 'DEFAULT_ELEMENTS', group)
+    monkeypatch.setattr(every, 'ELEMENTS', {key: group for key in eg.ELEMENTS})
+    monkeypatch.setattr(every, 'DEFAULT_ELEMENTS', group)
     gen = _generate(precision, share_block_buffers=True, **options)
     assert gen.built._element_group.elements == group
     kernel = gen.get_kernel()

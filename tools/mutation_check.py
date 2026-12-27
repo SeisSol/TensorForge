@@ -120,7 +120,7 @@ VALUES = Path('src/tensorforge/backend/pir/values.py')
 ROWS = Path('src/tensorforge/backend/pir/rows.py')
 STACKING = Path('src/tensorforge/generators/stacking.py')
 ME_SECTION = Path('src/tensorforge/backend/instructions/compute/multi_element.py')
-ME_GROUP = Path('src/tensorforge/generators/element_group.py')
+ME_GROUP = Path('src/tensorforge/generators/element_group')
 TERMS = Path('src/tensorforge/backend/pir/terms.py')
 GRIDDEP = Path('src/tensorforge/backend/pir/griddep.py')
 CUDA_LEXIC = Path('src/tensorforge/common/vm/lexic/cuda_lexic.py')
@@ -359,6 +359,23 @@ def _span(path, text, within):
     return spans[0]
 
 
+def _part(path, old, within=None):
+    """`path`, or where it is a package, its one module `old` stands in -- in
+    the statement `within` names, where it names one."""
+    if not path.is_dir():
+        return path
+    texts = {part: part.read_text() for part in sorted(path.glob('*.py'))}
+    held = [part for part, text in texts.items() if old in text
+            and (within is None or within in {
+                name for _, _, name in _statements(text)})]
+    if len(held) != 1:
+        raise AssertionError(
+            f'mutation did not apply to {path}: its anchor stands in '
+            f'{len(held)} modules there and not in one, so this check is no '
+            f'longer testing anything')
+    return held[0]
+
+
 def _one_place(path, found, count):
     """Refuse an anchor that stands at more places than the mutation says, or
     at fewer.  The first of them would be changed, which need not be the one
@@ -381,7 +398,8 @@ def sub(path, old, new, count=0, within=None):
     applies elsewhere does as well: `old` stands at `count` places, or it is
     refused (`_one_place`); 0 changes every place there is.  Where a line
     stands in several functions, `within` names the one that is meant, a
-    method with its class.
+    method with its class.  A `path` that is a package means the one module of
+    it that has the anchor (`_part`).
     """
     def make():
         if not path.exists():
@@ -391,11 +409,12 @@ def sub(path, old, new, count=0, within=None):
             raise AssertionError(
                 f'{path} does not exist: the file has moved, so this check is '
                 f'no longer testing anything')
-        text = path.read_text()
-        start, end = _span(path, text, within)
+        file = _part(path, old, within)
+        text = file.read_text()
+        start, end = _span(file, text, within)
         part = text[start:end]
-        _one_place(path, part.count(old), count)
-        return _applied(path, text,
+        _one_place(file, part.count(old), count)
+        return _applied(file, text,
                         text[:start] + part.replace(old, new) + text[end:],
                         start + part.find(old),
                         start + part.rfind(old) + len(old))
@@ -422,15 +441,16 @@ def subs(path, *pairs):
             raise AssertionError(
                 f'{path} does not exist: the file has moved, so this check is '
                 f'no longer testing anything')
-        text = out = path.read_text()
+        file = _part(path, pairs[0][0])
+        text = out = file.read_text()
         for old, new in pairs:
             if old not in out:
                 raise AssertionError(
-                    f'mutation did not apply to {path}: the code has moved, '
+                    f'mutation did not apply to {file}: the code has moved, '
                     f'so this check is no longer testing anything')
-            _one_place(path, out.count(old), 1)
+            _one_place(file, out.count(old), 1)
             out = out.replace(old, new)
-        return _applied(path, text, out, 0, len(text))
+        return _applied(file, text, out, 0, len(text))
     return make
 
 
@@ -6629,44 +6649,44 @@ GROUPS = {
     # host oracle's.
     'measync': ('tests/test_multi_element_async.py', [
         ('wgmma taken on a target without it',
-         sub(Path('src/tensorforge/generators/element_group.py'), "    if target.wgmma():\n        return 'wgmma'\n",
+         sub(ME_GROUP, "    if target.wgmma():\n        return 'wgmma'\n",
              "    if True:\n        return 'wgmma'\n", 1)),
         ('tcgen05 for a step four elements overfill',
-         sub(Path('src/tensorforge/generators/element_group.py'), '    if target.tcgen05() and MIN_ELEMENTS * width <= TCGEN05_ROWS:\n',
+         sub(ME_GROUP, '    if target.tcgen05() and MIN_ELEMENTS * width <= TCGEN05_ROWS:\n',
              '    if target.tcgen05():\n', 1)),
         ('a step wider than the instruction on it',
-         sub(Path('src/tensorforge/generators/element_group.py'), '    if step.rows[1] - step.rows[0] > ASYNC_N:\n        return None\n',
+         sub(ME_GROUP, '    if step.rows[1] - step.rows[0] > ASYNC_N:\n        return None\n',
              '    if False:\n        return None\n', 1)),
         ('the engine held for nothing',
-         sub(Path('src/tensorforge/generators/element_group.py'), '    choice = engine or context.get_user_options().matrix_engine\n',
+         sub(ME_GROUP, '    choice = engine or context.get_user_options().matrix_engine\n',
              "    choice = 'auto'\n", 1)),
         ('a group of parts of warpgroups',
-         sub(Path('src/tensorforge/generators/element_group.py'), '            elements -= elements % WARPGROUP_WARPS\n',
+         sub(ME_GROUP, '            elements -= elements % WARPGROUP_WARPS\n',
              '            elements -= 0\n', 1)),
         ("tcgen05's lanes overfilled",
-         sub(Path('src/tensorforge/generators/element_group.py'), '            elements = min(elements,\n                           TCGEN05_ROWS // (step.cols[1] - step.cols[0]))\n',
+         sub(ME_GROUP, '            elements = min(elements,\n                           TCGEN05_ROWS // (step.cols[1] - step.cols[0]))\n',
              '            elements = min(elements, elements)\n', 1)),
         ('the core matrices along K a row apart',
-         sub(Path('src/tensorforge/generators/element_group.py'), '        return ((n // 8) * self.depth * 8 + (k // e) * 8 * e + (n % 8) * e\n',
+         sub(ME_GROUP, '        return ((n // 8) * self.depth * 8 + (k // e) * 8 * e + (n % 8) * e\n',
              '        return ((n // 8) * self.depth * 8 + (k // e) * e + (n % 8) * e\n', 1)),
         ('the stride byte offset one core matrix',
-         sub(Path('src/tensorforge/generators/element_group.py'), '        return self.depth * 8 * self.size\n',
+         sub(ME_GROUP, '        return self.depth * 8 * self.size\n',
              '        return 128\n', 1)),
         ('B in fragments for an asynchronous engine',
-         sub(Path('src/tensorforge/generators/element_group.py'), "                      'canonical' if asynchronous else 'fragments',\n",
+         sub(ME_GROUP, "                      'canonical' if asynchronous else 'fragments',\n",
              "                      'fragments',\n", 1)),
         ('B reaching past its window where a descriptor reads it',
          sub(ME_SECTION, "                b.op('lt', BOOL, row, r1, hint='in'), hint='in'),\n",
              "                b.op('lt', BOOL, row, r1 + 2, hint='in'), hint='in'),\n", 1,
              within='MultiElementOperators._canonical')),
         ('B unsplit on the asynchronous engines',
-         sub(Path('src/tensorforge/generators/element_group.py'), "                      split and step.lowering in ('mma_sync',)\n                      + ASYNC_LOWERINGS,\n",
+         sub(ME_GROUP, "                      split and step.lowering in ('mma_sync',)\n                      + ASYNC_LOWERINGS,\n",
              "                      split and step.lowering == 'mma_sync',\n", 1)),
         ('A unpitched for the asynchronous engines',
-         sub(Path('src/tensorforge/generators/element_group.py'), "        if step.lowering not in ('mma_sync',) + ASYNC_LOWERINGS:\n",
+         sub(ME_GROUP, "        if step.lowering not in ('mma_sync',) + ASYNC_LOWERINGS:\n",
              "        if step.lowering != 'mma_sync':\n", 1)),
         ("the fill without mma_sync's tiling behind",
-         sub(Path('src/tensorforge/generators/element_group.py'), '    if tilings and asynchronous(tilings[0]):\n',
+         sub(ME_GROUP, '    if tilings and asynchronous(tilings[0]):\n',
              '    if False:\n', 1)),
         ("the warpgroup's warps on the same rows",
          sub(Path('src/tensorforge/backend/instructions/compute/multi_element.py'), "                   b.op('mul', INDEX, warp, 16, hint='m'), hint='m')\n",
@@ -6675,7 +6695,7 @@ GROUPS = {
          sub(Path('src/tensorforge/backend/instructions/compute/multi_element.py'), "                b.fence(FenceKind.REGISTERS, engine='wgmma', registers=own)\n                for ia, ib in plan.products:\n                    b.wgmma(n, halves[ia], bs[ib], accs,\n                            scale_d=0 if first else 1, layouts=layouts,\n",
              "                b.fence(FenceKind.REGISTERS, engine='wgmma', registers=own)\n                for ia, ib in plan.products:\n                    b.wgmma(n, halves[ia], bs[ib], accs,\n                            scale_d=0, layouts=layouts,\n", 1)),
         ("the products without A's lower half",
-         sub(Path('src/tensorforge/generators/element_group.py'), '    return nvidia.TF32_PLAN if stage.split else TF32_HALVES_BY_WHOLE\n',
+         sub(ME_GROUP, '    return nvidia.TF32_PLAN if stage.split else TF32_HALVES_BY_WHOLE\n',
              "    return (nvidia.terms.TermPlan('3xtf32', nvidia.TF32_FORM, nvidia.TF32_FORM, ((0, 0), (0, 1)), (0, 0))\n"
              '            if stage.split else TF32_HALVES_BY_WHOLE)\n', 1)),
         ('no wait for the products',
@@ -6765,13 +6785,13 @@ GROUPS = {
          sub(Path('src/tensorforge/generators/generator.py'), "      engine = (None if element_group.asynchronous(planned)\n                else 'mma_sync')\n",
              '      engine = None\n', 1)),
         ("the ring left out of the block's room",
-         sub(Path('src/tensorforge/generators/element_group.py'), '                       if s.terms is not None)\n                 + ring_volume(section))\n',
+         sub(ME_GROUP, '                       if s.terms is not None)\n                 + ring_volume(section))\n',
              '                       if s.terms is not None))\n', 1)),
         ('B whole tried before its stream',
-         sub(Path('src/tensorforge/generators/element_group.py'), '            tilings.append(lower(section, context, split=True,\n                                 streamed=True, prepared=asked, star=star,\n                                 output=output))\n',
+         sub(ME_GROUP, '            tilings.append(lower(section, context, split=True,\n                                 streamed=True, prepared=asked, star=star,\n                                 output=output))\n',
              '', 1)),
         ('a streamed stage staged whole besides',
-         sub(Path('src/tensorforge/generators/element_group.py'), '        if self.streamed:\n            return 0\n',
+         sub(ME_GROUP, '        if self.streamed:\n            return 0\n',
              '', 1)),
         ("the plan's stream not built",
          sub(Path('src/tensorforge/generators/generator.py'), '          streamed=element_group.streamed(planned),\n',
@@ -13675,11 +13695,18 @@ GROUPS['mutantplace'] = ('tests/test_mutation_harness.py', [
          '    if count and found and found != count:\n', '    if False:\n', 1)),
     ('the places of an anchor among several not counted',
      sub(Path('tools/mutation_check.py'),
-         '            _one_place(path, out.count(old), 1)\n', '', 1)),
+         '            _one_place(file, out.count(old), 1)\n', '', 1)),
     ('the function that is named not looked at',
      sub(Path('tools/mutation_check.py'),
-         '        start, end = _span(path, text, within)\n',
+         '        start, end = _span(file, text, within)\n',
          '        start, end = 0, len(text)\n', 1)),
+    ('the first module of a package taken that has the anchor',
+     sub(Path('tools/mutation_check.py'),
+         '    if len(held) != 1:\n', '    if not held:\n', 1)),
+    ('the statement that is named not looked for in the modules',
+     sub(Path('tools/mutation_check.py'),
+         '            and (within is None or within in {\n',
+         '            and (True or within in {\n', 1)),
     ('a method known by its own name',
      sub(Path('tools/mutation_check.py'),
          "            name = inside + part.name if hasattr(part, 'name') else None\n",

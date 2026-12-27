@@ -27,6 +27,7 @@ import pytest
 import seissol_suite
 import test_nodal_corrector as nodal
 from harness import syntax
+from harness.element_group import every
 from harness.subject import Subject
 from tensorforge.backend.instructions.compute.multi_element import _LaneTrip
 from tensorforge.common.basic_types import Datatype
@@ -242,10 +243,10 @@ def test_a_flux_over_all_faces_takes_16_bytes_where_32_lose(
     order 7 on, where a lane holds the element's trace and not its rows."""
     dtype = Datatype.F64 if precision == 'd' else Datatype.F32
     rows = order * (order + 1) * (order + 2) // 6
-    monkeypatch.setattr(element_group, 'slot_signature',
+    monkeypatch.setattr(every, 'slot_signature',
                         lambda section: (False, 4, 4 * factors, rows, False))
-    monkeypatch.setattr(element_group, 'lanes_only', lambda section: None)
-    monkeypatch.setattr(element_group, 'output_columns',
+    monkeypatch.setattr(every, 'lanes_only', lambda section: None)
+    monkeypatch.setattr(every, 'output_columns',
                         lambda section: columns)
     context = Context(arch='sm_100a', backend='cuda', fp_type=dtype)
     widest = 16 if narrow else 32
@@ -261,7 +262,7 @@ def test_the_corrector_over_all_faces_takes_32(monkeypatch):
     section = nodal._section(nodal._description('elastic', 6, 'd'))
     assert element_group.slot_signature(section)[:2] == (False, 4)
     assert element_group.slot_widths(section, context) == (4, 2)
-    monkeypatch.setattr(element_group, 'slot_signature',
+    monkeypatch.setattr(every, 'slot_signature',
                         lambda section: (False, 4, 8, 84, False))
     assert element_group.slot_widths(section, context) == (4, 2)
 
