@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""What a thread of the Max GPU holds of a kernel, and the register file the
-kernel asks for by it (`Options.sycl_grf`).
+"""What a thread of the Max GPU holds of a kernel, and what follows from it:
+the register file the kernel asks for (`Options.sycl_grf`), and whether its
+repeated runs are merged (`Generator._merge_to_hold_less`).
 
 Under DPC++'s SPMD lowering a thread runs a sub-group, sixteen lanes, in 128
 general registers of 64 bytes, or in 256 where the kernel asks for them.  What
@@ -28,6 +29,28 @@ from tensorforge.generators import pvc_table
 #: 1.22 for one (IGC 2.42.6, SNG2 583776).
 SMALL = 0.75
 
+#: The bytes a thread holds of a kernel from which on it is built once more
+#: with its repeated runs merged, to see what it would hold then.
+LEAST = 12 * 1024
+
+#: The share of them a thread holds at most of the merged kernel, for that one
+#: to be the faster one, and the bytes.  Written out, SeisSol's `projectToDR`
+#: and its viscoelastic `derivative` read everything ahead, once for every
+#: trip.  Merged they take 0.44 of the time in the mean and 0.82 at worst with
+#: IGC 2.42.6 (31 kernels, SNG2 583725 and 583726).  Above the share a merged
+#: kernel takes up to 2.4 times as long, and with 62 KiB the order-5
+#: `projectToDR` of eight simulations 1.09 times: that compiler makes the one
+#: written out anew where it takes much scratch space (SNG2 583582, 583615).
+MERGED = 0.6
+MERGED_MOST = 56 * 1024
+
+#: The scratch space a thread can have at all.  IGC refuses a kernel that
+#: takes more, and one that may is merged with more than `MERGED_MOST` as well:
+#: so the viscoelastic order-5 `projectToDR` in double precision with eight
+#: simulations is built at all (SNG2 583828).  The `derivative` beside it holds
+#: 396 KiB in either form and is not.
+SCRATCH = 256 * 1024
+
 
 def serves(target) -> bool:
     """Whether a thread of `target` is what this module counts: DPC++'s SPMD
@@ -41,6 +64,13 @@ def held(gen) -> int:
         thread_bytes)
     return max((thread_bytes(gen._context, section.body, gen._num_threads)
                 for section in gen._sections), default=0)
+
+
+def merging_pays(first: int, merged: int) -> bool:
+    """Whether a kernel of which a thread holds `first` bytes is to have its
+    repeated runs merged, of which it holds `merged` then."""
+    return (merged <= MERGED * first
+            and (merged <= MERGED_MOST or first > SCRATCH))
 
 
 def register_file(gen) -> Optional[str]:

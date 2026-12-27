@@ -3184,7 +3184,9 @@ declare('merge_variants',
             'expanded again on the way out.\n'
             '`auto`, the default, merges where the kernel written out takes more '
             'than `merge_icache_fraction` of the instruction cache, as many runs '
-            'as it takes to fit (`Generator._auto_merge`); `1` merges every run, '
+            'as it takes to fit (`Generator._auto_merge`), and on the Data Center '
+            'GPU Max under DPC++ every run where a thread holds much less of the '
+            'kernel then (`Generator._merge_to_hold_less`); `1` merges every run, '
             '`0` none.  On sm_120 `local_flux` (its four faces merged) computes '
             'the same checksum as the expanded list and runs 5 % faster at 32 '
             'lanes, 12 % at 16 and 24 % at 8, from a quarter to a half of the '
@@ -3204,7 +3206,7 @@ declare('merge_icache_fraction',
             'twice the 32 KB it is: merged from 8 kB, the elastic '
             '`localFluxAll` at orders 3 and 4, 12 to 15 kB, ran 13 to 18 % '
             'slower on MI210.  Where the target states no instruction cache '
-            '(Intel), `auto` merges nothing.')
+            '(Intel), the size of the code merges nothing.')
 
 declare('merge_min_count',
         default=3,

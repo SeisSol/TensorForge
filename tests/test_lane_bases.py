@@ -43,7 +43,7 @@ from tensorforge.backend import pir
 from tensorforge.backend.instructions import abstract_instruction
 from tensorforge.backend.pir import (BOOL, INDEX, BufferType, IRBuilder,
                                      MemSpace, Op, ScalarType, block_reads)
-from tensorforge.backend.pir.core import walk_stmts
+from tensorforge.backend.pir.core import Stmt, walk_stmts
 from tensorforge.backend.pir.lane_bases import FAR
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
@@ -597,11 +597,15 @@ def test_auto_goes_by_what_the_registers_would_have_to_hold(
     monkeypatch.setattr(pir, 'lane_addresses', lambda body, takes: addresses)
     monkeypatch.setattr(abstract_instruction, 'thread_bytes',
                         lambda *a: holds * 1024)
-    says = lambda **options: abstract_instruction._lane_bases_pay(
+    says = lambda body=(), **options: abstract_instruction._lane_bases_pay(
         Context(arch='pvc', backend='oneapi', fp_type=Datatype.F32,
-                options=Options(**options)), (), 16, None)
+                options=Options(**options)), body, 16, None)
     assert says() is taken
     assert says(lane_bases=True) is True and says(lane_bases=False) is False
+    # The later one is not left those whose repeated runs are merged.
+    run = Stmt(op=Op.FOR, attrs=(('rolled', True),))
+    later = ocloc in ('40196.8', '41000.3')
+    assert says((run,)) is (taken or later and holds + addresses / 8 > 8)
 
 
 @pytest.mark.parametrize('ocloc, tag, kernel, taken', [

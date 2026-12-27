@@ -154,7 +154,7 @@ def test_a_list_of_few_flops_is_not_built_twice_to_decide(monkeypatch):
     built = []
     real = G.Generator._sibling
     monkeypatch.setattr(G.Generator, '_sibling',
-                        lambda self: built.append(1) or real(self))
+                        lambda self, **kw: built.append(1) or real(self, **kw))
     case = _case()
 
     def sections():

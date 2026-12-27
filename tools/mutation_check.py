@@ -18033,11 +18033,11 @@ GROUPS['lanebases'] = ('tests/test_lane_bases.py -n 4', [
      sub(LANE_BODY, '  if addresses > LANE_BASES_FROM and not later:\n',
          '  if addresses > LANE_BASES_FROM:\n', 1)),
     ('no end to it under the later compiler',
-     sub(LANE_BODY, ' and held <= most\n',
+     sub(LANE_BODY, ' and (merged or held <= most)\n',
          '\n', 1)),
     ('addresses that do not fit taken for the rest',
-     sub(LANE_BODY, ' and held <= most\n',
-         ' and both <= most\n', 1)),
+     sub(LANE_BODY, ' and (merged or held <= most)\n',
+         ' and (merged or both <= most)\n', 1)),
     ('as much room beside many addresses as beside few',
      sub(LANE_BODY, '  most = LANE_BASES_FIT if both <= LANE_BASES_MANY else '
                     'LANE_BASES_FIT_MANY\n',
@@ -18290,6 +18290,54 @@ GROUPS['pvcplaces'] = ('tests/test_pvc_table.py -n 4', [
      sub(PVC_TABLE, "                                                    "
                     "'lane_bases']:\n",
          '                                                    ]:\n', 1)),
+])
+
+
+# The repeated runs of a kernel merged where a thread of the Max GPU holds much
+# less of it then (`scratch.merging_pays`, `Generator._merge_to_hold_less`).
+GROUPS['holdless'] = ('tests/test_scratch_space.py -n 4', [
+    ('small kernels built once more',
+     sub(SCRATCH, 'LEAST = 12 * 1024\n', 'LEAST = 0\n', 1)),
+    ('merged wherever a thread holds less then',
+     sub(SCRATCH, 'MERGED = 0.6\n', 'MERGED = 0.9\n', 1)),
+    ('a merged kernel that is slower by it',
+     sub(SCRATCH, 'and (merged <= MERGED_MOST or first > SCRATCH))',
+         'and True)', 1)),
+    ('a kernel no compiler builds left as it is',
+     sub(SCRATCH, 'and (merged <= MERGED_MOST or first > SCRATCH))',
+         'and merged <= MERGED_MOST)', 1)),
+    ('a merged kernel left to IGC 2.42.6 like the largest of the others',
+     sub(LANE_BODY, "  merged = any(s.attr('rolled') for s in "
+                    "walk_stmts(body))\n",
+         '  merged = False\n', 1)),
+    ('the runs merged that the caller wants written out',
+     sub(SCRATCH_GEN, "            and self._context.get_user_options()"
+                      ".merge_variants == 'auto')\n\n"
+                      '  def _merge_to_hold_less',
+         '            )\n\n  def _merge_to_hold_less', 1)),
+    ('a row merged that was timed as it is',
+     sub(SCRATCH_GEN, '    return (self._may_hold_less and self._pvc_note is '
+                      'None\n', '    return (self._may_hold_less\n', 1)),
+    ('runs looked for in operands as the first build stored them',
+     sub(SCRATCH_GEN, '    # build stored them its way.\n'
+                      '    _store_as(self._storage_asked)\n',
+         '    # build stored them its way.\n', 1)),
+    ('a kernel of which nothing repeats built a second time',
+     sub(SCRATCH_GEN, '                             max_arity=opts.'
+                      'merge_max_arity)):\n      return None\n'
+                      '    other = self._sibling(',
+         '                             max_arity=opts.merge_max_arity)):\n'
+         '      pass\n    other = self._sibling(', 1)),
+    ("the merged build's storage left on the caller's operands",
+     sub(SCRATCH_GEN, '    _store_as(stored)\n    return False\n',
+         '    return False\n', 1)),
+    ("the merged build's storage left on the operands in the generated file",
+     sub(SCRATCH_GEN, '    _store_as(stored)\n    return False\n',
+         '    final._restore_storage()\n    return False\n', 1)),
+    ("the merged build's names left on the caller's operands",
+     sub(SCRATCH_GEN, '    final._name_operands(final._descr_list)\n'
+                      '    _store_as(stored)\n',
+         '    _store_as(stored)\n', 1)),
 ])
 
 

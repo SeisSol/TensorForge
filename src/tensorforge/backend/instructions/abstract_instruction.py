@@ -167,6 +167,8 @@ LANE_BASES_FROM = 24 * 1024
 #: times as long, one with 16.5 KiB, the order-5 `plConvertToNodal` in double
 #: precision, 1.3 times, and one with 13.8 KiB of 60, the order-8 `nodalFlux`
 #: in single precision, 1.07 times (SNG2 583725, 583726, 583565 and 583647).
+#: Not so of a kernel whose repeated runs are merged: 42 that hold more take
+#: 0.85 of the time in the mean with the pointers (SNG2 583615).
 #: Of 174 kernels of its nodal formulation, 0.92 in the mean, eight take 1.07
 #: to 1.17 times as long, and of 176 of the branch the PVC table was made for,
 #: 0.95 in the mean, four take 1.23 to 1.27 times: the order-5
@@ -202,9 +204,10 @@ def _lane_bases_pay(context, body, lanes: int, takes) -> bool:
   held = thread_bytes(context, body, lanes)
   if not later:
     return held + addresses > LANE_BASES_FROM
+  merged = any(s.attr('rolled') for s in walk_stmts(body))
   both = held + addresses
   most = LANE_BASES_FIT if both <= LANE_BASES_MANY else LANE_BASES_FIT_MANY
-  return both > LANE_BASES_LATER and held <= most
+  return both > LANE_BASES_LATER and (merged or held <= most)
 
 
 def lane_bases_in_part(context, bodies, lanes: int) -> bool:

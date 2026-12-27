@@ -1273,6 +1273,13 @@ class Generator:
     self._storage_asked: Optional[Dict[int, tuple]] = None
     #: The geometry this build settled on (`lanes`).
     self._lane_config: Optional[LaneConfig] = None
+    #: Whether this generator may merge the repeated runs of its kernel for
+    #: what a thread holds of it (`_merge_to_hold_less`).  False on the ones
+    #: built here to ask a question, and on the configuration the tuner
+    #: picked.
+    self._may_hold_less: bool = True
+    #: What came of that, for the kernel's comment.
+    self._form_note: Optional[str] = None
 
     self._section: Section = Section()
     self._sections: List[Section] = []
@@ -1597,6 +1604,8 @@ class Generator:
     other._owns_operators = self._owns_operators
     other._group_refusal = self._group_refusal
     other._may_ceiling = self._may_ceiling
+    other._may_hold_less = False
+    other._form_note = self._form_note
     if emit_loops is not None:
       other._emit_loops = emit_loops
     return other
@@ -1647,7 +1656,8 @@ class Generator:
     # the compiler confirmed or refused the reads ahead (`_check_outputs`).
     deferred, self._defer_announce = self._defer_announce, self._checks_outputs
     # Where the twin `_check_outputs` may build starts from.
-    if self._checks_outputs and self._may_check_outputs():
+    if ((self._checks_outputs and self._may_check_outputs())
+        or self._may_merge_to_hold_less()):
       self._storage_asked = self._operand_storage(self._given, self._descr_list)
     try:
       if self._auto_merge():
@@ -1664,6 +1674,9 @@ class Generator:
         with self._lane_mapping():
           built = self._generate_bound()
         self._storage = self._stored_operands()
+      if self._merge_to_hold_less():
+        # built, with its repeated runs merged
+        built = None
       if self._check_outputs():
         # built, by the twin without the reads ahead
         built = None
@@ -1673,6 +1686,57 @@ class Generator:
     if self._checks_outputs:
       self._announce()
     return built
+
+  def _may_merge_to_hold_less(self) -> bool:
+    """Whether what a thread holds of this kernel may have its repeated runs
+    merged (`_merge_to_hold_less`): on the target `scratch` counts it for, and
+    not where the caller says how they are built or the kernel was timed as a
+    row of the PVC table has it."""
+    return (self._may_hold_less and self._pvc_note is None
+            and scratch.serves(self._context.target)
+            and self._context.get_user_options().merge_variants == 'auto')
+
+  def _merge_to_hold_less(self) -> bool:
+    """Merge the repeated runs of a kernel a thread holds much of, where it
+    holds much less then (`scratch.merging_pays`).  True where this generator
+    was taken over by that build."""
+    if not self._may_merge_to_hold_less():
+      return False
+    final = self.built
+    first = scratch.held(final)
+    if first <= scratch.LEAST or final._element_group is not None:
+      return False
+    # The builds share the caller's tensors, and each names and stores them
+    # its way.  The merged one starts from the operands as they were before
+    # this build (`_merged`): the copies this one brings along, too, which
+    # `_restore_storage` leaves as they are.
+    stored = self._operand_storage(self._given, final._descr_list)
+    merged = self._merged()
+    if merged is not None and scratch.merging_pays(first,
+                                                   scratch.held(merged)):
+      return self._take_over(merged)
+    final._name_operands(final._descr_list)
+    _store_as(stored)
+    return False
+
+  def _merged(self) -> Optional['Generator']:
+    """This kernel with every repeated run merged, from the operands as the
+    caller stored them, or None where none repeats or it cannot be built."""
+    # A run is found by how its operands are stored, too, and the kernel's own
+    # build stored them its way.
+    _store_as(self._storage_asked)
+    opts = self._context.get_user_options()
+    if not any(isinstance(d, ForDescr)
+               for d in roll(list(self._given), min_count=opts.merge_min_count,
+                             max_arity=opts.merge_max_arity)):
+      return None
+    other = self._sibling(merge_within=Generator.EVERY_RUN)
+    other._form_note = 'its repeated runs merged'
+    try:
+      other.generate()
+    except Exception:                         # noqa: BLE001
+      return None
+    return other.built
 
   def _check_outputs(self) -> bool:
     """`Options.wrap_outputs`' `auto` confirmed by the target's compiler.
@@ -1900,6 +1964,7 @@ class Generator:
     gen._announce_identity = False
     gen._checks_outputs = False
     gen._may_ceiling = False
+    gen._may_hold_less = False
     gen.generate()
     return gen
 
@@ -1957,6 +2022,7 @@ class Generator:
                       attrs=self._attrs,
                       measure_pressure=self._measure_pressure)
     tuned._may_tune = False
+    tuned._may_hold_less = False
     tuned._announce_identity = self._announce_identity
     tuned._base_kernel_name = self._base_kernel_name
     tuned._tuned = pick
@@ -2836,7 +2902,7 @@ class Generator:
       if list_flops(self._given) < FISSION_PROBE_FLOPS:
         return False
     from tensorforge.analysis.icache import code_bytes
-    probe = self._sibling()
+    probe = self._sibling(merge_within=self._merge_within)
     probe._fission_pieces = 0
     try:
       self._build_beside(probe)
@@ -7131,6 +7197,8 @@ class Generator:
       writer(f'// accuracy: {note}')
     if self._merge_note is not None:
       writer(f'// merge_variants=auto: {self._merge_note}')
+    if self._form_note is not None:
+      writer(f'// form: {self._form_note}')
     if self._tuned is not None:
       writer(f'// tuned: {self._tuned.label()}')
     if self._small is not None and self._small_pick is not None:
