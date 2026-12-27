@@ -660,7 +660,10 @@ AUTO_IDS = [f'{s}-o{o}{p}' for _, s, o, p in AUTO_CASES]
 #: Up to how many rounds of the per-element kernel the launcher takes that
 #: instead of the slot form (`LANES_ONLY_CHOICES`), of a kind of section, the
 #: elastic and the acoustic one, at o2 to o8 -- a digit an order, `-` where
-#: `auto` builds the per-element kernel alone.
+#: `auto` builds the per-element kernel alone.  Under `sm_86` where that is
+#: not what holds on GH200, whose slot form alone writes whole lines
+#: (`SLOT_LINES`): what holds on a target that was not measured.
+NONE = ('-' * 7,) * 2
 ROUNDS = {
     ('mixed', 'sm_100a', 's'): ('0000001', '0000111'),
     ('mixed', 'sm_100a', 'd'): ('000111-', '0001111'),
@@ -670,33 +673,43 @@ ROUNDS = {
     ('copied', 'sm_100a', 'd'): ('000000-', '000001-'),
     ('mixed', 'sm_90a', 's'): ('000000-', '0000111'),
     ('mixed', 'sm_90a', 'd'): ('000111-', '0001111'),
-    ('added', 'sm_90a', 's'): ('000----', '000----'),
-    ('added', 'sm_90a', 'd'): ('00-----', '00-----'),
-    ('copied', 'sm_90a', 's'): ('000----', '000----'),
-    ('copied', 'sm_90a', 'd'): ('00-----', '00-----')}
-NONE = ('-' * 7,) * 2
+    ('added', 'sm_90a', 's'): ('0000000', '111111-'),
+    ('added', 'sm_90a', 'd'): ('000000-', '11111--'),
+    ('copied', 'sm_90a', 's'): ('000000-', '000000-'),
+    ('copied', 'sm_90a', 'd'): ('00000--', '00000--'),
+    **{(kind, 'sm_86', precision): (rounds, rounds)
+       for kind in ('added', 'copied')
+       for precision, rounds in (('s', '000----'), ('d', '00-----'))}}
 
 #: The rows of a cell's basis by order.
 CELL_ROWS = {2: 4, 3: 10, 4: 20, 5: 35, 6: 56, 7: 84, 8: 120}
 
 
 def _stated(kind, arch, precision):
-    """`ROUNDS` of a kind on `arch`, GH200's where that was not measured."""
+    """`ROUNDS` of a kind on `arch`, GH200's where that was not measured and
+    none is stated for such a target."""
     if arch not in ('sm_100a', 'sm_90a'):
-        arch = 'sm_90a'
+        arch = 'sm_86' if (kind, 'sm_86', precision) in ROUNDS else 'sm_90a'
     return ROUNDS.get((kind, arch, precision), NONE)
+
+
+def _row(kind, arch, dtype, rows, columns):
+    """The row that holds on `arch` as `auto` builds the form there."""
+    return eg.lanes_only_row(kind, arch, dtype, rows, columns,
+                             eg.slot_lines(me._context(arch)))
 
 
 @pytest.mark.parametrize('kind', eg.LANES_ONLY_KINDS)
 @pytest.mark.parametrize('arch', ['sm_100a', 'sm_90a', 'sm_86'])
 def test_the_rounds_by_kind_order_and_target(kind, arch):
     """The rows of `LANES_ONLY_CHOICES`, over every order: a predictor or a
-    Taylor expansion in the slot form on GB200, on GH200 at the lowest orders;
-    a target that was not measured takes GH200's rows."""
+    Taylor expansion in the slot form on GB200 and on GH200, but at the
+    highest orders in F64; a target that was not measured takes GH200's rows,
+    those measured with whole lines not among them."""
     for precision, dtype in (('s', Datatype.F32), ('d', Datatype.F64)):
         want = _stated(kind, arch, precision)
         for columns, rounds in zip((9, 4), want):
-            rows = [eg.lanes_only_row(kind, arch, dtype, n, columns)
+            rows = [_row(kind, arch, dtype, n, columns)
                     for n in CELL_ROWS.values()]
             assert ''.join('-' if row is None else str(row.rounds)
                            for row in rows) == rounds, (precision, columns)
@@ -709,13 +722,13 @@ def test_a_row_holds_from_its_least_to_its_most_rows(monkeypatch):
                              'measured')
     monkeypatch.setattr(eg, 'LANES_ONLY_CHOICES', (row,))
     assert [rows for rows in CELL_ROWS.values()
-            if eg.lanes_only_row('mixed', 'sm_100a', Datatype.F32, rows, 9)
+            if _row('mixed', 'sm_100a', Datatype.F32, rows, 9)
             is row] == [35, 56, 84]
 
 
 def test_no_row_hides_behind_the_earlier_ones():
     """Each row is the first that holds for some section."""
-    first = {eg.lanes_only_row(kind, arch, dtype, rows, columns)
+    first = {_row(kind, arch, dtype, rows, columns)
              for kind in eg.LANES_ONLY_KINDS
              for arch in ('sm_100a', 'sm_90a', 'sm_86')
              for dtype in (Datatype.F32, Datatype.F64)
@@ -801,7 +814,7 @@ def test_elsewhere_auto_takes_them_where_they_won(arch, kernel, system,
     """On GH200, and on a target that was not measured by its rows: the
     corrector, which mixes an intermediate, in the slot form at o4 and o6, the
     acoustic one at o8 as well; the elastic Taylor expansion, which mixes
-    none, at o4 in F32."""
+    none, at o4 and o6 on GH200, elsewhere at o4 in F32."""
     form, why, _ = _taken(kernel, system, order, precision, arch)
     assert form == _picked(kernel, system, order, precision, arch), why
     if form == 'element':
@@ -986,8 +999,8 @@ def test_a_phase_reading_another_s_intermediate_is_refused():
 def test_the_bernstein_taylor_expansion_takes_the_slot_form(precision):
     """Its Horner sum alone, copies into intermediates and the operators
     that raise their degree: the slot form plans it, and `auto` takes it at
-    o4 where it won, on GB200, and in F32 on GH200 and the targets that take
-    GH200's rows."""
+    o4 where it won, on GB200 and GH200, and in F32 on a target that was not
+    measured."""
     descrs = _read(_description('bernstein', 4, precision,
                                 'gpu_derivativeTaylorExpansion'))
     assert eg.plan_form(eg.plan(descrs, me._context(
@@ -996,4 +1009,4 @@ def test_the_bernstein_taylor_expansion_takes_the_slot_form(precision):
         group = eg.plan(descrs, me._context(arch, precision,
                                             multi_element='auto'))
         assert (group is not None and eg.plan_form(group) == 'slots') is (
-            precision == 's' or arch == 'sm_100a'), arch
+            precision == 's' or arch != 'sm_86'), arch

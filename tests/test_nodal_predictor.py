@@ -178,18 +178,15 @@ AUTO_PICKS = [(arch, order, precision) for arch in ('sm_90a', 'sm_100a',
               for order in (4, 6, 8) for precision in 'sd']
 
 #: The orders and precisions at which the derivative with its stars sparse
-#: stays per element on GH200 by its rows of `FORM_CHOICES`.  Elsewhere the
-#: slot form, by a row or `auto`'s rule.
-PER_ELEMENT = {'elastic': ((8, 's'),), 'acoustic': ((4, 's'), (4, 'd'))}
+#: stays per element on sm_86, by GH200's rows of `FORM_CHOICES` for a form
+#: that writes no whole lines.  Elsewhere the slot form, by a row or `auto`'s
+#: rule.
+PER_ELEMENT = {'elastic': ((8, 's'),), 'acoustic': ((4, 'd'),)}
 
 
 def _picked(system, arch, order, precision):
-    """The form `auto` takes the branch's predictor in: the derivative's.
-    sm_86 takes GH200's rows, behind one of its own for the acoustic one at o4
-    in F32."""
-    own = arch == 'sm_86' and (system, order, precision) == (
-        'acoustic', 4, 's')
-    return ('element' if arch != 'sm_100a' and not own
+    """The form `auto` takes the branch's predictor in: the derivative's."""
+    return ('element' if arch == 'sm_86'
             and (order, precision) in PER_ELEMENT[system] else 'slots')
 
 

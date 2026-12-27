@@ -42,6 +42,7 @@ from tensorforge.backend.pir.core import (BOOL, INDEX, MemSpace, Op,
                                           walk_stmts)
 from tensorforge.backend.writer import Writer
 from tensorforge.common.basic_types import Datatype
+from tensorforge.generators import element_group
 
 F32 = Datatype.F32
 EMIT = importlib.import_module('tensorforge.backend.pir.emit')
@@ -146,7 +147,12 @@ def test_only_whole_lines_go_each_of_a_name_nothing_spells(kernel,
                                                            monkeypatch):
     """Nothing in the scope of the declaration that went, that is: another
     loop may declare the same name and read it.  And with the last name of a
-    table of the kernel's own the table, wherever it is defined."""
+    table of the kernel's own the table, wherever it is defined: on sm_90a
+    the slot form behind the per-element kernel, which has its own."""
+    if kernel[1] == 'sm_90a':
+        monkeypatch.setattr(element_group, 'DISPATCH_CHOICES', (
+            element_group.DispatchChoice((None,) * 5, (F32,), ('sm_90',),
+                                         'slots', 8, 'stated'),))
     text = _built(*kernel)
     _whole(monkeypatch)
     whole = re.sub(r'#ifndef TENSORFORGE_TABLE_(\w+)\n.*?\n#endif\n',

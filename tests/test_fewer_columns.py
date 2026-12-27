@@ -378,8 +378,7 @@ ROUNDS = {('sm_100a', 's'): ('0000001', '0000000'),
 @pytest.mark.parametrize('arch,precision', ROUNDS)
 def test_the_rows_of_the_viscoelastic_correctors(arch, precision):
     for columns, rounds in zip((15, 27), ROUNDS[arch, precision]):
-        rows = [eg.lanes_only_row('mixed', arch, cover.TYPES[precision], n,
-                                  columns)
+        rows = [nodal._row('mixed', arch, cover.TYPES[precision], n, columns)
                 for n in nodal.CELL_ROWS.values()]
         assert ''.join('-' if row is None else str(row.rounds)
                        for row in rows) == rounds, columns

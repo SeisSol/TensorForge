@@ -595,7 +595,7 @@ def test_the_other_forms_leave_it(kernel, first):
     ('elastic', 6, 's', 'sm_100a', 'slots'),
     ('acoustic', 6, 's', 'sm_100a', 'slots'),
     ('elastic', 4, 's', 'sm_90a', 'slots'),
-    ('elastic', 6, 's', 'sm_90a', 'element'),
+    ('elastic', 6, 's', 'sm_90a', 'slots'),
     ('elastic', 6, 'd', 'sm_100a', 'slots'),
     ('elastic', 8, 's', 'sm_100a', 'slots')])
 def test_auto_takes_the_predictor_as_the_one_that_stores_them(

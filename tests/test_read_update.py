@@ -186,7 +186,7 @@ def test_the_lanes_form_adds_into_what_a_phase_reads_in_a_pass_of_its_own():
 AUTO = [(4, 's', 'sm_100a', 'slots'), (4, 's', 'sm_120', 'element'),
         (4, 'd', 'sm_120', 'slots'), (6, 's', 'sm_90a', 'slots'),
         (6, 'd', 'sm_90a', 'slots'), (6, 'd', 'sm_100a', 'slots'),
-        (8, 's', 'sm_90a', 'element')]
+        (8, 's', 'sm_90a', 'slots')]
 
 
 @pytest.mark.parametrize('order,precision,arch,form', AUTO,

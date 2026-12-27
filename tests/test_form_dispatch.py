@@ -227,11 +227,11 @@ def test_the_rows_name_the_measured_sections(kernel, system, rounds):
 
 
 def test_gh200_s_own_forms():
-    """The acoustic corrector at o6 by one round on GH200 as on GB200; the
-    acoustic nodalFlux and the Bernstein predictor, whose slot forms ran
-    slower there, per element."""
+    """The acoustic corrector at o6 by one round on GH200 as on GB200, and
+    the Bernstein predictor in the slot form too; the acoustic nodalFlux,
+    whose slot form ran slower there, per element."""
     for (kernel, system, _), form in zip(ROWS, ('slots', 'element',
-                                                'element')):
+                                                'slots')):
         assert eg.plan_form(eg.plan(_read(kernel, system), _context(
             'sm_90a', multi_element='auto'))) == form, (kernel, system)
     assert _rounds(_section(_read(CORRECTOR, 'acoustic')), arch='sm_90a') == 1
@@ -258,7 +258,7 @@ MASTER = {
     ('gpu_localFluxAll', '', 4, 's'): ((None, None), (None, None)),
     ('gpu_localFluxAll', '', 6, 'd'): ((None, None), (None, 1)),
     ('gpu_localFluxAll', '', 8, 's'): ((1, 1), (1, 2)),
-    ('gpu_localFluxAll', 'Pre', 5, 's'): ((None, None), (1, 1)),
+    ('gpu_localFluxAll', 'Pre', 5, 's'): ((None, None), (None, None)),
     ('gpu_localFluxAll', 'Pre', 5, 'd'): ((None, None), (None, None)),
     ('gpu_localFluxAll', 'Pre', 6, 's'): ((1, 1), (1, 1)),
     ('gpu_localFluxAll', 'Pre', 7, 's'): ((1, 2), (1, 1)),
@@ -271,9 +271,9 @@ MASTER = {
     ('gpu_localFlux[0]', '', 7, 's'): ((None, 1), (None, None)),
     ('gpu_localFlux[0]', '', 8, 's'): ((None, 1), (None, None)),
     ('gpu_localFlux[0]', '', 8, 'd'): ((2, 2), (None, None)),
-    ('gpu_neighboringFlux[0]', 'Pre', 4, 's'): ((None, None), (8, None)),
+    ('gpu_neighboringFlux[0]', 'Pre', 4, 's'): ((None, None), (None, None)),
     ('gpu_neighboringFlux[0]', 'Pre', 4, 'd'): ((1, 1), (None, None)),
-    ('gpu_neighboringFlux[0]', 'Pre', 5, 's'): ((1, 1), (3, None)),
+    ('gpu_neighboringFlux[0]', 'Pre', 5, 's'): ((1, 1), (None, None)),
     ('gpu_neighboringFlux[0]', 'Pre', 6, 's'): ((2, 2), (None, None)),
     ('gpu_neighboringFlux[0]', 'Pre', 7, 's'): ((2, 2), (None, 12)),
     ('gpu_neighboringFlux[0]', 'Pre', 7, 'd'): ((2, 2), (None, None)),
@@ -332,11 +332,12 @@ def test_the_plasticity_s_projection_by_order(order, precision, rounds):
 
 
 @pytest.mark.parametrize('kernel,order,rounds', [
-    ('gpu_plConvertToNodal', 3, None), ('gpu_plConvertToNodal', 4, None),
+    ('gpu_plConvertToNodal', 3, None), ('gpu_plConvertToNodal', 4, 1),
+    ('gpu_plConvertToNodal', 6, 1),
     ('gpu_plConvertToModal', 4, None), ('gpu_plConvertToModal', 6, 1)])
 def test_the_plasticity_s_projections_on_gh200(kernel, order, rounds):
-    """In F32 the slot form at every batch up to o4; past it plConvertToNodal
-    per element, and plConvertToModal behind a round of that kernel."""
+    """In F32 the slot form at every batch at the least orders, behind a
+    round of the per-element kernel from o4 and from o5 on."""
     section = _section(tfc._seissol63(f'elastic-{order}-s-s1', kernel))
     assert _rounds(section, arch='sm_90a') == rounds
 
@@ -372,7 +373,8 @@ def test_localfluxall_of_the_corrector_s_signature_takes_its_own_row():
 
 def test_the_rows_hold_on_cuda_gh200_s_where_nothing_was_measured():
     """GB200's rows on GB200, GH200's on GH200 and on every other NVIDIA
-    target, each at its element types; none under HIP."""
+    target, each at its element types, and those measured with whole lines
+    where the form writes them; none under HIP."""
     section = corrector._section(corrector._description('acoustic', 8, 's'))
     amd = _context('gfx942', backend='hip')
     assert eg.dispatch_choice(section, amd) is None
@@ -386,7 +388,8 @@ def test_the_rows_hold_on_cuda_gh200_s_where_nothing_was_measured():
         for precision, dtype in (('s', Datatype.F32), ('d', Datatype.F64)):
             assert eg.dispatch_rows(_context(arch, precision)) == tuple(
                 row for row in eg.DISPATCH_CHOICES
-                if dtype in row.dtypes and own in row.archs)
+                if dtype in row.dtypes and own in row.archs
+                and (arch == 'sm_90a' or not row.lines))
 
 
 #: Any section at all, on GH200 too: what `STATED` leaves.

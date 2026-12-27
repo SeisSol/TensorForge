@@ -29,6 +29,7 @@ import json
 import lzma
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -199,7 +200,7 @@ def test_no_row_hides_behind_the_earlier_ones(lookups):
         works = _around(kin, 'work', (1, 10**9))
         numbers = _around(kin, 'numbers', (1, 10**9))
         archs = [arch for arch in ARCHS
-                 if row.archs is None or arch.startswith(row.archs)]
+                 if eg.table_rows((row,), me._context(arch))]
         assert any(choice(Section(signature, dtype, work, columns, count),
                           arch) is row
                    for arch in archs for dtype in row.dtypes
@@ -245,17 +246,47 @@ def test_gh200_s_rows_hold_where_nothing_was_measured(monkeypatch, lookups):
         assert [choice(here, arch) for arch in ARCHS] == list(taken)
 
 
-def test_an_rtx_a5000_parts_from_gh200_where_its_rows_say(lookups):
-    """`s` the slot form, `e` the per-element kernel, on sm_86 and on GH200:
-    in F32 plConvertToNodal at o3, the elastic derivative at o3 and at o7,
-    the acoustic one at o4, nodalFlux at o5, elastic and acoustic -- and what
-    the rows leave to GH200's: the other system's derivatives and the flux at
-    o4 and o6.  In F64 as GH200."""
-    choice, _ = lookups
+@pytest.mark.parametrize('arch,asked,held', [
+    ('sm_90a', 'auto', True), ('sm_90a', 'off', False),
+    ('sm_86', 'auto', False), ('sm_86', 'on', True)])
+def test_rows_of_whole_lines_hold_where_the_form_writes_them(arch, asked,
+                                                             held):
+    """A row measured with whole lines (`lines`) holds where the slot form
+    writes them (`slot_lines`): on GH200, and where they are asked for; any
+    other row holds either way.  In all three tables."""
+    context = me._context(arch, slot_lines=asked)
+    either = eg.FormChoice((None,) * 5, (Datatype.F32,), ('sm_90',),
+                           'element', 'stated')
+    assert not either.lines
+    written = dataclasses.replace(either, lines=True)
+    assert (eg.table_rows((written, either), context)
+            == ([written, either] if held else [either]))
+    rounds = eg.DispatchChoice((None,) * 5, (Datatype.F32,), ('sm_90',),
+                               'slots', 1, 'stated', lines=True)
+    assert (rounds in eg.table_rows((rounds,), context)) == held
+    alone = eg.LanesOnlyChoice('added', 'sm_90', (Datatype.F32,), (1, 9), 0,
+                               'stated', lines=True)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(eg, 'LANES_ONLY_CHOICES', (alone,))
+        for name, read in (('lanes_only_kind', lambda s: 'added'),
+                           ('Cones', lambda s: SimpleNamespace(rows=(0, 9))),
+                           ('output_columns', lambda s: 9)):
+            patch.setattr(eg, name, read)
+        assert (eg.lanes_only_choice(Section(either.signature), context)
+                is (alone if held else None))
 
+
+def test_an_rtx_a5000_parts_from_gh200_where_its_rows_say(lookups):
+    """`s` the slot form, `e` the per-element kernel, on sm_86 and on GH200,
+    neither writing whole lines: in F32 plConvertToNodal at o3, the elastic
+    derivative at o3 and at o7, the acoustic one at o4, nodalFlux at o5,
+    elastic and acoustic -- and what the rows leave to GH200's: the other
+    system's derivatives and the flux at o4 and o6.  In F64 as GH200."""
     def forms(signature, columns, dtype=Datatype.F32):
-        rows = [choice(Section(signature, dtype, columns=columns, work=875),
-                       arch) for arch in ('sm_86', 'sm_90a')]
+        rows = [eg.form_choice(
+            Section(signature, dtype, columns=columns, work=875),
+            me._context(arch, slot_lines='off'))
+            for arch in ('sm_86', 'sm_90a')]
         return ''.join('s' if row is None else row.form[0] for row in rows)
     raised, flux = (True, 0, 1), (False, 1, 1)
     assert [forms(signature, columns) for signature, columns in (
@@ -422,13 +453,14 @@ AUTO_FORMS = [
     ('gpu_localFlux[0]', 8, 's', 'sm_100a', 'slots'),
     ('gpu_localFlux[0]', 8, 'd', 'sm_100a', 'element'),
     ('gpu_localFlux[0]', 8, 'd', 'sm_90a', 'element'),
-    ('gpu_derivative', 8, 's', 'sm_90a', 'element'),
+    ('gpu_derivative', 8, 's', 'sm_90a', 'slots'),
     ('gpu_derivative', 8, 's', 'sm_100a', 'slots'),
     ('gpu_derivative', 8, 's', 'sm_80', 'element'),
     ('gpu_derivative', 8, 'd', 'sm_100a', 'slots'),
     ('gpu_derivative', 8, 'd', 'sm_90a', 'slots'),
     ('gpu_derivative/sparse', 6, 's', 'sm_90a', 'slots'),
-    ('gpu_derivative/sparse', 8, 's', 'sm_90a', 'element'),
+    ('gpu_derivative/sparse', 8, 's', 'sm_90a', 'slots'),
+    ('gpu_derivative/sparse', 8, 's', 'sm_80', 'element'),
     ('gpu_derivative/sparse', 8, 's', 'sm_100a', 'slots'),
     ('gpu_volume/sparse', 10, 's', 'sm_90a', 'tile'),
     ('gpu_volume/sparse', 12, 's', 'sm_100a', 'tile'),
@@ -493,11 +525,11 @@ def test_auto_takes_the_form_its_table_names(kernel, order, precision, arch,
 #: operators: at o6 [0] 552, [1] 686, [11] 1540 and [5] 2698 premultiplied, [0]
 #: 384 and [2] 1608 in two.
 MASTER = {
-    ('gpu_derivative/sparse', '', 4): ('ssss', 'ssee'),
+    ('gpu_derivative/sparse', '', 4): ('ssss', 'ssss'),
     ('gpu_derivative/sparse', '', 5): ('ssss', 'ssss'),
     ('gpu_derivative/sparse', '', 6): ('ssss', 'ssss'),
-    ('gpu_derivative/sparse', '', 7): ('sses', 'ssss'),
-    ('gpu_derivative', '', 7): ('ssee', 'ssss'),
+    ('gpu_derivative/sparse', '', 7): ('ssss', 'ssss'),
+    ('gpu_derivative', '', 7): ('ssss', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 4): ('ssss', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 5): ('ssss', 'ssss'),
     ('gpu_localFluxAll', 'Pre', 6): ('ssss', 'ssss'),
@@ -646,8 +678,8 @@ def test_the_viscoelastic_fluxes_of_a_face_on_gb200(operators, lookups):
 #: The fluxes of a face on GH200 by element type, operator products and
 #: columns of the output -- four acoustic, nine elastic, 15 viscoelastic --
 #: from o2 to o8, as `_launched` says it.
-FACES = {('s', 1, 4): '0 0 0 e e 12 e', ('s', 1, 9): '0 0 8 e e e e',
-         ('s', 1, 15): '0 0 8 e e e e', ('s', 2, 4): '0 0 0 0 e e e',
+FACES = {('s', 1, 4): '0 0 0 e e 12 e', ('s', 1, 9): '0 0 0 e e e e',
+         ('s', 1, 15): '0 0 0 e e e e', ('s', 2, 4): '0 0 0 0 e e e',
          ('s', 2, 9): '0 0 0 0 4 e e', ('s', 2, 15): '0 0 0 0 e e e',
          ('s', 3, 15): '0 0 0 0 e e e', ('d', 1, 4): '0 0 e e e e e',
          ('d', 1, 9): '0 e e e e e e', ('d', 1, 15): '0 e e e e e e',
@@ -675,7 +707,7 @@ def test_the_elastic_neighboring_flux_at_o5_on_gh200(lookups):
     assert [_launched(lookups, Section((False, 1, 1, 35, False),
                                        columns=columns, work=work), 'sm_90a')
             for columns, work in ((9, 1225), (9, 875), (4, 1225), (15, 1225))
-            ] == ['3', 'e', 'e', 'e']
+            ] == ['0', 'e', 'e', 'e']
 
 
 #: (kernel, order, arch, form): where the tile refuses the section, the
