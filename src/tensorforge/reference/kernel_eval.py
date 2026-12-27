@@ -2681,10 +2681,38 @@ def _cmod(a, b):
     return a % b
 
 
+#: What reads the registers of other lanes in a translated expression
+#: (`_lane_reads`), and what the lanes do together (`_wave_reads`).
+_TOGETHER = frozenset(('READLANE', 'GATHER', 'BROADCAST', 'ROWSHARE', 'SWAP',
+                       'MERGE', 'REDUCE'))
+
+
 class _CArithmetic(ast.NodeTransformer):
     """`/` and `%` of a translated expression through `_cdiv` and
     `_cmod`.  Which of the two meanings applies is the operands' type, and
-    that is known when the expression is evaluated, not in its text."""
+    that is known when the expression is evaluated, not in its text.
+
+    And no read of other lanes where the condition of a `?:`, or what is ahead
+    of an `&&` or an `||`, decides whether a lane evaluates it: here the
+    values are there all the same, but on a device the warp's shuffle is then
+    run by some of its lanes -- on a GH200 it stops the launch."""
+
+    def visit_IfExp(self, node):
+        return self._decided(node, (node.body, node.orelse))
+
+    def visit_BoolOp(self, node):
+        return self._decided(node, node.values[1:])
+
+    def _decided(self, node, parts):
+        for part in parts:
+            for call in ast.walk(part):
+                if (isinstance(call, ast.Call)
+                        and isinstance(call.func, ast.Name)
+                        and call.func.id in _TOGETHER):
+                    raise Abort(f'{call.func.id} in {ast.unparse(node)!r}: '
+                                f'only the lanes that a condition sends there '
+                                f'run it')
+        return self.generic_visit(node)
 
     def visit_BinOp(self, node):
         self.generic_visit(node)

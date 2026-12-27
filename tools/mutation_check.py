@@ -17706,6 +17706,76 @@ GROUPS['lanechoices'] = ('tests/test_lane_choices.py -n 4', [
 ])
 
 
+# A read of other lanes named ahead of what a lane may pass by
+# (`emit._passes_by`), and refused there by the oracle.
+GROUPS['crosslanearms'] = ('tests/test_crosslane_arms.py -n 4', [
+    ('a shuffle written into an arm',
+     sub(EMIT, '                        if v.id in moved and '
+               '_passes_by(s, v):\n                            continue\n',
+         '', 1)),
+    ('a sum of one not told from another',
+     sub(EMIT, '                        moves = moves or v.id in moved\n',
+         '', 1)),
+    ('every one named',
+     sub(EMIT, '                        if v.id in moved and '
+               '_passes_by(s, v):\n', '                        if v.id in '
+               'moved:\n', 1)),
+    ('a guarded statement taken for one every lane runs',
+     sub(EMIT, '        return v is not s.predicate\n',
+         '        return False\n', 1)),
+    ('what a loop asks again taken for asked once',
+     sub(EMIT, '        return s.op != Op.IF\n', '        return False\n', 1)),
+    ('the condition of an if taken for an arm',
+     sub(EMIT, '        return s.op != Op.IF\n', '        return True\n', 1)),
+    ('the first arm of a select forgotten',
+     sub(EMIT, '        return any(v is a for a in s.args[1:])\n',
+         '        return any(v is a for a in s.args[2:] or s.args[1:])\n',
+         1)),
+    ('the condition of a select taken for an arm',
+     sub(EMIT, '        return any(v is a for a in s.args[1:])\n',
+         '        return True\n', 1)),
+    ('the second side of an and evaluated whatever the first is',
+     sub(EMIT, "    if s.op in ('select', 'and', 'or'):\n",
+         "    if s.op in ('select', 'or'):\n", 1)),
+    ('the second side of an or',
+     sub(EMIT, "    if s.op in ('select', 'and', 'or'):\n",
+         "    if s.op in ('select', 'and'):\n", 1)),
+    ('text taken for evaluated whole',
+     sub(EMIT, '    return bool(s.text and _IN_PART.search(s.text))\n',
+         '    return False\n', 1)),
+    ('text taken for evaluated in part',
+     sub(EMIT, '    return bool(s.text and _IN_PART.search(s.text))\n',
+         '    return bool(s.text)\n', 1)),
+    ('text of an and taken for evaluated whole',
+     sub(EMIT, "_IN_PART = re.compile(r'\\?|&&|\\|\\|')\n",
+         "_IN_PART = re.compile(r'\\?')\n", 1)),
+    ('the oracle takes an arm for evaluated by all',
+     sub(ORACLE, '        return self._decided(node, (node.body, '
+                 'node.orelse))\n',
+         '        return self.generic_visit(node)\n', 1)),
+    ('the oracle looks into one arm alone',
+     sub(ORACLE, '        return self._decided(node, (node.body, '
+                 'node.orelse))\n',
+         '        return self._decided(node, (node.body,))\n', 1)),
+    ('the oracle takes an and for evaluated whole',
+     sub(ORACLE, '        return self._decided(node, node.values[1:])\n',
+         '        return self.generic_visit(node)\n', 1)),
+    ('the oracle takes the first side of one for a part',
+     sub(ORACLE, '        return self._decided(node, node.values[1:])\n',
+         '        return self._decided(node, node.values)\n', 1)),
+    ('a swap no read of other lanes',
+     sub(ORACLE, "_TOGETHER = frozenset(('READLANE', 'GATHER', 'BROADCAST', "
+                 "'ROWSHARE', 'SWAP',\n",
+         "_TOGETHER = frozenset(('READLANE', 'GATHER', 'BROADCAST', "
+         "'ROWSHARE',\n", 1)),
+    ('a broadcast no read of other lanes',
+     sub(ORACLE, "_TOGETHER = frozenset(('READLANE', 'GATHER', 'BROADCAST', "
+                 "'ROWSHARE', 'SWAP',\n",
+         "_TOGETHER = frozenset(('READLANE', 'GATHER', 'ROWSHARE', 'SWAP',"
+         "\n", 1)),
+])
+
+
 def _recover():
     """Undo a run that was killed before its `finally` could run.
 

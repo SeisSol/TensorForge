@@ -29,7 +29,7 @@ from .core import (BufferType, Effect, IRError, MemSpace, Op, Operand,
                    Participants, Qual, ScalarType, Stmt, TokenType, Uniformity,
                    Value, base_elem, def_use, retires, walk_stmts)
 from .passes import unread
-from .values import PIN
+from .values import PIN, _reads_lanes
 
 _ATOM = __import__('re').compile(r'^(?:[A-Za-z_][A-Za-z0-9_.:]*|\d[\w.]*)$')
 
@@ -275,6 +275,24 @@ def _spelled(s: Stmt) -> List[Tuple[Any, int]]:
             out.append((s.predicate, 1))
         return out
     return [(v, 1) for v in s.operands()]
+
+
+#: What C evaluates in part: `c ? a : b`, `a && b`, `a || b`.
+_IN_PART = re.compile(r'\?|&&|\|\|')
+
+
+def _passes_by(s: Stmt, v: Value) -> bool:
+    """Whether a lane may be through with `s` and not have evaluated what is
+    written for its operand `v`: an arm of a select, the second side of an
+    `and` or an `or`, whatever a predicate guards, and what a loop asks again
+    of the lanes that are still in it."""
+    if s.predicate is not None:
+        return v is not s.predicate
+    if s.regions:
+        return s.op != Op.IF
+    if s.op in ('select', 'and', 'or'):
+        return any(v is a for a in s.args[1:])
+    return bool(s.text and _IN_PART.search(s.text))
 
 
 def _code_copies(unroll, trips: Optional[int]) -> int:
@@ -1399,7 +1417,10 @@ class Emitter:
         the raw form.
 
         The use has to sit *directly* in the same region: pushing a
-        computation into a nested loop would change how often it runs.
+        computation into a nested loop would change how often it runs.  And
+        what reads other lanes is not written where a lane may pass it by
+        (`_passes_by`): a shuffle is an instruction of the whole warp, which
+        the lanes that take the other arm of a `?:` do not run.
         """
         _, uses = def_use(body)
         inline: set = set()
@@ -1415,11 +1436,17 @@ class Emitter:
                     here[v.id] = here.get(v.id, 0) + times
 
             pending: set = set()
+            # Those of them whose text reads other lanes.
+            moved: set = set()
             for s in stmts:
+                moves = _reads_lanes(s)
                 for v in s.operands():
                     if v.id in pending:
-                        inline.add(v.id)
                         pending.discard(v.id)
+                        if v.id in moved and _passes_by(s, v):
+                            continue
+                        inline.add(v.id)
+                        moves = moves or v.id in moved
                 if s.has_side_effects or s.regions:
                     # Everything still pending has to materialize here.  The
                     # arithmetic is pure, so moving it past a wait or a store
@@ -1440,6 +1467,8 @@ class Emitter:
                     t = s.target[0]
                     if len(uses.get(t.id, ())) == 1 and here.get(t.id, 0) == 1:
                         pending.add(t.id)
+                        if moves:
+                            moved.add(t.id)
                 for r in s.regions:
                     scan(r.body)
 
