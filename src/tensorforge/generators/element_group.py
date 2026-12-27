@@ -1272,8 +1272,8 @@ def _gathered(products: Sequence[Product]
 
 def unstored(tensor) -> bool:
     """Whether `tensor` is an order of a chain that nothing stores
-    (`_unstored_orders`): the lanes hold it in registers, or no form of the
-    layout takes the section."""
+    (`_unstored_orders`): the lanes of the slot form hold it in registers or
+    in shared memory, and no other form of the layout takes the section."""
     return getattr(tensor, 'unstored', False)
 
 
@@ -6530,18 +6530,18 @@ def _chained_slots(section: GroupSection,
                       'out')
     first = taken[0]
     carry = slot_carry(section, plans, context)
-    lost = next((s.dest for s in section.steps if unstored(s.dest) and (
-        carry is None or id(s.dest) in carry.lost)), None)
-    if lost is not None:
-        return None, (f'{lost.alias}, an order of the chain, is stored '
-                      f'nowhere, and the registers a lane may hold across '
-                      f'the phases do not take it (`Options.slot_carry`)')
+    lost = _lost_orders(section, carry)
+    if lost and slot_orders(section, plans, carry, context) is None:
+        return None, (f'{lost[0].alias}, an order of the chain, is stored '
+                      f'nowhere, and neither the registers a lane may hold '
+                      f'across the phases (`Options.slot_carry`) nor the '
+                      f'warp\'s shared memory take it (`slot_orders`)')
     registers = (max(p.registers for p in taken) if carry is None
                  else carry.registers)
+    warps = 1 if lost else slot_warps(context, first.mapping.elements,
+                                      registers)
     return Lanes(1, first.ranges, registers, 1, tuple(plans),
-                 first.mapping, first.exchange,
-                 slot_warps(context, first.mapping.elements, registers),
-                 carry), ''
+                 first.mapping, first.exchange, warps, carry), ''
 
 
 #: The registers a lane of the slot form may hold in a pass of a chained
@@ -6560,8 +6560,18 @@ def _chained_slots(section: GroupSection,
 SLOT_CARRY = {'sm_100': {4: 170, 8: 250}, 'sm_90': {4: 170, 8: 250}}
 
 #: The registers a pass may come to for the orders nothing stores
-#: (`unstored`), where that is more: held, or the section has no slot form.
+#: (`unstored`), where `Options.slot_carry` is `auto` and that is more: those
+#: that find no room lie in the warp's shared memory (`slot_orders`).  On
+#: GH200 29 of SeisSol's predictors and joined kernels of orders 4 to 8, made
+#: without stored orders, took 0.99, 1.02 and 1.03 of the time with 170
+#: registers at 256, 4096 and 65536 elements, 1.02, 1.08 and 1.10 with 130,
+#: and 1.10, 1.24 and 1.26 where registers hold nothing of another pass
+#: (Vista 1274454).
 SLOT_UNSTORED = 250
+
+#: How many blocks of one warp an SM is to have shared memory for at least
+#: where that holds what nothing else does (`slot_orders`).
+SLOT_ORDER_BLOCKS = 4
 
 #: The architectures, by prefix, on which the slot form stores a tile it
 #: assigns in part by halves and asks L2 for the sectors of its columns ahead
@@ -6607,15 +6617,17 @@ def _architecture(context) -> str:
     return str(getattr(context.target.hw, 'model', ''))
 
 
-def slot_budget(context) -> int:
+def slot_budget(context, alone: bool = False) -> int:
     """The registers a lane may hold in a pass with what it carries from
     others (`Options.slot_carry`), in 32-bit words by the plan's estimate; 0
-    where it carries nothing."""
+    where it carries nothing.  `alone`: with what nothing stores
+    (`unstored`)."""
     asked = context.get_user_options().slot_carry
     if asked == 'auto':
-        return next((most.get(context.fp_type.size(), 0)
+        most = next((most.get(context.fp_type.size(), 0)
                      for arch, most in SLOT_CARRY.items()
                      if _architecture(context).startswith(arch)), 0)
+        return max(most, SLOT_UNSTORED) if alone and most else most
     return 0 if asked == 'off' else asked
 
 
@@ -6733,7 +6745,9 @@ def slot_asks(section: GroupSection, plans: Sequence[Optional[Lanes]],
 class SlotArea(NamedTuple):
     """An output a warp of the slot form holds in shared memory until its
     passes are done with it, and writes from there (`slot_areas`): the lanes'
-    columns one behind the other, as they lie in the elements' memory."""
+    columns one behind the other, as they lie in the elements' memory.  Or an
+    order of a chain that nothing stores, for as long as passes read it
+    (`slot_orders`)."""
 
     tensor: object
     #: The column of the lanes of quantity zero.
@@ -6741,7 +6755,7 @@ class SlotArea(NamedTuple):
     #: The rows of a column the pass that assigns it writes: the others are
     #: zero until a pass adds to them.
     rows: FrozenSet[int]
-    #: The pass behind which it is written out (`slot_passes`).
+    #: The pass behind which it is written out (`slot_passes`), -1 for none.
     last: int
     #: The rows of a column in memory.
     height: int
@@ -6781,9 +6795,84 @@ class SlotArea(NamedTuple):
                 + (last * self.width // self.height * gap if gap else 0))
 
 
+def _lost_orders(section: GroupSection, carry: Optional['Carry']) -> list:
+    """The orders nothing stores (`unstored`) of which a pass reads rows that
+    no register holds (`Carry.lost`)."""
+    orders = {id(step.dest): step.dest for step in section.steps
+              if unstored(step.dest)}
+    return [order for t, order in orders.items()
+            if carry is None or t in carry.lost]
+
+
+def _placed(found: Sequence[Tuple[SlotArea, int, int]],
+            taken: Sequence[Tuple[SlotArea, int, int]], most: int
+            ) -> List[Tuple[SlotArea, int, int]]:
+    """`taken` and what fits of `found` -- each with the first and the last
+    pass that needs it -- in a warp's shared memory: the largest first, each
+    at the lowest place clear of those a pass holds with it, none past `most`
+    numbers."""
+    taken = list(taken)
+    for area, begin, end in sorted(found, key=lambda each: -each[0].room):
+        at = 0
+        for other, start, stop in sorted(taken, key=lambda x: x[0].place):
+            if start > end or begin > stop:
+                continue
+            if at + area.room <= other.place:
+                break
+            at = max(at, other.place + other.room)
+        if at + area.room <= most:
+            taken.append((area._replace(place=at), begin, end))
+    return taken
+
+
+def slot_orders(section: GroupSection, plans: Sequence[Optional[Lanes]],
+                carry: Optional['Carry'], context
+                ) -> Optional[List[Tuple[SlotArea, int, int]]]:
+    """The orders of a chain that nothing stores and the registers do not
+    take (`_lost_orders`) in the warp's shared memory, a lane's column whole,
+    each with the pass that computes it and the last that reads a row there
+    which it does not find in registers.  None where they have no place: other
+    targets than CUDA, a lane's column another in a later pass, and more than
+    leaves an SM room for `SLOT_ORDER_BLOCKS` blocks, which are of one warp
+    each."""
+    lost = _lost_orders(section, carry)
+    if not lost:
+        return []
+    mapping = next(plan.mapping for plan in plans if plan is not None)
+    if context.target.backend != 'cuda' or mapping.elements < 2:
+        return None
+    size = section.dtype.size()
+    width = max(1, 16 // size)
+    passes = slot_passes(section, plans)
+    found = []
+    for tensor in lost:
+        t = id(tensor)
+        uses = [n for n, each in enumerate(passes)
+                if t in each.reads or t in each.adds or t in each.assigns]
+        first = passes[uses[0]].first
+        if any(passes[n].first != first for n in uses):
+            return None
+        read = [n for n in uses[1:] if {
+            *passes[n].reads.get(t, ()), *passes[n].adds.get(t, ())}
+            - (set() if carry is None else carry.found(n, tensor))]
+        if not read:
+            continue
+        area = SlotArea(
+            tensor, first, frozenset(passes[uses[0]].assigns[t]), -1,
+            -(-int(tensor.bbox.sizes()[0]) // width) * width, width)
+        # A lane past the elements' reads one column behind theirs.
+        found.append((area._replace(room=area.pitch * min(
+            mapping.elements * mapping.lanes + 1, mapping.width)),
+            uses[0], max(read)))
+    placed = _placed(found, (), context.target.hw.local_mem_size_per_sm
+                     // SLOT_ORDER_BLOCKS // size)
+    return placed if len(placed) == len(found) else None
+
+
 def slot_areas(section: GroupSection, lanes: Lanes, context, align
                ) -> List[SlotArea]:
-    """What a warp of the slot form writes out of shared memory
+    """What a warp of the slot form holds in shared memory: the orders that
+    nothing else does (`slot_orders`), and what it writes out of there
     (`slot_lines`): the outputs its trip assigns and has not read, a lane's
     store of a column into its place there, and behind the last pass that
     writes one of them the elements' columns from their first number to their
@@ -6805,22 +6894,16 @@ def slot_areas(section: GroupSection, lanes: Lanes, context, align
     blocks, the largest first, each at the lowest place clear of those a pass
     holds with it.  One is held from the first pass that writes it to the
     last that writes it or reads rows of it no register holds (`Carry`)."""
-    if not slot_lines(context) or lanes.warps != 1:
-        return []
     plans = lanes.phases or (lanes,)
+    orders = slot_orders(section, plans, lanes.carry, context)
+    if not slot_lines(context) or lanes.warps != 1:
+        return [area for area, _, _ in orders]
     size, columns = section.dtype.size(), lanes.mapping.lanes
     warp, elements = lanes.mapping.width, lanes.mapping.elements
     passes = slot_passes(section, plans)
     tensors = {id(step.dest): step.dest for step in section.steps}
     sliced = {id(p.dest.tensor) for step in section.steps
               for p in step.products if getattr(p.dest, 'sliced', False)}
-    number = {} if lanes.carry is None else {
-        id(tensor): n for n, tensor in enumerate(lanes.carry.tensors)}
-
-    def held(n, t):
-        """The rows of a lane's column pass `n` finds in registers."""
-        return {i for m, i in lanes.carry.keep[n - 1]
-                if m == number[t]} if n and t in number else set()
     found = []
     for t, (first, assigned) in _slot_fresh(passes).items():
         tensor = tensors[t]
@@ -6832,8 +6915,9 @@ def slot_areas(section: GroupSection, lanes: Lanes, context, align
         reads = [n for n, each in enumerate(passes) if t in each.reads]
         if any(passes[n].first != first for n in writes + reads):
             continue
-        uses = writes + [n for n in reads if not passes[n].reads[t]
-                         <= held(n, t)]
+        uses = writes + [n for n in reads if lanes.carry is None
+                         or not passes[n].reads[t] <= lanes.carry.found(
+                             n, tensor)]
         lower = [int(x) for x in tensor.bbox.lower()]
         height = int(tensor.bbox.sizes()[0])
         box = set(range(lower[0], lower[0] + height))
@@ -6857,19 +6941,8 @@ def slot_areas(section: GroupSection, lanes: Lanes, context, align
             area.numbers(steps * warp),
             area.pitch * min(elements * columns + 1, warp))),
             min(writes), max(uses)))
-    most = (context.target.hw.local_mem_size_per_sm // SLOT_AREA_BLOCKS
-            // size)
-    taken: List[Tuple[SlotArea, int, int]] = []
-    for area, begin, end in sorted(found, key=lambda each: -each[0].room):
-        at = 0
-        for other, start, stop in sorted(taken, key=lambda x: x[0].place):
-            if start > end or begin > stop:
-                continue
-            if at + area.room <= other.place:
-                break
-            at = max(at, other.place + other.room)
-        if at + area.room <= most:
-            taken.append((area._replace(place=at), begin, end))
+    taken = _placed(found, orders, context.target.hw.local_mem_size_per_sm
+                    // SLOT_AREA_BLOCKS // size)
     return [area for area, _, _ in sorted(taken, key=lambda x: x[1:])]
 
 
@@ -6893,6 +6966,12 @@ class Carry:
     #: The `id`s of the tensors nothing stores (`unstored`) of which some
     #: rows found no room.
     lost: FrozenSet[int] = field(default=frozenset(), compare=False)
+
+    def found(self, at: int, tensor) -> Set[int]:
+        """The rows of a lane's column of `tensor` that pass `at` finds in
+        registers."""
+        return {i for n, i in (self.keep[at - 1] if at else ())
+                if self.tensors[n] is tensor}
 
 
 class SlotPass(NamedTuple):
@@ -6987,8 +7066,8 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
     the next that reads them, the shortest ways first, as long as no pass
     comes to more than `slot_budget` registers, its own among them.
 
-    What nothing stores (`unstored`) goes before all others: a pass finds it
-    held, or no slot form is planned (`Carry.lost`).
+    What nothing stores (`unstored`) goes before all others: what finds no
+    room of it (`Carry.lost`) a pass reads in shared memory (`slot_orders`).
 
     Adding to rows of a tile reads those of the others the section has
     touched as well: the tile is then written whole.  Not a tensor the
@@ -7051,7 +7130,7 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
         # They come first: with one of them held, the rest may come to as
         # much as the pass that holds the most of them.
         kept_alone = kept_alone or alone
-        most = (max(budget, SLOT_UNSTORED) if alone
+        most = (slot_budget(context, True) if alone
                 else max(budget, *load) if kept_alone else budget)
         if any(load[p] + cost > most for p in within):
             if alone:
@@ -9479,7 +9558,7 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'Buffer', 'Cones',
            'scaled_product',
            'Carry', 'SlotArea', 'SlotAsk', 'SlotPass', 'slot_areas',
            'slot_asks', 'slot_budget', 'slot_carry', 'slot_cover',
-           'slot_halves', 'slot_lines', 'slot_passes',
+           'slot_halves', 'slot_lines', 'slot_orders', 'slot_passes',
            'tile_warps',
            'TF32_HALVES_BY_WHOLE', 'async_plan', 'async_terms',
            'BF16X6_PLAN', 'SPLITS', 'SPLIT_PARTS', 'SPLIT_BYTES',

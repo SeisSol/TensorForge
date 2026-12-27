@@ -2907,8 +2907,9 @@ def _on_the_oracle(gen, count, scalar_values=None, padding=None):
     """`gen`'s kernel run on the host oracle over `count` elements, from the
     oracle's own fill of memory, the operators their description's numbers,
     and no access to shared memory that no barrier orders
-    (`kernel_eval.Races`), nor a store past a tensor's box or the last
-    element: `(tensors, inputs, scalars, after)` -- the
+    (`kernel_eval.Races`) or past what the launch asks for, nor a store past
+    a tensor's box or the last element: `(tensors, inputs, scalars, after)` --
+    the
     description's tensors by alias; each one's box but an intermediate's,
     element by element, as the kernel finds it; the scalar factors' values
     -- the oracle's fill, or those `scalar_values` names by alias, handed
@@ -2975,14 +2976,16 @@ def _on_the_oracle(gen, count, scalar_values=None, padding=None):
                         else fill.read(f'{t.name}@{e}', s)
                         for s in range(flat.size)]
     lanes, mults = kernel_eval.launch_geometry(gen.get_launcher())
-    races = []
+    races, strays = [], []
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         mem = kernel_eval.evaluate_wave(
             gen.get_kernel(), lanes, seed=SEED, globals_only=True,
             mults=mults, block=True, preset=preset, elements=count,
-            races=races)
+            races=races, strays=strays,
+            shared=kernel_eval.launch_shared(gen.get_launcher()))
     assert not races, races[:3]
+    assert not strays, strays[:3]
     size = {f'{t.name}@{e}': (math.prod(hi - lo for lo, hi in box(t))
                               if e < count else 0)
             for t in tensors.values()

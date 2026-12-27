@@ -34,7 +34,6 @@ from tensorforge.common.basic_types import Datatype
 from tensorforge.common.options import parse_slot_lines
 from tensorforge.frontend.yateto import DescriptionReader
 from tensorforge.generators import element_group as eg
-from tensorforge.reference import kernel_eval
 
 #: Kernels over one element a multiplication, whatever a target's default is.
 pytestmark = pytest.mark.usefixtures('per_element')
@@ -208,16 +207,17 @@ def test_the_columns_of_eight_lanes_are_in_eight_banks():
     """An odd number of stores from one lane's column to the next: 24 rows
     are six of four numbers, and seven apart; the elements' memory has them
     without the gap."""
-    area = eg.SlotArea(None, 0, frozenset(range(24)), 0, 24, 4)
+    none = frozenset()
+    area = eg.SlotArea(None, 0, none, 0, 24, 4)
     assert (area.pitch, area.unit, area.stores(9)) == (28, 4, 54)
     assert len({lane * area.pitch // 4 % 8 for lane in range(8)}) == 8
     # Seven stores: six in the first column, and one behind the gap.
     assert [area.numbers(n) for n in (1, 6, 7, 54)] == [
         4, 24, 32, 8 * 28 + 24]
     # Columns that end inside a store lie close, and are written narrower.
-    area = eg.SlotArea(None, 0, frozenset(range(10)), 0, 10, 4)
+    area = eg.SlotArea(None, 0, none, 0, 10, 4)
     assert (area.pitch, area.unit, area.numbers(5)) == (10, 2, 20)
-    assert eg.SlotArea(None, 0, frozenset(), 0, 20, 4).pitch == 20
+    assert eg.SlotArea(None, 0, none, 0, 20, 4).pitch == 20
 
 
 def test_two_outputs_lie_on_the_same_bytes_only_one_after_the_other(
@@ -242,8 +242,8 @@ def test_a_place_is_held_until_no_lane_reads_it(monkeypatch):
     assert (first.last, second.place) == (0, first.room)
 
     def held(rows):
-        return SimpleNamespace(tensors=(b, a), keep=(
-            frozenset((1, i) for i in range(rows)), frozenset()))
+        return eg.Carry((frozenset((1, i) for i in range(rows)),
+                         frozenset()), (), 0, (b, a))
     assert _areas(passes, [a, b], monkeypatch, held=held(7)
                   )[1].place == first.room
     assert _areas(passes, [a, b], monkeypatch, held=held(8))[1].place == 0
@@ -417,7 +417,7 @@ ORACLE = ([(*case, 'sm_90a', {}, 7) for case in CASES]
     ids=['-'.join([s, f'o{o}{p}', a, *map(str, w.values()), str(n)])
          for s, o, p, a, w, n in ORACLE])
 def test_every_output_and_zeros_in_the_padding(
-        shape, order_, precision, arch, options, more, monkeypatch):
+        shape, order_, precision, arch, options, more):
     """Over a group and some elements more, against NumPy: the padding of what
     is written out of shared memory zero, as the assignment owes it, that of
     the other outputs as it was; no lane in another's column without a
@@ -426,16 +426,11 @@ def test_every_output_and_zeros_in_the_padding(
     gen = _built(shape, order_, precision, arch=arch, **options)
     group = gen.built._element_group
     assert eg.plan_form(group) == 'slots'
-    areas, wave, strays = me._by_the_line(gen), kernel_eval.evaluate_wave, []
+    areas = me._by_the_line(gen)
     assert areas
-    monkeypatch.setattr(
-        kernel_eval, 'evaluate_wave', lambda *args, **options: wave(
-            *args, shared=kernel_eval.launch_shared(gen.get_launcher()),
-            strays=strays, **options))
     count = group.elements + more
     tensors, inputs, scalars, after = me._on_the_oracle(
         gen, count, padding=lambda alias: carry.PADDING)
-    assert not strays, strays[:3]
     descrs = SHAPES[shape](order_, precision)
     want, masks = me._reference_all(descrs)(inputs, scalars), npo._written(
         descrs)

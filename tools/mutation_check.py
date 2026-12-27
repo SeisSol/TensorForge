@@ -8913,15 +8913,18 @@ GROUPS = {
         ('a block of one element',
          sub(ME_GROUP, '    return max(warps, 2) if elements == 1 else warps\n', '    return warps\n', 1)),
         ("a chained section's blocks of four warps on every target",
-         sub(ME_GROUP, '                 slot_warps(context, first.mapping.elements, registers),\n',
-             '                 SLOT_WARPS,\n', 1)),
+         sub(ME_GROUP, '    warps = 1 if lost else slot_warps(context, first.mapping.elements,\n'
+                       '                                      registers)\n',
+             '    warps = 1 if lost else SLOT_WARPS\n', 1)),
         ('a light body in blocks of one warp',
          sub(ME_GROUP, '    if registers <= SLOT_LIGHT:\n', '    if False:\n', 1)),
         ('every body taken for a light one',
          sub(ME_GROUP, '    if registers <= SLOT_LIGHT:\n', '    if registers:\n', 1)),
         ("a chained section's estimate left out of its block",
-         sub(ME_GROUP, '                 slot_warps(context, first.mapping.elements, registers),\n',
-             '                 slot_warps(context, first.mapping.elements, SLOT_LIGHT + 1),\n', 1)),
+         sub(ME_GROUP, '    warps = 1 if lost else slot_warps(context, first.mapping.elements,\n'
+                       '                                      registers)\n',
+             '    warps = 1 if lost else slot_warps(context, first.mapping.elements,\n'
+             '                                      SLOT_LIGHT + 1)\n', 1)),
         ("the tuner's register caps the same in blocks of any size",
          sub(TUNING, '    return tuple(count * SLOT_WARPS // warps for count in SLOT_MIN_BLOCKS)\n',
              '    return SLOT_MIN_BLOCKS\n', 1)),
@@ -12993,11 +12996,13 @@ GROUPS = {
         ("a store across the element's end",
          sub(ME_GROUP, "                columns * height * size))), 1)\n", "                ))), 1)\n", 1)),
         ("a place held for rows the registers hold",
-         sub(ME_GROUP, "        uses = writes + [n for n in reads if not passes[n].reads[t]\n"
-                       "                         <= held(n, t)]\n", "        uses = writes + reads\n", 1)),
+         sub(ME_GROUP, "        uses = writes + [n for n in reads if lanes.carry is None\n"
+                       "                         or not passes[n].reads[t] <= lanes.carry.found(\n"
+                       "                             n, tensor)]\n", "        uses = writes + reads\n", 1)),
         ("a place given away that lanes read later on",
-         sub(ME_GROUP, "        uses = writes + [n for n in reads if not passes[n].reads[t]\n"
-                       "                         <= held(n, t)]\n", "        uses = writes\n", 1)),
+         sub(ME_GROUP, "        uses = writes + [n for n in reads if lanes.carry is None\n"
+                       "                         or not passes[n].reads[t] <= lanes.carry.found(\n"
+                       "                             n, tensor)]\n", "        uses = writes\n", 1)),
         ("no column for the lanes past the elements'",
          sub(ME_GROUP, "            area.pitch * min(elements * columns + 1, warp))),\n", "            0)),\n", 1)),
         ("the smallest first",
@@ -16995,14 +17000,66 @@ GROUPS['unstored'] = (
     ('the lanes form reading them from memory',
      sub(ME_GROUP, '    lost = next((s.dest for s in section.steps if '
                    'unstored(s.dest)), None)\n', '    lost = None\n', 1)),
-    ('a slot form without the registers for them',
-     sub(ME_GROUP, '        carry is None or id(s.dest) in carry.lost)), '
-                   'None)\n', '        carry is None)), None)\n', 1)),
-    ('a slot form that holds nothing',
-     sub(ME_GROUP, '        carry is None or id(s.dest) in carry.lost)), '
-                   'None)\n',
-         '        carry is not None and id(s.dest) in carry.lost)), None)\n',
+    ('an order the registers do not take not missed',
+     sub(ME_GROUP, '            if carry is None or t in carry.lost]\n',
+         '            if carry is None]\n', 1)),
+    ('a slot form that holds nothing misses nothing',
+     sub(ME_GROUP, '            if carry is None or t in carry.lost]\n',
+         '            if carry is not None and t in carry.lost]\n', 1)),
+    ('a slot form without a place for them',
+     sub(ME_GROUP, '    if lost and slot_orders(section, plans, carry, '
+                   'context) is None:\n', '    if False:\n', 1)),
+    ('shared memory of blocks of several warps',
+     sub(ME_GROUP, '    warps = 1 if lost else slot_warps(',
+         '    warps = slot_warps(', 1)),
+    ('a lane\'s column another in a later pass',
+     sub(ME_GROUP, '        if any(passes[n].first != first for n in uses):\n'
+                   '            return None\n', '', 1)),
+    ('shared memory for them under any backend',
+     sub(ME_GROUP, "    if context.target.backend != 'cuda' or "
+                   "mapping.elements < 2:\n",
+         '    if mapping.elements < 2:\n', 1)),
+    ('shared memory for an element a warp',
+     sub(ME_GROUP, "    if context.target.backend != 'cuda' or "
+                   "mapping.elements < 2:\n",
+         "    if context.target.backend != 'cuda':\n", 1)),
+    ('what registers hold in shared memory as well',
+     sub(ME_GROUP, '            - (set() if carry is None else '
+                   'carry.found(n, tensor))]\n', ']\n', 1)),
+    ('no column behind the last one',
+     sub(ME_GROUP, '            mapping.elements * mapping.lanes + 1, '
+                   'mapping.width)),\n',
+         '            mapping.elements * mapping.lanes, mapping.width)),\n',
          1)),
+    ('a place until the pass that computes them',
+     sub(ME_GROUP, '            uses[0], max(read)))\n',
+         '            uses[0], uses[0]))\n', 1)),
+    ('a place from the pass that reads them',
+     sub(ME_GROUP, '            uses[0], max(read)))\n',
+         '            min(read), max(read)))\n', 1)),
+    ('some of them without a place',
+     sub(ME_GROUP, '    return placed if len(placed) == len(found) else '
+                   'None\n', '    return placed\n', 1)),
+    ('shared memory of a whole SM for them',
+     sub(ME_GROUP, '                     // SLOT_ORDER_BLOCKS // size)\n',
+         '                     // size)\n', 1)),
+    ('no more of it for them than for the outputs',
+     sub(ME_GROUP, '                     // SLOT_ORDER_BLOCKS // size)\n',
+         '                     // SLOT_AREA_BLOCKS // size)\n', 1)),
+    ('the outputs laid over them',
+     sub(ME_GROUP, '    taken = _placed(found, orders, ',
+         '    taken = list(orders) + _placed(found, (), ', 1)),
+    ('none of them where no output is written by the line',
+     sub(ME_GROUP, '        return [area for area, _, _ in orders]\n',
+         '        return []\n', 1)),
+    ('rows held of another tensor',
+     sub(ME_GROUP, '                if self.tensors[n] is tensor}\n',
+         '                }\n', 1)),
+    ('what registers hold not handed on to shared memory',
+     sub(ME_SECTION, '                             if value is None else '
+                     'value)\n            return rows, values\n',
+         '                             if value is None else value)\n'
+         '            return [], {}\n', 1)),
     ('their sectors asked for',
      sub(ME_GROUP, '        if (tensor.is_tmp or unstored(tensor) or not '
                    'tensor.is_dense()\n                or t in whole):\n',
@@ -17012,8 +17069,11 @@ GROUPS['unstored'] = (
      sub(ME_GROUP, '            not unstored(tensors[held[item[0][2]]]),\n',
          '', 1)),
     ('the orders held to the budget',
-     sub(ME_GROUP, '        most = (max(budget, SLOT_UNSTORED) if alone\n',
+     sub(ME_GROUP, '        most = (slot_budget(context, True) if alone\n',
          '        most = (budget if alone\n', 1)),
+    ('a budget the option states left behind for them',
+     sub(ME_GROUP, '        most = (slot_budget(context, True) if alone\n',
+         '        most = (max(budget, SLOT_UNSTORED) if alone\n', 1)),
     ('the rest held to the budget beside them',
      sub(ME_GROUP, '                else max(budget, *load) if kept_alone else '
                    'budget)\n', '                else budget)\n', 1)),
@@ -17028,17 +17088,17 @@ GROUPS['unstored'] = (
     ('an order written to memory',
      sub(ME_SECTION, '    if unstored(tensor):\n        return\n', '', 1)),
     ('a row neither stored nor held read from memory',
-     sub(ME_SECTION, "        if unstored(tensor):\n"
-                     "            raise InternalError(f'the slot form reads",
-         "        if False:\n"
-         "            raise InternalError(f'the slot form reads", 1)),
+     sub(ME_SECTION, '        if unstored(tensor) and (self.areas is None\n'
+                     '                                 or not '
+                     'self.areas.holds(tensor)):\n',
+         '        if False:\n', 1)),
     ('a row of zeros not held',
      sub(ME_SECTION, '                    self.put(tensor, i, '
                      'trip.builder.const(0.0, trip.fp)\n'
                      '                             if value is None else '
-                     'value)\n            return [], {}\n',
+                     'value)\n            return rows, values\n',
          '                    self.put(tensor, i, value)\n'
-         '            return [], {}\n', 1)),
+         '            return rows, values\n', 1)),
 ])
 
 GROUPS['foldzeros'] = ('tests/test_fold_zeros.py -n 4', [

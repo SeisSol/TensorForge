@@ -8,7 +8,8 @@ A predictor computes each order's derivative from the order before, and the
 time integral and the volume's part take them all.  Where no neighbor asks for
 the derivatives, the nodal branch's kernel does not write them
 (`gpu_derivative[1]`): several outputs read them, and the slot form holds them
-in registers from one phase to the next, or is not built.
+from one phase to the next in registers, and in the warp's shared memory what
+those do not take (`element_group.slot_orders`).
 
 SeisSol corrects a cell by its faces, then predicts the next step from it.  In
 one kernel, `gpu_step`, the corrected cell is the predictor's order 0,
@@ -20,16 +21,17 @@ and `Q` is read once and written once.
 
 Checked: that this states the two kernels one after the other; which
 intermediates are such orders and which are none, and that the section has the
-phases it has where they are stored; that the plan holds every row a later
-phase reads and is refused, with its reason, where they find no room; that the
-text stores the outputs once and nothing else; and every output against NumPy,
-in the slot form and per element.  CPU only."""
+phases it has where they are stored; that the plan has a place for every row a
+later phase reads and is refused, with its reason, where they find none; that
+the text stores the outputs once and nothing else; and every output against
+NumPy, in the slot form and per element.  CPU only."""
 
 from __future__ import annotations
 
 import copy
 import dataclasses
 import functools
+import re
 from types import SimpleNamespace
 
 import numpy as np
@@ -40,6 +42,7 @@ import test_multi_element as me
 import test_nodal_corrector as corrector
 import test_nodal_predictor_oracle as npo
 import test_slot_carry as carry
+import test_slot_lines as lines
 from small_lists import Operations
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.exceptions import InternalError
@@ -302,13 +305,16 @@ def test_what_nothing_reads_is_not_computed(change):
 
 
 @pytest.mark.oracle
+@pytest.mark.parametrize('held', ['auto', 'off'])
 @pytest.mark.parametrize('change', [*CHAINS, 'rows assigned'])
-def test_the_chain_on_the_oracle(change):
-    ops = _chain(change)
-    group = ops.build('sm_90', **carry.SLOTS).built._element_group
+def test_the_chain_on_the_oracle(change, held):
+    """With `T` in registers, and in shared memory."""
+    ops, slots = _chain(change), dict(carry.SLOTS, slot_carry=held)
+    group = ops.build('sm_90', **slots).built._element_group
     assert eg.plan_form(group) == CHAINS.get(change, [[], 'element'])[1]
-    assert ops.wrong('sm_90', **carry.SLOTS) == {}
-    assert ops.wrong('sm_90') == {}
+    assert ops.wrong('sm_90', **slots) == {}
+    if held == 'auto':
+        assert ops.wrong('sm_90') == {}
 
 
 # -- the plan --------------------------------------------------------------- #
@@ -342,24 +348,153 @@ def test_every_row_a_later_pass_reads_is_held(kernel, system, order,
     assert all((n, i) in plan.carry.keep[z - 1] for z, n, i in read)
 
 
-NOWHERE = (', an order of the chain, is stored nowhere, and the registers a '
-           'lane may hold across the phases do not take it '
-           '(`Options.slot_carry`)')
+#: Where it has not: at order 6 in double precision and at order 8 more than
+#: a pass may come to, or than the option says; and where columns are not held
+#: at all, all of them.
+SHARED = [(kernel, *size, options) for kernel in sorted(KERNELS)
+          for size, options in [
+              (('elastic', 6, 'd'), {}), (('elastic', 8, 's'), {}),
+              (('acoustic', 6, 's'), {'slot_carry': 90}),
+              (('elastic', 4, 's'), {'slot_carry': 'off'}),
+              (('elastic', 4, 's'), {'slot_carry': 'off', 'arch': 'sm_90a',
+                                     'slot_lines': 'on'}),
+              (('elastic', 4, 's'), {'arch': 'sm_86'})]]
+SHARED_IDS = ['-'.join([k, s, f'o{o}{p}', *map(str, w.values())])
+              for k, s, o, p, w in SHARED]
 
 
-@pytest.mark.parametrize('kernel', sorted(KERNELS))
-@pytest.mark.parametrize('size,options', [
-    (('elastic', 6, 'd'), {}), (('elastic', 8, 's'), {}),
-    (('elastic', 4, 's'), {'slot_carry': 'off'}),
-    (('elastic', 4, 's'), {'arch': 'sm_86'})],
-    ids=['o6d', 'o8s', 'off', 'sm_86'])
-def test_no_slot_form_where_they_find_no_room(kernel, size, options):
-    """At order 6 in double precision and at order 8 more registers than a
-    pass may come to; and none where columns are not held at all."""
-    _, plan, why = _plan(kernel, *size, **options)
-    assert plan is None
-    assert why == f'dQ({kernel == "predictor":d}){NOWHERE}'
-    _, plan, why = _plan(kernel, *size, stored=True, **options)
+def _shared(kernel, system, order, precision, options):
+    """`(section, plan, areas)`: the plan, and what the warp's shared memory
+    holds by it."""
+    section, plan, why = _plan(kernel, system, order, precision, **options)
+    assert plan is not None, why
+    return section, plan, eg.slot_areas(
+        section, plan, carry._context(precision, **options), lambda t: 128)
+
+
+def _found(plan, n, t):
+    """The rows of tensor `t`, by `id`, that pass `n` finds in registers."""
+    if plan.carry is None or not n:
+        return set()
+    return {i for m, i in plan.carry.keep[n - 1]
+            if id(plan.carry.tensors[m]) == t}
+
+
+@pytest.mark.parametrize('kernel,system,order,precision,options', SHARED,
+                         ids=SHARED_IDS)
+def test_what_the_registers_do_not_take_lies_in_shared_memory(
+        kernel, system, order, precision, options):
+    """Each order of which a pass reads a row that it does not find there, in
+    whole accesses of sixteen bytes; blocks of one warp, for whose places an
+    SM has room at least four times."""
+    section, plan, areas = _shared(kernel, system, order, precision, options)
+    passes = eg.slot_passes(section, plan.phases)
+    orders = {id(s.dest): s.dest for s in section.steps
+              if eg.unstored(s.dest)}
+    want = {t for n, each in enumerate(passes) for t in orders
+            if not {*each.reads.get(t, ()), *each.adds.get(t, ())}
+            <= _found(plan, n, t)}
+    places = {id(a.tensor): a for a in areas if eg.unstored(a.tensor)}
+    assert set(places) == want != set()
+    size, lanes = section.dtype.size(), plan.mapping
+    for t, area in places.items():
+        assert area.width * size == 16 and area.last == -1
+        assert area.height % area.width == 0
+        assert area.pitch >= area.height >= orders[t].bbox.sizes()[0]
+        assert area.room >= area.pitch * min(lanes.width, 1 + lanes.lanes
+                                             * lanes.elements)
+    assert plan.warps == 1
+    assert max(a.place + a.room for a in areas) * size * 4 <= (
+        carry._context(precision, **options
+                       ).target.hw.local_mem_size_per_sm)
+
+
+@pytest.mark.parametrize('kernel,system,order,precision,options', SHARED,
+                         ids=SHARED_IDS)
+def test_no_two_lie_on_the_same_bytes_while_a_pass_reads_them(
+        kernel, system, order, precision, options):
+    section, plan, areas = _shared(kernel, system, order, precision, options)
+    passes = eg.slot_passes(section, plan.phases)
+    holds = [set() for _ in passes]
+    for area in areas:
+        t = id(area.tensor)
+        reads = [n for n, each in enumerate(passes) if not {
+            *each.reads.get(t, ()), *each.adds.get(t, ())}
+            <= _found(plan, n, t)]
+        begins = min(n for n, each in enumerate(passes) if t in each.assigns)
+        for n in range(begins, max([area.last, *reads]) + 1):
+            mine = set(range(area.place, area.place + area.room))
+            assert not mine & holds[n]
+            holds[n] |= mine
+
+
+def test_a_pass_that_finds_what_it_reads_keeps_no_place(monkeypatch):
+    """The registers hold the first four rows of an order: the third pass
+    reads no others, and the next order lies on the same bytes."""
+    first, second = (lines._tensor(24, unstored=True) for _ in range(2))
+    passes = [lines._pass(assigns=[(first, range(24))]),
+              lines._pass(reads=[(first, range(8))]),
+              lines._pass(adds=[(first, range(4))],
+                          assigns=[(second, range(24))]),
+              lines._pass(reads=[(second, range(4))])]
+    held = frozenset((0, i) for i in range(4))
+    areas = lines._areas(
+        passes, [first, second], monkeypatch, held=eg.Carry(
+            (held, held, held), (), 0, (first,),
+            frozenset(map(id, (first, second)))))
+    assert [(area.tensor, area.place) for area in areas] == [
+        (first, 0), (second, 0)]
+
+
+def test_a_place_from_the_pass_that_computes_it_to_the_last_that_reads_it(
+        monkeypatch):
+    """The first order is read by the second pass, which computes the next:
+    that has a place of its own, and the one after it theirs again."""
+    orders = [lines._tensor(n, unstored=True) for n in (24, 20, 16)]
+    passes = [lines._pass(**{
+        'reads': [(orders[n - 1], range(8))] if n else [],
+        'assigns': [(orders[n], range(16))] if n < 3 else []})
+        for n in range(4)]
+    first, second, third = lines._areas(
+        passes, orders, monkeypatch,
+        held=eg.Carry((frozenset(),) * 3, (), 0, (), frozenset(
+            map(id, orders))))
+    assert [area.tensor for area in (first, second, third)] == orders
+    assert (first.place, second.place, third.place) == (0, first.room, 0)
+
+
+NOWHERE = (', an order of the chain, is stored nowhere, and neither the '
+           'registers a lane may hold across the phases '
+           '(`Options.slot_carry`) nor the warp\'s shared memory take it '
+           '(`slot_orders`)')
+
+
+@pytest.mark.parametrize('what', ['', 'room', 'cuda', 'one element a warp'])
+def test_no_slot_form_where_they_have_no_place(what, monkeypatch):
+    """Where the shared memory of an SM does not take all of them so many
+    times; under HIP; and in a warp of one element, a block of which has two
+    warps."""
+    options, case = {'slot_carry': 'off'}, ('step', 'elastic', 6, 'd')
+    if what == 'room':
+        # All but the largest have it.
+        _, _, areas = _shared(*case, options)
+        rooms = sorted(area.room for area in areas)
+        assert rooms[-2] < rooms[-1]
+        monkeypatch.setattr(eg, 'SLOT_ORDER_BLOCKS', carry._context(
+            ).target.hw.local_mem_size_per_sm // 8 // (rooms[-1] - 1))
+    elif what == 'cuda':
+        # Where a GPU of AMD would have room for them.
+        case = ('step', 'elastic', 4, 's')
+        monkeypatch.setattr(eg, 'SLOT_ORDER_BLOCKS', 1)
+        options.update(arch='gfx942', backend='hip')
+    elif what:
+        split = eg.split_mapping
+        monkeypatch.setattr(eg, 'split_mapping', lambda lanes, columns, width:
+                            split(lanes, columns, lanes))
+    _, plan, why = _plan(*case, **options)
+    if what:
+        assert plan is None and why == f'dQ(0){NOWHERE}'
+        _, plan, why = _plan(*case, stored=True, **options)
     assert plan is not None, why
 
 
@@ -367,20 +502,27 @@ def test_no_slot_form_where_they_find_no_room(kernel, size, options):
 @pytest.mark.parametrize('kernel,system,order,precision', HELD, ids=HELD_IDS)
 def test_the_rest_comes_to_no_more_than_the_orders(kernel, system, order,
                                                    precision, budget):
-    """The orders may come to `SLOT_UNSTORED`; what memory holds too, to as
-    much as the pass with the most of them, or to the budget where that is
-    more."""
-    section, plan, why = _plan(kernel, system, order, precision,
-                               slot_carry=budget)
-    assert plan is not None, why
-    passes = eg.slot_passes(section, plan.phases)
-    orders = {n for n, t in enumerate(plan.carry.tensors) if eg.unstored(t)}
-    into = (frozenset(), *plan.carry.keep)
-    alone = max(each.registers + sum(n in orders for n, _ in held)
-                for each, held in zip(passes, into))
-    assert alone <= eg.SLOT_UNSTORED == 250
-    assert plan.registers == max(each.registers + len(held) for each, held in
-                                 zip(passes, into)) <= max(budget, alone)
+    """What memory holds too may come to as much as the pass with the most of
+    the orders, or to the budget where that is more; the orders to the budget
+    where the option states one, and to `SLOT_UNSTORED` where not."""
+    def most(budget):
+        section, plan, why = _plan(kernel, system, order, precision,
+                                   slot_carry=budget)
+        assert plan is not None, why
+        passes = eg.slot_passes(section, plan.phases)
+        orders = {n for n, t in enumerate(plan.carry.tensors)
+                  if eg.unstored(t)}
+        into = (frozenset(), *plan.carry.keep)
+        alone = max(each.registers + sum(n in orders for n, _ in held)
+                    for each, held in zip(passes, into))
+        assert plan.registers == max(
+            each.registers + len(held) for each, held in zip(passes, into)
+            ) <= max(eg.SLOT_CARRY['sm_90'][section.dtype.size()]
+                     if budget == 'auto' else budget, alone)
+        return alone, max(each.registers for each in passes)
+    alone, own = most(budget)
+    assert alone <= max(own, budget)
+    assert most('auto')[0] <= max(own, eg.SLOT_UNSTORED)
 
 
 def test_the_orders_are_given_room_first(monkeypatch):
@@ -425,9 +567,12 @@ def test_an_order_whose_lanes_change_is_lost(monkeypatch):
               for first in (0, 9)]
     monkeypatch.setattr(eg, 'slot_passes', lambda *_: passes)
     monkeypatch.setattr(eg, 'slot_widths', lambda *_: (4,))
-    held = eg.slot_carry(SimpleNamespace(dtype=Datatype.F32, steps=[
-        SimpleNamespace(products=(), dest=moved)]), (), carry._context())
+    section = SimpleNamespace(dtype=Datatype.F32, steps=[
+        SimpleNamespace(products=(), dest=moved)])
+    held = eg.slot_carry(section, (), carry._context())
     assert held.lost == {id(moved)}
+    plans = [SimpleNamespace(mapping=eg.split_mapping(9, 9, 32))]
+    assert eg.slot_orders(section, plans, held, carry._context()) is None
 
 
 @pytest.mark.parametrize('kernel,first', [('predictor', 'dQ(1)'),
@@ -451,21 +596,17 @@ def test_the_other_forms_leave_it(kernel, first):
     ('acoustic', 6, 's', 'sm_100a', 'slots'),
     ('elastic', 4, 's', 'sm_90a', 'slots'),
     ('elastic', 6, 's', 'sm_90a', 'element'),
-    ('elastic', 6, 'd', 'sm_100a', 'nowhere'),
-    ('elastic', 8, 's', 'sm_100a', 'nowhere')])
+    ('elastic', 6, 'd', 'sm_100a', 'slots'),
+    ('elastic', 8, 's', 'sm_100a', 'slots')])
 def test_auto_takes_the_predictor_as_the_one_that_stores_them(
         system, order, precision, arch, form):
-    """By the same measured rows, where the registers take the orders."""
+    """By the same measured rows."""
     context = me._context(arch, precision, multi_element='auto')
     own, stored = (eg.auto_plan(_section('predictor', system, order,
                                          precision, s), context)
                    for s in (False, True))
-    if form == 'nowhere':
-        assert own[0] is None and own[1].endswith(NOWHERE)
-        assert eg.plan_form(stored[0]) == 'slots'
-    else:
-        assert eg.plan_form(own[0]) == eg.plan_form(stored[0]) == form
-        assert own[1] == stored[1]
+    assert eg.plan_form(own[0]) == eg.plan_form(stored[0]) == form
+    assert own[1] == stored[1]
 
 
 def test_auto_leaves_the_step_per_element():
@@ -487,7 +628,10 @@ def _built(kernel, system='elastic', order=4, precision='s', stored=False,
             precision, **dict(options)))
 
 
-@pytest.mark.parametrize('kernel,system,order,precision', HELD, ids=HELD_IDS)
+@pytest.mark.parametrize(
+    'kernel,system,order,precision', HELD + [
+        ('predictor', 'elastic', 6, 'd'), ('step', 'elastic', 6, 'd')],
+    ids=[*HELD_IDS, 'predictor-elastic-o6d', 'step-elastic-o6d'])
 def test_the_outputs_are_stored_once_and_the_orders_nowhere(
         kernel, system, order, precision):
     """The time integral is never read, and by the step the cell once."""
@@ -522,9 +666,41 @@ def test_a_row_neither_stored_nor_held_is_an_error(monkeypatch):
         return dataclasses.replace(held, keep=tuple(
             frozenset() for _ in held.keep), late=held.keep)
     monkeypatch.setattr(eg, 'slot_carry', forgetful)
-    with pytest.raises(InternalError, match='which nothing stores and no '
-                                            'register holds'):
+    with pytest.raises(InternalError, match='which nothing stores, no '
+                                            'register holds and no shared'):
         me._generate(corrector._read(_predictor()), carry._context())
+
+
+def test_an_order_that_lies_in_no_place_is_an_error(monkeypatch):
+    """Where others do."""
+    plan = eg.slot_orders
+    monkeypatch.setattr(eg, 'slot_orders', lambda *given: plan(*given)[1:])
+    with pytest.raises(InternalError, match='which nothing stores, no '
+                                            'register holds and no shared'):
+        me._generate(corrector._read(_predictor()),
+                     carry._context(slot_carry='off'))
+
+
+@pytest.mark.parametrize('kernel,system,order,precision,options', SHARED,
+                         ids=SHARED_IDS)
+def test_every_number_is_written_there_once(kernel, system, order, precision,
+                                            options):
+    """Each access of a place once a lane, and those of the rows that a later
+    pass adds to once more: the step adds the element's own to its order 0,
+    and every order to the integral."""
+    gen = _built(kernel, system, order, precision,
+                 options=tuple(options.items()))
+    section, plan, areas = _shared(kernel, system, order, precision, options)
+    stores = [int(n) for n in re.findall(
+        r'(?m)^\s*\*\(tensorforge::VectorT<\w+, (\d+)>\*\)&\w+_a\[[^\n]*\] = ',
+        gen.get_kernel())]
+    size = gen.built._element_group.section.dtype.size()
+    assert {n * size for n in stores} == {16}
+    passes = eg.slot_passes(section, plan.phases)
+    assert len(stores) == sum(
+        area.height * size // 16 + sum(
+            len({i * size // 16 for i in each.adds.get(id(area.tensor), ())})
+            for each in passes) for area in areas)
 
 
 # -- the numbers ------------------------------------------------------------ #
@@ -556,6 +732,7 @@ def _judged(gen, count, precision, padding_kept):
 
 
 ORACLE = [(*case, False, {}) for case in HELD] + [
+    (*case, False, options) for *case, options in SHARED] + [
     ('step', 'elastic', 4, 's', True, {}),
     ('step', 'elastic', 6, 'd', True, {}),
     ('step', 'acoustic', 6, 's', True, {}),

@@ -6438,11 +6438,11 @@ def _write(trip, tensor, write, values, held=None, masked=True) -> None:
     b, fp = trip.builder, trip.fp
     if trip.carried is not None:
         write, values = trip.carried.settle(trip, tensor, write, values)
-    from tensorforge.generators.element_group import unstored
-    if unstored(tensor):
-        return
     if trip.areas is not None and trip.areas.holds(tensor):
         trip.areas.put(trip, tensor, write, values)
+        return
+    from tensorforge.generators.element_group import unstored
+    if unstored(tensor):
         return
     target = _bound(b, trip.symbols[id(tensor)])
     lower = int(tensor.bbox.lower()[0])
@@ -6769,10 +6769,11 @@ class _SlotTrip(_LaneTrip):
         if value is not None:
             return value
         from tensorforge.generators.element_group import unstored
-        if unstored(tensor):
+        if unstored(tensor) and (self.areas is None
+                                 or not self.areas.holds(tensor)):
             raise InternalError(f'the slot form reads row {row} of '
-                                f'{tensor.alias}, which nothing stores and '
-                                f'no register holds')
+                                f'{tensor.alias}, which nothing stores, no '
+                                f'register holds and no shared memory')
         if (self.whole is None or col is not self.column
                 or row not in self.whole.get(id(tensor), ())):
             value = self.read(tensor, row, col)
@@ -7189,8 +7190,9 @@ class _Carried:
     def settle(self, trip, tensor, rows, values):
         """The rows of the column memory is given now, and the values, where
         the pass writes `values` at `rows` (`_write`): not those a later pass
-        adds to (`Carry.late`), but those an earlier one left to this.  None
-        of what nothing stores (`element_group.unstored`)."""
+        adds to (`Carry.late`), but those an earlier one left to this.  Of
+        what nothing stores (`element_group.unstored`) every one, for its
+        place in shared memory where it has one (`_Areas`)."""
         from tensorforge.generators.element_group import unstored
         n = self.number.get(id(tensor))
         if unstored(tensor):
@@ -7199,7 +7201,7 @@ class _Carried:
                     value = values[(i, 0)]
                     self.put(tensor, i, trip.builder.const(0.0, trip.fp)
                              if value is None else value)
-            return [], {}
+            return rows, values
         if n is None:
             return rows, values
         fresh = {i: values[(i, 0)] for i in rows if (i, 0) in values}
@@ -7233,11 +7235,11 @@ class _Carried:
 
 
 class _Areas:
-    """What a warp of the slot form writes of its outputs out of shared memory
+    """What a warp of the slot form holds in shared memory
     (`element_group.slot_areas`): a lane its column there as the passes
-    compute it (`put`), where a later one reads it back (`get`), and behind
-    the last of them (`advance`) every lane the next access of the elements'
-    columns, one element behind the other (`flush`)."""
+    compute it (`put`), where a later one reads it back (`get`), and of an
+    output, behind the last of them (`advance`), every lane the next access of
+    the elements' columns, one element behind the other (`flush`)."""
 
     def __init__(self, areas):
         self.all = tuple(areas)
