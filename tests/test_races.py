@@ -562,6 +562,26 @@ def test_a_load_taken_out_of_its_guard_is_dropped_outside(memory, address):
 
 
 @pytest.mark.parametrize('memory', ['&m0[0]', 's0'])
+@pytest.mark.parametrize('place', [
+    '(v1_g ? (threadIdx.x + 1) : 0)', 'threadIdx.x ^ 1'],
+    ids=['the-first', 'its-own'])
+@pytest.mark.parametrize('guard, lanes', [
+    ('v1_g ? v2_read : 0.0f', 2), ('((threadIdx.x % 2) == 0) ? v2_read : 0.0f', 2),
+    ('v2_read', 1)], ids=['by-name', 'in-place', 'none'])
+def test_a_load_of_every_lane_is_dropped_where_a_guard_says_so(
+        memory, place, guard, lanes):
+    """The odd lanes load the row of the first lane, or of the one ahead of
+    them, and a guard keeps the even ones' numbers: where there is none, all
+    of them have loaded something."""
+    found = _masked('bool v1_g = threadIdx.x % 2 == 0;\n'
+                    f'float v2_read = glb_m0[{place}];\n'
+                    f'float v2_data = {guard};\n'
+                    'glb_m0[threadIdx.x] = v2_data;\n', memory=memory)
+    taken = {('WAR', lane + 1, lane) for lane in range(0, 32, 2)}
+    assert (found == taken) is (lanes == 2) and taken < found | {None}
+
+
+@pytest.mark.parametrize('memory', ['&m0[0]', 's0'])
 @pytest.mark.parametrize('uses,read', [
     ('', {1}), ('float v3_e = v1_e[0];\n', {0, 1}),
     ('tensorforge::VectorT<float, 2> v3_e = v1_e + v1_e;\n', {0, 1}),
@@ -813,12 +833,15 @@ def test_a_slot_without_an_element_reads_the_rows_of_the_first():
         | {r.other // lanes for r in shared} == {0, 1, 2}, shared
 
 
-def test_lanes_beyond_the_rows_load_the_first_cell_for_nothing():
+@pytest.mark.parametrize('bases, row', [
+    (False, r'(_pre = glb_m0\[.*? \? \(+)(\w+_lead)\b'),
+    (True, r'(_glb_m0_lane = glb_m0 \+ \(\w+ \? )(\w+_lead)\b')])
+def test_lanes_beyond_the_rows_load_the_first_cell_for_nothing(bases, row):
     """Twelve rows on sixteen lanes, the load of a row taken out of its
     guard: four lanes load the first row, which its lane then stores.  A lane
     that loads another's row under the guard loads it for something."""
-    text, lanes, _ = _accumulated(12, 'pvc', 'oneapi')
-    row = re.compile(r'(_pre = glb_m0\[.*? \? \(+)(\w+_lead)\b')
+    text, lanes, _ = _accumulated(12, 'pvc', 'oneapi', lane_bases=bases)
+    row = re.compile(row)
     assert lanes == 16 and len(row.findall(text)) == 1
     assert _races(text, lanes) == []
     found = _races(row.sub(r'\1(\2 ^ 1)', text), lanes)

@@ -34,9 +34,11 @@ from tensorforge.generators import stacking
 from tensorforge.generators import element_group
 from tensorforge.generators import narrow
 from tensorforge.generators import pvc_table
+from tensorforge.generators import scratch
 from tensorforge.backend.temporaries import Temporaries
 from tensorforge.backend.symbol import DataView, Symbol, SymbolType, passed_by_value
-from tensorforge.backend.instructions.abstract_instruction import AbstractInstruction
+from tensorforge.backend.instructions.abstract_instruction import (
+    AbstractInstruction, lane_bases_in_part)
 from tensorforge.backend.instructions.builders.loader_builder import GlobalLoaderBuilder
 from tensorforge.backend.instructions.builders.multilinear_builder import MultilinearBuilder
 from tensorforge.backend.instructions.builders.pointwise_builders import (
@@ -2508,9 +2510,12 @@ class Generator:
     by_section = (len(descrlist) > 1 and
                   self._context.get_user_options().preload_by_section)
     # The operands' storage before any section stores them, for a build
-    # again under a cap on the multiplications a block holds.
+    # again under a cap on the multiplications a block holds, or without the
+    # pointers that some of the loops got.
     stored = (self._operand_storage(self._given, self._descr_list)
-              if by_section and self._mults_cap is None else None)
+              if by_section and self._mults_cap is None
+              or len(descrlist) > 1 and scratch.serves(self._context.target)
+              else None)
     for position, (codesection, lastbarrier, lastblock) in enumerate(
         zip(descrlist, barrier, blocks)):
       for tensor, where in reading.values():
@@ -2678,6 +2683,18 @@ class Generator:
         self._sections = []
         _store_as(stored)
         return self._generate_bound()
+
+    if lane_bases_in_part(self._context, [s.body for s in self._sections],
+                          self._num_threads):
+      # Every loop is addressed from the lanes' own places, or none is.
+      self._sections = []
+      self._preload_globals = self._preload_wanted
+      _store_as(stored)
+      self._context.no_lane_bases = True
+      try:
+        return self._generate_bound()
+      finally:
+        self._context.no_lane_bases = False
 
     # Write the source before naming it: the name is the digest of what comes
     # out, so it cannot be known until it has.  Everything the three emitters
@@ -7521,6 +7538,8 @@ class Generator:
       # The lanes form is sized for the large register file on Intel
       # (`element_group.lane_grf`).
       grf = element_group.lane_grf(self._context) or grf
+    elif grf == 'default' and scratch.serves(self._context.target):
+      grf = scratch.register_file(self) or grf
     # Where the multi-element layout's producer gives registers to the
     # element warps, the kernel's entry is fixed (`element_group.
     # register_budgets`, `__maxnreg__`).

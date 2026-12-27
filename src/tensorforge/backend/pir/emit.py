@@ -1771,25 +1771,13 @@ class Emitter:
 
     def _spmd_run_lanes(self) -> Optional[int]:
         """The lanes of the multiplication whose runs are read by sub-group
-        block reads (`Options.spmd_block_runs`, `block_reads.
-        plan_spmd_runs`), or None where they are not.
-
-        Under SPMD on an Intel device, which states the sub-group a kernel is
-        laid out against (`Target.pinned_sub_groups`), and only where that
-        sub-group is the multiplication: the block read hands the lanes of
-        the sub-group the elements in order, and the lane in the address is
-        the multiplication's (`mult_lanes`, which the body's builder sets).
-        """
+        block reads, or None where they are not
+        (`block_reads.spmd_run_lanes`; `mult_lanes`, which the body's builder
+        sets)."""
         options = getattr(self.context, 'get_user_options', None)
-        if options is None or not getattr(options(), 'spmd_block_runs', False):
-            return None
-        target = self._target()
-        lanes = getattr(self.context, 'mult_lanes', None)
-        if (target is None or target.explicit_simd or not lanes
-                or target.pinned_sub_groups is None
-                or target.sub_group_width(lanes) != lanes):
-            return None
-        return lanes
+        return block_reads.spmd_run_lanes(
+            self._target(), options() if options is not None else None,
+            getattr(self.context, 'mult_lanes', None))
 
     def _emit_block(self, s: Stmt) -> None:
         """A run under SPMD (`block_reads.plan_spmd_runs`): one sub-group

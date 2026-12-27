@@ -174,6 +174,12 @@ def _kernel(which, **options):
     return gen, gen.get_kernel()
 
 
+def _sets(context):
+    """What was asked of `context`, but for the way its accesses are addressed,
+    which every row says under IGC 2.42 (`pvc_table._addresses`)."""
+    return {option: value for option, value in context.get_asked_options().asked().items() if option != 'lane_bases'}
+
+
 def _comment(text, head):
     """The lines of the kernel's comment block (`_write_kernel_meta_data`,
     inside the kernel's body) that start with `head`."""
@@ -387,7 +393,7 @@ def test_switched_off_the_table_names_nothing(igc):
 def test_a_dpas_row_takes_dpas_with_igc_242_and_not_its_fma_columns(igc):
     igc(IGC_242)
     gen, text = _kernel(DPAS_ROW)
-    assert _comment(text, 'options') == ['// options: sycl_dpas=1']
+    assert _comment(text, 'options') == ['// options: lane_bases=0,sycl_dpas=1']
     note = _comment(text, 'pvc table')
     assert len(note) == 1 and ': DPAS (' in note[0] and 'devcheck' in note[0]
     assert 'dpasTF32(' in text
@@ -417,7 +423,7 @@ def test_a_lanes_row_asks_auto(igc):
     igc(NO_OCLOC)
     descrs = _descrs(*LANES_ROW)
     derived, note = pvc_table.apply(descrs, _ctx())
-    assert derived.get_asked_options().asked() == {'multi_element': 'auto'}
+    assert _sets(derived) == {'multi_element': 'auto'}
     assert 'the lanes form' in note
 
 
@@ -425,7 +431,7 @@ def test_a_lanes_row_asks_auto(igc):
 def test_an_fma_row_sets_its_columns_in_double(igc):
     igc(IGC_242)
     _, text = _kernel(FMA_ROW)
-    assert _comment(text, 'options') == ['// options: sycl_lane_anchor=1']
+    assert _comment(text, 'options') == ['// options: lane_bases=0,sycl_lane_anchor=1']
     assert 'F64: the FMA path, sycl_lane_anchor=1' in _comment(text, 'pvc table')[0]
 
 
@@ -433,7 +439,7 @@ def test_the_callers_other_options_stay(igc):
     igc(IGC_242)
     descrs = _descrs(*DPAS_ROW)
     derived, _ = pvc_table.apply(descrs, _ctx(sycl_dpas_min_depth=24))
-    assert derived.get_asked_options().asked() == {'sycl_dpas': True, 'sycl_dpas_min_depth': 24}
+    assert _sets(derived) == {'sycl_dpas': True, 'sycl_dpas_min_depth': 24}
 
 
 def test_a_form_below_the_accuracy_asked_gives_way(igc, monkeypatch):
@@ -445,16 +451,16 @@ def test_a_form_below_the_accuracy_asked_gives_way(igc, monkeypatch):
     igc(IGC_242)
     descrs = _descrs(*DPAS_ROW)
     derived, note = pvc_table.apply(descrs, _ctx(accuracy='ffma'))
-    assert derived.get_asked_options().asked() == {'accuracy': 'ffma', 'sycl_dpas': True}
+    assert _sets(derived) == {'accuracy': 'ffma', 'sycl_dpas': True}
     monkeypatch.setitem(terms.ACCURACY, ('3xtf32/b', 'intel'), 'relaxed')
     derived, note = pvc_table.apply(descrs, _ctx(accuracy='ffma'))
-    assert derived.get_asked_options().asked() == {'accuracy': 'ffma', 'sycl_lane_anchor': True}
+    assert _sets(derived) == {'accuracy': 'ffma', 'sycl_lane_anchor': True}
     assert 'dpas not taken: its arithmetic is relaxed, below accuracy=ffma' in note
     derived, note = pvc_table.apply(descrs, _ctx())
-    assert derived.get_asked_options().asked() == {'sycl_lane_anchor': True}
+    assert _sets(derived) == {'sycl_lane_anchor': True}
     assert 'dpas not taken: its arithmetic is relaxed, below accuracy=ffma' in note
     derived, _ = pvc_table.apply(descrs, _ctx(accuracy='relaxed'))
-    assert derived.get_asked_options().asked() == {'accuracy': 'relaxed', 'sycl_dpas': True}
+    assert _sets(derived) == {'accuracy': 'relaxed', 'sycl_dpas': True}
 
 
 def test_no_dpas_under_ffma_strict(igc):
@@ -464,9 +470,9 @@ def test_no_dpas_under_ffma_strict(igc):
     igc(IGC_242)
     descrs = _descrs(*DPAS_ROW)
     derived, _ = pvc_table.apply(descrs, _ctx(accuracy='better'))
-    assert derived.get_asked_options().asked() == {'accuracy': 'better', 'sycl_dpas': True}
+    assert _sets(derived) == {'accuracy': 'better', 'sycl_dpas': True}
     derived, note = pvc_table.apply(descrs, _ctx(accuracy='ffma-strict'))
-    assert derived.get_asked_options().asked() == {'accuracy': 'ffma-strict',
+    assert _sets(derived) == {'accuracy': 'ffma-strict',
                                                    'sycl_lane_anchor': True}
     assert 'dpas not taken: its arithmetic splits F32, and accuracy=ffma-strict takes no split' in note
 
@@ -479,7 +485,7 @@ def test_the_generator_builds_with_the_rows_context_and_names_its_headers(igc):
     caller = _ctx()
     gen = _generate(_descrs(*DPAS_ROW), caller)
     assert gen._context is not caller
-    assert gen._context.get_asked_options().asked() == {'sycl_dpas': True}
+    assert _sets(gen._context) == {'sycl_dpas': True}
     assert gen.get_target_headers() == gen._context.target.headers()
 
 
@@ -547,6 +553,8 @@ def _row(**kw):
     (_row(form='fma', registers='values', dpas_registers='values'), 'DPAS\'s register images'),
     (_row(form='lanes', registers='values'), 'never timed'),
     (_row(form='fma', registers='values', fission='window_rereads'), 'never timed'),
+    (_row(lane_bases=1), 'not a bool'),
+    (_row(lane_bases='auto'), 'not a bool'),
 ])
 def test_the_table_refuses_what_it_cannot_mean(row, says):
     with pytest.raises(ValueError, match=says):
@@ -681,7 +689,7 @@ def test_a_rows_register_images_reach_its_kernel(igc, which, probe, options):
     """Beside its other columns, on the path they were timed on, and in the kernel's note."""
     igc(probe)
     context, note = pvc_table.apply(_descrs(*which), _ctx(_dtype(which[0])))
-    assert context.get_asked_options().asked() == options
+    assert _sets(context) == options
     for option in set(options) & set(pvc_table.REGISTER_OPTIONS):
         value = options[option]
         assert f', {option}={value if isinstance(value, str) else int(value)}' in note
@@ -748,7 +756,7 @@ def test_a_row_says_how_its_kernels_operands_are_read(igc, which, probe, options
     from tensorforge.backend.symbol import pack_reads
     igc(probe)
     context, note = pvc_table.apply(_descrs(*which), _ctx(_dtype(which[0])))
-    assert context.get_asked_options().asked() == options
+    assert _sets(context) == options
     assert pack_reads(context) == reads
     assert ('pack_reads=held' in note) == ('pack_reads' in options)
 
@@ -773,7 +781,7 @@ def test_the_order_8_derivative_is_read_in_blocks_with_the_anchor_alone(igc, pro
     descrs = _descrs(S63 + 'elastic-8-d-s1', 'gpu_derivative')
     context, note = pvc_table.apply(descrs, _ctx(Datatype.F64))
     assert pack_reads(context) == 'block'
-    assert context.get_asked_options().asked() == {'sycl_lane_anchor': True}
+    assert _sets(context) == {'sycl_lane_anchor': True}
     assert 'wrong without' in note
 
 
@@ -794,7 +802,7 @@ def test_a_caller_says_how_operands_are_read_and_keeps_the_row(igc, monkeypatch,
         monkeypatch.setenv('TF_PACK_READS', reads)
     context, note = pvc_table.apply(_descrs(*which), _ctx(Datatype.F64, **asked))
     assert pack_reads(context) == reads
-    assert context.get_asked_options().asked() == {**asked, **options}
+    assert _sets(context) == {**asked, **options}
     assert note is not None and 'pack_reads' not in note
 
 
@@ -858,6 +866,43 @@ def test_a_dpas_row_takes_its_window_with_dpas_and_its_fma_columns_without(igc, 
 @pytest.mark.usefixtures('images_as_today')
 def test_a_dpas_rows_window_column_is_its_fallbacks(igc, probe, options):
     assert _resolved(WINDOW_ROW, probe, igc)[0] == options
+
+
+@pytest.mark.parametrize('says, taken', [(True, True), (None, False), (False, False)])
+@pytest.mark.parametrize('probe, later', [(IGC_242, True), (IGC_241, False), (IGC_1X, False), (NO_OCLOC, False)])
+def test_a_row_says_how_its_kernel_is_addressed(igc, monkeypatch, probe, later, says, taken):
+    """Under the IGC it was timed with, in the form it names.  An earlier IGC
+    gets what the generator finds by itself, and nothing of it where the row
+    says not; a caller what was asked."""
+    descrs = _descrs(*DPAS_ROW)
+    key = pvc_table.key_for(descrs), 'F32'
+    monkeypatch.setitem(pvc_table._INDEX, key, dataclasses.replace(pvc_table._INDEX[key], lane_bases=says))
+    igc(probe)
+    asked = lambda **options: pvc_table.apply(descrs, _ctx(**options))[0].get_asked_options().asked()
+    left = says is False and not later
+    earlier = False if left else None
+    assert asked().get('lane_bases') is (taken if later else earlier)
+    assert asked().get('sycl_grf') == ('auto' if left else None)
+    assert asked(lane_bases=not taken).get('lane_bases') is (not taken)
+    assert 'sycl_grf' not in asked(lane_bases=not taken)
+    assert asked(sycl_grf='256').get('sycl_grf') == '256'
+    assert asked(sycl_grf='256').get('lane_bases') is (taken if later else earlier)
+    # The row's fallback: another form than the one that was timed.
+    assert asked(accuracy='ffma-strict').get('lane_bases') is (False if later else earlier)
+    assert asked().get('sycl_dpas') is (True if later else None)
+
+
+def test_the_kernels_addressed_from_the_lanes_places_gain_by_it():
+    """By floors and by medians, 5 % or more, under the reference IGC; and
+    those that are not under an earlier one lose more than that there."""
+    assert len([r for r in pvc_table.ROWS if r.lane_bases]) > 10
+    for r in pvc_table.ROWS:
+        said = re.search(r'lanes\' places x([\d.]+) \[([\d.]+)\]', r.evidence)
+        assert bool(said) is (r.lane_bases is not None), r.kernel
+        if said:
+            ratios = [float(x) for x in said.groups()]
+            assert (max(ratios) <= pvc_table.WIN if r.lane_bases
+                    else min(ratios) > 1 / pvc_table.WIN), r.kernel
 
 
 #: A row whose two paths have register images of their own, for the tests of those columns alone.

@@ -124,12 +124,13 @@ def _code(src):
 
 
 def _accesses(src, name):
-    """`(writes, reads)` of the kernel through the pointer `name`: an
-    element assigned or read through it, or a vector copied to it or from
-    it (ESIMD)."""
+    """`(writes, reads)` of the kernel through the pointer `name` or one to a
+    lane's place there (`pir.lane_bases`): an element assigned or read
+    through it, or a vector copied to it or from it (ESIMD)."""
     code = _code(src)
     writes = reads = 0
-    for m in re.finditer(rf"(?<![\w.]){re.escape(name)}\[[^\]]*\]", code):
+    for m in re.finditer(rf"(?<![\w.])(?:v\d+_)?{re.escape(name)}(?:_lane)?"
+                         r"\[[^\]]*\]", code):
         if re.match(r"\s*=(?!=)", code[m.end():]):
             writes += 1
         else:

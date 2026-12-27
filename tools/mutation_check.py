@@ -2119,8 +2119,8 @@ GROUPS = {
          sub(BLOCKS, '    head = replace(first, target=(vec,), args=(first.args[0], start),',
              '    head = replace(first, target=(vec,),', 1)),
         ('an SPMD run where the sub-group is not the multiplication',
-         sub(EMIT, '                or target.sub_group_width(lanes) != lanes):\n',
-             '                ):\n', 1, within='Emitter._spmd_run_lanes')),
+         sub(BLOCKS, '            or target.sub_group_width(lanes) != lanes):\n',
+             '            ):\n', 1, within='spmd_run_lanes')),
     ]),
 
     'bulk': ('tests/test_bulk_copies.py', [
@@ -12596,8 +12596,8 @@ GROUPS = {
          sub(PVC_TABLE, "    'unguarded': {'register_values': True, 'register_unguard': True},\n",
              "    'unguarded': {'register_unguard': True},\n", 1)),
         ("a row that takes another form than the one its evidence times",
-         sub(PVC_TABLE, "           lane_anchor=True, pack_reads='held', registers='reloaded'),\n",
-             "           lane_anchor=True, pack_reads='held', registers='values'),\n", 1)),
+         sub(PVC_TABLE, "           lane_anchor=True, pack_reads='held', registers='reloaded', lane_bases=True),\n",
+             "           lane_anchor=True, pack_reads='held', registers='values', lane_bases=True),\n", 1)),
         ("a row whose form loses under one compiler",
          sub(PVC_TABLE, "'x0.744 [0.781] under IGC 1.0.15468'", "'x1.044 [1.081] under IGC 1.0.15468'", 1)),
     ]),
@@ -17948,6 +17948,348 @@ GROUPS['crosslanearms'] = ('tests/test_crosslane_arms.py -n 4', [
                  "'ROWSHARE', 'SWAP',\n",
          "_TOGETHER = frozenset(('READLANE', 'GATHER', 'ROWSHARE', 'SWAP',"
          "\n", 1)),
+])
+
+
+#: The compute-runtime that builds the kernels, stated for a machine that only
+#: generates them.
+TOOLCHAIN = Path('src/tensorforge/toolchain.py')
+GROUPS['neostated'] = (
+    'tests/test_toolchain.py -n 4 -k compute_runtime', [
+    ('the stated build not heard',
+     sub(TOOLCHAIN, '    if stated is not None and ocloc is None:\n',
+         '    if False:\n', 1)),
+    ('the stated build taken for the one of an ocloc that is named',
+     sub(TOOLCHAIN, '    if stated is not None and ocloc is None:\n',
+         '    if stated is not None:\n', 1)),
+    ('the release taken for the build',
+     sub(TOOLCHAIN, '    return build.group(1)\n', '    return stated\n', 1)),
+    ('what is no build taken for no statement',
+     sub(TOOLCHAIN, '    if build is None:\n        raise ValueError(',
+         '    if build is None:\n        return None\n        raise ValueError(',
+         1)),
+    ('a build with something behind it taken for the build',
+     sub(TOOLCHAIN, '_STATED_REVISION.fullmatch(stated)',
+         '_STATED_REVISION.match(stated)', 1)),
+    ('DPAS asked of the ocloc on PATH all the same',
+     sub(TOOLCHAIN, '    if ocloc is None and stated is not None:\n',
+         '    if False:\n', 1)),
+    ('DPAS of the stated build said of an ocloc that is named',
+     sub(TOOLCHAIN, '    if ocloc is None and stated is not None:\n',
+         '    if stated is not None:\n', 1)),
+    ('DPAS with whatever is stated',
+     sub(TOOLCHAIN, "        return int(stated.split('.')[0]) >= "
+                    'DPAS_TF32_FROM\n', '        return True\n', 1)),
+    ('the block messages asked of the ocloc on PATH all the same',
+     sub(TOOLCHAIN, '    if path is None or ocloc is None and '
+                    'stated_neo_revision() is not None:\n',
+         '    if path is None:\n', 1)),
+])
+
+
+# Global memory addressed from each lane's own place in it (`pir.lane_bases`).
+LANE_BASES = Path('src/tensorforge/backend/pir/lane_bases.py')
+LANE_READS = Path('src/tensorforge/backend/pir/block_reads.py')
+LANE_BODY = Path('src/tensorforge/backend/instructions/'
+                 'abstract_instruction.py')
+GROUPS['lanesplaces'] = ('tests/test_races.py -n 4', [
+    ('what a lane drops of what every lane loads held against a store',
+     sub(ORACLE, '            return self._taken.get(read.group(1))\n',
+         '            return None\n', 1)),
+    ('a load of every lane taken for one that every lane drops',
+     sub(ORACLE, '            return self._taken.get(read.group(1))\n',
+         "            return self._taken.get(read.group(1), 'false')\n", 1)),
+])
+GROUPS['lanebases'] = ('tests/test_lane_bases.py -n 4', [
+    ('the lane left in every index',
+     sub(LANE_BODY, '        body = pir.lane_bases(body, builder.scratch, '
+                    'takes, placed)\n',
+         '        pir.lane_bases(body, builder.scratch, takes, placed)\n', 1)),
+    ('AdaptiveCpp told as DPC++ is',
+     sub(LANE_BODY, "    if (_intel_spmd(context)\n"
+                    "        and getattr(context.target, 'backend', '') == "
+                    "'oneapi'):\n"
+                    '      # Behind every pass that asks what the lane does',
+         '    if _intel_spmd(context):\n'
+         '      # Behind every pass that asks what the lane does', 1)),
+    ('every kernel done, asked for or not',
+     sub(LANE_BODY, "  if asked != 'auto':\n    return bool(asked)\n",
+         "  if asked != 'auto':\n    return True\n", 1,
+         within='_lane_bases_pay')),
+    ('the option taken for auto',
+     sub(LANE_BODY, "  if asked != 'auto':\n    return bool(asked)\n", '', 1,
+         within='_lane_bases_pay')),
+    ('the bounds of the Max GPU taken for every Intel one',
+     sub(LANE_BODY, "  if context.no_lane_bases or "
+                    "context.target.hw.model != 'pvc':\n",
+         '  if context.no_lane_bases:\n', 1)),
+    ('auto by the addresses alone',
+     sub(LANE_BODY, '    return held + addresses > LANE_BASES_FROM\n',
+         '    return addresses > LANE_BASES_FROM\n', 1)),
+    ('auto by what a thread holds beside them',
+     sub(LANE_BODY, '    return held + addresses > LANE_BASES_FROM\n',
+         '    return held > LANE_BASES_FROM\n', 1)),
+    ('the later compiler told by the addresses alone',
+     sub(LANE_BODY, '  if addresses > LANE_BASES_FROM and not later:\n',
+         '  if addresses > LANE_BASES_FROM:\n', 1)),
+    ('no end to it under the later compiler',
+     sub(LANE_BODY, ' and held <= most\n',
+         '\n', 1)),
+    ('addresses that do not fit taken for the rest',
+     sub(LANE_BODY, ' and held <= most\n',
+         ' and both <= most\n', 1)),
+    ('as much room beside many addresses as beside few',
+     sub(LANE_BODY, '  most = LANE_BASES_FIT if both <= LANE_BASES_MANY else '
+                    'LANE_BASES_FIT_MANY\n',
+         '  most = LANE_BASES_FIT\n', 1)),
+    ('no room beside many addresses',
+     sub(LANE_BODY, 'LANE_BASES_FIT_MANY = 13 * 1024\n',
+         'LANE_BASES_FIT_MANY = 0\n', 1)),
+    ('some loops of a kernel with pointers and some without',
+     sub(GEN, '    if lane_bases_in_part(self._context, ',
+         '    if False and lane_bases_in_part(self._context, ', 1)),
+    ('a loop that needs none taken for one without room',
+     sub(LANE_BODY, 'body, pir.element_accesses(body, runs)) > '
+                    'LANE_BASES_LATER\n',
+         'body, pir.element_accesses(body, runs)) > 0\n', 1)),
+    ('an earlier compiler told of the loops too',
+     sub(LANE_BODY, '  if not intel_spmd.has_later_igc():\n    return False\n',
+         '', 1, within='lane_bases_in_part')),
+    ('the next kernel built without pointers as well',
+     sub(GEN, '        self._context.no_lane_bases = False\n',
+         '        pass\n', 1)),
+    ('built anew with what the first build made of the operands',
+     sub(GEN, '      self._preload_globals = self._preload_wanted\n'
+                   '      _store_as(stored)\n',
+         '      self._preload_globals = self._preload_wanted\n', 1)),
+    ('the later compiler taken for the others',
+     sub(INTEL_SPMD, '    return major is not None and major >= GATE_REVISION\n',
+         '    return major is not None and major > GATE_REVISION\n', 1)),
+    ('any compiler that answers taken for the later one',
+     sub(INTEL_SPMD, '    return major is not None and major >= GATE_REVISION\n',
+         '    return major is not None\n', 1)),
+    ('what a thread agrees on held by every lane of it',
+     sub(LANE_BODY, '    return wave * own + shared\n',
+         '    return wave * (own + shared)\n', 1)),
+    ('two multiplications of a thread that agree on something',
+     sub(LANE_BODY, '  if lanes >= wave and len(files) == 2:\n',
+         '  if len(files) == 2:\n', 1)),
+    ('an address counted for every access',
+     sub(LANE_BASES, '                out[key] = max(times, out.get(key, 0))\n'
+                     '            inside = loops\n',
+         '                out[key] = times + out.get(key, 0)\n'
+         '            inside = loops\n', 1)),
+    ('the trips of a loop counted as one',
+     sub(LANE_BASES, '                        times *= trips\n',
+         '                        pass\n', 1)),
+    ('an address counted for every trip that has no part in it',
+     sub(LANE_BASES, '                    if not changing.isdisjoint('
+                     'index.terms):\n',
+         '                    if True:\n', 1)),
+    ('the trips of a loop counted that the compiler keeps',
+     sub(LANE_BASES, '            inside = loops\n'
+                     '            if written_out(s):\n',
+         '            inside = loops\n'
+         '            if s.op == Op.FOR:\n', 1)),
+    ('an address counted again for the lanes of a guard',
+     sub(LANE_BASES, '                key = place._replace(guard=None, '
+                     'away=0).key, index.key\n',
+         '                key = place.key, index.key\n', 1)),
+    ('the stores addressed as before',
+     sub(LANE_BASES, '        at = {Op.LOAD: 1, Op.STORE: 2}.get(s.op)\n',
+         '        at = {Op.LOAD: 1}.get(s.op)\n', 1)),
+    ('the loads of a sub-group block read taken as well',
+     sub(LANE_BASES, '    if run_lanes:\n', '    if False:\n', 1)),
+    ('a lane\'s place taken for a buffer of its own',
+     sub(LANE_READS, "        elif a.attr('lane_base'):\n",
+         '        elif False:\n', 1)),
+    ('shared memory addressed so as well',
+     sub(LANE_BASES, '                or pointer.type.space not in '
+                     '(MemSpace.GLOBAL,\n'
+                     '                                              '
+                     'MemSpace.CONSTANT)\n',
+         '', 1)),
+    ('the factor of a value of the lane lost',
+     sub(LANE_BASES, '        parts: List[Any] = [v if n == 1 else\n',
+         '        parts: List[Any] = [v if True else\n', 1)),
+    ('two multiples of one value taken for the last',
+     sub(LANE_BASES, '            times += terms.get(key, (value, 0))[1]\n',
+         '', 1)),
+    ('the number of an index lost',
+     sub(LANE_BASES, '        if number or not parts:\n',
+         '        if not parts:\n', 1)),
+    ('the part the lanes agree on left out',
+     sub(LANE_BASES, '        rest = _Sum({k: t for k, t in '
+                     'index.terms.items() if k not in lane},\n'
+                     '                    index.number)\n',
+         '        rest = _Sum({}, index.number)\n', 1)),
+    ('an operator read through one pointer for all elements',
+     sub(LANE_BASES, '            times = turn + (place.pointer.id not in '
+                     'self._changes(loop))\n',
+         '            times = turn\n', 1)),
+    ('every pointer taken for one of the batch',
+     sub(LANE_BASES, '            times = turn + (place.pointer.id not in '
+                     'self._changes(loop))\n',
+         '            times = turn + 1\n', 1)),
+    ('an address that comes again formed from the pointer it had',
+     sub(LANE_BASES, '        return now - last <= FAR\n',
+         '        return True\n', 1)),
+    ('its second pointer the first one once more',
+     sub(LANE_BASES, '        self._turns[place.key] = turn + 1\n',
+         '        self._turns[place.key] = 1\n', 1)),
+    ('the zero without the counter of the loop',
+     sub(LANE_BASES, '                                 (loop.induction, '
+                     'self._nothing))\n',
+         '                                 (1, self._nothing))\n', 1)),
+    ('the zero defined where no pointer has it',
+     sub(LANE_BASES, '            if self._zeros:\n',
+         '            if True:\n', 1)),
+    ('a loop that is written out through a pointer an access',
+     sub(LANE_BASES, '                    inside[place.key] = '
+                     '_Base(value, fixed=True)\n',
+         '                    inside.pop(place.key, None)\n', 1)),
+    ('a merged run read through the pointers made ahead of it',
+     sub(LANE_BASES, '            inside = {}\n', '            pass\n', 1)),
+    ('the pointers of a merged run alike on every trip',
+     sub(LANE_BASES, '            if s.op == Op.FOR:\n'
+                     '                loop = s\n',
+         '            if s.op == Op.FOR:\n'
+         '                loop = s if s.induction.type == SIZE else loop\n',
+         1)),
+    ('a guard left in the index',
+     sub(LANE_BASES, '            place = self._kept_in(place, s.predicate, '
+                     'rest)\n',
+         '            place = None\n', 1)),
+    ('a guard taken for one that lets the first lane read',
+     sub(LANE_BASES, '                and low.number < high.number\n', '', 1)),
+    ('a guard asked for the first lane alone, whatever the trip',
+     sub(LANE_BASES, '                and all(self._starts_at_zero(v) for v '
+                     'in (\n'
+                     '                    *(v for v, _ in '
+                     'low.terms.values()), *lane)))\n',
+         '                and all(self._starts_at_zero(v) for v in lane))\n',
+         1)),
+    ('a vector chosen against a plain zero',
+     sub(LANE_BASES, '                    or s.target[0].type.is_vector):\n',
+         '                    ):\n', 1)),
+    ('a lane that is held back sent past the end',
+     sub(LANE_BASES, '        if span[0] >= 0 and most is not None and '
+                     'span[1] + most < size:\n',
+         '        if span[0] >= 0 and most is not None:\n', 1)),
+    ('a lane that is held back sent ahead of the beginning',
+     sub(LANE_BASES, '        if span[0] >= 0 and most is not None and '
+                     'span[1] + most < size:\n',
+         '        if most is not None and span[1] + most < size:\n', 1)),
+    ('the first number there is taken for one ahead of the buffer',
+     sub(LANE_BASES, '        away = max(0, -span[0])\n',
+         '        away = 0\n', 1)),
+    ('a place behind the end for a lane that is held back',
+     sub(LANE_BASES, '                if span[1] + away < size else None)\n',
+         '                )\n', 1)),
+    ('the trips of a loop left out of what an index goes to',
+     sub(LANE_BASES, '            least, most = least + min(ends), '
+                     'most + max(ends)\n',
+         '', 1)),
+    ('the last trip of a loop taken for the first',
+     sub(LANE_BASES, '            s.induction.id: (first, last - 1 - '
+                     '(last - 1 - first) % step)\n',
+         '            s.induction.id: (first, first)\n', 1)),
+    ('an index with any value in it taken for its number',
+     sub(LANE_BASES, '            if v.id not in self._spans:\n'
+                     '                return None\n',
+         '            if v.id not in self._spans:\n'
+         '                continue\n', 1)),
+    ('sixteen lanes taken for seventeen',
+     sub(LANE_BASES, '            most += times * (n.number - 1)\n',
+         '            most += times * n.number\n', 1)),
+    ('the guard of a load left on it',
+     sub(LANE_BASES, '        out.append(replace(s, target=(read,), '
+                     'predicate=None, attrs=tuple(\n',
+         '        out.append(replace(s, target=(read,), attrs=tuple(\n', 1)),
+    ('the number of a lane without a row kept',
+     sub(LANE_BASES, '                        args=(guard, read, 0 if other '
+                     'is None else other),\n',
+         '                        args=(guard, read, read),\n', 1)),
+    ('every lane sent to its own place, with a row or without',
+     sub(LANE_BASES, '                              (place.guard, lane, '
+                     'place.away),\n',
+         '                              (place.guard, lane, lane),\n', 1)),
+])
+
+
+# What a thread of the Max GPU holds of a kernel (`generators.scratch`), and
+# the register file the kernel states.
+SCRATCH = Path('src/tensorforge/generators/scratch.py')
+SCRATCH_GEN = Path('src/tensorforge/generators/generator.py')
+GROUPS['scratchspace'] = ('tests/test_scratch_space.py -n 4', [
+    ('narrow multiplications taken to agree on what is uniform',
+     sub(LANE_BODY, '  if lanes >= wave and len(files) == 2:\n',
+         '  if len(files) == 2:\n', 1)),
+    ('the first section taken for the kernel',
+     sub(SCRATCH, '                for section in gen._sections), '
+                  'default=0)\n',
+         '                for section in gen._sections[:1]), default=0)\n',
+         1)),
+    ('the small file for a kernel that fills it with numbers alone',
+     sub(SCRATCH, 'SMALL = 0.75\n', 'SMALL = 1.0\n', 1)),
+    ('the large file for every kernel',
+     sub(SCRATCH, '    if held(gen) <= SMALL * gen._context.target.hw.'
+                  'max_reg_per_thread:\n',
+         '    if False:\n', 1)),
+    ('the file the caller asked for overruled',
+     sub(SCRATCH_GEN, "    elif grf == 'default' and scratch.serves("
+                      'self._context.target):\n',
+         '    elif scratch.serves(self._context.target):\n', 1)),
+    ('the file stated for every target',
+     sub(SCRATCH_GEN, "    elif grf == 'default' and scratch.serves("
+                      'self._context.target):\n',
+         "    elif grf == 'default':\n", 1)),
+    ('the later compiler told as the others are',
+     sub(SCRATCH, '    if intel_spmd.has_later_igc() and not '
+                  '_at_the_lanes_places(gen):\n', '    if False:\n', 1)),
+    ('every compiler left to choose',
+     sub(SCRATCH, '    if intel_spmd.has_later_igc() and not '
+                  '_at_the_lanes_places(gen):\n',
+         '    if not _at_the_lanes_places(gen):\n', 1)),
+    ('the later one left to choose for the lanes\' places as well',
+     sub(SCRATCH, '    if intel_spmd.has_later_igc() and not '
+                  '_at_the_lanes_places(gen):\n',
+         '    if intel_spmd.has_later_igc():\n', 1)),
+])
+
+# How a kernel with a row of the PVC table is addressed (`PvcRow.lane_bases`).
+GROUPS['pvcplaces'] = ('tests/test_pvc_table.py -n 4', [
+    ('a row that says nothing of it',
+     sub(PVC_TABLE, '    chosen = {**chosen, **_addresses(row, chosen, context)}\n',
+         '', 1)),
+    ('the caller overruled',
+     sub(PVC_TABLE, "    if 'lane_bases' in asked:\n        return {}\n", '',
+         1, within='_addresses')),
+    ('the register file the caller asked for overruled',
+     sub(PVC_TABLE, '                 if option not in asked} if row.lane_bases '
+                    'is False else {})\n',
+         '                 } if row.lane_bases is False else {})\n', 1)),
+    ('an earlier compiler given what was timed under the later one',
+     sub(PVC_TABLE, '    if not intel_spmd.has_later_igc():\n        as_timed',
+         '    if False:\n        as_timed', 1)),
+    ('an earlier compiler left to the option where the row says not',
+     sub(PVC_TABLE, 'if row.lane_bases is False else {})\n',
+         'if False else {})\n', 1)),
+    ('every row taken for one that says not',
+     sub(PVC_TABLE, 'if row.lane_bases is False else {})\n',
+         'if not row.lane_bases else {})\n', 1)),
+    ('the register file stated where the row says not',
+     sub(PVC_TABLE, "        as_timed = {'lane_bases': False, 'sycl_grf': "
+                    "'auto'}\n",
+         "        as_timed = {'lane_bases': False}\n", 1)),
+    ('a form that was not timed addressed as the one that was',
+     sub(PVC_TABLE, "    return {'lane_bases': bool(row.lane_bases) and form == "
+                    'row.form}\n',
+         "    return {'lane_bases': bool(row.lane_bases)}\n", 1)),
+    ('a column that is no answer',
+     sub(PVC_TABLE, "                                                    "
+                    "'lane_bases']:\n",
+         '                                                    ]:\n', 1)),
 ])
 
 

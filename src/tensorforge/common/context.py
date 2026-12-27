@@ -85,6 +85,9 @@ class Context:
     #: first built (`abstract_instruction._refused_anyway`).
     self.refused_past: Optional[float] = None
     self.cut_short: bool = False
+    #: Whether `Options.lane_bases` `auto` is to leave every loop of the kernel
+    #: being built as it is (`Generator._generate_bound`).
+    self.no_lane_bases: bool = False
 
   def set_fp_type(self, fp_type: Datatype):
     self.fp_type = fp_type

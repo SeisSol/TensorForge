@@ -1344,9 +1344,10 @@ class Races:
     takes its place, and the lane never enters the loop (`_FIRST`).  Without
     a mask each multiplication has an element of its own (`lanes`), and what
     loads another's has none.  Nor is a load held against a store where a lane
-    drops it at once: one taken out of its guard (`split_predicated_load`),
-    by the lanes outside, which load the first cell instead, and of a vector
-    the numbers that nothing reads, which came along with the lane's own.
+    drops it at once: one taken out of its guard (`split_predicated_load`,
+    `pir.lane_bases`), by the lanes outside, which load the first cell or the
+    first lane's instead, and of a vector the numbers that nothing reads,
+    which came along with the lane's own.
 
     Stores that give a slot the same bits are no race among each other, as
     it holds them whichever lands last: a scalar that every lane computes
@@ -1410,6 +1411,11 @@ class Races:
                         r'\((?P<own>.+?)\) \? ')
     #: A load taken out of its guard, which its address still asks.
     _SPLIT = re.compile(r'_pre = .*?\[(.+?) \? \(.*\) : \(0\)')
+    #: A load that every lane carries out (`pir.lane_bases`), and where the
+    #: lanes a guard lets take what it got.
+    _READ = re.compile(r'\b(\w+_read) = ')
+    _TAKEN = re.compile(r'(?P<guard>\w+|\((?:[^()]|\([^()]*\))*\)) \? '
+                        r'(?P<read>\w+_read) : ')
     #: The load of a vector, and nothing else.
     _VECTOR = re.compile(
         r'(?P<type>[\w:]+(?:<[^<>]*>)?) (?P<name>\w+) = '
@@ -1535,9 +1541,11 @@ class Races:
         #: The lanes whose first group of rows is another's (`first`).
         self._past = set()
         #: The kernel, and by name the vectors it reads number by number, with
-        #: the numbers it reads (`parts_of`).
+        #: the numbers it reads (`parts_of`), and the loads that every lane
+        #: carries out, with the guards that take them (`guard_of`).
         self._text = text
         self._parts: Optional[Dict[str, set]] = None
+        self._taken: Optional[Dict[str, str]] = None
         self.found: List[Race] = []
         self._seen = set()
         #: slot -> the stores of what it holds, `(lane, when)`: the last
@@ -1860,7 +1868,15 @@ class Races:
         self._past.update(it.lane for it in lanes if not it.ev(own))
 
     def guard_of(self, stmt: str) -> Optional[str]:
-        """The guard that the load `stmt` was taken out of, or None."""
+        """The guard that the load `stmt` was taken out of, or None.  It
+        stands in the address, or further on, where what the load got is
+        taken."""
+        read = '_read = ' in stmt and self._READ.search(stmt)
+        if read:
+            if self._taken is None:
+                self._taken = {m.group('read'): m.group('guard')
+                               for m in self._TAKEN.finditer(self._text)}
+            return self._taken.get(read.group(1))
         found = '_pre = ' in stmt and self._SPLIT.search(stmt)
         if not found:
             return None

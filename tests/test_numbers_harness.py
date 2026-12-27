@@ -538,8 +538,8 @@ def test_a_sycl_kernel_is_judged_like_the_others():
     assert subject.judged(gen, 2) == 'right'
     output, = (op.kernel_name for op in driver_emit.collect_operands(gen)
                if op.alias in subject.written)
-    text, times = re.subn(rf'^ *glb_{output}\[.*\] = .*;$', '', written,
-                          count=1, flags=re.M)
+    text, times = re.subn(rf'^ *(v\d+_)?glb_{output}(_lane)?\[.*\] = .*;$',
+                          '', written, count=1, flags=re.M)
     assert times == 1
     gen.get_kernel = lambda: text
     assert subject.judged(gen, 2).endswith('wrong: Q')

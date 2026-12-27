@@ -39,6 +39,8 @@ from .blocks import RegisterBlocks
 from .priority import set_priority
 from .buffers import buffer_transfers
 from .tensors import tensor_descriptors
+from .block_reads import spmd_run_lanes
+from .lane_bases import element_accesses, lane_addresses, lane_bases
 from .pipeline import (Atomics, BodyContext, CarryTrips, Forward, GroupRows,
                        KeepOwn, KeepUnsharded, MoveLoads, PlaceBarriers,
                        PlaceBuffers, Prefetch, ScaleSums, ShardLoads,

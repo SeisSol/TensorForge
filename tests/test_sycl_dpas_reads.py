@@ -61,11 +61,13 @@ def _descrs(system, order, kernel, precision='s'):
 @functools.lru_cache(maxsize=None)
 def _build(system, order, kernel, backend='oneapi', arch='pvc', **options):
     """The kernel's text, generated once per set of options: header, launcher,
-    kernel and the tables the file defines."""
+    kernel and the tables the file defines.  An address is one sum unless
+    `lane_bases` is asked for: by itself it is chosen by the machine's `ocloc`.
+    """
     from tensorforge.common.context import Context, Options
     from tensorforge.generators.generator import Generator
     ctx = Context(arch=arch, backend=backend, fp_type=Datatype.F32,
-                  options=Options(**options))
+                  options=Options(**{'lane_bases': False, **options}))
     gen = Generator(_descrs(system, order, kernel), ctx)
     with contextlib.redirect_stdout(io.StringIO()), \
             warnings.catch_warnings():
@@ -90,6 +92,7 @@ _VEC = re.compile(r'\*\(tensorforge::NativeFloat8\*\)&'
 _BLOCK = re.compile(r'tensorforge::dpasBlock2d\(item\.get_sub_group\(\), '
                     r'(glb_TENSORFORGE_OPERATOR_COPY_\d+), (.*)\)$')
 _COPY = re.compile(r'(glb_TENSORFORGE_OPERATOR_COPY_\d+) = &(tf_op_\w+)\[0\]')
+_COPY_USED = re.compile(r'(glb_TENSORFORGE_OPERATOR_COPY_\d+) = &')
 
 
 def _reads(text):
@@ -173,6 +176,29 @@ def test_no_two_tile_reads_of_a_loop_are_one_expression(block2d):
     repeated = sum(len(items) - len({(t, i) for _, t, i in items})
                    for items in one.values())
     assert repeated > 0
+
+
+_FROM_A_LANE = re.compile(
+    r'const float \* (v\d+_glb_TENSORFORGE_OPERATOR_COPY_\d+_lane) = '
+    r'\((glb_TENSORFORGE_OPERATOR_COPY_\d+) \+ ')
+
+
+def test_reads_from_a_lanes_place_are_told_apart_as_well():
+    """With the lane's part of an address on a pointer (`Options.lane_bases`)
+    a reader's anchor stays in what is left of the index: read from the table
+    itself instead of from the lane's place in it, no two are one expression
+    either."""
+    text = _build(VISCO, 4, 'gpu_derivative', sycl_dpas=True, lane_bases=True)
+    places = dict(_FROM_A_LANE.findall(text))
+    assert set(places.values()) == set(_COPY_USED.findall(text))
+    for name, copy in places.items():
+        text = text.replace(f'&{name}[', f'&{copy}[')
+    told = _reads(text)
+    assert told
+    for items in told.values():
+        keys = [(table, index) for _, table, index in items]
+        assert len(set(keys)) == len(keys)
+        assert all('ANCHOR' in index for _, index in keys)
 
 
 @pytest.mark.parametrize('block2d', [False, True], ids=['tiles', 'block2d'])

@@ -13,6 +13,9 @@ with the traps a name list walks into.
 
 from __future__ import annotations
 
+import contextlib
+import io
+
 import pytest
 
 from tensorforge import toolchain
@@ -458,3 +461,103 @@ def test_every_backend_links_its_runtime_translation_unit():
     import os
     for entry in toolchain.COMPILERS.values():
         assert os.path.exists(os.path.join(toolchain.include_dir(), entry.aux))
+
+
+# ----------------------------------------------------------------------
+# The compute-runtime that builds the kernels
+# ----------------------------------------------------------------------
+
+@pytest.fixture
+def ocloc(monkeypatch, tmp_path):
+    """`ocloc(answers)`: one of these answers on PATH, by what `ocloc query` is
+    asked for: into a file of that name, as every release does it, and `aloud`
+    as well, as the later ones do.  None is there until a test puts one."""
+    for name in ('_NEO_REVISION', '_DPAS_TF32', '_BLOCK2D_CACHEOPTS'):
+        monkeypatch.setattr(toolchain, name, {})
+    monkeypatch.delenv(toolchain.NEO_REVISION_ENV, raising=False)
+    monkeypatch.setattr(toolchain.shutil, 'which', lambda name: None)
+
+    def put(aloud=True, **answers):
+        path = tmp_path / 'ocloc'
+        cases = ''.join(
+            f"  {name}) printf '{said}\\0' > {name}\n"
+            + (f'    echo {said};;\n' if aloud else '    ;;\n')
+            for name, said in answers.items())
+        path.write_text(f'#!/bin/sh\ncase "$2" in\n{cases}  *) exit 1;;\n'
+                        f'esac\n')
+        path.chmod(0o755)
+        monkeypatch.setattr(toolchain.shutil, 'which',
+                            lambda name: str(path) if name == 'ocloc' else None)
+        return str(path)
+    return put
+
+
+def _generate(arch='pvc', backend='oneapi'):
+    """The text of `C += A B`, two rows, for `arch`: no option that goes by
+    the compiler has a say in it."""
+    from tensorforge.common.basic_types import Addressing, Datatype
+    from tensorforge.common.context import Context
+    from tensorforge.common.matrix.tensor import SubTensor, Tensor
+    from tensorforge.generators.descriptions import GemmDescr
+    from tensorforge.generators.generator import Generator
+    a, b, c = (SubTensor(Tensor([2, 2], Addressing.STRIDED, alias=name,
+                                datatype=Datatype.F32)) for name in 'ABC')
+    gen = Generator([GemmDescr(trans_a=False, trans_b=False, a=a, b=b, c=c,
+                               alpha=1.0, beta=1.0, strict_match=True)],
+                    Context(arch=arch, backend=backend, fp_type=Datatype.F32))
+    with contextlib.redirect_stdout(io.StringIO()):
+        gen.generate()
+    return gen.get_kernel()
+
+
+@pytest.mark.parametrize('stated, build, later, dpas', [
+    ('40196.8', '40196.8', True, True),
+    (' 26.40.40196.8 ', '40196.8', True, True),
+    ('41234', '41234', True, True),
+    ('26.35.39758.3', '39758.3', False, True),
+    ('25.22.33944', '33944', False, False),
+    ('27642.67', '27642.67', False, False)])
+def test_the_compute_runtime_of_another_machine_is_stated(
+        monkeypatch, ocloc, stated, build, later, dpas):
+    """Kernels that are compiled on another machine go by the compiler there,
+    whichever is on PATH where they are generated and whether one is."""
+    from tensorforge.backend.instructions.compute.primitives import intel_spmd
+    monkeypatch.setenv(toolchain.NEO_REVISION_ENV, stated)
+    for there in (False, True):
+        here = ocloc(NEO_REVISION='39758') if there else None
+        assert toolchain.intel_neo_revision() == build
+        assert intel_spmd.has_later_igc() is later
+        assert toolchain.intel_dpas_tf32() is dpas
+        assert intel_spmd.dpas_available('pvc')[0] is later
+        assert toolchain.intel_block2d_cacheopts() is None
+    # The one a caller names is asked, and so is the one on PATH where
+    # nothing is stated.
+    assert toolchain.intel_neo_revision(here) == '39758'
+    assert toolchain.intel_dpas_tf32(ocloc=here) is False
+    monkeypatch.setenv(toolchain.NEO_REVISION_ENV, '')
+    assert toolchain.intel_neo_revision() == '39758'
+    assert toolchain.intel_dpas_tf32() is False
+
+
+@pytest.mark.parametrize('stated', ['2.42.6', '26.40', 'latest', '40196,8',
+                                    '40196.8 25.22'])
+def test_a_compute_runtime_that_cannot_be_read_is_an_error(monkeypatch, ocloc,
+                                                           stated):
+    """With the forms it takes in the message, and in every kernel for DPC++."""
+    ocloc(NEO_REVISION='40196.8')
+    monkeypatch.setenv(toolchain.NEO_REVISION_ENV, stated)
+    says = r'TF_INTEL_NEO_REVISION=.*40196\.8.*26\.40\.40196\.8'
+    with pytest.raises(ValueError, match=says):
+        toolchain.intel_neo_revision()
+    with pytest.raises(ValueError, match=says):
+        _generate()
+    assert _generate('sm_90', 'cuda')
+
+
+def test_a_compute_runtime_that_does_not_say_its_build_is_an_earlier_one(ocloc):
+    """23.43 prints nothing, and writes the name of a variable that nobody
+    filled in."""
+    from tensorforge.backend.instructions.compute.primitives import intel_spmd
+    ocloc(aloud=False, NEO_REVISION='NEO_VERSION_BUILD')
+    assert toolchain.intel_neo_revision() is None
+    assert not intel_spmd.has_later_igc()

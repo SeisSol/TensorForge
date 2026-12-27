@@ -760,6 +760,32 @@ def zeinfo_spill(path: str) -> Optional[int]:
 
 _NEO_REVISION: Dict[str, Optional[str]] = {}
 
+#: The environment variable that names the compute-runtime the kernels are
+#: built with, for a build that generates them on one machine and compiles them
+#: on another: the `ocloc` on PATH, if there is one, is not theirs then.  It
+#: takes what `ocloc query NEO_REVISION` says on the other machine, `40196.8`,
+#: or the release, `26.40.40196.8`.
+NEO_REVISION_ENV = 'TF_INTEL_NEO_REVISION'
+
+_STATED_REVISION = re.compile(r'(?:\d\d\.\d\d?\.)?(\d{5,6}(?:\.\d+)?)')
+
+
+def stated_neo_revision() -> Optional[str]:
+    """The compute-runtime build `NEO_REVISION_ENV` names, or None where it
+    names none.  What is no build is an error, since the kernels would go by
+    the `ocloc` on PATH otherwise, and nobody would know."""
+    stated = os.environ.get(NEO_REVISION_ENV, '').strip()
+    if not stated:
+        return None
+    build = _STATED_REVISION.fullmatch(stated)
+    if build is None:
+        raise ValueError(
+            f'{NEO_REVISION_ENV}={stated!r} names no build of the Intel '
+            f'compute-runtime: it takes what `ocloc query NEO_REVISION` says '
+            f'where the kernels are compiled, such as 40196.8, or the '
+            f'release, such as 26.40.40196.8')
+    return build.group(1)
+
 
 def intel_neo_revision(ocloc: Optional[str] = None) -> Optional[str]:
     """The compute-runtime build `ocloc` belongs to, or None where there is no
@@ -774,10 +800,15 @@ def intel_neo_revision(ocloc: Optional[str] = None) -> Optional[str]:
     branch in other shapes as 2.41.5 does (569217): the window loads go
     unguarded under both (`load.UNGUARD_REVISIONS`), and DPAS needs 2.42 or
     later (`intel_spmd.GATE_REVISION`).  Asked once per `ocloc`, in a directory of
-    its own: `ocloc query` writes its answer into a file there too.
+    its own: `ocloc query` writes its answer into a file there too.  Not asked
+    where another one is stated (`NEO_REVISION_ENV`), but for an `ocloc` the
+    caller names.
     """
     import subprocess
     import tempfile
+    stated = stated_neo_revision()
+    if stated is not None and ocloc is None:
+        return stated
     path = ocloc or shutil.which('ocloc')
     if path is None:
         return None
@@ -838,6 +869,9 @@ def elf_undefined_symbols(path: str) -> Optional[List[str]]:
 #: The builtin `Options.sycl_dpas` calls, and a kernel that calls it the way
 #: `tensorforge_device/sycl_spmd.h` declares it: by name, for IGC to resolve.
 DPAS_TF32_BUILTIN = 'intel_sub_group_tf32_tf32_matrix_mad_k8'
+#: The earliest compute-runtime build seen to resolve it, with IGC 2.40.13:
+#: what is said of a build that is stated and cannot be asked.
+DPAS_TF32_FROM = 39395
 
 _DPAS_TF32_PROBE = f'''\
 float8 __attribute__((overloadable)) {DPAS_TF32_BUILTIN}(float4 a, float8 b,
@@ -865,10 +899,15 @@ def intel_dpas_tf32(device: str = 'pvc',
     it an undefined symbol of the binary, which the runtime's link of the
     module stops at, at the first launch.  So the answer is the binary's
     symbol table, not ocloc's word; a build that fails is a no as well.
-    Asked once per `ocloc` and device, in a directory of its own.
+    Asked once per `ocloc` and device, in a directory of its own.  For a
+    compute-runtime that is stated (`NEO_REVISION_ENV`) its build answers
+    (`DPAS_TF32_FROM`).
     """
     import subprocess
     import tempfile
+    stated = stated_neo_revision()
+    if ocloc is None and stated is not None:
+        return int(stated.split('.')[0]) >= DPAS_TF32_FROM
     path = ocloc or shutil.which('ocloc')
     if path is None:
         return None
@@ -937,11 +976,12 @@ def intel_block2d_cacheopts(device: str = 'pvc',
     asked for.  Asked as the DPAS builtin is (`intel_dpas_tf32`): by a
     kernel that calls them, the answer the binary's symbol table -- a name
     IGC does not know stays an undefined symbol -- and a build that fails is
-    a no.  Asked once per `ocloc` and device."""
+    a no.  Asked once per `ocloc` and device, and nobody is where another
+    machine builds the kernels (`NEO_REVISION_ENV`)."""
     import subprocess
     import tempfile
     path = ocloc or shutil.which('ocloc')
-    if path is None:
+    if path is None or ocloc is None and stated_neo_revision() is not None:
         return None
     key = (path, device)
     if key not in _BLOCK2D_CACHEOPTS:

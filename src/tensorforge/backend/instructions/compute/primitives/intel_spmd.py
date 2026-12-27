@@ -516,6 +516,14 @@ def _revision_major(revision) -> Optional[int]:
     return int(head) if head.isdigit() else None
 
 
+def has_later_igc() -> bool:
+    """Whether the `ocloc` on PATH has IGC 2.42 or later (`GATE_REVISION`);
+    not where there is none to ask."""
+    from tensorforge.toolchain import intel_neo_revision
+    major = _revision_major(intel_neo_revision())
+    return major is not None and major >= GATE_REVISION
+
+
 def igc_refusal(model: str) -> Optional[str]:
     """Why a build that asks for the path stops at generation, or None.
 
@@ -526,7 +534,9 @@ def igc_refusal(model: str) -> Optional[str]:
     symbol, so the first launch stops at the runtime's link of the module, far
     from anything that names the cause; IGC 2.40 and 2.41 compute it wrong
     (`GATE_REVISION`).  Here either is named, at generation, which in a build
-    that generates its kernels is build time.  Where there is no `ocloc` to
+    that generates its kernels is build time; one that compiles them elsewhere
+    states what it compiles them with (`toolchain.NEO_REVISION_ENV`), which
+    answers for that `ocloc`.  Where there is no `ocloc` to
     ask -- a JIT build, whose IGC is the driver's, or a machine that only
     generates -- nothing is checked: an explicit request is built as asked.
     """

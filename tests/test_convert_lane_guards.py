@@ -87,7 +87,8 @@ def _volume_source(convert: bool, backend: str = 'oneapi',
         'elastic-linearck', 'elastic-linearck-o3-s', 'gpu_volume'))[0]
     ctx = Context(arch='pvc', backend=backend, fp_type=Datatype.F32,
                   options=Options(convert_lane_guards=convert,
-                                  unguard_window_loads=unguard))
+                                  unguard_window_loads=unguard,
+                                  lane_bases=False))
     gen = Generator(descrs, ctx)
     gen.generate()
     return gen.get_kernel()

@@ -134,8 +134,8 @@ def _volume(order=6, **options):
 
 
 #: A read of a tile as the tiles' build makes it: one vector of eight a part.
-VECTOR = re.compile(r'\*\(tensorforge::NativeFloat8\*\)&glb_'
-                    r'TENSORFORGE_OPERATOR_COPY_\d+\[')
+VECTOR = re.compile(r'\*\(tensorforge::NativeFloat8\*\)&(?:v\d+_)?glb_'
+                    r'TENSORFORGE_OPERATOR_COPY_\d+(?:_lane)?\[')
 
 #: One 2D block of a tile's rows, in OpenCL's own vector: the surface's
 #: height and the row, the anchor's value or one past it by a constant.

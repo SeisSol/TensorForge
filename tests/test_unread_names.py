@@ -105,13 +105,14 @@ def _whole(monkeypatch):
 #: Kernels of SeisSol, and what goes from each, by the letters of the names:
 #: a register array (`r`, `ir`), the window of shared memory
 #: (`localShrMem`), the element ahead (`ahead`, `batchId`), the place a load
-#: of its own had (`off`), an operand's binding (`glb_m`) and the name of a
-#: table of the kernel's own (`m`).
+#: of its own had (`off`), an operand's binding (`glb_m`), the name of a table
+#: of the kernel's own (`m`) and, where the lane went to the pointer
+#: (`pir.lane_bases`), what it was added to and the sum (`lead`, `a`).
 KERNELS = {
     ('oneapi', 'pvc', 'seissol63/oneapi', 'gpu_fsgFlux[0]'):
-        {'ahead', 'batchId', 'ir', 'localShrMem', 'off', 'r'},
+        {'a', 'ahead', 'batchId', 'ir', 'lead', 'localShrMem', 'off', 'r'},
     ('oneapi', 'skl', 'seissol63/oneapi', 'gpu_plConvertToModal'):
-        {'ahead', 'batchId', 'localShrMem', 'off'},
+        {'a', 'ahead', 'batchId', 'lead', 'localShrMem', 'off'},
     ('hip', 'gfx942', 'seissol63/cuda', 'gpu_plConvertToModal'):
         {'ahead', 'batchId', 'localShrMem', 'r'},
     ('cuda', 'sm_100a', 'seissol63/cuda', 'gpu_fsgFlux[0]'): {'ir', 'r'},
@@ -153,11 +154,15 @@ def test_only_whole_lines_go_each_of_a_name_nothing_spells(kernel,
         monkeypatch.setattr(element_group, 'DISPATCH_CHOICES', (
             element_group.DispatchChoice((None,) * 5, (F32,), ('sm_90',),
                                          'slots', 8, 'stated'),))
-    text = _built(*kernel)
+    # Which kernels go through the lanes' places by themselves is up to the
+    # compiler at hand.
+    options = {'lane_bases': True} if kernel[0] == 'oneapi' else {}
+    text = _built(*kernel, **options)
     _whole(monkeypatch)
     whole = re.sub(r'#ifndef TENSORFORGE_TABLE_(\w+)\n.*?\n#endif\n',
                    lambda table: (table[0] if table[1].lower() in text
-                                  else ''), _built(*kernel), flags=re.S)
+                                  else ''), _built(*kernel, **options),
+                   flags=re.S)
     new, old = ([line for line in lines.splitlines() if line]
                 for lines in (text, whole))
 

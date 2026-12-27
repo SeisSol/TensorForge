@@ -130,6 +130,9 @@ def allocations(stmts) -> Tuple[Dict[str, Tuple[Stmt, Value]],
             allocs[name] = (a, v)
         elif a.attr('extern'):
             names[v.id] = a.attr('extern')
+        elif a.attr('lane_base'):
+            # A lane's own place in a buffer (`lane_bases`) is that buffer.
+            names[v.id] = buffer_name(a.args[0], names)
     return allocs, names
 
 
@@ -534,6 +537,25 @@ def _lane_offset(index: Any, defs: Dict[int, Stmt], consts: Dict[int, Any],
 
     found = walk(index)
     return found[1] if found is not None and found[0] == 1 else None
+
+
+def spmd_run_lanes(target, options, lanes: Optional[int]) -> Optional[int]:
+    """The lanes of a multiplication whose runs are read by sub-group block
+    reads (`Options.spmd_block_runs`, `plan_spmd_runs`), or None where they
+    are not.
+
+    Under SPMD on an Intel device, which states the sub-group a kernel is
+    laid out against (`Target.pinned_sub_groups`), and only where that
+    sub-group is the multiplication: the block read hands the lanes of the
+    sub-group the elements in order, and the lane in the address is the
+    multiplication's."""
+    if not getattr(options, 'spmd_block_runs', False):
+        return None
+    if (target is None or target.explicit_simd or not lanes
+            or target.pinned_sub_groups is None
+            or target.sub_group_width(lanes) != lanes):
+        return None
+    return lanes
 
 
 def plan_spmd_runs(body, allocs, names, lanes: int) -> List[Run]:
@@ -1082,6 +1104,7 @@ __all__ = ['BLOCK2D_COLS', 'BLOCK2D_LANES', 'BLOCK2D_ROWS', 'BLOCK2D_SPMD_MAX',
            'block2d_geometry', 'block2d_refusal', 'is_block2d',
            'is_block2d_store', 'load_block2d', 'store_block2d',
            'plan_spmd_runs',
+           'spmd_run_lanes',
            'allocations', 'block_reads', 'buffer_name', 'const_flat',
            'is_block', 'is_buffer', 'is_comment', 'is_part', 'messages',
            'plan_runs', 'plan_windows', 'space_of', 'vector_width']

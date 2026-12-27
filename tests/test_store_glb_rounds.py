@@ -100,7 +100,10 @@ def pairs(text):
 def _generate(descrs, backend, arch, options):
     from tensorforge.generators.generator import Generator
     gen = Generator(descrs, Context(arch=arch, backend=backend, fp_type=Datatype.F32,
-                                    options=Options(pvc_table=False, **options)))
+                                    options=Options(
+                                        # The lane in every index.
+                                        pvc_table=False, lane_bases=False,
+                                        **options)))
     with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
         warnings.simplefilter('ignore')
         gen.generate()

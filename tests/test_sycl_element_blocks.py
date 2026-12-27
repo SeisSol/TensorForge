@@ -94,7 +94,10 @@ def _text(desc, **options):
 
 def _generate(descrs, backend='oneapi', fp=Datatype.F32, **options):
     gen = Generator(descrs, Context(arch='pvc', backend=backend, fp_type=fp,
-                                    options=Options(**options)))
+                                    # Two bodies hold more addresses than
+                                    # one, which `auto` goes by.
+                                    options=Options(lane_bases=False,
+                                                    **options)))
     with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
         warnings.simplefilter('ignore')
         gen.generate()

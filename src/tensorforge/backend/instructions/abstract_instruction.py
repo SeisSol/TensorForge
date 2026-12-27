@@ -14,7 +14,7 @@ from tensorforge.backend import pir
 from tensorforge.backend.pir import banks
 from tensorforge.backend.pir.transfers import pipelines
 from tensorforge.backend.pir.core import (Access, Effect, MemSpace,
-                                          Uniformity)
+                                          Uniformity, walk_stmts)
 
 
 def body_pressure(context, body, simd: bool,
@@ -48,6 +48,21 @@ def body_pressure(context, body, simd: bool,
   if measured is not None:
     measured.append((body, (simd, threads), total, tuple(split)))
   return total, split
+
+
+def thread_bytes(context, body, lanes: int) -> int:
+  """The bytes a thread holds at the peak of `body`, whose multiplications
+  span `lanes`.
+
+  Every lane holds its own of what differs from lane to lane, and the thread
+  one of what they agree on.  Multiplications narrower than the thread share
+  it and agree on nothing."""
+  wave = context.target.hw.vec_unit_length
+  a_lane, files = body_pressure(context, body, False, lanes)
+  if lanes >= wave and len(files) == 2:
+    own, shared = files
+    return wave * own + shared
+  return wave * a_lane
 
 
 def _record_pressure(metrics, context, body, simd: bool,
@@ -130,6 +145,96 @@ def _pin_crosslane(context) -> str:
     revision = (intel_neo_revision() or '').split('.')[0]
     where = 'none' if revision in UNPINNED_REVISIONS else 'use'
   return '' if where == 'none' else where
+
+
+#: The bytes a thread holds, an address of its own for every access among
+#: them, past which the lane's part of the addresses goes to the pointers
+#: (`_lane_bases_pay`).  With IGC 1.0.15468 the 466 of SeisSol's kernels of
+#: orders 3 to 8 that hold more take 0.46 of the time then, in the register
+#: file `scratch.register_file` asks for, and 1.09 times as long at worst
+#: (SNG2 583728, 583729, 583748 and 583752).
+LANE_BASES_FROM = 24 * 1024
+
+#: The same under IGC 2.42.6 or later, and the bytes a thread may hold beside
+#: the addresses then: seven eighths of the large register file, so that the
+#: addresses are what does not fit, and a little less where the two come past
+#: `LANE_BASES_MANY` together.  A kernel that holds more spills with the
+#: pointers as well, and that compiler makes one that spills much anew by
+#: itself, with every address and load next to its use.  SeisSol's kernels
+#: within these bounds, 235 of orders 3 to 8 that differ in their code, take
+#: 0.77 of the time with the pointers in the mean and 1.03 at worst.  One that
+#: holds 15.9 KiB, the order-6 `projectToDR` in single precision, takes 2.1
+#: times as long, one with 16.5 KiB, the order-5 `plConvertToNodal` in double
+#: precision, 1.3 times, and one with 13.8 KiB of 60, the order-8 `nodalFlux`
+#: in single precision, 1.07 times (SNG2 583725, 583726, 583565 and 583647).
+#: Of 174 kernels of its nodal formulation, 0.92 in the mean, eight take 1.07
+#: to 1.17 times as long, and of 176 of the branch the PVC table was made for,
+#: 0.95 in the mean, four take 1.23 to 1.27 times: the order-5
+#: `projectNodalToVtkVolume` and the order-8 `addVelocity` in double precision
+#: (SNG2 583740 and 583899).  Neither number tells which.  Most of them hold
+#: less than 8 KiB beside the addresses, but so do many that gain: a lower
+#: bound there would cost more than half of what the pass brings.
+LANE_BASES_LATER = 8 * 1024
+LANE_BASES_FIT = 14 * 1024
+LANE_BASES_MANY = 56 * 1024
+LANE_BASES_FIT_MANY = 13 * 1024
+
+
+def _lane_bases_pay(context, body, lanes: int, takes) -> bool:
+  """Whether the accesses of `body` that `takes` says are to be addressed from
+  the lanes' own places in memory (`pir.lane_bases`): as `Options.lane_bases`
+  says, or with `auto` where the addresses and what a thread holds beside them
+  are more than its registers have room for.  Below that no address is worth
+  forming twice.  None of a kernel's loops is where one of them has to do
+  without (`lane_bases_in_part`)."""
+  asked = context.get_user_options().lane_bases
+  if asked != 'auto':
+    return bool(asked)
+  if context.no_lane_bases or context.target.hw.model != 'pvc':
+    # The bounds are the Max GPU's, and no other one was timed.
+    return False
+  from tensorforge.backend.instructions.compute.primitives import intel_spmd
+  later = intel_spmd.has_later_igc()
+  addresses = context.target.hw.vec_unit_length * 8 * pir.lane_addresses(
+      body, takes)
+  if addresses > LANE_BASES_FROM and not later:
+    return True
+  held = thread_bytes(context, body, lanes)
+  if not later:
+    return held + addresses > LANE_BASES_FROM
+  both = held + addresses
+  most = LANE_BASES_FIT if both <= LANE_BASES_MANY else LANE_BASES_FIT_MANY
+  return both > LANE_BASES_LATER and held <= most
+
+
+def lane_bases_in_part(context, bodies, lanes: int) -> bool:
+  """Whether `Options.lane_bases` `auto` had one of a kernel's loops, whose
+  `bodies` these are, addressed from the lanes' own places, and left another
+  that holds too much beside its addresses.
+
+  That one needs what IGC 2.42.6 does with a kernel that spills much, which is
+  to make it anew with every address next to its use.  It does so by what the
+  whole kernel takes of scratch space, and the pointers of the first loop
+  bring that down: SeisSol's order-6 `fluxLocalAll` in single precision, with
+  the anelastic part in a loop of its own, took 47 kB then and 1.43 times as
+  long as without a pointer (SNG2 583725)."""
+  options = context.get_user_options()
+  if (len(bodies) < 2 or options.lane_bases != 'auto'
+      or not _intel_spmd(context)
+      or getattr(context.target, 'backend', '') != 'oneapi'):
+    return False
+  from tensorforge.backend.instructions.compute.primitives import intel_spmd
+  if not intel_spmd.has_later_igc():
+    return False
+  without = [body for body in bodies
+             if not any(s.attr('lane_base') for s in walk_stmts(body))]
+  if len(without) == len(bodies):
+    return False
+  runs = pir.spmd_run_lanes(context.target, options, lanes)
+  return any(thread_bytes(context, body, lanes)
+             + context.target.hw.vec_unit_length * 8 * pir.lane_addresses(
+                 body, pir.element_accesses(body, runs)) > LANE_BASES_LATER
+             for body in without)
 
 
 def _check_register_budget(body, simd: bool, context, where: str) -> None:
@@ -1443,6 +1548,18 @@ class AbstractInstruction(ABC):
       body = pir.tensor_descriptors(body, builder.scratch, report=described)
       if options.ir_debug:
         for line in described:
+          print(line)
+    if (_intel_spmd(context)
+        and getattr(context.target, 'backend', '') == 'oneapi'):
+      # Behind every pass that asks what the lane does to an index: its part
+      # goes to the pointer (`pir.lane_bases`).
+      placed: list = []
+      takes = pir.element_accesses(body, pir.spmd_run_lanes(
+          context.target, options, lanes))
+      if _lane_bases_pay(context, body, lanes, takes):
+        body = pir.lane_bases(body, builder.scratch, takes, placed)
+      if options.ir_debug:
+        for line in placed:
           print(line)
     if wrap is not None:
       if metrics is not None:

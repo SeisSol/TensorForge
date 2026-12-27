@@ -1572,7 +1572,11 @@ declare('unguard_window_loads',
             'the 26.35 runtime\'s 2.41.5, and 2.40.13 (NEO 39395), which '
             'computed the elastic order-5 `fsgKernel`\'s guarded windows '
             'wrong in its DPAS build (SNG2 569382; `load.UNGUARD_REVISIONS`, '
-            '`toolchain.intel_neo_revision`).')
+            '`toolchain.intel_neo_revision`).  Where the kernels are generated '
+            'on one machine and built on another, the environment variable '
+            '`TF_INTEL_NEO_REVISION` answers for the `ocloc` there, to every '
+            'option that asks the one on PATH: it takes the compute-runtime\'s '
+            'build, `40196.8`, or its release, `26.40.40196.8`.')
 
 declare('zero_rounds_first',
         default='auto',
@@ -1914,13 +1918,18 @@ declare('sycl_grf',
         parse=lambda text: text.strip(),
         doc='The register file a SYCL kernel on Intel asks IGC for, as a kernel '
             'property (`grf_size`, DPC++ only): `128` or `256` general registers '
-            'a thread, `auto` for IGC to choose per kernel '
-            '(`grf_size_automatic`), `default` for no property -- IGC\'s small '
-            'file under SPMD, and 256 under the explicit vector, which is sized '
-            'for it.  256 halves the threads in flight and spills less: in '
-            'SeisSol on PVC (oneAPI 2025, elastic order 6) projectToDR went from '
-            '1477 to 397 us a call and the derivative from 294 to 191, but the '
-            'volume from 187 to 202.')
+            'a thread, or `auto` for IGC to choose per kernel '
+            '(`grf_size_automatic`).  `default` is 256 under the explicit '
+            'vector, which is sized for it.  Under SPMD on the Data Center GPU '
+            'Max it is decided by what a thread holds of the kernel '
+            '(`generators.scratch`): no property up to three quarters of the '
+            'small file; past that 256, but `auto` where the `ocloc` on PATH '
+            'has IGC 2.42.6 or later, which chooses well, and the kernel is '
+            'not addressed from the lanes\' places (`lane_bases`).  256 halves '
+            'the threads in flight and spills less: in SeisSol on PVC (oneAPI '
+            '2025, elastic order 6) projectToDR went from 1477 to 397 us a call '
+            'and the derivative from 294 to 191, but the volume from 187 to '
+            '202.')
 
 declare('esimd_unroll_fence',
         default=0,
@@ -1966,6 +1975,28 @@ declare('spmd_block_runs',
             'On under DPC++\'s SPMD lowering for Intel (`oneapi`), where it '
             'was measured: 0.95x the time over 41 SeisSol kernels on the Max '
             '1550, every result bit-identical (`Preferences.spmd_block_runs`).')
+
+declare('lane_bases',
+        default='auto',
+        env='TF_LANE_BASES',
+        parse=parse_bool_or_auto,
+        doc='Under DPC++\'s SPMD lowering for Intel GPUs (`oneapi`), address '
+            'global memory from each lane\'s own place in it '
+            '(`pir.lane_bases`): what the lane adds to an index goes to the '
+            'pointer once an element, `glb_m0_lane = glb_m0 + lead`, and an '
+            'access adds a number to that which all lanes agree on.  With the '
+            'lane in the index IGC adds the two up ahead of the loop over the '
+            'batch, for every access, and holds the sums through it, 128 '
+            'bytes each for sixteen lanes.  `auto` does it on the Data Center '
+            'GPU Max, for the kernels whose registers have no room for them '
+            '(`abstract_instruction.LANE_BASES_FROM`), and with IGC 2.42.6 or '
+            'later, by the `ocloc` on PATH, where that is for the addresses '
+            'alone (`LANE_BASES_LATER`, `LANE_BASES_FIT`), and in every loop '
+            'of a kernel or in none: what does not fit without them that one '
+            'compiles again by itself.  Where the kernels are generated on one '
+            'machine and built on another, `TF_INTEL_NEO_REVISION` says which '
+            'IGC it is (`unguard_window_loads`).  A kernel with a row of the '
+            'PVC table gets what its row says (`pvc_table`).')
 
 declare('sycl_lane_anchor',
         default=False,
@@ -2067,7 +2098,8 @@ declare('pvc_table',
             '`autotune`, gets no row; one who asks for `pack_reads` gets the '
             'row but for that.  DPAS only with IGC 2.42 or later on '
             'PATH (`intel_spmd.dpas_available`): below, or with no `ocloc` '
-            'to ask, a DPAS row builds the FMA path with its other columns.  '
+            'to ask and none stated (`TF_INTEL_NEO_REVISION`), a DPAS row '
+            'builds the FMA path with its other columns.  '
             'A row whose arithmetic is below `accuracy` gives way to the FMA '
             'path.  The kernel\'s comment names the row and what it took.  On '
             'DPC++\'s SPMD lowering of the Max 1550 (`oneapi` on `pvc`), '
