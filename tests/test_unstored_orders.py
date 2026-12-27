@@ -590,23 +590,41 @@ def test_the_other_forms_leave_it(kernel, first):
     assert warp == tile and warp.startswith('a chained section is the lanes')
 
 
+def test_a_predictor_that_stores_no_order_is_a_kind_of_its_own():
+    """`summed`, and the one that stores them `added`; the step, which mixes
+    what its operators compute, is `projected` either way."""
+    kinds = {(kernel, stored): eg.lanes_only_kind(_section(kernel,
+                                                           stored=stored))
+             for kernel in ('predictor', 'step') for stored in (False, True)}
+    assert kinds == {('predictor', False): 'summed',
+                     ('predictor', True): 'added',
+                     ('step', False): 'projected',
+                     ('step', True): 'projected'}
+
+
 @pytest.mark.parametrize('system,order,precision,arch,form', [
     ('elastic', 4, 's', 'sm_100a', 'slots'),
     ('elastic', 6, 's', 'sm_100a', 'slots'),
     ('acoustic', 6, 's', 'sm_100a', 'slots'),
     ('elastic', 4, 's', 'sm_90a', 'slots'),
     ('elastic', 6, 's', 'sm_90a', 'slots'),
-    ('elastic', 6, 'd', 'sm_100a', 'slots'),
-    ('elastic', 8, 's', 'sm_100a', 'slots')])
-def test_auto_takes_the_predictor_as_the_one_that_stores_them(
+    ('acoustic', 6, 's', 'sm_90a', 'slots'),
+    ('elastic', 8, 's', 'sm_90a', 'element'),
+    ('elastic', 4, 's', 'sm_86', 'element'),
+    ('elastic', 6, 'd', 'sm_100a', 'element'),
+    ('elastic', 8, 's', 'sm_100a', 'element')])
+def test_auto_takes_the_predictor_by_rows_of_its_own(
         system, order, precision, arch, form):
-    """By the same measured rows."""
+    """By the rows of its kind, and where none holds the per-element
+    kernel."""
     context = me._context(arch, precision, multi_element='auto')
-    own, stored = (eg.auto_plan(_section('predictor', system, order,
-                                         precision, s), context)
-                   for s in (False, True))
-    assert eg.plan_form(own[0]) == eg.plan_form(stored[0]) == form
-    assert own[1] == stored[1]
+    section = _section('predictor', system, order, precision)
+    group, why = eg.auto_plan(section, context)
+    assert eg.plan_form(group) == form
+    if form == 'slots':
+        assert eg.lanes_only_choice(section, context).kind == 'summed'
+    else:
+        assert eg.LANES_ONLY_KINDS['summed'] in why
 
 
 def test_auto_leaves_the_step_per_element():

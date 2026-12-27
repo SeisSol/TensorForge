@@ -7564,13 +7564,17 @@ FEW, MANY, MORE, NINE = (1, 4), (5, 32), (10, 32), (5, 9)
 #: 2.3 times the per-element kernel's time, 1.25 in the mean (Horizon
 #: 157595); `added`, one that mixes none and
 #: reads an element's tensor and then adds into it (`read_then_added`), the
-#: Bernstein basis' predictor, gpu_derivative; `copied`, any other one, that
+#: Bernstein basis' predictor, gpu_derivative; `summed`, one of those that
+#: stores no order of the chain (`unstored`), the predictor of a cell whose
+#: neighbors ask for its time integral alone; `copied`, any other one, that
 #: basis' Taylor expansion, its Horner sums copied into intermediates and
 #: raised in degree.
 LANES_ONLY_KINDS = {
     'mixed': 'mixes an intermediate',
     'projected': 'mixes what an operator step computes',
     'added': 'mixes none and adds into a tensor it has read',
+    'summed': 'mixes none, adds into a tensor it has read and stores no order '
+              'of the chain',
     'copied': 'mixes no intermediate',
     'applied': 'applies operators alone'}
 
@@ -7657,8 +7661,9 @@ _F32_F64 = (Datatype.F32, Datatype.F64)
 #: that do not wait for one another at the same time (Vista 1274544).  Those
 #: rows say `lines`.  Per element stay the predictor at o8 in F64, the
 #: acoustic one at o7 in F64 and at o8 (1.00-1.01, the form behind a round of
-#: that kernel 1.02-1.48), and the Taylor expansion at o7 in F64 and at o8
-#: (1.00-1.04, 1.01-2.07).
+#: that kernel 1.02-1.48), the Taylor expansion at o7 in F64 and at o8
+#: (1.00-1.04, 1.01-2.07) and, at o8, the predictor that stores none of its
+#: orders (1.00-1.07, 1.01-1.46).
 #:
 #: Any other target takes GH200's rows (`MEASURED`), and as the form writes no
 #: whole lines there, none of those: the predictor from o5 on and in F64 from
@@ -7667,6 +7672,9 @@ _F32_F64 = (Datatype.F32, Datatype.F64)
 #: the Taylor expansion (1.00-1.10, 1.02 on the mean, and 1.07-2.21).  The
 #: A5000 (sm_86), too, ran the elastic Taylor expansion at o6 slower in the
 #: slot form, 1.59 times as long.
+#:
+#: GB200's rows of the predictor that stores none of its orders are of Vista's
+#: nodes of that GPU (1272142), 512 to 262144 elements.
 LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
     LanesOnlyChoice('mixed', 'sm_100', (Datatype.F32,), (1, 35), 0,
                     'the corrector at o2 to o5 in F32: the form at every '
@@ -7783,6 +7791,33 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'the predictor at o2 and o3 in F64: the form at every '
                     'batch leaves 1.00-1.08, a round of the per-element '
                     'kernel 1.08-1.28, that kernel alone 1.14-1.32'),
+    LanesOnlyChoice('summed', 'sm_100', _F32_F64, (1, 35), 0,
+                    'the predictor that stores none of its orders, at o3 to '
+                    'o5 in F32 and at o4 in F64: the form at every batch '
+                    'leaves 1.00, a round of the per-element kernel '
+                    '1.04-1.22, that kernel alone 1.43-2.71'),
+    LanesOnlyChoice('summed', 'sm_100', (Datatype.F32,), (56, 84), 0,
+                    'the elastic one at o6 and o7 in F32: the form at every '
+                    'batch leaves 1.00, a round of the per-element kernel '
+                    '1.05-1.06, that kernel alone 1.74-1.96', MANY),
+    LanesOnlyChoice('summed', 'sm_100', (Datatype.F32,), (56, 84), 1,
+                    'the acoustic one at o6 and o7 in F32: leaves 1.00, the '
+                    'form alone 1.05-1.11, the per-element kernel alone '
+                    '1.40-1.83'),
+    LanesOnlyChoice('summed', 'sm_90', _F32_F64, (1, 35), 0,
+                    'the predictor that stores none of its orders, at o2 to '
+                    'o5: the form at every batch leaves 1.00-1.02, a round '
+                    'of the per-element kernel 1.03-1.23, that kernel alone '
+                    '1.06-1.99', lines=True),
+    LanesOnlyChoice('summed', 'sm_90', _F32_F64, (56, 84), 0,
+                    'the elastic one at o6 and o7: the form at every batch '
+                    'leaves 1.00-1.02, a round of the per-element kernel '
+                    '1.04-1.15, that kernel alone 1.08-1.67', MANY,
+                    lines=True),
+    LanesOnlyChoice('summed', 'sm_90', _F32_F64, (56, 84), 1,
+                    'the acoustic one at o6 and o7: leaves 1.00-1.03, the '
+                    'form alone 1.11-1.19, the per-element kernel alone '
+                    '1.01-1.37', FEW, lines=True),
     LanesOnlyChoice('copied', 'sm_100', _F32_F64, (1, 56), 0,
                     'the Taylor expansion at o2 to o6: the form at every '
                     'batch leaves 1.00-1.04, a round of the per-element '
@@ -8820,7 +8855,8 @@ def lanes_only_kind(section: GroupSection) -> str:
     if mixes_intermediate(section):
         return 'projected' if mixed_projections(section) else 'mixed'
     if read_then_added(section) is not None:
-        return 'added'
+        nowhere = any(unstored(step.dest) for step in section.steps)
+        return 'summed' if nowhere else 'added'
     return 'copied' if section.chained else 'applied'
 
 

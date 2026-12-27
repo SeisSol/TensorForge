@@ -16970,6 +16970,17 @@ GROUPS['slotparts'] = (
 # from one pass of the slot form to the next.
 GROUPS['unstored'] = (
     'tests/test_unstored_orders.py tests/test_slot_carry.py -n 4', [
+    ('a predictor that stores no order taken for one that does',
+     sub(ME_GROUP, "        return 'summed' if nowhere else 'added'\n",
+         "        return 'added'\n", 1)),
+    ('one that stores them taken for one that does not',
+     sub(ME_GROUP, "        return 'summed' if nowhere else 'added'\n",
+         "        return 'summed'\n", 1)),
+    ('a chain of which one order is stored taken for one that stores them',
+     sub(ME_GROUP, '        nowhere = any(unstored(step.dest) for step in '
+                   'section.steps)\n',
+         '        nowhere = all(unstored(step.dest) for step in '
+         'section.steps)\n', 1)),
     ('an order that one output reads',
      sub(ME_GROUP, '        if dest in mixed and len(into) > 1:\n',
          '        if dest in mixed:\n', 1)),
