@@ -29,7 +29,8 @@ import test_nodal_corrector as nodal
 from harness import syntax
 from harness.element_group import every
 from harness.subject import Subject
-from tensorforge.backend.instructions.compute.multi_element import _LaneTrip
+from tensorforge.backend.instructions.compute.multi_element.lanes import \
+    _LaneTrip
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.options import parse_slot_access

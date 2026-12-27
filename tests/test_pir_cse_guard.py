@@ -488,9 +488,9 @@ def _meet_as_sums(self, b, fp, accs):
 
 @pytest.fixture
 def as_sums(monkeypatch):
-    from tensorforge.backend.instructions.compute import multi_element
-    monkeypatch.setattr(multi_element._WgmmaBig, 'drain', _drain_as_sums)
-    monkeypatch.setattr(multi_element._WgmmaBig, 'meet', _meet_as_sums)
+    from tensorforge.backend.instructions.compute.multi_element import wgmma
+    monkeypatch.setattr(wgmma._WgmmaBig, 'drain', _drain_as_sums)
+    monkeypatch.setattr(wgmma._WgmmaBig, 'meet', _meet_as_sums)
 
 
 @pytest.mark.parametrize('groups', ['unrolled', 'loop'])

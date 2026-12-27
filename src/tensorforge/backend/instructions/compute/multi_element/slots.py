@@ -1,0 +1,788 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""The slot form (`element_group.SlotMapping`): a lane one column of its
+element, a mixing product's other columns brought by shuffles (`_SlotTrip`,
+`_slot_column`); what it carries from one pass to the next in registers
+(`_Carried`) and in shared memory (`_Areas`)."""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import Dict, Optional, Set
+
+from tensorforge.backend.instructions.compute.multi_element.access import (
+    WORD, _address, _as_word, _bound, _index, _of_word, _sparse_read)
+from tensorforge.backend.instructions.compute.multi_element.lanes import (
+    _LaneTrip, _lane, _scaled, _write)
+from tensorforge.backend.pir.core import (BOOL, INDEX, MemSpace, Participants,
+                                          ScalarType, Uniformity)
+from tensorforge.common.basic_types import Datatype, GeneralLexicon
+from tensorforge.common.exceptions import InternalError
+
+
+class _SlotTrip(_LaneTrip):
+    """A trip of the lanes form's slot form (`element_group.Lanes.mapping`,
+    `Options.multi_element_fma` `slots`): a lane holds one column of its
+    element -- the output's, and the same quantity of the operands its
+    products mix -- and a mixing product's other columns come from the
+    lanes holding them, by the shuffles planned at generation
+    (`element_group.Exchange`, the `shfl` relayout over the lead's warp,
+    `SlotMapping.width`): at each row of the
+    mixed operand, the lane's own entry, read from its element's memory,
+    and each shuffle of it from the lane the plan's table names.
+
+    A term's coefficient is the lane's own: its element's small operand at
+    (the quantity the term brings, the lane's column), read where the
+    operand is stored -- a dense box, or the cells SeisSol's GPU layout
+    keeps (`_sparse_read`) -- once a trip, held across the rows, and zero
+    where the lane receives nothing.  So the small operand reaches the
+    kernel as SeisSol stores it.  The rest is the lanes form's walk
+    (`_LaneTrip`): the operators' nonzeros as literals, the column's rows
+    sixteen bytes at a time, the output written back under the lane's
+    mask.  An operand's column that need not start on sixteen bytes is read
+    by the accesses that cover it, where it is long enough (`covered`).
+
+    What the lanes of a chained section's phase hold of the phases before is
+    in `carried` (`_slot_chained`)."""
+
+    def __init__(self, builder, context, group, symbols, carried=None):
+        super().__init__(builder, context, group, symbols)
+        from tensorforge.generators import element_group
+        plan = group.lanes
+        self.carried = carried
+        self.mapping, self.exchange = plan.mapping, plan.exchange
+        self.slot_terms = element_group.slot_terms
+        self.widths = element_group.slot_widths(self.section, context)
+        self.width = self.widths[0]
+        #: Whether a tile assigned in part is stored by halves
+        #: (`element_group.slot_halves`).
+        self.halves = element_group.slot_halves(context)
+        #: From how many rows on a column is read by the accesses that cover
+        #: it (`element_group.slot_cover`), 0 for none, and the tensors that
+        #: are not: those the section writes, which such a read is in no
+        #: order with (`Lexic.covering`).
+        self.least = element_group.slot_cover(context)
+        self.written = {id(step.dest) for step in self.section.steps}
+        self.writes = self.widths + tuple(
+            n for n in (4, 2) if self.halves and n < self.widths[-1])
+        b = builder
+        #: The lane, its quantity in its element and its element's first
+        #: lane; the output's first column, and the one the lane holds.
+        self.lane = b.thread_id('x')
+        self.quantity = b.op('rem', INDEX, self.lane, self.mapping.lanes,
+                             hint='q')
+        self.first = b.op('sub', INDEX, self.lane, self.quantity, hint='f')
+        self.origin = self.cones.cols[0]
+        self.column = _index(b, 'add', self.quantity, self.origin, 'p')
+        #: The column read of a tensor of fewer than the output has
+        #: (`narrowed`), by where its own end.
+        self.narrow: Dict[int, object] = {}
+        #: Where the pass works its rows a few at a time (`_parts`): the rows
+        #: it reads of the lane's columns, by tensor, and the tiles read of
+        #: them, held for the parts behind; None elsewhere.
+        self.whole: Optional[Dict[int, Set[int]]] = None
+        self.whole_tiles: Dict[tuple, object] = {}
+        #: Each shuffle's source lane, read from its table (`source`).
+        self.sources: Dict[int, object] = {}
+        #: Each mixing product's terms (`element_group.slot_terms`).
+        self.terms: Dict[int, list] = {}
+        #: Every FMA a statement where it is computed, the column's
+        #: accumulations among them: a row's, right behind its shuffles and
+        #: sums, as the lanes prototype wrote them.  Inlined into one
+        #: expression at the write, the sums of every row stayed live to the
+        #: end -- 229 registers at o4 in F64 on sm_90a, where the prototype
+        #: takes 148.
+        self.fma_attrs = tuple(dict(self.fma_attrs, no_inline=True).items())
+
+    def own(self, tensor, row, col):
+        """As `_LaneTrip.own`, or the value the lane holds (`_Carried`)."""
+        if tensor.is_tmp:
+            return super().own(tensor, row, col)
+        col = self.narrowed(tensor, col)
+        value = None if self.carried is None else self.carried.get(tensor,
+                                                                   row)
+        if value is not None:
+            return value
+        from tensorforge.generators.element_group import unstored
+        if unstored(tensor) and (self.areas is None
+                                 or not self.areas.holds(tensor)):
+            raise InternalError(f'the slot form reads row {row} of '
+                                f'{tensor.alias}, which nothing stores, no '
+                                f'register holds and no shared memory')
+        if (self.whole is None or col is not self.column
+                or row not in self.whole.get(id(tensor), ())):
+            value = self.read(tensor, row, col)
+        else:
+            tiles, reading = self.tiles, self.reading
+            self.tiles, self.reading = self.whole_tiles, self.whole[id(
+                tensor)]
+            value = self.read(tensor, row, col)
+            self.tiles, self.reading = tiles, reading
+        if self.carried is not None:
+            self.carried.put(tensor, row, value)
+        return value
+
+    def read(self, tensor, row, col):
+        """As `_LaneTrip.own`, or out of the output's place in shared memory
+        (`_Areas`)."""
+        if self.areas is not None and self.areas.holds(tensor):
+            return self.areas.get(self, tensor, row)
+        return super().own(tensor, row, col)
+
+    def narrowed(self, tensor, col):
+        """The column a lane reads of a tensor of fewer columns than the
+        output: its own, or the first where the tensor has none for it --
+        numbers of the element's that nothing takes from the lane
+        (`element_group.plan_exchange`, `windowed`)."""
+        end = int(tensor.bbox.upper()[1])
+        if col is not self.column or end >= self.cones.cols[1]:
+            return col
+        if end not in self.narrow:
+            b = self.builder
+            self.narrow[end] = b.op(
+                'select', INDEX, b.op('lt', BOOL, col, end, hint='n'), col,
+                self.origin, hint='p')
+        return self.narrow[end]
+
+    def covered(self, tensor, row, col):
+        """The entry at `row` of the lane's column of an operand whose columns
+        start at any number of an access of sixteen bytes, for all the layout
+        says -- a face's trace, 21 numbers a column at o6, one column behind
+        the other and one face behind the other: out of the accesses that
+        cover the column, moved by where the column starts in the first, a
+        select for each bit of that.  The last of them is the one that holds
+        the column's last number: for a lane whose column ends ahead of it
+        the one ahead once more, so that each holds a number of the column.
+        None where the column is read a number at a time
+        (`element_group.slot_cover`)."""
+        height = int(tensor.bbox.sizes()[0])
+        if (not 0 < self.least <= height
+                or not any(col is c
+                           for c in (self.column, *self.narrow.values()))
+                or id(tensor) in self.written
+                or getattr(tensor, 'row_blocks', None) is not None):
+            return None
+        b, dtype = self.builder, self.section.dtype
+        width = 16 // dtype.size()
+        # The numbers every column's start is a multiple of; the bits of the
+        # place it starts at.
+        grain = min(height & -height, self.symbols[
+            id(tensor)].start_align_bytes() // dtype.size())
+        bits = [n for n in (1, 2) if grain <= n < width]
+        lexic = self.context.target.lexic
+        if not bits or lexic.covering('', dtype, width, 0) is None:
+            return None
+        memory = _bound(b, self.symbols[id(tensor)])
+        lower = int(tensor.bbox.lower()[0])
+        key = (id(tensor), 'start')
+        if key not in self.covers:
+            start = _address(b, tensor, lower, col)
+            place = b.rawexpr(lexic.place_in_access('&{0}[{1}]', width),
+                              memory, start, type_=INDEX, pure=True,
+                              movable=True, hint='s')
+            self.covers[key] = start, [
+                b.op('ne', BOOL, b.op('bitand', INDEX, place, n, hint='s'), 0,
+                     hint='o') for n in bits]
+        start, moved = self.covers[key]
+
+        def access(j):
+            key = (id(tensor), 'access', j)
+            if key not in self.covers:
+                at = start
+                if j * width >= height:
+                    at, j = _index(b, 'add', start, height - 1, 'a'), 0
+                self.covers[key] = b.rawexpr(
+                    lexic.covering('&{0}[{1}]', dtype, width, j), memory, at,
+                    type_=ScalarType(dtype, width), pure=True, movable=True,
+                    hint='e')
+            return self.covers[key]
+
+        def entry(i, n):
+            """The number `i` behind the start of the first access, moved by
+            the bits from the `n`th on."""
+            if n == len(bits):
+                return b.extract(access(i // width), i % width, hint='e')
+            key = (id(tensor), i, n)
+            if key not in self.covers:
+                self.covers[key] = b.op(
+                    'select', self.fp, moved[n], entry(i + bits[n], n + 1),
+                    entry(i, n + 1), hint='e')
+            return self.covers[key]
+        return entry(row - lower, 0)
+
+    def ask(self, section, plans) -> None:
+        """The sectors of the lanes' columns L2 is asked for at the head of a
+        trip of `section` (`element_group.slot_asks`)."""
+        from tensorforge.generators.element_group import slot_asks
+        b = self.builder
+        for ask in slot_asks(
+                section, plans, self.context,
+                lambda t: self.symbols[id(t)].start_align_bytes(),
+                () if self.areas is None else self.areas.all):
+            col = _index(b, 'add', self.quantity, ask.first, 'p')
+            b.prefetch(_bound(b, self.symbols[id(ask.tensor)]),
+                       _address(b, ask.tensor, ask.row, col), level='l2',
+                       predicate=self.mask)
+
+    def advance(self) -> None:
+        """The end of a pass (`element_group.slot_passes`)."""
+        if self.carried is not None:
+            self.carried.advance()
+        if self.areas is not None:
+            self.areas.advance(self)
+
+    def source(self, shuffle: int):
+        """The lane shuffle `shuffle` reads for this one: under broadcasts
+        the element's first lane plus the quantity it brings
+        (`element_group.Exchange.broadcast`), else its entry of the
+        shuffle's table, a table of the generated file (`int_tables`)."""
+        if shuffle not in self.sources and self.exchange.broadcast:
+            self.sources[shuffle] = _index(self.builder, 'add', self.first,
+                                           shuffle, 'src')
+        if shuffle not in self.sources:
+            from tensorforge.backend.instructions.compute.multilinear import \
+                _module_table_name
+            numbers = tuple(int(n) for n in self.exchange.sources[shuffle])
+            name = _module_table_name('mes', Datatype.I32, numbers)
+            self.int_tables[name] = (Datatype.I32, numbers)
+            self.context.module_tables[name] = numbers
+            self.sources[shuffle] = self.builder.rawexpr(
+                f'{name}[{{0}}]', self.lane, type_=INDEX, pure=True,
+                movable=True, hint='src')
+        return self.sources[shuffle]
+
+    def brought(self, tensor, row: int, term: int):
+        """`tensor`'s entry at `row` in the column `term` brings: the lane's
+        own (-1), or shuffle `term`'s from its source lane."""
+        key = ('brought', id(tensor), row, term)
+        if key not in self.here:
+            if term < 0:
+                self.here[key] = self.own(tensor, row, self.column)
+            else:
+                self.here[key] = self.builder.relayout(
+                    'shfl', {'width': self.mapping.width},
+                    self.brought(tensor, row, -1), self.source(term),
+                    type_=self.fp, hint='r')
+        return self.here[key]
+
+    def coefficient(self, product, term: int):
+        """The lane's coefficient of `term` in `product`: its element's small
+        operand at the quantity the term brings and the lane's column; zero
+        where a shuffle brings the lane nothing (`Exchange.received`).
+        Under broadcasts the quantity is the term's, the same in every lane:
+        the row a number, the read at an offset of the column's."""
+        small = product.second.tensor
+        key = ('coefficient', id(small), term)
+        if key not in self.small:
+            b, fp = self.builder, self.fp
+            valid = None
+            if term < 0:
+                row = self.column
+            elif self.exchange.broadcast:
+                row = term + self.origin
+            else:
+                source = self.source(term)
+                got = b.op('sub', INDEX, source, self.first, hint='g')
+                row = _index(b, 'add', got, self.origin, 'g')
+                if not self.exchange.full(term, self.mapping):
+                    valid = b.op('ne', BOOL, source, self.lane, hint='v')
+            index = self.anchored(_address(b, small, row, self.column))
+            memory = _bound(b, self.symbols[id(small)])
+            if small.is_dense():
+                value = b.load(memory, index, type_=fp,
+                               uniform=Uniformity.LANE, hint='c')
+            else:
+                value = _sparse_read(b, self.context, self.int_tables, memory,
+                                     small, index, fp,
+                                     uniform=Uniformity.LANE, hint='c')
+            if valid is not None:
+                value = b.op('select', fp, valid, value, b.const(0.0, fp),
+                             hint='c')
+            self.small[key] = value
+        return self.small[key]
+
+    def ahead(self) -> None:
+        """Every coefficient of the trip read now (`element_group.
+        slot_ahead`), behind them a fence: ptxas moves a read down to what
+        takes it first, but not across one."""
+        from tensorforge.backend.pir.engines import FenceKind
+        for p in self.section.products:
+            if p.kind is self.kinds.MIXING:
+                for term in self.slot_terms(self.group.lanes, p,
+                                            self.origin):
+                    self.coefficient(p, term)
+        self.builder.fence(FenceKind.SCHEDULE)
+
+    def mixed(self, step, row):
+        """A mixing step's destination at `row` of the lane's column, or None
+        where none of its products adds into the row: each product's terms
+        (`element_group.slot_terms`), the entry each brings times the lane's
+        coefficient of it."""
+        b, fp = self.builder, self.fp
+        total = None
+        for p in step.products:
+            if not p.rows[0] <= row < p.rows[1]:
+                continue
+            if id(p) not in self.terms:
+                self.terms[id(p)] = self.slot_terms(self.group.lanes, p,
+                                                    self.origin)
+            part = None
+            for term in self.terms[id(p)]:
+                x = self.brought(p.first.tensor, row, term)
+                c = self.coefficient(p, term)
+                if p.scalar is not None:
+                    # A scaled product: its factor in the lane's
+                    # coefficient, once a trip.
+                    key = ('scaled', id(p), term)
+                    if key not in self.small:
+                        self.small[key] = b.op('mul', fp, c, self.factor(p),
+                                               hint='c')
+                    c = self.small[key]
+                part = (b.op('mul', fp, x, c, hint='t') if part is None
+                        else b.op('fma', fp, x, c, part, hint='t',
+                                  attrs=self.fma_attrs))
+            if part is None:
+                continue
+            part = self.windowed(part, p, step)
+            total = part if total is None else b.op('add', fp, total, part,
+                                                    hint='t')
+        return total
+
+
+def _slot_column(trip) -> None:
+    """The slot form's output column at the plan's rows: its steps added in
+    turn into sums from zero, the sums added to the output's tiles and
+    written back under the lane's mask -- a tile of sixteen bytes the column
+    writes in part read and written whole, its other rows as they were
+    read, one access each way (the lanes prototype's read-modify-write of a
+    column), but for one the lane holds or assigns by halves
+    (`_SlotTrip.halves`).
+    The tiles are read ahead of the walk, or behind it in one
+    block with the adds and the stores under the lane's mask
+    (`Options.slot_output_read`).
+
+    Not behind the walk with nothing around them: the tiles then fed only
+    the masked stores, and ptxas (sm_90a, CUDA 13.3 and 13.4) took the
+    reads and their adds into the stores' branch -- the first tile read and
+    added ahead of the lane's branch, the other four read behind it, two
+    round trips one after the other at the end of every trip.  On GH200 the
+    volume at o4 in F32 ran at 3.40 ns an element so, every load of the trip
+    waiting about three times as long and DRAM at 28 % of its peak; ahead,
+    1.14 ns and 85 %, the lanes prototype's 1.18; masked, 1.13 (Vista
+    1161114).  Ahead ptxas still places the reads, in the walk rather than
+    at its start, and holds them: 168 registers become 244 at o6 in F32 on
+    sm_90a, and the o6 volume's spill in F64 grows from 104 B to 624 B."""
+    b, fp = trip.builder, trip.fp
+    cones = trip.cones
+    steps = cones.outputs
+    tensor = steps[0].dest
+    lo, hi = cones.rows
+    write = cones.written(
+        [i for i in range(*trip.rows) if lo <= i < hi])
+    carried = trip.carried
+    staged = trip.areas is not None and trip.areas.holds(tensor)
+    kept = set()
+    for i in write:
+        first, width, claim = trip.tile(tensor, i, write)
+        mine = range(first, first + width)
+        if (claim is None or (steps[0].assigns and trip.halves)
+                or (carried is not None and not steps[0].assigns
+                    and all(carried.get(tensor, r) is not None
+                            for r in mine if r in write))):
+            continue
+        kept |= {r for r in mine if r not in write}
+    rows = sorted(set(write) | kept)
+    reads = [i for i in rows if not (steps[0].assigns and i in write)]
+    # Masked only where nothing reads the column as written behind it (a
+    # phase's scaled copies, `_scaled`, or a later phase in registers): the
+    # block's values stay in it.
+    from tensorforge.generators.element_group import slot_read
+    masked = (slot_read(trip.section, trip.context) == 'masked'
+              and trip.mask is not None and not trip.fused
+              and not (carried is not None and carried.holds(tensor))
+              and not staged)
+
+    def read():
+        trip.tiles, trip.slot, trip.reading = {}, 0, set(reads)
+        old = {i: trip.own(tensor, i, trip.col) for i in reads}
+        trip.tiles, trip.reading = {}, None
+        return old
+
+    spelled = trip.context.target.lexic.kept_value('{0}', trip.section.dtype)
+
+    def back(value):
+        """A row written back as it was read."""
+        return (value if spelled is None else
+                b.rawexpr(spelled, value, type_=fp, hint='q', pure=True,
+                          movable=True))
+
+    def added(old):
+        values = {}
+        for i in rows:
+            part = trip.acc.get((i, 0))
+            values[(i, 0)] = (part if i not in old
+                              else back(old[i]) if part is None
+                              else b.op('add', fp, old[i], part, hint='q'))
+        return values
+
+    old = {} if masked else read()
+    trip.tiles, trip.slot = {}, 0
+    trip.acc = {(i, 0): None for i in write}
+    for _ in _parts(trip):
+        for step in steps:
+            _lane(trip, step)
+    trip.tiles = {}
+    if masked:
+        with b.if_(trip.mask):
+            _write(trip, tensor, rows, added(read()), masked=False)
+        trip.acc = {}
+        return
+    values = added(old)
+    _write(trip, tensor, rows, values)
+    # What a scaled copy of the output then reads where the pass holds it
+    # (`_scaled`): the column as written.
+    trip.acc = values
+
+
+def _parts(trip):
+    """The pass's rows a few at a time (`element_group.Lanes.part`), where all
+    its steps mix intermediates: the rows of the intermediates that a few
+    rows of the output take are computed, shuffled and dropped, and what
+    they are computed from is held from its first reading on."""
+    from tensorforge.generators.element_group import rows_read
+    count = trip.group.lanes.part
+    if not count:
+        yield
+        return
+    rows, need, kept = trip.rows, trip.need, trip.kept
+    trip.whole = rows_read(trip.section, trip.cones, range(*rows))
+    trip.whole_tiles = {}
+    for first in range(*rows, count):
+        trip.rows = (first, min(first + count, rows[1]))
+        trip.need, trip.kept = trip.cones.need(range(*trip.rows)), {}
+        yield
+    trip.rows, trip.need, trip.kept, trip.whole = rows, need, kept, None
+
+
+def _slots(trip) -> None:
+    """A trip of the slot form: each lane its element's column of the
+    output at the plan's one range of rows (`element_group.slots_plan`),
+    the warps of the block each its own elements -- no loop over columns,
+    no guard of a share -- and in a chained section's phase the scaled
+    copies after it (`_slot_chained`)."""
+    from tensorforge.generators import element_group
+    plan = trip.group.lanes
+    trip.rows = plan.ranges[0]
+    trip.need = trip.cones.need(range(*trip.rows))
+    trip.cols, trip.slot = [trip.column], 0
+    trip.small, trip.kept = {}, {}
+    if trip.carried is not None:
+        trip.small, trip.sources = trip.carried.columns(trip)
+    elif element_group.slot_ahead(trip.section, trip.context):
+        trip.ahead()
+    if trip.computes:
+        _slot_column(trip)
+        trip.advance()
+    for step in trip.fused:
+        _scaled(trip, step)
+        trip.advance()
+
+
+class _Carried:
+    """What a lane of a chained section's slot form holds in registers as its
+    passes run (`element_group.Carry`): values by cell, `(number of the
+    tensor, row)`."""
+
+    def __init__(self, plan):
+        self.plan = plan
+        #: The pass that runs.
+        self.at = 0
+        self.number = {id(t): n for n, t in enumerate(plan.tensors)}
+        self.values: Dict[tuple, object] = {}
+        #: The cells written that memory is not given yet.
+        self.owed: Set[tuple] = set()
+        #: The small operands' columns and the lanes the shuffles read.
+        self.shared: Dict[tuple, tuple] = {}
+
+    def get(self, tensor, row):
+        return self.values.get((self.number.get(id(tensor)), row))
+
+    def put(self, tensor, row, value) -> None:
+        """`value`, read or computed for the cell, held where a later pass
+        reads it."""
+        cell = self.number.get(id(tensor)), row
+        self.values.pop(cell, None)
+        if cell in self.plan.keep[self.at]:
+            self.values[cell] = value
+
+    def holds(self, tensor) -> bool:
+        """Whether the pass finds a row of the column held, or hands one
+        on."""
+        n = self.number.get(id(tensor))
+        return any(cell[0] == n for cells in (
+            self.values, self.plan.keep[self.at]) for cell in cells)
+
+    def settle(self, trip, tensor, rows, values):
+        """The rows of the column memory is given now, and the values, where
+        the pass writes `values` at `rows` (`_write`): not those a later pass
+        adds to (`Carry.late`), but those an earlier one left to this.  Of
+        what nothing stores (`element_group.unstored`) every one, for its
+        place in shared memory where it has one (`_Areas`)."""
+        from tensorforge.generators.element_group import unstored
+        n = self.number.get(id(tensor))
+        if unstored(tensor):
+            for i in rows:
+                if (i, 0) in values:
+                    value = values[(i, 0)]
+                    self.put(tensor, i, trip.builder.const(0.0, trip.fp)
+                             if value is None else value)
+            return rows, values
+        if n is None:
+            return rows, values
+        fresh = {i: values[(i, 0)] for i in rows if (i, 0) in values}
+        for m, i in sorted(self.owed):
+            if m == n:
+                fresh.setdefault(i, self.values[(m, i)])
+        late = {i for i in fresh if (n, i) in self.plan.late[self.at]}
+        self.owed = ({cell for cell in self.owed if cell[0] != n}
+                     | {(n, i) for i in late})
+        for i, value in fresh.items():
+            self.put(tensor, i, trip.builder.const(0.0, trip.fp)
+                     if value is None else value)
+        now = sorted(set(fresh) - late)
+        return now, {(i, 0): fresh[i] for i in now}
+
+    def advance(self) -> None:
+        """On to the next pass, with what is held into it."""
+        keep = self.plan.keep[self.at]
+        if self.owed - keep:
+            raise InternalError(f'the slot form drops rows it has not '
+                                f'written: {sorted(self.owed - keep)}')
+        self.values = {cell: value for cell, value in self.values.items()
+                       if cell in keep}
+        self.at += 1
+
+    def columns(self, trip) -> tuple:
+        """The small operands' columns and the source lanes read so far, for
+        the trips whose shuffles are the same."""
+        return self.shared.setdefault((trip.exchange, trip.origin),
+                                      ({}, {}))
+
+
+class _Areas:
+    """What a warp of the slot form holds in shared memory
+    (`element_group.slot_areas`): a lane its column there as the passes
+    compute it (`put`), where a later one reads it back (`get`), and of an
+    output, behind the last of them (`advance`), every lane the next access of
+    the elements' columns, one element behind the other (`flush`)."""
+
+    def __init__(self, areas):
+        self.all = tuple(areas)
+        self.areas = {id(area.tensor): area for area in areas}
+        #: The warp's shared memory, from the first write on, and the outputs
+        #: that have been written there.
+        self.buffer = None
+        self.begun: Set[int] = set()
+        #: The pass that runs, and the places the lanes have read since the
+        #: warp last met: another output's may be the same bytes.
+        self.at, self.read = 0, set()
+
+    def holds(self, tensor) -> bool:
+        return id(tensor) in self.areas
+
+    @staticmethod
+    def column(trip, area, row):
+        """Where `row` of the lane's column lies: of a lane past the
+        elements', which computes nothing, in one behind theirs."""
+        b, used = trip.builder, trip.mapping.elements * trip.mapping.lanes
+        lane = (b.op('min', INDEX, trip.lane, used, hint='n')
+                if used < trip.mapping.width else trip.lane)
+        lower = int(area.tensor.bbox.lower()[0])
+        return _index(b, 'add', b.op('mul', INDEX, lane, area.pitch,
+                                     hint='c'), area.place + row - lower, 'a')
+
+    def advance(self, trip) -> None:
+        """The end of a pass: what it wrote last goes out."""
+        done = [area for area in self.all if area.last == self.at]
+        self.at += 1
+        if not done:
+            return
+        trip.builder.barrier(Participants.WAVE)
+        for area in done:
+            self.flush(trip, area)
+        trip.builder.barrier(Participants.WAVE)
+        self.read = set()
+
+    def put(self, trip, tensor, write, values) -> None:
+        """`values` at the rows `write` of the lane's column, into its place
+        -- and with the first of them zeros at those the assignment leaves."""
+        b, fp = trip.builder, trip.fp
+        area = self.areas[id(tensor)]
+        size = trip.section.dtype.size()
+        lower = int(tensor.bbox.lower()[0])
+        if self.buffer is None:
+            # The warp meets ahead of the stores to memory and behind them:
+            # nothing for the block's barriers to order.
+            self.buffer = b.alloc(
+                trip.section.dtype,
+                (max(each.place + each.room for each in self.all),),
+                MemSpace.SHARED, arena=GeneralLexicon.TOTAL_SHR_MEM,
+                hint='a', place_align=max(each.width for each in self.all),
+                handed=True)
+        if id(tensor) not in self.begun:
+            self.begun.add(id(tensor))
+            if any(each.place < area.place + area.room
+                   and area.place < each.place + each.room
+                   for each in map(self.areas.get, self.read)):
+                b.barrier(Participants.WAVE)
+                self.read = set()
+            rest = {i for i in range(lower, lower + area.height)
+                    if i not in area.rows}
+            write = sorted(rest.union(write))
+            values = {**values, **{(i, 0): None for i in rest}}
+        done: Set[int] = set()
+        for i in write:
+            if i in done or (i, 0) not in values:
+                continue
+            width = area.unit
+            while True:
+                first = i - (i - lower) % width
+                rows = range(first, first + width)
+                if all((r, 0) in values and r not in done for r in rows):
+                    break
+                width //= 2
+            parts = [b.const(0.0, fp) if values[(r, 0)] is None
+                     else values[(r, 0)] for r in rows]
+            b.store(self.buffer,
+                    b.pack(ScalarType(trip.section.dtype, width), *parts,
+                           hint='q') if width > 1 else parts[0],
+                    self.column(trip, area, first), predicate=trip.mask,
+                    align=width * size if width > 1 else None)
+            done.update(rows)
+
+    def get(self, trip, tensor, row):
+        """The number at `row` of the lane's column, out of its place."""
+        b = trip.builder
+        area = self.areas[id(tensor)]
+        lower = int(tensor.bbox.lower()[0])
+        width = area.unit
+        first = row - (row - lower) % width
+        key = (id(tensor), 'area', first)
+        if key not in trip.tiles:
+            self.read.add(id(tensor))
+            dtype = trip.section.dtype
+            trip.tiles[key] = b.load(
+                self.buffer, self.column(trip, area, first),
+                type_=ScalarType(dtype, width) if width > 1 else trip.fp,
+                align=width * dtype.size() if width > 1 else None,
+                uniform=Uniformity.LANE, hint='e')
+        whole = trip.tiles[key]
+        return b.extract(whole, row - first, hint='e') if width > 1 else whole
+
+    def flush(self, trip, area) -> None:
+        """The group's elements of `area`'s tensor out of its place into their
+        memory: store `n` of them all in lane `n mod warp`, through the
+        pointer of the element it lies in, which that one's first lane hands
+        on; none where the element is masked."""
+        b, tensor = trip.builder, area.tensor
+        warp, elements = trip.mapping.width, trip.mapping.elements
+        columns, width = trip.mapping.lanes, area.width
+        stores, column = area.stores(columns), area.height // width
+        total, gap = elements * stores, area.pitch - area.height
+        wide = ScalarType(trip.section.dtype, width)
+        align = width * trip.section.dtype.size()
+        mine, words = _as_word(trip, tensor), {}
+
+        def word(element):
+            if element not in words:
+                words[element] = b.relayout(
+                    'shfl', {'width': warp}, mine, element * columns,
+                    type_=WORD, hint='p')
+            return words[element]
+        lane = b.op('mul', INDEX, trip.lane, width, hint='n')
+        begin = _address(b, tensor, int(tensor.bbox.lower()[0]), area.first)
+        for start in range(0, total, warp):
+            # The place of the lane's store: the ones ahead of it, and the
+            # gaps behind their columns.
+            place, ahead = lane, area.place + start * width
+            if gap:
+                behind = b.op('div', INDEX, _index(
+                    b, 'add', trip.lane, start % column, 'n'), column,
+                    hint='g')
+                place = b.op('add', INDEX, lane, b.op(
+                    'mul', INDEX, behind, gap, hint='g'), hint='a')
+                ahead += start // column * gap
+            value = b.load(self.buffer,
+                           _index(b, 'add', place, ahead, 'a'), type_=wide,
+                           align=align, uniform=Uniformity.LANE, hint='l')
+            # Of the elements the warp's stores lie in here, the lane's.
+            last = (min(start + warp, total) - 1) // stores
+            at, pointer = start - last * stores, word(last)
+            for element in reversed(range(start // stores, last)):
+                ahead = b.op('lt', BOOL, trip.lane,
+                             (element + 1) * stores - start, hint='in')
+                at = b.op('select', INDEX, ahead, start - element * stores,
+                          at, hint='n')
+                pointer = b.op('select', WORD, ahead, word(element), pointer,
+                               hint='p')
+            index = _index(b, 'add', _index(b, 'add', lane, _index(
+                b, 'mul', at, width, 'n'), 'n'), begin, 'n')
+            live = b.op('ne', BOOL, pointer, 0, hint='in')
+            if start + warp > total:
+                live = b.op('and', BOOL, live, b.op(
+                    'lt', BOOL, trip.lane, total - start, hint='in'),
+                    hint='in')
+            b.store(_of_word(trip, tensor, pointer, hinted=True), value,
+                    index, predicate=live, align=align)
+
+
+def _slot_areas(context, group, symbols) -> Optional[_Areas]:
+    """What the warp writes of the group's outputs out of shared memory, or
+    None where every lane writes its own."""
+    from tensorforge.generators.element_group import slot_areas
+    areas = slot_areas(group.section, group.lanes, context,
+                       lambda t: symbols[id(t)].start_align_bytes())
+    return _Areas(areas) if areas else None
+
+
+def _slot_chained(builder, context, group, symbols) -> list:
+    """A trip of a chained section in the slot form
+    (`element_group.Lanes.phases`): its phases one after another in each
+    warp, a lane its column of each -- reading back its column of the order
+    before as it wrote it, or finding it in registers
+    (`element_group.Lanes.carry`), and the other columns by the phase's
+    shuffles of
+    theirs -- the scaled copies of a phase's output from the column the
+    lane holds, and a phase of copies alone each lane its columns of them.
+    The phases' trips, for their tables."""
+    from tensorforge.generators import element_group
+    section = group.section
+    trips = []
+    carry = group.lanes.carry
+    carried = None if carry is None else _Carried(carry)
+    areas = _slot_areas(context, group, symbols)
+    for phase, plan in zip(section.phases(), group.lanes.phases):
+        if phase.main:
+            sub = dataclasses.replace(
+                group, section=section.phase_section(phase), lanes=plan)
+        else:
+            outputs = []
+            for step in phase.scales:
+                if not any(o is step.dest for o in outputs):
+                    outputs.append(step.dest)
+            copies = dataclasses.replace(section, steps=phase.scales,
+                                         outputs=tuple(outputs))
+            rows = element_group.Cones(copies).rows
+            sub = dataclasses.replace(group, section=copies, lanes=(
+                dataclasses.replace(group.lanes, ranges=(rows,),
+                                    phases=())))
+        trip = _SlotTrip(builder, context, sub, symbols, carried)
+        trip.written = {id(step.dest) for step in section.steps}
+        trip.areas = areas
+        if not trips:
+            trip.ask(section, group.lanes.phases)
+        trip.fused = tuple(phase.scales)
+        _slots(trip)
+        trips.append(trip)
+    return trips

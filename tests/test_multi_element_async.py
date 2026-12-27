@@ -312,8 +312,8 @@ def test_tcgen05s_d_goes_out_through_every_element_warp():
     """D staged in shared memory, a row a lane-holding thread, an odd
     number of floats apart; every element warp's threads write a cell
     each a hop."""
-    from tensorforge.backend.instructions.compute.multi_element import \
-        d_stage_stride
+    from tensorforge.backend.instructions.compute.multi_element.tcgen05 \
+        import d_stage_stride
     assert d_stage_stride(55) == 55 and d_stage_stride(56) == 57
     src = _kernel('sm_100a').get_kernel()
     assert 'dstage' in src
@@ -342,8 +342,8 @@ def test_the_block_holds_what_the_plan_counted(shape, arch):
 def test_a_ring_keeps_a_product_a_round():
     """With B streamed, a product's A shares D's end with the others':
     a product a round, a chunk a commit."""
-    from tensorforge.backend.instructions.compute.multi_element import \
-        _tcgen05_columns
+    from tensorforge.backend.instructions.compute.multi_element.operators \
+        import _tcgen05_columns
     group = _group('volume', 8, 's', 'sm_100a')
     step = _operator_step(group)
     columns, at, apart = _tcgen05_columns(group.section, step)
@@ -356,8 +356,8 @@ def test_a_ring_of_one_product_commits_a_chunk(monkeypatch):
     commit, the next chunk converted, a wait -- not one round of all of
     them, which would leave the next chunks unconverted.  `assign`'s depth
     of 35 is five chunks of eight."""
-    from tensorforge.backend.instructions.compute.multi_element import \
-        _tcgen05_columns
+    from tensorforge.backend.instructions.compute.multi_element.operators \
+        import _tcgen05_columns
     resident, group = _streaming(monkeypatch, 'sm_100a', 'assign')
     step = _operator_step(group)
     assert len(step.products) == 1

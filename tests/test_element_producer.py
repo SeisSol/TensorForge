@@ -289,7 +289,7 @@ def _two_trips(shape, arch, monkeypatch, count=7, poison=False, order=4,
     sparse holds its stored cells alone, in their order, and is zero at
     the others (`compute.multi_element._positions`)."""
     import numpy as np
-    from tensorforge.backend.instructions.compute.multi_element import \
+    from tensorforge.backend.instructions.compute.multi_element.access import \
         _positions
     from tensorforge.common.basic_types import Addressing
     from tensorforge.reference import kernel_eval

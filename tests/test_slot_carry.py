@@ -29,7 +29,8 @@ import test_nodal_predictor as nodal
 import test_nodal_predictor_oracle as npo
 import test_slot_mapping as sm
 from harness.element_group import every
-from tensorforge.backend.instructions.compute.multi_element import _Carried
+from tensorforge.backend.instructions.compute.multi_element.slots import \
+    _Carried
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.exceptions import InternalError
 from tensorforge.common.options import parse_slot_carry

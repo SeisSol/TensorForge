@@ -25,6 +25,9 @@ PACKAGES = {
     'tensorforge.generators.element_group': (
         'model', 'engines', 'reading', 'lanes', 'measured', 'slots', 'tile',
         'planning'),
+    'tensorforge.backend.instructions.compute.multi_element': (
+        'access', 'roles', 'rings', 'operators', 'steps', 'star', 'wgmma',
+        'tcgen05', 'lanes', 'slots', 'section'),
 }
 
 

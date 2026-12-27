@@ -93,9 +93,10 @@ def test_the_folded_star_frees_the_buffers_of_a(arch, elements):
     (note,) = eg.star_notes(section, context)
     assert note.startswith('the star step folded into Q: A\'s halves into ')
     if arch == 'sm_100a':
-        from tensorforge.backend.instructions.compute import multi_element
-        assert multi_element.tmem_columns(section) == 512
-        assert multi_element._tcgen05_columns(section, step)[0] == \
+        from tensorforge.backend.instructions.compute.multi_element import \
+            operators
+        assert operators.tmem_columns(section) == 512
+        assert operators._tcgen05_columns(section, step)[0] == \
             128 + eg.STAR_SLOTS['tcgen05'] * 48
 
 

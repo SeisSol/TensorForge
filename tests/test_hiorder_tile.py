@@ -163,17 +163,18 @@ def test_d_s_slots_where_tensor_memory_holds_them():
     assert [eg.tile_dslots(n, 3) for n in (32, 64, 128, 224, 368)] == [
         2, 2, 2, 1, 1]
     assert eg.tile_dslots(224, 3, budget=1024) == 2
-    from tensorforge.backend.instructions.compute import multi_element as mm
+    from tensorforge.backend.instructions.compute.multi_element import \
+        operators
     section = _group(8, 'sm_100a').section
     (step,) = [s for s in section.steps if s.lowering == 'tcgen05']
-    columns, at, _ = mm._tcgen05_columns(section, step)
+    columns, at, _ = operators._tcgen05_columns(section, step)
     # A's ring four slots, two a band (`_Fold`, `_fold_bands`); three at
     # three bands, one each.
     assert (columns, at) == (2 * 128 + 4 * 48, (256, 272, 288))
     three = _group(8, 'sm_100a', matrix_bands=3).section
     (step3,) = [s for s in three.steps if s.lowering == 'tcgen05']
-    assert mm._tcgen05_columns(three, step3)[0] == 2 * 128 + 3 * 48
-    assert mm.tmem_columns(section) == 512
+    assert operators._tcgen05_columns(three, step3)[0] == 2 * 128 + 3 * 48
+    assert operators.tmem_columns(section) == 512
     # Each slot of D a pair of mbarriers in shared memory.
     single = dataclasses.replace(section, tile=dataclasses.replace(
         section.tile, dslots=1))
@@ -1246,9 +1247,11 @@ def test_products_cut_at_an_instruction_s_n_on_the_oracle(monkeypatch,
     two -- the first 256 columns and the rest, each its own of D's columns
     and B's core matrices that far on -- here at 16 (o4's 32 columns in two
     halves): bit for bit what whole products give, both against NumPy."""
-    from tensorforge.backend.instructions.compute import multi_element as mm
+    from tensorforge.backend.instructions.compute.multi_element import (
+        star, tcgen05)
     _, whole = _on_the_oracle('sm_100a', 4, 17, matrix_groups=groups)
-    monkeypatch.setattr(mm, 'TCGEN05_N_MAX', 16)
+    for part in (star, tcgen05):
+        monkeypatch.setattr(part, 'TCGEN05_N_MAX', 16)
     gen, cut = _on_the_oracle('sm_100a', 4, 17, matrix_groups=groups)
     assert gen.get_kernel().count('tcgen05.mma.cta_group') == 2 * (
         9 if groups == 'loop' else 18)
@@ -2482,14 +2485,15 @@ def test_tensor_memory_s_slots_in_6xbf16():
     assert [eg.tile_tmem(n, 3, parts=3)
             for n in (32, 64, 128, 224, 368, 464)] == [
         (2, 4), (2, 4), (2, 2), (1, 4), (1, 2), None]
-    from tensorforge.backend.instructions.compute import multi_element as mm
+    from tensorforge.backend.instructions.compute.multi_element import \
+        operators
     section = _group(8, 'sm_100a', **BF16).section
     tile = section.tile
     assert (tile.dslots, tile.aslots, tile.bands) == (2, 2, 2)
     (step,) = [s for s in section.steps if s.lowering == 'tcgen05']
-    columns, at, _ = mm._tcgen05_columns(section, step)
+    columns, at, _ = operators._tcgen05_columns(section, step)
     assert (columns, at) == (2 * 128 + 2 * 72, (256, 280, 304))
-    assert mm.tmem_columns(section) == 512
+    assert operators.tmem_columns(section) == 512
 
 
 @pytest.mark.parametrize('order,slots', [(10, (1, 4)), (12, (1, 2))])
@@ -2730,7 +2734,8 @@ def test_the_tile_in_6xbf16_of_two_accumulators(arch, order):
     class on NVIDIA.  tcgen05: D big beside D's slots in tensor memory, A's
     ring behind it, its ring's mbarriers in shared memory; wgmma: three
     register sets a lane, the passes over N counting them."""
-    from tensorforge.backend.instructions.compute import multi_element as mm
+    from tensorforge.backend.instructions.compute.multi_element import \
+        operators
     from tensorforge.backend.pir import terms
     group = _group(order, arch, **BF2)
     section = group.section
@@ -2753,8 +2758,8 @@ def test_the_tile_in_6xbf16_of_two_accumulators(arch, order):
         assert (tile.dslots, tile.aslots) == eg.tile_tmem(n, 3, parts=3,
                                                           big=True)
         assert tile.output in ('bulk', 'box')
-        assert mm._big_column(section, step) == n * tile.dslots
-        assert mm._tcgen05_columns(section, step)[0] == (
+        assert operators._big_column(section, step) == n * tile.dslots
+        assert operators._tcgen05_columns(section, step)[0] == (
             (tile.dslots + 1) * n + tile.aslots * 72)
         single = dataclasses.replace(section, tile=dataclasses.replace(
             tile, split='6xbf16', restart=0))
@@ -2765,7 +2770,7 @@ def test_the_tile_in_6xbf16_of_two_accumulators(arch, order):
     else:
         assert tile.passes == eg.tile_passes(
             'wgmma', step.rows[1] - step.rows[0], context, 3)
-        assert mm._big_column(section, step) is None
+        assert operators._big_column(section, step) is None
 
 
 def test_tensor_memory_and_registers_of_6xbf16_of_two_accumulators():

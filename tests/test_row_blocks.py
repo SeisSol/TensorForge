@@ -381,14 +381,14 @@ def _global_symbol(tensor):
 def _addressed(path, t):
     """The address of row `r` of column `q` of `t` by one of the three
     paths, as a function of `(r, q)`."""
-    from tensorforge.backend.instructions.compute import multi_element as me
+    from tensorforge.backend.instructions.compute.multi_element import access
     symbol, context = _global_symbol(t), _context()
     if path == 'element':
         return lambda r, q: symbol.build_address(None, context, [r, q])
     if path == 'text':
         return lambda r, q: eval(
             symbol.access_address(context, [r, q]).replace('/', '//'))
-    return lambda r, q: me._address(None, t, r, q)
+    return lambda r, q: access._address(None, t, r, q)
 
 
 def _slot(r, q, rows=21, columns=9):
@@ -425,12 +425,12 @@ def test_a_row_split_into_a_lanes_part_and_a_number_is_addressed_alike(rows):
     """wgmma's D (`multi_element._split_address`): the row `base + offset`
     with `base` below seven -- into the next block where `base` reaches
     past the offset's -- where the row's own slot is."""
-    from tensorforge.backend.instructions.compute import multi_element as me
+    from tensorforge.backend.instructions.compute.multi_element import access
     t = _blocked(rows=rows)
     for offset in range(4 * rows - 6):
         for base in range(7):
             for q in (0, 5, 8):
-                assert (me._split_address(_Builder, t, base, offset, 7, q)
+                assert (access._split_address(_Builder, t, base, offset, 7, q)
                         == _slot(base + offset, q, rows)), (offset, base, q)
 
 
