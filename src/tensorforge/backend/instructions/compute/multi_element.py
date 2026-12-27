@@ -6349,7 +6349,7 @@ def _lane(trip, step) -> None:
 def _column(trip) -> None:
     """The output's columns of the pass at the warp's rows: the rows its
     steps write read once where they accumulate -- every row where the
-    first assigns -- each step added in turn (`LOWERINGS`), and written
+    first assigns -- each step added in turn (`_lane`), and written
     back through the lane's pointers under its mask, column by column.
 
     A sum the output takes once (`element_group.GroupSection.gathered`)
@@ -6371,7 +6371,7 @@ def _column(trip) -> None:
                                 else trip.own(tensor, i, trip.col))
     trip.tiles, trip.slot = {}, 0
     for step in steps:
-        LOWERINGS[step.lowering](trip, step)
+        _lane(trip, step)
     if late:
         trip.tiles = {}
         for j in slots:
@@ -7095,7 +7095,7 @@ def _slot_column(trip) -> None:
     trip.acc = {(i, 0): None for i in write}
     for _ in _parts(trip):
         for step in steps:
-            LOWERINGS[step.lowering](trip, step)
+            _lane(trip, step)
     trip.tiles = {}
     if masked:
         with b.if_(trip.mask):
@@ -7452,10 +7452,11 @@ def _slot_chained(builder, context, group, symbols) -> list:
     return trips
 
 
-#: Each step's lowering (`element_group.Step.lowering`).
+#: Each step's lowering (`element_group.Step.lowering`).  The lanes form has
+#: one alone (`_lane`), which its columns call.
 LOWERINGS = {'fma': _fma, 'rows': _per_output,
              'mix': lambda trip, step: _mix(trip, [step]),
-             'mma_sync': _matrix, 'dmma': _matrix, 'lane': _lane,
+             'mma_sync': _matrix, 'dmma': _matrix,
              'wgmma': _wgmma, 'tcgen05': _tcgen05}
 
 
