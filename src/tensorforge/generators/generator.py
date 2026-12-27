@@ -1635,6 +1635,8 @@ class Generator:
   @_collecting_rarely()
   def generate(self):
     self._warn_experimental()
+    from tensorforge.toolchain import warn_of_igc
+    warn_of_igc(self._context.target)
     self._check_addressing()
     self._check_destinations()
     # `row_packing` where no matrix module could take it (`rowpack.check`).

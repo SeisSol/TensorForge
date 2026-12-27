@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import warnings
 
 import pytest
 
@@ -474,6 +475,7 @@ def ocloc(monkeypatch, tmp_path):
     as well, as the later ones do.  None is there until a test puts one."""
     for name in ('_NEO_REVISION', '_DPAS_TF32', '_BLOCK2D_CACHEOPTS'):
         monkeypatch.setattr(toolchain, name, {})
+    monkeypatch.setattr(toolchain, '_LOOKED_AT_IGC', False)
     monkeypatch.delenv(toolchain.NEO_REVISION_ENV, raising=False)
     monkeypatch.setattr(toolchain.shutil, 'which', lambda name: None)
 
@@ -561,3 +563,56 @@ def test_a_compute_runtime_that_does_not_say_its_build_is_an_earlier_one(ocloc):
     ocloc(aloud=False, NEO_REVISION='NEO_VERSION_BUILD')
     assert toolchain.intel_neo_revision() is None
     assert not intel_spmd.has_later_igc()
+
+
+def _told(*targets):
+    """What `CompilerFaultWarning`s kernels for `targets` come with, however
+    the filters of the process stand."""
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter('always')
+        for target in targets:
+            _generate(*target)
+    return [str(w.message) for w in said
+            if issubclass(w.category, toolchain.CompilerFaultWarning)]
+
+
+def test_a_compute_runtime_known_for_wrong_kernels_is_named_once(ocloc):
+    """23.43, which says its release into a file and nothing aloud: with what
+    can happen, what to use, and the kernels all the same."""
+    ocloc(aloud=False, NEO_REVISION='NEO_VERSION_BUILD',
+          OCL_DRIVER_VERSION='23.43.27642.52')
+    said, = _told(*[('pvc', 'oneapi')] * 3)
+    for word in ('23.43.27642.52', 'the `ocloc` on PATH', 'wrong numbers',
+                 '25.22', '26.40.40196.8'):
+        assert word in said
+    assert not _told(('pvc', 'oneapi'))
+
+
+@pytest.mark.parametrize('here, stated, names', [
+    ('25.18.33578.6', '', '25.18.33578.6'),
+    ('25.22.33944.8', '', None),
+    ('26.40.40196.8', '', None),
+    # None on PATH, one that writes no file, and one that writes no release.
+    (None, '', None),
+    ('', '', None),
+    ('OCL_DRIVER_VERSION', '', None),
+    # The one that is stated goes for the one on PATH.
+    ('23.43.27642.52', '26.40.40196.8', None),
+    ('26.40.40196.8', '23.43.27642.67', '27642.67 (TF_INTEL_NEO_REVISION)'),
+    (None, '27642.67', '27642.67 (TF_INTEL_NEO_REVISION)')])
+def test_only_a_compute_runtime_before_the_repairs_is_warned_of(
+        monkeypatch, ocloc, here, stated, names):
+    if here is not None:
+        ocloc(**({'OCL_DRIVER_VERSION': here} if here else {}))
+    monkeypatch.setenv(toolchain.NEO_REVISION_ENV, stated)
+    said = _told(('pvc', 'oneapi'))
+    assert len(said) == (names is not None)
+    assert not said or names in said[0]
+
+
+def test_no_other_target_is_told_of_the_compute_runtime(ocloc):
+    """Whose kernels it does not build: AdaptiveCpp's are the driver's."""
+    ocloc(aloud=False, OCL_DRIVER_VERSION='23.43.27642.52')
+    assert not _told(('sm_90', 'cuda'), ('gfx942', 'hip'), ('dg1', 'oneapi'),
+                     ('skl', 'oneapi'), ('pvc', 'acpp'))
+    assert len(_told(('pvc', 'oneapi'))) == 1

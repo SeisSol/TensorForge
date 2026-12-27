@@ -827,6 +827,77 @@ def intel_neo_revision(ocloc: Optional[str] = None) -> Optional[str]:
     return _NEO_REVISION[path]
 
 
+class CompilerFaultWarning(UserWarning):
+    """The kernels are built with a compiler that gets some of them wrong."""
+
+
+#: The first compute-runtime build whose IGC has the repairs kernels for the
+#: Data Center GPU Max need: 25.22.33944.8, with IGC 2.12.5.  Up to version
+#: 2.11 IGC puts a thread's accesses to scratch space in order by 16 bits of
+#: their places, so that what is spilled past 64 KiB may be read back before
+#: it is there.  Up to 2.7.1 its workaround `PVCSendWARWA` is missing or
+#: switched off: a register that is written right behind the message that read
+#: it may change what the message carries, in one launch of ten or of many
+#: thousand.
+NEO_BUILD_FROM = 33944
+
+#: Whether `warn_of_igc` has looked at the compiler.
+_LOOKED_AT_IGC = False
+
+
+def _compute_runtime() -> Optional[str]:
+    """The compute-runtime the kernels are built with: the build that is stated
+    (`NEO_REVISION_ENV`), or the release the `ocloc` on PATH belongs to,
+    `26.40.40196.8`; None where neither says.
+
+    The release and not the build (`intel_neo_revision`), and from the file
+    `ocloc query` writes: 23.43 prints nothing, and for its build it writes the
+    name of a variable that nobody filled in."""
+    import subprocess
+    import tempfile
+    stated = stated_neo_revision()
+    path = shutil.which('ocloc')
+    if stated is not None or path is None:
+        return stated
+    try:
+        with tempfile.TemporaryDirectory() as cwd:
+            subprocess.run([path, 'query', 'OCL_DRIVER_VERSION'], cwd=cwd,
+                           capture_output=True, timeout=60)
+            with open(os.path.join(cwd, 'OCL_DRIVER_VERSION'),
+                      errors='replace') as f:
+                return f.read().strip('\0\n ')
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def warn_of_igc(target) -> None:
+    """Say, once a process, that the kernels for `target` are built with an
+    IGC that is known to get some of them wrong: on the Data Center GPU Max,
+    one before `NEO_BUILD_FROM`.  Nothing where no `ocloc` is on PATH or it
+    does not say which it is, and nothing for AdaptiveCpp, whose kernels the
+    driver compiles where they run."""
+    global _LOOKED_AT_IGC
+    if (_LOOKED_AT_IGC or target.hw.model != 'pvc'
+            or not isinstance(COMPILERS.get(target.backend), Icpx)):
+        return
+    _LOOKED_AT_IGC = True
+    runtime = _compute_runtime()
+    build = _STATED_REVISION.fullmatch(runtime or '')
+    if build is None or int(build.group(1).split('.')[0]) >= NEO_BUILD_FROM:
+        return
+    import warnings
+    where = (NEO_REVISION_ENV if stated_neo_revision() is not None
+             else 'the `ocloc` on PATH')
+    warnings.warn(
+        f'The compute-runtime {runtime} ({where}) may build kernels for the '
+        f'Data Center GPU Max that return wrong numbers, some in every launch '
+        f'and any of them in a rare one: its IGC mixes up what a thread '
+        f'spills past 64 KiB, and one before 2.7.2 lacks a workaround the '
+        f'hardware needs.  Use the compute-runtime 25.22 (IGC 2.12.5) or '
+        f'later; TensorForge is tested with 26.40.40196.8 (IGC 2.42.6).',
+        CompilerFaultWarning, stacklevel=4)
+
+
 def elf_undefined_symbols(path: str) -> Optional[List[str]]:
     """The names a 64-bit little-endian ELF file's symbol tables leave
     undefined -- what its loader has to find elsewhere -- or None for

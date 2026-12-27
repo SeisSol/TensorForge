@@ -18340,6 +18340,42 @@ GROUPS['holdless'] = ('tests/test_scratch_space.py -n 4', [
          '    _store_as(stored)\n', 1)),
 ])
 
+#: The warning of an IGC that is known to build wrong kernels.
+GROUPS['faultyigc'] = (
+    'tests/test_toolchain.py -n 4 -k compute_runtime', [
+    ('the warning never given',
+     sub(TOOLCHAIN, ">= NEO_BUILD_FROM:\n", '>= 0:\n', 1)),
+    ('the warning given for every kernel',
+     sub(TOOLCHAIN, '    _LOOKED_AT_IGC = True\n', '', 1)),
+    ('the release read from what ocloc prints',
+     sub(TOOLCHAIN,
+         "            with open(os.path.join(cwd, 'OCL_DRIVER_VERSION'),\n",
+         "            with open(os.path.join(cwd, 'stdout'),\n", 1)),
+    ('the build asked for in place of the release',
+     sub(TOOLCHAIN, "[path, 'query', 'OCL_DRIVER_VERSION']",
+         "[path, 'query', 'NEO_REVISION']", 1)),
+    ('a release with the first repair alone taken for a sound one',
+     sub(TOOLCHAIN, 'NEO_BUILD_FROM = 33944\n', 'NEO_BUILD_FROM = 32567\n',
+         1)),
+    ('the first sound release warned of',
+     sub(TOOLCHAIN, 'NEO_BUILD_FROM = 33944\n', 'NEO_BUILD_FROM = 33945\n',
+         1)),
+    ('every target told',
+     sub(TOOLCHAIN, "    if (_LOOKED_AT_IGC or target.hw.model != 'pvc'\n",
+         '    if (_LOOKED_AT_IGC\n', 1)),
+    ('AdaptiveCpp told',
+     sub(TOOLCHAIN, '            or not isinstance(COMPILERS.get('
+                    'target.backend), Icpx)):\n', '            ):\n', 1)),
+    ('the stated compiler not heard',
+     sub(TOOLCHAIN, '    if stated is not None or path is None:\n'
+                    '        return stated\n',
+         '    if path is None:\n        return None\n', 1)),
+    ('an answer nobody can read taken for an old one',
+     sub(TOOLCHAIN, "    if build is None or int(build.group(1).split('.')[0]"
+                    ')',
+         "    if int((build.group(1) if build else '0').split('.')[0])", 1)),
+])
+
 
 def _recover():
     """Undo a run that was killed before its `finally` could run.
