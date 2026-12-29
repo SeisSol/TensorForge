@@ -96,7 +96,7 @@ def _unfilled(name, backend, arch):
 @pytest.mark.parametrize('backend, arch', [
     ('cuda', 'sm_86'), ('cuda', 'sm_100'), ('hip', 'gfx90a'),
     ('hip', 'gfx942'), ('oneapi', 'pvc'), ('esimd', 'pvc'), ('acpp', 'pvc'),
-    ('acpp', 'sm_86'), ('acpp', 'gfx942')])
+    ('acpp', 'sm_86')])
 def test_a_window_read_is_a_window_written(name, backend, arch):
     assert not _unfilled(name, backend, arch)
 

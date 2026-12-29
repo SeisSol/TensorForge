@@ -3,11 +3,11 @@
 # SPDX-License-Identifier: MIT
 """What a kernel needs to be compiled by AdaptiveCpp for a GPU by name.
 
-AdaptiveCpp compiles a kernel for an NVIDIA or AMD device
+AdaptiveCpp compiles a kernel for an NVIDIA device
 (`--acpp-targets=cuda:sm_90`) twice, for the device and for the host.  Both
 passes see its closure and have to lay it out alike; its body is the
 device's, which may hold instructions and builtins that the host's compiler
-does not know.
+does not know.  For an AMD device no kernel is generated.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ def _is_for_it(case) -> bool:
     return "acpp" in getattr(case, "BACKENDS", ("acpp",))
 
 
-@pytest.mark.parametrize("arch", ["sm_86", "gfx90a"])
+@pytest.mark.parametrize("arch", ["sm_86", "sm_90"])
 def test_a_closure_holds_the_same_in_both_passes(any_case, arch):
     """Every parameter and the shared memory, by name: `=` holds what the
     body it sees names, in that order, and the host's sees none."""
@@ -101,7 +101,7 @@ def test_the_host_has_no_kernel_and_says_so(tmp_path, defined, printed):
 @pytest.mark.parametrize("arch,backend,options,included", [
     ("sm_86", "acpp", dict(tensor_cores=True), True),
     ("sm_86", "acpp", {}, False),
-    ("gfx942", "acpp", dict(tensor_cores=True), False),
+    ("gfx942", "hip", dict(tensor_cores=True), False),
     ("pvc", "oneapi", dict(tensor_cores=True), False)])
 def test_what_the_tensor_cores_multiply_is_included(arch, backend, options,
                                                     included):
@@ -114,7 +114,7 @@ def test_what_the_tensor_cores_multiply_is_included(arch, backend, options,
 
 
 @pytest.mark.parametrize("arch,spelled", [
-    ("sm_86", "static __device__"), ("gfx942", "constexpr"),
+    ("sm_86", "static __device__"), ("generic", "constexpr"),
     ("pvc", "constexpr")])
 def test_a_table_is_where_the_device_has_room(arch, spelled):
     """In device memory and not in an NVIDIA device's 64 kB of constant

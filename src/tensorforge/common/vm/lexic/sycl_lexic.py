@@ -89,11 +89,11 @@ class SyclLexic(Lexic):
   @property
   def _compiled_twice(self) -> bool:
     """Whether a kernel is compiled for the host and then again for its
-    device, as AdaptiveCpp does for an NVIDIA or AMD device
+    device, as AdaptiveCpp does for an NVIDIA device
     (`tensorforge_device/acpp.h`).  Every other device it reaches in one
     pass (`generic`)."""
     return (self._backend == 'acpp'
-            and self._underlying_hardware in ('nvidia', 'amd'))
+            and self._underlying_hardware == 'nvidia')
 
   @staticmethod
   def kernel_name_class(func_name: str) -> str:
@@ -480,7 +480,7 @@ class SyclLexic(Lexic):
     headers = ['sycl/sycl.hpp']
     if self._compiled_twice:
       headers.append('tensorforge_device/acpp.h')
-      if self._underlying_hardware == 'nvidia' and self.tensor_cores:
+      if self.tensor_cores:
         # `tensorforge::tf32` and its neighbors, which `mma.sync` multiplies.
         headers.append('tensorforge_device/cuda_mma.h')
     return headers
@@ -553,7 +553,7 @@ class SyclLexic(Lexic):
     `__device__` or not, of which a file has 64 kB -- the operators of one
     kernel were 84."""
     out = super().module_constant(elem, name, values)
-    if self._compiled_twice and self._underlying_hardware == 'nvidia':
+    if self._compiled_twice:
       out = f"static __device__ {out.removeprefix('constexpr ')}"
     return f'alignas({int(align)}) {out}' if align else out
 

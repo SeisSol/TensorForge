@@ -113,6 +113,7 @@ GROUPS['optionvalues'] = ('tests/common/test_options.py', [
 #: it includes, and how the device is told.
 GROUPS['adaptivecpp'] = (
     'tests/common/test_adaptivecpp.py tests/common/test_hw_descr.py '
+    'tests/tooling/test_target_handover.py '
     'tests/tooling/test_toolchain.py::test_each_compiler_names_the_target_its_own_way '
     '-n 4', [
     ('the closure left to what each pass sees',
@@ -133,9 +134,19 @@ GROUPS['adaptivecpp'] = (
     ('the tables in constant memory',
      sub(SYCL_LEXIC, 'out = f"static __device__ {out',
          'out = f"static __device__ const {out', 1)),
-    ("an AMD device's tables as an NVIDIA device's",
-     sub(SYCL_LEXIC, "    if self._compiled_twice and self._underlying_hardware == 'nvidia':\n",
-         '    if self._compiled_twice:\n', 1)),
+    ("any device's tables as an NVIDIA device's",
+     sub(SYCL_LEXIC, '    if self._compiled_twice:\n      out = f"static',
+         '    if True:\n      out = f"static', 1)),
+    ('an AMD device taken by AdaptiveCpp',
+     sub(HW_DESCR, '    if arch in amd_map:\n',
+         "    if backend == 'oneapi' and arch in amd_map:\n", 1)),
+    ('an AMD device taken by DPC++',
+     sub(HW_DESCR, '    if arch in amd_map:\n',
+         "    if backend == 'acpp' and arch in amd_map:\n", 1)),
+    ("the tests' kernels asked for where none is generated",
+     sub(Path('tests/harness/toolchain.py'),
+         '            if backend == "acpp" and gpu.vendor == "amd":\n',
+         '            if False:\n', 1)),
     ('a block that asks for all a core has',
      sub(HW_DESCR, "    if param_table['name'] == 'nvidia' and backend != 'cuda':\n",
          '    if False:\n', 1)),
@@ -155,7 +166,7 @@ GROUPS['adaptivecpp'] = (
      sub(GEN, '      allowed = (min(cap, hw.local_mem_size_per_sm // max(1, min(limits)))\n',
          '      allowed = (hw.local_mem_size_per_sm // max(1, min(limits))\n', 1)),
     ('a kernel of one pass without a body for the host',
-     sub(SYCL_LEXIC, "            and self._underlying_hardware in ('nvidia', 'amd'))\n",
+     sub(SYCL_LEXIC, "            and self._underlying_hardware == 'nvidia')\n",
          '            )\n', 1)),
     ('nothing in place of the body, in silence',
      sub(SYCL_LEXIC, """                 f'tensorforge::noHostKernel("kernel_{base_name}");',\n""",
@@ -163,9 +174,9 @@ GROUPS['adaptivecpp'] = (
     ("the body kept for the host's pass alone",
      sub(ACPP_H, '#if !ACPP_LIBKERNEL_IS_DEVICE_PASS\n',
          '#if ACPP_LIBKERNEL_IS_DEVICE_PASS\n', 1)),
-    ('the terms of the tensor cores for a device without any',
-     sub(SYCL_LEXIC, "      if self._underlying_hardware == 'nvidia' and self.tensor_cores:\n",
-         '      if self.tensor_cores:\n', 1)),
+    ('the terms of the tensor cores for a kernel without any',
+     sub(SYCL_LEXIC, '      if self.tensor_cores:\n',
+         '      if True:\n', 1)),
     ('the terms of the tensor cores nowhere',
      sub(Path('src/tensorforge/common/context.py'),
          '      self.target.lexic.tensor_cores = nvidia.enabled(self)\n',

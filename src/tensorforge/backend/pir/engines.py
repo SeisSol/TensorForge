@@ -1407,10 +1407,9 @@ def matrix_transfer_refusal(s: Stmt) -> Optional[str]:
 # Relayout: registers brought from one distribution over the lanes to another
 # --------------------------------------------------------------------------- #
 
-#: The backend families AMD's code generation runs under: HIP, and SYCL
-#: compiled for AMD (AdaptiveCpp's gfx targets), which writes the same
-#: calls and builtins.
-AMD_FAMILIES = ('hip', 'sycl')
+#: The backend families AMD's code generation runs under: HIP alone, whose
+#: helpers and builtins it calls (`hw_descr_factory`).
+AMD_FAMILIES = ('hip',)
 
 #: The forms a relayout is written in (`RelayoutStrategy.form`): a value of a
 #: value (`value`), returned by what it is written as; registers written
@@ -3285,8 +3284,7 @@ def _wmma_call(s: Stmt, env: Spelling, gfx1250: bool) -> Lowered:
         raise IRError('a WMMA returns D and names its instruction: its matrix '
                       'op has a result and an `instruction`')
     if env.family and env.family not in AMD_FAMILIES:
-        raise IRError(f'a WMMA on {env.family}: AMD\'s, on HIP or SYCL '
-                      f'for AMD')
+        raise IRError(f'a WMMA on {env.family}: AMD\'s, on HIP')
     a, b, c = fragments(s)
     if (len(a), len(b), len(c)) != (1, 1, 1):
         raise IRError('a WMMA takes one register vector each of A, B and C')

@@ -28,7 +28,7 @@ from tensorforge.generators.generator import Generator
 #: no vendor's instructions.
 TARGETS = (("cuda", "sm_86"), ("hip", "gfx90a"), ("oneapi", "pvc"),
            ("esimd", "pvc"), ("acpp", "pvc"), ("acpp", "sm_86"),
-           ("acpp", "gfx942"), ("acpp", "generic"))
+           ("acpp", "generic"))
 
 #: An operand staged for one multiplication, in either precision and behind
 #: a pointer table, and one for each of two in a row.

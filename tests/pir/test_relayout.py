@@ -80,7 +80,7 @@ def test_the_strategies_and_their_forms():
         'broadcast': 'value', 'movdpp16': 'value', 'movdpp16_kept': 'value',
         'transpose4x4': 'in_place', 'transpose4x4_fused': 'in_place',
         'transpose16x16': 'in_place', 'relabel': 'relabel', 'shfl': 'value'}
-    assert all(r.families == engines.AMD_FAMILIES == ('hip', 'sycl')
+    assert all(r.families == engines.AMD_FAMILIES == ('hip',)
                for n, r in s.items() if n not in ('relabel', 'shfl'))
     assert s['shfl'].families == ('cuda', 'hip') and 'cuda' in s['relabel'].families
     assert s['shfl'].fields == ('width',)
@@ -244,16 +244,15 @@ def test_a_transpose_is_the_call_statement_it_was(strategy, count, separate):
 
 
 def test_a_strategy_is_written_for_its_own_backends():
-    """AMD's relayouts where AMD's code generation runs -- HIP, and SYCL
-    compiled for AMD, which wrote the same calls -- and nowhere else."""
+    """AMD's relayouts where AMD's code generation runs, under HIP, and
+    nowhere else."""
     _, b, _ = _value_body('broadcast', dict(threads=64, step=4, lane=3))
     s = next(s for s, _ in walk(b.finish()) if s.op == Op.RELAYOUT)
-    cuda = Context(arch='sm_86', backend='cuda', fp_type=F32)
-    with pytest.raises(IRError, match='no spelling on cuda'):
-        engines.lower(s, cuda.target, name=str)
-    hip = engines.lower(s, _hip().target, name=str).result
-    acpp = Context(arch='gfx942', backend='acpp', fp_type=F32)
-    assert hip and engines.lower(s, acpp.target, name=str).result == hip
+    for backend, arch in (('cuda', 'sm_86'), ('acpp', 'generic')):
+        other = Context(arch=arch, backend=backend, fp_type=F32)
+        with pytest.raises(IRError, match='no spelling on (cuda|sycl)'):
+            engines.lower(s, other.target, name=str)
+    assert engines.lower(s, _hip().target, name=str).result
 
 
 # -- the relabel -------------------------------------------------------------- #

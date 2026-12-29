@@ -180,14 +180,14 @@ def test_a_lowering_without_the_relaxed_type_claims_what_is_proved(alignment,
                                                                    monkeypatch):
     """`sycl::vec` has no twin at element alignment: its lexic spells the
     aligned type whatever it is asked for (`Target.relaxed_vectors`).  So on
-    acpp/gfx942 the promise bounds the width -- four floats an access where
+    acpp/generic the promise bounds the width -- four floats an access where
     sixteen bytes are promised, one where nothing is -- and no access claims
     `relaxed`."""
     # Unprepared: what bounds the width here is the promise the operand's
     # own layout makes, and a prepared one is read out of a buffer the host
     # writes for us instead -- aligned by agreement, whatever the layout it
     # replaces promised (`_offer_simt_order`).
-    src, bodies = _generate(_operator(alignment), 'gfx942', 'acpp',
+    src, bodies = _generate(_operator(alignment), 'generic', 'acpp',
                             monkeypatch, dtype=Datatype.F32,
                             prepare_operands=False)
     assert all(s.attr('align') not in (None, RELAXED) for s in _wide(bodies))

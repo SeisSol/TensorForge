@@ -4,7 +4,11 @@
 """The targets the controller discovers reach every xdist worker unchanged
 (`conftest.TARGETS_ENV`), so that no worker probes -- and collects -- on its own."""
 
+import pytest
+
 import conftest
+from harness import toolchain
+from harness.gpu_detect import DetectedGPU
 from harness.toolchain import Target
 
 
@@ -26,6 +30,18 @@ def test_a_worker_takes_the_handed_targets_and_probes_nothing(monkeypatch):
 
     monkeypatch.setattr(conftest, 'detect_all', probed)
     assert conftest._discover_targets_session(Config()) == handed
+
+
+@pytest.mark.parametrize('vendor,arch,backends', [
+    ('nvidia', 'sm_86', ['cuda', 'acpp']), ('amd', 'gfx942', ['hip']),
+    ('intel', 'pvc', ['oneapi', 'esimd', 'acpp'])])
+def test_a_device_is_asked_for_what_is_generated_for_it(
+        vendor, arch, backends, tmp_path, monkeypatch):
+    """Where every compiler is there and builds for the device."""
+    monkeypatch.setattr(toolchain, '_probe_compile', lambda *_: True)
+    found = toolchain.discover_targets(
+        [DetectedGPU(vendor, arch, 0, 'a device')], tmp_path)
+    assert [target.backend for target in found] == backends
 
 
 def test_none_found_is_handed_down_as_none():

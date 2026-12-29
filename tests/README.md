@@ -540,7 +540,7 @@ The harness supports four backends:
 | `cuda`   | `nvcc`    | NVIDIA          | sets `-arch=sm_XX`             |
 | `hip`    | `hipcc`   | AMD             | sets `--offload-arch=gfxYYY`   |
 | `oneapi` | `icpx`    | Intel           | uses `-fsycl` (JIT)            |
-| `acpp`   | `acpp`    | any             | AdaptiveCpp (any vendor)       |
+| `acpp`   | `acpp`    | any but AMD     | AdaptiveCpp                    |
 
 Override the compiler binary via `$TF_NVCC`, `$TF_HIPCC`, `$TF_ICPX` or
 `$TF_ACPP`; the plain `$NVCC`, `$HIPCC`, `$ICPX` and `$ACPP` are honored

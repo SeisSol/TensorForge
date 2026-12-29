@@ -40,8 +40,24 @@ def test_a_block_may_ask_for_what_its_launcher_raises(arch):
 
 
 @pytest.mark.parametrize("arch,backend", [
-    ("gfx90a", "hip"), ("gfx90a", "acpp"), ("gfx950", "acpp"),
+    ("gfx90a", "hip"), ("gfx950", "hip"),
     ("pvc", "oneapi"), ("pvc", "acpp"), ("generic", "acpp")])
 def test_a_block_may_ask_for_all_a_core_has_elsewhere(arch, backend):
     hw = hw_descr_factory(arch, backend)
     assert hw.max_local_mem_size_per_block == hw.local_mem_size_per_sm
+
+
+@pytest.mark.parametrize("backend,compiler", [
+    ("acpp", "AdaptiveCpp"), ("hipsycl", "AdaptiveCpp"),
+    ("oneapi", "DPC++"), ("dpcpp", "DPC++")])
+@pytest.mark.parametrize("arch", ["gfx900", "gfx90a", "gfx942", "gfx1150"])
+def test_sycl_is_refused_for_an_amd_device(arch, backend, compiler):
+    """The kernels for AMD's devices use what HIP declares, and no compiler
+    of SYCL takes one with a product in it.  That is said when the target is
+    named, and in one line: SeisSol asks here when it is configured, and
+    shows the last one."""
+    with pytest.raises(ValueError) as refused:
+        hw_descr_factory(arch, backend)
+    assert str(refused.value) == (
+        f"{compiler} on AMD GPUs is not supported ({arch}): the kernels for "
+        "them use helpers and builtins of HIP")

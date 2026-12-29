@@ -118,12 +118,10 @@ def test_what_is_refused():
     with pytest.raises(ValueError, match='takes no modifiers'):
         _product('mfma_f32_4x4x1f32', 'gfx942', reuse_a=1)
     body, s = _product('wmma_f32_16x16x4_f32', 'gfx1250')
-    cuda = Context(arch='sm_90', backend='cuda', fp_type=F32)
-    with pytest.raises(IRError, match="AMD's, on HIP or SYCL for AMD"):
-        engines.lower(s, cuda.target, name=str)
-    acpp = Context(arch='gfx1250', backend='acpp', fp_type=F32)
-    assert engines.lower(s, acpp.target, name=str).result.startswith(
-        '__builtin_amdgcn_wmma_f32_16x16x4_f32(')
+    for backend, arch in (('cuda', 'sm_90'), ('acpp', 'generic')):
+        other = Context(arch=arch, backend=backend, fp_type=F32)
+        with pytest.raises(IRError, match="AMD's, on HIP$"):
+            engines.lower(s, other.target, name=str)
 
 
 # -- the builds --------------------------------------------------------------- #
