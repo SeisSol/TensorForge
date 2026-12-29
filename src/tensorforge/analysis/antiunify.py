@@ -43,12 +43,12 @@ from typing import (Dict, FrozenSet, List, Optional, Sequence, Tuple,
 
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.operation import Operator
-from tensorforge.generators.descriptions import (BarrierDescription,
-                                                 ElementwiseDescr,
-                                                 MultilinearDescr,
-                                                 OperationDescription,
-                                                 ReductionDescr,
-                                                 RegionDescription)
+from tensorforge.plan.descriptions import (BarrierDescription,
+                                           ElementwiseDescr,
+                                           MultilinearDescr,
+                                           OperationDescription,
+                                           ReductionDescr,
+                                           RegionDescription)
 
 
 # ---------------------------------------------------------------------------

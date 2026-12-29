@@ -57,7 +57,7 @@ from tensorforge.common.context import Options  # noqa: E402
 from tensorforge.common.matrix.boundingbox import BoundingBox  # noqa: E402
 from tensorforge.common.matrix.tensor import SubTensor, Tensor  # noqa: E402
 from tensorforge.generators import lanes  # noqa: E402
-from tensorforge.generators.descriptions import MultilinearDescr  # noqa: E402
+from tensorforge.plan.descriptions import MultilinearDescr  # noqa: E402
 from tensorforge.frontend.yateto import DescriptionReader  # noqa: E402
 
 if str(Path(__file__).resolve().parent) not in sys.path:

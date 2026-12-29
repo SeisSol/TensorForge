@@ -52,8 +52,8 @@ from tensorforge.common.exceptions import GenerationError
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.options import Options
-from tensorforge.generators.descriptions import GemmDescr, GridBarrierDescr
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import GemmDescr, GridBarrierDescr
 
 #: Blackwell and above.  `sm_90` is the interesting negative: it has thread
 #: block clusters and not the cancel instruction.

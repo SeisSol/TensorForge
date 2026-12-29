@@ -31,7 +31,7 @@ import test_multi_element as me
 import test_nodal_corrector as corrector
 import test_nodal_predictor_oracle as npo
 from harness.element_group import every
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 DERIVATIVE = 'gpu_derivative'
 SLOTS = {'multi_element': 'force', 'multi_element_fma': 'slots'}

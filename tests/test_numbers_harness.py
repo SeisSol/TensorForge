@@ -32,10 +32,10 @@ from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import Operation
-from tensorforge.generators import element_group
-from tensorforge.generators.descriptions import (ElementwiseDescr,
-                                                 GuardLiteral,
-                                                 MultilinearDescr)
+from tensorforge.plan import element_group
+from tensorforge.plan.descriptions import (ElementwiseDescr,
+                                           GuardLiteral,
+                                           MultilinearDescr)
 from tensorforge.reference import kernel_eval
 
 #: Kernels over one element a multiplication, whatever a target's default is.

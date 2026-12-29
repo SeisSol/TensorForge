@@ -26,7 +26,7 @@ from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.helper import generate_tmp_matrix
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import GemmDescr, MultilinearDescr
+from tensorforge.plan.descriptions import GemmDescr, MultilinearDescr
 
 NAME = "accumulate_then_read"
 # The kernel writes two tensors --- the accumulator D and the result O --- so

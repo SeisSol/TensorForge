@@ -28,9 +28,9 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.target import (EXPERIMENTAL_BACKENDS, PREFERENCES,
                                        SYCL_BACKENDS, Preferences, Target)
-from tensorforge.generators.descriptions import GemmDescr
 from tensorforge.generators.generator import (ExperimentalBackendWarning,
                                               Generator)
+from tensorforge.plan.descriptions import GemmDescr
 
 CASES = Path(__file__).parent / "cases"
 

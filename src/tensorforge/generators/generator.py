@@ -10,7 +10,7 @@ import hashlib
 import re
 from tensorforge.analysis import rotation
 from tensorforge.analysis.antiunify import STORAGE_FIELDS
-from tensorforge.generators.descriptions import OperationDescription, MultilinearDescr, ElementwiseDescr, RegionDescription, ReductionDescr
+from tensorforge.plan.descriptions import OperationDescription, MultilinearDescr, ElementwiseDescr, RegionDescription, ReductionDescr
 from tensorforge.generators.rolling import ForDescr, roll
 from tensorforge.common.context import Context
 from tensorforge.common.metrics import BuildMetrics
@@ -30,8 +30,7 @@ from tensorforge.generators import tuning
 from tensorforge.generators.lanes import LaneConfig
 from tensorforge.generators.legalize import legalize
 from tensorforge.generators import ceiling
-from tensorforge.generators import stacking
-from tensorforge.generators import element_group
+from tensorforge.plan import element_group, stacking
 from tensorforge.generators import narrow
 from tensorforge.generators import pvc_table
 from tensorforge.generators import scratch
@@ -3054,7 +3053,7 @@ class Generator:
       # its plan was made for.
       return descrs
     from tensorforge.analysis.cost import list_flops
-    from tensorforge.generators.descriptions import BlockBarrierDescr
+    from tensorforge.plan.descriptions import BlockBarrierDescr
     cuts = fission_cuts(descrs)
     if len(cuts) < pieces - 1:
       return descrs

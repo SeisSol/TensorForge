@@ -38,7 +38,7 @@ from harness.element_group import every
 from small_lists import Operations
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.options import parse_slot_part
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: Kernels over one element a multiplication, whatever a target's default is.
 pytestmark = pytest.mark.usefixtures('per_element')

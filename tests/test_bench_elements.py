@@ -32,8 +32,8 @@ from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import GemmDescr
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import GemmDescr
 
 BENCH = Path(__file__).resolve().parent.parent / 'tools' / 'bench'
 if str(BENCH) not in sys.path:

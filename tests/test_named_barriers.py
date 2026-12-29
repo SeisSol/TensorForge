@@ -38,9 +38,9 @@ def _fold(arch, threads, rows=128):
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
     from tensorforge.common.operation import AddOperator
-    from tensorforge.generators.descriptions import ReductionDescr
     from tensorforge.generators.generator import Generator
     from tensorforge.generators.lanes import LaneConfig
+    from tensorforge.plan.descriptions import ReductionDescr
 
     source = SubTensor(Tensor([rows, 4], Addressing.STRIDED,
                               BoundingBox([0, 0], [rows, 4]), alias="A",

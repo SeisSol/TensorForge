@@ -20,13 +20,13 @@ from __future__ import annotations
 
 import pytest
 
-from tensorforge.backend.instructions.compute import split
 from tensorforge.backend.instructions.compute.primitives import nvidia
 from tensorforge.backend.pir import engines, terms
 from tensorforge.backend.pir.build import IRBuilder
 from tensorforge.backend.pir.core import Op, ScalarType, walk
 from tensorforge.backend.pir.emit import Emitter
 from tensorforge.common.basic_types import Datatype
+from tensorforge.plan import split
 
 TF32 = terms.Form(Datatype.TF32, 2)
 BF16 = terms.Form(Datatype.BF16, 3)
@@ -455,7 +455,7 @@ def test_the_paths_state_their_products_as_plans():
         intel, intel_spmd)
     from tensorforge.backend.instructions.compute.primitives.amd import \
         stacked
-    from tensorforge.generators import element_group
+    from tensorforge.plan import element_group
     assert nvidia.TF32_PLAN.products == ((0, 0), (0, 1), (1, 0))
     assert nvidia.TF32_TERMS == nvidia.TF32_PLAN.products
     assert element_group.TF32_HALVES_BY_WHOLE.products == ((0, 0), (1, 0))

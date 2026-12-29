@@ -33,7 +33,7 @@ import test_multi_element as me
 from harness.element_group import every
 from tensorforge.backend.instructions.compute.primitives import nvidia
 from tensorforge.common.exceptions import InternalError
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 
 def _plan(arch, shape, order, **options):

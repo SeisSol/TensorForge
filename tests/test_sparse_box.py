@@ -32,9 +32,9 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.spp import MaskSPP
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import Operation
-from tensorforge.generators.descriptions import (ElementwiseDescr,
-                                                 MultilinearDescr)
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import (ElementwiseDescr,
+                                           MultilinearDescr)
 from tensorforge.reference import kernel_eval
 
 #: Rows, more than the 32 lanes by 9.

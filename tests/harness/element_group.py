@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""`generators.element_group` as one namespace.
+"""`plan.element_group` as one namespace.
 
 It is a package: a name that one part defines is imported by those that read
 it, so setting it where it is defined changes nothing for them.
@@ -14,7 +14,7 @@ from __future__ import annotations
 import importlib
 import pkgutil
 
-from tensorforge.generators import element_group
+from tensorforge.plan import element_group
 
 #: The package and its parts.
 PARTS = (element_group, *(

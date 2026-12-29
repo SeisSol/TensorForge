@@ -56,10 +56,10 @@ from tensorforge.common.basic_types import Addressing, Datatype, work_type
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import Operation
-from tensorforge.generators.descriptions import (ElementwiseDescr,
-                                                 GuardLiteral,
-                                                 MultilinearDescr,
-                                                 ReductionDescr)
+from tensorforge.plan.descriptions import (ElementwiseDescr,
+                                           GuardLiteral,
+                                           MultilinearDescr,
+                                           ReductionDescr)
 
 
 def legalize(descr_list: List) -> List:

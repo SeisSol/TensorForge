@@ -31,7 +31,7 @@ import test_multi_element as me
 from harness import machine
 from harness.element_group import every
 from tensorforge.common.basic_types import Addressing
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: The factors the products take in turn.
 FACTORS = (0.37, 2.5, -1.3)

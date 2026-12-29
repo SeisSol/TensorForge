@@ -50,9 +50,9 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.spp import MaskSPP
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import AddOperator
-from tensorforge.generators.descriptions import (MultilinearDescr,
-                                                 ReductionDescr)
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import (MultilinearDescr,
+                                           ReductionDescr)
 from test_windows_filled import _written_twice
 
 F32, F64 = Datatype.F32, Datatype.F64

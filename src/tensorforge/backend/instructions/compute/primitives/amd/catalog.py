@@ -53,7 +53,7 @@ from typing import Optional
 
 from tensorforge.common.basic_types import Datatype
 
-from ...split import MANTISSA
+from tensorforge.plan.split import MANTISSA
 from .features import has_feature, wave_size
 
 
@@ -697,7 +697,7 @@ def emu_tiles(threads, dtype, ctx):
     entry takes three products per issue where these take one, which is six
     issues against two for a three-term split.
     """
-    from ...split import MANTISSA, terms as _terms
+    from tensorforge.plan.split import MANTISSA, terms as _terms
     out = []
     # Every entry and not those of a whole wave (`MatrixOp.fits`): the tile
     # is lane-batched, so it is the tile that says which multiplications it

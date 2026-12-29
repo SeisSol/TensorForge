@@ -239,7 +239,7 @@ def test_auto_on_nvidia_leaves_a_caller_s_cut_alone(monkeypatch):
     """A list that holds a block barrier of its own is built as the caller
     cut it, without a probe."""
     from tensorforge.generators import generator as G
-    from tensorforge.generators.descriptions import BlockBarrierDescr
+    from tensorforge.plan.descriptions import BlockBarrierDescr
     built = []
     real = G.Generator._sibling
     monkeypatch.setattr(G.Generator, '_sibling',

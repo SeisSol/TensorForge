@@ -32,7 +32,7 @@ import test_hiorder_tile as hot
 import test_multi_element as me
 import test_multi_element_async as tma
 from harness import machine
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: The elected lane's copies of I in chunks on wgmma, where auto takes each
 #: element's lane's and I whole at o8.

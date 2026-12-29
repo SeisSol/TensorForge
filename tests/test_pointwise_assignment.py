@@ -41,9 +41,9 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.frontend.yateto import DescriptionReader
 from tensorforge.generators import elementwise as ew
-from tensorforge.generators.descriptions import (ElementwiseDescr, GemmDescr,
-                                                 MultilinearDescr)
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import (ElementwiseDescr, GemmDescr,
+                                           MultilinearDescr)
 from tensorforge.reference import kernel_eval
 
 FIXTURE = (pathlib.Path(__file__).parent / "fixtures" / "kernels"

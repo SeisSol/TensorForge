@@ -27,7 +27,7 @@ import pytest
 
 import test_row_blocks as rb
 from harness.compare import normwise
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: Kernels over one element a multiplication, whatever a target's default is.
 pytestmark = pytest.mark.usefixtures('per_element')

@@ -31,9 +31,9 @@ from tensorforge.common.matrix.spp import FullSPP, MaskSPP
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.options import Options
 from tensorforge.generators import narrow, operator_copies
-from tensorforge.generators.descriptions import MultilinearDescr
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.operator_copies import dense_copies, read_ahead
+from tensorforge.plan.descriptions import MultilinearDescr
 from tensorforge.reference import kernel_eval
 
 F32, F64 = Datatype.F32, Datatype.F64

@@ -106,7 +106,7 @@ def test_auto_one_round_yields_to_the_xe_cores(monkeypatch):
     where the kernel takes the slot form (`element_group.slot_one_round`,
     held true here: no Intel kernel takes it yet).  Asked for a grid by the
     Xe-cores, the grid loops, and the launch says so."""
-    from tensorforge.generators import element_group
+    from tensorforge.plan import element_group
     monkeypatch.setattr(every, 'slot_one_round',
                         lambda group, context: True)
     plain = _generate('oneapi')

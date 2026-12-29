@@ -63,8 +63,8 @@ def _wgmma(trip, step) -> None:
     writes nothing."""
     from tensorforge.backend.instructions.compute.primitives import nvidia
     from tensorforge.backend.pir.engines import FenceKind
-    from tensorforge.generators.element_group import (WARPGROUP_WARPS,
-                                                      folded, matrix_shape)
+    from tensorforge.plan.element_group import (WARPGROUP_WARPS,
+                                                folded, matrix_shape)
     b = trip.builder
     section = trip.section
     fp = trip.fp
@@ -210,7 +210,7 @@ def _wgmma_ring(trip, step, ring, pass_, accs, lm, lcol, layouts,
     pass's first chunks are filled at its head, as the trip's head filled
     the first pass's."""
     from tensorforge.backend.pir.engines import FenceKind
-    from tensorforge.generators.element_group import matrix_shape
+    from tensorforge.plan.element_group import matrix_shape
     b = trip.builder
     section = trip.section
     cols = step.cols
@@ -297,8 +297,8 @@ def _wgmma_star(trip, step, ring, pass_, accs, layouts, n, top) -> None:
     for its own chunk alone (`hold` 1), the wait for this block retires it
     and its slot."""
     from tensorforge.backend.pir.engines import FenceKind, MatrixDescType
-    from tensorforge.generators.element_group import (STAR_ROWS, STAR_SLOTS,
-                                                      WARPGROUP_WARPS)
+    from tensorforge.plan.element_group import (STAR_ROWS, STAR_SLOTS,
+                                                WARPGROUP_WARPS)
     from tensorforge.backend.instructions.compute.primitives import nvidia
     b, section = trip.builder, trip.section
     width = step.cols[1] - step.cols[0]
@@ -471,7 +471,7 @@ class _WgmmaBig:
 def _wgmma_big(b, fp, stage, count: int) -> Optional[_WgmmaBig]:
     """`_WgmmaBig` of `count` registers a set where the step's stages split
     in `6xbf16/2`, else None."""
-    from tensorforge.generators.element_group import BF16X6_2
+    from tensorforge.plan.element_group import BF16X6_2
     if not stage.split or stage.form != BF16X6_2:
         return None
     return _WgmmaBig(b, fp, count, stage.restart)
@@ -504,9 +504,9 @@ def _wgmma_tile(trip, step, t, area, done) -> None:
     of K a row either way, so every offset in four-byte words is 3xTF32's."""
     from tensorforge.backend.instructions.compute.primitives import nvidia
     from tensorforge.backend.pir.engines import FenceKind, MatrixDescType
-    from tensorforge.generators.element_group import (PART_UNITS, STAR_SLOTS,
-                                                      WARPGROUP_WARPS,
-                                                      matrix_shape)
+    from tensorforge.plan.element_group import (PART_UNITS, STAR_SLOTS,
+                                                WARPGROUP_WARPS,
+                                                matrix_shape)
     b, section = trip.builder, trip.section
     tile = section.tile
     fp = trip.fp
@@ -565,8 +565,8 @@ def _wgmma_tile(trip, step, t, area, done) -> None:
                nvidia.wgmma_d_fragment_bits(n))
     # With passes over N (`TileRows.passes`), each pass's D in the
     # accumulators in turn, as wide as the widest pass.
-    from tensorforge.generators.element_group import (tile_pass_bounds,
-                                                      tile_pass_chunks)
+    from tensorforge.plan.element_group import (tile_pass_bounds,
+                                                tile_pass_chunks)
     bounds = tile_pass_bounds(section, step)
     widest = _round_up(max(hi - lo for lo, hi in bounds), n_)
     accs = [b.declare(fp, hint='c', uniform=Uniformity.LANE)
@@ -580,7 +580,7 @@ def _wgmma_tile(trip, step, t, area, done) -> None:
     # by the pass's first block to read it, given back behind its last.
     chunks = trip.chunks
     if chunks is not None:
-        from tensorforge.generators.element_group import tile_input_reads
+        from tensorforge.plan.element_group import tile_input_reads
         reads_of = tile_input_reads(section, step)
         cbase = chunks.base(trip)
     for pass_, ((first, count), (plo, phi)) in enumerate(zip(passes,
@@ -750,7 +750,7 @@ def _wgmma_bulk(trip, step, t, area, accs, w, plo, phi) -> None:
     the last round the warpgroup meets: the next pass's or trip's blocks of
     A write the slots again."""
     from tensorforge.backend.pir.engines import FenceKind
-    from tensorforge.generators.element_group import wgmma_bulk_geometry
+    from tensorforge.plan.element_group import wgmma_bulk_geometry
     b, section, fp = trip.builder, trip.section, trip.fp
     tile = section.tile
     tensor = step.dest
@@ -855,8 +855,8 @@ def _wgmma_groups(trip, step, ring, base, area, done, accs, rows,
     own commit."""
     from tensorforge.backend.instructions.compute.primitives import nvidia
     from tensorforge.backend.pir.engines import FenceKind, MatrixDescType
-    from tensorforge.generators.element_group import (PART_UNITS, STAR_SLOTS,
-                                                      matrix_shape)
+    from tensorforge.plan.element_group import (PART_UNITS, STAR_SLOTS,
+                                                matrix_shape)
     b, section = trip.builder, trip.section
     numbers, element, live, h, mine = rows
     count = len(step.products)
@@ -894,7 +894,7 @@ def _wgmma_groups(trip, step, ring, base, area, done, accs, rows,
     # and whether the block is its pass's last to read it, off tables.
     ichunks = trip.chunks
     if ichunks is not None:
-        from tensorforge.generators.element_group import tile_input_reads
+        from tensorforge.plan.element_group import tile_input_reads
         reads_of = tile_input_reads(section, step)
         rounds = trip.table('tq', [r[1] for r in reads_of])
         gives = trip.table('tr', [int(r[3]) for r in reads_of])
@@ -903,7 +903,7 @@ def _wgmma_groups(trip, step, ring, base, area, done, accs, rows,
     if big is not None:
         # Whether a period of D big ends before a block: a block of K of
         # another period than the one before it in its pass.
-        from tensorforge.generators.element_group import tile_pass_chunks
+        from tensorforge.plan.element_group import tile_pass_chunks
         firsts = {f for f, _ in tile_pass_chunks(section, step)}
         drains = trip.table('tbd', [
             int(c not in firsts

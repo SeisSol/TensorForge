@@ -37,7 +37,7 @@ from tensorforge.backend.instructions.compute.primitives import (
     intel_spmd, nvidia)
 from tensorforge.backend.instructions.compute.primitives.amd import stacked
 from tensorforge.backend.pir import terms
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 from tensorforge.reference import accumulation as acc
 
 #: Each engine's model of adding up (`accumulation.MODELS`, `tz<g>`).

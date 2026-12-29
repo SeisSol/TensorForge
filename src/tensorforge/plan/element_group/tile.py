@@ -14,21 +14,21 @@ from typing import List, Optional, Set, Tuple
 
 from tensorforge.backend.pir import terms
 from tensorforge.common.basic_types import Datatype
-from tensorforge.generators.element_group.engines import (
+from tensorforge.plan.element_group.engines import (
     ASYNC_N, DRAINED_SPLITS, MMA_WARPS, OPERATOR_WARPS, PART_UNITS,
     PRODUCER_SLOTS, PRODUCER_WARPS, RING_CHUNK, RING_SLOTS, SPLIT_ROWS,
     TCGEN05_ROWS, WARPGROUP_WARPS, async_plan, async_staging, block_rows,
     _halved, matrix_enabled, matrix_shape, nonzero_terms, _pitched,
     roles_asked, _round, split_of, _staged, step_refusal, tf32_operands)
-from tensorforge.generators.element_group.lanes import (
+from tensorforge.plan.element_group.lanes import (
     Lanes, blocked_output, _blocks_refusal)
-from tensorforge.generators.element_group.model import (
+from tensorforge.plan.element_group.model import (
     ASYNC_LOWERINGS, BF16X6_2, BF16X6_BLOCK, DEFAULT_ELEMENTS, ELEMENTS,
     MATRIX_LOWERINGS, MIN_ELEMENTS, POINTER_BYTES, SPLIT_PARTS, WARP_LANES,
     Buffer, GroupSection, Kind, Role, Stage, Step, accuracy_asked,
     slot_signature)
-from tensorforge.generators.element_group.reading import LOWERING
-from tensorforge.generators.element_group.slots import FFMA_SPLITS, SplitChoice
+from tensorforge.plan.element_group.reading import LOWERING
+from tensorforge.plan.element_group.slots import FFMA_SPLITS, SplitChoice
 
 
 @dataclass(frozen=True)

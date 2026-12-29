@@ -19,10 +19,10 @@ from typing import Callable, Dict, Mapping
 import numpy as np
 
 from tensorforge.common.operation import Operation
-from tensorforge.generators.descriptions import (BarrierDescription,
-                                                 ElementwiseDescr,
-                                                 MultilinearDescr,
-                                                 ReductionDescr)
+from tensorforge.plan.descriptions import (BarrierDescription,
+                                           ElementwiseDescr,
+                                           MultilinearDescr,
+                                           ReductionDescr)
 from tensorforge.reference import descriptors
 
 

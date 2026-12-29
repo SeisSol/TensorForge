@@ -28,7 +28,7 @@ import pytest
 import test_form_choices as tfc
 import test_multi_element as me
 from harness.element_group import every
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 AUTO = {'multi_element': 'auto'}
 #: The NVIDIA targets a row without architectures holds on; GB200's and

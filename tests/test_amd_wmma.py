@@ -31,7 +31,7 @@ from tensorforge.backend.instructions.compute.primitives.amd import (
     catalog, layouts, select, stacked)
 from tensorforge.backend.instructions.compute.strategy import Span, Strategy
 from tensorforge.common.basic_types import Addressing, Datatype
-from tensorforge.generators.descriptions import GemmDescr, GuardLiteral
+from tensorforge.plan.descriptions import GemmDescr, GuardLiteral
 from tensorforge.reference import kernel_eval as ke
 
 from test_amd_oracle import _agrees

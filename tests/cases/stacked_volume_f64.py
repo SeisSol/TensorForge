@@ -22,7 +22,7 @@ import numpy as np
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import MultilinearDescr
+from tensorforge.plan.descriptions import MultilinearDescr
 
 NAME = "stacked_volume_f64"
 OUTPUT = "Q"

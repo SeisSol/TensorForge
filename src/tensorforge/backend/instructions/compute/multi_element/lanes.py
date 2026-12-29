@@ -33,7 +33,7 @@ class _LaneTrip:
     operator's memory (`number`)."""
 
     def __init__(self, builder, context, group, symbols):
-        from tensorforge.generators import element_group
+        from tensorforge.plan import element_group
         self.kinds = element_group.Kind
         self.builder = builder
         self.context = context
@@ -179,7 +179,7 @@ class _LaneTrip:
         element starts on (`Symbol.start_align_bytes`), the row's offset into
         the column and the column's stride bound it.  None of what nothing
         stores (`element_group.unstored`)."""
-        from tensorforge.generators.element_group import unstored
+        from tensorforge.plan.element_group import unstored
         if unstored(tensor):
             return None
         lower = int(tensor.bbox.lower()[0])
@@ -775,7 +775,7 @@ def _holds(trip) -> Optional[str]:
     every value it writes through it (`element_group.lane_holds`): AMD at
     F32 with packed FP32 arithmetic, whose vectorizer pairs the walk's FMA
     chains behind a written tile otherwise.  None elsewhere."""
-    from tensorforge.generators.element_group import lane_holds
+    from tensorforge.plan.element_group import lane_holds
     if not lane_holds(trip.context):
         return None
     return trip.context.target.lexic.opaque_value('{0}')
@@ -798,7 +798,7 @@ def _write(trip, tensor, write, values, held=None, masked=True) -> None:
     if trip.areas is not None and trip.areas.holds(tensor):
         trip.areas.put(trip, tensor, write, values)
         return
-    from tensorforge.generators.element_group import unstored
+    from tensorforge.plan.element_group import unstored
     if unstored(tensor):
         return
     target = _bound(b, trip.symbols[id(tensor)])
@@ -884,7 +884,7 @@ def _scaled(trip, step) -> None:
 
 def _factor_value(product) -> float:
     """A scaled product's factor as the description holds it."""
-    from tensorforge.generators.element_group import known_number
+    from tensorforge.plan.element_group import known_number
     return known_number(product.scalar)
 
 
@@ -914,7 +914,7 @@ def _lanes(trip) -> None:
     columns = plan.columns
     passes = trips // columns
 
-    from tensorforge.generators import element_group
+    from tensorforge.plan import element_group
     anchors = element_group.lane_anchors(trip.context)
     lexic = trip.context.target.lexic
 
@@ -967,7 +967,7 @@ def _lanes(trip) -> None:
 def _copies(group, scales):
     """`group` cut to the scaled copies `scales` alone: a pass of its own
     over their columns, each read from the element's memory (`_chained`)."""
-    from tensorforge.generators import element_group
+    from tensorforge.plan import element_group
     outputs = []
     for step in scales:
         if not any(o is step.dest for o in outputs):

@@ -27,7 +27,7 @@ def _plan(stage):
     (`element_group.async_plan`, which the plan's check of F32's accuracy
     reads too, `tf32_refusal`): its products, `(A's half, B's half)`, in
     their order."""
-    from tensorforge.generators.element_group import async_plan
+    from tensorforge.plan.element_group import async_plan
     return async_plan(stage)
 
 
@@ -35,8 +35,8 @@ def _ring(trip, step, stages):
     """The step's ring in the block's shared memory (`element_group.
     RING_SLOTS` slots of `RING_CHUNK` rows of K of B, both halves where
     split), on 128 bytes, and the slot's size in elements."""
-    from tensorforge.generators.element_group import (RING_CHUNK,
-                                                      RING_SLOTS)
+    from tensorforge.plan.element_group import (RING_CHUNK,
+                                                RING_SLOTS)
     width = max(st.width for st in stages)
     halves = 2 if stages[0].split else 1
     slot = RING_CHUNK * width * halves
@@ -177,8 +177,8 @@ def _pieces(trip, step):
     and a callable that puts piece `i` into its slot (`_ring_put`) and
     reads piece `i + 1` ahead (`_ring_fetch`) -- None for the resident
     ones."""
-    from tensorforge.generators.element_group import (RING_CHUNK,
-                                                      RING_SLOTS)
+    from tensorforge.plan.element_group import (RING_CHUNK,
+                                                RING_SLOTS)
     section = trip.section
     stages = [section.stage(p.first.tensor, (p.rows, p.depth))
               for p in step.products]

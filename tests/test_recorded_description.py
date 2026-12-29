@@ -26,8 +26,8 @@ import pytest
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 from tensorforge.frontend.yateto import DescriptionReader, YatetoFrontend
-from tensorforge.generators.descriptions import MultilinearDescr
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import MultilinearDescr
 
 KERNELS = pathlib.Path(__file__).parent / "fixtures" / "kernels"
 

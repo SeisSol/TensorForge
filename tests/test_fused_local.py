@@ -26,8 +26,8 @@ from tensorforge.common.helper import generate_tmp_matrix
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.options import Options
-from tensorforge.generators.descriptions import BlockBarrierDescr, GemmDescr
 from tensorforge.generators.generator import Generator, fission_cuts
+from tensorforge.plan.descriptions import BlockBarrierDescr, GemmDescr
 
 BENCH = Path(__file__).resolve().parents[1] / 'tools' / 'bench'
 for extra in (BENCH, BENCH / 'suites'):

@@ -70,7 +70,7 @@ class MultiElementSection(AbstractInstruction):
         section = group.section
         self._inputs = tuple(self._symbols[id(b.tensor)]
                              for b in section.inputs)
-        from tensorforge.generators import element_group
+        from tensorforge.plan import element_group
         if (group.lanes is not None
                 and element_group.lane_values(context) == 'memory'):
             self._inputs += tuple(self._symbols[id(t)]
@@ -179,8 +179,8 @@ class MultiElementSection(AbstractInstruction):
         # the staging it keeps `pir.wrap` from taking the copies a trip
         # ahead.  Otherwise the placement's, which meets them where the pass
         # put them.
-        from tensorforge.generators.element_group import (async_staging,
-                                                          second_stages)
+        from tensorforge.plan.element_group import (async_staging,
+                                                    second_stages)
         if (not self._context.get_user_options().enable_sync_block_opt
                 or not async_staging(self._context)
                 or second_stages(section, self._context) > section.doubled):
@@ -324,9 +324,9 @@ class MultiElementSection(AbstractInstruction):
         roles."""
         from tensorforge.backend.instructions.batch_loop import (
             BatchLoop, GROUP_KEY, MASK_KEY)
-        from tensorforge.generators.element_group import (PART_UNITS,
-                                                          STAR_SLOTS,
-                                                          WARPGROUP_WARPS)
+        from tensorforge.plan.element_group import (PART_UNITS,
+                                                    STAR_SLOTS,
+                                                    WARPGROUP_WARPS)
         b = trip.builder
         section = self._group.section
         tile = section.tile
@@ -425,9 +425,9 @@ class MultiElementSection(AbstractInstruction):
         from tensorforge.backend.instructions.batch_loop import (
             BatchLoop, GROUP_KEY, MASK_KEY, SCHEDULE_KEY)
         from tensorforge.backend.pir.engines import FenceKind
-        from tensorforge.generators.element_group import (TILE_TCGEN05,
-                                                          WARPGROUP_WARPS,
-                                                          matrix_shape)
+        from tensorforge.plan.element_group import (TILE_TCGEN05,
+                                                    WARPGROUP_WARPS,
+                                                    matrix_shape)
         b = trip.builder
         section = self._group.section
         tile = section.tile
@@ -699,8 +699,8 @@ class MultiElementSection(AbstractInstruction):
         warpgroups, `_tile`)."""
         from tensorforge.backend.pir.build import RingSlot
         from tensorforge.backend.pir.core import SIZE
-        from tensorforge.generators.element_group import (bulk_input,
-                                                          bulk_rows)
+        from tensorforge.plan.element_group import (bulk_input,
+                                                    bulk_rows)
         b = trip.builder
         section = self._group.section
         elements = self._group.elements
@@ -769,7 +769,7 @@ class MultiElementSection(AbstractInstruction):
         the chunk's bytes on the slot's full side."""
         from tensorforge.backend.pir.build import RingSlot
         from tensorforge.backend.pir.core import SIZE
-        from tensorforge.generators.element_group import input_chunks
+        from tensorforge.plan.element_group import input_chunks
         chunks = trip.chunks
         if chunks is None:
             return
@@ -860,7 +860,7 @@ class MultiElementSection(AbstractInstruction):
         arrival on the slot's full side, the chunk landed -- no bytes
         announced, as `_produce_copies` hands its copies over."""
         from tensorforge.backend.pir.core import SIZE
-        from tensorforge.generators.element_group import input_chunks
+        from tensorforge.plan.element_group import input_chunks
         b, chunks = trip.builder, trip.chunks
         section = self._group.section
         elements = self._group.elements
@@ -924,7 +924,7 @@ class MultiElementSection(AbstractInstruction):
         from tensorforge.backend.instructions.batch_loop import (AHEAD_KEY,
                                                                  MASK_KEY)
         from tensorforge.backend.pir.core import SIZE
-        from tensorforge.generators.element_group import bulk_input
+        from tensorforge.plan.element_group import bulk_input
         section = self._group.section
         tile = section.tile
         if tile is None or tile.ahead != 'l2':
@@ -1131,7 +1131,7 @@ class MultiElementSection(AbstractInstruction):
         Otherwise by loads and stores, the padding written zero in the same
         pass, and a sparse operand's cells read through its table
         (`_sparse_read`)."""
-        from tensorforge.generators.element_group import async_staging
+        from tensorforge.plan.element_group import async_staging
         b = trip.builder
         source = _bound(b, symbol)
         height, pitch = buffer.height, buffer.pitch

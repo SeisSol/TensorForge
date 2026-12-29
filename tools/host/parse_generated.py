@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
 from tensorforge.common.basic_types import Addressing, Datatype, parse_addressing
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import MultilinearDescr
+from tensorforge.plan.descriptions import MultilinearDescr
 
 ADDRESSING = {
     'pointer_based': Addressing.PTR_BASED,

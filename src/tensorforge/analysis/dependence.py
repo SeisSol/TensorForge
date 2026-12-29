@@ -38,8 +38,8 @@ from enum import Enum
 from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from tensorforge.analysis.antiunify import _slots, _tensor_of
-from tensorforge.generators.descriptions import (MultilinearDescr,
-                                                 OperationDescription)
+from tensorforge.plan.descriptions import (MultilinearDescr,
+                                           OperationDescription)
 
 
 class Carried(Enum):

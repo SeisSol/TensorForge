@@ -82,13 +82,13 @@ class Form:
     @property
     def significand(self) -> int:
         """Significand bits a term carries (`split.MANTISSA`)."""
-        from tensorforge.backend.instructions.compute import split
+        from tensorforge.plan import split
         return split.MANTISSA[self.element]
 
     @property
     def covered(self) -> int:
         """Significand bits the terms carry together (`split.covered`)."""
-        from tensorforge.backend.instructions.compute import split
+        from tensorforge.plan import split
         return split.covered(self.significand, self.count)
 
     def __repr__(self):
@@ -296,7 +296,7 @@ def plan(name: str, a: Form, b: Form, *, keep: Optional[int] = None,
     those above the accumulator's rounding (`keep`), in `order`, a tie
     broken by `major`'s term -- all into one accumulator.  `TermPlan.each`
     gives each its own."""
-    from tensorforge.backend.instructions.compute import split
+    from tensorforge.plan import split
     pairs = split.products(max(a.count, b.count), keep,
                            counts=(a.count, b.count), order=order,
                            major=major)

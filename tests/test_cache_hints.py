@@ -84,7 +84,7 @@ def _read_twice(transposed, **options):
     from tensorforge.common.basic_types import Addressing
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
 
     def t(shape, alias):
         return Tensor(shape, Addressing.STRIDED,
@@ -145,7 +145,7 @@ def _operator_and_element(**options):
     from tensorforge.common.basic_types import Addressing
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import GemmDescr
+    from tensorforge.plan.descriptions import GemmDescr
 
     def t(shape, alias, addressing=Addressing.STRIDED):
         return SubTensor(Tensor(shape, addressing,

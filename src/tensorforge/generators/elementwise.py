@@ -17,7 +17,7 @@ from __future__ import annotations
 from typing import Union
 
 from tensorforge.common.operation import Operation
-from tensorforge.generators.descriptions import ElementwiseDescr
+from tensorforge.plan.descriptions import ElementwiseDescr
 
 Operand = Union[object, int, float]
 

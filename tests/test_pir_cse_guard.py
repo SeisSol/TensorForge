@@ -501,7 +501,7 @@ def test_every_drain_and_meeting_as_a_sum_is_its_own(as_sums, groups):
     every drain took the first drain's sum, and the second pass's meeting
     the first pass's (12-12)."""
     import test_hiorder_tile as hot
-    from tensorforge.generators import element_group as eg
+    from tensorforge.plan import element_group as eg
     gen = hot._kernel(8, 'sm_90a', matrix_groups=groups, **hot.BF2)
     section = gen.built._element_group.section
     tile = section.tile

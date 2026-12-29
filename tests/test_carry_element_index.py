@@ -46,8 +46,8 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.options import (Options, carry_mode, parse_carry,
                                         registry)
-from tensorforge.generators.descriptions import GemmDescr
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import GemmDescr
 from tensorforge.reference import kernel_eval
 
 #: Kernels over one element a multiplication, whatever a target's default is.

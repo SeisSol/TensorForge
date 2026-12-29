@@ -41,7 +41,7 @@ from tensorforge.backend.temporaries import Temporaries
 from tensorforge.common.context import Context
 from tensorforge.common.exceptions import GenerationError
 from tensorforge.common.matrix.boundingbox import BoundingBox
-from tensorforge.generators.descriptions import OperationDescription
+from tensorforge.plan.descriptions import OperationDescription
 
 
 class OperationBuilder(AbstractBuilder):

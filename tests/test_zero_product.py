@@ -26,9 +26,9 @@ import pytest
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 from tensorforge.frontend.yateto import DescriptionReader
-from tensorforge.generators.descriptions import MultilinearDescr
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.legalize import legalize
+from tensorforge.plan.descriptions import MultilinearDescr
 from tensorforge.reference import kernel_eval
 
 N = 8

@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import pytest
 
-from tensorforge.backend.instructions.compute import split
 from tensorforge.backend.instructions.compute.primitives import intel
 from tensorforge.common.basic_types import Datatype
+from tensorforge.plan import split
 
 
 # -- the counts ------------------------------------------------------------ #

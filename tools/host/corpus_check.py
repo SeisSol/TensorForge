@@ -47,10 +47,10 @@ from tensorforge.common.basic_types import Addressing, Datatype  # noqa: E402
 from tensorforge.common.context import Context, Options  # noqa: E402
 from tensorforge.common.options import registry  # noqa: E402
 from tensorforge.frontend.yateto import DescriptionReader  # noqa: E402
-from tensorforge.generators.descriptions import (  # noqa: E402
-    MultilinearDescr, OperationDescription)
 from tensorforge.generators.generator import Generator  # noqa: E402
 from tensorforge.generators.rolling import ForDescr  # noqa: E402
+from tensorforge.plan.descriptions import (  # noqa: E402
+    MultilinearDescr, OperationDescription)
 from tensorforge.reference import descriptors as reference  # noqa: E402
 from tensorforge.reference import kernel_eval  # noqa: E402
 

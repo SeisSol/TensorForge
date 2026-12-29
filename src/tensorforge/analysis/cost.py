@@ -468,7 +468,7 @@ def _arithmetic(descr, ranges: Optional[Dict[int, tuple]]) -> Dict[str, int]:
     by the field of `Cost` it counts in.  `ranges` is the iteration space of
     a multilinear one (`_multilinear_ranges`); without it, and for what has
     no model, nothing is counted."""
-    from tensorforge.generators.descriptions import (
+    from tensorforge.plan.descriptions import (
         ElementwiseDescr, MultilinearDescr, ReductionDescr)
 
     if isinstance(descr, MultilinearDescr) and ranges is not None:
@@ -499,7 +499,7 @@ def descr_cost(descr, batch: int = 1,
     `datatype` is the fallback for a tensor that carries none, which is what a
     frontend leaves when the kernel's floating-point type is the context's.
     """
-    from tensorforge.generators.descriptions import (
+    from tensorforge.plan.descriptions import (
         BarrierDescription, ElementwiseDescr, MultilinearDescr, ReductionDescr)
 
     if isinstance(descr, BarrierDescription):
@@ -559,7 +559,7 @@ def list_flops(descr_list: List) -> int:
     whole has no use for.  Deciding which runs of one SeisSol kernel to merge
     (`Generator._runs_to_merge`) would walk up to 282 iteration spaces.
     """
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
 
     total = 0
     for descr in descr_list:
@@ -607,7 +607,7 @@ def _least_arithmetic(descr) -> int:
     of `_least_points`, and none of any other operation: in a contraction of
     more operands, how many there are depends on the order they are
     multiplied in."""
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
 
     if not isinstance(descr, MultilinearDescr) or sum(
             getattr(o, 'tensor', None) is not None
@@ -675,7 +675,7 @@ def list_element_bytes(descr_list: List,
     memory against its instructions (`generators.narrow`) asks for every
     kernel.
     """
-    from tensorforge.generators.descriptions import (
+    from tensorforge.plan.descriptions import (
         ElementwiseDescr, MultilinearDescr, ReductionDescr)
 
     moved: List[TensorTraffic] = []

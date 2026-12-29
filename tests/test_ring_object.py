@@ -266,7 +266,7 @@ def test_the_producers_ring_hands_over_between_its_two_roles(arch):
     copy is a column of an element's box, one a lane of the producer's
     warp, an element a lane: the bytes the publish announces are the
     columns' times the group's elements."""
-    from tensorforge.generators import element_group as eg
+    from tensorforge.plan import element_group as eg
     uses = _uses(_bodies(arch=arch, element_producer=True))
     use = uses['me_ring']
     assert (use.spec.producer, use.spec.consumers) == ('producer',
@@ -462,7 +462,7 @@ def test_the_folded_star_held_for_its_own_block_on_the_oracle(monkeypatch):
 def test_a_hold_a_ring_cannot_take_is_declined(arch, options, why):
     """A hold of 3 where a ring cannot take it: every ring keeps its
     engine's own, and the kernel's comment says why."""
-    from tensorforge.generators.element_group import RING_HOLDS
+    from tensorforge.plan.element_group import RING_HOLDS
     asked = dict(matrix_ring='prepared', matrix_ring_hold=3, **options)
     src = tma._kernel(arch, 'volume', 8, 's', **asked).get_kernel()
     assert re.search(rf'matrix_ring_hold=3 declined: {re.escape(why)}', src)

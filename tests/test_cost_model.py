@@ -31,7 +31,7 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.spp import (BoundingBoxSPP, FullSPP, ListSPP,
                                            MaskSPP, NonzeroSPP)
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import MultilinearDescr
+from tensorforge.plan.descriptions import MultilinearDescr
 
 HERE = Path(__file__).resolve().parent
 CASES = HERE / "cases"
@@ -420,7 +420,7 @@ def test_what_two_products_have_in_common_counts_once():
 
 def test_products_of_more_than_two_and_what_is_no_product_count_nothing():
     """In which order three are multiplied is the build's to choose."""
-    from tensorforge.generators.descriptions import GridBarrierDescr
+    from tensorforge.plan.descriptions import GridBarrierDescr
     a, b, c, d = (_tensor(name, [6, 6]) for name in 'ABCD')
     three = MultilinearDescr(
         SubTensor(d), [SubTensor(x) for x in (a, b, c)],
@@ -521,7 +521,7 @@ def test_the_arithmetic_asked_for_alone_is_the_cost_s():
         counted += bool(sum(each))
     assert counted >= 60, f"only {counted} cases with arithmetic"
     # No iteration space to count in, and no arithmetic.
-    from tensorforge.generators.descriptions import GridBarrierDescr
+    from tensorforge.plan.descriptions import GridBarrierDescr
     assert list_flops([GridBarrierDescr()]) == list_flops([]) == 0
 
 
@@ -546,7 +546,7 @@ def test_an_elements_bytes_asked_for_alone_are_the_cost_s():
         moved += two > one
         shared += two < 2 * one
     assert moved >= 60 and shared >= 20, (moved, shared)
-    from tensorforge.generators.descriptions import GridBarrierDescr
+    from tensorforge.plan.descriptions import GridBarrierDescr
     assert list_element_bytes([GridBarrierDescr()]) == 0
     # Index lists that do not line up with the operands leave no iteration
     # space to count in, and `list_cost` states no traffic for them.

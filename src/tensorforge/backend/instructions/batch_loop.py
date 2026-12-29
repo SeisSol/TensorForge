@@ -30,7 +30,7 @@ from tensorforge.common.exceptions import InternalError
 
 from tensorforge.backend import elementmask
 from tensorforge.backend.pir.core import Uniformity
-from tensorforge.generators import stacking
+from tensorforge.plan import stacking
 from .abstract_instruction import AbstractInstruction
 from .memory import element_blocks
 
@@ -64,7 +64,7 @@ class Trip(Enum):
     #: (`BatchLoop._grouped`).
     ELEMENT = 'element'
     #: A group of E consecutive elements for the whole block, the
-    #: multi-element layout's (`generators.element_group`): one
+    #: multi-element layout's (`plan.element_group`): one
     #: multiplication an element, all of them on every trip together, and
     #: the block's barriers legal in the body.  The group traversal is the
     #: body's need here and not the policy's choice, so a loop that cannot
@@ -1660,7 +1660,7 @@ class BatchLoop(AbstractInstruction):
         # asynchronous copies, which the transfer passes take one trip ahead
         # (`pir.wrap`, `element_group.async_staging`); the block-wide group
         # is emitted as text.
-        from tensorforge.generators.element_group import async_staging
+        from tensorforge.plan.element_group import async_staging
         if ((self._narrow_group or (self._trip is Trip.ELEMENT_GROUP
                                     and async_staging(self._context)))
                 and self._mode is LoopMode.PERSISTENT

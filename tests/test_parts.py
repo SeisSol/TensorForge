@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """A module that became a package: each of its parts builds on those before it
 and on none behind, and the package hands on what they define.  A test that
-sets a name of `generators.element_group` sets it in every part that has it
+sets a name of `plan.element_group` sets it in every part that has it
 (`harness.element_group`)."""
 
 from __future__ import annotations
@@ -16,13 +16,13 @@ from pathlib import Path
 import pytest
 
 from harness.element_group import PARTS, every
-from tensorforge.generators import element_group as eg
-from tensorforge.generators.element_group import (engines, model, planning,
-                                                  tile)
+from tensorforge.plan import element_group as eg
+from tensorforge.plan.element_group import (engines, model, planning,
+                                            tile)
 
 #: The packages, each with its parts in the order its docstring has them.
 PACKAGES = {
-    'tensorforge.generators.element_group': (
+    'tensorforge.plan.element_group': (
         'model', 'engines', 'reading', 'lanes', 'measured', 'slots', 'tile',
         'planning'),
     'tensorforge.backend.instructions.compute.multi_element': (

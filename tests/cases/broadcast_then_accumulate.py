@@ -24,7 +24,7 @@ store's indices against the declared length, which is what catches it.
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import MultilinearDescr
+from tensorforge.plan.descriptions import MultilinearDescr
 
 NAME = "broadcast_then_accumulate"
 DTYPE = Datatype.F32

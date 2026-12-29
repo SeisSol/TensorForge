@@ -38,10 +38,10 @@ from tensorforge.common.matrix.spp import ListSPP
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.options import Options
 from tensorforge.frontend.yateto import DescriptionReader
-from tensorforge.generators import element_group as eg
-from tensorforge.generators.descriptions import MultilinearDescr
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.legalize import legalize
+from tensorforge.plan import element_group as eg
+from tensorforge.plan.descriptions import MultilinearDescr
 
 #: A face's nodes and the basis by order, SeisSol's: nine quantities and
 #: four faces at every order.

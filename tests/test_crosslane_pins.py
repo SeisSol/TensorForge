@@ -52,7 +52,7 @@ from tensorforge.common.context import Context, Options
 from tensorforge.common.exceptions import GenerationError
 from tensorforge.common.matrix.tensor import SubTensor
 from tensorforge.common.operation import Operation
-from tensorforge.generators.descriptions import ElementwiseDescr
+from tensorforge.plan.descriptions import ElementwiseDescr
 from tensorforge.generators.generator import Generator
 from test_image_lanes import (_at_once, _by_a_diagonal, _in_two_steps,
                               _product, _tensor)

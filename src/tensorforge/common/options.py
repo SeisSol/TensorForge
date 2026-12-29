@@ -1339,7 +1339,7 @@ declare('stack_elements',
             'It costs registers and shared memory in proportion.  1 or 2; '
             'contractions, pointwise operations and reductions, without '
             'guards, and not under `launch_control`.  See '
-            'generators/stacking.py.')
+            'plan/stacking.py.')
 
 declare('issue_cover',
         default=512,
@@ -3893,7 +3893,7 @@ declare('multi_element',
         parse=parse_multi_element,
         doc='Lay a kernel out over groups of elements rather than one element '
             'a multiplication where its operations allow it (the multi-element '
-            'layout, `generators.element_group`): a block of E warps, one a '
+            'layout, `plan.element_group`): a block of E warps, one a '
             'multiplication, takes E consecutive elements together, stages '
             'their operands side by side in shared memory and the '
             'batch-constant operator once for the block.  `off` never -- but '
@@ -4072,7 +4072,7 @@ declare('element_producer',
         default=False,
         env='TF_ELEMENT_PRODUCER',
         doc='A producer warp fills the multi-element layout\'s inputs '
-            '(`multi_element`, `generators.element_group`): through a ring '
+            '(`multi_element`, `plan.element_group`): through a ring '
             'of slots, its trips ahead of the element warps\', a bulk copy a '
             'column where the copy takes the box and a cell a copy '
             'otherwise, the slots handed over on mbarriers -- in place of '
@@ -4343,7 +4343,7 @@ declare('matrix_output',
         env='TF_MATRIX_OUTPUT',
         parse=parse_matrix_output,
         doc='How a matrix step of the multi-element layout adds its D into '
-            'the element\'s output (`generators.element_group`).  `auto`, the '
+            'the element\'s output (`plan.element_group`).  `auto`, the '
             'default: `red`, but on the high-order tile on tcgen05 '
             '(`matrix_tile` `high`) `bulk` where it keeps three quarters of '
             'the elements a reduction a cell takes (`element_group.'

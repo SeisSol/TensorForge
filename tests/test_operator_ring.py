@@ -43,7 +43,7 @@ import test_multi_element_async as tma
 from harness import machine
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.matrix.prepare import tf32_halves
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: The prepared ring asked for, on the asynchronous engines.
 PREPARED = {'matrix_engine': 'auto', 'matrix_ring': 'prepared'}

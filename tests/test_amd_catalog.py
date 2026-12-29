@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 
 from tensorforge.backend.instructions.compute.primitives import amd
-from tensorforge.backend.instructions.compute import split
+from tensorforge.plan import split
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 

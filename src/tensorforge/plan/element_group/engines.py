@@ -16,12 +16,12 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 
 from tensorforge.backend.pir import terms
 from tensorforge.common.basic_types import Datatype
-from tensorforge.generators.element_group.model import (
+from tensorforge.plan.element_group.model import (
     ASYNC_LOWERINGS, BF16X6_2, BF16X6_BLOCK, MATRIX, MATRIX_LOWERINGS,
     MIN_ELEMENTS, Buffer, GroupSection, Kind, Product, Stage, Step, Terms)
 
 if TYPE_CHECKING:
-    from tensorforge.generators.element_group.tile import ElementGroup
+    from tensorforge.plan.element_group.tile import ElementGroup
 
 
 #: A warpgroup's warps: a wgmma step's group is whole warpgroups of them,

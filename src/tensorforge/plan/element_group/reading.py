@@ -12,8 +12,8 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.tensor import SubTensor
-from tensorforge.generators.element_group.engines import _staged
-from tensorforge.generators.element_group.model import (
+from tensorforge.plan.element_group.engines import _staged
+from tensorforge.plan.element_group.model import (
     SMALL_EXTENT, Buffer, GroupSection, Kind, Product, Range, Role, Step,
     _covers, _range, _union, unstored)
 
@@ -93,7 +93,7 @@ def _product_factor(op) -> Optional[object]:
 def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
     """The section of `descrs` as the multi-element layout runs it, or None
     and why not -- every product classified, or none."""
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
     ops = _operations(descrs)
     if not ops:
         return None, 'the section has no operations'

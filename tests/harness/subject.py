@@ -39,8 +39,8 @@ from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.options import Options
 from tensorforge.frontend.yateto import DescriptionReader
-from tensorforge.generators.descriptions import BarrierDescription
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import BarrierDescription
 from tensorforge.reference import kernel_eval
 
 from . import driver_emit, evaluate, layout, oracle, runner

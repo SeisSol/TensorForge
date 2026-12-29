@@ -38,7 +38,7 @@ from harness.element_group import every
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.options import Options, registry
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 SYSTEM = 'elastic-linearck'
 

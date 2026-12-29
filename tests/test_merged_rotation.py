@@ -43,9 +43,9 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.frontend.yateto import DescriptionReader
 from tensorforge.generators import rolling
-from tensorforge.generators.descriptions import GemmDescr, GuardLiteral
 from tensorforge.generators.generator import Generator, MergeFallbackWarning
 from tensorforge.generators.rolling import ForDescr, roll
+from tensorforge.plan.descriptions import GemmDescr, GuardLiteral
 
 ROOT = Path(__file__).resolve().parent.parent
 EXPORTS = ROOT / 'tools' / 'bench' / 'data' / 'seissol63'

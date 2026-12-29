@@ -37,7 +37,7 @@ import test_multi_element_async as tma
 from harness import machine
 from harness.compare import furthest
 from tensorforge.common.basic_types import Datatype
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: The asynchronous engines, B prepared.
 AUTO = {'matrix_engine': 'auto', 'matrix_ring': 'prepared'}

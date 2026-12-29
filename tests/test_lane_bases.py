@@ -49,7 +49,7 @@ from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import Tensor
-from tensorforge.generators.descriptions import GemmDescr
+from tensorforge.plan.descriptions import GemmDescr
 from tensorforge.reference import kernel_eval
 from test_block_reads import _spmd_reads
 from test_rolling import _projected, _scratch, gemm, make

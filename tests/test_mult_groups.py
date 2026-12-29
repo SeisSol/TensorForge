@@ -31,10 +31,10 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import Operation
 from tensorforge.common.threads import mults_per_group
-from tensorforge.generators.descriptions import (ElementwiseDescr,
-                                                 MultilinearDescr)
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.lanes import LaneConfig
+from tensorforge.plan.descriptions import (ElementwiseDescr,
+                                           MultilinearDescr)
 
 
 def _tensor(shape, alias, dtype):

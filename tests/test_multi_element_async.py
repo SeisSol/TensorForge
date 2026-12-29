@@ -32,7 +32,7 @@ from harness import machine
 from harness.element_group import every
 from tensorforge import toolchain
 from tensorforge.common.basic_types import Datatype
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 INCLUDE = Path(__file__).resolve().parents[1] / 'src' / 'tensorforge' / 'include'
 

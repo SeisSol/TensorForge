@@ -17,8 +17,8 @@ import test_form_choices as fc
 import test_multi_element as me
 from tensorforge.backend.pir import terms
 from tensorforge.common.options import registry
-from tensorforge.generators import element_group as eg
 from tensorforge.generators import tuning
+from tensorforge.plan import element_group as eg
 
 
 def test_the_default_is_ffma():

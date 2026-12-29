@@ -20,7 +20,7 @@ from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import AddOperator
-from tensorforge.generators.descriptions import GemmDescr, ReductionDescr
+from tensorforge.plan.descriptions import GemmDescr, ReductionDescr
 
 DTYPE = Datatype.F32
 BATCH = 4

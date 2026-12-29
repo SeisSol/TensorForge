@@ -32,7 +32,7 @@ import test_form_choices as tfc
 import test_multi_element as me
 import test_slot_mapping as ts
 from harness.element_group import every
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 
 def _with_adds(d, order):

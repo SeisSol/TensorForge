@@ -34,7 +34,7 @@ from harness.element_group import every
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.options import parse_slot_lines
 from tensorforge.frontend.yateto import DescriptionReader
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: Kernels over one element a multiplication, whatever a target's default is.
 pytestmark = pytest.mark.usefixtures('per_element')

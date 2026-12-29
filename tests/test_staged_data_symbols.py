@@ -56,8 +56,8 @@ from tensorforge.common.context import Context, Options
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.frontend.yateto import DescriptionReader
-from tensorforge.generators.descriptions import GemmDescr
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import GemmDescr
 from tensorforge.reference import kernel_eval
 
 # No hyphen: seissol_suite takes every `*-*.json.xz` there for a system's.

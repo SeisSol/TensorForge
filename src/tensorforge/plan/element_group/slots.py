@@ -15,16 +15,16 @@ from typing import (TYPE_CHECKING, Dict, FrozenSet, List, NamedTuple, Optional,
                     Sequence, Set, Tuple)
 
 from tensorforge.common.basic_types import Datatype
-from tensorforge.generators.element_group.lanes import (
+from tensorforge.plan.element_group.lanes import (
     Lanes, blocked_output, copy_refusal, lane_elements, lane_literal_cap,
     lane_literals, lane_values, lanes_only, phase_refusal)
-from tensorforge.generators.element_group.measured import FEW, MANY, SLOT_AHEAD
-from tensorforge.generators.element_group.model import (
+from tensorforge.plan.element_group.measured import FEW, MANY, SLOT_AHEAD
+from tensorforge.plan.element_group.model import (
     Cones, GroupSection, Kind, Product, mixed_projections, output_columns,
     _range, slot_signature, unstored)
 
 if TYPE_CHECKING:
-    from tensorforge.generators.element_group.tile import ElementGroup
+    from tensorforge.plan.element_group.tile import ElementGroup
 
 
 #: The targets the slot form (`Options.multi_element_fma` `slots`) is written

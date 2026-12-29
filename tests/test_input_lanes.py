@@ -34,7 +34,7 @@ import test_hiorder_tile as hot
 import test_multi_element as me
 import test_multi_element_async as tma
 from harness import machine
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: What each engine's copies of I are compared with: auto's on each.
 AGAINST = {'sm_100a': 'elect', 'sm_90a': 'lane'}

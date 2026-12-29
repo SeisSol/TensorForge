@@ -36,7 +36,7 @@ import test_multi_element as me
 from harness import machine
 from harness.element_group import every
 from tensorforge.common.basic_types import Addressing, Datatype
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 
 def _plan(arch, precision='s', order=4, shape='volume', **options):

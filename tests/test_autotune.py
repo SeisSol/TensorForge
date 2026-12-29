@@ -346,7 +346,7 @@ def _narrow_product(columns=9, dest=None):
     from tensorforge.common.basic_types import Addressing, Datatype
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import GemmDescr
+    from tensorforge.plan.descriptions import GemmDescr
 
     def view(shape, addressing, alias):
         return SubTensor(Tensor(shape, addressing, BoundingBox([0, 0], shape),
@@ -454,7 +454,7 @@ def test_an_asked_stack_or_width_is_pinned(monkeypatch, asked):
     """A stack or a width the caller asks for is a decision, as an explicit
     geometry is: pinned in the origin and out of the space."""
     from tensorforge.common.basic_types import Datatype
-    from tensorforge.generators import stacking
+    from tensorforge.plan import stacking
     seen = {}
 
     def watching(factory, context, mode='static', budget=None, cache=None,

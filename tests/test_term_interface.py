@@ -29,7 +29,7 @@ import pytest
 from tensorforge.common.basic_types import Addressing
 from tensorforge.frontend import yateto
 from tensorforge.frontend.yateto import TermReader, YatetoFrontend
-from tensorforge.generators.descriptions import MultilinearDescr
+from tensorforge.plan.descriptions import MultilinearDescr
 from tensorforge.reference import kernel_eval
 
 

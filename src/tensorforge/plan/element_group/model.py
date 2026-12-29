@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Tuple
 from tensorforge.common.basic_types import Datatype
 
 if TYPE_CHECKING:
-    from tensorforge.generators.element_group.tile import TileRows
+    from tensorforge.plan.element_group.tile import TileRows
 
 
 #: The largest extent of a `SMALL` operand along either axis: an element's

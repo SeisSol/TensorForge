@@ -48,9 +48,9 @@ from tensorforge.common.context import Context, Options
 from tensorforge.common.exceptions import InternalError
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import MultilinearDescr
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.lanes import LaneConfig
+from tensorforge.plan.descriptions import MultilinearDescr
 
 BENCH = Path(__file__).resolve().parents[1] / 'tools' / 'bench'
 if str(BENCH) not in sys.path:

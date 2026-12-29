@@ -25,10 +25,10 @@ from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import (AndOperator, MaxOperator,
                                           MinOperator, MulOperator)
 from tensorforge.frontend.yateto import DescriptionReader
-from tensorforge.generators.descriptions import ReductionDescr
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.legalize import legalize
-from tensorforge.generators.stacking import stack
+from tensorforge.plan.descriptions import ReductionDescr
+from tensorforge.plan.stacking import stack
 
 #: Rows or columns of `A` that memory holds, by the axis they are of: the
 #: first two, the last three, and all of them.

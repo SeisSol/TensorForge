@@ -115,7 +115,7 @@ def test_a_temporary_written_narrower_than_it_is_read_is_left_alone():
     spec = importlib.util.spec_from_file_location('temp_partial_write', path)
     case = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(case)
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
 
     def flat(descrs):
         return [op for d in descrs for op in d.operations()]

@@ -21,9 +21,9 @@ from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import MultilinearDescr
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.lanes import LaneConfig
+from tensorforge.plan.descriptions import MultilinearDescr
 
 _M, _N = 16, 4
 

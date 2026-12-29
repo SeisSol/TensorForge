@@ -28,8 +28,8 @@ from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import MultilinearDescr
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import MultilinearDescr
 
 F32, F64 = Datatype.F32, Datatype.F64
 GEMM = dict(target=[[0, -1], [-1, 1]], permute=[[0, 1], [0, 1]])

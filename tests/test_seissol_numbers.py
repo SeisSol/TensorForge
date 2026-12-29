@@ -34,7 +34,7 @@ import seissol_suite as suite
 from harness import driver_emit, evaluate, ledger as ledgers, oracle
 from harness.subject import NOT_READ, Subject, generated
 from tensorforge.common.basic_types import Datatype
-from tensorforge.generators import element_group
+from tensorforge.plan import element_group
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parent / 'src' / 'tensorforge'
@@ -52,7 +52,7 @@ class Build:
     #: loop over the elements comes around, with what it has read ahead.  None
     #: for one more than a group of the build has.
     batch: Optional[int] = 3
-    #: Several elements to a multiplication (`generators.element_group`).
+    #: Several elements to a multiplication (`plan.element_group`).
     #: That form leaves the rows a matrix is padded with as they were, where
     #: an assignment would have zeros of them.
     grouped: bool = False

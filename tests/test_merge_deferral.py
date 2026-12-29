@@ -15,10 +15,10 @@ import pytest
 
 import test_form_choices as fc
 import test_multi_element as me
-from tensorforge.generators import element_group as eg
 from tensorforge.generators import tuning
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.rolling import ForDescr, roll
+from tensorforge.plan import element_group as eg
 
 
 def _flat(descrs):

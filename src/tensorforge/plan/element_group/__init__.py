@@ -104,7 +104,7 @@ imported: to set one for a test, set it in every part
 (`harness.element_group.every`).
 """
 
-from tensorforge.generators.element_group.engines import (
+from tensorforge.plan.element_group.engines import (
     ASYNC_N, BF16X6_BLOCK_PLAN, BF16X6_PLAN, DRAINED_SPLITS, HALF_READERS,
     MMA_WARPS, OPERATOR_WARPS, PART_UNITS, PRODUCER_SLOTS, PRODUCER_WARPS,
     RING_CHUNK, RING_SLOTS, SM_REGISTERS, SPLITS, SPLIT_ROWS, TCGEN05_ROWS,
@@ -114,19 +114,19 @@ from tensorforge.generators.element_group.engines import (
     halvable, kept_tiles, matrix_enabled, matrix_shape, nonzero_terms,
     prefer_mma_sync, register_budgets, split_of, step_refusal, tf32_operands,
     tf32_refusal, tile_units)
-from tensorforge.generators.element_group.lanes import (
+from tensorforge.plan.element_group.lanes import (
     FMA_FORMS, LANE_ANCHORS, LANE_CLASSES, LANE_COLUMNS, LANE_HOLDS,
     LANE_LITERALS, LANE_LITERAL_CAP, LANE_RANGES, LANE_REGISTERS, LANE_VALUES,
     LANE_WARPS, Lanes, blocked_output, copy_refusal, fma_form, lane_anchors,
     lane_columns, lane_elements, lane_grf, lane_holds, lane_literal_cap,
     lane_literals, lane_registers, lane_values, lanes_only, lanes_plan,
     phase_refusal)
-from tensorforge.generators.element_group.measured import (
+from tensorforge.plan.element_group.measured import (
     AUTO_LANES, AUTO_READ_THEN_ADDED, AUTO_SLOTS, AUTO_SLOT_TARGETS,
     DISPATCH_CHOICES, FEW, FORMS, FORM_CHOICES, LANES_ONLY_CHOICES,
     LANES_ONLY_KINDS, MANY, MORE, NINE, SLOT_AHEAD, TILE_ARCHS, WORK_SPAN,
     DispatchChoice, FormChoice, LanesOnlyChoice)
-from tensorforge.generators.element_group.model import (
+from tensorforge.plan.element_group.model import (
     ASYNC_LOWERINGS, BF16X6_2, BF16X6_BLOCK, DEFAULT_ELEMENTS, ELEMENTS,
     HALVES, MATRIX, MATRIX_LOWERINGS, MIN_ELEMENTS, POINTER_BYTES,
     SHARED_RESERVE, SMALL_EXTENT, SPLIT_BYTES, SPLIT_PARTS, TARGETS, Buffer,
@@ -134,15 +134,15 @@ from tensorforge.generators.element_group.model import (
     accuracy_asked, mixed_projections, mixes_intermediate, operator_nonzeros,
     operator_numbers, operator_work, output_columns, read_then_added,
     slot_signature, unstored)
-from tensorforge.generators.element_group.planning import (
+from tensorforge.plan.element_group.planning import (
     FORM_WORDS, SPLIT_NAMES, auto_plan, auto_takes, dispatch_choice,
     dispatch_rows, fill, form_accuracy, form_choice, lanes_only_choice,
     lanes_only_decline, lanes_only_kind, lanes_only_nvidia, lanes_only_row,
     merge_refusal, plan, plan_form, planned, roles_notes, slot_decline,
     split_plan, table_rows)
-from tensorforge.generators.element_group.reading import (
+from tensorforge.plan.element_group.reading import (
     LOWERING, classify, known_number, own_number)
-from tensorforge.generators.element_group.slots import (
+from tensorforge.plan.element_group.slots import (
     BROADCASTS, FFMA_SPLITS, SLOT_AHEAD_ROWS, SLOT_AREA_BLOCKS, SLOT_CARRY,
     SLOT_GH200_RULES, SLOT_LIGHT, SLOT_ORDER_BLOCKS, SLOT_ROWS, SLOT_TARGETS,
     SLOT_UNSTORED, SLOT_WARPS, Carry, Exchange, SlotArea, SlotAsk, SlotMapping,
@@ -151,7 +151,7 @@ from tensorforge.generators.element_group.slots import (
     slot_needs, slot_one_round, slot_orders, slot_passes, slot_read,
     slot_registers, slot_rows, slot_shuffles, slot_terms, slot_warps,
     slot_width, slot_widths, slots_plan, split_mapping, wrapped_mapping)
-from tensorforge.generators.element_group.tile import (
+from tensorforge.plan.element_group.tile import (
     BF16X6_TWO_PASS_ROWS, RING_HOLDS, SCHEDULE_BYTES, SPLIT_RESTART, STAR_ROWS,
     STAR_SLOTS, STAR_SUMS_PAST_BF16X6, TILE_ACCUMULATORS, TILE_BANDS,
     TILE_CHUNK, TILE_CHUNK_SLOTS, TILE_OUTPUT_KEEP, TILE_PRODUCER_WARPS,

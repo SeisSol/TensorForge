@@ -639,7 +639,7 @@ def _chain(rows, cols):
     from tensorforge.common.helper import generate_tmp_matrix
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import GemmDescr
+    from tensorforge.plan.descriptions import GemmDescr
 
     def mat(r, c, alias):
         return SubTensor(Tensor([r, c], Addressing.STRIDED,

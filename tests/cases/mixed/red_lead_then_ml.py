@@ -19,7 +19,7 @@ from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import AddOperator
-from tensorforge.generators.descriptions import MultilinearDescr, ReductionDescr
+from tensorforge.plan.descriptions import MultilinearDescr, ReductionDescr
 
 NAME = "mixed_red_lead_then_ml"
 DTYPE = Datatype.F32

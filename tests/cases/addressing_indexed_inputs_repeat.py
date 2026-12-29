@@ -15,7 +15,7 @@ import numpy as np
 from tensorforge.common.basic_types import RUNTIME, Addressing, Datatype, indexed
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import GemmDescr
+from tensorforge.plan.descriptions import GemmDescr
 
 NAME = "gemm_addressing_indexed_inputs_repeat"
 DTYPE = Datatype.F32

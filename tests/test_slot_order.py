@@ -29,8 +29,8 @@ import test_slot_cover as cover
 from harness.accesses import access
 from harness.subject import Subject
 from small_lists import Operations
-from tensorforge.generators import element_group as eg
 from tensorforge.generators.reassociate import fewest
+from tensorforge.plan import element_group as eg
 
 #: The rows of an element and of its faces, by order.
 CELL = {order: order * (order + 1) * (order + 2) // 6 for order in range(2, 9)}

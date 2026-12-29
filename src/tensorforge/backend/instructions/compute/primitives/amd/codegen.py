@@ -9,9 +9,9 @@ from tensorforge.backend.writer import Writer
 from tensorforge.backend.pir import engines
 from tensorforge.backend.pir import terms as term_plans
 from tensorforge.backend.pir.core import ScalarType
+from tensorforge.plan import split
 from .arch import cdna2, gfx1251, rdna
 from .catalog import mfma_tile_for
-from ... import split
 from .emitters import fmadpp4, fmadpp8, fmadpp16, fmascalar
 from .exchange_codegen import _writeback, apply_exchange
 from .layouts import FRAGMENT_BITS

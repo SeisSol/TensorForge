@@ -114,7 +114,7 @@ def test_the_auto_reference_reads_a_synthesized_alpha():
     from tensorforge.common.basic_types import Addressing
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import GemmDescr
+    from tensorforge.plan.descriptions import GemmDescr
 
     def t(shape, alias):
         return SubTensor(Tensor(shape, Addressing.STRIDED,
@@ -151,7 +151,7 @@ def test_the_auto_reference_transposes_an_operand_once(trans_a, trans_b,
     from tensorforge.common.basic_types import Addressing
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import GemmDescr
+    from tensorforge.plan.descriptions import GemmDescr
 
     shapes = {"A": [5, 4] if trans_a else [4, 5],
               "B": [6, 5] if trans_b else [5, 6], "C": [4, 6]}
@@ -187,7 +187,7 @@ def test_elementwise_descr_constructs():
     import importlib.util
 
     from tensorforge.common.basic_types import DataFlowDirection
-    from tensorforge.generators.descriptions import ElementwiseDescr
+    from tensorforge.plan.descriptions import ElementwiseDescr
 
     cases_dir = Path(__file__).parent / "cases" / "elementwise"
     case_files = sorted(p for p in cases_dir.glob("*.py")
@@ -231,7 +231,7 @@ def test_slicing_cases_construct_and_generate():
 
     from tensorforge.common.context import Context
     from tensorforge.generators.generator import Generator
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
 
     cases_dir = Path(__file__).parent / "cases" / "slicing"
     case_files = sorted(p for p in cases_dir.glob("*.py")
@@ -286,8 +286,8 @@ def test_reduction_descr_constructs():
 
     from tensorforge.common.basic_types import DataFlowDirection
     from tensorforge.common.context import Context
-    from tensorforge.generators.descriptions import ReductionDescr
     from tensorforge.generators.generator import Generator
+    from tensorforge.plan.descriptions import ReductionDescr
 
     cases_dir = Path(__file__).parent / "cases" / "reduction"
     case_files = sorted(p for p in cases_dir.glob("*.py")
@@ -385,7 +385,7 @@ def test_gemm_descr_refuses_a_beta_it_cannot_apply():
     from tensorforge.common.exceptions import GenerationError
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import GemmDescr
+    from tensorforge.plan.descriptions import GemmDescr
 
     def matrix(alias, rows, cols):
         return SubTensor(Tensor([rows, cols], Addressing.STRIDED,
@@ -571,8 +571,8 @@ def _gemm16(**opt_kw):
     from tensorforge.common.context import Context, Options
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import GemmDescr
     from tensorforge.generators.generator import Generator
+    from tensorforge.plan.descriptions import GemmDescr
 
     def sub(rows, cols, alias):
         return SubTensor(Tensor([rows, cols], Addressing.STRIDED,

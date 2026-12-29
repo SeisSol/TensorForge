@@ -16,7 +16,7 @@ from tensorforge.common.exceptions import (GenerationError,
 from tensorforge.backend.pir.core import Access, Effect, Qual
 from tensorforge.backend.pir.core import MemSpace
 from tensorforge.backend.symbol import SymbolType, passed_by_value
-from tensorforge.generators import stacking
+from tensorforge.plan import stacking
 
 class GetElementPtr(AbstractInstruction):
   def __init__(self,

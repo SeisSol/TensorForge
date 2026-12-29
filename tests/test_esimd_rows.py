@@ -35,8 +35,8 @@ from tensorforge.common.exceptions import GenerationError, InternalError
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.spp import MaskSPP
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import MultilinearDescr
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import MultilinearDescr
 
 F32, F64 = Datatype.F32, Datatype.F64
 

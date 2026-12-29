@@ -70,8 +70,8 @@ def _tcgen05(trip, step) -> None:
     the issuing thread waits for each chunk's bytes, issues and commits its
     products onto the slot's empty side, and fills the ring ahead
     (`_tcgen05_ring`)."""
-    from tensorforge.generators.element_group import (TCGEN05_ROWS,
-                                                      matrix_shape)
+    from tensorforge.plan.element_group import (TCGEN05_ROWS,
+                                                matrix_shape)
     b = trip.builder
     rows, cols = step.rows, step.cols
     width = cols[1] - cols[0]
@@ -103,7 +103,7 @@ def _tcgen05(trip, step) -> None:
              trip.lane, hint='m')
     live = b.op('lt', BOOL, m, M, hint='in') if padded else None
     row = b.op('select', INDEX, live, m, 0, hint='m') if padded else m
-    from tensorforge.generators.element_group import folded
+    from tensorforge.plan.element_group import folded
     ring = trip.rings.get(id(step))
     if folded(trip.section, step):
         _tcgen05_star(trip, step, cursor, issue, n, M)
@@ -139,8 +139,8 @@ def _tcgen05_roles(trip, step, split, stage) -> None:
       pointer (`_tcgen05_role_epilogue`), and the role meets ahead of the
       next trip's products, which write D again."""
     from tensorforge.backend.pir.engines import FenceKind
-    from tensorforge.generators.element_group import (TCGEN05_ROWS,
-                                                      matrix_shape)
+    from tensorforge.plan.element_group import (TCGEN05_ROWS,
+                                                matrix_shape)
     b = trip.builder
     rows, cols = step.rows, step.cols
     _, n_, _ = matrix_shape('tcgen05', 100)
@@ -226,7 +226,7 @@ def _tcgen05_groups(trip, step, fold, ring, base, trips, issue,
     to.  D written fresh by the first product of the trip's first block,
     whose span is whole.  The last `hold - 1` chunks are the caller's to
     give back."""
-    from tensorforge.generators.element_group import tile_depth
+    from tensorforge.plan.element_group import tile_depth
     b = trip.builder
     chunks = ring.chunks
     spans = []
@@ -269,7 +269,7 @@ def _tcgen05_group(trip, step, fold, ring, base, trips, issue, d_base, los,
     `j0 + offset` where the loop is written out a slot at a time -- its
     slots of A's ring and of B's then numbers."""
     from tensorforge.backend.pir.engines import FenceKind, MatrixDescType
-    from tensorforge.generators.element_group import PART_UNITS
+    from tensorforge.plan.element_group import PART_UNITS
     b = trip.builder
     tmem = trip.tmem
     hold = ring.hold
@@ -386,7 +386,7 @@ def _tcgen05_group_big(trip, fold, operands, at, span, n, widths, issue, j,
     the trip's last -- their commit onto D big's full side.  `operands` the
     block's products' B descriptors and plans, by product."""
     from tensorforge.backend.pir.engines import FenceKind
-    from tensorforge.generators.element_group import PART_UNITS
+    from tensorforge.plan.element_group import PART_UNITS
     b = trip.builder
     tmem = trip.tmem
     if widths[-1] > TCGEN05_N_MAX:
@@ -441,7 +441,7 @@ def _tcgen05_group_block(trip, fold, ring, start, part, at, span, d_base, n,
     columns into the block's piece, `PART_UNITS` words a column
     (`_tcgen05_cut`)."""
     from tensorforge.backend.pir.engines import FenceKind, MatrixDescType
-    from tensorforge.generators.element_group import PART_UNITS
+    from tensorforge.plan.element_group import PART_UNITS
     b = trip.builder
     tmem = trip.tmem
     parity = fold.tb_parity(trips, j)
@@ -513,7 +513,7 @@ def _tcgen05_cut(b, tmem, ring, start, part, p, stage, plan, at, lo, issue,
     block's first plus `column`, the first term `enable`, every term of the
     cut before the next cut's, a run of the plan each."""
     from tensorforge.backend.pir.engines import MatrixDescType
-    from tensorforge.generators.element_group import PART_UNITS, SPLIT_ROWS
+    from tensorforge.plan.element_group import PART_UNITS, SPLIT_ROWS
     element = Datatype.TF32 if stage.size == 4 else Datatype.BF16
     desc = MatrixDescType(element, lbo=stage.leading,
                           sbo=SPLIT_ROWS[stage.form] * 8 * stage.size,
@@ -560,7 +560,7 @@ def _tile_output(trip, step, M, base, release, fold=None) -> None:
     halves`) the row staged is the trip's last drain (`_block_drain`): the
     total and the last block's D."""
     from tensorforge.backend.pir.engines import FenceKind
-    from tensorforge.generators.element_group import output_geometry
+    from tensorforge.plan.element_group import output_geometry
     big = fold.big if fold is not None else None
     drained = big is not None and fold.periods > 1
     bigs = {}
@@ -691,7 +691,7 @@ def _tile_drain(trip, step, M, fold, trips, k: int, lane0) -> None:
     and stores of tensor memory.  The box is free: the trip's reductions
     before read it before the role's barrier ended that trip."""
     from tensorforge.backend.pir.engines import FenceKind
-    from tensorforge.generators.element_group import output_geometry
+    from tensorforge.plan.element_group import output_geometry
     b = trip.builder
     tensor = step.dest
     box = _output_box(trip, step)
@@ -774,7 +774,7 @@ def _block_drain(trip, step, M, fold, trips, k: int, lane0, base,
     box is free: the trip's reductions before read it before the role's
     barrier ended that trip."""
     from tensorforge.backend.pir.engines import FenceKind
-    from tensorforge.generators.element_group import output_geometry
+    from tensorforge.plan.element_group import output_geometry
     b = trip.builder
     tensor = step.dest
     box = _output_box(trip, step)
@@ -881,7 +881,7 @@ def _tcgen05_role_epilogue(trip, step, M, base=None) -> None:
     the load has, each cell added into the output through the pointer of
     its row's element (`_d_writer`, `_group_pointer`), nothing for a row
     past the group."""
-    from tensorforge.generators.element_group import TCGEN05_ROWS
+    from tensorforge.plan.element_group import TCGEN05_ROWS
     b = trip.builder
     height = step.rows[1] - step.rows[0]
     m = b.op('add', INDEX, b.op('mul', INDEX, b.op(
@@ -913,7 +913,7 @@ def _tcgen05_ring(trip, step, ring, cursor, issue, n, M) -> None:
     committed onto the block's mbarrier -- a commit tracks every product its
     thread issued before it."""
     from tensorforge.backend.pir.engines import FenceKind
-    from tensorforge.generators.element_group import matrix_shape
+    from tensorforge.plan.element_group import matrix_shape
     b = trip.builder
     section = trip.section
     tmem = trip.tmem
@@ -975,7 +975,7 @@ def _tcgen05_resident(trip, step, cursor, issue, n, M) -> None:
     """`_tcgen05`'s products where B is resident, or streamed through the
     ring the element warps convert it into (`_pieces`)."""
     from tensorforge.backend.pir.engines import FenceKind
-    from tensorforge.generators.element_group import matrix_shape
+    from tensorforge.plan.element_group import matrix_shape
     b = trip.builder
     section = trip.section
     tmem = trip.tmem
@@ -1095,7 +1095,7 @@ def _tcgen05_output(trip, step, holds, row, live) -> None:
     the group a phase, an odd number of sixteen bytes apart under `bulk`
     (`element_group.output_geometry`): on distinct banks."""
     from tensorforge.backend.pir.engines import FenceKind
-    from tensorforge.generators.element_group import output_geometry
+    from tensorforge.plan.element_group import output_geometry
     b = trip.builder
     box = _output_box(trip, step)
     lo, hi, stride = output_geometry(trip.section, step)
@@ -1169,7 +1169,7 @@ def _tcgen05_a(trip, product, stage, tmem, at, M) -> None:
     m = b.op('add', INDEX, b.op('mul', INDEX, b.op(
         'rem', INDEX, trip.slot, 4, hint='q'), 32, hint='m'), trip.lane,
         hint='m')
-    from tensorforge.generators.element_group import TCGEN05_ROWS
+    from tensorforge.plan.element_group import TCGEN05_ROWS
     live = b.op('lt', BOOL, m, M, hint='in') if M < TCGEN05_ROWS else None
     row = b.op('select', INDEX, live, m, 0, hint='m') if live is not None \
         else m

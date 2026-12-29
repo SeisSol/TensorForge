@@ -33,7 +33,7 @@ from small_lists import Operations
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.exceptions import InternalError
 from tensorforge.frontend.yateto import DescriptionReader
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: The slot form, where the layout is forced.
 SLOTS = {'multi_element': 'force', 'multi_element_fma': 'slots'}

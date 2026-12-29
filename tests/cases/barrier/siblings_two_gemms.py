@@ -55,7 +55,7 @@ import numpy as np
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import GemmDescr, SiblingDescr
+from tensorforge.plan.descriptions import GemmDescr, SiblingDescr
 
 NAME = "siblings_two_gemms_16x16"
 # Two tensors are written --- D in section 0 and E in section 1 ---

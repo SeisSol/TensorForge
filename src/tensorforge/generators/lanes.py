@@ -30,12 +30,12 @@ from tensorforge.backend.pir.allocate import SHARED_ALIGN_BYTES
 from tensorforge.common.context import Context
 from tensorforge.common.exceptions import InternalError
 from tensorforge.common.threads import MultLayout
-from tensorforge.generators.descriptions import (BarrierDescription,
-                                                 ElementwiseDescr,
-                                                 MultilinearDescr,
-                                                 OperationDescription,
-                                                 ReductionDescr,
-                                                 RegionDescription)
+from tensorforge.plan.descriptions import (BarrierDescription,
+                                           ElementwiseDescr,
+                                           MultilinearDescr,
+                                           OperationDescription,
+                                           ReductionDescr,
+                                           RegionDescription)
 
 #: The default ceiling on lanes per multiplication, and *not* a hardware fact:
 #: it bites only where the wave is wider, which today is AMD alone (NVIDIA and

@@ -38,7 +38,7 @@ import test_multi_element as me
 import test_read_update as ru
 import test_slot_mapping as ts
 from harness.element_group import every
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: The cells of an acoustic star SeisSol's GPU layout stores, as the nodal
 #: branch's captures list them: 6 of 16, the same for the three directions

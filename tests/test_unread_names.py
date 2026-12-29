@@ -43,7 +43,7 @@ from tensorforge.backend.pir.core import (BOOL, INDEX, MemSpace, Op,
                                           walk_stmts)
 from tensorforge.backend.writer import Writer
 from tensorforge.common.basic_types import Datatype
-from tensorforge.generators import element_group
+from tensorforge.plan import element_group
 
 F32 = Datatype.F32
 EMIT = importlib.import_module('tensorforge.backend.pir.emit')

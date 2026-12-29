@@ -16,7 +16,7 @@ import numpy as np
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import GemmDescr
+from tensorforge.plan.descriptions import GemmDescr
 
 NAME = "mma_wide_f64"
 DTYPE = Datatype.F64

@@ -37,7 +37,7 @@ from typing import Callable, Dict, Hashable, List, Optional, Sequence, Tuple
 import numpy as np
 
 from tensorforge.common.matrix.boundingbox import BoundingBox
-from tensorforge.generators.descriptions import OperationDescription
+from tensorforge.plan.descriptions import OperationDescription
 
 
 @dataclass(frozen=True)

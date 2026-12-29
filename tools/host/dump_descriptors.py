@@ -34,9 +34,9 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
 
 from tensorforge.frontend.yateto import YatetoFrontend
-from tensorforge.generators.descriptions import (ElementwiseDescr,
-                                                 MultilinearDescr,
-                                                 ReductionDescr)
+from tensorforge.plan.descriptions import (ElementwiseDescr,
+                                           MultilinearDescr,
+                                           ReductionDescr)
 
 
 def _row(d):

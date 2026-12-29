@@ -24,8 +24,8 @@ from tensorforge.backend.instructions.builders import multilinear_builder
 from tensorforge.common.context import Context, Options
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor
-from tensorforge.generators.descriptions import MultilinearDescr
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import MultilinearDescr
 
 
 def _built(descrs, backend='cuda', arch='sm_86', **options):

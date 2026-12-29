@@ -51,8 +51,8 @@ from tensorforge.backend.scopes import Scopes
 from tensorforge.backend.section_plan import SectionPlan
 from tensorforge.common.exceptions import GenerationError
 from tensorforge.common.matrix.boundingbox import BoundingBox
-from tensorforge.generators.descriptions import (OperationDescription,
-                                                 operand_name)
+from tensorforge.plan.descriptions import (OperationDescription,
+                                           operand_name)
 
 
 class ForDescr(OperationDescription):

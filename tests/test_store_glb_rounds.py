@@ -238,7 +238,7 @@ def _slice_from_row_1(backend='oneapi', arch='pvc', **options):
     from tensorforge.common.basic_types import Addressing
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import GemmDescr
+    from tensorforge.plan.descriptions import GemmDescr
 
     def tensor(shape, bbox, alias):
         return Tensor(list(shape), Addressing.STRIDED, BoundingBox([0, 0], list(bbox)), alias=alias,

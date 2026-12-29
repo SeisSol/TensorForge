@@ -11,26 +11,26 @@ import dataclasses
 from typing import List, Optional, Sequence, Tuple
 
 from tensorforge.common.basic_types import Datatype
-from tensorforge.generators.element_group.engines import (
+from tensorforge.plan.element_group.engines import (
     BF16X6_BLOCK_PLAN, BF16X6_PLAN, MMA_WARPS, OPERATOR_WARPS, PRODUCER_SLOTS,
     PRODUCER_WARPS, WARPGROUP_WARPS, bf16x6_2_plan, engine_elements, halvable,
     _halved, prefer_mma_sync, roles_asked, split_of, tf32_operands,
     tf32_refusal)
-from tensorforge.generators.element_group.lanes import (
+from tensorforge.plan.element_group.lanes import (
     Lanes, fma_form, lane_elements, lanes_only, lanes_plan)
-from tensorforge.generators.element_group.measured import (
+from tensorforge.plan.element_group.measured import (
     AUTO_LANES, AUTO_READ_THEN_ADDED, AUTO_SLOTS, AUTO_SLOT_TARGETS,
     DISPATCH_CHOICES, FORM_CHOICES, LANES_ONLY_CHOICES, LANES_ONLY_KINDS,
     MEASURED, STAND_IN, TILE_ARCHS, WORK_SPAN, DispatchChoice, FormChoice,
     LanesOnlyChoice, _states)
-from tensorforge.generators.element_group.model import (
+from tensorforge.plan.element_group.model import (
     ASYNC_LOWERINGS, BF16X6_2, BF16X6_BLOCK, HALVES, MIN_ELEMENTS,
     SHARED_RESERVE, TARGETS, Cones, GroupSection, accuracy_asked,
     mixed_projections, mixes_intermediate, operator_numbers, operator_work,
     output_columns, read_then_added, slot_signature, unstored)
-from tensorforge.generators.element_group.reading import classify
-from tensorforge.generators.element_group.slots import slot_lines, slots_plan
-from tensorforge.generators.element_group.tile import (
+from tensorforge.plan.element_group.reading import classify
+from tensorforge.plan.element_group.slots import slot_lines, slots_plan
+from tensorforge.plan.element_group.tile import (
     ElementGroup, asynchronous, ffma_split, lower, output_asked, _output_twins,
     prepared, ring_asked, roles_refusal, scaled_product, shared_bytes, split,
     split_chosen, star_asked, streamed, table_elements, tile_asked, tile_plan,

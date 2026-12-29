@@ -23,7 +23,7 @@ import numpy as np
 from tensorforge.common.basic_types import Addressing, DataFlowDirection, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import MultilinearDescr
+from tensorforge.plan.descriptions import MultilinearDescr
 
 NAME = "gemm_add_accumulate_f64"
 DTYPE = Datatype.F64

@@ -21,7 +21,7 @@ from tensorforge.common.helper import generate_tmp_matrix
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.generators import elementwise as ew
-from tensorforge.generators.descriptions import GemmDescr
+from tensorforge.plan.descriptions import GemmDescr
 
 NAME = "elementwise_slice_after_whole"
 DTYPE = Datatype.F32

@@ -38,8 +38,8 @@ def _tcgen05_columns(section, step):
     Apart is this decision, not columns that differ: a step of one product
     has its own columns either way, and with B streamed its pieces are the
     ring's chunks, each its own round."""
-    from tensorforge.generators.element_group import (PART_UNITS, STAR_SLOTS,
-                                                      folded, matrix_shape)
+    from tensorforge.plan.element_group import (PART_UNITS, STAR_SLOTS,
+                                                folded, matrix_shape)
     _, n_, _ = matrix_shape('tcgen05', 100)
     n = -(-(step.rows[1] - step.rows[0]) // n_) * n_
     if folded(section, step):
@@ -82,7 +82,7 @@ def _big_column(section, step) -> Optional[int]:
     one slot of D's columns behind D's slots (`TileRows.dslots`), the
     leading products' accumulator, which the epilogue warpgroup drains
     (`_tile_drain`); None otherwise."""
-    from tensorforge.generators.element_group import BF16X6_2, matrix_shape
+    from tensorforge.plan.element_group import BF16X6_2, matrix_shape
     tile = section.tile
     if tile is None or tile.split != BF16X6_2 or step.lowering != 'tcgen05':
         return None
@@ -206,7 +206,7 @@ class MultiElementOperators(AbstractInstruction):
         asks for -- each by the warpgroups of its role, whole, as the
         collective is (`pir.roles.emit_budgets`)."""
         from tensorforge.backend.pir.roles import emit_budgets
-        from tensorforge.generators.element_group import register_budgets
+        from tensorforge.plan.element_group import register_budgets
         budgets = register_budgets(self._group)
         if budgets is None:
             return
@@ -257,9 +257,9 @@ class MultiElementOperators(AbstractInstruction):
         bytes, and its barriers, between the input ring's producer and its
         consumers.  Not zeroed: the readers read the rows a copy wrote, the
         last chunk's rounded to four floats as the copy moves them."""
-        from tensorforge.generators.element_group import (chunk_floats,
-                                                          chunked_input,
-                                                          tile_input_rounds)
+        from tensorforge.plan.element_group import (chunk_floats,
+                                                    chunked_input,
+                                                    tile_input_rounds)
         section = self._group.section
         chunked = chunked_input(section)
         if chunked is None:
@@ -305,7 +305,7 @@ class MultiElementOperators(AbstractInstruction):
     def _ring_windows(self, builder, tid, threads) -> None:
         """The producer's ring's slots' windows of every input, zeroed
         (`_ring`)."""
-        from tensorforge.generators.element_group import chunked_input
+        from tensorforge.plan.element_group import chunked_input
         section = self._group.section
         elements = self._group.elements
         fp = ScalarType(section.dtype)
@@ -425,7 +425,7 @@ class MultiElementOperators(AbstractInstruction):
         who hold a slot for the chunks `element_group.ring_hold` says."""
         from tensorforge.backend.instructions.compute.primitives import \
             nvidia
-        from tensorforge.generators.element_group import (
+        from tensorforge.plan.element_group import (
             ASYNC_LOWERINGS, WARPGROUP_WARPS, chunk_volume, prepared_table,
             ring_chunks, ring_hold, table_type, tile_chunks)
         section = self._group.section

@@ -35,7 +35,7 @@ from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.options import parse_slot_access
 from tensorforge.frontend.yateto import DescriptionReader, YatetoFrontend
-from tensorforge.generators import element_group
+from tensorforge.plan import element_group
 
 #: The slot form by itself.
 SLOTS = {'multi_element': 'force', 'multi_element_fma': 'slots',

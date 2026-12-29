@@ -35,9 +35,9 @@ from tensorforge.common.matrix.spp import MaskSPP
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import AddOperator
 from tensorforge.common.options import Options
-from tensorforge.generators.descriptions import (MultilinearDescr,
-                                                 ReductionDescr)
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import (MultilinearDescr,
+                                           ReductionDescr)
 from tensorforge.reference import kernel_eval
 from test_image_lanes import _setting_the_lanes
 

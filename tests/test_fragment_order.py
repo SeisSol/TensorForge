@@ -340,7 +340,7 @@ def _multilinear(a_shape, b_shape, *, kslice=None, nslice=None, target=None):
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor
     from tensorforge.common.context import Context
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
 
     def t(shape, alias, addressing, bbox=None, is_tmp=False):
         return Tensor(list(shape), addressing,

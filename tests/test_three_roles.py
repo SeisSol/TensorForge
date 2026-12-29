@@ -34,7 +34,7 @@ from harness import machine
 from harness.element_group import every
 from tensorforge.backend.pir.passes import verify
 from tensorforge.common.basic_types import Datatype
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: The three roles asked for, where they take: tcgen05's folded star, B
 #: streamed prepared.

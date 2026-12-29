@@ -17,11 +17,11 @@ from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import Operation
-from tensorforge.generators.descriptions import (ElementwiseDescr,
-                                                 GemmDescr,
-                                                 MultilinearDescr,
-                                                 GridBarrierDescr,
-                                                 SiblingDescr)
+from tensorforge.plan.descriptions import (ElementwiseDescr,
+                                           GemmDescr,
+                                           MultilinearDescr,
+                                           GridBarrierDescr,
+                                           SiblingDescr)
 from tensorforge.analysis.families import find_repeats
 from tensorforge.generators.rolling import ForDescr, _chunks, roll, unroll
 
@@ -2010,7 +2010,7 @@ def test_a_factor_the_loop_binds_is_read_inside_it():
         return SubTensor(Tensor([], scalar, BoundingBox([], []),
                                 alias=alias, datatype=DTYPE))
 
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
     acc = make('acc', [])
     descrs = []
     for k in range(6):
@@ -2059,7 +2059,7 @@ def test_a_run_reads_its_table_and_its_factor_inside_the_loop():
     destination is read by the scalar contraction instead.
     """
     import re
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
 
     def number(alias):
         return SubTensor(Tensor([], Addressing.SCALAR, BoundingBox([], []),

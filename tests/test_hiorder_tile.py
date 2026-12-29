@@ -48,7 +48,7 @@ from harness import machine
 from harness.element_group import every
 from tensorforge.backend.pir.passes import verify
 from tensorforge.common.basic_types import Datatype
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: The high-order tile asked for.
 HIGH = {'matrix_engine': 'auto', 'matrix_tile': 'high'}

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""A section in the multi-element layout (`generators.element_group`),
+"""A section in the multi-element layout (`plan.element_group`),
 lowered: a block is a group of E warps, one a multiplication and one an
 element, and the batch loop hands it E consecutive elements a trip
 (`Trip.ELEMENT_GROUP`).  Two instructions write the section:

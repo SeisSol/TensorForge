@@ -68,8 +68,8 @@ def test_offered_where_the_path_is_faster(arch, dtype, wide):
 
 
 def test_rolled_twins_only_where_a_reduction_is_long_enough():
-  from tensorforge.generators.descriptions import contraction_lengths
   from tensorforge.generators.tuning import _flat
+  from tensorforge.plan.descriptions import contraction_lengths
   longest = max(contraction_lengths(_flat(_local_flux()())))
   rolls = {t.get('k_unroll_max') for t in _offered('sm_90', Datatype.F64)[1:]}
   assert (16 in rolls) == (longest > 16)
@@ -155,7 +155,7 @@ def _matrix_issues(arch):
   from tensorforge.common.basic_types import Addressing
   from tensorforge.common.matrix.boundingbox import BoundingBox
   from tensorforge.common.matrix.tensor import SubTensor, Tensor
-  from tensorforge.generators.descriptions import GemmDescr
+  from tensorforge.plan.descriptions import GemmDescr
   import contextlib
   import io
 

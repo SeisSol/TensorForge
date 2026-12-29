@@ -31,8 +31,8 @@ from tensorforge.common.helper import generate_tmp_matrix
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.options import Options
-from tensorforge.generators.descriptions import GemmDescr
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import GemmDescr
 from tensorforge.reference import kernel_eval as ke
 
 SHARD = re.compile(r'(?:float|double) \* (v\d+_shard) = &totalShrMem\[\d+\];')

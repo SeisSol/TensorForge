@@ -24,7 +24,7 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import MaxOperator
 from tensorforge.generators import elementwise as ew
-from tensorforge.generators.descriptions import ReductionDescr
+from tensorforge.plan.descriptions import ReductionDescr
 
 DTYPE = Datatype.F32
 BATCH = 4

@@ -20,7 +20,7 @@ import pytest
 
 from small_lists import N, Operations
 from tensorforge.common.basic_types import Datatype
-from tensorforge.generators.descriptions import MultilinearDescr
+from tensorforge.plan.descriptions import MultilinearDescr
 
 TARGETS = ('sm_90', 'gfx90a', 'gfx942', 'gfx950', 'gfx1150', 'gfx1201',
            'gfx1250', 'gfx1251')

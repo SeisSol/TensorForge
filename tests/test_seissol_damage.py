@@ -35,8 +35,8 @@ import pytest
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 from tensorforge.frontend.yateto import DescriptionReader
-from tensorforge.generators.descriptions import MultilinearDescr
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import MultilinearDescr
 
 FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "kernels" / "seissol_damage.json"
 TARGETS = [("sm_86", "cuda"), ("gfx942", "hip"), ("gfx1150", "hip"),

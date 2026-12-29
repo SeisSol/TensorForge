@@ -18,12 +18,13 @@ from __future__ import annotations
 
 import pytest
 
-from tensorforge.backend.instructions.compute import packing, split
+from tensorforge.backend.instructions.compute import packing
 from tensorforge.backend.instructions.compute.primitives import amd
 from tensorforge.backend.instructions.compute.primitives.amd import layouts
 from tensorforge.backend.pir.build import IRBuilder
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
+from tensorforge.plan import split
 
 from test_amd_tiling import _Recorder, _operand
 
@@ -159,7 +160,7 @@ def _emulated(monkeypatch, a, b_cols=9, threads=32, **options):
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
     from tensorforge.common.options import Options
-    from tensorforge.generators.descriptions import GemmDescr
+    from tensorforge.plan.descriptions import GemmDescr
     from tensorforge.generators.generator import Generator
     from tensorforge.generators.lanes import LaneConfig
     from tensorforge.backend.instructions.compute.primitives.amd import tiling

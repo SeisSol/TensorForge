@@ -31,9 +31,9 @@ from tensorforge.common.exceptions import GenerationError
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.options import Options
-from tensorforge.generators import stacking
+from tensorforge.plan import stacking
 from tensorforge.common.operation import Operation
-from tensorforge.generators.descriptions import ElementwiseDescr, GemmDescr
+from tensorforge.plan.descriptions import ElementwiseDescr, GemmDescr
 from tensorforge.generators.generator import Generator
 from tensorforge.reference import kernel_eval
 

@@ -90,8 +90,8 @@ def _windowed(monkeypatch, emulated, **options):
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
     from tensorforge.common.options import Options
-    from tensorforge.generators.descriptions import GemmDescr
     from tensorforge.generators.generator import Generator
+    from tensorforge.plan.descriptions import GemmDescr
     monkeypatch.setattr(tiling, 'EMULATION', emulated)
     a = np.zeros((64, 35))
     a[1:54] = np.random.default_rng(5).standard_normal((53, 35))

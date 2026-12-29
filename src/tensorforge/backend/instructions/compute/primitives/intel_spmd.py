@@ -89,7 +89,8 @@ from tensorforge.backend.pir import engines, terms
 from tensorforge.backend.pir.core import BOOL, INDEX, ScalarType
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.exceptions import GenerationError, InternalError
-from .. import rowpack, split
+from tensorforge.plan import split
+from .. import rowpack
 from ..bitlayout import Bit, BitLayout, Place, packed
 from ..strategy import Strategy, whole
 

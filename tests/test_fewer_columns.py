@@ -29,7 +29,7 @@ import test_multi_element as me
 import test_nodal_corrector as nodal
 import test_slot_cover as cover
 from harness.subject import Subject
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 from tensorforge.reference import kernel_eval
 
 #: The characteristics that enter a cell through a face.

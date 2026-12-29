@@ -20,9 +20,9 @@ from tensorforge.common.basic_types import Addressing, Datatype, Residence
 from tensorforge.common.context import Context, Options
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import GemmDescr
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.operator_copies import copy_operators
+from tensorforge.plan.descriptions import GemmDescr
 
 F64 = Datatype.F64
 VALUES = np.random.default_rng(7).uniform(0.5, 1.5, size=(56, 56))

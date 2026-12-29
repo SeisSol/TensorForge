@@ -69,7 +69,7 @@ def _reference_for_case(case, inputs: Dict[str, np.ndarray],
         return case.reference(inputs, dest_in)
 
     # Auto-reference via the first descr's Multilinear structure.
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
     descr_list = case.descr_list()
     if len(descr_list) != 1 or not isinstance(descr_list[0], MultilinearDescr):
         raise RuntimeError(

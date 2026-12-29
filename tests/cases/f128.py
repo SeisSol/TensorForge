@@ -11,7 +11,7 @@ hints `test_nontemporal.py` checks per vendor.
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import GemmDescr
+from tensorforge.plan.descriptions import GemmDescr
 
 NAME = "gemm_square_16_f128"
 DTYPE = Datatype.F128

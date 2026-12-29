@@ -34,7 +34,7 @@ from tensorforge.backend.pir.core import Uniformity
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.exceptions import InternalError
-from tensorforge.generators.descriptions import GemmDescr, GuardLiteral
+from tensorforge.plan.descriptions import GemmDescr, GuardLiteral
 
 from test_amd_wave_in_step import ROWS, Kernel, operand
 

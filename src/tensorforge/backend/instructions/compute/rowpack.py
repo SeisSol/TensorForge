@@ -23,7 +23,7 @@ answers it lowers and which it takes by itself (`row_caps`):
   the hand-written PVC volume's q8 tile).
 * `dense`: `E` elements' `Q E` rows on whole tiles, `Q E` near a multiple of
   `H` (63 of 64 for seven elements, 72 of 72 for eight) -- the multi-element
-  layout's tiles (`generators.element_group`).
+  layout's tiles (`plan.element_group`).
 * `pad`: `ceil(Q / H)` tiles an element, the last one mostly zero (Intel's
   explicit-vector DPAS).
 * `transposed`: the elements on the instruction's wide side and the basis

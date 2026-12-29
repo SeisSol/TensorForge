@@ -29,9 +29,9 @@ from tensorforge.common.context import Context
 from tensorforge.common.exceptions import InternalError
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import (ElementwiseDescr,
-                                                 GuardLiteral,
-                                                 OperationDescription)
+from tensorforge.plan.descriptions import (ElementwiseDescr,
+                                           GuardLiteral,
+                                           OperationDescription)
 from tensorforge.common.operation import Operation
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.lanes import LaneConfig

@@ -28,7 +28,7 @@ import pytest
 import test_hiorder_tile as hot
 import test_multi_element as me
 import test_multi_element_async as tma
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 
 def test_the_options_default_to_auto():

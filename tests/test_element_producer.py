@@ -31,7 +31,7 @@ import pytest
 import test_multi_element as me
 from harness.element_group import every
 from tensorforge.common.basic_types import Datatype
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: The asynchronous engines, asked for where the target has one: the
 #: option's default holds the tiling to mma_sync (`Options.matrix_engine`).

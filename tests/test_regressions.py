@@ -582,7 +582,7 @@ def _predictor_descrs():
     from tensorforge.common.basic_types import Addressing
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
 
     M, N, T, LO, HI = 32, 13, 4, 10, 20
 
@@ -1066,7 +1066,7 @@ def test_reduction_reads_a_slice_at_its_offset(backend, arch):
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
     from tensorforge.common.operation import AddOperator
-    from tensorforge.generators.descriptions import ReductionDescr
+    from tensorforge.plan.descriptions import ReductionDescr
 
     def tensor(shape, alias):
         return Tensor(list(shape), Addressing.STRIDED,
@@ -1136,7 +1136,7 @@ def _one_lane_window(backend, arch):
     from tensorforge.common.basic_types import Addressing
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import GemmDescr
+    from tensorforge.plan.descriptions import GemmDescr
     rows, cols, lo, hi = 1, 9, 1, 3
     a = Tensor([rows, 4], Addressing.NONE, BoundingBox([0, lo], [rows, hi]),
                alias="A", datatype=Datatype.F32)

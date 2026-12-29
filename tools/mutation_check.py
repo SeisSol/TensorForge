@@ -118,9 +118,9 @@ ASYNCMEM = Path('src/tensorforge/backend/pir/asyncmem.py')
 PIPE = Path('src/tensorforge/backend/pir/pipeline.py')
 VALUES = Path('src/tensorforge/backend/pir/values.py')
 ROWS = Path('src/tensorforge/backend/pir/rows.py')
-STACKING = Path('src/tensorforge/generators/stacking.py')
+STACKING = Path('src/tensorforge/plan/stacking.py')
 ME_SECTION = Path('src/tensorforge/backend/instructions/compute/multi_element')
-ME_GROUP = Path('src/tensorforge/generators/element_group')
+ME_GROUP = Path('src/tensorforge/plan/element_group')
 TERMS = Path('src/tensorforge/backend/pir/terms.py')
 GRIDDEP = Path('src/tensorforge/backend/pir/griddep.py')
 CUDA_LEXIC = Path('src/tensorforge/common/vm/lexic/cuda_lexic.py')
@@ -2294,10 +2294,10 @@ GROUPS = {
          sub(PTR, "    if mode == 'auto' and not getattr(obj, 'assigned', False):\n      return None\n",
              '', 1)),
         ('an accumulation taken for an assignment',
-         sub(Path('src/tensorforge/generators/descriptions.py'),
+         sub(Path('src/tensorforge/plan/descriptions.py'),
              '  if not add:\n    tensor.assigned = True\n', '  tensor.assigned = True\n', 1)),
         ('no write taken for an assignment',
-         sub(Path('src/tensorforge/generators/descriptions.py'),
+         sub(Path('src/tensorforge/plan/descriptions.py'),
              '  if not add:\n    tensor.assigned = True\n', '  pass\n', 1)),
         ('CUDA without the coherent read',
          sub(CUDA_LEXIC, "    return (f'reinterpret_cast<{elem} *>(__ldcg(reinterpret_cast<'\n",
@@ -3626,7 +3626,7 @@ GROUPS = {
     # stale without anything failing loudly enough.
     'data': ('tests/test_regressions.py', [
         ('a list handed to Tensor.data',
-         sub(Path('src/tensorforge/generators/descriptions.py'),
+         sub(Path('src/tensorforge/plan/descriptions.py'),
              'data=(np.array(alpha, dtype=float)',
              'data=([alpha]', 1)),
         ('the shape check dropped',
@@ -6818,7 +6818,7 @@ GROUPS = {
          sub(ME_SECTION, '            b.fence(FenceKind.PROXY)\n            b.barrier(trip.meet)\n        if flight:',
              '            b.fence(FenceKind.PROXY)\n        if flight:', 1)),
     ]),
-    # The multi-element layout (`generators.element_group`, `compute.
+    # The multi-element layout (`plan.element_group`, `compute.
     # multi_element`, `Trip.ELEMENT_GROUP`): the classification and its
     # steps, the fill rule, the option, the loop's group, and the lowerings
     # -- the FMA forms and the matrix tiling: the staging and the operators'
@@ -8402,7 +8402,7 @@ GROUPS = {
              '            if (len(terms) % len(want) or tuple(terms) != want * whole):\n',
              '            if False:\n', 1)),
         ('the order split.products is asked for ignored',
-         sub(Path('src/tensorforge/backend/instructions/compute/split.py'),
+         sub(Path('src/tensorforge/plan/split.py'),
              "    sign = -1 if order == 'smallest' else 1\n",
              '    sign = -1\n', 1)),
         ('the stacked tile issuing its products backwards',
@@ -15526,7 +15526,7 @@ GROUPS['slotorder'] = ('tests/test_slot_order.py -n 4', [
 #: A contraction whose boxes leave an index nothing to run over.
 POINTWISE = Path(
     'src/tensorforge/backend/instructions/builders/pointwise_builders.py')
-DESCRIPTIONS = Path('src/tensorforge/generators/descriptions.py')
+DESCRIPTIONS = Path('src/tensorforge/plan/descriptions.py')
 GROUPS['boxesapart'] = (
     'tests/test_boxes_apart.py tests/test_zero_product.py -n 4', [
     ('a contraction that sums nothing built over the range it leaves',

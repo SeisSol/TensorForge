@@ -48,7 +48,7 @@ class _SlotTrip(_LaneTrip):
 
     def __init__(self, builder, context, group, symbols, carried=None):
         super().__init__(builder, context, group, symbols)
-        from tensorforge.generators import element_group
+        from tensorforge.plan import element_group
         plan = group.lanes
         self.carried = carried
         self.mapping, self.exchange = plan.mapping, plan.exchange
@@ -104,7 +104,7 @@ class _SlotTrip(_LaneTrip):
                                                                    row)
         if value is not None:
             return value
-        from tensorforge.generators.element_group import unstored
+        from tensorforge.plan.element_group import unstored
         if unstored(tensor) and (self.areas is None
                                  or not self.areas.holds(tensor)):
             raise InternalError(f'the slot form reads row {row} of '
@@ -214,7 +214,7 @@ class _SlotTrip(_LaneTrip):
     def ask(self, section, plans) -> None:
         """The sectors of the lanes' columns L2 is asked for at the head of a
         trip of `section` (`element_group.slot_asks`)."""
-        from tensorforge.generators.element_group import slot_asks
+        from tensorforge.plan.element_group import slot_asks
         b = self.builder
         for ask in slot_asks(
                 section, plans, self.context,
@@ -397,7 +397,7 @@ def _slot_column(trip) -> None:
     # Masked only where nothing reads the column as written behind it (a
     # phase's scaled copies, `_scaled`, or a later phase in registers): the
     # block's values stay in it.
-    from tensorforge.generators.element_group import slot_read
+    from tensorforge.plan.element_group import slot_read
     masked = (slot_read(trip.section, trip.context) == 'masked'
               and trip.mask is not None and not trip.fused
               and not (carried is not None and carried.holds(tensor))
@@ -450,7 +450,7 @@ def _parts(trip):
     its steps mix intermediates: the rows of the intermediates that a few
     rows of the output take are computed, shuffled and dropped, and what
     they are computed from is held from its first reading on."""
-    from tensorforge.generators.element_group import rows_read
+    from tensorforge.plan.element_group import rows_read
     count = trip.group.lanes.part
     if not count:
         yield
@@ -471,7 +471,7 @@ def _slots(trip) -> None:
     the warps of the block each its own elements -- no loop over columns,
     no guard of a share -- and in a chained section's phase the scaled
     copies after it (`_slot_chained`)."""
-    from tensorforge.generators import element_group
+    from tensorforge.plan import element_group
     plan = trip.group.lanes
     trip.rows = plan.ranges[0]
     trip.need = trip.cones.need(range(*trip.rows))
@@ -529,7 +529,7 @@ class _Carried:
         adds to (`Carry.late`), but those an earlier one left to this.  Of
         what nothing stores (`element_group.unstored`) every one, for its
         place in shared memory where it has one (`_Areas`)."""
-        from tensorforge.generators.element_group import unstored
+        from tensorforge.plan.element_group import unstored
         n = self.number.get(id(tensor))
         if unstored(tensor):
             for i in rows:
@@ -740,7 +740,7 @@ class _Areas:
 def _slot_areas(context, group, symbols) -> Optional[_Areas]:
     """What the warp writes of the group's outputs out of shared memory, or
     None where every lane writes its own."""
-    from tensorforge.generators.element_group import slot_areas
+    from tensorforge.plan.element_group import slot_areas
     areas = slot_areas(group.section, group.lanes, context,
                        lambda t: symbols[id(t)].start_align_bytes())
     return _Areas(areas) if areas else None
@@ -756,7 +756,7 @@ def _slot_chained(builder, context, group, symbols) -> list:
     theirs -- the scaled copies of a phase's output from the column the
     lane holds, and a phase of copies alone each lane its columns of them.
     The phases' trips, for their tables."""
-    from tensorforge.generators import element_group
+    from tensorforge.plan import element_group
     section = group.section
     trips = []
     carry = group.lanes.carry

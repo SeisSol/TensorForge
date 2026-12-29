@@ -32,7 +32,7 @@ from tensorforge.analysis.antiunify import (Generalization, Skeleton,
                                             _scratch_origins, _slots,
                                             anti_unify, operand_key,
                                             skeleton)
-from tensorforge.generators.descriptions import OperationDescription
+from tensorforge.plan.descriptions import OperationDescription
 
 
 @dataclass(frozen=True)

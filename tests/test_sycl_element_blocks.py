@@ -536,7 +536,7 @@ def test_a_transfer_inside_a_region_keeps_its_lanes():
     from tensorforge.common.basic_types import Addressing
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import GuardLiteral
+    from tensorforge.plan.descriptions import GuardLiteral
     descrs = _descrs('gpu_volume')
     flag = SubTensor(Tensor([1], Addressing.PTR_BASED, BoundingBox([0], [1]),
                             alias='c', datatype=Datatype.BOOL))

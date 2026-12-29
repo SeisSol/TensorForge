@@ -30,7 +30,7 @@ from harness.subject import Subject
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.options import parse_slot_cover
-from tensorforge.generators import element_group
+from tensorforge.plan import element_group
 from tensorforge.reference import kernel_eval
 
 #: The slot form by itself.

@@ -26,8 +26,8 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.packing import KINDS, Packing, pack, pack_union
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.options import Options
-from tensorforge.generators.descriptions import GemmDescr
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import GemmDescr
 
 #: Kernels over one element a multiplication, whatever a target's default is.
 pytestmark = pytest.mark.usefixtures('per_element')
@@ -336,7 +336,7 @@ def test_an_empty_column_reads_zero_behind_a_full_one_read_whole(skip):
     import contextlib
     import io
 
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
     from tensorforge.reference import kernel_eval
 
     rows, cols, n = 16, 3, 4
@@ -931,7 +931,7 @@ def _multiplied(values, window=None, first=0, datatype=Datatype.F64,
     import io
 
     from harness import evaluate
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
     from tensorforge.reference import kernel_eval
 
     several = isinstance(values, list)
@@ -1060,7 +1060,7 @@ def test_two_slices_of_an_operator_lie_side_by_side_for_the_same_lanes(
     import io
 
     from harness import evaluate
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
     from tensorforge.reference import kernel_eval
 
     values = _band(rows=64, cols=7, runs=[(c, 57 + c) for c in range(7)])
@@ -1215,7 +1215,7 @@ def test_the_max_1550_reads_whole_blocks_unasked(options, held, datatype,
     import io
 
     import sycl_oracle
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
 
     # what the generator writes does not depend on the machine's `ocloc`
     monkeypatch.setattr(toolchain, "intel_dpas_tf32", lambda *a, **k: None)

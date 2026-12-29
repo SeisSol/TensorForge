@@ -6,7 +6,7 @@
 Everything here answers a question *about* a kernel rather than contributing
 to building one: how much arithmetic it contains, how many bytes it has to
 move, what its arithmetic intensity is.  Kept out of
-:mod:`tensorforge.generators.descriptions` deliberately -- a descriptor
+:mod:`tensorforge.plan.descriptions` deliberately -- a descriptor
 describes what to compute, and a cost is a claim about the machine, which is a
 different kind of statement and changes for different reasons.
 """

@@ -32,7 +32,7 @@ from tensorforge.backend.symbol import SymbolType
 from tensorforge.common.basic_types import (RUNTIME, DataFlowDirection,
                                             FlagMode, GeneralLexicon,
                                             Residence, element_addressing)
-from tensorforge.generators import stacking
+from tensorforge.plan import stacking
 
 from .layout import ctype, element_bytes
 

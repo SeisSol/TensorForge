@@ -279,7 +279,7 @@ def _scalar(trip, view):
     description has it, one of the element's own (`element_group.
     own_number`), read once a trip, or the value the kernel is handed
     (`element_group.Role.SCALAR`)."""
-    from tensorforge.generators.element_group import known_number, own_number
+    from tensorforge.plan.element_group import known_number, own_number
     b, tensor = trip.builder, view.tensor
     if own_number(view):
         at = tuple(int(x) for x in view.offset)

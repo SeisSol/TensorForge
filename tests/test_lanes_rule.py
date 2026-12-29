@@ -30,7 +30,7 @@ def _local_flux(m=40, n=4, faces=4, datatype=Datatype.F32):
     from tensorforge.common.basic_types import Addressing
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
 
     def tensor(shape, alias, addressing, is_tmp=False):
         return Tensor(list(shape), addressing, BoundingBox([0, 0], list(shape)),

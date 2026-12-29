@@ -37,7 +37,7 @@ from typing import Optional
 
 from tensorforge.common.exceptions import GenerationError
 from tensorforge.common.matrix.boundingbox import BoundingBox
-from tensorforge.generators.descriptions import OperationDescription
+from tensorforge.plan.descriptions import OperationDescription
 
 
 #: How many conditions a use of a temporary may leave open before the plan

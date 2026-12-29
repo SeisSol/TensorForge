@@ -53,7 +53,7 @@ import yaml
 
 from tensorforge.common.context import Context
 from tensorforge.generators import lanes as lane_config
-from tensorforge.generators.descriptions import contraction_lengths
+from tensorforge.plan.descriptions import contraction_lengths
 
 SHIPPED = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                        'preferences.yml')

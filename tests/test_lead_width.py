@@ -451,8 +451,8 @@ def _run_case(monkeypatch, M, N, width, align=16, dtype=None):
     from tensorforge.common.context import Context, Options
     from tensorforge.common.matrix.boundingbox import BoundingBox
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import GemmDescr
     from tensorforge.generators.generator import Generator
+    from tensorforge.plan.descriptions import GemmDescr
     from tensorforge.reference.kernel_eval import evaluate_wave
 
     dtype = dtype or Datatype.F32

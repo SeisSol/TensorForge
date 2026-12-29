@@ -18,8 +18,9 @@ import itertools
 
 import pytest
 
-from tensorforge.backend.instructions.compute import packing, split
+from tensorforge.backend.instructions.compute import packing
 from tensorforge.common.basic_types import Datatype
+from tensorforge.plan import split
 
 
 # -- what an axis has left over -------------------------------------------- #

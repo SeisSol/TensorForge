@@ -63,7 +63,7 @@ import numpy as np
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 
-from .descriptions import MultilinearDescr
+from tensorforge.plan.descriptions import MultilinearDescr
 
 #: ``C[i, j] = sum_k L[i, k] R[k, j]`` in the descriptions' notation.
 MATMUL = [[0, -1], [-1, 1]]

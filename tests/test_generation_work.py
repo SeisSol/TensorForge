@@ -34,8 +34,8 @@ from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.generators import generator as generators
 from tensorforge.generators import narrow
-from tensorforge.generators.descriptions import GridBarrierDescr
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import GridBarrierDescr
 
 CASES = Path(__file__).resolve().parent / 'cases'
 

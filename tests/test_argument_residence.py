@@ -26,7 +26,7 @@ from tensorforge.common.exceptions import GenerationError
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.spp import ListSPP
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import GemmDescr
+from tensorforge.plan.descriptions import GemmDescr
 from tensorforge.generators.kernel_params import KernelParam
 from tensorforge.generators.generator import Generator
 from tensorforge.reference import kernel_eval

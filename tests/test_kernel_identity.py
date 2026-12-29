@@ -30,10 +30,10 @@ from tensorforge.common.context import Context, Options
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.spp import MaskSPP
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import GemmDescr
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.identity import (KernelNameCollision,
                                               KernelRegistry, registry)
+from tensorforge.plan.descriptions import GemmDescr
 
 BACKEND, ARCH = "cuda", "sm_86"
 

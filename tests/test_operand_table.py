@@ -374,8 +374,8 @@ def test_a_parameter_table_is_not_emitted_inside_the_loop():
 
 
 def _generator_with_table():
-    from tensorforge.generators.descriptions import GemmDescr
     from tensorforge.generators.generator import Generator
+    from tensorforge.plan.descriptions import GemmDescr
 
     pool = {}
 
@@ -453,7 +453,7 @@ def test_a_generator_without_a_table_emits_what_it_did_before():
 
 def _contributions_for_signature():
     from tensorforge.common.matrix.tensor import SubTensor
-    from tensorforge.generators.descriptions import GemmDescr
+    from tensorforge.plan.descriptions import GemmDescr
 
     def view(alias, shape):
         return SubTensor(Tensor(list(shape), Addressing.STRIDED,

@@ -28,7 +28,7 @@ import pytest
 import test_multi_element as me
 import test_nodal_corrector as corrector
 import test_nodal_predictor_oracle as npo
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: Kernels over one element a multiplication, whatever a target's default is.
 pytestmark = pytest.mark.usefixtures('per_element')

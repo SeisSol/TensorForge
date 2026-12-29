@@ -49,7 +49,8 @@ from tensorforge.backend.pir.core import (
     LaneAxis, RegisterLayout, SCALAR_LAYOUT, ScalarType, join_layout)
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.exceptions import InternalError
-from .. import broadcast, ranking, rowpack, split
+from tensorforge.plan import split
+from .. import broadcast, ranking, rowpack
 from . import intel_spmd
 from ..bitlayout import packed
 from ..routes import lead_route

@@ -36,8 +36,8 @@ def _three_roles(context, group):
     the warpgroup behind that (`mma`), each meeting on a named barrier of
     its own -- NVIDIA's top three (`roles.first_id`)."""
     from tensorforge.backend.pir.roles import Role, RoleSplit, first_id
-    from tensorforge.generators.element_group import (MMA_WARPS,
-                                                      OPERATOR_WARPS)
+    from tensorforge.plan.element_group import (MMA_WARPS,
+                                                OPERATOR_WARPS)
     elements, lanes = group.elements, group.threads
     return RoleSplit((Role('star', lanes * elements, warps=(0, elements)),
                       Role('operator', lanes * OPERATOR_WARPS,
@@ -51,7 +51,7 @@ def _rowless(section) -> bool:
     """Whether the block runs the high-order tile's own layout on wgmma
     (`element_group.rowless`): consumer warpgroups over dense rows and the
     producer's warps, no warp an element's."""
-    from tensorforge.generators.element_group import rowless
+    from tensorforge.plan.element_group import rowless
     return rowless(section)
 
 
@@ -59,7 +59,7 @@ def _tile_consumers(section) -> tuple:
     """`(arrivals, roles)` of a ring the high-order tile's consumer
     warpgroups drain (`_tile_roles`): one arrival a warp of theirs, each
     behind the warp's barrier, and their roles."""
-    from tensorforge.generators.element_group import WARPGROUP_WARPS
+    from tensorforge.plan.element_group import WARPGROUP_WARPS
     if section.tile.engine == 'tcgen05':
         # The input ring's: tcgen05's star bands, a warp's arrival each.
         return WARPGROUP_WARPS * section.tile.bands, ('star',)
@@ -75,15 +75,15 @@ def _tile_roles(context, group):
     producer's warps behind them (`producer`) -- NVIDIA's top ids
     (`roles.first_id`)."""
     from tensorforge.backend.pir.roles import Role, RoleSplit, first_id
-    from tensorforge.generators.element_group import (TILE_PRODUCER_WARPS,
-                                                      WARPGROUP_WARPS)
+    from tensorforge.plan.element_group import (TILE_PRODUCER_WARPS,
+                                                WARPGROUP_WARPS)
     tile = group.section.tile
     lanes = group.threads
     if tile.engine == 'tcgen05':
         # The star bands and the epilogue warpgroup on warpgroups'
         # boundaries -- each warp its quarter of tensor memory's lanes --
         # then a warp each (`element_group.TILE_TCGEN05`).
-        from tensorforge.generators.element_group import TILE_TCGEN05
+        from tensorforge.plan.element_group import TILE_TCGEN05
         counts = {'star': WARPGROUP_WARPS * tile.bands,
                   'epilogue': WARPGROUP_WARPS}
         roles, first = (), 0

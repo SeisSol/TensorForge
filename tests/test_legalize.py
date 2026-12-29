@@ -30,11 +30,11 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import AddOperator, Operation
 from tensorforge.generators import elementwise as ew
-from tensorforge.generators.descriptions import (ElementwiseDescr,
-                                                 MultilinearDescr,
-                                                 ReductionDescr)
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.legalize import legalize
+from tensorforge.plan.descriptions import (ElementwiseDescr,
+                                           MultilinearDescr,
+                                           ReductionDescr)
 from tensorforge.reference import kernel_eval
 
 F16, F32, F64 = Datatype.F16, Datatype.F32, Datatype.F64

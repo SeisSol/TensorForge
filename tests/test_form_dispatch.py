@@ -43,9 +43,9 @@ from harness.element_group import every
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Options
 from tensorforge.frontend.yateto import DescriptionReader
-from tensorforge.generators import element_group as eg
 from tensorforge.generators import generator as generator_module
 from tensorforge.generators.generator import Generator
+from tensorforge.plan import element_group as eg
 from test_form_choices import lookups                          # noqa: F401
 
 FIXTURE = (Path(__file__).resolve().parent / 'fixtures' / 'seissol'

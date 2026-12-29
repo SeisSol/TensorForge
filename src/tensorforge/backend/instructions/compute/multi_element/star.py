@@ -26,7 +26,7 @@ def _star_numbers(trip, step, element, column) -> list:
     from the group's buffers.  Scaled products' factors (`element_group.
     Product.scalar`) are in them: the star step's product's and `step`'s
     product's, both scaling that product's A (`_star_factor`)."""
-    from tensorforge.generators.element_group import star_mixes
+    from tensorforge.plan.element_group import star_mixes
     b, section = trip.builder, trip.section
     numbers = []
     for mix, p in zip(star_mixes(section, step), step.products):
@@ -62,7 +62,7 @@ def _star_factor(trip, mixing, product):
 def _star_named(trip, step) -> bool:
     """Whether the folded star step `step`'s sums are each in a variable of
     its own (`element_group.star_sums`, `_star_link`)."""
-    from tensorforge.generators.element_group import star_sums
+    from tensorforge.plan.element_group import star_sums
     return star_sums(trip.section, step, trip.context) == 'named'
 
 
@@ -91,7 +91,7 @@ def _star_block(trip, step, numbers, element, k0, rows, live,
     the options say so (`_star_link`).  By product, `rows` values.  Read
     from the chunk of I `chunk` names where I streams in chunks
     (`_star_source`), its first row a number."""
-    from tensorforge.generators.element_group import star_mixes
+    from tensorforge.plan.element_group import star_mixes
     b, section, fp = trip.builder, trip.section, trip.fp
     mixes = star_mixes(section, step)
     lead = mixes[0].products[0]
@@ -151,7 +151,7 @@ def _star_pieces(trip, step, ring, j, base, issue, wait=True, form=None):
     picks (`_OperatorRing.take`) -- but where the wait for A's slot is B's
     too, one ring for both (`wait` False) -- or each product's resident
     stage whole, the block's steps of K at its rows."""
-    from tensorforge.generators.element_group import STAR_ROWS
+    from tensorforge.plan.element_group import STAR_ROWS
     if ring is not None:
         return [(piece, 0) for piece in ring.take(trip, j, base, issue,
                                                   wait=wait, form=form)]
@@ -224,12 +224,12 @@ class _Fold:
     ring's roles where it hands A from one to another."""
 
     def __init__(self, trip, step, M, **named):
-        from tensorforge.generators.element_group import (BF16X6_BLOCK,
-                                                          PART_UNITS,
-                                                          STAR_SLOTS,
-                                                          drain_halves,
-                                                          matrix_shape,
-                                                          ring_chunks)
+        from tensorforge.plan.element_group import (BF16X6_BLOCK,
+                                                    PART_UNITS,
+                                                    STAR_SLOTS,
+                                                    drain_halves,
+                                                    matrix_shape,
+                                                    ring_chunks)
         b, section = trip.builder, trip.section
         self.step, self.builder = step, b
         self.tmem = trip.tmem
@@ -716,7 +716,7 @@ def _star_quad(trip, step, numbers, element, first, live,
     (`_star_link`) -- as `_star_block` does for a block a number gives.
     Read from the chunk of I `chunk` names where I streams in chunks
     (`_star_source`): from its first row there."""
-    from tensorforge.generators.element_group import star_mixes
+    from tensorforge.plan.element_group import star_mixes
     b, section, fp = trip.builder, trip.section, trip.fp
     mixes = star_mixes(section, step)
     lead = mixes[0].products[0]

@@ -25,8 +25,8 @@ from tensorforge.backend.instructions.compute.scalar import (
 from tensorforge.common.basic_types import work_type
 from tensorforge.common.matrix.tensor import SubTensor
 from tensorforge.common.operation import Operation
-from tensorforge.generators.descriptions import (ElementwiseDescr,
-                                                 MultilinearDescr)
+from tensorforge.plan.descriptions import (ElementwiseDescr,
+                                           MultilinearDescr)
 
 
 class ElementwiseBuilder(OperationBuilder):

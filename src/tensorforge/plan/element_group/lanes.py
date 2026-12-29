@@ -11,11 +11,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from tensorforge.common.basic_types import Datatype
-from tensorforge.generators.element_group.model import (
+from tensorforge.plan.element_group.model import (
     Cones, GroupSection, Kind, Phase, Range, unstored)
 
 if TYPE_CHECKING:
-    from tensorforge.generators.element_group.slots import (
+    from tensorforge.plan.element_group.slots import (
         Carry, Exchange, SlotMapping)
 
 

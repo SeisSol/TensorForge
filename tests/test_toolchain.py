@@ -500,8 +500,8 @@ def _generate(arch='pvc', backend='oneapi'):
     from tensorforge.common.basic_types import Addressing, Datatype
     from tensorforge.common.context import Context
     from tensorforge.common.matrix.tensor import SubTensor, Tensor
-    from tensorforge.generators.descriptions import GemmDescr
     from tensorforge.generators.generator import Generator
+    from tensorforge.plan.descriptions import GemmDescr
     a, b, c = (SubTensor(Tensor([2, 2], Addressing.STRIDED, alias=name,
                                 datatype=Datatype.F32)) for name in 'ABC')
     gen = Generator([GemmDescr(trans_a=False, trans_b=False, a=a, b=b, c=c,

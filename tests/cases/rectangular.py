@@ -10,7 +10,7 @@ A 56x18 = 56x18 * 18x18 GEMM is the canonical SeisSol-shaped operator
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import GemmDescr
+from tensorforge.plan.descriptions import GemmDescr
 
 NAME = "gemm_56x18_x_18x18"
 DTYPE = Datatype.F32

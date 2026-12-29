@@ -27,9 +27,9 @@ from tensorforge.common.context import Context
 from tensorforge.common.operation import Operation
 from tensorforge.common.options import Options
 from tensorforge.frontend.yateto import DescriptionReader
-from tensorforge.generators.descriptions import (ElementwiseDescr,
-                                                 MultilinearDescr)
 from tensorforge.generators.generator import Generator
+from tensorforge.plan.descriptions import (ElementwiseDescr,
+                                           MultilinearDescr)
 from tensorforge.reference import kernel_eval
 
 N = 8

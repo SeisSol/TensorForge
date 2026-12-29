@@ -31,7 +31,7 @@ import test_hiorder_tile as hot
 import test_multi_element as me
 import test_multi_element_async as tma
 from harness import machine
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: wgmma's tile with I in chunks, where auto takes it whole at o8.
 WGMMA = {'matrix_input_chunks': 32}

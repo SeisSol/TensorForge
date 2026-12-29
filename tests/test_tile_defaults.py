@@ -28,7 +28,7 @@ import pytest
 import test_hiorder_tile as hot
 import test_multi_element as me
 import test_multi_element_async as tma
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 #: A context whose options ask `auto` of the star sums.
 AUTO = types.SimpleNamespace(get_user_options=lambda: types.SimpleNamespace(

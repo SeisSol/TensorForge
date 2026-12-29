@@ -405,7 +405,7 @@ def _step_reads(section, step) -> list:
     """What a step reads, as the barriers between the steps count it: its
     operands -- and, where the star step is folded into it, what the star
     step reads, which it reads now."""
-    from tensorforge.generators.element_group import folded, star_mixes
+    from tensorforge.plan.element_group import folded, star_mixes
     reads = list(step.reads())
     if folded(section, step):
         for mix in star_mixes(section, step):
@@ -593,7 +593,7 @@ def _matrix(trip, step) -> None:
     warp holds it, a store where it assigns, and nothing where the element
     is masked."""
     from tensorforge.backend.instructions.compute.primitives import nvidia
-    from tensorforge.generators.element_group import matrix_shape
+    from tensorforge.plan.element_group import matrix_shape
     b = trip.builder
     section = trip.section
     fp = trip.fp
@@ -645,7 +645,7 @@ def _matrix(trip, step) -> None:
         return _index(b, 'add', base, _box_index(
             b, row, j, (buffer.rows[0], 0), buffer.pitch), 'a')
 
-    from tensorforge.generators.element_group import tile_units
+    from tensorforge.plan.element_group import tile_units
     units = tile_units(section, step, trip.group.elements,
                        nvidia.sm_of(trip.context))
     slots, together = units.slots, units.group
@@ -971,7 +971,7 @@ def _output_box(trip, step):
     apart (`element_group.output_geometry`); one a step.  On the sixteen
     bytes every shared buffer starts on (`pir.allocate.SHARED_ALIGN_BYTES`),
     which the reductions need and the plan counts (`shared_bytes`)."""
-    from tensorforge.generators.element_group import output_geometry
+    from tensorforge.plan.element_group import output_geometry
     boxes = trip.boxes
     found = boxes.get(id(step))
     if found is None:
@@ -987,7 +987,7 @@ def _output_put(trip, step, box, m, n, value, live) -> None:
     """D's cell `(m, n)` -- row `m` of the group, the step's row `n` --
     into the staged columns of the output (`_output_box`): row `m`'s
     column, the step's first row `rows[0]` where the column holds it."""
-    from tensorforge.generators.element_group import output_geometry
+    from tensorforge.plan.element_group import output_geometry
     b = trip.builder
     lo, _, stride = output_geometry(trip.section, step)
     shift = step.rows[0] - int(step.dest.bbox.lower()[0]) - lo
@@ -1011,7 +1011,7 @@ def _bulk_output(trip, step, box, zeroed: bool = False) -> None:
     reduction a column (or an element) a launch: the only step that adds
     into the output (`element_group.output_refusal`)."""
     from tensorforge.backend.pir.engines import FenceKind
-    from tensorforge.generators.element_group import output_geometry
+    from tensorforge.plan.element_group import output_geometry
     b, fp = trip.builder, trip.fp
     tensor = step.dest
     width = step.cols[1] - step.cols[0]

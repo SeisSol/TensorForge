@@ -40,7 +40,7 @@ import test_slot_mapping as sm
 from harness.element_group import every
 from tensorforge.common.basic_types import Datatype
 from tensorforge.frontend.yateto import DescriptionReader
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 AUTO = {'multi_element': 'auto'}
 TILE = {'matrix_tile': 'high'}

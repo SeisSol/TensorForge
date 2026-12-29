@@ -36,8 +36,8 @@ from tensorforge.backend.pir import terms
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.options import registry
-from tensorforge.generators import element_group as eg
 from tensorforge.generators import tuning
+from tensorforge.plan import element_group as eg
 
 FFMA = {'accuracy': 'ffma'}
 

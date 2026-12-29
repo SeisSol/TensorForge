@@ -24,7 +24,7 @@ from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.helper import generate_tmp_matrix
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.generators.descriptions import GemmDescr
+from tensorforge.plan.descriptions import GemmDescr
 
 NAME = "register_operand_lead_slice"
 DTYPE = Datatype.F32

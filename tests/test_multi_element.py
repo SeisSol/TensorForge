@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 """The multi-element layout (`Options.multi_element`,
-`generators.element_group`, `compute.multi_element`): a block of E warps
+`plan.element_group`, `compute.multi_element`): a block of E warps
 takes E elements of the batch together, their operands staged side by side,
 the batch-constant operators once for the block, and every product of the
 section lowered by its kind.
@@ -41,7 +41,7 @@ from harness.element_group import every
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.options import Options
-from tensorforge.generators import element_group as eg
+from tensorforge.plan import element_group as eg
 
 ROOT = Path(__file__).resolve().parent.parent
 SYSTEM = 'elastic-linearck'
@@ -3010,7 +3010,7 @@ def _factor(op, scalars):
     number the description holds, else the value the kernel was handed, by
     alias in `scalars`; 1 for a product of the two alone."""
     import numpy as np
-    from tensorforge.generators.element_group.reading import _product_factor
+    from tensorforge.plan.element_group.reading import _product_factor
     factor = _product_factor(op)
     if factor is None:
         return 1.0
@@ -3026,7 +3026,7 @@ def _reference(descrs):
     an intermediate zero outside what is written.  The harness's arrays
     are the tensors' boxes."""
     import numpy as np
-    from tensorforge.generators.descriptions import MultilinearDescr
+    from tensorforge.plan.descriptions import MultilinearDescr
     ops = [op for d in descrs for op in d.operations()]
 
     def reference(inputs, dest_in, scalars=None):

@@ -55,8 +55,8 @@ from tensorforge import toolchain
 from tensorforge.toolchain import Resources, Toolchain
 from tensorforge.generators import lanes as lane_config
 from tensorforge.generators import preferences
-from tensorforge.generators.descriptions import (ElementwiseDescr,
-                                                 contraction_lengths)
+from tensorforge.plan.descriptions import (ElementwiseDescr,
+                                           contraction_lengths)
 from tensorforge.generators.lanes import LaneConfig
 
 
@@ -207,9 +207,9 @@ def _mergeable(descrs, context) -> bool:
     (`element_group.merge_refusal`): the knob the generator's own
     `merge_variants='auto'` defers to the plan for is not the tuner's to
     turn either."""
-    from tensorforge.generators import element_group
     from tensorforge.generators.rolling import ForDescr
     from tensorforge.generators.rolling import roll
+    from tensorforge.plan import element_group
     options = context.get_user_options()
     try:
         rolled = roll(list(descrs), min_count=options.merge_min_count,
@@ -319,7 +319,7 @@ SLOT_MIN_BLOCKS = (1, 2, 3)
 def slot_min_blocks(warps: int) -> Tuple[int, ...]:
     """`SLOT_MIN_BLOCKS` in blocks of `warps` warps: an SM holds as many warps
     where a block has fewer than four (`element_group.slot_warps`)."""
-    from tensorforge.generators.element_group import SLOT_WARPS
+    from tensorforge.plan.element_group import SLOT_WARPS
     return tuple(count * SLOT_WARPS // warps for count in SLOT_MIN_BLOCKS)
 
 
@@ -352,7 +352,7 @@ def _slot_warps(descrs, context: Context) -> int:
     """The warps of a block where the list takes the multi-element layout's
     slot form (`element_group.slots_plan`), 0 where it does not: only there
     is the cap the tuner's."""
-    from tensorforge.generators import element_group
+    from tensorforge.plan import element_group
     group = element_group.plan(_flat(descrs), context)
     return (group.warps if group is not None and group.lanes is not None
             and group.lanes.mapping is not None else 0)
@@ -364,7 +364,7 @@ def _stackable(descrs) -> bool:
     not take a stack, `launch_control`'s -- fails the build, and a build that
     fails has no score."""
     from tensorforge.common.exceptions import GenerationError
-    from tensorforge.generators import stacking
+    from tensorforge.plan import stacking
     try:
         stacking.stack(list(descrs), 2)
     except GenerationError:

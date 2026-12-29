@@ -184,7 +184,7 @@ def _old_prepared_table(section, step, sm):
     the forms: the reference the table is held to."""
     from tensorforge.backend.instructions.compute.multilinear import \
         _module_table_name
-    from tensorforge.generators import element_group as eg
+    from tensorforge.plan import element_group as eg
     stages = every._step_stages(section, step)
     if stages[0].streamed:
         pieces = [piece for chunk in eg.ring_chunks(section, step)
@@ -230,7 +230,7 @@ def test_the_prepared_tables_are_the_numbers_they_were(arch, order, shape):
     item 1 built, name, numbers and offsets."""
     import test_multi_element as me
     from tensorforge.backend.instructions.compute.primitives import nvidia
-    from tensorforge.generators import element_group as eg
+    from tensorforge.plan import element_group as eg
     context = me._context(arch, 's', multi_element='force',
                           matrix_engine='auto', matrix_ring='prepared')
     section, why = eg.classify(me._descrs(shape, order, 's'))
