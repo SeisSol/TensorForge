@@ -14,8 +14,8 @@ import functools
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 
-from tensorforge.backend.pir import terms
 from tensorforge.common.basic_types import Datatype
+from tensorforge.plan import terms
 from tensorforge.plan.element_group.model import (
     ASYNC_LOWERINGS, BF16X6_2, BF16X6_BLOCK, MATRIX, MATRIX_LOWERINGS,
     MIN_ELEMENTS, Buffer, GroupSection, Kind, Product, Stage, Step, Terms)
@@ -45,7 +45,7 @@ RING_CHUNK = 32
 
 #: The splits of an F32 product the high-order tile takes (`Options.
 #: matrix_split`, `TileRows.split`): 3xTF32 -- both operands in two TF32
-#: halves, `nvidia.TF32_PLAN` -- and 6xBF16 -- in three BF16 terms,
+#: halves, `terms.TF32_PLAN` -- and 6xBF16 -- in three BF16 terms,
 #: `BF16X6_PLAN` into one accumulator, `bf16x6_2_plan` into two (`6xbf16/2`,
 #: `BF16X6_2`), `BF16X6_BLOCK_PLAN` into one a block (`6xbf16/block`,
 #: `BF16X6_BLOCK`).  Every other matrix path splits in 3xTF32.
@@ -492,7 +492,7 @@ BF16X6_BLOCK_PLAN = terms.bf16x6_block()
 def async_plan(stage):
     """The emulated product a step of K of an asynchronous engine (wgmma,
     tcgen05) issues for an F32 product (`terms.TermPlan`): 3xTF32
-    (`nvidia.TF32_PLAN`) where B is staged in its halves -- 6xBF16
+    (`terms.TF32_PLAN`) where B is staged in its halves -- 6xBF16
     (`BF16X6_PLAN`) where in its BF16 terms (`Stage.form`), into two
     accumulators where the split says so (`bf16x6_2_plan`, its restart the
     stage's), into one a block under `6xbf16/block` (`BF16X6_BLOCK_PLAN`);
@@ -501,14 +501,13 @@ def async_plan(stage):
     TF32 alone, which only `Options.matrix_tf32_operands` lets a plan do
     (`tf32_refusal`).  A is always in every part: split where it is read,
     or written so.  One accumulator, D, or D and D big."""
-    from tensorforge.backend.instructions.compute.primitives import nvidia
     if stage.split and stage.form == BF16X6_2:
         return bf16x6_2_plan(stage.restart)
     if stage.split and stage.form == BF16X6_BLOCK:
         return BF16X6_BLOCK_PLAN
     if stage.split and stage.form != '3xtf32':
         return BF16X6_PLAN
-    return nvidia.TF32_PLAN if stage.split else TF32_HALVES_BY_WHOLE
+    return terms.TF32_PLAN if stage.split else TF32_HALVES_BY_WHOLE
 
 
 def async_terms(stage) -> Tuple[Tuple[int, int], ...]:
@@ -532,7 +531,6 @@ def tf32_refusal(section: GroupSection, context) -> Optional[str]:
     refuses, and the generator checks the plan it lowers again: a change
     of the fill cannot bring the trade back without the option.  Its
     split's products all: 3xTF32's three, 6xBF16's six (`Stage.form`)."""
-    from tensorforge.backend.instructions.compute.primitives import nvidia
     if section.dtype is not Datatype.F32 or tf32_operands(context):
         return None
     for step in section.steps:
@@ -543,7 +541,7 @@ def tf32_refusal(section: GroupSection, context) -> Optional[str]:
                 continue
             stage = section.stage(p.first.tensor, (p.rows, p.depth))
             full = set(BF16X6_PLAN.products if stage.form != '3xtf32'
-                       else nvidia.TF32_TERMS)
+                       else terms.TF32_TERMS)
             if set(async_terms(stage)) != full:
                 return (f'{step.lowering} would read {p.first.tensor.alias} '
                         f'in TF32 alone, two of 3xTF32\'s three products '
@@ -669,9 +667,9 @@ def register_budgets(group: 'ElementGroup') -> Optional[Tuple[int, int,
     moves registers within is the block's and zero-sum, and an `inc` past
     it waits forever.  So the element warps share what the block holds at
     its entry less what the producer keeps -- the roles' rule
-    (`pir.roles.register_budgets`), the producer and the element warps
+    (`budgets.register_budgets`), the producer and the element warps
     two roles of the block."""
-    from tensorforge.backend.pir.roles import register_budgets as moves
+    from tensorforge.plan.budgets import register_budgets as moves
     keep = group.section.registers
     if not keep or not group.section.ring:
         return None

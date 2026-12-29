@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 """How the matrix engines add up (`reference.accumulation`), a term plan's D
-on them, and the 6xBF16 family's accuracy classes (`pir.terms.ACCURACY`).
+on them, and the 6xBF16 family's accuracy classes (`plan.terms.ACCURACY`).
 
 * One instruction (`mma`), each model on sums that say what it does:
   NVIDIA's truncation two bits below the largest addend's ulp and toward
@@ -26,8 +26,8 @@ import pytest
 
 import physical_fixture as pf
 from tensorforge.backend.instructions.compute.primitives import nvidia
-from tensorforge.backend.pir import terms
 from tensorforge.common.matrix import forms
+from tensorforge.plan import terms
 from tensorforge.reference import accumulation as acc
 
 L = np.longdouble
@@ -290,7 +290,7 @@ def test_the_volume_as_the_design_runs_measured_it():
 def _class(vendor, ratios, name):
     """A plan's class by its error against FFMA's at o6 and o8.  NVIDIA's
     engines truncate every sum, and the error has a sign that adds up over a
-    run's time steps however small its norm (`pir.terms.ACCURACY`): `better`
+    run's time steps however small its norm (`plan.terms.ACCURACY`): `better`
     the plan of the least sign alone, two accumulators drained every block
     (`b2`), below 0.75x at both orders; every other `relaxed`, none FFMA's.
     DPAS rounds to nearest: below 0.75x at both, `better`; within 1.6x of

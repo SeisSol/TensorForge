@@ -2119,11 +2119,11 @@ MATRIX_SPILL_FLOOR = 1024
 def _relaxed_refused(descrs, context: Context) -> bool:
     """Whether the matrix path is one the tuner may not choose for the list:
     where a product is F32, which NVIDIA's engines compute as 3xTF32 --
-    3xTF32's class (`pir.terms.ACCURACY`), a split besides -- and the
+    3xTF32's class (`plan.terms.ACCURACY`), a split besides -- and the
     options admit FFMA's class or better only (`Options.accuracy` `ffma`,
     the default, `better`, `ffma-strict`).  F64's DMMA products are FFMA's,
     whole."""
-    from tensorforge.backend.pir import terms
+    from tensorforge.plan import terms
     asked = getattr(context.get_user_options(), 'accuracy', 'ffma')
     if terms.admits(asked, 'relaxed'):
         return False
@@ -2153,8 +2153,7 @@ def _matrix_candidates(descrs, first: Build, context: Context,
     if (not first.ok or not context.target.prefs.tune_matrix_path
             or getattr(context.get_user_options(), 'tensor_cores', None)):
         return []
-    from tensorforge.backend.instructions.compute.primitives.nvidia import (
-        sm_of)
+    from tensorforge.common.target import sm_of
     # Every product in a type the path is faster in on the part, which is
     # what each one is computed in and not the kernel's type.
     works = _product_types(descrs, context)

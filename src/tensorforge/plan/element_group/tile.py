@@ -12,8 +12,8 @@ import dataclasses
 from dataclasses import dataclass
 from typing import List, Optional, Set, Tuple
 
-from tensorforge.backend.pir import terms
 from tensorforge.common.basic_types import Datatype
+from tensorforge.plan import terms
 from tensorforge.plan.element_group.engines import (
     ASYNC_N, DRAINED_SPLITS, MMA_WARPS, OPERATOR_WARPS, PART_UNITS,
     PRODUCER_SLOTS, PRODUCER_WARPS, RING_CHUNK, RING_SLOTS, SPLIT_ROWS,
@@ -207,8 +207,8 @@ def lower(section: GroupSection, context, matrix: bool = True,
     the inputs through a producer's ring of `ring` slots (`rowless`).
     The matrix tiling is NVIDIA's: elsewhere every step takes an FMA form,
     as below sm_80."""
-    from tensorforge.backend.instructions.compute.primitives import nvidia
-    sm = (nvidia.sm_of(context)
+    from tensorforge.common.target import sm_of
+    sm = (sm_of(context)
           if getattr(context.target.hw, 'vendor', None) == 'nvidia' else 0)
     sparse = context.get_user_options().skip_known_zeros
     steps = []
@@ -670,7 +670,7 @@ def accuracy_split(context, section: Optional[GroupSection] = None) -> str:
     """The tile's split as the accuracy class asked for (`Options.accuracy`)
     chooses it where the options do not (`split_chosen`): under `better`
     `6xbf16/2`, drained every block (`SPLIT_RESTART`) the better class
-    (`pir.terms.ACCURACY`), on every target -- where it does not fit (GB200's
+    (`plan.terms.ACCURACY`), on every target -- where it does not fit (GB200's
     tensor memory at o10 and o12, `bf16x6_2_fits`) the tile declines and
     FFMA's forms take the section; under `ffma` where `FFMA_SPLITS` names
     the section on the target, which none does; 3xTF32 elsewhere --
@@ -701,7 +701,7 @@ def tile_split(context, section: Optional[GroupSection] = None) -> str:
 
 
 #: `Options.matrix_split_restart`'s `auto`: D big drained every block, the
-#: one restart of the better class (`pir.terms.ACCURACY`).  The tz2 model
+#: one restart of the better class (`plan.terms.ACCURACY`).  The tz2 model
 #: puts its error furthest below FFMA's (0.49 and 0.37 of it at o6 and o8;
 #: every two blocks 0.74 and 0.53) and its sign least: the error along the
 #: result, beta, -2.6e-8 at o8 on SeisSol's bulk kernels, every two blocks
@@ -2303,7 +2303,7 @@ def split_notes(section: GroupSection, context) -> List[str]:
     the options ask for another split than 3xTF32 (`Options.matrix_split`),
     or the accuracy class asked for chooses one (`accuracy_split`): the
     high-order tile's in 6xBF16 -- its products, their order and their
-    accuracy class (`pir.terms.ACCURACY`) -- or, where the tile does not
+    accuracy class (`plan.terms.ACCURACY`) -- or, where the tile does not
     hold the section and the options asked for the split, that the products
     here split in 3xTF32: only the tile takes another split."""
     asked = split_asked(context)
@@ -2764,8 +2764,8 @@ def ring_notes(section: GroupSection, context) -> List[str]:
     and its ring; or why a step keeps B converted by the element warps."""
     if not ring_asked(context) and section.tile is None:
         return []
-    from tensorforge.backend.instructions.compute.primitives import nvidia
-    sm = nvidia.sm_of(context)
+    from tensorforge.common.target import sm_of
+    sm = sm_of(context)
     notes = []
     for step in section.steps:
         if step.lowering not in ASYNC_LOWERINGS:
@@ -2818,7 +2818,7 @@ def prepared_table(section: GroupSection, step: Step, sm: int, form=None):
     and `rows` x 32 along N -- then each further part the same way;
     `B(k, n)` the operator's `(n0 + n, k0' + k)` inside the product's
     window and zero outside it, past its contraction too (`Stage`).  Named
-    after its numbers (`multilinear._module_table_name`): kernels of one
+    after its numbers (`tables.module_table_name`): kernels of one
     file with the same B share it.
 
     A stage split in 6xBF16 (`Stage.form`): `forms.BF16_PACKED` by
@@ -2827,9 +2827,8 @@ def prepared_table(section: GroupSection, step: Step, sm: int, form=None):
     in the low half (`table_type`: the words, unsigned) -- what the
     descriptors read, and what a bulk copy moves as it moves floats."""
     import numpy as np
-    from tensorforge.backend.instructions.compute.multilinear import \
-        _module_table_name
     from tensorforge.common.matrix import forms
+    from tensorforge.plan.tables import module_table_name
     stages = _step_stages(section, step)
     bf16 = stages[0].form != '3xtf32'
     if form is None:
@@ -2881,7 +2880,7 @@ def prepared_table(section: GroupSection, step: Step, sm: int, form=None):
     whole = np.concatenate(parts)
     numbers = (tuple(int(v) for v in whole) if whole.dtype == np.uint32
                else tuple(float(v) for v in whole))
-    return _module_table_name('bk', form.stored, numbers), numbers, offsets
+    return module_table_name('bk', form.stored, numbers), numbers, offsets
 
 
 def table_type(section: GroupSection, step: Step):

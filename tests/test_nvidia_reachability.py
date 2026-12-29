@@ -82,12 +82,21 @@ def test_entry_points_exist(analysis):
     assert not missing, f"multilinear.py calls these: {missing}"
 
 
-def test_the_callers_outside_the_dispatch_are_found():
+def test_the_callers_outside_the_dispatch_are_found(tmp_path):
     """An entry list read from the source is empty as soon as the reading
     stops matching how the module is imported, and everything only its other
-    callers reach would then ask for an entry of the allow-list.  One name a
-    caller reads off the module, and one it imports from it."""
-    assert {'wgmma_d_fragment_bits', 'sm_of'} <= set(CALLED)
+    callers reach would then ask for an entry of the allow-list.  A name a
+    caller reads off the module, here one of the package, and one it imports
+    from it, which none of the package does."""
+    assert 'wgmma_d_fragment_bits' in CALLED
+    (tmp_path / 'nvidia.py').write_text('')
+    (tmp_path / 'caller.py').write_text(
+        'from primitives.nvidia import imported\n'
+        'def f():\n'
+        '    from primitives import nvidia as module\n'
+        '    return module.read\n')
+    assert reachability.taken_by_others(tmp_path, 'nvidia') \
+        == ['imported', 'read']
 
 
 def test_no_name_is_defined_twice(analysis):

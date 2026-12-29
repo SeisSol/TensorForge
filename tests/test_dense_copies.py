@@ -31,6 +31,7 @@ from tensorforge.common.matrix.spp import FullSPP, MaskSPP
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.options import Options
 from tensorforge.generators import narrow, operator_copies
+from tensorforge.plan import tables
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.operator_copies import dense_copies, read_ahead
 from tensorforge.plan.descriptions import MultilinearDescr
@@ -122,7 +123,7 @@ def test_a_copy_is_stored_as_a_tensor_nobody_built_for():
     # The setters refuse a sparse operator an order of its cells.
     stored = [f'_{field}' if hasattr(type(operator), field) else field
               for field in (*operator_copies._UNSTORED,
-                            *operator_copies._DERIVED)]
+                            *tables.DERIVED)]
     for field in stored:
         setattr(operator, field, 'of the operator')
     _, (clone,) = dense_copies([_product(operator)], 3)

@@ -35,6 +35,7 @@ from tensorforge.backend.pir.core import (BOOL, INDEX, IRError, MemSpace, Op,
 from tensorforge.backend.pir.passes import verify
 from tensorforge.backend.pir.roles import Role, RoleSplit
 from tensorforge.common.basic_types import Datatype
+from tensorforge.plan.budgets import register_budgets
 from tensorforge.reference import kernel_eval
 
 F32 = Datatype.F32
@@ -545,18 +546,18 @@ def test_the_producers_moves_are_the_roles_rule():
     """The multi-element producer's budgets (`element_group.
     register_budgets`) are two roles' of the general rule: the share of
     the block's own allocation."""
-    assert pr.register_budgets((('producer', 128), ('elements', 512)),
-                               {'producer': 40}) == (
+    assert register_budgets((('producer', 128), ('elements', 512)),
+                            {'producer': 40}) == (
         96, {'producer': 40, 'elements': 104})
-    assert pr.register_budgets((('producer', 128), ('elements', 384)),
-                               {'producer': 40}) == (
+    assert register_budgets((('producer', 128), ('elements', 384)),
+                            {'producer': 40}) == (
         128, {'producer': 40, 'elements': 152})
 
 
 def test_three_roles_share_what_two_give_up():
     """A producer and an issuer keep 40 and 56, the mixing warpgroups
     share the rest of the block's 128 x 640."""
-    entry, budgets = pr.register_budgets(
+    entry, budgets = register_budgets(
         (('producer', 128), ('issuer', 128), ('mixer', 384)),
         {'producer': 40, 'issuer': 56})
     assert entry == 96
@@ -566,7 +567,7 @@ def test_three_roles_share_what_two_give_up():
 
 @pytest.mark.parametrize('keep', [{'p': 96}, {'p': 120}])
 def test_no_move_where_nothing_is_given(keep):
-    assert pr.register_budgets((('p', 128), ('e', 512)), keep) is None
+    assert register_budgets((('p', 128), ('e', 512)), keep) is None
 
 
 def test_budgets_are_whole_warpgroups_in_the_blocks_pool():

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""Pseudo-IR: an emulated product as the matrix ops of its terms.
+"""An emulated product as the matrix ops of its terms.
 
 A matrix engine that multiplies in TF32 or BF16 still reaches F32 -- and,
 with the integer kinds to come, F64 -- where the operands are taken apart
@@ -30,9 +30,7 @@ instruction.  Where the products interleave across accumulators -- term by
 term over a step's tiles, which hides the latency of one HMMA behind the
 others -- is the path's schedule and stays the path's (`TermPlan.steps`);
 what each accumulator receives, and in what order, is the plan's, and
-`check_plans` reads it back off a body: an accumulator that misses a
-product of its plan, takes one twice or in another order, or multiplies a
-term in another format than the plan's, is a finding.
+`backend.pir.term_checks` reads it back off a body.
 
 What is not here is how a term comes about: the split at run time is each
 target's routine, written as its registers want it, and the derived form an
@@ -47,8 +45,6 @@ from typing import (Callable, Dict, Iterator, List, Optional, Sequence,
                     Tuple)
 
 from tensorforge.common.basic_types import Datatype
-
-from .core import Op, Stmt, Value
 
 
 class Kind(Enum):
@@ -304,6 +300,25 @@ def plan(name: str, a: Form, b: Form, *, keep: Optional[int] = None,
                     accumulator)
 
 
+#: An F32 operand as `mma.sync ... .tf32` and the asynchronous engines
+#: multiply it: its two TF32 halves (`splitFloatTF32`).
+TF32_FORM = Form(Datatype.TF32, 2)
+
+#: 3xTF32 on NVIDIA (`TermPlan`): the products of the halves of A and B in the
+#: order they are issued, 0 the upper half and 1 the lower -- the upper by
+#: the upper, the upper by B's lower, A's lower by the upper, the largest
+#: contribution first (`split.products`' `order='largest'`).  The fourth,
+#: the lower by the lower, is not issued.  One accumulator; where a step
+#: has too few chains each product takes one of its own (`nvidia.
+#: MMAInstr.plan_for`, `CHAINS_MIN`).
+TF32_PLAN = plan('3xtf32', TF32_FORM, TF32_FORM, order='largest')
+
+#: The products of `TF32_PLAN`, `(A's half, B's half)`: what an atom issues
+#: a step (`nvidia.MMAInstr.products`, `term`) and the paths that name the
+#: products by pair read (`element_group.tf32_refusal`).
+TF32_TERMS = TF32_PLAN.products
+
+
 #: An F32 operand as the 6xBF16 plans take it: three BF16 terms, each
 #: rounded to nearest even and the remainder carried, whose sum is the value
 #: (`split.terms`; `common.matrix.forms.BF16_TRIPLE` makes them).
@@ -371,118 +386,6 @@ def bf16x6_block() -> TermPlan:
     return TermPlan('6xbf16/block', BF16X3, BF16X3, products,
                     (0,) * len(products), Epilogue.NONE, Datatype.F32, (1,),
                     'term')
-
-
-# --------------------------------------------------------------------------- #
-# Reading the plans back off a body
-# --------------------------------------------------------------------------- #
-
-def _lists(body: Sequence[Stmt]) -> Iterator[Sequence[Stmt]]:
-    """Every statement list of `body`: itself, and each region's body, at
-    every depth."""
-    yield body
-    for s in body:
-        for region in s.regions:
-            yield from _lists(region.body)
-
-
-def _ids(values) -> Tuple:
-    return tuple(v.id if isinstance(v, Value) else ('c', repr(v))
-                 for v in values)
-
-
-def _chain(s: Stmt, produced: Dict[int, Tuple]) -> Tuple:
-    """The accumulator `s` adds into: its C where the engine writes it in
-    place -- with the columns of tensor memory D starts at -- or, where it
-    returns D, the chain C belongs to: D of a product before it in the same
-    list, or C itself -- a value, or a variable each product's D is written
-    back into."""
-    from .engines import fragments
-    c = fragments(s)[2]
-    if s.attr('in_place'):
-        return ('in place', _ids(c), s.attr('d_column'))
-    found = (produced.get(c[0].id) if len(c) == 1 and isinstance(c[0], Value)
-             else None)
-    key = found if found is not None else ('from', _ids(c))
-    for d in s.target:
-        produced[d.id] = key
-    return key
-
-
-def check_plans(body: Sequence[Stmt]) -> List[str]:
-    """What a body's emulated products do that their plans do not say.
-
-    Every `MATRIX_MAC` that carries a plan (`TermPlan`) is a term of it and
-    adds into an accumulator (`_chain`); each accumulator of a statement
-    list has to receive its partial's products (`TermPlan.sequence`) in the
-    plan's order, in whole runs -- a step of the contraction after another
-    -- each of one plan, and multiply its terms in the plan's formats.  A
-    product dropped, taken twice or out of its order, a product into
-    another partial's accumulator, or a term the engine reads in another
-    format than the plan states, is a finding.  Per statement list: a
-    product of a run is never apart from the others of its run in a body,
-    the term-major paths interleaving accumulators but not lists."""
-    findings: List[str] = []
-    for stmts in _lists(body):
-        produced: Dict[int, Tuple] = {}
-        chains: Dict[Tuple, List] = {}
-        order: List[Tuple] = []
-        for s in stmts:
-            if s.op != Op.MATRIX_MAC:
-                continue
-            plan_ = s.attr('plan')
-            if plan_ is None:
-                continue
-            term = s.attr('term')
-            key = _chain(s, produced)
-            if not isinstance(plan_, TermPlan):
-                findings.append(f'a matrix op carries {plan_!r} as its plan')
-                continue
-            if term not in plan_.products:
-                findings.append(f'{plan_.name}: a product of the term '
-                                f'{term!r}, which it does not have')
-                continue
-            types = s.attr('types') or ()
-            if (len(types) == 4 and (types[0], types[1], types[3]) != (
-                    plan_.a.element, plan_.b.element, plan_.accumulator)):
-                findings.append(
-                    f'{plan_.name}: {s.attr("engine")} multiplies '
-                    f'{types[0].name} by {types[1].name} into '
-                    f'{types[3].name}, where the plan has '
-                    f'{plan_.a.element.name} by {plan_.b.element.name} into '
-                    f'{plan_.accumulator.name}')
-            if key not in chains:
-                chains[key] = [plan_, []]
-                order.append(key)
-            elif chains[key][0] != plan_:
-                findings.append(f'one accumulator takes the products of '
-                                f'{chains[key][0].name} and {plan_.name}')
-                continue
-            chains[key][1].append(term)
-        for key in order:
-            plan_, terms = chains[key]
-            partial = plan_.partial(plan_.products.index(terms[0]))
-            want = plan_.sequence(partial)
-            if plan_.across == 'term':
-                # Term by term over the members (`TermPlan.across`): each
-                # term a run of every member's product -- as many a run --
-                # the runs in the plan's order.
-                runs = []
-                for term in terms:
-                    if runs and runs[-1][0] == term:
-                        runs[-1][1] += 1
-                    else:
-                        runs.append([term, 1])
-                if len({count for _, count in runs}) == 1:
-                    terms = [term for term, _ in runs]
-            whole = len(terms) // len(want)
-            if (len(terms) % len(want) or tuple(terms) != want * whole):
-                got = ' '.join(f'({i},{j})' for i, j in terms)
-                findings.append(
-                    f'{plan_.name}: an accumulator of partial {partial} '
-                    f'takes {got}, where its runs are '
-                    + ' '.join(f'({i},{j})' for i, j in want))
-    return findings
 
 
 # --------------------------------------------------------------------------- #
@@ -604,51 +507,6 @@ def admits(asked: str, level: str, split: bool = False) -> bool:
     return ACCURACY_CLASSES.index(level) <= ACCURACY_CLASSES.index(asked)
 
 
-def body_accuracy(bodies: Sequence[Sequence[Stmt]], vendor: Optional[str]
-                  ) -> Tuple[str, Optional[TermPlan]]:
-    """The least accurate class of the matrix products of `bodies`
-    (`product_accuracy` of each `MATRIX_MAC`'s plan), and the plan that sets
-    it; FFMA's, and None, where they have no such product."""
-    from .core import walk_stmts
-    worst, by = 'ffma', None
-    for body in bodies:
-        for s in walk_stmts(tuple(body)):
-            if s.op != Op.MATRIX_MAC:
-                continue
-            plan_ = s.attr('plan')
-            level = product_accuracy(plan_, vendor)
-            if (ACCURACY_CLASSES.index(level)
-                    > ACCURACY_CLASSES.index(worst)):
-                worst, by = level, plan_
-    return worst, by
-
-
-def body_split(bodies: Sequence[Sequence[Stmt]]) -> Optional[TermPlan]:
-    """The plan of the first matrix product of `bodies` that splits its
-    operands into terms -- a `MATRIX_MAC` with a plan -- or None where every
-    one multiplies whole: what `Options.accuracy` `ffma-strict` refuses."""
-    from .core import walk_stmts
-    for body in bodies:
-        for s in walk_stmts(tuple(body)):
-            if s.op == Op.MATRIX_MAC and s.attr('plan') is not None:
-                return s.attr('plan')
-    return None
-
-
-def body_better(bodies: Sequence[Sequence[Stmt]],
-                vendor: Optional[str]) -> bool:
-    """Whether a matrix product of `bodies` is of the better class
-    (`product_accuracy`) -- the 6xBF16 tile of two accumulators restarted
-    every block: what `Options.accuracy` `better` takes where the target
-    builds it."""
-    from .core import walk_stmts
-    return any(product_accuracy(s.attr('plan'), vendor) == 'better'
-               for body in bodies for s in walk_stmts(tuple(body))
-               if s.op == Op.MATRIX_MAC)
-
-
 __all__ = ['ACCURACY', 'ACCURACY_CLASSES', 'ACROSS', 'BF16X3', 'Epilogue',
-           'Form', 'Kind', 'TermPlan', 'admits', 'bf16x6', 'bf16x6_block',
-           'body_accuracy',
-           'body_better', 'body_split', 'check_plans', 'plan',
-           'product_accuracy']
+           'Form', 'Kind', 'TF32_FORM', 'TF32_PLAN', 'TF32_TERMS', 'TermPlan',
+           'admits', 'bf16x6', 'bf16x6_block', 'plan', 'product_accuracy']

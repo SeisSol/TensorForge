@@ -10,10 +10,11 @@ from .. import ranking
 from ..bitlayout import Bit, BitLayout, Place, packed
 from ..routes import lead_route as routes_lead_route
 from ..strategy import Strategy, whole
-from tensorforge.backend.pir import terms
 from tensorforge.backend.pir.core import (BOOL, INDEX, MemSpace, Uniformity,
                                           XorSwizzle, ScalarType)
 from tensorforge.backend.writer import Writer
+from tensorforge.common.target import BASELINE_SM, sm_of
+from tensorforge.plan.terms import TF32_PLAN, TF32_TERMS
 
 #: The two halves an FP32 value splits into for `mma.sync ... .tf32`.
 #:
@@ -88,24 +89,6 @@ class MMAMode:
     TF32 = 1
     BF16 = 2
     I8 = 3
-
-#: An F32 operand as `mma.sync ... .tf32` and the asynchronous engines
-#: multiply it: its two TF32 halves (`splitFloatTF32`).
-TF32_FORM = terms.Form(Datatype.TF32, 2)
-
-#: 3xTF32 (`terms.TermPlan`): the products of the halves of A and B in the
-#: order they are issued, 0 the upper half and 1 the lower -- the upper by
-#: the upper, the upper by B's lower, A's lower by the upper, the largest
-#: contribution first (`split.products`' `order='largest'`).  The fourth,
-#: the lower by the lower, is not issued.  One accumulator; where a step
-#: has too few chains each product takes one of its own (`MMAInstr.
-#: plan_for`, `CHAINS_MIN`).
-TF32_PLAN = terms.plan('3xtf32', TF32_FORM, TF32_FORM, order='largest')
-
-#: The products of `TF32_PLAN`, `(A's half, B's half)`: what an atom
-#: issues a step (`MMAInstr.products`, `term`) and the paths that name the
-#: products by pair read (`element_group.tf32_refusal`).
-TF32_TERMS = TF32_PLAN.products
 
 #: The matrix engine, and the elements of A, B, C and D, an instruction of
 #: each mode is (`engines.MATRIX_ENGINES`).
@@ -234,37 +217,6 @@ INSTRS = [
     MMAInstr(16,8,16,1,Datatype.F64,'mma.sync.aligned.m16n8k16.row.col.s32.s8.s8.s32', MMAMode.I8, 80), # SM_80
     MMAInstr(16,8,32,1,Datatype.F64,'mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32', MMAMode.I8, 80), # SM_80
 ]
-
-#: The compute capability to select against when the caller has no target.
-#:
-#: `matmul` takes an `sm`, derived from the context by `sm_of`; this is the
-#: floor for a caller that genuinely has no target to name.
-#:
-#: 75 rather than 80 because that is where `mma.sync` first exists at all, and
-#: because being the *floor* it should exclude rather than include.  Every F32
-#: entry here is sm_80, so a caller with no context selects nothing for F32
-#: and falls through to the generic nest -- which is the safe direction.  At
-#: 80 it would instead emit sm_80 PTX for a target that may not run it.
-BASELINE_SM = 75
-
-
-def sm_of(ctx) -> int:
-    """The target's compute capability times ten, or the floor.
-
-    `hw_descr().model` is the arch string the context was built with
-    (`'sm_120'`).  Anything that does not parse as one -- a non-NVIDIA model
-    reaching here, or a name shape this does not know -- yields the floor
-    rather than a guess, so an unrecognized target declines instructions
-    instead of being credited with them.
-    """
-    try:
-        model = str(ctx.target.hw.model)
-    except AttributeError:
-        return BASELINE_SM
-    if not model.startswith('sm_'):
-        return BASELINE_SM
-    digits = ''.join(c for c in model[3:] if c.isdigit())
-    return int(digits) if digits else BASELINE_SM
 
 #: Modes the emitter actually emits.  `generate` converts and issues three
 #: products for TF32 and issues once for DIRECT.  An I8 entry would be issued

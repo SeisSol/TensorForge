@@ -1125,7 +1125,7 @@ def output_columns(section: GroupSection) -> int:
 
 def accuracy_asked(context) -> str:
     """The least accurate class the options let TensorForge choose
-    (`Options.accuracy`, `pir.terms.ACCURACY_CLASSES`): `ffma` unless
+    (`Options.accuracy`, `plan.terms.ACCURACY_CLASSES`): `ffma` unless
     asked."""
     return getattr(context.get_user_options(), 'accuracy', 'ffma')
 

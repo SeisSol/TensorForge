@@ -326,8 +326,7 @@ class _LaneTrip:
         names it (`end_table`)."""
         if self.values != 'table':
             return
-        from tensorforge.backend.instructions.compute.multilinear import \
-            _module_table_name
+        from tensorforge.plan.tables import module_table_name
         # In the section's order of its products: an `id` says nothing
         # another process would repeat.
         nonzeros = tuple(
@@ -337,7 +336,7 @@ class _LaneTrip:
             if p.kind is self.kinds.OPERATOR)
         key = (self.section.shape(), tuple(rows), self.group.elements,
                self.cones.cols, nonzeros)
-        self.table = _module_table_name('mel', self.section.dtype, key)
+        self.table = module_table_name('mel', self.section.dtype, key)
         self.sequence = []
         self.block = None
 

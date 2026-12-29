@@ -555,7 +555,7 @@ def _tile_output(trip, step, M, base, release, fold=None) -> None:
     beside D's and zeroed behind them, and the row staged is the meeting of
     the partials -- the total of the trip's drains in the box (`_tile_drain`;
     none where the trip has one period) and D big, F32 rounded to nearest,
-    plus D (`pir.terms.TermPlan.close`), a group of `MEET_GROUP` of the
+    plus D (`plan.terms.TermPlan.close`), a group of `MEET_GROUP` of the
     total read before any of it is written.  Under `6xbf16/block` (`_Fold.
     halves`) the row staged is the trip's last drain (`_block_drain`): the
     total and the last block's D."""

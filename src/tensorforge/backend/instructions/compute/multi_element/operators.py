@@ -111,17 +111,16 @@ def tmem_columns(section) -> int:
 
 def _module_table(instruction, prefix: str, numbers, space=None) -> str:
     """The name of a table of integers in the generated file, which says
-    which numbers it holds (`multilinear._module_table_name`), kept by
+    which numbers it holds (`tables.module_table_name`), kept by
     `instruction` for its `module_tables`; one zero where it holds none.
     In constant memory where `space` says `constant` (`Options.
     tile_tables`), its name its own: a kernel of the file that reads the
     same numbers from global memory names another table."""
-    from tensorforge.backend.instructions.compute.multilinear import \
-        _module_table_name
+    from tensorforge.plan.tables import module_table_name
     numbers = tuple(int(n) for n in numbers) or (0,)
     if space == 'constant':
         prefix += 'c'
-    name = _module_table_name(prefix, Datatype.I32, numbers)
+    name = module_table_name(prefix, Datatype.I32, numbers)
     instruction._module_tables[name] = ((Datatype.I32, numbers)
                                         if space is None else
                                         (Datatype.I32, numbers, None, space))
@@ -423,13 +422,12 @@ class MultiElementOperators(AbstractInstruction):
         ring's barriers alone; full counting the block's first thread, empty
         the consumers -- tcgen05's commit, or each element warp on wgmma --
         who hold a slot for the chunks `element_group.ring_hold` says."""
-        from tensorforge.backend.instructions.compute.primitives import \
-            nvidia
+        from tensorforge.common.target import sm_of
         from tensorforge.plan.element_group import (
             ASYNC_LOWERINGS, WARPGROUP_WARPS, chunk_volume, prepared_table,
             ring_chunks, ring_hold, table_type, tile_chunks)
         section = self._group.section
-        sm = nvidia.sm_of(self._context)
+        sm = sm_of(self._context)
         for n, step in enumerate(section.steps):
             if step.lowering not in ASYNC_LOWERINGS:
                 continue

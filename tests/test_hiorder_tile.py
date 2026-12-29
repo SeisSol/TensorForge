@@ -2595,7 +2595,7 @@ def test_the_kernel_in_6xbf16(arch, groups):
 def test_the_kernel_says_how_the_tile_splits_in_6xbf16():
     """The kernel's word on the split where the options ask for 6xBF16
     (`split_notes`): the tile's products, in their order, the block, and
-    the class `pir.terms.ACCURACY` gives NVIDIA's 6xBF16 -- 3xTF32's,
+    the class `plan.terms.ACCURACY` gives NVIDIA's 6xBF16 -- 3xTF32's,
     `relaxed`; the star step's A in three BF16 terms a block of 16 rows,
     o6's sums on tcgen05 named, a block of 16 rows spilling inline
     (`sums_spill_inline`), on wgmma inline, 13 rows past its 35; and
@@ -2736,7 +2736,7 @@ def test_the_tile_in_6xbf16_of_two_accumulators(arch, order):
     register sets a lane, the passes over N counting them."""
     from tensorforge.backend.instructions.compute.multi_element import \
         operators
-    from tensorforge.backend.pir import terms
+    from tensorforge.plan import terms
     group = _group(order, arch, **BF2)
     section = group.section
     tile = section.tile
@@ -3636,11 +3636,11 @@ def test_one_accumulator_a_block_declines_what_it_does_not_build(arch, options,
 def _block_terms(gen):
     """The products of plan 6xbf16/block, `(term, enable_input_d)` each, in
     each statement list's order."""
-    from tensorforge.backend.pir import terms
+    from tensorforge.backend.pir import term_checks
     from tensorforge.backend.pir.core import Op
     out = []
     for section in gen.built._sections:
-        for stmts in terms._lists(section.body):
+        for stmts in term_checks._lists(section.body):
             run = [(s.attr('term'), s.args[3]) for s in stmts
                    if s.op == Op.MATRIX_MAC
                    and getattr(s.attr('plan'), 'name', '') == '6xbf16/block']
@@ -3657,8 +3657,8 @@ def test_one_accumulator_a_block_issues_term_by_term(order, drain):
     of D at a time -- two halves of N, or at o12 D whole's first 256
     columns, then the rest -- the first product of a part writing it from
     nothing (`enable_input_d` 0), the others adding; the plans' own check
-    holds (`terms.check_plans`)."""
-    from tensorforge.backend.pir import terms
+    holds (`term_checks.check_plans`)."""
+    from tensorforge.backend.pir import term_checks
     gen = _kernel(order, 'sm_100a', matrix_drain=drain, **BLOCK)
     want = [t for t in eg.BF16X6_BLOCK_PLAN.products for _ in range(3)]
     flags = [0] + [1] * (len(want) - 1)
@@ -3673,7 +3673,7 @@ def test_one_accumulator_a_block_issues_term_by_term(order, drain):
     parts = eg.drain_halves({8: 128, 12: 368}[order], drain)
     assert sum(len(run) for run in runs) % (len(want) * len(parts)) == 0
     assert [f for section in gen.built._sections
-            for f in terms.check_plans(section.body)] == []
+            for f in term_checks.check_plans(section.body)] == []
 
 
 def _tmem_loads(spans, parts, end):
@@ -3702,7 +3702,7 @@ def test_one_accumulator_a_block_drains_its_spans_alone(order, drain):
     (`_tcgen05_group_block`); the meeting reads the last block's.  The
     volume's early blocks reach a few of D's columns alone (its kept spans,
     `kept_span`).  The kernel's loads of tensor memory are those."""
-    from tensorforge.backend.pir import terms
+    from tensorforge.backend.pir import term_checks
     from tensorforge.backend.pir.core import Op
     gen = _kernel(order, 'sm_100a', matrix_drain=drain, **BLOCK)
     section = gen.built._element_group.section
@@ -3711,7 +3711,7 @@ def test_one_accumulator_a_block_drains_its_spans_alone(order, drain):
     height = step.rows[1] - step.rows[0]
     parts = eg.drain_halves(-(-height // 16) * 16, drain)
     loads = sum(s.op == Op.TMEM_LD for built in gen.built._sections
-                for stmts in terms._lists(built.body) for s in stmts)
+                for stmts in term_checks._lists(built.body) for s in stmts)
     assert loads == _tmem_loads(spans, parts, -(-height // 8) * 8)
     assert any(hi - lo < height - 8 for lo, hi in spans)
 

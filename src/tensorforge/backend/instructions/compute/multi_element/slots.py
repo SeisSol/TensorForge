@@ -241,10 +241,9 @@ class _SlotTrip(_LaneTrip):
             self.sources[shuffle] = _index(self.builder, 'add', self.first,
                                            shuffle, 'src')
         if shuffle not in self.sources:
-            from tensorforge.backend.instructions.compute.multilinear import \
-                _module_table_name
+            from tensorforge.plan.tables import module_table_name
             numbers = tuple(int(n) for n in self.exchange.sources[shuffle])
-            name = _module_table_name('mes', Datatype.I32, numbers)
+            name = module_table_name('mes', Datatype.I32, numbers)
             self.int_tables[name] = (Datatype.I32, numbers)
             self.context.module_tables[name] = numbers
             self.sources[shuffle] = self.builder.rawexpr(

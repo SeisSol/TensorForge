@@ -44,12 +44,11 @@ products.  Emulation is for FP32, where three products against 52 TF is a
 gain.
 """
 
-from tensorforge.backend.pir import terms
 from tensorforge.backend.pir.core import (
     LaneAxis, RegisterLayout, SCALAR_LAYOUT, ScalarType, join_layout)
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.exceptions import InternalError
-from tensorforge.plan import split
+from tensorforge.plan import split, terms
 from .. import broadcast, ranking, rowpack
 from . import intel_spmd
 from ..bitlayout import packed

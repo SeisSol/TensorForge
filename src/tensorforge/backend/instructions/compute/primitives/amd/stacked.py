@@ -87,8 +87,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Optional
 
-from tensorforge.backend.pir import terms
 from tensorforge.common.basic_types import Datatype
+from tensorforge.plan import terms
 
 from ... import bitlayout
 from ...strategy import Span, Strategy, whole

@@ -443,11 +443,11 @@ def test_the_callers_other_options_stay(igc):
 
 
 def test_a_form_below_the_accuracy_asked_gives_way(igc, monkeypatch):
-    """Intel's DPAS is FFMA's class (`pir.terms.ACCURACY`); were it not, a
+    """Intel's DPAS is FFMA's class (`plan.terms.ACCURACY`); were it not, a
     caller asking `ffma`, or asking nothing -- `ffma` is the default -- would
     get the FMA path, and the note says why; a caller asking `relaxed`
     would get DPAS."""
-    from tensorforge.backend.pir import terms
+    from tensorforge.plan import terms
     igc(IGC_242)
     descrs = _descrs(*DPAS_ROW)
     derived, note = pvc_table.apply(descrs, _ctx(accuracy='ffma'))

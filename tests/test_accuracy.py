@@ -5,7 +5,7 @@
 (`Options.accuracy`: `relaxed`, `ffma`, `better`, `ffma-strict`).
 
 What is checked here: each term plan's class by the vendor whose engine adds
-its products up (`pir.terms.ACCURACY`, `product_accuracy`), a kernel's from
+its products up (`plan.terms.ACCURACY`, `product_accuracy`), a kernel's from
 its bodies (`body_accuracy`), a form's before it is lowered
 (`element_group.form_accuracy`), what each value admits (`admits`);
 `multi_element=auto` under `ffma`, the default, which takes the fallbacks of
@@ -32,12 +32,13 @@ from tensorforge.backend.instructions.compute.primitives import (intel,
                                                                  intel_spmd,
                                                                  nvidia)
 from tensorforge.backend.instructions.compute.primitives.amd import stacked
-from tensorforge.backend.pir import terms
+from tensorforge.backend.pir import term_checks
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.options import registry
 from tensorforge.generators import tuning
 from tensorforge.plan import element_group as eg
+from tensorforge.plan import terms
 
 FFMA = {'accuracy': 'ffma'}
 
@@ -142,7 +143,7 @@ def test_under_ffma_auto_builds_nothing_below_its_class():
     built = gen.built if getattr(gen, 'built', None) is not None else gen
     assert built._element_group.lanes.mapping is not None
     bodies = [s.body for s in built._sections]
-    assert terms.body_accuracy(bodies, 'nvidia') == ('ffma', None)
+    assert term_checks.body_accuracy(bodies, 'nvidia') == ('ffma', None)
     assert '// accuracy:' not in gen.get_kernel()
 
 
@@ -182,8 +183,8 @@ def _notes(descrs, arch, backend, dtype, **opts):
         warnings.simplefilter('ignore')
         gen.generate()
     built = gen.built if getattr(gen, 'built', None) is not None else gen
-    level, _ = terms.body_accuracy([s.body for s in built._sections],
-                                   context.target.hw.vendor)
+    level, _ = term_checks.body_accuracy([s.body for s in built._sections],
+                                         context.target.hw.vendor)
     return level, [line.strip() for line in gen.get_kernel().splitlines()
                    if line.strip().startswith('// accuracy:')]
 
@@ -225,7 +226,7 @@ def test_what_the_options_ask_for_is_built_as_asked_and_said(name, descrs,
 def test_the_tile_in_6xbf16_is_built_as_asked_and_said(arch):
     """The high-order tile in 6xBF16 asked for (`matrix_split`): of
     3xTF32's class on NVIDIA's engines, which accumulate with RZ
-    (`pir.terms.ACCURACY`) -- built as asked under `ffma` too, the kernel's
+    (`plan.terms.ACCURACY`) -- built as asked under `ffma` too, the kernel's
     comment naming the split and what asked for it; under `relaxed` asked
     for nothing said."""
     asked = {'matrix_tile': 'high', 'matrix_split': '6xbf16'}
@@ -258,7 +259,7 @@ def test_a_matrix_path_of_ffmas_class_is_not_said(arch, backend, dtype, opts):
     assert level == 'ffma' and notes == []
 
 
-#: The classes each value of `Options.accuracy` admits (`pir.terms.admits`).
+#: The classes each value of `Options.accuracy` admits (`plan.terms.admits`).
 ADMITTED = {'relaxed': {'better', 'ffma', 'relaxed'},
             'ffma': {'better', 'ffma'}, 'better': {'better', 'ffma'},
             'ffma-strict': {'better', 'ffma'}}
@@ -322,8 +323,8 @@ def _lines(descrs, arch, **opts):
     context = me._context(arch, 's', **opts)
     gen = me._generate(descrs, context)
     built = gen.built if getattr(gen, 'built', None) is not None else gen
-    level, _ = terms.body_accuracy([s.body for s in built._sections],
-                                   context.target.hw.vendor)
+    level, _ = term_checks.body_accuracy([s.body for s in built._sections],
+                                         context.target.hw.vendor)
     return level, [line.strip() for line in gen.get_kernel().splitlines()
                    if line.strip().startswith('//')]
 

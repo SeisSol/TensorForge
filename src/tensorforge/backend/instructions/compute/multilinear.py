@@ -19,6 +19,7 @@ from tensorforge.backend.instructions.abstract_instruction import (
 from tensorforge.common.matrix.tensor import Tensor
 from tensorforge.common.matrix import packing as packing_mod
 from tensorforge.common.matrix.packing import KINDS
+from tensorforge.plan.tables import module_table_name
 
 from .matmul import MatmulOperands
 from .paths import matrix_paths
@@ -41,7 +42,6 @@ def _keeps_chains(module, context) -> bool:
 
 
 import dataclasses
-import hashlib
 import itertools
 
 import numpy as np
@@ -176,19 +176,6 @@ def _laid_out(obj) -> bool:
     (`operator_copies.dense_copies`)."""
     return (getattr(obj, 'residence', Residence.MEMORY) is Residence.MEMORY
             or getattr(obj, 'dense_copy', False))
-
-
-def _module_table_name(prefix: str, datatype, values) -> str:
-    """A name that says which numbers it holds.
-
-    yateto appends every kernel of a file to one translation unit, so a
-    name at namespace scope is shared by all of them: two kernels with the
-    same numbers then have one definition between them
-    (`Generator.module_table_definitions`), and two with different ones do
-    not collide."""
-    sha = hashlib.new('md5', usedforsecurity=False)
-    sha.update(repr((str(datatype), tuple(values))).encode())
-    return f'tf_{prefix}_{sha.hexdigest()[:16]}'
 
 
 def _contiguous_first_axis(sym) -> bool:
@@ -996,7 +983,7 @@ class MultilinearInstruction(ComputeInstruction):
         for key, datatype, values in (('cols', Datatype.I32, cols),
                                       ('weights', fptype, weights)):
             if values:
-                name = _module_table_name(f'ell{key[0]}', datatype, values)
+                name = module_table_name(f'ell{key[0]}', datatype, values)
                 tables[name] = (datatype, tuple(values))
                 names[key] = name
         # A table holds one entry per lane of a slot for each of its steps,
@@ -3283,7 +3270,7 @@ class MultilinearInstruction(ComputeInstruction):
         # zero; where they are not, the operand stays as it is.  A copy's
         # cells outside are read by nobody, and are made zero to say so.
         if copied:
-            from tensorforge.generators.operator_copies import confine
+            from tensorforge.plan.tables import confine
             for member in members:
                 confine(member, order)
         for member in members:
@@ -3955,12 +3942,12 @@ class MultilinearInstruction(ComputeInstruction):
 
                 The surface is the copy's table, whole: only a copy the file
                 defines is laid out so (`_offer_order`), its table aligned to
-                `Generator.COPY_ALIGN` and starting at the stored order's
+                `tables.COPY_ALIGN` and starting at the stored order's
                 first slot, where `A_slot` counts from too.  So its base is
                 the binding, its width the surface's columns, its rows every
                 slot it stores."""
                 from tensorforge.backend.pir.block_reads import load_block2d
-                from tensorforge.generators.generator import Generator
+                from tensorforge.plan.tables import COPY_ALIGN
                 sym = self._ops[0].symbol
                 if sym.stype is not SymbolType.Global:
                     raise InternalError(
@@ -3973,7 +3960,7 @@ class MultilinearInstruction(ComputeInstruction):
                     row = writer.op('add', INDEX, shift, row, hint='slot')
                 return load_block2d(writer, sym, 0, row, rows=rows,
                                     cols=columns, width=width, height=height,
-                                    pitch=width, align=Generator.COPY_ALIGN,
+                                    pitch=width, align=COPY_ALIGN,
                                     hint='blk')
 
 

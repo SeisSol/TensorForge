@@ -36,8 +36,8 @@ import physical_fixture as pf
 from tensorforge.backend.instructions.compute.primitives import (
     intel_spmd, nvidia)
 from tensorforge.backend.instructions.compute.primitives.amd import stacked
-from tensorforge.backend.pir import terms
 from tensorforge.plan import element_group as eg
+from tensorforge.plan import terms
 from tensorforge.reference import accumulation as acc
 
 #: Each engine's model of adding up (`accumulation.MODELS`, `tz<g>`).
@@ -70,7 +70,7 @@ def _plans(engine):
 def test_6xbf16_of_two_accumulators_is_below_the_ffma_bar(engine, order):
     """6xBF16 into two accumulators, the leading one drained every block,
     on the engine's model: below 0.75 of FFMA's error from o6 -- the class
-    `better` (`pir.terms.ACCURACY`) -- and on NVIDIA's below FFMA's at o4,
+    `better` (`plan.terms.ACCURACY`) -- and on NVIDIA's below FFMA's at o4,
     one block of K."""
     fixture = pf.volume(order)
     plan, depth = _plans(engine)['6xbf16/2']
@@ -187,7 +187,7 @@ def test_6xbf16_of_one_accumulator_a_block_is_r1_s_class(order):
     below 0.75 of FFMA's error and within 1.15 of two accumulators drained
     every block, issued term by term over the members as the plan says
     (`TermPlan.across`) -- yet relaxed's class, its error's sign larger than
-    theirs (`pir.terms.ACCURACY`); member by member the same products are
+    theirs (`plan.terms.ACCURACY`); member by member the same products are
     past 0.75, a member's small products truncated at the scale of the
     leading one before them."""
     fixture = pf.volume(order)

@@ -452,8 +452,8 @@ MATRIX_TILE = ('off', 'high')
 #: the least accurate one each admits -- `relaxed` admits 3xTF32's on
 #: NVIDIA, `ffma` FFMA's and better, `better` FFMA's and better too but
 #: takes the better class where the target builds it, `ffma-strict` FFMA's
-#: and better without split arithmetic (`pir.terms.ACCURACY_CLASSES`,
-#: `pir.terms.admits`).
+#: and better without split arithmetic (`plan.terms.ACCURACY_CLASSES`,
+#: `plan.terms.admits`).
 ACCURACY = ('relaxed', 'ffma', 'better', 'ffma-strict')
 
 
@@ -2073,13 +2073,16 @@ declare('sycl_dpas',
             '(`tuning._dpas_candidates`); without that rule it builds the '
             'FMA path.')
 
-def _pvc_table_rule(target) -> bool:
-  from tensorforge.generators.pvc_table import serves
-  return serves(target)
+def serves_pvc_table(target) -> bool:
+  """Whether the table can speak for `target`: DPC++'s SPMD lowering of the
+  Data Center GPU Max (`oneapi` on `pvc`).  `Options.pvc_table`'s rule."""
+  return (getattr(target, 'backend', None) == 'oneapi'
+          and not getattr(target, 'explicit_simd', False)
+          and str(getattr(target.hw, 'model', '')) == 'pvc')
 
 
 declare('pvc_table',
-        rule=_pvc_table_rule,
+        rule=serves_pvc_table,
         env='TF_PVC_TABLE',
         parse=parse_bool,
         codegen=False,
@@ -4212,7 +4215,7 @@ declare('accuracy',
             '(`element_group.FORM_CHOICES`) and the tuner\'s matrix path '
             '(`tuning._matrix_candidates`, its `tensor_cores` knob) -- by how '
             'a product\'s terms add up on the target\'s engine '
-            '(`pir.terms.ACCURACY`), against the F64 reference.  '
+            '(`plan.terms.ACCURACY`), against the F64 reference.  '
             '`ffma`, the default: FFMA\'s class -- the FMA forms and the '
             'per-element kernel; Intel\'s DPAS (3xTF32 in two chains, each '
             'step rounded to nearest) and AMD\'s stacked 6xBF16, whose '
@@ -4440,7 +4443,7 @@ declare('matrix_split',
             '(`element_group.BF16X6_PLAN`), a block of sixteen rows of K -- '
             'tcgen05 `kind::f16`, wgmma m64nNk16 -- the terms held two to a '
             '32-bit word: 3xTF32\'s accuracy class (0.76 to 0.93 of its '
-            'error from o6 by the tz2 model), not FFMA\'s (`pir.terms.'
+            'error from o6 by the tz2 model), not FFMA\'s (`plan.terms.'
             'ACCURACY`).  `6xbf16/2`: the same six products into two '
             'accumulators -- the five below the leading one over all of K, '
             'the leading (0,0) issued last into the other, which is drained '
@@ -4462,7 +4465,7 @@ declare('matrix_split',
             'leading one first -- so that a block\'s small products add up '
             'at their own magnitude: 1.03x to 1.12x the error of `6xbf16/2` '
             'drained every block by the tz2 model, o6 to o12, but with more '
-            'of a sign (`pir.terms.ACCURACY`), 3xTF32\'s class -- in '
+            'of a sign (`plan.terms.ACCURACY`), 3xTF32\'s class -- in '
             '6xBF16\'s one accumulator\'s tensor memory, so that tcgen05 '
             'takes it at o10 and o12 too; its restart is its own, 1 -- '
             '`matrix_split_restart` does not apply.  On tcgen05 a block\'s '
@@ -4483,9 +4486,9 @@ declare('matrix_split_restart',
         parse=parse_matrix_split_restart,
         doc='The blocks of K `matrix_split=6xbf16/2`\'s leading accumulator '
             'lives before it is drained and starts again '
-            '(`pir.terms.TermPlan.restart`): `auto` -- 1 -- or 0 (never, '
+            '(`plan.terms.TermPlan.restart`): `auto` -- 1 -- or 0 (never, '
             'one accumulator over all of K, 3xTF32\'s class on NVIDIA) to 8.  '
-            'The class of each the `pir.terms.ACCURACY` table states: '
+            'The class of each the `plan.terms.ACCURACY` table states: '
             'better at 1, 3xTF32\'s elsewhere.  `auto` keeps 1, the more '
             'accurate and the least sign; 2 is the faster at o8 on GB200: '
             'the tile drained every block ran at 1.31x the 3xTF32 tile\'s '

@@ -593,11 +593,12 @@ def _matrix(trip, step) -> None:
     warp holds it, a store where it assigns, and nothing where the element
     is masked."""
     from tensorforge.backend.instructions.compute.primitives import nvidia
+    from tensorforge.common.target import sm_of
     from tensorforge.plan.element_group import matrix_shape
     b = trip.builder
     section = trip.section
     fp = trip.fp
-    shape = matrix_shape(step.lowering, nvidia.sm_of(trip.context))
+    shape = matrix_shape(step.lowering, sm_of(trip.context))
     atom = _atom(step.lowering, shape, section.dtype)
     m_, n_, k_ = shape
     rows, cols = step.rows, step.cols
@@ -645,9 +646,10 @@ def _matrix(trip, step) -> None:
         return _index(b, 'add', base, _box_index(
             b, row, j, (buffer.rows[0], 0), buffer.pitch), 'a')
 
+    from tensorforge.common.target import sm_of
     from tensorforge.plan.element_group import tile_units
     units = tile_units(section, step, trip.group.elements,
-                       nvidia.sm_of(trip.context))
+                       sm_of(trip.context))
     slots, together = units.slots, units.group
     count = len(step.products)
     # The walk's tables (`element_group.TileUnits`): a warp's units, a

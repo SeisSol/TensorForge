@@ -53,6 +53,7 @@ import numpy as np
 from tensorforge.common.basic_types import Addressing, Residence
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.spp import FullSPP
+from tensorforge.plan.tables import forget_derived
 
 
 #: The storage fields of a tensor as it is constructed
@@ -62,9 +63,6 @@ _UNSTORED = {'storage_order': None, 'packing': None, 'storage_parts': 1,
              'slot_major': None, 'storage_surface': None,
              'packing_table': None, 'packing_table_param': True,
              'row_blocks': None}
-#: What is derived of a tensor's numbers and box, each kept by it once asked
-#: for (`Tensor.nonzero_pattern`, `packing.pack_union`).
-_DERIVED = ('_nonzero_pattern', '_packings')
 
 #: The cells a dense copy has at most: a table is numbers in the file.  An
 #: operator of order 8 over the whole element, 120 x 120.
@@ -127,14 +125,8 @@ def _clone(tensor, number: int):
     clone.alias = f'{tensor.alias}@{number}'
     for field, value in _UNSTORED.items():
         setattr(clone, field, value)
-    _forget(clone)
+    forget_derived(clone)
     return clone
-
-
-def _forget(tensor) -> None:
-    """Have everything derived of `tensor` derived again (`_DERIVED`)."""
-    for field in _DERIVED:
-        setattr(tensor, field, None)
 
 
 def _with_first(descr, tensor):
@@ -145,27 +137,6 @@ def _with_first(descr, tensor):
     out = copy.copy(descr)
     out.ops = ops
     return out
-
-
-def confine(tensor, order) -> None:
-    """Zero the cells of copy `tensor` that `order` leaves without a slot.
-
-    A copy has one reader, and an order over its window says which cells it
-    reads; the others are read by nobody, and an order may leave a cell out
-    only where the numbers say it is zero (`Tensor.storage_order`).  So the
-    numbers say it.  The pattern derived from them is derived again
-    (`Tensor.nonzero_pattern`): inside the window it is what it was."""
-    kept = {int(c) for c in order if int(c) >= 0}
-    box = tuple(int(extent) for extent in tensor.get_actual_shape())
-    lower = tuple(int(bound) for bound in tensor.bbox.lower())
-    data = np.array(tensor.data, copy=True)
-    for cell in range(int(np.prod(box))):
-        if cell in kept:
-            continue
-        local = np.unravel_index(cell, box, order='F')
-        data[tuple(lo + c for lo, c in zip(lower, local))] = 0
-    tensor.data = data
-    _forget(tensor)
 
 
 def copy_operators(descrs: List, depth: int, prepared: bool = False

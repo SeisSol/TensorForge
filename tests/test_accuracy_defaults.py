@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 """The accuracy defaults: `Options.accuracy` is `ffma` unless asked for.  On
-NVIDIA no split is of FFMA's class (`pir.terms.ACCURACY`), and
+NVIDIA no split is of FFMA's class (`plan.terms.ACCURACY`), and
 `element_group.FFMA_SPLITS` names no tile row, so under the default
 SeisSol's kernels take no tile and no F32 split; `better` is 6xbf16/2
 drained every block alone, wherever the tile holds the section; `relaxed`
@@ -15,10 +15,10 @@ import pytest
 import hiorder_fixture as hf
 import test_form_choices as fc
 import test_multi_element as me
-from tensorforge.backend.pir import terms
 from tensorforge.common.options import registry
 from tensorforge.generators import tuning
 from tensorforge.plan import element_group as eg
+from tensorforge.plan import terms
 
 
 def test_the_default_is_ffma():
@@ -46,7 +46,7 @@ def test_ffma_splits_is_empty():
             assert eg.tile_split(context, section) == '3xtf32'
 
 
-#: NVIDIA's entries of `pir.terms.ACCURACY`: better 6xbf16/2 drained every
+#: NVIDIA's entries of `plan.terms.ACCURACY`: better 6xbf16/2 drained every
 #: block alone, every other plan relaxed, none FFMA's.
 NVIDIA = {
     ('3xtf32', 'nvidia'): 'relaxed',

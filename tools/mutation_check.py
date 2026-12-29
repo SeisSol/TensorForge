@@ -121,7 +121,8 @@ ROWS = Path('src/tensorforge/backend/pir/rows.py')
 STACKING = Path('src/tensorforge/plan/stacking.py')
 ME_SECTION = Path('src/tensorforge/backend/instructions/compute/multi_element')
 ME_GROUP = Path('src/tensorforge/plan/element_group')
-TERMS = Path('src/tensorforge/backend/pir/terms.py')
+TERMS = Path('src/tensorforge/plan/terms.py')
+TERM_CHECKS = Path('src/tensorforge/backend/pir/term_checks.py')
 GRIDDEP = Path('src/tensorforge/backend/pir/griddep.py')
 CUDA_LEXIC = Path('src/tensorforge/common/vm/lexic/cuda_lexic.py')
 CUDA_H = Path('src/tensorforge/include/tensorforge_device/cuda.h')
@@ -3719,11 +3720,9 @@ GROUPS = {
              'EMITTED_MODES = (MMAMode.TF32, MMAMode.DIRECT)',
              'EMITTED_MODES = (MMAMode.TF32, MMAMode.DIRECT, MMAMode.I8)', 1)),
         ('the capability floor raised so a contextless caller is credited',
-         sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
-             'BASELINE_SM = 75', 'BASELINE_SM = 90', 1)),
+         sub(TARGET, 'BASELINE_SM = 75', 'BASELINE_SM = 90', 1)),
         ('the target dropped, so every arch selects against the floor',
-         sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
-             '    return int(digits) if digits else BASELINE_SM',
+         sub(TARGET, '    return int(digits) if digits else BASELINE_SM',
              '    return BASELINE_SM', 1)),
         ('the accumulator column pair dropped',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
@@ -6695,8 +6694,8 @@ GROUPS = {
          sub(ME_SECTION, "                b.fence(FenceKind.REGISTERS, engine='wgmma', registers=own)\n                for ia, ib in plan.products:\n                    b.wgmma(n, halves[ia], bs[ib], accs,\n                            scale_d=0 if first else 1, layouts=layouts,\n",
              "                b.fence(FenceKind.REGISTERS, engine='wgmma', registers=own)\n                for ia, ib in plan.products:\n                    b.wgmma(n, halves[ia], bs[ib], accs,\n                            scale_d=0, layouts=layouts,\n", 1)),
         ("the products without A's lower half",
-         sub(ME_GROUP, '    return nvidia.TF32_PLAN if stage.split else TF32_HALVES_BY_WHOLE\n',
-             "    return (nvidia.terms.TermPlan('3xtf32', nvidia.TF32_FORM, nvidia.TF32_FORM, ((0, 0), (0, 1)), (0, 0))\n"
+         sub(ME_GROUP, '    return terms.TF32_PLAN if stage.split else TF32_HALVES_BY_WHOLE\n',
+             "    return (terms.TermPlan('3xtf32', terms.TF32_FORM, terms.TF32_FORM, ((0, 0), (0, 1)), (0, 0))\n"
              '            if stage.split else TF32_HALVES_BY_WHOLE)\n', 1)),
         ('no wait for the products',
          sub(ME_SECTION, "    b.matrix_wait('wgmma', keep, registers=registers,\n                  reads=[x for _, reads in done for x in reads])\n",
@@ -7885,7 +7884,7 @@ GROUPS = {
          sub(GEN, '        if self._programmatic():\n          return lexic.get_programmatic_launch_code(\n',
              '        if False:\n          return lexic.get_programmatic_launch_code(\n', 1)),
         ('a programmatic launch below sm_90',
-         sub(GEN, '    if nvidia.sm_of(self._context) < 90:\n      return False\n    return not self._launch.cooperative\n',
+         sub(GEN, '    if sm_of(self._context) < 90:\n      return False\n    return not self._launch.cooperative\n',
              '    return not self._launch.cooperative\n', 1)),
         ('a programmatic launch off CUDA',
          sub(GEN, "    if (target.backend != 'cuda'\n        or getattr(target.hw, 'vendor', None) != 'nvidia'):\n      return False\n",
@@ -8365,8 +8364,8 @@ GROUPS = {
              "            return None\n"
              "            full = set(BF16X6_PLAN.products if stage.form != '3xtf32'\n", 1)),
         ("a whole B's two terms taken for 3xTF32's three",
-         sub(ME_GROUP, '    return nvidia.TF32_PLAN if stage.split else TF32_HALVES_BY_WHOLE\n',
-             '    return nvidia.TF32_PLAN\n', 1)),
+         sub(ME_GROUP, '    return terms.TF32_PLAN if stage.split else TF32_HALVES_BY_WHOLE\n',
+             '    return terms.TF32_PLAN\n', 1)),
         ('the option ignored',
          sub(ME_GROUP, "    return bool(getattr(context.get_user_options(), 'matrix_tf32_operands',\n",
              "    return False and bool(getattr(context.get_user_options(), 'matrix_tf32_operands',\n", 1)),
@@ -8383,22 +8382,22 @@ GROUPS = {
          sub(ME_GROUP, '    notes = [section.engine_note] if section.engine_note else []\n',
              '    notes = []\n', 1)),
     ]),
-    # The term plan (`pir.terms`): an emulated product's products, their
+    # The term plan (`plan.terms`): an emulated product's products, their
     # order, partials and epilogue stated once, the paths issuing a plan's
     # products and `check_plans` reading them back off the kernels; the
     # derived forms the tables are made in (`common.matrix.forms`).
     'terms': ('tests/test_term_plan.py tests/test_derived_forms.py', [
         ('a plan short of its last product',
-         sub(Path('src/tensorforge/backend/pir/terms.py'),
+         sub(Path('src/tensorforge/plan/terms.py'),
              '    return TermPlan(name, a, b, pairs, (0,) * len(pairs), Epilogue.NONE,\n',
              '    pairs = pairs[:-1]\n'
              '    return TermPlan(name, a, b, pairs, (0,) * len(pairs), Epilogue.NONE,\n', 1)),
         ('the epilogue without the leading partial',
-         sub(Path('src/tensorforge/backend/pir/terms.py'),
+         sub(Path('src/tensorforge/plan/terms.py'),
              '        return add(partials[0], correction)\n',
              '        return correction\n', 1)),
         ('check_plans silent on a run out of its order',
-         sub(Path('src/tensorforge/backend/pir/terms.py'),
+         sub(TERM_CHECKS,
              '            if (len(terms) % len(want) or tuple(terms) != want * whole):\n',
              '            if False:\n', 1)),
         ('the order split.products is asked for ignored',
@@ -8428,7 +8427,7 @@ GROUPS = {
              '            BF16_TRIPLE.parts: TF32_STORED}.get(int(parts))\n', 1)),
     ]),
     # The 6xBF16 family's shared arithmetic: the family's plans
-    # (`pir.terms.bf16x6`) and the restart of a partial (`TermPlan.restart`),
+    # (`plan.terms.bf16x6`) and the restart of a partial (`TermPlan.restart`),
     # their classes (`ACCURACY` by the restart, `product_accuracy`), the
     # engines' accumulation models and a plan's D on them
     # (`reference.accumulation`), the packed triple (`forms.BF16_PACKED`,
@@ -9145,6 +9144,23 @@ GROUPS = {
         ("the slot form's grids not tried",
          sub(TUNING, "        knobs.append(Knob('one_round_grid', lambda c: (False, True)))\n", '', 1)),
     ]),
+    # Which package of `tensorforge` reads which: the plan reads nothing that
+    # writes code, and the lowering nothing that asks it.
+    'layers': ('tests/test_layers.py', [
+        ('the plan reading the backend inside a function',
+         sub(Path('src/tensorforge/plan/budgets.py'),
+             '    if not keep:\n        return None\n',
+             '    from tensorforge.backend.pir import roles\n'
+             '    if not keep:\n        return None\n', 1)),
+        ('the backend reading the generator',
+         sub(TERM_CHECKS, "    worst, by = 'ffma', None\n",
+             '    from tensorforge.generators import tuning\n'
+             "    worst, by = 'ffma', None\n", 1)),
+        ('an import against the order gone and still listed',
+         sub(Path('src/tensorforge/common/context.py'),
+             '      from tensorforge.backend.instructions.compute.primitives import nvidia\n',
+             '      nvidia = None\n', 1)),
+    ]),
     # --- warp roles (tensorforge-roles) ------------------------------------- #
     # A block in N roles (`pir.roles`, `IRBuilder.split_roles`): the chain of
     # links, each role's barrier id, the verifier's and the placement's
@@ -9184,7 +9200,7 @@ GROUPS = {
              '        if count != entry and (lo % WARPGROUP_WARPS\n',
              '        if False and (lo % WARPGROUP_WARPS\n', 1)),
         ("the takers' share of the SM's registers, not the block's",
-         sub(Path('src/tensorforge/backend/pir/roles.py'),
+         sub(Path('src/tensorforge/plan/budgets.py'),
              '    gained = (entry * total - given) // sum(t for _, t in takers) // 8 * 8\n',
              '    gained = (registers - given) // sum(t for _, t in takers) // 8 * 8\n', 1)),
         ("the registers raised before the block met",
@@ -9873,7 +9889,7 @@ GROUPS = {
     # The 6xBF16 splits' old spellings refused, naming the new one, by the
     # parser and where the options were given as such (step R:
     # `options.MATRIX_SPLIT_RENAMED`); a plan's name built the count first,
-    # as `pir.terms.ACCURACY` reads it (step R2: the AMD lane-batched
+    # as `plan.terms.ACCURACY` reads it (step R2: the AMD lane-batched
     # emulation's, the stacked scheme's).
     'splitnames': ('tests/test_hiorder_tile.py::test_the_old_split_spellings_are_refused_naming_the_new '
                    'tests/test_term_plan.py::test_the_lane_batched_emulation_names_its_plan_as_its_class_reads_it '
@@ -10781,7 +10797,7 @@ GROUPS = {
          sub(GEN, "                              masked=self._flags is FlagMode.REQUIRED)\n",
              "                              masked=self._flags is not FlagMode.ABSENT)\n", 1)),
     ]),    # How accurate the arithmetic TensorForge chooses has to be (H10-3a,
-    # `Options.accuracy`): each plan's class (`pir.terms.ACCURACY`), a
+    # `Options.accuracy`): each plan's class (`plan.terms.ACCURACY`), a
     # kernel's from its bodies, auto's tile rows' fallbacks under `ffma`,
     # the tuner's matrix path at F32 kept to the class, the kernel's comment
     # where what the options asked for is below it.
@@ -10801,7 +10817,7 @@ GROUPS = {
          sub(TERMS, "    return ACCURACY_CLASSES.index(level) <= ACCURACY_CLASSES.index(asked)\n",
              "    return ACCURACY_CLASSES.index(level) >= ACCURACY_CLASSES.index(asked)\n", 1)),
         ("a body's least accurate product not kept",
-         sub(TERMS, "            if (ACCURACY_CLASSES.index(level)\n                    > ACCURACY_CLASSES.index(worst)):\n",
+         sub(TERM_CHECKS, "            if (ACCURACY_CLASSES.index(level)\n                    > ACCURACY_CLASSES.index(worst)):\n",
              "            if False:\n", 1)),
         ("auto's tile taken under ffma",
          sub(ME_GROUP, "        elif declined is None and not terms.admits(asked, level, split=True):\n",
@@ -10840,10 +10856,10 @@ GROUPS = {
         ("better's floor its own class",
          sub(TERMS, "    elif asked == 'better':\n        asked = 'ffma'\n", "", 1)),
         ("a body's products of every class counted better",
-         sub(TERMS, "    return any(product_accuracy(s.attr('plan'), vendor) == 'better'\n",
+         sub(TERM_CHECKS, "    return any(product_accuracy(s.attr('plan'), vendor) == 'better'\n",
              "    return any(product_accuracy(s.attr('plan'), vendor) != 'relaxed'\n", 1)),
         ("a body's split products counted whole",
-         sub(TERMS, "            if s.op == Op.MATRIX_MAC and s.attr('plan') is not None:\n",
+         sub(TERM_CHECKS, "            if s.op == Op.MATRIX_MAC and s.attr('plan') is not None:\n",
              "            if False:\n", 1)),
         ("the class never choosing the tile's split",
          sub(ME_GROUP, "    return accuracy_split(context, section)\n", "    return '3xtf32'\n", 1)),
@@ -10875,7 +10891,7 @@ GROUPS = {
          sub(GEN, "      if asked == 'better' and self._context.fp_type == Datatype.F32 \\\n",
              "      if asked == 'better' \\\n", 1)),
         ("ffma-strict's split asked for not said",
-         sub(GEN, "    split = terms.body_split(bodies) if asked == 'ffma-strict' else None\n",
+         sub(GEN, "    split = term_checks.body_split(bodies) if asked == 'ffma-strict' else None\n",
              "    split = None\n", 1)),
         ("DPAS's and AMD's switches not named as what asked",
          sub(GEN, "                       'matrix_split_restart', 'sycl_dpas', 'amd_matrix_k4',\n"
@@ -11372,8 +11388,8 @@ GROUPS = {
          sub(GEN, '    context, self._pvc_note = pvc_table.apply(gemm_list, context)\n',
              '    self._pvc_note = pvc_table.apply(gemm_list, context)[1]\n', 1)),
         ('the table on for every target',
-         sub(PVC_TABLE, "    return (getattr(target, 'backend', None) == 'oneapi'\n",
-             "    return True or (getattr(target, 'backend', None) == 'oneapi'\n", 1)),
+         sub(OPTIONS, "  return (getattr(target, 'backend', None) == 'oneapi'\n",
+             "  return True or (getattr(target, 'backend', None) == 'oneapi'\n", 1)),
     ]),
 
     # A clearing store into shared memory zeroes whole rounds of the lanes
@@ -13351,7 +13367,7 @@ GROUPS = {
         ("a copy named as though it were the first",
          sub(OPERATOR_COPIES, "        clone = _clone(tensor, number + len(copies))\n", "        clone = _clone(tensor, len(copies))\n", 1)),
         ("what an earlier build derived of the operator kept",
-         sub(OPERATOR_COPIES, "    _forget(clone)\n    return clone\n", "    return clone\n", 1)),
+         sub(OPERATOR_COPIES, "    forget_derived(clone)\n    return clone\n", "    return clone\n", 1)),
         ("a copy stored as an earlier build wanted the operator",
          sub(OPERATOR_COPIES, "    for field, value in _UNSTORED.items():\n        setattr(clone, field, value)\n", "", 1)),
         ("a copy handed over by the caller",

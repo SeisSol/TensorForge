@@ -458,7 +458,7 @@ class _WgmmaBig:
         return reads
 
     def meet(self, b, fp, accs) -> None:
-        """D out of the partials (`pir.terms.TermPlan.close`): the total and
+        """D out of the partials (`plan.terms.TermPlan.close`): the total and
         D big, then D, F32 rounded to nearest, into D's accumulators -- in
         place, as `drain`, so that every pass meets its own partials (D plus
         the sum is the sum plus D: an F32 sum is its operands' either

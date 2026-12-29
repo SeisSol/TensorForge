@@ -596,25 +596,25 @@ SPLIT_NAMES = {'3xtf32': '3xTF32', '6xbf16': '6xBF16',
 
 
 def split_plan(split: str, restart: int):
-    """The plan of the tile's products in `split` (`pir.terms.TermPlan`),
+    """The plan of the tile's products in `split` (`plan.terms.TermPlan`),
     as `async_plan` takes it from a stage: 3xTF32's, 6xBF16's, 6xBF16's of
     two accumulators with D big drained every `restart` blocks of K, or of
     one accumulator a block (`restart` its own, 1)."""
-    from tensorforge.backend.instructions.compute.primitives import nvidia
+    from tensorforge.plan import terms
     if split == BF16X6_2:
         return bf16x6_2_plan(restart)
     if split == BF16X6_BLOCK:
         return BF16X6_BLOCK_PLAN
-    return BF16X6_PLAN if split == '6xbf16' else nvidia.TF32_PLAN
+    return BF16X6_PLAN if split == '6xbf16' else terms.TF32_PLAN
 
 
 def form_accuracy(form: str, section: GroupSection, context) -> str:
     """The class of a form's arithmetic on the context's target before it is
-    lowered (`pir.terms.product_accuracy`): the high-order tile's, its split
+    lowered (`plan.terms.product_accuracy`): the high-order tile's, its split
     on the asynchronous engine (`tile_split`, `split_plan`) -- 3xTF32 but
     where the options or the accuracy class choose another; the FMA forms'
     and the per-element kernel's, FFMA's."""
-    from tensorforge.backend.pir import terms
+    from tensorforge.plan import terms
     if form != 'tile':
         return 'ffma'
     split = tile_split(context, section)
@@ -650,7 +650,7 @@ def auto_plan(section: GroupSection, context,
     only the lanes forms take on NVIDIA by no row (`lanes_only_nvidia`),
     and in the slot form only where its own measurements say
     (`lanes_only_decline`)."""
-    from tensorforge.backend.pir import terms
+    from tensorforge.plan import terms
     added = read_then_added(section)
     if added is not None and not AUTO_READ_THEN_ADDED:
         return None, (f'`auto` takes no section that reads {added.alias} and '

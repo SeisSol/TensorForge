@@ -17,7 +17,7 @@ from __future__ import annotations
 from typing import Optional
 
 from tensorforge.backend.pir.core import walk_stmts
-from tensorforge.generators import pvc_table
+from tensorforge.common.options import serves_pvc_table
 
 #: The part of the small register file a thread may hold of a kernel that is
 #: built for it.  The addresses of what the kernel reads and what IGC forms
@@ -55,7 +55,7 @@ SCRATCH = 256 * 1024
 def serves(target) -> bool:
     """Whether a thread of `target` is what this module counts: DPC++'s SPMD
     lowering of the Data Center GPU Max."""
-    return pvc_table.serves(target)
+    return serves_pvc_table(target)
 
 
 def held(gen) -> int:

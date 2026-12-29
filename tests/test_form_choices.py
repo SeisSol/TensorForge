@@ -12,7 +12,7 @@ row names it, the table on NVIDIA alone; the tile asked for under `off`,
 `auto` and `force` alike, on its engine whatever `matrix_engine` says, and
 what each builds where the tile declines; the generator's gates for the
 request; and what the kernel's comment says.  The table's tile, 3xTF32 on
-the asynchronous engine, is of the relaxed class (`pir.terms.ACCURACY`):
+the asynchronous engine, is of the relaxed class (`plan.terms.ACCURACY`):
 where `auto` is to take it, the tests ask for `accuracy=relaxed` -- under
 the default, `ffma`, the tile rows' fallbacks take the sections
 (`test_accuracy_defaults`).  CPU only: the plans, and the text of a few
@@ -48,7 +48,7 @@ TILE = {'matrix_tile': 'high'}
 #: the kernels the jobs measured (`hi`).
 FORCED = {'multi_element': 'force', 'matrix_engine': 'auto',
           'matrix_ring': 'prepared', 'matrix_star': 'engine', **TILE}
-#: The class of the tile's 3xTF32 (`pir.terms.ACCURACY`), under which `auto`
+#: The class of the tile's 3xTF32 (`plan.terms.ACCURACY`), under which `auto`
 #: takes the tile its table names; the default, `ffma`, declines it
 #: (`element_group.auto_plan`, `FFMA_DECLINES`).
 RELAXED = {'accuracy': 'relaxed'}

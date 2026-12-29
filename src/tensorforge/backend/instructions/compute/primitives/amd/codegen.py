@@ -7,9 +7,8 @@
 from tensorforge.common.basic_types import Datatype
 from tensorforge.backend.writer import Writer
 from tensorforge.backend.pir import engines
-from tensorforge.backend.pir import terms as term_plans
 from tensorforge.backend.pir.core import ScalarType
-from tensorforge.plan import split
+from tensorforge.plan import split, terms as term_plans
 from .arch import cdna2, gfx1251, rdna
 from .catalog import mfma_tile_for
 from .emitters import fmadpp4, fmadpp8, fmadpp16, fmascalar
@@ -798,10 +797,10 @@ def matmulemu(writer: Writer, C, B, A, M, N, K, kx, threads, dtype, sparse,
     its reads.
     """
     op = tile.op
-    # The term plan of `terms` terms a side, smallest first (`pir.terms`),
+    # The term plan of `terms` terms a side, smallest first (`plan.terms`),
     # named as the plans are, the count of products first -- 6xbf16 for
     # three BF16 terms, the stacked scheme's plan and a key of
-    # `pir.terms.ACCURACY`, which classes it.
+    # `plan.terms.ACCURACY`, which classes it.
     side = term_plans.Form(op.a.dtype, terms)
     plan = term_plans.plan(f'{len(split.products(terms))}x{op.a.dtype.name.lower()}',
                            side, side)

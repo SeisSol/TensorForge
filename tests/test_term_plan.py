@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""The term plan (`pir.terms`): an emulated product as the matrix ops of its
+"""The term plan (`plan.terms`): an emulated product as the matrix ops of its
 terms, stated once and read back off a body.
 
 Three kinds of check:
@@ -21,12 +21,13 @@ from __future__ import annotations
 import pytest
 
 from tensorforge.backend.instructions.compute.primitives import nvidia
-from tensorforge.backend.pir import engines, terms
+from tensorforge.backend.pir import engines, term_checks
 from tensorforge.backend.pir.build import IRBuilder
 from tensorforge.backend.pir.core import Op, ScalarType, walk
 from tensorforge.backend.pir.emit import Emitter
 from tensorforge.common.basic_types import Datatype
 from tensorforge.plan import split
+from tensorforge.plan import terms
 
 TF32 = terms.Form(Datatype.TF32, 2)
 BF16 = terms.Form(Datatype.BF16, 3)
@@ -193,13 +194,13 @@ def _mfma(chain=None, plan=None, types=None):
 
 
 def test_whole_runs_in_order_pass():
-    assert terms.check_plans(_mma(steps=3)) == []
-    assert terms.check_plans(_mfma()) == []
+    assert term_checks.check_plans(_mma(steps=3)) == []
+    assert term_checks.check_plans(_mfma()) == []
 
 
 def test_partials_each_take_their_own_products():
     each = PLAN.each()
-    assert terms.check_plans(_mma(steps=2, plan=each, accumulators=3)) == []
+    assert term_checks.check_plans(_mma(steps=2, plan=each, accumulators=3)) == []
 
 
 @pytest.mark.parametrize('chain,what', [
@@ -209,30 +210,30 @@ def test_partials_each_take_their_own_products():
     (PLAN.products[:1] + PLAN.products, 'repeated'),
 ])
 def test_a_product_dropped_repeated_or_reordered_is_a_finding(chain, what):
-    found = terms.check_plans(_mma(terms_=chain))
+    found = term_checks.check_plans(_mma(terms_=chain))
     assert found and 'its runs are' in found[0], what
 
 
 def test_a_product_into_another_partials_accumulator_is_a_finding():
     """Each product of the per-product plan into one accumulator."""
-    found = terms.check_plans(_mma(plan=PLAN.each(), accumulators=1))
+    found = term_checks.check_plans(_mma(plan=PLAN.each(), accumulators=1))
     assert found and 'partial 0' in found[0]
 
 
 def test_a_term_the_plan_does_not_have_is_a_finding():
-    found = terms.check_plans(_mma(terms_=((1, 1),)))
+    found = term_checks.check_plans(_mma(terms_=((1, 1),)))
     assert found and 'does not have' in found[0]
 
 
 def test_the_engine_multiplying_another_format_is_a_finding():
-    found = terms.check_plans(_mfma(types=(Datatype.F16, Datatype.F16,
+    found = term_checks.check_plans(_mfma(types=(Datatype.F16, Datatype.F16,
                                            Datatype.F32, Datatype.F32)))
     assert found and 'multiplies F16 by F16' in found[0]
 
 
 def test_a_chain_of_results_is_followed_through_its_ds():
     bad = terms.plan('6xbf16', BF16, BF16).products
-    found = terms.check_plans(_mfma(chain=bad[1:]))
+    found = term_checks.check_plans(_mfma(chain=bad[1:]))
     assert found and 'its runs are' in found[0]
 
 
@@ -244,7 +245,7 @@ def test_two_plans_into_one_accumulator_is_a_finding():
     c = [b.declare(hint='c') for _ in range(nc)]
     ATOM.asmcall(b, c, a, bb, c, term=(0, 0), plan=PLAN)
     ATOM.asmcall(b, c, a, bb, c, term=(0, 0), plan=PLAN.each())
-    found = terms.check_plans(b.finish())
+    found = term_checks.check_plans(b.finish())
     assert any('takes the products of' in f for f in found)
 
 
@@ -264,7 +265,7 @@ def test_a_variable_written_back_is_one_accumulator():
                 (af[i],), (bf[j],), (acc,), result=acc.type, hint='dp',
                 materialize=False, term=(i, j), plan=p,
                 modifiers=(('depth', 8),)))
-    assert terms.check_plans(b.finish()) == []
+    assert term_checks.check_plans(b.finish()) == []
 
 
 def test_lists_are_read_apart():
@@ -277,7 +278,7 @@ def test_lists_are_read_apart():
     with b.for_(0, 4, 1, hint='k', uniform=Uniformity.MULT):
         for i, j in PLAN.products[:2]:
             ATOM.asmcall(b, c, a[i], bb[j], c, term=(i, j), plan=PLAN)
-    found = terms.check_plans(b.finish())
+    found = term_checks.check_plans(b.finish())
     assert found and 'its runs are' in found[0]
 
 
@@ -287,7 +288,7 @@ def test_a_product_without_a_plan_is_none_of_its_business():
     bb = [b.declare(hint='b') for _ in range(2)]
     c = [b.declare(hint='c') for _ in range(4)]
     ATOM.asmcall(b, c, a, bb, c, term=(1, 1))
-    assert terms.check_plans(b.finish()) == []
+    assert term_checks.check_plans(b.finish()) == []
 
 
 # -- the 6xBF16 family ---------------------------------------------------------- #
@@ -391,16 +392,16 @@ def test_a_restarted_plans_body_reads_as_its_runs():
     """Two accumulators, the leading one started anew each block or not:
     each takes its partial's products whole and in order."""
     bf2 = terms.bf16x6('largest', accumulators=2, restart=1)
-    assert terms.check_plans(_two_chains(bf2, fresh=True)) == []
+    assert term_checks.check_plans(_two_chains(bf2, fresh=True)) == []
     b2n = terms.bf16x6(major='b', accumulators=2)
-    assert terms.check_plans(_two_chains(b2n)) == []
+    assert term_checks.check_plans(_two_chains(b2n)) == []
 
 
 def test_the_leading_product_into_the_other_accumulator_is_a_finding():
     bf2 = terms.bf16x6('largest', accumulators=2, restart=1)
-    found = terms.check_plans(_two_chains(bf2, fresh=True, into=lambda i: 1))
+    found = term_checks.check_plans(_two_chains(bf2, fresh=True, into=lambda i: 1))
     assert found and 'its runs are' in found[0]
-    found = terms.check_plans(_two_chains(bf2, into=lambda i: 0))
+    found = term_checks.check_plans(_two_chains(bf2, into=lambda i: 0))
     assert found and 'its runs are' in found[0]
 
 
@@ -448,7 +449,7 @@ def test_the_asynchronous_engines_carry_it_through():
 # -- the paths' plans ------------------------------------------------------------ #
 
 def test_the_paths_state_their_products_as_plans():
-    """Each path's products are one plan's (`pir.terms`), in the order it
+    """Each path's products are one plan's (`plan.terms`), in the order it
     issued them before: NVIDIA's largest first, the AMD paths' smallest
     first, Intel's smallest first with B's half breaking a tie."""
     from tensorforge.backend.instructions.compute.primitives import (
@@ -618,13 +619,13 @@ def test_every_emulated_product_a_kernel_issues_is_its_plans(path):
     assert planned, f'{path}: no emulated product generated'
     if name is not None:
         assert name in {s.attr('plan').name for s in planned}
-    assert [f for body in bodies for f in terms.check_plans(body)] == []
+    assert [f for body in bodies for f in term_checks.check_plans(body)] == []
 
 
 def test_the_lane_batched_emulation_names_its_plan_as_its_class_reads_it():
     """The AMD lane-batched emulation builds its plan's name from its count
     of products and its narrow type (`amd.codegen.matmulemu`), and the name
-    is what the plan's class is read by (`pir.terms.ACCURACY`): the count
+    is what the plan's class is read by (`plan.terms.ACCURACY`): the count
     first, as every plan's -- 6xbf16, the stacked scheme's plan itself, of
     FFMA's class on AMD.  Built the other way round no key matches it, and
     it would count `relaxed`, below `accuracy=ffma`."""
@@ -641,7 +642,7 @@ def test_the_lane_batched_emulation_names_its_plan_as_its_class_reads_it():
         assert p == stacked.BF16X6
         assert (p.name, 'amd') in terms.ACCURACY
         assert terms.product_accuracy(p, 'amd') == 'ffma'
-    assert terms.body_accuracy(bodies, 'amd')[0] == 'ffma'
+    assert term_checks.body_accuracy(bodies, 'amd')[0] == 'ffma'
 
 
 @pytest.mark.parametrize('arch', ['sm_86', 'sm_90a'])

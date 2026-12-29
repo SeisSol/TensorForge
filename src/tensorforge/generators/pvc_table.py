@@ -61,6 +61,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.spp import FullSPP, ListSPP
+from tensorforge.common.options import serves_pvc_table
 
 #: The forms a row may name.
 FORMS = ('fma', 'dpas', 'lanes')
@@ -123,9 +124,9 @@ TABLE_OPTIONS: Tuple[str, ...] = ('sycl_dpas', 'multi_element') + tuple(
     option for _, option in FMA_COLUMNS
     if option not in CALLERS_OWN) + ('fission', 'fission_cut')
 
-#: The class of a form's arithmetic (`pir.terms.ACCURACY_CLASSES`), for the
+#: The class of a form's arithmetic (`plan.terms.ACCURACY_CLASSES`), for the
 #: accuracy check (`Options.accuracy`): DPAS is 3xTF32 in two chains rounded
-#: to nearest (`pir.terms.ACCURACY`, `3xtf32/b` on Intel); the lanes form and
+#: to nearest (`plan.terms.ACCURACY`, `3xtf32/b` on Intel); the lanes form and
 #: the per-element kernel are FFMA's.
 FORM_PLANS = {'dpas': ('3xtf32/b', 'intel')}
 
@@ -361,14 +362,6 @@ def key_for(descrs: Sequence) -> str:
 # Where and when
 # --------------------------------------------------------------------------- #
 
-def serves(target) -> bool:
-    """Whether the table can speak for `target`: DPC++'s SPMD lowering of the
-    Data Center GPU Max (`oneapi` on `pvc`).  `Options.pvc_table`'s rule."""
-    return (getattr(target, 'backend', None) == 'oneapi'
-            and not getattr(target, 'explicit_simd', False)
-            and str(getattr(target.hw, 'model', '')) == 'pvc')
-
-
 def _asked(context) -> Dict[str, object]:
     """What the caller asked for: by keyword, and by the environment
     (`TF_OPTIONS` and an option's own variable)."""
@@ -394,7 +387,7 @@ def resolve(row: PvcRow, context) -> Tuple[Dict[str, object], str]:
     row asks `multi_element` `auto`.  An `fma` row sets its FMA columns, but
     for what the caller asked for (`CALLERS_OWN`, `REGISTER_OPTIONS`)."""
     from tensorforge.backend.instructions.compute.primitives import intel_spmd
-    from tensorforge.backend.pir import terms
+    from tensorforge.plan import terms
     form = row.form
     said = []
     plan = FORM_PLANS.get(form)
@@ -479,7 +472,8 @@ def apply(descrs: Sequence, context):
     `autotune`, and where no row has the kernel's key; otherwise a context of
     the caller's options and the row's (`resolve`)."""
     options = context.get_user_options()
-    if not getattr(options, 'pvc_table', False) or not serves(context.target):
+    if (not getattr(options, 'pvc_table', False)
+            or not serves_pvc_table(context.target)):
         return context, None
     asked = _asked(context)
     if any(name in asked for name in TABLE_OPTIONS):
@@ -1287,4 +1281,4 @@ _INDEX: Dict[Tuple[str, str], PvcRow] = {(r.key, r.dtype): r for r in ROWS}
 
 __all__ = ['DEVICE_CHECK', 'FMA_COLUMNS', 'FORMS', 'PvcRow', 'ROWS', 'TABLE_OPTIONS', 'apply',
            'canonical', 'check', 'kernel_key', 'key_for', 'layouts', 'lookup',
-           'operations', 'resolve', 'serves']
+           'operations', 'resolve']

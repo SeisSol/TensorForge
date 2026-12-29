@@ -116,6 +116,39 @@ AMD_ASYNC_LDS = frozenset({'gfx1250', 'gfx1251'})
 AMD_TENSOR_DATA_MOVER = frozenset({'gfx1250', 'gfx1251'})
 
 
+#: The compute capability to select against when the caller has no target.
+#:
+#: `nvidia.matmul` takes an `sm`, derived from the context by `sm_of`; this
+#: is the floor for a caller that genuinely has no target to name.
+#:
+#: 75 rather than 80 because that is where `mma.sync` first exists at all, and
+#: because being the *floor* it should exclude rather than include.  Every F32
+#: entry of `nvidia.INSTRS` is sm_80, so a caller with no context selects
+#: nothing for F32 and falls through to the generic nest -- which is the safe
+#: direction.  At 80 it would instead emit sm_80 PTX for a target that may not
+#: run it.
+BASELINE_SM = 75
+
+
+def sm_of(ctx) -> int:
+    """The target's compute capability times ten, or the floor.
+
+    `hw_descr().model` is the arch string the context was built with
+    (`'sm_120'`).  Anything that does not parse as one -- a non-NVIDIA model
+    reaching here, or a name shape this does not know -- yields the floor
+    rather than a guess, so an unrecognized target declines instructions
+    instead of being credited with them.
+    """
+    try:
+        model = str(ctx.target.hw.model)
+    except AttributeError:
+        return BASELINE_SM
+    if not model.startswith('sm_'):
+        return BASELINE_SM
+    digits = ''.join(c for c in model[3:] if c.isdigit())
+    return int(digits) if digits else BASELINE_SM
+
+
 @dataclass(frozen=True)
 class Preferences:
     """What was measured to be the better choice where every choice is

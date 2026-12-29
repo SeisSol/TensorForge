@@ -109,11 +109,11 @@ from typing import (Any, Callable, Dict, Iterator, List, Mapping, NamedTuple,
                     Optional, Sequence, Tuple, Union)
 
 from tensorforge.common.basic_types import RUNTIME, Addressing, Datatype
+from tensorforge.plan.terms import TermPlan
 
 from .core import (Access, BufferType, Effect, IRError, MemSpace, Op,
                    Operand, Participants, Stmt, Uniformity, Value,
                    XorSwizzle, walk_stmts)
-from .terms import TermPlan
 
 
 # --------------------------------------------------------------------------- #

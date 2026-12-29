@@ -182,9 +182,8 @@ def test_a_table_of_any_form_gives_every_cell_back(form):
 def _old_prepared_table(section, step, sm):
     """`element_group.prepared_table` as the engines' item 1 wrote it, before
     the forms: the reference the table is held to."""
-    from tensorforge.backend.instructions.compute.multilinear import \
-        _module_table_name
     from tensorforge.plan import element_group as eg
+    from tensorforge.plan.tables import module_table_name
     stages = every._step_stages(section, step)
     if stages[0].streamed:
         pieces = [piece for chunk in eg.ring_chunks(section, step)
@@ -217,7 +216,7 @@ def _old_prepared_table(section, step, sm):
         at += laid.size
         parts.append(laid)
     numbers = tuple(float(v) for v in np.concatenate(parts))
-    return _module_table_name('bk', Datatype.F32, numbers), numbers, offsets
+    return module_table_name('bk', Datatype.F32, numbers), numbers, offsets
 
 
 @pytest.mark.parametrize('arch,order,shape', [

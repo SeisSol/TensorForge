@@ -253,8 +253,7 @@ def _sparse_read(builder, context, tables, source, tensor, index, fp,
     `tables` takes by name) puts it, and zero where the cell is not stored.
     An element's small operand stored sparse: SeisSol's `star` under its GPU
     memory layout keeps 24 of its 81 cells."""
-    from tensorforge.backend.instructions.compute.multilinear import \
-        _module_table_name
+    from tensorforge.plan.tables import module_table_name
     b = builder
     numbers = _positions(tensor)
     kwargs = {} if uniform is None else {'uniform': uniform}
@@ -263,7 +262,7 @@ def _sparse_read(builder, context, tables, source, tensor, index, fp,
         if at < 0:
             return b.const(0.0, fp)
         return b.load(source, at, type_=fp, hint=hint, **kwargs)
-    name = _module_table_name('mep', Datatype.I32, numbers)
+    name = module_table_name('mep', Datatype.I32, numbers)
     tables[name] = (Datatype.I32, numbers)
     context.module_tables[name] = numbers
     at = b.rawexpr(f'{name}[{{0}}]', index, type_=INDEX, pure=True,

@@ -31,6 +31,7 @@ from tensorforge.generators.lanes import LaneConfig
 from tensorforge.generators.legalize import legalize
 from tensorforge.generators import ceiling
 from tensorforge.plan import element_group, stacking
+from tensorforge.plan.tables import COPY_ALIGN, module_table_name
 from tensorforge.generators import narrow
 from tensorforge.generators import pvc_table
 from tensorforge.generators import scratch
@@ -60,7 +61,7 @@ from contextlib import contextmanager
 UNIT_NAME = 'tfUnit'
 MULT_NAME = 'tfMult'
 LANE_NAME = 'tfLane'
-from tensorforge.common.target import EXPERIMENTAL_BACKENDS
+from tensorforge.common.target import EXPERIMENTAL_BACKENDS, sm_of
 from tensorforge.common.threads import MultLayout, mults_per_group
 from tensorforge.generators.identity import registry
 from tensorforge.generators.launch import (LaunchConfig, SectionLaunch,
@@ -1066,9 +1067,6 @@ class Generator:
   #: kernel's operations the products that read them have to be: below, some
   #: kernels take longer with copies, others under each IGC that was timed.
   COPY_UNASKED = (3, 0.5)
-  #: Bytes an operator copy's table is aligned to: what `cudaMalloc` and
-  #: `hipMalloc` give the buffer it stands in for.
-  COPY_ALIGN = 256
 
   #: `merge_within` for a build that merges every run it can: what
   #: `_auto_merge` probes with.
@@ -2243,8 +2241,6 @@ class Generator:
     it once, and two with different ones never share a name.  The bodies
     spell the placeholder they were built with; the text takes the name
     (`_name_module_operands`)."""
-    from tensorforge.backend.instructions.compute.multilinear import (
-        _module_table_name)
     self._module_tables = {}
     self._module_names = {}
     for tensor in self._module_operands:
@@ -2265,7 +2261,7 @@ class Generator:
       # (`Tensor.get_offset_to_first_element`).
       values = (0.0,) * tensor.table_head + tuple(values)
       datatype = tensor.datatype or self._context.fp_type
-      name = _module_table_name('op', datatype, values)
+      name = module_table_name('op', datatype, values)
       # The tensor keeps the placeholder: a build again names its symbols
       # after it, and the text is what takes the name.
       self._module_names[self._scopes.get_symbol(tensor).name] = name
@@ -2289,8 +2285,6 @@ class Generator:
     if not self._owns_operators:
       return
     copies = frozenset(self._module_tables)
-    from tensorforge.backend.instructions.compute.multilinear import (
-        _module_table_name)
     from tensorforge.common.basic_types import DataFlowDirection
     for symbol in self._scopes.get_global_scope().values():
       tensor = symbol.obj
@@ -2307,7 +2301,7 @@ class Generator:
       values = ((0.0,) * head + tuple(values)
                 + (0.0,) * Generator.COPY_TAIL)
       datatype = tensor.datatype or self._context.fp_type
-      name = _module_table_name('op', datatype, values)
+      name = module_table_name('op', datatype, values)
       self._module_tables[name] = (datatype, values)
       self._own_tables[id(tensor)] = f'&{name}[{head}]' if head else name
       if name not in copies:
@@ -2800,8 +2794,7 @@ class Generator:
     if (target.backend != 'cuda'
         or getattr(target.hw, 'vendor', None) != 'nvidia'):
       return False
-    from tensorforge.backend.instructions.compute.primitives import nvidia
-    if nvidia.sm_of(self._context) < 90:
+    if sm_of(self._context) < 90:
       return False
     return not self._launch.cooperative
 
@@ -7064,7 +7057,7 @@ class Generator:
 
     Each guarded by its name.  yateto appends every kernel of a file to one
     translation unit, and the names say which numbers they hold
-    (`multilinear._module_table_name`): a second kernel with the same numbers
+    (`tables.module_table_name`): a second kernel with the same numbers
     finds them defined, and one with other numbers names others.
     """
     tables = {}
@@ -7092,7 +7085,7 @@ class Generator:
       # allocator, at 256, does not (`COPY_ALIGN`).  An instruction's table
       # states its own where it needs one: a bulk copy's source starts on
       # sixteen bytes (`multi_element`'s prepared operators).
-      align = (Generator.COPY_ALIGN if name in copies
+      align = (COPY_ALIGN if name in copies
                else entry[2] if len(entry) > 2 else None)
       # Where the table is, where its instruction says (the high-order
       # tile's loop on tcgen05, `Options.tile_tables`): constant memory.
@@ -7105,7 +7098,7 @@ class Generator:
 
   #: How a plan below the class asked for computes -- or one that splits,
   #: under `ffma-strict` -- for the kernel's comment (`_accuracy_notes`), by
-  #: its name (`pir.terms.ACCURACY`).
+  #: its name (`plan.terms.ACCURACY`).
   ACCURACY_WORDS = {
       '3xtf32': ('3xTF32', 'they accumulate with RZ, 4x to 9x FFMA\'s '
                  'normwise error on SeisSol\'s volume from o4 to o14, '
@@ -7143,8 +7136,8 @@ class Generator:
 
   def _accuracy_notes(self) -> List[str]:
     """What the kernel's comment says of its arithmetic where it is below
-    what `Options.accuracy` asks for (`pir.terms.body_accuracy`,
-    `pir.terms.admits`): only what the options ask for themselves is --
+    what `Options.accuracy` asks for (`pir.term_checks.body_accuracy`,
+    `plan.terms.admits`): only what the options ask for themselves is --
     `auto`'s table and the tuner keep to the class (`element_group.
     auto_plan`, `tuning._relaxed_refused`) -- and it is built as asked.  The
     plan that sets the class, the options that asked for it, and its error;
@@ -7152,18 +7145,19 @@ class Generator:
     where no product of an F32 kernel is of the better class, that FFMA's
     class stands in for it (`element_group.accuracy_split`); F64's
     arithmetic is the same under every value."""
-    from tensorforge.backend.pir import terms
+    from tensorforge.backend.pir import term_checks
+    from tensorforge.plan import terms
     options = self._context.get_user_options()
     asked = getattr(options, 'accuracy', 'ffma')
     if terms.admits(asked, 'relaxed'):
       return []
     vendor = getattr(self._context.target.hw, 'vendor', None)
     bodies = [s.body for s in self._sections if s.body is not None]
-    level, plan = terms.body_accuracy(bodies, vendor)
-    split = terms.body_split(bodies) if asked == 'ffma-strict' else None
+    level, plan = term_checks.body_accuracy(bodies, vendor)
+    split = term_checks.body_split(bodies) if asked == 'ffma-strict' else None
     if terms.admits(asked, level) and split is None:
       if asked == 'better' and self._context.fp_type == Datatype.F32 \
-          and not terms.body_better(bodies, vendor):
+          and not term_checks.body_better(bodies, vendor):
         return ['FFMA\'s class here, not better: no product of this kernel '
                 'is of the better class, the high-order tile\'s in 6xbf16/2 '
                 'drained every block of K, which tcgen05 builds at o4 to o8 '

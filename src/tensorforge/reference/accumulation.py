@@ -7,10 +7,10 @@ An emulated F32 product is exact in its terms -- the product of two TF32
 halves or two BF16 terms is exact in double -- and loses its accuracy where
 the engine adds them up: into an accumulator, an instruction's K products at
 a time, rounded as the engine rounds.  How the engine rounds and how the plan
-spreads the products over accumulators (`pir.terms.TermPlan`: which
+spreads the products over accumulators (`plan.terms.TermPlan`: which
 products, into which partial, restarted how often) decide how accurate D
 is.  This is that arithmetic on the host: the accuracy classes are read off
-it (`pir.terms.ACCURACY`), and an oracle can compute with it the D the
+it (`plan.terms.ACCURACY`), and an oracle can compute with it the D the
 hardware computes rather than a sum in double.
 
 One instruction (`mma`), each model as measured instruction by instruction:
@@ -51,7 +51,7 @@ import numpy as np
 MODELS = ('exact', 'rn', 'pvc')
 
 #: The model of the engines of a vendor whose accumulation is measured, by
-#: the vendors `pir.terms.ACCURACY` names: NVIDIA's three engines alike, on
+#: the vendors `plan.terms.ACCURACY` names: NVIDIA's three engines alike, on
 #: sm_120, GH200 and GB200; Intel's DPAS on the Max 1550, through ESIMD and
 #: the SPMD builtins alike.
 VENDOR_MODELS = {'nvidia': 'tz2', 'intel': 'pvc'}
@@ -141,7 +141,7 @@ def mma(acc, products, model: str, depth: Optional[int] = None
 
 def evaluate(plan, chain: Sequence[Tuple[Sequence, Sequence]], model: str,
              depth: int) -> np.ndarray:
-    """D of `chain` under `plan` (`pir.terms.TermPlan`), its instructions
+    """D of `chain` under `plan` (`plan.terms.TermPlan`), its instructions
     added up as `model` does (`mma`), `depth` their K.
 
     `chain`: the products into one D, each `(A's terms, B's terms)` --

@@ -1091,8 +1091,8 @@ class IRBuilder:
         multiplies (0 the upper, 1 the lower), `modifiers` the vendor's own,
         as `(name, value)` pairs.  `plan` is the emulated product the
         statement is a term of (`terms.TermPlan`), `term` then its `(A's
-        term, B's term)` -- what `terms.check_plans` reads the products of
-        an accumulator against.
+        term, B's term)` -- what `term_checks.check_plans` reads the products
+        of an accumulator against.
 
         `sources` says where A, B and C are (`engines.Source`), where an
         engine takes an operand from anywhere but registers: an operand in

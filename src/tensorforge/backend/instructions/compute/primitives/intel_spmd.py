@@ -85,11 +85,11 @@ product of fewer than `MIN_COLUMNS` columns.  F64 has no DPAS on this part.
 
 from typing import Optional, Tuple
 
-from tensorforge.backend.pir import engines, terms
+from tensorforge.backend.pir import engines
 from tensorforge.backend.pir.core import BOOL, INDEX, ScalarType
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.exceptions import GenerationError, InternalError
-from tensorforge.plan import split
+from tensorforge.plan import split, terms
 from .. import rowpack
 from ..bitlayout import Bit, BitLayout, Place, packed
 from ..strategy import Strategy, whole
@@ -443,7 +443,7 @@ def surface_order(order, ctx):
     every slot keeps its cell, a tile its place, and only the slots within a
     tile and the parts move (`Tensor.storage_surface`).  Asked of an
     operator copy the file defines alone (`multilinear._offer_order`): its
-    table is aligned to 256 bytes (`Generator.COPY_ALIGN`), and a 2D
+    table is aligned to 256 bytes (`tables.COPY_ALIGN`), and a 2D
     block's surface has to start on a cache line, which an operator the
     caller passes is not known to.  Under `auto` for tiles of at most
     `AUTO_SLOTS` lead slots alone."""
