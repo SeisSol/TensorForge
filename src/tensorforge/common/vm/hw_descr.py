@@ -192,7 +192,12 @@ def hw_descr_factory(arch, backend):
     else:
       report_error(backend, arch)
   elif backend == 'oneapi' or backend == 'acpp':
-    if (arch in nvidia_map.keys() or arch in amd_map.keys() or arch in intel_map.keys()
+    # In one line: SeisSol's configuration asks here and shows the last one.
+    compiler = 'DPC++' if backend == 'oneapi' else 'AdaptiveCpp'
+    if arch in amd_map:
+      raise ValueError(f'{compiler} on AMD GPUs is not supported ({arch}): '
+                       'the kernels for them use helpers and builtins of HIP')
+    if (arch in nvidia_map.keys() or arch in intel_map.keys()
         or (backend == 'acpp' and arch in generic_map.keys())):
       return HwDecription(known_arch[arch], arch, backend)
     else:

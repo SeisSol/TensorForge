@@ -143,7 +143,8 @@ def discover_targets(gpus: List[DetectedGPU], scratch: Path,
     * ``esimd``   only on Intel: the explicit-SIMD lowering, built by the
                   same icpx as ``oneapi``.
     * ``acpp``    runs on whatever AdaptiveCpp is configured for; we
-                  enable it on every GPU and let the probe filter.
+                  enable it on every GPU but AMD's, for which no kernel is
+                  generated (`hw_descr_factory`), and let the probe filter.
     """
     if backends is None:
         backends = ["cuda", "hip", "oneapi", "esimd", "acpp"]
@@ -156,6 +157,8 @@ def discover_targets(gpus: List[DetectedGPU], scratch: Path,
             if backend == "hip" and gpu.vendor != "amd":
                 continue
             if backend in ("oneapi", "esimd") and gpu.vendor != "intel":
+                continue
+            if backend == "acpp" and gpu.vendor == "amd":
                 continue
             if not _probe_compile(backend, gpu.arch, scratch / "probe"):
                 continue

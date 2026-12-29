@@ -1,9 +1,12 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""`gpu_detect.detect_intel` against what `sycl-ls` actually prints."""
+"""`gpu_detect.detect_intel` against what `sycl-ls` actually prints, and what
+`toolchain.discover_targets` asks of a device found."""
 
-from harness import gpu_detect
+import pytest
+
+from harness import gpu_detect, toolchain
 
 # oneAPI 2025.0 on a node with four Data Center GPU Max 1550, whose DRM cards
 # the user may not open: Level Zero lists nothing, OpenCL lists three of them.
@@ -40,3 +43,15 @@ def test_a_device_seen_by_two_backends_is_one_gpu(monkeypatch):
 
 def test_no_gpu_lines_is_no_gpu(monkeypatch):
     assert _detect(monkeypatch, OPENCL_ONLY.splitlines()[0] + "\n") == []
+
+
+@pytest.mark.parametrize("vendor,arch,backends", [
+    ("nvidia", "sm_86", ["cuda", "acpp"]), ("amd", "gfx942", ["hip"]),
+    ("intel", "pvc", ["oneapi", "esimd", "acpp"])])
+def test_a_device_is_asked_for_what_is_generated_for_it(
+        vendor, arch, backends, tmp_path, monkeypatch):
+    """Where every compiler is there and builds for the device."""
+    monkeypatch.setattr(toolchain, "_probe_compile", lambda *_: True)
+    found = toolchain.discover_targets(
+        [gpu_detect.DetectedGPU(vendor, arch, 0, "a device")], tmp_path)
+    assert [target.backend for target in found] == backends

@@ -958,6 +958,20 @@ GROUPS = {
              '// max(1, min(limits))\n')),
     ]),
 
+    # The devices no compiler of SYCL takes a kernel for.
+    'syclrefused': ('tests/test_hw_descr.py tests/test_gpu_detect.py', [
+        ('an AMD device taken by AdaptiveCpp',
+         sub(HW_DESCR, '    if arch in amd_map:\n',
+             "    if backend == 'oneapi' and arch in amd_map:\n")),
+        ('an AMD device taken by DPC++',
+         sub(HW_DESCR, '    if arch in amd_map:\n',
+             "    if backend == 'acpp' and arch in amd_map:\n")),
+        ("the tests' kernels asked for where none is generated",
+         sub(Path('tests/harness/toolchain.py'),
+             '            if backend == "acpp" and gpu.vendor == "amd":\n',
+             '            if False:\n')),
+    ]),
+
     'staging': ('tests/test_staging.py', [
         ('a vector bit left where it is',
          sub(Path('src/tensorforge/backend/instructions/compute/bitlayout.py'),
