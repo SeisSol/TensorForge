@@ -255,6 +255,25 @@ def test_a_copy_scaled_by_an_entry_in_the_lanes_forms(form, whose):
     assert ops.wrong('sm_90', **options) == {}
 
 
+@pytest.mark.oracle
+@pytest.mark.parametrize('box', [((1, 0), (6, 8)), ((0, 0), (5, 8))],
+                         ids=['past the first row', 'from the first row'])
+@pytest.mark.parametrize('form', ['slots', 'lanes'])
+def test_an_entry_lies_where_the_matrix_s_box_has_it(form, box):
+    """Memory holds a box of the element's matrix, not its whole shape."""
+    ops = Operations(temporaries='T', constants='D', stored={'S': box},
+                     numbers={'D': np.eye(20) + 2 * np.eye(20, k=3)},
+                     shapes={**{x: (20, 9) for x in 'ABCT'}, 'M': (9, 9),
+                             'D': (20, 20)})
+    ops.scaled('T', 'A', 'S', (2, 1))
+    ops.scaled('T', 'B', 'S', (3, 7), add=True)
+    ops.product('C', *('TM' if form == 'slots' else 'DT'), add=True)
+    options = {**carry.SLOTS, 'multi_element_fma': form}
+    gen = ops.build('sm_90', **options)
+    assert eg.plan_form(gen.built._element_group) == form
+    assert ops.wrong('sm_90', **options) == {}
+
+
 # -- the shuffles ----------------------------------------------------------- #
 
 SECTIONS = [('elastic', 4), ('elastic', 6), ('acoustic', 6)]

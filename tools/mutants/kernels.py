@@ -437,9 +437,18 @@ GROUPS['ownnumber'] = (
                    'values.ndim\n', '    return float(values[at] if False\n',
          1)),
     ('an entry of the element\'s own read at the matrix\'s first',
-     sub(ME_SECTION, '                int(tensor.linear_index(at)), '
-                     'type_=trip.fp,\n',
+     sub(ME_SECTION, '                _entry(tensor, at), type_=trip.fp,\n',
          '                0, type_=trip.fp,\n', 1)),
+    ('an entry of a matrix\'s box looked for in its shape',
+     sub(ME_SECTION, '    if not tensor.is_dense():\n'
+                     '        return int(tensor.linear_index(tuple(index)))\n'
+                     '    at, stride = 0, 1\n',
+         '    if True:\n'
+         '        return int(tensor.linear_index(tuple(index)))\n'
+         '    at, stride = 0, 1\n', 1)),
+    ('a box taken to start where the matrix does',
+     sub(ME_SECTION, '        at += (int(i) - int(low)) * stride\n',
+         '        at += int(i) * stride\n', 1)),
     ('two entries of one matrix read as one',
      sub(ME_SECTION, "        key = ('number', id(tensor), at)\n",
          "        key = ('number', id(tensor))\n", 1)),

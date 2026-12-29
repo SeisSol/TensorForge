@@ -75,6 +75,20 @@ def _address(builder, tensor, row, col):
         builder, 'mul', block, rows * columns, 'r'), 'a')
 
 
+def _entry(tensor, index) -> int:
+    """The place in an element's share of `tensor` that its entry `index` is
+    stored at, axis by axis over the bounding box -- the pattern of a dense
+    tensor counts over its shape, which may be larger --, or, of a sparse
+    one, as its pattern numbers the entries."""
+    if not tensor.is_dense():
+        return int(tensor.linear_index(tuple(index)))
+    at, stride = 0, 1
+    for i, low, size in zip(index, tensor.bbox.lower(), tensor.bbox.sizes()):
+        at += (int(i) - int(low)) * stride
+        stride *= int(size)
+    return at
+
+
 def _split_address(builder, tensor, base, offset: int, bound: int, col):
     """`_address` of row `base + offset`, `base` a value below `bound` and
     `offset` a number.
@@ -286,7 +300,7 @@ def _scalar(trip, view):
         if key not in trip.small:
             trip.small[key] = b.load(
                 _bound(b, trip.symbols[id(tensor)]),
-                int(tensor.linear_index(at)), type_=trip.fp,
+                _entry(tensor, at), type_=trip.fp,
                 uniform=Uniformity.LANE, hint='c')
         return trip.small[key]
     if tensor.has_values():
