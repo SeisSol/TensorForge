@@ -3375,7 +3375,7 @@ def _derivative_case(order, precision, output, options, batch=4099,
                     if t.has_values() else runtime_scalar(t.alias))
             if not op.dest.tensor.is_tmp:
                 outputs.setdefault(op.dest.tensor.alias, op.dest.tensor)
-    every = _reference_all(descrs)
+    references = _reference_all(descrs)
 
     def reference(inputs, dest_in):
         given = {output: dest_in, **inputs}
@@ -3384,7 +3384,7 @@ def _derivative_case(order, precision, output, options, batch=4099,
                 given[alias] = np.zeros((len(dest_in),) + tuple(
                     int(hi) - int(lo) for lo, hi in zip(t.bbox.lower(),
                                                         t.bbox.upper())))
-        return every(given, scalars)[output]
+        return references(given, scalars)[output]
 
     def tolerance(expected):
         rows = np.abs(expected).max(axis=(0, 2), keepdims=True)
