@@ -1,0 +1,197 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""What yateto hands over, and what it is told (`tests/frontend`)."""
+
+from pathlib import Path
+
+from .edits import sub
+from .files import (ANTIUNIFY, GEN, LOAD, MLB, ROLLING, TARGET, TENSOR, YATETO)
+
+GROUPS = {}
+
+#: A kernel handed over as terms: whoever wrote the call never learns how the
+#: kernel wants its operands stored, so none may be given an order of its own
+#: or a packing, whatever the environment asks for.
+GROUPS['termstorage'] = ('tests/frontend/test_term_interface.py', [
+    ('a kernel of terms built as if its caller collected the storage',
+     sub(YATETO, 'tensors, Options(**AS_DESCRIBED))', 'tensors)', 1)),
+    ('an operand of such a kernel given the order its reader wants',
+     sub(YATETO, "{'prepare_operands': False, 'pack_operands': 'off'}",
+         "{'pack_operands': 'off'}", 1)),
+    ('an operand of such a kernel packed',
+     sub(YATETO, "{'prepare_operands': False, 'pack_operands': 'off'}",
+         "{'prepare_operands': False}", 1)),
+    ("the caller's options dropped on the way to the build",
+     sub(YATETO, '                      options=self._options)\n',
+         '                      options=None)\n', 1)),
+])
+
+#: What the tests of staged operands and of the loop around them read off the
+#: text.
+GROUPS['stagedtext'] = (
+    'tests/frontend/test_flag_modes.py tests/lowering/test_preload_lead_origin.py '
+    'tests/lowering/test_preload_prologue.py tests/intel/test_esimd_staging.py '
+    'tests/pir/test_wrap_loads.py::test_pass_is_inert_when_disabled -n 4', [
+        ('a mask the caller promised checked for null',
+         sub(Path('src/tensorforge/backend/instructions/batch_loop.py'),
+             "        if self._flags is FlagMode.OPTIONAL:\n"
+             "            read = f'{flags} == nullptr ? 1 : {read}'\n",
+             "        if True:\n"
+             "            read = f'{flags} == nullptr ? 1 : {read}'\n", 1)),
+        ('the image a destination was staged in not found again',
+         sub(MLB, '    return (offset - shift - theta) % span == 0\n',
+             '    return False\n', 1)),
+        ("the operators' copies not waited for ahead of the barrier",
+         sub(GEN, '        load_ir += [LoadWait(instr) for instr in load_ir\n'
+                  '                    if isinstance(instr, GlbToShrLoader)]\n',
+             '', 1)),
+        ("every work-item filling the first one's share of a tile",
+         sub(LOAD, "        return f'({lexic.thread_idx_y} * {self._lanes})'\n",
+             "        return '0'\n", 1)),
+        ('the next element read ahead only where asked',
+         sub(TARGET, '    wrap_loads: bool = True\n',
+             '    wrap_loads: bool = False\n', 1)),
+    ])
+
+#: What a kernel reads of an operand against what the host is told to store:
+#: the builds of one list on the same tensors, the kernel that is another
+#: generator's, the constants read under two names, the members a merged run
+#: reads through a stand-in, and the check behind the build.  The slow test
+#: is SeisSol's kernel on the oracle; the lists show every one of these.
+GROUPS['asread'] = (
+    'tests/frontend/test_storage_as_read.py --deselect=tests/frontend/test_storage_as_read.py::'
+    'test_the_viscoacoustic_flux_computes_what_numpy_does -n 4', [
+    ('the operands stored as the probe that handed its build on says',
+     sub(GEN, '    other = self.built\n    other._name_operands(',
+         '    other._name_operands(', 1)),
+    ('a kernel taken over with the operands stored as the caller had them',
+     sub(GEN, '    other._restore_storage()\n    self._announce()\n',
+         '    self._announce()\n', 1)),
+    ('a build beside another left on the operands',
+     sub(GEN, '    finally:\n      _store_as(before)\n',
+         '    finally:\n      pass\n', 1)),
+    ('some runs merged on what the list written out had stored',
+     sub(GEN, '      self._build_beside(probe)\n    except Exception:\n'
+              '      _store_as(given)\n',
+         '      probe.generate()\n    except Exception:\n'
+         '      _store_as(given)\n', 1)),
+    ('the list written out without the orders of the runs',
+     sub(GEN, '      probe.generate()\n    except Exception:\n'
+              '      return self._merge_by_written_out(given)\n',
+         '      self._build_beside(probe)\n    except Exception:\n'
+         '      return self._merge_by_written_out(given)\n', 1)),
+    ('a list that does not build in an order built in it again',
+     sub(GEN, '      _store_as(given)\n      return self._keep_written_out()\n',
+         '      return self._keep_written_out()\n', 1)),
+    ('the twin\'s stand-ins made as the build beside it stored their members',
+     sub(GEN, '        _store_as(self._storage_asked)\n'
+              '      twin = final._sibling(merge_within=final._merge_within,\n'
+              '                            emit_loops=final._emit_loops,\n'
+              '                            context=_outputs_never('
+              'final._context))\n',
+         '        pass\n'
+         '      twin = final._sibling(merge_within=final._merge_within,\n'
+         '                            emit_loops=final._emit_loops,\n'
+         '                            context=_outputs_never('
+         'final._context))\n'
+         '      _store_as(self._storage_asked)\n', 1)),
+    ('a constant read under two names stored for each',
+     sub(GEN, '    shared = {key for key, under in names.items() '
+              'if len(under) > 1}\n', '    shared = set()\n', 1)),
+    ('a constant read under two names ordered for one of them',
+     sub(GEN, '(bool(where - {position})\n'
+              '                                 or id(tensor) in shared)\n',
+         '(bool(where - {position}))\n', 1)),
+    ('a constant read under two names packed for one of them',
+     sub(GEN, '(any(w < position for w in where)\n'
+              '                              or id(tensor) in shared)\n',
+         '(any(w < position for w in where))\n', 1)),
+    ('a merged run taken to read its members by their names',
+     sub(GEN, '    operations = (descr.decompose()[0] '
+              'if isinstance(descr, ForDescr)\n'
+              '                  else descr.operations())\n',
+         '    operations = descr.operations()\n', 1)),
+    ('a stand-in taken for the operand it reads',
+     sub(GEN, "        for tensor in getattr(name, 'variant_members', ()) "
+              "or (name,):\n          out.setdefault(",
+         "        for tensor in (name,):\n          out.setdefault(", 1)),
+    ('a kernel handed out unchecked',
+     sub(GEN, '      self._check_storage()\n    finally:\n',
+         '    finally:\n', 1)),
+    ('a section that does not say what it was built by',
+     sub(GEN, '      self._section.stored = self._operand_storage(codesection)\n',
+         '', 1)),
+    ('a merged run\'s members not looked at',
+     sub(GEN, '        for buffer in members or (tensor,):\n',
+         '        for buffer in (tensor,):\n', 1)),
+    ('a stand-in nobody reads held against its members',
+     sub(GEN, '        if members and not through:\n          continue\n',
+         '', 1)),
+    ('a member stored over a box of its own let through',
+     sub(GEN, '          if buffer.get_bbox() != tensor.get_bbox():\n'
+              "            apart.append('bbox')\n", '', 1)),
+    ('an order let through that no stand-in reads by',
+     sub(GEN, "          and not (field == 'storage_order' "
+              'and state[field] is None\n'
+              '                   and addressed)]\n',
+         "          and not (field == 'storage_order' "
+         'and state[field] is None)]\n', 1)),
+    ('the order beside a packing or an interleave refused',
+     sub(GEN, "          and not (field == 'storage_order' "
+              'and state[field] is None\n'
+              '                   and addressed)]\n', '          ]\n', 1)),
+    ('a stand-in stored as nobody said',
+     sub(ROLLING, '    for field in STORAGE_FIELDS:\n'
+                  '        setattr(clone, field, getattr(source, field))\n',
+         "    clone.storage_parts = getattr(source, 'storage_parts', 1)\n", 1)),
+    ('a stand-in asked for the numbers behind its order',
+     sub(ROLLING, '    for field in STORAGE_FIELDS:\n'
+                  '        setattr(clone, field, getattr(source, field))\n',
+         '    clone.is_variant = False\n'
+         '    for field in STORAGE_FIELDS:\n'
+         '        setattr(clone, field, getattr(source, field))\n'
+         '    clone.is_variant = True\n', 1)),
+    ('members of a run stored over boxes of their own',
+     sub(ANTIUNIFY, '        stored=(held, *(getattr(tensor, field, None)\n'
+                    '                        for field in STORAGE_FIELDS)),\n',
+         '        stored=tuple(getattr(tensor, field, None)\n'
+         '                     for field in STORAGE_FIELDS),\n', 1)),
+    ('members of a run stored each in a way of its own',
+     sub(ANTIUNIFY, '        stored=(held, *(getattr(tensor, field, None)\n'
+                    '                        for field in STORAGE_FIELDS)),\n',
+         '        stored=(held,),\n', 1)),
+    ('how the members are stored not compared',
+     sub(ANTIUNIFY, "'box', 'offset', 'sliced', 'stored')",
+         "'box', 'offset', 'sliced')", 1)),
+    ('the headers of the generator asked rather than of the one that built',
+     sub(GEN, '  @_of_the_build\n  def get_target_headers',
+         '  def get_target_headers', 1)),
+])
+
+#: A result for a tensor that is not stored as the cells of its box, refused
+#: before anything is built (`Generator._check_destinations`).
+GROUPS['resultsstored'] = (
+    'tests/frontend/test_storage_as_read.py -k stored -n 4', [
+    ('a result written whatever it is stored as',
+     sub(GEN, '    self._check_destinations()\n', '', 1)),
+    ('a temporary taken to be stored as its box',
+     sub(GEN, '        how = None if tensor is None else '
+              'tensor.stored_otherwise()\n',
+         '        how = (None if tensor is None or tensor.is_tmp\n'
+         '               else tensor.stored_otherwise())\n', 1)),
+    ('a packed result written as the box',
+     sub(TENSOR, "            return 'packed'\n", '            return None\n', 1)),
+    ('an order of the host\'s not looked at',
+     sub(TENSOR, "            return 'in an order of its own'\n",
+         '            return None\n', 1)),
+    ('an element in parts written as one number',
+     sub(TENSOR, '        if self.storage_parts != 1:\n'
+                 "            return f'with {self.storage_parts} numbers an element'\n",
+         '', 1)),
+    ('a pattern refused though it is the box',
+     sub(TENSOR, '        if (not self.is_dense()\n'
+                 '                and self.storage_map()\n'
+                 '                != tuple(range(int(self.get_actual_volume())))):\n',
+         '        if not self.is_dense():\n', 1)),
+])

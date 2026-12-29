@@ -9,7 +9,8 @@
 Scripts that answer questions about the generator and what it emits. They
 read; the exceptions say so below: `mutation_check.py` edits the source and
 restores it, the `amd_matrix_*` scripts regenerate reference data under
-`tests/data`, and the `seissol_*` scripts write captures.
+`tests/data`, and the `seissol_*` scripts write captures. `mutants/` is no
+script: it holds the mutations that `mutation_check.py` makes.
 
 Run them from the repository root, since they find `tests/cases` by relative
 path. Each puts the `src` directory of the checkout it belongs to ahead of an

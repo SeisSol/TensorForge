@@ -237,22 +237,40 @@ def test_every_mutation_still_applies():
     assert "\n0 anchor(s) no longer match\n" in out, out[-2000:]
 
 
+def _groups_of_mutations():
+    """(module, name, what pytest runs) of every group `tools/mutants` has, as
+    it is written: a table that is loaded has forgotten what it lost."""
+    for path in sorted((TOOLS / "mutants").glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.Assign):
+                continue
+            for target in node.targets:
+                if getattr(target, "id", None) == "GROUPS":
+                    groups = zip(node.value.keys, node.value.values)
+                elif (isinstance(target, ast.Subscript)
+                      and getattr(target.value, "id", None) == "GROUPS"):
+                    groups = [(target.slice, node.value)]
+                else:
+                    continue
+                for name, group in groups:
+                    yield path.stem, name.value, ast.unparse(group.elts[0])
+
+
 def test_every_group_of_mutations_has_a_name_of_its_own():
     """The table is a dictionary, and a second group of a name takes the
     first one's place without a word: its mutations are never run again."""
-    tree = ast.parse((TOOLS / "mutation_check.py").read_text())
-    names = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Assign):
-            continue
-        for target in node.targets:
-            if getattr(target, "id", None) == "GROUPS":
-                names += [key.value for key in node.value.keys]
-            elif (isinstance(target, ast.Subscript)
-                  and getattr(target.value, "id", None) == "GROUPS"):
-                names.append(target.slice.value)
+    names = [name for _, name, _ in _groups_of_mutations()]
     assert len(names) > 200
     assert sorted(set(names)) == sorted(names)
+
+
+def test_a_group_of_mutations_stands_with_its_tests():
+    """In the module named like the folder of its tests, the first of them
+    where they are in several, or in one whose name begins so: there it is
+    looked for."""
+    for module, name, target in _groups_of_mutations():
+        folder = re.search(r"tests/(\w+)/test_", target).group(1)
+        assert f"{module}_".startswith(f"{folder}_"), (name, module, target)
 
 
 def test_no_shared_access_costs_more_than_four_bank_cycles():

@@ -32,7 +32,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import conftest                                   # same directory as this file
+import conftest
 
 from harness import places
 
@@ -45,6 +45,12 @@ def _harness():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _edits():
+    """What the mutations are made with, from beside the harness."""
+    _harness()
+    return importlib.import_module('mutants.edits')
 
 
 def test_the_guard_refuses_a_stale_lock_and_lets_a_live_run_through(
@@ -100,7 +106,7 @@ def test_a_run_that_tested_nothing_is_no_catch(tmp_path, monkeypatch):
 def test_a_mutation_that_leaves_no_python_is_refused(tmp_path):
     """The one statement of a block deleted, or the line a block stands under:
     the module cannot be imported, which fails every test that needs it."""
-    harness = _harness()
+    edits = _edits()
     victim = tmp_path / 'victim.py'
     victim.write_text('if LIMIT:\n'
                       '    LIMIT = 2\n'
@@ -112,17 +118,17 @@ def test_a_mutation_that_leaves_no_python_is_refused(tmp_path):
                       '            self.wait()\n'
                       '        self.read()\n')
     for needed in ('            self.wait()\n', 'if LIMIT:\n'):
-        for mutation in (harness.sub(victim, needed, '', 1),
-                         harness.subs(victim, (needed, ''))):
+        for mutation in (edits.sub(victim, needed, '', 1),
+                         edits.subs(victim, (needed, ''))):
             with pytest.raises(AssertionError, match='leaves no Python'):
                 mutation()
     for call in ('            self.wait()\n', '        self.read()\n'):
-        path, text = harness.sub(victim, call, call.replace('self.', 'other.'), 1)()
+        path, text = edits.sub(victim, call, call.replace('self.', 'other.'), 1)()
         assert path == victim and 'other.' in text
     # The text of another language is nobody's to parse here.
     header = tmp_path / 'victim.h'
     header.write_text('if (flag) {\n  wait();\n}\n')
-    assert harness.sub(header, '  wait();\n', '', 1)() == (
+    assert edits.sub(header, '  wait();\n', '', 1)() == (
         header, 'if (flag) {\n}\n')
 
 
@@ -141,13 +147,13 @@ def test_an_anchor_at_several_places_is_refused(tmp_path, monkeypatch, capsys):
     """The first of them was changed, which is another function's as soon as
     a line like it is written ahead of the one that was meant.  The tests may
     catch that as well, and the fault the mutation names is never made."""
-    harness = _harness()
+    harness, edits = _harness(), _edits()
     victim = tmp_path / 'victim.py'
     victim.write_text(TWICE)
-    refused = [('sub', harness.sub(victim, 'a + 1', 'a - 1', 1)),
-               ('too few', harness.sub(victim, 'a + 1', 'a - 1', 4)),
-               ('subs', harness.subs(victim, ('first', 'last'),
-                                     ('a + 1', 'a - 1')))]
+    refused = [('sub', edits.sub(victim, 'a + 1', 'a - 1', 1)),
+               ('too few', edits.sub(victim, 'a + 1', 'a - 1', 4)),
+               ('subs', edits.subs(victim, ('first', 'last'),
+                                   ('a + 1', 'a - 1')))]
     for _, mutation in refused:
         with pytest.raises(AssertionError, match='at 3 places'):
             mutation()
@@ -160,20 +166,20 @@ def test_an_anchor_at_several_places_is_refused(tmp_path, monkeypatch, capsys):
     assert '\n3 anchor(s) no longer match\n' in out
 
     # Where every place is meant, that is said.
-    for mutation in (harness.sub(victim, 'a + 1', 'a - 1', 3),
-                     harness.sub(victim, 'a + 1', 'a - 1', 0)):
+    for mutation in (edits.sub(victim, 'a + 1', 'a - 1', 3),
+                     edits.sub(victim, 'a + 1', 'a - 1', 0)):
         assert mutation() == (victim, TWICE.replace('a + 1', 'a - 1'))
 
 
 def test_a_mutation_names_the_function_it_is_made_in(tmp_path):
     """A line that several functions have is changed in the one named, a
     method by its class's name and its own."""
-    harness = _harness()
+    edits = _edits()
     victim = tmp_path / 'victim.py'
     victim.write_text(TWICE)
 
     def changed(old, new, within):
-        return harness.sub(victim, old, new, 1, within=within)()[1]
+        return edits.sub(victim, old, new, 1, within=within)()[1]
     assert changed('a + 1', 'a - 1', 'first') == (
         TWICE.replace('a + 1', 'a - 1', 1))
     assert changed('return a + 1', 'return a', 'Trip.second') == (
@@ -195,21 +201,21 @@ def test_a_package_means_its_module_with_the_anchor(tmp_path):
     """A path that is a package: the one module of it the anchor stands in,
     with the statement `within` names; in none or in several the mutation does
     not apply."""
-    harness = _harness()
+    edits = _edits()
     package = tmp_path / 'package'
     package.mkdir()
     first, second = package / 'first.py', package / 'second.py'
     first.write_text('A = 1\n\n\ndef one():\n    return A + 1\n')
     second.write_text('B = 2\n\n\ndef two():\n    return A + 1\n')
-    assert harness.sub(package, 'B = 2', 'B = 3', 1)()[0] == second
-    assert harness.subs(package, ('A = 1', 'A = 2'),
-                        ('def one', 'def three'))()[0] == first
-    path, text = harness.sub(package, 'A + 1', 'A - 1', 1, within='two')()
+    assert edits.sub(package, 'B = 2', 'B = 3', 1)()[0] == second
+    assert edits.subs(package, ('A = 1', 'A = 2'),
+                      ('def one', 'def three'))()[0] == first
+    path, text = edits.sub(package, 'A + 1', 'A - 1', 1, within='two')()
     assert path == second and 'A - 1' in text
     for mutation, found in (
-            (harness.sub(package, 'A + 1', 'A - 1', 1), 2),
-            (harness.sub(package, 'A + 1', 'A - 1', 1, within='three'), 0),
-            (harness.subs(package, ('C = 3', 'C = 4')), 0)):
+            (edits.sub(package, 'A + 1', 'A - 1', 1), 2),
+            (edits.sub(package, 'A + 1', 'A - 1', 1, within='three'), 0),
+            (edits.subs(package, ('C = 3', 'C = 4')), 0)):
         with pytest.raises(AssertionError,
                            match=f'did not apply .*{found} modules'):
             mutation()
