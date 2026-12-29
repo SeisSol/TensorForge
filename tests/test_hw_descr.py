@@ -40,7 +40,7 @@ def test_a_block_may_ask_for_what_its_launcher_raises(arch):
     kernel's function is raised, which CUDA's launcher alone does."""
     cuda = hw_descr_factory(arch, "cuda")
     assert cuda.max_local_mem_size_per_block == cuda.local_mem_size_per_sm
-    for backend in ("acpp", "oneapi", "hip"):
+    for backend in ("acpp", "hip"):
         hw = hw_descr_factory(arch, backend)
         assert hw.max_local_mem_size_per_block == 48 * 1024
         assert hw.local_mem_size_per_sm == cuda.local_mem_size_per_sm
@@ -67,6 +67,19 @@ def test_sycl_is_refused_for_an_amd_device(arch, backend, compiler):
     assert str(refused.value) == (
         f"{compiler} on AMD GPUs is not supported ({arch}): the kernels for "
         "them use helpers and builtins of HIP")
+
+
+@pytest.mark.parametrize("backend", ["oneapi", "dpcpp"])
+@pytest.mark.parametrize("arch", ["sm_60", "sm_86", "sm_100"])
+def test_dpcpp_is_refused_for_an_nvidia_device(arch, backend):
+    """The kernels for NVIDIA's devices copy ahead with what
+    `cuda_pipeline.h` declares, in the language CUDA's compilers and
+    AdaptiveCpp take and DPC++ does not."""
+    with pytest.raises(ValueError) as refused:
+        hw_descr_factory(arch, backend)
+    assert str(refused.value) == (
+        f"DPC++ on NVIDIA GPUs is not supported ({arch}): the kernels for "
+        "them include a header of CUDA")
 
 
 def _built(backend, change=lambda hw: None):
