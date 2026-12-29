@@ -939,7 +939,7 @@ def _asked(backend='oneapi', arch='pvc', **options):
 
 @pytest.mark.parametrize('backend, arch, where', [
     ('oneapi', 'pvc', 'use'), ('esimd', 'pvc', ''), ('acpp', 'pvc', ''),
-    ('acpp', 'generic', ''), ('oneapi', 'sm_90', ''), ('cuda', 'sm_90', ''),
+    ('acpp', 'generic', ''), ('acpp', 'sm_90', ''), ('cuda', 'sm_90', ''),
     ('hip', 'gfx942', '')])
 def test_who_has_the_pins(backend, arch, where):
     """DPC++ on PVC, with the register blocks as values and without."""

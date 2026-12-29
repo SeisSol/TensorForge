@@ -147,9 +147,8 @@ def discover_targets(gpus: List[DetectedGPU], scratch: Path,
 
     * ``cuda``    only on NVIDIA
     * ``hip``     only on AMD
-    * ``oneapi``  preferentially Intel; also runs on NVIDIA via plug-ins
-                  but we don't auto-enable that — too many bespoke
-                  configurations.
+    * ``oneapi``  only on Intel, for whose devices alone kernels are
+                  generated (`hw_descr_factory`).
     * ``esimd``   only on Intel: the explicit-SIMD lowering, built by the
                   same icpx as ``oneapi``.
     * ``acpp``    runs on whatever AdaptiveCpp is configured for; we

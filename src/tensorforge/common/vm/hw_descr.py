@@ -255,6 +255,9 @@ def hw_descr_factory(arch, backend):
     if arch in amd_map:
       raise ValueError(f'{compiler} on AMD GPUs is not supported ({arch}): '
                        'the kernels for them use helpers and builtins of HIP')
+    if backend == 'oneapi' and arch in nvidia_map:
+      raise ValueError(f'{compiler} on NVIDIA GPUs is not supported ({arch}): '
+                       'the kernels for them include a header of CUDA')
     if (arch in nvidia_map.keys() or arch in intel_map.keys()
         or (backend == 'acpp' and arch in generic_map.keys())):
       return HwDecription(known_arch[arch], arch, backend)

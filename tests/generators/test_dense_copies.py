@@ -446,7 +446,7 @@ def _texts(gen):
 
 @pytest.mark.parametrize('arch,backend', [
     ('gfx942', 'hip'), ('pvc', 'acpp'), ('sm_100a', 'acpp'),
-    ('sm_90', 'oneapi')])
+    ('sm_90', 'acpp')])
 def test_no_copy_unasked(arch, backend):
     descrs = _pair(mask=_in_runs([3] * COLS))
     gen, stored = (_built(descrs, arch, backend, dense_copies=asked)

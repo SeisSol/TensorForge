@@ -1334,10 +1334,8 @@ class Generator:
     #: (`Options.dense_copies`).  Not where the multi-element layout takes the
     #: list with its operators as they are stored.
     self._spread: bool = False
-    unasked = options.dense_copies == 'auto' and (
-        context.target.backend == 'cuda'
-        or (context.target.backend == 'oneapi'
-            and context.target.hw.vendor == 'intel'))
+    unasked = (options.dense_copies == 'auto'
+               and context.target.backend in ('cuda', 'oneapi'))
     if (options.dense_copies == 'on' and not context.target.explicit_simd
         or unasked):
       from .operator_copies import dense_copies
