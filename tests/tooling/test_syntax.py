@@ -1,0 +1,398 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""Does the generated code parse, and do its calls resolve?
+
+Without a compile, well-formedness is a hole with a shape.  A padded MFMA
+tail block that handed ``0.0f`` to ``transpose4x4b32``'s third and fourth
+parameters, which are ``T &``, would be ill-formed C++ --- and the snapshots,
+the host oracle, the symbolic equivalence checker and the PIR verifier would
+all pass it, because none of them models overload resolution.
+
+A full device compile needs a GPU toolchain.  Deciding whether the *source is
+well-formed* does not: the intrinsics get declaration-only stubs in
+``tests/shim/tensorforge_host.h``, and ``g++ -fsyntax-only`` answers for every
+line the generator emitted.  It is not a statement about semantics --- the
+stubs have no bodies --- but well-formedness is exactly the class of defect
+that everything else lets through.  What is compiled is what the generator
+writes today for each case (``harness.corpus``), with the options it asks for.
+
+The whole source is compiled, not only the reference-taking calls.  A regex
+that lifts those out skips, silently, any kernel with an operand that does
+not match its declaration pattern, and sees nothing outside the argument
+lists -- and two overlapping checks where one is strictly weaker is an
+arrangement bugs hide in, so there is one.
+
+Skipped when no host compiler is present, rather than silently passing.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from harness import corpus, machine, places, syntax, UNSUPPORTED
+
+pytestmark = pytest.mark.skipif(
+    syntax.compiler() is None,
+    reason="no host C++ compiler to check the generated source with")
+
+
+#: Backends whose generated source is known not to compile, with the reason.
+#:
+#: Empty.  The mechanism is here regardless, because `strict=True` keeps an
+#: entry from outliving its defect: the entry turns from xfail to XPASS in the
+#: same run that fixes it, and the suite stays red until it is deleted.  A
+#: non-strict list is where a fixed defect goes to be forgotten.
+KNOWN_BAD_BACKENDS: dict = {}
+
+
+#: The shape that would land in `syntax.NOT_YET_ESIMD`, the kernels known not to
+#: compile, is a *predicated store* that narrowing cannot remove.
+#:
+#: `_folds_predicate` refuses to fold a predicate into a select when the
+#: statement writes -- rightly, or the write would happen when it must not --
+#: so the base emitter wraps it in `if (mask)`, and a `simd_mask` is not a
+#: branch condition.
+#:
+#: Most lead guards never get that far: they are a ragged end, and an
+#: explicitly vectorized kernel answers those with a shorter vector rather
+#: than a mask (`LeadLoop._narrow`).
+#:
+#: Not a scatter, incidentally.  Measured over the corpus, no lead guard has
+#: both bounds, so no interior window arises and per-element store masking is
+#: never the thing that is missing.
+#:
+#: `strict=True`, so an entry goes as soon as its case compiles: it turns
+#: XPASS and the suite goes red until the entry is deleted.
+def _known_bad(source) -> str:
+    return (KNOWN_BAD_BACKENDS.get(source.backend)
+            or syntax.known_bad(source.name))
+
+
+@pytest.mark.parametrize("backend", [b for b, _ in corpus.BACKENDS])
+def test_generated_kernel_is_well_formed(any_case, backend, sources, request):
+    source = sources(any_case, backend)
+    if source.refused:
+        pytest.skip(source.refused)
+    reason = _known_bad(source)
+    if reason:
+        request.node.add_marker(pytest.mark.xfail(strict=True, reason=reason))
+    r = syntax.check_kernel(source.kernel, backend, source.name)
+    assert r.ok, (
+        f"{source.name}: the generated kernel is not well-formed C++\n"
+        + "\n".join(r.errors()))
+
+
+# --------------------------------------------------------------------------
+# The shim is a copy of a C++ fact, and copies drift.
+# --------------------------------------------------------------------------
+
+INCLUDE = places.ROOT / "src" / "tensorforge" / "include"
+DEVICE_HEADERS = (INCLUDE / "tensorforge_device" / "hip.h",
+                  INCLUDE / "tensorforge_device" / "cuda.h",
+                  INCLUDE / "tensorforge_device" / "cuda_mma.h")
+
+#: Names the shim declares that also exist in the device headers.  Anything
+#: outside this set is either a compiler builtin (no declaration anywhere to
+#: compare against) or host-runtime scaffolding.
+CHECKED = (
+    "transpose4x4b32", "transpose4x4b32Fused", "transpose16x16b32",
+    "transpose16x2", "transpose16x4",
+    "fmacdpp4", "fmacdpp16", "broadcast", "movdpp16", "splitFloatTF32",
+    "reduction",
+)
+
+_DECL = re.compile(
+    r"^(?:template\s*<(?P<tparams>[^>]*)>\s*)?"
+    r"(?:(?:__device__|__host__|__forceinline__|inline|constexpr|static)\s+)*"
+    r"(?P<ret>[\w:]+(?:\s*<[^<>]*>)?\s*[*&]?)\s+"
+    r"(?P<name>\w+)\s*\((?P<params>[^{;()]*)\)\s*(?=[{;])",
+    re.S | re.M)
+
+
+def _declarations_only(text: str) -> str:
+    """Comments, preprocessor directives and string literals removed.
+
+    Without this the `#if defined(__GFX10__) || ...` block in `hip.h` parses
+    as a function named `defined` whose parameter list runs for two thousand
+    characters --- swallowing the `fmacdpp4` declaration that sits inside it
+    and reporting the shim as the thing that is wrong.  A checker that
+    misreads its own reference is worse than no checker.
+    """
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", "", text)
+    text = re.sub(r'"(?:[^"\\\n]|\\.)*"', '""', text)
+    # a directive, including backslash continuations
+    text = re.sub(r"^[ \t]*#(?:[^\n\\]|\\\n|\\[^\n])*", "", text, flags=re.M)
+    return text
+
+
+def _norm_type(s: str) -> str:
+    """A parameter's type, with the parameter name and `std::` removed."""
+    s = re.sub(r"\s+", " ", s).strip()
+    s = s.replace("std::", "")
+    # drop the declarator name: the last identifier, unless the whole thing is
+    # a type (`float`, `T`)
+    s = re.sub(r"\b([A-Za-z_]\w*)\s*$", lambda m: "" if "&" in s or "*" in s
+               or " " in s.rstrip() else m.group(1), s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _norm_tparams(s: str) -> str:
+    """Template parameter *kinds*; the names are not part of a call."""
+    if not s:
+        return ""
+    kinds = []
+    for p in s.split(","):
+        p = re.sub(r"\s+", " ", p).strip().replace("std::", "")
+        kinds.append(p.split()[0] if p else "")
+    return ",".join(kinds)
+
+
+def _signatures(text: str, names) -> dict:
+    out = {}
+    for m in _DECL.finditer(_declarations_only(text)):
+        name = m.group("name")
+        if name not in names:
+            continue
+        params = tuple(_norm_type(p) for p in m.group("params").split(",")
+                       if p.strip())
+        sig = (_norm_tparams(m.group("tparams") or ""),
+               _norm_type(m.group("ret")), params)
+        out.setdefault(name, set()).add(sig)
+    return out
+
+
+def test_shim_matches_the_device_headers():
+    """The shim declares what the runtime declares --- no more, no less.
+
+    Not tidiness.  ``test_amd_caps.py`` records the failure mode: a test
+    that shares an assumption with the code it checks cannot report the
+    assumption being wrong.  A shim that is *more permissive* than the header
+    is that failure mode in this file --- it would accept a call the runtime
+    rejects, which is precisely the situation this whole check exists to
+    catch.
+    """
+    shim = _signatures(syntax.SHIM.read_text(), CHECKED)
+    real = {}
+    for header in DEVICE_HEADERS:
+        for name, sigs in _signatures(header.read_text(), CHECKED).items():
+            real.setdefault(name, set()).update(sigs)
+
+    missing = sorted(set(real) - set(shim))
+    assert not missing, (
+        f"declared in the device headers, absent from the shim: {missing}. "
+        f"A call to one of these would fail to resolve and be reported as a "
+        f"generator defect.")
+
+    extra = sorted(set(shim) - set(real))
+    assert not extra, (
+        f"declared in the shim, absent from the device headers: {extra}. "
+        f"The shim would accept a call the runtime cannot link.")
+
+    for name in sorted(shim):
+        assert shim[name] == real[name], (
+            f"{name}: the shim and the device headers disagree.\n"
+            f"  shim:   {sorted(shim[name])}\n"
+            f"  header: {sorted(real[name])}")
+
+
+# --------------------------------------------------------------------------
+# Does the check have teeth?  Each of these is a real defect shape.
+# --------------------------------------------------------------------------
+
+_GOOD = """
+__global__ void k(float* out) {
+  float a{}, b{}, c{}, d{}, x{}, y{}, z{}, w{};
+  tensorforge::transpose4x4b32(a, b, c, d, x, y, z, w);
+  tensorforge::fmacdpp16<3>(a, x, y);
+  tensorforge::VectorT<float, 4> acc{};
+  acc = __builtin_amdgcn_mfma_f32_4x4x1f32(a, b, acc, 2, 0, 0);
+  out[threadIdx.x] = acc[0];
+}
+"""
+
+
+def _rejects(src: str) -> bool:
+    return not syntax.check_source(src).ok
+
+
+def test_the_check_accepts_well_formed_source():
+    r = syntax.check_source(_GOOD)
+    assert r.ok, "\n".join(r.errors())
+
+
+@pytest.mark.parametrize("name,mutation", [
+    # the defect shape the module docstring describes
+    ("a literal in a reference position",
+     lambda s: s.replace("transpose4x4b32(a, b, c, d,",
+                         "transpose4x4b32(a, b, 0.0f, d,")),
+    ("an argument dropped from a transpose",
+     lambda s: s.replace(", x, y, z, w);", ", x, y, z);")),
+    # things a check of the extracted calls alone would not see
+    ("an undeclared operand",
+     lambda s: s.replace("tensorforge::fmacdpp16<3>(a, x, y);",
+                         "tensorforge::fmacdpp16<3>(a, x, undeclared);")),
+    ("a misspelt intrinsic",
+     lambda s: s.replace("transpose4x4b32", "transpose4x4b64")),
+    ("an accumulator of the wrong width",
+     lambda s: s.replace("VectorT<float, 4> acc",
+                         "VectorT<float, 2> acc")),
+    ("a double handed to the float fmacdpp",
+     lambda s: s.replace("float a{}, b{}", "double a{}; float b{}")),
+])
+def test_the_check_rejects(name, mutation):
+    mutated = mutation(_GOOD)
+    assert mutated != _GOOD, "mutation did not apply"
+    assert _rejects(mutated), f"{name}: not caught"
+
+
+# ----------------------------------------------------------------------
+# The device front end
+# ----------------------------------------------------------------------
+
+def _device_cases():
+    """Every case for each backend with a device front end.
+
+    Generated here and not taken from `harness.corpus`, because the device
+    compile needs the include list the generator produced --- a barrier case
+    pulls in cooperative groups and a plain GEMM does not.
+    """
+    from conftest import _discover_cases
+    out = []
+    for case in _discover_cases():
+        for backend in ("cuda", "hip"):
+            out.append(pytest.param(case, backend,
+                                    id=f"{case.NAME}-{backend}"))
+    return out
+
+
+@pytest.mark.toolchain
+@pytest.mark.slow
+@pytest.mark.parametrize("dev_case,backend", _device_cases())
+def test_generated_kernel_survives_the_device_front_end(dev_case, backend):
+    """`g++` and `nvcc` do not accept the same language.
+
+    The check above asks whether the emitted source is well-formed C++.  This
+    one asks whether the *device* compiler takes it, and the two answers differ
+    for a class the corpus cannot otherwise see: a GNU `vector_size` typedef
+    passes g++ and is rejected by nvcc in device code.
+
+    Not a substitute for the host check and not a superset of it either: this
+    one compiles only the device half, so a defect in host code the front end
+    never sees is still that one's to catch.
+
+    Skipped rather than passed where the toolchain is absent, and where a case
+    does not generate --- `test_corpus.py` owns that question.
+    """
+    from tensorforge.common.context import Context
+    from tensorforge.generators.generator import Generator
+
+    fe = syntax.device_front_end(backend)
+    machine.compiler(backend)
+    known = syntax.device_known_bad(dev_case.NAME, backend)
+    if known:
+        pytest.xfail(known)
+
+    arch = syntax.device_arch(dev_case.NAME, backend)
+    ctx = Context(arch=arch, backend=backend,
+                  fp_type=getattr(dev_case, "DTYPE", None))
+    try:
+        gen = Generator(dev_case.descr_list(), ctx,
+                        attrs=getattr(dev_case, "ATTRS", None))
+        gen.generate()
+    except UNSUPPORTED as exc:
+        pytest.skip(f"{dev_case.NAME} does not generate on {backend}: "
+                    f"{type(exc).__name__}")
+
+    headers = list(ctx.target.headers()) + list(gen.get_helper_headers())
+    result = syntax.check_device_source(gen.get_kernel(), headers, backend,
+                                        arch=arch,
+                                        path=Path(f"{dev_case.NAME}.{backend}"))
+    if result.ok is None:
+        pytest.skip(result.reason)
+    assert result.ok, (
+        f"{dev_case.NAME} on {backend}/{arch} does not survive "
+        f"{fe.default}:\n  " + "\n  ".join(result.errors()))
+
+
+def test_the_f128_case_is_compiled_for_a_target_that_takes_the_type():
+    """`__float128` in device code is a Blackwell question, not a kernel one.
+
+    Compiled for the front end's default the case reports an architecture and
+    nothing about the source, which is an answer no generator change can
+    move.  So it gets its own target, and the assertion is that it gets one --
+    not that some particular architecture is the right one to ask.
+    """
+    fe = syntax.device_front_end("cuda")
+    arch = syntax.device_arch("gemm_square_16_f128", "cuda")
+    assert arch != fe.arch
+    assert syntax.device_arch("gemm_square_16", "cuda") == fe.arch
+
+
+def test_the_f128_source_does_not_depend_on_the_target():
+    """What lets one case be compiled for another architecture cheaply.
+
+    A case with its own target could in principle have source checked that
+    the host's compiler never reads.  It does not here, because this case
+    emits the same kernel either way.  If that ever stops being true, this
+    fails rather than the corpus quietly ceasing to cover what the front end
+    reads.
+    """
+    from tensorforge.common.context import Context
+    from tensorforge.generators.generator import Generator
+    from conftest import _discover_cases
+
+    case = next(c for c in _discover_cases()
+                if c.NAME == "gemm_square_16_f128")
+    fe = syntax.device_front_end("cuda")
+
+    def render(arch):
+        ctx = Context(arch=arch, backend="cuda",
+                      fp_type=getattr(case, "DTYPE", None))
+        gen = Generator(case.descr_list(), ctx,
+                        attrs=getattr(case, "ATTRS", None))
+        gen.generate()
+        return gen.get_kernel()
+
+    assert render(fe.arch) == render(
+        syntax.device_arch(case.NAME, "cuda"))
+
+
+def _asked_of_a_compiler_that_says(message, tmp_path):
+    fake = tmp_path / "nvcc"
+    fake.write_text(f'#!/bin/sh\necho "{message}" 1>&2\nexit 1\n')
+    fake.chmod(0o755)
+    return syntax.check_device_source("__global__ void k() {}", [], "cuda",
+                                      arch="sm_120", cc=str(fake))
+
+
+def test_a_target_the_front_end_does_not_know_is_not_an_answer(tmp_path):
+    """An entry in `DEVICE_ARCH` can outrun the toolchain that reads it.
+
+    `sm_120` needs a CUDA new enough to know it, and an installation that does
+    not cannot say whether the source is good for that target.  Reported as a
+    rejection it would put the reader in front of a kernel with nothing wrong
+    with it, so it is reported as no answer and the case skips --- the same
+    way an absent compiler does.
+    """
+    for said in ("Unsupported gpu architecture 'compute_120'",
+                 "Value 'sm_120' is not defined for option 'gpu-architecture'"):
+        result = _asked_of_a_compiler_that_says(f"nvcc fatal   : {said}",
+                                                tmp_path)
+        assert result.ok is None
+        assert "sm_120" in result.reason
+
+
+def test_a_toolkit_older_than_the_runtime_s_header_is_not_an_answer(tmp_path):
+    """`cuda.h` includes `<cuda/ptx>`, which a toolkit such as the one Ubuntu
+    24.04 packages (12.0) does not have.  It compiles no kernel at all, so
+    that says nothing about one."""
+    result = _asked_of_a_compiler_that_says(
+        "cuda.h:14:10: fatal error: cuda/ptx: No such file or directory",
+        tmp_path)
+    assert result.ok is None
+    assert "cuda/ptx" in result.reason

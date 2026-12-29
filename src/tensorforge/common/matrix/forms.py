@@ -77,7 +77,7 @@ class DerivedForm:
     rounded by `leading`, each later one by `rest`, held as `stored` in a
     table.  `device` is the routine that makes the same parts at run time,
     by the family that has it -- the statement a host model of the kernel
-    reproduces (`tests/test_derived_forms.py`)."""
+    reproduces (`tests/multi_element/test_derived_forms.py`)."""
 
     name: str
     parts: int

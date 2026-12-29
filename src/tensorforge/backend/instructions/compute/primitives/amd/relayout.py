@@ -18,7 +18,7 @@ replication; what would have to change is this table, not the vocabulary.
 Every row is a claim about hardware, and claims about hardware are exactly
 what has already gone wrong here twice --- the `LaneAxis` docstring, and the
 broadcast annotation derived from it, both stating the right numbers in the
-wrong roles.  So `tests/test_amd_relayout.py` re-derives each row by
+wrong roles.  So `tests/amd/test_amd_relayout.py` re-derives each row by
 simulating the instruction from its own definition in `hip.h` and fails if the
 row disagrees.
 

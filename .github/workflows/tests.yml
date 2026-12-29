@@ -68,7 +68,7 @@ jobs:
       # first, with nothing excused, as a mistake in it would excuse them too.
       - name: known failures
         working-directory: tests
-        run: python -m pytest -q --runxfail test_known_failures.py
+        run: python -m pytest -q --runxfail tooling/test_known_failures.py
 
       # Red for a failure that is not in tests/known_failures.txt; what is
       # listed there and passed is named at the end of the log.

@@ -316,7 +316,7 @@ void ldsRingWait(std::uint64_t *, std::uint32_t);
 // The buffer resources (`pir.buffers`): AMDGPU's resource type is opaque
 // here, made over a pointer of either space, and an access through one
 // moves `N` elements of `T`, its guard last.  The parameters are the
-// header's word for word (`tests/test_buffer_transfers.py`).
+// header's word for word (`tests/amd/test_buffer_transfers.py`).
 struct BufferResource {};
 template <typename Pointer>
 BufferResource bufferResource(Pointer base, std::int32_t bytes);

@@ -17,8 +17,8 @@
 // `tensorforge_host.h`.
 //
 // This is a copy of a fact that lives in someone else's specification, and
-// copies drift.  `tests/test_syntax.py` therefore treats a real front end
-// (`icpx -fsycl -fsyntax-only`, when `TF_SYCL_CXX` names one) as the
+// copies drift.  `tests/tooling/test_syntax.py` therefore treats a real front
+// end (`icpx -fsycl -fsyntax-only`, when `TF_SYCL_CXX` names one) as the
 // authority and this file as the always-available approximation.
 
 #include <cmath>
@@ -364,7 +364,7 @@ inline void elementPrefetch2d(const sycl::sub_group &, const void *) {}
 // sub-group the instruction runs over, and a tile of an operator surface
 // sixteen (`dpasBlock2d`).  The vectors are OpenCL's under clang
 // and `sycl::vec` elsewhere, as here.  The arithmetic is the header's, and
-// `tests/test_sycl_dpas.py` models it.
+// `tests/intel/test_sycl_dpas.py` models it.
 typedef sycl::vec<float, 4> NativeFloat4;
 typedef sycl::vec<float, 8> NativeFloat8;
 typedef sycl::vec<float, 16> NativeFloat16;
@@ -596,8 +596,8 @@ template <typename T0, typename T1, int N> T0 hmin(simd<T1, N>) { return T0{}; }
 /// invention: `|A| = M*K`, `|B| = K*N`, `|C| = |result| = M*N`, with
 /// `M = RepeatCount`, `K = SystolicDepth * OpsPerChannel` and `N` deduced
 /// from `|B|`.  Declared with free sizes here because the real header derives
-/// them and static_asserts them; `tests/test_intel_gate.py` recomputes them
-/// against the same formulas so the table cannot drift silently.
+/// them and static_asserts them; `tests/intel/test_intel_gate.py` recomputes
+/// them against the same formulas so the table cannot drift silently.
 
 namespace intel_xmx {
 

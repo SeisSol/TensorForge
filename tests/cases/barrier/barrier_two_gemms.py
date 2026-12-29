@@ -6,9 +6,10 @@
 ``D = A @ B`` then ``E = D @ C``, and the section boundary between
 them is a true grid-wide barrier: the cooperative launch, which the case
 asks for (``Options.cooperative_grid``) -- without it the kernel is cut
-at the barrier into two launches (``tests/test_launch_boundary.py``).
-``GridBarrierDescr.trueBarrier()`` returns ``True``, which under the
-option sets ``section.barrier`` and triggers ``persistent_threading``:
+at the barrier into two launches
+(``tests/generators/test_launch_boundary.py``).
+``GridBarrierDescr.trueBarrier()`` returns ``True``, which under the option
+sets ``section.barrier`` and triggers ``persistent_threading``:
 
 * the launcher emits ``cudaLaunchCooperativeKernel`` instead of
   ``<<<...>>>``;

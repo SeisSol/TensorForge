@@ -17,8 +17,9 @@ Derived, from the arithmetic in `sycl/ext/intel/esimd/xmx/dpas.hpp`::
     |C| = M * N
 
 Those are sizes, and a wrong size is a compile error -- the header's own
-`static_assert`s catch it.  `tests/test_intel_gate.py` recomputes them from the
-same formulas, so this table cannot drift from the header without saying so.
+`static_assert`s catch it.  `tests/intel/test_intel_gate.py` recomputes them
+from the same formulas, so this table cannot drift from the header without
+saying so.
 
 The fragment layout *is* derived too, and from the vISA specification rather
 than the SYCL header -- `documentation/visa/instructions/DPAS.md` in

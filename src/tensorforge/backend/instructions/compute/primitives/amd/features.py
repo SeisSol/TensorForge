@@ -23,7 +23,7 @@ gfx1200--gfx1201 while skipping everything between.  A predicate written as a
 range gets both wrong.
 
 The lists are a copy of an LLVM fact, so they are checked:
-`tests/test_amd_catalog.py` compares them against
+`tests/amd/test_amd_catalog.py` compares them against
 `tests/data/amd_matrix_builtins.json`, which `tools/amd_matrix_table.py`
 extracts from `AMDGPU.td` and `GCNProcessors.td`.
 """

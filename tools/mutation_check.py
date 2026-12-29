@@ -458,7 +458,7 @@ def subs(path, *pairs):
 GROUPS = {
     # The IR-level bank analysis.  A mistake in it that over-reports is the
     # kind that gets a check ignored.
-    'irbanks': ('tests/test_pir_banks.py tests/test_pir_swizzle.py::'
+    'irbanks': ('tests/pir/test_pir_banks.py tests/pir/test_pir_swizzle.py::'
                 'test_a_generated_window_takes_the_volume_rule', [
         ('the volume rule picks a width the pattern does not want',
          sub(Path('src/tensorforge/backend/instructions/memory/__init__.py'),
@@ -509,7 +509,7 @@ GROUPS = {
     ]),
 
     # The passes over a body, as a pipeline the pass manager runs.
-    'pipeline': ('tests/test_pass_pipeline.py', [
+    'pipeline': ('tests/pir/test_pass_pipeline.py', [
         ('a requirement nobody provides, registered anyway',
          sub(Path('src/tensorforge/backend/passmanager.py'),
              '        missing = [r for r in p.requires if r not in available]\n'
@@ -539,7 +539,7 @@ GROUPS = {
 
     # Asked of a table that has such an anchor: with every one in its place
     # the count is 0 either way.
-    'dryrun': ('tests/test_mutation_harness.py', [
+    'dryrun': ('tests/tooling/test_mutation_harness.py', [
         ('a stale anchor stops being reported',
          sub(Path('tools/mutation_check.py'),
              "                print(f'  {group}: {name}: {exc}')\n                stale += 1",
@@ -548,7 +548,7 @@ GROUPS = {
 
     # The bank model.  A mistake in it that over-reports is the kind that gets
     # a check ignored.
-    'banks': ('tests/test_bank_conflicts.py', [
+    'banks': ('tests/tooling/test_bank_conflicts.py', [
         ('the C tile swizzled over the wave whatever the element size',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
              "hint='ctile',\n                         swizzle=XorSwizzle(BANK_ROW_BYTES // atom.d.size())))",
@@ -595,7 +595,7 @@ GROUPS = {
              "    while parts[closes] != ':' or owed:", "    while parts[closes] != ':':", 1)),
     ]),
 
-    'ceiling': ('tests/test_tools.py::test_no_shared_access_costs_more_than_four_bank_cycles', [
+    'ceiling': ('tests/tooling/test_tools.py::test_no_shared_access_costs_more_than_four_bank_cycles', [
         ('the permutation that was decided stops being applied',
          sub(Path('src/tensorforge/backend/instructions/memory/__init__.py'),
              '    decided = self._context.swizzle_decisions.get(self._dest)\n',
@@ -613,7 +613,7 @@ GROUPS = {
     ]),
 
     # A tile's permutation lives on the buffer so no access can forget it.
-    'swizzle': ('tests/test_pir_swizzle.py', [
+    'swizzle': ('tests/pir/test_pir_swizzle.py', [
         ('esimd allowed to swizzle, so a vector read reorders itself',
          sub(Path('src/tensorforge/backend/instructions/memory/__init__.py'),
              '    if _explicit_simd(self._context):\n      return None',
@@ -693,7 +693,7 @@ GROUPS = {
              "hint='btile')", 1)),
     ]),
 
-    'op_vocabulary': ('tests/test_pir_op_vocabulary.py', [
+    'op_vocabulary': ('tests/pir/test_pir_op_vocabulary.py', [
         ('an unknown op keeps the permissive defaults',
          sub(CORE,
              "        if self.op in Op.KNOWN or self.op in Op.ARITH:\n"
@@ -719,7 +719,7 @@ GROUPS = {
 
     # The PTX node.  Its numbering check is the one that matters: a mismatch
     # reads different registers and still compiles.
-    'asm': ('tests/test_pir_asm.py', [
+    'asm': ('tests/pir/test_pir_asm.py', [
         ('the split goes back to a side-effecting call',
          sub(Path('src/tensorforge/backend/pir/build.py'),
              "        self._emit_op(Op.SPLIT, vs, tuple(args), pure=True,",
@@ -768,7 +768,7 @@ GROUPS = {
 
     # `flatten_scopes` decides which braces are load-bearing, and it decides
     # it with a regex over raw text.
-    'cdecl': ('tests/test_flatten_scopes.py', [
+    'cdecl': ('tests/pir/test_flatten_scopes.py', [
         ('brace initialization not seen as a declaration',
          sub(Path('src/tensorforge/backend/pir/passes.py'),
              r"\w+_t)\s+(\w+)\s*[=;\[{,]')",
@@ -786,14 +786,14 @@ GROUPS = {
     # The diagnostics themselves.  A broken `ir_opacity` reports the whole
     # corpus as failing to generate for as long as nobody re-derives its
     # number.
-    'tools': ('tests/test_tools.py::test_ir_opacity_attributes_what_it_counts', [
+    'tools': ('tests/tooling/test_tools.py::test_ir_opacity_attributes_what_it_counts', [
         ('the counting wrapper stops accepting what it wraps',
          sub(Path('tools/ir_opacity.py'),
              'def _counting_optimize(body, *args, **kwargs):',
              'def _counting_optimize(body):', 1)),
     ]),
 
-    'censuses': ('tests/test_tools.py::test_the_censuses_still_see_something', [
+    'censuses': ('tests/tooling/test_tools.py::test_the_censuses_still_see_something', [
         ('a wrapper that does not take every argument of what it wraps',
          sub(Path('tools/layout_census.py'),
              'def value(self, *args, **kw):',
@@ -807,14 +807,14 @@ GROUPS = {
              "== 'mfma_f32_4x4x1f32'", "== 'mfma_4x4x1f32'", 1)),
     ]),
 
-    'tools_sites': ('tests/test_tools.py::test_no_site_label_is_ambiguous', [
+    'tools_sites': ('tests/tooling/test_tools.py::test_no_site_label_is_ambiguous', [
         ('the site label stops naming a file',
          sub(Path('tools/ir_opacity.py'),
              "            path = Path(name)",
              "            return f'{Path(name).name}:{f.f_code.co_name}'\n            path = Path(name)", 1)),
     ]),
 
-    'caps': ('tests/test_amd_caps.py', [
+    'caps': ('tests/amd/test_amd_caps.py', [
         ('gfx900 guard removed (the original bug)',
          sub(PKG / 'caps.py', '    return amdarch(ctx) != 0x900',
              '    return True')),
@@ -834,7 +834,7 @@ GROUPS = {
     # The boundary between the two spans, which `plan` states once.  Stated
     # twice, it can let the spans overlap, so the first two mutations put the
     # boundary where each half of such a mistake would have it.
-    'tiling': ('tests/test_amd_tiling.py', [
+    'tiling': ('tests/amd/test_amd_tiling.py', [
         ('the boundary ignores the padding decision',
          sub(PKG / 'tiling.py', '    return ((n // fit.width) * fit.width) if empty in (0, fit.width - 1) else n',
              '    return (n // fit.width) * fit.width')),
@@ -854,7 +854,7 @@ GROUPS = {
          sub(PKG / '__init__.py', '    if edge <= 0:', '    if False:')),
     ]),
 
-    'packing': ('tests/test_packing.py', [
+    'packing': ('tests/common/test_packing.py', [
         ('waste counted from the wrong end',
          sub(Path('src/tensorforge/backend/instructions/compute/packing.py'),
              '    return (-max(demand, 0)) % capacity',
@@ -867,8 +867,8 @@ GROUPS = {
              'for step in range(steps)]')),
     ]),
 
-    'leadwidth': ('tests/test_compute_strategy.py tests/test_staging.py '
-                  'tests/test_bitlayout.py', [
+    'leadwidth': ('tests/lowering/test_compute_strategy.py tests/lowering/test_staging.py '
+                  'tests/pir/test_bitlayout.py', [
         ('the packing dropped from the layout the plan derives',
          sub(Path('src/tensorforge/backend/instructions/compute/strategy.py'),
              'index.layout(), (threads,), (width,))',
@@ -909,7 +909,7 @@ GROUPS = {
              '    if True:\n        return True')),
     ]),
 
-    'regimage': ('tests/test_distribution.py', [
+    'regimage': ('tests/pir/test_distribution.py', [
         ('the packing counted as part of the distribution',
          sub(Path('src/tensorforge/backend/symbol.py'),
              '      coords.append(int(idx) // self.lead_width '
@@ -972,7 +972,7 @@ GROUPS = {
 
     # Which dimension of an operand's register image is on the lanes, and the
     # read that gives a wrong choice away.
-    'laneaxis': ('tests/test_lead_dim.py', [
+    'laneaxis': ('tests/lowering/test_lead_dim.py', [
         ('an operand without the lead index keeps dimension 0 on the lanes',
          sub(Path('src/tensorforge/backend/instructions/builders/'
                   'multilinear_builder.py'),
@@ -986,7 +986,7 @@ GROUPS = {
 
     # Which lanes a register image has its dimensions on under a two-level
     # lead, who may be handed one, and the refusal of an address on others.
-    'imagelanes': ('tests/test_image_lanes.py', [
+    'imagelanes': ('tests/pir/test_image_lanes.py', [
         ("an address on other lanes than the image's taken as it is",
          sub(SYM,
              '    if self._in_lanes(dim, lead_index, simd):\n      return\n',
@@ -1042,7 +1042,7 @@ GROUPS = {
     # What comes of a cross-lane read, pinned ahead of the lane guard it
     # enters: what is a guard, what leads there, where a pin stands, who has
     # them, and the check behind them.
-    'pins': ('tests/test_crosslane_pins.py', [
+    'pins': ('tests/pir/test_crosslane_pins.py', [
         ('the asm a mere use of the value',
          sub(SPMD_H, '(" " : "+rw"(x));', '(" " :: "rw"(x));')),
         ('the source of the asm let go at it',
@@ -1221,7 +1221,7 @@ GROUPS = {
 
     # The merge decision, from the bounds the merged probe puts on the size
     # written out.
-    'mergebounds': ('tests/test_rolling.py', [
+    'mergebounds': ('tests/plan/test_rolling.py', [
         ('the lower bound taken for the upper',
          sub(Path('src/tensorforge/generators/generator.py'),
              'below is None or above <= budget\n',
@@ -1241,8 +1241,8 @@ GROUPS = {
     ]),
 
     # A generator that hands its build to another answers from it.
-    'delegation': ('tests/test_autotune.py tests/test_rolling.py '
-                   'tests/test_icache.py', [
+    'delegation': ('tests/generators/test_autotune.py tests/plan/test_rolling.py '
+                   'tests/plan/test_icache.py', [
         ('the kernel asked of the generator that handed it on',
          sub(Path('src/tensorforge/generators/generator.py'),
              '    while built._built is not None:\n', '    while False:\n', 1)),
@@ -1260,7 +1260,7 @@ GROUPS = {
 
     # The searches build with what they are handed, and the generator's
     # modules import one another one way.
-    'drivers': ('tests/test_tuning.py', [
+    'drivers': ('tests/generators/test_tuning.py', [
         ('the tuner naming the generator',
          sub(Path('src/tensorforge/generators/tuning.py'),
              "    ctx = candidate.context(base, **override)\n",
@@ -1279,7 +1279,7 @@ GROUPS = {
     ]),
 
     # What a build measured of what it laid down, as that build's.
-    'metrics': ('tests/test_icache.py tests/test_lanes.py', [
+    'metrics': ('tests/plan/test_icache.py tests/generators/test_lanes.py', [
         ('the bodies written without counting',
          sub(ABSTR, 'pir.emit(body, writer, context, metrics, whole)',
              'pir.emit(body, writer, context, None, whole)', 1)),
@@ -1302,7 +1302,7 @@ GROUPS = {
     # them, copied whole by the whole block ahead of a barrier, as many as
     # the budget admits -- least cover first -- and that budget one that
     # keeps the blocks an SM holds.
-    'shards': ('tests/test_shard_loads.py', [
+    'shards': ('tests/pir/test_shard_loads.py', [
         ('a scalar load held',
          sub(SHARDS, "    if 'x' not in leaves:\n        return None\n", '', 1)),
         ('an operand the kernel writes held',
@@ -1342,9 +1342,9 @@ GROUPS = {
     # operands, each over the one before, whichever operand that was for; and
     # a copy only where something has gone over the last or may have.
     'room': (
-        'tests/test_shard_loads.py::test_a_load_reads_what_the_last_copy_ahead_of_it_left '
-        'tests/test_shard_loads.py::test_a_merged_run_finds_every_operator_it_reads_in_the_room '
-        'tests/test_shard_loads.py::test_two_merged_runs_in_a_row_read_one_copy', [
+        'tests/pir/test_shard_loads.py::test_a_load_reads_what_the_last_copy_ahead_of_it_left '
+        'tests/pir/test_shard_loads.py::test_a_merged_run_finds_every_operator_it_reads_in_the_room '
+        'tests/pir/test_shard_loads.py::test_two_merged_runs_in_a_row_read_one_copy', [
         ('a use going on where another operand is copied in',
          sub(SHARDS, '    for mine in loads.values():\n'
                      '        for load in mine:\n'
@@ -1366,7 +1366,7 @@ GROUPS = {
 
     # The host oracle runs the block: every multiplication's threads take
     # their share of what the block copies, and an integer quotient is one.
-    'oracleblock': ('tests/test_oracle_block.py', [
+    'oracleblock': ('tests/oracle/test_oracle_block.py', [
         ('every multiplication run as the first',
          sub(ORACLE, '                                    mult=mult, block=cta, grid=grid)',
              '                                    mult=0, block=cta, grid=grid)', 1)),
@@ -1379,7 +1379,7 @@ GROUPS = {
 
     # What the host oracle holds behind a run: nothing of its lanes, and of
     # what it read of the texts all or nothing.
-    'oraclememory': ('tests/test_oracle_memory.py', [
+    'oraclememory': ('tests/oracle/test_oracle_memory.py', [
         ('what was read of the texts held for good',
          sub(ORACLE, '_compiled.cache_info().currsize) <= KEPT:',
              '_compiled.cache_info().currsize) >= 0:', 1)),
@@ -1409,7 +1409,7 @@ GROUPS = {
 
     # A table of the generated file has an end on the host oracle, and a
     # beginning.
-    'oracletables': ('tests/test_oracle_tables.py', [
+    'oracletables': ('tests/oracle/test_oracle_tables.py', [
         ('a table held as a list, an index below 0 counted from its end',
          sub(ORACLE, '        env.setdefault(name, Table(numbers))\n',
              '        env.setdefault(name, list(numbers))\n', 1)),
@@ -1436,7 +1436,7 @@ GROUPS = {
     # A lane-varying value claims no layout it does not have: an untracked
     # operand the lanes differ in leaves the join untracked, and so does a
     # loop the lanes count from starts of their own.
-    'layoutjoin': ('tests/test_layout.py', [
+    'layoutjoin': ('tests/pir/test_layout.py', [
         ('an untracked lane-varying operand passed over in the join',
          sub(CORE, '    if any(x.layout is None and x.uniformity <= '
              'Uniformity.LANE\n           for x in values):\n'
@@ -1448,7 +1448,7 @@ GROUPS = {
 
     # The verifier has a copy's token in scope behind the region that issued
     # it, where its wait stands, and a load's token only where it was made.
-    'risen': ('tests/test_async_commit.py', [
+    'risen': ('tests/pir/test_async_commit.py', [
         ("a copy's token kept inside the region that issued it",
          sub(PASSES, '            live.update(_risen(s))\n', '', 1)),
         ("a load's token rising with the copies'",
@@ -1460,7 +1460,7 @@ GROUPS = {
     # Under an explicit vector a broadcast is an element read out of the
     # vector the lanes make up; an element that keeps its lanes needs a slot
     # axis to come from.
-    'lanebroadcast': ('tests/test_layout.py', [
+    'lanebroadcast': ('tests/pir/test_layout.py', [
         ('the broadcast read out of no vector',
          sub(PASSES, '                    n = vec.lane_span()\n',
              '                    n = None\n', 1)),
@@ -1476,7 +1476,7 @@ GROUPS = {
     # A synchronous copy's wide accesses state what they prove about their
     # addresses: bytes where the promise covers the access, the relaxed
     # spelling where it does not.
-    'hopclaims': ('tests/test_hop_claims.py', [
+    'hopclaims': ('tests/pir/test_hop_claims.py', [
         ("the copy's load without its claim",
          sub(LOAD, 'nontemporal=_nt, layout=_l, align=_sa)',
              'nontemporal=_nt, layout=_l)', 1)),
@@ -1504,7 +1504,7 @@ GROUPS = {
     # A copy into an image whose rows are padded keeps every row whole: no
     # access crosses the end of a row, and under an explicit vector, where
     # every transfer would, the image keeps the operand's rows.
-    'stagerows': ('tests/test_stage_rows.py', [
+    'stagerows': ('tests/lowering/test_stage_rows.py', [
         ('a stepped access across the end of a row',
          sub(LOAD, '          and _keeps_rows(vecsize, linscale)):',
              '          and True):', 1)),
@@ -1517,14 +1517,14 @@ GROUPS = {
     ]),
 
     # A section is one body, and its traversal's indices are values of it.
-    'sectionbody': ('tests/test_section_body.py', [
+    'sectionbody': ('tests/lowering/test_section_body.py', [
         ('the traversal indices left unpublished',
          sub(Path('src/tensorforge/generators/generator.py'),
              '      bound.update(self._traversal_indices(body, index, loop))',
              '      pass')),
     ]),
 
-    'sectionbody_text': ('tests/test_mult_groups.py', [
+    'sectionbody_text': ('tests/lowering/test_mult_groups.py', [
         ('a traversal spelled as text publishes nothing',
          sub(Path('src/tensorforge/backend/instructions/batch_loop.py'),
              "        if not hasattr(writer, 'batch_id'):\n            yield",
@@ -1532,7 +1532,7 @@ GROUPS = {
     ]),
 
     # A block takes its group whole, and never more than it can have.
-    'groupfits': ('tests/test_mult_groups.py', [
+    'groupfits': ('tests/lowering/test_mult_groups.py', [
         ('a group past the shared memory of a block',
          sub(GEN, '      fits = (fits and asked <= '
                   'hw.max_local_mem_size_per_block\n',
@@ -1551,7 +1551,7 @@ GROUPS = {
              '    if False:\n')),
     ]),
 
-    'staging': ('tests/test_staging.py', [
+    'staging': ('tests/lowering/test_staging.py', [
         ('a vector bit left where it is',
          sub(Path('src/tensorforge/backend/instructions/compute/bitlayout.py'),
              '            if bit.place is Place.VECTOR:',
@@ -1588,7 +1588,7 @@ GROUPS = {
              '    if False:\n        return 0')),
     ]),
 
-    'bitlayout': ('tests/test_bitlayout.py tests/test_amd_reorder.py', [
+    'bitlayout': ('tests/pir/test_bitlayout.py tests/amd/test_amd_reorder.py', [
         ('a packed element read as a register of its own',
          sub(Path('src/tensorforge/backend/instructions/compute/bitlayout.py'),
              '            out.append(Bit(Place.VECTOR, 1 << position))',
@@ -1654,7 +1654,7 @@ GROUPS = {
              '    base = 0 if base is None else base')),
     ]),
 
-    'lanemerge': ('tests/test_lane_merge.py', [
+    'lanemerge': ('tests/pir/test_lane_merge.py', [
         ('a region finer than a bank refused again',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/amd/exchange_codegen.py'),
              "        callee = f'tensorforge::laneMerge<{select.mask}ULL>'",
@@ -1665,7 +1665,7 @@ GROUPS = {
              '        return sum(1 << lane for lane in self.lanes) >> 1')),
     ]),
 
-    'rowmove': ('tests/test_lane_masks_isa.py', [
+    'rowmove': ('tests/amd/test_lane_masks_isa.py', [
         # hipcc shows it in the code, the header's own text without hipcc.
         ('a row of sixteen moves in the lanes that take it alone',
          sub(HIP,
@@ -1676,7 +1676,7 @@ GROUPS = {
              '               : value;')),
     ]),
 
-    'catalog': ('tests/test_amd_catalog.py', [
+    'catalog': ('tests/amd/test_amd_catalog.py', [
         ('tile claims a transpose that does not exist',
          sub(PKG / 'catalog.py', "'tensorforge::transpose32x32b32'",
              "'tensorforge::transpose4x4b32'")),
@@ -1694,7 +1694,7 @@ GROUPS = {
              '')),
     ]),
 
-    'layout': ('tests/test_layout.py', [
+    'layout': ('tests/pir/test_layout.py', [
         ('the lane map as first documented',
          sub(CORE,
              '        want = element % self.block\n        return tuple(t for t in range(threads)\n                     if (t // self.stride) % self.block == want)',
@@ -1724,7 +1724,7 @@ GROUPS = {
              '        v = self.value(type_, hint=hint, uniform=_join((vec,)))')),
     ]),
 
-    'relayout': ('tests/test_amd_relayout.py', [
+    'relayout': ('tests/amd/test_amd_relayout.py', [
         ('the broadcast layout as first annotated',
          sub(PKG / 'relayout.py',
              '    return RegisterLayout((LaneAxis(step, 1),))\n',
@@ -1749,7 +1749,7 @@ GROUPS = {
     ]),
 
     # Where each shared buffer goes, from the lifetimes in the final body.
-    'allocate': ('tests/test_pir_allocate.py tests/test_shared_clobber.py', [
+    'allocate': ('tests/pir/test_pir_allocate.py tests/pir/test_shared_clobber.py', [
         ('a shared alloc declares its own array again',
          sub(EMIT,
              "                w(f'{self.ctype(t, v)} {self.name(v)} = {window};')",
@@ -1803,7 +1803,7 @@ GROUPS = {
     # The block's buffers sharing bytes by occupancy (`share_block_buffers`):
     # asked for, only with the barrier placement behind the allocator, which
     # fences a write over the bytes a dead buffer was read from.
-    'blockshare': ('tests/test_block_buffer_sharing.py tests/test_pir_allocate.py', [
+    'blockshare': ('tests/pir/test_block_buffer_sharing.py tests/pir/test_pir_allocate.py', [
         ('the option never reaches the allocator',
          sub(GEN, '        share_block=self._share_block_buffers(), ',
              '        share_block=False, ', 1)),
@@ -1819,7 +1819,7 @@ GROUPS = {
     ]),
 
     # A transfer issued ahead of where its builder wrote it.
-    'move': ('tests/test_pir_move.py', [
+    'move': ('tests/pir/test_pir_move.py', [
         ('a transfer moved past whatever stands above it',
          sub(MOVE, '        if not (register and x.op is Op.BARRIER and not x.regions) and not (\n'
                    '                crosses(moving, footprint(x))):',
@@ -1876,14 +1876,14 @@ GROUPS = {
     # A merged run's loop: the selection its counter makes, a value the
     # bindings read; what the loop shares taken out of it, and the names its
     # body declares where whatever reads them sees them.
-    'runs': ('tests/test_rolling.py::test_the_counter_selects_through_a_value '
-             'tests/test_rolling.py::test_the_loop_runs_every_iteration '
-             'tests/test_rolling.py::test_an_atomic_destination_starts_from_zeros '
-             'tests/test_rolling.py::test_what_every_iteration_shares_leaves_the_loop '
-             'tests/test_rolling.py::test_a_window_the_loop_fills_is_declared_ahead_of_it '
-             'tests/test_rolling.py::test_a_merged_run_computes_what_the_list_written_out_does '
-             'tests/test_rolling.py::test_a_merged_accumulation_is_read_back_after_the_loop '
-             'tests/test_rolling.py::test_a_run_reads_its_table_and_its_factor_inside_the_loop', [
+    'runs': ('tests/plan/test_rolling.py::test_the_counter_selects_through_a_value '
+             'tests/plan/test_rolling.py::test_the_loop_runs_every_iteration '
+             'tests/plan/test_rolling.py::test_an_atomic_destination_starts_from_zeros '
+             'tests/plan/test_rolling.py::test_what_every_iteration_shares_leaves_the_loop '
+             'tests/plan/test_rolling.py::test_a_window_the_loop_fills_is_declared_ahead_of_it '
+             'tests/plan/test_rolling.py::test_a_merged_run_computes_what_the_list_written_out_does '
+             'tests/plan/test_rolling.py::test_a_merged_accumulation_is_read_back_after_the_loop '
+             'tests/plan/test_rolling.py::test_a_run_reads_its_table_and_its_factor_inside_the_loop', [
         ('the select chain left a wall',
          sub(PTR, '    self._value = (writer.uid, self._declare_chain(writer, decl, counter,\n'
                   '                                                   datatype, stars))',
@@ -1896,9 +1896,9 @@ GROUPS = {
     ]),
 
     # A pipeline for every memory path.
-    'pipelines': ('tests/test_pir_move.py tests/test_pir_wrap.py '
-                  'tests/test_wrap_loads.py::test_a_copy_wraps_in_a_pipeline_of_its_own '
-                  'tests/test_wrap_loads.py::test_an_unknown_pipeline_is_refused', [
+    'pipelines': ('tests/pir/test_pir_move.py tests/pir/test_pir_wrap.py '
+                  'tests/pir/test_wrap_loads.py::test_a_copy_wraps_in_a_pipeline_of_its_own '
+                  'tests/pir/test_wrap_loads.py::test_an_unknown_pipeline_is_refused', [
         ('move counting every transfer, whatever its pipeline',
          sub(MOVE, '                and (not keys or keys[other] == keys[i])):',
              '                ):', 1)),
@@ -1918,11 +1918,11 @@ GROUPS = {
     # its buffer: behind the last access and not the first, behind the head
     # it reads its pointer from, inside the guard with the masked element's
     # copy in the other arm, and where both paths must agree, at the tail.
-    'early': ('tests/test_pir_wrap.py '
-              'tests/test_wrap_loads.py::test_wrapped_write_lands_after_the_last_read '
-              'tests/test_wrap_loads.py::test_the_next_elements_registers_are_loaded_inside_the_guard '
-              'tests/test_wrap_loads.py::test_the_next_elements_registers_are_loaded_at_the_tail_unless_asked '
-              'tests/test_wrap_loads.py::test_issued_early_a_load_keeps_no_more_cover_than_it_needs', [
+    'early': ('tests/pir/test_pir_wrap.py '
+              'tests/pir/test_wrap_loads.py::test_wrapped_write_lands_after_the_last_read '
+              'tests/pir/test_wrap_loads.py::test_the_next_elements_registers_are_loaded_inside_the_guard '
+              'tests/pir/test_wrap_loads.py::test_the_next_elements_registers_are_loaded_at_the_tail_unless_asked '
+              'tests/pir/test_wrap_loads.py::test_issued_early_a_load_keeps_no_more_cover_than_it_needs', [
         ('issued early behind the first access to the buffer',
          sub(WRAP, '            last = _last_access(rest, dest)\n',
              '            last = _first_access(rest, dest)\n', 1)),
@@ -1960,7 +1960,7 @@ GROUPS = {
     # The cover a transfer keeps: down to it and no further, up to the wait
     # for a copy, past only what it may cross and above a transfer of its
     # own pipeline; and the option reaching `move` through the pipeline.
-    'cover': ('tests/test_pir_move.py tests/test_issue_cover.py', [
+    'cover': ('tests/pir/test_pir_move.py tests/lowering/test_issue_cover.py', [
         ('a capped transfer taken past one of its own pipeline',
          sub(MOVE, '        if other is not None and other != k and keys[other] == keys[k]:\n'
                    '            break\n', '', 1)),
@@ -1989,7 +1989,7 @@ GROUPS = {
     # writes and nothing else does, two in a row stay two, and the passes
     # ahead of the ones that move a transfer neither lose the tag nor stop at
     # it.
-    'tags': ('tests/test_pir_transfers.py', [
+    'tags': ('tests/pir/test_pir_transfers.py', [
         ('two transfers into one buffer read as one',
          sub(TRANSFERS, '                and current.tag == tag(s)\n', '', 1)),
         ('a transfer opened inside a transfer',
@@ -2027,10 +2027,10 @@ GROUPS = {
     # every lane, and the next element's flag in the predicate of its loads
     # -- ahead of the predicate they have, into registers only, and not under
     # the explicit vector.
-    'ternary': ('tests/test_pir_wrap.py '
-                'tests/test_full_lane_tails.py::test_a_transfer_into_registers_reads_its_tail_on_every_lane '
-                'tests/test_full_lane_tails.py::test_a_lead_origin_shift_keeps_the_tail_narrow '
-                'tests/test_wrap_loads.py::test_the_next_elements_pointer_is_followed_where_its_flag_holds', [
+    'ternary': ('tests/pir/test_pir_wrap.py '
+                'tests/lowering/test_full_lane_tails.py::test_a_transfer_into_registers_reads_its_tail_on_every_lane '
+                'tests/lowering/test_full_lane_tails.py::test_a_lead_origin_shift_keeps_the_tail_narrow '
+                'tests/pir/test_wrap_loads.py::test_the_next_elements_pointer_is_followed_where_its_flag_holds', [
         ('the tail of a transfer into registers in a branch',
          sub(LOAD, '                             full_lane=(self._full_lane_tail(i)\n'
                    '                                        if i == lead_pos else False))]',
@@ -2068,12 +2068,12 @@ GROUPS = {
     # (`Options.register_tails`): `auto` by default -- the branch for one
     # slot on NVIDIA under SPMD alone -- the select and the branch where
     # asked.
-    'registertails': ('tests/test_full_lane_tails.py::test_register_tails_is_auto_by_default '
-                      'tests/test_full_lane_tails.py::test_a_one_slot_transfer_takes_the_branch_on_nvidia '
-                      'tests/test_full_lane_tails.py::test_a_transfer_of_several_slots_keeps_the_select_under_auto '
-                      'tests/test_full_lane_tails.py::test_auto_off_nvidia_keeps_the_select '
-                      'tests/test_full_lane_tails.py::test_the_explicit_vector_keeps_the_select '
-                      'tests/test_full_lane_tails.py::test_a_padded_column_is_read_in_its_branch_whatever_the_mode', [
+    'registertails': ('tests/lowering/test_full_lane_tails.py::test_register_tails_is_auto_by_default '
+                      'tests/lowering/test_full_lane_tails.py::test_a_one_slot_transfer_takes_the_branch_on_nvidia '
+                      'tests/lowering/test_full_lane_tails.py::test_a_transfer_of_several_slots_keeps_the_select_under_auto '
+                      'tests/lowering/test_full_lane_tails.py::test_auto_off_nvidia_keeps_the_select '
+                      'tests/lowering/test_full_lane_tails.py::test_the_explicit_vector_keeps_the_select '
+                      'tests/lowering/test_full_lane_tails.py::test_a_padded_column_is_read_in_its_branch_whatever_the_mode', [
         ('the option ignored',
          sub(LOAD, '      return not self._branch_tail(i, box)\n', '      return True\n', 1)),
         ('every ragged transfer taken for one slot',
@@ -2102,7 +2102,7 @@ GROUPS = {
     # barrier behind its wait; one stage; and every wait -- the drains and
     # the one behind the loop included -- a wait on the cursor.
     # Windows and runs as block reads (`pir.block_reads`), and runs under SPMD.
-    'blockreads': ('tests/test_block_reads.py tests/test_esimd_emitter.py', [
+    'blockreads': ('tests/pir/test_block_reads.py tests/intel/test_esimd_emitter.py', [
         ('the read of a window behind its first element',
          sub(BLOCKS, '            if head is not None:\n'
                      '                out.append(head)\n'
@@ -2144,7 +2144,7 @@ GROUPS = {
              '            ):\n', 1, within='spmd_run_lanes')),
     ]),
 
-    'bulk': ('tests/test_bulk_copies.py', [
+    'bulk': ('tests/nvidia/test_bulk_copies.py', [
         ('a bulk copy on a part without one',
          sub(TARGET, '        return level is not None and level >= 90\n',
              '        return level is not None and level >= 80\n', 1)),
@@ -2198,7 +2198,7 @@ GROUPS = {
     ]),
 
     # AMD's LDS-DMA: its waits written on vmcnt, the copies it can write.
-    'ldsdma': ('tests/test_pir_engines.py', [
+    'ldsdma': ('tests/pir/test_pir_engines.py', [
         ('a wait for the DMA counting the loads into registers too',
          sub(ASYNCMEM, "        return s.with_attr('count', pinned)\n",
              "        return s.with_attr('count', unified)\n", 1)),
@@ -2232,10 +2232,10 @@ GROUPS = {
     ]),
 
     # What a target is, can and prefers.
-    'target': ('tests/test_target.py tests/test_nontemporal.py '
-               'tests/test_prefetch.py tests/test_packed_fma.py '
-               'tests/test_atomics.py tests/test_sycl_sub_group.py '
-               'tests/test_placement.py', [
+    'target': ('tests/common/test_target.py tests/lowering/test_nontemporal.py '
+               'tests/pir/test_prefetch.py tests/lowering/test_packed_fma.py '
+               'tests/lowering/test_atomics.py tests/intel/test_sycl_sub_group.py '
+               'tests/lowering/test_placement.py', [
         ('a hint on a wide CUDA access',
          sub(TARGET, 'return length == 1 and datatype in CUDA_CACHE_HINT_TYPES',
              'return datatype in CUDA_CACHE_HINT_TYPES', 1)),
@@ -2273,7 +2273,7 @@ GROUPS = {
     # (`Options.coherent_pointers`): off by default, the written operands
     # alone, CUDA alone, the offset added behind the read, `auto` from
     # compute capability 10 on.
-    'coherentpointers': ('tests/test_coherent_pointers.py', [
+    'coherentpointers': ('tests/nvidia/test_coherent_pointers.py', [
         ('read-only operands read coherently too',
          sub(PTR, '    if self._table is not None or obj.direction == DataFlowDirection.SOURCE:\n',
              '    if self._table is not None:\n', 1)),
@@ -2312,7 +2312,7 @@ GROUPS = {
     ]),
 
     # What a descriptor states beyond what the builders take, rewritten.
-    'legalize': ('tests/test_legalize.py', [
+    'legalize': ('tests/generators/test_legalize.py', [
         ('an accumulation written in place',
          sub(LEGALIZE, '    if not d.add:\n      return d.dest, lambda: []',
              '    if True:\n      return d.dest, lambda: []', 1)),
@@ -2384,7 +2384,7 @@ GROUPS = {
     # what it makes of them, where each address path puts a cell, and what
     # refuses an output in blocks.  Each mutation has a test of its own, in the
     # quick half of the tests (the oracle's are test_row_blocks_oracle.py).
-    'rowblocks': ('tests/test_row_blocks.py', [
+    'rowblocks': ('tests/multi_element/test_row_blocks.py', [
         ('an accumulation restated',
          sub(LEGALIZE, '  if d.add:\n    return None\n  target = [list(t)',
              '  if False:\n    return None\n  target = [list(t)', 1)),
@@ -2477,7 +2477,7 @@ GROUPS = {
     ]),
 
     # An elementwise operation as one typed statement, spelled per target.
-    'math': ('tests/test_math_op.py', [
+    'math': ('tests/pir/test_math_op.py', [
         ('a misspelt function in one library',
          sub(LEXIC, "(Operation.LOG1P, 'log1p')",
              "(Operation.LOG1P, 'logp1')", 1)),
@@ -2501,7 +2501,7 @@ GROUPS = {
     ]),
 
     # The transfer for the next element, issued across the back edge.
-    'wrap': ('tests/test_pir_wrap.py tests/test_pass_pipeline.py', [
+    'wrap': ('tests/pir/test_pir_wrap.py tests/pir/test_pass_pipeline.py', [
         ('a binding a kept binding reads dropped',
          sub(WRAP, '    pending = list(read)\n', '    pending = []\n', 1)),
         ('the tail fetches the element the iteration computes',
@@ -2572,9 +2572,9 @@ GROUPS = {
     # Any loop whose trips are counted, and not only a merged run's: moved in
     # by `move` and `wrap` alike, the innermost first, a transfer's own hops
     # left alone.
-    'counted': ('tests/test_counted_loops.py '
-                'tests/test_pir_move.py::test_any_counted_loop_loses_what_every_trip_does_alike '
-                'tests/test_pir_move.py::test_a_loop_that_may_not_run_keeps_its_transfers', [
+    'counted': ('tests/pir/test_counted_loops.py '
+                'tests/pir/test_pir_move.py::test_any_counted_loop_loses_what_every_trip_does_alike '
+                'tests/pir/test_pir_move.py::test_a_loop_that_may_not_run_keeps_its_transfers', [
         ('a counted loop no run was rolled into passed over',
          sub(AHEAD, "    if s.op is not Op.FOR or not s.regions or s.attr('next') is not None:",
              "    if s.op is not Op.FOR or not s.regions or s.attr('next') is not None or not s.attr('rolled'):", 1)),
@@ -2604,8 +2604,8 @@ GROUPS = {
     # A loop over groups of rows, one group ahead: from the group's index
     # one stride on, each row's element bound again from it, the first group
     # named by the loop and clamped into the batch.
-    'grouped': ('tests/test_group_wrap.py '
-                'tests/test_wrap_loads.py::test_a_loop_over_groups_of_rows_is_wrapped_a_group_ahead', [
+    'grouped': ('tests/multi_element/test_group_wrap.py '
+                'tests/pir/test_wrap_loads.py::test_a_loop_over_groups_of_rows_is_wrapped_a_group_ahead', [
         ("the element one stride on taken for the group's index",
          sub(WRAP, "            self.next_stmts, self.next = self.successor(self.k, 'groupNext')",
              "            self.next = loop.attr('next')", 1)),
@@ -2630,9 +2630,9 @@ GROUPS = {
     # earlier and carried: the loop starting with the second element's, the
     # head reading the one after next, the copy following the carried one --
     # and only there.
-    'pointerstage': ('tests/test_pointer_stage.py '
-                     'tests/test_pir_wrap.py::test_a_pointer_the_copy_at_the_head_follows_rides_the_loop '
-                     'tests/test_pir_wrap.py::test_a_pointer_nothing_follows_at_the_head_has_no_stage', [
+    'pointerstage': ('tests/lowering/test_pointer_stage.py '
+                     'tests/pir/test_pir_wrap.py::test_a_pointer_the_copy_at_the_head_follows_rides_the_loop '
+                     'tests/pir/test_pir_wrap.py::test_a_pointer_nothing_follows_at_the_head_has_no_stage', [
         ("the loop started with the first element's pointer",
          sub(WRAP, '        second_copy.given(l.k, second)',
              '        second_copy.given(l.k, l.first)', 1)),
@@ -2657,7 +2657,7 @@ GROUPS = {
     # loop, nothing carried that nothing reads, a stack's elements each their
     # own, the entry after next read once for the staged pointers -- and the
     # switch that turns all of it off.
-    'carryindex': ('tests/test_carry_element_index.py -n 6', [
+    'carryindex': ('tests/pir/test_carry_element_index.py -n 6', [
         ("the element's own entry carried instead of the next one's",
          sub(WRAP, '            yields.append(ahead)\n',
              '            yields.append(held)\n', 1)),
@@ -2681,7 +2681,7 @@ GROUPS = {
     # Whether the loop carries an entry (`pir.entries`): the rule kept, the
     # peak a stretch and not a statement, the reader looked for through the
     # bindings and through a store's symbol.
-    'carrydistance': ('tests/test_carry_element_index.py -n 6', [
+    'carrydistance': ('tests/pir/test_carry_element_index.py -n 6', [
         ('every entry the body reads carried, the rule ignored',
          sub(WRAP, "            if l.carry == 'auto':\n",
              "            if False:\n", 1)),
@@ -2702,7 +2702,7 @@ GROUPS = {
     # the pass does with it under each mode, the exposure, and the price -- the
     # step, the file, the image, the block -- with the probing build standing
     # where it does not pay and built again, taking the reads, where it does.
-    'wrapoutputs': ('tests/test_wrap_outputs.py -n 4', [
+    'wrapoutputs': ('tests/pir/test_wrap_outputs.py -n 4', [
         ('the output never asks for its read',
          sub(MLB, '      registerAlloc.ahead = ahead\n', '      pass\n', 1)),
         ('the request at the distance the pass has',
@@ -2752,9 +2752,9 @@ GROUPS = {
     # own entry, the reads kept within the spill stores' slack and the
     # blocks under the warps' floor, the static price where no compiler is
     # found or it fails -- with the compiler stood in for.
-    'outputscheck': ('tests/test_wrap_outputs_check.py '
-                     'tests/test_toolchain.py::test_ptxas_output_is_read '
-                     'tests/test_toolchain.py::test_ptxas_entries_are_read_apart -n 4', [
+    'outputscheck': ('tests/generators/test_wrap_outputs_check.py '
+                     'tests/tooling/test_toolchain.py::test_ptxas_output_is_read '
+                     'tests/tooling/test_toolchain.py::test_ptxas_entries_are_read_apart -n 4', [
         ('the spill left out of the verdict',
          sub(GEN, '    if spill > ai.OUTPUT_SPILL_SLACK or lost:\n',
              '    if lost:\n', 1)),
@@ -2839,7 +2839,7 @@ GROUPS = {
     # at the top: the transfer for it, the peel ahead of the loop, one guard
     # for the size and the mask, the copies it cannot carry left where they
     # are -- and the host oracle's queue and hand-off.
-    'lookahead': ('tests/test_launch_control.py', [
+    'lookahead': ('tests/nvidia/test_launch_control.py', [
         ('the transfer moved ahead for this element again',
          sub(Path('src/tensorforge/backend/instructions/batch_loop.py'),
              "        loop._next_index = builder.op('select', SIZE, valid, element, held,",
@@ -2879,7 +2879,7 @@ GROUPS = {
 
     # Whom a barrier meets, in the host oracle: a warp's lanes, the warps of
     # one named barrier, or the block -- and everyone it waits for arriving.
-    'barrierreach': ('tests/test_races.py tests/test_rank0_operands.py', [
+    'barrierreach': ('tests/oracle/test_races.py tests/lowering/test_rank0_operands.py', [
         ('a warp barrier meeting every lane that executes it',
          sub(ORACLE, "        if reach[0] == 'block':\n"
                      "            return [(lanes, self.interps, {})]\n",
@@ -2904,7 +2904,7 @@ GROUPS = {
 
     # A block holds no more multiplications than it has barriers for, and
     # the barrier behind a bulk copy's arming is the multiplication's own.
-    'barrierbudget': ('tests/test_barrier_scope.py tests/test_stage_members.py', [
+    'barrierbudget': ('tests/pir/test_barrier_scope.py tests/lowering/test_stage_members.py', [
         ('no limit on the named barriers',
          sub(TARGET, '            return self.lexic.NAMED_BARRIERS - 1\n',
              '            return None\n', 1)),
@@ -2947,7 +2947,7 @@ GROUPS = {
     # out pass by pass, the lanes past the end of its last pass back on their
     # first, and the shards as long as the members are stored, not as their
     # box or the stand-in's.
-    'members': ('tests/test_stage_members.py', [
+    'members': ('tests/lowering/test_stage_members.py', [
         ("a member's storage taken for its box",
          sub(PTR, "              if getattr(tensor, 'storage_order', None) is not None\n"
                   "              or not getattr(tensor, 'is_dense', lambda: True)()]\n",
@@ -2964,7 +2964,7 @@ GROUPS = {
 
     # Groups that change places across a loop's back edge are no steady
     # state.
-    'swap': ('tests/test_loop_carried.py', [
+    'swap': ('tests/pir/test_loop_carried.py', [
         ('a steady state told by how many groups are in flight',
          sub(ASYNCMEM, '                and _carried(trial, s).same(entry))',
              '                and len(trial.outstanding) == len(entry.outstanding))', 1)),
@@ -2972,7 +2972,7 @@ GROUPS = {
 
     # A carried copy retired early by a younger wait leaves the loop's
     # pipeline steady.
-    'steady': ('tests/test_loop_carried.py', [
+    'steady': ('tests/pir/test_loop_carried.py', [
         ('an iteration that leaves a carried group retired out of balance',
          sub(ASYNCMEM, '               and _settles(trial, entry, s))',
              '               and False)', 1)),
@@ -2983,7 +2983,7 @@ GROUPS = {
 
     # What a trip of a counted loop reads in place, read into registers a
     # trip ahead.
-    'trips': ('tests/test_trip_reads.py', [
+    'trips': ('tests/pir/test_trip_reads.py', [
         ('a loop unrolled whole gathered',
          sub(TRIPS, "        if counted(s) and s.attr('unroll') is not True:",
              '        if counted(s):', 1)),
@@ -3018,7 +3018,7 @@ GROUPS = {
 
     # What a trip of a counted loop reads in place, copied into the
     # multiplication's shared memory a shard a trip.
-    'tripshards': ('tests/test_trip_shards.py', [
+    'tripshards': ('tests/pir/test_trip_shards.py', [
         # Not the target's gate in `Generator._trip_spec` (asynchronous
         # staging and a copy path): where it says no, a later check does as
         # well -- sm_70 has no copy size, and gfx942 builds no shard with the
@@ -3047,7 +3047,7 @@ GROUPS = {
     ]),
 
     # Several consecutive elements of the batch in one multiplication.
-    'stack': ('tests/test_stack_elements.py', [
+    'stack': ('tests/plan/test_stack_elements.py', [
         ('the stacks counted rounding down',
          sub(STACKING, "  return f'(({name} + {k - 1}) / {k})'",
              "  return f'({name} / {k})'", 1)),
@@ -3095,8 +3095,8 @@ GROUPS = {
 
     # The stack and the width of the matrix instruction as the tuner's knobs,
     # and the bound per element they are weighed by.
-    'tune': ('tests/test_autotune.py tests/test_matrix_columns.py '
-             'tests/test_stack_elements.py', [
+    'tune': ('tests/generators/test_autotune.py tests/amd/test_matrix_columns.py '
+             'tests/plan/test_stack_elements.py', [
         ('a stacked build\'s bound left per stack',
          sub(BOUND, "    if b is None or stack == 1:\n        return b",
              "    if True:\n        return b", 1)),
@@ -3135,7 +3135,7 @@ GROUPS = {
 
     # Barrier placement keeps what it found for a statement and a state; a
     # memo keyed by less than both answers for another one.
-    'barrierwalks': ('tests/test_pir_barriers.py tests/test_ternary.py', [
+    'barrierwalks': ('tests/pir/test_pir_barriers.py tests/frontend/test_ternary.py', [
         ('a construct placed once whatever the state it arrives with',
          sub(BARRIERS, '        key = (id(s), state.frozen(), level)\n',
              '        key = (id(s), level)\n', 1)),
@@ -3153,7 +3153,7 @@ GROUPS = {
     # The row of the block read once as the wave's, where every
     # multiplication is a whole number of waves, and the element pointers
     # with it; the compile reads the first lane only of its own whole waves.
-    'waveuniform': ('tests/test_wave_uniform.py', [
+    'waveuniform': ('tests/amd/test_wave_uniform.py', [
         ('the row read as the wave\'s where multiplications share it',
          sub(GEN, '    return (layout.whole_waves\n',
              '    return ((layout.whole_waves or layout.contiguous)\n', 1)),
@@ -3196,7 +3196,7 @@ GROUPS = {
     # The collectives of `hip.h` by the width of the wave.  The tests compile
     # the header for the device and need a HIP installation's headers
     # (`TF_HIP_INCLUDE`); without them they skip, and the group is void.
-    'wavewidth': ('tests/test_wave_width.py', [
+    'wavewidth': ('tests/amd/test_wave_width.py', [
         ('readlane for 64 lanes whatever the wave',
          sub(HIP, '  } else if constexpr (Block == WaveSize && Subblock == 1) {\n'
                   '    // One lane for the whole wave',
@@ -3225,7 +3225,7 @@ GROUPS = {
 
     # The arrays of pointers and the flags promised unwritten and unaliased
     # in the kernel's prototype, the launcher's left as the interface has it.
-    'restrictarrays': ('tests/test_restrict_arrays.py', [
+    'restrictarrays': ('tests/lowering/test_restrict_arrays.py', [
         ('the arrays of pointers left unpromised',
          sub(GEN, '      if (symbol.obj.addressing.kind in (Addressing.PTR_BASED,\n'
                   '                                         Addressing.INDEXED_POINTER)\n',
@@ -3259,7 +3259,7 @@ GROUPS = {
 
     # The multiplications of a wave driven through the batch loop together
     # where only the caller asks for it.
-    'wavegroups': ('tests/test_wave_group_traversal.py', [
+    'wavegroups': ('tests/amd/test_wave_group_traversal.py', [
         ('the option read and ignored',
          sub(GEN, '    if self._wave_in_step() or (self._num_threads < wave and asked):',
              '    if self._wave_in_step():', 1)),
@@ -3283,7 +3283,7 @@ GROUPS = {
 
     # Each multiplication's row of a group read as the wave's, with its flag
     # word and its element pointers, and a lane's own picked.
-    'grouprows': ('tests/test_wave_uniform_group_rows.py tests/test_pir_rows.py', [
+    'grouprows': ('tests/amd/test_wave_uniform_group_rows.py tests/pir/test_pir_rows.py', [
         ('the rows the lanes\' own though asked for',
          sub(GEN, '    if group < 2 or group * self._num_threads != wave:\n'
                   '      return 0\n    return wave',
@@ -3343,8 +3343,8 @@ GROUPS = {
     ]),
 
     # The cache hints for the element the loop reaches next.
-    'prefetch': ('tests/test_pir_prefetch.py tests/test_prefetch_batch.py '
-                 'tests/test_prefetch_data.py', [
+    'prefetch': ('tests/pir/test_pir_prefetch.py tests/lowering/test_prefetch_batch.py '
+                 'tests/lowering/test_prefetch_data.py', [
         ('the entry asked for at the element\'s own index',
          sub(PREFETCH, '            b.prefetch(base, self.l.next, level=self.level)',
              '            b.prefetch(base, self.l.element, level=self.level)', 1)),
@@ -3382,7 +3382,7 @@ GROUPS = {
     ]),
 
     # How far a read through the pointer a merged run selects may go.
-    'tableextent': ('tests/test_operand_table.py', [
+    'tableextent': ('tests/lowering/test_operand_table.py', [
         ('a sparse member taken for its box',
          sub(PTR, "          or not getattr(obj, 'is_dense', lambda: True)()):",
              "          or False):", 1, within='DeclareOperandTable._extent')),
@@ -3391,7 +3391,7 @@ GROUPS = {
              '      out = extent if out == 1 else out\n', 1)),
     ]),
 
-    'equiv': ('tests/test_access_equiv.py', [
+    'equiv': ('tests/tooling/test_access_equiv.py', [
         ('renaming collapses distinct names onto one',
          sub(EQUIV, "renames.setdefault(m.group(0), f'N{len(renames)}_{m.group(1)}')",
              "renames.setdefault(m.group(0), 'N')")),
@@ -3430,7 +3430,7 @@ GROUPS = {
 
     # `verify` bounds an access by the array it reaches, and a name only by
     # the largest array of it.
-    'bounds': ('tests/test_pir_bounds.py', [
+    'bounds': ('tests/pir/test_pir_bounds.py', [
         ('an array bounded by the largest array of its name',
          sub(PASSES, '            name, size = str(base), sizes.get(base.id)\n',
              '            name, size = str(base), named.get(base.hint)\n', 1)),
@@ -3445,7 +3445,7 @@ GROUPS = {
              '            base, index = (s.args + (None,) * 3)[0], (s.args + (None,) * 3)[1]\n', 1)),
     ]),
 
-    'access': ('tests/test_pir_access.py', [
+    'access': ('tests/pir/test_pir_access.py', [
         ('the structured store falls back to text',
          sub(SYM, '    structured = (isinstance(variable, _Value)',
              '    structured = (False and isinstance(variable, _Value)')),
@@ -3467,7 +3467,7 @@ GROUPS = {
              '    axisless = (False and not structured and not named', 1)),
     ]),
 
-    'reachability': ('tests/test_amd_reachability.py', [
+    'reachability': ('tests/amd/test_amd_reachability.py', [
         ('an unreachable function added',
          lambda: (PKG / 'arch.py',
                   (PKG / 'arch.py').read_text() + '\n\ndef orphan(x):\n    return x + 1\n')),
@@ -3485,7 +3485,7 @@ GROUPS = {
     # would miss: lifting those out with a regex leaves a defect anywhere else
     # in the kernel --- or in an argument the regex cannot type --- outside
     # what it can see.
-    'syntax': ('tests/test_syntax.py::test_generated_kernel_is_well_formed'
+    'syntax': ('tests/tooling/test_syntax.py::test_generated_kernel_is_well_formed'
                '[gemm_56x18_x_18x18-hip]', [
         ('a literal handed to a reference parameter',
          written_otherwise(r'(tensorforge::transpose4x4b32Fused\()\w+',
@@ -3506,7 +3506,7 @@ GROUPS = {
 
     # One list, two readers.  A tool that reports permanent failures for
     # cases the suite already tracks is how a check stops being read.
-    'knownbad': ('tests/test_tools.py::test_the_runner_agrees_with_the_suite', [
+    'knownbad': ('tests/tooling/test_tools.py::test_the_runner_agrees_with_the_suite', [
         ('the tool stops recognizing a tracked failure',
          sub(Path('tools/syntax_check.py'),
              '        elif syntax.known_bad(name):', '        elif False:', 1)),
@@ -3521,7 +3521,7 @@ GROUPS = {
 
     # The comparison of two trees: an empty `diff -r` says that a change left
     # the code as it was only where each side is what its own tree generates.
-    'render': ('tests/test_tools.py::test_two_trees_are_compared_by_what_they_'
+    'render': ('tests/tooling/test_tools.py::test_two_trees_are_compared_by_what_they_'
                'generate', [
         ('the cases of the tree the tool lies in',
          sub(Path('tools/render_corpus.py'),
@@ -3542,7 +3542,7 @@ GROUPS = {
     ]),
 
     # What a file under `snapshots/` shows of a kernel.
-    'shown': ('tests/test_snapshots.py', [
+    'shown': ('tests/kernels/test_snapshots.py', [
         ('a value shown with its number',
          sub(Path('tests/harness/shown.py'),
              "    text = _VALUE.sub(r'\\1', text)\n", '', 1)),
@@ -3567,7 +3567,7 @@ GROUPS = {
 
     # The shim is a copy of a C++ fact; the check that it stays one has to
     # fail when the copy drifts, in either direction.
-    'shim': ('tests/test_syntax.py::test_shim_matches_the_device_headers', [
+    'shim': ('tests/tooling/test_syntax.py::test_shim_matches_the_device_headers', [
         ('an overload dropped from the shim',
          sub(Path('tests/shim/tensorforge_host.h'),
              'template <int Row> void fmacdpp16(double &c, double a, double b);\n',
@@ -3585,7 +3585,7 @@ GROUPS = {
 
     # The sparse loader's layout is a claim about a *write*, recorded where the
     # write happens and read back somewhere else.  Both ends have to fail.
-    'sparse': ('tests/test_sparse_layout.py', [
+    'sparse': ('tests/lowering/test_sparse_layout.py', [
         ('the shared image stops being described',
          sub(Path('src/tensorforge/backend/symbol.py'),
              '    if self.stype not in (SymbolType.Register, SymbolType.SharedMem):',
@@ -3625,7 +3625,7 @@ GROUPS = {
 
     # The contract on `Tensor.data`, and two test patterns a refactor can make
     # stale without anything failing loudly enough.
-    'data': ('tests/test_regressions.py', [
+    'data': ('tests/kernels/test_regressions.py', [
         ('a list handed to Tensor.data',
          sub(Path('src/tensorforge/plan/descriptions.py'),
              'data=(np.array(alpha, dtype=float)',
@@ -3642,7 +3642,7 @@ GROUPS = {
 
     # The guard that keeps the nvidia path from silently going dead, and the
     # gate that keeps it from aborting cases it cannot take.
-    'nvidia': ('tests/test_nvidia_reachability.py', [
+    'nvidia': ('tests/nvidia/test_nvidia_reachability.py', [
         ('a second definition of matmul',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
              'def matmul(writer, ops, ctx, span):',
@@ -3660,7 +3660,7 @@ GROUPS = {
              '                    pass\n', 1)),
     ]),
 
-    'fragmentbits': ('tests/test_fragment_order.py tests/test_nvidia_gate.py', [
+    'fragmentbits': ('tests/nvidia/test_fragment_order.py tests/nvidia/test_nvidia_gate.py', [
         ("the row group's place value in the operand list halved",
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
              '                 + [Bit(Place.SLOT, 2 << b)\n'
@@ -3695,7 +3695,7 @@ GROUPS = {
              '            if False:')),
     ]),
 
-    'gate': ('tests/test_nvidia_gate.py', [
+    'gate': ('tests/nvidia/test_nvidia_gate.py', [
         ('a presplit order asks for one part',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
              '        return SplitOrder(order, parts=2)', '        return SplitOrder(order, parts=1)', 1)),
@@ -3778,7 +3778,7 @@ GROUPS = {
 
     # A raw statement may narrow what it touches, and must then be complete
     # about what it uses.  Both halves, plus the arena a shared buffer needs.
-    'rawaccess': ('tests/test_pir_raw_accesses.py', [
+    'rawaccess': ('tests/pir/test_pir_raw_accesses.py', [
         ('a body with no arena allocates shared memory anyway',
          sub(Path('src/tensorforge/backend/pir/build.py'),
              "            if arena is None:\n                raise GenerationError(",
@@ -3817,7 +3817,7 @@ GROUPS = {
 
     # Which register arrays raw text names, to the pressure: the words of the
     # text outside its comments.
-    'rawnames': ('tests/test_pressure_offsets.py::'
+    'rawnames': ('tests/pir/test_pressure_offsets.py::'
                  'test_raw_text_names_an_array_by_its_whole_name', [
         ('a name found inside a longer word',
          sub(PASSES, '                if name in words:',
@@ -3832,7 +3832,7 @@ GROUPS = {
     ]),
 
     # Where the threads meet, from the order of the final body.
-    'barriers': ('tests/test_pir_barriers.py tests/test_rank0_operands.py', [
+    'barriers': ('tests/pir/test_pir_barriers.py tests/lowering/test_rank0_operands.py', [
         ('a read of what another lane wrote not met',
          sub(BARRIERS, '            for hit in hits:\n                needed = True',
              '            for hit in ():\n                needed = True', 1)),
@@ -3863,8 +3863,8 @@ GROUPS = {
 
     # The barrier between two stores of one tensor by other lanes, in shared
     # and in global memory.
-    'otherlanes': ('tests/test_pir_barriers.py tests/test_cell_lanes.py '
-                   'tests/test_memory_ordering.py::'
+    'otherlanes': ('tests/pir/test_pir_barriers.py tests/pir/test_cell_lanes.py '
+                   'tests/pir/test_memory_ordering.py::'
                    'test_a_slice_over_rows_other_lanes_stored_is_what_stays', [
         ('two stores never made to wait for each other',
          sub(BARRIERS, '            else other_lanes(mine, other))\n',
@@ -3886,16 +3886,16 @@ GROUPS = {
 
     # Which lane is at which cell of a tensor in global memory, and the
     # barrier between two accesses that do not agree on it.
-    'celllanes': ('tests/test_pir_barriers.py tests/test_cell_lanes.py '
-                  'tests/test_memory_ordering.py::'
+    'celllanes': ('tests/pir/test_pir_barriers.py tests/pir/test_cell_lanes.py '
+                  'tests/pir/test_memory_ordering.py::'
                   'test_rows_another_lane_stored_are_read_behind_a_barrier '
-                  'tests/test_rolling.py::test_a_member_read_behind_the_run_'
+                  'tests/plan/test_rolling.py::test_a_member_read_behind_the_run_'
                   'meets_the_runs_writes_of_it '
-                  'tests/test_rolling.py::test_the_first_trips_fetch_waits_for_'
+                  'tests/plan/test_rolling.py::test_the_first_trips_fetch_waits_for_'
                   'the_level_stored_ahead_of_the_run '
-                  'tests/test_rolling.py::test_what_a_run_stored_is_waited_for_'
+                  'tests/plan/test_rolling.py::test_what_a_run_stored_is_waited_for_'
                   'where_another_lane_reads_it '
-                  'tests/test_ternary.py::test_the_guard_waits_for_the_owner_'
+                  'tests/frontend/test_ternary.py::test_the_guard_waits_for_the_owner_'
                   'lane_to_store_its_condition', [
         ('two spreads taken for one',
          sub(CORE, '    if a is None or b is None or a != b:\n',
@@ -3982,7 +3982,7 @@ GROUPS = {
     ]),
 
     # The allocator derives a layout; this is the check that it holds.
-    'layoutcheck': ('tests/test_layout_check.py', [
+    'layoutcheck': ('tests/pir/test_layout_check.py', [
         ('a read across another buffer\'s write no longer reported',
          sub(LAYOUT, '                if t.reads and last_write[other] is not None:',
              '                if False:', 1)),
@@ -4004,8 +4004,8 @@ GROUPS = {
 
     # How an operand reaches the lanes that AMD's matrix and DPP instructions
     # read, asked of the solver and of the kernels on the oracle.
-    'operands': ('tests/test_sparse_layout.py tests/test_bitlayout.py '
-                 'tests/test_amd_oracle.py', [
+    'operands': ('tests/lowering/test_sparse_layout.py tests/pir/test_bitlayout.py '
+                 'tests/amd/test_amd_oracle.py', [
         ('hfma asks for the wrong distribution',
          sub(PKG / 'relayout.py',
              '    return RegisterLayout((LaneAxis(step, 1),))\n',
@@ -4032,10 +4032,10 @@ GROUPS = {
     # The holes of a merged run that share members: one buffer to the passes,
     # no `restrict`, and the transfer for the next trip behind this trip's
     # write of what it reads.
-    'tablealias': ('tests/test_rolling.py::test_holes_that_share_members_are_one_buffer_to_the_passes '
-                   'tests/test_rolling.py::test_holes_that_only_read_shared_members_stay_apart '
-                   'tests/test_rolling.py::test_the_next_trips_level_is_fetched_behind_this_trips_write_of_it '
-                   'tests/test_rolling.py::test_a_merged_run_computes_what_the_list_written_out_does', [
+    'tablealias': ('tests/plan/test_rolling.py::test_holes_that_share_members_are_one_buffer_to_the_passes '
+                   'tests/plan/test_rolling.py::test_holes_that_only_read_shared_members_stay_apart '
+                   'tests/plan/test_rolling.py::test_the_next_trips_level_is_fetched_behind_this_trips_write_of_it '
+                   'tests/plan/test_rolling.py::test_a_merged_run_computes_what_the_list_written_out_does', [
         ('the tables of a run never joined',
          sub(PTR, '    self._join_tables()\n', '', 1)),
         ('tables of reads alone joined as well',
@@ -4052,13 +4052,13 @@ GROUPS = {
          sub(WRAP, '        if self.kind is not None:\n            writers = tuple(',
              '        if False:\n            writers = tuple(', 1)),
     ]),
-    'carry': ('tests/test_carry.py '
-              'tests/test_rolling.py::test_the_carry_holds_an_accumulator_in_registers_over_the_trips '
-              'tests/test_rolling.py::test_an_atomic_accumulator_is_summed_in_registers_and_added_once '
-              'tests/test_accumulate_atomically.py '
-              'tests/test_rolling.py::test_an_accumulator_begun_ahead_of_the_run_stays_in_its_registers '
-              'tests/test_rolling.py::test_a_temporary_each_lane_adds_onto_is_held_in_its_registers '
-              'tests/test_rolling.py::test_a_merged_run_computes_what_the_list_written_out_does', [
+    'carry': ('tests/pir/test_carry.py '
+              'tests/plan/test_rolling.py::test_the_carry_holds_an_accumulator_in_registers_over_the_trips '
+              'tests/plan/test_rolling.py::test_an_atomic_accumulator_is_summed_in_registers_and_added_once '
+              'tests/pir/test_accumulate_atomically.py '
+              'tests/plan/test_rolling.py::test_an_accumulator_begun_ahead_of_the_run_stays_in_its_registers '
+              'tests/plan/test_rolling.py::test_a_temporary_each_lane_adds_onto_is_held_in_its_registers '
+              'tests/plan/test_rolling.py::test_a_merged_run_computes_what_the_list_written_out_does', [
         ('a store of other elements taken for the load\'s',
          sub(CARRY, '                    if held.get(lane, {}).get(slot, _ZERO) != element:',
              '                    if False:', 1)),
@@ -4186,7 +4186,7 @@ GROUPS = {
     ]),
     # A buffer of the arena every lane reads only what it wrote itself, in
     # registers over the statements that touch it.
-    'keepown': ('tests/test_keep_own.py', [
+    'keepown': ('tests/pir/test_keep_own.py', [
         ('what a lane reads before it writes it taken for its own',
          sub(CARRY, "                if exposed:\n"
                     "                    raise _Refused('a lane reads what it did not write there '\n",
@@ -4230,9 +4230,9 @@ GROUPS = {
     ]),
     # An accumulation added atomically where nothing reads the sum, and the
     # per-lane account of which store every load reads that it asks.
-    'atomics': ('tests/test_accumulate_atomically.py tests/test_flow.py '
-                'tests/test_rolling.py::test_an_atomic_destination_starts_from_zeros '
-                'tests/test_rolling.py::test_an_atomic_accumulator_is_summed_in_registers_and_added_once', [
+    'atomics': ('tests/pir/test_accumulate_atomically.py tests/pir/test_flow.py '
+                'tests/plan/test_rolling.py::test_an_atomic_destination_starts_from_zeros '
+                'tests/plan/test_rolling.py::test_an_atomic_accumulator_is_summed_in_registers_and_added_once', [
         ('a read of what the store wrote ignored',
          sub(ATOMICS, '        if m & c.mask and reader not in heads:', '        if False:', 1)),
         ('a register on the chain read elsewhere taken for a link',
@@ -4293,7 +4293,7 @@ GROUPS = {
     # Every register image of a tensor in the lanes of its rows: the lead
     # loop's origin, the stagings' shifts, and the copies that hold their
     # rows elsewhere staged again.
-    'lanes': ('tests/test_canonical_lanes.py', [
+    'lanes': ('tests/lowering/test_canonical_lanes.py', [
         ('the lead loop\'s origin left at 0',
          sub(MLB, '    return (self._dest_obj.offset[0] if self._dest_obj.offset else 0) % span\n',
              '    return 0\n', 1)),
@@ -4316,8 +4316,8 @@ GROUPS = {
     ]),
     # What a multiplication's register image holds outside its rows, said
     # to the passes, which keep it true, and gone before the emitter.
-    'promises': ('tests/test_promised_zeros.py tests/test_forward.py '
-                 'tests/test_flow.py -n 4', [
+    'promises': ('tests/pir/test_promised_zeros.py tests/pir/test_forward.py '
+                 'tests/pir/test_flow.py -n 4', [
         ('no promise behind a multiplication',
          sub(MLB, '    promise = self._promised_zeros(compute)\n',
              '    promise = None\n', 1)),
@@ -4356,11 +4356,11 @@ GROUPS = {
     # What a window computed on every lane leaves beside it stays out of the
     # destination's box: before the window always, past it where an operand
     # reads no zero there.
-    'beside': ('tests/test_full_lane_tails.py::test_what_a_window_leaves_out_adds_nothing_to_the_destination '
-               'tests/test_full_lane_tails.py::test_an_operand_reads_zero_past_its_window_where_nothing_lies_there '
-               'tests/test_full_lane_tails.py::test_only_the_first_operand_is_stored_in_an_order_of_the_kernel_s '
-               'tests/test_full_lane_tails.py::test_the_numbers_an_operator_has_past_the_window_are_looked_for '
-               'tests/test_full_lane_tails.py::test_the_lanes_beside_a_window_computed_on_every_lane_are_told', [
+    'beside': ('tests/lowering/test_full_lane_tails.py::test_what_a_window_leaves_out_adds_nothing_to_the_destination '
+               'tests/lowering/test_full_lane_tails.py::test_an_operand_reads_zero_past_its_window_where_nothing_lies_there '
+               'tests/lowering/test_full_lane_tails.py::test_only_the_first_operand_is_stored_in_an_order_of_the_kernel_s '
+               'tests/lowering/test_full_lane_tails.py::test_the_numbers_an_operator_has_past_the_window_are_looked_for '
+               'tests/lowering/test_full_lane_tails.py::test_the_lanes_beside_a_window_computed_on_every_lane_are_told', [
         ('the numbers an operator has past the window left out of sight',
          sub(MULTILINEAR, '            return op != 0 or not self._numbers_past(axis)\n',
              '            return True\n', 1)),
@@ -4405,7 +4405,7 @@ GROUPS = {
     # One register, one read: the forwarding spells a register by the value
     # that declares it, the builder by its symbol, and `load_cse` keys both
     # by the buffer where one index is the whole address.
-    'loadkey': ('tests/test_alias_identity.py', [
+    'loadkey': ('tests/pir/test_alias_identity.py', [
         ('a register read through its value taken for another than through its symbol',
          sub(PASSES, "        key = (op, (('buf', id(s.accesses[0].base)),) + args[1:]) + key[2:]\n",
              '', 1)),
@@ -4417,8 +4417,8 @@ GROUPS = {
     # stored behind the operation that computes it, the cover counted behind
     # the forward that takes the round trips back, and the bias loaded
     # behind the product.
-    'memsem': ('tests/test_memory_semantics.py tests/test_memory_ordering.py '
-               'tests/test_canonical_lanes.py::test_the_shape_computes_what_numpy_does', [
+    'memsem': ('tests/pir/test_memory_semantics.py tests/pir/test_memory_ordering.py '
+               'tests/lowering/test_canonical_lanes.py::test_the_shape_computes_what_numpy_does', [
         ('a product\'s result stored nowhere',
          sub(MLB, '        self._instructions.append(store)\n', '', 1)),
         ('a product\'s temporary stored nowhere',
@@ -4460,7 +4460,7 @@ GROUPS = {
     ]),
     # Which lanes of a value anything reads, and the loads taken where the
     # lanes they would get wrong are none of those.
-    'demand': ('tests/test_demand.py', [
+    'demand': ('tests/pir/test_demand.py', [
         ('a broadcast taken to read the lane it gives',
          sub(DEMAND, '     lambda block, sub, lane: (block, lambda p: lane * sub + p % sub)),',
              '     lambda block, sub, lane: (block, lambda p: p)),', 1)),
@@ -4506,7 +4506,7 @@ GROUPS = {
     ]),
     # The rows a lane block holds of an operand whose numbers are looked up by
     # row, and the zero where none of them is stored.
-    'leadrows': ('tests/test_lead_rows.py -n 4', [
+    'leadrows': ('tests/pir/test_lead_rows.py -n 4', [
         ('a slice\'s rows taken for those of its slot',
          sub(SYM, '    first = int(self._nonlead) * wide + self._offset\n',
              '    first = int(self._nonlead) * wide\n', 1)),
@@ -4553,8 +4553,8 @@ GROUPS = {
     ]),
     # A window of shared memory is one buffer, whatever the copy into it and
     # the reads of it name it by; and a read window keeps its copy.
-    'windows': ('tests/test_flow.py tests/test_forward.py '
-                'tests/test_generic.py tests/test_windows_filled.py -n 4', [
+    'windows': ('tests/pir/test_flow.py tests/pir/test_forward.py '
+                'tests/common/test_generic.py tests/lowering/test_windows_filled.py -n 4', [
         ('a window told apart by the value and the symbol that name it',
          sub(FLOW, '        if a.space is MemSpace.SHARED and isinstance(a.base, Value):\n',
              '        if False:\n', 1)),
@@ -4588,7 +4588,7 @@ GROUPS = {
     ]),
     # Under the explicit vector, what depends on the row is compared with the
     # row each lane is at, and a run of rows is read as far as it goes.
-    'esimdrows': ('tests/test_esimd_rows.py -n 4', [
+    'esimdrows': ('tests/intel/test_esimd_rows.py -n 4', [
         ('the row taken for the element the address starts at',
          sub(SYM, "    return self._element(writer, 'lane_index')\n",
              "    return self._element(writer, 'lane_offset')\n", 1)),
@@ -4639,7 +4639,7 @@ GROUPS = {
     # What a thread's index and register say by themselves, said about a
     # vector: where its elements lie, what one of its lanes holds, and that a
     # number is stored in every lane.
-    'esimdlanes': ('tests/test_esimd_lane_elements.py -n 4', [
+    'esimdlanes': ('tests/intel/test_esimd_lane_elements.py -n 4', [
         ('the lanes\' elements taken for neighbors',
          sub(SYM, '    return sum(int(strides[p]) for p, entry in enumerate(index)\n'
                   '               if _spreads(entry)) or 1\n',
@@ -4746,7 +4746,7 @@ GROUPS = {
     ]),
     # A load taken from where its own lane's store took the value, a store
     # nothing reads dropped, and the masks taken to hold for it.
-    'forward': ('tests/test_forward.py', [
+    'forward': ('tests/pir/test_forward.py', [
         ('a register read as a truth value taken for the same in every lane',
          sub(FORWARD, '                       uniform=s.target[0].uniformity)\n',
              '                       uniform=None)\n', 1)),
@@ -4972,7 +4972,7 @@ GROUPS = {
     # SeisSol's nodal face corrector on gfx942 and gfx90a at the defaults, on
     # every AMD target written out, read lane 0's accumulator for twelve
     # lanes' rows.  The tests that catch the mutant need no oracle.
-    'declaredalike': ('tests/test_declared_accumulators.py -n 4', [
+    'declaredalike': ('tests/pir/test_declared_accumulators.py -n 4', [
         ("a declaration the same on every lane as its uniformity says",
          sub(FLOW, '            elif d.op == Op.DECLARE:\n'
                    '                # Written through a reference: by every lane, its own.\n'
@@ -4988,7 +4988,7 @@ GROUPS = {
     # curvilinear derivative left the caller's `Q` as it was on every NVIDIA
     # target.  Each mutant has a test of its own: the result of a whole write
     # into the tensor, the copy a read behind it finds, a write in slices.
-    'stagedcopy': ('tests/test_staged_operand_written.py -n 4', [
+    'stagedcopy': ('tests/lowering/test_staged_operand_written.py -n 4', [
         ("a whole write into a staged copy left in the copy",
          sub(MLB, '        self._instructions.append(self._store_whole(dest_symbol))\n'
                   '        self._store_home(dest_symbol)\n',
@@ -5004,7 +5004,7 @@ GROUPS = {
 
     # The forward under the explicit vector: an access placed an element a
     # lane, and a load taking only the same vector.
-    'vectors': ('tests/test_forward.py tests/test_esimd_emitter.py::'
+    'vectors': ('tests/pir/test_forward.py tests/intel/test_esimd_emitter.py::'
                 'test_a_tail_read_of_a_register_array_is_zero_past_its_lanes', [
         ('the vector placed as under SPMD',
          sub(FLOW, '        if self.simd:\n'
@@ -5078,7 +5078,7 @@ GROUPS = {
     ]),
 
     # The flow's broadcasts and what no lane changes, each placed once.
-    'broadcasts': ('tests/test_flow.py', [
+    'broadcasts': ('tests/pir/test_flow.py', [
         ('a broadcast whose writing lane reads another lane\'s store',
          sub(FLOW, '                    own = lanes & (1 << lane) if lane >= 0 else 0\n',
              '                    own = 0\n', 1)),
@@ -5110,7 +5110,7 @@ GROUPS = {
     ]),
 
     # Memory kept in blocks, an access's lanes as one (`flow._Cells`).
-    'cells': ('tests/test_flow.py', [
+    'cells': ('tests/pir/test_flow.py', [
         ('a write taken for one of each element whoever wrote it after',
          sub(FLOW, '                    piece.bits &= ~bits\n'
                    '                    if not piece.bits:\n'
@@ -5163,7 +5163,7 @@ GROUPS = {
     ]),
 
     # keep_own asks the body once, and rewrites it once.
-    'ownonce': ('tests/test_keep_own.py', [
+    'ownonce': ('tests/pir/test_keep_own.py', [
         ('what is nested left out of what a statement accesses',
          sub(CARRY, '                _, a, b = self._get(y)\n'
                     '                accessed |= a\n', '                _, a, b = self._get(y)\n', 1)),
@@ -5177,7 +5177,7 @@ GROUPS = {
     ]),
 
     # A store of a number nothing reads, taken behind the work it stands in.
-    'sink': ('tests/test_sink.py', [
+    'sink': ('tests/pir/test_sink.py', [
         ('a store of a value taken for a number',
          sub(SINK, '            return v.id in self.consts\n',
              '            return True\n', 1)),
@@ -5210,7 +5210,7 @@ GROUPS = {
 
     # The host oracle's reads across the lanes of an expression the emitter
     # inlined.
-    'lanereads': ('tests/test_vector_oracle.py -k expression', [
+    'lanereads': ('tests/oracle/test_vector_oracle.py -k expression', [
         ('an expression read across taken in the reading lane',
          sub(ORACLE, '            return peer.ev(_WAVE_TEXTS[int(name)])\n',
              '            return self.ev(_WAVE_TEXTS[int(name)])\n', 1)),
@@ -5222,7 +5222,7 @@ GROUPS = {
     ]),
 
     # The host oracle's `mma.sync`, and what it found in NVIDIA's path.
-    'mmaoracle': ('tests/test_mma_oracle.py', [
+    'mmaoracle': ('tests/nvidia/test_mma_oracle.py', [
         ("the oracle's accumulator columns handed back swapped",
          sub(ORACLE, '                    r, c = g + 8 * (i // 2), 2 * t + i % 2\n',
              '                    r, c = g + 8 * (i // 2), 2 * t + 1 - i % 2\n', 1)),
@@ -5249,7 +5249,7 @@ GROUPS = {
     ]),
 
     # Products that add into one output, summed in the D layout.
-    'dchain': ('tests/test_d_chain.py', [
+    'dchain': ('tests/lowering/test_d_chain.py', [
         ('the target keeps no chains',
          sub(Path('src/tensorforge/backend/instructions/compute/primitives/nvidia.py'),
              'D_CHAINS = True\n', 'D_CHAINS = False\n', 1)),
@@ -5280,7 +5280,7 @@ GROUPS = {
     ]),
     # gfx1250's copy into the LDS: through its engine where it exists, each
     # wait counted on asynccnt, and the interpreter's model of it.
-    'asynclds': ('tests/test_async_lds.py', [
+    'asynclds': ('tests/amd/test_async_lds.py', [
         ("gfx1250's copies taken for the LDS-DMA",
          sub(ENGINES, "        return 'async_lds' if target.async_lds() else 'lds_dma'\n",
              "        return 'lds_dma'\n", 1)),
@@ -5326,7 +5326,7 @@ GROUPS = {
     ]),
     # AMD's buffer engine: what it takes, where the resource goes, and the
     # guard in the offset.
-    'buffers': ('tests/test_buffer_transfers.py', [
+    'buffers': ('tests/amd/test_buffer_transfers.py', [
         ('a binding the wave does not hold alike taken',
          sub(BUFFERS, '    if threads is not None and threads >= wave and threads % wave == 0:\n',
              '    if True:\n', 1)),
@@ -5425,7 +5425,7 @@ GROUPS = {
     # An element's operands by 2D blocks (`Options.sycl_element_blocks`): the
     # check, the fallback, the reads the IR forwards, the slots a guard holds,
     # the promise and the surfaces.
-    'elementblocks': ('tests/test_sycl_element_blocks.py', [
+    'elementblocks': ('tests/intel/test_sycl_element_blocks.py', [
         ('the blocks without the element\'s check',
          sub(BATCHLOOP, '        cond = self._element_check(writer, plan.bindings, plan.checked)\n'
                     '        if cond is None:\n'
@@ -5626,7 +5626,7 @@ GROUPS = {
              "  if getattr(context.get_user_options(), 'sycl_dpas_block2d', False) is True:\n", 1)),
     ]),
 
-    'block2d': ('tests/test_block2d.py', [
+    'block2d': ('tests/intel/test_block2d.py', [
         ('a transposed store taken for a read',
          sub(BLOCKS, "    if store and transpose:\n"
                      "        return 'the hardware has no transposed 2D block store'\n",
@@ -5784,7 +5784,7 @@ GROUPS = {
     # gfx1250's tensor data mover: the engine and its counter, the copy by
     # the first wave, its descriptor's words, its waits, and the
     # interpreter's model of it.
-    'tdm': ('tests/test_tdm.py tests/test_pir_engines.py', [
+    'tdm': ('tests/amd/test_tdm.py tests/pir/test_pir_engines.py', [
         ('the tiles counted on asynccnt',
          sub(ENGINES, "                   waited_on='tensorcnt', one_to_one=True),\n",
              "                   waited_on='asynccnt', one_to_one=True),\n", 1)),
@@ -5854,7 +5854,7 @@ GROUPS = {
     ]),
     # The buffer engine's LDS form: an LDS-DMA copy through its source's
     # resource, the copies it leaves alone, and the interpreter's model.
-    'buflds': ('tests/test_buffer_lds.py', [
+    'buflds': ('tests/amd/test_buffer_lds.py', [
         ('a copy through the symbol left global',
          sub(BUFFERS, "        base = (named or {}).get(getattr(base, 'name', None))\n",
              '        base = None\n', 1, within='_copy_base')),
@@ -5902,7 +5902,7 @@ GROUPS = {
     ]),
     # The matrix op (`Op.MATRIX_MAC`) on NVIDIA's engines: what it states,
     # the inline PTX the registry writes it as, and the figures read off it.
-    'matrixnv': ('tests/test_matrix_mac.py', [
+    'matrixnv': ('tests/pir/test_matrix_mac.py', [
         ('the instruction named with D and A swapped',
          sub(ENGINES, "    return (f'mma.sync.aligned.m{m}n{n}k{k}.row.col.{_PTX_TYPES[d]}.'\n"
                       "            f'{_PTX_TYPES[a]}.{_PTX_TYPES[b]}.{_PTX_TYPES[c]}')\n",
@@ -5979,7 +5979,7 @@ GROUPS = {
     # AMD's MFMA on the matrix op: D declared as the emitter declares a
     # value, the builtin's operands and modifiers, the category priced by
     # shape, and the wait a DPP block owes the instruction.
-    'matrixamd': ('tests/test_matrix_mac.py', [
+    'matrixamd': ('tests/pir/test_matrix_mac.py', [
         ('the modifiers out of order',
          sub(ENGINES, "MFMA_MODIFIERS = ('cbsz', 'abid', 'blgp')\n",
              "MFMA_MODIFIERS = ('abid', 'cbsz', 'blgp')\n", 1)),
@@ -6041,8 +6041,8 @@ GROUPS = {
     ]),
     # The wait a block of assembly owes the matrix instruction whose result it
     # reads, which hipcc keeps for the instructions it sees.
-    'matrixresults': ('tests/test_dpp_block.py '
-                      'tests/test_amd_fused_transpose_isa.py', [
+    'matrixresults': ('tests/amd/test_dpp_block.py '
+                      'tests/amd/test_amd_fused_transpose_isa.py', [
         ('a block waiting as behind any other instruction',
          sub(DPP_BLOCK, '    return max([WAIT_STATES] + [results.get(_place(v), 0)\n'
                         '                                for stmt in run for v in stmt.args])\n',
@@ -6081,7 +6081,7 @@ GROUPS = {
     # Intel's DPAS on the matrix op: the SPMD call over the sub-group, the
     # explicit vector's written into the assignment to its accumulator, and
     # the figures it was counted under.
-    'matrixintel': ('tests/test_matrix_mac.py', [
+    'matrixintel': ('tests/pir/test_matrix_mac.py', [
         ('the sub-group left out of the SPMD call',
          sub(ENGINES, '    args = [group] + [env.name(v) for v in (*a, *b, *c)]\n',
              '    args = [env.name(v) for v in (*a, *b, *c)]\n', 1)),
@@ -6126,7 +6126,7 @@ GROUPS = {
     # reader reads the table at.  A mistake here merges the viscoelastic
     # derivative's tile reads again, or moves a kernel that has nothing to
     # tell apart, or reads the wrong tiles.
-    'distinctreads': ('tests/test_sycl_dpas_reads.py', [
+    'distinctreads': ('tests/intel/test_sycl_dpas_reads.py', [
         ('every copy the first reader of its table',
          sub(Path('src/tensorforge/generators/operator_copies.py'),
              '        clone.copy_reader = windows.get(window, 0)\n',
@@ -6163,7 +6163,7 @@ GROUPS = {
     # it declares, the targets that have it, and the host oracle's model of
     # it (PTX's layouts, D landing at the wait, the operands checked there).
     # The compile checks need a local nvcc; the GPU cases an sm_90 part.
-    'wgmma': ('tests/test_wgmma.py', [
+    'wgmma': ('tests/nvidia/test_wgmma.py', [
         ('the instruction named with A\'s type for D\'s',
          sub(ENGINES, "            f'{_WGMMA_TYPES[d]}.{_WGMMA_TYPES[a]}.{_WGMMA_TYPES[b]}')\n",
              "            f'{_WGMMA_TYPES[a]}.{_WGMMA_TYPES[d]}.{_WGMMA_TYPES[b]}')\n", 1)),
@@ -6302,7 +6302,7 @@ GROUPS = {
     # and the wait for its phase, what each declares, the targets, and the
     # host oracle's model (the product in flight until the phase, the
     # warps' quarters of the lanes).  The compile checks need a local nvcc.
-    'tcgen05': ('tests/test_tcgen05.py', [
+    'tcgen05': ('tests/nvidia/test_tcgen05.py', [
         ('M and N swapped in the instruction descriptor',
          sub(ENGINES, '    return ((1 << 4) | (form << 7) | (form << 10) | ((n >> 3) << 17)\n            | ((m >> 4) << 24))\n',
              '    return ((1 << 4) | (form << 7) | (form << 10) | ((m >> 3) << 17)\n            | ((n >> 4) << 24))\n', 1)),
@@ -6388,7 +6388,7 @@ GROUPS = {
     # columns, sm_101's refusal, nvcc's flags and the tensor memory checks,
     # the harness's cache key, the builder's columns, and what `cuda.h` makes
     # of each target.  The `cuda.h` checks need a local nvcc.
-    'blackwell': ('tests/test_blackwell_family.py', [
+    'blackwell': ('tests/nvidia/test_blackwell_family.py', [
         ('an f target taken for no family',
          sub(TARGET, "                and model.endswith('f'))\n",
              "                and model.endswith('F'))\n", 1)),
@@ -6483,7 +6483,7 @@ GROUPS = {
     # interpreter's model, the launcher's parameter and the encoding in
     # `cuda_tma.h` -- the last caught on the local GPU (sm_90 or newer),
     # where the boxes run.
-    'tma': ('tests/test_tma.py', [
+    'tma': ('tests/nvidia/test_tma.py', [
         ('the 64-byte swizzle XORing with the row of 64 bytes',
          sub(ENGINES, '    return XorSwizzle(swizzle // 16, 16 // size, line=8)\n',
              '    return XorSwizzle(swizzle // 16, 16 // size)\n', 1)),
@@ -6646,7 +6646,7 @@ GROUPS = {
     # canonical stage and its ring, the wgmma and tcgen05 lowerings and
     # their D, the fallback to mma_sync's tiling.  The numbers are the
     # host oracle's.
-    'measync': ('tests/test_multi_element_async.py', [
+    'measync': ('tests/multi_element/test_multi_element_async.py', [
         ('wgmma taken on a target without it',
          sub(ME_GROUP, "    if target.wgmma():\n        return 'wgmma'\n",
              "    if True:\n        return 'wgmma'\n", 1)),
@@ -6826,7 +6826,7 @@ GROUPS = {
     # way to its buffer and to the output.  Three shapes: the volume, a chain
     # with the star at the end, and a reused intermediate.  The numbers are
     # the host oracle's and the local GPU's.
-    'multielement': ('tests/test_multi_element.py', [
+    'multielement': ('tests/multi_element/test_multi_element.py', [
         ('a product adding outside its window',
          sub(ME_SECTION, '            if (product.rows, product.cols) == (rows, cols):\n',
              '            if True:\n', 1)),
@@ -7531,12 +7531,12 @@ GROUPS = {
     # what the builder takes, and which transfers wrap picks, at what stages.
     # RELAYOUT: AMD's relayouts as the calls they were, the relabel and its
     # solver, the shuffle and the oracle's reading of it.
-    'pircons': ('tests/test_matrix_transfers.py tests/test_copy_fill.py '
-                'tests/test_wrap_ahead.py tests/test_relayout.py '
-                'tests/test_transfer_engines.py tests/test_block2d.py '
-                'tests/test_wmma.py tests/test_cache_policies.py '
-                'tests/test_amd_oracle.py::test_a_gather_of_an_expression_is_what_it_comes_to_in_that_lane '
-                'tests/test_multi_element.py::test_ldmatrix_is_a_declared_read_of_its_buffer', [
+    'pircons': ('tests/nvidia/test_matrix_transfers.py tests/pir/test_copy_fill.py '
+                'tests/pir/test_wrap_ahead.py tests/pir/test_relayout.py '
+                'tests/pir/test_transfer_engines.py tests/intel/test_block2d.py '
+                'tests/amd/test_wmma.py tests/pir/test_cache_policies.py '
+                'tests/amd/test_amd_oracle.py::test_a_gather_of_an_expression_is_what_it_comes_to_in_that_lane '
+                'tests/multi_element/test_multi_element.py::test_ldmatrix_is_a_declared_read_of_its_buffer', [
         ('the rows of a matrix on the lane bits of its words',
          sub(ENGINES, '    rows = (tuple(Bit(Place.LANE, 4 << k) for k in range(3))\n',
              '    rows = (tuple(Bit(Place.LANE, 1 << k) for k in range(3))\n', 1)),
@@ -7835,7 +7835,7 @@ GROUPS = {
     # An `if` whose first arm writes nothing: the writer leaves that arm out,
     # its head with it, and the second is written under the negated
     # condition rather than as an `else` of nothing (`Emitter._emit_if`).
-    'emitarms': ('tests/test_emit_empty_arm.py', [
+    'emitarms': ('tests/pir/test_emit_empty_arm.py', [
         ('the second arm an else of nothing',
          sub(EMIT, "            other = (w.If(f'!({cond})') if getattr(then, 'elided', False)\n",
              "            other = (w.If(f'!({cond})') if False\n", 1)),
@@ -7850,7 +7850,7 @@ GROUPS = {
     # Programmatic Dependent Launch (`Options.programmatic_launch`): the wait
     # for the grid launched ahead, where it stands (`pir.griddep`), the
     # launch, and the targets and launches it is for.
-    'pdl': ('tests/test_programmatic_launch.py', [
+    'pdl': ('tests/nvidia/test_programmatic_launch.py', [
         ('the wait behind the first access it is for',
          sub(GRIDDEP, '            return body[:i] + (engines.grid_wait(),) + body[i:], True\n',
              '            return body[:i + 1] + (engines.grid_wait(),) + body[i + 1:], True\n', 1)),
@@ -7912,10 +7912,10 @@ GROUPS = {
     # A grid barrier as a launch boundary (`GridBarrierDescr` without
     # `Options.cooperative_grid`): the cut, each launch's kernel, grid and
     # wait, and the cooperative launch behind the option.
-    'launchcut': ('tests/test_launch_boundary.py '
-                  '--deselect tests/test_launch_boundary.py::test_gpu_two_launches_compute_what_the_cooperative_one_does '
-                  'tests/test_kernels.py::test_barriers_cases_construct_and_generate '
-                  'tests/test_launch_control.py::test_a_grid_barrier_is_a_launch_boundary_of_two_queues', [
+    'launchcut': ('tests/generators/test_launch_boundary.py '
+                  '--deselect tests/generators/test_launch_boundary.py::test_gpu_two_launches_compute_what_the_cooperative_one_does '
+                  'tests/kernels/test_kernels.py::test_barriers_cases_construct_and_generate '
+                  'tests/nvidia/test_launch_control.py::test_a_grid_barrier_is_a_launch_boundary_of_two_queues', [
         ('a grid barrier kept in one cooperative launch',
          sub(GEN, "    if getattr(self._context.get_user_options(), 'cooperative_grid', False):\n      return False\n    return self._context.target.backend in ('cuda', 'hip')\n",
              '    return False\n', 1)),
@@ -7943,7 +7943,7 @@ GROUPS = {
     ]),
     # The blocks a launch starts (`Generator._generate_launch_config`): as many as the batch fills, up to what the
     # device holds.
-    'launchgrid': ('tests/test_launch_grid.py -n 4', [
+    'launchgrid': ('tests/generators/test_launch_grid.py -n 4', [
         ('as many blocks as elements where the device holds them',
          sub(GEN, "          num_blocks = f'std::min(gridsize, {blocks})'\n        else:\n",
              "          num_blocks = f'std::min(gridsize, {stacks})'\n        else:\n", 1)),
@@ -7968,7 +7968,7 @@ GROUPS = {
     # (`_generate_launcher`): past 48 KB CUDA answers 0 blocks for a kernel
     # not yet allowed it, and the static grid fell back to one block per SM.
     # Each mutant breaks one half, for the first kernel or the cut's next.
-    'sharedorder': ('tests/test_launch_shared_order.py', [
+    'sharedorder': ('tests/generators/test_launch_shared_order.py', [
         ('the occupancy asked with the shared memory not allowed',
          sub(CUDA_LEXIC, '      cudaFuncSetAttribute({func_name}, cudaFuncAttributeMaxDynamicSharedMemorySize, {shmem});\n'
                          '      CHECK_ERR;\n'
@@ -8012,7 +8012,7 @@ GROUPS = {
     # ring's protocol as the section writes it, the roles, the producer's
     # copies and the traversal it shares with the element warps.  The host
     # oracle's numbers, races and waits.
-    'producer': ('tests/test_element_producer.py', [
+    'producer': ('tests/multi_element/test_element_producer.py', [
         ('the producer waiting for its consumers\' parity',
          sub(BUILD, "            'sub', INDEX, 1, parity, hint='free'), writes=writes, reads=reads,\n",
              "            'add', INDEX, 0, parity, hint='free'), writes=writes, reads=reads,\n", 1)),
@@ -8076,9 +8076,9 @@ GROUPS = {
     ]),
     # The ring of mbarriers and the roles in PIR (`IRBuilder.mbarrier_ring`,
     # `roles`), the register budget, and the host oracle's ring model, as
-    # tests/test_mbarrier_ring.py builds them without the multi-element
+    # tests/multi_element/test_mbarrier_ring.py builds them without the multi-element
     # layout.
-    'ring': ('tests/test_mbarrier_ring.py', [
+    'ring': ('tests/multi_element/test_mbarrier_ring.py', [
         ('the empty side read as the full one',
          sub(ENGINES, "    offset = obj.slots if s.attr('side') == 'empty' else 0\n",
              '    offset = 0\n', 1)),
@@ -8111,16 +8111,16 @@ GROUPS = {
     # through the operator ring (`Options.matrix_ring` `prepared`,
     # `multi_element._OperatorRing`): the producer's waits, the consumers'
     # releases, the bytes, the table's numbers and layout, the trip's head.
-    'opring': ('tests/test_operator_ring.py::test_every_element_of_two_trips_on_the_oracle '
-               'tests/test_operator_ring.py::test_every_element_with_own_barriers_on_the_oracle '
-               'tests/test_operator_ring.py::test_a_slot_is_read_only_where_its_chunk_landed '
-               'tests/test_operator_ring.py::test_the_ring_over_several_rounds_of_trips_on_the_oracle '
-               'tests/test_operator_ring.py::test_the_table_holds_what_the_converting_ring_puts '
-               'tests/test_operator_ring.py::test_the_table_is_zero_outside_the_windows '
-               'tests/test_operator_ring.py::test_the_oracle_refuses_a_copy_past_a_table '
-               'tests/test_operator_ring.py::test_a_resident_table_is_each_stage_in_its_canonical_layout '
-               'tests/test_operator_ring.py::test_the_kernel_copies_b_and_converts_none_of_it '
-               'tests/test_operator_ring.py::test_the_commit_onto_a_rings_slot_is_its_empty_side', [
+    'opring': ('tests/multi_element/test_operator_ring.py::test_every_element_of_two_trips_on_the_oracle '
+               'tests/multi_element/test_operator_ring.py::test_every_element_with_own_barriers_on_the_oracle '
+               'tests/multi_element/test_operator_ring.py::test_a_slot_is_read_only_where_its_chunk_landed '
+               'tests/multi_element/test_operator_ring.py::test_the_ring_over_several_rounds_of_trips_on_the_oracle '
+               'tests/multi_element/test_operator_ring.py::test_the_table_holds_what_the_converting_ring_puts '
+               'tests/multi_element/test_operator_ring.py::test_the_table_is_zero_outside_the_windows '
+               'tests/multi_element/test_operator_ring.py::test_the_oracle_refuses_a_copy_past_a_table '
+               'tests/multi_element/test_operator_ring.py::test_a_resident_table_is_each_stage_in_its_canonical_layout '
+               'tests/multi_element/test_operator_ring.py::test_the_kernel_copies_b_and_converts_none_of_it '
+               'tests/multi_element/test_operator_ring.py::test_the_commit_onto_a_rings_slot_is_its_empty_side', [
         ('the producer copying into a slot it did not wait for',
          sub(ME_SECTION, "        b.ring_acquire(self.ring, slot, parity, writes=[self.storage])\n", '', 1)),
         ("tcgen05's products never giving their slot back",
@@ -8203,15 +8203,15 @@ GROUPS = {
     # (`Options.matrix_star`): the halves read unsplit, and the star step
     # folded into the engine's operand memory (`element_group.fuse`,
     # `multi_element._tcgen05_star`, `_wgmma_star`).
-    'opstar': ('tests/test_folded_star.py::test_the_folded_star_frees_the_buffers_of_a '
-               'tests/test_folded_star.py::test_the_folded_star_needs_b_resident_or_prepared '
-               'tests/test_folded_star.py::test_b_keeps_its_halves_ahead_of_a '
-               'tests/test_folded_star.py::test_the_folded_kernel_stores_a_where_the_engine_reads_it '
-               'tests/test_folded_star.py::test_the_folded_star_over_two_trips_on_the_oracle '
-               'tests/test_folded_star.py::test_the_folded_star_reads_only_what_was_written '
-               'tests/test_folded_star.py::test_the_halves_over_two_trips_on_the_oracle '
-               'tests/test_folded_star.py::test_the_halves_give_d_bit_for_bit '
-               'tests/test_folded_star.py::test_several_folded_steps_build', [
+    'opstar': ('tests/multi_element/test_folded_star.py::test_the_folded_star_frees_the_buffers_of_a '
+               'tests/multi_element/test_folded_star.py::test_the_folded_star_needs_b_resident_or_prepared '
+               'tests/multi_element/test_folded_star.py::test_b_keeps_its_halves_ahead_of_a '
+               'tests/multi_element/test_folded_star.py::test_the_folded_kernel_stores_a_where_the_engine_reads_it '
+               'tests/multi_element/test_folded_star.py::test_the_folded_star_over_two_trips_on_the_oracle '
+               'tests/multi_element/test_folded_star.py::test_the_folded_star_reads_only_what_was_written '
+               'tests/multi_element/test_folded_star.py::test_the_halves_over_two_trips_on_the_oracle '
+               'tests/multi_element/test_folded_star.py::test_the_halves_give_d_bit_for_bit '
+               'tests/multi_element/test_folded_star.py::test_several_folded_steps_build', [
         ("every folded step's A ring under one name",
          sub(ME_SECTION, "    areas = b.mbarrier_ring(f'ta{section.steps.index(step)}', slots,\n",
              "    areas = b.mbarrier_ring('ta', slots,\n", 1)),
@@ -8281,18 +8281,18 @@ GROUPS = {
     # A matrix step's D added into the element's output by bulk reductions
     # (`Options.matrix_output`, `element_group.output_refusal`,
     # `multi_element._bulk_output`).
-    'opbulk': ('tests/test_bulk_output.py::test_every_matrix_lowering_takes_the_bulk_output '
-               'tests/test_bulk_output.py::test_a_target_without_the_bulk_copy_keeps_the_reductions '
-               'tests/test_bulk_output.py::test_the_refusals_say_why '
-               'tests/test_bulk_output.py::test_the_bulk_output_costs_no_group_size '
-               'tests/test_bulk_output.py::test_the_staged_columns '
-               'tests/test_bulk_output.py::test_f64_columns_are_sixteen_bytes_too '
-               'tests/test_bulk_output.py::test_the_kernel_adds_by_bulk_reductions '
-               'tests/test_bulk_output.py::test_every_element_of_two_trips_on_the_oracle '
-               'tests/test_bulk_output.py::test_the_reductions_own_wait_and_barrier_on_the_oracle '
-               'tests/test_bulk_output.py::test_a_staged_column_written_again_before_the_wait_is_a_race '
-               'tests/test_bulk_output.py::test_a_body_whose_one_copy_is_a_bulk_reduction_keeps_its_wait '
-               'tests/test_bulk_output.py::test_the_window_is_bit_for_bit_and_the_rest_gets_plus_zero', [
+    'opbulk': ('tests/multi_element/test_bulk_output.py::test_every_matrix_lowering_takes_the_bulk_output '
+               'tests/multi_element/test_bulk_output.py::test_a_target_without_the_bulk_copy_keeps_the_reductions '
+               'tests/multi_element/test_bulk_output.py::test_the_refusals_say_why '
+               'tests/multi_element/test_bulk_output.py::test_the_bulk_output_costs_no_group_size '
+               'tests/multi_element/test_bulk_output.py::test_the_staged_columns '
+               'tests/multi_element/test_bulk_output.py::test_f64_columns_are_sixteen_bytes_too '
+               'tests/multi_element/test_bulk_output.py::test_the_kernel_adds_by_bulk_reductions '
+               'tests/multi_element/test_bulk_output.py::test_every_element_of_two_trips_on_the_oracle '
+               'tests/multi_element/test_bulk_output.py::test_the_reductions_own_wait_and_barrier_on_the_oracle '
+               'tests/multi_element/test_bulk_output.py::test_a_staged_column_written_again_before_the_wait_is_a_race '
+               'tests/multi_element/test_bulk_output.py::test_a_body_whose_one_copy_is_a_bulk_reduction_keeps_its_wait '
+               'tests/multi_element/test_bulk_output.py::test_the_window_is_bit_for_bit_and_the_rest_gets_plus_zero', [
         ('the staged columns not fenced for the async proxy',
          sub(ME_SECTION, '    b.fence(FenceKind.PROXY)\n'
                          '    b.barrier(trip.meet)\n'
@@ -8358,7 +8358,7 @@ GROUPS = {
     # F32's accuracy first in the multi-element plans: no asynchronous
     # engine reads an operand in TF32 alone unless the options let it
     # (`element_group.tf32_refusal`, `prefer_mma_sync`, `async_terms`).
-    'opprec': ('tests/test_precision_first.py', [
+    'opprec': ('tests/multi_element/test_precision_first.py', [
         ('the check passing every plan',
          sub(ME_GROUP, "            full = set(BF16X6_PLAN.products if stage.form != '3xtf32'\n",
              "            return None\n"
@@ -8386,7 +8386,7 @@ GROUPS = {
     # order, partials and epilogue stated once, the paths issuing a plan's
     # products and `check_plans` reading them back off the kernels; the
     # derived forms the tables are made in (`common.matrix.forms`).
-    'terms': ('tests/test_term_plan.py tests/test_derived_forms.py', [
+    'terms': ('tests/plan/test_term_plan.py tests/multi_element/test_derived_forms.py', [
         ('a plan short of its last product',
          sub(Path('src/tensorforge/plan/terms.py'),
              '    return TermPlan(name, a, b, pairs, (0,) * len(pairs), Epilogue.NONE,\n',
@@ -8432,8 +8432,8 @@ GROUPS = {
     # engines' accumulation models and a plan's D on them
     # (`reference.accumulation`), the packed triple (`forms.BF16_PACKED`,
     # `canonical_k_major` by size, `k_pairs`, `prepare.bf16_bits`).
-    'bfarith': ('tests/test_term_plan.py tests/test_derived_forms.py '
-                'tests/test_accumulation_model.py -n 4', [
+    'bfarith': ('tests/plan/test_term_plan.py tests/multi_element/test_derived_forms.py '
+                'tests/plan/test_accumulation_model.py -n 4', [
         ("two accumulators' leading product issued first",
          sub(TERMS, '    products = tuple(t for t in pairs if t != lead) + (lead,)\n',
              '    products = (lead,) + tuple(t for t in pairs if t != lead)\n', 1,
@@ -8518,7 +8518,7 @@ GROUPS = {
     # refused, the descriptors over the product's element, the builder's
     # shapes; the oracle's reading of the operands, of the statements and of
     # the split, and its accumulation model per engine.
-    'bfengines': ('tests/test_tcgen05.py tests/test_wgmma.py -n 4', [
+    'bfengines': ('tests/nvidia/test_tcgen05.py tests/nvidia/test_wgmma.py -n 4', [
         ("BF16's K that of TF32",
          sub(ENGINES, 'ASYNC_K = {Datatype.TF32: 8, Datatype.BF16: 16}\n',
              'ASYNC_K = {Datatype.TF32: 8, Datatype.BF16: 8}\n', 1)),
@@ -8598,7 +8598,7 @@ GROUPS = {
     # `TF_TEST_TARGETS_JSON`) both ways -- `cvt.rn.bf16x2.f32`, and the
     # integer rounding of sm_75's PTX -- against the oracle's split.  Without
     # such a GPU none is caught.
-    'bfsplit': ('tests/test_tcgen05.py -k split', [
+    'bfsplit': ('tests/nvidia/test_tcgen05.py -k split', [
         ("cvt's sources in the order the halves are",
          sub(CUDA_MMA_H, '  asm("cvt.rn.bf16x2.f32 %0, %1, %2;\\n" : "=r"(word) : "f"(second), "f"(first));\n',
              '  asm("cvt.rn.bf16x2.f32 %0, %1, %2;\\n" : "=r"(word) : "f"(first), "f"(second));\n', 1)),
@@ -8618,8 +8618,8 @@ GROUPS = {
     # memory, rings and chunks of I -- the prepared table of words, A's split
     # and stores on both engines, the descriptors over words, the oracle's
     # reading of them and of the table, the kernel's notes.
-    'bftile': ('tests/test_hiorder_tile.py tests/test_tcgen05.py '
-               'tests/test_accuracy.py -k 6xbf16 -n 8', [
+    'bftile': ('tests/multi_element/test_hiorder_tile.py tests/nvidia/test_tcgen05.py '
+               'tests/plan/test_accuracy.py -k 6xbf16 -n 8', [
         ("6xBF16's block of K 3xTF32's eight rows",
          sub(ME_GROUP, "SPLIT_ROWS = {'3xtf32': 8, '6xbf16': 16, BF16X6_2: 16, BF16X6_BLOCK: 16}\n",
              "SPLIT_ROWS = {'3xtf32': 8, '6xbf16': 8, BF16X6_2: 16, BF16X6_BLOCK: 16}\n", 1)),
@@ -8725,7 +8725,7 @@ GROUPS = {
     # and meeting; wgmma's D big and total in registers, drained behind the
     # wait and met at a pass's end; the refusals; the accuracy at physical
     # magnitudes on the host and on the oracle.
-    'bf2tile': ('tests/test_hiorder_tile.py tests/test_split_accuracy.py '
+    'bf2tile': ('tests/multi_element/test_hiorder_tile.py tests/plan/test_split_accuracy.py '
                 '-k two_accumulators -n 8', [
         ("the restart the options ask for ignored",
          sub(ME_GROUP, "    return SPLIT_RESTART if asked == 'auto' else int(asked)\n",
@@ -8815,8 +8815,8 @@ GROUPS = {
     # the members; tcgen05's D in two halves of N, a slot of the drains' ring
     # each, a part's first product writing it from nothing, the drains of
     # each block's span and the meeting the last drain.
-    'bfblock': ('tests/test_hiorder_tile.py tests/test_split_accuracy.py '
-                'tests/test_accuracy.py -k accumulator_a_block -n 8', [
+    'bfblock': ('tests/multi_element/test_hiorder_tile.py tests/plan/test_split_accuracy.py '
+                'tests/plan/test_accuracy.py -k accumulator_a_block -n 8', [
         ("the products member by member",
          sub(ME_SECTION, '                fresh = True\n'
                          '                for ia, ib in plan.products:\n'
@@ -8862,7 +8862,7 @@ GROUPS = {
     # The stacked emulated table (`stacked.EMULATED_TILES`): the 32-wide
     # tiles' own M order of D, gfx950's two quads a lane, their `__bf16`
     # vectors, the asked tile, the padded ninth column.
-    'bf16tiles': ('tests/test_amd_stacked.py -k tile', [
+    'bf16tiles': ('tests/amd/test_amd_stacked.py -k tile', [
         ("the 32-wide tile's lanes read in the F32 tile's M order",
          sub(PKG / 'stacked.py',
              '    if stacking(op) == TABLE:\n        if H != 1:\n',
@@ -8897,7 +8897,7 @@ GROUPS = {
     ]),
     # The host oracle's arms of an `if` as coroutines that hand over at a
     # pending ring wait (`kernel_eval.Lockstep._arms`, `COROUTINE_ARMS`).
-    'oraclearms': ('tests/test_oracle_roles.py tests/test_mbarrier_ring.py', [
+    'oraclearms': ('tests/oracle/test_oracle_roles.py tests/multi_element/test_mbarrier_ring.py', [
         ('a pending ring wait not seen',
          sub(ORACLE, "        return state['phases'] % 2 == int(self.ev(m.group('parity'))) & 1\n",
              '        return False\n', 1)),
@@ -8918,8 +8918,8 @@ GROUPS = {
     # `multi_element._SlotTrip`, the loop's lane map): its plan, its
     # exchange, the lane's coefficients, the column's write-back, the
     # binding of a lane's element.
-    'slots': ('tests/test_slot_mapping.py tests/test_batch_parts.py '
-              'tests/test_nodal_predictor.py::test_the_branch_s_predictor_is_a_chained_section -n 8', [
+    'slots': ('tests/multi_element/test_slot_mapping.py tests/generators/test_batch_parts.py '
+              'tests/kernels/test_nodal_predictor.py::test_the_branch_s_predictor_is_a_chained_section -n 8', [
         ('four warps a block on GB200 as well',
          sub(ME_GROUP, "SLOT_WARPS_ARCH: Dict[str, int] = {'sm_100': 1, 'sm_90': 1}\n",
              "SLOT_WARPS_ARCH: Dict[str, int] = {'sm_90': 1}\n", 1)),
@@ -9146,7 +9146,7 @@ GROUPS = {
     ]),
     # Which package of `tensorforge` reads which: the plan reads nothing that
     # writes code, and the lowering nothing that asks it.
-    'layers': ('tests/test_layers.py', [
+    'layers': ('tests/tooling/test_layers.py', [
         ('the plan reading the backend inside a function',
          sub(Path('src/tensorforge/plan/budgets.py'),
              '    if not keep:\n        return None\n',
@@ -9165,11 +9165,11 @@ GROUPS = {
     # A block in N roles (`pir.roles`, `IRBuilder.split_roles`): the chain of
     # links, each role's barrier id, the verifier's and the placement's
     # reading of the chain, and the roles' register budgets.
-    'roles': ('tests/test_roles.py '
-              'tests/test_element_producer.py::test_the_producers_registers_go_to_the_element_warps '
-              'tests/test_element_producer.py::test_the_moves_stay_in_the_blocks_registers '
-              'tests/test_element_producer.py::test_the_kernel_moves_the_registers_once '
-              'tests/test_mbarrier_ring.py -n 6', [
+    'roles': ('tests/multi_element/test_roles.py '
+              'tests/multi_element/test_element_producer.py::test_the_producers_registers_go_to_the_element_warps '
+              'tests/multi_element/test_element_producer.py::test_the_moves_stay_in_the_blocks_registers '
+              'tests/multi_element/test_element_producer.py::test_the_kernel_moves_the_registers_once '
+              'tests/multi_element/test_mbarrier_ring.py -n 6', [
         ("a role's id stepping past its range's first warp",
          sub(Path('src/tensorforge/backend/pir/roles.py'),
              "        steps = ''.join(f' + ({self.warp} >= {lo})' for lo in self.starts)\n",
@@ -9234,7 +9234,7 @@ GROUPS = {
     # and its kin, `pir.rings`): its description, the scope every statement
     # on it states, its acts held to its roles, and the hand-offs a pass
     # reads.
-    'ringobj': ('tests/test_ring_object.py tests/test_mbarrier_ring.py -n 6', [
+    'ringobj': ('tests/multi_element/test_ring_object.py tests/multi_element/test_mbarrier_ring.py -n 6', [
         ("a ring's description not carried by its object",
          sub(ENGINES, "    return SyncObjectType(scope, kind, Participants.BLOCK, slots=int(slots),\n"
                       "                          ring=spec)\n",
@@ -9319,7 +9319,7 @@ GROUPS = {
     # `engines.ring_kind`): gfx1250's role objects and the rings of LDS
     # counters on the host oracle, CDNA's and SPMD's refusals, PVC's named
     # barriers in the text.
-    'roleslower': ('tests/test_roles_lowerings.py -n 6', [
+    'roleslower': ('tests/multi_element/test_roles_lowerings.py -n 6', [
         ("every role of gfx1250 meeting on the first object",
          sub(ENGINES, "            return (f'tensorforge::syncNamedBarrier(&{ROLE_OBJECTS}'\n"
                       "                    f'[{obj.ident}]);')\n",
@@ -9400,7 +9400,7 @@ GROUPS = {
     # `multi_element._tcgen05_roles`): each role's acts, the rings named to
     # their roles, the mma role's D and output, the plan's refusals and the
     # oracle's landing of products across roles.
-    'threeroles': ('tests/test_three_roles.py -n 6', [
+    'threeroles': ('tests/multi_element/test_three_roles.py -n 6', [
         ("the operator role filling no chunk",
          sub(ME_SECTION, '                ring.fill(trip, j, base, issue)\n',
              '                pass\n', 1)),
@@ -9460,7 +9460,7 @@ GROUPS = {
              '                if not _same(self.mem.read(base, slot), value):\n', 1)),
     ]),
     # --- the high-order tile, H1: dense rows, consumer warpgroups (tensorforge-hotile)
-    'hirows': ('tests/test_hiorder_tile.py -n 6', [
+    'hirows': ('tests/multi_element/test_hiorder_tile.py -n 6', [
         ("a tile's rows of A from the instruction's 64, not its elements'",
          sub(ME_SECTION, "    m = _index(b, 'add', r, tile.used * t, 'm')\n",
              "    m = _index(b, 'add', r, tile.m * t, 'm')\n", 1)),
@@ -9502,7 +9502,7 @@ GROUPS = {
              '            if mults != self._group_size + self._producer_rows:\n', 1)),
     ]),
     # --- the high-order tile, H2: B in kept spans (tensorforge-hotile)
-    'hispans': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
+    'hispans': (' '.join(f'tests/multi_element/test_hiorder_tile.py::{t}' for t in (
         'test_the_spans_option_defaults_to_kept',
         'test_every_entry_of_b_is_in_exactly_one_kept_piece',
         'test_dense_spans_are_whole_widths',
@@ -9575,7 +9575,7 @@ GROUPS = {
              "declare('matrix_spans',\n        default='dense',\n", 1)),
     ]),
     # --- the high-order tile, H3: the group engine on wgmma (tensorforge-hotile)
-    'higroups': ('tests/test_hiorder_tile.py tests/test_tcgen05.py -n 6', [
+    'higroups': ('tests/multi_element/test_hiorder_tile.py tests/nvidia/test_tcgen05.py -n 6', [
         ("every block's A into the first slot",
          sub(ME_SECTION, "        at = b.op('mul', INDEX, b.op('rem', INDEX, j, slots, hint='gs'),\n",
              "        at = b.op('mul', INDEX, b.op('rem', INDEX, j, 1, hint='gs'),\n", 1)),
@@ -9676,7 +9676,7 @@ GROUPS = {
              "declare('matrix_groups',\n        default='unrolled',\n", 1)),
     ]),
     # --- the high-order tile, H3c: tcgen05's own layout, D in two slots (tensorforge-hotile)
-    'hioverlap': ('tests/test_hiorder_tile.py -n 6', [
+    'hioverlap': ('tests/multi_element/test_hiorder_tile.py -n 6', [
         ("every trip's D in the first slot",
          sub(ME_SECTION, "        dbase = b.op('mul', INDEX, dslot, n, hint='db')\n",
              "        dbase = b.op('mul', INDEX, dslot, 0, hint='db')\n", 1)),
@@ -9763,7 +9763,7 @@ GROUPS = {
              "                     args=(tmem,), target=tuple(targets),\n", 1)),
     ]),
     # --- the high-order tile, H3d: the tiles by cluster launch control (tensorforge-hotile)
-    'hisched': ('tests/test_hiorder_tile.py -n 6', [
+    'hisched': ('tests/multi_element/test_hiorder_tile.py -n 6', [
         ("the fetcher publishing the static stride where its launch claims",
          sub(Path('src/tensorforge/backend/instructions/batch_loop.py'),
              '                         self.claiming, tile, self.grid, self.tiles,\n',
@@ -9816,7 +9816,7 @@ GROUPS = {
     ]),
     # --- the high-order tile, H4: orders 10 and 12 -- wgmma's passes over N, tcgen05's products cut at 256
     # (tensorforge-hotile)
-    'hipasses': ('tests/test_hiorder_tile.py -n 6', [
+    'hipasses': ('tests/multi_element/test_hiorder_tile.py -n 6', [
         ("every pass from the stage's first row",
          sub(ME_GROUP, '    return tuple((min(width, units * p // passes * granule),\n',
              '    return tuple((min(width, 0),\n', 1)),
@@ -9874,8 +9874,8 @@ GROUPS = {
     ]),
     # wgmma's tile in 6xbf16 in two passes past BF16X6_TWO_PASS_ROWS rows of
     # N (step 11c): o10 two, o8 one, 3xTF32 as before.
-    'twopass': ('tests/test_hiorder_tile.py::test_wgmma_s_tile_in_6xbf16_past_o8_takes_two_passes '
-                'tests/test_hiorder_tile.py::test_tensor_memory_and_registers_of_6xbf16_of_two_accumulators -n 4', [
+    'twopass': ('tests/multi_element/test_hiorder_tile.py::test_wgmma_s_tile_in_6xbf16_past_o8_takes_two_passes '
+                'tests/multi_element/test_hiorder_tile.py::test_tensor_memory_and_registers_of_6xbf16_of_two_accumulators -n 4', [
         ("the passes asked at least ignored",
          sub(ME_GROUP, '-(-n // ASYNC_N),\n               least)\n', '-(-n // ASYNC_N))\n', 1)),
         ("6xbf16 at o10 in one pass",
@@ -9891,8 +9891,8 @@ GROUPS = {
     # `options.MATRIX_SPLIT_RENAMED`); a plan's name built the count first,
     # as `plan.terms.ACCURACY` reads it (step R2: the AMD lane-batched
     # emulation's, the stacked scheme's).
-    'splitnames': ('tests/test_hiorder_tile.py::test_the_old_split_spellings_are_refused_naming_the_new '
-                   'tests/test_term_plan.py::test_the_lane_batched_emulation_names_its_plan_as_its_class_reads_it '
+    'splitnames': ('tests/multi_element/test_hiorder_tile.py::test_the_old_split_spellings_are_refused_naming_the_new '
+                   'tests/plan/test_term_plan.py::test_the_lane_batched_emulation_names_its_plan_as_its_class_reads_it '
                    '-n 4', [
         ("the lane-batched emulation's plan named its type first",
          sub(PKG / 'codegen.py', "    plan = term_plans.plan(f'{len(split.products(terms))}x{op.a.dtype.name.lower()}',\n",
@@ -9910,7 +9910,7 @@ GROUPS = {
         ("the tile's split taking an old spelling given as such",
          sub(ME_GROUP, "    refuse_renamed_split(asked)\n", "", 1)),
     ]),
-    'hichunks': ('tests/test_hiorder_tile.py -n 6', [
+    'hichunks': ('tests/multi_element/test_hiorder_tile.py -n 6', [
         ('I whole where it has more rows than a chunk',
          sub(ME_GROUP, '    return asked or TILE_CHUNK\n',
              '    return 0\n', 1)),
@@ -10003,7 +10003,7 @@ GROUPS = {
          sub(ME_SECTION, '            held = fold.rows(trip, M)\n            if trip.chunks is not None:\n',
              '            held = fold.rows(trip, M)\n            if False:\n', 1)),
     ]),
-    'foldslots': ('tests/test_three_roles.py tests/test_hiorder_tile.py -n 6', [
+    'foldslots': ('tests/multi_element/test_three_roles.py tests/multi_element/test_hiorder_tile.py -n 6', [
         ("the bands' slots of A in turn between roles",
          sub(ME_SECTION, "        if named:\n            # Between roles, each slot one band's (`_fold_bands`): a slot's\n",
              "        if False:\n            # Between roles, each slot one band's (`_fold_bands`): a slot's\n", 1)),
@@ -10020,7 +10020,7 @@ GROUPS = {
          sub(ME_GROUP, '        owned = bands * (aslots // bands)\n',
              '        owned = aslots\n', 1)),
     ]),
-    'hiout': ('tests/test_hiorder_tile.py -n 6', [
+    'hiout': ('tests/multi_element/test_hiorder_tile.py -n 6', [
         ("wgmma's staged rows at the step's first row of the output",
          sub(ME_SECTION, '    shift = step.rows[0] - first - lo\n    count = _round_up(phi - plo, 8) // 2\n',
              '    shift = 0\n    count = _round_up(phi - plo, 8) // 2\n', 1)),
@@ -10062,7 +10062,7 @@ GROUPS = {
     # wgmma's tile taking I whole where it fits, in chunks where it does not
     # (`Options.matrix_input_chunks` `auto`, `element_group.tile_plan`); the
     # tests of the plan's I alone.
-    'hiwhole': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
+    'hiwhole': (' '.join(f'tests/multi_element/test_hiorder_tile.py::{t}' for t in (
         'test_wgmma_takes_i_whole_where_it_keeps_the_elements',
         'test_wgmma_at_high_orders',
         'test_on_wgmma_two_consumer_warpgroups_of_seven_elements',
@@ -10091,7 +10091,7 @@ GROUPS = {
     # Interp._elect`).
     # The tests of the issue alone: its mutants reach nothing the
     # tile's other tests build.
-    'hiissue': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
+    'hiissue': (' '.join(f'tests/multi_element/test_hiorder_tile.py::{t}' for t in (
         'test_the_issue_options_parse',
         'test_the_issue_the_options_ask_for',
         'test_the_tables_the_options_ask_for',
@@ -10180,7 +10180,7 @@ GROUPS = {
     # (`Options.matrix_slots` `trip`, `element_group.tile_slots`,
     # `tile_depth`, `multi_element._OperatorRing._by_trip`, `_Fold.round_at`).
     # The tests of the numbering alone, as `hiissue`'s.
-    'hislots': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
+    'hislots': (' '.join(f'tests/multi_element/test_hiorder_tile.py::{t}' for t in (
         'test_the_issue_options_parse',
         'test_the_slots_the_options_ask_for',
         'test_the_ring_model_numbers_b_s_ring_by_the_trip',
@@ -10244,7 +10244,7 @@ GROUPS = {
     # `engines.RingSpec.producers`), and the mma warp's waits by a
     # suspend-time hint and by test_wait (`Options.matrix_wait`,
     # `engines.RING_WAIT_FORMS`).
-    'hihandoff': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
+    'hihandoff': (' '.join(f'tests/multi_element/test_hiorder_tile.py::{t}' for t in (
         'test_the_issue_options_parse',
         'test_the_handoffs_the_options_ask_for',
         'test_one_ring_for_a_and_b_text',
@@ -10393,7 +10393,7 @@ GROUPS = {
     # The device's waits of `Options.matrix_wait` (`cuda.h`'s
     # `mbarrierWaitSuspend` and `mbarrierWaitTest`), read back from the
     # build's SASS.
-    'hiwaitbuild': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
+    'hiwaitbuild': (' '.join(f'tests/multi_element/test_hiorder_tile.py::{t}' for t in (
         'test_one_ring_build',
         'test_the_wait_forms_build',
         )) + ' -n 3', [
@@ -10413,7 +10413,7 @@ GROUPS = {
     # asked of L2 a trip ahead (`Options.matrix_input_ahead` `l2`,
     # `TileRows.ahead`, `batch_loop.AHEAD_KEY`, `_reach_ahead`,
     # `_prefetch_ahead`).
-    'hiinputs': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
+    'hiinputs': (' '.join(f'tests/multi_element/test_hiorder_tile.py::{t}' for t in (
         'test_the_input_issue_option_parses',
         'test_the_input_issue_the_options_ask_for',
         'test_the_input_issue_text',
@@ -10495,7 +10495,7 @@ GROUPS = {
              "        element = b.op('add', SIZE, group, 0, hint='en')\n", 1)),
     ]),
     # The elected lane's copies read back from the builds.
-    'hiinputsbuild': ('tests/test_hiorder_tile.py::test_the_input_issue_builds -n 2', [
+    'hiinputsbuild': ('tests/multi_element/test_hiorder_tile.py::test_the_input_issue_builds -n 2', [
         ("the elected lane's pointers held over the chunks' rounds",
          sub(ME_SECTION, '        once = issuers() if issue is None else None\n',
              '        once = issuers()\n', 1)),
@@ -10505,7 +10505,7 @@ GROUPS = {
     # product by its factor -- a number folded or multiplied in, a scalar
     # handed to the kernel multiplied into the operand -- and the other
     # forms refusing it.
-    'scaledproducts': ('tests/test_scaled_products.py -n 6', [
+    'scaledproducts': ('tests/multi_element/test_scaled_products.py -n 6', [
         ("a scaled product's factor dropped by the classification",
          sub(ME_GROUP, "        products.append(Product(op, kind, first, second, op.dest, op.add,\n"
                        "                                scalar=factor))\n",
@@ -10559,7 +10559,7 @@ GROUPS = {
     # product's star step and of the product itself in its A
     # (`compute.multi_element._star_numbers`, `_star_factor`), on both
     # engines, and the tile taking a scaled section.
-    'scaledtile': ('tests/test_scaled_products.py -n 6', [
+    'scaledtile': ('tests/multi_element/test_scaled_products.py -n 6', [
         ("the tile refuses a scaled product again",
          sub(ME_GROUP, "    a whole element, its columns at most 64.\"\"\"\n"
                        "    if section.dtype is not Datatype.F32:\n",
@@ -10584,7 +10584,7 @@ GROUPS = {
     ]),
     # `auto`'s input issue (`element_group.tile_input_issue`, J5): the elected
     # lane on tcgen05, each element's lane on wgmma.
-    'hiinputsauto': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
+    'hiinputsauto': (' '.join(f'tests/multi_element/test_hiorder_tile.py::{t}' for t in (
         'test_the_input_issue_option_parses',
         'test_the_input_issue_the_options_ask_for',
         )) + ' -n 2', [
@@ -10603,7 +10603,7 @@ GROUPS = {
     ]),
     # The tile's defaults on tcgen05 after J7 (D7b): `auto`'s copies of I's chunks by every lane, the chunks' odd
     # stride, D by a column's bulk reductions at every order.
-    'tiledefaults7': ('tests/test_tile_defaults_j7.py -n 4', [
+    'tiledefaults7': ('tests/multi_element/test_tile_defaults_j7.py -n 4', [
         ("auto's elected lane on wgmma's chunks too",
          sub(ME_GROUP, "    if asked == 'auto' and engine == 'wgmma' and chunk:\n",
              "    if False:\n", 1)),
@@ -10629,7 +10629,7 @@ GROUPS = {
     # tcgen05's `auto` taking I whole where its last chunk takes less than a
     # block of K and whole keeps the elements and the epilogue's form of I
     # in chunks (`element_group.tile_plan`, J4b).
-    'hitcwhole': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
+    'hitcwhole': (' '.join(f'tests/multi_element/test_hiorder_tile.py::{t}' for t in (
         'test_tcgen05_takes_i_whole_where_its_last_chunk_is_short',
         'test_wgmma_takes_i_whole_where_it_keeps_the_elements',
         )) + ' -n 2', [
@@ -10657,7 +10657,7 @@ GROUPS = {
     # (`Options.matrix_bands`, `Options.matrix_output` `auto`,
     # `element_group.tile_output`, `tile_plan`'s weighing of the bulk
     # reductions against a reduction a cell).
-    'hiauto': ('tests/test_hiorder_tile.py -n 6', [
+    'hiauto': ('tests/multi_element/test_hiorder_tile.py -n 6', [
         ("three star bands by default",
          sub(OPTIONS, "declare('matrix_bands',\n        default=2,\n",
              "declare('matrix_bands',\n        default=3,\n", 1)),
@@ -10713,7 +10713,7 @@ GROUPS = {
     # (`form_choice`), the tile asked for without `force` (`plan`), on its
     # engine whatever `matrix_engine` says (`tile_lowered`), the generator's
     # gates for it, and what the kernel's comment says.
-    'formchoice': ('tests/test_form_choices.py -n 6', [
+    'formchoice': ('tests/multi_element/test_form_choices.py -n 6', [
         ("a row's tile not tried",
          sub(ME_GROUP, "    if form == 'tile':\n        split = tile_split(context, section)\n",
              "    if False:\n        split = tile_split(context, section)\n", 1)),
@@ -10801,7 +10801,7 @@ GROUPS = {
     # kernel's from its bodies, auto's tile rows' fallbacks under `ffma`,
     # the tuner's matrix path at F32 kept to the class, the kernel's comment
     # where what the options asked for is below it.
-    'accuracy': ('tests/test_accuracy.py -n 6', [
+    'accuracy': ('tests/plan/test_accuracy.py -n 6', [
         ("NVIDIA's 3xTF32 counted FFMA's class",
          sub(TERMS, "    ('3xtf32', 'nvidia'): 'relaxed',\n", "    ('3xtf32', 'nvidia'): 'ffma',\n", 1)),
         ("a plan nobody measured counted FFMA's",
@@ -10845,9 +10845,9 @@ GROUPS = {
     # `ffma-strict`, no split arithmetic; `ffma`'s tile where `FFMA_SPLITS`
     # names it; the tile's split as the class chooses it where the options
     # do not (`element_group.accuracy_split`).
-    'accuracyopt': ('tests/test_accuracy.py '
-                    'tests/test_pvc_table.py::test_a_form_below_the_accuracy_asked_gives_way '
-                    'tests/test_pvc_table.py::test_no_dpas_under_ffma_strict -n 4', [
+    'accuracyopt': ('tests/plan/test_accuracy.py '
+                    'tests/intel/test_pvc_table.py::test_a_form_below_the_accuracy_asked_gives_way '
+                    'tests/intel/test_pvc_table.py::test_no_dpas_under_ffma_strict -n 4', [
         ("better and ffma-strict no values of the option",
          sub(OPTIONS, "ACCURACY = ('relaxed', 'ffma', 'better', 'ffma-strict')\n",
              "ACCURACY = ('relaxed', 'ffma')\n", 1)),
@@ -10906,7 +10906,7 @@ GROUPS = {
     # The accuracy defaults (step A): `ffma` by default; on NVIDIA no split
     # of FFMA's class, `FFMA_SPLITS` empty; `better` 6xbf16/2 drained every
     # block alone, everywhere -- periods 2 and 3 and 6xbf16/block relaxed.
-    'accdefaults': ('tests/test_accuracy_defaults.py -n 4', [
+    'accdefaults': ('tests/plan/test_accuracy_defaults.py -n 4', [
         ("relaxed by default again",
          sub(OPTIONS, "declare('accuracy',\n        default='ffma',\n",
              "declare('accuracy',\n        default='relaxed',\n", 1)),
@@ -10931,10 +10931,10 @@ GROUPS = {
              "            return BF16X6_BLOCK\n"
              "        return BF16X6_2\n", 1)),
     ]),
-    # SeisSol's padding poisoned on the oracle (tests/test_poisoned_padding.py):
+    # SeisSol's padding poisoned on the oracle (tests/kernels/test_poisoned_padding.py):
     # the slot form's write-back of a tile it straddles, and its scaled
     # copies' rows -- a padding row copied into a logical cell.
-    'padding': ('tests/test_poisoned_padding.py -n 6', [
+    'padding': ('tests/kernels/test_poisoned_padding.py -n 6', [
         ("the slot form's straddled tile written back with zeros",
          sub(ME_SECTION, "                              else back(old[i]) if part is None\n",
              "                              else None if part is None\n", 1)),
@@ -10944,7 +10944,7 @@ GROUPS = {
     ]),    # merge_variants=auto deferred to the multi-element plan (H10-4):
     # `element_group.merge_refusal`, `Generator._auto_merge`, its note, and
     # the tuner's merge knob (`tuning._mergeable`).
-    'mergedefer': ('tests/test_merge_deferral.py -n 6', [
+    'mergedefer': ('tests/multi_element/test_merge_deferral.py -n 6', [
         ("the deferral dropped",
          sub(GEN, "    if refused is not None:\n      self._merge_note = refused\n      return False\n",
              "    if False:\n      self._merge_note = refused\n      return False\n", 1)),
@@ -10971,7 +10971,7 @@ GROUPS = {
     # The lane as a value of the batch loop (`Options.sycl_lane_anchor`):
     # where the anchor goes, where it must not, and the listing reader the
     # rows of a table of choices are measured with.
-    'laneanchor': ('tests/test_lane_anchor.py', [
+    'laneanchor': ('tests/pir/test_lane_anchor.py', [
         ('the rewrite outlives its loop',
          sub(WRITER, '      yield\n    finally:\n      self.rewrites.pop()\n',
              '      yield\n    finally:\n      pass\n', 1)),
@@ -11057,7 +11057,7 @@ GROUPS = {
          sub(IGC_LISTING, "            lost += got['unwritten'] != []\n",
              "            lost += bool(got['unwritten'])\n", 1)),
     ]),
-    'starsums': ('tests/test_star_sums.py -n 4', [
+    'starsums': ('tests/multi_element/test_star_sums.py -n 4', [
         ("no sum named",
          sub(ME_SECTION, "    attrs = (('no_inline', True),) if named else ()\n", "    attrs = ()\n", 1)),
         ("tcgen05's blocks' sums inline",
@@ -11081,9 +11081,9 @@ GROUPS = {
         ("any form parses",
          sub(OPTIONS, "  if value not in MATRIX_STAR_SUMS:\n", "  if False:\n", 1)),
     ]),
-    'tiledefaults': ('tests/test_tile_defaults.py '
-                     'tests/test_hiorder_tile.py::test_the_kernel_says_how_the_tile_splits_in_6xbf16 '
-                     'tests/test_hiorder_tile.py::test_the_star_sums_auto_writes_by_split -n 4', [
+    'tiledefaults': ('tests/multi_element/test_tile_defaults.py '
+                     'tests/multi_element/test_hiorder_tile.py::test_the_kernel_says_how_the_tile_splits_in_6xbf16 '
+                     'tests/multi_element/test_hiorder_tile.py::test_the_star_sums_auto_writes_by_split -n 4', [
         ("the sums inline by default",
          sub(OPTIONS, "declare('matrix_star_sums',\n        default='auto',\n",
              "declare('matrix_star_sums',\n        default='inline',\n", 1)),
@@ -11131,7 +11131,7 @@ GROUPS = {
          sub(ME_GROUP, "    if asked not in ('auto', section.tile.issue):\n",
              "    if asked != section.tile.issue:\n", 1)),
     ]),
-    'inputptrs': ('tests/test_input_pointers.py -n 4', [
+    'inputptrs': ('tests/multi_element/test_input_pointers.py -n 4', [
         ("every round's pointers derived again",
          sub(ME_SECTION, "        if issue is not None and chunks.table is not None:\n",
              "        if False:\n", 1)),
@@ -11161,7 +11161,7 @@ GROUPS = {
          sub(OPTIONS, "declare('matrix_input_pointers',\n        default='round',\n",
              "declare('matrix_input_pointers',\n        default='trip',\n", 1)),
     ]),
-    'inputlanes': ('tests/test_input_lanes.py -n 4', [
+    'inputlanes': ('tests/multi_element/test_input_lanes.py -n 4', [
         ("lanes copied as before",
          sub(ME_SECTION, "        if section.tile.inputs == 'lanes':\n            self._produce_chunk_lanes(",
              "        if False:\n            self._produce_chunk_lanes(", 1)),
@@ -11196,7 +11196,7 @@ GROUPS = {
              "                    inside = (contextlib.nullcontext() if k + per <= runs\n"
              "                              else b.if_(b.op('lt', BOOL, run, runs - 1,\n", 1)),
     ]),
-    'inputstride': ('tests/test_input_stride.py -n 4', [
+    'inputstride': ('tests/multi_element/test_input_stride.py -n 4', [
         ("the stride rounded to any number of sixteen bytes",
          sub(ME_GROUP, "    return (units + 1 - units % 2) * unit\n", "    return units * unit\n", 1)),
         ("the slots packed whatever the stride",
@@ -11218,7 +11218,7 @@ GROUPS = {
     ]),
     # FORM_CHOICES' twins: the derivative at o8 with its stars dense in the slot form on GB200 alone, and per element on
     # GH200 from o7 on in F32 with them sparse, the volume at o10 and o12 with its stars sparse on the tile.
-    'formsparse': ('tests/test_form_choices.py -n 4', [
+    'formsparse': ('tests/multi_element/test_form_choices.py -n 4', [
         ("the dense derivative at o8 per element",
          sub(ME_GROUP, "    FormChoice((True, 21, 21, 120, False), (Datatype.F32,), ('sm_100',),\n               'slots',\n",
              "    FormChoice((True, 21, 21, 120, False), (Datatype.F32,), ('sm_100',),\n               'element',\n", 1)),
@@ -11262,7 +11262,7 @@ GROUPS = {
     # tools/seissol_export.py: the first captures' defaults, byte for byte,
     # a build's own settings passed and recorded, and a family's members
     # named by yateto's index of them, as SeisSol calls them.
-    'export': ('tests/test_seissol_export.py', [
+    'export': ('tests/bench/test_seissol_export.py', [
         ('another host by default',
          sub(EXPORT, "host = option('--host', 'hsw')\n", "host = option('--host', 'skx')\n", 1)),
         ('another rule by default',
@@ -11307,7 +11307,7 @@ GROUPS = {
     # columns, the accuracy class, the table's own check, and the rows' rule
     # (`choose`): the fastest by floors of the configurations 5 % ahead of
     # today's text both ways.
-    'pvctable': ('tests/test_pvc_table.py', [
+    'pvctable': ('tests/intel/test_pvc_table.py', [
         ('a row ignored',
          sub(PVC_TABLE, '    row = lookup(kernel_key(descrs), context.fp_type)\n',
              '    row = None\n', 1)),
@@ -11397,7 +11397,7 @@ GROUPS = {
     # split between two complementary guards, the other lowerings' text as it
     # was, only where both nests give a row the same lane, and only where the
     # buffer has rows past the store's on the lane axis.
-    'wholerounds': ('tests/test_store_clear_rounds.py', [
+    'wholerounds': ('tests/intel/test_store_clear_rounds.py', [
         ('the rounds never taken',
          sub(STORE, '    if self._whole_rounds(src_bbox) and (buf.lower()[0] < own_lo[0]\n',
              '    if False and (buf.lower()[0] < own_lo[0]\n', 1)),
@@ -11422,7 +11422,7 @@ GROUPS = {
     # `Options.unguard_window_loads` `auto`: the window loads unguarded under
     # the IGCs that miscompile the guarded write (`load.UNGUARD_REVISIONS`),
     # by the build number of the ocloc's NEO revision, and nowhere else.
-    'unguardrule': ('tests/test_convert_lane_guards.py', [
+    'unguardrule': ('tests/pir/test_convert_lane_guards.py', [
         ('the 2.40.13 revision dropped',
          sub(LOAD, "UNGUARD_REVISIONS = ('39758', '39395')\n", "UNGUARD_REVISIONS = ('39758',)\n", 1)),
         ('every revision unguarded',
@@ -11438,7 +11438,7 @@ GROUPS = {
     # row alone -- and the cut the fission column builds
     # (`generator.reread_cuts`): before every step where an operator is read
     # again, over the same window or at all.
-    'pvccols': ('tests/test_pvc_table.py tests/test_fission_rereads.py', [
+    'pvccols': ('tests/intel/test_pvc_table.py tests/generators/test_fission_rereads.py', [
         ('the variant switch ignored',
          sub(PVC_TABLE, '        if self.fission is not None and (CUT_FALLBACKS\n'
                         '                                         or not self.fission_variant):\n',
@@ -11463,7 +11463,7 @@ GROUPS = {
     # complementary guards, the zeros never after the data, the other
     # lowerings' text as it was, one lane a row, zeros only where promised,
     # and only rounds that have both.
-    'glbrounds': ('tests/test_store_glb_rounds.py', [
+    'glbrounds': ('tests/lowering/test_store_glb_rounds.py', [
         ('the rounds never taken',
          sub(STORE, '      first = [] if blocks else self._rounds_first(src_bbox, dest_bbox, pad)\n',
              '      first = []\n', 1)),
@@ -11517,8 +11517,8 @@ GROUPS = {
     # zeros past the data (`StoreRegToGlb._pad_writable`), where every row of
     # the rounds it writes whole is its own.
     'wholetails': (
-        'tests/test_full_lane_tails.py::test_a_tail_is_written_whole_where_its_rounds_are_all_the_store_s '
-        'tests/test_full_lane_tails.py::test_the_rows_before_a_slice_stay_as_they_were -n 4', [
+        'tests/lowering/test_full_lane_tails.py::test_a_tail_is_written_whole_where_its_rounds_are_all_the_store_s '
+        'tests/lowering/test_full_lane_tails.py::test_the_rows_before_a_slice_stay_as_they_were -n 4', [
             ('the rows before a slice written with it',
              sub(STORE, '    return (dest_bbox.lower()[0] <= lo // threads * threads\n',
                  '    return (dest_bbox.lower()[0] <= lo\n', 1)),
@@ -11534,7 +11534,7 @@ GROUPS = {
     # SeisSol's premultiplied neighboringFlux[4] at order 8, 259 entries a lane, 1344 B of stack held;
     # neighboringFlux[0], 160 entries, whose body held came to 1262 B against the 910 of the file -- and indexed by a
     # value of the loop there, which ptxas does not hoist.
-    'elltables': ('tests/test_ell_tables.py -n 4', [
+    'elltables': ('tests/lowering/test_ell_tables.py -n 4', [
         ("auto holds every table",
          sub(MULTILINEAR, "    return budget is None or entries <= budget\n", "    return True\n", 1)),
         ("auto reads every table where used",
@@ -11600,7 +11600,7 @@ GROUPS = {
              "    return writer.op('shr', INDEX, batch, 0, hint='ellz')\n", 1)),
     ]),
     # wgmma's `auto` I whole only where it keeps the elements a trip (H9b).
-    'wgchunks': (' '.join(f'tests/test_hiorder_tile.py::{t}' for t in (
+    'wgchunks': (' '.join(f'tests/multi_element/test_hiorder_tile.py::{t}' for t in (
         'test_wgmma_takes_i_whole_where_it_keeps_the_elements', 'test_wgmma_at_high_orders')) + ' -n 4', [
         ("I whole wherever it fits, as before",
          sub(ME_GROUP, "            if whole[0] is not None and whole[0].elements >= most:\n",
@@ -11614,7 +11614,7 @@ GROUPS = {
     ]),
     # FORM_CHOICES from SeisSol's own kernels (the seissol63 set): neighboringFlux at o8 on GB200 on the tile, the
     # fluxes in F64 per element where the slot form lost, the slot form's wins recorded.
-    'formseissol63': ('tests/test_form_choices.py -n 4', [
+    'formseissol63': ('tests/multi_element/test_form_choices.py -n 4', [
         ("neighboringFlux at o8 on GB200 in the slot form again",
          sub(ME_GROUP, "               'tile',\n"
                        "               'neighboringFlux premultiplied at o8 in F32 on GB200, 1936 and '\n",
@@ -11649,7 +11649,7 @@ GROUPS = {
     ]),
     # The fluxes of one face, localFluxAll and plConvertToNodal on GH200, by order, element type, columns, operator work
     # and nonzeros (Vista 1273231, 1273343).
-    'formgh200': ('tests/test_form_choices.py tests/test_form_work.py -n 4', [
+    'formgh200': ('tests/multi_element/test_form_choices.py tests/multi_element/test_form_work.py -n 4', [
         ("the fluxes of one face at o6 in F32 in the slot form",
          sub(ME_GROUP, "               'it 1.00-1.59, 1.21 on the mean (Vista 1273231, 1273343)',\n               least=56),\n",
              "               'it 1.00-1.59, 1.21 on the mean (Vista 1273231, 1273343)',\n               least=84),\n", 1)),
@@ -11717,7 +11717,7 @@ GROUPS = {
              "               '1.09-1.76 (Vista 1273231, 1273343)', least=24),\n"))],
     ]),
     # GH200's rows on the targets no job measured (`MEASURED`, `table_rows`), behind those that name the target.
-    'formstandin': ('tests/test_form_choices.py tests/test_form_dispatch.py tests/test_nodal_corrector.py -n 4', [
+    'formstandin': ('tests/multi_element/test_form_choices.py tests/multi_element/test_form_dispatch.py tests/kernels/test_nodal_corrector.py -n 4', [
         ("GH200's rows on GH200 alone",
          sub(ME_GROUP, "    return named + [row for row in table\n"
                        "                    if row.archs is None or STAND_IN.startswith(row.archs)]\n",
@@ -11770,7 +11770,7 @@ GROUPS = {
     ]),
     # The rows measured a relation at a time on GB200 (Horizon 155882): each holds up to the nonzeros that part the
     # relations, for the columns it names.
-    'formrelations': ('tests/test_form_choices.py -n 4', [
+    'formrelations': ('tests/multi_element/test_form_choices.py -n 4', [
         ("[0] at o6 on GB200 per element for an acoustic element too",
          sub(ME_GROUP, "               'and 1.15-1.17 (Horizon 155882)', work=3136, numbers=600,\n"
                        "               columns=MANY),\n",
@@ -11841,7 +11841,7 @@ GROUPS = {
     # The rows keyed by the operator work they measured (`FormChoice.work`, `WORK_SPAN`, `operator_work`): SeisSol's
     # DR fluxes on the nodal branch past neighboringFlux's row at o6, and the rows of their own (the nodal study, N1,
     # N1b).
-    'formwork': ('tests/test_form_work.py -n 4', [
+    'formwork': ('tests/multi_element/test_form_work.py -n 4', [
         ("no key: a row for every size",
          sub(ME_GROUP, "            if entry.work is not None:\n", "            if False:\n", 1)),
         ("the span's ends outside it",
@@ -11873,7 +11873,7 @@ GROUPS = {
     ]),
     # The rows of SeisSol's kernels on the nodal branch, each keyed by its operator work: its DR fluxes, the
     # plasticity's conversions and the DR's addVelocity (the nodal study's M1-M3, Horizon 133292, Vista 1216364; N1b).
-    'formnodal': ('tests/test_form_work.py tests/test_form_choices.py -n 4', [
+    'formnodal': ('tests/multi_element/test_form_work.py tests/multi_element/test_form_choices.py -n 4', [
         ("localFluxNodal at o6 in the slot form",
          sub(ME_GROUP, "    FormChoice((False, 1, 1, 56, False), (Datatype.F32, Datatype.F64), None,\n"
              "               'element',\n",
@@ -11907,7 +11907,7 @@ GROUPS = {
     # derivative with the volume's sum of the orders added into `Q`, which the lanes forms build -- the lanes form its
     # first order's add into `Q` in a pass after the order's columns (`_chained`'s `late`) -- and `auto` takes as the
     # derivative (`read_then_added`; the nodal study, N3; group readauto).
-    'readupdate': ('tests/test_read_update.py -n 4', [
+    'readupdate': ('tests/multi_element/test_read_update.py -n 4', [
         ("an element's tensor read, then added into, refused",
          sub(ME_GROUP, "            if id(t) in updated:\n", "            if False:\n", 1)),
         ("an assignment after a read refused",
@@ -11948,7 +11948,7 @@ GROUPS = {
     # derivative's forms, its comment saying so -- and what keeps the branch's other predictors per element under it,
     # poroelastic's read of `dQ(1)` where nothing wrote it and the fused viscoelastic one's mixing of `Q`'s anelastic
     # columns (R1; the nodal study's admission plan).
-    'readauto': ('tests/test_nodal_predictor.py -n 4', [
+    'readauto': ('tests/kernels/test_nodal_predictor.py -n 4', [
         ("`auto` declining a section that reads a tensor, then adds into it",
          sub(ME_GROUP, "AUTO_READ_THEN_ADDED = True\n", "AUTO_READ_THEN_ADDED = False\n", 1)),
         ("`auto`'s comment silent on the tensor read, then added into",
@@ -11971,7 +11971,7 @@ GROUPS = {
     # at its row takes the rows from the view (`Generator._numbers_view`): SeisSol's nodal DR kernels (nodalFlux,
     # the face corrector, the derivative of 27290581f) refused on every AMD target without it, and an identity's
     # reduction over a constant `inline_constants` took as literals.  Each mutant has a test of its own.
-    'dataview': ('tests/test_staged_data_symbols.py -n 4', [
+    'dataview': ('tests/lowering/test_staged_data_symbols.py -n 4', [
         ("a tensor whose numbers are in the code made without its view",
          sub(GEN, "        if stype == SymbolType.Data:\n          symbol.data_view = self._numbers_view(matrix)\n",
              "", 1)),
@@ -11987,7 +11987,7 @@ GROUPS = {
     # its numbers, the reflection that brings the neighbour's trace into the cell's parametrisation; and what it
     # still refuses there (the nodal study's admission plan).  Each mutant has a test of its own: a variant of the
     # captured corrector the others leave alone (`test_nodal_corrector.VARIANTS`).
-    'nodaladmit': ('tests/test_nodal_corrector.py -n 4', [
+    'nodaladmit': ('tests/kernels/test_nodal_corrector.py -n 4', [
         ("copies into an intermediate refused",
          sub(ME_GROUP, "                if not t.is_tmp and _addressed(t) is not None:\n",
              "                if t.is_tmp or _addressed(t) is not None:\n", 1)),
@@ -12014,7 +12014,7 @@ GROUPS = {
     # intermediate refused (`phase_refusal`).  And `auto`'s picks of such sections: no row of FORM_CHOICES naming one on
     # NVIDIA, but those of their own table (`LANES_ONLY_CHOICES`), by kind, architecture, element type, rows and
     # columns; the other tables' sections as before.  Each mutant has a test of its own.
-    'nodalslots': ('tests/test_nodal_corrector.py tests/test_nodal_corrector_oracle.py -n 4', [
+    'nodalslots': ('tests/kernels/test_nodal_corrector.py tests/kernels/test_nodal_corrector_oracle.py -n 4', [
         *[(name, sub(ME_GROUP, f"    LanesOnlyChoice('copied', 'sm_90', (Datatype.{dtype},), (1, {most}), 0,\n",
                      f"    LanesOnlyChoice('copied', 'sm_90', (Datatype.{dtype},), (1, {rows}), 0,\n", 1))
           for name, dtype, most, rows in (
@@ -12110,7 +12110,7 @@ GROUPS = {
     # architecture -- or one of `LANES_ONLY_CHOICES`, built with every operand stored as the form stores it, and the launcher
     # and `launch_config_<kernel>` handing it the rounds the row names; `off`, and no part of the options line.
     # Each mutant has a test of its own.
-    'formdispatch': ('tests/test_form_dispatch.py -n 4', [
+    'formdispatch': ('tests/multi_element/test_form_dispatch.py -n 4', [
         ("plConvertToNodal at o3 on GB200 behind a round of the per-element kernel",
          sub(ME_GROUP, "                   rows=14),\n", "                   rows=13),\n", 1)),
         ("plConvertToNodal at o4 on GB200 at every batch",
@@ -12295,7 +12295,7 @@ GROUPS = {
     # step left out that would read a later value keeps its run whole, an assignment ends what fed it; the copy after
     # the raise (`_raised_first`) where a section reads an element's tensor and then adds into it; `auto` where GB200
     # measured it (`LANES_ONLY_CHOICES`) and the batch it dispatches below.  Each mutant has a test of its own.
-    'bernpred': ('tests/test_bernstein_predictor.py -n 4', [
+    'bernpred': ('tests/kernels/test_bernstein_predictor.py -n 4', [
         ("a run's phase kept whole, as `_steps` closed it",
          sub(ME_GROUP, "                mine = _feeding(run)\n", "                mine = {id(s) for s in run}\n", 1)),
         ("a step left out that reads a later value of an intermediate",
@@ -12330,7 +12330,7 @@ GROUPS = {
     # A sum's numbers made ones its instructions hold: the factor its numbers share and the runs it is cut into, what a
     # sum is and what ends it, what a scaled one costs, what stands in its place, which target holds which number, and
     # that the pass runs over the batch loop's body.
-    'immediates': ('tests/test_immediates.py -n 4', [
+    'immediates': ('tests/pir/test_immediates.py -n 4', [
         ("a number given back to a part in a billion",
          sub(IMMEDIATES, "SLACK = 2.0 ** -50\n", "SLACK = 2.0 ** -30\n", 1)),
         ("a number given back to the slack of the sum's largest",
@@ -12402,7 +12402,7 @@ GROUPS = {
     # carry a written value's writes so far, a read shared from ahead of a loop that writes it is refused where the
     # loop closes, a discarded attempt leaves both as they were; `cse` keys by the same writes, `licm` and
     # `converge_crosslane` leave a read of what their region writes where it stands.
-    'cseguard': ('tests/test_pir_cse_guard.py -n 4', [
+    'cseguard': ('tests/pir/test_pir_cse_guard.py -n 4', [
         ("a written value keyed by its id alone",
          sub(BUILD, "        if key is None or not self._version:\n            return key\n",
              "        if True:\n            return key\n", 1)),
@@ -12455,9 +12455,9 @@ GROUPS = {
     # lanes whose registers a load the round took reads.  One mutant a half, each caught by a test of its own: the
     # first by the image the walk meets first (and SeisSol's poroelastic predictor at order 3 on the oracle), the
     # second by the read of column 0 a loop's trip takes from the image the trip before staged.
-    'fetchclash': ('tests/test_forward_clash.py::test_a_load_of_a_column_is_not_taken_from_an_image_the_round_rebuilt'
-                   ' tests/test_forward_clash.py::test_an_image_a_load_is_taken_from_is_not_rebuilt_onto_unread_lanes'
-                   ' tests/test_forward_clash.py::test_the_space_time_predictor_is_what_its_description_says[3]', [
+    'fetchclash': ('tests/pir/test_forward_clash.py::test_a_load_of_a_column_is_not_taken_from_an_image_the_round_rebuilt'
+                   ' tests/pir/test_forward_clash.py::test_an_image_a_load_is_taken_from_is_not_rebuilt_onto_unread_lanes'
+                   ' tests/pir/test_forward_clash.py::test_the_space_time_predictor_is_what_its_description_says[3]', [
         ("a load taken from registers a load the round rebuilt onto unread lanes",
          sub(FORWARD, "            if load is not None and self.loose.get(load, 0) & lanes:\n",
              "            if False:\n", 1)),
@@ -12471,7 +12471,7 @@ GROUPS = {
     # box they still read, and the two-level lead reads it a fixed entry a block of lanes (`_linear_per_block`;
     # SeisSol's Bernstein derivative on PVC).  And the oracle's DPP multiply-adds, which run the AMD builds: a lane
     # of the row read, every lane's value before the line.  Each mutant has a test of its own.
-    'flatimage': ('tests/test_flat_register_images.py -n 4', [
+    'flatimage': ('tests/lowering/test_flat_register_images.py -n 4', [
         ("the gather reading a flat image",
          sub(MULTILINEAR, "        if self._second_operand_flat():\n            return None\n"
                           "        if list(symbol.lead_dims) != [kpos] or symbol.lead_width != 1:\n",
@@ -12497,7 +12497,7 @@ GROUPS = {
     ]),
     # Packed columns rounded out to whole blocks of the reader's lanes (`Options.pack_reads`): which rows a block is,
     # what of an operand a lane may read with nothing asked, and where a dense one ends.
-    'packreads': ('tests/test_operand_packing.py tests/test_fission_orders.py -n 4', [
+    'packreads': ('tests/lowering/test_operand_packing.py tests/generators/test_fission_orders.py -n 4', [
         ("blocks side by side of an operand another section reads",
          sub(MULTILINEAR, "        beside = reads == 'vector' and len(phases) == 1 and not any(\n"
                           "            getattr(m, 'read_elsewhere', False) for m in (a_obj,) + members)\n",
@@ -12553,13 +12553,13 @@ GROUPS = {
     ]),
     # How the rows are read where nobody asks (`symbol.pack_reads`): in whole blocks under DPC++'s SPMD lowering for
     # Intel alone and not beside DPAS, and which rows of the PVC table take the lane anchor for that.
-    'packreadsauto': ('tests/test_operand_packing.py::test_how_a_run_is_read_where_nobody_asks '
-                      'tests/test_operand_packing.py::test_a_run_is_read_as_the_caller_asks '
-                      'tests/test_operand_packing.py::test_a_way_to_read_a_run_that_does_not_exist_is_refused '
-                      'tests/test_operand_packing.py::test_the_max_1550_reads_whole_blocks_unasked '
-                      'tests/test_pvc_table.py::test_the_rows_as_they_stand '
-                      'tests/test_pvc_table.py::test_the_anchor_for_the_drivers_compiler_costs_the_reference_nothing '
-                      'tests/test_pvc_table.py::test_the_order_8_derivative_is_read_in_blocks_with_the_anchor_alone', [
+    'packreadsauto': ('tests/lowering/test_operand_packing.py::test_how_a_run_is_read_where_nobody_asks '
+                      'tests/lowering/test_operand_packing.py::test_a_run_is_read_as_the_caller_asks '
+                      'tests/lowering/test_operand_packing.py::test_a_way_to_read_a_run_that_does_not_exist_is_refused '
+                      'tests/lowering/test_operand_packing.py::test_the_max_1550_reads_whole_blocks_unasked '
+                      'tests/intel/test_pvc_table.py::test_the_rows_as_they_stand '
+                      'tests/intel/test_pvc_table.py::test_the_anchor_for_the_drivers_compiler_costs_the_reference_nothing '
+                      'tests/intel/test_pvc_table.py::test_the_order_8_derivative_is_read_in_blocks_with_the_anchor_alone', [
         ("held off the lanes on Intel too",
          sub(TARGET, "        pack_reads='auto',\n", "", 1)),
         ("in blocks beside DPAS as well",
@@ -12583,12 +12583,12 @@ GROUPS = {
     ]),
     # The table's column that keeps a kernel's packed operands `held` where both compilers together are faster so, and
     # the caller's word on it, which leaves the row's other columns.
-    'heldrows': ('tests/test_pvc_table.py::test_the_table_refuses_what_it_cannot_mean '
-                 'tests/test_pvc_table.py::test_the_anchor_for_the_drivers_compiler_costs_the_reference_nothing '
-                 'tests/test_pvc_table.py::test_a_kernel_is_held_where_that_is_faster_for_both_compilers_together '
-                 'tests/test_pvc_table.py::test_a_row_says_how_its_kernels_operands_are_read '
-                 'tests/test_pvc_table.py::test_a_held_row_is_the_text_with_held_operands '
-                 'tests/test_pvc_table.py::test_a_caller_says_how_operands_are_read_and_keeps_the_row', [
+    'heldrows': ('tests/intel/test_pvc_table.py::test_the_table_refuses_what_it_cannot_mean '
+                 'tests/intel/test_pvc_table.py::test_the_anchor_for_the_drivers_compiler_costs_the_reference_nothing '
+                 'tests/intel/test_pvc_table.py::test_a_kernel_is_held_where_that_is_faster_for_both_compilers_together '
+                 'tests/intel/test_pvc_table.py::test_a_row_says_how_its_kernels_operands_are_read '
+                 'tests/intel/test_pvc_table.py::test_a_held_row_is_the_text_with_held_operands '
+                 'tests/intel/test_pvc_table.py::test_a_caller_says_how_operands_are_read_and_keeps_the_row', [
         ("the column passed over",
          sub(PVC_TABLE, "            if option not in asked}\n",
              "            if option not in asked and option not in CALLERS_OWN}\n", 1)),
@@ -12608,7 +12608,7 @@ GROUPS = {
     ]),
     # The table's columns for the register images (`pvc_table.REGISTER_FORMS`): on the FMA path, where DPAS is taken, the
     # caller's word on them, and the rows against their evidence.
-    'registerrows': ('tests/test_pvc_table.py -n 6', [
+    'registerrows': ('tests/intel/test_pvc_table.py -n 6', [
         ("the register images' column passed over",
          sub(PVC_TABLE, "    if any(option in asked for option in REGISTER_OPTIONS):\n", "    if True:\n", 1)),
         ("the fallback's register images where DPAS is taken",
@@ -12638,7 +12638,7 @@ GROUPS = {
          sub(PVC_TABLE, "'x0.744 [0.781] under IGC 1.0.15468'", "'x1.044 [1.081] under IGC 1.0.15468'", 1)),
     ]),
     # `Options.slot_access`: the slot form's accesses of 32 bytes, what an element starts on, and what nvcc is told.
-    'slotaccess': ('tests/test_slot_access.py -n 4', [
+    'slotaccess': ('tests/multi_element/test_slot_access.py -n 4', [
         ('32 bytes taken for the widest access of any NVIDIA target',
          sub(TARGET, "        return 32 if level is not None and level >= 100 else 16\n",
              "        return 32 if level is not None else 16\n", 1)),
@@ -12709,7 +12709,7 @@ GROUPS = {
     ]),
     # `Options.ceiling_dispatch`: the kernel's body a second time under launch bounds that leave a thread fewer
     # registers, which bounds and for which kernels, and the launcher that takes that function where it saves a round.
-    'ceilingdispatch': ('tests/test_ceiling_dispatch.py -n 4', [
+    'ceilingdispatch': ('tests/generators/test_ceiling_dispatch.py -n 4', [
         ('the room asked about without its shared memory allowed',
          sub(CUDA_LEXIC, '      cudaFuncSetAttribute({func_name}, cudaFuncAttributeMaxDynamicSharedMemorySize, {shmem});\n'
                          '      CHECK_ERR;\n', '', 1,
@@ -12858,7 +12858,7 @@ GROUPS = {
              within='_first_kernel')),
     ]),
     # The accesses that cover a column which may start anywhere (`Options.slot_cover`).
-    'fewercolumns': ('tests/test_fewer_columns.py -n 8', [
+    'fewercolumns': ('tests/multi_element/test_fewer_columns.py -n 8', [
         ('a round of the per-element kernel ahead of the viscoelastic corrector',
          sub(ME_GROUP, "    LanesOnlyChoice('mixed', 'sm_100', (Datatype.F64,), (35, 84), 0,\n",
              "    LanesOnlyChoice('mixed', 'sm_100', (Datatype.F64,), (35, 84), 1,\n", 1)),
@@ -12900,7 +12900,7 @@ GROUPS = {
          sub(ME_GROUP, "                if p.depth[0] != first or p.depth[1] > last:\n",
              "                if p.depth[0] != first:\n", 1)),
     ]),
-    'slotcover': ('tests/test_slot_cover.py -n 8', [
+    'slotcover': ('tests/multi_element/test_slot_cover.py -n 8', [
         ('a column of the least rows read a number at a time',
          sub(ME_SECTION, "        if (not 0 < self.least <= height\n", "        if (not 0 < self.least < height\n", 1)),
         ("another architecture's rows",
@@ -12949,7 +12949,7 @@ GROUPS = {
     ]),
     # What a chained section's slot form holds in registers from one phase for a later one (`Options.slot_carry`), the
     # tiles it stores by halves and the sectors it asks L2 for ahead of them (`element_group.slot_asks`).
-    'slotcarry': ('tests/test_slot_carry.py -n 8', [
+    'slotcarry': ('tests/multi_element/test_slot_carry.py -n 8', [
         ("a pass that comes to more registers than it may",
          sub(ME_GROUP, "        if any(load[p] + cost > most for p in within):\n",
              "        if any(load[p] + cost > most for p in within[1:]):\n", 1)),
@@ -13004,7 +13004,7 @@ GROUPS = {
     ]),
     # What a warp of the slot form writes out of shared memory in whole lines (`Options.slot_lines`): which outputs, where
     # they lie in it and until when (`element_group.slot_areas`), and the text (`_Areas`).
-    'slotlines': ('tests/test_slot_lines.py -n 8', [
+    'slotlines': ('tests/multi_element/test_slot_lines.py -n 8', [
         ("lines written where it was not measured",
          sub(ME_GROUP, "    return (_architecture(context).startswith(SLOT_LINES) if asked == 'auto'\n"
                        "            else asked == 'on')\n", "    return asked != 'off'\n", 1)),
@@ -13098,7 +13098,7 @@ GROUPS = {
          sub(ME_SECTION, "                () if self.areas is None else self.areas.all):\n", "                ()):\n", 1)),
     ]),
     # The kernel on fewer lanes that large batches run (`Options.lanes_dispatch`).
-    'lanesdispatch': ('tests/test_lanes_dispatch.py -n 4', [
+    'lanesdispatch': ('tests/multi_element/test_lanes_dispatch.py -n 4', [
         ("one GPU's rates for every one",
          sub(NARROW, "                 if model.startswith(prefix)), None)\n", "                 if True), None)\n", 1)),
         ("an access that serves four elements priced as one",
@@ -13321,7 +13321,7 @@ GROUPS = {
     # The dense copies a generated file defines of operators the caller stores sparse (`Options.dense_copies`): which
     # operators and which of their readers, the box and the numbers of a copy, how it is laid out, and that a kernel
     # reads it and is handed no such parameter.
-    'densecopies': ('tests/test_dense_copies.py -n 4', [
+    'densecopies': ('tests/generators/test_dense_copies.py -n 4', [
         ("an operator stored dense copied",
          sub(OPERATOR_COPIES, "        if (tensor is None or not _copyable(tensor) or tensor.is_dense()\n",
              "        if (tensor is None or not _copyable(tensor)\n", 1)),
@@ -13476,8 +13476,8 @@ GROUPS = {
     ]),
     # Every test of the file but the one that generates the corpus, whose
     # defects the others see as well.
-    'unreadnames': ('tests/test_unread_names.py -n 4 --deselect '
-                    'tests/test_unread_names.py::'
+    'unreadnames': ('tests/pir/test_unread_names.py -n 4 --deselect '
+                    'tests/pir/test_unread_names.py::'
                     'test_the_hosts_compiler_finds_no_unread_name', [
         ("every declaration written",
          sub(EMIT, "        if id(s) in self._unread:\n", "        if False:\n", 1)),
@@ -13557,7 +13557,7 @@ GROUPS = {
          sub(WRITER, "      self(line)\n    self.raw(since)\n", "      self(line)\n", 1)),
     ]),
     # The same where the tuner has picked a kernel for large batches and one for small ones, each a single function.
-    'ceilingtuned': ('tests/test_batch_dispatch.py::'
+    'ceilingtuned': ('tests/generators/test_batch_dispatch.py::'
                      'test_the_launcher_hands_small_batches_to_the_second_kernel', [
         ("a kernel the tuner picked given a second function",
          sub(GEN, "    if self._tuned is not None or (self._small is not None and not slots):\n"
@@ -13572,7 +13572,7 @@ GROUPS = {
 MACHINE = Path('tests/harness/machine.py')
 GPU_DETECT = Path('tests/harness/gpu_detect.py')
 CONFTEST = Path('tests/conftest.py')
-GROUPS['machine'] = ('tests/test_machine.py tests/test_gpu_detect.py', [
+GROUPS['machine'] = ('tests/tooling/test_machine.py tests/tooling/test_gpu_detect.py', [
     ('a test that asks without its marker served',
      sub(MACHINE, '    if asking is None or any(', '    if True or any(', 1)),
     ('the test that asks not named',
@@ -13623,10 +13623,10 @@ LOCK = Path('.mutation-in-progress')
 
 #: The harness's own timeout (`MUTANT_TIMEOUT`): a hung run counted as caught
 #: and named apart, its session stopped.  Beside the runner it mutates rather
-#: than in the table.  `tests/test_mutation_harness.py` hangs a synthetic
+#: than in the table.  `tests/tooling/test_mutation_harness.py` hangs a synthetic
 #: group on purpose; run this with `TF_MUTANT_TIMEOUT` set, or the mutation
 #: that drops the timeout waits out that group's ten minutes.
-GROUPS['mutanttimeout'] = ('tests/test_mutation_harness.py', [
+GROUPS['mutanttimeout'] = ('tests/tooling/test_mutation_harness.py', [
     ('a hung run counted as missed',
      sub(Path('tools/mutation_check.py'),
          "        return 'caught (timed out)'\n", "        return 'missed'\n", 1)),
@@ -13645,8 +13645,8 @@ GROUPS['mutanttimeout'] = ('tests/test_mutation_harness.py', [
 #: The harness's baseline (`run`): each group's target run unmutated before
 #: its mutations, a target that fails making the group VOID.  Beside the
 #: runner it mutates, as the timeout's group is; each mutation is caught by a
-#: test of its own in `tests/test_mutation_harness.py`.
-GROUPS['mutantbaseline'] = ('tests/test_mutation_harness.py', [
+#: test of its own in `tests/tooling/test_mutation_harness.py`.
+GROUPS['mutantbaseline'] = ('tests/tooling/test_mutation_harness.py', [
     ('the baseline skipped',
      sub(Path('tools/mutation_check.py'),
          '    base = _run_tests(target)\n',
@@ -13688,7 +13688,7 @@ GROUPS['mutantbaseline'] = ('tests/test_mutation_harness.py', [
 
 #: A mutation is to leave a file that can be imported (`_applied`), whether
 #: it lies in a statement or takes the start of one away.
-GROUPS['mutantpython'] = ('tests/test_mutation_harness.py', [
+GROUPS['mutantpython'] = ('tests/tooling/test_mutation_harness.py', [
     ('a mutation that leaves no Python made',
      sub(Path('tools/mutation_check.py'),
          "    wrong = (_no_python(text, out, first, last) if path.suffix == '.py'\n",
@@ -13705,7 +13705,7 @@ GROUPS['mutantpython'] = ('tests/test_mutation_harness.py', [
 
 #: And to stand where its name says (`_one_place`, `_span`): the line it
 #: changes is the only one like it, or the function that has it is named.
-GROUPS['mutantplace'] = ('tests/test_mutation_harness.py', [
+GROUPS['mutantplace'] = ('tests/tooling/test_mutation_harness.py', [
     ('every place changed where one is meant',
      sub(Path('tools/mutation_check.py'),
          '    if count and found and found != count:\n', '    if False:\n', 1)),
@@ -13736,7 +13736,7 @@ GROUPS['mutantplace'] = ('tests/test_mutation_harness.py', [
 #: (`interop.supports`): SeisSol generates its face traces and its plasticity
 #: by the answer, so a yes where the kernels are not checked, or a no where
 #: they are, changes what it generates.
-GROUPS['features'] = ('tests/test_features.py', [
+GROUPS['features'] = ('tests/common/test_features.py', [
     ('row_blocks answered no under every backend',
      sub(INTEROP, "FEATURES = {'row_blocks': frozenset({'cuda'}),",
          "FEATURES = {'row_blocks': frozenset(),", 1)),
@@ -13765,7 +13765,7 @@ GROUPS['features'] = ('tests/test_features.py', [
 
 #: What an option holds of a value the caller passed: a switch passed as a
 #: number, and a number where the option counts.
-GROUPS['optionvalues'] = ('tests/test_options.py', [
+GROUPS['optionvalues'] = ('tests/common/test_options.py', [
     ('a switch passed as a number left one',
      sub(OPTIONS, '    if type(value) is int and self.is_switch():\n',
          '    if False:\n', 1)),
@@ -13788,8 +13788,8 @@ GROUPS['optionvalues'] = ('tests/test_options.py', [
 #: looked for in a run's first trip alone, whose one failing test the run
 #: rolled whatever its guards fails too.
 GROUPS['mergedruns'] = (
-    'tests/test_merged_recurrences.py tests/test_merged_guards.py '
-    'tests/test_rotation_slots.py -n 4', [
+    'tests/generators/test_merged_recurrences.py tests/generators/test_merged_guards.py '
+    'tests/multi_element/test_rotation_slots.py -n 4', [
         ('a table read and written claimed written alone at the head of its run',
          sub(PTR, '    shared = ((Effect.WRITE | (Effect.READ if self._read else Effect.NONE))\n'
                   '              if self._writable else Effect.READ)\n',
@@ -13812,7 +13812,7 @@ GROUPS['mergedruns'] = (
 #: A sum started from `0.0 * X` (SeisSol's LSW friction kernel): the product
 #: added on with an operand that stores nothing adds zero and is dropped, and
 #: an assignment of one stays, writing its zeros.
-GROUPS['zeroproduct'] = ('tests/test_zero_product.py -n 4', [
+GROUPS['zeroproduct'] = ('tests/lowering/test_zero_product.py -n 4', [
     ('an add of a product with an operand that stores nothing kept',
      sub(LEGALIZE, '      if isinstance(descr, MultilinearDescr) and _adds_zero(descr):\n'
                    '        continue\n', '', 1)),
@@ -13823,7 +13823,7 @@ GROUPS['zeroproduct'] = ('tests/test_zero_product.py -n 4', [
 #: Where a list may be cut into runs of the batch: whatever reads a temporary
 #: keeps the cut away from it (`generator.fission_cuts`), not a product's
 #: operands alone.
-GROUPS['fissioncuts'] = ('tests/test_fission.py -n 4', [
+GROUPS['fissioncuts'] = ('tests/generators/test_fission.py -n 4', [
     ('the condition an operation runs under not counted',
      sub(GEN, '                 for view in (*op.reads(), *op.condition_reads()))\n',
          '                 for view in op.reads())\n', 1)),
@@ -13837,7 +13837,7 @@ GROUPS['fissioncuts'] = ('tests/test_fission.py -n 4', [
 #: (`kernel_eval`): the wave's matrix instructions with their modifiers, the
 #: tile exchanges, the row share, the swaps and masked merges, the BF16 split
 #: and packing, and the reads of a lane that takes no part.
-GROUPS['amdoracle'] = ('tests/test_amd_oracle.py -n 4', [
+GROUPS['amdoracle'] = ('tests/amd/test_amd_oracle.py -n 4', [
     ('a pair started at zero held as one number',
      sub(ORACLE, "                init = zero.group('type') + '{}'\n",
          "                init = '0.0'\n", 1)),
@@ -13950,7 +13950,7 @@ GROUPS['amdoracle'] = ('tests/test_amd_oracle.py -n 4', [
 
 #: Where an MFMA of gfx950's holds its elements, by the formulas of AMD's
 #: guide (`amd.layouts._formula`), which are held against its calculator.
-GROUPS['amdformula'] = ('tests/test_amd_layouts.py -n 4', [
+GROUPS['amdformula'] = ('tests/amd/test_amd_layouts.py -n 4', [
     ('K spread over the lanes past eight bytes a lane, as derived before',
      sub(PKG / 'layouts.py', '                      DOCUMENTED_BITS.get(op.builtin), _formula(op),\n',
          '                      DOCUMENTED_BITS.get(op.builtin),\n', 1)),
@@ -13975,7 +13975,7 @@ GROUPS['amdformula'] = ('tests/test_amd_layouts.py -n 4', [
 #: A kernel handed over as terms: whoever wrote the call never learns how the
 #: kernel wants its operands stored, so none may be given an order of its own
 #: or a packing, whatever the environment asks for.
-GROUPS['termstorage'] = ('tests/test_term_interface.py', [
+GROUPS['termstorage'] = ('tests/frontend/test_term_interface.py', [
     ('a kernel of terms built as if its caller collected the storage',
      sub(YATETO, 'tensors, Options(**AS_DESCRIBED))', 'tensors)', 1)),
     ('an operand of such a kernel given the order its reader wants',
@@ -13992,7 +13992,7 @@ GROUPS['termstorage'] = ('tests/test_term_interface.py', [
 #: A sparse factor whose first entry is not in row 0, or not in column 0: its
 #: pattern is asked in the tensor's rows, and what a lane reads is counted
 #: from the box.
-GROUPS['sparsebox'] = ('tests/test_sparse_box.py -n 4', [
+GROUPS['sparsebox'] = ('tests/lowering/test_sparse_box.py -n 4', [
     ('the pattern asked in the rows of the box',
      sub(SYM, '            runIdx[leadidx] = offset + i\n',
          '            runIdx[leadidx] = i\n', 1)),
@@ -14013,7 +14013,7 @@ GROUPS['sparsebox'] = ('tests/test_sparse_box.py -n 4', [
 #: The cases' inputs and references, which only a machine with a GPU would
 #: otherwise notice, and the oracle run that holds the kernels to them.
 GROUPS['casereferences'] = (
-    'tests/test_case_references.py tests/test_kernels.py -n 4', [
+    'tests/kernels/test_case_references.py tests/kernels/test_kernels.py -n 4', [
         ("a case's inputs drawn from a hash salted anew in every process",
          sub(Path('tests/harness/runner.py'),
              '    digest = hashlib.sha256(f"{name}\\0{arch}".encode()).digest()\n'
@@ -14041,7 +14041,7 @@ GROUPS['casereferences'] = (
 #: The barrier objects of multiplications wider than a wave: the prologue and
 #: the rendezvous as the compiler builds them.  The header's need `hipcc`:
 #: without one the tests that read the machine code are skipped.
-GROUPS['namedbarriers'] = ('tests/test_named_barriers.py -n 4', [
+GROUPS['namedbarriers'] = ('tests/pir/test_named_barriers.py -n 4', [
     ('the objects given a count of one wave',
      sub(HIP, '  __builtin_amdgcn_s_barrier_init(barrier, Waves);\n',
          '  __builtin_amdgcn_s_barrier_init(barrier, 1);\n', 1)),
@@ -14058,7 +14058,7 @@ GROUPS['namedbarriers'] = ('tests/test_named_barriers.py -n 4', [
 ])
 
 #: What the hardware table says an AMD part has.
-GROUPS['amdtable'] = ('tests/test_amd_caps.py -n 4', [
+GROUPS['amdtable'] = ('tests/amd/test_amd_caps.py -n 4', [
     ('the cache beside gfx1250\'s LDS given to a block as well',
      sub(Path('src/tensorforge/common/vm/hw_descr_db.yml'),
          '  max_local_mem_size_per_block: 320kB\n',
@@ -14069,7 +14069,7 @@ GROUPS['amdtable'] = ('tests/test_amd_caps.py -n 4', [
 #: oracle's refusal of one part of whose wave a condition holds off
 #: (`Lockstep.outside`).
 GROUPS['amdinstep'] = (
-    'tests/test_amd_wave_in_step.py tests/test_amd_oracle.py -n 4', [
+    'tests/amd/test_amd_wave_in_step.py tests/amd/test_amd_oracle.py -n 4', [
     ('a matrix instruction asking nothing of its wave',
      sub(PKG / '__init__.py',
          '    if strategy is not Strategy.MATRIX or shape.threads >= wave_size(ctx):\n',
@@ -14122,7 +14122,7 @@ GROUPS['amdinstep'] = (
          '            off = sorted(lock.outside)\n', 1)),
 ])
 
-GROUPS['amdflat'] = ('tests/test_flat_register_images.py -n 4', [
+GROUPS['amdflat'] = ('tests/lowering/test_flat_register_images.py -n 4', [
     ('a sparse chain asking the pattern from the block\'s start',
      sub(PKG / 'codegen.py', '                at = sparse(k, j)\n',
          '                at = sparse(k + kx, j)\n', 1)),
@@ -14152,7 +14152,7 @@ GROUPS['amdflat'] = ('tests/test_flat_register_images.py -n 4', [
 ])
 
 #: What a large test leaves behind in its process.
-GROUPS['clearing'] = ('tests/test_machine.py', [
+GROUPS['clearing'] = ('tests/tooling/test_machine.py', [
     ('what a large test leaves kept',
      sub(MACHINE, '        if held() > self.held + LEFT:\n',
          '        if False:\n', 1)),
@@ -14162,7 +14162,7 @@ GROUPS['clearing'] = ('tests/test_machine.py', [
 
 #: How many processes `-n auto` starts.  One too many and the system kills
 #: one, or the machine no longer answers: the run ends without a result.
-GROUPS['workers'] = ('tests/test_machine.py', [
+GROUPS['workers'] = ('tests/tooling/test_machine.py', [
     ('a worker a core, whatever memory there is',
      sub(MACHINE, 'min(_cores(root), _memory(root) // WORKER)',
          '_cores(root)', 1)),
@@ -14188,7 +14188,7 @@ GROUPS['workers'] = ('tests/test_machine.py', [
 
 #: The list of known failures.  Its tests are asked with the list ignored
 #: (`--runxfail`): broken, it would excuse them as well.
-GROUPS['knownfailures'] = ('tests/test_known_failures.py --runxfail -n 4', [
+GROUPS['knownfailures'] = ('tests/tooling/test_known_failures.py --runxfail -n 4', [
     ('a failure nobody listed excused',
      sub(Path('tests/conftest.py'),
          '        if name in known:\n'
@@ -14236,8 +14236,8 @@ ACPP_H = Path('src/tensorforge/include/tensorforge_device/acpp.h')
 #: A kernel AdaptiveCpp compiles for a device by name: its two passes, what
 #: it includes, and how the device is told.
 GROUPS['adaptivecpp'] = (
-    'tests/test_adaptivecpp.py tests/test_hw_descr.py '
-    'tests/test_toolchain.py::test_each_compiler_names_the_target_its_own_way '
+    'tests/common/test_adaptivecpp.py tests/common/test_hw_descr.py '
+    'tests/tooling/test_toolchain.py::test_each_compiler_names_the_target_its_own_way '
     '-n 4', [
     ('the closure left to what each pass sees',
      sub(SYCL_LEXIC, "      closure = ', '.join(held)\n", '', 1)),
@@ -14314,7 +14314,7 @@ GROUPS['adaptivecpp'] = (
 
 #: The parts of a run (`--part`): a test in none of them is one that no
 #: machine runs.
-GROUPS['parts'] = ('tests/test_known_failures.py --runxfail -n 4', [
+GROUPS['parts'] = ('tests/tooling/test_known_failures.py --runxfail -n 4', [
     ('the first part whichever is asked for',
      sub(CONFTEST, 'here if turn % n == k - 1 else', 'here if turn % n == 0 else',
          1)),
@@ -14337,7 +14337,7 @@ GROUPS['parts'] = ('tests/test_known_failures.py --runxfail -n 4', [
 
 #: That what a kernel reads from shared memory it has written, asked of the
 #: text of every lowering.
-GROUPS['sharedwindows'] = ('tests/test_shared_windows.py -n 4', [
+GROUPS['sharedwindows'] = ('tests/lowering/test_shared_windows.py -n 4', [
     ('a store taken for dead though loads read it',
      sub(FORWARD, '               and not read(n)\n', '', 1)),
     ('a window that is read counted as written',
@@ -14355,7 +14355,7 @@ GROUPS['sharedwindows'] = ('tests/test_shared_windows.py -n 4', [
 #: That a compiler which is not there, or cannot say, leaves a test skipped and
 #: not failed.
 GROUPS['compilers'] = (
-    'tests/test_compilers_asked_for.py tests/test_syntax.py::'
+    'tests/tooling/test_compilers_asked_for.py tests/tooling/test_syntax.py::'
     'test_a_toolkit_older_than_the_runtime_s_header_is_not_an_answer', [
     ('a name the environment gives taken for a program',
      sub(Path('tests/harness/toolchain.py'),
@@ -14367,7 +14367,7 @@ GROUPS['compilers'] = (
 
 #: That what a body reads twice for the registers' sake is read twice by the
 #: compiler too, and only that is fenced.
-GROUPS['keptrereads'] = ('tests/test_kept_rereads.py', [
+GROUPS['keptrereads'] = ('tests/pir/test_kept_rereads.py', [
     ('a load read again on purpose not told from one that is not',
      sub(BUILD, "                attrs += [('reread', True)]\n",
          '                pass\n', 1)),
@@ -14428,8 +14428,8 @@ GROUPS['keptrereads'] = ('tests/test_kept_rereads.py', [
 #: A body near the register file is written in its own order, one for a group
 #: of elements fenced.
 GROUPS['textorder'] = (
-    'tests/test_text_order.py tests/test_pin_loads.py '
-    'tests/test_lanes_rule.py'
+    'tests/pir/test_text_order.py tests/nvidia/test_pin_loads.py '
+    'tests/generators/test_lanes_rule.py'
     '::test_a_body_the_estimate_names_is_not_fenced', [
         ('a body named only where it is past the file',
          sub(ABSTR, '  return need >= budget / 4 - NAMES_MARGIN\n',
@@ -14472,9 +14472,9 @@ GROUPS['textorder'] = (
 #: What the tests of staged operands and of the loop around them read off the
 #: text.
 GROUPS['stagedtext'] = (
-    'tests/test_flag_modes.py tests/test_preload_lead_origin.py '
-    'tests/test_preload_prologue.py tests/test_esimd_staging.py '
-    'tests/test_wrap_loads.py::test_pass_is_inert_when_disabled -n 4', [
+    'tests/frontend/test_flag_modes.py tests/lowering/test_preload_lead_origin.py '
+    'tests/lowering/test_preload_prologue.py tests/intel/test_esimd_staging.py '
+    'tests/pir/test_wrap_loads.py::test_pass_is_inert_when_disabled -n 4', [
         ('a mask the caller promised checked for null',
          sub(Path('src/tensorforge/backend/instructions/batch_loop.py'),
              "        if self._flags is FlagMode.OPTIONAL:\n"
@@ -14498,12 +14498,12 @@ GROUPS['stagedtext'] = (
 
 #: What holds SeisSol's kernels against NumPy.  Broken, it would find every
 #: one of them right, or excuse the ones that are not.
-NUMBERS = Path('tests/test_seissol_numbers.py')
+NUMBERS = Path('tests/kernels/test_seissol_numbers.py')
 EVALUATE = Path('tests/harness/evaluate.py')
 SUBJECT = Path('tests/harness/subject.py')
 HOST_RUN = Path('tests/harness/oracle.py')
 LEDGER = Path('tests/harness/ledger.py')
-GROUPS['numbersharness'] = ('tests/test_numbers_harness.py -n 4', [
+GROUPS['numbersharness'] = ('tests/tooling/test_numbers_harness.py -n 4', [
     ('what an assignment computes nothing of left as it was',
      sub(EVALUATE, '    target[tuple(slice(lo, hi) for lo, hi in zip(*box))] '
                    '= 0\n', '', 1)),
@@ -14622,13 +14622,13 @@ GROUPS['numbersharness'] = ('tests/test_numbers_harness.py -n 4', [
 #: The same of an operation under a guard, and of a kernel that finds its
 #: elements by the numbers of their cells.
 GROUPS['numbersguard'] = (
-    'tests/test_numbers_harness.py::test_an_operation_is_left_out_where_its_'
+    'tests/tooling/test_numbers_harness.py::test_an_operation_is_left_out_where_its_'
     'guard_does_not_hold '
-    'tests/test_numbers_harness.py::test_an_operation_under_two_guards_runs_'
+    'tests/tooling/test_numbers_harness.py::test_an_operation_under_two_guards_runs_'
     'where_both_hold '
-    'tests/test_numbers_harness.py::test_a_guard_asks_for_the_condition_as_it_'
+    'tests/tooling/test_numbers_harness.py::test_a_guard_asks_for_the_condition_as_it_'
     'is_by_then '
-    'tests/test_plasticity_numbers.py::test_a_cell_is_found_by_its_number', [
+    'tests/kernels/test_plasticity_numbers.py::test_a_cell_is_found_by_its_number', [
         ('an operation computed whatever its guard says',
          sub(EVALUATE, 'return _guarded(d, step) if d.guarded() else step',
              'return step', 1)),
@@ -14651,7 +14651,7 @@ GROUPS['numbersguard'] = (
 COMPARE = Path('tests/harness/compare.py')
 CORPUS_CHECK = Path('tools/host/corpus_check.py')
 GROUPS['distances'] = (
-    'tests/test_compare.py tests/test_host_reference.py', [
+    'tests/tooling/test_compare.py tests/oracle/test_host_reference.py', [
         ('what is not a number as far off as it says',
          sub(COMPARE, '    off = np.where(np.isnan(off), inf, off)\n',
              '    off = np.asarray(off)\n', 1)),
@@ -14669,7 +14669,7 @@ GROUPS['distances'] = (
          sub(COMPARE, 'found.setdefault(key[0], [])',
              "found.setdefault('', [])", 1)),
         ('a test that takes a maximum by hand',
-         sub(Path('tests/test_trip_shards.py'),
+         sub(Path('tests/pir/test_trip_shards.py'),
              'max(apart(got[k], want[k]) for k in want)',
              'max(abs(got[k] - want[k]) for k in want)', 1)),
         ('the corpus check comparing by hand',
@@ -14685,7 +14685,7 @@ GROUPS['distances'] = (
 
 #: Who says which tests cannot see a wrong number.
 BLIND_TESTS = Path('tools/host/blind_tests.py')
-GROUPS['blindtests'] = ('tests/test_host_reference.py -k blind', [
+GROUPS['blindtests'] = ('tests/oracle/test_host_reference.py -k blind', [
     ('two builds spoiled alike',
      sub(BLIND_TESTS, 'self._random.uniform(1000, 2000)', '1000', 1)),
     ('a large number moved within its tolerance',
@@ -14705,7 +14705,7 @@ GROUPS['blindtests'] = ('tests/test_host_reference.py -k blind', [
          'return status or 5', 1)),
 ])
 
-GROUPS['benchcheck'] = ('tests/test_bench_partition.py -k checksum', [
+GROUPS['benchcheck'] = ('tests/bench/test_bench_partition.py -k checksum', [
     ('a checksum that is no number ending the campaign',
      sub(Path('tools/bench/run.py'), '            except json.JSONDecodeError:\n',
          '            except KeyError:\n', 1)),
@@ -14718,7 +14718,7 @@ NO_ZEROS = ('the zeros of an assignment not written',
                        '      return\n'
                        '    gaps = [', '    return\n    gaps = [', 1))
 GROUPS['seissolnumbers'] = (' '.join(
-    'tests/test_seissol_numbers.py::test_a_kernel_computes_what_its_'
+    'tests/kernels/test_seissol_numbers.py::test_a_kernel_computes_what_its_'
     f'description_says[{kernel}]' for kernel in (
         'acoustic-linearck-o3-s-gpu_volume-default',
         'acoustic-linearck-o6-d-gpu_derivativeTaylorExpansion-default',
@@ -14751,7 +14751,7 @@ GROUPS['seissolnumbers'] = (' '.join(
 #: The form with several elements to a multiplication by itself: a build of it
 #: goes on to a second group of them.
 GROUPS['seissolgroups'] = (
-    'tests/test_seissol_numbers.py::test_a_kernel_computes_what_its_'
+    'tests/kernels/test_seissol_numbers.py::test_a_kernel_computes_what_its_'
     'description_says[elastic-linearck-o5-d-gpu_volume-slots]', [
     ('a later group\'s elements taken for the block\'s first',
      sub(BATCHLOOP,
@@ -14761,14 +14761,14 @@ GROUPS['seissolgroups'] = (
 
 #: The same asked of every kernel (`--seissol`), here of one configuration.
 GROUPS['seissolall'] = (
-    'tests/test_seissol_numbers.py --seissol -m not(gpu) -n 4 '
+    'tests/kernels/test_seissol_numbers.py --seissol -m not(gpu) -n 4 '
     '-k viscoacoustic-linearckanelastic-o3-d', [NO_ZEROS])
 
 #: And on a device, for what the oracle does not see: the launch, the
 #: compiler and the header.  Without a GPU the tests skip, and the mutants
 #: survive.
 GROUPS['seissoldevice'] = (
-    'tests/test_seissol_numbers.py -m gpu -k gpu_volume', [
+    'tests/kernels/test_seissol_numbers.py -m gpu -k gpu_volume', [
         NO_ZEROS,
         ('shared memory for half of the block',
          sub(GEN, "      writer(f'config.sharedMemBytes = {shmemsize};')\n",
@@ -14777,7 +14777,7 @@ GROUPS['seissoldevice'] = (
 
 #: Stores of the same bits, which the race tracker does not hold against each
 #: other (`kernel_eval.Races`), and the limit a caller sets.
-GROUPS['samebits'] = (' '.join('tests/test_races.py::test_' + name for name in (
+GROUPS['samebits'] = (' '.join('tests/oracle/test_races.py::test_' + name for name in (
         'lanes_that_store_the_same_bits_do_not_race',
         'a_bit_of_difference_is_a_race',
         'what_comes_behind_such_stores_lies_behind_each',
@@ -14825,7 +14825,7 @@ GROUPS['samebits'] = (' '.join('tests/test_races.py::test_' + name for name in (
 #: shared memory, the fence of a wave's lanes, and atomic additions
 #: (`kernel_eval.Races`).
 GROUPS['globalraces'] = (' '.join(
-    ['tests/test_races.py::test_' + name for name in (
+    ['tests/oracle/test_races.py::test_' + name for name in (
         'every_memory_the_lanes_share_is_watched',
         'what_a_lane_has_to_itself_is_not_watched',
         'a_barrier_orders_both_memories',
@@ -14853,9 +14853,9 @@ GROUPS['globalraces'] = (' '.join(
         'a_barrier_missing_in_global_memory_is_reported',
         'a_slot_without_an_element_reads_the_rows_of_the_first',
         'lanes_beyond_the_rows_load_the_first_cell_for_nothing')]
-    + ['tests/test_multi_element.py::'
+    + ['tests/multi_element/test_multi_element.py::'
        'test_a_row_of_the_next_warp_that_comes_along_is_not_read',
-       'tests/test_numbers_harness.py::'
+       'tests/tooling/test_numbers_harness.py::'
        'test_the_oracle_is_told_how_many_lanes_a_wave_has']), [
     ('the tensors in global memory not watched',
      sub(ORACLE, '        return key if known else None\n',
@@ -14995,13 +14995,13 @@ GROUPS['globalraces'] = (' '.join(
 #: value it held in every form, and what is no such sum refused with what is
 #: in the way; and the reason in the comment of a kernel built per element.
 GROUPS['gathered'] = (
-    ' '.join(f'tests/test_nodal_corrector.py::{t}' for t in (
+    ' '.join(f'tests/kernels/test_nodal_corrector.py::{t}' for t in (
         'test_a_sum_the_cell_takes_once_is_the_same_section',
         'test_a_sum_the_cell_is_assigned_assigns_it',
         'test_what_is_no_sum_the_cell_takes_once',
         'test_a_refusal_behind_a_sum_names_the_operation_handed_over',
         'test_a_kernel_built_per_element_says_why'))
-    + ' tests/test_nodal_corrector_oracle.py::'
+    + ' tests/kernels/test_nodal_corrector_oracle.py::'
       'test_the_cell_takes_a_sum_whole -n 4', [
         ('the copy taken for the sum of its products where it is scaled',
          sub(ME_GROUP, '        if copy.second is not None:\n'
@@ -15064,7 +15064,7 @@ GROUPS['gathered'] = (
 ROLLING = Path('src/tensorforge/generators/rolling.py')
 ROTATION = Path('src/tensorforge/analysis/rotation.py')
 GROUPS['rotation'] = (
-    'tests/test_merged_rotation.py --deselect=tests/test_merged_rotation.py::'
+    'tests/generators/test_merged_rotation.py --deselect=tests/generators/test_merged_rotation.py::'
     'test_the_viscoelastic_derivative_computes_what_numpy_does -n 4', [
     ('a buffer reserved over what its temporaries are stored in',
      sub(GEN, '                  if symbol.data_view is not None), '
@@ -15158,7 +15158,7 @@ GROUPS['rotation'] = (
 #: reads through a stand-in, and the check behind the build.  The slow test
 #: is SeisSol's kernel on the oracle; the lists show every one of these.
 GROUPS['asread'] = (
-    'tests/test_storage_as_read.py --deselect=tests/test_storage_as_read.py::'
+    'tests/frontend/test_storage_as_read.py --deselect=tests/frontend/test_storage_as_read.py::'
     'test_the_viscoacoustic_flux_computes_what_numpy_does -n 4', [
     ('the operands stored as the probe that handed its build on says',
      sub(GEN, '    other = self.built\n    other._name_operands(',
@@ -15270,7 +15270,7 @@ GROUPS['asread'] = (
 #: A result for a tensor that is not stored as the cells of its box, refused
 #: before anything is built (`Generator._check_destinations`).
 GROUPS['resultsstored'] = (
-    'tests/test_storage_as_read.py -k stored -n 4', [
+    'tests/frontend/test_storage_as_read.py -k stored -n 4', [
     ('a result written whatever it is stored as',
      sub(GEN, '    self._check_destinations()\n', '', 1)),
     ('a temporary taken to be stored as its box',
@@ -15297,7 +15297,7 @@ GROUPS['resultsstored'] = (
 #: The copies of operands in shared memory that a guarded run makes, given up
 #: where it ends.
 SCOPES = Path('src/tensorforge/backend/scopes.py')
-GROUPS['guardedcopies'] = ('tests/test_guarded_copies.py -n 4', [
+GROUPS['guardedcopies'] = ('tests/lowering/test_guarded_copies.py -n 4', [
     ('a copy some elements made kept for all of them',
      sub(GEN, '      self._scopes.forget_copies(self._before)\n',
          '      pass\n', 1)),
@@ -15315,7 +15315,7 @@ GROUPS['guardedcopies'] = ('tests/test_guarded_copies.py -n 4', [
 ])
 
 #: A write over bytes that another buffer was written on.
-GROUPS['writtenbytes'] = ('tests/test_pir_barriers.py', [
+GROUPS['writtenbytes'] = ('tests/pir/test_pir_barriers.py', [
     ('bytes written over what another buffer was stored in',
      sub(BARRIERS, '                if (other != key and here is not None '
                    'and there is not None\n',
@@ -15335,7 +15335,7 @@ GROUPS['writtenbytes'] = ('tests/test_pir_barriers.py', [
 #: slices.
 POINTERS = Path(
     'src/tensorforge/backend/instructions/builders/ptr_manip_builder.py')
-GROUPS['copywrites'] = ('tests/test_staged_operand_written.py -n 4', [
+GROUPS['copywrites'] = ('tests/lowering/test_staged_operand_written.py -n 4', [
     ('a pointwise result left in the copy',
      sub(OPB, '        for make in (self._home_store, self._memory_store):\n',
          '        for make in (self._home_store,):\n', 1)),
@@ -15377,7 +15377,7 @@ GROUPS['copywrites'] = ('tests/test_staged_operand_written.py -n 4', [
 ])
 
 #: The room of a copy, by the kind of copy.
-GROUPS['stageroom'] = ('tests/test_stage_room.py -n 4', [
+GROUPS['stageroom'] = ('tests/lowering/test_stage_room.py -n 4', [
     ('a compressed operand copied cell by cell where it is transposed',
      sub(LOAD, '        self._tensor.is_dense()\n        and self._permute',
          '        self._permute', 1)),
@@ -15395,7 +15395,7 @@ GROUPS['stageroom'] = ('tests/test_stage_room.py -n 4', [
 #: between them that holds less than the rewritten ones run over, or put into
 #: the order with more multiplications.
 REASSOCIATE = Path('src/tensorforge/generators/reassociate.py')
-GROUPS['guardedpairs'] = ('tests/test_reassociate.py -n 4', [
+GROUPS['guardedpairs'] = ('tests/generators/test_reassociate.py -n 4', [
     ('a pair taken whatever its conditions',
      sub(REASSOCIATE, '    if not _guard(first) <= _guard(second):\n'
                       '        return None\n', '', 1)),
@@ -15440,7 +15440,7 @@ GROUPS['guardedpairs'] = ('tests/test_reassociate.py -n 4', [
 ])
 
 #: The order of a slot-form kernel's products with the fewest shuffles.
-GROUPS['slotorder'] = ('tests/test_slot_order.py -n 4', [
+GROUPS['slotorder'] = ('tests/multi_element/test_slot_order.py -n 4', [
     ('the registers of a column the output takes counted as its rows',
      sub(ME_GROUP, "    return 'ahead' if rows * section.dtype.size() <= 4 * most "
                    "else 'masked'\n",
@@ -15544,7 +15544,7 @@ POINTWISE = Path(
     'src/tensorforge/backend/instructions/builders/pointwise_builders.py')
 DESCRIPTIONS = Path('src/tensorforge/plan/descriptions.py')
 GROUPS['boxesapart'] = (
-    'tests/test_boxes_apart.py tests/test_zero_product.py -n 4', [
+    'tests/lowering/test_boxes_apart.py tests/lowering/test_zero_product.py -n 4', [
     ('a contraction that sums nothing built over the range it leaves',
      sub(GEN, '        (ZeroBuilder.accepts, ZeroBuilder(*common)),\n', '', 1)),
     ('boxes that touch taken to meet',
@@ -15568,7 +15568,7 @@ GROUPS['boxesapart'] = (
 #: The zeros a temporary holds in the elements that did not write it.
 PLAN = Path('src/tensorforge/backend/section_plan.py')
 GROUPS['guardedtemporaries'] = (
-    'tests/test_guarded_temporaries.py tests/test_section_plan.py -n 4', [
+    'tests/lowering/test_guarded_temporaries.py tests/lowering/test_section_plan.py -n 4', [
     ('a write under a condition taken to happen in every element',
      sub(PLAN, '        return frozenset(literal.key() for literal in '
                'descr.condition or ())\n', '        return frozenset()\n', 1)),
@@ -15610,7 +15610,7 @@ GROUPS['guardedtemporaries'] = (
 CONDITIONAL = Path('src/tensorforge/backend/instructions/control/conditional.py')
 ABSTRACT = Path('src/tensorforge/backend/instructions/abstract_instruction.py')
 
-GROUPS['guardedproducts'] = ('tests/test_guarded_products.py -n 4', [
+GROUPS['guardedproducts'] = ('tests/lowering/test_guarded_products.py -n 4', [
     ('a guard built without a word to its body',
      sub(CONDITIONAL, '    self._region = list(region)\n'
                       '    self._confine_region()\n',
@@ -15654,7 +15654,7 @@ GROUPS['guardedproducts'] = ('tests/test_guarded_products.py -n 4', [
 #: last ones, show in the machine code alone: `hipcc` has to be on the
 #: PATH and know gfx1250, else they are missed.
 GROUPS['amdwmma'] = (
-    'tests/test_amd_wmma.py tests/test_demand.py -n 4', [
+    'tests/amd/test_amd_wmma.py tests/pir/test_demand.py -n 4', [
     ('a lane of a WMMA stepping a quad a half',
      sub(PKG / 'stacked.py',
          "                         writer.op('mul', INDEX, q, run, hint='ko'),\n",
@@ -15748,8 +15748,8 @@ GROUPS['amdwmma'] = (
 # packing in the width and the type the target's builtin takes, and the
 # class RDNA's rounding is not lent.
 GROUPS['amdwmmabf16'] = (
-    'tests/test_amd_wmma_bf16.py --deselect='
-    'tests/test_amd_wmma_bf16.py::test_a_kernel_builds_for_its_target -n 4', [
+    'tests/amd/test_amd_wmma_bf16.py --deselect='
+    'tests/amd/test_amd_wmma_bf16.py::test_a_kernel_builds_for_its_target -n 4', [
         ("RDNA 3's halves with steps of their own",
          sub(PKG / 'stacked.py',
              "    return op.wave // op.n // op.replication('a')\n",
@@ -15809,8 +15809,8 @@ GROUPS['amdwmmabf16'] = (
 # wave needs no instruction to meet: in the lowering, and in what the lexic
 # answers under HIP for either vendor's hardware.
 GROUPS['amdfence'] = (
-    'tests/test_amd_wave_order.py tests/test_pir_engines.py '
-    'tests/test_amd_stacked.py::'
+    'tests/amd/test_amd_wave_order.py tests/pir/test_pir_engines.py '
+    'tests/amd/test_amd_stacked.py::'
     'test_the_shard_reads_the_temporary_where_its_producer_stored_it -n 4', [
         ('a barrier spelled as nothing kept from the compiler',
          sub(ENGINES, '    if not text and env.lexic is not None:\n'
@@ -15844,7 +15844,7 @@ GROUPS['amdfence'] = (
 # nest's own check.
 AMD_PATHS = Path('src/tensorforge/backend/instructions/compute/primitives/amd'
                  '/__init__.py')
-GROUPS['preparedorders'] = ('tests/test_prepared_orders.py -n 4', [
+GROUPS['preparedorders'] = ('tests/lowering/test_prepared_orders.py -n 4', [
     ('an operator read transposed laid out along its first axis',
      sub(MULTILINEAR, '        if (len(a_obj.get_actual_shape()) != 2\n'
                       "                or self._opdim_to_nks[0] != ['n0', 'k0']"
@@ -15882,8 +15882,8 @@ GROUPS['preparedorders'] = ('tests/test_prepared_orders.py -n 4', [
 # path, a weight its rows share or a lane of several rows computes it, and
 # neither the destination nor a later reader may take it for one.
 GROUPS['pastrows'] = (
-    'tests/test_lanes_past_rows.py tests/test_full_lane_tails.py '
-    'tests/test_promised_zeros.py -n 4', [
+    'tests/lowering/test_lanes_past_rows.py tests/lowering/test_full_lane_tails.py '
+    'tests/pir/test_promised_zeros.py -n 4', [
         ('a matrix path taken to compute the lanes of its rows alone',
          sub(MULTILINEAR, '                self._every_lane = True\n',
              '                self._every_lane = False\n', 1)),
@@ -15990,7 +15990,7 @@ GROUPS['pastrows'] = (
 
 #: What an older compiler does not know stands where it does not read it.
 GROUPS['olderclang'] = (
-    'tests/test_buffer_transfers.py -k without_buffer_resources', [
+    'tests/amd/test_buffer_transfers.py -k without_buffer_resources', [
     ('the buffer resources whatever the compiler',
      sub(HIP, '#if defined(__HIP_PLATFORM_AMD__) &&                          '
               '                 \\\n'
@@ -15998,7 +15998,7 @@ GROUPS['olderclang'] = (
          '#if defined(__HIP_PLATFORM_AMD__)\n', 1)),
 ])
 GROUPS['olderdpcpp'] = (
-    'tests/test_block_reads.py -k an_older_release', [
+    'tests/pir/test_block_reads.py -k an_older_release', [
     ('a run read with group_load whatever the release',
      sub(SPMD_H, '#if __LIBSYCL_MAJOR_VERSION >= 8\n', '#if 1\n', 1)),
     ('the release asked by the extension\'s macro',
@@ -16009,7 +16009,7 @@ GROUPS['olderdpcpp'] = (
 # A packed tensor that is both operands of a product is read by its rows and by
 # its entries, each from a copy filled so; and a product of nothing has no
 # block to lay out.
-GROUPS['readtwice'] = ('tests/test_operand_read_twice.py -n 4', [
+GROUPS['readtwice'] = ('tests/lowering/test_operand_read_twice.py -n 4', [
     ('a copy filled the other way taken for the one asked for',
      sub(MLB, '    if copy.flat != self._filled_flat(i, lead_pos):\n'
          '      return False\n', '', 1)),
@@ -16021,7 +16021,7 @@ GROUPS['readtwice'] = ('tests/test_operand_read_twice.py -n 4', [
 # The launch asks for what the lanes read past the block's last buffer
 # (`pir.reach`), and the host oracle says of an access that is outside.
 REACH = Path('src/tensorforge/backend/pir/reach.py')
-GROUPS['sharedreach'] = ('tests/test_shared_reach.py -n 4', [
+GROUPS['sharedreach'] = ('tests/pir/test_shared_reach.py -n 4', [
     ('the launch asks for the buffers alone',
      sub(GEN, 'min(buffers + section.overrun, limit)', 'buffers', 1)),
     ('the launch asks for more than a block can have',
@@ -16124,7 +16124,7 @@ GROUPS['sharedreach'] = ('tests/test_shared_reach.py -n 4', [
 # The block has room ahead of its first buffer for what a lane's vector
 # reads there (`pir.reach`, `pir.allocate`).
 GROUPS['roomahead'] = (
-    'tests/test_shared_reach.py tests/test_pir_allocate.py -k ahead -n 4', [
+    'tests/pir/test_shared_reach.py tests/pir/test_pir_allocate.py -k ahead -n 4', [
     ('no room ahead of the first buffer',
      sub(GEN, '      ahead = self._reach(body).ahead\n',
          '      ahead = 0\n', 1)),
@@ -16162,7 +16162,7 @@ GROUPS['roomahead'] = (
 
 # The multiplications of a wave read a constant of the batch in the one
 # copy the block has of it (`MatmulOperands.B_shard`).
-GROUPS['onecopy'] = ('tests/test_amd_stacked.py -k the_wave_reads -n 4', [
+GROUPS['onecopy'] = ('tests/amd/test_amd_stacked.py -k the_wave_reads -n 4', [
     ('a constant looked for in the arena of another multiplication',
      sub(MULTILINEAR, '                if (self._ops[1].symbol.obj.addressing\n'
          '                        is not Addressing.NONE):\n',
@@ -16181,7 +16181,7 @@ GROUPS['onecopy'] = ('tests/test_amd_stacked.py -k the_wave_reads -n 4', [
 ])
 
 # A packed operand's copy in shared memory is on the lanes that read it.
-GROUPS['sharedrun'] = ('tests/test_sparse_layout.py -n 4', [
+GROUPS['sharedrun'] = ('tests/lowering/test_sparse_layout.py -n 4', [
     ('a copy in shared memory on the lanes that filled it',
      sub(SYM, 'self.stype not in (SymbolType.Global, SymbolType.SharedMem)',
          'self.stype is not SymbolType.Global', 1)),
@@ -16195,7 +16195,7 @@ GROUPS['sharedrun'] = ('tests/test_sparse_layout.py -n 4', [
 ])
 
 # No lane reads global memory behind an operator (`pir.reach.stop_at_end`).
-GROUPS['pastend'] = ('tests/test_global_reach.py -n 4', [
+GROUPS['pastend'] = ('tests/pir/test_global_reach.py -n 4', [
     ('the lanes past the rows not stopped',
      sub(GEN, 'self._stopped_at_end(self._single_mult_barriers(body))',
          'self._single_mult_barriers(body)', 1)),
@@ -16220,7 +16220,7 @@ GROUPS['pastend'] = ('tests/test_global_reach.py -n 4', [
 ])
 
 # A kernel does not depend on whose integers describe it.
-GROUPS['plainints'] = ('tests/test_plain_integers.py -n 4', [
+GROUPS['plainints'] = ('tests/common/test_plain_integers.py -n 4', [
     ("the entries of a mask counted in numpy's integers",
      sub(SPP, 'int(np.count_nonzero(self.mask))',
          'np.count_nonzero(self.mask)', 1, 'MaskSPP')),
@@ -16254,7 +16254,7 @@ COST = Path('src/tensorforge/analysis/cost.py')
 #: What generating a kernel computes, counted (`test_generation_work`), and
 #: the arithmetic its decisions are weighed by (`test_cost_model`).
 GROUPS['generationwork'] = (
-    'tests/test_generation_work.py tests/test_cost_model.py -n 4', [
+    'tests/generators/test_generation_work.py tests/plan/test_cost_model.py -n 4', [
     ('the collector of cycles left as it is while a kernel is built',
      sub(GEN, '  @_collecting_rarely()\n  def generate(self):\n',
          '  def generate(self):\n', 1)),
@@ -16310,7 +16310,7 @@ GROUPS['generationwork'] = (
 #: That a build is left out only where it would repeat the one before it, and
 #: that no name tells of it.
 GROUPS['buildsleftout'] = (
-    'tests/test_reread_over_budget.py tests/test_generation_work.py -n 4', [
+    'tests/pir/test_reread_over_budget.py tests/generators/test_generation_work.py -n 4', [
     ('the operation that asks for a load not told',
      sub(BUILD, "            attrs += [('asked_by', self._joined)]\n",
          '            pass\n', 1)),
@@ -16361,7 +16361,7 @@ GROUPS['buildsleftout'] = (
 #: That the build `fission='auto'` reads the code of is the kernel where it is
 #: not cut, and only there, and says what the kernel would.
 GROUPS['probekept'] = (
-    'tests/test_fission_probe_storage.py tests/test_generation_work.py -n 4', [
+    'tests/generators/test_fission_probe_storage.py tests/generators/test_generation_work.py -n 4', [
     ('a kernel left whole built again behind its probe',
      sub(GEN, '    if self._fission_pieces <= 1:\n'
               '      return self._take_over_whole(probe)\n', '', 1)),
@@ -16376,7 +16376,7 @@ GROUPS['probekept'] = (
 #: That a section is placed again for the shards of its operands only where
 #: it may hold one, and is otherwise what it would have been.
 GROUPS['shardsasked'] = (
-    'tests/test_generation_work.py tests/test_shard_loads.py -n 4', [
+    'tests/generators/test_generation_work.py tests/pir/test_shard_loads.py -n 4', [
     ('a section that holds no shard built for one all the same',
      sub(GEN, '    if budget and not self._holds_no_shard(budget):\n',
          '    if budget:\n', 1)),
@@ -16411,7 +16411,7 @@ BANKS = Path('src/tensorforge/backend/pir/banks.py')
 #: That the arithmetic of a merged build says of the list written out no more
 #: than that lays down, and spares building it where that is over already.
 GROUPS['leastwritten'] = (
-    'tests/test_rolling.py tests/test_cost_model.py -n 4', [
+    'tests/plan/test_rolling.py tests/plan/test_cost_model.py -n 4', [
     ('the list written out built though its arithmetic is over',
      sub(GEN, '        takes_every_run(below) or takes_every_run(\n'
               '            code_bytes(self._least_written_out(probe), hw)))\n',
@@ -16505,13 +16505,13 @@ GROUPS['leastwritten'] = (
 #: That a narrow build whose register arrays alone are too many is left as it
 #: was first built, and that nothing else goes by such a build.
 GROUPS['pasthelp'] = (' '.join(
-    'tests/test_lanes_dispatch.py::' + test for test in (
+    'tests/multi_element/test_lanes_dispatch.py::' + test for test in (
         'test_a_narrow_build_past_help_is_built_once',
         'test_a_narrow_build_whose_values_are_too_many_is_built_again',
         'test_a_probe_past_help_decides_nothing_else',
         'test_a_list_whose_size_is_asked_for_is_built_in_full',
         'test_a_kernel_that_may_be_cut_is_built_in_full'))
-    + ' tests/test_pressure_units.py -n 4', [
+    + ' tests/pir/test_pressure_units.py -n 4', [
     ('a narrow build past help built again',
      sub(ABSTR, '    if _refused_anyway(context, body, lanes):\n'
                 '      return builder, body\n', '', 1)),
@@ -16548,7 +16548,7 @@ GROUPS['pasthelp'] = (' '.join(
 
 #: That a pass hands back what it did not change, and that the registers of a
 #: body are counted once.
-GROUPS['handedback'] = ('tests/test_generation_work.py -n 4', [
+GROUPS['handedback'] = ('tests/generators/test_generation_work.py -n 4', [
     ('a body without a repeated number built anew',
      sub(PASSES, '    return tuple(out) if changed else body, mapping\n',
          '    return tuple(out), mapping\n', 1, within='_cse_body')),
@@ -16591,7 +16591,7 @@ GROUPS['handedback'] = ('tests/test_generation_work.py -n 4', [
 
 #: That a value on a wave's lanes is computed once, and is the one those
 #: lanes have.
-GROUPS['lanesknown'] = ('tests/test_pir_banks.py', [
+GROUPS['lanesknown'] = ('tests/pir/test_pir_banks.py', [
     ('a value kept from other lanes',
      sub(BANKS, 'self._known.setdefault(lanes, {}),\n',
          'self._known.setdefault((), {}),\n', 1)),
@@ -16615,7 +16615,7 @@ GROUPS['lanesknown'] = ('tests/test_pir_banks.py', [
 ])
 
 #: That what the pins go by is found once a body, and of that body.
-GROUPS['pinsknown'] = ('tests/test_crosslane_pins.py', [
+GROUPS['pinsknown'] = ('tests/pir/test_crosslane_pins.py', [
     ('what is known of one body taken for another',
      sub(VALUES, '    facts = next((f for f in known if f.body is body), None)\n',
          '    facts = next(iter(known), None)\n', 1)),
@@ -16647,7 +16647,7 @@ GROUPS['pinsknown'] = ('tests/test_crosslane_pins.py', [
 #: That one table of what was computed serves every scope of a body, and each
 #: finds in it what a table of its own would hold.
 GROUPS['onetable'] = (
-    'tests/test_pir_cse_guard.py tests/test_lane_anchor.py -n 4', [
+    'tests/pir/test_pir_cse_guard.py tests/pir/test_lane_anchor.py -n 4', [
     ('what a scope computed left to the ones behind it',
      sub(PASSES, '    for key, known in reversed(added):\n',
          '    for key, known in ():\n', 1)),
@@ -16669,8 +16669,8 @@ GROUPS['onetable'] = (
 
 #: That a flow runs only for a pass that has a statement to ask it about.
 GROUPS['flowsasked'] = (
-    'tests/test_generation_work.py tests/test_accumulate_atomically.py '
-    'tests/test_sink.py -n 4', [
+    'tests/generators/test_generation_work.py tests/pir/test_accumulate_atomically.py '
+    'tests/pir/test_sink.py -n 4', [
     ('the flow run where the target adds none of the types atomically',
      sub(ATOMICS, '    if len(reasons) == len(stores):\n',
          '    if False:\n', 1)),
@@ -16693,7 +16693,7 @@ GROUPS['flowsasked'] = (
 
 #: What a flow does once for all the trips of a loop, and for all the
 #: accesses that reach the same.
-GROUPS['flowtrips'] = ('tests/test_flow.py -n 4', [
+GROUPS['flowtrips'] = ('tests/pir/test_flow.py -n 4', [
     ('an access no trip moves placed again every trip',
      sub(FLOW, '                placed[mask] = out\n', '                pass\n', 1)),
     ('an access a trip moves taken to stay where the first trip had it',
@@ -16735,7 +16735,7 @@ GROUPS['flowtrips'] = ('tests/test_flow.py -n 4', [
 
 #: That a nest's repeated accesses are copied where a copy is what building
 #: them once more adds, and only there (`pir.repeats`).
-GROUPS['repeats'] = ('tests/test_repeats.py -n 4', [
+GROUPS['repeats'] = ('tests/pir/test_repeats.py -n 4', [
     ('what a nest asks for again built every time',
      sub(REPEATS, '        if made.steps is None:\n', '        if True:\n', 1)),
     ('a copy written behind a change of what it goes by',
@@ -16902,7 +16902,7 @@ REDUCTION = Path(
     'src/tensorforge/backend/instructions/compute/reduction.py')
 #: One entry of a matrix as the factor of a copy or a product.
 GROUPS['ownnumber'] = (
-    'tests/test_gradient_predictor.py tests/test_host_reference.py -n 4', [
+    'tests/kernels/test_gradient_predictor.py tests/oracle/test_host_reference.py -n 4', [
     ('an entry of a matrix the batch shares taken for the element\'s own',
      sub(ME_GROUP, "            and _addressed(tensor) is None and "
                    "tensor.is_dense())\n",
@@ -16955,7 +16955,7 @@ GROUPS['ownnumber'] = (
 #: The shuffles of a section whose products mix several operands, and its
 #: intermediates computed a few rows at a time.
 GROUPS['slotparts'] = (
-    'tests/test_gradient_predictor.py tests/test_slot_carry.py -n 4', [
+    'tests/kernels/test_gradient_predictor.py tests/multi_element/test_slot_carry.py -n 4', [
     ('every operand\'s columns by whatever shuffle comes first',
      sub(ME_GROUP, '        if shuffles(other) < shuffles(tables):\n',
          '        if False:\n', 1)),
@@ -17012,7 +17012,7 @@ GROUPS['slotparts'] = (
 # The orders of a chain that nothing stores (`element_group.unstored`), held
 # from one pass of the slot form to the next.
 GROUPS['unstored'] = (
-    'tests/test_unstored_orders.py tests/test_slot_carry.py -n 4', [
+    'tests/multi_element/test_unstored_orders.py tests/multi_element/test_slot_carry.py -n 4', [
     ('a predictor that stores no order taken for one that does',
      sub(ME_GROUP, "        return 'summed' if nowhere else 'added'\n",
          "        return 'added'\n", 1)),
@@ -17165,7 +17165,7 @@ GROUPS['unstored'] = (
          '            return rows, values\n', 1)),
 ])
 
-GROUPS['foldzeros'] = ('tests/test_fold_zeros.py -n 4', [
+GROUPS['foldzeros'] = ('tests/lowering/test_fold_zeros.py -n 4', [
     ('what a box leaves out ahead of it is no zero',
      sub(DESCRIPTIONS, '    return any(lower[d] > 0 or (d < len(shape) and '
                        'upper[d] < shape[d])\n',
@@ -17245,7 +17245,7 @@ GROUPS['foldzeros'] = ('tests/test_fold_zeros.py -n 4', [
 BENCH_DRIVER = Path('tests/harness/driver_bench.py')
 BENCH_RUN = Path('tools/bench/run.py')
 BENCH_CAPTURE = Path('tools/bench/capture.py')
-GROUPS['benchelements'] = ('tests/test_bench_elements.py -n 4', [
+GROUPS['benchelements'] = ('tests/bench/test_bench_elements.py -n 4', [
     ('a strided operand moved by scalars',
      sub(BENCH_DRIVER, 'f"tfb_first * (size_t){b.per}u"', '"tfb_first"', 1)),
     ('a pointer table that stays',
@@ -17300,9 +17300,9 @@ GROUPS['benchelements'] = ('tests/test_bench_elements.py -n 4', [
 
 BENCH_EXPECTED = Path('tests/harness/expected.py')
 
-GROUPS['benchexpected'] = ('tests/test_bench_expected.py '
-                           'tests/test_bench_evaluate.py '
-                           'tests/test_bench_partition.py -n 4', [
+GROUPS['benchexpected'] = ('tests/bench/test_bench_expected.py '
+                           'tests/bench/test_bench_evaluate.py '
+                           'tests/bench/test_bench_partition.py -n 4', [
     ('every tensor filled with the same numbers',
      sub(BENCH_DRIVER, '    return zlib.crc32(alias.encode()) & 0xffff\n',
          '    return 0\n', 1)),
@@ -17426,7 +17426,7 @@ GROUPS['benchexpected'] = ('tests/test_bench_expected.py '
 ])
 
 GROUPS['lanefirst'] = (
-    'tests/test_lane_first.py -n 4', [
+    'tests/pir/test_lane_first.py -n 4', [
     ('the address of an asm written as any other',
      sub(CUDA_LEXIC, '  HINTED_ACCESS_IS_ASM = True',
          '  HINTED_ACCESS_IS_ASM = False', 1)),
@@ -17492,7 +17492,7 @@ GROUPS['lanefirst'] = (
 ])
 
 GROUPS['closingzeros'] = (
-    'tests/test_closing_zeros.py -n 4', [
+    'tests/lowering/test_closing_zeros.py -n 4', [
     ('the zeros left to the assignment whatever is asked',
      sub(MLB, 'or not self._context.get_user_options().closing_zeros',
          'or True', 1)),
@@ -17538,8 +17538,8 @@ GROUPS['closingzeros'] = (
 ])
 
 GROUPS['capturefiles'] = (
-    'tests/test_bench_capture.py tests/test_bench_evaluate.py '
-    'tests/test_bench_seissol63.py -n 4', [
+    'tests/bench/test_bench_capture.py tests/bench/test_bench_evaluate.py '
+    'tests/bench/test_bench_seissol63.py -n 4', [
     ('the compressed capture beside one unpacked',
      sub(BENCH_CAPTURE, 'if packed.exists() and not path.exists() else',
          'if packed.exists() else', 1)),
@@ -17578,7 +17578,7 @@ GROUPS['capturefiles'] = (
                    'seissolsplit')),
 ])
 
-GROUPS['benchforms'] = ('tests/test_bench_suite.py -n 4', [
+GROUPS['benchforms'] = ('tests/bench/test_bench_suite.py -n 4', [
     ('one element a block where the tables say so alone',
      sub(Path('tools/bench/suite.py'), "Options(multi_element='off')",
          'Options()', 1)),
@@ -17589,7 +17589,7 @@ GROUPS['benchforms'] = ('tests/test_bench_suite.py -n 4', [
      sub(Path('tools/bench/suite.py'), ", multi_element_fma='slots'", '', 1)),
 ])
 
-GROUPS['reread'] = ('tests/test_races.py -k read_again', [
+GROUPS['reread'] = ('tests/oracle/test_races.py -k read_again', [
     ('an operand read again ahead of the stores of it',
      sub(ORACLE, '                or not all(self._ordered(0, other, when)\n'
                  '                           for other, when in '
@@ -17641,7 +17641,7 @@ GROUPS['reread'] = ('tests/test_races.py -k read_again', [
          'for idx in (min(slots),):', 1)),
 ])
 
-GROUPS['readers'] = ('tests/test_races.py -n 4', [
+GROUPS['readers'] = ('tests/oracle/test_races.py -n 4', [
     ('a store that asks none of the readers of its slot',
      sub(ORACLE, '            if not (met.get(other, -1) > when\n',
          '            if not (met.get(other, -1) > -2\n', 1)),
@@ -17651,7 +17651,7 @@ GROUPS['readers'] = ('tests/test_races.py -n 4', [
 ])
 
 BENCH_COMPARE = Path('tools/bench/compare.py')
-GROUPS['benchwalks'] = ('tests/test_bench_compare.py -n 4', [
+GROUPS['benchwalks'] = ('tests/bench/test_bench_compare.py -n 4', [
     ('launches that walk under the name of those that do not',
      sub(BENCH_COMPARE, '    out.split_walks()\n', '', 1)),
     ('launches that walk named so where all of them do',
@@ -17665,7 +17665,7 @@ GROUPS['benchwalks'] = ('tests/test_bench_compare.py -n 4', [
          "f'{p.config}, {word}'", 1)),
 ])
 
-GROUPS['benchstreams'] = ('tests/test_bench_streams.py -n 4', [
+GROUPS['benchstreams'] = ('tests/bench/test_bench_streams.py -n 4', [
     ('every launch on the first stream',
      sub(BENCH_DRIVER, 'DEV_STREAM_PTR(streams[turn])',
          'DEV_STREAM_PTR(streams[0])', 1)),
@@ -17732,7 +17732,7 @@ GROUPS['benchstreams'] = ('tests/test_bench_streams.py -n 4', [
 
 #: What a kernel writes where it has no business, and the outputs NumPy has
 #: no number for.
-GROUPS['benchstrays'] = ('tests/test_bench_expected.py -n 4', [
+GROUPS['benchstrays'] = ('tests/bench/test_bench_expected.py -n 4', [
     ('no room behind the batch',
      sub(BENCH_DRIVER, 'elements = "2u" if b.addressing == "none" else '
                        '"(batch + 1u)"',
@@ -17774,7 +17774,7 @@ GROUPS['benchstrays'] = ('tests/test_bench_expected.py -n 4', [
 #: The metrics `profile.py` is asked for, and the tables it prints them in.
 BENCH_PROFILE = Path('tools/bench/profile.py')
 
-GROUPS['benchmetrics'] = ('tests/test_bench_profile.py -n 4', [
+GROUPS['benchmetrics'] = ('tests/bench/test_bench_profile.py -n 4', [
     ('an asked metric of the default set taken for one of its own',
      sub(BENCH_PROFILE, 'metric = known.get(expr) or Metric(',
          'metric = Metric(', 1)),
@@ -17813,7 +17813,7 @@ HARNESS_BUILD = Path('tests/harness/toolchain.py')
 
 # Two runs that build one program at the same time, in one directory
 # (`harness.whole_files`).
-GROUPS['wholefiles'] = ('tests/test_whole_files.py -n 4', [
+GROUPS['wholefiles'] = ('tests/tooling/test_whole_files.py -n 4', [
     ('a file written at its place',
      sub(WHOLE_FILES, "    part = path.with_name(f'{path.stem}."
                       "{uuid.uuid4().hex[:12]}{path.suffix}')\n",
@@ -17862,7 +17862,7 @@ GROUPS['wholefiles'] = ('tests/test_whole_files.py -n 4', [
          'whole_files.make(cmd, exe)', 3)),
 ])
 
-GROUPS['lanechoices'] = ('tests/test_lane_choices.py -n 4', [
+GROUPS['lanechoices'] = ('tests/intel/test_lane_choices.py -n 4', [
     ('a run of rows chosen by a branch',
      sub(SYM, '                elif context.get_user_options()'
               '.split_predicated_load:\n',
@@ -17926,7 +17926,7 @@ GROUPS['lanechoices'] = ('tests/test_lane_choices.py -n 4', [
 
 # A read of other lanes named ahead of what a lane may pass by
 # (`emit._passes_by`), and refused there by the oracle.
-GROUPS['crosslanearms'] = ('tests/test_crosslane_arms.py -n 4', [
+GROUPS['crosslanearms'] = ('tests/pir/test_crosslane_arms.py -n 4', [
     ('a shuffle written into an arm',
      sub(EMIT, '                        if v.id in moved and '
                '_passes_by(s, v):\n                            continue\n',
@@ -17998,7 +17998,7 @@ GROUPS['crosslanearms'] = ('tests/test_crosslane_arms.py -n 4', [
 #: generates them.
 TOOLCHAIN = Path('src/tensorforge/toolchain.py')
 GROUPS['neostated'] = (
-    'tests/test_toolchain.py -n 4 -k compute_runtime', [
+    'tests/tooling/test_toolchain.py -n 4 -k compute_runtime', [
     ('the stated build not heard',
      sub(TOOLCHAIN, '    if stated is not None and ocloc is None:\n',
          '    if False:\n', 1)),
@@ -18035,7 +18035,7 @@ LANE_BASES = Path('src/tensorforge/backend/pir/lane_bases.py')
 LANE_READS = Path('src/tensorforge/backend/pir/block_reads.py')
 LANE_BODY = Path('src/tensorforge/backend/instructions/'
                  'abstract_instruction.py')
-GROUPS['lanesplaces'] = ('tests/test_races.py -n 4', [
+GROUPS['lanesplaces'] = ('tests/oracle/test_races.py -n 4', [
     ('what a lane drops of what every lane loads held against a store',
      sub(ORACLE, '            return self._taken.get(read.group(1))\n',
          '            return None\n', 1)),
@@ -18043,7 +18043,7 @@ GROUPS['lanesplaces'] = ('tests/test_races.py -n 4', [
      sub(ORACLE, '            return self._taken.get(read.group(1))\n',
          "            return self._taken.get(read.group(1), 'false')\n", 1)),
 ])
-GROUPS['lanebases'] = ('tests/test_lane_bases.py -n 4', [
+GROUPS['lanebases'] = ('tests/pir/test_lane_bases.py -n 4', [
     ('the lane left in every index',
      sub(LANE_BODY, '        body = pir.lane_bases(body, builder.scratch, '
                     'takes, placed)\n',
@@ -18264,7 +18264,7 @@ GROUPS['lanebases'] = ('tests/test_lane_bases.py -n 4', [
 # the register file the kernel states.
 SCRATCH = Path('src/tensorforge/generators/scratch.py')
 SCRATCH_GEN = Path('src/tensorforge/generators/generator.py')
-GROUPS['scratchspace'] = ('tests/test_scratch_space.py -n 4', [
+GROUPS['scratchspace'] = ('tests/intel/test_scratch_space.py -n 4', [
     ('narrow multiplications taken to agree on what is uniform',
      sub(LANE_BODY, '  if lanes >= wave and len(files) == 2:\n',
          '  if len(files) == 2:\n', 1)),
@@ -18301,7 +18301,7 @@ GROUPS['scratchspace'] = ('tests/test_scratch_space.py -n 4', [
 ])
 
 # How a kernel with a row of the PVC table is addressed (`PvcRow.lane_bases`).
-GROUPS['pvcplaces'] = ('tests/test_pvc_table.py -n 4', [
+GROUPS['pvcplaces'] = ('tests/intel/test_pvc_table.py -n 4', [
     ('a row that says nothing of it',
      sub(PVC_TABLE, '    chosen = {**chosen, **_addresses(row, chosen, context)}\n',
          '', 1)),
@@ -18338,7 +18338,7 @@ GROUPS['pvcplaces'] = ('tests/test_pvc_table.py -n 4', [
 
 # The repeated runs of a kernel merged where a thread of the Max GPU holds much
 # less of it then (`scratch.merging_pays`, `Generator._merge_to_hold_less`).
-GROUPS['holdless'] = ('tests/test_scratch_space.py -n 4', [
+GROUPS['holdless'] = ('tests/intel/test_scratch_space.py -n 4', [
     ('small kernels built once more',
      sub(SCRATCH, 'LEAST = 12 * 1024\n', 'LEAST = 0\n', 1)),
     ('merged wherever a thread holds less then',
@@ -18385,7 +18385,7 @@ GROUPS['holdless'] = ('tests/test_scratch_space.py -n 4', [
 
 #: The warning of an IGC that is known to build wrong kernels.
 GROUPS['faultyigc'] = (
-    'tests/test_toolchain.py -n 4 -k compute_runtime', [
+    'tests/tooling/test_toolchain.py -n 4 -k compute_runtime', [
     ('the warning never given',
      sub(TOOLCHAIN, ">= NEO_BUILD_FROM:\n", '>= 0:\n', 1)),
     ('the warning given for every kernel',

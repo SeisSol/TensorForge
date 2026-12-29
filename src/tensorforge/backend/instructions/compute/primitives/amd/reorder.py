@@ -73,13 +73,13 @@ column with the leading dimension across the lanes, which is a set of regions
 and a constant XOR each --- so `accumulator_gathers` is `fragment_moves` read
 backwards, and shares the swap sequences and the select with it.
 
-Nothing here emits.  It answers what to emit, and `tests/test_amd_reorder.py`
-runs the answer through the wave simulator and checks that every lane of the
-result holds what `layouts` says it should.  The plan is *derived* by
-enumerating the fragment rather than by inverting the bit table in closed
-form: the structure it depends on --- constant XOR per region, regions
-row-aligned --- is then something the derivation checks rather than something
-it assumes.
+Nothing here emits.  It answers what to emit, and
+`tests/amd/test_amd_reorder.py` runs the answer through the wave simulator and
+checks that every lane of the result holds what `layouts` says it should.  The
+plan is *derived* by enumerating the fragment rather than by inverting the bit
+table in closed form: the structure it depends on --- constant XOR per region,
+regions row-aligned --- is then something the derivation checks rather than
+something it assumes.
 """
 
 from dataclasses import dataclass

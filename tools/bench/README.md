@@ -153,8 +153,8 @@ is what fusing the kernel is worth at the launches SeisSol made of it. The cut
 is yateto's `FindFusedGemms` on the export (`suite.chain_partition`): runs of
 GEMMs as one chain each, every other operation a launch of its own, checked
 against a recording of yateto cutting SeisSol's elastic kernels
-(`tests/fixtures/forge`, `tests/test_bench_partition.py`). A kernel that is
-one chain -- `volume`, `localFluxAll`, the neighbour flux -- is one launch
+(`tests/fixtures/forge`, `tests/bench/test_bench_partition.py`). A kernel that
+is one chain -- `volume`, `localFluxAll`, the neighbour flux -- is one launch
 either way; `derivative` is two copies and then a chain and a copy per time
 derivative, `derivativeTaylorExpansion` one copy per derivative.
 
@@ -231,9 +231,9 @@ kernels of a time step in all five, in one run.
 What the two generators are handed -- every matrix's box and region, the
 alignment a GEMM's rows are rounded to, the factors -- is yateto's
 (`forge.lower`), checked against the same recording as the cut
-(`tests/test_bench_forge.py`): the same matrices and factors, and the same
-code but for the routines' names. The op list itself is the one yateto hands
-both: SeisSol picks the same cost estimator for TensorForge and for
+(`tests/bench/test_bench_forge.py`): the same matrices and factors, and the
+same code but for the routines' names. The op list itself is the one yateto
+hands both: SeisSol picks the same cost estimator for TensorForge and for
 gemmforge-chainforge, and the exports are laid out dense, which is all
 gemmforge takes. Products of several simulations are of a rank the two do not
 take, and only the elastic system's kernels were checked: the suite takes an

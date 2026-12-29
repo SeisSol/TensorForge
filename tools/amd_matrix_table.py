@@ -6,7 +6,7 @@
 The catalog in `primitives/amd/catalog.py` states shapes, block counts and
 fragment widths.  Those are facts about instructions LLVM already describes,
 so they are a copy -- and copies drift.  This extracts the same facts from
-LLVM's own sources into a vendored table, which `tests/test_amd_catalog.py`
+LLVM's own sources into a vendored table, which `tests/amd/test_amd_catalog.py`
 checks the catalog against.  Vendored rather than fetched, so the test suite
 stays offline and a change to the table shows up in review as a diff.
 

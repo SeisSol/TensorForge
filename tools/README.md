@@ -60,7 +60,7 @@ canonicalized away; associativity and distribution deliberately are not,
 because on an address `a*(b+c)` and `a*b + c` usually differ for a reason. A
 subscript it cannot parse raises rather than falling back to comparing text:
 the answer is worth something only because it licenses not reading the diff.
-`tests/test_access_equiv.py` pins both directions, a pair it must call
+`tests/tooling/test_access_equiv.py` pins both directions, a pair it must call
 identical next to a pair it must call different for everything it ignores.
 
 `mutation_check.py` plants defects and checks that the tests notice. A

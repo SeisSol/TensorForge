@@ -148,7 +148,7 @@ BF16X6 = terms.plan('6xbf16', terms.Form(Datatype.BF16, BF16_TERMS),
 #: The same six products on the WMMAs of RDNA 3 and 4, under a name of their
 #: own: how those units round a sum nobody measured, and it is not as CDNA's
 #: do.  On a gfx1150 the sum of `1 * 1` and `0 * -0` came out one unit in the
-#: last place low (`tests/test_wmma.py`, the F16 twin).  So the plan has no
+#: last place low (`tests/amd/test_wmma.py`, the F16 twin).  So the plan has no
 #: class in `terms.ACCURACY` and counts as `relaxed`: a kernel that asks for
 #: it says in its comment that it is below `Options.accuracy`.  gfx125x's WMMA
 #: goes with CDNA's MFMAs, whose rounding to nearest its guide states alike.

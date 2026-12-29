@@ -1413,7 +1413,7 @@ class Generator:
     #
     # Only there.  On AMD the two compose rather than compete -- a prepared
     # operator is read out of shared memory four steps at a time
-    # (`tests/test_amd_quads`) -- so the same subtraction would take away a
+    # (`tests/amd/test_amd_quads`) -- so the same subtraction would take away a
     # preload that is doing its job, and on a target where nobody has measured
     # the alternative.
     asked = context.get_asked_options().asked()

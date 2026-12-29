@@ -114,10 +114,10 @@ tolerance, and in a cell that nobody looks at nothing is wrong.
 `blind_tests.py` takes the arguments of pytest and makes every number of the
 oracle a NaN before a test gets it:
 
-    python3 blind_tests.py test_races.py test_wgmma.py
+    python3 blind_tests.py oracle/test_races.py nvidia/test_wgmma.py
 
     === passed with spoiled numbers ===
-        2  test_races.py::test_...
+        2  oracle/test_races.py::test_...
     2 tests
 
 A test named there asked for numbers and did not miss them.  It may be about

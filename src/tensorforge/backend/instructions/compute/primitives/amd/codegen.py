@@ -762,7 +762,7 @@ def matmulemu(writer: Writer, C, B, A, M, N, K, kx, threads, dtype, sparse,
     emitter performs: `layouts.position` puts element `(m, k)` of the wide
     fragment at slot `k` of the lane the narrow fragment puts `(m, 0)` in, so
     the four registers a `kk` step already holds *are* the four slots.  The
-    same holds of B.  `tests/test_amd_emulation.py` asserts it rather than
+    same holds of B.  `tests/amd/test_amd_emulation.py` asserts it rather than
     this comment claiming it, because a wrong stacking here yields a
     correctly typed operand holding the wrong elements -- which no snapshot
     would notice.

@@ -38,7 +38,8 @@ from .flow import Flow
 #: about, whether the map is one of the result's lanes (rather than of every
 #: lane the call runs for: an FMA in place), and, from the callee's numbers,
 #: the block the map repeats over and the lane of the block that lane `p` of
-#: it reads.  Each row is run on `harness.wavesim` by `tests/test_demand.py`.
+#: it reads.  Each row is run on `harness.wavesim` by
+#: `tests/pir/test_demand.py`.
 _READS: Tuple[Tuple[re.Pattern, int, bool,
                     Callable[..., Tuple[int, Callable[[int], int]]]], ...] = (
     # `broadcast<Block, Subblock, Lane>(v)`: lane `Lane * Subblock + p %

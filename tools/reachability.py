@@ -7,8 +7,8 @@
 from there through the call graph is unreachable *by construction* --- a
 stronger statement than "no test covered it", and the one a deletion needs.
 
-`tests/test_amd_reachability.py` asserts this property; this prints it.  Use it
-when deciding what a change made dead, or before deleting something.
+`tests/amd/test_amd_reachability.py` asserts this property; this prints it.
+Use it when deciding what a change made dead, or before deleting something.
 
     python3 tools/reachability.py
 """

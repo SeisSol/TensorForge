@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Name the tests that would pass if a kernel computed something else.
 
-    python3 blind_tests.py test_wgmma.py test_tcgen05.py
+    python3 blind_tests.py nvidia/test_wgmma.py nvidia/test_tcgen05.py
     python3 blind_tests.py --by last -n 8 -m "not gpu and not toolchain"
 
 Runs tests of `tests/`, the arguments are pytest's, and spoils every number

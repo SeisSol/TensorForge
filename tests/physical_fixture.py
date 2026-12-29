@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """SeisSol's elastic volume at physical magnitudes: what the accuracy of the
 split products is measured on, on the host (`reference.accumulation`) and on
-the oracle (`tests/test_split_accuracy.py`) alike.
+the oracle (`tests/plan/test_split_accuracy.py`) alike.
 
 The element data as SeisSol's volume has it -- material, an element of 50 to
 2000 m, its Jacobian's star matrices, I of a stress's and a velocity's

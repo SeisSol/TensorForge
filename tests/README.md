@@ -27,6 +27,30 @@ If no targets are found, all GPU-bound tests are skipped (with a clear
 reason); the host-only checks still run, so the harness itself stays
 covered.
 
+## Where a test stands
+
+In the folder of what it asks about:
+
+| Folder                   | The tests of                                                                                |
+|--------------------------|---------------------------------------------------------------------------------------------|
+| `common`                 | options, targets, the spelling in each language, how a tensor is stored                     |
+| `plan`                   | what is decided before anything is written: operations, runs of them, terms, accuracy, cost |
+| `multi_element`          | kernels that hold several elements in a block                                               |
+| `pir`                    | the pseudo-IR and its passes                                                                |
+| `lowering`               | how a product, a load, a copy or a store becomes statements                                 |
+| `generators`             | what is chosen for a whole kernel: lanes, cuts, copies of operators, launches               |
+| `frontend`               | what yateto hands over, and what it is told                                                 |
+| `kernels`                | whole kernels: the cases, SeisSol's, the snapshots                                          |
+| `oracle`                 | the host oracle itself                                                                      |
+| `nvidia`, `amd`, `intel` | what only one vendor's devices have                                                         |
+| `bench`                  | `tools/bench`                                                                               |
+| `tooling`                | the harness, the other tools, and how the sources are laid out                              |
+
+One module of tests may import another by its name, whichever folder it is in
+(`conftest.py` sees to it), so no two have the same name. What several folders
+share is in `harness` or beside `conftest.py`. A test asks `harness/places.py`
+where the cases, the sources and the tools are.
+
 ## Which tests run
 
 `pytest` runs all there is but the long tier of SeisSol's kernels (below).
@@ -104,7 +128,7 @@ A file that changes is not a failure in itself, it is a request to look. When
 the change is intended:
 
 ```bash
-pytest test_snapshots.py --snapshot-update
+pytest kernels/test_snapshots.py --snapshot-update
 ```
 
 and commit the files in the same change that caused them. A new form of code
@@ -144,11 +168,11 @@ memory and a store outside the elements of a tensor.
 
 There are three tiers:
 
-| Tier       | Command                                                           | What runs                                                          | Cost                                      |
-|------------|-------------------------------------------------------------------|--------------------------------------------------------------------|-------------------------------------------|
-| every run  | `pytest`                                                          | 75 builds (`_OF_THE_STEP`), on the host oracle                     | 5.5 min on 4 cores                        |
-| on request | `pytest test_seissol_numbers.py --seissol --seissol-results FILE` | all 19,824 kernels of orders 3 to 6 in three builds, on the oracle | 60 core-hours the first time              |
-| with a GPU | `pytest test_seissol_numbers.py -m gpu`                           | the builds of every run, compiled and run on each device           | 18 min on an RTX 3080 (1 to 66 s a build) |
+| Tier       | Command                                                                   | What runs                                                          | Cost                                      |
+|------------|---------------------------------------------------------------------------|--------------------------------------------------------------------|-------------------------------------------|
+| every run  | `pytest`                                                                  | 75 builds (`_OF_THE_STEP`), on the host oracle                     | 5.5 min on 4 cores                        |
+| on request | `pytest kernels/test_seissol_numbers.py --seissol --seissol-results FILE` | all 19,824 kernels of orders 3 to 6 in three builds, on the oracle | 60 core-hours the first time              |
+| with a GPU | `pytest kernels/test_seissol_numbers.py -m gpu`                           | the builds of every run, compiled and run on each device           | 18 min on an RTX 3080 (1 to 66 s a build) |
 
 * *Every run* takes the kernels of a time step, of each system the smallest
   order that has the forms of code of the larger ones, by measured time, as
@@ -393,8 +417,8 @@ write temporaries in parts and read them back whole or sliced.
 `SiblingDescr` and `GridBarrierDescr` split the descr list into
 multiple sections.  Sibling sections stay in *one* kernel; a grid barrier
 cuts the kernel into launches, one `__global__` function each, issued one
-after the other on the stream (`tests/test_launch_boundary.py`) -- or,
-under `Options.cooperative_grid`, keeps one cooperative kernel with a
+after the other on the stream (`tests/generators/test_launch_boundary.py`) --
+or, under `Options.cooperative_grid`, keeps one cooperative kernel with a
 barrier of the whole grid inside it. Two cases under `cases/barrier/`:
 
 * `siblings_two_gemms` — `SiblingDescr.trueBarrier()` returns `False`;

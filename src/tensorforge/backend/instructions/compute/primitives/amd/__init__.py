@@ -27,7 +27,7 @@ template that has only a declaration there.
 
 Everything here is reachable through the call graph from the entry points
 `multilinear.py` uses -- not merely covered by some test -- or is listed as
-kept on purpose.  `tests/test_amd_reachability.py` keeps the property.
+kept on purpose.  `tests/amd/test_amd_reachability.py` keeps the property.
 """
 
 from dataclasses import replace

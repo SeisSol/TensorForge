@@ -243,8 +243,8 @@ def accumulator_slots(atom):
     `mregs == 1`, so such a loop would drop `e == 1` and write the other slot
     64 elements past the end of a 64-element tile, silently returning NaN.
     Inline, the emitter would be the only statement of the layout, with
-    nothing to check it against; `tests/test_nvidia_gate.py` checks this one
-    against the read-back that follows it.
+    nothing to check it against; `tests/nvidia/test_nvidia_gate.py` checks this
+    one against the read-back that follows it.
 
     Read off `d_fragment_bits` rather than written as a closed form.  The
     offsets and the bits are the same map twice over, and the closed form is

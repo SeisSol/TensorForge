@@ -481,12 +481,12 @@ WORK_SPAN = 1.5
 #: over, which slowed them: a ratio of those jobs flatters the form.  The two
 #: jobs' ratios are those past 65536 elements.  A row from a new measurement:
 #: the section's `slot_signature` (the SeisSol kernel's, as
-#: `tests/test_form_choices.py` reads its descriptions -- with the stars stored
-#: sparse, as SeisSol's GPU builds store them, another signature; the fluxes
-#: premultiplied, as those builds run them, others) or the parts of it the row
-#: is about, its element types, None or the architectures, the form, in `why`
-#: the times and the jobs that measured them, and the fallback where the form
-#: is the tile.
+#: `tests/multi_element/test_form_choices.py` reads its descriptions -- with
+#: the stars stored sparse, as SeisSol's GPU builds store them, another
+#: signature; the fluxes premultiplied, as those builds run them, others) or
+#: the parts of it the row is about, its element types, None or the
+#: architectures, the form, in `why` the times and the jobs that measured them,
+#: and the fallback where the form is the tile.
 FORM_CHOICES: Tuple[FormChoice, ...] = (
     # GH200: 691 kernels of SeisSol's master and of its nodal branch, elastic,
     # acoustic and viscoelastic, o2 to o8 in F32 and F64, each in both forms

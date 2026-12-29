@@ -46,6 +46,9 @@ from harness.trials import Trials
 HERE = Path(__file__).parent
 CASES_ROOT = HERE / "cases"
 
+# The tests stand in folders, and one module of them reads another by its name.
+sys.path += sorted({str(path.parent) for path in HERE.glob("*/test_*.py")})
+
 # Default cache root: per-user, survives across sessions, easy to nuke.
 _CACHE_ROOT = Path(os.environ.get(
     "TF_TEST_CACHE",

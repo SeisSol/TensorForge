@@ -5,8 +5,8 @@
 tests: yateto's description of order 8 (`seissol_suite`), its tensors and
 operations at the order's basis, and the operators kDivM(0..2) on their
 patterns at the order (tests/fixtures/seissol/hiorder-kdivm.npz, which
-tools/hiorder_fixture.py packs from the modal basis's operators -- at order 8
-SeisSol's own, entry for entry).
+tools/pack_hiorder_fixture.py packs from the modal basis's operators -- at
+order 8 SeisSol's own, entry for entry).
 
 The tree keeps the patterns alone: their values are seeded here, of
 SeisSol's magnitudes and none of them zero.  A job that measures accuracy
@@ -135,8 +135,8 @@ def flux_description(kernel: str, order: int, precision: str = 's',
     its quantities, nine elastic and four acoustic, an operator times that --
     its operator stored on all of the basis's functions, its entries on the
     operator's pattern at the order (`FLUX_PATTERNS`, which
-    tools/hiorder_fixture.py packs from the modal basis's rDivM, fMrT, fP and
-    rT), seeded as the volume's are.  The store holds the fluxes as yateto
+    tools/pack_hiorder_fixture.py packs from the modal basis's rDivM, fMrT, fP
+    and rT), seeded as the volume's are.  The store holds the fluxes as yateto
     sends them, unpremultiplied, whose two, three and five asynchronous steps
     the high-order tile does not take."""
     if order not in FLUX_ORDERS:

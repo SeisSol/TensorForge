@@ -177,8 +177,8 @@ ROUND = 'tensorforge::roundTF32'
 # between work-items, a vector bit between the elements of one work-item's
 # `sycl::vec`.  The three are written down once, here; the exchange, the
 # order the operator is stored in and the read-out of the accumulator are
-# each checked against them (`tests/test_sycl_dpas.py`) rather than spelled
-# a second time as arithmetic.
+# each checked against them (`tests/intel/test_sycl_dpas.py`) rather than
+# spelled a second time as arithmetic.
 
 def a_fragment_bits() -> BitLayout:
     """A, `(m, k)` over 8 x 8: lane `8 (m % 2) + k`, element `m / 2`."""

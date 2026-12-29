@@ -5,8 +5,9 @@
 
 `hipcc -fsyntax-only` for people without hipcc: the kernels
 `tools/render_corpus.py` wrote, on top of the declaration-only shims in
-`tests/shim`, through `g++`.  Same machinery as `tests/test_syntax.py`, which
-asks it of the tree it belongs to; this is for the kernels of another one.
+`tests/shim`, through `g++`.  Same machinery as `tests/tooling/test_syntax.py`,
+which asks it of the tree it belongs to; this is for the kernels of another
+one.
 
     python3 tools/render_corpus.py --rev HEAD~3 OLD
     python3 tools/syntax_check.py OLD                # all of them

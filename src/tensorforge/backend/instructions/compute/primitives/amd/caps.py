@@ -5,7 +5,7 @@
 
 Mirrors the `#if` guards in `include/tensorforge_device/hip.h`.  This is
 a duplication of a C++ fact, which is a real cost -- so
-`tests/test_amd_caps.py` parses those guards and fails if the two drift
+`tests/amd/test_amd_caps.py` parses those guards and fails if the two drift
 apart.  A silent duplicate is the disease; a checked one is a seam.
 """
 

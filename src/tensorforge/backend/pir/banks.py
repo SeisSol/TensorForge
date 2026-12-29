@@ -9,7 +9,7 @@ IR the addresses are operations, and the only leaf that is not a constant is
 
 Two implementations of one question are a standing source of bugs, so this
 exists to replace the text one, not to sit beside it.  It is checked against
-it first: `tests/test_pir_banks.py` compares the two over the corpus, and
+it first: `tests/pir/test_pir_banks.py` compares the two over the corpus, and
 until they agree everywhere the text version is the one that decides.
 
 Run it on the *optimized* body.  A freshly finished one still holds the loads

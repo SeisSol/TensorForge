@@ -16,5 +16,5 @@ the generator and the lowering read of it.
 
 The modules here read `common` and each other.  They read nothing of
 `backend`, which writes what they decide, and nothing of `generators`, which
-asks them.  `tests/test_layers.py` holds the packages to that order.
+asks them.  `tests/tooling/test_layers.py` holds the packages to that order.
 """

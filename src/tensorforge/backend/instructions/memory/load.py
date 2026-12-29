@@ -1306,8 +1306,9 @@ class GlbToRegLoader(MemoryInstruction, LoadInstruction):
         # matrix of the batch there is no neighboring matrix to land in and
         # the read faults.  Their registers are not consumed: the reader
         # emits one broadcast per nonzero of the operand and so stops at the
-        # last lane that holds one, which `tests/test_sparse_layout.py`
-        # states as a test over the emitted DPP patterns.
+        # last lane that holds one, which
+        # `tests/lowering/test_sparse_layout.py` states as a test over the
+        # emitted DPP patterns.
         self._dest.store_linear(
             writer, self._context,
             self._src.load_linear(writer, self._context, None,

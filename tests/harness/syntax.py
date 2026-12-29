@@ -5,8 +5,8 @@
 
 The whole mechanism: take a kernel, put it on top of
 ``tests/shim/tensorforge_host.h``, run ``g++ -fsyntax-only``.  Shared between
-``tests/test_syntax.py`` and ``tools/syntax_check.py`` so that the pytest and
-the command-line runner cannot answer differently.
+``tests/tooling/test_syntax.py`` and ``tools/syntax_check.py`` so that the
+pytest and the command-line runner cannot answer differently.
 """
 
 from __future__ import annotations

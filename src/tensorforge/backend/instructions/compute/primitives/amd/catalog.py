@@ -28,7 +28,7 @@ order of the call.  Nothing here says which one to pick.
 memory: `tools/amd_matrix_table.py` extracts the shapes, per-lane widths and
 feature gates from LLVM's own ``BuiltinsAMDGPU.td``, ``AMDGPU.td`` and
 ``GCNProcessors.td`` into ``tests/data/amd_matrix_builtins.json``, and
-`tests/test_amd_catalog.py` fails if a row here disagrees with it.
+`tests/amd/test_amd_catalog.py` fails if a row here disagrees with it.
 
 The one thing the table cannot supply is the split between `blocks` and
 `replication`.  LLVM states the product --- ``per_lane * wave`` --- and both
@@ -525,7 +525,7 @@ DEFINED_SPLITS = {
 }
 
 #: Transposes `include/tensorforge_device/hip.h` actually defines.
-#: `tests/test_amd_catalog.py` checks this against the header, the same way
+#: `tests/amd/test_amd_catalog.py` checks this against the header, the same way
 #: the `fmacdpp` capabilities are checked --- the list is a copy of a C++ fact
 #: and copies drift.
 #:

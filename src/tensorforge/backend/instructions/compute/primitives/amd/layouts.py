@@ -32,7 +32,7 @@ The rows come from AMD's matrix instruction calculator
 (https://github.com/ROCm/amd_matrix_instruction_calculator, MIT), which is the
 published form of these layouts.  `tools/amd_matrix_layouts.py` drives it and
 vendors the result in `tests/data/amd_matrix_layouts.json`;
-`tests/test_amd_layouts.py` fails if a row here disagrees.  The tool is a
+`tests/amd/test_amd_layouts.py` fails if a row here disagrees.  The tool is a
 regeneration input, not a dependency: it is an argparse script rather than a
 library, it covers CDNA 1--3 and RDNA 3--4 and not gfx950 or gfx125x, and code
 generation must not need it to run.
@@ -46,7 +46,7 @@ of its instruction -- read out of a document instead of a program.
 gfx950's MFMAs are in neither, but AMD's CDNA 4 ISA reference guide states one
 placement for every MFMA, as formulas in M, N, K and the block count (7.1.4.1
 for the inputs, 7.1.4.2 for the output): `_formula`.  They reproduce every
-CDNA row the calculator gives but one (`tests/test_amd_layouts.py`).
+CDNA row the calculator gives but one (`tests/amd/test_amd_layouts.py`).
 
 gfx1251's FP64 WMMA is in none of the three: the CDNA 5 guide does not list
 it, and AMD's machine-readable ISA states the widths of its operands and not

@@ -17,7 +17,7 @@ produced.
 The slices are on the second dimension deliberately.  On the lead dimension
 an operand whose rows the accumulator computes in other lanes goes through
 memory (``MultilinearBuilder._image_serves``), which is a path of its own,
-and ``tests/test_canonical_lanes.py`` has it.
+and ``tests/lowering/test_canonical_lanes.py`` has it.
 """
 
 import numpy as np

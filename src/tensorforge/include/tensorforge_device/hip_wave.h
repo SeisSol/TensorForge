@@ -8,7 +8,8 @@
 //
 // Nothing here needs the HIP runtime beyond its execution-space keywords, so
 // that a compile for a device can check it on its own: only an instruction
-// stream shows what the compiler made of it (`tests/test_wave_uniform.py`).
+// stream shows what the compiler made of it
+// (`tests/amd/test_wave_uniform.py`).
 
 namespace tensorforge {
 
