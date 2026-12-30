@@ -15,6 +15,10 @@ GROUPS = {
             ('what a copy adds to the output not held',
              sub(ME_SECTION, '        if dest is trip.holds:\n'
                              '            trip.acc.update(values)\n', '', 1)),
+            ("a scaled copy over its source's stored rows",
+             sub(ME_SECTION, '                     int(p.first.bbox.upper()'
+                             '[0]))\n',
+                 '                     int(source.bbox.upper()[0]))\n', 1)),
             ('a row no product wrote taken for zero',
              sub(ME_SECTION, '                x = (trip.acc[(i, j)] if held '
                              'and (i, j) in trip.acc\n',

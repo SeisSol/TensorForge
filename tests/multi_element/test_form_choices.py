@@ -308,6 +308,26 @@ def test_an_rtx_a5000_parts_from_gh200_where_its_rows_say(lookups):
         assert here == there, signature
 
 
+def test_the_derivative_s_rows_on_gh200_without_whole_lines(lookups):
+    """`e` where a row keeps the derivative per element on GH200 as the slot
+    form writes no whole lines, `s` where none does, in F32 and in F64: the
+    elastic one at o6 to o8 with its stars sparse and at o6 and o7 with them
+    dense, then the acoustic one at o4, o5 and o7, and at o7 dense."""
+    def forms(order, rows, sparse, columns):
+        products = 3 * (order - 1)
+        found = [eg.form_choice(
+            Section((True, products, products, rows, sparse), dtype,
+                    columns=columns), me._context('sm_90a', slot_lines='off'))
+            for dtype in (Datatype.F32, Datatype.F64)]
+        return ''.join('s' if row is None else row.form[0] for row in found)
+    assert [forms(*each, 9) for each in (
+        (6, 56, True), (7, 84, True), (8, 120, True), (6, 56, False),
+        (7, 84, False))] == ['ss', 'es', 'es', 'ss', 'ee']
+    assert [forms(*each, 4) for each in (
+        (4, 20, True), (5, 35, True), (7, 84, True), (7, 84, False))
+        ] == ['ee', 'ss', 'ss', 'ss']
+
+
 def test_a_row_holds_for_its_columns_and_up_to_its_nonzeros(monkeypatch,
                                                              lookups):
     """`columns` holds from its least to its most and `numbers` up to its

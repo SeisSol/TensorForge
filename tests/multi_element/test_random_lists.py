@@ -102,6 +102,14 @@ def _a_copy_and_other_rows():
     return ops
 
 
+def _a_copy_of_some_rows():
+    """`C += K A; D[1:4] += C[1:4] / 2`: the rest of `D` stays as it was."""
+    ops = _operations()
+    ops.product('C', 'K', 'A', add=True)
+    ops.windowed('D', 'C', rows=(1, 4), factor=('P', (0, 0)), add=True)
+    return ops
+
+
 def _an_operand_mixed_and_not():
     """`T = A M; C += K A; C += L T`: column 0 of `A` for the mixing, and the
     lane's for `K`."""
@@ -226,9 +234,10 @@ def _an_order_of_a_few_rows():
 @pytest.mark.parametrize('listed,form', [
     *((listed, form) for listed in (
         _a_copy_of_a_sum, _a_copy_of_other_rows, _a_copy_and_other_rows,
-        _an_operand_mixed_and_not, _a_product_into_fewer_columns,
-        _a_product_onto_fewer_columns, _a_sum_over_fewer_columns,
-        _sums_over_other_columns, _a_value_nothing_reads)
+        _a_copy_of_some_rows, _an_operand_mixed_and_not,
+        _a_product_into_fewer_columns, _a_product_onto_fewer_columns,
+        _a_sum_over_fewer_columns, _sums_over_other_columns,
+        _a_value_nothing_reads)
       for form in ('slots', 'lanes')),
     (_a_result_of_what_it_was, 'slots'),
     (_an_order_that_nothing_stores, 'slots'),

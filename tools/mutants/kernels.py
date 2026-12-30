@@ -53,15 +53,11 @@ GROUPS = {
     ]),
 
     # SeisSol's padding poisoned on the oracle (tests/kernels/test_poisoned_padding.py):
-    # the slot form's write-back of a tile it straddles, and its scaled
-    # copies' rows -- a padding row copied into a logical cell.
+    # the slot form's write-back of a tile it straddles.
     'padding': ('tests/kernels/test_poisoned_padding.py -n 6', [
         ("the slot form's straddled tile written back with zeros",
          sub(ME_SECTION, "                              else back(old[i]) if part is None\n",
              "                              else None if part is None\n", 1)),
-        ("a scaled copy over its source's stored rows",
-         sub(ME_SECTION, "        rows = range(int(p.first.bbox.lower()[0]),\n                     int(p.first.bbox.upper()[0]))\n",
-             "        rows = range(int(p.first.bbox.lower()[0]),\n                     int(source.bbox.upper()[0]))\n", 1)),
     ]),
 
     # `auto` takes a section that reads an element's tensor, then adds into it, as the section of its signature
