@@ -146,6 +146,22 @@ def test_the_blocks_follow_the_estimate(need, want):
     assert got == (None if want is None else ceiling.Ceiling(*want))
 
 
+@pytest.mark.parametrize('kind,need,want', [
+    (Datatype.F32, 84, (5, 96)), (Datatype.F32, 97, (4, 128)),
+    (Datatype.F32, 177, (4, 128)), (Datatype.F32, 177.4, (3, 168)),
+    (Datatype.F64, 96, (5, 96)), (Datatype.F64, 138, (4, 128)),
+    (Datatype.F64, 138.1, (3, 168)), (Datatype.F16, 178, (4, 128))])
+def test_the_slot_form_takes_four_warps_less_far(kind, need, want):
+    """Past an estimate of 177 in single precision and of 138 in double what
+    ptxas makes for four warps often spills, and the slot form's second
+    function is not launched then.  Nothing was measured for the others,
+    which go by what holds elsewhere."""
+    hw = _hardware('sm_100a')
+    rule = ceiling.slot_rule(hw, 128, kind, True, ())
+    assert ceiling.choose(hw, 128, need, **rule) == ceiling.Ceiling(
+        *want, spill=0)
+
+
 def test_the_estimate_asks_for_warps_whatever_the_block_holds():
     """Blocks of two warps, twice as many for as many registers; of eight,
     two where four warps share a part, and none for a body that wants
@@ -217,7 +233,8 @@ def test_long_chained_code_asks_for_its_own_warps(monkeypatch):
             (hw, single, False, long), (hw, half, True, long),
             (other, single, True, long * 2)):
         assert ceiling.slot_rule(gpu, 128, kind, chained, bodies) == dict(
-            least=ceiling.slot_least(gpu, kind), spill=0)
+            least=ceiling.slot_least(gpu, kind), spill=0,
+            table=ceiling.SLOT_FITS.get(kind.size(), ceiling.WARPS))
     assert ceiling.choose(hw, 128, 10, blocks=4, spill=512
                           ) == ceiling.Ceiling(4, 128, 512)
 

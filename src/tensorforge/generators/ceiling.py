@@ -57,7 +57,7 @@ elsewhere a second function is written for a number of blocks alone.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Sequence, Tuple
 
 from tensorforge.backend.pir.core import Op, Stmt, walk_stmts
 
@@ -72,6 +72,19 @@ ARCHS = ('sm_90', 'sm_100')
 #: of 178 the per-element kernels gain 0.8 % less in F32 and as much in F64,
 #: with five up to 116 the older builds of both GPUs 0.8 and 1.0 % less.
 WARPS = ((5, 96), (4, 178), (3, float('inf')))
+
+#: The same in the slot form, by the bytes of an element of the tensors.
+#: There a second function that spills is never launched (`SLOT_SPILL`), and
+#: with four warps where three would do a kernel keeps the first one, which
+#: often leaves room for two: SeisSol's joined corrector and predictor of
+#: order 3 in F64, whose estimate is 140, spills 16 bytes at 128 registers and
+#: takes 2.1 times as long as with three warps, while kernels that spill
+#: nothing gain 2 to 5 % by the fourth.  Over 115 kernels in F32 and 97 in
+#: F64 on GB200, each built for three warps and for four (Vista 1291289),
+#: these bounds leave 1.023 and 1.008 of the better one's time at 65,536
+#: elements, and those of `WARPS` 1.027 and 1.019.
+SLOT_FITS = {4: ((5, 96), (4, 177), (3, float('inf'))),
+             8: ((5, 96), (4, 138), (3, float('inf')))}
 
 #: The least estimate a second function is written for.  Below it none was
 #: measured, and a body that small takes few registers unasked.
@@ -181,15 +194,17 @@ def slot_rule(hw, threads: int, fp_type, chained: bool,
     if chained and long is not None and overlong(hw, bodies):
         warps, spill = long
         return dict(blocks=warps * PARTS // _warps(hw, threads), spill=spill)
-    return dict(least=slot_least(hw, fp_type), spill=SLOT_SPILL)
+    return dict(least=slot_least(hw, fp_type), spill=SLOT_SPILL,
+                table=SLOT_FITS.get(fp_type.size(), WARPS))
 
 
 def choose(hw, threads: int, need: float, held: Optional[int] = None,
            blocks: Optional[int] = None, least: float = LEAST,
-           spill: int = SPILL) -> Optional[Ceiling]:
+           spill: int = SPILL, table: Sequence[Tuple[int, float]] = WARPS
+           ) -> Optional[Ceiling]:
     """The ceiling for a body that ptxas is expected to need `need` registers
     for, in blocks of `threads`: the one that leaves room for as many warps as
-    `WARPS` gives such a body, or for `blocks` blocks an SM where the caller
+    `table` gives such a body, or for `blocks` blocks an SM where the caller
     names them.  None where that is no more than a thread can name anyway, or
     the need lies below `least`.  `held`, where given, is how many of the
     blocks an SM has room for by its shared memory and its threads: a ceiling
@@ -198,7 +213,7 @@ def choose(hw, threads: int, need: float, held: Optional[int] = None,
     if blocks is None:
         if need < least:
             return None
-        warps = next(count for count, most in WARPS if need <= most)
+        warps = next(count for count, most in table if need <= most)
         blocks = warps * PARTS // _warps(hw, threads)
     if held is not None:
         blocks = min(blocks, held)
