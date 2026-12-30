@@ -69,11 +69,14 @@ GROUPS = {
 #: they are, changes what it generates.
 GROUPS['features'] = ('tests/common/test_features.py', [
     ('row_blocks answered no under every backend',
-     sub(INTEROP, "FEATURES = {'row_blocks': frozenset({'cuda'}),",
-         "FEATURES = {'row_blocks': frozenset(),", 1)),
+     sub(INTEROP, "'row_blocks': frozenset({'cuda'}),",
+         "'row_blocks': frozenset(),", 1)),
     ('row_blocks answered yes under ESIMD, which refuses it',
-     sub(INTEROP, "{'row_blocks': frozenset({'cuda'})",
-         "{'row_blocks': frozenset({'cuda', 'esimd'})", 1)),
+     sub(INTEROP, "'row_blocks': frozenset({'cuda'}),",
+         "'row_blocks': frozenset({'cuda', 'esimd'}),", 1)),
+    ('condition_bits answered no under every backend',
+     sub(INTEROP, "'condition_bits': frozenset({'cuda', 'hip', 'oneapi'})",
+         "'condition_bits': frozenset()", 1)),
     ('staged_writes answered no under every backend',
      sub(INTEROP, "'staged_writes': frozenset({'cuda', 'hip', 'oneapi'})",
          "'staged_writes': frozenset()", 1)),

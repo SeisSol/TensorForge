@@ -55,7 +55,11 @@ def use_fusedgemm_cost():
 #:     family by a number of its own, the member which that names along the
 #:     family's last axes (`offset_from` in the description, which a
 #:     TensorForge without it refuses).  Checked under CUDA, HIP and oneAPI.
-FEATURES = {'row_blocks': frozenset({'cuda'}),
+#:   'condition_bits' -- conditions that are the bits of one number of the
+#:     element's (`bit` in a term of a condition, from version 11 of the
+#:     description on): one read and one register for all of them.
+FEATURES = {'condition_bits': frozenset({'cuda', 'hip', 'oneapi'}),
+            'row_blocks': frozenset({'cuda'}),
             'staged_writes': frozenset({'cuda', 'hip', 'oneapi'}),
             'optional_outputs': frozenset({'cuda', 'hip', 'oneapi'}),
             'row_lanes': frozenset({'cuda'}),

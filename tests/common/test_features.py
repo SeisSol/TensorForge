@@ -13,7 +13,9 @@ predictor stores the derivatives by one launch for all cells where a cell
 may leave them out (`optional_outputs`); and its flux comes from the
 numbers of a face where the lanes take that by rows (`row_lanes`), from
 matrices where they do not, and the neighbor's trace from what that has in
-memory where a side of its own can be asked for (`chosen_operands`).  It asks
+memory where a side of its own can be asked for (`chosen_operands`); and what
+a cell hands over its faces it asks of one number of the cell where a bit of
+one can say it (`condition_bits`).  It asks
 by name and device backend before it generates.  What is checked here: that
 each is answered
 yes under the backends its kernels were checked under (`CHECKED`) and no
@@ -24,7 +26,8 @@ answered no; and that under every backend answered yes the feature is
 there: SeisSol's statement of the traces generates with its output in
 blocks, a tensor read and written later is NumPy's, an output that some
 elements leave out is so in the others, a flux that no lane computes by
-columns is taken by rows, and an element's member of a family is its own.
+columns is taken by rows, an element's member of a family is its own, and
+what a bit says holds for its element.
 """
 
 from __future__ import annotations
@@ -52,7 +55,8 @@ CHECKED = {'row_blocks': {'cuda'},
            'staged_writes': {'cuda', 'hip', 'oneapi'},
            'optional_outputs': {'cuda', 'hip', 'oneapi'},
            'row_lanes': {'cuda'},
-           'chosen_operands': {'cuda', 'hip', 'oneapi'}}
+           'chosen_operands': {'cuda', 'hip', 'oneapi'},
+           'condition_bits': {'cuda', 'hip', 'oneapi'}}
 
 #: An architecture of each backend a feature is answered yes for.
 ARCHS = {'cuda': 'sm_90a', 'hip': 'gfx942', 'oneapi': 'pvc'}
@@ -120,6 +124,16 @@ def test_where_chosen_operands_is_answered_yes_each_element_reads_its_own(
     ops = Operations(shapes={'F': (N, N, 4)}, constants='F',
                      choices={'side': 4})
     ops.chosen('C', ('F', 'side'), 'B')
+    assert not ops.wrong(ARCHS[backend], backend=backend)
+
+
+@pytest.mark.parametrize('backend',
+                         sorted(tensorforge.FEATURES['condition_bits']))
+def test_where_condition_bits_is_answered_yes_an_element_s_bits_say_what_runs(
+        backend):
+    ops = Operations(flags='p q', bits={'p': ('w', 2), 'q': ('w', 9)})
+    ops.product('C', 'A', 'B', when='p')
+    ops.product('D', 'A', 'B', when='p !q')
     assert not ops.wrong(ARCHS[backend], backend=backend)
 
 

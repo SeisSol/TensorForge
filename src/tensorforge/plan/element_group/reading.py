@@ -220,7 +220,7 @@ def _flags(op, written: Set[int]) -> Tuple[Tuple[Flag, ...], str]:
                         f'kernel computes')
         if len(view.bbox.lower()) or view.tensor.is_tmp:
             return (), f'where {view.tensor.alias} says so, no single number'
-        out.append(Flag(view, bool(literal.negated)))
+        out.append(Flag(view, bool(literal.negated), literal.bit))
     return tuple(out), ''
 
 

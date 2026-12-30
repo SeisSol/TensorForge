@@ -416,7 +416,7 @@ GROUPS = {
         ('a kernel that does not say so',
          sub(GEN, "      if obj.optional:\n        row['optional'] = True\n", '', 1)),
         ('a description that says nothing of it read as one that leaves out none',
-         sub(YATETO, "    if 'optional' not in d['flags'] and self._version not in (7, 8):\n",
+         sub(YATETO, "    if 'optional' not in d['flags'] and self._version in (9, 10):\n",
              '    if False:\n', 1)),
         ('what the description says forgotten',
          sub(YATETO, "    self._cache[name].optional = bool(d['flags'].get('optional', False))\n", '', 1)),

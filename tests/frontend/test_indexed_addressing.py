@@ -376,10 +376,10 @@ def _read(description):
     return DescriptionReader(None, {}).read(description)[1]
 
 
-def test_the_interface_is_version_10_and_reads_7_to_9():
+def test_the_interface_is_version_11_and_reads_7_to_10():
     from tensorforge.frontend.yateto import YatetoFrontend
-    assert YatetoFrontend.INTERFACE_VERSION == 10
-    assert YatetoFrontend.READABLE_VERSIONS == (7, 8, 9, 10)
+    assert YatetoFrontend.INTERFACE_VERSION == 11
+    assert YatetoFrontend.READABLE_VERSIONS == (7, 8, 9, 10, 11)
 
 
 def test_a_version_7_description_reads_with_the_default_bindings():

@@ -60,17 +60,20 @@ each_way = pytest.mark.parametrize(
          in WAYS])
 
 
-def _faces(faces=1, datatype=Datatype.F32, alignment=0):
+def _faces(faces=1, datatype=Datatype.F32, alignment=0, bits=False):
     """What a cell hands over its faces.  To each goes `T`, the trace of the
     state `Q`; where `d` says so `E` and `F`, those of a series' two terms, of
     which the second has a few rows alone; where `a` does, a copy of the trace
     in `B`, and where `s` does it is added to what is there; and where `u`
-    does its last three columns in another basis are added to `U`'s first."""
+    does its last three columns in another basis are added to `U`'s first.
+    `bits`: what says so are those of one number, from its last down."""
     each = range(faces)
+    flags = [f'{c}{n}' for n in each for c in 'dasu']
     operators = {'V': (12, ROWS), **{f'O{n}': (ROWS, STATE) for n in each}}
     ops = Operations(
-        flags=' '.join(f'{c}{n}' for n in each for c in 'dasu'),
-        constants=' '.join(operators), numbers=_numbers(**operators),
+        flags=' '.join(flags), constants=' '.join(operators),
+        bits={f: ('w', (31 - 9 * n) % 32) for n, f in enumerate(flags)}
+        if bits else None, numbers=_numbers(**operators),
         stored={'S': ([0, 0], [4, COLUMNS])}, datatype=datatype,
         alignment=alignment, shapes={
             **operators, **{x: (STATE, COLUMNS) for x in 'QRS'},
@@ -244,6 +247,21 @@ def test_conditions_are_read_together_ahead_of_all_passes():
         reads[0]:reads[-1]])
 
 
+def test_bits_of_one_number_are_one_read():
+    """And one register to where they are asked for."""
+    ops = _faces(2, bits=True)
+    text = _built(ops, 'sm_90a').get_kernel()
+    name = ops.tensors['w'].name
+    (word, end), = [(read[1], read.end()) for read in re.finditer(
+        rf'\bint32_t (\w+) = glb_{name}\[0\];\s*', text)]
+    assert text.startswith('__syncwarp();', end)
+    assert not re.search(r'\bbool \w+ = glb_', text)
+    # A guard for each of them, and none for the number's last but its sign.
+    assert {int(mask) for mask in re.findall(rf'{word} & (\d+)', text)} == {
+        1 << (31 - 9 * n) % 32 for n in range(1, 8)}
+    assert re.search(rf'{word} < 0\b', text)
+
+
 # -- the numbers ------------------------------------------------------------ #
 
 @pytest.mark.oracle
@@ -253,6 +271,27 @@ def test_what_a_face_gets(arch, datatype, writes, alignment):
     """Of sixteen elements, each with conditions of its own."""
     ops = _faces(1, datatype, alignment)
     _right(ops, _built(ops, arch, writes))
+
+
+@pytest.mark.oracle
+@each_way
+def test_what_a_face_gets_by_the_bits_of_a_number(arch, datatype, writes):
+    ops = _faces(1, datatype, bits=True)
+    _right(ops, _built(ops, arch, writes))
+
+
+@pytest.mark.oracle
+@each_way
+def test_a_bit_and_the_number_as_a_whole(arch, datatype, writes):
+    """`p` a bit of the number, `q` that it is not zero: read once for each,
+    since the one is a number and the other whether there is any."""
+    ops = Operations(flags='p q', bits={'p': ('w', 3), 'q': ('w', None)},
+                     constants='K L', numbers=_numbers(K=(8, 8), L=(8, 8)),
+                     datatype=datatype)
+    ops.product('C', 'K', 'A', when='p')
+    ops.product('D', 'L', 'A', when='!p q')
+    ops.product('E', 'L', 'B', when='!q')
+    _right(ops, _built(ops, arch, writes), batch=4)
 
 
 @pytest.mark.oracle

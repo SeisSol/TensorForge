@@ -144,12 +144,12 @@ class _SlotTrip(_LaneTrip):
                                       self.moved[id(tensor)], 'p')
         return self.narrow[key]
 
-    def flag(self, view):
-        """A number that says whether an element's steps run (`_flag`), read
-        once a trip."""
-        key = 'flag', id(view.tensor)
+    def flag(self, flag):
+        """The number that `flag` asks (`element_group.Flag`), read once a
+        trip."""
+        key = 'flag', id(flag.view.tensor), flag.bit is not None
         if key not in self.votes:
-            self.votes[key] = _flag(self, view)
+            self.votes[key] = _flag(self, flag)
         return self.votes[key]
 
     def hear(self, section) -> None:
@@ -160,7 +160,7 @@ class _SlotTrip(_LaneTrip):
         from tensorforge.backend.pir.engines import FenceKind
         for product in section.products:
             for flag in product.when:
-                self.flag(flag.view)
+                self.flag(flag)
         if section.flags and self.context.target.backend == 'cuda':
             self.builder.fence(FenceKind.SCHEDULE)
 
@@ -169,14 +169,11 @@ class _SlotTrip(_LaneTrip):
         element, its mask included."""
         key = self.condition(when)
         if key not in self.votes:
-            b, live = self.builder, self.mask
-            for flag in when:
-                holds = self.flag(flag.view)
-                if flag.negated:
-                    holds = b.op('eq', BOOL, holds, 0, hint='g')
-                live = holds if live is None else b.op('and', BOOL, live,
-                                                       holds, hint='g')
-            self.votes[key] = live
+            from tensorforge.backend.instructions.control.conditional import (
+                together)
+            mask = [] if self.mask is None else [(self.mask, False, None)]
+            self.votes[key] = together(self.builder, (*mask, *(
+                (self.flag(flag), flag.negated, flag.bit) for flag in when)))
         return self.votes[key]
 
     def some(self, when):
@@ -720,15 +717,18 @@ def _copied(trip, step) -> None:
         _scaled(trip, step, masked=False)
 
 
-def _flag(trip, view):
-    """A number that says whether an element's steps run (`element_group.
-    Flag`): the element's own, or the one the kernel is handed."""
-    b, symbol = trip.builder, trip.symbols[id(view.tensor)]
-    if view.tensor.addressing is Addressing.SCALAR:
+def _flag(trip, flag):
+    """The number that `flag` asks whether an element's steps run
+    (`element_group.Flag`): the element's own, or the one the kernel is
+    handed; whether it is zero alone where the flag is none of its bits."""
+    tensor = flag.view.tensor
+    b, symbol = trip.builder, trip.symbols[id(tensor)]
+    kind = BOOL if flag.bit is None else ScalarType(tensor.datatype)
+    if tensor.addressing is Addressing.SCALAR:
         bound = symbol.pir_scalar(b)
         return bound if bound is not None else b.rawexpr(
-            symbol.name, type_=BOOL, hint='g', pure=True, movable=True)
-    return b.load(_bound(b, symbol), 0, type_=BOOL, uniform=Uniformity.LANE,
+            symbol.name, type_=kind, hint='g', pure=True, movable=True)
+    return b.load(_bound(b, symbol), 0, type_=kind, uniform=Uniformity.LANE,
                   hint='g')
 
 

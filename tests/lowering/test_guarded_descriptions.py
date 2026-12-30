@@ -338,10 +338,10 @@ def test_a_kernel_description_survives_being_written_out_and_read_back():
     assert {name for name in cache} == {"A", "B", "C", "_scalar0"}
 
 
-@pytest.mark.parametrize("offset", [-4, +1])
+@pytest.mark.parametrize("offset", [-5, +1])
 def test_a_description_from_another_interface_version_is_refused(offset):
     """One older than the oldest this reads, or newer than the newest: the
-    reader speaks 7 to 10 (`YatetoFrontend.READABLE_VERSIONS`)."""
+    reader speaks 7 to 11 (`YatetoFrontend.READABLE_VERSIONS`)."""
     from tensorforge.frontend.yateto import DescriptionReader, YatetoFrontend
 
     description = _matmul_description()

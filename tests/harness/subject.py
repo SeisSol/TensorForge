@@ -154,6 +154,8 @@ class Subject:
         #: How far the numbers go that choose the member of a family, by
         #: alias.
         self.choices: Dict[str, int] = {}
+        #: The numbers whose bits are conditions, by alias.
+        self.words = set()
         views = {}
         for d in descrs:
             for op in d.operations():
@@ -178,6 +180,9 @@ class Subject:
                         self.tensors.setdefault(view.tensor.alias, view.tensor)
                         views.setdefault(view.tensor.alias, []).extend(
                             [] if copied else [view])
+                self.words |= {literal.tensor.tensor.alias
+                               for literal in op.condition or ()
+                               if literal.bit is not None}
                 if not op.writes().tensor.is_tmp:
                     self.written.add(op.writes().tensor.alias)
         #: A scalar's value, by alias: the description's, or one of its own.
@@ -234,8 +239,9 @@ class Subject:
                 flag = literal.tensor.tensor.alias
                 if (literal.READ and flag in self.before
                         and flag not in self.written):
-                    runs &= ((self.before[flag].reshape(-1) != 0)
-                             != bool(literal.negated))
+                    asked = self.before[flag].reshape(-1)
+                    runs &= literal.holds(asked if literal.bit is None
+                                          else asked.astype(np.int64))
             # A condition is asked of every element, whatever the others of
             # its guard say: the kernel reads them together.
             asked = {view.tensor.alias for view in op.condition_reads()}
@@ -285,6 +291,9 @@ class Subject:
         if alias in self.choices:
             return (draw.permutation(int(np.prod(count))).reshape(count)
                     % self.choices[alias]).astype(np.float64)
+        if alias in self.words:
+            # Conditions that are bits of one number, each of them as likely.
+            return draw.integers(-2 ** 31, 2 ** 31, count).astype(np.float64)
         # A condition holds for every other element, in an order of its own.
         out = (draw.permutation(int(np.prod(count))).reshape(count) % 2
                if tensor.datatype is Datatype.BOOL

@@ -164,14 +164,18 @@ def _guarded(d, step):
     condition written again is read as it is by then.  Whether an element has
     a place for an output is an array of its own, named for what it says."""
     literals = [(literal.tensor.tensor.alias if literal.READ else str(literal),
-                 bool(literal.negated))
-                for literal in d.condition]
+                 literal) for literal in d.condition]
 
     def run(arrays):
-        if all(bool(arrays[name].flat[0]) is not negated
-               for name, negated in literals):
+        if all(literal.holds(_whole(literal, arrays[name].flat[0]))
+               for name, literal in literals):
             step(arrays)
     return run
+
+
+def _whole(literal, number):
+    """`number` as an integer, where `literal` asks for a bit of it."""
+    return number if literal.bit is None else int(number)
 
 
 def _member(tensor, arrays) -> np.ndarray:

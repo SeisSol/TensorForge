@@ -35,15 +35,19 @@ class GuardLiteral:
   against a value it never had.
   """
 
-  __slots__ = ('tensor', 'version', 'negated')
+  __slots__ = ('tensor', 'version', 'negated', 'bit')
 
   #: Whether the kernel reads the tensor to know.
   READ = True
 
-  def __init__(self, tensor, version=0, negated=False):
+  def __init__(self, tensor, version=0, negated=False, bit=None):
     self.tensor = tensor
     self.version = version
     self.negated = negated
+    #: The bit of the number, the lowest 0, that says so; None where the
+    #: number as a whole does, by not being zero.  Many conditions of an
+    #: element are then one number, read once and held in one register.
+    self.bit = bit
     # A condition is read, whether or not an operation also reads it: a
     # tensor only a guard names would otherwise have no direction, and its
     # parameter would come out writable where every other operand the kernel
@@ -55,11 +59,19 @@ class GuardLiteral:
 
   def key(self):
     return (id(getattr(self.tensor, 'tensor', self.tensor)),
-            self.version, self.negated)
+            self.version, self.negated, -1 if self.bit is None else self.bit)
+
+  def holds(self, number):
+    """Whether it holds where the tensor is `number`, or for each of an array
+    of them -- integers, where it asks for a bit."""
+    says = (number != 0 if self.bit is None
+            else (number >> self.bit) & 1 != 0)
+    return says != self.negated
 
   def __str__(self):
     name = getattr(getattr(self.tensor, 'tensor', None), 'alias', None) or str(self.tensor)
-    return f'{"!" if self.negated else ""}{name}@{self.version}'
+    bit = '' if self.bit is None else f'.{self.bit}'
+    return f'{"!" if self.negated else ""}{name}{bit}@{self.version}'
 
 
 class PlaceLiteral(GuardLiteral):
@@ -78,6 +90,7 @@ class PlaceLiteral(GuardLiteral):
     self.tensor = tensor
     self.version = 0
     self.negated = False
+    self.bit = None
 
   def __str__(self):
     return f'a place for {self.tensor.tensor.alias}'

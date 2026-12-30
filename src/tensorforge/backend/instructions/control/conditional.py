@@ -14,6 +14,48 @@ from tensorforge.backend.pir.core import Uniformity
 from tensorforge.backend.pir.engines import FenceKind
 
 
+def together(builder, terms):
+  """What the `terms` of a conjunction come to, as one value; None of none.
+
+  Each is `(value, negated, bit)`: what was read of a number, and what a
+  `plan.descriptions.GuardLiteral` asks of it.  The bits asked of one number
+  are one comparison, behind the numbers asked as a whole.
+
+  A negated number is spelled as a comparison against zero rather than a
+  logical not: the operator table has an infix form for `eq` and none for
+  `not`, and a name with no infix form falls through to an unqualified call.
+  """
+  def meets(so_far, each):
+    return each if so_far is None else builder.op('and', BOOL, so_far, each,
+                                                  hint='g')
+
+  def says(value, yes, no):
+    """That the bits `yes` of a number are set and the bits `no` are not."""
+    mask = yes | no
+    word = builder.op('bitand', value.type, value, mask, hint='w')
+    if mask & (mask - 1) == 0:
+      return builder.op('ne' if yes else 'eq', BOOL, word, 0, hint='g')
+    return builder.op('eq', BOOL, word, yes, hint='g')
+
+  out, bits = None, {}
+  for value, negated, bit in terms:
+    if bit is None:
+      out = meets(out, builder.op('eq', BOOL, value, 0, hint='g')
+                  if negated else value)
+    elif bit == 8 * value.type.base.size() - 1:
+      # The last bit is the number's sign: no constant of its type masks it.
+      out = meets(out, builder.op('ge' if negated else 'lt', BOOL, value, 0,
+                                  hint='g'))
+    else:
+      asked = bits.setdefault(id(value), [value, 0, 0])
+      asked[2 if negated else 1] |= 1 << bit
+  for value, yes, no in bits.values():
+    # One bit asked for both ways holds for no number.
+    for each in [(yes, 0), (0, no)] if yes & no else [(yes, no)]:
+      out = meets(out, says(value, *each))
+  return out
+
+
 class ReadConditions(AbstractInstruction):
   """The numbers of the element's own that the guards of a trip ask for,
   read together at its head, and a fence behind them.
@@ -78,9 +120,9 @@ class GuardedRegion(AbstractInstruction):
                ahead: Optional[ReadConditions] = None):
     super().__init__(context)
     self._ahead = ahead
-    #: `(symbol, negated)` per literal, in the order yateto stated them.  Of
-    #: an output that an element may leave out, whether it has a place for it
-    #: (`plan.descriptions.PlaceLiteral`): nothing reads such an output.
+    #: `(symbol, negated, bit)` per literal, in the order yateto stated them.
+    #: Of an output that an element may leave out, whether it has a place for
+    #: it (`plan.descriptions.PlaceLiteral`): nothing reads such an output.
     self._literals = list(literals)
     self._region = list(region)
     self._confine_region()
@@ -125,7 +167,7 @@ class GuardedRegion(AbstractInstruction):
 
   def uses(self) -> Tuple:
     out, seen, defined = [], set(), set()
-    for symbol, _ in self._literals:
+    for symbol, _, _ in self._literals:
       if id(symbol) not in seen:
         seen.add(id(symbol))
         out.append(symbol)
@@ -156,7 +198,7 @@ class GuardedRegion(AbstractInstruction):
 
   def accesses(self) -> Tuple:
     out = []
-    for symbol, _ in self._literals:
+    for symbol, _, _ in self._literals:
       space = MemSpace.from_symbol_type(getattr(symbol, 'stype', None))
       if space is not MemSpace.NONE and not self._asks_for_place(symbol):
         out.append(Access(Effect.READ, space, symbol))
@@ -176,24 +218,20 @@ class GuardedRegion(AbstractInstruction):
     return bool(getattr(symbol.obj, 'optional', False))
 
   def _condition(self, builder):
-    """The conjunction, as one value.
+    """The conjunction, as one value (`together`)."""
+    read = {}
 
-    A negated literal is spelled as a comparison against zero rather than a
-    logical not: the operator table has an infix form for `eq` and none for
-    `not`, and a name with no infix form falls through to an unqualified
-    call.
-    """
-    value = None
-    for symbol, negated in self._literals:
-      literal = None if self._ahead is None else self._ahead.value(symbol)
-      if literal is None:
-        literal = (has_place(builder, symbol) if self._asks_for_place(symbol)
+    def number(symbol):
+      if id(symbol) not in read:
+        value = None if self._ahead is None else self._ahead.value(symbol)
+        if value is None:
+          value = (has_place(builder, symbol) if self._asks_for_place(symbol)
                    else symbol.load(builder, self._context, None, [], False))
-      if negated:
-        literal = builder.op('eq', BOOL, literal, 0, hint='g')
-      value = literal if value is None else builder.op('and', BOOL, value,
-                                                       literal, hint='g')
-    return value
+        read[id(symbol)] = value
+      return read[id(symbol)]
+
+    return together(builder, ((number(symbol), negated, bit)
+                              for symbol, negated, bit in self._literals))
 
   def _declare_windows_early(self, builder, cleared) -> None:
     """Declare the shared windows this body fills ahead of the guard.
@@ -247,5 +285,6 @@ class GuardedRegion(AbstractInstruction):
 
   def __str__(self) -> str:
     terms = ' && '.join(f'{"!" if negated else ""}{symbol.name}'
-                        for symbol, negated in self._literals)
+                        f'{"" if bit is None else f".{bit}"}'
+                        for symbol, negated, bit in self._literals)
     return f'if ({terms}) {{ {len(self._region)} instr }}'

@@ -912,8 +912,8 @@ class _GuardGrouping:
     return tuple(sorted(literal.key() for literal in condition))
 
   def _resolve(self, descr):
-    return [(self._scopes.get_symbol(literal.tensor.tensor), literal.negated)
-            for literal in descr.condition]
+    return [(self._scopes.get_symbol(literal.tensor.tensor), literal.negated,
+             literal.bit) for literal in descr.condition]
 
   def begin(self, descr) -> None:
     """Open the region `descr` belongs to, before `descr` is built."""

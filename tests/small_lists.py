@@ -57,18 +57,24 @@ class Operations:
     are those of a constant that the generator is told, and `alignment` the
     bytes it is told the buffers' addresses are multiples of.  `choices` are
     integers, each with the number that all of its entries are below, and
-    `optional` outputs that some elements of the batch leave out."""
+    `optional` outputs that some elements of the batch leave out.  `bits`
+    states a flag as a bit of an integer: (its name, the bit), or as the
+    integer's not being zero where the bit is None."""
 
     def __init__(self, flags='', temporaries='', shapes=None, stored=None,
                  cells=None, datatype=Datatype.F64, constants='',
-                 numbers=None, alignment=0, choices=None, optional=''):
+                 numbers=None, alignment=0, choices=None, optional='',
+                 bits=None):
         self.flags = flags.split()
+        self.bits = bits or {}
+        self.words = sorted({word for word, _ in self.bits.values()})
         self.optional = optional.split()
         self.choices = choices or {}
         self.temporaries = temporaries.split()
         self.constants = constants.split()
         self.numbers = numbers or {}
-        self.shapes = {**{f: () for f in (*self.flags, *self.choices)},
+        self.shapes = {**{f: () for f in (*self.flags, *self.words,
+                                          *self.choices)},
                        **(shapes or {})}
         self.stored = stored or {}
         self.cells = cells or {}
@@ -273,9 +279,13 @@ class Operations:
         self._written(dest)
 
     def _note(self, descr, when):
-        descr.condition = [GuardLiteral(self._view(name), version, negated)
-                           for name, version, negated in self._literals(when)]
+        descr.condition = [self._literal(*each)
+                           for each in self._literals(when)]
         self.descriptions.append(descr)
+
+    def _literal(self, name, version, negated):
+        word, bit = self.bits.get(name, (name, None))
+        return GuardLiteral(self._view(word), version, negated, bit)
 
     def _literals(self, when):
         return [(name.lstrip('!'), self.versions[name.lstrip('!')],
@@ -308,7 +318,8 @@ class Operations:
                 is_tmp=name in self.temporaries, **pattern,
                 data=self.numbers.get(name), alignment=self.alignment,
                 datatype=(Datatype.BOOL if name in self.flags
-                          else Datatype.I32 if name in self.choices
+                          else Datatype.I32
+                          if name in self.choices or name in self.words
                           else self.datatype))
             self.tensors[name].optional = name in self.optional
         if at is not None:
@@ -402,7 +413,9 @@ class Operations:
         tensor's largest number: a kernel that splits its factors for the
         tensor cores rounds to its own type (`plan.element_group`)."""
         given = [f for f in self.flags
-                 if f in self.tensors and f not in self.temporaries]
+                 if (f in self.tensors
+                     or self.bits.get(f, ('', None))[1] is not None)
+                 and f not in self.temporaries]
         taken = list(itertools.product([1, 0], repeat=len(given)))
         elements = max(batch, len(taken) * (3 if self.optional else 1))
         flags = {f: [taken[e % len(taken)][k] for e in range(elements)]
@@ -416,6 +429,19 @@ class Operations:
                          if (e // len(taken) == 1 or e // len(taken) > 1
                              and draw.integers(0, 2))}
                   for name in self.optional if name in self.tensors}
+        for word in self.words:
+            # Its other bits are whatever they are, and none where a flag
+            # asks for the number as a whole and has had its elements of both.
+            mine = {bit: f for f, (one, bit) in self.bits.items()
+                    if one == word}
+            whole = mine.pop(None, None)
+            flags[word] = [_signed(sum(
+                1 << bit for bit in range(32)
+                if (flags[mine[bit]][e] if bit in mine
+                    else (whole is None or e // len(taken) % 2)
+                    and draw.integers(0, 2)))) for e in range(elements)]
+            if whole is not None:
+                flags[whole] = [int(number != 0) for number in flags[word]]
         lanes, mults = kernel_eval.launch_geometry(generator.get_launcher())
         text = generator.get_kernel()
         if 'sycl::queue' in text:
@@ -442,7 +468,7 @@ class Operations:
             nulls={names[name]: left_out
                    for name, left_out in absent.items()},
             preset={'flags0': [e not in masked for e in range(elements)],
-                    **{names[f]: flags[f] for f in flags},
+                    **{names[f]: flags[f] for f in flags if f in names},
                     # Nothing of an operator the kernel does not take but
                     # reads from a copy in its file (`Residence.MODULE`).
                     **{names[c]: constant(c) for c in self.constants
@@ -470,6 +496,8 @@ class Operations:
         out = {'shared memory': [str(s) for s in strays]} if strays else {}
         for element in range(elements):
             want = {name: read(name, element, False) for name in names}
+            want.update({f: flags[f][element] for f in self.bits
+                         if f in flags})
             if element not in masked:
                 want = {name: want[name] if element in absent.get(name, ())
                         else now for name, now in self.expected(want).items()}
@@ -479,6 +507,11 @@ class Operations:
                 if not off <= within * largest:
                     out.setdefault(name, []).append(element)
         return out
+
+
+def _signed(word):
+    """The 32-bit integer whose bits those of `word` are."""
+    return word - 2 ** 32 if word >= 2 ** 31 else word
 
 
 def _window(at):

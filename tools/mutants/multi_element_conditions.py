@@ -6,7 +6,7 @@ columns than the lanes hold, in the slot form
 (`tests/multi_element/test_slot_conditions.py`)."""
 
 from .edits import sub
-from .files import ME_GROUP, ME_SECTION
+from .files import CONDITIONAL, ME_GROUP, ME_SECTION
 
 GROUPS = {
     'slotconditions': ('tests/multi_element/test_slot_conditions.py -n 8', [
@@ -48,8 +48,8 @@ GROUPS = {
         ("a pass under a condition written for every element",
          sub(ME_SECTION, "        self.live = self.asked(when)\n", "        self.live = self.mask\n", 1)),
         ("a condition turned around",
-         sub(ME_SECTION, "                if flag.negated:\n                    holds = b.op(",
-             "                if not flag.negated:\n                    holds = b.op(", 1)),
+         sub(CONDITIONAL, "                  if negated else value)\n",
+             "                  if not negated else value)\n", 1)),
         ("the conditions read by the passes that ask",
          sub(ME_SECTION, "            trip.hear(section)\n", "", 1)),
         ("the reads of the conditions with no fence behind them",
@@ -66,5 +66,12 @@ GROUPS = {
         ("a lane past the output's columns that reads what another writes",
          sub(ME_SECTION, "        span = self.span(tensor) if id(tensor) in self.written else None\n",
              "        span = None\n", 1)),
+        # The bits of one number.
+        ("two bits of a number one condition",
+         sub(ME_GROUP, "                      flag.negated, flag.bit) for flag in when)\n",
+             "                      flag.negated) for flag in when)\n", 1)),
+        ("a bit asked of whether the number is zero",
+         sub(ME_SECTION, "    kind = BOOL if flag.bit is None else ScalarType(tensor.datatype)\n", "    kind = BOOL\n",
+             1)),
     ]),
 }

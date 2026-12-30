@@ -946,11 +946,12 @@ GROUPS['guardedtemporaries'] = (
      sub(PLAN, '        return frozenset(literal.key() for literal in '
                'descr.condition or ())\n', '        return frozenset()\n', 1)),
     ('a condition the use stands under taken for open',
-     sub(PLAN, '                for tensor, version, negated in under}\n',
-         '                for tensor, version, negated in ()}\n', 1)),
+     sub(PLAN, '                for tensor, version, negated, bit in under}\n',
+         '                for tensor, version, negated, bit in ()}\n', 1)),
     ('a condition and its opposite taken for one',
-     sub(PLAN, '                   if all(fell[tensor, version] == negated\n',
-         '                   if all(fell[tensor, version]\n', 1)),
+     sub(PLAN, '                   if all(fell[tensor, version, bit] == '
+               'negated\n',
+         '                   if all(fell[tensor, version, bit]\n', 1)),
     ('one way for the conditions to fall looked at',
      sub(PLAN, 'itertools.product((False, True), repeat=len(left))',
          'itertools.product((False,), repeat=len(left))', 1)),
@@ -982,8 +983,8 @@ GROUPS['conditionsahead'] = (
     'tests/lowering/test_guarded_descriptions.py -n 4', [
         ('each guard reading its own number',
          sub(CONDITIONAL,
-             '      literal = None if self._ahead is None else self._ahead.value(symbol)\n',
-             '      literal = None\n', 1)),
+             '        value = None if self._ahead is None else self._ahead.value(symbol)\n',
+             '        value = None\n', 1)),
         ('no fence behind the reads',
          sub(CONDITIONAL, "    if self._context.target.backend == 'cuda':\n",
              '    if False:\n', 1)),

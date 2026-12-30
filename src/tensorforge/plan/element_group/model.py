@@ -127,17 +127,19 @@ def _covers(outer: Range, inner: Range) -> bool:
 class Flag(NamedTuple):
     """One term of the condition an operation runs under (`plan.descriptions.
     GuardLiteral`): that a number of the element's own is true, or that it is
-    not (`negated`).  No operation of the kernel writes it."""
+    not (`negated`), or so a `bit` of the number.  No operation of the kernel
+    writes it."""
 
     view: object
     negated: bool
+    bit: Optional[int] = None
 
 
 def condition(when: Sequence[Flag]) -> FrozenSet:
     """What a condition says, whatever order its terms are in: two that are
     equal hold for the same elements."""
     return frozenset((id(flag.view.tensor), tuple(flag.view.offset),
-                      flag.negated) for flag in when)
+                      flag.negated, flag.bit) for flag in when)
 
 
 @dataclass(frozen=True)

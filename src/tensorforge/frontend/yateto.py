@@ -139,14 +139,34 @@ class DescriptionReader(Reader):
     `None` is the guard that never holds -- yateto has already decided the
     statement is dead. An empty list is the guard that always holds. Every
     other list is a conjunction, each literal naming a rank-0 condition
-    tensor, the version of it that is meant, and whether it is negated.
+    tensor, the version of it that is meant, whether it is negated, and
+    maybe the bit of it that is asked for.
     """
     if condition is None:
       return None
     return [GuardLiteral(self.tensor_ref(literal['tensor']),
                          literal['version'],
-                         literal['negated'])
+                         literal['negated'], self._bit(literal))
             for literal in condition]
+
+  def _bit(self, literal):
+    """The bit that a guard's literal asks its number for (`YatetoFrontend.
+    INTERFACE_VERSION`, 11), or None."""
+    bit = literal.get('bit')
+    if bit is None:
+      return None
+    if self._version < 11:
+      raise NotImplementedError(
+        f'interface version {self._version} has no condition that is a bit '
+        f'of a number, and this description states one.')
+    tensor = self.tensor_ref(literal['tensor']).tensor
+    bits = {Datatype.I8: 8, Datatype.I16: 16, Datatype.I32: 32,
+            Datatype.I64: 64}.get(tensor.datatype, 0)
+    if not 0 <= bit < bits:
+      raise NotImplementedError(
+        f'a condition is bit {bit} of {tensor.alias}, a number of type '
+        f'{tensor.datatype}.')
+    return bit
 
   #: Operations that a multilinear describes exactly. A pointwise product is
   #: a multilinear over which no axis is contracted, and a sum over one axis
@@ -497,8 +517,8 @@ class DescriptionReader(Reader):
 
     values = self._values(d['values'])
     is_temporary = d['flags']['temporary']
-    if 'optional' not in d['flags'] and self._version not in (7, 8):
-      # Version 9 states it for every tensor.
+    if 'optional' not in d['flags'] and self._version in (9, 10):
+      # They state it for every tensor.
       raise NotImplementedError(
         f'tensor {name}: interface version {self._version} states whether '
         f'an element may leave a tensor out, and this one does not.')
@@ -614,7 +634,8 @@ class DescriptionReader(Reader):
   def _options(self, description) -> Options:
     """What the kernel asks for in its build (`YatetoFrontend.
     INTERFACE_VERSION`, 10)."""
-    if ('options' in description) != (self._version >= 10):
+    if ('options' in description if self._version < 10 else
+        self._version == 10 and 'options' not in description):
       raise NotImplementedError(
         f'interface version {self._version} '
         + ('states what a kernel asks for in its build, `options`, and this '
@@ -1012,16 +1033,21 @@ class YatetoFrontend:
   #: 10: `options`, what the kernel asks for in its build and no other one
   #:    does: the generator's options by name (`common.options.of_a_kernel`),
   #:    none where it asks for nothing.
-  INTERFACE_VERSION = 10
+  #: 11: a term of a condition may name the `bit` of its number that says so
+  #:    (`GuardLiteral.bit`).  And what does not say anything may be left out:
+  #:    that a tensor is not `optional`, and that a kernel asks for no
+  #:    `options`.
+  INTERFACE_VERSION = 11
 
   #: The versions a description may state.  7 as well as 8: a version 7
   #: description has no binding because it could state none, and every
   #: formula it has means the defaults, which is what an absent binding is
   #: read as (`DescriptionReader._bound`) -- so the recordings made against
   #: it read as they always did.  So do those of version 8, in which every
-  #: element has every output, and of version 9, in which no kernel asks for
-  #: options of its own.  Anything else is refused.
-  READABLE_VERSIONS = (7, 8, 9, 10)
+  #: element has every output, of version 9, in which no kernel asks for
+  #: options of its own, and of version 10, in which every condition is a
+  #: number of its own.  Anything else is refused.
+  READABLE_VERSIONS = (7, 8, 9, 10, 11)
 
   #: The kernels built here read their operands as the device holds them.
   #:

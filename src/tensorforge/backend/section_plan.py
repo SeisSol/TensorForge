@@ -255,18 +255,18 @@ class SectionPlan:
         `under`.  Where these are too many to go through, once those that run
         whichever way they fall: zeros nobody needs are the worst that comes
         of it."""
-        held = {(tensor, version): negated
-                for tensor, version, negated in under}
-        left = sorted({(tensor, version) for _, guard in writes
-                       for tensor, version, _ in guard} - set(held))
+        held = {(tensor, version, bit): negated
+                for tensor, version, negated, bit in under}
+        left = sorted({(tensor, version, bit) for _, guard in writes
+                       for tensor, version, _, bit in guard} - set(held))
         if len(left) > MOST_CONDITIONS:
             yield [one for one in writes if one[1] <= under]
             return
         for fall in itertools.product((False, True), repeat=len(left)):
             fell = {**held, **dict(zip(left, fall))}
             yield [one for one in writes
-                   if all(fell[tensor, version] == negated
-                          for tensor, version, negated in one[1])]
+                   if all(fell[tensor, version, bit] == negated
+                          for tensor, version, negated, bit in one[1])]
 
     # -- the initialization check ---------------------------------------- #
 
