@@ -24,10 +24,10 @@ from tensorforge.plan.element_group.measured import (
     MEASURED, STAND_IN, TILE_ARCHS, WORK_SPAN, DispatchChoice, FormChoice,
     LanesOnlyChoice, _states)
 from tensorforge.plan.element_group.model import (
-    ASYNC_LOWERINGS, BF16X6_2, BF16X6_BLOCK, HALVES, MIN_ELEMENTS,
-    SHARED_RESERVE, TARGETS, Cones, GroupSection, accuracy_asked,
-    mixed_projections, mixes_intermediate, operator_numbers, operator_work,
-    output_columns, read_then_added, slot_signature, unstored)
+    ASYNC_LOWERINGS, BF16X6_2, BF16X6_BLOCK, HALVES, MATRIX_LOWERINGS,
+    MIN_ELEMENTS, SHARED_RESERVE, TARGETS, WARP_LANES, Cones, GroupSection,
+    accuracy_asked, mixed_projections, mixes_intermediate, operator_numbers,
+    operator_work, output_columns, read_then_added, slot_signature, unstored)
 from tensorforge.plan.element_group.reading import classify
 from tensorforge.plan.element_group.slots import slot_lines, slots_plan
 from tensorforge.plan.element_group.tile import (
@@ -296,6 +296,8 @@ def fill(section: GroupSection, context,
         elements = table_elements(lowerings[0])
         while True:
             for lowered in lowerings:
+                if held_off_sum(lowered) is not None:
+                    continue
                 # The asynchronous engines' own sizes (`engine_elements`).
                 taken = engine_elements(lowered, elements)
                 if taken is None:
@@ -358,10 +360,38 @@ def fill(section: GroupSection, context,
                     other.section, engine_note=note)), ''
         return group, ''
     candidates = [lowerings for lowerings, _ in candidates]
+    why = held_off_sum(candidates[-1][0])
+    if why is not None:
+        return None, why
     return None, (f'the operators and a group of {MIN_ELEMENTS} take '
                   f'{shared_bytes(candidates[-1][0], MIN_ELEMENTS)} B of '
                   f'shared memory, more than the {budget} B a block has: the '
                   f'operator needs to be streamed')
+
+
+def held_off_sum(section: GroupSection) -> Optional[str]:
+    """Why the warp form does not compute `section` in these lowerings, or
+    None: one of its steps adds into an intermediate what another wrote, and
+    not every lane comes where a lane reads its sum and stores it -- the
+    barrier owed between the two has no place there.  The lanes past an FMA
+    step's outputs, where those are no whole warps, are held off by a
+    condition (`multi_element._chunks`); and each warp of a matrix step makes
+    as many trips as it has units."""
+    for step in section.steps:
+        if step.assigns or not step.dest.is_tmp:
+            continue
+        if step.lowering in MATRIX_LOWERINGS:
+            return (f'a matrix product adds into {step.dest.alias} what '
+                    f'another wrote of it, each warp in trips of its own')
+        if step.lowering not in ('fma', 'rows'):
+            continue
+        rows = (step.rows[1] - step.rows[0] if step.terms is None
+                else len(step.terms.order))
+        if rows * (step.cols[1] - step.cols[0]) % WARP_LANES:
+            return (f'a product adds into {step.dest.alias} what another '
+                    f'wrote of it, under the condition that holds the lanes '
+                    f'past its outputs off')
+    return None
 
 
 def lanes_only_nvidia(section: GroupSection, context) -> bool:

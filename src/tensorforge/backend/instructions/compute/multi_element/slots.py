@@ -53,6 +53,7 @@ class _SlotTrip(_LaneTrip):
         self.carried = carried
         self.mapping, self.exchange = plan.mapping, plan.exchange
         self.slot_terms = element_group.slot_terms
+        self.slot_leaves = element_group.slot_leaves
         self.widths = element_group.slot_widths(self.section, context)
         self.width = self.widths[0]
         #: Whether a tile assigned in part is stored by halves
@@ -75,9 +76,6 @@ class _SlotTrip(_LaneTrip):
         self.first = b.op('sub', INDEX, self.lane, self.quantity, hint='f')
         self.origin = self.cones.cols[0]
         self.column = _index(b, 'add', self.quantity, self.origin, 'p')
-        #: The column read of a tensor of fewer than the output has
-        #: (`narrowed`), by where its own end.
-        self.narrow: Dict[int, object] = {}
         #: Where the pass works its rows a few at a time (`_parts`): the rows
         #: it reads of the lane's columns, by tensor, and the tiles read of
         #: them, held for the parts behind; None elsewhere.
@@ -129,21 +127,6 @@ class _SlotTrip(_LaneTrip):
         if self.areas is not None and self.areas.holds(tensor):
             return self.areas.get(self, tensor, row)
         return super().own(tensor, row, col)
-
-    def narrowed(self, tensor, col):
-        """The column a lane reads of a tensor of fewer columns than the
-        output: its own, or the first where the tensor has none for it --
-        numbers of the element's that nothing takes from the lane
-        (`element_group.plan_exchange`, `windowed`)."""
-        end = int(tensor.bbox.upper()[1])
-        if col is not self.column or end >= self.cones.cols[1]:
-            return col
-        if end not in self.narrow:
-            b = self.builder
-            self.narrow[end] = b.op(
-                'select', INDEX, b.op('lt', BOOL, col, end, hint='n'), col,
-                self.origin, hint='p')
-        return self.narrow[end]
 
     def covered(self, tensor, row, col):
         """The entry at `row` of the lane's column of an operand whose columns
@@ -268,11 +251,12 @@ class _SlotTrip(_LaneTrip):
     def coefficient(self, product, term: int):
         """The lane's coefficient of `term` in `product`: its element's small
         operand at the quantity the term brings and the lane's column; zero
-        where a shuffle brings the lane nothing (`Exchange.received`).
+        where a shuffle brings the lane nothing (`Exchange.received`), or a
+        column that the product leaves out (`element_group.slot_leaves`).
         Under broadcasts the quantity is the term's, the same in every lane:
         the row a number, the read at an offset of the column's."""
         small = product.second.tensor
-        key = ('coefficient', id(small), term)
+        key = ('coefficient', id(small), term, product.depth)
         if key not in self.small:
             b, fp = self.builder, self.fp
             valid = None
@@ -286,7 +270,15 @@ class _SlotTrip(_LaneTrip):
                 row = _index(b, 'add', got, self.origin, 'g')
                 if not self.exchange.full(term, self.mapping):
                     valid = b.op('ne', BOOL, source, self.lane, hint='v')
-            index = self.anchored(_address(b, small, row, self.column))
+            if self.slot_leaves(self.group.lanes, product, self.origin,
+                                term):
+                summed = b.op('lt', BOOL, row, product.depth[1], hint='v')
+                row = b.op('select', INDEX, summed, row, self.origin,
+                           hint='g')
+                valid = summed if valid is None else b.op(
+                    'and', BOOL, valid, summed, hint='v')
+            index = self.anchored(_address(b, small, row, self.narrowed(
+                small, self.column)))
             memory = _bound(b, self.symbols[id(small)])
             if small.is_dense():
                 value = b.load(memory, index, type_=fp,

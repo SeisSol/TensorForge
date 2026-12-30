@@ -65,6 +65,21 @@ def _written(src: str, geometry, block: bool = True) -> dict:
     return written
 
 
+def test_an_opaque_zero_behind_an_expression():
+    """`opaqueZeroAfter(x)` (`hip.h`) is an index, `x` a value's name or the
+    product the emitter inlined."""
+    text = '''void kernel(float* m0, const float* m1) {
+      float a = m1[threadIdx.x];
+      m0[threadIdx.x + ZERO] = a;
+    }'''
+    plain, *others = (
+        ke.evaluate_wave(text.replace('ZERO', zero), 4, seed=17,
+                         globals_only=True)
+        for zero in ('0', 'tensorforge::opaqueZeroAfter(a)',
+                     'tensorforge::opaqueZeroAfter((a * a))'))
+    assert ('m0', 3) in plain and others == [plain, plain]
+
+
 def test_a_copy_the_block_shares_is_whole_with_every_multiplication():
     """`preload_globals` copies its operator with every thread of the block
     -- a sixteenth of it by each multiplication on sm_86 -- so the kernel

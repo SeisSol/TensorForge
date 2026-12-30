@@ -113,6 +113,30 @@ def _step(system='elastic', order=4, precision='s', stored=False):
     return _used(d if stored else _unwritten(d))
 
 
+def _kept(then, order=4):
+    """The step with its time integral in an intermediate that the element's
+    `I` is a copy of, as a kernel states it that reads the integral again:
+    `then` in a second copy, `J`, or in a derivative of it."""
+    d = _step(order=order)
+    whole = corrector._tensor(d, 'I')
+    for view in _views(d):
+        view['name'] = 'integral' if view['name'] == 'I' else view['name']
+    d['tensors'] += [{**whole, 'name': 'integral', 'addressing': 'n*N+o&',
+                      'flags': {**whole['flags'], 'temporary': True}},
+                     {**whole, 'name': 'J'}]
+    plain = d['operations'][-1]                     # Q += dQ(0)
+    assert [view['name'] for view in plain['args']] == ['dQ(0)']
+    again = plain if then == 'copy' else next(
+        op for op in d['operations']
+        if op['args'][0]['name'].startswith('kDivMTDegree('))
+    for name, op in (('I', plain), ('J', again)):
+        op = copy.deepcopy(op)
+        op['result']['name'], op['args'][-1]['name'] = name, 'integral'
+        op['linear']['add'] = False
+        d['operations'].append(op)
+    return d
+
+
 KERNELS = {'predictor': _predictor, 'step': _step}
 
 #: The orders the fixtures hold both kernels at.
@@ -774,6 +798,20 @@ def test_every_output_in_the_slot_form(kernel, system, order, precision,
     group = gen.built._element_group
     assert eg.plan_form(group) == 'slots'
     _judged(gen, group.elements + 7, precision, True)
+
+
+@pytest.mark.oracle
+@pytest.mark.parametrize('form', ['slots', 'element'])
+@pytest.mark.parametrize('then', ['copy', 'derivative'])
+def test_the_integral_read_again(then, form):
+    """Each scaled copy adds an order to it, and the next copy of it reads
+    the sum with the last."""
+    gen = me._generate(corrector._read(_kept(then)), carry._context()
+                       if form == 'slots' else me._context('sm_90', 's'))
+    group = gen.built._element_group
+    assert eg.plan_form(group) == form
+    _judged(gen, 5 if group is None else group.elements + 7, 's',
+            form == 'slots')
 
 
 @pytest.mark.oracle

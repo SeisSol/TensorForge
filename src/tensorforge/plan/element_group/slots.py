@@ -16,8 +16,8 @@ from typing import (TYPE_CHECKING, Dict, FrozenSet, List, NamedTuple, Optional,
 
 from tensorforge.common.basic_types import Datatype
 from tensorforge.plan.element_group.lanes import (
-    Lanes, blocked_output, copy_refusal, lane_elements, lane_literal_cap,
-    lane_literals, lane_values, lanes_only, phase_refusal)
+    Lanes, blocked_output, copied_columns, copy_refusal, lane_elements,
+    lane_literal_cap, lane_literals, lane_values, lanes_only, phase_refusal)
 from tensorforge.plan.element_group.measured import FEW, MANY, SLOT_AHEAD
 from tensorforge.plan.element_group.model import (
     Cones, GroupSection, Kind, Product, mixed_projections, output_columns,
@@ -401,24 +401,40 @@ def slot_terms(plan: 'Lanes', product: Product, first: int) -> List[int]:
     may be nonzero and the exchange is no broadcast; then each shuffle that
     brings some lane a quantity whose coefficient may be (`Exchange`)."""
     mapping, exchange = plan.mapping, plan.exchange
-    small = product.second.tensor
 
-    def inside(col):
-        return product.cols[0] <= col < product.cols[1]
+    def taken(row, q):
+        return (product.cols[0] <= first + q < product.cols[1]
+                and product.depth[0] <= first + row < product.depth[1]
+                and _possible(product.second.tensor, first + row, first + q))
 
     terms = []
     # Under broadcasts a lane's own column is one of them: no term of its own.
-    if not exchange.broadcast and any(
-            inside(first + q) and _possible(small, first + q, first + q)
-            for _, _, _, q in mapping.items):
+    if not exchange.broadcast and any(taken(q, q)
+                                      for _, _, _, q in mapping.items):
         terms.append(-1)
     for k in range(exchange.count):
-        if any(exchange.received[k][lane] >= 0 and inside(first + q)
-               and _possible(small, first + exchange.received[k][lane],
-                             first + q)
+        if any(exchange.received[k][lane] >= 0
+               and taken(exchange.received[k][lane], q)
                for lane, _, _, q in mapping.items):
             terms.append(k)
     return terms
+
+
+def slot_leaves(plan: 'Lanes', product: Product, first: int,
+                term: int) -> bool:
+    """Whether `term` (`slot_terms`) is a column for some lane that the
+    mixing `product` leaves out of its sum: its own past the columns of an
+    operand of fewer than the output, or one that a shuffle brings it for
+    another product.  A lane that a shuffle brings nothing reads itself, and
+    the coefficient of its own column, which nothing takes from it: no less
+    a row that the small operand must have, of the lanes without an item
+    too."""
+    mapping, exchange = plan.mapping, plan.exchange
+    if term >= 0 and exchange.broadcast:
+        return False  # the term's column, the same for each
+    brought = exchange.received[term] if term >= 0 else (-1,) * mapping.width
+    return any(first + (q if q >= 0 else lane % mapping.lanes)
+               >= product.depth[1] for lane, q in enumerate(brought))
 
 
 def slot_shuffles(section: GroupSection, plan: 'Lanes') -> int:
@@ -536,11 +552,17 @@ def _chained_slots(section: GroupSection,
     other columns from the lanes that wrote them, by the phase's shuffles
     -- the copies alone of a phase each lane its columns of.  One lead for
     every phase: their outputs' columns are one quantity axis.  Not a phase
-    that reads another's intermediate (`phase_refusal`)."""
+    that reads another's intermediate (`phase_refusal`), nor a copy of other
+    columns than its phase's (`copied_columns`)."""
+    copied = copied_columns(section)
+    if copied is not None:
+        return None, copied
     plans: List[Optional[Lanes]] = []
+    alone: Set[int] = set()         # the columns of the copies alone
     for phase in section.phases():
         if not phase.main:
             plans.append(None)
+            alone.add(phase.scales[-1].cols[1] - phase.scales[-1].cols[0])
             continue
         why = phase_refusal(section, phase)
         if why is not None:
@@ -554,7 +576,8 @@ def _chained_slots(section: GroupSection,
     taken = [p for p in plans if p is not None]
     if not taken:
         return None, 'a chained section of copies alone'
-    if len({p.mapping for p in taken}) > 1:
+    if (len({p.mapping for p in taken}) > 1
+            or alone - {taken[0].mapping.quantities}):
         return None, ('phases of other columns, which no one lead lays '
                       'out')
     first = taken[0]
@@ -1048,19 +1071,20 @@ def slot_passes(section: GroupSection, plans: Sequence[Optional[Lanes]]
                 ) -> List[SlotPass]:
     """The passes of a chained section in the slot form, in order
     (`multi_element._slots`): of each phase the steps that compute its
-    output, then its scaled copies one by one, which find that output in
-    registers."""
+    output, then its scaled copies one by one, which find in registers what
+    those steps and the copies ahead wrote of that output."""
     size = 2 if section.dtype is Datatype.F64 else 1
     passes = []
     for phase, plan in zip(section.phases(), plans):
-        output, held = None, 0
+        output, held, mine = None, 0, set()
         if phase.main:
             sub = section.phase_section(phase)
             cones = Cones(sub)
             output, first = cones.outputs[0].dest, cones.cols[0]
             rows = [i for i in range(*plan.ranges[0])
                     if cones.rows[0] <= i < cones.rows[1]]
-            written = {id(output): set(cones.written(rows))}
+            mine = set(cones.written(rows))
+            written = {id(output): set(mine)}
             held = len(rows) * size
             assigns = cones.outputs[0].assigns
             passes.append(SlotPass(
@@ -1075,10 +1099,13 @@ def slot_passes(section: GroupSection, plans: Sequence[Optional[Lanes]]
             reads, adds, assigns = {}, {}, {}
             for p in step.products:
                 rows = set(range(*_range(p.first, 0)))
-                if p.first.tensor is not output:
-                    reads.setdefault(id(p.first.tensor), set()).update(rows)
+                read = rows - (mine if p.first.tensor is output else set())
+                if read:
+                    reads.setdefault(id(p.first.tensor), set()).update(read)
                 into = adds if p.add else assigns
                 into.setdefault(id(p.dest.tensor), set()).update(rows)
+                if p.dest.tensor is output:
+                    mine |= rows
             # The phase's output stays for the last copy of it.
             later = any(p.first.tensor is output
                         for s in phase.scales[n:] for p in s.products)

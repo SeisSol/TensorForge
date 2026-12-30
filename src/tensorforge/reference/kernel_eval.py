@@ -1161,6 +1161,9 @@ class Slot:
         #: (`evaluate_wave`, `shared`).
         self.end: Optional[int] = None
         self.strays: Dict[Tuple[str, str], 'Stray'] = {}
+        #: By array, how many numbers the place it starts at is a multiple of
+        #: (`evaluate_wave`, `starts`).
+        self.starts: Dict[str, int] = {}
         #: The statement the lanes are at, for those.
         self.statement = ''
         #: The operands `reread` found as they were, by identity, since a
@@ -2496,8 +2499,9 @@ def _py(expr: str) -> str:
     # `opaqueZero()`, the zero an `asm volatile` hands over so that an
     # address is formed where it is read (`hip.h`): zero.
     e = re.sub(r'\btensorforge::opaqueZero\s*\(\s*\)', '0', e)
-    # `opaqueZeroAfter(x)`: zero as well, after `x` (`hip.h`).
-    e = re.sub(r'\btensorforge::opaqueZeroAfter\s*\(\s*\w+\s*\)', '0', e)
+    # `opaqueZeroAfter(x)`: zero as well, after `x` (`hip.h`), a name or an
+    # expression the emitter inlined.
+    e = re.sub(r'\btensorforge::opaqueZeroAfter\s*\(', 'ZEROAFTER(', e)
     # `opaque(x)`, `x` an `asm volatile` hands back unchanged (`hip.h`).
     e = re.sub(r'\btensorforge::opaque\s*\(', '(', e)
     # `bufferLoad<T, N>(r, i, keep)`: `N` elements of `T` through the
@@ -2850,6 +2854,7 @@ class Interp:
         self.env['BUFLOAD'] = _buffer_load
         self.env['VEC'] = lambda *xs: Vec(xs)
         self.env['FMA'] = lambda a, b, c: a * b + c
+        self.env['ZEROAFTER'] = lambda value: 0
         # `tensorforge::tmemWarpAddress`: the lane 32 (w % 4) of the warp w
         # this thread is in, in the address's upper half.
         self.env['TILENEXT'] = self._tile_next
@@ -4472,8 +4477,10 @@ class Interp:
     def _place(count: int, at: Ptr) -> int:
         """Where `at` lies in the access of `count` numbers that holds it.
         Each array starts at a place of its own, by its name: an element's
-        pointer promises nothing but its type."""
-        return (zlib.crc32(at.base.encode()) + at.off) % count
+        pointer promises nothing but its type, and what the run is told of
+        its layout (`Slot.starts`)."""
+        grain = 1 if at.mem is None else at.mem.starts.get(at.base, 1)
+        return (zlib.crc32(at.base.encode()) * grain + at.off) % count
 
     def _vector(self, count: int, src: Ptr, at: int) -> Vec:
         """The `count` numbers from `src[at]` on, in one load."""
@@ -5692,7 +5699,8 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
                   scalars: Optional[Dict[str, object]] = None,
                   wave: int = 64,
                   limit: int = LIMIT, shared: Optional[int] = None,
-                  strays: Optional[List[Stray]] = None) -> Dict:
+                  strays: Optional[List[Stray]] = None,
+                  starts: Optional[Dict[str, int]] = None) -> Dict:
     """Run one kernel body for `lanes` lanes together; return the memory.
 
     The difference from calling `evaluate` per lane is that the lanes share
@@ -5738,6 +5746,9 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
     and drops what it reads, so the numbers do not show it.  Elements of the
     kernel's type, one a slot, as the allocator counts them.
 
+    `starts` is, by array, how many numbers the place it starts at is a
+    multiple of, where its layout says so (`Interp._place`).
+
     The lanes run are those of the block's first multiplication, unless
     `block` asks for all `mults` of them.  What the block does together
     before its batch loop -- copying an operand all elements read into
@@ -5758,6 +5769,7 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
         mem.tracker = Races(lanes=own, text=body)
     if strays is not None:
         mem.end = shared
+    mem.starts.update(starts or {})
     #: The names of every lane of every block.  Scratch arrays go by their
     #: identity, so none may take another's place before the last block ran.
     names: List[Dict[str, object]] = []

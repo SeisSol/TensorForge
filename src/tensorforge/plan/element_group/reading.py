@@ -36,6 +36,24 @@ def _addressed(tensor) -> Optional[Role]:
     return None
 
 
+def _window(sub) -> Tuple[Range, Range]:
+    """The rows and the columns of a view, a matrix's."""
+    return _range(sub, 0), _range(sub, 1)
+
+
+def _within(spans: Sequence[Tuple[Range, Range]], sub) -> bool:
+    """Whether one of `spans`, the windows written of a tensor, has all that
+    `sub` views of it."""
+    return any(_covers(rows, _range(sub, 0)) and _covers(cols, _range(sub, 1))
+               for rows, cols in spans)
+
+
+def _written(product):
+    """The view whose window `product` writes of its result: a copy's is its
+    source's, of whose rows alone it adds something."""
+    return product.first if product.kind is Kind.SCALE else product.dest
+
+
 def _whole(sub) -> bool:
     """Whether a view is its tensor's whole box."""
     box = sub.tensor.bbox
@@ -272,6 +290,8 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
     # The sums an intermediate gathers for an element's tensor, as products
     # into that tensor; `at`, the operation each product is of.
     read = _read_later(products)
+    if not read:
+        return None, 'nothing the section computes leaves the kernel'
     products, at, why = _gathered(_unstored_orders([products[n]
                                                     for n in read]))
     if why:
@@ -287,15 +307,29 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
     # order 0 and adds the volume's sum of the orders into it last -- or
     # assigned as a whole, as that predictor does where the corrector ahead
     # of it is part of the same section, whose sum with `Q` is the order 0.
-    # Its phases read it before the first of them writes it, each lane the
-    # columns of its own element.
+    # Its phases read it before the first of them writes it (`_overwritten`),
+    # each lane the columns of its own element.
+    # What an assignment of a window leaves of a tensor is zero as the list
+    # states it, and in a chained section what memory held (`windows`):
+    # nothing reads it or adds to it.  Nor to what one leaves of an
+    # intermediate, which in shared memory is another group's.
     writes: Dict[int, List[int]] = {}
     spans_of: Dict[int, List[Tuple[Range, Range]]] = {}
+    beyond: List[str] = []
     for n, p in enumerate(products):
-        if not p.dest.tensor.is_tmp:
-            writes.setdefault(id(p.dest.tensor), []).append(n)
-            spans_of.setdefault(id(p.dest.tensor), []).append(
-                (_range(p.dest, 0), _range(p.dest, 1)))
+        t = p.dest.tensor
+        if t.is_tmp:
+            continue
+        spans = spans_of.setdefault(id(t), [])
+        if not p.add and spans:
+            return None, (f'operation {at[n]} assigns {t.alias}, which one '
+                          f'ahead of it wrote')
+        if (p.add and any(not products[m].add for m in writes.get(id(t), ()))
+                and not _within(spans, _written(p))):
+            beyond.append(f'operation {at[n]} adds into {t.alias} where the '
+                          f'assignment ahead of it writes nothing')
+        spans.append(_window(_written(p)))
+        writes.setdefault(id(t), []).append(n)
     updated = {key for key, ns in writes.items()
                if (all(products[m].add for m in ns)
                    or not products[ns[0]].add
@@ -315,9 +349,7 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
             if max(writes[id(t)]) > n:
                 return None, (f'{t.alias} is written and read in the '
                               f'section, read before its last write')
-            rows, cols = _range(sub, 0), _range(sub, 1)
-            if not any(_covers(r, rows) and _covers(c, cols)
-                       for r, c in spans_of[id(t)]):
+            if not _within(spans_of[id(t)], sub):
                 return None, (f'operation {at[n]} reads {t.alias} where '
                               f'nothing wrote it')
             rereads = True
@@ -325,6 +357,8 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
                              for p in products)
     if windows and not chained:
         return None, windows[0]
+    if beyond:
+        return None, beyond[0]
     # Intermediates: assigned before anything reads or adds to them, and
     # read only where written.
     assigned: Dict[int, List[Tuple[Range, Range]]] = {}
@@ -337,9 +371,7 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
             if spans is None:
                 return None, (f'operation {at[n]} reads {t.alias} before '
                               f'anything writes it')
-            rows, cols = _range(sub, 0), _range(sub, 1)
-            if not any(_covers(r, rows) and _covers(c, cols)
-                       for r, c in spans):
+            if not _within(spans, sub):
                 return None, (f'operation {at[n]} reads {t.alias} where '
                               f'nothing wrote it')
         t = p.dest.tensor
@@ -347,11 +379,20 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
             if p.add and id(t) not in assigned:
                 return None, (f'operation {at[n]} adds into {t.alias}, '
                               f'which nothing assigned')
-            assigned.setdefault(id(t), []).append(
-                (_range(p.dest, 0), _range(p.dest, 1)))
+            spans = assigned.setdefault(id(t), [])
+            if not p.add:
+                spans.clear()
+            elif not _within(spans, _written(p)):
+                return None, (f'operation {at[n]} adds into {t.alias} where '
+                              f'the assignment ahead of it writes nothing')
+            spans.append(_window(_written(p)))
     if updated:
         products = _raised_first(products)
     section = _section(_steps(products), dtype)
+    late = _overwritten(section)
+    if late is not None:
+        return None, (f'{late.alias} is read as it was by a step that runs '
+                      f'behind one that writes it')
     if gathered:
         section = dataclasses.replace(section, gathered=True)
     return section, ''
@@ -456,9 +497,9 @@ def _stand_in(tensor, value: int):
 
 def _read_later(products: Sequence[Product]) -> List[int]:
     """The places of the `products` a kernel needs: those that write a tensor
-    of the element's, and an intermediate that one of them reads further on.
-    The others are no part of a section: a phase of theirs would have no
-    output (`GroupSection.phases`)."""
+    of the element's, and an intermediate that one of them reads further on,
+    ahead of its next assignment.  The others are no part of a section: a
+    phase of theirs would have no output (`GroupSection.phases`)."""
     needed: Set[int] = set()
     places = []
     for n in reversed(range(len(products))):
@@ -466,6 +507,8 @@ def _read_later(products: Sequence[Product]) -> List[int]:
         if dest.is_tmp and id(dest) not in needed:
             continue
         places.append(n)
+        if not products[n].add:
+            needed.discard(id(dest))
         needed.update(id(sub.tensor) for sub in products[n].operands
                       if sub.tensor.is_tmp)
     return places[::-1]
@@ -566,6 +609,28 @@ def _raised_first(products: Sequence[Product]) -> List[Product]:
         out[n] = dataclasses.replace(raised, add=False)
         out[n + 1] = dataclasses.replace(copied, add=True)
     return out
+
+
+def _overwritten(section: GroupSection):
+    """A tensor of the element's that a step reads as it was ahead of a
+    write, though its phase runs behind the write's (`GroupSection.phases`),
+    or None.  An intermediate is computed where it is read (`Cones`): of
+    `T = A M; A += K B; C = K T` the last phase reads `A`, for `T`, behind
+    the add.  And a copy runs in the phase that wrote what it reads or adds
+    to, ahead of the others: of `C = K A; A += B` in a phase of its own
+    before the product's."""
+    place = {id(step): n for n, step in enumerate(section.steps)}
+    written: Dict[int, List[int]] = {}
+    for phase in section.phases():
+        steps = phase.main + phase.scales
+        for step in steps:
+            for t in step.reads():
+                if any(at > place[id(step)] for at in written.get(id(t), ())):
+                    return t
+        for step in steps:
+            if not step.dest.is_tmp:
+                written.setdefault(id(step.dest), []).append(place[id(step)])
+    return None
 
 
 #: Each kind's lowering, so far.

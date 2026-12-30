@@ -118,6 +118,9 @@ class _LaneTrip:
         #: The small operands' columns, by `(tensor, row, slot)`, for this
         #: pass.
         self.small: Dict[tuple, object] = {}
+        #: The column read of a tensor that has not all of the output's
+        #: (`narrowed`), by the first and the last it has and the slot.
+        self.narrow: Dict[tuple, object] = {}
         #: Entries read or computed at one contraction index.
         self.here: Dict[tuple, object] = {}
         #: A walk's operands of scaled products times their factors, by
@@ -208,6 +211,7 @@ class _LaneTrip:
         if tensor.is_tmp:
             value = self.holding[id(tensor)].get((row, self.slot))
             return b.const(0.0, self.fp) if value is None else value
+        col = self.narrowed(tensor, col)
         source = _bound(b, self.symbols[id(tensor)])
         if not tensor.is_dense():
             return _sparse_read(b, self.context, self.int_tables, source,
@@ -230,6 +234,27 @@ class _LaneTrip:
                 type_=ScalarType(self.section.dtype, width),
                 align=claim, uniform=Uniformity.LANE, hint='e')
         return b.extract(self.tiles[key], row - first, hint='e')
+
+    def narrowed(self, tensor, col):
+        """The column a lane reads of a tensor that has not all of the
+        output's: its own, or the first of them that the tensor has where it
+        has none for the lane -- numbers of the element's that nothing takes
+        from it (`windowed`, `element_group.plan_exchange`)."""
+        c0, c1 = self.cones.cols
+        first, end = (max(c0, int(tensor.bbox.lower()[1])),
+                      int(tensor.bbox.upper()[1]))
+        if col is not self.col or first == c0 and end >= c1:
+            return col
+        key = (first, end, self.slot)
+        if key not in self.narrow:
+            b = self.builder
+            inside = b.op('lt', BOOL, col, end, hint='n')
+            if first > c0:
+                inside = b.op('and', BOOL, inside, b.op(
+                    'ge', BOOL, col, first, hint='n'), hint='n')
+            self.narrow[key] = b.op('select', INDEX, inside, col, first,
+                                    hint='p')
+        return self.narrow[key]
 
     def covered(self, tensor, row, col):
         """An entry of a column that is no aligned access, out of those that
@@ -366,7 +391,8 @@ class _LaneTrip:
         or read from the element's memory (`Cones.source`)."""
         source = self.cones.source(product)
         if source is None:
-            key = (id(product.second.tensor), row, self.slot)
+            # At the lane's own column: `mixed` names those it reads.
+            key = (id(product.second.tensor), row, ('col', self.slot))
             if key not in self.here:
                 self.here[key] = self.own(product.second.tensor, row,
                                           self.col)
@@ -419,8 +445,9 @@ class _LaneTrip:
 
     def windowed(self, value, product, step):
         """`value`, or zero where the column is outside the product's
-        columns -- a product adding into a window of the step's."""
-        if product.cols == step.cols:
+        columns -- a product adding into a window of what the step's lanes
+        hold (`Cones.breadth`)."""
+        if product.cols == self.cones.breadth(step):
             return value
         b = self.builder
         c0, c1 = product.cols
@@ -847,9 +874,12 @@ def _write(trip, tensor, write, values, held=None, masked=True) -> None:
 def _scaled(trip, step) -> None:
     """A scaled copy at the pass's columns (`element_group.Kind.SCALE`):
     `dest (+)= first * s` at each row of `first`'s window -- the phase's
-    output where the pass holds it (`acc`), else read from the element's
+    output where the pass holds the row (`acc`), else read from the element's
     memory -- and written back as the pass's output is (`_write`).  Rows of
-    an accumulation whose part is a known zero are not touched."""
+    an accumulation whose part is a known zero are not touched.
+
+    What a copy makes of the phase's output is what the pass holds of it from
+    there on: the next copy may read it."""
     b, fp = trip.builder, trip.fp
     for p in step.products:
         source, dest = p.first.tensor, p.dest.tensor
@@ -862,7 +892,7 @@ def _scaled(trip, step) -> None:
         for j in range(len(trip.cols)):
             trip.slot = j
             for i in rows:
-                x = (trip.acc.get((i, j)) if held
+                x = (trip.acc[(i, j)] if held and (i, j) in trip.acc
                      else trip.own(source, i, trip.col))
                 if x is None:
                     if not p.add:
@@ -879,6 +909,8 @@ def _scaled(trip, step) -> None:
                                       b.op('mul', fp, x, scale, hint='y'))
         trip.tiles, trip.slot = {}, 0
         _write(trip, dest, list(rows), values)
+        if dest is trip.holds:
+            trip.acc.update(values)
 
 
 def _factor_value(product) -> float:
@@ -939,7 +971,7 @@ def _lanes(trip) -> None:
 
             def column():
                 trip.cols, trip.slot = cols, 0
-                trip.small = {}
+                trip.small, trip.narrow = {}, {}
                 if trip.computes:
                     _column(trip)
                 for step in trip.fused:

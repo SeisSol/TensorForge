@@ -838,6 +838,15 @@ class Cones:
         """The output's columns its steps write."""
         return _union([step.cols for step in self.outputs])
 
+    def breadth(self, step: Step) -> Range:
+        """The columns of the value `step` adds into: of the output what all
+        its steps write, of an intermediate what the one that assigns it
+        does, which has those of every later one (`classify`)."""
+        if step.dest is self.section.steps[-1].dest:
+            return self.cols
+        prior = self.prior(step)
+        return step.cols if prior is None else self.breadth(prior)
+
     def written(self, rows) -> List[int]:
         """Those of the output's `rows` its steps write: all of them where
         the first assigns them, else the ones an operator product has a

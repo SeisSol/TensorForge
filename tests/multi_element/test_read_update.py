@@ -71,8 +71,8 @@ def _changed(change, order=4, precision='s'):
     """The predictor with one thing changed: `assigned`, its first add into
     `Q` an assignment, of the rows it copies (a scaled copy assigns its
     window onto the same rows); `after`, the time integral's copy of `Q`
-    moved behind the adds; `between`, moved between the first two; `behind`,
-    `assigned` and `after`."""
+    moved behind the adds, an add like the others; `between`, moved between
+    the first two; `behind`, `assigned` and `after`."""
     d = _predictor_description(order, precision)
     ops = d['operations']
     adds = [n for n, op in enumerate(ops) if op['result']['name'] == 'Q']
@@ -85,6 +85,7 @@ def _changed(change, order=4, precision='s'):
                      if op['result']['name'] == 'I'
                      and op['args'][0]['name'] == 'Q')
         moved = ops.pop(first)
+        moved.setdefault('linear', {})['add'] = True
         ops.insert(adds[1] - 1 if change == 'between' else len(ops), moved)
     return _read(d)
 

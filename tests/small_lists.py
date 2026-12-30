@@ -127,14 +127,46 @@ class Operations:
             np.matmul, [now[name] for name in factors])
             + (now[dest] if add else 0), '')
 
-    def scaled(self, dest, a, factor, at, add=False):
-        """`dest (+)= a factor[at]`: times one entry of the matrix
-        `factor`."""
+    def scaled(self, dest, a, factor=None, at=None, add=False, rows=None):
+        """`dest (+)= a factor[at]`: times one entry of the matrix `factor`,
+        or as it is; of its first `rows` rows alone, and `dest` is zero in
+        the others."""
+        self.windowed(dest, a, rows=None if rows is None else (0, rows),
+                      factor=None if factor is None else (factor, at),
+                      add=add)
+
+    def windowed(self, dest, a, b=None, rows=None, columns=None, inner=None,
+                 factor=None, add=False):
+        """`dest[rows, columns] (+)= a[rows, inner] b[inner, columns]`, or
+        `a[rows, columns]` alone, times the entry `factor`, (matrix, (row,
+        column)): the windows (first, end), or None for what memory holds of
+        `a` and `b`.  Unless it adds, `dest` is zero elsewhere."""
+        stored = [tuple(zip(*self._box(name)))
+                  for name in (a, a if b is None else b)]
+        rows, columns = rows or stored[0][0], columns or stored[1][1]
+        inner = columns if b is None else inner or stored[1][0]
+        here = slice(*rows), slice(*columns)
+        operands = [self._part(a, rows, inner)]
+        if b is not None:
+            operands.append(self._part(b, inner, columns))
+        scaled = [] if factor is None else [self._entry(*factor)]
         self._note(MultilinearDescr(
-            self._view(dest), [self._view(a), self._entry(factor, at)],
-            [[0, 1], []], [[0, 1], []], add=add), '')
-        self._compute(dest, lambda now: now[a] * now[factor][at] + (
-            now[dest] if add else 0), '')
+            self._part(dest, rows, columns), operands + scaled,
+            ([[0, 1]] if b is None else [[0, -1], [-1, 1]])
+            + [[] for _ in scaled],
+            [[0, 1] for _ in operands] + [[] for _ in scaled], add=add), '')
+
+        def compute(now):
+            value = now[a][here[0], slice(*inner)]
+            if b is not None:
+                value = value @ now[b][slice(*inner), here[1]]
+            if factor is not None:
+                value = value * now[factor[0]][factor[1]]
+            whole = now[dest].copy() if add else np.zeros(self._shape(dest))
+            whole[here] += value
+            now[dest] = self._held(dest, whole)
+        self.computed.append((compute, self._literals('')))
+        self._written(dest)
 
     def maximum(self, dest, a, b, when='', at=None):
         """`dest = max(a, b)`, cell by cell."""
@@ -188,9 +220,14 @@ class Operations:
     def _shape(self, name):
         return self.shapes.get(name, (N, N) if name.isupper() else (N,))
 
+    def _box(self, name):
+        """What memory holds of `name`, as (lower, upper)."""
+        shape = self._shape(name)
+        return self.stored.get(name, ([0] * len(shape), shape))
+
     def _view(self, name, at=None):
         shape = self._shape(name)
-        lower, upper = self.stored.get(name, ([0] * len(shape), shape))
+        lower, upper = self._box(name)
         if name not in self.tensors:
             pattern = ({'spp': ListSPP(self.cells[name], list(shape))}
                        if name in self.cells else {})
@@ -214,6 +251,11 @@ class Operations:
         """One entry of a matrix: a view over no axis."""
         return SubTensor(self._view(name).tensor, BoundingBox([], []),
                          list(at), sliced=True)
+
+    def _part(self, name, rows, columns):
+        """`name` over these rows and columns, in its own coordinates."""
+        return SubTensor(self._view(name).tensor, BoundingBox(
+            [rows[0], columns[0]], [rows[1], columns[1]]))
 
     def _first(self, name, rows):
         """`name` over its first `rows` rows, in its own coordinates."""
@@ -267,18 +309,25 @@ class Operations:
             generator.generate()
         return generator
 
-    def wrong(self, arch='sm_90', races=None, **options):
+    def wrong(self, arch='sm_90', races=None, batch=2, masked=(),
+              **options):
         """name -> the elements of the batch in which the kernel leaves
         something else in that tensor than NumPy does; and under `shared
         memory` what it reaches there that the launch does not ask for, and
-        what the device refuses of the launch."""
+        what the device refuses of the launch.  Of `batch` elements, or as
+        many as the conditions have combinations, all but the `masked` ones,
+        which are to stay as they are."""
         options.setdefault('backend',
                            'hip' if arch.startswith('gfx') else 'cuda')
-        generator = self.build(arch, **options)
+        return self.wrong_in(self.build(arch, **options), races, batch,
+                             masked)
+
+    def wrong_in(self, generator, races=None, batch=2, masked=()):
+        """`wrong` of a kernel that `build` has built."""
         given = [f for f in self.flags
                  if f in self.tensors and f not in self.temporaries]
         taken = list(itertools.product([1, 0], repeat=len(given)))
-        elements = max(2, len(taken))
+        elements = max(batch, len(taken))
         flags = {f: [taken[e % len(taken)][k] for e in range(elements)]
                  for k, f in enumerate(given)}
         lanes, mults = kernel_eval.launch_geometry(generator.get_launcher())
@@ -299,7 +348,9 @@ class Operations:
             elements=elements, globals_only=True, races=races, strays=strays,
             shared=kernel_eval.launch_shared(generator.get_launcher()),
             wave=generator._context.target.hw.vec_unit_length,
-            preset={'flags0': [1] * elements,
+            starts=dict.fromkeys(names.values(), max(
+                1, self.alignment // self.datatype.size())),
+            preset={'flags0': [e not in masked for e in range(elements)],
                     **{names[f]: flags[f] for f in given},
                     # Nothing of an operator the kernel does not take but
                     # reads from a copy in its file (`Residence.MODULE`).
@@ -325,8 +376,9 @@ class Operations:
         strays += oracle.refused(generator)
         out = {'shared memory': [str(s) for s in strays]} if strays else {}
         for element in range(elements):
-            want = self.expected({name: read(name, element, False)
-                                  for name in names})
+            want = {name: read(name, element, False) for name in names}
+            if element not in masked:
+                want = self.expected(want)
             for name in names:
                 largest = max(np.abs(want[name]).max(), 1e-30)
                 off = np.abs(read(name, element, True) - want[name]).max()

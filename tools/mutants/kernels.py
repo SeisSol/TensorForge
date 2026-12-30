@@ -83,9 +83,7 @@ GROUPS = {
         ("the fused viscoelastic predictor's mixing of other columns than the output's taken by the slot form",
          sub(ME_GROUP, "                if p.depth[0] != first or p.depth[1] > last:\n", "                if False:\n", 1)),
         ("the poroelastic predictor's read of dQ(1) where nothing wrote it taken",
-         sub(ME_GROUP, "            if not any(_covers(r, rows) and _covers(c, cols)\n"
-                       "                       for r, c in spans_of[id(t)]):\n",
-             "            if False:\n", 1)),
+         sub(ME_GROUP, "            if not _within(spans_of[id(t)], sub):\n", "            if False:\n", 1)),
     ]),
 
     # What `classify` takes of the nodal branch's corrector (R2b, R3): scaled copies into intermediates, its jump of a

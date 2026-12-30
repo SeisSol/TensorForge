@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from tensorforge.common.basic_types import Datatype
 from tensorforge.plan.element_group.model import (
-    Cones, GroupSection, Kind, Phase, Range, unstored)
+    Cones, GroupSection, Kind, Phase, Range, _union, unstored)
 
 if TYPE_CHECKING:
     from tensorforge.plan.element_group.slots import (
@@ -331,22 +331,28 @@ def copy_refusal(section: GroupSection, cones: 'Cones',
     of `section`, or a value one adds onto, or None.  A lane computes a
     value at the output's column it holds (`Cones`): a copy is of the
     output's columns -- where the form takes `fewer`, as the slot form does
-    (`_SlotTrip.narrowed`), one into an intermediate may be of the first of
-    them -- and of the element's own operand or a value a lane holds whole,
-    an operator step's, another copy's, not of a mixing step's, whose
-    entries a lane computes a row at a time where a product reads them; nor
-    does a step add onto a mixing step's (`Cones.prior`)."""
+    (`_SlotTrip.narrowed`), one into an intermediate that has the first of
+    them alone may be of those -- and of the element's own operand or a value
+    a lane holds whole, an operator step's, another copy's, not of a mixing
+    step's, whose entries a lane computes a row at a time where a product
+    reads them; nor does a step add onto a mixing step's (`Cones.prior`), or
+    a mixing step onto another's."""
     for step in section.steps:
         prior = cones.prior(step)
         if prior is not None and prior.kind is Kind.MIXING:
             return (f'{step.dest.alias} adds onto what a mixing product '
                     f'wrote of it, which a lane computes a row at a time')
-    for p in section.products:
+        if prior is not None and step.kind is Kind.MIXING:
+            return (f'a mixing product adds into {step.dest.alias}, onto '
+                    f'what a lane holds a column of: it computes the product '
+                    f'a row at a time')
+    for step, p in ((step, p) for step in section.steps
+                    for p in step.products):
         if p.kind is not Kind.SCALE:
             continue
         few = (fewer and p.dest.tensor.is_tmp and p.cols[0] == cones.cols[0]
                and p.cols[1] <= cones.cols[1])
-        if p.cols != cones.cols and not few:
+        if p.cols != (cones.breadth(step) if few else cones.cols):
             return (f'{p.dest.tensor.alias} copies columns {p.cols} of '
                     f'{p.first.tensor.alias}, not the output\'s '
                     f'{cones.cols}')
@@ -354,6 +360,24 @@ def copy_refusal(section: GroupSection, cones: 'Cones',
         if source is not None and source.kind is Kind.MIXING:
             return (f'{p.dest.tensor.alias} copies {p.first.tensor.alias}, '
                     f'which a mixing product computes a row at a time')
+    return None
+
+
+def copied_columns(section: GroupSection) -> Optional[str]:
+    """Why the lanes forms do not take the scaled copies of a chained
+    `section` into the elements' tensors, or None: the lanes copy at the
+    columns they hold, a phase's all of its output's, and one copies
+    others."""
+    for phase in section.phases():
+        steps = phase.main or phase.scales
+        cols = _union([step.cols for step in steps
+                       if step.dest is steps[-1].dest])
+        for step in phase.scales:
+            for p in step.products:
+                if p.cols != cols:
+                    return (f'{p.dest.tensor.alias} copies columns {p.cols} '
+                            f'of {p.first.tensor.alias} in a phase whose '
+                            f'lanes hold {cols}')
     return None
 
 
@@ -395,12 +419,13 @@ def lanes_plan(section: GroupSection,
 
 def phase_refusal(section: GroupSection, phase: 'Phase') -> Optional[str]:
     """Why a phase of a chained section does not run alone (`GroupSection.
-    phases`), or None: it reads an intermediate another phase computes,
-    which no memory holds between them.  The Bernstein basis' derivative
-    adds its time integral and its volume up by Horner's rule, the two sums'
-    steps one after the other: phased where `_steps` closed them, the
-    volume's ran with the time integral's phase, ahead of its own output's
-    -- by data flow (`_feeding`) each waits for its own; a guard now."""
+    phases`), or None: it reads an intermediate another phase computes, or
+    adds into one, which no memory holds between them.  The Bernstein basis'
+    derivative adds its time integral and its volume up by Horner's rule, the
+    two sums' steps one after the other: phased where `_steps` closed them,
+    the volume's ran with the time integral's phase, ahead of its own
+    output's -- by data flow (`_feeding`) each waits for its own; a guard
+    now."""
     sub = section.phase_section(phase)
     cones = Cones(sub)
     for step in sub.steps:
@@ -409,6 +434,10 @@ def phase_refusal(section: GroupSection, phase: 'Phase') -> Optional[str]:
             if tensor.is_tmp and cones.source(p) is None:
                 return (f'{tensor.alias}, an intermediate it reads, is '
                         f'computed in another phase')
+        if (step.dest.is_tmp and not step.assigns
+                and cones.prior(step) is None):
+            return (f'{step.dest.alias}, an intermediate it adds into, is '
+                    f'computed in another phase')
     return None
 
 
@@ -426,6 +455,9 @@ def _chained_plan(section: GroupSection,
         return None, (f'{lost.alias}, an order of the chain, is stored '
                       f'nowhere, and the lanes form reads the orders before '
                       f'from memory')
+    copied = copied_columns(section)
+    if copied is not None:
+        return None, copied
     plans: List[Optional[Lanes]] = []
     for phase in section.phases():
         if not phase.main:
@@ -472,6 +504,12 @@ def _lanes_plan(section: GroupSection, context,
     if len(section.outputs) != 1:
         return None, (f'the lanes form writes one output, not '
                       f'{len(section.outputs)}')
+    dest = section.steps[-1].dest
+    if any(t is dest for step in section.steps for t in step.reads()):
+        # `T = C M; C = K T`: a pass writes a column of `C`, a lane its row,
+        # and the next pass, or another lane, still reads it for `T`.
+        return None, (f'{dest.alias} is read as it was by the steps that '
+                      f'write it, a column pass or a lane after another')
     for step in section.steps:
         for p in step.products:
             if p.kind is Kind.MIXING:

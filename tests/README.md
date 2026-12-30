@@ -225,6 +225,24 @@ found by their numbers in a list.
 `test_numbers_harness.py` holds the comparison itself to kernels that were
 altered to be wrong.
 
+## Lists no kernel of SeisSol's has
+
+SeisSol's kernels are few of the lists of operations that the forms over
+several elements can be asked for, and each of those forms was wrong on lists
+of two and three. `multi_element/test_random_lists.py` has the shortest list of
+every such fault and draws others: up to about twenty products and copies over
+windows of their tensors, into results and intermediates that later ones read,
+some of a result as it was before the kernel writes it. Each is built in the
+forms there are and held against NumPy on the oracle, which also names an
+access that no barrier orders.
+
+Every run draws the same 75. After a change of `plan/element_group` or of
+`compute/multi_element` ask for more, 25 a block, here 500:
+
+```bash
+TF_RANDOM_LISTS=4:24 pytest -n 12 multi_element/test_random_lists.py
+```
+
 ## What this suite covers
 
 Cases live under `cases/`, grouped by feature:

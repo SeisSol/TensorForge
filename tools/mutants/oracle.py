@@ -12,6 +12,9 @@ GROUPS = {
     # The host oracle runs the block: every multiplication's threads take
     # their share of what the block copies, and an integer quotient is one.
     'oracleblock': ('tests/oracle/test_oracle_block.py', [
+        ('an opaque zero behind a name alone',
+         sub(ORACLE, r"opaqueZeroAfter\s*\(', 'ZEROAFTER(', e)",
+             r"opaqueZeroAfter\s*\(\s*\w+\s*\)', '0', e)", 1)),
         ('every multiplication run as the first',
          sub(ORACLE, '                                    mult=mult, block=cta, grid=grid)',
              '                                    mult=0, block=cta, grid=grid)', 1)),

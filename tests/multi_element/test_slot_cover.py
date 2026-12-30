@@ -21,12 +21,14 @@ import re
 import warnings
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import seissol_suite
 import test_nodal_corrector as nodal
 from harness import syntax
 from harness.subject import Subject
+from small_lists import Operations
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.options import parse_slot_cover
@@ -277,6 +279,25 @@ def test_the_oracle_starts_an_array_at_any_place():
     """Where a test does not say: by its name."""
     assert {kernel_eval.Interp._place(4, kernel_eval.Ptr(None, f'm{n}'))
             for n in range(20)} == {0, 1, 2, 3}
+
+
+@pytest.mark.parametrize('alignment,asked', [
+    (0, {'1', '2'}), (8, {'2'}), (16, {'2'})])
+def test_an_array_starts_where_its_layout_says(alignment, asked):
+    """`C += K A` of columns of 18 numbers of four bytes: where the elements
+    start on 8 bytes, the kernel asks a column's place for one bit, and is
+    right on an oracle that is told of it."""
+    def listed():
+        ops = Operations(
+            shapes={'A': (18, 4), 'C': (18, 4), 'K': (18, 18)},
+            constants='K', numbers={'K': 1.0 + np.arange(324.0).reshape(
+                18, 18) % 5}, datatype=Datatype.F32, alignment=alignment)
+        ops.product('C', 'K', 'A', add=True)
+        return ops
+    gen = listed().build('sm_100a', slot_cover=1, **SLOTS)
+    assert set(re.findall(r'(?:_s|\)\)) & (\d)\) != 0',
+                          gen.get_kernel())) == asked
+    assert not listed().wrong('sm_100a', slot_cover=1, **SLOTS)
 
 
 def test_the_numbers_of_the_chain_are_numpys():
