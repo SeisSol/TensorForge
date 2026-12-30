@@ -150,22 +150,50 @@ class _LaneTrip:
         #: The accesses that cover a column, and the entries out of them, for
         #: one walk (`_SlotTrip.covered`).
         self.covers: Dict[tuple, object] = {}
+        #: The columns the lanes hold, whichever of them the output has.
+        self.across = self.cones.cols
+        #: Whether the lane's column is one of the output's, None where that
+        #: goes for all of them; and whether the condition of the pass holds
+        #: for its element (`_SlotTrip.under`), its mask included, None where
+        #: there is no condition.
+        self.inside = None
+        self.live = None
 
     @property
     def col(self):
         """The column of the slot being written (`slot`)."""
         return self.cols[self.slot]
 
+    def takes(self):
+        """Whether the element takes what the lane computes: its mask, the
+        condition of the pass and that the lane's column is one of the
+        output's.  None where every one does."""
+        out = self.mask if self.live is None else self.live
+        if self.inside is not None:
+            out = self.inside if out is None else self.builder.op(
+                'and', BOOL, out, self.inside, hint='in')
+        return out
+
     def stores(self, tensor):
-        """Whether the lane stores to `tensor`: its element's mask, and where
-        an element may leave it out (`Tensor.optional`) that this one has a
-        place for it.  None where every lane does."""
+        """Whether the lane stores to `tensor`: that its element takes it
+        (`takes`), and where one may leave it out (`Tensor.optional`) that
+        this one has a place for it.  None where every lane does."""
+        out = self.takes()
         if not tensor.optional:
-            return self.mask
+            return out
         from tensorforge.backend.instructions.ptr_manip import has_place
         place = has_place(self.builder, self.symbols[id(tensor)])
-        return place if self.mask is None else self.builder.op(
-            'and', BOOL, self.mask, place, hint='in')
+        return place if out is None else self.builder.op(
+            'and', BOOL, out, place, hint='in')
+
+    def base(self, tensor):
+        """Where the lane reads its element's `tensor`."""
+        return _bound(self.builder, self.symbols[id(tensor)])
+
+    def placed(self, tensor, col):
+        """The column of the element's `tensor` for the one the lane holds,
+        `col`: where a pass writes it at others (`_SlotTrip.placed`)."""
+        return col
 
     def tile(self, tensor, row, rows=None):
         """The rows of a column of `tensor` around `row` that are one access:
@@ -222,47 +250,61 @@ class _LaneTrip:
         if tensor.is_tmp:
             value = self.holding[id(tensor)].get((row, self.slot))
             return b.const(0.0, self.fp) if value is None else value
-        col = self.narrowed(tensor, col)
-        source = _bound(b, self.symbols[id(tensor)])
+        col = self.narrowed(tensor, self.placed(tensor, col))
+        source = self.base(tensor)
         if not tensor.is_dense():
             return _sparse_read(b, self.context, self.int_tables, source,
                                 tensor, self.anchored(
                                     _address(b, tensor, row, col)),
                                 self.fp, uniform=Uniformity.LANE, hint='e')
         first, width, claim = self.tile(tensor, row, self.reading)
+        there = self.there(tensor)
         if claim is None:
             value = self.covered(tensor, row, col)
             if value is not None:
                 return value
             return b.load(source, self.anchored(_address(b, tensor, row, col)),
-                          type_=self.fp, uniform=Uniformity.LANE, hint='e')
+                          type_=self.fp, uniform=Uniformity.LANE, hint='e',
+                          predicate=there)
         key = (id(tensor), first, width,
                col if isinstance(col, int) else ('col', self.slot))
         if key not in self.tiles:
             # The anchor is zero: the claim is the address's without it.
             self.tiles[key] = b.load(
                 source, self.anchored(_address(b, tensor, first, col)),
-                type_=ScalarType(self.section.dtype, width),
-                align=claim, uniform=Uniformity.LANE, hint='e')
+                type_=ScalarType(self.section.dtype, width), align=claim,
+                uniform=Uniformity.LANE, hint='e', predicate=there)
         return b.extract(self.tiles[key], row - first, hint='e')
+
+    def span(self, tensor):
+        """The columns of the lanes' that `tensor` has, as `(first, end)`, or
+        None where it has them all."""
+        c0, c1 = self.across
+        first, end = (max(c0, int(tensor.bbox.lower()[1])),
+                      int(tensor.bbox.upper()[1]))
+        return None if first == c0 and end >= c1 else (first, end)
+
+    def there(self, tensor):
+        """Whether the lane reads the column of `tensor` that `narrowed`
+        gives it, None where every lane does (`_SlotTrip.there`)."""
+        return None
 
     def narrowed(self, tensor, col):
         """The column a lane reads of a tensor that has not all of the
         output's: its own, or the first of them that the tensor has where it
         has none for the lane -- numbers of the element's that nothing takes
         from it (`windowed`, `element_group.plan_exchange`)."""
-        c0, c1 = self.cones.cols
-        first, end = (max(c0, int(tensor.bbox.lower()[1])),
-                      int(tensor.bbox.upper()[1]))
-        if col is not self.col or first == c0 and end >= c1:
+        span = self.span(tensor)
+        if col is not self.col or span is None:
             return col
-        key = (first, end, self.slot)
+        key = (*span, self.slot)
         if key not in self.narrow:
-            b = self.builder
+            b, (first, end) = self.builder, span
             inside = b.op('lt', BOOL, col, end, hint='n')
-            if first > c0:
+            if first > self.across[0]:
                 inside = b.op('and', BOOL, inside, b.op(
                     'ge', BOOL, col, first, hint='n'), hint='n')
+            self.narrow['in', *key] = inside
             self.narrow[key] = b.op('select', INDEX, inside, col, first,
                                     hint='p')
         return self.narrow[key]
@@ -854,7 +896,7 @@ def _write(trip, tensor, write, values, held=None, masked=True) -> None:
 
     predicate = trip.stores(tensor) if masked else None
     for j in range(len(trip.cols)):
-        col = trip.cols[j]
+        col = trip.placed(tensor, trip.cols[j])
         done = set()
         for i in write:
             if i in done or (i, j) not in values:
@@ -883,7 +925,7 @@ def _write(trip, tensor, write, values, held=None, masked=True) -> None:
             done.add(i)
 
 
-def _scaled(trip, step) -> None:
+def _scaled(trip, step, masked=True) -> None:
     """A scaled copy at the pass's columns (`element_group.Kind.SCALE`):
     `dest (+)= first * s` at each row of `first`'s window -- the phase's
     output where the pass holds the row (`acc`), else read from the element's
@@ -891,7 +933,8 @@ def _scaled(trip, step) -> None:
     an accumulation whose part is a known zero are not touched.
 
     What a copy makes of the phase's output is what the pass holds of it from
-    there on: the next copy may read it."""
+    there on: the next copy may read it.  Not where the caller writes under
+    the lane's mask (`masked`), which is the only place then that has it."""
     b, fp = trip.builder, trip.fp
     for p in step.products:
         source, dest = p.first.tensor, p.dest.tensor
@@ -920,9 +963,12 @@ def _scaled(trip, step) -> None:
                     values[(i, j)] = (x if scale is None else
                                       b.op('mul', fp, x, scale, hint='y'))
         trip.tiles, trip.slot = {}, 0
-        _write(trip, dest, list(rows), values)
-        if dest is trip.holds:
+        _write(trip, dest, list(rows), values, masked=masked)
+        if dest is trip.holds and masked:
             trip.acc.update(values)
+        elif dest is trip.holds:
+            for cell in values:
+                trip.acc.pop(cell, None)
 
 
 def _factor_value(product) -> float:

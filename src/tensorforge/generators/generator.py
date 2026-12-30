@@ -6460,7 +6460,8 @@ class Generator:
                          + [t for part in section.by_rows
                             for t in (*part.inputs(), *part.results)]
                          + [t for t in section.scalars
-                            if not t.has_values()])}
+                            if not t.has_values()]
+                         + section.flags)}
     operators = None
     if group.lanes is None:
       # The lanes form stages no operator: its nonzeros are literals.

@@ -295,6 +295,10 @@ class Lanes:
     #: How many rows of the output the slot form computes at a time
     #: (`slot_part`), 0 for all.
     part: int = 0
+    #: The column of the slot form's lanes of quantity zero, where a phase
+    #: computes fewer than the lanes are laid out for; None for the output's
+    #: first.
+    first: Optional[int] = None
 
     @property
     def warps(self) -> int:
@@ -454,7 +458,16 @@ def _chained_plan(section: GroupSection,
     the same lane wrote in the phases before, with no barrier between.  A
     phase that holds no warp's share alone the form does not take yet, nor
     one that reads another's intermediate (`phase_refusal`), nor a section
-    that takes up again what no memory holds of every element (`unread`)."""
+    that takes up again what no memory holds of every element (`unread`).
+    Nor one with a step under a condition, for which nothing asks here, or
+    one that moves the columns it writes."""
+    if section.flags:
+        return None, (f'{section.flags[0].alias} says for which elements a '
+                      f'step runs, and the lanes form runs each for all')
+    moved = next((s.dest for s in section.steps if s.shift), None)
+    if moved is not None:
+        return None, (f'{moved.alias} is written as a slice, at other columns '
+                      f'than the lanes hold')
     lost = next((s.dest for s in section.steps if unread(s.dest)
                  and taken_up(section, s.dest)), None)
     if lost is not None:

@@ -79,7 +79,7 @@ GROUPS = {
         ("the fused viscoelastic predictor's mixing of other columns than the output's taken by the slot form",
          sub(ME_GROUP, "                if p.depth[0] != first or p.depth[1] > last:\n", "                if False:\n", 1)),
         ("the poroelastic predictor's read of dQ(1) where nothing wrote it taken",
-         sub(ME_GROUP, "            if not _within(spans_of[id(t)], sub):\n", "            if False:\n", 1)),
+         sub(ME_GROUP, "            if not _within(spans_of[id(t)], _window(sub)):\n", "            if False:\n", 1)),
     ]),
 
     # What `classify` takes of the nodal branch's corrector (R2b, R3): scaled copies into intermediates, its jump of a
@@ -358,8 +358,8 @@ GROUPS['gathered'] = (
       'test_the_cell_takes_a_sum_whole -n 4', [
         ('the copy taken for the sum of its products where it is scaled',
          sub(ME_GROUP, '        if copy.second is not None:\n'
-                       "            why = 'the copy is scaled'\n        elif (",
-             '        if (', 1)),
+                       "            why = 'the copy is scaled'\n        elif copy.shift:\n",
+             '        if copy.shift:\n', 1)),
         ('a sum of products of two kinds taken',
          sub(ME_GROUP, '        elif (len({products[m].kind for m in members}) > 1\n'
                        '              or products[first].kind is Kind.SCALE):\n',
@@ -388,11 +388,11 @@ GROUPS['gathered'] = (
                        "        first = begins[-1]\n",
              '        first = begins[-1] if begins else 0\n', 1)),
         ("the sum's first product assigning the cell the sum is added to",
-         sub(ME_GROUP, '            add=copy.add or m != first) for m in members}\n',
-             '            add=products[m].add) for m in members}\n', 1)),
+         sub(ME_GROUP, '            add=copy.add or m != first, when=copy.when) for m in members}\n',
+             '            add=products[m].add, when=copy.when) for m in members}\n', 1)),
         ("the sum's first product added to the cell the sum is assigned to",
-         sub(ME_GROUP, '            add=copy.add or m != first) for m in members}\n',
-             '            add=True) for m in members}\n', 1)),
+         sub(ME_GROUP, '            add=copy.add or m != first, when=copy.when) for m in members}\n',
+             '            add=True, when=copy.when) for m in members}\n', 1)),
         ('the sum left in the section unmarked',
          sub(ME_GROUP, '    gathered = len(products) < len(read)\n', '    gathered = False\n', 1)),
         ("a refusal's operation counted without the copies",

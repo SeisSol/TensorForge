@@ -8,7 +8,10 @@ element, a mixing product's other columns brought by shuffles (`_SlotTrip`,
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import functools
+import itertools
 from typing import Dict, Optional, Set
 
 from tensorforge.backend.instructions.compute.multi_element.access import (
@@ -19,7 +22,8 @@ from tensorforge.backend.instructions.compute.multi_element.rowpart import (
     _by_rows)
 from tensorforge.backend.pir.core import (BOOL, INDEX, MemSpace, Participants,
                                           ScalarType, Uniformity)
-from tensorforge.common.basic_types import Datatype, GeneralLexicon
+from tensorforge.common.basic_types import (Addressing, Datatype,
+                                            GeneralLexicon)
 from tensorforge.common.operation import Operation
 from tensorforge.common.exceptions import InternalError
 
@@ -47,12 +51,21 @@ class _SlotTrip(_LaneTrip):
     by the accesses that cover it, where it is long enough (`covered`).
 
     What the lanes of a chained section's phase hold of the phases before is
-    in `carried` (`_slot_chained`)."""
+    in `carried` (`_slot_chained`), and what they know of the conditions its
+    passes run under in `votes` (`asked`)."""
 
-    def __init__(self, builder, context, group, symbols, carried=None):
+    #: What holds values of a pass, or of several: those made under a
+    #: condition are gone behind it (`under`).
+    HELD = ('small', 'sources', 'kept', 'columns', 'holding', 'narrow',
+            'here', 'times', 'tiles', 'covers', 'whole_tiles', 'lent',
+            'anchor', 'last')
+
+    def __init__(self, builder, context, group, symbols, carried=None,
+                 votes=None):
         super().__init__(builder, context, group, symbols)
         from tensorforge.plan import element_group
         plan = group.lanes
+        self.condition = element_group.condition
         self.carried = carried
         self.mapping, self.exchange = plan.mapping, plan.exchange
         self.slot_terms = element_group.slot_terms
@@ -77,8 +90,33 @@ class _SlotTrip(_LaneTrip):
         self.quantity = b.op('rem', INDEX, self.lane, self.mapping.lanes,
                              hint='q')
         self.first = b.op('sub', INDEX, self.lane, self.quantity, hint='f')
-        self.origin = self.cones.cols[0]
+        self.origin = (self.cones.cols[0] if plan.first is None
+                       else plan.first)
         self.column = _index(b, 'add', self.quantity, self.origin, 'p')
+        if plan.first is not None:
+            # The output has some of the lanes' columns: the others compute
+            # what no element takes.
+            self.across = plan.first, plan.first + self.mapping.lanes
+            for op, edge, end in zip(('ge', 'lt'), self.cones.cols,
+                                     (self.across[0], self.across[1])):
+                if edge != end:
+                    here = b.op(op, BOOL, self.column, edge, hint='in')
+                    self.inside = here if self.inside is None else b.op(
+                        'and', BOOL, self.inside, here, hint='in')
+        #: By `id`, how many columns further on than the lanes' the output
+        #: lies that the section's steps write (`element_group.Product.
+        #: shift`): of a chained section the whole one's (`_slot_chained`).
+        self.moved: Dict[int, int] = {}
+        #: Of each condition what the lanes know: that it holds for their
+        #: element (`asked`), and that it does for one of the warp's
+        #: (`some`).
+        self.votes = {} if votes is None else votes
+        #: The pointers a pass under a condition reads through where an
+        #: element may have none (`base`); whether the lane reads for itself
+        #: alone (`alone`); and the tensors that every element has.
+        self.lent: Dict[object, object] = {}
+        self.single = False
+        self.common: Optional[Set[int]] = None
         #: Where the pass works its rows a few at a time (`_parts`): the rows
         #: it reads of the lane's columns, by tensor, and the tiles read of
         #: them, held for the parts behind; None elsewhere.
@@ -96,9 +134,161 @@ class _SlotTrip(_LaneTrip):
         #: takes 148.
         self.fma_attrs = tuple(dict(self.fma_attrs, no_inline=True).items())
 
+    def placed(self, tensor, col):
+        """As `_LaneTrip.placed`."""
+        if id(tensor) not in self.moved:
+            return col
+        key = ('placed', id(tensor))
+        if key not in self.narrow:
+            self.narrow[key] = _index(self.builder, 'add', col,
+                                      self.moved[id(tensor)], 'p')
+        return self.narrow[key]
+
+    def flag(self, view):
+        """A number that says whether an element's steps run (`_flag`), read
+        once a trip."""
+        key = 'flag', id(view.tensor)
+        if key not in self.votes:
+            self.votes[key] = _flag(self, view)
+        return self.votes[key]
+
+    def hear(self, section) -> None:
+        """Every such number of `section` read at the head of its trip, all at
+        once, and a fence behind them.  A pass that reads its own waits for
+        memory ahead of what it does, and the next one behind it; and ptxas
+        moves a read down to what takes it first, but not across a fence."""
+        from tensorforge.backend.pir.engines import FenceKind
+        for product in section.products:
+            for flag in product.when:
+                self.flag(flag.view)
+        if section.flags and self.context.target.backend == 'cuda':
+            self.builder.fence(FenceKind.SCHEDULE)
+
+    def asked(self, when):
+        """Whether `when`, the condition of a pass, holds for the lane's
+        element, its mask included."""
+        key = self.condition(when)
+        if key not in self.votes:
+            b, live = self.builder, self.mask
+            for flag in when:
+                holds = self.flag(flag.view)
+                if flag.negated:
+                    holds = b.op('eq', BOOL, holds, 0, hint='g')
+                live = holds if live is None else b.op('and', BOOL, live,
+                                                       holds, hint='g')
+            self.votes[key] = live
+        return self.votes[key]
+
+    def some(self, when):
+        """Whether `when` holds for one of the warp's elements."""
+        key = 'some', self.condition(when)
+        if key not in self.votes:
+            self.votes[key] = self.any(self.asked(when))
+        return self.votes[key]
+
+    def any(self, live):
+        """Whether `live` holds in one of the warp's lanes."""
+        return self.builder.all_reduce(
+            self.context.target.lexic.reduction(
+                '{0}', Operation.OR, Datatype.BOOL, self.mapping.width),
+            live, type_=BOOL, hint='some')
+
+    @contextlib.contextmanager
+    def region(self, runs):
+        """What is written in it runs where `runs`; the values it reads and
+        computes are not there behind it (`HELD`)."""
+        held = {name: getattr(self, name) for name in self.HELD}
+        for name, value in held.items():
+            if isinstance(value, dict):
+                setattr(self, name, {
+                    key: dict(each) if isinstance(each, dict) else each
+                    for key, each in value.items()})
+        with self.builder.if_(runs):
+            yield
+        for name, value in held.items():
+            setattr(self, name, value)
+
+    @contextlib.contextmanager
+    def under(self, when, single=False):
+        """What is written in it is for the elements that `when` holds for:
+        it runs where that is one of the warp's -- or, `single`, wherever it
+        says that the lane does something for itself (`alone`) --, and stores
+        for those."""
+        if not when:
+            yield
+            return
+        self.live = self.asked(when)
+        if single:
+            yield
+        else:
+            if self.areas is not None:
+                # Declared for the passes behind this one as well.
+                self.areas.memory(self)
+                read = set(self.areas.read)
+            with self.region(self.some(when)):
+                yield
+            if self.areas is not None:
+                # Where none ran, what the lanes read ahead of it they may
+                # still be at.
+                self.areas.read |= read
+        self.live = None
+
+    @contextlib.contextmanager
+    def alone(self, tensor):
+        """What is written in it the lane does where it stores to `tensor`,
+        and there alone: no lane meets another."""
+        with self.region(self.stores(tensor)):
+            self.single = True
+            yield
+        self.single = False
+
+    def base(self, tensor):
+        """As `_LaneTrip.base`.  An element that a pass does not run for need
+        not have what the pass alone reads: its lanes read that of one it
+        does run for, which nothing takes from them."""
+        own = super().base(tensor)
+        if (self.live is None or self.single or self.common is None
+                or id(tensor) in self.common
+                or not tensor.addressing.kind.by_pointer()):
+            return own
+        if id(tensor) not in self.lent:
+            b, key = self.builder, 'lender'
+            if key not in self.lent:
+                self.lent[key] = b.all_reduce(
+                    self.context.target.lexic.reduction(
+                        '{0}', Operation.MAX, Datatype.I32,
+                        self.mapping.width),
+                    b.op('select', INDEX, self.live, self.lane, 0, hint='n'),
+                    type_=INDEX, hint='n')
+            word = b.rawexpr('reinterpret_cast<int64_t>({0})', own,
+                             type_=WORD, hint='p', pure=True, movable=True)
+            other = b.relayout('shfl', {'width': self.mapping.width}, word,
+                               self.lent[key], type_=WORD, hint='p')
+            self.lent[id(tensor)] = _of_word(
+                self, tensor, b.op('select', WORD, self.live, word, other,
+                                   hint='p'), hinted=True)
+        return self.lent[id(tensor)]
+
+    def there(self, tensor):
+        """As `_LaneTrip.there`: of what the section writes a lane whose
+        column it has not reads nothing.  The one it would read is another
+        lane's, which may be writing it.  Nor does one whose element has no
+        place for it (`Tensor.optional`)."""
+        span = self.span(tensor) if id(tensor) in self.written else None
+        inside = None if span is None else self.narrow.get(
+            ('in', *span, self.slot))
+        if not tensor.optional:
+            return inside
+        from tensorforge.backend.instructions.ptr_manip import has_place
+        place = has_place(self.builder, self.symbols[id(tensor)])
+        return place if inside is None else self.builder.op(
+            'and', BOOL, inside, place, hint='in')
+
     def own(self, tensor, row, col):
         """As `_LaneTrip.own`, or the value the lane holds (`_Carried`)."""
         if tensor.is_tmp:
+            return super().own(tensor, row, col)
+        if id(tensor) in self.moved:
             return super().own(tensor, row, col)
         col = self.narrowed(tensor, col)
         value = None if self.carried is None else self.carried.get(tensor,
@@ -159,7 +349,7 @@ class _SlotTrip(_LaneTrip):
         lexic = self.context.target.lexic
         if not bits or lexic.covering('', dtype, width, 0) is None:
             return None
-        memory = _bound(b, self.symbols[id(tensor)])
+        memory = self.base(tensor)
         lower = int(tensor.bbox.lower()[0])
         key = (id(tensor), 'start')
         if key not in self.covers:
@@ -282,7 +472,7 @@ class _SlotTrip(_LaneTrip):
                     'and', BOOL, valid, summed, hint='v')
             index = self.anchored(_address(b, small, row, self.narrowed(
                 small, self.column)))
-            memory = _bound(b, self.symbols[id(small)])
+            memory = self.base(small)
             if small.is_dense():
                 value = b.load(memory, index, type_=fp,
                                uniform=Uniformity.LANE, hint='c')
@@ -376,7 +566,7 @@ def _slot_column(trip) -> None:
     write = cones.written(
         [i for i in range(*trip.rows) if lo <= i < hi])
     carried = trip.carried
-    staged = trip.areas is not None and trip.areas.holds(tensor)
+    staged = _staged(trip, tensor)
     kept = set()
     for i in write:
         first, width, claim = trip.tile(tensor, i, write)
@@ -398,6 +588,10 @@ def _slot_column(trip) -> None:
               and trip.mask is not None and not trip.fused
               and not (carried is not None and carried.holds(tensor))
               and not staged)
+    # What some elements alone have the lanes of the others do not read, nor
+    # those whose column the output has not what another lane writes.
+    single = ((trip.live is not None or trip.inside is not None)
+              and bool(reads) and not staged)
 
     def read():
         trip.tiles, trip.slot, trip.reading = {}, 0, set(reads)
@@ -422,13 +616,18 @@ def _slot_column(trip) -> None:
                               else b.op('add', fp, old[i], part, hint='q'))
         return values
 
-    old = {} if masked else read()
+    old = {} if masked or single else read()
     trip.tiles, trip.slot = {}, 0
     trip.acc = {(i, 0): None for i in write}
     for _ in _parts(trip):
         for step in steps:
             _lane(trip, step)
     trip.tiles = {}
+    if single:
+        with trip.alone(tensor):
+            _write(trip, tensor, rows, added(read()), masked=False)
+        trip.acc = {}
+        return
     if masked:
         with b.if_(trip.stores(tensor)):
             _write(trip, tensor, rows, added(read()), masked=False)
@@ -466,23 +665,71 @@ def _slots(trip) -> None:
     output at the plan's one range of rows (`element_group.slots_plan`),
     the warps of the block each its own elements -- no loop over columns,
     no guard of a share -- and in a chained section's phase the scaled
-    copies after it (`_slot_chained`)."""
+    copies after it (`_slot_chained`).  Passes under one condition, one right
+    behind the other, ask for it once (`_SlotTrip.under`)."""
     from tensorforge.plan import element_group
     plan = trip.group.lanes
     trip.rows = plan.ranges[0]
     trip.need = trip.cones.need(range(*trip.rows))
     trip.cols, trip.slot = [trip.column], 0
     trip.small, trip.kept = {}, {}
+    passes = [(step.when, step, functools.partial(_copied, trip, step))
+              for step in trip.fused]
+    if trip.computes:
+        last = trip.cones.outputs[0]
+        passes.insert(0, (last.when, last, functools.partial(
+            _slot_column, trip)))
     if trip.carried is not None:
         trip.small, trip.sources = trip.carried.columns(trip)
-    elif element_group.slot_ahead(trip.section, trip.context):
+    elif (element_group.slot_ahead(trip.section, trip.context)
+          and not trip.section.flags):
         trip.ahead()
-    if trip.computes:
-        _slot_column(trip)
-        trip.advance()
-    for step in trip.fused:
+    for _, run in itertools.groupby(
+            passes, key=lambda each: element_group.condition(each[0])):
+        run = list(run)
+        found = dict(trip.acc)
+        with trip.under(run[0][0], single=all(
+                step.kind is trip.kinds.SCALE and not _staged(trip, step.dest)
+                for _, step, _ in run)):
+            for _, _, compute in run:
+                compute()
+                trip.advance()
+        if run[0][0]:
+            # Behind a condition the copies find of the output what they
+            # found ahead of it, but for the rows it may have written.
+            gone = {i for _, step, _ in run if step.dest is trip.holds
+                    for i in range(*step.rows)}
+            trip.acc = {cell: value for cell, value in found.items()
+                        if cell[0] not in gone}
+
+
+def _staged(trip, tensor) -> bool:
+    """Whether the warp holds the output `tensor` in shared memory."""
+    return trip.areas is not None and trip.areas.holds(tensor)
+
+
+def _copied(trip, step) -> None:
+    """A scaled copy (`_scaled`), which under a condition each lane does for
+    itself, and into an output that has some of the lanes' columns, but for
+    one into the warp's shared memory: there the lanes meet."""
+    if (trip.live is None and trip.inside is None
+            or _staged(trip, step.dest)):
         _scaled(trip, step)
-        trip.advance()
+        return
+    with trip.alone(step.dest):
+        _scaled(trip, step, masked=False)
+
+
+def _flag(trip, view):
+    """A number that says whether an element's steps run (`element_group.
+    Flag`): the element's own, or the one the kernel is handed."""
+    b, symbol = trip.builder, trip.symbols[id(view.tensor)]
+    if view.tensor.addressing is Addressing.SCALAR:
+        bound = symbol.pir_scalar(b)
+        return bound if bound is not None else b.rawexpr(
+            symbol.name, type_=BOOL, hint='g', pure=True, movable=True)
+    return b.load(_bound(b, symbol), 0, type_=BOOL, uniform=Uniformity.LANE,
+                  hint='g')
 
 
 class _Carried:
@@ -623,7 +870,7 @@ class _Areas:
                 trip.section.dtype,
                 (max(each.place + each.room for each in self.all),),
                 MemSpace.SHARED, arena=GeneralLexicon.TOTAL_SHR_MEM,
-                hint='a', place_align=max(each.width for each in self.all),
+                hint='a', place_align=max(each.grain for each in self.all),
                 handed=True)
         return self.buffer
 
@@ -647,7 +894,7 @@ class _Areas:
             write = sorted(rest.union(write))
             values = {**values, **{(i, 0): None for i in rest}}
         # Of no use where the element has no place for it and none reads it.
-        live = trip.mask if area.read else trip.stores(tensor)
+        live = trip.takes() if area.read else trip.stores(tensor)
         done: Set[int] = set()
         for i in write:
             if i in done or (i, 0) not in values:
@@ -673,8 +920,12 @@ class _Areas:
         b = trip.builder
         area = self.areas[id(tensor)]
         lower = int(tensor.bbox.lower()[0])
-        width = area.unit
-        first = row - (row - lower) % width
+        width, first = area.unit, row
+        while width > 1:
+            first = row - (row - lower) % width
+            if first + width <= lower + area.height:
+                break
+            width, first = width // 2, row
         key = (id(tensor), 'area', first)
         if key not in trip.tiles:
             self.read.add(id(tensor))
@@ -691,30 +942,29 @@ class _Areas:
         """`area`'s tensor out of its place into the elements' memory: of one
         that an element may leave out, where any of the warp's has a place
         for it."""
-        b, mine = trip.builder, _as_word(trip, area.tensor)
+        b, mine = trip.builder, _as_word(trip, area.tensor, trip.live)
         if not area.tensor.optional:
             self.write_out(trip, area, mine)
             return
-        some = b.all_reduce(
-            trip.context.target.lexic.reduction(
-                '{0}', Operation.OR, Datatype.BOOL, trip.mapping.width),
-            b.op('ne', BOOL, mine, 0, hint='in'), type_=BOOL, hint='some')
-        with b.if_(some):
+        with b.if_(trip.any(b.op('ne', BOOL, mine, 0, hint='in'))):
             self.write_out(trip, area, mine)
 
     def write_out(self, trip, area, mine) -> None:
         """The group's elements of `area`'s tensor out of its place into their
         memory: store `n` of them all in lane `n mod warp`, through the
         pointer of the element it lies in, which that one's first lane hands
-        on, `mine` the lane's; none where the element is masked, or has no
-        place for it."""
+        on, `mine` the lane's; none where the element is masked, has no place
+        for it, or leaves it as it is (`element_group.SlotArea.asked`)."""
         b, tensor = trip.builder, area.tensor
+        some = tensor.optional or area.asked
         warp, elements = trip.mapping.width, trip.mapping.elements
         columns, width = trip.mapping.lanes, area.width
         stores, column = area.stores(columns), area.height // width
         total, gap = elements * stores, area.pitch - area.height
-        wide = ScalarType(trip.section.dtype, width)
-        align = width * trip.section.dtype.size()
+        wide, align = trip.fp, None
+        if width > 1:
+            wide = ScalarType(trip.section.dtype, width)
+            align = width * trip.section.dtype.size()
         words = {}
 
         def word(element):
@@ -742,7 +992,7 @@ class _Areas:
                     'mul', INDEX, behind, gap, hint='g'), hint='a')
                 ahead += start // column * gap
             source = place, ahead
-            value = None if tensor.optional else load(*source)
+            value = None if some else load(*source)
             # Of the elements the warp's stores lie in here, the lane's.
             last = (min(start + warp, total) - 1) // stores
             at, pointer = start - last * stores, word(last)
@@ -761,7 +1011,7 @@ class _Areas:
                     'lt', BOOL, trip.lane, total - start, hint='in'),
                     hint='in')
             target = _of_word(trip, tensor, pointer, hinted=True)
-            if tensor.optional:
+            if some:
                 # Most elements may have none: nothing is read for them.
                 with b.if_(live):
                     b.store(target, load(*source), index, align=align)
@@ -794,6 +1044,11 @@ def _slot_chained(builder, context, group, symbols) -> list:
     carry = group.lanes.carry
     carried = None if carry is None else _Carried(carry)
     areas = _slot_areas(context, group, symbols)
+    votes: Dict[object, tuple] = {}
+    common = {id(t) for step in section.steps
+              for t in (step.dest, *(() if step.when else step.reads()))}
+    common.update(id(t) for part in section.by_rows
+                  for t in (*part.inputs(), *part.results))
     for phase, plan in zip(section.phases(), group.lanes.phases):
         if phase.main:
             sub = dataclasses.replace(
@@ -809,10 +1064,13 @@ def _slot_chained(builder, context, group, symbols) -> list:
             sub = dataclasses.replace(group, section=copies, lanes=(
                 dataclasses.replace(group.lanes, ranges=(rows,),
                                     phases=())))
-        trip = _SlotTrip(builder, context, sub, symbols, carried)
+        trip = _SlotTrip(builder, context, sub, symbols, carried, votes)
         trip.written = {id(step.dest) for step in section.steps}
-        trip.areas = areas
+        trip.moved = {id(step.dest): step.shift
+                      for step in section.steps if step.shift}
+        trip.areas, trip.common = areas, common
         if not trips:
+            trip.hear(section)
             trip.ask(section, group.lanes.phases)
             _by_rows(trip, section.rows)
         trip.fused = tuple(phase.scales)

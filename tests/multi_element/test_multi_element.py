@@ -341,7 +341,9 @@ def _scaled(descrs):
 
 
 def _guarded(descrs):
-    descrs[0].condition = ['x']
+    """By a number of the kernel's own."""
+    from tensorforge.plan.descriptions import GuardLiteral
+    descrs[0].condition = [GuardLiteral(descrs[1].ops[1], 1, False)]
 
 
 def _reads_its_output(descrs):
@@ -416,7 +418,7 @@ def test_an_elements_small_operand_may_be_stored_sparse():
     (lambda d: d.insert(0, d.pop(1)), 'before anything writes it'),
     (_transposed, 'in their order'),
     (_scaled, 'not a product of two matrices'),
-    (_guarded, 'is guarded'),
+    (_guarded, 'which the kernel computes'),
     (_reads_its_output, 'written and read'),
 ], ids=['assigns-a-window', 'accumulates-unassigned', 'operator-per-element',
         'order', 'transposed', 'scaled', 'guarded', 'reads-its-output'])

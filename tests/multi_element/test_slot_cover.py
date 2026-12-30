@@ -236,7 +236,8 @@ def _chain():
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         return subject, subject.build('sm_100a', 'cuda', slot_cover=4,
-                                      slot_carry='off', **SLOTS)
+                                      slot_carry='off', slot_lines='off',
+                                      **SLOTS)
 
 
 def test_a_tensor_the_kernel_writes_is_not_covered():

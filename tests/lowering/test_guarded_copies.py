@@ -148,7 +148,8 @@ def _copies_of_b(*guards, backend='cuda', arch='sm_90'):
     ops = Operations(flags='c d')
     for n, when in enumerate(guards):
         ops.product(f'D{n}', 'A', 'B', when=when)
-    return len(transfers(ops.build(arch, backend), ops.tensors['B']))
+    return len(transfers(ops.build(arch, backend, multi_element='off'),
+                         ops.tensors['B']))
 
 
 @pytest.mark.parametrize('guards,copies', [

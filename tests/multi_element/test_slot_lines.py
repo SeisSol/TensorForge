@@ -104,10 +104,12 @@ def _tensor(height, columns=9, lower=(0, 0), **what):
                                 sizes=lambda: [height, columns]), **what})
 
 
-def _pass(first=0, **rows):
-    """A pass that reads, adds to and assigns `rows` of tensors by `id`."""
+def _pass(first=0, when=(), few=False, **rows):
+    """A pass that reads, adds to and assigns `rows` of tensors by `id`,
+    under the condition `when` or for a few of the lanes."""
     return eg.SlotPass(*({id(t): set(r) for t, r in rows.get(kind, ())}
-                         for kind in ('reads', 'adds', 'assigns')), first, 0)
+                         for kind in ('reads', 'adds', 'assigns')), first, 0,
+                       when=frozenset(when), few=few)
 
 
 def _areas(passes, tensors, monkeypatch, size=4, align=128, warps=1,
@@ -167,11 +169,19 @@ def test_and_behind_the_last_pass_that_adds_to_it(monkeypatch):
     dict(sliced=True, rows=20),
     # A column in one store, whose lanes' lie side by side as it is.
     dict(height=4, rows=4),
-    # The elements start anywhere, or end inside a store.
-    dict(align=4), dict(height=23, rows=20)],
+    # Some elements keep what they had: of all of it or of none, and no lane
+    # finds it in its place.
+    dict(passes=lambda t: [_pass(assigns=[(t, range(24))], when='p'),
+                           _pass(adds=[(t, range(24))], when='q')]),
+    dict(passes=lambda t: [_pass(assigns=[(t, range(24))]),
+                           _pass(adds=[(t, range(24))], when='q')]),
+    dict(passes=lambda t: [_pass(assigns=[(t, range(24))], when='p'),
+                           _pass(reads=[(t, range(24))])]),
+    # Some of the columns, that is.
+    dict(passes=lambda t: [_pass(assigns=[(t, range(24))], few=True)])],
     ids=['read', 'added', 'moved', 'moved-read', 'intermediate', 'unstored',
          'sparse', 'row-blocks', 'two-warps', 'off', 'slice', 'one-store',
-         'unaligned', 'odd'])
+         'two-conditions', 'one-of-two', 'condition-read', 'few-columns'])
 def test_what_stays_with_the_lanes(what, monkeypatch):
     what = dict(what)
     passes = what.pop('passes', None)
@@ -217,24 +227,42 @@ def test_gb200_writes_lines_where_the_lanes_fill_sectors_in_part(
                 ) == lines
 
 
+def test_an_output_of_one_condition_goes_out_for_those_it_holds_for(
+        monkeypatch):
+    t, u = _tensor(24), _tensor(24)
+    first, second = _areas([
+        _pass(assigns=[(t, range(24))], when='p'), _pass(when='q'),
+        _pass(adds=[(t, range(4))], assigns=[(u, range(24))], when='p')],
+        [t, u], monkeypatch)
+    assert (first.tensor, first.last, second.tensor) == (t, 2, u)
+    assert first.asked and second.asked
+    area, = _areas([_pass(assigns=[(t, range(24))])], [t], monkeypatch)
+    assert not area.asked
+
+
 @pytest.mark.parametrize('height,lanes,first,align,widths,width', [
     (24, 9, 0, 128, (8, 4), 8), (12, 9, 0, 128, (8, 4), 4),
     (24, 9, 0, 16, (8, 4), 4), (20, 9, 2, 128, (8, 4), 4),
-    (10, 9, 0, 128, (8, 4), None), (24, 9, 0, 8, (8, 4), None),
-    (6, 9, 2, 128, (4,), None), (6, 4, 2, 128, (8, 4), 4),
-    (6, 4, 1, 128, (8, 4), None)])
+    (6, 4, 2, 128, (8, 4), 4),
+    # Shorter than any of a lane's.
+    (10, 9, 0, 128, (8, 4), 2), (24, 9, 0, 8, (8, 4), 2),
+    (6, 9, 2, 128, (4,), 2), (6, 4, 1, 128, (8, 4), 2),
+    (21, 9, 0, 128, (8, 4), 1), (24, 9, 0, 4, (8, 4), 1)])
 def test_a_store_starts_and_ends_with_the_elements(
         height, lanes, first, align, widths, width, monkeypatch):
     """The widest whose bytes divide what the element starts on, its first
-    column's distance from there, and the lanes' columns."""
+    column's distance from there, and the lanes' columns.  In shared memory
+    a lane reaches its column by accesses as wide as ever: it starts at a
+    multiple of theirs there."""
     t = _tensor(height, 12)
-    areas = _areas([_pass(first, assigns=[(t, range(height))])], [t],
+    area, = _areas([_pass(first, assigns=[(t, range(height))])], [t],
                    monkeypatch, align=align, widths=widths, lanes=lanes)
-    assert [area.width for area in areas] == ([] if width is None
-                                              else [width])
-    fits = [all(n % (wide * 4) == 0 for n in (
-        align, first * height * 4, lanes * height * 4)) for wide in widths]
-    assert width == next((n for n, fit in zip(widths, fits) if fit), None)
+    assert area.width == width
+    assert width == next(wide for wide in (8, 4, 2, 1) if all(
+        n % (wide * 4) == 0 for n in (align, first * height * 4,
+                                      lanes * height * 4)))
+    if height % width == 0:
+        assert area.unit == max(width, 4) and area.pitch % area.unit == 0
 
 
 def test_the_columns_of_eight_lanes_are_in_eight_banks():
@@ -252,6 +280,11 @@ def test_the_columns_of_eight_lanes_are_in_eight_banks():
     area = eg.SlotArea(None, 0, none, 0, 10, 4)
     assert (area.pitch, area.unit, area.numbers(5)) == (10, 2, 20)
     assert eg.SlotArea(None, 0, none, 0, 20, 4).pitch == 20
+    # Stores of eight bytes, and accesses of sixteen to shared memory: three
+    # of these from one lane's ten rows to the next lane's.
+    area = eg.SlotArea(None, 0, none, 0, 10, 2, reach=4)
+    assert (area.pitch, area.unit) == (12, 4)
+    assert (area.stores(9), area.numbers(5), area.numbers(6)) == (45, 10, 14)
 
 
 def test_two_outputs_lie_on_the_same_bytes_only_one_after_the_other(

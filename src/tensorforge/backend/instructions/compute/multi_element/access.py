@@ -193,15 +193,16 @@ def _bound(builder, symbol):
     return bound if bound is not None else symbol
 
 
-def _as_word(trip, tensor):
+def _as_word(trip, tensor, live=None):
     """The lane's pointer to the output `tensor` as a number (`WORD`), null
-    where its element is masked."""
+    where its element is masked -- or, handed that, where `live` is false."""
     b = trip.builder
     word = b.rawexpr('reinterpret_cast<int64_t>({0})',
                      _bound(b, trip.symbols[id(tensor)]), type_=WORD,
                      hint='p', pure=True, movable=True)
-    if trip.mask is not None:
-        word = b.op('select', WORD, trip.mask, word, 0, hint='p')
+    live = trip.mask if live is None else live
+    if live is not None:
+        word = b.op('select', WORD, live, word, 0, hint='p')
     return word
 
 

@@ -17,7 +17,8 @@ import copy
 import dataclasses
 import enum
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Tuple
+from typing import (TYPE_CHECKING, Dict, FrozenSet, List, NamedTuple, Optional,
+                    Sequence, Set, Tuple)
 
 from tensorforge.common.basic_types import Datatype
 
@@ -123,6 +124,22 @@ def _covers(outer: Range, inner: Range) -> bool:
     return outer[0] <= inner[0] and inner[1] <= outer[1]
 
 
+class Flag(NamedTuple):
+    """One term of the condition an operation runs under (`plan.descriptions.
+    GuardLiteral`): that a number of the element's own is true, or that it is
+    not (`negated`).  No operation of the kernel writes it."""
+
+    view: object
+    negated: bool
+
+
+def condition(when: Sequence[Flag]) -> FrozenSet:
+    """What a condition says, whatever order its terms are in: two that are
+    equal hold for the same elements."""
+    return frozenset((id(flag.view.tensor), tuple(flag.view.offset),
+                      flag.negated) for flag in when)
+
+
 @dataclass(frozen=True)
 class Product:
     """One product of the section, `dest (+)= first x second` with
@@ -143,6 +160,11 @@ class Product:
     #: kernel is handed (`Role.SCALAR`) -- None for a product of the two
     #: alone.  A scaled copy's factor is its `second`.
     scalar: object = None
+    #: The condition it runs under, () where that is none.
+    when: Tuple[Flag, ...] = ()
+    #: How many columns further on than `cols`, those the lanes hold of what
+    #: it reads, the ones of `dest` lie that it writes: of a slice.
+    shift: int = 0
 
     @property
     def rows(self) -> Range:
@@ -257,6 +279,16 @@ class Step:
     @property
     def dest(self):
         return self.products[0].dest.tensor
+
+    @property
+    def when(self) -> Tuple[Flag, ...]:
+        """The condition its products run under, one for all."""
+        return self.products[0].when
+
+    @property
+    def shift(self) -> int:
+        """How far the columns it writes are moved, one for all."""
+        return self.products[0].shift
 
     @property
     def assigns(self) -> bool:
@@ -581,9 +613,12 @@ class GroupSection:
         one after another (`phases`), each reading what the ones before it
         wrote -- SeisSol's derivative, an order a phase.  A scaled copy into
         an intermediate is no such copy: a value its readers compute
-        (`Cones`), the nodal branch's jump of a face's two traces."""
+        (`Cones`), the nodal branch's jump of a face's two traces.  And one
+        with a step under a condition, which its phase asks for, or that
+        moves the columns it writes."""
         written = {id(s.dest) for s in self.steps if not s.dest.is_tmp}
         return self.tail is not None or any(
+            s.when or s.shift for s in self.steps) or any(
             s.kind is Kind.SCALE and not s.dest.is_tmp
             for s in self.steps) or any(
             id(t) in written for s in self.steps for t in s.reads())
@@ -647,6 +682,16 @@ class GroupSection:
         return [p for s in self.steps for p in s.products]
 
     @property
+    def flags(self) -> List[object]:
+        """The tensors that say whether an element's steps run."""
+        out: List[object] = []
+        for p in self.products:
+            for flag in p.when:
+                if not any(t is flag.view.tensor for t in out):
+                    out.append(flag.view.tensor)
+        return out
+
+    @property
     def pointer_tables(self) -> Tuple[object, ...]:
         """The outputs a matrix step adds into: the block keeps a table of
         the group's pointers to each, every warp its element's -- a tile's
@@ -693,7 +738,9 @@ class GroupSection:
                              None if p.second is None
                              else p.second.tensor.alias,
                              p.rows, p.cols, p.depth) for p in s.products),
-                      s.terms, s.output)
+                      s.terms, s.output, tuple(
+                          (f.view.tensor.alias, tuple(f.view.offset),
+                           f.negated) for f in s.when), s.shift)
                      for s in self.steps) + tuple(
                          (n, *part.shape())
                          for n, part in enumerate((self.rows, self.tail))

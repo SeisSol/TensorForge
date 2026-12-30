@@ -112,7 +112,10 @@ FEW, MANY, MORE, NINE = (1, 4), (5, 32), (10, 32), (5, 9)
 #: row at o6 and beyond: the results do not fit the shared memory, and sums
 #: that go to the element's memory in parts took 2.3 to 7.0 times the
 #: per-element kernel's time on GH200 (Vista 1291699), and with room for
-#: them 0.94 to 5.6 times (Vista 1291952).
+#: them 0.94 to 5.6 times (Vista 1291952);
+#: `guarded`, one that runs steps for the elements alone that a condition
+#: holds for, all that a cell hands over its faces in one kernel; `moved`,
+#: one that writes its results at other columns than the lanes hold.
 LANES_ONLY_KINDS = {
     'mixed': 'mixes an intermediate',
     'projected': 'mixes what an operator step computes',
@@ -124,7 +127,9 @@ LANES_ONLY_KINDS = {
     'applied': 'applies operators alone',
     'rows': 'takes a part by rows',
     'results': 'makes a result by rows',
-    'evaluated': 'takes a part by rows and several results from it'}
+    'evaluated': 'takes a part by rows and several results from it',
+    'guarded': 'runs steps for some of the elements alone',
+    'moved': 'writes other columns than the lanes hold'}
 
 
 #: How many rows the output has at most where the slot form reads the small

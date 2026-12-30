@@ -435,6 +435,10 @@ def lanes_only_nvidia(section: GroupSection, context) -> bool:
 
 def lanes_only_kind(section: GroupSection) -> str:
     """Which of `LANES_ONLY_KINDS` a section only the lanes forms take is."""
+    if section.flags:
+        return 'guarded'
+    if any(step.shift for step in section.steps):
+        return 'moved'
     if section.by_rows:
         if section.tail is not None:
             return 'results'

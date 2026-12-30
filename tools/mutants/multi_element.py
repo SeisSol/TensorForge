@@ -536,9 +536,8 @@ GROUPS = {
          sub(ME_GROUP, '        return _union([p.rows for p in self.products])\n',
              '        return self.products[0].rows\n', 1)),
         ('products into one destination never one step',
-         sub(ME_GROUP, '        if (into and p.add and p.kind is into[0][0].kind\n'
-                       '                and p.kind is not Kind.SCALE):\n',
-             '        if False:\n', 1)),
+         sub(ME_GROUP, '        if (into and p.add and p.kind is into[0][0].kind\n',
+             '        if (False and p.add and p.kind is into[0][0].kind\n', 1)),
         ('a step left open past a read of its destination',
          sub(ME_GROUP, '            if id(members[0].dest.tensor) in reads or dest in read_by:\n',
              '            if dest in read_by:\n', 1)),
@@ -637,7 +636,7 @@ GROUPS = {
          sub(ME_GROUP, '    elif split(tilings[0]):\n', '    elif False:\n', 1)),
         # D into the output from the accumulators, through the pointer tables.
         ('a masked element\'s pointer published',
-         sub(ME_SECTION, "        word = b.op('select', WORD, trip.mask, word, 0, hint='p')\n",
+         sub(ME_SECTION, "        word = b.op('select', WORD, live, word, 0, hint='p')\n",
              '            pass\n', 1)),
         ('the pointers never published',
          sub(ME_SECTION, '        for tensor in section.pointer_tables:\n'
@@ -828,7 +827,8 @@ GROUPS = {
          sub(ME_SECTION, "            key = (id(product.second.tensor), row, ('col', self.slot))\n",
              "            key = (id(product.second.tensor), row, 'col')\n", 1)),
         ('a pass\'s output written to its first column',
-         sub(ME_SECTION, '        col = trip.cols[j]\n', '        col = trip.cols[0]\n', 1)),
+         sub(ME_SECTION, '        col = trip.placed(tensor, trip.cols[j])\n',
+             '        col = trip.placed(tensor, trip.cols[0])\n', 1)),
         # The sparse star: an element's small operand stored sparse, read
         # through a table of its cells' places.
         ('an operator stored sparse taken',
@@ -851,7 +851,7 @@ GROUPS = {
         # Milestone 3h: a chained section -- SeisSol's derivative -- in the
         # lanes form, its phases one after another in one warp.
         ('a scaled copy merged into the one before',
-         sub(ME_GROUP, '                and p.kind is not Kind.SCALE):\n', '                ):\n', 1)),
+         sub(ME_GROUP, '                and p.kind is not Kind.SCALE\n', '', 1, within='_steps')),
         ('every scaled copy in the first phase',
          sub(ME_GROUP, '                (first if at < 0 else runs[at][1]).append(step)\n',
              '                first.append(step)\n', 1)),
@@ -861,7 +861,7 @@ GROUPS = {
         ('an output read before its last write taken',
          sub(ME_GROUP, '            if max(writes[id(t)]) > n:\n', '            if False:\n', 1)),
         ('an output read where nothing wrote it taken',
-         sub(ME_GROUP, '            if not _within(spans_of[id(t)], sub):\n', '            if False:\n', 1)),
+         sub(ME_GROUP, '            if not _within(spans_of[id(t)], _window(sub)):\n', '            if False:\n', 1)),
         ('a window assigned outside a chain taken',
          sub(ME_GROUP, '    if windows and not chained:\n', '    if False:\n', 1)),
         ('a chained section in the warp form',
@@ -1382,8 +1382,9 @@ GROUPS = {
         ("an element's tensor read, then added into, refused",
          sub(ME_GROUP, "            if id(t) in updated:\n", "            if False:\n", 1)),
         ("a copy taken to write all that its result's view has",
-         sub(ME_GROUP, "    return product.first if product.kind is Kind.SCALE else product.dest\n",
-             "    return product.dest\n", 1)),
+         sub(ME_GROUP, "    rows, (low, high) = _window(product.first if product.kind is Kind.SCALE\n"
+                       "                                else product.dest)\n",
+             "    rows, (low, high) = _window(product.dest)\n", 1)),
         ("an assignment after a read refused",
          sub(ME_GROUP, "               if (all(products[m].add for m in ns)\n",
              "               if all(products[m].add for m in ns) and (True\n", 1)),

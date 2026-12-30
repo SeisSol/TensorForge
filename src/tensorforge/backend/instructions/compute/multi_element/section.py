@@ -87,6 +87,7 @@ class MultiElementSection(AbstractInstruction):
                                   for t in section.operators)
         self._inputs += tuple(self._symbols[id(t)] for t in section.scalars
                               if not t.has_values())
+        self._inputs += tuple(self._symbols[id(t)] for t in section.flags)
         self._outputs = tuple(self._symbols[id(t)] for t in (
             *section.outputs, *(t for part in section.by_rows
                                 for t in part.results)))

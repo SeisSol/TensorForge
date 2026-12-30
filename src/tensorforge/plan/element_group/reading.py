@@ -13,10 +13,12 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor
+from tensorforge.plan.descriptions import PlaceLiteral
 from tensorforge.plan.element_group.engines import _staged
 from tensorforge.plan.element_group.model import (
-    SMALL_EXTENT, Buffer, GroupSection, Kind, Product, Range, Role, Step,
-    _covers, _range, _stand_in, _union, unstored)
+    SMALL_EXTENT, Buffer, Flag, GroupSection, Kind, Product, Range, Role,
+    Step, _covers, _range, _stand_in, _union, condition, unread, unstored,
+    why_unread)
 from tensorforge.plan.element_group.rowpart import (split_results,
                                                     split_rows)
 from tensorforge.plan.element_group.sums import (begun_by_what_was,
@@ -73,17 +75,41 @@ def _window(sub) -> Tuple[Range, Range]:
     return _range(sub, 0), _range(sub, 1)
 
 
-def _within(spans: Sequence[Tuple[Range, Range]], sub) -> bool:
-    """Whether one of `spans`, the windows written of a tensor, has all that
-    `sub` views of it."""
-    return any(_covers(rows, _range(sub, 0)) and _covers(cols, _range(sub, 1))
+def _within(spans: Sequence[Tuple[Range, Range]], window) -> bool:
+    """Whether one of `spans`, the windows written of a tensor, has all of
+    `window` of it."""
+    return any(_covers(rows, window[0]) and _covers(cols, window[1])
                for rows, cols in spans)
 
 
-def _written(product):
-    """The view whose window `product` writes of its result: a copy's is its
-    source's, of whose rows alone it adds something."""
-    return product.first if product.kind is Kind.SCALE else product.dest
+def _written(product) -> Tuple[Range, Range]:
+    """The window `product` writes of its result: a copy's is its source's,
+    of whose rows alone it adds something."""
+    rows, (low, high) = _window(product.first if product.kind is Kind.SCALE
+                                else product.dest)
+    return rows, (low + product.shift, high + product.shift)
+
+
+def _by_columns(read, dest) -> Tuple[object, object, int, str]:
+    """The views of an operation that takes columns of `read` each to one of
+    `dest`, by the columns that `read`'s tensor has them at, which the lanes
+    hold; how many further on those of the result lie, and why the lanes do
+    not take the operation, or ''."""
+    if not any(getattr(sub, 'sliced', False) for sub in (read, dest)):
+        return read, dest, 0, ''
+    for sub in (read, dest):
+        if sub.offset[0] or sub is dest and sub.tensor.is_tmp:
+            return read, dest, 0, (f'{sub.tensor.alias} is read or written '
+                                   f'as a slice')
+    ahead = int(read.offset[1])
+
+    def moved(sub):
+        (low, first), (high, end) = sub.bbox.lower(), sub.bbox.upper()
+        return SubTensor(sub.tensor, BoundingBox(
+            [low, first + ahead], [high, end + ahead]))
+    out = moved(dest)
+    out.sliced = dest.sliced
+    return moved(read), out, int(dest.offset[1]) - ahead, ''
 
 
 def _whole(sub) -> bool:
@@ -150,7 +176,6 @@ def _as_outputs(ops: Sequence) -> Tuple[list, str]:
     And why not, where there is a reason: the layout computes an output for
     all elements or none, and one without a place for it may have no pointer
     to what is read for it alone either."""
-    from tensorforge.plan.descriptions import PlaceLiteral
     if not any(op.guarded() for op in ops):
         return ops, ''
     needed = {id(view.tensor) for op in ops if not op.guarded()
@@ -178,6 +203,45 @@ def _as_outputs(ops: Sequence) -> Tuple[list, str]:
     for standing, output in held.values():
         out = [op.renamed(standing, output) for op in out]
     return out, ''
+
+
+def _flags(op, written: Set[int]) -> Tuple[Tuple[Flag, ...], str]:
+    """The condition `op` runs under, and why the layout does not ask for it,
+    where it does not: the lanes know it ahead of the first operation, from a
+    number of their element's that none of these (`written`) writes."""
+    out = []
+    for literal in op.condition or ():
+        view = literal.tensor
+        if isinstance(literal, PlaceLiteral):
+            return (), (f'where the element has a place for '
+                        f'{view.tensor.alias}, and other conditions hold')
+        if literal.version or id(view.tensor) in written:
+            return (), (f'where {view.tensor.alias} says so, which the '
+                        f'kernel computes')
+        if len(view.bbox.lower()) or view.tensor.is_tmp:
+            return (), f'where {view.tensor.alias} says so, no single number'
+        out.append(Flag(view, bool(literal.negated)))
+    return tuple(out), ''
+
+
+def _held_back(products: Sequence[Product]) -> str:
+    """Why the products under conditions do not run where the lanes compute an
+    intermediate in the pass that reads it (`Cones`), or '': one computed
+    under a condition is read under the same, and what some elements may leave
+    out of the outputs is written wherever there is a place for it."""
+    for p in products:
+        if not p.when:
+            continue
+        dest = p.dest.tensor
+        if not dest.is_tmp and unread(dest):
+            return (f'{why_unread(dest)}, and written under a condition '
+                    f'besides')
+        if dest.is_tmp and any(
+                sub.tensor is dest and condition(q.when) != condition(p.when)
+                for q in products for sub in q.operands):
+            return (f'{dest.alias}, an intermediate, is computed under a '
+                    f'condition that what reads it does not have')
+    return ''
 
 
 def classify(descrs: Sequence, rows: bool = False
@@ -211,12 +275,15 @@ def classify(descrs: Sequence, rows: bool = False
     # (SeisSol's derivatives, an order's rows of its buffer) -- what the
     # rest holds nothing reads -- and refused in any other.
     windows: List[str] = []
+    written = {id(view.tensor) for view in (op.writes() for op in ops)
+               if view is not None}
     for n, op in enumerate(ops):
         if not isinstance(op, MultilinearDescr):
             return None, (f'operation {n} is a {type(op).__name__}, which '
                           f'the layout does not lower yet')
-        if op.guarded():
-            return None, f'operation {n} is guarded'
+        when, why = _flags(op, written)
+        if why:
+            return None, f'operation {n} runs {why}'
         scaled = _scaled(op)
         if scaled is not None:
             first, scalar = scaled
@@ -233,12 +300,13 @@ def classify(descrs: Sequence, rows: bool = False
                     return None, f'{t.alias} is stored sparse'
                 if getattr(t, 'storage_order', None) is not None:
                     return None, f'{t.alias} is stored in an order of its own'
-                if getattr(sub, 'sliced', False):
-                    return None, f'{t.alias} is read or written as a slice'
                 if dtype is None:
                     dtype = t.datatype
                 elif t.datatype is not dtype:
                     return None, 'the operands are of more than one type'
+            first, dest, shift, why = _by_columns(first, op.dest)
+            if why:
+                return None, why
             if scalar is not None and (
                     scalar.tensor.addressing is not Addressing.SCALAR
                     and not scalar.tensor.has_values()
@@ -248,7 +316,7 @@ def classify(descrs: Sequence, rows: bool = False
                               f'{scalar.tensor.alias}, which is no scalar '
                               f'the kernel is handed or holds')
             rows, cols = _range(first, 0), _range(first, 1)
-            dest_rows, dest_cols = _range(op.dest, 0), _range(op.dest, 1)
+            dest_rows, dest_cols = _range(dest, 0), _range(dest, 1)
             if cols != dest_cols or not _covers(dest_rows, rows) or (
                     not op.add and rows != dest_rows):
                 return None, (f'operation {n} copies a window of '
@@ -272,8 +340,8 @@ def classify(descrs: Sequence, rows: bool = False
                 windows.append(f'operation {n} assigns a window of '
                                f'{op.dest.tensor.alias}, whose rest it would '
                                f'have to zero')
-            products.append(Product(op, Kind.SCALE, first, scalar, op.dest,
-                                    op.add))
+            products.append(Product(op, Kind.SCALE, first, scalar, dest,
+                                    op.add, when=when, shift=shift))
             continue
         factor = _product_factor(op)
         if len(op.ops) != (2 if factor is None else 3):
@@ -301,21 +369,29 @@ def classify(descrs: Sequence, rows: bool = False
                 return None, f'{t.alias} is no matrix'
             if getattr(t, 'storage_order', None) is not None:
                 return None, f'{t.alias} is stored in an order of its own'
-            if getattr(sub, 'sliced', False):
-                return None, f'{t.alias} is read or written as a slice'
             if dtype is None:
                 dtype = t.datatype
             elif t.datatype is not dtype:
                 return None, 'the operands are of more than one type'
         if dtype not in (Datatype.F32, Datatype.F64):
             return None, f'{dtype} is not a floating type the layout takes'
+        a, b = _addressed(first.tensor), _addressed(second.tensor)
+        # An operator takes each column of its operand to one of the result.
+        columns = a is Role.OPERATOR
+        for sub in (first, second, op.dest):
+            if (getattr(sub, 'sliced', False)
+                    and not (columns and sub is not first)):
+                return None, (f'{sub.tensor.alias} is read or written as a '
+                              f'slice')
+        second, into, shift, why = _by_columns(second, op.dest)
+        if why:
+            return None, why
         if _range(first, 1) != _range(second, 0):
             return None, f'operation {n} contracts over two extents'
-        if (_range(first, 0) != _range(op.dest, 0)
-                or _range(second, 1) != _range(op.dest, 1)):
+        if (_range(first, 0) != _range(into, 0)
+                or _range(second, 1) != _range(into, 1)):
             return None, (f'operation {n} writes another window than its '
                           f'operands span')
-        a, b = _addressed(first.tensor), _addressed(second.tensor)
         if a is Role.OPERATOR and b is not Role.OPERATOR:
             kind = Kind.OPERATOR
             why = claim(first.tensor, Role.OPERATOR)
@@ -365,18 +441,24 @@ def classify(descrs: Sequence, rows: bool = False
                 windows.append(f'operation {n} assigns a window of '
                                f'{dest.alias}, whose rest it would have to '
                                f'zero')
-        products.append(Product(op, kind, first, second, op.dest, op.add,
-                                scalar=factor))
+        products.append(Product(op, kind, first, second, into, op.add,
+                                scalar=factor, when=when, shift=shift))
 
     # Each sum begun by what it starts from, whichever order the list has,
     # and those an intermediate gathers for an element's tensor as products
     # into that tensor; `at`, the operation each product is of.
     number = {id(p.descr): n for n, p in enumerate(products)}
+    why = _held_back(products)
+    if why:
+        return None, why
     read = _read_later(products)
     if not read:
         return None, 'nothing the section computes leaves the kernel'
     products = begun_by_what_was(ended_in_memory(_unstored_orders(
         formed_in_the_result([products[n] for n in read]))))
+    why = _held_back(products)
+    if why:
+        return None, why
     products, why = _gathered(products, number)
     if why:
         return None, why
@@ -415,7 +497,7 @@ def classify(descrs: Sequence, rows: bool = False
                 and not _within(spans, _written(p))):
             beyond.append(f'operation {at[n]} adds into {t.alias} where the '
                           f'assignment ahead of it writes nothing')
-        spans.append(_window(_written(p)))
+        spans.append(_written(p))
         writes.setdefault(id(t), []).append(n)
     updated = {key for key, ns in writes.items()
                if (all(products[m].add for m in ns)
@@ -436,12 +518,13 @@ def classify(descrs: Sequence, rows: bool = False
             if max(writes[id(t)]) > n:
                 return None, (f'{t.alias} is written and read in the '
                               f'section, read before its last write')
-            if not _within(spans_of[id(t)], sub):
+            if not _within(spans_of[id(t)], _window(sub)):
                 return None, (f'operation {at[n]} reads {t.alias} where '
                               f'nothing wrote it')
             rereads = True
     chained = rereads or tail is not None or any(
-        p.kind is Kind.SCALE and not p.dest.tensor.is_tmp for p in products)
+        p.when or p.shift or p.kind is Kind.SCALE and not p.dest.tensor.is_tmp
+        for p in products)
     if windows and not chained:
         return None, windows[0]
     if beyond:
@@ -458,7 +541,7 @@ def classify(descrs: Sequence, rows: bool = False
             if spans is None:
                 return None, (f'operation {at[n]} reads {t.alias} before '
                               f'anything writes it')
-            if not _within(spans, sub):
+            if not _within(spans, _window(sub)):
                 return None, (f'operation {at[n]} reads {t.alias} where '
                               f'nothing wrote it')
         t = p.dest.tensor
@@ -472,7 +555,7 @@ def classify(descrs: Sequence, rows: bool = False
             elif not _within(spans, _written(p)):
                 return None, (f'operation {at[n]} adds into {t.alias} where '
                               f'the assignment ahead of it writes nothing')
-            spans.append(_window(_written(p)))
+            spans.append(_written(p))
     if updated:
         products = _raised_first(products)
     section = _section(_steps(products), dtype)
@@ -534,6 +617,8 @@ def _gathered(products: Sequence[Product], number: Dict[int, int]
         why = ''
         if copy.second is not None:
             why = 'the copy is scaled'
+        elif copy.shift:
+            why = 'the copy moves its columns'
         elif (len({products[m].kind for m in members}) > 1
               or products[first].kind is Kind.SCALE):
             why = 'it is more than products of one kind'
@@ -547,6 +632,8 @@ def _gathered(products: Sequence[Product], number: Dict[int, int]
             if first <= m < n and (q.dest.tensor is dest or any(
                     sub.tensor is dest for sub in q.operands)):
                 why = why or f'{this} touches {dest.alias} before the copy'
+        if not why and any(products[m].when for m in members):
+            why = 'its products run under a condition'
         if not why and not all(
                 _covers(window[axis], _range(products[m].dest, axis))
                 for m in members for axis in (0, 1)):
@@ -559,7 +646,7 @@ def _gathered(products: Sequence[Product], number: Dict[int, int]
             return [], refused + why
         taken = {m: dataclasses.replace(
             products[m], dest=SubTensor(dest, products[m].dest.bbox),
-            add=copy.add or m != first) for m in members}
+            add=copy.add or m != first, when=copy.when) for m in members}
         out = [(m, taken.get(m, p)) for m, p in out if m != n]
         # What a later product writes over closes the step that reads it
         # (`_steps`), and the forms other than the lanes' add step by step.
@@ -680,6 +767,7 @@ def _raised_first(products: Sequence[Product]) -> List[Product]:
         if (copied.kind is not Kind.SCALE or copied.add or dest.is_tmp
                 or raised.kind is Kind.SCALE or not raised.add
                 or raised.dest.tensor is not dest
+                or copied.when or raised.when or copied.shift or raised.shift
                 or _range(raised.dest, 0) != _range(copied.dest, 0)
                 or _range(raised.dest, 1) != _range(copied.dest, 1)
                 or any(sub.tensor is dest
@@ -719,8 +807,9 @@ LOWERING = {Kind.OPERATOR: 'fma', Kind.MIXING: 'rows', Kind.SCALE: 'scale'}
 def _steps(products: Sequence[Product]) -> Tuple[Step, ...]:
     """The products as steps, in the order they run: a product joins the
     open step into its destination where it accumulates, is of the step's
-    kind, and nothing since that step opened read its destination or
-    wrote what it reads.  A step runs where it closes."""
+    kind, runs under the same condition, writes the columns it reads as far
+    on, and nothing since that step opened read its destination or wrote what
+    it reads.  A step runs where it closes."""
     out: List[Step] = []
     open_steps: List[List[Product]] = []
 
@@ -739,7 +828,9 @@ def _steps(products: Sequence[Product]) -> Tuple[Step, ...]:
         # A scaled copy is a step of its own: a chained section's phases take
         # each where what it copies is whole (`GroupSection.phases`).
         if (into and p.add and p.kind is into[0][0].kind
-                and p.kind is not Kind.SCALE):
+                and p.kind is not Kind.SCALE
+                and condition(p.when) == condition(into[0][0].when)
+                and p.shift == into[0][0].shift):
             into[0].append(p)
             continue
         for members in into:

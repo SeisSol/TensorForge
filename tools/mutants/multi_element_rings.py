@@ -1754,10 +1754,8 @@ GROUPS = {
     # forms refusing it.
     'scaledproducts': ('tests/multi_element/test_scaled_products.py -n 6', [
         ("a scaled product's factor dropped by the classification",
-         sub(ME_GROUP, "        products.append(Product(op, kind, first, second, op.dest, op.add,\n"
-                       "                                scalar=factor))\n",
-             "        products.append(Product(op, kind, first, second, op.dest, op.add,\n"
-             "                                scalar=None))\n", 1)),
+         sub(ME_GROUP, "                                scalar=factor, when=when, shift=shift))\n",
+             "                                scalar=None, when=when, shift=shift))\n", 1)),
         ("a scaled product refused as before",
          sub(ME_GROUP, "        factor = _product_factor(op)\n        if len(op.ops) != (2 if factor is None else 3):\n",
              "        factor = None\n        if len(op.ops) != (2 if factor is None else 3):\n", 1)),

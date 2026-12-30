@@ -13,8 +13,10 @@ GROUPS = {
     'lists': (
         'tests/multi_element/test_random_lists.py -n 8', [
             ('what a copy adds to the output not held',
-             sub(ME_SECTION, '        if dest is trip.holds:\n'
-                             '            trip.acc.update(values)\n', '', 1)),
+             sub(ME_SECTION, '        if dest is trip.holds and masked:\n'
+                             '            trip.acc.update(values)\n'
+                             '        elif dest is trip.holds:\n',
+                 '        if dest is trip.holds and not masked:\n', 1)),
             ("a scaled copy over its source's stored rows",
              sub(ME_SECTION, '                     int(p.first.bbox.upper()'
                              '[0]))\n',
@@ -24,7 +26,7 @@ GROUPS = {
                              'and (i, j) in trip.acc\n',
                  '                x = (trip.acc.get((i, j)) if held\n', 1)),
             ('a row no product wrote not read by the pass',
-             sub(ME_GROUP, '                read = rows - (mine if '
+             sub(ME_GROUP, '                read = rows - (here if '
                            'p.first.tensor is output else set())\n',
                  '                read = (set() if p.first.tensor is output '
                  'else rows)\n', 1)),
@@ -37,8 +39,7 @@ GROUPS = {
                            'self.breadth(prior)\n',
                  '        return step.cols\n', 1)),
             ('a column read that the tensor does not have',
-             sub(ME_SECTION, '        if col is not self.col or first == c0 '
-                             'and end >= c1:\n', '        if True:\n', 1)),
+             sub(ME_SECTION, '        if col is not self.col or span is None:\n', '        if True:\n', 1)),
             ("a pass's column of such a tensor taken for the next one's",
              sub(ME_SECTION, '                trip.small, trip.narrow = {}, '
                              '{}\n', '                trip.small = {}\n', 1)),
@@ -132,11 +133,10 @@ GROUPS = {
          sub(ME_GROUP, '                or not _inside(SubTensor(held), out[behind].dest)):\n',
              '                ):\n', 1)),
         ('a sum in a tensor of which a value was assigned',
-         sub(ME_GROUP, '        if (all(out[m].add and _inside(out[m].dest, copied.first)\n',
-             '        if (all(_inside(out[m].dest, copied.first)\n', 1)),
+         sub(ME_GROUP, '        if (all(out[m].add and not out[m].shift\n', '        if (all(not out[m].shift\n', 1)),
         ('a sum in a tensor, of rows that the copy leaves',
-         sub(ME_GROUP, '        if (all(out[m].add and _inside(out[m].dest, copied.first)\n',
-             '        if (all(out[m].add\n', 1)),
+         sub(ME_GROUP, '                and _inside(out[m].dest, copied.first) for m in written)\n',
+             '                for m in written)\n', 1)),
         ('a sum in a tensor that something reads before it is copied',
          sub(ME_GROUP, '                and not any(_reads(p, held) or _touches(p, dest)\n'
                        '                            for p in between)):\n',
@@ -160,11 +160,11 @@ GROUPS = {
              '                and not any(_reads(p, held)\n                            for p in out[late[0]:n])):\n',
              1)),
         ('a late term of an intermediate',
-         sub(ME_GROUP, '                or not unstored(held) or dest.is_tmp):\n',
-             '                or dest.is_tmp):\n', 1)),
+         sub(ME_GROUP, '                or not unstored(held) or dest.is_tmp or not _bare(copied)):\n',
+             '                or dest.is_tmp or not _bare(copied)):\n', 1)),
         ('a late term of an order copied into an intermediate',
-         sub(ME_GROUP, '                or not unstored(held) or dest.is_tmp):\n',
-             '                or not unstored(held)):\n', 1)),
+         sub(ME_GROUP, '                or not unstored(held) or dest.is_tmp or not _bare(copied)):\n',
+             '                or not unstored(held) or not _bare(copied)):\n', 1)),
         ('a copy with a factor taken for one without',
          sub(ME_GROUP, '                or copied.second is not None or held.is_tmp\n',
              '                or held.is_tmp\n', 1)),
@@ -215,6 +215,7 @@ GROUPS = {
              '        formed_in_the_result([products[n] for n in read])))\n', 1)),
         ('an operation called by its place among those that are needed',
          sub(ME_GROUP, '    number = {id(p.descr): n for n, p in enumerate(products)}\n'
+                       '    why = _held_back(products)\n    if why:\n        return None, why\n'
                        '    read = _read_later(products)\n',
              '    read = _read_later(products)\n    number = {id(products[m].descr): n for n, m in enumerate(read)}\n',
              1)),

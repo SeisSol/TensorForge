@@ -33,6 +33,11 @@ def _touches(product: Product, tensor) -> bool:
     return product.dest.tensor is tensor or _reads(product, tensor)
 
 
+def _bare(copied: Product) -> bool:
+    """Whether a copy is one of every element, at the columns it reads."""
+    return not copied.when and not copied.shift
+
+
 def _inside(view, window) -> bool:
     """Whether the rows and columns of `view` are among those of `window`."""
     return all(_covers(_range(window, axis), _range(view, axis))
@@ -73,7 +78,7 @@ def formed_in_the_result(products: Sequence[Product]) -> List[Product]:
         held, dest = copied.first.tensor, copied.dest.tensor
         if (copied.kind is not Kind.SCALE or copied.add
                 or copied.second is not None or held.is_tmp
-                or not dest.is_tmp):
+                or not dest.is_tmp or not _bare(copied)):
             continue
         written = [m for m in range(n) if out[m].dest.tensor is held]
         behind = _next(out, n + 1, held)
@@ -82,8 +87,8 @@ def formed_in_the_result(products: Sequence[Product]) -> List[Product]:
                 or not _inside(SubTensor(held), out[behind].dest)):
             continue
         between = out[written[0]:n]
-        if (all(out[m].add and _inside(out[m].dest, copied.first)
-                for m in written)
+        if (all(out[m].add and not out[m].shift
+                and _inside(out[m].dest, copied.first) for m in written)
                 and not any(_reads(p, held) or _touches(p, dest)
                             for p in between)):
             _copied_first(out, written[0], n)
@@ -98,7 +103,7 @@ def ended_in_memory(products: Sequence[Product]) -> List[Product]:
     for n, copied in enumerate(products):
         held, dest = copied.first.tensor, copied.dest.tensor
         if (copied.kind is not Kind.SCALE or copied.second is not None
-                or not unstored(held) or dest.is_tmp):
+                or not unstored(held) or dest.is_tmp or not _bare(copied)):
             continue
         read = next(m for m in range(n + 1) if _reads(out[m], held))
         late = [m for m in range(read, n) if out[m].dest.tensor is held]
@@ -115,7 +120,7 @@ def _gathering(products, place) -> Optional[int]:
     intermediate, or None where it is no such copy."""
     copied = products[place]
     if (copied.kind is not Kind.SCALE or not copied.first.tensor.is_tmp
-            or copied.dest.tensor.is_tmp):
+            or copied.dest.tensor.is_tmp or not _bare(copied)):
         return None
     return next((m for m in reversed(range(place))
                  if products[m].dest.tensor is copied.first.tensor
@@ -158,7 +163,7 @@ def begun_by_what_was(products: Sequence[Product]) -> List[Product]:
 def _starts(product: Product, copied: Product) -> bool:
     """Whether `product` adds, where `copied` assigns, what an element's
     tensor or an order holds."""
-    return (product.kind is Kind.SCALE and product.add
+    return (product.kind is Kind.SCALE and product.add and _bare(product)
             and product.dest.tensor is copied.dest.tensor
             and not product.first.tensor.is_tmp
             and _inside(product.first, copied.first)
