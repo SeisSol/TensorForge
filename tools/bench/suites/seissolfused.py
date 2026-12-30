@@ -129,12 +129,16 @@ def combine_descriptions(described: Sequence[Tuple[str, Dict]],
     tensors: Dict[str, Dict] = {}
     operations: List[Dict] = []
     parts: List[List] = []
-    version = None
+    version = options = None
     for n, (kernel, d) in enumerate(described):
         if version is not None and d['version'] != version:
             raise ValueError(f'{kernel} states interface version '
                              f'{d["version"]}, the kernels before it {version}')
         version = d['version']
+        if n and d.get('options') != options:
+            raise ValueError(f'{kernel} asks for {d.get("options")} in its '
+                             f'build, the kernels before it for {options}')
+        options = d.get('options')
         own = {t['name']: f'_k{n}{t["name"]}' for t in d['tensors']
                if t['name'].startswith('_')}
         d = _rename(d, own)
@@ -156,7 +160,8 @@ def combine_descriptions(described: Sequence[Tuple[str, Dict]],
                 # no one binds.
                 t['addressing'] = 'n*N+o&'
     return {'version': version, 'tensors': list(tensors.values()),
-            'operations': operations, 'parts': parts}
+            'operations': operations, 'parts': parts,
+            **({} if options is None else {'options': options})}
 
 
 def combine(system: str, config: str, kernels: Sequence[str] = KERNELS,

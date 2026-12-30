@@ -7,6 +7,7 @@ from tensorforge.analysis.cost import list_flops
 from tensorforge.common.basic_types import Addressing, Datatype, DataFlowDirection, Residence
 from tensorforge.common.basic_types import ElementAddressing, RUNTIME, element_addressing
 from tensorforge.common.context import Context, Options
+from tensorforge.common.options import of_a_kernel
 from tensorforge.common.matrix.tensor import Tensor, SubTensor
 from tensorforge.common.matrix.spp import FullSPP, ListSPP
 from tensorforge.common.matrix.boundingbox import BoundingBox as BBox
@@ -63,6 +64,8 @@ class DescriptionReader(Reader):
     #: no attribute channel to attach them with.  Passed on untouched; the
     #: Generator is what reads them.
     self._attrs = attrs
+    #: What the kernel read last asks for in its build.
+    self.options = Options()
 
   #: yateto names its operations after the class that implements them; the
   #: enum here is spelled differently and is not a superset.  What is missing
@@ -585,6 +588,7 @@ class DescriptionReader(Reader):
         f'the description states interface version {version}, this side '
         f'reads {", ".join(map(str, YatetoFrontend.READABLE_VERSIONS))}.')
     self._version = version
+    self.options = self._options(description)
     for tensor in description['tensors']:
       self.add_tensor(tensor)
     for operation in description['operations']:
@@ -606,6 +610,17 @@ class DescriptionReader(Reader):
         if held is None or held is getattr(tensor, 'restates', None):
           cache[tensor.alias] = tensor
     return descrs, cache
+
+  def _options(self, description) -> Options:
+    """What the kernel asks for in its build (`YatetoFrontend.
+    INTERFACE_VERSION`, 10)."""
+    if ('options' in description) != (self._version >= 10):
+      raise NotImplementedError(
+        f'interface version {self._version} '
+        + ('states what a kernel asks for in its build, `options`, and this '
+           'description does not.' if self._version >= 10 else
+           'has no options of a kernel, and this description states them.'))
+    return of_a_kernel(description.get('options', {}))
 
 
 class TermReader(Reader):
@@ -838,7 +853,7 @@ class KernelEmitter:
   """Runs TensorForge over what the reader built and writes the call site.
 
   `options` are what the caller's side of the interface asks of the build
-  (`AS_DESCRIBED`); None asks for nothing.
+  (`DescriptionReader.options`, `AS_DESCRIBED`); None asks for nothing.
   """
 
   def __init__(self, arch, attrs, descr_list, cache, options=None):
@@ -994,15 +1009,19 @@ class YatetoFrontend:
   #:    leave out, by a null pointer in the array of them
   #:    (`Tensor.optional`).  A kernel that ignored it would store through
   #:    that pointer.
-  INTERFACE_VERSION = 9
+  #: 10: `options`, what the kernel asks for in its build and no other one
+  #:    does: the generator's options by name (`common.options.of_a_kernel`),
+  #:    none where it asks for nothing.
+  INTERFACE_VERSION = 10
 
   #: The versions a description may state.  7 as well as 8: a version 7
   #: description has no binding because it could state none, and every
   #: formula it has means the defaults, which is what an absent binding is
   #: read as (`DescriptionReader._bound`) -- so the recordings made against
   #: it read as they always did.  So do those of version 8, in which every
-  #: element has every output.  Anything else is refused.
-  READABLE_VERSIONS = (7, 8, 9)
+  #: element has every output, and of version 9, in which no kernel asks for
+  #: options of its own.  Anything else is refused.
+  READABLE_VERSIONS = (7, 8, 9, 10)
 
   #: The kernels built here read their operands as the device holds them.
   #:
@@ -1130,7 +1149,8 @@ class YatetoFrontend:
     reader = DescriptionReader(self._arch, self._attrs)
     descr_list, cache = reader.read(description)
     self._description = description
-    self._emitter = KernelEmitter(self._arch, self._attrs, descr_list, cache)
+    self._emitter = KernelEmitter(self._arch, self._attrs, descr_list, cache,
+                                  reader.options)
 
     if recorded is not None:
       recorded.descrs = descr_list

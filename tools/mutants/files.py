@@ -147,6 +147,7 @@ NUMBERS = Path('tests/kernels/test_seissol_numbers.py')
 
 EQUIV = Path('tools/access_equiv.py')
 BENCH_BUILD = Path('tools/bench/build.py')
+SEISSOL_FUSED = Path('tools/bench/suites/seissolfused.py')
 BENCH_CAPTURE = Path('tools/bench/capture.py')
 BENCH_COMPARE = Path('tools/bench/compare.py')
 BENCH_PROFILE = Path('tools/bench/profile.py')

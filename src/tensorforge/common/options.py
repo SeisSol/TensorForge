@@ -8,17 +8,20 @@ already holds, so a second declaration of `move_distance` is an error at import
 naming the option, rather than an assignment in a class body where the last one
 silently wins.
 
-Four layers answer for a value, nearest first:
+Five layers answer for a value, nearest first:
 
 1. what the caller passed to `Options`,
 2. the option's own environment variable, where the declaration names one,
 3. `TF_OPTIONS`, a comma-separated ``name=value`` list covering every option,
-4. the rule the declaration carries -- the target's preference
+4. what the kernel's description states for that kernel alone (`of_a_kernel`),
+5. the rule the declaration carries -- the target's preference
    (`Target.prefs`) -- or its plain default.
 
 Layer 3 is what a caller that cannot reach the constructor uses -- the yateto
 frontend builds its own context -- and layer 2 is for the few switches whose
-spelling is already written down in tools and scripts.
+spelling is already written down in tools and scripts.  Both speak of a whole
+run, and go before what a kernel states of itself: whoever sets a variable
+wants to see every kernel built that way.
 
 `resolve` runs the layers against one target and returns a frozen
 `ResolvedOptions`: one value per declared name, hashable, and carrying the
@@ -957,6 +960,29 @@ class Options:
   def __repr__(self):
     inner = ', '.join(f'{n}={v!r}' for n, v in self._asked)
     return f'Options({inner})'
+
+
+def of_a_kernel(stated: Mapping[str, Any]) -> Options:
+  """The options a kernel's description states for its build, as `Options`.
+
+  Each value is read as `TF_OPTIONS` reads it, a switch or a number stated as
+  one as well.  What the environment sets for the run is left out, since that
+  goes before (`Options.resolve`).
+  """
+  if not isinstance(stated, Mapping) or not all(
+      isinstance(name, str) for name in stated):
+    raise ValueError(f'a kernel states its options as a mapping of names to '
+                     f'values, not as {stated!r}')
+  unknown = sorted(set(stated) - set(_REGISTRY))
+  if unknown:
+    raise ValueError(f'a kernel states unknown option(s) {unknown}; declared '
+                     f'are {sorted(_REGISTRY)}')
+  values = {
+      name: _REGISTRY[name].read(_spell(value), f'a kernel\'s own {name}')
+      for name, value in stated.items()}
+  run = _from_environment()
+  return Options(**{name: value for name, value in values.items()
+                    if name not in run})
 
 
 class ResolvedOptions:

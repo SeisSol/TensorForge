@@ -6,7 +6,8 @@
 from pathlib import Path
 
 from .edits import sub
-from .files import (ANTIUNIFY, GEN, LOAD, MLB, ROLLING, TARGET, TENSOR, YATETO)
+from .files import (ANTIUNIFY, BENCH_BUILD, GEN, LOAD, MLB, OPTIONS, ROLLING, SEISSOL_FUSED, SUBJECT, TARGET, TENSOR,
+                    YATETO)
 
 GROUPS = {}
 
@@ -25,6 +26,37 @@ GROUPS['termstorage'] = ('tests/frontend/test_term_interface.py', [
     ("the caller's options dropped on the way to the build",
      sub(YATETO, '                      options=self._options)\n',
          '                      options=None)\n', 1)),
+])
+
+#: What a kernel asks for in its build and no other one does: read off its
+#: description, below what is set for the run, and never dropped unsaid.
+GROUPS['kerneloptions'] = (
+    'tests/frontend/test_kernel_options.py tests/bench/test_bench_build.py '
+    'tests/kernels/test_fused_local.py::test_kernels_that_ask_for_different_builds_are_not_made_one', [
+    ('the options a kernel states dropped on the way to its build',
+     sub(YATETO, 'reader.options)', 'None)', 1)),
+    ("a kernel's own option before what is set for the run",
+     sub(OPTIONS, "for name, value in values.items()\n                    if name not in run})",
+         "for name, value in values.items()})", 1)),
+    ("all of a kernel's own options dropped where one is set for the run",
+     sub(OPTIONS, "for name, value in values.items()\n                    if name not in run})",
+         "for name, value in values.items()\n                    if not run})", 1)),
+    ('a value taken as it is stated, whatever the option reads',
+     sub(OPTIONS, "_REGISTRY[name].read(_spell(value), f'a kernel\\'s own {name}')", 'value', 1)),
+    ('an older description that states options read without them',
+     sub(YATETO, "if ('options' in description) != (self._version >= 10):",
+         "if 'options' not in description and self._version >= 10:", 1)),
+    ('a description that forgot them read as one that asks for nothing',
+     sub(YATETO, "if ('options' in description) != (self._version >= 10):",
+         "if 'options' in description and self._version < 10:", 1)),
+    ("a test's build of a kernel without the options it states",
+     sub(SUBJECT, 'Options(**{**self.options(), **options})', 'Options(**options)', 1)),
+    ('the options a kernel states before those of the test',
+     sub(SUBJECT, 'Options(**{**self.options(), **options})', 'Options(**{**options, **self.options()})', 1)),
+    ('kernels that ask for different builds made one',
+     sub(SEISSOL_FUSED, "        if n and d.get('options') != options:\n", '        if False:\n', 1)),
+    ("the bench's build of a kernel without the options it states",
+     sub(BENCH_BUILD, "(workload.description or {}).get('options', {})", '{}', 1)),
 ])
 
 #: What the tests of staged operands and of the loop around them read off the

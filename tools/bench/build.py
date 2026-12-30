@@ -66,6 +66,7 @@ from tensorforge.analysis.cost import (Cost, list_cost,         # noqa: E402
 from tensorforge.analysis.icache import code_bytes              # noqa: E402
 from tensorforge.analysis.pipeline import executed_flops        # noqa: E402
 from tensorforge.common.context import Context, Options         # noqa: E402
+from tensorforge.common.options import of_a_kernel              # noqa: E402
 from tensorforge.generators import lanes                        # noqa: E402
 from tensorforge.frontend.yateto import DescriptionReader       # noqa: E402
 from tensorforge.generators.generator import Generator          # noqa: E402
@@ -337,7 +338,9 @@ def generate(workload: Workload, unit: BuildUnit) -> Tuple[Optional[str],
     """
     record = WorkloadBuild(name=workload.name, origin=workload.origin)
     config = unit.config
-    options = config.options or Options()
+    options = Options(**{
+        **of_a_kernel((workload.description or {}).get('options', {})).asked(),
+        **(config.options or Options()).asked()})
     regions = regions_of(workload.description)
     started = time.perf_counter()
     try:

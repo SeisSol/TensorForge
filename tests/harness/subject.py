@@ -40,7 +40,7 @@ import numpy as np
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.matrix.tensor import SubTensor
-from tensorforge.common.options import Options
+from tensorforge.common.options import Options, of_a_kernel
 from tensorforge.frontend.yateto import DescriptionReader
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.legalize import legalize
@@ -241,6 +241,12 @@ class Subject:
         return (DescriptionReader(None, {}).read(fresh)[0]
                 if isinstance(fresh, dict) else legalize(fresh))
 
+    def options(self) -> dict:
+        """What the description asks for in its build."""
+        if not isinstance(self._description, dict):
+            return {}
+        return of_a_kernel(self._description.get('options', {})).asked()
+
     @staticmethod
     def _box(tensor) -> tuple:
         return tuple(slice(int(lo), int(hi)) for lo, hi in
@@ -285,7 +291,7 @@ class Subject:
         """A build of the description, still to be generated."""
         return Generator(self.descrs(), Context(
             arch=arch, backend=backend, fp_type=self.datatype,
-            options=Options(**options)))
+            options=Options(**{**self.options(), **options})))
 
     def build(self, arch: str, backend: str, **options) -> Generator:
         return generated(self.generator(arch, backend, **options))

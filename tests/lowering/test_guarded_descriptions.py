@@ -267,7 +267,8 @@ def test_a_kernel_description_survives_being_written_out_and_read_back():
     description["version"] = YatetoFrontend.INTERFACE_VERSION
     # Version 8 states a binding for every tensor: the defaults for the
     # ones that reach an element, none for the scalar.  Version 9 states
-    # whether an element may leave it out.
+    # whether an element may leave it out, version 10 the kernel's options.
+    description["options"] = {}
     for tensor in description["tensors"]:
         tensor["binding"] = (dict(stride=None, offset=0, slots=1, slot=0)
                              if tensor["addressing"] else None)
@@ -280,10 +281,10 @@ def test_a_kernel_description_survives_being_written_out_and_read_back():
     assert {name for name in cache} == {"A", "B", "C", "_scalar0"}
 
 
-@pytest.mark.parametrize("offset", [-3, +1])
+@pytest.mark.parametrize("offset", [-4, +1])
 def test_a_description_from_another_interface_version_is_refused(offset):
     """One older than the oldest this reads, or newer than the newest: the
-    reader speaks 7 to 9 (`YatetoFrontend.READABLE_VERSIONS`)."""
+    reader speaks 7 to 10 (`YatetoFrontend.READABLE_VERSIONS`)."""
     from tensorforge.frontend.yateto import DescriptionReader, YatetoFrontend
 
     description = _matmul_description()

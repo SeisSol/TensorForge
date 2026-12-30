@@ -11,6 +11,7 @@ record without one for a measurement.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import sys
 from pathlib import Path
@@ -43,6 +44,28 @@ def _unit(*workloads):
                      workloads=tuple(Workload(n, _case(c), Datatype.F32)
                                      for n, c in workloads),
                      batches=(4,))
+
+
+def test_a_kernel_is_built_with_the_options_its_description_states():
+    """Below those of the configuration."""
+    from tensorforge.common.context import Options
+    from tensorforge.frontend.yateto import DescriptionReader
+    from test_kernel_options import OWN, stating
+    kernel = stating(OWN)
+    workload = Workload('a', lambda: DescriptionReader(None).read(kernel)[0],
+                        Datatype.F64, description=kernel)
+
+    def symbol(kernel, options=None):
+        unit = BuildUnit(suite='t', target=TargetSpec('cuda', 'sm_90'),
+                         datatype=Datatype.F64,
+                         config=Config('default', options),
+                         workloads=(workload,), batches=(4,))
+        return bench_build.generate(
+            dataclasses.replace(workload, description=kernel), unit)[1].symbol
+    plain = stating({})
+    assert symbol(kernel) == symbol(plain, Options(**OWN)) != symbol(plain)
+    assert (symbol(kernel, Options(k_roll=4))
+            == symbol(plain, Options(**{**OWN, 'k_roll': 4})))
 
 
 def test_the_same_kernel_twice_is_built_once(monkeypatch):

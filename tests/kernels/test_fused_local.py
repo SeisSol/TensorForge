@@ -19,6 +19,8 @@ two rather than both.
 
 import sys
 
+import pytest
+
 from harness import places
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
@@ -56,6 +58,18 @@ def test_the_combined_description_names_its_kernels():
     assert own and all(n.startswith(('_k0_', '_k1_', '_k2_')) for n in own)
     # ... and what they share is one tensor.
     assert names.count('I') == names.count('Q') == names.count('star(0)') == 1
+
+
+def test_kernels_that_ask_for_different_builds_are_not_made_one():
+    """What each asks for speaks of itself; the same for all is the one's."""
+    from test_kernel_options import OWN, stating
+    kernel = stating(OWN)
+    assert seissolfused.combine_descriptions([('a', kernel), ('b', kernel)])[
+        'options'] == OWN
+    assert 'options' not in seissolfused.combine_descriptions([
+        ('a', stating(version=9)), ('b', stating(version=9))])
+    with pytest.raises(ValueError, match='b asks for .* the kernels before'):
+        seissolfused.combine_descriptions([('a', stating({})), ('b', kernel)])
 
 
 def test_without_the_derivatives_they_are_temporaries():
