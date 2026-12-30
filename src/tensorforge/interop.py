@@ -44,9 +44,17 @@ def use_fusedgemm_cost():
 #:     9 of the description on: an element whose pointer to it is null has
 #:     no place for it, and the kernel stores nothing there.  What the
 #:     output alone is made of, that element neither computes nor reads.
+#:   'row_lanes' -- a flux stated in the few numbers a face has, its normal
+#:     and the impedances of both sides, instead of matrices: the lanes that
+#:     run several elements take it by rows (`Options.row_lanes`), and every
+#:     number is one that the lane has or reads once.  Under CUDA, and there
+#:     on the GPUs whose kernels run several elements by default, sm_90 and
+#:     sm_100; elsewhere such a kernel is built an element a block, which
+#:     nobody has compared with the one from matrices.
 FEATURES = {'row_blocks': frozenset({'cuda'}),
             'staged_writes': frozenset({'cuda', 'hip', 'oneapi'}),
-            'optional_outputs': frozenset({'cuda', 'hip', 'oneapi'})}
+            'optional_outputs': frozenset({'cuda', 'hip', 'oneapi'}),
+            'row_lanes': frozenset({'cuda'})}
 
 def supports(feature, backend):
     """Whether this TensorForge does `feature` (a name of FEATURES) for the

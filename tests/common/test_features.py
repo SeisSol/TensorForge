@@ -8,9 +8,11 @@ SeisSol generates its face traces one way where the installed TensorForge
 restates a product over blocks of rows (`row_blocks`) and another where it
 does not, and its plasticity as one kernel, which reads the stress and
 writes it at its end, where such a write reaches the tensor
-(`staged_writes`) and as a chain of kernels where it may not; and its
+(`staged_writes`) and as a chain of kernels where it may not; its
 predictor stores the derivatives by one launch for all cells where a cell
-may leave them out (`optional_outputs`).  It asks by name and device
+may leave them out (`optional_outputs`); and its flux comes from the
+numbers of a face where the lanes take that by rows (`row_lanes`), from
+matrices where they do not.  It asks by name and device
 backend before it generates.  What is checked here: that each is answered
 yes under the backends its kernels were checked under (`CHECKED`) and no
 under every other -- ESIMD refuses `row_blocks` and nobody has compared the
@@ -18,8 +20,9 @@ numbers of its staged writes, HIP is not checked for `row_blocks` yet and
 AdaptiveCpp for none; that a name this TensorForge does not know is
 answered no; and that under every backend answered yes the feature is
 there: SeisSol's statement of the traces generates with its output in
-blocks, a tensor read and written later is NumPy's, and an output that some
-elements leave out is so in the others.
+blocks, a tensor read and written later is NumPy's, an output that some
+elements leave out is so in the others, and a flux that no lane computes by
+columns is taken by rows.
 """
 
 from __future__ import annotations
@@ -29,11 +32,14 @@ import copy
 import pytest
 
 import tensorforge
+import test_multi_element
 from small_lists import Operations
 from sycl_oracle import deviations
 from test_row_blocks import (ORDERS, QUANTITIES, _context, _description,
                              _generate, _read)
+from test_row_lanes import _flux
 from test_staged_operand_written import READ_THEN_ADDED
+from tensorforge.plan import element_group
 
 #: The device backends a kernel is generated for, by the names a caller
 #: passes, the aliases among them.
@@ -42,7 +48,8 @@ BACKENDS = ('cuda', 'hip', 'oneapi', 'acpp', 'esimd', 'hipsycl', 'dpcpp')
 #: The features, and the backends each one's kernels were checked under.
 CHECKED = {'row_blocks': {'cuda'},
            'staged_writes': {'cuda', 'hip', 'oneapi'},
-           'optional_outputs': {'cuda', 'hip', 'oneapi'}}
+           'optional_outputs': {'cuda', 'hip', 'oneapi'},
+           'row_lanes': {'cuda'}}
 
 #: An architecture of each backend a feature is answered yes for.
 ARCHS = {'cuda': 'sm_90a', 'hip': 'gfx942', 'oneapi': 'pvc'}
@@ -100,3 +107,12 @@ def test_where_optional_outputs_is_answered_yes_an_element_leaves_one_out(
     ops.product('D', 'A', 'B')
     ops.product('C', 'D', 'A')
     assert not ops.wrong(ARCHS[backend], backend=backend)
+
+
+@pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
+def test_where_row_lanes_is_answered_yes_a_flux_is_taken_by_rows(arch):
+    """By a kernel of several elements, as the options are by default."""
+    group, why = element_group.planned(
+        _flux().descriptions,
+        test_multi_element._context(arch, 's', multi_element='auto'))
+    assert why == '' and group.section.rows is not None
