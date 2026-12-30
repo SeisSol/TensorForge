@@ -27,7 +27,8 @@ from tensorforge.plan.element_group.model import (
     ASYNC_LOWERINGS, BF16X6_2, BF16X6_BLOCK, HALVES, MATRIX_LOWERINGS,
     MIN_ELEMENTS, SHARED_RESERVE, TARGETS, WARP_LANES, Cones, GroupSection,
     accuracy_asked, mixed_projections, mixes_intermediate, operator_numbers,
-    operator_work, output_columns, read_then_added, slot_signature, unstored)
+    operator_work, output_columns, read_then_added, slot_signature, unstored,
+    why_unread)
 from tensorforge.plan.element_group.reading import classify
 from tensorforge.plan.element_group.slots import (
     row_lanes, slot_lines, slots_plan)
@@ -189,6 +190,12 @@ def fill(section: GroupSection, context,
                       'phases one after another, `GroupSection.phases`)')
     if local is not None:
         return None, local
+    left_out = next((t for t in section.outputs if t.optional), None)
+    if left_out is not None:
+        # They write an output through a table of the group's pointers, or
+        # read it back to add to it.
+        return None, (f'{why_unread(left_out)}, and only the lanes forms ask '
+                      f'whether there is a place for it')
     budget = hw.max_local_mem_size_per_block - SHARED_RESERVE
     # The high-order tile ahead of everything where the options ask for it
     # and the section takes it (`tile_plan`); where it does not, the plans

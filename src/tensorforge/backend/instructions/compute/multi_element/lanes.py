@@ -156,6 +156,17 @@ class _LaneTrip:
         """The column of the slot being written (`slot`)."""
         return self.cols[self.slot]
 
+    def stores(self, tensor):
+        """Whether the lane stores to `tensor`: its element's mask, and where
+        an element may leave it out (`Tensor.optional`) that this one has a
+        place for it.  None where every lane does."""
+        if not tensor.optional:
+            return self.mask
+        from tensorforge.backend.instructions.ptr_manip import has_place
+        place = has_place(self.builder, self.symbols[id(tensor)])
+        return place if self.mask is None else self.builder.op(
+            'and', BOOL, self.mask, place, hint='in')
+
     def tile(self, tensor, row, rows=None):
         """The rows of a column of `tensor` around `row` that are one access:
         the first, their number and its alignment (`claim`), the widest of
@@ -823,7 +834,8 @@ def _write(trip, tensor, write, values, held=None, masked=True) -> None:
         write, values = trip.carried.settle(trip, tensor, write, values)
     if trip.areas is not None and trip.areas.holds(tensor):
         trip.areas.put(trip, tensor, write, values)
-        return
+        if trip.areas.writes(tensor):
+            return
     from tensorforge.plan.element_group import unstored
     if unstored(tensor):
         return
@@ -840,7 +852,7 @@ def _write(trip, tensor, write, values, held=None, masked=True) -> None:
         return b.rawexpr(spelled, value, type_=fp, hint='w', pure=False,
                          movable=False)
 
-    predicate = trip.mask if masked else None
+    predicate = trip.stores(tensor) if masked else None
     for j in range(len(trip.cols)):
         col = trip.cols[j]
         done = set()

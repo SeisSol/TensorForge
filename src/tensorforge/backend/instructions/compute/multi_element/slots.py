@@ -20,6 +20,7 @@ from tensorforge.backend.instructions.compute.multi_element.rowpart import (
 from tensorforge.backend.pir.core import (BOOL, INDEX, MemSpace, Participants,
                                           ScalarType, Uniformity)
 from tensorforge.common.basic_types import Datatype, GeneralLexicon
+from tensorforge.common.operation import Operation
 from tensorforge.common.exceptions import InternalError
 
 
@@ -104,9 +105,9 @@ class _SlotTrip(_LaneTrip):
                                                                    row)
         if value is not None:
             return value
-        from tensorforge.plan.element_group import unstored
-        if unstored(tensor) and (self.areas is None
-                                 or not self.areas.holds(tensor)):
+        from tensorforge.plan.element_group import unread
+        if unread(tensor) and (self.areas is None
+                               or not self.areas.holds(tensor)):
             raise InternalError(f'the slot form reads row {row} of '
                                 f'{tensor.alias}, which nothing stores, no '
                                 f'register holds and no shared memory')
@@ -208,7 +209,7 @@ class _SlotTrip(_LaneTrip):
             col = _index(b, 'add', self.quantity, ask.first, 'p')
             b.prefetch(_bound(b, self.symbols[id(ask.tensor)]),
                        _address(b, ask.tensor, ask.row, col), level='l2',
-                       predicate=self.mask)
+                       predicate=self.stores(ask.tensor))
 
     def advance(self) -> None:
         """The end of a pass (`element_group.slot_passes`)."""
@@ -350,7 +351,8 @@ def _slot_column(trip) -> None:
     writes in part read and written whole, its other rows as they were
     read, one access each way (the lanes prototype's read-modify-write of a
     column), but for one the lane holds or assigns by halves
-    (`_SlotTrip.halves`).
+    (`_SlotTrip.halves`), and one of an output that some elements leave out,
+    which none reads.
     The tiles are read ahead of the walk, or behind it in one
     block with the adds and the stores under the lane's mask
     (`Options.slot_output_read`).
@@ -379,7 +381,8 @@ def _slot_column(trip) -> None:
     for i in write:
         first, width, claim = trip.tile(tensor, i, write)
         mine = range(first, first + width)
-        if (claim is None or (steps[0].assigns and trip.halves)
+        if (claim is None or tensor.optional
+                or (steps[0].assigns and trip.halves)
                 or (carried is not None and not steps[0].assigns
                     and all(carried.get(tensor, r) is not None
                             for r in mine if r in write))):
@@ -427,7 +430,7 @@ def _slot_column(trip) -> None:
             _lane(trip, step)
     trip.tiles = {}
     if masked:
-        with b.if_(trip.mask):
+        with b.if_(trip.stores(tensor)):
             _write(trip, tensor, rows, added(read()), masked=False)
         trip.acc = {}
         return
@@ -584,6 +587,10 @@ class _Areas:
     def holds(self, tensor) -> bool:
         return id(tensor) in self.areas
 
+    def writes(self, tensor) -> bool:
+        """Whether the elements' memory gets `tensor` from its place here."""
+        return self.areas[id(tensor)].last >= 0
+
     @staticmethod
     def column(trip, area, row):
         """Where `row` of the lane's column lies: of a lane past the
@@ -639,6 +646,8 @@ class _Areas:
                     if i not in area.rows}
             write = sorted(rest.union(write))
             values = {**values, **{(i, 0): None for i in rest}}
+        # Of no use where the element has no place for it and none reads it.
+        live = trip.mask if area.read else trip.stores(tensor)
         done: Set[int] = set()
         for i in write:
             if i in done or (i, 0) not in values:
@@ -655,7 +664,7 @@ class _Areas:
             b.store(buffer,
                     b.pack(ScalarType(trip.section.dtype, width), *parts,
                            hint='q') if width > 1 else parts[0],
-                    self.column(trip, area, first), predicate=trip.mask,
+                    self.column(trip, area, first), predicate=live,
                     align=width * size if width > 1 else None)
             done.update(rows)
 
@@ -679,10 +688,26 @@ class _Areas:
         return b.extract(whole, row - first, hint='e') if width > 1 else whole
 
     def flush(self, trip, area) -> None:
+        """`area`'s tensor out of its place into the elements' memory: of one
+        that an element may leave out, where any of the warp's has a place
+        for it."""
+        b, mine = trip.builder, _as_word(trip, area.tensor)
+        if not area.tensor.optional:
+            self.write_out(trip, area, mine)
+            return
+        some = b.all_reduce(
+            trip.context.target.lexic.reduction(
+                '{0}', Operation.OR, Datatype.BOOL, trip.mapping.width),
+            b.op('ne', BOOL, mine, 0, hint='in'), type_=BOOL, hint='some')
+        with b.if_(some):
+            self.write_out(trip, area, mine)
+
+    def write_out(self, trip, area, mine) -> None:
         """The group's elements of `area`'s tensor out of its place into their
         memory: store `n` of them all in lane `n mod warp`, through the
         pointer of the element it lies in, which that one's first lane hands
-        on; none where the element is masked."""
+        on, `mine` the lane's; none where the element is masked, or has no
+        place for it."""
         b, tensor = trip.builder, area.tensor
         warp, elements = trip.mapping.width, trip.mapping.elements
         columns, width = trip.mapping.lanes, area.width
@@ -690,7 +715,7 @@ class _Areas:
         total, gap = elements * stores, area.pitch - area.height
         wide = ScalarType(trip.section.dtype, width)
         align = width * trip.section.dtype.size()
-        mine, words = _as_word(trip, tensor), {}
+        words = {}
 
         def word(element):
             if element not in words:
@@ -698,6 +723,11 @@ class _Areas:
                     'shfl', {'width': warp}, mine, element * columns,
                     type_=WORD, hint='p')
             return words[element]
+
+        def load(place, ahead):
+            return b.load(self.buffer, _index(b, 'add', place, ahead, 'a'),
+                          type_=wide, align=align, uniform=Uniformity.LANE,
+                          hint='l')
         lane = b.op('mul', INDEX, trip.lane, width, hint='n')
         begin = _address(b, tensor, int(tensor.bbox.lower()[0]), area.first)
         for start in range(0, total, warp):
@@ -711,9 +741,8 @@ class _Areas:
                 place = b.op('add', INDEX, lane, b.op(
                     'mul', INDEX, behind, gap, hint='g'), hint='a')
                 ahead += start // column * gap
-            value = b.load(self.buffer,
-                           _index(b, 'add', place, ahead, 'a'), type_=wide,
-                           align=align, uniform=Uniformity.LANE, hint='l')
+            source = place, ahead
+            value = None if tensor.optional else load(*source)
             # Of the elements the warp's stores lie in here, the lane's.
             last = (min(start + warp, total) - 1) // stores
             at, pointer = start - last * stores, word(last)
@@ -731,8 +760,13 @@ class _Areas:
                 live = b.op('and', BOOL, live, b.op(
                     'lt', BOOL, trip.lane, total - start, hint='in'),
                     hint='in')
-            b.store(_of_word(trip, tensor, pointer, hinted=True), value,
-                    index, predicate=live, align=align)
+            target = _of_word(trip, tensor, pointer, hinted=True)
+            if tensor.optional:
+                # Most elements may have none: nothing is read for them.
+                with b.if_(live):
+                    b.store(target, load(*source), index, align=align)
+            else:
+                b.store(target, value, index, predicate=live, align=align)
 
 
 def _slot_areas(context, group, symbols) -> Optional[_Areas]:

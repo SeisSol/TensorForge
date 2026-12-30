@@ -412,8 +412,8 @@ GROUPS = {
          sub(ME_GROUP, "        if any(load[p] + cost > most for p in within):\n",
              "        if any(load[p] + cost > most for p in within[1:]):\n", 1)),
         ("a double held in one register",
-         sub(ME_GROUP, "        cost, alone = len(way) * size, unstored(tensors[held[n]])\n",
-             "        cost, alone = len(way), unstored(tensors[held[n]])\n", 1)),
+         sub(ME_GROUP, "        cost, alone = len(way) * size, unread(tensors[held[n]])\n",
+             "        cost, alone = len(way), unread(tensors[held[n]])\n", 1)),
         ("rows a later pass adds to stored by both",
          sub(ME_GROUP, "            late[p] |= {cell for cell in way if tile(cell) in tiles[z]}\n", "", 1)),
         ("a column held for a pass whose lanes have another one",
@@ -437,14 +437,15 @@ GROUPS = {
         ("a sector two lanes' only tiles fill asked for",
          sub(ME_GROUP, "        if stride == high - low and stride <= 16:\n", "        if False:\n", 1)),
         ("the padding read where a tile is stored by halves",
-         sub(ME_SECTION, "        if (claim is None or (steps[0].assigns and trip.halves)\n",
-             "        if (claim is None\n", 1)),
+         sub(ME_SECTION, "        if (claim is None or tensor.optional\n"
+                         "                or (steps[0].assigns and trip.halves)\n",
+             "        if (claim is None or tensor.optional\n", 1)),
         ("what is left of a tile stored row by row",
          sub(ME_SECTION, "            n for n in (4, 2) if self.halves and n < self.widths[-1])\n",
              "            n for n in ())\n", 1)),
         ("lanes without an element asking for a sector",
          sub(ME_SECTION, "                       _address(b, ask.tensor, ask.row, col), level='l2',\n"
-                         "                       predicate=self.mask)\n",
+                         "                       predicate=self.stores(ask.tensor))\n",
              "                       _address(b, ask.tensor, ask.row, col), level='l2')\n", 1)),
         ("rows a later pass adds to given to memory by this one too",
          sub(ME_SECTION, "        now = sorted(set(fresh) - late)\n", "        now = sorted(fresh)\n", 1)),
@@ -487,7 +488,9 @@ GROUPS = {
          sub(ME_GROUP, "        seen.update(each.reads, each.adds)\n        for t, rows in each.assigns.items():\n",
              "        for t, rows in each.assigns.items():\n", 1)),
         ("an output of which a lane holds another column in each pass",
-         sub(ME_GROUP, "        if any(passes[n].first != first for n in writes + reads):\n            continue\n", "", 1)),
+         sub(ME_GROUP, "        if any(each.first != first for each in passes\n"
+                       "               if t in each.reads or t in each.adds or t in each.assigns):\n"
+                       "            continue\n", "", 1)),
         ("zeros beside a slice",
          sub(ME_GROUP, "        if t in sliced and assigned != box:\n            continue\n", "", 1)),
         ("a column of one store sent round by shared memory",
@@ -501,13 +504,10 @@ GROUPS = {
         ("a store across the element's end",
          sub(ME_GROUP, "                columns * height * size))), 1)\n", "                ))), 1)\n", 1)),
         ("a place held for rows the registers hold",
-         sub(ME_GROUP, "        uses = writes + [n for n in reads if lanes.carry is None\n"
-                       "                         or not passes[n].reads[t] <= lanes.carry.found(\n"
-                       "                             n, tensor)]\n", "        uses = writes + reads\n", 1)),
+         sub(ME_GROUP, "        back = _read_back(passes, lanes.carry, tensor)\n",
+             "        back = _read_back(passes, None, tensor)\n", 1)),
         ("a place given away that lanes read later on",
-         sub(ME_GROUP, "        uses = writes + [n for n in reads if lanes.carry is None\n"
-                       "                         or not passes[n].reads[t] <= lanes.carry.found(\n"
-                       "                             n, tensor)]\n", "        uses = writes\n", 1)),
+         sub(ME_GROUP, "        back = _read_back(passes, lanes.carry, tensor)\n", "        back = []\n", 1)),
         ("no column for the lanes past the elements'",
          sub(ME_GROUP, "            area.pitch * min(elements * columns + 1, warp))),\n", "            0)),\n", 1)),
         ("the smallest first",
@@ -522,15 +522,16 @@ GROUPS = {
         ("a place held for all of the pass that reads it last",
          sub(ME_GROUP, "            if start >= end or begin >= stop:\n", "            if start > end or begin > stop:\n", 1)),
         ("an output's place given away ahead of its stores to memory",
-         sub(ME_GROUP, "            min(writes), max(max(writes) + 1, *uses)))\n", "            min(writes), max(uses)))\n", 1)),
+         sub(ME_GROUP, "            min(writes), max([max(writes) + 1, *back])))\n",
+             "            min(writes), max([max(writes), *back])))\n", 1)),
         ("the warp's stores of a row in one bank",
          sub(ME_GROUP, "        return self.height if rest else (stores | 1) * self.width\n",
              "        return self.height\n", 1)),
         ("the gaps behind the columns forgotten in what a place takes",
          sub(ME_GROUP, "                + (last * self.width // self.height * gap if gap else 0))\n", "                )\n", 1)),
         ("the last pass that writes an output taken for the first",
-         sub(ME_GROUP, "        area = SlotArea(tensor, first, rows, max(writes), height, width)\n",
-             "        area = SlotArea(tensor, first, rows, min(writes), height, width)\n", 1)),
+         sub(ME_GROUP, "        area = SlotArea(tensor, first, rows, max(writes), height, width,\n",
+             "        area = SlotArea(tensor, first, rows, min(writes), height, width,\n", 1)),
         ("no barrier ahead of the reads of others' columns",
          sub(ME_SECTION, "        trip.builder.barrier(Participants.WAVE)\n        for area in done:\n",
              "        for area in done:\n", 1)),
@@ -543,7 +544,7 @@ GROUPS = {
         ("the padding left as it was",
          sub(ME_SECTION, "            write = sorted(rest.union(write))\n", "", 1)),
         ("a lane without an element storing a column",
-         sub(ME_SECTION, "                    self.column(trip, area, first), predicate=trip.mask,\n",
+         sub(ME_SECTION, "                    self.column(trip, area, first), predicate=live,\n",
              "                    self.column(trip, area, first),\n", 1)),
         ("a lane past the elements' reading behind the place",
          sub(ME_SECTION, "        lane = (b.op('min', INDEX, trip.lane, used, hint='n')\n"
@@ -719,13 +720,15 @@ GROUPS['unstored'] = (
          '        buffer = Buffer(', 1)),
     ('the lanes form reading them from memory',
      sub(ME_GROUP, '    lost = next((s.dest for s in section.steps if '
-                   'unstored(s.dest)), None)\n', '    lost = None\n', 1)),
+                   'unread(s.dest)\n'
+                   '                 and taken_up(section, s.dest)), None)\n',
+         '    lost = None\n', 1)),
     ('an order the registers do not take not missed',
-     sub(ME_GROUP, '            if carry is None or t in carry.lost]\n',
-         '            if carry is None]\n', 1)),
+     sub(ME_GROUP, '            if (carry is None or t in carry.lost)\n',
+         '            if carry is None\n', 1)),
     ('a slot form that holds nothing misses nothing',
-     sub(ME_GROUP, '            if carry is None or t in carry.lost]\n',
-         '            if carry is not None and t in carry.lost]\n', 1)),
+     sub(ME_GROUP, '            if (carry is None or t in carry.lost)\n',
+         '            if (carry is not None and t in carry.lost)\n', 1)),
     ('a slot form without a place for them',
      sub(ME_GROUP, '    if lost and slot_orders(section, plans, carry, '
                    'context) is None:\n', '    if False:\n', 1)),
@@ -743,7 +746,7 @@ GROUPS['unstored'] = (
                    "mapping.elements < 2:\n",
          "    if context.target.backend != 'cuda':\n", 1)),
     ('what registers hold in shared memory as well',
-     sub(ME_GROUP, '            - (set() if carry is None else '
+     sub(ME_GROUP, '        - (set() if carry is None else '
                    'carry.found(n, tensor))]\n', ']\n', 1)),
     ('no column behind the last one',
      sub(ME_GROUP, '            mapping.elements * mapping.lanes + 1, '
@@ -767,8 +770,10 @@ GROUPS['unstored'] = (
          '                     // SLOT_AREA_BLOCKS // size)\n', 1,
          within='slot_orders')),
     ('the outputs laid over them',
-     sub(ME_GROUP, '    taken = _placed(found, orders, ',
-         '    taken = list(orders) + _placed(found, (), ', 1)),
+     sub(ME_GROUP, '    taken = _placed([x for x in found if '
+                   'id(x[0].tensor) not in there], taken,\n',
+         '    taken += _placed([x for x in found if '
+         'id(x[0].tensor) not in there], (),\n', 1)),
     ('none of them where no output is written by the line',
      sub(ME_GROUP, '        return [area for area, _, _ in orders]\n',
          '        return []\n', 1)),
@@ -786,7 +791,7 @@ GROUPS['unstored'] = (
          '        if (tensor.is_tmp or not tensor.is_dense()\n'
          '                or t in whole):\n', 1)),
     ('the shortest way first, whoever stores it',
-     sub(ME_GROUP, '            not unstored(tensors[held[item[0][2]]]),\n',
+     sub(ME_GROUP, '            not unread(tensors[held[item[0][2]]]),\n',
          '', 1)),
     ('the orders held to the budget',
      sub(ME_GROUP, '        most = (slot_budget(context, True) if alone\n',
@@ -803,13 +808,13 @@ GROUPS['unstored'] = (
          1)),
     ('an order whose lanes change not missed',
      sub(ME_GROUP, '    lost = {t for t, tensor in tensors.items()\n'
-                   '            if unstored(tensor) and t not in number}\n',
+                   '            if unread(tensor) and t not in number}\n',
          '    lost = set()\n', 1)),
     ('an order written to memory',
      sub(ME_SECTION, '    if unstored(tensor):\n        return\n', '', 1)),
     ('a row neither stored nor held read from memory',
-     sub(ME_SECTION, '        if unstored(tensor) and (self.areas is None\n'
-                     '                                 or not '
+     sub(ME_SECTION, '        if unread(tensor) and (self.areas is None\n'
+                     '                               or not '
                      'self.areas.holds(tensor)):\n',
          '        if False:\n', 1)),
     ('a row of zeros not held',

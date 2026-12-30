@@ -713,6 +713,29 @@ def unstored(tensor) -> bool:
     return getattr(tensor, 'unstored', False)
 
 
+def unread(tensor) -> bool:
+    """Whether no pass of the layout finds `tensor` in the element's memory:
+    nothing stores it (`unstored`), or some elements have no place for it
+    (`Tensor.optional`)."""
+    return unstored(tensor) or tensor.optional
+
+
+def why_unread(tensor) -> str:
+    """What a refusal says of a tensor that no pass finds in memory
+    (`unread`)."""
+    return (f'{tensor.alias}, an order of the chain, is stored nowhere'
+            if unstored(tensor) else
+            f'{tensor.alias} is an output that an element may leave out')
+
+
+def taken_up(section: GroupSection, tensor) -> bool:
+    """Whether a step of `section` reads `tensor`, or adds to it, behind the
+    one that writes it first."""
+    return (sum(step.dest is tensor for step in section.steps) > 1
+            or any(t is tensor for step in section.steps
+                   for t in step.reads()))
+
+
 def _stand_in(tensor, value):
     """The tensor of the element's that nothing stores which stands for a
     `value` of `tensor`, an intermediate -- the first it is assigned, the

@@ -112,6 +112,46 @@ def _product_factor(op) -> Optional[object]:
     return None
 
 
+def _as_outputs(ops: Sequence) -> Tuple[list, str]:
+    """`ops` with every output that an element may leave out written, and
+    read, as any other: neither it nor what is computed for it alone under
+    the condition that there is a place for it, and in the stead of the
+    temporary that the list reads in its place (`generators.
+    optional_outputs`).  That there may be none the tensor says (`unread`).
+
+    And why not, where there is a reason: the layout computes an output for
+    all elements or none, and one without a place for it may have no pointer
+    to what is read for it alone either."""
+    from tensorforge.plan.descriptions import PlaceLiteral
+    if not any(op.guarded() for op in ops):
+        return ops, ''
+    needed = {id(view.tensor) for op in ops if not op.guarded()
+              for view in op.matrix_list()}
+    out = []
+    held = {}
+    for n, op in enumerate(ops):
+        condition = op.condition or ()
+        if len(condition) != 1 or not isinstance(condition[0], PlaceLiteral):
+            out.append(op)
+            continue
+        output = condition[0].tensor.tensor
+        # The copy into the element's memory of what stands for the output.
+        if [view.tensor.stands_for for view in op.reads()] == [
+                op.writes().tensor]:
+            held[id(output)] = op.reads()[0].tensor, output
+            continue
+        for tensor in (view.tensor for view in op.reads()):
+            if (id(tensor) not in needed and not tensor.is_tmp
+                    and tensor.addressing.kind.by_pointer()):
+                return ops, (f'operation {n} reads {tensor.alias} for '
+                             f'{output.alias} alone, and an element that '
+                             f'leaves this out need not have the other')
+        out.append(op.under(None))
+    for standing, output in held.values():
+        out = [op.renamed(standing, output) for op in out]
+    return out, ''
+
+
 def classify(descrs: Sequence, rows: bool = False
              ) -> Tuple[Optional[GroupSection], str]:
     """The section of `descrs` as the multi-element layout runs it, or None
@@ -119,7 +159,9 @@ def classify(descrs: Sequence, rows: bool = False
     may take by rows is no step of it (`rowpart.split_rows`,
     `split_results`)."""
     from tensorforge.plan.descriptions import MultilinearDescr
-    ops = _operations(descrs)
+    ops, why = _as_outputs(_operations(descrs))
+    if why:
+        return None, why
     part = tail = None
     if rows and all(isinstance(op, MultilinearDescr) for op in ops):
         part, ops, _ = split_rows(ops)
@@ -338,6 +380,9 @@ def classify(descrs: Sequence, rows: bool = False
         if not p.add and spans:
             return None, (f'operation {at[n]} assigns {t.alias}, which one '
                           f'ahead of it wrote')
+        if p.add and not spans and t.optional:
+            return None, (f'operation {at[n]} adds to what {t.alias} holds, '
+                          f'which an element may leave out')
         if (p.add and any(not products[m].add for m in writes.get(id(t), ()))
                 and not _within(spans, _written(p))):
             beyond.append(f'operation {at[n]} adds into {t.alias} where the '

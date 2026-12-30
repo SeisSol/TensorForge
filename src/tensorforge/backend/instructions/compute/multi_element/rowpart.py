@@ -48,6 +48,7 @@ class _LaneRow:
         self.places: Dict[int, object] = {}
         self.values: Dict[int, _Number] = {}
         self.pointers: Dict[int, object] = {}
+        self.asked: Dict[int, object] = {}
         self.wide: Dict[tuple, object] = {}
         self.factors: Dict[tuple, object] = {}
 
@@ -143,7 +144,7 @@ class _LaneRow:
         source = self.pointer(tensor)
         if index and isinstance(index[0], tuple):
             held = {} if not self.written(tensor) else {
-                'predicate': self.writes, 'other': 0.0}
+                'predicate': self.stores(tensor), 'other': 0.0}
             return _Number(b.load(
                 source, self.address(tensor, index[1], self.row(index[0])),
                 type_=fp, uniform=Uniformity.LANE, hint='e', **held), True)
@@ -179,6 +180,20 @@ class _LaneRow:
         low = int(tensor.bbox.lower()[0])
         return _index(self.trip.builder, 'add', row,
                       _entry(tensor, (low, column)) - low, 'a')
+
+    def stores(self, tensor):
+        """Whether the lane stores its row of `tensor`, and reads what that
+        holds: where the element has a place for it, if it may leave it out
+        (`Tensor.optional`)."""
+        if not tensor.optional:
+            return self.writes
+        if id(tensor) not in self.asked:
+            from tensorforge.backend.instructions.ptr_manip import is_place
+            b = self.trip.builder
+            self.asked[id(tensor)] = b.op(
+                'and', BOOL, self.writes, is_place(b, self.pointer(tensor)),
+                hint='in')
+        return self.asked[id(tensor)]
 
     def written(self, tensor) -> bool:
         return any(tensor is t for t in self.part.results)
@@ -302,10 +317,11 @@ def _by_rows(trip, part) -> None:
                 b.store(buffer, value(numbers.of(tensor, ((), q))),
                         lane.place(standing, q, row), predicate=inside)
         for tensor in part.results:
+            stores = lane.stores(tensor)
             for q in range(int(tensor.bbox.lower()[1]),
                            int(tensor.bbox.upper()[1])):
                 number = numbers.result(tensor, q)
                 if number is not None:
                     b.store(lane.pointer(tensor), value(number),
-                            lane.address(tensor, q, row), predicate=writes)
+                            lane.address(tensor, q, row), predicate=stores)
     b.barrier(Participants.WAVE)

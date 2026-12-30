@@ -138,9 +138,9 @@ GROUPS = {
          sub(ME_SECTION, '    b.barrier(Participants.WAVE)\n    for start in range(0, elements * rows, lanes):\n',
              '    for start in range(0, elements * rows, lanes):\n', 1)),
         ('no barrier behind the rows',
-         sub(ME_SECTION, '                            lane.address(tensor, q, row), predicate=writes)\n'
+         sub(ME_SECTION, '                            lane.address(tensor, q, row), predicate=stores)\n'
                          '    b.barrier(Participants.WAVE)\n',
-             '                            lane.address(tensor, q, row), predicate=writes)\n', 1)),
+             '                            lane.address(tensor, q, row), predicate=stores)\n', 1)),
         ('a lane without a row writing one',
          sub(ME_SECTION, '                        lane.place(standing, q, row), predicate=inside)\n',
              '                        lane.place(standing, q, row), predicate=None)\n', 1)),
@@ -241,7 +241,7 @@ GROUPS = {
          sub(ME_SECTION, "            writes = b.op('and', BOOL, inside, active, hint='in')\n",
              '            pass\n', 1)),
         ("a masked element's rows stored",
-         sub(ME_SECTION, '                            lane.address(tensor, q, row), predicate=writes)\n',
+         sub(ME_SECTION, '                            lane.address(tensor, q, row), predicate=stores)\n',
              '                            lane.address(tensor, q, row), predicate=inside)\n', 1)),
         ('the results left out of what the section writes',
          sub(ME_SECTION, '                                for t in part.results)))\n',

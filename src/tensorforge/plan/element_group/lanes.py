@@ -12,7 +12,8 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from tensorforge.common.basic_types import Datatype
 from tensorforge.plan.element_group.model import (
-    Cones, GroupSection, Kind, Phase, Range, _union, unstored)
+    Cones, GroupSection, Kind, Phase, Range, _union, taken_up, unread,
+    why_unread)
 
 if TYPE_CHECKING:
     from tensorforge.plan.element_group.slots import (
@@ -453,12 +454,12 @@ def _chained_plan(section: GroupSection,
     the same lane wrote in the phases before, with no barrier between.  A
     phase that holds no warp's share alone the form does not take yet, nor
     one that reads another's intermediate (`phase_refusal`), nor a section
-    with an order nothing stores (`unstored`)."""
-    lost = next((s.dest for s in section.steps if unstored(s.dest)), None)
+    that takes up again what no memory holds of every element (`unread`)."""
+    lost = next((s.dest for s in section.steps if unread(s.dest)
+                 and taken_up(section, s.dest)), None)
     if lost is not None:
-        return None, (f'{lost.alias}, an order of the chain, is stored '
-                      f'nowhere, and the lanes form reads the orders before '
-                      f'from memory')
+        return None, (f'{why_unread(lost)}, and the lanes form reads the orders '
+                      f'before from memory')
     copied = copied_columns(section)
     if copied is not None:
         return None, copied

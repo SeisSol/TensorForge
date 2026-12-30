@@ -134,7 +134,7 @@ from tensorforge.plan.element_group.model import (
     Cones, GroupSection, Kind, Product, Role, Stage, Step, Terms,
     accuracy_asked, mixed_projections, mixes_intermediate, operator_nonzeros,
     operator_numbers, operator_work, output_columns, read_then_added,
-    slot_signature, unstored)
+    slot_signature, taken_up, unread, unstored, why_unread)
 from tensorforge.plan.element_group.planning import (
     FORM_WORDS, SPLIT_NAMES, auto_plan, auto_takes, dispatch_choice,
     dispatch_rows, fill, form_accuracy, form_choice, held_off_sum,
@@ -250,13 +250,14 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'AUTO_READ_THEN_ADDED',
            'star_notes', 'star_rows', 'star_sums', 'star_volume',
            'step_refusal', 'streamed', 'sums_spill_inline', 'table_elements',
            'table_rows', 'table_type', 'tables_asked', 'taken_rows',
-           'tf32_operands', 'tf32_refusal', 'tile_asked', 'tile_chunks',
-           'tile_depth', 'tile_drain', 'tile_dslots', 'tile_groups',
-           'tile_handoffs', 'tile_input_ahead', 'tile_input_issue',
-           'tile_input_reads', 'tile_input_rounds', 'tile_input_stride',
-           'tile_issue', 'tile_lowered', 'tile_notes', 'tile_output',
-           'tile_pass_bounds', 'tile_pass_chunks', 'tile_passes', 'tile_plan',
-           'tile_refusal', 'tile_restart', 'tile_schedule', 'tile_slots',
-           'tile_split', 'tile_tables', 'tile_tmem', 'tile_units', 'tile_wait',
-           'tile_warps', 'tiled', 'unstored', 'wait_asked',
-           'wgmma_bulk_geometry', 'wrapped_mapping']
+           'taken_up', 'tf32_operands', 'tf32_refusal', 'tile_asked',
+           'tile_chunks', 'tile_depth', 'tile_drain', 'tile_dslots',
+           'tile_groups', 'tile_handoffs', 'tile_input_ahead',
+           'tile_input_issue', 'tile_input_reads', 'tile_input_rounds',
+           'tile_input_stride', 'tile_issue', 'tile_lowered', 'tile_notes',
+           'tile_output', 'tile_pass_bounds', 'tile_pass_chunks',
+           'tile_passes', 'tile_plan', 'tile_refusal', 'tile_restart',
+           'tile_schedule', 'tile_slots', 'tile_split', 'tile_tables',
+           'tile_tmem', 'tile_units', 'tile_wait', 'tile_warps', 'tiled',
+           'unread', 'unstored', 'wait_asked', 'wgmma_bulk_geometry',
+           'why_unread', 'wrapped_mapping']

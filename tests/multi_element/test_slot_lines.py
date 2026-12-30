@@ -97,7 +97,7 @@ def test_blocks_of_one_warp_where_lines_are_asked_for(what, heavy):
 
 def _tensor(height, columns=9, lower=(0, 0), **what):
     return SimpleNamespace(**{
-        'is_tmp': False, 'is_dense': lambda: True,
+        'is_tmp': False, 'optional': False, 'is_dense': lambda: True,
         'bbox': SimpleNamespace(lower=lambda: list(lower),
                                 sizes=lambda: [height, columns]), **what})
 
@@ -112,10 +112,13 @@ def _areas(passes, tensors, monkeypatch, size=4, align=128, warps=1,
            sliced=(), held=None, widths=None, lanes=9, **options):
     """`slot_areas` of a section of those passes, three elements of nine
     columns a warp, or as many of `lanes`."""
+    read = [t for t in tensors
+            if any(id(t) in {*each.reads, *each.adds} for each in passes)]
     section = SimpleNamespace(
         dtype=Datatype.F32 if size == 4 else Datatype.F64, by_rows=(),
-        steps=[SimpleNamespace(dest=t, products=[SimpleNamespace(
-            dest=SimpleNamespace(tensor=t, sliced=t in sliced))])
+        chained=True, steps=[SimpleNamespace(
+            dest=t, reads=lambda: read, products=[SimpleNamespace(
+                dest=SimpleNamespace(tensor=t, sliced=t in sliced))])
             for t in tensors])
     plan = SimpleNamespace(
         warps=warps, phases=(), carry=held, mapping=SimpleNamespace(

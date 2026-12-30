@@ -184,8 +184,8 @@ def test_a_row_waits_for_the_pass_that_adds_to_it():
 def test_a_column_is_held_for_lanes_that_have_the_same(monkeypatch):
     """Two passes that read a tensor from another first column on: a lane's
     column of it is another in each, and it is read from memory."""
-    same, moved = (SimpleNamespace(bbox=SimpleNamespace(lower=lambda: [0, 0]))
-                   for _ in range(2))
+    same, moved = (SimpleNamespace(optional=False, bbox=SimpleNamespace(
+        lower=lambda: [0, 0])) for _ in range(2))
 
     def one(first, *tensors):
         return eg.SlotPass({id(t): {0, 1, 2, 3} for t in tensors}, {}, {},

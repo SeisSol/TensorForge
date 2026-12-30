@@ -21,7 +21,7 @@ from tensorforge.plan.element_group.lanes import (
 from tensorforge.plan.element_group.measured import FEW, MANY, SLOT_AHEAD
 from tensorforge.plan.element_group.model import (
     Cones, GroupSection, Kind, Product, mixed_projections, output_columns,
-    _range, slot_signature, unstored)
+    _range, slot_signature, unread, unstored, why_unread)
 
 if TYPE_CHECKING:
     from tensorforge.plan.element_group.tile import ElementGroup
@@ -594,12 +594,12 @@ def _chained_slots(section: GroupSection,
     carry = slot_carry(section, plans, context)
     if slot_handed(section, plans, context) is None:
         return None, _NO_ROOM
-    lost = _lost_orders(section, carry)
+    lost = _lost_orders(section, plans, carry)
     if lost and slot_orders(section, plans, carry, context) is None:
-        return None, (f'{lost[0].alias}, an order of the chain, is stored '
-                      f'nowhere, and neither the registers a lane may hold '
-                      f'across the phases (`Options.slot_carry`) nor the '
-                      f'warp\'s shared memory take it (`slot_orders`)')
+        return None, (f'{why_unread(lost[0])}, and neither the registers a lane '
+                      f'may hold across the phases (`Options.slot_carry`) '
+                      f'nor the warp\'s shared memory take it '
+                      f'(`slot_orders`)')
     registers = (max(p.registers for p in taken) if carry is None
                  else carry.registers)
     warps = (1 if lost or section.by_rows else
@@ -623,8 +623,8 @@ def _chained_slots(section: GroupSection,
 #: 1274446).  Elsewhere every pass reads the element's memory: not measured.
 SLOT_CARRY = {'sm_100': {4: 170, 8: 250}, 'sm_90': {4: 170, 8: 250}}
 
-#: The registers a pass may come to for the orders nothing stores
-#: (`unstored`), where `Options.slot_carry` is `auto` and that is more: those
+#: The registers a pass may come to for the orders no memory holds
+#: (`unread`), where `Options.slot_carry` is `auto` and that is more: those
 #: that find no room lie in the warp's shared memory (`slot_orders`).  On
 #: GH200 29 of SeisSol's predictors and joined kernels of orders 4 to 8, made
 #: without stored orders, took 0.99, 1.02 and 1.03 of the time with 170
@@ -684,8 +684,8 @@ def _architecture(context) -> str:
 def slot_budget(context, alone: bool = False) -> int:
     """The registers a lane may hold in a pass with what it carries from
     others (`Options.slot_carry`), in 32-bit words by the plan's estimate; 0
-    where it carries nothing.  `alone`: with what nothing stores
-    (`unstored`)."""
+    where it carries nothing.  `alone`: with what no memory holds
+    (`unread`)."""
     asked = context.get_user_options().slot_carry
     if asked == 'auto':
         most = next((most.get(context.fp_type.size(), 0)
@@ -820,8 +820,8 @@ class SlotArea(NamedTuple):
     """An output a warp of the slot form holds in shared memory until its
     passes are done with it, and writes from there (`slot_areas`): the lanes'
     columns one behind the other, as they lie in the elements' memory.  Or an
-    order of a chain that nothing stores, for as long as passes read it
-    (`slot_orders`)."""
+    order of a chain that the element's memory may not hold, for as long as
+    passes read it (`slot_orders`)."""
 
     tensor: object
     #: The column of the lanes of quantity zero.
@@ -839,6 +839,8 @@ class SlotArea(NamedTuple):
     #: there, in numbers.
     place: int = 0
     room: int = 0
+    #: Whether a pass reads it there.
+    read: bool = True
 
     @property
     def pitch(self) -> int:
@@ -869,13 +871,30 @@ class SlotArea(NamedTuple):
                 + (last * self.width // self.height * gap if gap else 0))
 
 
-def _lost_orders(section: GroupSection, carry: Optional['Carry']) -> list:
-    """The orders nothing stores (`unstored`) of which a pass reads rows that
-    no register holds (`Carry.lost`)."""
+def _lost_orders(section: GroupSection, plans: Sequence[Optional[Lanes]],
+                 carry: Optional['Carry']) -> list:
+    """The orders no memory holds (`unread`) of which a pass reads rows that
+    no register does (`Carry.lost`): not a sum of several steps that one pass
+    takes."""
     orders = {id(step.dest): step.dest for step in section.steps
-              if unstored(step.dest)}
+              if unread(step.dest)}
+    passes = slot_passes(section, plans) if orders else []
     return [order for t, order in orders.items()
-            if carry is None or t in carry.lost]
+            if (carry is None or t in carry.lost)
+            and _read_back(passes, carry, order)]
+
+
+def _read_back(passes: Sequence['SlotPass'], carry: Optional['Carry'],
+               tensor) -> List[int]:
+    """The passes that read rows of a lane's column of `tensor`, or add to
+    them, which no register holds for them, behind the pass that writes it
+    first."""
+    t = id(tensor)
+    uses = [n for n, each in enumerate(passes)
+            if t in each.reads or t in each.adds or t in each.assigns]
+    return [n for n in uses[1:] if {
+        *passes[n].reads.get(t, ()), *passes[n].adds.get(t, ())}
+        - (set() if carry is None else carry.found(n, tensor))]
 
 
 def _placed(found: Sequence[Tuple[SlotArea, int, int]],
@@ -953,7 +972,7 @@ def slot_handed(section: GroupSection, plans: Sequence[Optional[Lanes]],
 def slot_orders(section: GroupSection, plans: Sequence[Optional[Lanes]],
                 carry: Optional['Carry'], context
                 ) -> Optional[List[Tuple[SlotArea, int, int]]]:
-    """The orders of a chain that nothing stores and the registers do not
+    """The orders of a chain that no memory holds and the registers do not
     take (`_lost_orders`) in the warp's shared memory, a lane's column whole,
     each with the pass that computes it and the last that reads a row there
     which it does not find in registers -- behind what the lanes computed by
@@ -962,7 +981,7 @@ def slot_orders(section: GroupSection, plans: Sequence[Optional[Lanes]],
     and more than leaves an SM room for `SLOT_ORDER_BLOCKS` blocks, which are
     of one warp each."""
     handed = slot_handed(section, plans, context)
-    lost = _lost_orders(section, carry)
+    lost = _lost_orders(section, plans, carry)
     if not lost or handed is None:
         return handed
     mapping = next(plan.mapping for plan in plans if plan is not None)
@@ -979,9 +998,7 @@ def slot_orders(section: GroupSection, plans: Sequence[Optional[Lanes]],
         first = passes[uses[0]].first
         if any(passes[n].first != first for n in uses):
             return None
-        read = [n for n in uses[1:] if {
-            *passes[n].reads.get(t, ()), *passes[n].adds.get(t, ())}
-            - (set() if carry is None else carry.found(n, tensor))]
+        read = _read_back(passes, carry, tensor)
         if not read:
             continue
         area = SlotArea(
@@ -1021,7 +1038,9 @@ def slot_areas(section: GroupSection, lanes: Lanes, context, align
     blocks, the largest first, each at the lowest place clear of those it is
     held with (`_placed`).  One is held from the first pass that writes it
     until it is written out, and until the last pass that reads rows of it no
-    register holds (`Carry`) has read them."""
+    register holds (`Carry`) has read them.  An output that lies there for
+    those alone, since the element's memory may not have it, is written out
+    of the same place where that can grow as it takes."""
     plans = lanes.phases or (lanes,)
     orders = slot_orders(section, plans, lanes.carry, context)
     if not slot_lines(context) or lanes.warps != 1:
@@ -1040,12 +1059,10 @@ def slot_areas(section: GroupSection, lanes: Lanes, context, align
             continue
         writes = [n for n, each in enumerate(passes)
                   if t in each.assigns or t in each.adds]
-        reads = [n for n, each in enumerate(passes) if t in each.reads]
-        if any(passes[n].first != first for n in writes + reads):
+        if any(each.first != first for each in passes
+               if t in each.reads or t in each.adds or t in each.assigns):
             continue
-        uses = writes + [n for n in reads if lanes.carry is None
-                         or not passes[n].reads[t] <= lanes.carry.found(
-                             n, tensor)]
+        back = _read_back(passes, lanes.carry, tensor)
         lower = [int(x) for x in tensor.bbox.lower()]
         height = int(tensor.bbox.sizes()[0])
         box = set(range(lower[0], lower[0] + height))
@@ -1062,16 +1079,24 @@ def slot_areas(section: GroupSection, lanes: Lanes, context, align
             continue
         rows = frozenset(next(each.assigns[t] for each in passes
                               if t in each.assigns))
-        area = SlotArea(tensor, first, rows, max(writes), height, width)
+        area = SlotArea(tensor, first, rows, max(writes), height, width,
+                        read=bool(back))
         steps = -(-elements * area.stores(columns) // warp)
         # A lane past the elements' reads one column behind theirs.
         # Written out behind the last pass that writes it.
         found.append((area._replace(room=max(
             area.numbers(steps * warp),
             area.pitch * min(elements * columns + 1, warp))),
-            min(writes), max(max(writes) + 1, *uses)))
-    taken = _placed(found, orders, context.target.hw.local_mem_size_per_sm
-                    // SLOT_AREA_BLOCKS // size)
+            min(writes), max([max(writes) + 1, *back])))
+    memory = context.target.hw.local_mem_size_per_sm // size
+    taken, there = list(orders), {id(area.tensor) for area, _, _ in orders}
+    for each in found:
+        if id(each[0].tensor) in there:
+            others = [x for x in taken if x[0].tensor is not each[0].tensor]
+            grown = _placed([each], others, memory // SLOT_ORDER_BLOCKS)
+            taken = grown if len(grown) > len(others) else taken
+    taken = _placed([x for x in found if id(x[0].tensor) not in there], taken,
+                    memory // SLOT_AREA_BLOCKS)
     return [area for area, _, _ in sorted(taken, key=lambda x: x[1:])]
 
 
@@ -1092,8 +1117,8 @@ class Carry:
     #: words.
     registers: int
     tensors: tuple = field(compare=False)
-    #: The `id`s of the tensors nothing stores (`unstored`) of which some
-    #: rows found no room.
+    #: The `id`s of the tensors no memory holds (`unread`) of which some rows
+    #: found no room.
     lost: FrozenSet[int] = field(default=frozenset(), compare=False)
 
     def found(self, at: int, tensor) -> Set[int]:
@@ -1199,7 +1224,7 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
     the next that reads them, the shortest ways first, as long as no pass
     comes to more than `slot_budget` registers, its own among them.
 
-    What nothing stores (`unstored`) goes before all others: what finds no
+    What no memory holds (`unread`) goes before all others: what finds no
     room of it (`Carry.lost`) a pass reads in shared memory (`slot_orders`).
 
     Adding to rows of a tile reads those of the others the section has
@@ -1251,15 +1276,15 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
     keep: List[Set[Tuple[int, int]]] = [set() for _ in passes]
     late: List[Set[Tuple[int, int]]] = [set() for _ in passes]
     lost = {t for t, tensor in tensors.items()
-            if unstored(tensor) and t not in number}
+            if unread(tensor) and t not in number}
     kept_alone = False
     for (a, z, n), way in sorted(ways.items(), key=lambda item: (
-            not unstored(tensors[held[item[0][2]]]),
+            not unread(tensors[held[item[0][2]]]),
             item[0][1] - item[0][0], len(item[1]), item[0])):
         # A pass that holds the rows it reads by itself has them in its own.
         within = range(a + 1, z if passes[z].whole and all(
             i in passes[z].reads.get(held[n], ()) for _, i in way) else z + 1)
-        cost, alone = len(way) * size, unstored(tensors[held[n]])
+        cost, alone = len(way) * size, unread(tensors[held[n]])
         # They come first: with one of them held, the rest may come to as
         # much as the pass that holds the most of them.
         kept_alone = kept_alone or alone
