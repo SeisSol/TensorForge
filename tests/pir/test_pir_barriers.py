@@ -280,6 +280,23 @@ def test_the_wait_is_the_write_of_an_asynchronous_copy():
     assert not _between(out, _is(Op.COPY_ASYNC), _is(Op.WAIT))
 
 
+def test_a_store_over_what_a_copy_brought_waits():
+    """Behind the wait a lane has its own part of the copy, and the cell
+    another lane stores into may be one whose copy is still on its way."""
+    b = _builder()
+    lane = b.thread_id('x')
+    buf = b.alloc(Datatype.F32, (32,), MemSpace.SHARED, hint='buf', offset=0)
+    src = b.alloc(Datatype.F32, (32,), MemSpace.GLOBAL, hint='g')
+    tok = b.copy_async(buf, src, dst_index=(lane,), src_index=(lane,))
+    b.wait(tok)
+    b.store(buf, b.const(1.0), lane)
+    b.store(buf, b.const(2.0), lane)
+    out = _place(b.finish())
+    assert len(_barriers(out)) == 1
+    assert _between(out, _is(Op.WAIT), _is(Op.STORE))
+    assert not _between(out, _is(Op.COPY_ASYNC), _is(Op.WAIT))
+
+
 # --------------------------------------------------------------------------- #
 # A cell of global memory two lanes are at
 # --------------------------------------------------------------------------- #

@@ -607,6 +607,9 @@ GROUPS = {
         ('a store after a clearing store not met',
          sub(BARRIERS, '            for where in cleared:\n                needed = True',
              '            for where in ():\n                needed = True', 1)),
+        ('a store over what a copy brought not met',
+         sub(BARRIERS, '            if retires(s):\n'
+                       '                out.cleared[key] = root\n', '', 1)),
         ('a clearing store after a store not met',
          sub(BARRIERS, "        if s.attr('mark') == 'clears':",
              "        if False:", 1)),

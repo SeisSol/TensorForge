@@ -2773,6 +2773,15 @@ class MultilinearInstruction(ComputeInstruction):
         if variant:
             a_obj.simt_interleave = (threads, group, ld)
 
+    def _reads_again(self, sym) -> bool:
+        """Whether a factor of this product behind the first is `sym` too.
+
+        `A A`, which `A (A Y)` is computed as where that costs less: the
+        second factor is read by its own rows and columns, and an order laid
+        for the first one hands it other cells.
+        """
+        return any(op.symbol is sym for op in self._ops[1:])
+
     def _reads_interleavable(self, sym, a_obj) -> bool:
         """Whether this multiplication reads `A` the way the SIMT interleave
         addresses it (`Symbol._interleaved_load`).
@@ -2786,7 +2795,8 @@ class MultilinearInstruction(ComputeInstruction):
         that found this one would take it for that.
         """
         if (_explicit_simd(self._context) or self._lead_width != 1
-                or not self._ops or self._ops[0].symbol is not sym):
+                or not self._ops or self._ops[0].symbol is not sym
+                or self._reads_again(sym)):
             return False
         if self._opdim_to_nks[0] != ['n0', 'k0'] or 0 not in self._lead_dims:
             return False
@@ -2823,7 +2833,8 @@ class MultilinearInstruction(ComputeInstruction):
         not have one.
         """
         if (_explicit_simd(self._context) or not self._ops
-                or self._ops[0].symbol is not sym):
+                or self._ops[0].symbol is not sym
+                or self._reads_again(sym)):
             return False
         if self._opdim_to_nks[0] != ['n0', 'k0'] or 0 not in self._lead_dims:
             return False
@@ -3172,7 +3183,9 @@ class MultilinearInstruction(ComputeInstruction):
           whole batch shares; per-element data would have to be permuted per
           element, which is the transform being avoided.
         * Nothing else reads it.  The order is this operation's shape and this
-          target's fragment layout, so two readers are two orders.
+          target's fragment layout, so two readers are two orders -- and this
+          operation is the second one itself where another of its factors is
+          the operand as well (`_reads_again`).
         * The target has one to state.  `prepared_order` answers `None` where
           it does not --- a wave it is not written for, an accumulator with no
           entry --- and a refusal has to be an answer here, not an exception.
@@ -3227,7 +3240,8 @@ class MultilinearInstruction(ComputeInstruction):
         readers = [user for user in sym.get_user_list() if user is not self
                    and not (getattr(user, '_verbatim', False)
                             and user.get_dest() is sym)]
-        if module is None or (readers and not module.ORDERS_EVERY_READER):
+        if (module is None or self._reads_again(sym)
+                or readers and not module.ORDERS_EVERY_READER):
             return
         # Nor where another section reads it (`Tensor.read_elsewhere`).  That
         # reader is built before or after this one, so it is none of
@@ -3398,6 +3412,7 @@ class MultilinearInstruction(ComputeInstruction):
         lanes, in whole slots."""
         return (isinstance(user, MultilinearInstruction)
                 and bool(user._ops) and user._ops[0].symbol is sym
+                and not user._reads_again(sym)
                 and user._num_threads == slot_major[0]
                 and user._slot_major_fits(a_obj))
 

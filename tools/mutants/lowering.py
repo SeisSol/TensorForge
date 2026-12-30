@@ -1163,8 +1163,26 @@ GROUPS['pastrows'] = (
 
 # A packed tensor that is both operands of a product is read by its rows and by
 # its entries, each from a copy filled so; and a product of nothing has no
-# block to lay out.
+# block to lay out.  An operator is laid out for its first factor only where
+# it is no other one.
 GROUPS['readtwice'] = ('tests/lowering/test_operand_read_twice.py -n 4', [
+    ('an operator in the order of a matrix path for the first factor alone',
+     sub(MULTILINEAR, '        if (module is None or self._reads_again(sym)\n',
+         '        if (module is None\n', 1)),
+    ('its rows interleaved for the first factor alone',
+     sub(MULTILINEAR,
+         '                or not self._ops or self._ops[0].symbol is not sym\n'
+         '                or self._reads_again(sym)):\n',
+         '                or not self._ops or self._ops[0].symbol is not sym'
+         '):\n', 1)),
+    ('an order by slots offered to an operation that squares the operator',
+     sub(MULTILINEAR, '                and not user._reads_again(sym)\n', '',
+         1)),
+    ('an operator packed for the first factor alone',
+     sub(MULTILINEAR,
+         '                or self._ops[0].symbol is not sym\n'
+         '                or self._reads_again(sym)):\n',
+         '                or self._ops[0].symbol is not sym):\n', 1)),
     ('a copy filled the other way taken for the one asked for',
      sub(MLB, '    if copy.flat != self._filled_flat(i, lead_pos):\n'
          '      return False\n', '', 1)),

@@ -21,6 +21,12 @@ they assume the worst about lanes -- what one lane writes, another reads:
   and a barrier between the issue and the wait fences nothing of it.  A bulk
   copy is no such write, nor its wait: every lane waits for it on the barrier
   it completes on, which makes it visible to each (`IRBuilder.copy_bulk`).
+* **a store over what an asynchronous copy brought**: the wait has a lane's
+  own part of the copy in place, and the store of another lane goes into a
+  cell whose copy may still be on its way, which then puts the old value over
+  the new one.  Where something reads the copy, the barrier in front of that
+  read is behind the wait already; an operand staged for a product whose
+  result nobody reads has none.
 * **write after read**: a write over memory read since the last barrier, the
   buffer's own or another's that the allocation placed on the same bytes.
   The wait is no such write: whatever reads the buffer between the issue and
@@ -187,7 +193,8 @@ class _State:
     """What is outstanding since the last barrier.
 
     ``writes``: buffer key -> its root;
-    ``cleared``: buffer key -> root, for what a clearing store wrote;
+    ``cleared``: buffer key -> root, for what a clearing store wrote or an
+    asynchronous copy brought;
     ``reads``: buffer key -> where the buffer sits;
     ``cells``: the accesses at whose cells other lanes are too, by their keys
     in `meeting_cells`.
@@ -711,6 +718,8 @@ class _Pass:
         out = state.copy()
         for key, ext, root in writes:
             out.writes[key] = root
+            if retires(s):
+                out.cleared[key] = root
         for key, ext, root in reads:
             if ext is not _LEVEL:
                 out.reads[key] = ext

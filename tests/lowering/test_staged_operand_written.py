@@ -517,6 +517,24 @@ def test_what_a_merged_run_writes_reaches_the_tensors(stated, arch):
     assert races == []
 
 
+@pytest.mark.parametrize('arch', ['sm_86', 'sm_90', 'sm_100'])
+def test_a_write_waits_for_the_copies_of_the_other_lanes(arch):
+    """`V` is read by nobody, so nobody reads the copy of `Y` staged for it,
+    and no read has the lanes meet between the copy and what `Y` is given: a
+    lane's copy that came late would put the old value over the new one, which
+    `X` reads."""
+    ops = Operations(temporaries='T U V', constants='A', shapes={
+        'A': (20, 20), **dict.fromkeys('BCTUVXY', (20, 9))})
+    ops.product('T', 'A', 'B')
+    ops.product('U', 'A', 'C')
+    ops.product('V', 'A', 'Y')
+    ops.product('Y', 'A', 'T')
+    ops.product('X', 'A', 'Y')
+    races = []
+    assert ops.wrong(arch, races=races, multi_element='off') == {}
+    assert races == []
+
+
 def test_a_run_reads_the_copy_of_what_it_does_not_write():
     """The first trip finds `Z` where the operation ahead of the run staged
     it."""
