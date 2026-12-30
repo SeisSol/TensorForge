@@ -832,6 +832,33 @@ def _slot_fresh(passes: Sequence['SlotPass']
     return fresh
 
 
+def slot_tails(section: GroupSection, plans: Sequence[Optional[Lanes]],
+               align, areas: Sequence['SlotArea'] = ()
+               ) -> List[Tuple[Tuple[object, int], ...]]:
+    """By pass of the slot form (`slot_passes`), the outputs behind whose last
+    number a lane writes zeros, and how many: those the trip assigns and has
+    not read, behind the last pass that writes one under the condition of the
+    first, as far as the room there is the element's own (`Tensor.free_tail`).
+    L2 fills a sector written in part from memory before it can write it back,
+    and this one nothing else fills.  None of those the warp writes out of
+    shared memory (`areas`), which have their zeros there (`SlotArea.tail`).
+    `align(tensor)`: the bytes an element of it starts on."""
+    tensors = {id(step.dest): step.dest for step in section.steps}
+    staged = {id(area.tensor) for area in areas if area.last >= 0}
+    passes = slot_passes(section, plans)
+    tails: List[list] = [[] for _ in passes]
+    for t in _slot_fresh(passes):
+        tensor = tensors[t]
+        count = (0 if tensor.is_tmp or unstored(tensor) or t in staged
+                 else tensor.free_tail(align(tensor)))
+        if count:
+            begun = next(each.when for each in passes if t in each.assigns)
+            tails[max(n for n, each in enumerate(passes)
+                      if (t in each.assigns or t in each.adds)
+                      and each.when == begun)].append((tensor, count))
+    return [tuple(each) for each in tails]
+
+
 def slot_asks(section: GroupSection, plans: Sequence[Optional[Lanes]],
               context, align, areas: Sequence['SlotArea'] = ()
               ) -> List[SlotAsk]:
@@ -914,6 +941,9 @@ class SlotArea(NamedTuple):
     #: The numbers of its column a lane reaches in one access there, where a
     #: store to the elements' memory takes fewer.
     reach: int = 1
+    #: The zeros behind an element's last column that are written with it,
+    #: where the room is the element's own (`Tensor.free_tail`).
+    tail: int = 0
 
     @property
     def grain(self) -> int:
@@ -926,7 +956,7 @@ class SlotArea(NamedTuple):
         those of an odd number of accesses where a column is whole stores, so
         that eight lanes' accesses of one row fall into the banks of eight,
         and not all of the warp's into those of one."""
-        if self.height % self.width:
+        if self.height % self.width or self.tail:
             return self.height
         return (-(-self.height // self.grain) | 1) * self.grain
 
@@ -940,7 +970,7 @@ class SlotArea(NamedTuple):
 
     def stores(self, columns: int) -> int:
         """The stores an element of so many `columns` takes."""
-        return self.height * columns // self.width
+        return (self.height * columns + self.tail) // self.width
 
     def numbers(self, stores: int) -> int:
         """The shared memory, in numbers, that so many stores read."""
@@ -1177,26 +1207,32 @@ def slot_areas(section: GroupSection, lanes: Lanes, context, align
         if assigned == box and height in widths:
             continue
         # A store as wide as the elements' starts and ends allow, down to a
-        # number: the lanes' fill the line between them as well.
+        # number: the lanes' fill the line between them as well.  An element
+        # ends behind the room that is its own where the lanes have its last
+        # column.
+        begin = (first - lower[1]) * height
+        tail = (tensor.free_tail(align(tensor)) if begin + columns * height
+                == int(tensor.get_actual_volume()) else 0)
         width = next(n for n in (*widths, *range(widths[-1] - 1, 0, -1))
                      if n & n - 1 == 0 and not any(
                          each % (n * size) for each in (
-                             align(tensor) or size,
-                             (first - lower[1]) * height * size,
-                             columns * height * size)))
+                             align(tensor) or size, begin * size,
+                             (columns * height + tail) * size)))
         if _broken(tensor, assigned, widths, size, align(tensor)
                    ) < (_lines_from(context) or 0.0):
             continue
         rows = frozenset(next(each.assigns[t] for each in passes
                               if t in each.assigns))
         area = SlotArea(tensor, first, rows, max(writes), height, width,
-                        read=bool(back), asked=asked, reach=widths[-1])
+                        read=bool(back), asked=asked, reach=widths[-1],
+                        tail=tail)
         steps = -(-elements * area.stores(columns) // warp)
         # A lane past the elements' reads one column behind theirs.
         # Written out behind the last pass that writes it.
         found.append((area._replace(room=max(
             area.numbers(steps * warp),
-            area.pitch * min(elements * columns + 1, warp))),
+            area.pitch * min(elements * columns + 1, warp)
+            + elements * tail)),
             min(writes), max([max(writes) + 1, *back])))
     memory = context.target.hw.local_mem_size_per_sm // size
     taken, there = list(orders), {id(area.tensor) for area, _, _ in orders}

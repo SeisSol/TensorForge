@@ -20,11 +20,13 @@ from . import driver_emit, layout
 
 def _placed(op) -> bool:
     """Whether the operand's device buffer is not the batch one element
-    after another: an indexed kind, or a stride or an offset of its own."""
+    after another: an indexed kind, a stride or an offset of its own, or room
+    behind each element."""
     per = op.storage_volume or op.volume
     if op.is_scalar or op.addressing == "none":
         return False
     return (op.addressing in ("indexed", "indexed_pointer") or op.offset != 0
+            or op.room != per
             or (op.addressing == "strided" and op.stride != per))
 
 

@@ -560,7 +560,14 @@ class DescriptionReader(Reader):
   #: `temporal: 'invariant'` says the data does not change over the time
   #: loop.  It is read onto the tensor (`Tensor.time_invariant`), for a
   #: prologue to find the operands it may read; nothing reads it yet.
-  TENSOR_ATTRIBUTES = {'temporal': ('invariant',)}
+  #:
+  #: `padded: 32` says that each element of the tensor starts on so many
+  #: bytes, and that what lies behind its last number up to the next multiple
+  #: of them is nobody's (`Tensor.padded`): a kernel may write over it, and
+  #: so write in whole blocks what ends inside one.  An address that takes its
+  #: stride at run time or a pointer is trusted to keep it.
+  TENSOR_ATTRIBUTES = {'temporal': ('invariant',),
+                       'padded': (16, 32, 64, 128)}
 
   @classmethod
   def _tensor_attrs(cls, name, attrs):

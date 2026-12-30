@@ -26,7 +26,7 @@ from tensorforge.backend.instructions.compute.multi_element.roles import (
 from tensorforge.backend.instructions.compute.multi_element.rowpart import (
     _by_rows)
 from tensorforge.backend.instructions.compute.multi_element.slots import (
-    _SlotTrip, _slot_areas, _slot_chained, _slots)
+    _SlotTrip, _slot_areas, _slot_chained, _slot_tails, _slots)
 from tensorforge.backend.instructions.compute.multi_element.star import _Fold
 from tensorforge.backend.instructions.compute.multi_element.steps import (
     _Trip, _fma, _matrix, _mix, _per_output, _step_reads, _units)
@@ -129,6 +129,8 @@ class MultiElementSection(AbstractInstruction):
                                        self._symbols)]
                     trips[0].areas = _slot_areas(
                         self._context, self._group, self._symbols)
+                    trips[0].tails = _slot_tails(
+                        self._group, self._symbols, trips[0].areas)
                     trips[0].ask(section, [self._group.lanes])
                     _by_rows(trips[0], section.rows)
                     _slots(trips[0])

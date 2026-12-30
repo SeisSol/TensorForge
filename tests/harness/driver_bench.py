@@ -250,7 +250,9 @@ class Buffer:
     description gave the numbers: SeisSol's operators are those numbers, and
     a kernel that takes them from the description and one that reads the
     buffer then agree.  `summed` puts it into the checksum, over `region`
-    where there is one and over the whole buffer where not."""
+    where there is one and over the whole buffer where not.  `room`: the
+    numbers of an element with those behind it that a kernel may write over
+    (`DriverOperand.room`), where that is more than `per`."""
     stem: str
     alias: str
     ctype: str
@@ -260,6 +262,12 @@ class Buffer:
     host: Optional[Sequence[float]] = None
     summed: bool = False
     region: Optional[Region] = None
+    room: int = 0
+
+    @property
+    def slab(self) -> int:
+        """The numbers from one element to the next."""
+        return max(self.per, self.room)
 
 
 _DATATYPE_OF = {"float": Datatype.F32, "double": Datatype.F64}
@@ -315,7 +323,7 @@ def operand_buffer(op, stem: str, written: bool,
         per=op.storage_volume or op.volume, addressing=op.addressing,
         written=written, host=host_values(op),
         summed=(alias in regions) if regions is not None else op.is_sink,
-        region=(regions or {}).get(alias))
+        region=(regions or {}).get(alias), room=op.room)
 
 
 def _check_addressing(ops, indexed: bool = True) -> None:
@@ -354,9 +362,9 @@ def _slab(b: Buffer) -> Tuple[str, str]:
     lie ahead of an element's data: `TFB_ELEMENT_SHIFT` in both for a pointer
     table (`tfb_element_shift`, 0 unless asked)."""
     if b.addressing == "pointer_based":
-        return (f"((size_t){b.per}u + tfb_element_shift())",
+        return (f"((size_t){b.slab}u + tfb_element_shift())",
                 "tfb_element_shift()")
-    return f"(size_t){b.per}u", "(size_t)0"
+    return f"(size_t){b.slab}u", "(size_t)0"
 
 
 def _span(b: Buffer) -> str:
@@ -618,7 +626,7 @@ def compare_code(buffers: Sequence[Buffer]) -> List[str]:
             f"{against}"
             f"    tfb_strays<{b.ctype}>(\"{slug(b.alias)}\", "
             f"(const {b.ctype}*)h, (const {b.ctype}*)was, "
-            f"{count if b.written else '(size_t)0'}, (size_t){b.per}u, "
+            f"{count if b.written else '(size_t)0'}, (size_t){b.slab}u, "
             f"{slab}, {into}, {'batch + 1u' if batched else '(size_t)2'});\n"
             f"    std::free(was);\n    std::free(h); }}")
     return out

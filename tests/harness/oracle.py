@@ -31,7 +31,7 @@ class Unread(kernel_eval.Abort):
 
 class Outside(NamedTuple):
     """Cells of an operand that a kernel stored to and that are no element's:
-    past the end of its data or ahead of its start, between two that a stride
+    past the end of its room or ahead of its start, between two that a stride
     keeps apart, of one that the launch has not.  The memory a kernel runs on
     here has no end, and a comparison looks at what the elements have, so no
     number shows such a store; on a device it lands in other data."""
@@ -49,7 +49,7 @@ def _blocks(op, length: int, indices):
     that reach their data through a table of them (`kernel_eval.PtrTable`)."""
     if op.addressing not in ("pointer_based", "indexed_pointer"):
         return [(op.kernel_name, 0, length)]
-    per = op.offset + (op.storage_volume or op.volume)
+    per = op.block
     # A cell of an indexed table holds `slots` pointers, of which the kernel
     # takes one; the driver leaves the others null.
     entry = ((lambda n: n * op.slots + op.slot)
@@ -65,11 +65,10 @@ def _outside(ops, buffers, parts, memory, batch, indices) -> List[Outside]:
     own = {}
     for op in ops:
         if not op.is_scalar:
-            per = op.storage_volume or op.volume
             own[op.kernel_name] = cells = np.zeros(
                 buffers[op.kernel_name].size, dtype=bool)
             for start in driver_emit.device_layout(op, batch, indices)[1]:
-                cells[start:start + per] = True
+                cells[start:start + op.room] = True
     held = {name: (buffers[op][start:end], own[op][start:end])
             for op, name, start, end in parts}
     # What a cell that nobody wrote reads as.

@@ -10,8 +10,8 @@ from .edits import sub, subs
 from .files import (ABSTR, ALLOC, ATOMICS, BOUND, CEILING, CONDITIONAL,
                     CORE, COST, CUDA_LEXIC, GEN, LEGALIZE, MULTILINEAR,
                     OPERATOR_COPIES, OPTIONAL_OUTPUTS, OPTIONS, ORACLE,
-                    PASSES, PTR, REASSOCIATE, ROLLING, ROTATION, SINK, TENSOR,
-                    TILING, TUNING, YATETO)
+                    PASSES, PTR, REASSOCIATE, ROLLING, ROTATION, SINK, TAILS,
+                    TENSOR, TILING, TUNING, YATETO)
 
 GROUPS = {
     # A generator that hands its build to another answers from it.
@@ -1095,4 +1095,37 @@ GROUPS['flowsasked'] = (
                '               for x in walk_stmts(body)):\n',
          '    if not all(sink.number_store(x) for x in walk_stmts(body)\n'
          '               if x.op == Op.STORE):\n', 1)),
+])
+
+#: Zeros behind the last number of an output, in a kernel per element.
+GROUPS['closedtails'] = ('tests/generators/test_tails.py -n 4', [
+    ('zeros behind what the kernel has read, which it may be all there is',
+     sub(TAILS, "            if id(tensor) not in seen and not getattr(descr, 'add', False):\n",
+         "            if not getattr(descr, 'add', False):\n", 1)),
+    ('zeros behind what is added to alone',
+     sub(TAILS, "            if id(tensor) not in seen and not getattr(descr, 'add', False):\n",
+         "            if id(tensor) not in seen:\n", 1)),
+    ('zeros behind the last operation that writes, whoever takes part in it',
+     sub(TAILS, "            if (begun.get(id(tensor)) == says\n",
+         "            if (id(tensor) in begun\n", 1)),
+    ('zeros behind an operation of a loop',
+     sub(TAILS, "                    and not isinstance(outer, ForDescr)):\n",
+         "                    ):\n", 1)),
+    ('zeros for the elements that have no such output',
+     sub(TAILS, "            zeros.condition = descr.condition\n", "", 1)),
+    ('the room of a tensor whose columns do not lie one behind the other',
+     sub(TAILS, "        if tensor.is_tmp or not _plain(tensor):\n",
+         "        if tensor.is_tmp:\n", 1)),
+    ('a row past the room',
+     sub(TAILS, "        rows = min(height, count - column * height)\n",
+         "        rows = height\n", 1)),
+    ('the first column of the room alone',
+     sub(TAILS, "    for column in range(-(-count // height)):\n",
+         "    for column in range(min(1, count)):\n", 1)),
+    ('the axes between the first and the last left where they are',
+     sub(TAILS, "            at.append(low + left % (high - low))\n",
+         "            at.append(low)\n", 1)),
+    ('the kernel without them',
+     sub(GEN, "        for zeros in zeros_behind.get(id(descr), ()):\n",
+         "        for zeros in ():\n", 1)),
 ])

@@ -2683,9 +2683,10 @@ class Symbol:
     """How far the first number of each element of a tensor in global memory
     is provably aligned, in bytes: as far as each of its columns
     (`linear_align_bytes`), or as far as the layout says an element starts
-    (`Tensor.start_alignment`)."""
+    (`Tensor.start_alignment`, `Tensor.padded`)."""
     elem = self.get_fptype().size()
-    start = (getattr(self.obj, 'start_alignment', 0) or 0
+    start = (max(getattr(self.obj, 'start_alignment', 0) or 0,
+                 getattr(self.obj, 'padded', 0))
              if self.stype is SymbolType.Global else 0)
     return max(self.linear_align_bytes(),
                _held_by_address(self.obj, start, elem) if start else 0)

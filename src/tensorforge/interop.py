@@ -58,7 +58,14 @@ def use_fusedgemm_cost():
 #:   'condition_bits' -- conditions that are the bits of one number of the
 #:     element's (`bit` in a term of a condition, from version 11 of the
 #:     description on): one read and one register for all of them.
+#:   'padded' -- the attribute `padded` of a tensor, the bytes that each of
+#:     its elements starts on a multiple of: behind the last number of an
+#:     output up to the next one the kernel writes zeros.  A TensorForge
+#:     without it leaves the attribute unread, and the room as it was.
+#:     Checked under CUDA, HIP and oneAPI; measured under CUDA alone, where a
+#:     sector of L2 that is written in part is filled from memory first.
 FEATURES = {'condition_bits': frozenset({'cuda', 'hip', 'oneapi'}),
+            'padded': frozenset({'cuda', 'hip', 'oneapi'}),
             'row_blocks': frozenset({'cuda'}),
             'staged_writes': frozenset({'cuda', 'hip', 'oneapi'}),
             'optional_outputs': frozenset({'cuda', 'hip', 'oneapi'}),

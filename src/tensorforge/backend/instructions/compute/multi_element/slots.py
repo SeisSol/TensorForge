@@ -122,6 +122,9 @@ class _SlotTrip(_LaneTrip):
         #: them, held for the parts behind; None elsewhere.
         self.whole: Optional[Dict[int, Set[int]]] = None
         self.whole_tiles: Dict[tuple, object] = {}
+        #: Of each pass to come the outputs whose elements it closes
+        #: (`close`).
+        self.tails = iter(())
         #: Each shuffle's source lane, read from its table (`source`).
         self.sources: Dict[int, object] = {}
         #: Each mixing product's terms (`element_group.slot_terms`).
@@ -397,6 +400,25 @@ class _SlotTrip(_LaneTrip):
             b.prefetch(_bound(b, self.symbols[id(ask.tensor)]),
                        _address(b, ask.tensor, ask.row, col), level='l2',
                        predicate=self.stores(ask.tensor))
+
+    def close(self) -> None:
+        """Behind a pass zeros behind the last number of each element of the
+        outputs it is the last to write (`element_group.slot_tails`): by the
+        lane that holds the last column."""
+        b, dtype = self.builder, self.section.dtype
+        for tensor, count in next(self.tails, ()):
+            symbol = self.symbols[id(tensor)]
+            last = b.op('eq', BOOL, self.placed(tensor, self.column),
+                        int(tensor.bbox.upper()[1]) - 1, hint='in')
+            live = self.stores(tensor)
+            widest = min(self.width,
+                         symbol.start_align_bytes() // dtype.size())
+            with b.if_(last if live is None else b.op(
+                    'and', BOOL, live, last, hint='in')):
+                for at, width in _pieces(int(tensor.storage_volume()), count,
+                                         widest):
+                    b.store(_bound(b, symbol), _zeros(b, dtype, width), at,
+                            align=width * dtype.size() if width > 1 else None)
 
     def advance(self) -> None:
         """The end of a pass (`element_group.slot_passes`)."""
@@ -690,6 +712,7 @@ def _slots(trip) -> None:
                 for _, step, _ in run)):
             for _, _, compute in run:
                 compute()
+                trip.close()
                 trip.advance()
         if run[0][0]:
             # Behind a condition the copies find of the output what they
@@ -698,6 +721,25 @@ def _slots(trip) -> None:
                     for i in range(*step.rows)}
             trip.acc = {cell: value for cell, value in found.items()
                         if cell[0] not in gone}
+
+
+def _pieces(first: int, count: int, widest: int):
+    """`count` numbers from the place `first` on, each access a power of two
+    of them up to `widest` that starts on a multiple of itself: the place and
+    the numbers of one."""
+    while count:
+        width = widest
+        while first % width or width > count:
+            width //= 2
+        yield first, width
+        first, count = first + width, count - width
+
+
+def _zeros(b, dtype, width: int):
+    """So many zeros as one value."""
+    zero = b.const(0.0, ScalarType(dtype))
+    return (b.pack(ScalarType(dtype, width), *([zero] * width), hint='q')
+            if width > 1 else zero)
 
 
 def _staged(trip, tensor) -> bool:
@@ -842,12 +884,18 @@ class _Areas:
     def column(trip, area, row):
         """Where `row` of the lane's column lies: of a lane past the
         elements', which computes nothing, in one behind theirs."""
-        b, used = trip.builder, trip.mapping.elements * trip.mapping.lanes
+        b, columns = trip.builder, trip.mapping.lanes
+        used = trip.mapping.elements * columns
         lane = (b.op('min', INDEX, trip.lane, used, hint='n')
                 if used < trip.mapping.width else trip.lane)
+        first = b.op('mul', INDEX, lane, area.pitch, hint='c')
+        if area.tail and trip.mapping.elements > 1:
+            # Behind the zeros of the elements ahead of the lane's.
+            first = b.op('add', INDEX, first, b.op(
+                'mul', INDEX, b.op('div', INDEX, lane, columns, hint='g'),
+                area.tail, hint='g'), hint='c')
         lower = int(area.tensor.bbox.lower()[0])
-        return _index(b, 'add', b.op('mul', INDEX, lane, area.pitch,
-                                     hint='c'), area.place + row - lower, 'a')
+        return _index(b, 'add', first, area.place + row - lower, 'a')
 
     def advance(self, trip) -> None:
         """The end of a pass: what it wrote last goes out."""
@@ -882,7 +930,8 @@ class _Areas:
         size = trip.section.dtype.size()
         lower = int(tensor.bbox.lower()[0])
         buffer = self.memory(trip)
-        if id(tensor) not in self.begun:
+        fresh = id(tensor) not in self.begun
+        if fresh:
             self.begun.add(id(tensor))
             if any(each.place < area.place + area.room
                    and area.place < each.place + each.room
@@ -914,6 +963,18 @@ class _Areas:
                     self.column(trip, area, first), predicate=live,
                     align=width * size if width > 1 else None)
             done.update(rows)
+        if fresh and area.tail:
+            # The elements' zeros, by the lane of the last column.
+            columns = trip.mapping.lanes
+            last = b.op('eq', BOOL, trip.quantity, columns - 1, hint='in')
+            ahead = (columns - 1) * area.height
+            for at, width in _pieces(ahead + area.height, area.tail,
+                                     area.width):
+                b.store(buffer, _zeros(b, trip.section.dtype, width),
+                        self.column(trip, area, lower + at - ahead),
+                        predicate=last if live is None else b.op(
+                            'and', BOOL, live, last, hint='in'),
+                        align=width * size if width > 1 else None)
 
     def get(self, trip, tensor, row):
         """The number at `row` of the lane's column, out of its place."""
@@ -1028,6 +1089,15 @@ def _slot_areas(context, group, symbols) -> Optional[_Areas]:
     return _Areas(areas) if areas else None
 
 
+def _slot_tails(group, symbols, areas):
+    """Of each pass of the group the outputs it closes (`_SlotTrip.close`)."""
+    from tensorforge.plan.element_group import slot_tails
+    return iter(slot_tails(
+        group.section, group.lanes.phases or (group.lanes,),
+        lambda t: symbols[id(t)].start_align_bytes(),
+        () if areas is None else areas.all))
+
+
 def _slot_chained(builder, context, group, symbols) -> list:
     """A trip of a chained section in the slot form
     (`element_group.Lanes.phases`): its phases one after another in each
@@ -1045,6 +1115,7 @@ def _slot_chained(builder, context, group, symbols) -> list:
     carried = None if carry is None else _Carried(carry)
     areas = _slot_areas(context, group, symbols)
     votes: Dict[object, tuple] = {}
+    tails = _slot_tails(group, symbols, areas)
     common = {id(t) for step in section.steps
               for t in (step.dest, *(() if step.when else step.reads()))}
     common.update(id(t) for part in section.by_rows
@@ -1069,6 +1140,7 @@ def _slot_chained(builder, context, group, symbols) -> list:
         trip.moved = {id(step.dest): step.shift
                       for step in section.steps if step.shift}
         trip.areas, trip.common = areas, common
+        trip.tails = tails
         if not trips:
             trip.hear(section)
             trip.ask(section, group.lanes.phases)

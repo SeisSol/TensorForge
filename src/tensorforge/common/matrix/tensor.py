@@ -191,9 +191,9 @@ class Tensor:
         #: from: the tensor attributes yateto exports, as far as the frontend
         #: reads them (`DescriptionReader.TENSOR_ATTRIBUTES`).
         #:
-        #: Each one permits an optimization and asks for none, and nothing in
-        #: the build reads one yet, so a kernel is the same with or without
-        #: them.  On the tensors a frontend makes; one the generator derives --
+        #: Each one permits an optimization and asks for none (`padded`,
+        #: `time_invariant`), so a kernel built without them is as right.
+        #: On the tensors a frontend makes; one the generator derives --
         #: a stand-in, a stack, a dense image -- starts without, and whoever
         #: first needs them there decides what they mean for it.
         self.attrs = dict(attrs) if attrs else {}
@@ -289,6 +289,29 @@ class Tensor:
         step.
         """
         return self.attrs.get('temporal') == 'invariant'
+
+    @property
+    def padded(self) -> int:
+        """The bytes each element of this tensor starts on a multiple of and
+        has to itself up to the next one, 0 where nothing says so (`attrs`):
+        what lies there behind its last number nobody reads, and a kernel may
+        write over it.  Elements that lie one right behind the other start on
+        no more than one of them is long."""
+        padded = int(self.attrs.get('padded', 0))
+        address = self.element_addressing() if padded else None
+        if (address is not None and address.stride is None
+                and not address.kind.by_pointer()):
+            apart = int(self.storage_volume()) * self.datatype.size()
+            padded = min(padded, apart & -apart)
+        return padded
+
+    def free_tail(self, starts: int) -> int:
+        """The numbers behind an element's last that a kernel may write over
+        (`padded`), where by its address an element starts on `starts` bytes
+        (`Symbol.start_align_bytes`)."""
+        room = min(self.padded, starts or 0)
+        until = room // self.datatype.size() if room else 0
+        return -int(self.storage_volume()) % until if until else 0
 
     def set_data_flow_direction(self, direction: DataFlowDirection):
         if self.direction is None or self.direction == direction:

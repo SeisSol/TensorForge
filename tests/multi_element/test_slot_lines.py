@@ -97,9 +97,12 @@ def test_blocks_of_one_warp_where_lines_are_asked_for(what, heavy):
             for registers in (eg.SLOT_LIGHT, eg.SLOT_LIGHT + 1)] == [4, heavy]
 
 
-def _tensor(height, columns=9, lower=(0, 0), **what):
+def _tensor(height, columns=9, lower=(0, 0), tail=0, **what):
+    """`tail`: the numbers behind the last that are the element's own."""
     return SimpleNamespace(**{
         'is_tmp': False, 'optional': False, 'is_dense': lambda: True,
+        'get_actual_volume': lambda: height * columns,
+        'free_tail': lambda starts: tail,
         'bbox': SimpleNamespace(lower=lambda: list(lower),
                                 sizes=lambda: [height, columns]), **what})
 

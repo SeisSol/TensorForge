@@ -52,6 +52,7 @@ PVC_TABLE = GENERATORS / 'pvc_table.py'
 REASSOCIATE = GENERATORS / 'reassociate.py'
 ROLLING = GENERATORS / 'rolling.py'
 SCRATCH = GENERATORS / 'scratch.py'
+TAILS = GENERATORS / 'tails.py'
 TUNING = GENERATORS / 'tuning.py'
 
 SCOPES = SRC / 'backend/scopes.py'

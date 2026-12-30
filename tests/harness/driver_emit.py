@@ -109,6 +109,27 @@ class DriverOperand:
     slot: int = 0
     runtime_stride: bool = False
     runtime_slot: bool = False
+    #: The scalars that each element starts on a multiple of, and has to
+    #: itself up to the next one (`Tensor.padded`); 0 for none.
+    padded: int = 0
+
+    @property
+    def room(self) -> int:
+        """The scalars from an element's first on that a kernel may write:
+        what it stores, and what is behind it for nobody."""
+        return _up(self.storage_volume or self.volume, self.padded)
+
+    @property
+    def block(self) -> int:
+        """The scalars that an element a pointer reaches has: its room behind
+        the operand's offset."""
+        return _up(self.offset + (self.storage_volume or self.volume),
+                   self.padded)
+
+
+def _up(count: int, unit: int) -> int:
+    """`count`, up to the next multiple of `unit` where there is one."""
+    return -(-count // unit) * unit if unit else count
 
 
 #: What a stride the kernel takes at run time is bound to: one element's
@@ -124,8 +145,9 @@ def _address_fields(t, storage: int) -> dict:
     params = element_addressing(t.addressing)
     if params is None:
         return {}
+    padded = t.padded // t.datatype.size()
     if params.stride is RUNTIME:
-        stride = storage + RUNTIME_STRIDE_PAD
+        stride = _up(storage + RUNTIME_STRIDE_PAD, padded)
     elif params.stride is None:
         stride = storage
     else:
@@ -134,7 +156,7 @@ def _address_fields(t, storage: int) -> dict:
                 slot=(params.slots - 1 if params.slot is RUNTIME
                       else params.slot),
                 runtime_stride=params.stride is RUNTIME,
-                runtime_slot=params.slot is RUNTIME)
+                runtime_slot=params.slot is RUNTIME, padded=padded)
 
 
 def reads_index_list(ops) -> bool:
@@ -150,7 +172,8 @@ def device_layout(op, batch: int, indices=None):
     One element's data is `op.storage_volume` scalars from its start.  A
     strided operand steps by its stride; an indexed one too, by the cell its
     entry of the list names; the pointer kinds keep one block of `offset +
-    storage` per element or per cell, each pointer at its block's start.
+    storage` per element or per cell, each pointer at its block's start, and
+    in it the room that is the element's own (`DriverOperand.block`).
     The compile-time offset is part of every start.  `device_layout_code`
     states the same lengths and pointers in C++.
     """
@@ -159,13 +182,13 @@ def device_layout(op, batch: int, indices=None):
         return per, [0] * batch
     cells = (int(max(indices)) + 1) if indices is not None and len(indices) else 0
     if op.addressing == "strided":
-        return (batch * op.stride + op.offset + per,
+        return (batch * op.stride + op.offset + op.room,
                 [e * op.stride + op.offset for e in range(batch)])
     if op.addressing == "indexed":
-        return (cells * op.stride + op.offset + per,
+        return (cells * op.stride + op.offset + op.room,
                 [int(indices[e]) * op.stride + op.offset
                  for e in range(batch)])
-    block = op.offset + per
+    block = op.block
     if op.addressing == "pointer_based":
         return batch * block, [e * block + op.offset for e in range(batch)]
     if op.addressing == "indexed_pointer":
@@ -199,10 +222,10 @@ def device_layout_code(op, per_name: str = "") -> str:
     if op.addressing == "none":
         return f"(size_t){per}u"
     if op.addressing == "strided":
-        return f"(batch * (size_t){op.stride}u + {op.offset + per}u)"
+        return f"(batch * (size_t){op.stride}u + {op.offset + op.room}u)"
     if op.addressing == "indexed":
-        return f"(cells * (size_t){op.stride}u + {op.offset + per}u)"
-    block = op.offset + per
+        return f"(cells * (size_t){op.stride}u + {op.offset + op.room}u)"
+    block = op.block
     if op.addressing == "pointer_based":
         return f"(batch * (size_t){block}u)"
     if op.addressing == "indexed_pointer":
@@ -629,7 +652,7 @@ def emit(generator, backend: str, default_batch: int, scalars=None,
         if op.addressing == "none":
             total_expr = f"(size_t){per_element}u * {elem_bytes}"
         elif (op.addressing in ("strided", "pointer_based") and not op.offset
-              and op.stride == per_element):
+              and op.stride == per_element == op.room):
             # The bare kinds, as they always were.
             total_expr = f"(size_t){per_element}u * batch * {elem_bytes}"
         else:
@@ -655,7 +678,7 @@ def emit(generator, backend: str, default_batch: int, scalars=None,
             # the cell's block, and the others are null, so a kernel taking
             # the wrong one faults rather than reading plausible numbers.
             ptr_size = f"(cells * (size_t){op.slots}u * sizeof(void*))"
-            block = op.offset + per_element
+            block = op.block
             allocs_host.append(
                 f"    void** h_p_{op.kernel_name} = (void**)std::malloc({ptr_size});\n"
                 f"    if (!h_p_{op.kernel_name}) die(\"host alloc\");")
@@ -676,7 +699,7 @@ def emit(generator, backend: str, default_batch: int, scalars=None,
             )
         if op.addressing == "pointer_based":
             ptr_size = "(batch * sizeof(void*))"
-            per_element = op.offset + per_element
+            per_element = op.block
 
             allocs_host.append(
                 f"    void** h_p_{op.kernel_name} = (void**)std::malloc({ptr_size});\n"

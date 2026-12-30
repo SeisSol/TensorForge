@@ -155,8 +155,8 @@ from tensorforge.plan.element_group.slots import (
     slot_areas, slot_asks, slot_budget, slot_carry, slot_cover, slot_halves,
     slot_handed, slot_leaves, slot_lines, slot_needs, slot_one_round,
     slot_orders, slot_passes, slot_read, slot_registers, slot_rows,
-    slot_shuffles, slot_terms, slot_warps, slot_width, slot_widths, slots_plan,
-    split_mapping, wrapped_mapping)
+    slot_shuffles, slot_tails, slot_terms, slot_warps, slot_width, slot_widths,
+    slots_plan, split_mapping, wrapped_mapping)
 from tensorforge.plan.element_group.tile import (
     BF16X6_TWO_PASS_ROWS, RING_HOLDS, SCHEDULE_BYTES, SPLIT_RESTART, STAR_ROWS,
     STAR_SLOTS, STAR_SUMS_PAST_BF16X6, TILE_ACCUMULATORS, TILE_BANDS,
@@ -244,9 +244,9 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'AUTO_READ_THEN_ADDED',
            'slot_decline', 'slot_halves', 'slot_handed', 'slot_leaves',
            'slot_lines', 'slot_needs', 'slot_one_round', 'slot_orders',
            'slot_passes', 'slot_read', 'slot_registers', 'slot_rows',
-           'slot_shuffles', 'slot_signature', 'slot_terms', 'slot_warps',
-           'slot_width', 'slot_widths', 'slots_asked', 'slots_plan',
-           'spans_asked', 'split', 'split_asked', 'split_chosen',
+           'slot_shuffles', 'slot_signature', 'slot_tails', 'slot_terms',
+           'slot_warps', 'slot_width', 'slot_widths', 'slots_asked',
+           'slots_plan', 'spans_asked', 'split', 'split_asked', 'split_chosen',
            'split_mapping', 'split_notes', 'split_of', 'split_plan',
            'split_results', 'split_rows', 'star_asked', 'star_mixes',
            'star_notes', 'star_rows', 'star_sums', 'star_volume',

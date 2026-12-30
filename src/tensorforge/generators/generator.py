@@ -68,6 +68,7 @@ from tensorforge.generators.identity import registry
 from tensorforge.generators.launch import (LaunchConfig, SectionLaunch,
                                            launch_info_initializer,
                                            launch_types)
+from tensorforge.generators.tails import closing
 
 from tensorforge.version import get_version
 
@@ -6300,6 +6301,8 @@ class Generator:
       self._section.ir.append(ahead)
     guard = _GuardGrouping(self._context, self._scopes, self._section.ir,
                            ahead)
+    zeros_behind = closing(descr_list, lambda tensor: self._scopes.get_symbol(
+        tensor).start_align_bytes())
 
     def build(descr):
       guard.begin(descr)
@@ -6323,6 +6326,8 @@ class Generator:
           # an element that does not reads cells nothing it runs defines.
           build(zeros_over(dest.tensor, plan.dest_union(dest.tensor)))
         build(descr)
+        for zeros in zeros_behind.get(id(descr), ()):
+          build(zeros)
 
     guard.flush()
     self._check_rotation(descr_list)

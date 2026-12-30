@@ -31,7 +31,8 @@ import numpy as np
 
 import sycl_oracle
 from harness import oracle
-from tensorforge.common.basic_types import Addressing, Datatype
+from tensorforge.common.basic_types import (Addressing, Datatype,
+                                             ElementAddressing)
 from tensorforge.common.context import Context, Options
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.spp import ListSPP
@@ -59,16 +60,19 @@ class Operations:
     integers, each with the number that all of its entries are below, and
     `optional` outputs that some elements of the batch leave out.  `bits`
     states a flag as a bit of an integer: (its name, the bit), or as the
-    integer's not being zero where the bit is None."""
+    integer's not being zero where the bit is None.  `padded` gives the bytes
+    that each element of a tensor starts on a multiple of, the room up to the
+    next one its own (`Tensor.padded`)."""
 
     def __init__(self, flags='', temporaries='', shapes=None, stored=None,
                  cells=None, datatype=Datatype.F64, constants='',
                  numbers=None, alignment=0, choices=None, optional='',
-                 bits=None):
+                 bits=None, padded=None):
         self.flags = flags.split()
         self.bits = bits or {}
         self.words = sorted({word for word, _ in self.bits.values()})
         self.optional = optional.split()
+        self.padded = padded or {}
         self.choices = choices or {}
         self.temporaries = temporaries.split()
         self.constants = constants.split()
@@ -309,14 +313,19 @@ class Operations:
         if name not in self.tensors:
             pattern = ({'spp': ListSPP(self.cells[name], list(shape))}
                        if name in self.cells else {})
+            addressing = (Addressing.NONE if name in self.constants
+                          else Addressing.PTR_BASED if name in self.optional
+                          else Addressing.STRIDED)
+            if name in self.padded and name not in self.optional:
+                addressing = ElementAddressing(
+                    Addressing.STRIDED, stride=self._apart(name))
             self.tensors[name] = Tensor(
-                list(shape), (Addressing.NONE if name in self.constants
-                              else Addressing.PTR_BASED
-                              if name in self.optional
-                              else Addressing.STRIDED),
+                list(shape), addressing,
                 BoundingBox(list(lower), list(upper)), alias=name,
                 is_tmp=name in self.temporaries, **pattern,
                 data=self.numbers.get(name), alignment=self.alignment,
+                attrs=({'padded': self.padded[name]}
+                       if name in self.padded else None),
                 datatype=(Datatype.BOOL if name in self.flags
                           else Datatype.I32
                           if name in self.choices or name in self.words
@@ -329,6 +338,13 @@ class Operations:
                              [row, column], sliced=True)
         return SubTensor(self.tensors[name],
                          BoundingBox(list(lower), list(upper)))
+
+    def _apart(self, name):
+        """The numbers from one element's `name` to the next one's."""
+        lower, upper = self._box(name)
+        count = int(np.prod([b - a for a, b in zip(lower, upper)]))
+        unit = self.padded.get(name, 0) // self.datatype.size() or 1
+        return -(-count // unit) * unit
 
     def _entry(self, name, at):
         """One entry of a matrix: a view over no axis."""
@@ -383,6 +399,17 @@ class Operations:
         return now
 
     # -- the kernel -------------------------------------------------------- #
+
+    def room_behind(self, name, element):
+        """What the last kernel that ran (`wrong_in`) left behind the numbers
+        of an element's `name` in its room (`padded`), None where it wrote
+        nothing."""
+        own = name in self.optional
+        buffer = self.tensors[name].name + (f'@{element}' if own else '')
+        first, apart = (0 if own else element * self._apart(name),
+                        self._apart(name))
+        return [self.left.get((buffer, first + n)) for n in range(
+            int(self.tensors[name].storage_volume()), apart)]
 
     def build(self, arch='sm_90', backend='cuda', **options):
         generator = Generator(self.descriptions, Context(
@@ -473,6 +500,7 @@ class Operations:
                     # reads from a copy in its file (`Residence.MODULE`).
                     **{names[c]: constant(c) for c in self.constants
                        if names.get(c) and c not in flags}})
+        self.left = memory
 
         def read(name, element, behind):
             if name in self.flags and name in flags and not behind:
@@ -482,7 +510,8 @@ class Operations:
                 return self._held(name, np.asarray(self.numbers[name]))
             own = name in self.optional
             first = (0 if own or name in self.constants
-                     else element * int(tensor.storage_volume()))
+                     else element * (self._apart(name) if name in self.padded
+                                     else int(tensor.storage_volume())))
             for slot, cell in enumerate(_stored_cells(tensor)):
                 if cell is None:
                     continue
@@ -494,6 +523,15 @@ class Operations:
             return whole
         strays += oracle.refused(generator)
         out = {'shared memory': [str(s) for s in strays]} if strays else {}
+        for name in self.padded:
+            # Past the room behind the last element's numbers.
+            own = name in self.optional
+            room = self._apart(name) * (1 if own else elements)
+            behind = [at for at in memory
+                      if at[0].split('@')[0] == names.get(name)
+                      and at[1] >= room]
+            if behind:
+                out[f'behind {name}'] = sorted(behind)
         for element in range(elements):
             want = {name: read(name, element, False) for name in names}
             want.update({f: flags[f][element] for f in self.bits

@@ -15,7 +15,8 @@ numbers of a face where the lanes take that by rows (`row_lanes`), from
 matrices where they do not, and the neighbor's trace from what that has in
 memory where a side of its own can be asked for (`chosen_operands`); and what
 a cell hands over its faces it asks of one number of the cell where a bit of
-one can say it (`condition_bits`).  It asks
+one can say it (`condition_bits`), each in memory padded to whole sectors
+where the kernel fills what is behind it (`padded`).  It asks
 by name and device backend before it generates.  What is checked here: that
 each is answered
 yes under the backends its kernels were checked under (`CHECKED`) and no
@@ -26,8 +27,8 @@ answered no; and that under every backend answered yes the feature is
 there: SeisSol's statement of the traces generates with its output in
 blocks, a tensor read and written later is NumPy's, an output that some
 elements leave out is so in the others, a flux that no lane computes by
-columns is taken by rows, an element's member of a family is its own, and
-what a bit says holds for its element.
+columns is taken by rows, an element's member of a family is its own, what
+a bit says holds for its element, and what is behind an output is zero.
 """
 
 from __future__ import annotations
@@ -56,7 +57,8 @@ CHECKED = {'row_blocks': {'cuda'},
            'optional_outputs': {'cuda', 'hip', 'oneapi'},
            'row_lanes': {'cuda'},
            'chosen_operands': {'cuda', 'hip', 'oneapi'},
-           'condition_bits': {'cuda', 'hip', 'oneapi'}}
+           'condition_bits': {'cuda', 'hip', 'oneapi'},
+           'padded': {'cuda', 'hip', 'oneapi'}}
 
 #: An architecture of each backend a feature is answered yes for.
 ARCHS = {'cuda': 'sm_90a', 'hip': 'gfx942', 'oneapi': 'pvc'}
@@ -135,6 +137,16 @@ def test_where_condition_bits_is_answered_yes_an_element_s_bits_say_what_runs(
     ops.product('C', 'A', 'B', when='p')
     ops.product('D', 'A', 'B', when='p !q')
     assert not ops.wrong(ARCHS[backend], backend=backend)
+
+
+@pytest.mark.parametrize('backend', sorted(tensorforge.FEATURES['padded']))
+def test_where_padded_is_answered_yes_zeros_fill_the_room_behind(backend):
+    """33 numbers of eight bytes, and three to the next 32."""
+    ops = Operations(shapes={'C': (3, 11), 'B': (8, 11), 'A': (3, 8)},
+                     padded={'C': 32})
+    ops.product('C', 'A', 'B')
+    assert not ops.wrong(ARCHS[backend], backend=backend)
+    assert ops.room_behind('C', 0) == ops.room_behind('C', 1) == [0.0] * 3
 
 
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])

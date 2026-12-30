@@ -581,7 +581,7 @@ GROUPS['numbersharness'] = ('tests/tooling/test_numbers_harness.py -n 4', [
      sub(HOST_RUN, "        if name.split('@')[0] not in own:\n",
          '        if name not in held:\n', 1)),
     ('a store between two elements let pass',
-     sub(HOST_RUN, 'cells[start:start + per] = True', 'cells[:] = True', 1)),
+     sub(HOST_RUN, 'cells[start:start + op.room] = True', 'cells[:] = True', 1)),
     ('zeros between two elements',
      sub(Path('tests/harness/buffers.py'),
          'np.random.default_rng(length).standard_normal(length).astype(\n'
