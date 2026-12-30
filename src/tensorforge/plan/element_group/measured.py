@@ -472,6 +472,25 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'batch leaves 1.00-1.01, a round of the per-element '
                     'kernel 1.02-1.47, that kernel alone 1.11-4.05', NINE,
                     lines=True),
+    LanesOnlyChoice('rows', 'sm_90', _F32_F64, (10, 84), 0,
+                    'the viscoelastic corrector that reads what its neighbors '
+                    'hold itself, at o3 to o7: the form at every batch leaves '
+                    '1.00, a round of the per-element kernel 1.45-1.56, that '
+                    'kernel alone 3.05-5.19', MORE, lines=True),
+    LanesOnlyChoice('rows', 'sm_90', (Datatype.F32,), (10, 56), 0,
+                    'the acoustic one at o3 to o6 in F32: the form at every '
+                    'batch leaves 1.00, a round of the per-element kernel '
+                    '1.07-1.32, that kernel alone 1.76-2.42', FEW,
+                    lines=True),
+    LanesOnlyChoice('rows', 'sm_90', (Datatype.F64,), (10, 20), 0,
+                    'the acoustic one at o3 and o4 in F64: the form at every '
+                    'batch leaves 1.00, a round of the per-element kernel '
+                    '1.09-1.17, that kernel alone 1.81-2.62', FEW,
+                    lines=True),
+    LanesOnlyChoice('rows', 'sm_90', _F32_F64, (35, 84), 1,
+                    'the acoustic one at o5 to o7 in F64 and at o7 in F32: '
+                    'leaves 1.00, the form alone 1.04-1.10, the per-element '
+                    'kernel alone 1.40-1.84', FEW, lines=True),
     LanesOnlyChoice('results', 'sm_90', (Datatype.F32,), (20, 120), 0,
                     'that joined kernel with the waves that go out, at o4 to '
                     'o8 in F32: the form at every batch leaves 1.00-1.02, a '

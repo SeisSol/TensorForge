@@ -702,16 +702,26 @@ def test_rows_where_the_columns_take_no_such_section(ops, options, form,
     assert bool(group.section.by_rows) == rows
 
 
-@pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
-def test_auto_takes_a_flux_by_rows_where_that_was_measured(arch):
-    """The kind has rows of its own in `LANES_ONLY_CHOICES`, of an elastic
-    element's nine columns."""
-    context = me._context(arch, 's', multi_element='auto')
-    group, why = eg.planned(_flux().descriptions, context)
-    assert why == '' and eg.plan_form(group) == 'slots'
-    assert eg.lanes_only_kind(group.section) == 'rows'
-    group, why = eg.planned(_flux(columns=15).descriptions, context)
-    assert group is None and why
+@pytest.mark.parametrize('arch,columns,rows,precision,rounds', [
+    ('sm_90a', 9, 5, 's', 0), ('sm_100a', 9, 5, 's', 0),
+    ('sm_90a', 15, 5, 's', 0), ('sm_90a', 15, 5, 'd', 0),
+    ('sm_90a', 15, 4, 's', None),
+    ('sm_90a', 4, 5, 's', 0), ('sm_90a', 4, 5, 'd', 0),
+    ('sm_90a', 4, 28, 's', 0), ('sm_90a', 4, 28, 'd', 1),
+    ('sm_90a', 4, 42, 's', 1), ('sm_90a', 4, 4, 's', None)])
+def test_auto_takes_a_flux_by_rows_where_that_was_measured(
+        arch, columns, rows, precision, rounds):
+    """The kind has rows of its own in `LANES_ONLY_CHOICES`, by the columns of
+    an element and by the rows of its result, twice those of a flux here."""
+    group, why = eg.planned(
+        _flux(rows, columns, precision).descriptions,
+        me._context(arch, precision, multi_element='auto'))
+    assert (group is None) == (rounds is None) and bool(why) == (group is None)
+    if group is not None:
+        assert eg.plan_form(group) == 'slots'
+        assert eg.lanes_only_kind(group.section) == 'rows'
+        assert eg.lanes_only_choice(
+            group.section, me._context(arch, precision)).rounds == rounds
 
 
 def _of_two_results(rows, precision='s', again=False):
