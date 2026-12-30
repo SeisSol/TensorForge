@@ -505,7 +505,7 @@ def _judged(gen, system, order, precision, count, padding_kept=True):
 ORACLE = [('elastic', 4, 's', 'sm_100a', {'slot_part': rows, 'slot_carry': n})
           for rows in ('off', 1, 3) for n in ('off', 'auto', 90)] + [
     ('elastic', 6, 's', 'sm_100a', {}), ('elastic', 6, 'd', 'sm_100a', {}),
-    ('elastic', 6, 's', 'sm_90a', {'slot_part': 4}),
+    ('elastic', 6, 's', 'sm_90a', {'slot_part': 4, 'slot_lines': 'auto'}),
     ('acoustic', 6, 's', 'sm_100a', {})]
 
 

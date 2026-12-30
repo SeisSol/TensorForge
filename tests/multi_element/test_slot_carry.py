@@ -61,8 +61,10 @@ IDS = [f'{s}-o{o}{p}' for s, o, p in CASES]
 
 
 def _context(precision='s', arch='sm_100a', backend='cuda', **options):
+    """Each lane stores its own columns (`Options.slot_lines`), unless the
+    options say otherwise."""
     return me._context(arch, precision, backend=backend,
-                       **{**SLOTS, **options})
+                       **{**SLOTS, 'slot_lines': 'off', **options})
 
 
 def _plan(shape, order, precision, **options):

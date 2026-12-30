@@ -10,6 +10,7 @@ and its outputs written."""
 from __future__ import annotations
 
 import dataclasses
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import (TYPE_CHECKING, Dict, FrozenSet, List, NamedTuple, Optional,
                     Sequence, Set, Tuple)
@@ -652,12 +653,26 @@ SLOT_HALVES = ('sm_100', 'sm_90')
 #: derivative of order 6 0.44 in F32 and 0.47 in F64 at the last.  With star
 #: matrices stored dense that in F64 took 1.11: the compiler spills more for
 #: it (Vista 1274166, 1274446).
-SLOT_LINES = ('sm_90',)
+#:
+#: And for each the part of the sectors a lane's own stores go to that none of
+#: them fills alone (`_broken`) from which on an output is written so; 0,
+#: whatever they fill.  On GB200 that decides: over 121 kernels the time with
+#: whole lines was 0.71 to 0.96 of that without where a lane stores sixteen
+#: bytes at a time, and 1.03 to 1.84 where it stores 32, but for outputs with
+#: a quarter or more of their sectors filled in part, 0.80 to 0.96 (Vista
+#: 1274323).
+SLOT_LINES = {'sm_100': 0.25, 'sm_90': 0.0}
 
-#: How many blocks of the slot form an SM is to have shared memory for
-#: (`slot_areas`): as many of one warp as its registers hold where a lane
-#: takes all it can name.
-SLOT_AREA_BLOCKS = 8
+#: How many blocks of the slot form an SM is to have shared memory for, by
+#: prefix of the architecture and on others eight (`slot_areas`): as many of
+#: one warp as its registers hold where a lane takes all it can name.  On
+#: GB200 121 of SeisSol's kernels took 1.01, 0.95, 0.91, 0.92 and 0.92 of the
+#: time without whole lines at 1024, 4096, 16384, 65536 and 262144 elements
+#: with room for twelve, 1.01, 0.95, 0.92, 0.92 and 0.93 with room for
+#: sixteen.  Every output written so, whatever the lanes' stores fill, it was
+#: 1.01, 0.95, 0.93, 0.94 and 0.94 with room for twelve, and 1.02, 0.98,
+#: 0.95, 0.97 and 0.98 for eight (Vista 1289039).
+SLOT_AREA_BLOCKS = {'sm_100': 12, 'sm_90': 8}
 
 #: From how many rows on a lane of the slot form reads a column that need not
 #: start on an access by those that cover it (`slot_cover`), where
@@ -681,6 +696,13 @@ def _architecture(context) -> str:
     return str(getattr(context.target.hw, 'model', ''))
 
 
+def _measured(table: dict, context, other):
+    """What `table`, which goes by the prefix of an architecture, has for the
+    context's; `other` where it has nothing."""
+    return next((value for arch, value in table.items()
+                 if _architecture(context).startswith(arch)), other)
+
+
 def slot_budget(context, alone: bool = False) -> int:
     """The registers a lane may hold in a pass with what it carries from
     others (`Options.slot_carry`), in 32-bit words by the plan's estimate; 0
@@ -688,9 +710,8 @@ def slot_budget(context, alone: bool = False) -> int:
     (`unread`)."""
     asked = context.get_user_options().slot_carry
     if asked == 'auto':
-        most = next((most.get(context.fp_type.size(), 0)
-                     for arch, most in SLOT_CARRY.items()
-                     if _architecture(context).startswith(arch)), 0)
+        most = _measured(SLOT_CARRY, context, {}).get(
+            context.fp_type.size(), 0)
         return max(most, SLOT_UNSTORED) if alone and most else most
     return 0 if asked == 'off' else asked
 
@@ -714,7 +735,7 @@ def slot_lines(context) -> bool:
     asked = context.get_user_options().slot_lines
     if context.target.backend != 'cuda':
         return False
-    return (_architecture(context).startswith(SLOT_LINES) if asked == 'auto'
+    return (_lines_from(context) is not None if asked == 'auto'
             else asked == 'on')
 
 
@@ -728,6 +749,15 @@ def row_lanes(context) -> str:
             if context.target.backend == 'cuda' else 'off')
 
 
+def _lines_from(context) -> Optional[float]:
+    """The part of the sectors of an output that a lane's stores fill in part
+    from which on a warp writes it in whole lines (`SLOT_LINES`); None on an
+    architecture that writes none so."""
+    if context.get_user_options().slot_lines == 'on':
+        return 0.0
+    return _measured(SLOT_LINES, context, None)
+
+
 def slot_cover(context) -> int:
     """From how many rows on a lane of the slot form reads a column that need
     not start on an access by those that cover it (`Options.slot_cover`); 0
@@ -735,9 +765,8 @@ def slot_cover(context) -> int:
     are six reads for 21 and 43 selects, one or two a number."""
     asked = context.get_user_options().slot_cover
     if asked == 'auto':
-        return next((least.get(context.fp_type.size(), 0)
-                     for arch, least in SLOT_COVER.items()
-                     if _architecture(context).startswith(arch)), 0)
+        return _measured(SLOT_COVER, context, {}).get(
+            context.fp_type.size(), 0)
     return 0 if asked == 'off' else asked
 
 
@@ -1015,6 +1044,22 @@ def slot_orders(section: GroupSection, plans: Sequence[Optional[Lanes]],
     return placed if len(placed) == len(handed) + len(found) else None
 
 
+def _broken(tensor, rows, widths: Sequence[int], size: int, start: int
+            ) -> float:
+    """The part of the sectors a lane's own stores of `rows` of its column of
+    `tensor` go to that no store fills alone: all of them where a store is
+    shorter than a sector, and those the rows take in part where it is one.
+    `widths`: the rows a store may take, `start`: the bytes an element of the
+    tensor starts on."""
+    lower, height = int(tensor.bbox.lower()[0]), int(tensor.bbox.sizes()[0])
+    whole = SECTOR // size
+    if (whole not in widths or start % SECTOR
+            or height * size % SECTOR):
+        return 1.0
+    held = Counter((row - lower) // whole for row in rows)
+    return sum(n < whole for n in held.values()) / len(held)
+
+
 def slot_areas(section: GroupSection, lanes: Lanes, context, align
                ) -> List[SlotArea]:
     """What a warp of the slot form holds in shared memory: the orders that
@@ -1035,14 +1080,16 @@ def slot_areas(section: GroupSection, lanes: Lanes, context, align
     (`SubTensor.owed_zeros`): not where the tensor is assigned as a slice,
     unless that is all of a column.  Not a column of one store, whose lanes'
     lie side by side as it is; not one whose elements start on less than a
-    store, or end inside one; only in blocks of one warp, whose shared memory
-    is the warp's; and only what leaves an SM room for `SLOT_AREA_BLOCKS`
-    blocks, the largest first, each at the lowest place clear of those it is
-    held with (`_placed`).  One is held from the first pass that writes it
-    until it is written out, and until the last pass that reads rows of it no
-    register holds (`Carry`) has read them.  An output that lies there for
-    those alone, since the element's memory may not have it, is written out
-    of the same place where that can grow as it takes."""
+    store, or end inside one; not one whose sectors the lanes' stores fill
+    but for fewer than the architecture asks for (`SLOT_LINES`); only in
+    blocks of one warp, whose shared memory is the warp's; and only what
+    leaves an SM room for the blocks it is to have (`SLOT_AREA_BLOCKS`), the
+    largest first, each at the lowest place clear of those it is held with
+    (`_placed`).  One is held from the first pass that writes it until it is
+    written out, and until the last pass that reads rows of it no register
+    holds (`Carry`) has read them.  An output that lies there for those
+    alone, since the element's memory may not have it, is written out of the
+    same place where that can grow as it takes."""
     plans = lanes.phases or (lanes,)
     orders = slot_orders(section, plans, lanes.carry, context)
     if not slot_lines(context) or lanes.warps != 1:
@@ -1079,6 +1126,9 @@ def slot_areas(section: GroupSection, lanes: Lanes, context, align
                 columns * height * size))), 1)
         if width < 2:
             continue
+        if _broken(tensor, assigned, widths, size, align(tensor)
+                   ) < (_lines_from(context) or 0.0):
+            continue
         rows = frozenset(next(each.assigns[t] for each in passes
                               if t in each.assigns))
         area = SlotArea(tensor, first, rows, max(writes), height, width,
@@ -1098,7 +1148,7 @@ def slot_areas(section: GroupSection, lanes: Lanes, context, align
             grown = _placed([each], others, memory // SLOT_ORDER_BLOCKS)
             taken = grown if len(grown) > len(others) else taken
     taken = _placed([x for x in found if id(x[0].tensor) not in there], taken,
-                    memory // SLOT_AREA_BLOCKS)
+                    memory // _measured(SLOT_AREA_BLOCKS, context, 8))
     return [area for area, _, _ in sorted(taken, key=lambda x: x[1:])]
 
 
@@ -1525,9 +1575,7 @@ def slot_ahead(section: GroupSection, context) -> bool:
     (Vista 1272037): 0.75 to 0.80 at o4 in F32 and 0.93 in F64, 0.92 to 0.94
     and 1.01 at o5, 0.94 to 0.98 and 0.95 at o6, where an acoustic element's
     took 1.07 in F32; past that 0.95 to 1.04."""
-    most = next((rows.get(section.dtype.size(), 0)
-                 for arch, rows in SLOT_AHEAD.items()
-                 if _architecture(context).startswith(arch)), 0)
+    most = _measured(SLOT_AHEAD, context, {}).get(section.dtype.size(), 0)
     first, last = Cones(section).rows
     return (not section.chained and last - first <= most
             and mixed_projections(section) > 1)

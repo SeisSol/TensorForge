@@ -636,13 +636,13 @@ def test_a_predictor_that_stores_no_order_is_a_kind_of_its_own():
     ('elastic', 4, 's', 'sm_100a', 'slots'),
     ('elastic', 6, 's', 'sm_100a', 'slots'),
     ('acoustic', 6, 's', 'sm_100a', 'slots'),
+    ('elastic', 6, 'd', 'sm_100a', 'slots'),
+    ('elastic', 8, 's', 'sm_100a', 'slots'),
     ('elastic', 4, 's', 'sm_90a', 'slots'),
     ('elastic', 6, 's', 'sm_90a', 'slots'),
     ('acoustic', 6, 's', 'sm_90a', 'slots'),
     ('elastic', 8, 's', 'sm_90a', 'element'),
-    ('elastic', 4, 's', 'sm_86', 'element'),
-    ('elastic', 6, 'd', 'sm_100a', 'element'),
-    ('elastic', 8, 's', 'sm_100a', 'element')])
+    ('elastic', 4, 's', 'sm_86', 'element')])
 def test_auto_takes_the_predictor_by_rows_of_its_own(
         system, order, precision, arch, form):
     """By the rows of its kind, and where none holds the per-element
@@ -790,8 +790,8 @@ ORACLE = [(*case, False, {}) for case in HELD] + [
     ('step', 'elastic', 6, 'd', True, {}),
     ('step', 'acoustic', 6, 's', True, {}),
     ('step', 'elastic', 4, 's', True, {'slot_carry': 'off'}),
-    ('step', 'elastic', 4, 's', False, {'arch': 'sm_90a',
-                                        'slot_carry': 60}),
+    ('step', 'elastic', 4, 's', False, {'arch': 'sm_90a', 'slot_carry': 60,
+                                        'slot_lines': 'auto'}),
     ('predictor', 'elastic', 4, 's', False, {'slot_carry': 60})]
 
 

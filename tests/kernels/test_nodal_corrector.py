@@ -670,10 +670,10 @@ ROUNDS = {
     ('mixed', 'sm_100a', 'd'): ('000111-', '0001111'),
     ('added', 'sm_100a', 's'): ('0000000', '0000111'),
     ('added', 'sm_100a', 'd'): ('000000-', '000011-'),
-    ('summed', 'sm_100a', 's'): ('000000-', '000011-'),
-    ('summed', 'sm_100a', 'd'): ('0000---', '0000---'),
+    ('summed', 'sm_100a', 's'): ('0000000', '0000111'),
+    ('summed', 'sm_100a', 'd'): ('000000-', '000011-'),
     ('copied', 'sm_100a', 's'): ('0000000', '0000011'),
-    ('copied', 'sm_100a', 'd'): ('000000-', '000001-'),
+    ('copied', 'sm_100a', 'd'): ('00000--', '00000--'),
     ('joined', 'sm_100a', 's'): ('-00000-', '-------'),
     ('joined', 'sm_100a', 'd'): ('-00000-', '-------'),
     ('rows', 'sm_100a', 's'): ('-000000', '-------'),
@@ -714,10 +714,11 @@ def _stated(kind, arch, precision):
     return ROUNDS.get((kind, arch, precision), NONE)
 
 
-def _row(kind, arch, dtype, rows, columns):
-    """The row that holds on `arch` as `auto` builds the form there."""
+def _row(kind, arch, dtype, rows, columns, numbers=6840):
+    """The row that holds on `arch` as `auto` builds the form there, of
+    operators with as many nonzeros as a run's corrector has at o8."""
     return eg.lanes_only_row(kind, arch, dtype, rows, columns,
-                             eg.slot_lines(me._context(arch)))
+                             eg.slot_lines(me._context(arch)), numbers)
 
 
 @pytest.mark.parametrize('kind', eg.LANES_ONLY_KINDS)
@@ -747,13 +748,37 @@ def test_a_row_holds_from_its_least_to_its_most_rows(monkeypatch):
             is row] == [35, 56, 84]
 
 
+@pytest.mark.parametrize('arch,dtype,numbers,few,more', [
+    ('sm_100a', Datatype.F32, 5400, '0', '1'),
+    ('sm_100a', Datatype.F64, 2500, '1', '-'),
+    ('sm_90a', Datatype.F32, 2500, '0', '-'),
+    ('sm_90a', Datatype.F64, 2500, '-', '-')])
+def test_at_o8_the_numbers_of_the_operators_decide(arch, dtype, numbers, few,
+                                                   more):
+    """The slot form takes each number of an operator as a multiply-add of its
+    own, the per-element kernel most operators whole: the elastic corrector
+    that lifts a flux degree by degree has a third of the numbers of the one
+    that does it at once, and is built in the slot form where that is not, or
+    from the first element on.  The acoustic one and the viscoelastic one of
+    27 columns go by their columns, whatever their operators hold."""
+    def rounds(columns, numbers):
+        row = _row('mixed', arch, dtype, 120, columns, numbers)
+        return '-' if row is None else str(row.rounds)
+    for columns in (5, 9, 15):
+        assert [rounds(columns, n) for n in (1, numbers, numbers + 1)
+                ] == [few, few, more], columns
+    for columns, held in ((4, '1'), (27, '0')):
+        assert [rounds(columns, n) for n in (1, numbers + 1)] == [held] * 2
+
+
 def test_no_row_hides_behind_the_earlier_ones():
     """Each row is the first that holds for some section."""
-    first = {_row(kind, arch, dtype, rows, columns)
+    first = {_row(kind, arch, dtype, rows, columns, numbers)
              for kind in eg.LANES_ONLY_KINDS
              for arch in ('sm_100a', 'sm_90a', 'sm_86')
              for dtype in (Datatype.F32, Datatype.F64)
-             for rows in CELL_ROWS.values() for columns in (4, 9, 15, 27)}
+             for rows in CELL_ROWS.values() for columns in (4, 9, 15, 27)
+             for numbers in (2000, 6840)}
     assert first - {None} == set(eg.LANES_ONLY_CHOICES)
 
 

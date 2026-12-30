@@ -202,6 +202,11 @@ GROUPS = {
          sub(ME_GROUP, "                 and (row.columns is None\n"
                        "                      or row.columns[0] <= columns <= row.columns[1])), None)\n",
              "                 ), None)\n", 1)),
+        ("the numbers of a row's operators not read: o8's corrector of a run by the row of one with few",
+         sub(ME_GROUP, "                 and (row.numbers is None or numbers <= row.numbers)\n", "", 1)),
+        ("one number fewer than a row's most",
+         sub(ME_GROUP, "                 and (row.numbers is None or numbers <= row.numbers)\n",
+             "                 and (row.numbers is None or numbers < row.numbers)\n", 1)),
         ("the Taylor expansion on GH200 in the slot form, where GB200 won",
          sub(ME_GROUP, "                 if row.kind == kind and arch.startswith(row.arch)\n",
              "                 if row.kind == kind\n", 1)),

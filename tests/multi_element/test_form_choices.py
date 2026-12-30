@@ -271,7 +271,8 @@ def test_rows_of_whole_lines_hold_where_the_form_writes_them(arch, asked,
         patch.setattr(every, 'LANES_ONLY_CHOICES', (alone,))
         for name, read in (('lanes_only_kind', lambda s: 'added'),
                            ('Cones', lambda s: SimpleNamespace(rows=(0, 9))),
-                           ('output_columns', lambda s: 9)):
+                           ('output_columns', lambda s: 9),
+                           ('operator_numbers', lambda s: 0)):
             patch.setattr(every, name, read)
         assert (eg.lanes_only_choice(Section(either.signature), context)
                 is (alone if held else None))

@@ -4093,7 +4093,9 @@ declare('slot_lines',
             'columns one behind the other, whole lines at a time, zeros in '
             'their padding (`element_group.slot_areas`).  `on`, there in '
             'blocks of one warp whatever the architecture\'s are, `off`, or '
-            '`auto`: on the architectures of `element_group.SLOT_LINES`.  '
+            '`auto`: on the architectures of `element_group.SLOT_LINES`, '
+            'and there what the lanes\' own stores would leave many sectors '
+            'of to be filled.  '
             'Under CUDA alone.')
 
 declare('row_lanes',

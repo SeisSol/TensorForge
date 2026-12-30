@@ -447,17 +447,20 @@ def lanes_only_kind(section: GroupSection) -> str:
 
 
 def lanes_only_row(kind: str, arch: str, dtype: Datatype, rows: int,
-                   columns: int, lines: bool) -> Optional[LanesOnlyChoice]:
+                   columns: int, lines: bool, numbers: int
+                   ) -> Optional[LanesOnlyChoice]:
     """The first row of `LANES_ONLY_CHOICES` that holds for a section of
     `kind` on `arch` -- GH200's rows where that was not measured
     (`MEASURED`) --, in `dtype`, its output over `rows` rows and `columns`
-    columns, written in whole `lines` or not, or None."""
+    columns, written in whole `lines` or not, its operators of `numbers`
+    nonzeros together, or None."""
     if not arch.startswith(MEASURED):
         arch = STAND_IN
     return next((row for row in LANES_ONLY_CHOICES
                  if row.kind == kind and arch.startswith(row.arch)
                  and dtype in row.dtypes and (lines or not row.lines)
                  and row.rows[0] <= rows <= row.rows[1]
+                 and (row.numbers is None or numbers <= row.numbers)
                  and (row.columns is None
                       or row.columns[0] <= columns <= row.columns[1])), None)
 
@@ -469,7 +472,8 @@ def lanes_only_choice(section: GroupSection,
     return lanes_only_row(lanes_only_kind(section),
                           str(getattr(context.target.hw, 'model', '')),
                           section.dtype, Cones(section).rows[1],
-                          output_columns(section), slot_lines(context))
+                          output_columns(section), slot_lines(context),
+                          operator_numbers(section))
 
 
 def lanes_only_decline(section: GroupSection, context) -> Optional[str]:

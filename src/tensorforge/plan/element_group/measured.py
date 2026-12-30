@@ -135,9 +135,10 @@ class LanesOnlyChoice:
     a prefix of the target's (`sm_100` takes `sm_100a`),
     the element types, the least and the most rows of its output, and where
     the row states them the columns (`columns`, `FEW` or `MANY` of
-    `output_columns`).  `rounds` and `why`: up to which batch the launcher
-    runs the per-element kernel instead, and what that leaves
-    (`DispatchChoice`).  `lines`: `FormChoice`."""
+    `output_columns`) and the most nonzeros its operators hold together
+    (`numbers`, as `FormChoice` has them).  `rounds` and `why`: up to which
+    batch the launcher runs the per-element kernel instead, and what that
+    leaves (`DispatchChoice`).  `lines`: `FormChoice`."""
     kind: str
     arch: str
     dtypes: Tuple[Datatype, ...]
@@ -146,6 +147,7 @@ class LanesOnlyChoice:
     why: str
     columns: Optional[Tuple[int, int]] = None
     lines: bool = False
+    numbers: Optional[int] = None
 
     #: The form, and the table's name in the kernel's comment.
     form: ClassVar[str] = 'slots'
@@ -178,11 +180,11 @@ _F32_F64 = (Datatype.F32, Datatype.F64)
 #: would take with other rounds, and the per-element kernel.
 #: Per element stay in F64 at o8 the elastic corrector and the viscoelastic one
 #: of 15 columns (1.00, the form behind any rounds 1.09 and more), the
-#: predictor (1.00-1.01, 1.05 and more) and the Taylor expansion (1.00, 1.11
-#: and more).  So does what is no chain and applies operators to columns it
-#: does not mix, on every target: SeisSol's toCanonical over 21 rows took 1.2
-#: to 1.9 times the per-element kernel's time at 4096 elements and 3.2 to 4.3
-#: times at 262144 (157846).
+#: predictor (1.00-1.01, 1.02 and more) and, from o7 on, the Taylor expansion
+#: (1.00, 1.01 and more).  So does what is no chain and applies operators to
+#: columns it does not mix, on every target: SeisSol's toCanonical over 21 rows
+#: took 1.2 to 1.9 times the per-element kernel's time at 4096 elements and 3.2
+#: to 4.3 times at 262144 (157846).
 #:
 #: The columns' distance decides here.  Padded to 64 bytes the columns of o4
 #: and o6 in F32 lie 128 and 256 bytes apart: the lanes of a warp, each at a
@@ -215,7 +217,11 @@ _F32_F64 = (Datatype.F32, Datatype.F64)
 #: slot form, 1.59 times as long.
 #:
 #: GB200's rows of the predictor that stores none of its orders are of Vista's
-#: nodes of that GPU (1272142), 512 to 262144 elements.
+#: nodes of that GPU (1272142, 1290935), 512 to 262144 elements, and those of
+#: the Taylor expansion at o7 in F64 were measured again there once the form
+#: wrote whole lines on GB200 too (`SLOT_LINES`; 1290835).  The rows that hold
+#: up to so many `numbers` are of correctors that no run uses yet, whose flux
+#: is lifted degree by degree (1289395, 1290835).
 #:
 #: The corrector whose fluxes are made of a face's normal and impedances
 #: (`rows`), alone and with the next predictor in one kernel, that kernel with
@@ -254,6 +260,17 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'the acoustic corrector at o8: leaves 1.00, the form '
                     'alone 1.09-1.17, the per-element kernel alone '
                     '1.42-1.63', FEW),
+    LanesOnlyChoice('mixed', 'sm_100', (Datatype.F32,), (120, 120), 0,
+                    'the elastic corrector at o8 in F32 that lifts a flux '
+                    'degree by degree, alone or with the next predictor, and '
+                    'the predictor that mixes its gradient: the form at every '
+                    'batch leaves 1.00, a round of the per-element kernel '
+                    '1.03-1.37, that kernel alone 1.57-2.85', (5, 15),
+                    numbers=5400),
+    LanesOnlyChoice('mixed', 'sm_100', (Datatype.F64,), (120, 120), 1,
+                    'that corrector alone in F64: leaves 1.01, the form alone '
+                    '1.00-1.12, the per-element kernel alone 1.06-1.10',
+                    (5, 15), numbers=2500),
     LanesOnlyChoice('mixed', 'sm_100', (Datatype.F32,), (120, 120), 1,
                     'the elastic corrector and the viscoelastic one of 15 '
                     'columns at o8 in F32: leaves 1.00, the form alone '
@@ -290,6 +307,11 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'the acoustic corrector at o8: leaves 1.00, the form '
                     'alone 1.11-1.21, the per-element kernel alone '
                     '1.25-1.40', FEW),
+    LanesOnlyChoice('mixed', 'sm_90', (Datatype.F32,), (120, 120), 0,
+                    'the elastic corrector at o8 in F32 that lifts a flux '
+                    'degree by degree: the form at every batch leaves 1.00, '
+                    'a round of the per-element kernel 1.19-1.27, that '
+                    'kernel alone 1.91-2.30', (5, 15), numbers=2500),
     LanesOnlyChoice('mixed', 'sm_90', _F32_F64, (120, 120), 0,
                     'the viscoelastic corrector of 27 columns at o8: the form '
                     'at every batch leaves 1.00, a round of the per-element '
@@ -349,14 +371,22 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'o5 in F32 and at o4 in F64: the form at every batch '
                     'leaves 1.00, a round of the per-element kernel '
                     '1.04-1.22, that kernel alone 1.43-2.71'),
-    LanesOnlyChoice('summed', 'sm_100', (Datatype.F32,), (56, 84), 0,
-                    'the elastic one at o6 and o7 in F32: the form at every '
+    LanesOnlyChoice('summed', 'sm_100', (Datatype.F32,), (56, 120), 0,
+                    'the elastic one at o6 to o8 in F32: the form at every '
                     'batch leaves 1.00, a round of the per-element kernel '
-                    '1.05-1.06, that kernel alone 1.74-1.96', MANY),
-    LanesOnlyChoice('summed', 'sm_100', (Datatype.F32,), (56, 84), 1,
-                    'the acoustic one at o6 and o7 in F32: leaves 1.00, the '
-                    'form alone 1.05-1.11, the per-element kernel alone '
-                    '1.40-1.83'),
+                    '1.03-1.06, that kernel alone 1.59-1.96', MANY),
+    LanesOnlyChoice('summed', 'sm_100', (Datatype.F32,), (56, 120), 1,
+                    'the acoustic one at o6 to o8 in F32: leaves 1.00, the '
+                    'form alone 1.05-1.17, the per-element kernel alone '
+                    '1.38-1.83'),
+    LanesOnlyChoice('summed', 'sm_100', (Datatype.F64,), (56, 84), 0,
+                    'the elastic one at o6 and o7 in F64: the form at every '
+                    'batch leaves 1.00, a round of the per-element kernel '
+                    '1.09, that kernel alone 1.61-1.73', MANY),
+    LanesOnlyChoice('summed', 'sm_100', (Datatype.F64,), (56, 84), 1,
+                    'the acoustic one at o6 and o7 in F64: leaves 1.00, the '
+                    'form alone 1.11-1.18, the per-element kernel alone '
+                    '1.15-1.25'),
     LanesOnlyChoice('summed', 'sm_90', _F32_F64, (1, 35), 0,
                     'the predictor that stores none of its orders, at o2 to '
                     'o5: the form at every batch leaves 1.00-1.02, a round '
@@ -384,14 +414,6 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'the acoustic Taylor expansion at o7 and o8 in F32: '
                     'leaves 1.00-1.01, the form alone 1.02-1.06, the '
                     'per-element kernel alone 1.08-1.28'),
-    LanesOnlyChoice('copied', 'sm_100', (Datatype.F64,), (84, 84), 0,
-                    'the elastic Taylor expansion at o7 in F64: the form at '
-                    'every batch leaves 1.00, a round of the per-element '
-                    'kernel 1.04, that kernel alone 1.22', MANY),
-    LanesOnlyChoice('copied', 'sm_100', (Datatype.F64,), (84, 84), 1,
-                    'the acoustic Taylor expansion at o7 in F64: leaves '
-                    '1.00, the form alone 1.06, the per-element kernel alone '
-                    '1.17'),
     LanesOnlyChoice('copied', 'sm_90', (Datatype.F32,), (1, 84), 0,
                     'the Taylor expansion at o2 to o7 in F32: the form at '
                     'every batch leaves 1.00-1.03, a round of the '

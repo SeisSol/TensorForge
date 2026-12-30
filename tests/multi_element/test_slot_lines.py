@@ -49,7 +49,8 @@ SHAPES = {
 
 
 def _context(precision='s', arch='sm_90a', backend='cuda', **options):
-    return carry._context(precision, arch, backend, **options)
+    return carry._context(precision, arch, backend,
+                          **{'slot_lines': 'auto', **options})
 
 
 def _built(shape, order_=4, precision='s', **options):
@@ -72,12 +73,13 @@ def test_the_option_takes_nothing_else():
 
 
 @pytest.mark.parametrize('what,lines', [
-    ({}, True), ({'slot_lines': 'off'}, False), ({'arch': 'sm_100a'}, False),
+    ({}, True), ({'slot_lines': 'off'}, False), ({'arch': 'sm_100a'}, True),
+    ({'arch': 'sm_100a', 'slot_lines': 'off'}, False),
     ({'arch': 'sm_100a', 'slot_lines': 'on'}, True),
     ({'arch': 'sm_86', 'slot_lines': 'on'}, True), ({'arch': 'sm_86'}, False),
     ({'arch': 'gfx942', 'backend': 'hip', 'slot_lines': 'on'}, False)],
-    ids=['sm_90a', 'off', 'sm_100a', 'sm_100a-on', 'sm_86-on', 'sm_86',
-         'gfx942'])
+    ids=['sm_90a', 'off', 'sm_100a', 'sm_100a-off', 'sm_100a-on', 'sm_86-on',
+         'sm_86', 'gfx942'])
 def test_who_writes_lines(what, lines):
     assert eg.slot_lines(_context(**what)) == lines
 
@@ -189,6 +191,32 @@ def test_a_slice_that_is_the_whole_column_and_a_store_in_part(monkeypatch):
     assert _areas([_pass(assigns=[(u, range(1))])], [u], monkeypatch)
 
 
+@pytest.mark.parametrize('rows,height,lines,what', [
+    # Every sector filled by one store, or all but one in five.
+    (24, 24, False, {}), (36, 40, False, {}),
+    # One in four taken in part, and one in three.
+    (28, 32, True, {}), (20, 24, True, {}),
+    (12, 12, False, dict(size=8, widths=(4, 2))),
+    (10, 12, True, dict(size=8, widths=(4, 2))),
+    # No store fills a sector: too short, or the elements start inside one.
+    (24, 24, True, dict(widths=(4,))), (24, 24, True, dict(align=16)),
+    (28, 28, True, {}),
+    # Asked for, and on GH200, whatever they fill.
+    (24, 24, True, dict(slot_lines='on')), (24, 24, True, dict(arch='sm_90a')),
+    (28, 32, False, dict(slot_lines='off'))],
+    ids=['full', 'fifth', 'quarter', 'third', 'full-F64', 'third-F64',
+         'short', 'unaligned', 'odd', 'on', 'GH200', 'off'])
+def test_gb200_writes_lines_where_the_lanes_fill_sectors_in_part(
+        rows, height, lines, what, monkeypatch):
+    """A lane's own store of 32 bytes takes a whole sector to L2, which asks
+    memory for nothing: there the way through shared memory costs more than
+    it saves, unless a quarter of the sectors is not filled by one store."""
+    t = _tensor(height)
+    assert bool(_areas([_pass(assigns=[(t, range(rows))])], [t], monkeypatch,
+                       **{'arch': 'sm_100a', 'widths': (8, 4), **what})
+                ) == lines
+
+
 @pytest.mark.parametrize('height,lanes,first,align,widths,width', [
     (24, 9, 0, 128, (8, 4), 8), (12, 9, 0, 128, (8, 4), 4),
     (24, 9, 0, 16, (8, 4), 4), (20, 9, 2, 128, (8, 4), 4),
@@ -289,18 +317,21 @@ def test_a_place_is_held_until_no_lane_reads_it(monkeypatch):
                   [a, b], monkeypatch)[1].place == 0
 
 
-def test_the_largest_have_the_room(monkeypatch):
-    """No more than an SM has for eight blocks: three outputs held at the
-    same time, two of them larger."""
-    small, *large = _tensor(56), _tensor(96), _tensor(96)
+@pytest.mark.parametrize('arch,blocks,height,less', [
+    ('sm_90a', 8, 96, 56), ('sm_100a', 12, 72, 40), ('sm_86', 8, 40, 32)])
+def test_the_largest_have_the_room(arch, blocks, height, less, monkeypatch):
+    """No more than an SM has for eight blocks, or for twelve on GB200: three
+    outputs held at the same time, two of them larger."""
+    small, *large = _tensor(less), _tensor(height), _tensor(height)
     tensors = [small, *large]
+    options = dict(arch=arch, slot_lines='on')
     areas = _areas([_pass(assigns=[(t, range(8)) for t in tensors])], tensors,
-                   monkeypatch, size=8)
+                   monkeypatch, size=8, **options)
     assert [area.tensor for area in areas] == [large[0]]
-    most = _context('d').target.hw.local_mem_size_per_sm // 8
+    most = _context('d', **options).target.hw.local_mem_size_per_sm // blocks
     assert areas[0].room * 8 <= most < 2 * areas[0].room * 8
     areas = _areas([_pass(assigns=[(t, range(8)) for t in tensors])], tensors,
-                   monkeypatch)
+                   monkeypatch, **options)
     assert {id(area.tensor) for area in areas} == {id(t) for t in large}
     assert sum(area.room for area in areas) * 4 <= most
 
@@ -329,7 +360,8 @@ def test_the_places_of_seissols_kernels(shape, order_, precision, budget):
     size = section.dtype.size()
     used = plan.mapping.lanes * plan.mapping.elements
     assert max(a.place + a.room for a in areas) * size <= (
-        context.target.hw.local_mem_size_per_sm // eg.SLOT_AREA_BLOCKS)
+        context.target.hw.local_mem_size_per_sm
+        // eg.SLOT_AREA_BLOCKS['sm_90'])
     number = {id(t): n for n, t in enumerate(plan.carry.tensors)
               } if plan.carry else {}
     holds = [[] for _ in range(2 * len(passes))]
@@ -424,8 +456,8 @@ def test_nothing_is_asked_of_l2_for_them():
 
 
 @pytest.mark.parametrize('what', [
-    {'arch': 'sm_100a'}, {'arch': 'sm_86'},
-    {'arch': 'gfx942', 'backend': 'hip'}], ids=['sm_100a', 'sm_86', 'gfx942'])
+    {'arch': 'sm_86'}, {'arch': 'gfx942', 'backend': 'hip'}],
+    ids=['sm_86', 'gfx942'])
 def test_elsewhere_the_lanes_write_their_own(what):
     """The same text but for the comment that names the options, and the
     kernel's name, which counts them in."""
@@ -448,6 +480,7 @@ ORACLE = ([(*case, 'sm_90a', {}, 7) for case in CASES]
              *(('acoustic', n, 's', 'sm_90a', {}, 7) for n in (3, 4, 5)),
              ('derivative', 4, 's', 'sm_90a', {}, 1),
              ('derivative', 4, 's', 'sm_90a', {}, 2),
+             ('derivative', 4, 's', 'sm_100a', {}, 7),
              ('derivative', 4, 's', 'sm_100a', {'slot_lines': 'on'}, 7),
              ('derivative', 6, 'd', 'sm_100a', {'slot_lines': 'on'}, 7)])
 
