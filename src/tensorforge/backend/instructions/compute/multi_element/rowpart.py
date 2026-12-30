@@ -43,6 +43,7 @@ class _LaneRow:
         #: first of the lanes that hold the element's quantities.
         self.element, self.first = element, first
         self.rows: Dict[tuple, object] = {(): row}
+        self.entries: Dict[tuple, object] = {}
         self.given = {id(tensor): standing for tensor, standing in part.given}
         self.places: Dict[int, object] = {}
         self.values: Dict[int, _Number] = {}
@@ -70,11 +71,29 @@ class _LaneRow:
         """The row at the end of `way`: the one before it, or the one its
         constant takes for that."""
         if way not in self.rows:
-            numbers, before = self.part.taken[way[-1]].rows, self.row(way[:-1])
+            taken = self.part.taken[way[-1]]
             self.rows[way] = (
-                before if numbers == tuple(range(len(numbers))) else
-                self.listed(numbers, Datatype.I32, before, INDEX, 'r'))
+                self.row(way[:-1]) if taken.plain() else
+                self.listed(taken.rows, Datatype.I32, self.entry(way), INDEX,
+                            'r'))
         return self.rows[way]
+
+    def entry(self, way: tuple):
+        """Where the lists of the constant at the end of `way` (`Taken`) have
+        what it takes for the row before it: at that row, and of a constant
+        that each element chooses behind those of the members ahead of the
+        element's."""
+        taken, before = self.part.taken[way[-1]], self.row(way[:-1])
+        if taken.chosen is None:
+            return before
+        if way not in self.entries:
+            from tensorforge.backend.instructions.ptr_manip import member_of
+            b = self.trip.builder
+            self.entries[way] = b.op('add', INDEX, b.op(
+                'mul', INDEX, member_of(b, self.trip.context, taken.chosen,
+                                        self.element), taken.each, hint='r'),
+                before, hint='r')
+        return self.entries[way]
 
     def factor(self, way: tuple):
         """What the constant at the end of `way` multiplies the row it takes
@@ -82,8 +101,7 @@ class _LaneRow:
         key = 'factor', way
         if key not in self.factors:
             b, fp = self.trip.builder, self.trip.fp
-            factors = self.part.taken[way[-1]].factors
-            row = self.row(way[:-1])
+            factors, row = self.part.taken[way[-1]].factors, self.entry(way)
             if len(factors) <= 32 and set(factors) <= {1.0, -1.0}:
                 bits = sum(1 << r for r, x in enumerate(factors) if x < 0)
                 odd = b.rawexpr(f'((0x{bits:x}u >> {{0}}) & 1u) != 0u', row,

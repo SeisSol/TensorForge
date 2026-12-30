@@ -40,11 +40,27 @@ class Taken(NamedTuple):
     multiplies: in place of row `r` the row `rows[r]` of its `height`, times
     `factors[r]` -- None where every one is one.  The modes of a face as the
     cell behind it numbers them are its own in another order, or with
-    another sign."""
+    another sign.
+
+    Of a constant that each element chooses out of a family (`chosen`, a
+    `selection.Selection`) there are those of each of its `members`, one
+    behind the other: a face's modes among those of the cell behind it, which
+    of that cell's sides it is says a number."""
 
     rows: Tuple[int, ...]
     height: int
     factors: Optional[Tuple[float, ...]] = None
+    chosen: Optional[object] = None
+    members: int = 1
+
+    @property
+    def each(self) -> int:
+        """The rows of a member."""
+        return len(self.rows) // self.members
+
+    def plain(self) -> bool:
+        """Whether every row is taken for itself."""
+        return self.rows == tuple(range(self.each)) * self.members
 
 
 @dataclass(frozen=True)
@@ -81,13 +97,16 @@ class RowPart:
 
     def inputs(self) -> List[object]:
         """What the kernel is handed of the operands: the element's tensors,
-        and the factors it takes by value."""
+        and the factors it takes by value.  Not a constant that takes rows,
+        whose numbers the code has -- nor the one that says which of a family
+        that is, read where it is used (`ptr_manip.member_of`)."""
         out: List[object] = []
         for op in self.steps:
             for sub in op.ops:
                 t = sub.tensor
-                if not t.is_tmp and not t.has_values() and not any(
-                        t is o for o in out):
+                if (not t.is_tmp and not t.has_values()
+                        and id(t) not in self.taken
+                        and not any(t is o for o in out)):
                     out.append(t)
         return out
 
@@ -100,26 +119,31 @@ class RowPart:
 
 
 def taken_rows(tensor) -> Optional[Taken]:
-    """What `tensor`, a constant matrix with one entry in each row, takes of
-    what it multiplies, its numbers as the kernel's type has them; None for
-    any other."""
-    if (tensor.is_tmp or not tensor.has_values()
-            or len(tensor.bbox.lower()) != 2
+    """What `tensor`, a constant matrix with one entry in each row -- or one
+    of a family of such that each element chooses --, takes of what it
+    multiplies, its numbers as the kernel's type has them; None for any
+    other."""
+    if (tensor.is_tmp or len(tensor.bbox.lower()) != 2
             or any(int(x) for x in tensor.bbox.lower())):
         return None
+    if tensor.selection is not None:
+        numbers = tensor.selection.values()
+    else:
+        numbers = (np.asarray(tensor.get_values())[..., None]
+                   if tensor.has_values() else None)
+    if numbers is None:
+        return None
     height, width = (int(x) for x in tensor.bbox.upper())
-    rows, factors = [], []
-    for r in range(height):
-        entries = [(c, float(tensor.value((r, c)) or 0.0))
-                   for c in range(width) if tensor.spp.is_nz((r, c))]
-        entries = [(c, x) for c, x in entries if x]
-        if len(entries) != 1:
-            return None
-        rows.append(entries[0][0])
-        factors.append(float(np.float32(entries[0][1]))
-                       if tensor.datatype is Datatype.F32 else entries[0][1])
-    return Taken(tuple(rows), width, tuple(factors)
-                 if any(x != 1.0 for x in factors) else None)
+    numbers = numbers[:height, :width].astype(
+        np.float32 if tensor.datatype is Datatype.F32 else np.float64)
+    if ((numbers != 0).sum(axis=1) != 1).any():
+        return None
+    rows = (numbers != 0).argmax(axis=1).T.reshape(-1)
+    factors = numbers.sum(axis=1).T.reshape(-1)
+    return Taken(tuple(int(r) for r in rows), width,
+                 tuple(float(x) for x in factors)
+                 if (factors != 1).any() else None, tensor.selection,
+                 numbers.shape[2])
 
 
 class _Made(NamedTuple):
