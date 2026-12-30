@@ -881,15 +881,19 @@ def _lost_orders(section: GroupSection, carry: Optional['Carry']) -> list:
 def _placed(found: Sequence[Tuple[SlotArea, int, int]],
             taken: Sequence[Tuple[SlotArea, int, int]], most: int
             ) -> List[Tuple[SlotArea, int, int]]:
-    """`taken` and what fits of `found` -- each with the first and the last
-    pass that needs it -- in a warp's shared memory: the largest first, each
-    at the lowest place clear of those a pass holds with it, none past `most`
-    numbers."""
+    """`taken` and what fits of `found` -- each with the pass that writes it
+    first, -1 for what lies there ahead of them, and the one that reads it
+    last -- in a warp's shared memory: the largest first, each at the lowest
+    place clear of those it is held with, none past `most` numbers.
+
+    A pass reads all that it needs ahead of the first number it writes
+    (`_slot_column`): what it reads for the last time and what it writes for
+    the first may be the same bytes, and the warp meets in between."""
     taken = list(taken)
     for area, begin, end in sorted(found, key=lambda each: -each[0].room):
         at = 0
         for other, start, stop in sorted(taken, key=lambda x: x[0].place):
-            if start > end or begin > stop:
+            if start >= end or begin >= stop:
                 continue
             if at + area.room <= other.place:
                 break
@@ -903,10 +907,10 @@ def slot_handed(section: GroupSection, plans: Sequence[Optional[Lanes]],
                 context) -> Optional[List[Tuple[SlotArea, int, int]]]:
     """What the lanes computed by rows (`GroupSection.rows`) in the warp's
     shared memory, column by column for the lanes of the quantities, each
-    from the first pass to the last that reads it -- and what these leave
-    there for the rows behind them (`GroupSection.tail`), from the pass that
-    computes it on.  None where more than `SLOT_ORDER_BLOCKS` blocks of an
-    SM's have no room for it."""
+    from ahead of the first pass to the last that reads it -- and what these
+    leave there for the rows behind them (`GroupSection.tail`), from the pass
+    that computes it on.  None where more than `SLOT_ORDER_BLOCKS` blocks of
+    an SM's have no room for it."""
     if not section.by_rows:
         return []
     mapping = next(plan.mapping for plan in plans if plan is not None)
@@ -931,7 +935,7 @@ def slot_handed(section: GroupSection, plans: Sequence[Optional[Lanes]],
         uses = [n for n, each in enumerate(passes)
                 if id(tensor) in each.reads]
         if not placed(tensor, section.rows.rows, range(section.rows.rows),
-                      uses, 0, max(uses, default=0)):
+                      uses, -1, max(uses, default=0)):
             return None
     for _, tensor in section.tail.given if section.tail else ():
         uses = [n for n, each in enumerate(passes)
@@ -1014,9 +1018,10 @@ def slot_areas(section: GroupSection, lanes: Lanes, context, align
     lie side by side as it is; not one whose elements start on less than a
     store, or end inside one; only in blocks of one warp, whose shared memory
     is the warp's; and only what leaves an SM room for `SLOT_AREA_BLOCKS`
-    blocks, the largest first, each at the lowest place clear of those a pass
-    holds with it.  One is held from the first pass that writes it to the
-    last that writes it or reads rows of it no register holds (`Carry`)."""
+    blocks, the largest first, each at the lowest place clear of those it is
+    held with (`_placed`).  One is held from the first pass that writes it
+    until it is written out, and until the last pass that reads rows of it no
+    register holds (`Carry`) has read them."""
     plans = lanes.phases or (lanes,)
     orders = slot_orders(section, plans, lanes.carry, context)
     if not slot_lines(context) or lanes.warps != 1:
@@ -1060,10 +1065,11 @@ def slot_areas(section: GroupSection, lanes: Lanes, context, align
         area = SlotArea(tensor, first, rows, max(writes), height, width)
         steps = -(-elements * area.stores(columns) // warp)
         # A lane past the elements' reads one column behind theirs.
+        # Written out behind the last pass that writes it.
         found.append((area._replace(room=max(
             area.numbers(steps * warp),
             area.pitch * min(elements * columns + 1, warp))),
-            min(writes), max(uses)))
+            min(writes), max(max(writes) + 1, *uses)))
     taken = _placed(found, orders, context.target.hw.local_mem_size_per_sm
                     // SLOT_AREA_BLOCKS // size)
     return [area for area, _, _ in sorted(taken, key=lambda x: x[1:])]

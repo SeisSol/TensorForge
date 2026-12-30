@@ -455,12 +455,13 @@ def test_no_two_lie_on_the_same_bytes_while_a_pass_reads_them(
 
 def test_a_pass_that_finds_what_it_reads_keeps_no_place(monkeypatch):
     """The registers hold the first four rows of an order: the third pass
-    reads no others, and the next order lies on the same bytes."""
+    reads no others, and the next order, which the second pass computes once
+    it has read, lies on the same bytes."""
     first, second = (lines._tensor(24, unstored=True) for _ in range(2))
     passes = [lines._pass(assigns=[(first, range(24))]),
-              lines._pass(reads=[(first, range(8))]),
-              lines._pass(adds=[(first, range(4))],
+              lines._pass(reads=[(first, range(8))],
                           assigns=[(second, range(24))]),
+              lines._pass(adds=[(first, range(4))]),
               lines._pass(reads=[(second, range(4))])]
     held = frozenset((0, i) for i in range(4))
     areas = lines._areas(
@@ -473,11 +474,12 @@ def test_a_pass_that_finds_what_it_reads_keeps_no_place(monkeypatch):
 
 def test_a_place_from_the_pass_that_computes_it_to_the_last_that_reads_it(
         monkeypatch):
-    """The first order is read by the second pass, which computes the next:
-    that has a place of its own, and the one after it theirs again."""
+    """The first order is read by the two passes behind it.  The first of
+    them computes the next, which has a place of its own; the second reads
+    both and then computes the third, on their bytes."""
     orders = [lines._tensor(n, unstored=True) for n in (24, 20, 16)]
     passes = [lines._pass(**{
-        'reads': [(orders[n - 1], range(8))] if n else [],
+        'reads': [(order, range(8)) for order in orders[max(n - 2, 0):n]],
         'assigns': [(orders[n], range(16))] if n < 3 else []})
         for n in range(4)]
     first, second, third = lines._areas(

@@ -233,21 +233,39 @@ def test_two_outputs_lie_on_the_same_bytes_only_one_after_the_other(
     assert second.place == first.room
 
 
+def test_what_a_pass_writes_out_is_held_until_it_has(monkeypatch):
+    """An output goes to memory behind the last pass that adds to it: what
+    that pass begins lies beside it, what the next begins on its bytes."""
+    a, b = _tensor(24), _tensor(16)
+    whole = _pass(assigns=[(a, range(24))])
+    last = {'adds': [(a, range(4))]}
+    _, second = _areas([whole, _pass(assigns=[(b, range(16))], **last)],
+                       [a, b], monkeypatch)
+    assert second.tensor is b and second.place > 0
+    _, second = _areas([whole, _pass(**last), _pass(
+        assigns=[(b, range(16))])], [a, b], monkeypatch)
+    assert (second.tensor, second.place) == (b, 0)
+
+
 def test_a_place_is_held_until_no_lane_reads_it(monkeypatch):
-    """The last pass that reads rows of an output in memory; what registers
-    hold (`Carry`) keeps no place."""
+    """The last pass that reads rows of an output in memory, which has read
+    them all before it writes: the next output it begins may lie there.  What
+    registers hold (`Carry`) keeps no place."""
     a, b = _tensor(24), _tensor(24)
-    passes = [_pass(assigns=[(a, range(24))]),
-              _pass(reads=[(a, range(8))], assigns=[(b, range(24))])]
+    whole, reads = [_pass(assigns=[(t, range(24))]) for t in (a, b)], [
+        (a, range(8))]
+    passes = [*whole, _pass(reads=reads)]
     first, second = _areas(passes, [a, b], monkeypatch)
     assert (first.last, second.place) == (0, first.room)
 
     def held(rows):
-        return eg.Carry((frozenset((1, i) for i in range(rows)),
-                         frozenset()), (), 0, (b, a))
+        cells = frozenset((1, i) for i in range(rows))
+        return eg.Carry((cells, cells, frozenset()), (), 0, (b, a))
     assert _areas(passes, [a, b], monkeypatch, held=held(7)
                   )[1].place == first.room
     assert _areas(passes, [a, b], monkeypatch, held=held(8))[1].place == 0
+    assert _areas([whole[0], _pass(reads=reads, assigns=[(b, range(24))])],
+                  [a, b], monkeypatch)[1].place == 0
 
 
 def test_the_largest_have_the_room(monkeypatch):
@@ -276,9 +294,9 @@ CASES = [('derivative', 4, 's'), ('derivative', 6, 's'),
 @pytest.mark.parametrize('shape,order_,precision', CASES,
                          ids=[f'{s}-o{o}{p}' for s, o, p in CASES])
 def test_the_places_of_seissols_kernels(shape, order_, precision, budget):
-    """Counted again from the passes: no two outputs that a pass holds on one
-    number, all in the room for eight blocks, a column behind the elements'
-    for the lanes past them."""
+    """Counted again from the passes, each of which reads and then writes: no
+    two outputs held at either on one number, all in the room for eight
+    blocks, a column behind the elements' for the lanes past them."""
     context = _context(precision, slot_carry=budget)
     section, why = eg.classify(SHAPES[shape](order_, precision))
     assert section is not None, why
@@ -293,7 +311,7 @@ def test_the_places_of_seissols_kernels(shape, order_, precision, budget):
         context.target.hw.local_mem_size_per_sm // eg.SLOT_AREA_BLOCKS)
     number = {id(t): n for n, t in enumerate(plan.carry.tensors)
               } if plan.carry else {}
-    holds = [[] for _ in passes]
+    holds = [[] for _ in range(2 * len(passes))]
     for area in areas:
         t = id(area.tensor)
         assert area.room >= area.pitch * min(used + 1, plan.mapping.width)
@@ -303,7 +321,8 @@ def test_the_places_of_seissols_kernels(shape, order_, precision, budget):
         read = [n for n, each in enumerate(passes) if t in each.reads and any(
             t not in number or (number[t], i) not in plan.carry.keep[n - 1]
             for i in each.reads[t])]
-        for n in range(begun, max([area.last, *read]) + 1):
+        for n in range(2 * begun + 1, max(
+                [2 * area.last + 1, *(2 * n for n in read)]) + 1):
             holds[n].append(range(area.place, area.place + area.room))
     for mine in holds:
         assert sum(map(len, mine)) == len(set().union(*mine)) if mine else True

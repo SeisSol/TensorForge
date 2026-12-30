@@ -443,7 +443,7 @@ def test_a_warp_a_block_and_a_column_behind_the_elements():
     (area, begun, last), = eg.slot_handed(section, [plan], context)
     assert area.tensor is section.rows.handed[0][1]
     assert (area.place, area.height, area.rows) == (0, 12, set(range(10)))
-    assert (begun, last) == (0, 0)
+    assert (begun, last) == (-1, 0)
     assert area.room == 28 * area.pitch and area.pitch >= 12
 
 
@@ -474,8 +474,8 @@ def _step(system='acoustic', order=6, precision='s'):
 
 
 def test_the_orders_of_a_chain_lie_beside_the_rows():
-    """Where the lanes find few of its orders in registers: as long as a pass
-    reads the rows, nothing else lies on their bytes."""
+    """Where the lanes find few of its orders in registers: until the last
+    pass that reads the rows has, nothing else lies on their bytes."""
     context = carry._context('s', row_lanes='on', slot_carry=90)
     section, _ = eg.classify(corrector._read(_step()), rows=True)
     plan, why = eg.slots_plan(section, context)
@@ -490,12 +490,44 @@ def test_the_orders_of_a_chain_lie_beside_the_rows():
         reads = [n for n, each in enumerate(passes) if not {
             *each.reads.get(t, ()), *each.adds.get(t, ())}
             <= unstored._found(plan, n, t)]
-        begins = 0 if t in handed else min(
+        begins = -1 if t in handed else min(
             n for n, each in enumerate(passes) if t in each.assigns)
-        spans.append((begins, max([begins, area.last, *reads]), area.place,
+        spans.append((begins, max([area.last + 1, *reads]), area.place,
                       area.place + area.room))
-    assert all(a[1] < b[0] or b[1] < a[0] or a[3] <= b[2] or b[3] <= a[2]
+    assert all(a[1] <= b[0] or b[1] <= a[0] or a[3] <= b[2] or b[3] <= a[2]
                for a, b in itertools.combinations(spans, 2))
+
+
+def _taken_again():
+    """A flux by rows that the second order of a chain takes once more:
+    `X = D U`, `C += X`, `Y = G X + H U`, `C += Y`, `E = G Y`."""
+    ops = _flux(constants='P D G H', numbers={
+        'G': np.arange(400.0).reshape(20, 20) % 5 - 2,
+        'H': np.arange(200.0).reshape(20, 10) % 3 - 1})
+    ops.shapes.update({'G': (20, 20), 'H': (20, 10),
+                       **{x: (20, 9) for x in 'EXY'}})
+    ops.temporaries += 'XY'
+    ops.product('X', 'D', 'U')
+    ops.scaled('C', 'X', add=True)
+    ops.product('Y', 'G', 'X')
+    ops.product('Y', 'H', 'U', add=True)
+    ops.scaled('C', 'Y', add=True)
+    ops.product('E', 'G', 'Y')
+    return ops
+
+
+def test_an_order_lies_beside_the_rows_and_the_next_one_on_them():
+    """No order in registers.  The pass that computes `Y` is the last that
+    reads the rows and `X`, which lies beside them: `Y` goes where they were,
+    and the output there again, behind the pass that reads `Y`."""
+    ops = _taken_again()
+    section, context, (plan, why) = _plan(ops, slot_carry=0)
+    assert plan is not None, why
+    areas = {area.tensor.alias: area for area in eg.slot_areas(
+        section, plan, context, lambda t: 128)}
+    assert {name: area.place for name, area in areas.items()} == {
+        'U': 0, 'X': areas['U'].room, 'Y': 0, 'E': 0}
+    assert ops.wrong(**{**SLOTS, 'slot_carry': 0}) == {}
 
 
 def test_without_room_the_lanes_keep_their_columns():
