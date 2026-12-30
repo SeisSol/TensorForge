@@ -654,8 +654,8 @@ GROUPS['slotorder'] = ('tests/multi_element/test_slot_order.py -n 4', [
      sub(ME_GROUP, "    return 'copied' if section.chained else 'applied'\n",
          "    return 'copied'\n", 1)),
     ("a coupled face's traces taken for a corrector",
-     sub(ME_GROUP, "        return 'projected' if mixed_projections(section) "
-                   "else 'mixed'\n", "        return 'mixed'\n", 1)),
+     sub(ME_GROUP, '        if not mixed_projections(section):\n',
+         '        if True:\n', 1)),
 ])
 
 # The orders of a chain that nothing stores (`element_group.unstored`), held
@@ -668,6 +668,9 @@ GROUPS['unstored'] = (
     ('one that stores them taken for one that does not',
      sub(ME_GROUP, "        return 'summed' if nowhere else 'added'\n",
          "        return 'summed'\n", 1)),
+    ('a corrector with the next predictor taken for the traces of a face',
+     sub(ME_GROUP, "        return 'joined' if section.chained else "
+                   "'projected'\n", "        return 'projected'\n", 1)),
     ('a chain of which one order is stored taken for one that stores them',
      sub(ME_GROUP, '        nowhere = any(unstored(step.dest) for step in '
                    'section.steps)\n',

@@ -618,14 +618,15 @@ def test_the_other_forms_leave_it(kernel, first):
 
 def test_a_predictor_that_stores_no_order_is_a_kind_of_its_own():
     """`summed`, and the one that stores them `added`; the step, which mixes
-    what its operators compute, is `projected` either way."""
+    what its operators compute and goes on with the chain, is `joined`
+    either way."""
     kinds = {(kernel, stored): eg.lanes_only_kind(_section(kernel,
                                                            stored=stored))
              for kernel in ('predictor', 'step') for stored in (False, True)}
     assert kinds == {('predictor', False): 'summed',
                      ('predictor', True): 'added',
-                     ('step', False): 'projected',
-                     ('step', True): 'projected'}
+                     ('step', False): 'joined',
+                     ('step', True): 'joined'}
 
 
 @pytest.mark.parametrize('system,order,precision,arch,form', [
@@ -653,12 +654,17 @@ def test_auto_takes_the_predictor_by_rows_of_its_own(
         assert eg.LANES_ONLY_KINDS['summed'] in why
 
 
-def test_auto_leaves_the_step_per_element():
-    """No measured row is of a chain that mixes an intermediate."""
+@pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
+def test_auto_takes_the_step_of_the_elements_that_were_measured(arch):
+    """A chain that mixes an intermediate has rows of its own (`joined`), of
+    an elastic element's nine columns: with its orders stored, too."""
+    context = me._context(arch, 's', multi_element='auto')
     for stored in (False, True):
-        group, why = eg.auto_plan(_section('step', stored=stored),
-                                  me._context('sm_100a', 's',
-                                              multi_element='auto'))
+        group, why = eg.auto_plan(_section('step', stored=stored), context)
+        assert why == '' and eg.plan_form(group) == 'slots'
+        assert eg.lanes_only_kind(group.section) == 'joined'
+        group, why = eg.auto_plan(
+            _section('step', 'acoustic', 6, stored=stored), context)
         assert group is None and why.endswith('(`LANES_ONLY_CHOICES`)')
 
 

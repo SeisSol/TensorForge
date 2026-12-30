@@ -718,12 +718,14 @@ def slot_lines(context) -> bool:
             else asked == 'on')
 
 
-def row_lanes(context) -> bool:
+def row_lanes(context) -> str:
     """Whether the lanes of the slot form take what they can of a section by
-    rows ahead of their columns (`Options.row_lanes`, `rowpart.split_rows`):
-    under CUDA, for which it is written."""
-    return (context.target.backend == 'cuda'
-            and context.get_user_options().row_lanes == 'on')
+    rows ahead of their columns and behind them (`Options.row_lanes`,
+    `rowpart.split_rows`, `split_results`): `on`, `off`, or, as `auto`,
+    where they do not take the section by columns alone.  Under CUDA, for
+    which it is written."""
+    return (context.get_user_options().row_lanes
+            if context.target.backend == 'cuda' else 'off')
 
 
 def slot_cover(context) -> int:

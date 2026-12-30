@@ -95,21 +95,29 @@ FEW, MANY, MORE, NINE = (1, 4), (5, 32), (10, 32), (5, 9)
 #: mixes what an operator step computes, the traces of a coupled face
 #: brought to the cell's basis -- no row: in the slot form they took 0.68 to
 #: 2.3 times the per-element kernel's time, 1.25 in the mean (Horizon
-#: 157595); `added`, one that mixes none and
-#: reads an element's tensor and then adds into it (`read_then_added`), the
-#: Bernstein basis' predictor, gpu_derivative; `summed`, one of those that
-#: stores no order of the chain (`unstored`), the predictor of a cell whose
-#: neighbors ask for its time integral alone; `copied`, any other one, that
-#: basis' Taylor expansion, its Horner sums copied into intermediates and
-#: raised in degree.
+#: 157595); `joined`, one of those that raises what it sums in a chain
+#: behind, the corrector and the next predictor in one kernel; `added`, one
+#: that mixes none and reads an element's tensor and then adds into it
+#: (`read_then_added`), the Bernstein basis' predictor, gpu_derivative;
+#: `summed`, one of those that stores no order of the chain (`unstored`),
+#: the predictor of a cell whose neighbors ask for its time integral alone;
+#: `copied`, any other one, that basis' Taylor expansion, its Horner sums
+#: copied into intermediates and raised in degree; `rows`, one of which the
+#: lanes take a part by rows ahead of their columns (`Options.row_lanes`), a
+#: corrector whose flux is written with the normal and the impedances of a
+#: face, alone or with the next predictor; `results`, one of which they take
+#: a part by rows behind them, the waves that go out through a face.
 LANES_ONLY_KINDS = {
     'mixed': 'mixes an intermediate',
     'projected': 'mixes what an operator step computes',
+    'joined': 'mixes what an operator step computes, ahead of a chain',
     'added': 'mixes none and adds into a tensor it has read',
     'summed': 'mixes none, adds into a tensor it has read and stores no order '
               'of the chain',
     'copied': 'mixes no intermediate',
-    'applied': 'applies operators alone'}
+    'applied': 'applies operators alone',
+    'rows': 'takes a part by rows',
+    'results': 'makes a result by rows'}
 
 
 #: How many rows the output has at most where the slot form reads the small
@@ -208,6 +216,18 @@ _F32_F64 = (Datatype.F32, Datatype.F64)
 #:
 #: GB200's rows of the predictor that stores none of its orders are of Vista's
 #: nodes of that GPU (1272142), 512 to 262144 elements.
+#:
+#: The corrector whose fluxes are made of a face's normal and impedances
+#: (`rows`), alone and with the next predictor in one kernel, that kernel with
+#: matrices for them (`joined`) and with the waves that go out through the
+#: faces (`results`) are no kernels of a run yet: elastic, in the Bernstein
+#: basis, each tensor bound as in the kernels they stand for, on GH200 from 256
+#: to 131072 elements (Vista 1289941, 1290188, 1290559) and on GB200 from 512
+#: to 262144 (Vista 1289610).  On GH200 the one with the waves stays per
+#: element at o3 in F32, as two of the three measured ran fastest so (1.00,
+#: the form 1.06 and 1.43); on both, the kinds with rows do in F64 where the
+#: shared memory has no room for what the rows leave there (`slot_handed`): at
+#: o8 the joined kernel, from o7 on the one with the waves.
 LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
     LanesOnlyChoice('mixed', 'sm_100', (Datatype.F32,), (1, 35), 0,
                     'the corrector at o2 to o5 in F32: the form at every '
@@ -390,6 +410,49 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'the Taylor expansion at o2 and o3 in F64: the form at '
                     'every batch leaves 1.00-1.13, a round of the per-element '
                     'kernel 1.22-1.32, that kernel alone 1.15-1.26'),
+    LanesOnlyChoice('joined', 'sm_100', _F32_F64, (10, 84), 0,
+                    'the elastic corrector and the next predictor in one '
+                    'kernel at o3 to o7, storing its orders or none: the '
+                    'form at every batch leaves 1.00, a round of the '
+                    'per-element kernel 1.04-1.52, that kernel alone '
+                    '1.32-4.87', NINE),
+    LanesOnlyChoice('rows', 'sm_100', _F32_F64, (10, 120), 0,
+                    'the elastic corrector with its fluxes by rows at o3 to '
+                    'o8, alone or with the next predictor: the form at every '
+                    'batch leaves 1.00, a round of the per-element kernel '
+                    '1.03-1.58, that kernel alone 1.28-5.80', NINE),
+    LanesOnlyChoice('results', 'sm_100', (Datatype.F32,), (10, 120), 0,
+                    'that joined kernel with the waves that go out, at o3 to '
+                    'o8 in F32: the form at every batch leaves 1.00, a round '
+                    'of the per-element kernel 1.03-1.41, that kernel alone '
+                    '1.35-4.78', NINE),
+    LanesOnlyChoice('results', 'sm_100', (Datatype.F64,), (10, 56), 0,
+                    'that joined kernel with the waves that go out, at o3 to '
+                    'o6 in F64: the form at every batch leaves 1.00, a round '
+                    'of the per-element kernel 1.09-1.48, that kernel alone '
+                    '1.52-4.30', NINE),
+    LanesOnlyChoice('joined', 'sm_90', _F32_F64, (10, 84), 0,
+                    'the elastic corrector and the next predictor in one '
+                    'kernel at o3 to o7, storing its orders or none: the '
+                    'form at every batch leaves 1.00, a round of the '
+                    'per-element kernel 1.01-1.35, that kernel alone '
+                    '1.38-2.95', NINE, lines=True),
+    LanesOnlyChoice('rows', 'sm_90', _F32_F64, (10, 120), 0,
+                    'the elastic corrector with its fluxes by rows at o3 to '
+                    'o8, alone or with the next predictor: the form at every '
+                    'batch leaves 1.00-1.01, a round of the per-element '
+                    'kernel 1.02-1.47, that kernel alone 1.11-4.05', NINE,
+                    lines=True),
+    LanesOnlyChoice('results', 'sm_90', (Datatype.F32,), (20, 120), 0,
+                    'that joined kernel with the waves that go out, at o4 to '
+                    'o8 in F32: the form at every batch leaves 1.00-1.02, a '
+                    'round of the per-element kernel 1.00-1.29, that kernel '
+                    'alone 1.10-3.32', NINE, lines=True),
+    LanesOnlyChoice('results', 'sm_90', (Datatype.F64,), (10, 56), 0,
+                    'that joined kernel with the waves that go out, at o3 to '
+                    'o6 in F64: the form at every batch leaves 1.00, a round '
+                    'of the per-element kernel 1.04-1.34, that kernel alone '
+                    '1.23-3.22', NINE, lines=True),
 )
 
 

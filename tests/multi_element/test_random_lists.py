@@ -34,7 +34,8 @@ from tensorforge.reference import kernel_eval
 
 FORMS = {'elements': {'multi_element': 'off'},
          **{form: {'multi_element': 'force', 'multi_element_fma': form,
-                   'form_dispatch': 'off', 'ceiling_dispatch': 'off'}
+                   'form_dispatch': 'off', 'ceiling_dispatch': 'off',
+                   'row_lanes': 'off'}
             for form in ('slots', 'lanes', 'warp')}}
 FORMS['rows'] = {**FORMS['slots'], 'row_lanes': 'on'}
 
@@ -455,6 +456,15 @@ def test_what_a_form_does_not_take(listed, form, said):
     ops = listed()
     gen, taken = _built(ops, form)
     assert taken != form and not _wrong(ops, gen)
+
+
+@pytest.mark.oracle
+def test_what_the_columns_do_not_take_the_rows_do():
+    """Left to itself the slot form makes the mixing product by rows."""
+    ops = _two_kinds_behind_a_copy()
+    gen = ops.build('sm_90', **{**FORMS['slots'], 'row_lanes': 'auto'})
+    assert gen.built._element_group.section.by_rows
+    assert not _wrong(ops, gen)
 
 
 @pytest.mark.oracle

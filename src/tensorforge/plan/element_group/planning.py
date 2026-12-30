@@ -427,8 +427,12 @@ def lanes_only_nvidia(section: GroupSection, context) -> bool:
 
 def lanes_only_kind(section: GroupSection) -> str:
     """Which of `LANES_ONLY_KINDS` a section only the lanes forms take is."""
+    if section.by_rows:
+        return 'rows' if section.tail is None else 'results'
     if mixes_intermediate(section):
-        return 'projected' if mixed_projections(section) else 'mixed'
+        if not mixed_projections(section):
+            return 'mixed'
+        return 'joined' if section.chained else 'projected'
     if read_then_added(section) is not None:
         nowhere = any(unstored(step.dest) for step in section.steps)
         return 'summed' if nowhere else 'added'
@@ -852,25 +856,41 @@ def planned(descrs: Sequence, context,
 
     Where the lanes may take a part of the section by rows (`row_lanes`), the
     plan with that part; without it where there is none, and where that one
-    has no place for what the part leaves (`ElementGroup.row_note`).
+    has no place for what the part leaves (`ElementGroup.row_note`).  Under
+    `auto` where the slot form does not take the section by columns alone:
+    behind the other forms, but where the options ask for this one.
     """
     mode = context.get_user_options().multi_element
     asked = tile_asked(context) == 'high'
     if mode not in ('force', 'auto') and not asked:
         return None, ''
-    section, why = classify(descrs, rows=row_lanes(context) and not asked)
-    declined = ''
-    if section is not None and section.by_rows:
-        group, declined = _planned(section, context, masked)
+    taken = 'off' if asked else row_lanes(context)
+    group, declined = None, ''
+    if taken == 'on':
+        group, declined = _planned_by_rows(descrs, context, masked)
         if group is not None:
             return group, ''
-        section, why = classify(descrs)
-    if section is None:
-        return None, why
-    group, why = _planned(section, context, masked)
+    section, why = classify(descrs)
+    if section is not None:
+        group, why = _planned(section, context, masked)
     if group is not None and declined:
         group = dataclasses.replace(group, row_note=declined)
-    return group, why
+    wanted = context.get_user_options().multi_element_fma == 'slots'
+    if taken == 'auto' and (group is None or wanted) and (
+            section is None or slots_plan(section, context)[0] is None):
+        by_rows, _ = _planned_by_rows(descrs, context, masked)
+        group = group if by_rows is None else by_rows
+    return group, '' if group is not None else why
+
+
+def _planned_by_rows(descrs: Sequence, context,
+                     masked: bool) -> Tuple[Optional[ElementGroup], str]:
+    """The plan whose lanes take a part of the section by rows, or None and
+    why, '' where there is no such part (`planned`)."""
+    section, _ = classify(descrs, rows=True)
+    if section is None or not section.by_rows:
+        return None, ''
+    return _planned(section, context, masked)
 
 
 def _planned(section: GroupSection, context,

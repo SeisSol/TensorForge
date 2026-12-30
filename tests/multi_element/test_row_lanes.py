@@ -34,6 +34,7 @@ import test_nodal_corrector as corrector
 import test_scaled_products as scaled
 import test_slot_carry as carry
 import test_unstored_orders as unstored
+from harness.element_group import every
 from harness.subject import Subject
 from small_lists import Operations
 from tensorforge.common.basic_types import Datatype
@@ -86,15 +87,18 @@ def _names(tensors):
 # -- which operations ------------------------------------------------------- #
 
 def test_the_option_takes_nothing_else():
-    assert [parse_row_lanes(text) for text in ('ON', ' off ')] == ['on', 'off']
+    assert [parse_row_lanes(text) for text in ('ON', ' off ', 'Auto')] == [
+        'on', 'off', 'auto']
     with pytest.raises(ValueError, match='row_lanes'):
         parse_row_lanes('all')
 
 
 @pytest.mark.parametrize('arch,backend,options,taken', [
-    ('sm_90', 'cuda', {'row_lanes': 'on'}, True), ('sm_90', 'cuda', {}, False),
-    ('gfx942', 'hip', {'row_lanes': 'on'}, False)],
-    ids=['on', 'default', 'hip'])
+    ('sm_90', 'cuda', {'row_lanes': 'on'}, 'on'),
+    ('sm_90', 'cuda', {}, 'auto'),
+    ('gfx942', 'hip', {'row_lanes': 'on'}, 'off'),
+    ('gfx942', 'hip', {}, 'off')],
+    ids=['on', 'default', 'hip', 'hip-default'])
 def test_who_takes_rows(arch, backend, options, taken):
     assert eg.row_lanes(me._context(arch, 's', backend=backend,
                                     **options)) == taken
@@ -508,6 +512,64 @@ def test_without_room_the_lanes_keep_their_columns():
     gen = ops.build('sm_90', **SLOTS)
     assert gen.built._element_group.section.rows is None
     assert f'// rows: none taken: {why}' in gen.get_kernel()
+
+
+def _of_matrices():
+    """`T = A M` and `C += D T`: a flux the lanes take by columns as well."""
+    ops = Operations(
+        temporaries='T', constants='D', datatype=TYPES['s'],
+        numbers={'D': np.arange(1.0, 201).reshape(20, 10) % 7 - 3},
+        shapes={'A': (10, 9), 'M': (9, 9), 'T': (10, 9), 'C': (20, 9),
+                'D': (20, 10)})
+    ops.product('T', 'A', 'M')
+    ops.product('C', 'D', 'T', add=True)
+    return ops
+
+
+@pytest.mark.parametrize('ops,options,form,rows', [
+    (_of_matrices, SLOTS, 'slots', True),
+    (_of_matrices, {**SLOTS, 'row_lanes': 'auto'}, 'slots', False),
+    (_flux, {**SLOTS, 'row_lanes': 'auto'}, 'slots', True),
+    (_flux, {**SLOTS, 'row_lanes': 'off'}, 'group', False),
+    (_flux, {**SLOTS, 'row_lanes': 'auto', 'multi_element_fma': 'auto'},
+     'group', False)],
+    ids=['on', 'auto', 'auto-no-columns', 'off-no-columns', 'any-form'])
+def test_rows_where_the_columns_take_no_such_section(ops, options, form,
+                                                     rows):
+    """Left to itself the plan takes the rows where the slot form has none by
+    columns: what is mixed again behind a mixing product.  Then ahead of
+    the warp form, if the options ask for the slot form."""
+    group, why = eg.planned(ops().descriptions,
+                            me._context('sm_90', 's', **options))
+    assert why == '' and eg.plan_form(group) == form
+    assert bool(group.section.by_rows) == rows
+
+
+@pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
+def test_auto_takes_a_flux_by_rows_where_that_was_measured(arch):
+    """The kind has rows of its own in `LANES_ONLY_CHOICES`, of an elastic
+    element's nine columns."""
+    context = me._context(arch, 's', multi_element='auto')
+    group, why = eg.planned(_flux().descriptions, context)
+    assert why == '' and eg.plan_form(group) == 'slots'
+    assert eg.lanes_only_kind(group.section) == 'rows'
+    group, why = eg.planned(_flux(columns=15).descriptions, context)
+    assert group is None and why
+
+
+def test_auto_takes_rows_behind_every_other_form(monkeypatch):
+    """A form that `auto` has for the section as it is stays, but where the
+    options ask for the slot form by name."""
+    descrs = _flux().descriptions
+    warp, _ = eg.planned(descrs, me._context('sm_90a', 's',
+                                             multi_element='force'))
+    plan = eg.auto_plan
+    monkeypatch.setattr(every, 'auto_plan', lambda section, *more: (
+        plan(section, *more) if section.by_rows else (warp, '')))
+    for asked, form in (('auto', 'group'), ('slots', 'slots')):
+        group, why = eg.planned(descrs, me._context(
+            'sm_90a', 's', multi_element='auto', multi_element_fma=asked))
+        assert why == '' and eg.plan_form(group) == form
 
 
 def test_the_lanes_form_takes_no_rows():

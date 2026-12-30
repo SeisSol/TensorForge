@@ -111,6 +111,12 @@ def test_what_leaves_the_kernel_by_rows():
     assert ops.descriptions[0].dest.tensor is made
 
 
+def test_a_result_by_rows_is_a_kind_of_its_own():
+    """In `LANES_ONLY_CHOICES`, a part by rows ahead of the columns or not."""
+    section, why = eg.classify(_waves().descriptions, rows=True)
+    assert why == '' and eg.lanes_only_kind(section) == 'results'
+
+
 def test_a_face_that_has_some_of_the_modes():
     """What takes them is no operator of the columns: a row finds the mode it
     stands for among all of those the columns leave."""
