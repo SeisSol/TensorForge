@@ -340,6 +340,8 @@ GROUPS = {
         ('every write ends a value, the slices of one buffer included',
          sub(ALLOC, '        return uses, defs, 0\n',
              '        return uses, defs, defs & ~uses\n', 1)),
+        ('a copy lands where it was issued',
+         sub(ALLOC, '        if retires(s):\n', '        if False:\n', 1)),
         ('a back edge not followed',
          sub(ALLOC, '            if entry == head:\n                break',
              '            if True:\n                break', 1)),

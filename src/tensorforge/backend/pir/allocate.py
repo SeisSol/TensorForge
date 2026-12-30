@@ -45,12 +45,14 @@ writes from the mark.
 The answer is per statement and around every back edge: a buffer is occupied
 where it is live -- read further on before something defines it anew --
 and where it is touched.  Two buffers may share bytes when no statement
-occupies both.  A raw block whose head the IR cannot read may run its body
-any number of times, so it is treated as a loop, which can only add
-occupancy; and a statement that does not say what it touches reads every
-buffer, which keeps all of them where they are.  A buffer nothing touches
-occupies nothing, and takes no room.  One that holds something for the whole
-body says so (`lifetime`), and is occupied together with every other.
+occupies both.  An asynchronous copy lands any time up to its wait, whether
+anything reads it or not, and its buffer is occupied until then.  A raw block
+whose head the IR cannot read may run its body any number of times, so it is
+treated as a loop, which can only add occupancy; and a statement that does
+not say what it touches reads every buffer, which keeps all of them where
+they are.  A buffer nothing touches occupies nothing, and takes no room.  One
+that holds something for the whole body says so (`lifetime`), and is occupied
+together with every other.
 
 The layout is the largest buffer first, each at the lowest offset clear of
 every buffer it is occupied together with, on the alignment every buffer
@@ -64,7 +66,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .core import (BufferType, Effect, MemSpace, Op, Stmt, Value, replace,
-                   walk_stmts)
+                   retires, walk_stmts)
 
 #: The flags `info` tests, as plain integers (a flag's `&` builds a flag).
 _WRITTEN = int(Effect.WRITE | Effect.ATOMIC)
@@ -222,6 +224,10 @@ class _Liveness:
                 defs |= m
             if kind & _READ:
                 uses |= m
+        if retires(s):
+            # A wait writes what its copies land (`IRBuilder.copy_async`),
+            # whose bytes are theirs from the issue on, read or not.
+            uses |= defs
         return uses, defs, 0
 
     def begin(self, body: Sequence[Stmt]) -> None:

@@ -26,8 +26,8 @@ from harness import places
 from tensorforge.backend.pir import emit
 from tensorforge.backend.pir.allocate import BLOCK, MULT, allocate
 from tensorforge.backend.pir.build import IRBuilder
-from tensorforge.backend.pir.core import (INDEX, IRError, MemSpace, Op,
-                                          ScalarType, walk)
+from tensorforge.backend.pir.core import (INDEX, TOKEN, IRError, MemSpace,
+                                          Op, ScalarType, walk)
 from tensorforge.backend.writer import Writer
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.target import Target
@@ -215,6 +215,33 @@ def test_a_buffer_carried_around_a_back_edge_is_occupied_throughout():
         b.load(a, lane, hint='d')
         _burst(b, c, lane)
         b.store(a, b.const(1.0), lane)
+    _, _, offsets = _layout(b.finish())
+    assert offsets['a'] != offsets['c']
+
+
+@pytest.mark.parametrize('ahead', [False, True])
+def test_a_copy_that_nobody_reads_keeps_its_bytes_to_its_wait(ahead):
+    """It lands any time up to there: over what `c` holds in between, issued
+    in the trip or in the one before (`ahead`)."""
+    b = _builder()
+    lane = b.thread_id('x')
+    glb = b.alloc(Datatype.F32, (4096,), MemSpace.GLOBAL, hint='g')
+    a = b.alloc(Datatype.F32, (32,), MemSpace.SHARED, hint='a')
+    c = b.alloc(Datatype.F32, (32,), MemSpace.SHARED, hint='c')
+
+    def issue():
+        b.mark('defines', a)
+        return b.copy_async(a, glb, dst_index=(lane,), src_index=(lane,))
+    first = issue()
+    if ahead:
+        with b.for_(0, 4, 1, inits=(first,), types=(TOKEN,)) as trip:
+            _burst(b, c, lane)
+            b.wait(trip.iter_args[0])
+            b.yield_(issue())
+        b.wait(trip.results[0])
+    else:
+        _burst(b, c, lane)
+        b.wait(first)
     _, _, offsets = _layout(b.finish())
     assert offsets['a'] != offsets['c']
 
