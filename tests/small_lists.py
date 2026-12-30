@@ -186,34 +186,42 @@ class Operations:
             np.matmul, [now[name] for name in factors])
             + (now[dest] if add else 0), '')
 
-    def scaled(self, dest, a, factor=None, at=None, add=False, rows=None):
+    def scaled(self, dest, a, factor=None, at=None, add=False, rows=None,
+               when=''):
         """`dest (+)= a factor[at]`: times one entry of the matrix `factor`,
         or as it is; of its first `rows` rows alone, and `dest` is zero in
         the others."""
         self.windowed(dest, a, rows=None if rows is None else (0, rows),
                       factor=None if factor is None else (factor, at),
-                      add=add)
+                      add=add, when=when)
 
     def windowed(self, dest, a, b=None, rows=None, columns=None, inner=None,
-                 factor=None, add=False):
+                 factor=None, add=False, when='', to=None):
         """`dest[rows, columns] (+)= a[rows, inner] b[inner, columns]`, or
         `a[rows, columns]` alone, times the entry `factor`, (matrix, (row,
         column)): the windows (first, end), or None for what memory holds of
-        `a` and `b`.  Unless it adds, `dest` is zero elsewhere."""
+        `a` and `b`.  Unless it adds, `dest` is zero elsewhere.  `to`: the
+        column of `dest` that the first of `columns` goes to, a slice, which
+        leaves the others as they are."""
         stored = [tuple(zip(*self._box(name)))
                   for name in (a, a if b is None else b)]
         rows, columns = rows or stored[0][0], columns or stored[1][1]
         inner = columns if b is None else inner or stored[1][0]
         here = slice(*rows), slice(*columns)
+        written, into = self._part(dest, rows, columns), here
+        if to is not None:
+            written = SubTensor(written.tensor, written.bbox,
+                                [0, to - columns[0]], sliced=True)
+            into = here[0], slice(to, to + columns[1] - columns[0])
         operands = [self._part(a, rows, inner)]
         if b is not None:
             operands.append(self._part(b, inner, columns))
         scaled = [] if factor is None else [self._entry(*factor)]
         self._note(MultilinearDescr(
-            self._part(dest, rows, columns), operands + scaled,
+            written, operands + scaled,
             ([[0, 1]] if b is None else [[0, -1], [-1, 1]])
             + [[] for _ in scaled],
-            [[0, 1] for _ in operands] + [[] for _ in scaled], add=add), '')
+            [[0, 1] for _ in operands] + [[] for _ in scaled], add=add), when)
 
         def compute(now):
             value = now[a][here[0], slice(*inner)]
@@ -221,10 +229,11 @@ class Operations:
                 value = value @ now[b][slice(*inner), here[1]]
             if factor is not None:
                 value = value * now[factor[0]][factor[1]]
-            whole = now[dest].copy() if add else np.zeros(self._shape(dest))
-            whole[here] += value
+            whole = (now[dest].copy() if add or to is not None
+                     else np.zeros(self._shape(dest)))
+            whole[into] = value + (whole[into] if add else 0)
             now[dest] = self._held(dest, whole)
-        self.computed.append((compute, self._literals('')))
+        self.computed.append((compute, self._literals(when)))
         self._written(dest)
 
     def maximum(self, dest, a, b, when='', at=None):

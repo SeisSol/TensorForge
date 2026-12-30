@@ -342,6 +342,25 @@ def test_a_schedule_fence_is_the_statement_the_compiler_holds_to():
         engines.Lowered(('__syncwarp();',), True))
 
 
+def test_a_schedule_fence_of_one_multiplication_waits_for_its_own_lanes():
+    """Sixteen lanes share their warp with a multiplication that need not
+    come to the fence; forty are more than a warp and less than two, where
+    the compiler in front of ptxas is all that is held."""
+    sm90 = _target('cuda', 'sm_90')
+    for lanes, text in (
+            (64, '__syncwarp();'), (32, '__syncwarp();'),
+            (16, '__syncwarp(0x0000ffffu << (threadIdx.y % 2 * 16));'),
+            (40, 'asm volatile("" ::: "memory");')):
+        assert _lines(engines.fence_stmt(FenceKind.SCHEDULE, lanes=lanes),
+                      sm90) == (text,)
+    # No rendezvous on AMD, and so the same for any number of lanes.
+    gfx942 = _target('hip', 'gfx942')
+    assert (_lines(engines.fence_stmt(FenceKind.SCHEDULE, lanes=16), gfx942)
+            == _lines(engines.fence_stmt(FenceKind.SCHEDULE), gfx942))
+    with pytest.raises(IRError, match='names no lanes'):
+        engines.fence_stmt(FenceKind.MEMORY, lanes=16)
+
+
 def test_a_scheduling_group_is_amd_s_and_a_hint_elsewhere():
     group = engines.fence_stmt(FenceKind.SCHEDULE, group=(0x120, 2, 0))
     gfx942 = _target('hip', 'gfx942')

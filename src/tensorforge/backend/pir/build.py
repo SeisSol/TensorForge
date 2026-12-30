@@ -3366,7 +3366,8 @@ class IRBuilder:
               group: Optional[Tuple[int, int, int]] = None,
               wall: bool = True, engine: Optional[str] = None,
               registers: Sequence[Value] = (),
-              side: Optional[str] = None) -> Stmt:
+              side: Optional[str] = None,
+              lanes: Optional[int] = None) -> Stmt:
         """A fence of the schedule, of memory, or of both
         (`engines.fence_stmt`).
 
@@ -3382,7 +3383,8 @@ class IRBuilder:
         return self.emit(engines.fence_stmt(kind, scope=scope, mask=mask,
                                             group=group, wall=wall,
                                             engine=engine,
-                                            registers=registers, side=side))
+                                            registers=registers, side=side,
+                                            lanes=lanes))
 
     def wait_counter(self, counter: str, count: int) -> Stmt:
         """Wait until at most ``count`` operations are outstanding on the

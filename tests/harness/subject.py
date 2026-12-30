@@ -201,8 +201,12 @@ class Subject:
                        ~left_out.reshape(-1, 1))
                       for alias, left_out in self.absent.items())
         #: And which need an input for nothing, by alias, since only such
-        #: outputs are made of it: their pointer to it leads nowhere.
-        self.unneeded = self._unneeded(descrs)
+        #: outputs are made of it, or what no condition of theirs asks for:
+        #: their pointer to it leads nowhere.  And which an output that no
+        #: operation writes for them.
+        self.unneeded = {alias: elements for alias, elements
+                         in self._unneeded(descrs).items()
+                         if alias not in self.absent}
         evaluate.evaluate(descrs, arrays, functions)
         #: The outputs' boxes as NumPy leaves them.
         self.expected = {}
@@ -226,12 +230,21 @@ class Subject:
             runs = np.ones(self.batch, dtype=bool)
             for output in places_asked(op):
                 runs[self.absent[output.alias]] = False
-            for view in (*op.reads(), *op.side_reads()):
+            for literal in op.condition or ():
+                flag = literal.tensor.tensor.alias
+                if (literal.READ and flag in self.before
+                        and flag not in self.written):
+                    runs &= ((self.before[flag].reshape(-1) != 0)
+                             != bool(literal.negated))
+            # A condition is asked of every element, whatever the others of
+            # its guard say: the kernel reads them together.
+            asked = {view.tensor.alias for view in op.condition_reads()}
+            for view in (*op.reads(), *op.side_reads(), op.writes()):
                 tensor, alias = view.tensor, view.tensor.alias
                 if (self.tensors.get(alias) is tensor
-                        and alias not in self.written
                         and tensor.addressing.kind.by_pointer()):
-                    needed[alias] = needed.get(alias, False) | runs
+                    needed[alias] = (needed.get(alias, False) | runs
+                                     | (alias in asked))
         return {alias: np.logical_not(some)
                 for alias, some in needed.items() if not some.all()}
 

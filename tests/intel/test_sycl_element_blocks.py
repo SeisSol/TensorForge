@@ -543,8 +543,8 @@ def test_a_transfer_inside_a_region_keeps_its_lanes():
     descrs[-1].condition = [GuardLiteral(flag)]
     kernel = _generate(descrs, sycl_dpas=True, **ON).get_kernel()
     (then, _), = _bodies(kernel)
-    guard = re.search(r'bool (v\d+_data) = glb_m\d+\[0\];\s*'
-                      r'(?:tensorforge::pin\(\w+\);\s*)*if \(\1\) ', then)
+    asked = re.search(r'bool (v\d+_data) = glb_m\d+\[0\];', then)
+    guard = re.compile(rf'if \({asked[1]}\) ').search(then, asked.end())
     start, end = _block(then, guard.end())
     assert READ.search(then[:guard.start()])
     assert 'glb_m2 = store{r>g}' in then[start:end]

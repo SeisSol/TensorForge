@@ -46,7 +46,8 @@ from tensorforge.backend.instructions.builders.pointwise_builders import (
     zeros_over)
 from tensorforge.backend.instructions.builders.ptr_manip_builder import GetElementPtrBuilder
 from tensorforge.backend.instructions.builders.allocator_builder import ShrMemAllocBuilder
-from tensorforge.backend.instructions.control.conditional import GuardedRegion
+from tensorforge.backend.instructions.control.conditional import (
+    GuardedRegion, ReadConditions)
 from tensorforge.backend.instructions.sync_block import SyncThreads, SyncBlock, SyncGrid
 from tensorforge.backend.instructions.batch_loop import BatchLoop, LoopMode, Trip
 from tensorforge.backend.writer import Block, VarAlloc, Writer
@@ -885,10 +886,12 @@ class _GuardGrouping:
   condition computed under another implies it without naming it.
   """
 
-  def __init__(self, context, scopes, out):
+  def __init__(self, context, scopes, out, ahead=None):
     self._context = context
     self._scopes = scopes
     self._out = out
+    #: The conditions that the trip has read at its head (`ReadConditions`).
+    self._ahead = ahead
     self._key = None
     self._literals = []
     self._pending = []
@@ -933,7 +936,7 @@ class _GuardGrouping:
         self._out.extend(self._pending)
       else:
         self._out.append(GuardedRegion(self._context, self._literals,
-                                       self._pending))
+                                       self._pending, self._ahead))
     if self._key is not None:
       self._scopes.forget_copies(self._before)
     self._key = None
@@ -6292,7 +6295,11 @@ class Generator:
     # Neighbors under one guard become one region rather than one region
     # each: the condition is then read once, and a body that is skipped is
     # skipped as a whole.
-    guard = _GuardGrouping(self._context, self._scopes, self._section.ir)
+    ahead = self._conditions_ahead(descr_list)
+    if ahead is not None:
+      self._section.ir.append(ahead)
+    guard = _GuardGrouping(self._context, self._scopes, self._section.ir,
+                           ahead)
 
     def build(descr):
       guard.begin(descr)
@@ -6319,6 +6326,22 @@ class Generator:
 
     guard.flush()
     self._check_rotation(descr_list)
+
+  def _conditions_ahead(self, descr_list) -> Optional[ReadConditions]:
+    """The read of the element's own numbers that say which operations run,
+    ahead of all of them; None where there is none.  Not of one that an
+    operation writes."""
+    written = {id(op.writes().tensor) for outer in descr_list
+               for op in outer.operations() if op.writes() is not None}
+    asked = {id(literal.tensor.tensor): literal.tensor.tensor
+             for outer in descr_list for op in outer.operations()
+             for literal in getattr(op, 'condition', None) or ()
+             if literal.READ}
+    symbols = [self._scopes.get_symbol(tensor) for key, tensor in asked.items()
+               if key not in written
+               and tensor.addressing is not Addressing.SCALAR]
+    return (ReadConditions(self._context, symbols, self._num_threads)
+            if symbols else None)
 
   def _check_rotation(self, descr_list) -> None:
     """Refuse the section where a temporary its merged runs turn through

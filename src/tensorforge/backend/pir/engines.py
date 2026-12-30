@@ -2506,10 +2506,15 @@ def _schedule_fence(s: Stmt, env: Spelling) -> Lowered:
 
     A scheduling group (`group`: mask, size, id) is AMD's pattern rather
     than a wall, and a target without one drops it: it is a hint.
+
+    `lanes` are those of one multiplication, whose own fence this is: one
+    narrower than a warp shares it with others that need not come here, and
+    the rendezvous is then among its own (`Lexic.reread_fence`).
     """
     lex = env.lexic
     group = s.attr('group')
     mask = s.attr('mask')
+    lanes = s.attr('lanes')
     if env.family == 'esimd':
         if group is not None:
             return Lowered()
@@ -2524,7 +2529,9 @@ def _schedule_fence(s: Stmt, env: Spelling) -> Lowered:
     if mask and env.family == 'hip' and env.amd:
         return Lowered((f'__builtin_amdgcn_sched_barrier({int(mask)});',))
     fence = lex.pin_fence() if lex is not None else None
-    if fence is None:
+    if fence is not None and fence[1] and lanes:
+        fence = lex.reread_fence(lanes, env.hw), True
+    if fence is None or fence[0] is None:
         return Lowered()
     text, converged = fence
     return Lowered((text,), converged)
@@ -4910,11 +4917,14 @@ def fence_stmt(kind: FenceKind, *, scope: Optional[SyncScope] = None,
                group: Optional[Tuple[int, int, int]] = None,
                wall: bool = True, engine: Optional[str] = None,
                registers: Sequence[Value] = (),
-               side: Optional[str] = None) -> Stmt:
+               side: Optional[str] = None,
+               lanes: Optional[int] = None) -> Stmt:
     """A fence of `kind`.  `scope` is whose memory a memory fence orders
     (the block's where None), `mask` the backend's own scheduling mask (AMD
     `sched_barrier`, vISA's fence bits), and `group` an AMD scheduling group
-    -- mask, size, id -- rather than a wall.
+    -- mask, size, id -- rather than a wall.  `lanes`, of a fence of the
+    schedule: the lanes of the multiplication that come to it, where they
+    need not be a whole warp.
 
     A fence of registers (`FenceKind.REGISTERS`) names the `engine` whose
     accesses it orders and the `registers` it orders them for, which it
@@ -4929,6 +4939,9 @@ def fence_stmt(kind: FenceKind, *, scope: Optional[SyncScope] = None,
         kind = FenceKind(kind)
     if not wall and kind is not FenceKind.SCHEDULE:
         raise IRError(f'a {kind.value} fence is a wall: it orders memory')
+    if lanes is not None and kind is not FenceKind.SCHEDULE:
+        raise IRError(f'a {kind.value} fence names no lanes: `scope` says '
+                      f'whose memory it orders')
     attrs = (('kind', kind),)
     if scope is not None:
         attrs += (('scope', scope),)
@@ -4942,6 +4955,8 @@ def fence_stmt(kind: FenceKind, *, scope: Optional[SyncScope] = None,
         attrs += (('engine', engine),)
     if side is not None:
         attrs += (('side', side),)
+    if lanes is not None:
+        attrs += (('lanes', int(lanes)),)
     registers = tuple(registers)
     if registers and kind is not FenceKind.REGISTERS:
         raise IRError(f'a {kind.value} fence names no registers')

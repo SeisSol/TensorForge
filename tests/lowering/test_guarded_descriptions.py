@@ -22,8 +22,11 @@ is only mult-uniform -- a block-wide barrier inside one deadlocks.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
+from small_lists import Operations
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.exceptions import InternalError
@@ -140,6 +143,60 @@ def test_a_different_guard_is_a_different_region():
     first.condition = [GuardLiteral(_flag("c"))]
     second.condition = [GuardLiteral(_flag("d"))]
     assert len(_regions(_generate([first, second]))) == 2
+
+
+def _reads_ahead(gen):
+    from tensorforge.backend.instructions.control.conditional import \
+        ReadConditions
+    return [instr
+            for section in gen._sections
+            for instr in section.ir
+            if isinstance(instr, ReadConditions)]
+
+
+def test_the_conditions_of_a_trip_are_read_together_ahead_of_it():
+    """A guard that read its own would wait for memory behind what the guard
+    ahead of it let run."""
+    first, second = _sqrt(dest="A"), _sqrt(dest="C")
+    first.condition = [GuardLiteral(_flag("c"))]
+    second.condition = [GuardLiteral(_flag("d"), negated=True)]
+    gen = _generate([_sqrt(dest="D"), first, second])
+    head, = _reads_ahead(gen)
+    assert [symbol.obj.alias for symbol in head.uses()] == ['c', 'd']
+    section, = gen._sections
+    regions = _regions(gen)
+    assert all(region._ahead is head for region in regions)
+    assert section.ir.index(head) < section.ir.index(regions[0])
+    assert not _reads_ahead(_generate([_sqrt()]))
+
+
+def test_a_fence_holds_the_reads_of_the_conditions_where_they_stand():
+    """ptxas moves a read down to what takes it first, but not across a
+    fence: one of the multiplication's own eight lanes, since another that
+    shares their warp may have left the loop."""
+    ops = Operations(flags='p q')
+    ops.scaled('A', 'B', when='p')
+    ops.scaled('C', 'B', when='!q')
+    text = ops.build('sm_90', multi_element='off').get_kernel()
+    head, trip, *_ = text.split(
+        '__syncwarp(0x000000ffu << (threadIdx.y % 4 * 8));')
+    reads = re.compile(r'bool \w+ = \w+\[0\];')
+    assert len(reads.findall(head)) == 2 and not reads.findall(trip)
+    assert trip.count('if (') == 2
+
+
+def test_a_condition_the_kernel_computes_is_read_by_its_guard():
+    """The number at the head of the trip is the one before it."""
+    ops = Operations(flags='p q', shapes={'x': (), 'y': ()})
+    ops.decide('q', 'x', 'y')
+    ops.scaled('A', 'B', when='p')
+    ops.scaled('C', 'B', when='q')
+    built = ops.build('sm_90', multi_element='off')
+    head, = _reads_ahead(built)
+    assert [symbol.obj.alias for symbol in head.uses()] == ['p']
+    races = []
+    assert not ops.wrong('sm_90', races, multi_element='off')
+    assert not races
 
 
 def test_an_unguarded_neighbor_stays_out_of_the_region():

@@ -977,6 +977,26 @@ GROUPS['guardedtemporaries'] = (
          '        if key in self._zero_first:\n', 1)),
 ])
 
+#: What the guards of a trip ask for, read together at its head.
+GROUPS['conditionsahead'] = (
+    'tests/lowering/test_guarded_descriptions.py -n 4', [
+        ('each guard reading its own number',
+         sub(CONDITIONAL,
+             '      literal = None if self._ahead is None else self._ahead.value(symbol)\n',
+             '      literal = None\n', 1)),
+        ('no fence behind the reads',
+         sub(CONDITIONAL, "    if self._context.target.backend == 'cuda':\n",
+             '    if False:\n', 1)),
+        ('a fence that all lanes of the warp come to',
+         sub(CONDITIONAL,
+             '      builder.fence(FenceKind.SCHEDULE, lanes=self._num_threads)\n',
+             '      builder.fence(FenceKind.SCHEDULE)\n', 1)),
+        ('a number that the kernel computes read ahead of it',
+         sub(GEN, '               if key not in written\n'
+                  '               and tensor.addressing is not Addressing.SCALAR]\n',
+             '               if tensor.addressing is not Addressing.SCALAR]\n', 1)),
+    ])
+
 #: A product under a guard: told how far its region is entered together before
 #: it is planned, and planned for the first arrangement of its target that
 #: those threads can run without their neighbors in the wave.

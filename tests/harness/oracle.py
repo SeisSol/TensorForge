@@ -123,7 +123,7 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
     the device refuses of that launch (`refused`), and the stores outside the
     operands' elements (`Outside`).
     `absent` says of an output, by alias, which elements leave it out, and
-    `unneeded` of an input which need it for nothing.
+    `unneeded` of any operand which need it for nothing.
     `mults` gives the block another number of multiplications than the
     launcher, for a kernel that takes the number from the block it runs in:
     fewer lanes to interpret, over the same elements.  Raises

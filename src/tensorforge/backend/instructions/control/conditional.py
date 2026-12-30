@@ -1,15 +1,61 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""A region of instructions that runs only where a conjunction holds."""
+"""A region of instructions that runs only where a conjunction holds, and the
+numbers it asks for."""
 
-from typing import List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from tensorforge.common.context import Context
 from tensorforge.backend.pir.core import BOOL, Access, Effect, MemSpace
 from ..abstract_instruction import AbstractInstruction
 from ..ptr_manip import has_place
 from tensorforge.backend.pir.core import Uniformity
+from tensorforge.backend.pir.engines import FenceKind
+
+
+class ReadConditions(AbstractInstruction):
+  """The numbers of the element's own that the guards of a trip ask for,
+  read together at its head, and a fence behind them.
+
+  A guard that reads its own waits for memory ahead of what it lets run, and
+  the next one behind that.  And ptxas moves a read down to what takes it
+  first, but not across a fence.
+  """
+
+  def __init__(self, context: Context, symbols, num_threads: int):
+    super().__init__(context)
+    self._symbols = list(symbols)
+    self._num_threads = num_threads
+    #: What was read, by the tensor's `id`, of the latest build.
+    self._values: Dict[int, object] = {}
+    self._is_ready = True
+
+  def value(self, symbol):
+    """What `symbol` held at the head of the trip; None of one that is not
+    read there."""
+    return self._values.get(id(symbol.obj))
+
+  def uses(self) -> Tuple:
+    return tuple(self._symbols)
+
+  def defs(self) -> Tuple:
+    return ()
+
+  def accesses(self) -> Tuple:
+    return tuple(Access(Effect.READ,
+                        MemSpace.from_symbol_type(symbol.stype), symbol)
+                 for symbol in self._symbols)
+
+  def gen_ir(self, builder) -> None:
+    self._values = {
+        id(symbol.obj): symbol.load(builder, self._context, None, [], False)
+        for symbol in self._symbols}
+    if self._context.target.backend == 'cuda':
+      builder.fence(FenceKind.SCHEDULE, lanes=self._num_threads)
+
+  def __str__(self) -> str:
+    return f'read({", ".join(symbol.name for symbol in self._symbols)})'
 
 
 class GuardedRegion(AbstractInstruction):
@@ -24,11 +70,14 @@ class GuardedRegion(AbstractInstruction):
   The condition is read once for the whole region, not once per operation.
   Two reads of the same tensor may be two different values: yateto states a
   version alongside each literal for exactly that reason, and a region only
-  ever holds literals of one version.
+  ever holds literals of one version.  What no operation writes was read at
+  the head of the trip (`ahead`).
   """
 
-  def __init__(self, context: Context, literals, region):
+  def __init__(self, context: Context, literals, region,
+               ahead: Optional[ReadConditions] = None):
     super().__init__(context)
+    self._ahead = ahead
     #: `(symbol, negated)` per literal, in the order yateto stated them.  Of
     #: an output that an element may leave out, whether it has a place for it
     #: (`plan.descriptions.PlaceLiteral`): nothing reads such an output.
@@ -136,8 +185,10 @@ class GuardedRegion(AbstractInstruction):
     """
     value = None
     for symbol, negated in self._literals:
-      literal = (has_place(builder, symbol) if self._asks_for_place(symbol)
-                 else symbol.load(builder, self._context, None, [], False))
+      literal = None if self._ahead is None else self._ahead.value(symbol)
+      if literal is None:
+        literal = (has_place(builder, symbol) if self._asks_for_place(symbol)
+                   else symbol.load(builder, self._context, None, [], False))
       if negated:
         literal = builder.op('eq', BOOL, literal, 0, hint='g')
       value = literal if value is None else builder.op('and', BOOL, value,

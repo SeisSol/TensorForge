@@ -1167,7 +1167,7 @@ class Slot:
         #: By table of pointers, the entries that are null (`evaluate_wave`,
         #: `nulls`).
         self.nulls: Dict[str, Collection[int]] = {}
-        #: The arrays that nothing is to be read of (`evaluate_wave`,
+        #: The arrays that nothing is to reach (`evaluate_wave`,
         #: `unneeded`).
         self.unneeded: Set[str] = set()
         #: The statement the lanes are at, for those.
@@ -1184,14 +1184,18 @@ class Slot:
         if found.beyond > known.beyond:
             self.strays[self.statement, does] = found
 
+    def _refuse(self, does: str, base: str, idx: int) -> None:
+        """An access to what the element need not have (`unneeded`)."""
+        raise Abort(f'{base}[{idx}] is {does}, and nothing is to need it: '
+                    f'the pointer to it may lead nowhere')
+
     def read(self, base: str, idx: int) -> float:
         key = (base, int(idx))
         if (self.end is not None and base == Races.SHARED
                 and not 0 <= key[1] < self.end):
             self._stray('reads', key[1])
         if base in self.unneeded:
-            raise Abort(f'{base}[{idx}] is read, and nothing is to need it: '
-                        f'the pointer to it may lead nowhere')
+            self._refuse('read', base, idx)
         if self.tracker is not None:
             slot = self.tracker.slot_of(key)
             if slot is not None:
@@ -1241,6 +1245,8 @@ class Slot:
         if (self.end is not None and base == Races.SHARED
                 and not 0 <= key[1] < self.end):
             self._stray('writes', key[1])
+        if base in self.unneeded:
+            self._refuse('written', base, idx)
         if self.tracker is not None:
             slot = self.tracker.slot_of(key)
             if slot is not None:
@@ -5776,8 +5782,9 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
 
     `nulls` are, by table of pointers, the entries that are null: of an
     output that an element leaves out (`Tensor.optional`).  `unneeded` are
-    those of an input that nothing may be read through (`Abort`): the element
-    needs it for such outputs alone.
+    those that nothing may read or write through (`Abort`): of an input that
+    the element needs for such outputs alone, or of what the kernel reaches
+    under a condition that does not hold for it.
 
     The lanes run are those of the block's first multiplication, unless
     `block` asks for all `mults` of them.  What the block does together
