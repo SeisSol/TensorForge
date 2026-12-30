@@ -133,7 +133,7 @@ def _cons_key(name: str, type_, args: Tuple[Operand, ...], extra=None):
 class _Scope:
     """One entry of the builder's block stack."""
 
-    __slots__ = ('body', 'args', 'kind', 'avail', 'loop', 'carried')
+    __slots__ = ('body', 'args', 'kind', 'avail', 'loop', 'carried', 'late')
 
     def __init__(self, args: Tuple[Value, ...] = (), kind: str = 'root',
                  loop: bool = False):
@@ -153,6 +153,9 @@ class _Scope:
         #: result)` for the key's operands and the result, which `pop` holds
         #: the loop to not have written behind the read.
         self.carried: List[Tuple[int, int, int, Any, Value]] = []
+        #: The buffers bound here because something here asked for them
+        #: (`IRBuilder.bind_late`), with the body index of each.
+        self.late: Dict[str, Tuple[Value, int]] = {}
 
 
 _BARRIER_ALIASES = {'wave': Participants.WAVE, 'warp': Participants.WAVE,
@@ -308,6 +311,8 @@ class IRBuilder:
         #: declare it simply has no entry.  That was what the owner token
         #: checked, and a dict per builder checks it by existing.
         self._bound: Dict[Any, Any] = {}
+        #: What binds a name where something first asks for it (`bind_late`).
+        self._late: Dict[Any, Any] = {}
         #: value id -> the buffer its accesses belong to (see `decl_expr`)
         self._view_root = {}
         # -1 so the first value is v0, matching writer.VarAlloc: a mechanism
@@ -488,7 +493,7 @@ class IRBuilder:
         # What it splices lands in this body, so this body's buffers are its
         # buffers -- shared, not copied, since a binding made in either is
         # reachable from both once the two are one statement list.
-        out._bound = self._bound
+        out._bound, out._late = self._bound, self._late
         return out
 
     def bind_buffer(self, name, value) -> None:
@@ -496,9 +501,24 @@ class IRBuilder:
         if name is not None:
             self._bound[name] = value
 
+    def bind_late(self, name, make) -> None:
+        """`name` is reached through a value that `make`, handed the builder,
+        binds (`bind_buffer`) where something first asks for it: one for a
+        region and those in it."""
+        self._late[name] = make
+
     def bound_buffer(self, name):
         """The value `name` is reached through here, or `None`."""
-        return self._bound.get(name) if name is not None else None
+        if name is None or name not in self._late:
+            return self._bound.get(name)
+        for scope in reversed(self._stack):
+            if name in scope.late:
+                return scope.late[name][0]
+        scope, at = self._stack[-1], len(self._stack[-1].body)
+        self._late[name](self)
+        value = self._bound.pop(name)
+        scope.late[name] = value, at
+        return value
 
     def varalloc(self, prefix: str = 'v') -> Value:
         """Drop-in for ``Writer.varalloc``.
@@ -3588,6 +3608,7 @@ class IRBuilder:
         # Whatever the attempt shared points into the part of the body that
         # just went away, so it may not be handed to the next caller.
         scope.avail = {k: e for k, e in scope.avail.items() if e[1] < mark}
+        scope.late = {k: e for k, e in scope.late.items() if e[1] < mark}
         self._counter = counter
         if names is not None:
             # a discarded probe must not burn names either

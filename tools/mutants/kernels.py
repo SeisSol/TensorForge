@@ -510,9 +510,9 @@ GROUPS['slotparts'] = (
      sub(ME_GROUP, "    return int(chained) if asked == 'auto' else asked\n",
          "    return 1 if asked == 'auto' else asked\n", 1)),
     ('what is held for the parts not counted',
-     sub(ME_GROUP, '        held += sum(map(len, rows_read(section, cones,\n'
-                   '                                       range(lo, hi)).'
-                   'values()))\n', '', 1)),
+     sub(ME_GROUP, '            held += sum(map(len, rows_read(section, '
+                   'cones,\n                                           '
+                   'range(lo, hi)).values()))\n', '            pass\n', 1)),
     ('a pass\'s own rows counted twice',
      sub(ME_GROUP, '        within = range(a + 1, z if passes[z].whole and '
                    'all(\n            i in passes[z].reads.get(held[n], ()) '
@@ -528,6 +528,6 @@ GROUPS['slotparts'] = (
                      'range(*rows))\n', '    trip.whole = None\n', 1)),
     ('the intermediates of one part taken for the next\'s',
      sub(ME_SECTION, '        trip.need, trip.kept = trip.cones.need(range('
-                     '*trip.rows)), {}\n',
-         '        trip.need = trip.cones.need(range(*trip.rows))\n', 1)),
+                     '*part)), {}\n',
+         '        trip.need = trip.cones.need(range(*part))\n', 1)),
 ])

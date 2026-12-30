@@ -228,7 +228,7 @@ class _LaneTrip:
         height = int(tensor.bbox.sizes()[0])
         if width < 2 or (row - lower) % width or row + width > lower + height:
             return None
-        if not tensor.is_dense():
+        if not tensor.is_dense() or tensor.row_blocks is not None:
             # Its rows are not where a box would put them.
             return None
         elem = self.section.dtype.size()

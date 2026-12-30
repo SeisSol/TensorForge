@@ -148,6 +148,122 @@ def test_sums_of_one_condition_are_one_step():
     assert steps('p', 'q') == steps('p', '!p') == steps('p', '') == 2
 
 
+def _phases(ops):
+    """The outputs by the phases of the section, as they are to run."""
+    return ''.join((*phase.main, *phase.scales)[-1].dest.alias
+                   for phase in _section(ops).phases())
+
+
+def _for_faces(first='p', second='q'):
+    """Two traces, and of each and of `B` what a condition asks for."""
+    ops = _of()
+    ops.product('C', 'K', 'A')
+    ops.product('D', 'L', 'A')
+    ops.product('E', 'K', 'B', when=first)
+    ops.product('F', 'L', 'C', when=second)
+    ops.product('G', 'L', 'B', when=first)
+    ops.product('H', 'K', 'D', when=second)
+    return ops
+
+
+def test_a_phase_runs_as_soon_as_what_it_reads_is_there():
+    """And those of one condition one behind the other: the lanes hold a
+    trace to the last phase that reads it, `D` and then `C`.  A list without
+    conditions runs as the caller has it."""
+    assert _phases(_for_faces()) == 'CDHFEG'
+    assert _phases(_for_faces('', '')) == 'CDEFGH'
+
+
+def _added_to_behind_its_readers():
+    """As a predictor adds to the state that it has begun with."""
+    ops = _of()
+    ops.product('D', 'K', 'A', when='p')
+    ops.product('E', 'L', 'A', when='q')
+    ops.product('A', 'K', 'B', add=True, when='p')
+    return ops
+
+
+def test_what_is_added_to_waits_for_those_that_read_it():
+    """Though `D` is of its condition."""
+    assert _phases(_added_to_behind_its_readers()) == 'DEA'
+
+
+def _at_several_times(when='p', **more):
+    """What a face gets at two times: sums over the traces of two terms, each
+    times a number of the time's."""
+    ops = _of(P=(2, 2), **more)
+    ops.product('W', 'K', 'A', when=when)
+    ops.product('W', 'L', 'B', add=True, when=when)
+    ops.scaled('C', 'W', 'P', (0, 1), when=when)
+    ops.scaled('D', 'W', 'P', (1, 1), add=True, when=when)
+    return ops
+
+
+def _steps_of(ops):
+    return sorted((step.kind.name, step.dest.alias, len(step.products))
+                  for step in _section(ops).steps)
+
+
+def test_copies_of_a_sum_under_a_condition_compute_it_each():
+    """No register holds it from one output to the next for the elements that
+    have neither."""
+    assert _steps_of(_at_several_times()) == [
+        ('OPERATOR', 'C', 2), ('OPERATOR', 'D', 2)]
+    _, why = eg.classify(legalize(_at_several_times(when='').descriptions))
+    assert 'copies the intermediate W into C' in why
+
+
+def _mixed_as_well():
+    ops = _at_several_times()
+    ops.product('E', 'W', 'M', when='p')
+    return ops
+
+
+def _of_what_is_written_between():
+    ops = _of()
+    ops.product('W', 'K', 'A', when='p')
+    ops.product('A', 'L', 'B', add=True, when='p')
+    ops.scaled('C', 'W', when='p')
+    return ops
+
+
+def _by_fewer():
+    ops = _at_several_times()
+    ops.scaled('E', 'W', when='p q')
+    return ops
+
+
+def _a_term_for_every_element():
+    ops = _of()
+    ops.product('W', 'K', 'A', when='p')
+    ops.product('W', 'L', 'B', add=True)
+    ops.scaled('C', 'W', when='p')
+    return ops
+
+
+def _half_way():
+    """`C` is a copy of the sum before its second term."""
+    ops = _of()
+    ops.product('W', 'K', 'A', when='p')
+    ops.scaled('C', 'W', when='p')
+    ops.product('W', 'L', 'B', add=True, when='p')
+    ops.scaled('D', 'W', when='p')
+    return ops
+
+
+@pytest.mark.parametrize('listed', [
+    _mixed_as_well, _of_what_is_written_between, _by_fewer,
+    _a_term_for_every_element, _half_way],
+    ids=lambda listed: listed.__name__)
+def test_a_sum_that_not_all_can_compute_stays_one(listed):
+    """One that mixes its columns, a copy ahead of which one of its terms is
+    another, one for some of the sum's elements, one of a sum whose terms are
+    for others each, and one of half of it."""
+    section, _ = eg.classify(legalize(listed().descriptions))
+    assert section is None or any(
+        step.dest.is_tmp for step in section.steps)
+
+
 def _of(optional='', **shapes):
     """`K` and `L` are operators, `W` the kernel's own, and what a list does
     stands under `p` and `q`."""
@@ -231,6 +347,48 @@ def test_a_copy_finds_what_a_pass_of_its_condition_computed():
     ops.scaled('D', 'C', when='p')
     text = _built(ops, 'sm_90a').get_kernel()
     assert f'= glb_{ops.tensors["C"].name}[' not in text
+
+
+def test_a_pass_that_reads_again_does_so_behind_a_fence():
+    """`A`, which another has read.  ptxas takes the two for one and holds the
+    first one's numbers, over all that lies between them, where no fence of
+    the schedule does."""
+    ops = _of()
+    ops.product('C', 'K', 'A')
+    ops.product('D', 'L', 'B', when='p')
+    ops.product('E', 'L', 'A', when='q')
+
+    def built(**options):
+        gen = _built(ops, 'sm_90a', **options)
+        section, lanes = (getattr(gen.built._element_group, x)
+                          for x in ('section', 'lanes'))
+        alias = {id(t): t.alias for step in section.steps
+                 for t in step.reads()}
+        return gen.get_kernel(), [''.join(alias[t] for t in each)
+                                  for each in eg.read_again(
+                                      section, lanes.phases, lanes.carry)]
+    # Held in registers from its first reading on, it is not read again.
+    assert built()[1] == ['', '', '']
+    text, again = built(slot_carry='off')
+    assert again == ['', '', 'A']
+    a, b, d = (f'glb_{ops.tensors[x].name}[' for x in 'ABD')
+    assert '__syncwarp' not in text[text.index(a):text.rindex(b)]
+    assert '__syncwarp();' in text[text.rindex(d):text.rindex(a)]
+
+
+def test_a_copy_that_reads_again_does_so_behind_a_fence():
+    """Ahead of what each lane asks for itself: in there it would wait for
+    the others, which may not come."""
+    ops = _of()
+    ops.product('C', 'K', 'A')
+    ops.scaled('D', 'A', when='p')
+    ops.scaled('E', 'A', when='q')
+    text = _built(ops, 'sm_90a', slot_carry='off').get_kernel()
+    a, d = (f'glb_{ops.tensors[x].name}[' for x in 'AD')
+    behind = text[text.rindex(d):text.index(f'glb_{ops.tensors["E"].name}[')]
+    fence = re.search(r'\}\s*__syncwarp\(\);\s*if \([^\n]*\) \{', behind)
+    assert fence and a in behind[fence.end():]
+    assert '__syncwarp' not in behind[fence.end():]
 
 
 def test_conditions_are_read_together_ahead_of_all_passes():
@@ -394,6 +552,9 @@ LISTS = {'a copy into fewer columns': lambda: _of_fewer_columns(True),
          'a copy of what some added to': _a_copy_of_what_some_added_to,
          'other columns that some have': _added_to_at_other_columns,
          'one or another': _choices,
+         'added to behind its readers': _added_to_behind_its_readers,
+         'two times of a sum': _at_several_times,
+         'a trace each': _for_faces,
          'behind every element\'s': _behind_every_element_s}
 
 
@@ -442,6 +603,31 @@ def test_no_lane_reaches_what_its_element_has_not(form):
     verdict = subject.on_host(subject.build('sm_90a', 'cuda', **FORMS[form]),
                               padding_kept=True)
     assert verdict.right, verdict
+
+
+def test_a_pointer_that_only_conditions_ask_for_is_read_under_them():
+    """A launch has the pointers of all outputs of all its elements, and most
+    elements have few of them."""
+    subject = _subject(11)
+    gen = subject.build('sm_90a', 'cuda', **FORMS['slots'])
+    section = gen.built._element_group.section
+    reached = {tensor.alias: tensor for step in section.steps
+               for tensor in (*step.reads(), step.dest)
+               if not tensor.is_tmp and tensor.addressing is
+               Addressing.PTR_BASED}
+    late = eg.under_conditions(section)
+    assert {name for name, tensor in reached.items()
+            if id(tensor) not in late} == {'Q', 'T0', 'T1'}
+    text = gen.get_kernel()
+
+    def depths(name):
+        return {len(m[1]) for m in re.finditer(
+            rf'(?m)^( *)\S.* glb_{reached[name].name} = &', text)}
+    trip = depths('Q')
+    assert len(trip) == 1 and depths('T0') == depths('T1') == trip
+    for name, tensor in reached.items():
+        if id(tensor) in late:
+            assert depths(name) and min(depths(name)) > min(trip), name
 
 
 @pytest.mark.gpu

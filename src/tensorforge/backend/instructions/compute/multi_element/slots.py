@@ -122,9 +122,10 @@ class _SlotTrip(_LaneTrip):
         #: them, held for the parts behind; None elsewhere.
         self.whole: Optional[Dict[int, Set[int]]] = None
         self.whole_tiles: Dict[tuple, object] = {}
-        #: Of each pass to come the outputs whose elements it closes
-        #: (`close`).
-        self.tails = iter(())
+        #: Of each pass to come whether it reads again what one ahead of it
+        #: has read (`element_group.read_again`): a fence goes ahead of it;
+        #: and the outputs whose elements it closes (`close`).
+        self.again, self.tails = iter(()), iter(())
         #: Each shuffle's source lane, read from its table (`source`).
         self.sources: Dict[int, object] = {}
         #: Each mixing product's terms (`element_group.slot_terms`).
@@ -427,6 +428,16 @@ class _SlotTrip(_LaneTrip):
         if self.areas is not None:
             self.areas.advance(self)
 
+    def reread(self) -> None:
+        """A fence of the schedule ahead of a pass that reads what an earlier
+        one has read or written.  ptxas takes two reads of one place for one,
+        however far apart they are, and holds the first in registers to the
+        second -- the element's degrees of freedom, which a predictor's first
+        pass reads and its last adds to -- but not across a fence."""
+        from tensorforge.backend.pir.engines import FenceKind
+        if self.context.target.backend == 'cuda':
+            self.builder.fence(FenceKind.SCHEDULE)
+
     def source(self, shuffle: int):
         """The lane shuffle `shuffle` reads for this one: under broadcasts
         the element's first lane plus the quantity it brings
@@ -602,7 +613,7 @@ def _slot_column(trip) -> None:
     # Masked only where nothing reads the column as written behind it (a
     # phase's scaled copies, `_scaled`, or a later phase in registers): the
     # block's values stay in it.
-    from tensorforge.plan.element_group import slot_read
+    from tensorforge.plan.element_group import at_once, slot_read
     masked = (slot_read(trip.section, trip.context) == 'masked'
               and trip.mask is not None and not trip.fused
               and not (carried is not None and carried.holds(tensor))
@@ -638,10 +649,20 @@ def _slot_column(trip) -> None:
     old = {} if masked or single else read()
     trip.tiles, trip.slot = {}, 0
     trip.acc = {(i, 0): None for i in write}
+    # Each row written where it is computed, and dropped.
+    rowwise = (trip.group.lanes.part > 0 and at_once(trip.section)
+               and not (reads or staged or trip.fused)
+               and not (carried is not None and carried.holds(tensor)))
     for _ in _parts(trip):
         for step in steps:
             _lane(trip, step)
+        if rowwise:
+            mine = [i for i in rows if trip.rows[0] <= i < trip.rows[1]]
+            _write(trip, tensor, mine, {
+                (i, 0): trip.acc.pop((i, 0)) for i in mine})
     trip.tiles = {}
+    if rowwise:
+        return
     if single:
         with trip.alone(tensor):
             _write(trip, tensor, rows, added(read()), masked=False)
@@ -663,8 +684,11 @@ def _parts(trip):
     """The pass's rows a few at a time (`element_group.Lanes.part`), where all
     its steps mix intermediates: the rows of the intermediates that a few
     rows of the output take are computed, shuffled and dropped, and what
-    they are computed from is held from its first reading on."""
-    from tensorforge.plan.element_group import rows_read
+    they are computed from is held from its first reading on -- where each
+    row is written by itself (`element_group.at_once`), in an order in which
+    that is the shortest."""
+    from tensorforge.plan.element_group import (
+        at_once, rows_in_turn, rows_read)
     count = trip.group.lanes.part
     if not count:
         yield
@@ -672,9 +696,14 @@ def _parts(trip):
     rows, need, kept = trip.rows, trip.need, trip.kept
     trip.whole = rows_read(trip.section, trip.cones, range(*rows))
     trip.whole_tiles = {}
-    for first in range(*rows, count):
-        trip.rows = (first, min(first + count, rows[1]))
-        trip.need, trip.kept = trip.cones.need(range(*trip.rows)), {}
+    parts = [(first, min(first + count, rows[1]))
+             for first in range(*rows, count)]
+    if at_once(trip.section):
+        parts = [(i, i + 1) for i in rows_in_turn(
+            trip.section, trip.cones, range(*rows))]
+    for part in parts:
+        trip.rows = part
+        trip.need, trip.kept = trip.cones.need(range(*part)), {}
         yield
     trip.rows, trip.need, trip.kept, trip.whole = rows, need, kept, None
 
@@ -707,10 +736,17 @@ def _slots(trip) -> None:
             passes, key=lambda each: element_group.condition(each[0])):
         run = list(run)
         found = dict(trip.acc)
-        with trip.under(run[0][0], single=all(
-                step.kind is trip.kinds.SCALE and not _staged(trip, step.dest)
-                for _, step, _ in run)):
-            for _, _, compute in run:
+        single = all(
+            step.kind is trip.kinds.SCALE and not _staged(trip, step.dest)
+            for _, step, _ in run)
+        again = [next(trip.again, False) for _ in run]
+        if single and any(again):
+            # No lane waits for another in what each does for itself.
+            trip.reread()
+        with trip.under(run[0][0], single=single):
+            for (_, _, compute), reread in zip(run, again):
+                if reread and not single:
+                    trip.reread()
                 compute()
                 trip.close()
                 trip.advance()
@@ -1115,6 +1151,10 @@ def _slot_chained(builder, context, group, symbols) -> list:
     carried = None if carry is None else _Carried(carry)
     areas = _slot_areas(context, group, symbols)
     votes: Dict[object, tuple] = {}
+    # A pass that some elements alone have is worth no register of the others:
+    # what it reads again it does read again.
+    again = map(bool, element_group.read_again(
+        section, group.lanes.phases, carry) if section.flags else ())
     tails = _slot_tails(group, symbols, areas)
     common = {id(t) for step in section.steps
               for t in (step.dest, *(() if step.when else step.reads()))}
@@ -1140,7 +1180,7 @@ def _slot_chained(builder, context, group, symbols) -> list:
         trip.moved = {id(step.dest): step.shift
                       for step in section.steps if step.shift}
         trip.areas, trip.common = areas, common
-        trip.tails = tails
+        trip.again, trip.tails = again, tails
         if not trips:
             trip.hear(section)
             trip.ask(section, group.lanes.phases)

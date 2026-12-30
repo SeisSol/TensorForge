@@ -38,6 +38,7 @@ from tensorforge.plan.element_group.tile import (
     prepared, ring_asked, roles_refusal, scaled_product, shared_bytes, split,
     split_chosen, star_asked, streamed, table_elements, tile_asked, tile_plan,
     tile_refusal, tile_restart, tile_split, tiled)
+from tensorforge.plan.element_group.turned import stored_as
 
 
 def _halves_order(lowerings: Sequence[GroupSection]) -> List[GroupSection]:
@@ -439,6 +440,8 @@ def lanes_only_kind(section: GroupSection) -> str:
         return 'guarded'
     if any(step.shift for step in section.steps):
         return 'moved'
+    if any(stored_as(tensor) is not tensor for tensor in section.outputs):
+        return 'turned'
     if section.by_rows:
         if section.tail is not None:
             return 'results'

@@ -216,7 +216,9 @@ GROUPS = {
         ('an operation called by its place among those that are needed',
          sub(ME_GROUP, '    number = {id(p.descr): n for n, p in enumerate(products)}\n'
                        '    why = _held_back(products)\n    if why:\n        return None, why\n'
+                       '    products = computed_by_each(products)\n'
                        '    read = _read_later(products)\n',
+             '    products = computed_by_each(products)\n'
              '    read = _read_later(products)\n    number = {id(products[m].descr): n for n, m in enumerate(read)}\n',
              1)),
     ]),

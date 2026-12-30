@@ -14,6 +14,7 @@ from tensorforge.common.basic_types import Datatype
 from tensorforge.plan.element_group.model import (
     Cones, GroupSection, Kind, Phase, Range, _union, taken_up, unread,
     why_unread)
+from tensorforge.plan.element_group.turned import stored_as
 
 if TYPE_CHECKING:
     from tensorforge.plan.element_group.slots import (
@@ -310,21 +311,25 @@ class Lanes:
         return self.classes * len(self.ranges)
 
 
-def blocked_output(section: GroupSection) -> Optional[str]:
+def blocked_output(section: GroupSection, rows: int = 0) -> Optional[str]:
     """Why `section` takes neither the lanes forms, nor the high-order
     tile, nor bulk reductions: an output stored in blocks of rows
     (`Tensor.row_blocks`) -- or None.  Its cells are written one at a time,
     each through `multi_element._address`, which addresses the blocks; the
     lanes forms write a tile of a column's rows as one access, a bulk
     reduction adds a span of a column, and the tile writes its D by its own
-    epilogue -- each of them across the end of a block."""
-    return next((why for why in map(_blocks_refusal, section.outputs)
+    epilogue -- each of them across the end of a block.  Not one in blocks of
+    no more than `rows`: of a single row each the slot form writes a number at
+    a time (`turned`)."""
+    return next((why for why in (_blocks_refusal(t, rows)
+                                 for t in section.outputs)
                  if why is not None), None)
 
 
-def _blocks_refusal(tensor) -> Optional[str]:
+def _blocks_refusal(tensor, rows: int = 0) -> Optional[str]:
     """`blocked_output`'s reason for one output, or None."""
-    if getattr(tensor, 'row_blocks', None) is None:
+    blocks = getattr(tensor, 'row_blocks', None)
+    if blocks is None or blocks[0] <= rows:
         return None
     return (f'{tensor.alias} is stored in blocks of rows, written a cell '
             f'at a time')
@@ -398,6 +403,10 @@ def lanes_only(section: GroupSection) -> Optional[str]:
     parametrisation of the face, stored by its entries)."""
     if section.by_rows:
         return 'what its lanes take by rows is the slot form\'s alone'
+    other = next((t for t in section.outputs if stored_as(t) is not t), None)
+    if other is not None:
+        return (f'{other.alias}, stored a row of what is computed behind the '
+                f'other, is the slot form\'s alone')
     for p in section.products:
         if p.kind is Kind.SCALE and p.dest.tensor.is_tmp:
             return (f'{p.dest.tensor.alias} (+)= {p.first.tensor.alias}, a '

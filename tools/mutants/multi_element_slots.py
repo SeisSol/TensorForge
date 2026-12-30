@@ -831,9 +831,11 @@ GROUPS['unstored'] = (
          '            return [], {}\n', 1)),
     ('their sectors asked for',
      sub(ME_GROUP, '        if (tensor.is_tmp or unstored(tensor) or not '
-                   'tensor.is_dense()\n                or t in whole):\n',
+                   'tensor.is_dense()\n                or tensor.row_blocks '
+                   'is not None or t in whole):\n',
          '        if (tensor.is_tmp or not tensor.is_dense()\n'
-         '                or t in whole):\n', 1)),
+         '                or tensor.row_blocks is not None or t in whole):\n',
+         1)),
     ('the shortest way first, whoever stores it',
      sub(ME_GROUP, '            not unread(tensors[held[item[0][2]]]),\n',
          '', 1)),

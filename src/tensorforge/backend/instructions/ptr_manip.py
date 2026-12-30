@@ -42,7 +42,16 @@ class GetElementPtr(AbstractInstruction):
     self._variant = variant
     self._dest = dest
     self._include_extra_offset = include_extra_offset
+    # Whether the address is formed where something first asks for it, once a
+    # region, and not here (`IRBuilder.bind_late`): of what only operations
+    # under a condition touch, whose pointer most elements then do not read.
+    self.late = False
     self._is_ready = True
+
+  @property
+  def dest(self):
+    """The symbol it binds."""
+    return self._dest
 
   #: Stands in for the element index while an address is being assembled.
   #:
@@ -619,7 +628,12 @@ class GetElementPtr(AbstractInstruction):
     return f'({cast}){rhs}'
 
   def gen_ir(self, writer):
+    if self.late:
+      writer.bind_late(self._dest.name, self._bind)
+    else:
+      self._bind(writer)
 
+  def _bind(self, writer):
     if self._table is not None and stacking.factor(self._src.obj) > 1:
       self._gen_stacked_table(writer)
       return

@@ -19,11 +19,14 @@ from tensorforge.plan.element_group.model import (
     SMALL_EXTENT, Buffer, Flag, GroupSection, Kind, Product, Range, Role,
     Step, _covers, _range, _stand_in, _union, condition, unread, unstored,
     why_unread)
+from tensorforge.plan.element_group.order import in_order
 from tensorforge.plan.element_group.rowpart import (split_results,
                                                     split_rows)
 from tensorforge.plan.element_group.sums import (begun_by_what_was,
+                                                 computed_by_each,
                                                  ended_in_memory,
                                                  formed_in_the_result)
+from tensorforge.plan.element_group.turned import by_modes
 
 
 def _operations(descrs: Sequence) -> list:
@@ -254,6 +257,7 @@ def classify(descrs: Sequence, rows: bool = False
     ops, why = _as_outputs(_operations(descrs))
     if why:
         return None, why
+    ops = by_modes(ops)
     part = tail = None
     if rows and all(isinstance(op, MultilinearDescr) for op in ops):
         part, ops, _ = split_rows(ops)
@@ -451,6 +455,7 @@ def classify(descrs: Sequence, rows: bool = False
     why = _held_back(products)
     if why:
         return None, why
+    products = computed_by_each(products)
     read = _read_later(products)
     if not read:
         return None, 'nothing the section computes leaves the kernel'
@@ -559,6 +564,8 @@ def classify(descrs: Sequence, rows: bool = False
     if updated:
         products = _raised_first(products)
     section = _section(_steps(products), dtype)
+    if section.flags:
+        section = _section(in_order(section), dtype)
     late = _overwritten(section)
     if late is not None:
         return None, (f'{late.alias} is read as it was by a step that runs '

@@ -817,3 +817,25 @@ GROUPS['onetable'] = (
          "            within = (depth + 1, s) if s.attr('lane_anchor') "
          "else (0, None)\n", 1)),
 ])
+
+#: A buffer bound where something first asks for it.
+GROUPS['bindlate'] = ('tests/pir/test_bind_late.py', [
+    ('bound where it is announced',
+     sub(BUILD, '        self._late[name] = make\n',
+         '        self._late[name] = make\n        self.bound_buffer(name)\n', 1)),
+    ('each that asks binding its own',
+     sub(BUILD, '            if name in scope.late:\n                return scope.late[name][0]\n',
+         '            pass\n', 1)),
+    ("an inner region's taken outside it",
+     sub(BUILD, '        scope, at = self._stack[-1], len(self._stack[-1].body)\n',
+         '        scope, at = self._stack[0], len(self._stack[-1].body)\n', 1)),
+    ('one that a discarded attempt has bound',
+     sub(BUILD, '        scope.late = {k: e for k, e in scope.late.items() if e[1] < mark}\n',
+         '', 1)),
+    ('every one forgotten with an attempt',
+     sub(BUILD, '        scope.late = {k: e for k, e in scope.late.items() if e[1] < mark}\n',
+         '        scope.late = {}\n', 1)),
+    ('statements built apart that know of none',
+     sub(BUILD, '        out._bound, out._late = self._bound, self._late\n',
+         '        out._bound = self._bound\n', 1)),
+])

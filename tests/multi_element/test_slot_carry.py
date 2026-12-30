@@ -277,7 +277,7 @@ def _asks(height, rows, size=4, align=64, columns=9, read=False, first=0):
     """The rows `slot_asks` names for a section that assigns `rows` of columns
     of `height` rows."""
     tensor = SimpleNamespace(
-        is_tmp=False, is_dense=lambda: True,
+        is_tmp=False, is_dense=lambda: True, row_blocks=None,
         bbox=SimpleNamespace(lower=lambda: [0, 0],
                              sizes=lambda: [height, columns]))
     section = SimpleNamespace(

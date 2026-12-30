@@ -480,7 +480,8 @@ def slot_registers(section: GroupSection, plan: 'Lanes',
     temporaries -- not a value it keeps for several products
     (`multi_element._LaneTrip.kept`).  Where it computes the intermediates
     `part` rows at a time (`slot_part`), those rows of them, and the column
-    of the element's they are formed from."""
+    of the element's they are formed from; where it writes the output so as
+    well (`at_once`), of both what a row takes."""
     cones = Cones(section)
     first = cones.cols[0]
     size = 2 if section.dtype is Datatype.F64 else 1
@@ -494,8 +495,11 @@ def slot_registers(section: GroupSection, plan: 'Lanes',
         lo, hi = cones.rows
         held += max(cones.mixed_rows(cones.need(range(i, min(i + part, hi))))
                     for i in range(lo, hi, part))
-        held += sum(map(len, rows_read(section, cones,
-                                       range(lo, hi)).values()))
+        if at_once(section):
+            held += part + tile - rows
+        else:
+            held += sum(map(len, rows_read(section, cones,
+                                           range(lo, hi)).values()))
     else:
         held += cones.mixed_rows()
     return held * size + plan.exchange.count + 8
@@ -528,8 +532,8 @@ def slots_plan(section: GroupSection,
     lane the columns there are.  Operators that carry their numbers, as
     literals or read from memory (`lane_values`; not the `table`, read a
     warp's width at a time as a lane's element).  Not an output in blocks of
-    rows (`blocked_output`)."""
-    blocked = blocked_output(section)
+    more rows than one (`blocked_output`)."""
+    blocked = blocked_output(section, 1)
     if blocked is not None:
         return None, blocked
     target = context.target
@@ -564,11 +568,10 @@ def _chained_slots(section: GroupSection,
     other columns from the lanes that wrote them, by the phase's shuffles
     -- the copies alone of a phase each lane its columns of.  One lead for
     every phase: their outputs' columns are one quantity axis, of which one
-    that mixes nothing may have a part (`_lead`).  Not a phase that reads
-    another's intermediate (`phase_refusal`), nor a copy of other columns
-    than its phase's (`copied_columns`), nor what is written at other columns
-    than the lanes hold (`Product.shift`) and taken up again: other lanes
-    have it."""
+    may have a part (`_lead`).  Not a phase that reads another's intermediate
+    (`phase_refusal`), nor a copy of other columns than its phase's
+    (`copied_columns`), nor what is written at other columns than the lanes
+    hold (`Product.shift`) and taken up again: other lanes have it."""
     copied = copied_columns(section)
     if copied is not None:
         return None, copied
@@ -888,7 +891,7 @@ def slot_asks(section: GroupSection, plans: Sequence[Optional[Lanes]],
     for t, (first, rows) in _slot_fresh(passes).items():
         tensor = tensors[t]
         if (tensor.is_tmp or unstored(tensor) or not tensor.is_dense()
-                or t in whole):
+                or tensor.row_blocks is not None or t in whole):
             continue
         lower = [int(x) for x in tensor.bbox.lower()]
         stride = int(tensor.bbox.sizes()[0]) * size
@@ -1368,7 +1371,8 @@ def slot_passes(section: GroupSection, plans: Sequence[Optional[Lanes]]
             passes.append(SlotPass(
                 rows_read(sub, cones, range(*plan.ranges[0])),
                 {} if assigns else written, written if assigns else {},
-                first, plan.registers, plan.part > 0, when, few))
+                first, plan.registers, plan.part > 0 and not at_once(sub),
+                when, few))
         else:
             last = phase.scales[-1].dest
             first = min(step.cols[0] for step in phase.scales
@@ -1497,11 +1501,34 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
                  max(load), tuple(tensors[t] for t in held), frozenset(lost))
 
 
+def read_again(section: GroupSection, plans: Sequence[Optional[Lanes]],
+               carry: Optional[Carry]) -> Tuple[FrozenSet[int], ...]:
+    """By pass (`slot_passes`), the tensors, by `id`, of which it reads rows
+    of its lanes' columns in memory that a pass ahead of it has read or
+    written: those that no register holds for it (`Carry`)."""
+    seen: Dict[int, Set[int]] = {}
+    again = []
+    for at, each in enumerate(slot_passes(section, plans)):
+        rows = {t: set(mine) for t, mine in each.reads.items()}
+        for t, mine in each.adds.items():
+            rows.setdefault(t, set()).update(mine)
+        held: Dict[int, Set[int]] = {}
+        for n, i in (carry.keep[at - 1] if carry is not None and at else ()):
+            held.setdefault(id(carry.tensors[n]), set()).add(i)
+        again.append(frozenset(
+            t for t, mine in rows.items()
+            if (mine - held.get(t, set())) & seen.get(t, set())))
+        for t, mine in (*rows.items(), *each.assigns.items()):
+            seen.setdefault(t, set()).update(mine)
+    return tuple(again)
+
+
 def _slots_plan(section: GroupSection, context, chained: bool = False,
                 lead: Optional[Range] = None) -> Tuple[Optional[Lanes], str]:
     """The slot form's plan of a section of one output (`slots_plan`), or of
     a phase of a `chained` one, on lanes laid out for the columns `lead`
-    where that is not None."""
+    where that is not None: the lanes of columns that the output does not
+    have compute what no element takes."""
     if len(section.outputs) != 1:
         return None, (f'the slot form writes one output, not '
                       f'{len(section.outputs)}')
@@ -1509,10 +1536,6 @@ def _slots_plan(section: GroupSection, context, chained: bool = False,
     first, last = cones.cols
     few = lead is not None and lead != cones.cols
     if few:
-        if any(p.kind is Kind.MIXING for p in section.products):
-            return None, (f'{section.outputs[0].alias} has the columns '
-                          f'{cones.cols} of {lead} and mixes others: no one '
-                          f'lead lays them out')
         first, last = lead
     quantities = last - first
     width = slot_width(context)
@@ -1706,6 +1729,30 @@ def slot_part(section: GroupSection, context, chained: bool = False) -> int:
             for step in Cones(section).outputs):
         return 0
     return int(chained) if asked == 'auto' else asked
+
+
+def at_once(section: GroupSection) -> bool:
+    """Whether a pass that computes a few rows of its output at a time
+    (`slot_part`) writes each as soon as it has it: where it assigns an output
+    that a lane stores a number at a time (`Tensor.row_blocks`, `turned`),
+    whose rows wait for no other of their tile."""
+    steps = Cones(section).outputs
+    return (len(steps) > 0 and steps[0].dest.row_blocks is not None
+            and steps[0].assigns)
+
+
+def rows_in_turn(section: GroupSection, cones: Cones, rows) -> List[int]:
+    """The output's `rows` in the order of the rows they are computed from:
+    what is read of those, a tile, is done with behind the last it goes
+    into."""
+    order: Dict[int, int] = {}
+    turn = {}
+    for i in rows:
+        read = rows_read(section, cones, range(i, i + 1))
+        turn[i] = min(((order.setdefault(t, len(order)), min(mine))
+                       for t, mine in read.items() if mine),
+                      default=(-1, -1))
+    return sorted(turn, key=lambda i: (turn[i], i))
 
 
 def slot_ahead(section: GroupSection, context) -> bool:

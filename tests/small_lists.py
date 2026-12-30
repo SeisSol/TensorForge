@@ -131,6 +131,33 @@ class Operations:
         self.computed.append((compute, self._literals(when)))
         self._written(dest)
 
+    def by_modes(self, dest, matrix, source, modes, rows, add=False,
+                 when='', factor=None, numbers=None):
+        """`dest[n, m] (+)= matrix[n, q] source[r, q]`, `m` from the first of
+        `modes` to its second and `r` from that of `rows` on, times `factor`,
+        a constant of one number: the numbers of a mode side by side, and as
+        a description has it for one mode after another.  `n` runs over all
+        rows of the matrix or, from the first to the second, `numbers`."""
+        (first, last), (row, end) = modes, rows
+        height, columns = self._shape(matrix)
+        low, high = numbers or (0, height)
+        at = (low, first, high - low, last - first)
+        scaled = [] if factor is None else [self._view(factor)]
+        self._note(MultilinearDescr(
+            self._view(dest, at),
+            [self._view(matrix, numbers and (low, 0, high - low, columns)),
+             self._view(source, (row, 0, end - row, columns)), *scaled],
+            [[0, -1], [1, -1], *([] for _ in scaled)],
+            [[0, 1], [0, 1], *([] for _ in scaled)], add=add), when)
+
+        def compute(now):
+            product = now[matrix][low:high] @ now[source][row:end].T
+            if factor is not None:
+                product = product * now[factor]
+            self._put(now, dest, product, add, at)
+        self.computed.append((compute, self._literals(when)))
+        self._written(dest)
+
     def chosen(self, dest, *operands, add=False, when=''):
         """`dest (+)=` the product of `operands`, a matrix each, or a number
         that scales it: its name, or (name, number, ...) for the member of a

@@ -21,8 +21,8 @@ import dataclasses
 from typing import List, Optional, Sequence
 
 from tensorforge.common.matrix.tensor import SubTensor
-from tensorforge.plan.element_group.model import (Kind, Product, _covers,
-                                                  _range, unstored)
+from tensorforge.plan.element_group.model import (
+    Kind, Product, _covers, _range, condition, unstored)
 
 
 def _reads(product: Product, tensor) -> bool:
@@ -125,6 +125,66 @@ def _gathering(products, place) -> Optional[int]:
     return next((m for m in reversed(range(place))
                  if products[m].dest.tensor is copied.first.tensor
                  and not products[m].add), None)
+
+
+def computed_by_each(products: Sequence[Product]) -> List[Product]:
+    """`products` with what operators compute under a condition, for copies
+    into tensors of the element's alone, computed by each of these: `D = R X;
+    B = p D; C = q D` as `B = p R X; C = q R X`.  So a face is given its
+    traces at several times, each a sum over the derivatives' traces.  Under a
+    condition nothing holds these from one output to the next, and the rows an
+    operator adds up for one are few in the bases that need it: a trace is
+    some of the modes in the Bernstein basis."""
+    out = list(products)
+    for n, begun in enumerate(products):
+        held = begun.dest.tensor
+        if (not begun.when or begun.add or not held.is_tmp
+                or begun.kind is not Kind.OPERATOR):
+            continue
+        end = next((m for m in range(n + 1, len(products))
+                    if products[m].dest.tensor is held
+                    and not products[m].add), len(products))
+        terms = [m for m in range(n, end)
+                 if products[m].dest.tensor is held]
+        copies = [m for m in range(n, end) if _reads(products[m], held)]
+        if copies and all(_is_term(products[m], begun) for m in terms) and all(
+                _is_copy(products, m, terms) for m in copies):
+            for m in copies:
+                out[m] = _terms_of(products[m], [products[t] for t in terms])
+    return [p for each in out for p in (
+        each if isinstance(each, list) else [each])]
+
+
+def _is_term(product: Product, begun: Product) -> bool:
+    """Whether an operator computes `product` over all of what the one that
+    `begun` the sum assigns, and by no number that a copy's would have to be
+    multiplied by."""
+    return (product.kind is Kind.OPERATOR and product.scalar is None
+            and not product.shift
+            and condition(product.when) == condition(begun.when)
+            and _inside(product.dest, begun.dest)
+            and _inside(begun.dest, product.dest))
+
+
+def _is_copy(products, place: int, terms: Sequence[int]) -> bool:
+    """Whether the product at `place`, which has their condition, copies all
+    of the sum of those at `terms` into a tensor of the element's, with
+    nothing in between that writes what they read."""
+    copied, begun = products[place], products[terms[0]]
+    return (copied.kind is Kind.SCALE and not copied.dest.tensor.is_tmp
+            and terms[-1] < place
+            and _inside(copied.first, begun.dest)
+            and _inside(begun.dest, copied.first)
+            and not any(_reads(products[t], p.dest.tensor) for t in terms
+                        for p in products[t + 1:place]))
+
+
+def _terms_of(copied: Product, terms: Sequence[Product]) -> List[Product]:
+    """The sum of `terms` in the stead of the copy of it."""
+    return [dataclasses.replace(
+        term, descr=copied.descr, dest=copied.dest, scalar=copied.second,
+        add=copied.add or n > 0, shift=copied.shift)
+            for n, term in enumerate(terms)]
 
 
 def begun_by_what_was(products: Sequence[Product]) -> List[Product]:

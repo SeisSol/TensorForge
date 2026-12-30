@@ -6408,6 +6408,7 @@ class Generator:
     from tensorforge.backend.instructions.compute.multi_element import (
         MultiElementOperators, MultiElementRelease, MultiElementSection,
         tmem_columns)
+    from tensorforge.backend.instructions.ptr_manip import GetElementPtr
     # The section's own classification: the plan's was made of the
     # descriptions as the generator was handed them, and the section's
     # symbols are the ones its operations name.
@@ -6459,7 +6460,7 @@ class Generator:
       raise InternalError(f'a multi-element section holds A in halves in '
                           f'{halved[0]}, its plan in {halved[1]}')
     group = dataclasses.replace(self._element_group, section=section)
-    symbols = {id(t): self._scopes.get_symbol(t)
+    symbols = {id(t): self._scopes.get_symbol(element_group.stored_as(t))
                for t in (list(section.operators) + list(section.outputs)
                          + [b.tensor for b in section.inputs]
                          + [t for part in section.by_rows
@@ -6467,6 +6468,12 @@ class Generator:
                          + [t for t in section.scalars
                             if not t.has_values()]
                          + section.flags)}
+    conditional = element_group.under_conditions(section)
+    late = {id(symbols[t]) for t in conditional}
+    for instruction in self._section.ir:
+      if (isinstance(instruction, GetElementPtr)
+          and id(instruction.dest) in late):
+        instruction.late = True
     operators = None
     if group.lanes is None:
       # The lanes form stages no operator: its nonzeros are literals.

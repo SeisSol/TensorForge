@@ -115,7 +115,8 @@ FEW, MANY, MORE, NINE = (1, 4), (5, 32), (10, 32), (5, 9)
 #: them 0.94 to 5.6 times (Vista 1291952);
 #: `guarded`, one that runs steps for the elements alone that a condition
 #: holds for, all that a cell hands over its faces in one kernel; `moved`,
-#: one that writes its results at other columns than the lanes hold.
+#: one that writes its results at other columns than the lanes hold; `turned`,
+#: one that stores a result a row behind the other.
 LANES_ONLY_KINDS = {
     'mixed': 'mixes an intermediate',
     'projected': 'mixes what an operator step computes',
@@ -129,7 +130,8 @@ LANES_ONLY_KINDS = {
     'results': 'makes a result by rows',
     'evaluated': 'takes a part by rows and several results from it',
     'guarded': 'runs steps for some of the elements alone',
-    'moved': 'writes other columns than the lanes hold'}
+    'moved': 'writes other columns than the lanes hold',
+    'turned': 'stores a result by rows'}
 
 
 #: How many rows the output has at most where the slot form reads the small
