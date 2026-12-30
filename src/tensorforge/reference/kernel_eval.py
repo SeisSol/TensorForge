@@ -38,8 +38,8 @@ import re
 import struct
 import warnings
 import zlib
-from typing import (Any, Dict, FrozenSet, List, NamedTuple, Optional, Sequence,
-                    Tuple, Union)
+from typing import (Any, Collection, Dict, FrozenSet, List, NamedTuple,
+                    Optional, Sequence, Set, Tuple, Union)
 
 _DECL = re.compile(
     # `alignas(N)` is a declaration specifier, not a statement of its own: a
@@ -1164,6 +1164,12 @@ class Slot:
         #: By array, how many numbers the place it starts at is a multiple of
         #: (`evaluate_wave`, `starts`).
         self.starts: Dict[str, int] = {}
+        #: By table of pointers, the entries that are null (`evaluate_wave`,
+        #: `nulls`).
+        self.nulls: Dict[str, Collection[int]] = {}
+        #: The arrays that nothing is to be read of (`evaluate_wave`,
+        #: `unneeded`).
+        self.unneeded: Set[str] = set()
         #: The statement the lanes are at, for those.
         self.statement = ''
         #: The operands `reread` found as they were, by identity, since a
@@ -1183,6 +1189,9 @@ class Slot:
         if (self.end is not None and base == Races.SHARED
                 and not 0 <= key[1] < self.end):
             self._stray('reads', key[1])
+        if base in self.unneeded:
+            raise Abort(f'{base}[{idx}] is read, and nothing is to need it: '
+                        f'the pointer to it may lead nowhere')
         if self.tracker is not None:
             slot = self.tracker.slot_of(key)
             if slot is not None:
@@ -2134,7 +2143,7 @@ class Table(list):
 class PtrTable:
     """An array of pointers, one per element -- an operand addressed through
     the elements' own pointers (`Addressing.PTR_BASED`): entry `e` points at
-    an array of its own, the slots of `base@e`."""
+    an array of its own, the slots of `base@e`, or is null (`Slot.nulls`)."""
 
     __slots__ = ('mem', 'base')
 
@@ -2142,7 +2151,17 @@ class PtrTable:
         self.mem, self.base = mem, base
 
     def __getitem__(self, e):
+        if int(e) in self.mem.nulls.get(self.base, ()):
+            return None
         return Ptr(self.mem, f'{self.base}@{int(e)}')
+
+
+def _address(p, i):
+    """`&p[i]`.  Of a null pointer that is no null pointer, but one that
+    nothing tells from the others."""
+    if p is None:
+        raise ValueError(f'an offset, {i}, added to a null pointer')
+    return p + i if isinstance(p, (Ptr, Table)) else p
 
 
 class Indices:
@@ -2478,6 +2497,9 @@ def _py(expr: str) -> str:
     # and `0x0000ffffu` the mask of a warp barrier.
     e = re.sub(r'\b(0[xX][0-9a-fA-F]+|\d+)(?:[uU][lL]{0,2}|[lL]{1,2}[uU]?)\b',
                r'\1', e)
+    # An address as a number: a null pointer's is 0, which the others' is not.
+    e = re.sub(r'\breinterpret_cast\s*<\s*(?:std::)?u?int64_t\s*>\s*(?=\()',
+               'WORD', e)
     e = re.sub(r'\b(?:static_cast|reinterpret_cast|const_cast)\s*<[^>]*>\s*', '', e)
     # the C-style cast to a memory-space pointer a global window is bound
     # through: `(tensorforge::SpacePtrRestrict<double, ...>)&m0[...]`
@@ -2830,8 +2852,8 @@ class Interp:
         #: so this is the only place the two can be reconciled.
         self.widths: Dict[str, int] = {}
         self.env['DEREF'] = lambda p, i=0: p[i] if isinstance(p, Ptr) else p
-        self.env['ADDR'] = lambda p, i: (
-            (p + i) if isinstance(p, (Ptr, Table)) else p)
+        self.env['ADDR'] = _address
+        self.env['WORD'] = lambda p: 0 if p is None else p
         #: The other lanes of the wave, set by `Lockstep`.  Empty for a
         #: single-lane run, where a cross-lane read has no defined answer and
         #: says so instead of quietly returning this lane's copy.
@@ -5700,7 +5722,10 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
                   wave: int = 64,
                   limit: int = LIMIT, shared: Optional[int] = None,
                   strays: Optional[List[Stray]] = None,
-                  starts: Optional[Dict[str, int]] = None) -> Dict:
+                  starts: Optional[Dict[str, int]] = None,
+                  nulls: Optional[Dict[str, Collection[int]]] = None,
+                  unneeded: Optional[Dict[str, Collection[int]]] = None
+                  ) -> Dict:
     """Run one kernel body for `lanes` lanes together; return the memory.
 
     The difference from calling `evaluate` per lane is that the lanes share
@@ -5749,6 +5774,11 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
     `starts` is, by array, how many numbers the place it starts at is a
     multiple of, where its layout says so (`Interp._place`).
 
+    `nulls` are, by table of pointers, the entries that are null: of an
+    output that an element leaves out (`Tensor.optional`).  `unneeded` are
+    those of an input that nothing may be read through (`Abort`): the element
+    needs it for such outputs alone.
+
     The lanes run are those of the block's first multiplication, unless
     `block` asks for all `mults` of them.  What the block does together
     before its batch loop -- copying an operand all elements read into
@@ -5770,6 +5800,9 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
     if strays is not None:
         mem.end = shared
     mem.starts.update(starts or {})
+    mem.nulls.update(nulls or {})
+    mem.unneeded.update(f'{table}@{int(entry)}' for table, entries
+                        in (unneeded or {}).items() for entry in entries)
     #: The names of every lane of every block.  Scratch arrays go by their
     #: identity, so none may take another's place before the last block ran.
     names: List[Dict[str, object]] = []

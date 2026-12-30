@@ -14,7 +14,7 @@ GPU, and a test that fails here and not on the device names the oracle.
 from __future__ import annotations
 
 import re
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -108,7 +108,10 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
         indices: Optional[np.ndarray] = None,
         races: Optional[List] = None, mults: Optional[int] = None,
         limit: int = kernel_eval.LIMIT,
-        strays: Optional[List] = None) -> Dict[str, np.ndarray]:
+        strays: Optional[List] = None,
+        absent: Optional[Mapping[str, np.ndarray]] = None,
+        unneeded: Optional[Mapping[str, np.ndarray]] = None
+        ) -> Dict[str, np.ndarray]:
     """The kernel of `gen` over `batch` elements, on one block of its
     launcher's shape: what it leaves in every operand's buffer, by kernel
     name.
@@ -119,6 +122,8 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
     the shared memory that the launcher asks for (`kernel_eval.Stray`), what
     the device refuses of that launch (`refused`), and the stores outside the
     operands' elements (`Outside`).
+    `absent` says of an output, by alias, which elements leave it out, and
+    `unneeded` of an input which need it for nothing.
     `mults` gives the block another number of multiplications than the
     launcher, for a kernel that takes the number from the block it runs in:
     fewer lanes to interpret, over the same elements.  Raises
@@ -146,6 +151,14 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
         # Every element enabled, as the driver's mask has them.
         for name in set(re.findall(r"\bflags\d+\b", kernel)):
             preset[name] = [1] * batch
+
+    def entries(elements):
+        """The elements' entries in the tables of pointers, by kernel
+        name."""
+        return {op.kernel_name: {
+            driver_emit.pointer_entry(op, e, indices)
+            for e in np.flatnonzero(elements[op.alias])}
+                for op in ops if op.alias in (elements or {})}
     lanes, launched = kernel_eval.launch_geometry(gen.get_launcher())
     if "sycl::queue" in kernel:
         try:
@@ -161,7 +174,7 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
         mults=mults or launched, block=True, elements=batch, races=races,
         scalars=scalars, limit=limit, strays=strays,
         shared=kernel_eval.launch_shared(gen.get_launcher(), kernel, mults),
-        **how)
+        nulls=entries(absent), unneeded=entries(unneeded), **how)
     if strays is not None:
         strays += refused(gen)
         strays += _outside(ops, buffers, parts, memory, batch, indices)

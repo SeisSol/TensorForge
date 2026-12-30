@@ -286,9 +286,10 @@ def _verdict(prepared: Prepared, got: np.ndarray) -> RunResult:
 # ----------------------------------------------------------------------
 
 def _program(gen, target: Target, cache_root: Path, tensorforge_include: Path,
-             batch: int, scalars=None) -> Path:
+             batch: int, scalars=None, absent=None) -> Path:
     """`gen`'s kernel with the correctness driver around it, built or taken
-    from the cache.  `scalars` names values of scalars passed at run time."""
+    from the cache.  `scalars` names values of scalars passed at run time,
+    and `absent` the outputs that some elements leave out."""
     # The generator's target headers: the PVC table may build it with options
     # of its own (`pvc_table`), whose headers the context does not name.
     headers = [*gen.get_target_headers(), *gen.get_helper_headers()]
@@ -299,7 +300,7 @@ def _program(gen, target: Target, cache_root: Path, tensorforge_include: Path,
         header_src=gen.get_header(),
         launcher_src=gen.get_launcher(),
         driver_src=driver_emit.emit(gen, target.backend, default_batch=batch,
-                                    scalars=scalars),
+                                    scalars=scalars, absent=absent),
         target=target,
         tensorforge_include=tensorforge_include,
     ), cache_root)
@@ -428,7 +429,8 @@ def run_case(case, target: Target, cache_root: Path,
 def execute(gen, target: Target, cache_root: Path, tensorforge_include: Path,
             batch: int, inputs: Dict[str, np.ndarray], indices=None,
             runtime_timeout: float = 60.0,
-            scalars: Optional[Dict[str, float]] = None
+            scalars: Optional[Dict[str, float]] = None,
+            absent: Optional[Dict[str, np.ndarray]] = None
             ) -> Dict[str, np.ndarray]:
     """Build `gen`'s kernel with the correctness driver, run it once over
     `batch` elements, and return what it wrote: every sink's `(batch,
@@ -442,10 +444,11 @@ def execute(gen, target: Target, cache_root: Path, tensorforge_include: Path,
     starts from those numbers, one that is not from zero.  `indices` is the
     launch's index list where the kernel reads one; elements naming one cell
     have to be given the same numbers.  `scalars` are the values of scalars
-    passed at run time, by alias.
+    passed at run time, by alias, and `absent` says of an output, by alias,
+    which elements leave it out, and of an input which need it for nothing.
     """
     exe = _program(gen, target, cache_root, tensorforge_include, batch,
-                   scalars)
+                   scalars, absent)
     ops = driver_emit.collect_operands(gen, scalars)
     if driver_emit.reads_index_list(ops) and indices is None:
         raise ValueError("the kernel reads an index list and none is given")

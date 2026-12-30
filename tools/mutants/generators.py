@@ -7,10 +7,11 @@
 from pathlib import Path
 
 from .edits import sub, subs
-from .files import (ABSTR, ALLOC, ATOMICS, BOUND, CEILING, CORE, COST,
-                    CUDA_LEXIC, GEN, LEGALIZE, MULTILINEAR, OPERATOR_COPIES,
-                    OPTIONS, ORACLE, PASSES, PTR, REASSOCIATE, ROLLING,
-                    ROTATION, SINK, TENSOR, TILING, TUNING)
+from .files import (ABSTR, ALLOC, ATOMICS, BOUND, CEILING, CONDITIONAL,
+                    CORE, COST, CUDA_LEXIC, GEN, LEGALIZE, MULTILINEAR,
+                    OPERATOR_COPIES, OPTIONAL_OUTPUTS, OPTIONS, ORACLE,
+                    PASSES, PTR, REASSOCIATE, ROLLING, ROTATION, SINK, TENSOR,
+                    TILING, TUNING, YATETO)
 
 GROUPS = {
     # A generator that hands its build to another answers from it.
@@ -351,6 +352,74 @@ GROUPS = {
 
     # `Options.ceiling_dispatch`: the kernel's body a second time under launch bounds that leave a thread fewer
     # registers, which bounds and for which kernels, and the launcher that takes that function where it saves a round.
+    # An output that an element may leave out: what stands under the
+    # condition that it does not, and what nothing may be read of.
+    'optional': ('tests/generators/test_optional_outputs.py '
+                 'tests/frontend/test_indexed_addressing.py -n 4', [
+        ('what nothing reads computed by every element',
+         sub(OPTIONAL_OUTPUTS, '    return [_under(descr, output) if n in writes else descr\n'
+                               '            for n, descr in enumerate(descrs)]\n', '    return descrs\n', 1)),
+        ('what others read computed where there is a place alone',
+         sub(OPTIONAL_OUTPUTS, '  if not reads:\n', '  if True:\n', 1)),
+        ('copied to the output behind the first write',
+         sub(OPTIONAL_OUTPUTS, '  out.insert(writes[-1] + 1, _under(store, output))\n',
+             '  out.insert(writes[0] + 1, _under(store, output))\n', 1)),
+        ('copied for every element',
+         sub(OPTIONAL_OUTPUTS, '  out.insert(writes[-1] + 1, _under(store, output))\n',
+             '  out.insert(writes[-1] + 1, store)\n', 1)),
+        ('read ahead of the first write',
+         sub(OPTIONAL_OUTPUTS, '  if (not writes or min(reads) <= writes[0] or descrs[writes[0]].condition\n',
+             '  if (not writes or descrs[writes[0]].condition\n', 1)),
+        ('read behind a write of a part',
+         sub(OPTIONAL_OUTPUTS, '          or not _whole(descrs[writes[0]])):\n', '          ):\n', 1)),
+        ('a sum taken for the whole of it',
+         sub(OPTIONAL_OUTPUTS, "  if view is None or getattr(descr, 'add', False):\n", '  if view is None:\n', 1)),
+        ('a write under a condition taken for every element\'s',
+         sub(OPTIONAL_OUTPUTS, '  if (not writes or min(reads) <= writes[0] or descrs[writes[0]].condition\n',
+             '  if (not writes or min(reads) <= writes[0]\n', 1)),
+        ('a slice taken for the whole of it',
+         sub(OPTIONAL_OUTPUTS, '  return not view.sliced or (\n', '  return True or (\n', 1)),
+        ('a temporary left out',
+         sub(OPTIONAL_OUTPUTS, '  if output.is_tmp or not output.addressing.kind.by_pointer():\n',
+             '  if not output.addressing.kind.by_pointer():\n', 1)),
+        ('left out where no pointer says so',
+         sub(OPTIONAL_OUTPUTS, '  if output.is_tmp or not output.addressing.kind.by_pointer():\n',
+             '  if output.is_tmp:\n', 1)),
+        # The temporaries that are computed for such an output alone.
+        ('what is computed for one alone computed by every element',
+         sub(OPTIONAL_OUTPUTS, '  return _with_their_temporaries(descr_list) if outputs else descr_list\n',
+             '  return descr_list\n', 1)),
+        ('what others read as well computed for one alone',
+         sub(OPTIONAL_OUTPUTS, '            if any(output is one for one in under)]\n', '            ]\n', 1)),
+        ('the value before computed for the readers of the next',
+         sub(OPTIONAL_OUTPUTS, '      asked.pop(written, None)\n', '      pass\n', 1)),
+        ('a value of two operations begun by the second',
+         sub(OPTIONAL_OUTPUTS, '    if _whole(descr) and len(places) == len(descr.condition or ()):\n',
+             '    if len(places) == len(descr.condition or ()):\n', 1)),
+        ('a value begun by what not every element runs',
+         sub(OPTIONAL_OUTPUTS, '    if _whole(descr) and len(places) == len(descr.condition or ()):\n',
+             '    if _whole(descr):\n', 1)),
+        ('a condition computed where there is a place alone',
+         sub(OPTIONAL_OUTPUTS, '(descr.side_reads(), ())):\n', '(descr.side_reads(), places)):\n', 1)),
+        ('no input that nothing needs',
+         sub(ORACLE, '        if base in self.unneeded:\n', '        if False:\n', 1)),
+        ('the condition stated once more each time',
+         sub(OPTIONAL_OUTPUTS, '  if any(literal.key() == place.key() for literal in held):\n    return descr\n',
+             '', 1)),
+        ('the conditions the operation had forgotten',
+         sub(OPTIONAL_OUTPUTS, '  return descr.under([*held, place])\n', '  return descr.under([place])\n', 1)),
+        ('an offset added to a null pointer',
+         sub(PTR, "    if getattr(obj, 'optional', False):\n      # Null", "    if False:\n      # Null", 1)),
+        ('the output read for whether there is one',
+         sub(CONDITIONAL, "    return bool(getattr(symbol.obj, 'optional', False))\n", '    return False\n', 1)),
+        ('a kernel that does not say so',
+         sub(GEN, "      if obj.optional:\n        row['optional'] = True\n", '', 1)),
+        ('a description that says nothing of it read as one that leaves out none',
+         sub(YATETO, "    if 'optional' not in d['flags'] and self._version not in (7, 8):\n",
+             '    if False:\n', 1)),
+        ('what the description says forgotten',
+         sub(YATETO, "    self._cache[name].optional = bool(d['flags'].get('optional', False))\n", '', 1)),
+    ]),
     'ceilingdispatch': ('tests/generators/test_ceiling_dispatch.py -n 4', [
         ('the room asked about without its shared memory allowed',
          sub(CUDA_LEXIC, '      cudaFuncSetAttribute({func_name}, cudaFuncAttributeMaxDynamicSharedMemorySize, {shmem});\n'

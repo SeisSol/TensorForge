@@ -7355,6 +7355,9 @@ class Generator:
         row['family'] = obj.selection.family.name
         row['by'] = [[choice.number.tensor.name, list(cell(choice.number)),
                       choice.apart] for choice in obj.selection.by]
+      # An element may leave it out, by a null pointer (`Tensor.optional`).
+      if obj.optional:
+        row['optional'] = True
       # The kernel takes the description's numbers for it, and the pointer
       # the caller still passes is not read (`argument_constants`).
       if getattr(symbol, 'embedded', None) is not None:

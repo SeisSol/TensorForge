@@ -401,11 +401,15 @@ class GetElementPtr(AbstractInstruction):
       raise InternalError(f'{self._src.name}: no element address for '
                           f'{obj.addressing}')
     source = self._context.target.lexic.batch_source(self.source_name())
+    address = f'&{source}[{entry}][{sub}{offset}{extra}]'
+    if getattr(obj, 'optional', False):
+      # Null as it stands in the table, whatever would be added to it.
+      return self._element_pointer(
+          f'({source}[{entry}] != nullptr ? {address} : nullptr)')
     coherent = self._coherent_entry(f'{source}[{entry}]')
     if coherent is not None:
       return self._element_pointer(f'({coherent} + ({sub}{offset}{extra}))')
-    return self._element_pointer(
-        f'&{source}[{entry}][{sub}{offset}{extra}]')
+    return self._element_pointer(address)
 
   def _member_address(self, element: str, offset: int) -> str:
     """The address of the member that element `element` chooses
@@ -1740,6 +1744,23 @@ def _beside(context, tensor) -> GetElementPtr:
   from types import SimpleNamespace
   return GetElementPtr(context, SimpleNamespace(name=tensor.name, obj=tensor),
                        None)
+
+
+def has_place(builder, symbol):
+  """Whether the element has a place for the output that `symbol` is the
+  binding of (`Tensor.optional`), as a value: the pointer is not null."""
+  bound = symbol.pir_buffer(builder)
+  return is_place(builder, symbol.name if bound is None else bound)
+
+
+def is_place(builder, pointer):
+  """Whether `pointer`, a binding or the name of one, is not null, as a
+  value."""
+  from tensorforge.backend.pir.core import BOOL
+  text, args = ((pointer, ()) if isinstance(pointer, str)
+                else ('{0}', (pointer,)))
+  return builder.rawexpr(f'{text} != nullptr', *args, type_=BOOL, pure=True,
+                         hint='place')
 
 
 def number_of(context, view, element: str) -> str:

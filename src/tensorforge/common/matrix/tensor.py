@@ -51,6 +51,13 @@ class Tensor:
         #: storage of its own.  Not a parameter either: the family is, and the
         #: number that chooses.
         self.selection = None
+        #: Whether an element may leave the tensor out, an output of the
+        #: kernel: its pointer to it is null then, and nothing is stored
+        #: (`generators.optional_outputs`).
+        self.optional = False
+        #: Of a temporary, the output whose place it takes in the list, one
+        #: that an element may leave out: it is copied there at the end.
+        self.stands_for = None
         #: Scalars one *logical* element occupies in memory.
         #:
         #: One for every tensor the frontend describes, and that is the whole

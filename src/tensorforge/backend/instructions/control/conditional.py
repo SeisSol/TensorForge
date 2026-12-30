@@ -8,6 +8,7 @@ from typing import List, Tuple
 from tensorforge.common.context import Context
 from tensorforge.backend.pir.core import BOOL, Access, Effect, MemSpace
 from ..abstract_instruction import AbstractInstruction
+from ..ptr_manip import has_place
 from tensorforge.backend.pir.core import Uniformity
 
 
@@ -28,7 +29,9 @@ class GuardedRegion(AbstractInstruction):
 
   def __init__(self, context: Context, literals, region):
     super().__init__(context)
-    #: `(symbol, negated)` per literal, in the order yateto stated them.
+    #: `(symbol, negated)` per literal, in the order yateto stated them.  Of
+    #: an output that an element may leave out, whether it has a place for it
+    #: (`plan.descriptions.PlaceLiteral`): nothing reads such an output.
     self._literals = list(literals)
     self._region = list(region)
     self._confine_region()
@@ -106,7 +109,7 @@ class GuardedRegion(AbstractInstruction):
     out = []
     for symbol, _ in self._literals:
       space = MemSpace.from_symbol_type(getattr(symbol, 'stype', None))
-      if space is not MemSpace.NONE:
+      if space is not MemSpace.NONE and not self._asks_for_place(symbol):
         out.append(Access(Effect.READ, space, symbol))
     for instr in self._region:
       out.extend(instr.accesses())
@@ -119,6 +122,10 @@ class GuardedRegion(AbstractInstruction):
 
   # -- emission ---------------------------------------------------------- #
 
+  @staticmethod
+  def _asks_for_place(symbol) -> bool:
+    return bool(getattr(symbol.obj, 'optional', False))
+
   def _condition(self, builder):
     """The conjunction, as one value.
 
@@ -129,7 +136,8 @@ class GuardedRegion(AbstractInstruction):
     """
     value = None
     for symbol, negated in self._literals:
-      literal = symbol.load(builder, self._context, None, [], False)
+      literal = (has_place(builder, symbol) if self._asks_for_place(symbol)
+                 else symbol.load(builder, self._context, None, [], False))
       if negated:
         literal = builder.op('eq', BOOL, literal, 0, hint='g')
       value = literal if value is None else builder.op('and', BOOL, value,

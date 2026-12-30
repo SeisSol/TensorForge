@@ -8,16 +8,18 @@ SeisSol generates its face traces one way where the installed TensorForge
 restates a product over blocks of rows (`row_blocks`) and another where it
 does not, and its plasticity as one kernel, which reads the stress and
 writes it at its end, where such a write reaches the tensor
-(`staged_writes`) and as a chain of kernels where it may not.  It asks by
-name and device backend before it generates.  What is checked here: that
-each is answered yes under the backends its kernels were checked under
-(`CHECKED`) and no under every other -- ESIMD refuses `row_blocks` and
-nobody has compared the numbers of its staged writes, HIP is not checked
-for `row_blocks` yet and AdaptiveCpp for neither; that a name this
-TensorForge does not know is answered no; and that under every backend
-answered yes the feature is there: SeisSol's statement of the traces
-generates with its output in blocks, and a tensor read and written later is
-NumPy's.
+(`staged_writes`) and as a chain of kernels where it may not; and its
+predictor stores the derivatives by one launch for all cells where a cell
+may leave them out (`optional_outputs`).  It asks by name and device
+backend before it generates.  What is checked here: that each is answered
+yes under the backends its kernels were checked under (`CHECKED`) and no
+under every other -- ESIMD refuses `row_blocks` and nobody has compared the
+numbers of its staged writes, HIP is not checked for `row_blocks` yet and
+AdaptiveCpp for none; that a name this TensorForge does not know is
+answered no; and that under every backend answered yes the feature is
+there: SeisSol's statement of the traces generates with its output in
+blocks, a tensor read and written later is NumPy's, and an output that some
+elements leave out is so in the others.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ import copy
 import pytest
 
 import tensorforge
+from small_lists import Operations
 from sycl_oracle import deviations
 from test_row_blocks import (ORDERS, QUANTITIES, _context, _description,
                              _generate, _read)
@@ -38,7 +41,8 @@ BACKENDS = ('cuda', 'hip', 'oneapi', 'acpp', 'esimd', 'hipsycl', 'dpcpp')
 
 #: The features, and the backends each one's kernels were checked under.
 CHECKED = {'row_blocks': {'cuda'},
-           'staged_writes': {'cuda', 'hip', 'oneapi'}}
+           'staged_writes': {'cuda', 'hip', 'oneapi'},
+           'optional_outputs': {'cuda', 'hip', 'oneapi'}}
 
 #: An architecture of each backend a feature is answered yes for.
 ARCHS = {'cuda': 'sm_90a', 'hip': 'gfx942', 'oneapi': 'pvc'}
@@ -85,3 +89,14 @@ def test_where_staged_writes_is_answered_yes_the_write_reaches_the_tensor(
     worst = deviations(numpys, _generate(
         built, _context(ARCHS[backend], 'd', backend)))
     assert set(worst) == {'X'} and worst['X'] < 1e-13, worst
+
+
+@pytest.mark.parametrize('backend',
+                         sorted(tensorforge.FEATURES['optional_outputs']))
+def test_where_optional_outputs_is_answered_yes_an_element_leaves_one_out(
+        backend):
+    """`D`, which `C` is made of, stored where its pointer is not null."""
+    ops = Operations(optional='D')
+    ops.product('D', 'A', 'B')
+    ops.product('C', 'D', 'A')
+    assert not ops.wrong(ARCHS[backend], backend=backend)

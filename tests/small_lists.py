@@ -56,12 +56,14 @@ class Operations:
     memory holds, in the order it holds them: the rest is zero.  `numbers`
     are those of a constant that the generator is told, and `alignment` the
     bytes it is told the buffers' addresses are multiples of.  `choices` are
-    integers, each with the number that all of its entries are below."""
+    integers, each with the number that all of its entries are below, and
+    `optional` outputs that some elements of the batch leave out."""
 
     def __init__(self, flags='', temporaries='', shapes=None, stored=None,
                  cells=None, datatype=Datatype.F64, constants='',
-                 numbers=None, alignment=0, choices=None):
+                 numbers=None, alignment=0, choices=None, optional=''):
         self.flags = flags.split()
+        self.optional = optional.split()
         self.choices = choices or {}
         self.temporaries = temporaries.split()
         self.constants = constants.split()
@@ -290,6 +292,8 @@ class Operations:
                        if name in self.cells else {})
             self.tensors[name] = Tensor(
                 list(shape), (Addressing.NONE if name in self.constants
+                              else Addressing.PTR_BASED
+                              if name in self.optional
                               else Addressing.STRIDED),
                 BoundingBox(list(lower), list(upper)), alias=name,
                 is_tmp=name in self.temporaries, **pattern,
@@ -297,6 +301,7 @@ class Operations:
                 datatype=(Datatype.BOOL if name in self.flags
                           else Datatype.I32 if name in self.choices
                           else self.datatype))
+            self.tensors[name].optional = name in self.optional
         if at is not None:
             row, column, rows, columns = at
             return SubTensor(self.tensors[name],
@@ -373,8 +378,10 @@ class Operations:
         something else in that tensor than NumPy does; and under `shared
         memory` what it reaches there that the launch does not ask for, and
         what the device refuses of the launch.  Of `batch` elements, or as
-        many as the conditions have combinations, all but the `masked` ones,
-        which are to stay as they are."""
+        many as the conditions have combinations -- three times as many where
+        an output may be left out, which the first of these do not, the
+        second all do and the third do at random -- all but the `masked`
+        ones, which are to stay as they are."""
         options.setdefault('backend',
                            'hip' if arch.startswith('gfx') else 'cuda')
         return self.wrong_in(self.build(arch, **options), races, batch,
@@ -388,7 +395,7 @@ class Operations:
         given = [f for f in self.flags
                  if f in self.tensors and f not in self.temporaries]
         taken = list(itertools.product([1, 0], repeat=len(given)))
-        elements = max(batch, len(taken))
+        elements = max(batch, len(taken) * (3 if self.optional else 1))
         flags = {f: [taken[e % len(taken)][k] for e in range(elements)]
                  for k, f in enumerate(given)}
         # Neighbors choose differently, and two choices not alike.
@@ -396,6 +403,10 @@ class Operations:
         flags.update({name: [int(x) for x in draw.integers(
             0, below, elements * max(1, int(np.prod(self._shape(name)))))]
             for name, below in self.choices.items() if name in self.tensors})
+        absent = {name: {e for e in range(elements)
+                         if (e // len(taken) == 1 or e // len(taken) > 1
+                             and draw.integers(0, 2))}
+                  for name in self.optional if name in self.tensors}
         lanes, mults = kernel_eval.launch_geometry(generator.get_launcher())
         text = generator.get_kernel()
         if 'sycl::queue' in text:
@@ -419,6 +430,8 @@ class Operations:
             wave=generator._context.target.hw.vec_unit_length,
             starts=dict.fromkeys(names.values(), max(
                 1, self.alignment // self.datatype.size())),
+            nulls={names[name]: left_out
+                   for name, left_out in absent.items()},
             preset={'flags0': [e not in masked for e in range(elements)],
                     **{names[f]: flags[f] for f in flags},
                     # Nothing of an operator the kernel does not take but
@@ -432,12 +445,14 @@ class Operations:
             tensor, whole = self.tensors[name], np.zeros(self._shape(name))
             if name in self.numbers:
                 return self._held(name, np.asarray(self.numbers[name]))
-            first = (0 if name in self.constants
+            own = name in self.optional
+            first = (0 if own or name in self.constants
                      else element * int(tensor.storage_volume()))
             for slot, cell in enumerate(_stored_cells(tensor)):
                 if cell is None:
                     continue
-                at = (names[name], first + slot)
+                at = (names[name] + (f'@{element}' if own else ''),
+                      first + slot)
                 before = (flags[name][first + slot] if name in flags
                           else start.read(*at))
                 whole[cell] = memory.get(at, before) if behind else before
@@ -447,7 +462,8 @@ class Operations:
         for element in range(elements):
             want = {name: read(name, element, False) for name in names}
             if element not in masked:
-                want = self.expected(want)
+                want = {name: want[name] if element in absent.get(name, ())
+                        else now for name, now in self.expected(want).items()}
             for name in names:
                 largest = max(np.abs(want[name]).max(), 1e-30)
                 off = np.abs(read(name, element, True) - want[name]).max()

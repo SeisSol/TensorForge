@@ -376,10 +376,10 @@ def _read(description):
     return DescriptionReader(None, {}).read(description)[1]
 
 
-def test_the_interface_is_version_8_and_reads_7():
+def test_the_interface_is_version_9_and_reads_7_and_8():
     from tensorforge.frontend.yateto import YatetoFrontend
-    assert YatetoFrontend.INTERFACE_VERSION == 8
-    assert YatetoFrontend.READABLE_VERSIONS == (7, 8)
+    assert YatetoFrontend.INTERFACE_VERSION == 9
+    assert YatetoFrontend.READABLE_VERSIONS == (7, 8, 9)
 
 
 def test_a_version_7_description_reads_with_the_default_bindings():
@@ -425,6 +425,38 @@ def test_a_binding_the_reader_cannot_take_is_refused(tensor, why):
     with pytest.raises(NotImplementedError, match=why):
         _read(_description(8, [tensor, _tensor("B", "n&+o&"),
                                _tensor("C", "n&+o&")]))
+
+
+def _leaving_out(version, *names):
+    """A description that says of each tensor whether an element may leave it
+    out: `names`."""
+    out = _description(version, [_tensor(n, "n&+o&") for n in "ABC"])
+    for tensor in out["tensors"]:
+        tensor["flags"]["optional"] = tensor["name"] in names
+    return out
+
+
+def test_version_9_states_which_outputs_an_element_may_leave_out():
+    cache = _read(_leaving_out(9, "C"))
+    assert [n for n in "ABC" if cache[n].optional] == ["C"]
+    assert not any(t.optional for t in _read(_leaving_out(9)).values())
+
+
+def test_a_version_9_tensor_that_does_not_say_so_is_refused():
+    """The kernel would store through a null pointer."""
+    description = _leaving_out(9, "C")
+    del description["tensors"][2]["flags"]["optional"]
+    with pytest.raises(NotImplementedError,
+                       match="tensor C: interface version 9 states whether an "
+                             "element may leave a tensor out"):
+        _read(description)
+
+
+@pytest.mark.parametrize("version,binding", [(7, None), (8, "default")])
+def test_by_an_older_one_every_element_has_every_output(version, binding):
+    cache = _read(_description(version, [
+        _tensor(n, "n&+o&", binding) for n in "ABC"]))
+    assert not any(cache[n].optional for n in "ABC")
 
 
 def test_the_emitted_call_site_names_the_struct_members():

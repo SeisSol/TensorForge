@@ -124,6 +124,11 @@ class Addressing(enum.Enum):
     """Whether an element is reached through the launch's index list."""
     return self in (Addressing.INDEXED, Addressing.INDEXED_POINTER)
 
+  def by_pointer(self) -> bool:
+    """Whether an element's data lies where a pointer of its own says, which
+    may say that there is none."""
+    return self in (Addressing.PTR_BASED, Addressing.INDEXED_POINTER)
+
   def follows_pointer(self) -> bool:
     """Whether computing an element's address reads memory the element
     names: its pointer (`PTR_BASED`), its entry of the index list

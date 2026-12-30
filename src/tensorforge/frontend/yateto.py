@@ -494,12 +494,18 @@ class DescriptionReader(Reader):
 
     values = self._values(d['values'])
     is_temporary = d['flags']['temporary']
+    if 'optional' not in d['flags'] and self._version not in (7, 8):
+      # Version 9 states it for every tensor.
+      raise NotImplementedError(
+        f'tensor {name}: interface version {self._version} states whether '
+        f'an element may leave a tensor out, and this one does not.')
 
     self._cache[name] = Tensor(shape, addressing, bbox, name, is_temporary, spp,
                                values, datatype, d.get('alignment', 0),
                                residence=residence,
                                attrs=self._tensor_attrs(name, d.get('attrs')))
     self._cache[name].start_alignment = self._starts_on(d, datatype)
+    self._cache[name].optional = bool(d['flags'].get('optional', False))
 
   def _starts_on(self, d, datatype) -> int:
     """What each element of a tensor starts on, in bytes: the base of the
@@ -984,14 +990,19 @@ class YatetoFrontend:
   #: 8: a tensor's `binding` -- a stride, an offset, slots and a slot of its
   #:    own, numbers or `'runtime'` -- and the formulas of the indexed kinds
   #:    (`Addressing.INDEXED`, `INDEXED_POINTER`).
-  INTERFACE_VERSION = 8
+  #: 9: among a tensor's `flags`, `optional`: an output that an element may
+  #:    leave out, by a null pointer in the array of them
+  #:    (`Tensor.optional`).  A kernel that ignored it would store through
+  #:    that pointer.
+  INTERFACE_VERSION = 9
 
   #: The versions a description may state.  7 as well as 8: a version 7
   #: description has no binding because it could state none, and every
   #: formula it has means the defaults, which is what an absent binding is
   #: read as (`DescriptionReader._bound`) -- so the recordings made against
-  #: it read as they always did.  Anything else is refused.
-  READABLE_VERSIONS = (7, 8)
+  #: it read as they always did.  So do those of version 8, in which every
+  #: element has every output.  Anything else is refused.
+  READABLE_VERSIONS = (7, 8, 9)
 
   #: The kernels built here read their operands as the device holds them.
   #:

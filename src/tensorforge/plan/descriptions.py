@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
+import copy
+
 import numpy as np
 
 from tensorforge.common.exceptions import GenerationError, InternalError
@@ -35,6 +37,9 @@ class GuardLiteral:
 
   __slots__ = ('tensor', 'version', 'negated')
 
+  #: Whether the kernel reads the tensor to know.
+  READ = True
+
   def __init__(self, tensor, version=0, negated=False):
     self.tensor = tensor
     self.version = version
@@ -55,6 +60,27 @@ class GuardLiteral:
   def __str__(self):
     name = getattr(getattr(self.tensor, 'tensor', None), 'alias', None) or str(self.tensor)
     return f'{"!" if self.negated else ""}{name}@{self.version}'
+
+
+class PlaceLiteral(GuardLiteral):
+  """One term of a guard: that the element has a place for `tensor`, a view
+  of an output it may leave out (`Tensor.optional`).
+
+  What says so is the element's pointer, which is null or is not from the
+  first operation to the last: the kernel reads nothing of the tensor for
+  it, and there is one version."""
+
+  __slots__ = ()
+
+  READ = False
+
+  def __init__(self, tensor):
+    self.tensor = tensor
+    self.version = 0
+    self.negated = False
+
+  def __str__(self):
+    return f'a place for {self.tensor.tensor.alias}'
 
 
 class OperationDescription:
@@ -82,8 +108,11 @@ class OperationDescription:
     builder resolves them as such, while these are read to decide whether the
     operation runs at all. A section still has to stage them, so whatever
     walks the section has to see both.
+
+    Not an output that the guard asks for a place for (`PlaceLiteral`).
     """
-    return [literal.tensor for literal in (self.condition or ())]
+    return [literal.tensor for literal in (self.condition or ())
+            if literal.READ]
 
   def side_reads(self) -> List:
     """The views the kernel reads for this operation beside its operands:
@@ -99,6 +128,41 @@ class OperationDescription:
         out += selection.reads()
       out += [number for number in getattr(view, 'selectors', None) or ()
               if number is not None]
+    return out
+
+  def renamed(self, old, new) -> 'OperationDescription':
+    """The operation with the tensor `new` where it names `old`: itself where
+    it does not."""
+    def view(x):
+      if getattr(x, 'tensor', None) is not old:
+        return x
+      out = copy.copy(x)
+      out.tensor = new
+      return out
+
+    def literal(x):
+      out = copy.copy(x)
+      out.tensor = view(x.tensor)
+      return out
+
+    if all(x.tensor is not old
+           for x in (*self.matrix_list(), *self.side_reads())):
+      return self
+    out = copy.copy(self)
+    for one in ('dest', 'var'):
+      if hasattr(out, one):
+        setattr(out, one, view(getattr(out, one)))
+    for some in ('ops', 'srcs'):
+      if hasattr(out, some):
+        setattr(out, some, [view(x) for x in getattr(out, some)])
+    if out.condition:
+      out.condition = [literal(x) for x in out.condition]
+    return out
+
+  def under(self, condition: Optional[List]) -> 'OperationDescription':
+    """The operation under `condition` in place of its own."""
+    out = copy.copy(self)
+    out.condition = condition or None
     return out
 
   def barrier(self):

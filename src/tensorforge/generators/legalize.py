@@ -34,6 +34,8 @@ Per descriptor, in list order:
 * a product over blocks of an operand's rows, `C[m,q,f] = A[m,f,k] B[k,q]`,
   is one matrix product, `A`'s blocks stacked into its rows and the
   destination stored in blocks of them (`_stacked_rows`);
+* what is stored to an output that an element may leave out is stored under
+  the condition that it does not (`optional_outputs`);
 
 and an operation with a number for an operand drops it where an identity
 makes it the same function of the others (`_simplify`).
@@ -57,6 +59,7 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.selection import member
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import Operation
+from tensorforge.generators import optional_outputs
 from tensorforge.plan.descriptions import (ElementwiseDescr,
                                            GuardLiteral,
                                            MultilinearDescr,
@@ -66,7 +69,7 @@ from tensorforge.plan.descriptions import (ElementwiseDescr,
 def legalize(descr_list: List) -> List:
   """`descr_list` with every descriptor the builders take as it is, and
   every other one replaced by those it stands for."""
-  return _Legalizer().run(descr_list)
+  return optional_outputs.placed(_Legalizer().run(descr_list))
 
 
 def _is_num(x) -> bool:
@@ -518,6 +521,8 @@ def _restated(tensor, shape, data) -> Tensor:
                 datatype=tensor.datatype, alignment=tensor.alignment,
                 residence=tensor.residence, attrs=tensor.attrs)
   twin.name = tensor.name
+  twin.optional = tensor.optional
+  twin.stands_for = tensor.stands_for
   twin.restates = tensor
   return twin
 

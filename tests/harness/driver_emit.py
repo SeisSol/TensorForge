@@ -175,6 +175,24 @@ def device_layout(op, batch: int, indices=None):
                               f"{op.addressing!r} addressing")
 
 
+def pointer_entry(op, element: int, indices=None) -> int:
+    """Which entry of an operand's table of pointers is element `element`'s:
+    its own, or that of its cell, which has `slots` of them."""
+    if op.addressing == "indexed_pointer":
+        return int(indices[element]) * op.slots + op.slot
+    return int(element)
+
+
+def _left_out(op, absent) -> str:
+    """The statement that makes null the pointers of the elements that leave
+    an output out, or need an input for nothing."""
+    entry = (f"h_elementIndices[e] * (size_t){op.slots}u + {op.slot}u"
+             if op.addressing == "indexed_pointer" else "e")
+    elements = ", ".join(str(e) for e, out in enumerate(absent) if out)
+    return (f"    for (size_t e : {{{elements}}}) if (e < batch)"
+            f" h_p_{op.kernel_name}[{entry}] = nullptr;")
+
+
 def device_layout_code(op, per_name: str = "") -> str:
     """The length of `device_layout`, as C++ over `batch` and `cells`."""
     per = op.storage_volume or op.volume
@@ -532,8 +550,11 @@ int main(int argc, char** argv) {{
 """
 
 
-def emit(generator, backend: str, default_batch: int, scalars=None) -> str:
-    """Return full driver source text for one generated kernel."""
+def emit(generator, backend: str, default_batch: int, scalars=None,
+         absent=None) -> str:
+    """Return full driver source text for one generated kernel.  `absent`
+    says of an output, by alias, which elements leave it out, and of an
+    input which need it for nothing."""
     if backend == "cuda":
         preamble = _PREAMBLE_CUDA
     elif backend == "hip":
@@ -648,6 +669,8 @@ def emit(generator, backend: str, default_batch: int, scalars=None) -> str:
                 f"    for (size_t c = 0; c < cells; ++c)"
                 f" h_p_{op.kernel_name}[c * (size_t){op.slots}u + {op.slot}u]"
                 f" = d_{op.kernel_name} + c * (size_t){block}u;")
+            if any((absent or {}).get(op.alias, ())):
+                h2d.append(_left_out(op, absent[op.alias]))
             h2d.append(
                 f"    DEV_MEMCPY_H2D(d_p_{op.kernel_name}, h_p_{op.kernel_name}, {ptr_size});"
             )
@@ -679,6 +702,8 @@ def emit(generator, backend: str, default_batch: int, scalars=None) -> str:
                 f" h_p_{op.kernel_name}[i] = d_{op.kernel_name}"
                 f" + i * (size_t){per_element}u;"
             )
+            if any((absent or {}).get(op.alias, ())):
+                h2d.append(_left_out(op, absent[op.alias]))
             h2d.append(
                 f"    DEV_MEMCPY_H2D(d_p_{op.kernel_name}, h_p_{op.kernel_name}, {ptr_size});"
             )

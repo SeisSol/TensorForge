@@ -40,8 +40,13 @@ def use_fusedgemm_cost():
 #:     the explicit-SIMD backend has the change, but no check of its
 #:     numbers; AdaptiveCpp reads it where it is as well and is not
 #:     checked yet.
+#:   'optional_outputs' -- an output with the flag `optional`, from version
+#:     9 of the description on: an element whose pointer to it is null has
+#:     no place for it, and the kernel stores nothing there.  What the
+#:     output alone is made of, that element neither computes nor reads.
 FEATURES = {'row_blocks': frozenset({'cuda'}),
-            'staged_writes': frozenset({'cuda', 'hip', 'oneapi'})}
+            'staged_writes': frozenset({'cuda', 'hip', 'oneapi'}),
+            'optional_outputs': frozenset({'cuda', 'hip', 'oneapi'})}
 
 def supports(feature, backend):
     """Whether this TensorForge does `feature` (a name of FEATURES) for the

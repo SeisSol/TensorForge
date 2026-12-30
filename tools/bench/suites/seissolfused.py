@@ -151,7 +151,7 @@ def combine_descriptions(described: Sequence[Tuple[str, Dict]],
     if not keep_derivatives:
         for t in tensors.values():
             if DERIVATIVE.match(t['name']):
-                t['flags'] = dict(t['flags'], temporary=True)
+                t['flags'] = dict(t['flags'], temporary=True, optional=False)
                 # As yateto states a temporary: strided per element, which
                 # no one binds.
                 t['addressing'] = 'n*N+o&'

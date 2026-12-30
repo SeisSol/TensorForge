@@ -161,8 +161,10 @@ def _guarded(d, step):
     """`step` where every condition of the operation's guard holds, and where
     one does not nothing: what it would have written stays, the zeros of an
     assignment included.  Asked when the operation's turn comes, so that a
-    condition written again is read as it is by then."""
-    literals = [(literal.tensor.tensor.alias, bool(literal.negated))
+    condition written again is read as it is by then.  Whether an element has
+    a place for an output is an array of its own, named for what it says."""
+    literals = [(literal.tensor.tensor.alias if literal.READ else str(literal),
+                 bool(literal.negated))
                 for literal in d.condition]
 
     def run(arrays):

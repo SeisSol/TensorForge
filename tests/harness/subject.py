@@ -19,6 +19,8 @@ against the description's own arithmetic (`harness.evaluate`):
   forgotten or taken for another shows;
 * a kernel that finds its elements by the numbers of their cells is handed a
   list of cells in no order and with others between them;
+* an output that an element may leave out is left out by some, whose pointer
+  to it is null;
 * a store beside the elements' cells, which no tensor shows, is looked for on
   the oracle (`oracle.Outside`).
 """
@@ -37,11 +39,13 @@ import numpy as np
 
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
+from tensorforge.common.matrix.tensor import SubTensor
 from tensorforge.common.options import Options
 from tensorforge.frontend.yateto import DescriptionReader
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.legalize import legalize
-from tensorforge.plan.descriptions import BarrierDescription
+from tensorforge.generators.optional_outputs import places_asked
+from tensorforge.plan.descriptions import BarrierDescription, PlaceLiteral
 from tensorforge.reference import kernel_eval
 
 from . import driver_emit, evaluate, layout, oracle, runner
@@ -155,7 +159,14 @@ class Subject:
             for op in d.operations():
                 if isinstance(op, BarrierDescription):
                     continue
+                # What stands for an output that an element may leave out is
+                # the description's, and the copy to that of all of it is not.
+                copied = [view.tensor.stands_for for view in op.reads()] == [
+                    op.writes().tensor]
                 for view in (*op.matrix_list(), *op.side_reads()):
+                    stands_for = view.tensor.stands_for
+                    if stands_for is not None and not copied:
+                        views.setdefault(stands_for.alias, []).append(view)
                     selection = view.tensor.selection
                     for choice in () if selection is None else selection.by:
                         number = choice.number.tensor.alias
@@ -165,7 +176,8 @@ class Subject:
                     # A member has no memory of its own but its family's.
                     if not view.tensor.is_tmp and selection is None:
                         self.tensors.setdefault(view.tensor.alias, view.tensor)
-                        views.setdefault(view.tensor.alias, []).append(view)
+                        views.setdefault(view.tensor.alias, []).extend(
+                            [] if copied else [view])
                 if not op.writes().tensor.is_tmp:
                     self.written.add(op.writes().tensor.alias)
         #: A scalar's value, by alias: the description's, or one of its own.
@@ -181,6 +193,16 @@ class Subject:
             self.before[alias] = box = self._numbers(alias, t)
             arrays[alias] = whole = np.zeros((len(box), *evaluate.extent(t)))
             whole[(slice(None), *self._box(t))] = box
+        #: Which elements leave an output out, by alias.
+        self.absent: Dict[str, np.ndarray] = {
+            alias: _rng('absent', alias, batch).permutation(batch) < batch // 2
+            for alias, t in self.tensors.items() if t.optional}
+        arrays.update((str(PlaceLiteral(SubTensor(self.tensors[alias]))),
+                       ~left_out.reshape(-1, 1))
+                      for alias, left_out in self.absent.items())
+        #: And which need an input for nothing, by alias, since only such
+        #: outputs are made of it: their pointer to it leads nowhere.
+        self.unneeded = self._unneeded(descrs)
         evaluate.evaluate(descrs, arrays, functions)
         #: The outputs' boxes as NumPy leaves them.
         self.expected = {}
@@ -197,6 +219,21 @@ class Subject:
                                                  view.bbox.upper(),
                                                  view.offset))] = True
             self.padding[alias] = ~named[box]
+
+    def _unneeded(self, descrs) -> Dict[str, np.ndarray]:
+        needed: Dict[str, np.ndarray] = {}
+        for op in (op for d in descrs for op in d.operations()):
+            runs = np.ones(self.batch, dtype=bool)
+            for output in places_asked(op):
+                runs[self.absent[output.alias]] = False
+            for view in (*op.reads(), *op.side_reads()):
+                tensor, alias = view.tensor, view.tensor.alias
+                if (self.tensors.get(alias) is tensor
+                        and alias not in self.written
+                        and tensor.addressing.kind.by_pointer()):
+                    needed[alias] = needed.get(alias, False) | runs
+        return {alias: np.logical_not(some)
+                for alias, some in needed.items() if not some.all()}
 
     def descrs(self) -> list:
         """A fresh list each time: a build writes into what it is handed."""
@@ -270,7 +307,8 @@ class Subject:
         strays: List = []
         memory = oracle.run(gen, operands, buffers, self.batch, self.cells,
                             races=races, mults=mults, limit=HOST_LIMIT,
-                            strays=strays)
+                            strays=strays, absent=self.absent,
+                            unneeded=self.unneeded)
         verdict = Verdict(races=[str(r) for r in races],
                           strays=[str(s) for s in strays])
         for op in ops:
@@ -337,7 +375,9 @@ class Subject:
         self._judge(verdict, runner.execute(
                         gen, target, cache_root, tensorforge_include,
                         self.batch, self.before, indices=self.cells,
-                        scalars=self.scalars, runtime_timeout=timeout),
+                        scalars=self.scalars,
+                        absent={**self.absent, **self.unneeded},
+                        runtime_timeout=timeout),
                     lambda want: DEVICE_TOLERANCE[self.datatype]
                     * _largest(want),
                     padding_kept)

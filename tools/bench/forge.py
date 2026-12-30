@@ -90,7 +90,11 @@ def _forge_addressing(tensor: Dict) -> str:
     """How gemmforge and chainforge spell the tensor's addressing; refused
     where they have no spelling -- the index list's formulas, and a binding
     with a stride, an offset or a slot of its own (interface version 8),
-    which they would read at the default."""
+    which they would read at the default -- and for an output that an element
+    may leave out (version 9): they store through every pointer."""
+    if tensor['flags'].get('optional'):
+        raise ValueError(f"{tensor['name']}: an element may leave it out, "
+                         f"and gemmforge and chainforge store it anyway")
     formula = tensor['addressing']
     binding = tensor.get('binding')
     if formula not in ADDRESSING or (
