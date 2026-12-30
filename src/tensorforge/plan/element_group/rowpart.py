@@ -32,7 +32,7 @@ import numpy as np
 
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.tensor import SubTensor
-from tensorforge.plan.element_group.model import _range, _stand_in
+from tensorforge.plan.element_group.model import Range, _range, _stand_in
 
 
 class Taken(NamedTuple):
@@ -57,6 +57,10 @@ class Taken(NamedTuple):
     def each(self) -> int:
         """The rows of a member."""
         return len(self.rows) // self.members
+
+    def span(self) -> Range:
+        """From the first to the last of the rows it takes."""
+        return min(self.rows), max(self.rows) + 1
 
     def plain(self) -> bool:
         """Whether every row is taken for itself."""
@@ -218,25 +222,29 @@ class _Rows:
             if op.guarded() or not _plain(op) or (
                     rows is not None and _range(op.dest, 0) != (0, rows)):
                 return None
-            # The axes that are a row, with the rows there are: the result's
-            # first, and the one that a constant takes it to.
+            # The axes that are a row, with the rows there are and the first
+            # and the last that are read: the result's first, and the one
+            # that a constant takes it to, which need not take them all.
             carried = {} if rows is None else {0: rows}
+            spans = {} if rows is None else {0: (0, rows)}
             taking = set()
             for k, (sub, axes) in enumerate(zip(op.ops, op.target)):
                 if (rows is not None and len(axes) == 2 and axes[0] == 0
                         and axes[1] < 0):
                     taken = taken_rows(sub.tensor)
-                    if taken is not None:
+                    if (taken is not None and _holds(sub, 0, spans[0])
+                            and _holds(sub, 1, taken.span())):
                         self.taken[id(sub.tensor)] = taken
                         carried[axes[1]] = taken.height
+                        spans[axes[1]] = taken.span()
                         taking.add(k)
             for k, (sub, axes) in enumerate(zip(op.ops, op.target)):
                 if k in taking:
                     continue
                 t = sub.tensor
                 mine = [i for i, a in enumerate(axes) if a in carried]
-                if mine and (mine != [0] or t.has_values() or _range(
-                        sub, 0) != (0, carried[axes[0]])):
+                if mine and (mine != [0] or t.has_values()
+                             or not _holds(sub, 0, spans[axes[0]])):
                     return None
                 if mine and any(a < 0 for a in axes[1:]):
                     self.mixing.add(n)
@@ -259,6 +267,13 @@ class _Rows:
         behind them what they store last."""
         first = self.writers.get(id(tensor), (len(self.ops),))[0]
         return first < (len(self.ops) if self.behind else place)
+
+
+def _holds(sub, axis: int, span: Range) -> bool:
+    """Whether the operand has all of `span` on `axis`: what the operation
+    leaves out of a tensor is zero to it, whatever memory has there."""
+    first, end = _range(sub, axis)
+    return first <= span[0] and span[1] <= end
 
 
 def _plain(op) -> bool:

@@ -241,6 +241,59 @@ def test_rows_that_nothing_makes_keep_all_with_the_columns(first, arch):
     assert ops.wrong(arch, **SLOTS) == {}
 
 
+def _of_a_window(window, views='both', held=False):
+    """`S = P B`, where `P` takes the last ten of the twenty rows of `B`, over
+    those of `window` alone, `U = S L` and `C += D U`: the window is that of
+    both operands' `views`, or of the one that this names.  `held`: `B` is an
+    intermediate, `A M`."""
+    picks, lift = np.zeros((10, 20)), np.arange(1.0, 201).reshape(20, 10)
+    picks[np.arange(10), 19 - np.arange(10)] = 1.0
+    ops = Operations(
+        temporaries='S U B' if held else 'S U', constants='P D',
+        numbers={'P': picks, 'D': lift % 7 - 3}, datatype=Datatype.F64,
+        shapes={'P': (10, 20), 'D': (20, 10), 'L': (9, 9), 'M': (9, 9),
+                **{x: (20, 9) for x in 'ABC'}, **{x: (10, 9) for x in 'SU'}})
+    if held:
+        ops.product('B', 'A', 'M')
+    if views == 'rows':
+        ops.windowed('S', 'P', 'B', rows=window)
+    else:
+        ops.windowed('S', 'P', 'B', inner=window)
+    taking = ops.descriptions[-1]
+    if views == 'rows':
+        taking.dest = SubTensor(taking.dest.tensor)
+    elif views != 'both':
+        whole = ('constant', 'operand').index(views) - 1
+        taking.ops[whole] = SubTensor(taking.ops[whole].tensor)
+    ops.product('U', 'S', 'L')
+    ops.product('C', 'D', 'U', add=True)
+    return ops
+
+
+#: Windows of the twenty rows, whose they are, and whether they have the rows
+#: that the constant takes.
+WINDOWS = [((10, 20), 'both', True), ((8, 20), 'both', True),
+           ((10, 20), 'constant', True), ((10, 20), 'operand', True),
+           ((11, 20), 'both', False), ((10, 19), 'both', False),
+           ((11, 20), 'constant', False), ((11, 20), 'operand', False),
+           ((0, 5), 'rows', False)]
+
+
+@pytest.mark.oracle
+@pytest.mark.parametrize('held', [False, True], ids=['memory', 'held'])
+@pytest.mark.parametrize('window,views,taken', WINDOWS)
+def test_rows_of_a_window_of_the_element_s(window, views, taken, held):
+    """A face's modes are some of the cell's, and the product that takes them
+    names no others.  Where it leaves out one that the constant takes, that
+    row is zero, and the lanes would read what memory has there."""
+    ops = _of_a_window(window, views, held)
+    part, _, why = eg.split_rows(ops.descriptions)
+    assert (part is not None) is taken
+    if not taken:
+        assert why == 'no operator multiplies what rows make'
+    assert ops.wrong('sm_90', **SLOTS) == {}
+
+
 def _with_an_order(**more):
     """The flux and its lift, an order `X = E C` that the kernel stores, and
     of it the next one, `Y = F (X N)`: over as many rows as the face has."""
