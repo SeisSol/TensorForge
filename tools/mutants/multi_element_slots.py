@@ -482,6 +482,10 @@ GROUPS = {
         ("blocks of one warp wherever lines are not turned off",
          sub(ME_GROUP, "             and context.get_user_options().slot_lines == 'on')\n",
              "             and context.get_user_options().slot_lines != 'off')\n", 1)),
+        ("an output of wide stores right behind one of narrow ones",
+         sub(ME_GROUP, "            at = max(at, -(-(other.place + other.room) // area.width)\n"
+                       "                     * area.width)\n",
+             "            at = max(at, other.place + other.room)\n", 1)),
         ("a warp's place shared by the block's others",
          sub(ME_GROUP, "    if not slot_lines(context) or lanes.warps != 1:\n", "    if not slot_lines(context):\n", 1)),
         ("an output taken that a pass has read before",

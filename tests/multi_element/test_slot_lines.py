@@ -111,7 +111,8 @@ def _pass(first=0, **rows):
 def _areas(passes, tensors, monkeypatch, size=4, align=128, warps=1,
            sliced=(), held=None, widths=None, lanes=9, **options):
     """`slot_areas` of a section of those passes, three elements of nine
-    columns a warp, or as many of `lanes`."""
+    columns a warp, or as many of `lanes`.  `align`: what every tensor's
+    address is a multiple of, or each one's by `id`."""
     read = [t for t in tensors
             if any(id(t) in {*each.reads, *each.adds} for each in passes)]
     section = SimpleNamespace(
@@ -127,7 +128,8 @@ def _areas(passes, tensors, monkeypatch, size=4, align=128, warps=1,
     monkeypatch.setattr(every, 'slot_widths',
                         lambda *_: widths or (16 // size,))
     return eg.slot_areas(section, plan, _context(**options),
-                         lambda t: align)
+                         lambda t: align if isinstance(align, int)
+                         else align[id(t)])
 
 
 def test_an_output_that_is_assigned_goes_out_at_the_end_of_its_pass(
@@ -234,6 +236,22 @@ def test_two_outputs_lie_on_the_same_bytes_only_one_after_the_other(
     first, second, third = (areas[id(t)] for t in (a, b, c))
     assert first.place == third.place == 0
     assert second.place == first.room
+
+
+def test_a_place_is_one_that_its_stores_may_start_at(monkeypatch):
+    """On sm_100 a store takes 32 bytes, or 16 where an output's address is a
+    multiple of no more.  Seven of these are from one lane's 24 rows to the
+    next lane's: what is behind them all is no place for the wider ones,
+    which would trap."""
+    a, b = _tensor(24), _tensor(24)
+    first, second = _areas([_pass(assigns=[(t, range(24))]) for t in (a, b)]
+                           + [_pass(adds=[(t, range(4)) for t in (a, b)])],
+                           [a, b], monkeypatch, widths=(8, 4),
+                           align={id(a): 16, id(b): 128})
+    assert (first.tensor, first.width, first.place) == (a, 4, 0)
+    assert first.room == 31 * 28 + 24 and first.room % 8 == 4
+    assert (second.tensor, second.width, second.place) == (
+        b, 8, first.room + 4)
 
 
 def test_what_a_pass_writes_out_is_held_until_it_has(monkeypatch):

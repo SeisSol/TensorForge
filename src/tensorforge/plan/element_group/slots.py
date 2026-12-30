@@ -903,7 +903,8 @@ def _placed(found: Sequence[Tuple[SlotArea, int, int]],
     """`taken` and what fits of `found` -- each with the pass that writes it
     first, -1 for what lies there ahead of them, and the one that reads it
     last -- in a warp's shared memory: the largest first, each at the lowest
-    place clear of those it is held with, none past `most` numbers.
+    place clear of those it is held with that its stores may start at, none
+    past `most` numbers.
 
     A pass reads all that it needs ahead of the first number it writes
     (`_slot_column`): what it reads for the last time and what it writes for
@@ -916,7 +917,8 @@ def _placed(found: Sequence[Tuple[SlotArea, int, int]],
                 continue
             if at + area.room <= other.place:
                 break
-            at = max(at, other.place + other.room)
+            at = max(at, -(-(other.place + other.room) // area.width)
+                     * area.width)
         if at + area.room <= most:
             taken.append((area._replace(place=at), begin, end))
     return taken
