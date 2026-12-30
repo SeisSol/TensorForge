@@ -355,6 +355,9 @@ def split_rows(ops: Sequence) -> Tuple[Optional[RowPart], List, str]:
             if id(sub.tensor) in made and id(sub.tensor) not in handed:
                 return None, list(given), (
                     f'{sub.tensor.alias} is read by rows and by columns')
+            if id(sub.tensor) in handed and _range(sub, 0)[1] > rows:
+                return None, list(given), (
+                    f'{sub.tensor.alias} is read where no row makes it')
     standing = {t: _stand_in(tensor, 'rows') for t, tensor in handed.items()}
     part = RowPart(tuple(ops[n] for n in sorted(places)),
                    tuple((tensor, standing[t])

@@ -216,6 +216,31 @@ def test_what_rows_and_columns_read_keeps_all_with_the_columns():
     assert part is None and rest == ops.descriptions
 
 
+@pytest.mark.parametrize('arch', ['sm_90', 'sm_100a'])
+@pytest.mark.parametrize('first', ['D', 'E'])
+def test_rows_that_nothing_makes_keep_all_with_the_columns(first, arch):
+    """`C = D T` over eight rows of `T`, of which the lanes make the two that
+    `F = E T` reads: they leave no others, and `C` would have read those of
+    the next column for them."""
+    numbers = np.arange(1.0, 65).reshape(8, 8) % 7 - 3
+    ops = Operations(
+        temporaries='T', constants='D E', datatype=Datatype.F64,
+        numbers={'D': numbers, 'E': numbers.T},
+        stored={'F': ([0, 0], [2, 9])},
+        shapes={**{x: (8, 9) for x in 'ACFT'}, 'M': (9, 9), 'D': (8, 8),
+                'E': (8, 8)})
+    reads = {'D': lambda: ops.product('C', 'D', 'T'),
+             'E': lambda: ops.windowed('F', 'E', 'T', rows=(0, 2),
+                                       inner=(0, 2))}
+    ops.product('T', 'A', 'M', rows=2)
+    for name in (first, *({'D', 'E'} - {first})):
+        reads[name]()
+    part, rest, why = eg.split_rows(ops.descriptions)
+    assert part is None and why == 'T is read where no row makes it'
+    assert rest == ops.descriptions
+    assert ops.wrong(arch, **SLOTS) == {}
+
+
 def _with_an_order(**more):
     """The flux and its lift, an order `X = E C` that the kernel stores, and
     of it the next one, `Y = F (X N)`: over as many rows as the face has."""
