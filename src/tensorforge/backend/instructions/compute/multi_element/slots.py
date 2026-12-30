@@ -784,4 +784,5 @@ def _slot_chained(builder, context, group, symbols) -> list:
         trip.fused = tuple(phase.scales)
         _slots(trip)
         trips.append(trip)
+    _by_rows(trips[-1], section.tail)
     return trips

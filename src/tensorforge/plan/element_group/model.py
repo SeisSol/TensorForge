@@ -571,6 +571,8 @@ class GroupSection:
     #: read it as tensors nothing stores (`rowpart.RowPart`); None where the
     #: lanes hold a quantity throughout.
     rows: Optional[object] = None
+    #: And behind them, of what they leave in shared memory for it.
+    tail: Optional[object] = None
 
     @property
     def chained(self) -> bool:
@@ -581,8 +583,9 @@ class GroupSection:
         an intermediate is no such copy: a value its readers compute
         (`Cones`), the nodal branch's jump of a face's two traces."""
         written = {id(s.dest) for s in self.steps if not s.dest.is_tmp}
-        return any(s.kind is Kind.SCALE and not s.dest.is_tmp
-                   for s in self.steps) or any(
+        return self.tail is not None or any(
+            s.kind is Kind.SCALE and not s.dest.is_tmp
+            for s in self.steps) or any(
             id(t) in written for s in self.steps for t in s.reads())
 
     def phases(self) -> Tuple['Phase', ...]:
@@ -691,8 +694,16 @@ class GroupSection:
                              else p.second.tensor.alias,
                              p.rows, p.cols, p.depth) for p in s.products),
                       s.terms, s.output)
-                     for s in self.steps) + (
-                         () if self.rows is None else self.rows.shape())
+                     for s in self.steps) + tuple(
+                         (n, *part.shape())
+                         for n, part in enumerate((self.rows, self.tail))
+                         if part is not None)
+
+    @property
+    def by_rows(self) -> List[object]:
+        """What the lanes compute by rows, ahead of the steps and behind
+        them."""
+        return [part for part in (self.rows, self.tail) if part is not None]
 
 
 def unstored(tensor) -> bool:

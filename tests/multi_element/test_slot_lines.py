@@ -113,7 +113,7 @@ def _areas(passes, tensors, monkeypatch, size=4, align=128, warps=1,
     """`slot_areas` of a section of those passes, three elements of nine
     columns a warp, or as many of `lanes`."""
     section = SimpleNamespace(
-        dtype=Datatype.F32 if size == 4 else Datatype.F64, rows=None,
+        dtype=Datatype.F32 if size == 4 else Datatype.F64, by_rows=(),
         steps=[SimpleNamespace(dest=t, products=[SimpleNamespace(
             dest=SimpleNamespace(tensor=t, sliced=t in sliced))])
             for t in tensors])

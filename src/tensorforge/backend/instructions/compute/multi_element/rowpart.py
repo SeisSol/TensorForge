@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""What the lanes of the slot form take by rows ahead of their columns
-(`element_group.RowPart`): the warp's elements' rows of a face spread over its
-lanes, each lane its row computed from the element's tensors (`_LaneRow`) and
-left in the warp's shared memory, where the lanes of the quantities read
-their column of it (`_Areas`)."""
+"""What the lanes of the slot form take by rows ahead of their columns, or
+behind them (`element_group.RowPart`): the warp's elements' rows of a face
+spread over its lanes, each lane its row computed from the element's tensors
+(`_LaneRow`) and left in the warp's shared memory, where the lanes of the
+quantities read their column of it (`_Areas`) -- or computed from what those
+left there, and stored."""
 
 from __future__ import annotations
 
@@ -33,11 +34,17 @@ class _LaneRow:
     """What a lane computes of one row of one of the warp's elements: the
     values of the plan's numbers (`element_group.RowNumbers`), each once."""
 
-    def __init__(self, trip, part, element, row):
+    def __init__(self, trip, part, element, row, first, writes=None):
         self.trip, self.part = trip, part
-        #: The element, one of the warp's, and the row: a lane's own.
-        self.element = element
+        #: Whether the row is the lane's to write into the element's tensors:
+        #: only then does it read what those hold, which another lane writes.
+        self.writes = writes
+        #: The element, one of the warp's, and the row: a lane's own; and the
+        #: first of the lanes that hold the element's quantities.
+        self.element, self.first = element, first
         self.rows: Dict[tuple, object] = {(): row}
+        self.given = {id(tensor): standing for tensor, standing in part.given}
+        self.places: Dict[int, object] = {}
         self.values: Dict[int, _Number] = {}
         self.pointers: Dict[int, object] = {}
         self.wide: Dict[tuple, object] = {}
@@ -108,15 +115,20 @@ class _LaneRow:
         (`_LaneTrip.tile`) -- what all rows of the element read.  A factor
         that the kernel is handed is the same for every element."""
         b, trip, fp = self.trip.builder, self.trip, self.trip.fp
+        if id(tensor) in self.given:
+            return _Number(b.load(
+                trip.areas.memory(trip), self.place(
+                    self.given[id(tensor)], index[1], self.row(index[0])),
+                type_=fp, uniform=Uniformity.LANE, hint='e'), True)
         if tensor.addressing.kind is Addressing.SCALAR:
             return _Number(_scalar(trip, SubTensor(tensor)), False)
         source = self.pointer(tensor)
         if index and isinstance(index[0], tuple):
-            low = int(tensor.bbox.lower()[0])
-            at = _index(b, 'add', self.row(index[0]),
-                        _entry(tensor, (low, *index[1:])) - low, 'a')
-            return _Number(b.load(source, at, type_=fp,
-                                  uniform=Uniformity.LANE, hint='e'), True)
+            held = {} if not self.written(tensor) else {
+                'predicate': self.writes, 'other': 0.0}
+            return _Number(b.load(
+                source, self.address(tensor, index[1], self.row(index[0])),
+                type_=fp, uniform=Uniformity.LANE, hint='e', **held), True)
         first, width, claim = (index[0], 1, None)
         if index and tensor.is_dense():
             first, width, claim = trip.tile(tensor, index[0])
@@ -130,13 +142,38 @@ class _LaneRow:
         return _Number(b.extract(value, index[0] - first, hint='e')
                        if width > 1 else value, False)
 
+    def place(self, tensor, column, row):
+        """Where `row` of the element's `column` of `tensor`, which the lanes
+        of the quantities write or read by columns, lies in the warp's shared
+        memory."""
+        b, area = self.trip.builder, self.trip.areas.areas[id(tensor)]
+        key = area.pitch, id(row)
+        if key not in self.places:
+            self.places[key] = b.op('add', INDEX, b.op(
+                'mul', INDEX, self.first, area.pitch, hint='c'), row,
+                hint='a')
+        return _index(b, 'add', self.places[key],
+                      area.place + (column - area.first) * area.pitch, 'a')
+
+    def address(self, tensor, column, row):
+        """Where `row` of `column` lies behind the element's pointer to
+        `tensor`."""
+        low = int(tensor.bbox.lower()[0])
+        return _index(self.trip.builder, 'add', row,
+                      _entry(tensor, (low, column)) - low, 'a')
+
+    def written(self, tensor) -> bool:
+        return any(tensor is t for t in self.part.results)
+
     def pointer(self, tensor):
         """The lane's element's pointer to `tensor`."""
         if id(tensor) not in self.pointers:
             trip = self.trip
+            writes = self.written(tensor)
             self.pointers[id(tensor)] = _element_pointer(
                 trip.builder, trip.context, trip.symbols[id(tensor)],
-                self.element, trip.section.dtype, hinted=True)
+                self.element, trip.section.dtype, writes=writes,
+                hinted=not writes)
         return self.pointers[id(tensor)]
 
     def added(self, total, factors: List[object]):
@@ -193,16 +230,18 @@ class _LaneRow:
 
 
 def _by_rows(trip, part) -> None:
-    """The operations of `part` ahead of the lanes' columns: the rows of the
-    warp's elements one behind the other over its lanes, as many at a time as
-    it has -- of 21 rows and three elements two times 32, a lane without one
-    --, every face of the row computed and put into its place in shared
-    memory, the row of each column (`_Areas.column`).
+    """The operations of `part` ahead of the lanes' columns, or behind them:
+    the rows of the warp's elements one behind the other over its lanes, as
+    many at a time as it has -- of 21 rows and three elements two times 32, a
+    lane without one --, every face of the row computed and put into its place
+    in shared memory, the row of each column (`_Areas.column`), or into the
+    element's.
 
     The warp meets ahead of that, since its lanes read what lies there on the
-    last trip, and behind it.  A row of an element that is masked, or past the
-    batch's last, is computed from the group's first: its columns' lanes write
-    nothing."""
+    last trip, or have written what these read, and behind it.  A row of an
+    element that is masked, or past the batch's last, is computed from the
+    group's first: its columns' lanes write nothing, and no more does its
+    own."""
     if part is None:
         return
     from tensorforge.backend.instructions.batch_loop import (BatchLoop,
@@ -228,19 +267,27 @@ def _by_rows(trip, part) -> None:
         row = b.op('sub', INDEX, at, b.op('mul', INDEX, mine, rows, hint='r'),
                    hint='r')
         element = b.op('add', SIZE, group, mine, hint='e')
-        source = b.op('select', SIZE, bound[MASK_KEY](b, element), element,
-                      group, hint='e')
-        lane = _LaneRow(trip, part, source, row)
-        first = b.op('mul', INDEX, mine, columns, hint='c')
+        active = writes = bound[MASK_KEY](b, element)
+        if part.results and inside is not None:
+            writes = b.op('and', BOOL, inside, active, hint='in')
+        lane = _LaneRow(trip, part, b.op('select', SIZE, active, element,
+                                         group, hint='e'), row,
+                        b.op('mul', INDEX, mine, columns, hint='c'), writes)
+
+        def value(number):
+            return (b.const(number or 0.0, fp)
+                    if number is None or isinstance(number, float)
+                    else lane.value(number).value)
         for tensor, standing in part.handed:
-            area = trip.areas.areas[id(standing)]
-            place = b.op('add', INDEX, b.op('mul', INDEX, first, area.pitch,
-                                            hint='c'), row, hint='a')
-            for q in range(columns):
-                number = numbers.of(tensor, ((), area.first + q))
-                b.store(buffer, b.const(number or 0.0, fp)
-                        if number is None or isinstance(number, float)
-                        else lane.value(number).value, _index(
-                    b, 'add', place, area.place + q * area.pitch, 'a'),
-                        predicate=inside)
+            first = trip.areas.areas[id(standing)].first
+            for q in range(first, first + columns):
+                b.store(buffer, value(numbers.of(tensor, ((), q))),
+                        lane.place(standing, q, row), predicate=inside)
+        for tensor in part.results:
+            for q in range(int(tensor.bbox.lower()[1]),
+                           int(tensor.bbox.upper()[1])):
+                number = numbers.result(tensor, q)
+                if number is not None:
+                    b.store(lane.pointer(tensor), value(number),
+                            lane.address(tensor, q, row), predicate=writes)
     b.barrier(Participants.WAVE)

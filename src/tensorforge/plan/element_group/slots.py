@@ -550,8 +550,8 @@ def slots_plan(section: GroupSection,
 
 
 #: Why a section whose lanes take a part of it by rows has no plan.
-_NO_ROOM = ('what the lanes computed by rows has no room in the warp\'s '
-            'shared memory (`slot_handed`)')
+_NO_ROOM = ('what the lanes hand on between rows and columns has no room in '
+            'the warp\'s shared memory (`slot_handed`)')
 
 
 def _chained_slots(section: GroupSection,
@@ -602,7 +602,7 @@ def _chained_slots(section: GroupSection,
                       f'warp\'s shared memory take it (`slot_orders`)')
     registers = (max(p.registers for p in taken) if carry is None
                  else carry.registers)
-    warps = (1 if lost or section.rows is not None else
+    warps = (1 if lost or section.by_rows else
              slot_warps(context, first.mapping.elements, registers))
     return Lanes(1, first.ranges, registers, 1, tuple(plans),
                  first.mapping, first.exchange, warps, carry), ''
@@ -901,29 +901,44 @@ def slot_handed(section: GroupSection, plans: Sequence[Optional[Lanes]],
                 context) -> Optional[List[Tuple[SlotArea, int, int]]]:
     """What the lanes computed by rows (`GroupSection.rows`) in the warp's
     shared memory, column by column for the lanes of the quantities, each
-    from the first pass to the last that reads it.  None where more than
-    `SLOT_ORDER_BLOCKS` blocks of an SM's have no room for it."""
-    part = section.rows
-    if part is None:
+    from the first pass to the last that reads it -- and what these leave
+    there for the rows behind them (`GroupSection.tail`), from the pass that
+    computes it on.  None where more than `SLOT_ORDER_BLOCKS` blocks of an
+    SM's have no room for it."""
+    if not section.by_rows:
         return []
     mapping = next(plan.mapping for plan in plans if plan is not None)
     size = section.dtype.size()
     width = max(1, 16 // size)
     passes = slot_passes(section, plans)
     found = []
-    for _, tensor in part.handed:
-        reads = [n for n, each in enumerate(passes)
-                 if id(tensor) in each.reads]
-        first = {passes[n].first for n in reads}
+
+    def placed(tensor, height, rows, uses, begin, end):
+        first = {passes[n].first for n in uses}
         if len(first) != 1:
-            return None
-        area = SlotArea(
-            tensor, first.pop(), frozenset(range(part.rows)), -1,
-            -(-part.rows // width) * width, width)
+            return False
+        area = SlotArea(tensor, first.pop(), frozenset(rows), -1,
+                        -(-height // width) * width, width)
         # A lane past the elements' reads one column behind theirs.
         found.append((area._replace(room=area.pitch * min(
             mapping.elements * mapping.lanes + 1, mapping.width)),
-            0, max(reads)))
+            begin, end))
+        return True
+
+    for _, tensor in section.rows.handed if section.rows else ():
+        uses = [n for n, each in enumerate(passes)
+                if id(tensor) in each.reads]
+        if not placed(tensor, section.rows.rows, range(section.rows.rows),
+                      uses, 0, max(uses, default=0)):
+            return None
+    for _, tensor in section.tail.given if section.tail else ():
+        uses = [n for n, each in enumerate(passes)
+                if id(tensor) in each.assigns or id(tensor) in each.adds]
+        if not uses or not placed(
+                tensor, int(tensor.bbox.sizes()[0]),
+                passes[uses[0]].assigns.get(id(tensor), ()), uses, uses[0],
+                len(passes)):
+            return None
     placed = _placed(found, (), context.target.hw.local_mem_size_per_sm
                      // SLOT_ORDER_BLOCKS // size)
     return placed if len(placed) == len(found) else None

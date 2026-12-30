@@ -143,8 +143,8 @@ from tensorforge.plan.element_group.planning import (
 from tensorforge.plan.element_group.reading import (
     LOWERING, classify, known_number, own_number)
 from tensorforge.plan.element_group.rowpart import (
-    RowEntry, RowFactor, RowNumbers, RowPart, RowSum, Taken, split_rows,
-    taken_rows)
+    RowEntry, RowFactor, RowNumbers, RowPart, RowSum, Taken, split_results,
+    split_rows, taken_rows)
 from tensorforge.plan.element_group.slots import (
     BROADCASTS, FFMA_SPLITS, SLOT_AHEAD_ROWS, SLOT_AREA_BLOCKS, SLOT_CARRY,
     SLOT_GH200_RULES, SLOT_LIGHT, SLOT_ORDER_BLOCKS, SLOT_ROWS, SLOT_TARGETS,
@@ -245,16 +245,17 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'AUTO_READ_THEN_ADDED',
            'slot_warps', 'slot_width', 'slot_widths', 'slots_asked',
            'slots_plan', 'spans_asked', 'split', 'split_asked', 'split_chosen',
            'split_mapping', 'split_notes', 'split_of', 'split_plan',
-           'split_rows', 'star_asked', 'star_mixes', 'star_notes', 'star_rows',
-           'star_sums', 'star_volume', 'step_refusal', 'streamed',
-           'sums_spill_inline', 'table_elements', 'table_rows', 'table_type',
-           'tables_asked', 'taken_rows', 'tf32_operands', 'tf32_refusal',
-           'tile_asked', 'tile_chunks', 'tile_depth', 'tile_drain',
-           'tile_dslots', 'tile_groups', 'tile_handoffs', 'tile_input_ahead',
-           'tile_input_issue', 'tile_input_reads', 'tile_input_rounds',
-           'tile_input_stride', 'tile_issue', 'tile_lowered', 'tile_notes',
-           'tile_output', 'tile_pass_bounds', 'tile_pass_chunks',
-           'tile_passes', 'tile_plan', 'tile_refusal', 'tile_restart',
-           'tile_schedule', 'tile_slots', 'tile_split', 'tile_tables',
-           'tile_tmem', 'tile_units', 'tile_wait', 'tile_warps', 'tiled',
-           'unstored', 'wait_asked', 'wgmma_bulk_geometry', 'wrapped_mapping']
+           'split_results', 'split_rows', 'star_asked', 'star_mixes',
+           'star_notes', 'star_rows', 'star_sums', 'star_volume',
+           'step_refusal', 'streamed', 'sums_spill_inline', 'table_elements',
+           'table_rows', 'table_type', 'tables_asked', 'taken_rows',
+           'tf32_operands', 'tf32_refusal', 'tile_asked', 'tile_chunks',
+           'tile_depth', 'tile_drain', 'tile_dslots', 'tile_groups',
+           'tile_handoffs', 'tile_input_ahead', 'tile_input_issue',
+           'tile_input_reads', 'tile_input_rounds', 'tile_input_stride',
+           'tile_issue', 'tile_lowered', 'tile_notes', 'tile_output',
+           'tile_pass_bounds', 'tile_pass_chunks', 'tile_passes', 'tile_plan',
+           'tile_refusal', 'tile_restart', 'tile_schedule', 'tile_slots',
+           'tile_split', 'tile_tables', 'tile_tmem', 'tile_units', 'tile_wait',
+           'tile_warps', 'tiled', 'unstored', 'wait_asked',
+           'wgmma_bulk_geometry', 'wrapped_mapping']

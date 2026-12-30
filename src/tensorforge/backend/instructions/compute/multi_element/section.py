@@ -74,12 +74,12 @@ class MultiElementSection(AbstractInstruction):
                              for b in section.inputs)
         #: Whether a lane reads other elements of its group than its own by
         #: the group's index (`BatchLoop`): the part by rows does.
-        self.reads_the_group = section.rows is not None
-        if section.rows is not None:
-            read = {id(b.tensor) for b in section.inputs}
-            self._inputs += tuple(self._symbols[id(t)]
-                                  for t in section.rows.inputs()
-                                  if id(t) not in read)
+        self.reads_the_group = bool(section.by_rows)
+        read = {id(b.tensor) for b in section.inputs}
+        for tensor in (t for part in section.by_rows for t in part.inputs()):
+            if id(tensor) not in read:
+                read.add(id(tensor))
+                self._inputs += (self._symbols[id(tensor)],)
         from tensorforge.plan import element_group
         if (group.lanes is not None
                 and element_group.lane_values(context) == 'memory'):
@@ -87,7 +87,9 @@ class MultiElementSection(AbstractInstruction):
                                   for t in section.operators)
         self._inputs += tuple(self._symbols[id(t)] for t in section.scalars
                               if not t.has_values())
-        self._outputs = tuple(self._symbols[id(t)] for t in section.outputs)
+        self._outputs = tuple(self._symbols[id(t)] for t in (
+            *section.outputs, *(t for part in section.by_rows
+                                for t in part.results)))
         #: The generated file's tables a trip reads, by name: the matrix
         #: tiling's walk (`_matrix`).
         self._module_tables: Dict[str, tuple] = {}

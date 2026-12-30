@@ -105,8 +105,8 @@ GROUPS = {
          sub(ME_GROUP, "            if sub is walked:\n                continue\n",
              "            if False:\n                continue\n", 1)),
         ("a copy into an intermediate a chained section's copy",
-         sub(ME_GROUP, "        return any(s.kind is Kind.SCALE and not s.dest.is_tmp\n",
-             "        return any(s.kind is Kind.SCALE\n", 1)),
+         sub(ME_GROUP, '            s.kind is Kind.SCALE and not s.dest.is_tmp\n',
+             '            s.kind is Kind.SCALE\n', 1)),
     ]),
 
     # The corrector in the forms (R3, R4): the warp form and the tiles leave copies into intermediates and operators

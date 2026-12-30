@@ -201,21 +201,36 @@ def _sum_of_rows(ops):
     ops.product('C', 'D', 'V', add=True)
 
 
-@pytest.mark.parametrize('change,why', [
-    # Of the face's modes, read by the lanes that hold a quantity.
-    (lambda ops: ops.product('F', 'T', 'M'),
-     'T is read by rows and by columns'),
-    (lambda ops: (ops.product('A', 'F', 'M'), _ahead(ops)),
-     'A is written ahead of what reads its rows')],
-    ids=['by-columns-too', 'written-ahead'])
-def test_what_keeps_all_of_them_with_the_columns(change, why):
-    def shaped(ops):
-        ops.shapes['F'] = (10, 9)
-        change(ops)
+def test_what_rows_and_columns_read_keeps_all_with_the_columns():
+    """`F = T M`, of the face's modes, which the lanes that hold a quantity
+    compute."""
     ops = _flux()
-    shaped(ops)
-    part, rest, said = eg.split_rows(ops.descriptions)
-    assert part is None and said == why and rest == ops.descriptions
+    ops.shapes['F'] = (10, 9)
+    ops.product('F', 'T', 'M')
+    part, rest, why = eg.split_rows(ops.descriptions)
+    assert why == 'T is read by rows and by columns'
+    assert part is None and rest == ops.descriptions
+
+
+def _with_an_order(**more):
+    """The flux and its lift, an order `X = E C` that the kernel stores, and
+    of it the next one, `Y = F (X N)`: over as many rows as the face has."""
+    ops = _flux(constants='P D E F', **more)
+    ops.shapes.update(E=(10, 20), X=(10, 9), N=(9, 9), V=(10, 9), F=(6, 10),
+                      Y=(6, 9))
+    ops.temporaries.append('V')
+    ops.product('X', 'E', 'C')
+    ops.product('V', 'X', 'N')
+    ops.product('Y', 'F', 'V')
+    return ops
+
+
+def test_what_the_kernel_stored_is_read_by_columns():
+    """The lanes take their rows ahead of the operator that computes `X`."""
+    ops = _with_an_order()
+    part, rest, why = eg.split_rows(ops.descriptions)
+    assert why == '' and list(part.steps) == ops.descriptions[:4]
+    assert _names(t for t, _ in part.handed) == ['U'] and len(rest) == 4
 
 
 @pytest.mark.parametrize('change', [
@@ -224,9 +239,14 @@ def test_what_keeps_all_of_them_with_the_columns(change, why):
     lambda ops: setattr(ops.descriptions[1], 'target', [[-1, 0], [-1, 1]]),
     lambda ops: setattr(ops.descriptions[1].ops[0], 'sliced', True),
     lambda ops: setattr(ops.descriptions[1], 'condition', ['a flag']),
-    lambda ops: ops.product('U', 'A', 'M', add=True)],
+    lambda ops: ops.product('U', 'A', 'M', add=True),
+    lambda ops: (ops.shapes.update(F=(10, 9)), ops.product('A', 'F', 'M'),
+                 _ahead(ops)),
+    lambda ops: (ops.shapes.update(F=(9, 9)), ops.product('M', 'F', 'K'),
+                 _ahead(ops))],
     ids=['added-to-nothing', 'transposed', 'by-columns-of-it', 'a-slice',
-         'under-a-condition', 'added-to-behind-the-lift'])
+         'under-a-condition', 'added-to-behind-the-lift',
+         'of-what-the-kernel-wrote', 'with-a-matrix-the-kernel-wrote'])
 def test_what_no_row_alone_makes(change):
     ops = _flux()
     change(ops)
@@ -615,6 +635,11 @@ def test_the_corrector_by_rows_and_the_predictor_behind_it():
     assert gen.built._element_group.section.rows is not None
     verdict = subject.on_host(gen, padding_kept=True)
     assert verdict.right, str(verdict)
+
+
+@pytest.mark.oracle
+def test_the_flux_and_the_orders_that_the_kernel_stores():
+    assert _with_an_order().wrong('sm_90', **SLOTS) == {}
 
 
 @pytest.mark.oracle

@@ -15,7 +15,8 @@ from tensorforge.plan.element_group.engines import _staged
 from tensorforge.plan.element_group.model import (
     SMALL_EXTENT, Buffer, GroupSection, Kind, Product, Range, Role, Step,
     _covers, _range, _stand_in, _union, unstored)
-from tensorforge.plan.element_group.rowpart import split_rows
+from tensorforge.plan.element_group.rowpart import (split_results,
+                                                    split_rows)
 
 
 def _operations(descrs: Sequence) -> list:
@@ -112,12 +113,14 @@ def classify(descrs: Sequence, rows: bool = False
              ) -> Tuple[Optional[GroupSection], str]:
     """The section of `descrs` as the multi-element layout runs it, or None
     and why not -- every product classified, or none.  `rows`: what the lanes
-    may take by rows is no step of it (`rowpart.split_rows`)."""
+    may take by rows is no step of it (`rowpart.split_rows`,
+    `split_results`)."""
     from tensorforge.plan.descriptions import MultilinearDescr
     ops = _operations(descrs)
-    part = None
+    part = tail = None
     if rows and all(isinstance(op, MultilinearDescr) for op in ops):
         part, ops, _ = split_rows(ops)
+        tail, ops, _ = split_results(ops)
     if not ops:
         return None, 'the section has no operations'
     dtype = None
@@ -358,8 +361,8 @@ def classify(descrs: Sequence, rows: bool = False
                 return None, (f'operation {at[n]} reads {t.alias} where '
                               f'nothing wrote it')
             rereads = True
-    chained = rereads or any(p.kind is Kind.SCALE and not p.dest.tensor.is_tmp
-                             for p in products)
+    chained = rereads or tail is not None or any(
+        p.kind is Kind.SCALE and not p.dest.tensor.is_tmp for p in products)
     if windows and not chained:
         return None, windows[0]
     if beyond:
@@ -400,8 +403,8 @@ def classify(descrs: Sequence, rows: bool = False
                       f'behind one that writes it')
     if gathered:
         section = dataclasses.replace(section, gathered=True)
-    if part is not None:
-        section = dataclasses.replace(section, rows=part)
+    if part is not None or tail is not None:
+        section = dataclasses.replace(section, rows=part, tail=tail)
     return section, ''
 
 

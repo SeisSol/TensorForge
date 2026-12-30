@@ -722,8 +722,7 @@ GROUPS['unstored'] = (
      sub(ME_GROUP, '    if lost and slot_orders(section, plans, carry, '
                    'context) is None:\n', '    if False:\n', 1)),
     ('shared memory of blocks of several warps',
-     sub(ME_GROUP, '    warps = (1 if lost or section.rows is not None else\n',
-         '    warps = (1 if section.rows is not None else\n', 1)),
+     sub(ME_GROUP, '    warps = (1 if lost or section.by_rows else\n', '    warps = (1 if section.by_rows else\n', 1)),
     ('a lane\'s column another in a later pass',
      sub(ME_GROUP, '        if any(passes[n].first != first for n in uses):\n'
                    '            return None\n', '', 1)),

@@ -77,17 +77,22 @@ def _halves_order(lowerings: Sequence[GroupSection]) -> List[GroupSection]:
 
 
 def row_notes(group: 'ElementGroup') -> List[str]:
-    """What the kernel's comment says of the part of its section that the
-    lanes take by rows (`GroupSection.rows`): how many operations that are,
-    or why there is no place for them."""
-    part = group.section.rows
-    if part is None:
+    """What the kernel's comment says of the parts of its section that the
+    lanes take by rows (`GroupSection.rows`, `tail`): how many operations
+    that are, or why there is no place for them."""
+    section = group.section
+    if not section.by_rows:
         return [f'none taken: {group.row_note}'] if group.row_note else []
-    return [f'{len(part.steps)} operations by rows ahead of the lanes\' '
-            f'columns, {part.rows} rows of each of a warp\'s '
-            f'{group.elements} elements, and what they leave in its shared '
-            f'memory: '
-            + ', '.join(tensor.alias for tensor, _ in part.handed)]
+
+    def said(part, where, tensors, what):
+        return (f'{len(part.steps)} operations by rows {where} the lanes\' '
+                f'columns, {part.rows} rows of each of a warp\'s '
+                f'{group.elements} elements, and what they {what} its shared '
+                f'memory: ' + ', '.join(t.alias for t, _ in tensors))
+    return ([said(section.rows, 'ahead of', section.rows.handed, 'leave in')]
+            if section.rows else []) + (
+        [said(section.tail, 'behind', section.tail.given, 'find in')]
+        if section.tail else [])
 
 
 def roles_notes(group: 'ElementGroup', context) -> List[str]:
@@ -855,7 +860,7 @@ def planned(descrs: Sequence, context,
         return None, ''
     section, why = classify(descrs, rows=row_lanes(context) and not asked)
     declined = ''
-    if section is not None and section.rows is not None:
+    if section is not None and section.by_rows:
         group, declined = _planned(section, context, masked)
         if group is not None:
             return group, ''
