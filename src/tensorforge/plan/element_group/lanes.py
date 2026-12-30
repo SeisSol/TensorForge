@@ -391,6 +391,8 @@ def lanes_only(section: GroupSection) -> Optional[str]:
     two traces); an operator stored sparse, which they read as a box (the
     reflection that brings the neighbour's trace into the cell's
     parametrisation of the face, stored by its entries)."""
+    if section.rows is not None:
+        return 'what its lanes take by rows is the slot form\'s alone'
     for p in section.products:
         if p.kind is Kind.SCALE and p.dest.tensor.is_tmp:
             return (f'{p.dest.tensor.alias} (+)= {p.first.tensor.alias}, a '
@@ -409,6 +411,8 @@ def lanes_plan(section: GroupSection,
     a chained section's a phase at a time (`_chained_plan`), any other's
     whole (`_lanes_plan`) -- not of an output in blocks of rows
     (`blocked_output`)."""
+    if section.rows is not None:
+        return None, lanes_only(section)
     blocked = blocked_output(section)
     if blocked is not None:
         return None, blocked

@@ -23,11 +23,11 @@ from tensorforge.plan.element_group import (engines, model, planning,
 #: The packages, each with its parts in the order its docstring has them.
 PACKAGES = {
     'tensorforge.plan.element_group': (
-        'model', 'engines', 'reading', 'lanes', 'measured', 'slots', 'tile',
-        'planning'),
+        'model', 'engines', 'rowpart', 'reading', 'lanes', 'measured', 'slots',
+        'tile', 'planning'),
     'tensorforge.backend.instructions.compute.multi_element': (
         'access', 'roles', 'rings', 'operators', 'steps', 'star', 'wgmma',
-        'tcgen05', 'lanes', 'slots', 'section'),
+        'tcgen05', 'lanes', 'rowpart', 'slots', 'section'),
 }
 
 

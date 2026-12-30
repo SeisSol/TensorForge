@@ -541,7 +541,17 @@ def slots_plan(section: GroupSection,
                       'width at a time (`multi_element_values`)')
     if section.chained:
         return _chained_slots(section, context)
-    return _slots_plan(section, context)
+    plan, why = _slots_plan(section, context)
+    if plan is None or section.rows is None:
+        return plan, why
+    if slot_handed(section, [plan], context) is None:
+        return None, _NO_ROOM
+    return dataclasses.replace(plan, units=1), ''
+
+
+#: Why a section whose lanes take a part of it by rows has no plan.
+_NO_ROOM = ('what the lanes computed by rows has no room in the warp\'s '
+            'shared memory (`slot_handed`)')
 
 
 def _chained_slots(section: GroupSection,
@@ -582,6 +592,8 @@ def _chained_slots(section: GroupSection,
                       'out')
     first = taken[0]
     carry = slot_carry(section, plans, context)
+    if slot_handed(section, plans, context) is None:
+        return None, _NO_ROOM
     lost = _lost_orders(section, carry)
     if lost and slot_orders(section, plans, carry, context) is None:
         return None, (f'{lost[0].alias}, an order of the chain, is stored '
@@ -590,8 +602,8 @@ def _chained_slots(section: GroupSection,
                       f'warp\'s shared memory take it (`slot_orders`)')
     registers = (max(p.registers for p in taken) if carry is None
                  else carry.registers)
-    warps = 1 if lost else slot_warps(context, first.mapping.elements,
-                                      registers)
+    warps = (1 if lost or section.rows is not None else
+             slot_warps(context, first.mapping.elements, registers))
     return Lanes(1, first.ranges, registers, 1, tuple(plans),
                  first.mapping, first.exchange, warps, carry), ''
 
@@ -704,6 +716,14 @@ def slot_lines(context) -> bool:
         return False
     return (_architecture(context).startswith(SLOT_LINES) if asked == 'auto'
             else asked == 'on')
+
+
+def row_lanes(context) -> bool:
+    """Whether the lanes of the slot form take what they can of a section by
+    rows ahead of their columns (`Options.row_lanes`, `rowpart.split_rows`):
+    under CUDA, for which it is written."""
+    return (context.target.backend == 'cuda'
+            and context.get_user_options().row_lanes == 'on')
 
 
 def slot_cover(context) -> int:
@@ -877,19 +897,53 @@ def _placed(found: Sequence[Tuple[SlotArea, int, int]],
     return taken
 
 
+def slot_handed(section: GroupSection, plans: Sequence[Optional[Lanes]],
+                context) -> Optional[List[Tuple[SlotArea, int, int]]]:
+    """What the lanes computed by rows (`GroupSection.rows`) in the warp's
+    shared memory, column by column for the lanes of the quantities, each
+    from the first pass to the last that reads it.  None where more than
+    `SLOT_ORDER_BLOCKS` blocks of an SM's have no room for it."""
+    part = section.rows
+    if part is None:
+        return []
+    mapping = next(plan.mapping for plan in plans if plan is not None)
+    size = section.dtype.size()
+    width = max(1, 16 // size)
+    passes = slot_passes(section, plans)
+    found = []
+    for _, tensor in part.handed:
+        reads = [n for n, each in enumerate(passes)
+                 if id(tensor) in each.reads]
+        first = {passes[n].first for n in reads}
+        if len(first) != 1:
+            return None
+        area = SlotArea(
+            tensor, first.pop(), frozenset(range(part.rows)), -1,
+            -(-part.rows // width) * width, width)
+        # A lane past the elements' reads one column behind theirs.
+        found.append((area._replace(room=area.pitch * min(
+            mapping.elements * mapping.lanes + 1, mapping.width)),
+            0, max(reads)))
+    placed = _placed(found, (), context.target.hw.local_mem_size_per_sm
+                     // SLOT_ORDER_BLOCKS // size)
+    return placed if len(placed) == len(found) else None
+
+
 def slot_orders(section: GroupSection, plans: Sequence[Optional[Lanes]],
                 carry: Optional['Carry'], context
                 ) -> Optional[List[Tuple[SlotArea, int, int]]]:
     """The orders of a chain that nothing stores and the registers do not
     take (`_lost_orders`) in the warp's shared memory, a lane's column whole,
     each with the pass that computes it and the last that reads a row there
-    which it does not find in registers.  None where they have no place: other
-    targets than CUDA, a lane's column another in a later pass, and more than
-    leaves an SM room for `SLOT_ORDER_BLOCKS` blocks, which are of one warp
-    each."""
+    which it does not find in registers -- behind what the lanes computed by
+    rows (`slot_handed`), where the section has that.  None where they have no
+    place: other targets than CUDA, a lane's column another in a later pass,
+    and more than leaves an SM room for `SLOT_ORDER_BLOCKS` blocks, which are
+    of one warp each."""
+    handed = slot_handed(section, plans, context)
     lost = _lost_orders(section, carry)
-    if not lost:
-        return []
+    if not lost or handed is None:
+        return handed
     mapping = next(plan.mapping for plan in plans if plan is not None)
     if context.target.backend != 'cuda' or mapping.elements < 2:
         return None
@@ -916,9 +970,9 @@ def slot_orders(section: GroupSection, plans: Sequence[Optional[Lanes]],
         found.append((area._replace(room=area.pitch * min(
             mapping.elements * mapping.lanes + 1, mapping.width)),
             uses[0], max(read)))
-    placed = _placed(found, (), context.target.hw.local_mem_size_per_sm
+    placed = _placed(found, handed, context.target.hw.local_mem_size_per_sm
                      // SLOT_ORDER_BLOCKS // size)
-    return placed if len(placed) == len(found) else None
+    return placed if len(placed) == len(handed) + len(found) else None
 
 
 def slot_areas(section: GroupSection, lanes: Lanes, context, align

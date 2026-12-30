@@ -36,6 +36,7 @@ FORMS = {'elements': {'multi_element': 'off'},
          **{form: {'multi_element': 'force', 'multi_element_fma': form,
                    'form_dispatch': 'off', 'ceiling_dispatch': 'off'}
             for form in ('slots', 'lanes', 'warp')}}
+FORMS['rows'] = {**FORMS['slots'], 'row_lanes': 'on'}
 
 #: The numbers the operations scale by.
 FACTORS = np.array([[0.5, -1.0], [2.0, 1.0]])
@@ -603,7 +604,7 @@ def _drawn(seed):
 
 @pytest.mark.oracle
 @pytest.mark.parametrize('block', BLOCKS)
-@pytest.mark.parametrize('form', ['slots', 'lanes', 'elements'])
+@pytest.mark.parametrize('form', ['slots', 'rows', 'lanes', 'elements'])
 def test_random_lists(form, block):
     """Each list a form takes, with a barrier wherever a lane reads what
     another wrote; of the others the kernel is another form's."""
@@ -611,7 +612,7 @@ def test_random_lists(form, block):
     for seed in range(BLOCK * block, BLOCK * (block + 1)):
         ops, said = _drawn(seed)
         gen, found = _built(ops, form)
-        if found != ('element' if form == 'elements' else form):
+        if found != {'elements': 'element', 'rows': 'slots'}.get(form, form):
             continue
         taken += 1
         masked, races = (1,) if seed % 3 == 0 else (), []

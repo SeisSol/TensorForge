@@ -23,6 +23,8 @@ from tensorforge.backend.instructions.compute.multi_element.rings import (
 from tensorforge.backend.instructions.compute.multi_element.roles import (
     _group_pointer, _input_issue, _input_issuers, _roles, _rowless,
     _three_roles, _tile_roles)
+from tensorforge.backend.instructions.compute.multi_element.rowpart import (
+    _by_rows)
 from tensorforge.backend.instructions.compute.multi_element.slots import (
     _SlotTrip, _slot_areas, _slot_chained, _slots)
 from tensorforge.backend.instructions.compute.multi_element.star import _Fold
@@ -70,6 +72,14 @@ class MultiElementSection(AbstractInstruction):
         section = group.section
         self._inputs = tuple(self._symbols[id(b.tensor)]
                              for b in section.inputs)
+        #: Whether a lane reads other elements of its group than its own by
+        #: the group's index (`BatchLoop`): the part by rows does.
+        self.reads_the_group = section.rows is not None
+        if section.rows is not None:
+            read = {id(b.tensor) for b in section.inputs}
+            self._inputs += tuple(self._symbols[id(t)]
+                                  for t in section.rows.inputs()
+                                  if id(t) not in read)
         from tensorforge.plan import element_group
         if (group.lanes is not None
                 and element_group.lane_values(context) == 'memory'):
@@ -117,6 +127,7 @@ class MultiElementSection(AbstractInstruction):
                     trips[0].areas = _slot_areas(
                         self._context, self._group, self._symbols)
                     trips[0].ask(section, [self._group.lanes])
+                    _by_rows(trips[0], section.rows)
                     _slots(trips[0])
             elif self._group.lanes.phases:
                 trips = _chained(builder, self._context, self._group,

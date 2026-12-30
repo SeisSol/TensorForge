@@ -15,6 +15,8 @@ from tensorforge.backend.instructions.compute.multi_element.access import (
     WORD, _address, _as_word, _bound, _index, _of_word, _sparse_read)
 from tensorforge.backend.instructions.compute.multi_element.lanes import (
     _LaneTrip, _lane, _scaled, _write)
+from tensorforge.backend.instructions.compute.multi_element.rowpart import (
+    _by_rows)
 from tensorforge.backend.pir.core import (BOOL, INDEX, MemSpace, Participants,
                                           ScalarType, Uniformity)
 from tensorforge.common.basic_types import Datatype, GeneralLexicon
@@ -605,6 +607,19 @@ class _Areas:
         trip.builder.barrier(Participants.WAVE)
         self.read = set()
 
+    def memory(self, trip):
+        """The warp's shared memory, all areas' places in it."""
+        if self.buffer is None:
+            # The warp meets ahead of the stores to memory and behind them:
+            # nothing for the block's barriers to order.
+            self.buffer = trip.builder.alloc(
+                trip.section.dtype,
+                (max(each.place + each.room for each in self.all),),
+                MemSpace.SHARED, arena=GeneralLexicon.TOTAL_SHR_MEM,
+                hint='a', place_align=max(each.width for each in self.all),
+                handed=True)
+        return self.buffer
+
     def put(self, trip, tensor, write, values) -> None:
         """`values` at the rows `write` of the lane's column, into its place
         -- and with the first of them zeros at those the assignment leaves."""
@@ -612,15 +627,7 @@ class _Areas:
         area = self.areas[id(tensor)]
         size = trip.section.dtype.size()
         lower = int(tensor.bbox.lower()[0])
-        if self.buffer is None:
-            # The warp meets ahead of the stores to memory and behind them:
-            # nothing for the block's barriers to order.
-            self.buffer = b.alloc(
-                trip.section.dtype,
-                (max(each.place + each.room for each in self.all),),
-                MemSpace.SHARED, arena=GeneralLexicon.TOTAL_SHR_MEM,
-                hint='a', place_align=max(each.width for each in self.all),
-                handed=True)
+        buffer = self.memory(trip)
         if id(tensor) not in self.begun:
             self.begun.add(id(tensor))
             if any(each.place < area.place + area.room
@@ -645,7 +652,7 @@ class _Areas:
                 width //= 2
             parts = [b.const(0.0, fp) if values[(r, 0)] is None
                      else values[(r, 0)] for r in rows]
-            b.store(self.buffer,
+            b.store(buffer,
                     b.pack(ScalarType(trip.section.dtype, width), *parts,
                            hint='q') if width > 1 else parts[0],
                     self.column(trip, area, first), predicate=trip.mask,
@@ -773,6 +780,7 @@ def _slot_chained(builder, context, group, symbols) -> list:
         trip.areas = areas
         if not trips:
             trip.ask(section, group.lanes.phases)
+            _by_rows(trip, section.rows)
         trip.fused = tuple(phase.scales)
         _slots(trip)
         trips.append(trip)

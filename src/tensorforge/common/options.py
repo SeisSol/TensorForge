@@ -281,6 +281,18 @@ def parse_slot_cover(text: str):
   return int(value)
 
 
+#: What `Options.row_lanes` takes.
+ROW_LANES = ('off', 'on')
+
+
+def parse_row_lanes(text: str) -> str:
+  """`off` or `on` (`Options.row_lanes`)."""
+  value = str(text).strip().lower()
+  if value not in ROW_LANES:
+    raise ValueError(f'row_lanes is one of {ROW_LANES}, got {text!r}')
+  return value
+
+
 #: What `Options.slot_lines` takes.
 SLOT_LINES = ('auto', 'off', 'on')
 
@@ -4057,6 +4069,19 @@ declare('slot_lines',
             'blocks of one warp whatever the architecture\'s are, `off`, or '
             '`auto`: on the architectures of `element_group.SLOT_LINES`.  '
             'Under CUDA alone.')
+
+declare('row_lanes',
+        default='off',
+        env='TF_ROW_LANES',
+        parse=parse_row_lanes,
+        doc='Whether the lanes of the slot form (`multi_element_fma` '
+            '`slots`) take what they can of a section by rows ahead of their '
+            'columns: the operations each of whose rows needs one row of the '
+            'element\'s tensors, and whose result an operator multiplies '
+            '(`element_group.split_rows`) -- the numerical flux of a face, '
+            'from both sides\' traces.  A lane reads the row, computes it and '
+            'leaves it in the warp\'s shared memory, where the lanes of the '
+            'columns take it up.  Under CUDA alone.')
 
 declare('slot_rows',
         default='auto',

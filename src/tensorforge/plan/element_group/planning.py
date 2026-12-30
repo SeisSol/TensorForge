@@ -29,7 +29,8 @@ from tensorforge.plan.element_group.model import (
     accuracy_asked, mixed_projections, mixes_intermediate, operator_numbers,
     operator_work, output_columns, read_then_added, slot_signature, unstored)
 from tensorforge.plan.element_group.reading import classify
-from tensorforge.plan.element_group.slots import slot_lines, slots_plan
+from tensorforge.plan.element_group.slots import (
+    row_lanes, slot_lines, slots_plan)
 from tensorforge.plan.element_group.tile import (
     ElementGroup, asynchronous, ffma_split, lower, output_asked, _output_twins,
     prepared, ring_asked, roles_refusal, scaled_product, shared_bytes, split,
@@ -73,6 +74,20 @@ def _halves_order(lowerings: Sequence[GroupSection]) -> List[GroupSection]:
                 run.append(t)
         flush()
     return out
+
+
+def row_notes(group: 'ElementGroup') -> List[str]:
+    """What the kernel's comment says of the part of its section that the
+    lanes take by rows (`GroupSection.rows`): how many operations that are,
+    or why there is no place for them."""
+    part = group.section.rows
+    if part is None:
+        return [f'none taken: {group.row_note}'] if group.row_note else []
+    return [f'{len(part.steps)} operations by rows ahead of the lanes\' '
+            f'columns, {part.rows} rows of each of a warp\'s '
+            f'{group.elements} elements, and what they leave in its shared '
+            f'memory: '
+            + ', '.join(tensor.alias for tensor, _ in part.handed)]
 
 
 def roles_notes(group: 'ElementGroup', context) -> List[str]:
@@ -829,14 +844,35 @@ def planned(descrs: Sequence, context,
     yield in the step: at o6 in F32 on GB200 the slot form takes 1.5 ns a cell
     whatever the mask says, the per-element kernel 2.4 ns with every cell in it
     (Horizon 150529).
+
+    Where the lanes may take a part of the section by rows (`row_lanes`), the
+    plan with that part; without it where there is none, and where that one
+    has no place for what the part leaves (`ElementGroup.row_note`).
     """
     mode = context.get_user_options().multi_element
     asked = tile_asked(context) == 'high'
     if mode not in ('force', 'auto') and not asked:
         return None, ''
-    section, why = classify(descrs)
+    section, why = classify(descrs, rows=row_lanes(context) and not asked)
+    declined = ''
+    if section is not None and section.rows is not None:
+        group, declined = _planned(section, context, masked)
+        if group is not None:
+            return group, ''
+        section, why = classify(descrs)
     if section is None:
         return None, why
+    group, why = _planned(section, context, masked)
+    if group is not None and declined:
+        group = dataclasses.replace(group, row_note=declined)
+    return group, why
+
+
+def _planned(section: GroupSection, context,
+             masked: bool) -> Tuple[Optional[ElementGroup], str]:
+    """The plan of a section by the options' mode (`planned`)."""
+    mode = context.get_user_options().multi_element
+    asked = tile_asked(context) == 'high'
     if mode != 'force':
         declined = ''
         if asked:

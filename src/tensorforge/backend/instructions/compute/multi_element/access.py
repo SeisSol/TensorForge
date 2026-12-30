@@ -132,12 +132,13 @@ def _as_float(builder, half):
 
 
 def _element_pointer(builder, context, symbol, element, dtype,
-                     writes=False):
+                     writes=False, hinted=False):
     """Element `element`'s pointer to the operand of `symbol`, as the batch
     traversal binds a warp's own (`GetElementPtr._element_address`): what
     a producer's lane copies its element from -- or, `writes`, what the
     three roles' mma role adds an output's cells through (`_group_pointer`),
-    the output's own pointer to the passes."""
+    the output's own pointer to the passes.  `hinted`, the compiler
+    told that it is one into global memory (`Lexic.global_hint`)."""
     import types
     from tensorforge.backend.instructions.ptr_manip import GetElementPtr
     from tensorforge.common.helper import get_extra_offset_name
@@ -162,7 +163,8 @@ def _element_pointer(builder, context, symbol, element, dtype,
     return builder.decl_expr(f'const {ctype} *const {name}', address,
                              bound.type, symbol, args=(element,),
                              kind=Effect.READ, space=MemSpace.GLOBAL,
-                             hint=name, extern=name)
+                             hint=name, extern=name,
+                             attrs=(('hinted', True),) if hinted else ())
 
 
 def _table_pointer(builder, symbol, table, element, dtype):

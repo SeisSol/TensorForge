@@ -29,18 +29,15 @@ GROUPS = {
         ('a block of one element',
          sub(ME_GROUP, '    return max(warps, 2) if elements == 1 else warps\n', '    return warps\n', 1)),
         ("a chained section's blocks of four warps on every target",
-         sub(ME_GROUP, '    warps = 1 if lost else slot_warps(context, first.mapping.elements,\n'
-                       '                                      registers)\n',
-             '    warps = 1 if lost else SLOT_WARPS\n', 1)),
+         sub(ME_GROUP, '             slot_warps(context, first.mapping.elements, registers))\n',
+             '             SLOT_WARPS)\n', 1)),
         ('a light body in blocks of one warp',
          sub(ME_GROUP, '    if registers <= SLOT_LIGHT:\n', '    if False:\n', 1)),
         ('every body taken for a light one',
          sub(ME_GROUP, '    if registers <= SLOT_LIGHT:\n', '    if registers:\n', 1)),
         ("a chained section's estimate left out of its block",
-         sub(ME_GROUP, '    warps = 1 if lost else slot_warps(context, first.mapping.elements,\n'
-                       '                                      registers)\n',
-             '    warps = 1 if lost else slot_warps(context, first.mapping.elements,\n'
-             '                                      SLOT_LIGHT + 1)\n', 1)),
+         sub(ME_GROUP, '             slot_warps(context, first.mapping.elements, registers))\n',
+             '             slot_warps(context, first.mapping.elements, SLOT_LIGHT + 1))\n', 1)),
         ("the tuner's register caps the same in blocks of any size",
          sub(TUNING, '    return tuple(count * SLOT_WARPS // warps for count in SLOT_MIN_BLOCKS)\n',
              '    return SLOT_MIN_BLOCKS\n', 1)),
@@ -689,11 +686,10 @@ GROUPS['unstored'] = (
      sub(ME_GROUP, '        if dest in orders:\n            into = {dest}\n',
          '', 1)),
     ('what follows an output taken for mixed',
-     sub(ME_GROUP, '        if dest is not None and (p.kind is Kind.MIXING or '
-                   'first in mixed\n                                 or second '
-                   'in mixed):\n',
-         '        if (p.kind is Kind.MIXING or first in mixed\n'
-         '                or second in mixed):\n', 1)),
+     sub(ME_GROUP, '        if dest is not None and (\n                p.kind '
+                   'is Kind.MIXING or first in mixed or second in mixed\n',
+         '        if (\n                p.kind '
+         'is Kind.MIXING or first in mixed or second in mixed\n', 1)),
     ('what nothing reads computed',
      sub(ME_GROUP, '        if dest.is_tmp and id(dest) not in needed:\n'
                    '            continue\n        places.append(n)\n',
@@ -726,8 +722,8 @@ GROUPS['unstored'] = (
      sub(ME_GROUP, '    if lost and slot_orders(section, plans, carry, '
                    'context) is None:\n', '    if False:\n', 1)),
     ('shared memory of blocks of several warps',
-     sub(ME_GROUP, '    warps = 1 if lost else slot_warps(',
-         '    warps = slot_warps(', 1)),
+     sub(ME_GROUP, '    warps = (1 if lost or section.rows is not None else\n',
+         '    warps = (1 if section.rows is not None else\n', 1)),
     ('a lane\'s column another in a later pass',
      sub(ME_GROUP, '        if any(passes[n].first != first for n in uses):\n'
                    '            return None\n', '', 1)),
@@ -746,7 +742,7 @@ GROUPS['unstored'] = (
      sub(ME_GROUP, '            mapping.elements * mapping.lanes + 1, '
                    'mapping.width)),\n',
          '            mapping.elements * mapping.lanes, mapping.width)),\n',
-         1)),
+         1, within='slot_orders')),
     ('a place until the pass that computes them',
      sub(ME_GROUP, '            uses[0], max(read)))\n',
          '            uses[0], uses[0]))\n', 1)),
@@ -754,14 +750,15 @@ GROUPS['unstored'] = (
      sub(ME_GROUP, '            uses[0], max(read)))\n',
          '            min(read), max(read)))\n', 1)),
     ('some of them without a place',
-     sub(ME_GROUP, '    return placed if len(placed) == len(found) else '
-                   'None\n', '    return placed\n', 1)),
+     sub(ME_GROUP, '    return placed if len(placed) == len(handed) + '
+                   'len(found) else None\n', '    return placed\n', 1)),
     ('shared memory of a whole SM for them',
      sub(ME_GROUP, '                     // SLOT_ORDER_BLOCKS // size)\n',
-         '                     // size)\n', 1)),
+         '                     // size)\n', 1, within='slot_orders')),
     ('no more of it for them than for the outputs',
      sub(ME_GROUP, '                     // SLOT_ORDER_BLOCKS // size)\n',
-         '                     // SLOT_AREA_BLOCKS // size)\n', 1)),
+         '                     // SLOT_AREA_BLOCKS // size)\n', 1,
+         within='slot_orders')),
     ('the outputs laid over them',
      sub(ME_GROUP, '    taken = _placed(found, orders, ',
          '    taken = list(orders) + _placed(found, (), ', 1)),

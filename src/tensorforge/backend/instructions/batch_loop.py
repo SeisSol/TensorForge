@@ -1711,7 +1711,35 @@ class BatchLoop(AbstractInstruction):
         with BatchLoop.batch_indices(writer) as bound:
             for n in range(self._lookahead + 1):
                 bound[self._batch(n)] = writer.batch_id(n)
+            if any(getattr(i, 'reads_the_group', False)
+                   for i in self._region):
+                # The block's first element and the mask of any of its own,
+                # as the traversal in IR publishes them: what a lane reads
+                # another's element by (`multi_element.rowpart`).
+                from tensorforge.backend.pir.core import SIZE, Uniformity
+                cond, kind, space = self._holds_element()
+                bound[GROUP_KEY] = writer.extern_value(
+                    self._group_batch(), SIZE, uniform=Uniformity.BLOCK,
+                    hint='group')
+                bound[MASK_KEY] = (
+                    lambda w, element, n=[0]: self._element_active(
+                        w, element, cond, kind, space, n))
             yield
+
+    def _holds_element(self) -> tuple:
+        """Whether an element, `{0}`, is one of the batch, as text: within the
+        count and, where the section has them, its flag set, folded into it
+        as the text path folds it -- `&&` keeps a row past the end from
+        reading; and what it reads."""
+        from tensorforge.backend.pir.core import Effect, MemSpace
+        cond = '{0} < ' + self._num_elements()
+        if self._flags is FlagMode.ABSENT:
+            return cond, Effect.NONE, None
+        flags = f'{GeneralLexicon.FLAGS_NAME}{self._count_index}'
+        read = f'static_cast<bool>({flags}[{{0}}])'
+        if self._flags is FlagMode.OPTIONAL:
+            read = f'({flags} == nullptr || {read})'
+        return f'{cond} && {read}', Effect.READ, MemSpace.GLOBAL
 
     def _gen_grouped_ir(self, writer) -> None:
         """`_gen_grouped`'s persistent traversal, as IR.
@@ -1726,8 +1754,7 @@ class BatchLoop(AbstractInstruction):
         no uniformity then, and the induction states it -- the group's, which
         is what a wave-wide rendezvous inside needs.
         """
-        from tensorforge.backend.pir.core import (BOOL, SIZE, Effect, MemSpace,
-                                                  Uniformity)
+        from tensorforge.backend.pir.core import BOOL, SIZE, Effect
         lexic = self._context.target.lexic
         self._declare_windows_early(writer, list(self._region))
         # Where each multiplication reads its row as the wave's, the row's
@@ -1759,18 +1786,8 @@ class BatchLoop(AbstractInstruction):
         with self._group_loop(writer, start) as (loop, group):
             row = writer.op('add', SIZE, group, lane, hint='row')
             # One named declaration, because every global write spells the
-            # mask as text (`Symbol.store`), and the flags read folded into it
-            # as the text path folds it: `&&` keeps a row past the end from
-            # reading.
-            cond = '{0} < ' + self._num_elements()
-            kind, space = Effect.NONE, None
-            if self._flags is not FlagMode.ABSENT:
-                flags = f'{GeneralLexicon.FLAGS_NAME}{self._count_index}'
-                read = f'static_cast<bool>({flags}[{{0}}])'
-                if self._flags is FlagMode.OPTIONAL:
-                    read = f'({flags} == nullptr || {read})'
-                cond = f'{cond} && {read}'
-                kind, space = Effect.READ, MemSpace.GLOBAL
+            # mask as text (`Symbol.store`).
+            cond, kind, space = self._holds_element()
             args = (row,)
             actives = None
             if self._stack > 1:

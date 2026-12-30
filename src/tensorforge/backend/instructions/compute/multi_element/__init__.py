@@ -72,7 +72,8 @@ addressed and read; `roles`, what a warp of the block does; `rings`, what is
 streamed; `operators`, what is staged ahead of the loop; `steps`, a trip and
 its lowerings on the FMA units and the synchronous engine; `star`, the star
 step folded into a tile; `wgmma` and `tcgen05`, the asynchronous engines;
-`lanes` and `slots`, the two forms of the FMA units that stage nothing;
+`lanes`, the first form of the FMA units that stages nothing; `rowpart`, what
+the second takes by rows ahead of its columns, and `slots`, that form;
 `section`, the loop's body.
 """
 

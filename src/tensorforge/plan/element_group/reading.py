@@ -6,7 +6,6 @@ sorts operands and products, or says what the layout has no form for."""
 
 from __future__ import annotations
 
-import copy
 import dataclasses
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
@@ -15,7 +14,8 @@ from tensorforge.common.matrix.tensor import SubTensor
 from tensorforge.plan.element_group.engines import _staged
 from tensorforge.plan.element_group.model import (
     SMALL_EXTENT, Buffer, GroupSection, Kind, Product, Range, Role, Step,
-    _covers, _range, _union, unstored)
+    _covers, _range, _stand_in, _union, unstored)
+from tensorforge.plan.element_group.rowpart import split_rows
 
 
 def _operations(descrs: Sequence) -> list:
@@ -108,11 +108,16 @@ def _product_factor(op) -> Optional[object]:
     return None
 
 
-def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
+def classify(descrs: Sequence, rows: bool = False
+             ) -> Tuple[Optional[GroupSection], str]:
     """The section of `descrs` as the multi-element layout runs it, or None
-    and why not -- every product classified, or none."""
+    and why not -- every product classified, or none.  `rows`: what the lanes
+    may take by rows is no step of it (`rowpart.split_rows`)."""
     from tensorforge.plan.descriptions import MultilinearDescr
     ops = _operations(descrs)
+    part = None
+    if rows and all(isinstance(op, MultilinearDescr) for op in ops):
+        part, ops, _ = split_rows(ops)
     if not ops:
         return None, 'the section has no operations'
     dtype = None
@@ -395,6 +400,8 @@ def classify(descrs: Sequence) -> Tuple[Optional[GroupSection], str]:
                       f'behind one that writes it')
     if gathered:
         section = dataclasses.replace(section, gathered=True)
+    if part is not None:
+        section = dataclasses.replace(section, rows=part)
     return section, ''
 
 
@@ -482,19 +489,6 @@ def _gathered(products: Sequence[Product]
     return [p for _, p in out], [m for m, _ in out], ''
 
 
-def _stand_in(tensor, value: int):
-    """The tensor of the element's that nothing stores which stands for a
-    `value` of `tensor`, an intermediate -- the first it is assigned, or the
-    second: one for all classifications of a description, whose plan and
-    lowering tell tensors apart by identity."""
-    standing = vars(tensor).setdefault('stand_ins', {})
-    if value not in standing:
-        order = copy.copy(tensor)
-        order.is_tmp, order.unstored = False, True
-        standing[value] = order
-    return standing[value]
-
-
 def _read_later(products: Sequence[Product]) -> List[int]:
     """The places of the `products` a kernel needs: those that write a tensor
     of the element's, and an intermediate that one of them reads further on,
@@ -517,7 +511,8 @@ def _read_later(products: Sequence[Product]) -> List[int]:
 def _unstored_orders(products: Sequence[Product]) -> List[Product]:
     """`products` with each intermediate that is an order of a chain taken as
     a tensor of the element's that nothing stores (`unstored`): what a
-    mixing product computes, or what is computed from one, and that is read
+    mixing product computes, or what is computed from one -- or from what the
+    lanes take by rows (`rowpart`), which mix it there --, and that is read
     for more than one output, an order among them -- the derivatives of the
     nodal branch's fused predictor where no neighbor asks for them,
     `gpu_derivative[1]`, which its next order, `I` and `Q` read.  So the
@@ -547,8 +542,10 @@ def _unstored_orders(products: Sequence[Product]) -> List[Product]:
             assigned[key] = assigned.get(key, 0) + 1
         dest = value(p.dest)
         named.append((first, second, dest))
-        if dest is not None and (p.kind is Kind.MIXING or first in mixed
-                                 or second in mixed):
+        if dest is not None and (
+                p.kind is Kind.MIXING or first in mixed or second in mixed
+                or any(unstored(s.tensor) for s in (p.first, p.second)
+                       if s is not None)):
             mixed.add(dest)
     # What each is read for, from the last product back.
     read_for: Dict[tuple, Set[object]] = {}

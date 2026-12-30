@@ -593,7 +593,7 @@ def test_an_order_whose_lanes_change_is_lost(monkeypatch):
               for first in (0, 9)]
     monkeypatch.setattr(every, 'slot_passes', lambda *_: passes)
     monkeypatch.setattr(every, 'slot_widths', lambda *_: (4,))
-    section = SimpleNamespace(dtype=Datatype.F32, steps=[
+    section = SimpleNamespace(dtype=Datatype.F32, rows=None, steps=[
         SimpleNamespace(products=(), dest=moved)])
     held = eg.slot_carry(section, (), carry._context())
     assert held.lost == {id(moved)}

@@ -13,6 +13,7 @@ Nothing here decides anything.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import enum
 from dataclasses import dataclass
@@ -566,6 +567,10 @@ class GroupSection:
     #: intermediate gathers, which the output takes once (`_gathered`): the
     #: value it held is added last then, whatever the form.
     gathered: bool = False
+    #: What the slot form's lanes compute by rows ahead of the steps, which
+    #: read it as tensors nothing stores (`rowpart.RowPart`); None where the
+    #: lanes hold a quantity throughout.
+    rows: Optional[object] = None
 
     @property
     def chained(self) -> bool:
@@ -686,7 +691,8 @@ class GroupSection:
                              else p.second.tensor.alias,
                              p.rows, p.cols, p.depth) for p in s.products),
                       s.terms, s.output)
-                     for s in self.steps)
+                     for s in self.steps) + (
+                         () if self.rows is None else self.rows.shape())
 
 
 def unstored(tensor) -> bool:
@@ -694,6 +700,20 @@ def unstored(tensor) -> bool:
     (`_unstored_orders`): the lanes of the slot form hold it in registers or
     in shared memory, and no other form of the layout takes the section."""
     return getattr(tensor, 'unstored', False)
+
+
+def _stand_in(tensor, value):
+    """The tensor of the element's that nothing stores which stands for a
+    `value` of `tensor`, an intermediate -- the first it is assigned, the
+    second, or what the lanes took by rows (`rowpart`): one for all
+    classifications of a description, whose plan and lowering tell tensors
+    apart by identity."""
+    standing = vars(tensor).setdefault('stand_ins', {})
+    if value not in standing:
+        order = copy.copy(tensor)
+        order.is_tmp, order.unstored = False, True
+        standing[value] = order
+    return standing[value]
 
 
 #: The asynchronous matrix engines' lowerings, F32 as 3xTF32 (TF32 halves

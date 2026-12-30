@@ -96,12 +96,12 @@ in the form measured to pay (`auto_plan`): on NVIDIA by a table
 Intel at F32 the lanes form, where its plan holds the output in one row range
 (`AUTO_LANES`).
 The parts, each building on those before it: `model`, what a section
-computes; `engines`, the matrix engines' tiles; `reading`, from a kernel's
-descriptions to its section; `lanes`, the lanes form; `measured`, the tables
-of what was measured; `slots`, the slot form; `tile`, the high-order tile;
-`planning`, which of them a kernel takes.  A constant is read where it is
-imported: to set one for a test, set it in every part
-(`harness.element_group.every`).
+computes; `engines`, the matrix engines' tiles; `rowpart`, what the slot
+form's lanes take of it by rows; `reading`, from a kernel's descriptions to
+its section; `lanes`, the lanes form; `measured`, the tables of what was
+measured; `slots`, the slot form; `tile`, the high-order tile; `planning`,
+which of them a kernel takes.  A constant is read where it is imported: to
+set one for a test, set it in every part (`harness.element_group.every`).
 """
 
 from tensorforge.plan.element_group.engines import (
@@ -139,19 +139,22 @@ from tensorforge.plan.element_group.planning import (
     dispatch_rows, fill, form_accuracy, form_choice, held_off_sum,
     lanes_only_choice, lanes_only_decline, lanes_only_kind, lanes_only_nvidia,
     lanes_only_row, merge_refusal, plan, plan_form, planned, roles_notes,
-    slot_decline, split_plan, table_rows)
+    row_notes, slot_decline, split_plan, table_rows)
 from tensorforge.plan.element_group.reading import (
     LOWERING, classify, known_number, own_number)
+from tensorforge.plan.element_group.rowpart import (
+    RowEntry, RowFactor, RowNumbers, RowPart, RowSum, Taken, split_rows,
+    taken_rows)
 from tensorforge.plan.element_group.slots import (
     BROADCASTS, FFMA_SPLITS, SLOT_AHEAD_ROWS, SLOT_AREA_BLOCKS, SLOT_CARRY,
     SLOT_GH200_RULES, SLOT_LIGHT, SLOT_ORDER_BLOCKS, SLOT_ROWS, SLOT_TARGETS,
     SLOT_UNSTORED, SLOT_WARPS, Carry, Exchange, SlotArea, SlotAsk, SlotMapping,
-    SlotPass, SplitChoice, plan_exchange, rows_read, slot_ahead, slot_areas,
-    slot_asks, slot_budget, slot_carry, slot_cover, slot_halves, slot_leaves,
-    slot_lines, slot_needs, slot_one_round, slot_orders, slot_passes,
-    slot_read, slot_registers, slot_rows, slot_shuffles, slot_terms,
-    slot_warps, slot_width, slot_widths, slots_plan, split_mapping,
-    wrapped_mapping)
+    SlotPass, SplitChoice, plan_exchange, row_lanes, rows_read, slot_ahead,
+    slot_areas, slot_asks, slot_budget, slot_carry, slot_cover, slot_halves,
+    slot_handed, slot_leaves, slot_lines, slot_needs, slot_one_round,
+    slot_orders, slot_passes, slot_read, slot_registers, slot_rows,
+    slot_shuffles, slot_terms, slot_warps, slot_width, slot_widths, slots_plan,
+    split_mapping, wrapped_mapping)
 from tensorforge.plan.element_group.tile import (
     BF16X6_TWO_PASS_ROWS, RING_HOLDS, SCHEDULE_BYTES, SPLIT_RESTART, STAR_ROWS,
     STAR_SLOTS, STAR_SUMS_PAST_BF16X6, TILE_ACCUMULATORS, TILE_BANDS,
@@ -203,14 +206,15 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'AUTO_READ_THEN_ADDED',
            'TILE_UNROLLED_ROWS', 'TMEM_BUDGET', 'WARPGROUP_WARPS', 'WORK_SPAN',
            'Buffer', 'Carry', 'Cones', 'DispatchChoice', 'ElementGroup',
            'Exchange', 'FormChoice', 'GroupSection', 'Kind', 'Lanes',
-           'LanesOnlyChoice', 'Product', 'Role', 'SlotArea', 'SlotAsk',
-           'SlotMapping', 'SlotPass', 'SplitChoice', 'Stage', 'Step', 'Terms',
-           'TileRows', 'TileUnits', 'accuracy_asked', 'accuracy_split',
-           'async_plan', 'async_staging', 'async_terms', 'asynchronous',
-           'auto_plan', 'auto_takes', 'bf16x6_2_fits', 'bf16x6_2_plan',
-           'block_rows', 'blocked_output', 'bulk_input', 'bulk_rows',
-           'chunk_floats', 'chunk_volume', 'chunked_input', 'classify',
-           'copied_columns', 'copy_refusal', 'dispatch_choice',
+           'LanesOnlyChoice', 'Product', 'Role', 'RowEntry', 'RowFactor',
+           'RowNumbers', 'RowPart', 'RowSum', 'SlotArea', 'SlotAsk',
+           'SlotMapping', 'SlotPass', 'SplitChoice', 'Stage', 'Step', 'Taken',
+           'Terms', 'TileRows', 'TileUnits', 'accuracy_asked',
+           'accuracy_split', 'async_plan', 'async_staging', 'async_terms',
+           'asynchronous', 'auto_plan', 'auto_takes', 'bf16x6_2_fits',
+           'bf16x6_2_plan', 'block_rows', 'blocked_output', 'bulk_input',
+           'bulk_rows', 'chunk_floats', 'chunk_volume', 'chunked_input',
+           'classify', 'copied_columns', 'copy_refusal', 'dispatch_choice',
            'dispatch_rows', 'drain_halves', 'engine_elements', 'ffma_split',
            'fill', 'fma_form', 'folded', 'form_accuracy', 'form_choice',
            'fuse', 'fuse_refusal', 'groups_asked', 'halvable', 'halves',
@@ -230,22 +234,23 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'AUTO_READ_THEN_ADDED',
            'plan_exchange', 'plan_form', 'planned', 'precision_notes',
            'prefer_mma_sync', 'prepared', 'prepared_table', 'producer_refusal',
            'read_then_added', 'register_budgets', 'ring_asked', 'ring_chunks',
-           'ring_hold', 'ring_notes', 'ring_volume', 'roles_notes', 'rowless',
-           'rows_read', 'scaled_product', 'schedule_asked', 'second_stages',
-           'shared_bytes', 'slot_ahead', 'slot_areas', 'slot_asks',
-           'slot_budget', 'slot_carry', 'slot_cover', 'slot_decline',
-           'slot_halves', 'slot_leaves', 'slot_lines', 'slot_needs',
-           'slot_one_round', 'slot_orders', 'slot_passes', 'slot_read',
-           'slot_registers', 'slot_rows', 'slot_shuffles', 'slot_signature',
-           'slot_terms', 'slot_warps', 'slot_width', 'slot_widths',
-           'slots_asked', 'slots_plan', 'spans_asked', 'split', 'split_asked',
-           'split_chosen', 'split_mapping', 'split_notes', 'split_of',
-           'split_plan', 'star_asked', 'star_mixes', 'star_notes', 'star_rows',
+           'ring_hold', 'ring_notes', 'ring_volume', 'roles_notes',
+           'row_lanes', 'row_notes', 'rowless', 'rows_read', 'scaled_product',
+           'schedule_asked', 'second_stages', 'shared_bytes', 'slot_ahead',
+           'slot_areas', 'slot_asks', 'slot_budget', 'slot_carry',
+           'slot_cover', 'slot_decline', 'slot_halves', 'slot_handed',
+           'slot_leaves', 'slot_lines', 'slot_needs', 'slot_one_round',
+           'slot_orders', 'slot_passes', 'slot_read', 'slot_registers',
+           'slot_rows', 'slot_shuffles', 'slot_signature', 'slot_terms',
+           'slot_warps', 'slot_width', 'slot_widths', 'slots_asked',
+           'slots_plan', 'spans_asked', 'split', 'split_asked', 'split_chosen',
+           'split_mapping', 'split_notes', 'split_of', 'split_plan',
+           'split_rows', 'star_asked', 'star_mixes', 'star_notes', 'star_rows',
            'star_sums', 'star_volume', 'step_refusal', 'streamed',
            'sums_spill_inline', 'table_elements', 'table_rows', 'table_type',
-           'tables_asked', 'tf32_operands', 'tf32_refusal', 'tile_asked',
-           'tile_chunks', 'tile_depth', 'tile_drain', 'tile_dslots',
-           'tile_groups', 'tile_handoffs', 'tile_input_ahead',
+           'tables_asked', 'taken_rows', 'tf32_operands', 'tf32_refusal',
+           'tile_asked', 'tile_chunks', 'tile_depth', 'tile_drain',
+           'tile_dslots', 'tile_groups', 'tile_handoffs', 'tile_input_ahead',
            'tile_input_issue', 'tile_input_reads', 'tile_input_rounds',
            'tile_input_stride', 'tile_issue', 'tile_lowered', 'tile_notes',
            'tile_output', 'tile_pass_bounds', 'tile_pass_chunks',

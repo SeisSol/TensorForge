@@ -6362,7 +6362,8 @@ class Generator:
     # descriptions as the generator was handed them, and the section's
     # symbols are the ones its operations name.
     flat = [op for descr in descr_list for op in descr.operations()]
-    section, why = element_group.classify(flat)
+    section, why = element_group.classify(
+        flat, rows=self._element_group.section.rows is not None)
     classified = section
     if section is not None:
       planned = self._element_group.section
@@ -6411,6 +6412,8 @@ class Generator:
     symbols = {id(t): self._scopes.get_symbol(t)
                for t in (list(section.operators) + list(section.outputs)
                          + [b.tensor for b in section.inputs]
+                         + ([] if section.rows is None
+                            else section.rows.inputs())
                          + [t for t in section.scalars
                             if not t.has_values()])}
     operators = None
@@ -7244,6 +7247,8 @@ class Generator:
       for note in element_group.roles_notes(self._element_group,
                                             self._context):
         writer(f'// roles: {note}')
+      for note in element_group.row_notes(self._element_group):
+        writer(f'// rows: {note}')
       for note in element_group.tile_notes(self._element_group,
                                            self._context):
         writer(f'// tile: {note}')

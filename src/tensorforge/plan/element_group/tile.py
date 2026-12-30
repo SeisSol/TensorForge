@@ -53,6 +53,10 @@ class ElementGroup:
     #: row of `FORM_CHOICES` named the tile, and why (`auto_plan`), for the
     #: kernel's comment; '' elsewhere.
     form_note: str = ''
+    #: Why the lanes take none of the section by rows though there is a part
+    #: for it (`planned`), for the kernel's comment (`row_notes`); ''
+    #: elsewhere.
+    row_note: str = ''
 
     @property
     def threads(self) -> int:
