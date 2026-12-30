@@ -96,7 +96,7 @@ GROUPS = {
          sub(ME_GROUP, "                if not t.is_tmp and _addressed(t) is not None:\n",
              "                if t.is_tmp or _addressed(t) is not None:\n", 1)),
         ("an intermediate copied into an element's tensor taken",
-         sub(ME_GROUP, "        if why:\n            return [], [], refused + why\n", "", 1)),
+         sub(ME_GROUP, "        if why:\n            return [], refused + why\n", "", 1)),
         ("an operator stored sparse taken without its numbers",
          sub(ME_GROUP, "        walked = (first if kind is Kind.OPERATOR\n"
                        "                  and first.tensor.has_values() else None)\n",
@@ -383,7 +383,7 @@ GROUPS['gathered'] = (
          sub(ME_GROUP, '        if len(steps) > 1:\n', '        if False:\n', 1)),
         ('a sum nothing begins taken from the first operation on',
          sub(ME_GROUP, "        if not begins:\n"
-                       "            return [], [], f'{refused}nothing assigns it before'\n"
+                       "            return [], f'{refused}nothing assigns it before'\n"
                        "        first = begins[-1]\n",
              '        first = begins[-1] if begins else 0\n', 1)),
         ("the sum's first product assigning the cell the sum is added to",
@@ -393,7 +393,7 @@ GROUPS['gathered'] = (
          sub(ME_GROUP, '            add=copy.add or m != first) for m in members}\n',
              '            add=True) for m in members}\n', 1)),
         ('the sum left in the section unmarked',
-         sub(ME_GROUP, '    gathered = len(at) < len(read)\n', '    gathered = False\n', 1)),
+         sub(ME_GROUP, '    gathered = len(products) < len(read)\n', '    gathered = False\n', 1)),
         ("a refusal's operation counted without the copies",
          sub(ME_GROUP, "                return None, (f'operation {at[n]} adds into {t.alias}, '\n",
              "                return None, (f'operation {n} adds into {t.alias}, '\n", 1)),

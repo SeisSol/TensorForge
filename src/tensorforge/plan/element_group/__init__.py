@@ -97,11 +97,12 @@ Intel at F32 the lanes form, where its plan holds the output in one row range
 (`AUTO_LANES`).
 The parts, each building on those before it: `model`, what a section
 computes; `engines`, the matrix engines' tiles; `rowpart`, what the slot
-form's lanes take of it by rows; `reading`, from a kernel's descriptions to
-its section; `lanes`, the lanes form; `measured`, the tables of what was
-measured; `slots`, the slot form; `tile`, the high-order tile; `planning`,
-which of them a kernel takes.  A constant is read where it is imported: to
-set one for a test, set it in every part (`harness.element_group.every`).
+form's lanes take of it by rows; `sums`, the terms of a sum in the order the
+forms take; `reading`, from a kernel's descriptions to its section; `lanes`,
+the lanes form; `measured`, the tables of what was measured; `slots`, the
+slot form; `tile`, the high-order tile; `planning`, which of them a kernel
+takes.  A constant is read where it is imported: to set one for a test, set
+it in every part (`harness.element_group.every`).
 """
 
 from tensorforge.plan.element_group.engines import (

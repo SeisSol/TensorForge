@@ -17,6 +17,9 @@ from tensorforge.plan.element_group.model import (
     _covers, _range, _stand_in, _union, unstored)
 from tensorforge.plan.element_group.rowpart import (split_results,
                                                     split_rows)
+from tensorforge.plan.element_group.sums import (begun_by_what_was,
+                                                 ended_in_memory,
+                                                 formed_in_the_result)
 
 
 def _operations(descrs: Sequence) -> list:
@@ -295,17 +298,20 @@ def classify(descrs: Sequence, rows: bool = False
         products.append(Product(op, kind, first, second, op.dest, op.add,
                                 scalar=factor))
 
-    # The sums an intermediate gathers for an element's tensor, as products
+    # Each sum begun by what it starts from, whichever order the list has,
+    # and those an intermediate gathers for an element's tensor as products
     # into that tensor; `at`, the operation each product is of.
+    number = {id(p.descr): n for n, p in enumerate(products)}
     read = _read_later(products)
     if not read:
         return None, 'nothing the section computes leaves the kernel'
-    products, at, why = _gathered(_unstored_orders([products[n]
-                                                    for n in read]))
+    products = begun_by_what_was(ended_in_memory(_unstored_orders(
+        formed_in_the_result([products[n] for n in read]))))
+    products, why = _gathered(products, number)
     if why:
         return None, why
-    gathered = len(at) < len(read)
-    at = [read[n] for n in at]
+    gathered = len(products) < len(read)
+    at = [number[id(p.descr)] for p in products]
     # An element's own tensor the section writes and reads: every write
     # ahead of every read, and read only where written -- an output read back
     # whole by a later phase (`GroupSection.phases`), the order before as
@@ -408,13 +414,13 @@ def classify(descrs: Sequence, rows: bool = False
     return section, ''
 
 
-def _gathered(products: Sequence[Product]
-              ) -> Tuple[List[Product], List[int], str]:
+def _gathered(products: Sequence[Product], number: Dict[int, int]
+              ) -> Tuple[List[Product], str]:
     """`products` with each sum an intermediate gathers for an element's
     tensor taken as products into that tensor -- `T = A0 X0; T += A1 X1; ...;
-    Q += T` as `Q += A0 X0; Q += A1 X1; ...` -- and the operation each is of;
-    and why an intermediate copied into an element's tensor is no such sum,
-    or ''.
+    Q += T` as `Q += A0 X0; Q += A1 X1; ...`; and why an intermediate copied
+    into an element's tensor is no such sum, or ''.  `number`: that of the
+    operation each product is of, by the `id` of its description.
 
     The nodal branch's corrector hands its four faces over so, to have their
     contributions, which nearly cancel, summed before the cell's much larger
@@ -437,14 +443,14 @@ def _gathered(products: Sequence[Product]
                 or copy.dest.tensor.is_tmp):
             continue
         held, dest = copy.first.tensor, copy.dest.tensor
-        refused = (f'operation {n} copies the intermediate {held.alias} into '
-                   f'{dest.alias}: an intermediate is copied into an '
-                   f'intermediate alone, but at the end of a sum of products '
-                   f'it gathers -- ')
+        refused = (f'operation {number[id(copy.descr)]} copies the '
+                   f'intermediate {held.alias} into {dest.alias}: an '
+                   f'intermediate is copied into an intermediate alone, but '
+                   f'at the end of a sum of products it gathers -- ')
         begins = [m for m in range(n) if products[m].dest.tensor is held
                   and not products[m].add]
         if not begins:
-            return [], [], f'{refused}nothing assigns it before'
+            return [], f'{refused}nothing assigns it before'
         first = begins[-1]
         behind = next((m for m in range(n + 1, len(products))
                        if products[m].dest.tensor is held
@@ -460,14 +466,14 @@ def _gathered(products: Sequence[Product]
             why = 'it is more than products of one kind'
         for m in range(first, behind):
             q = products[m]
+            this = f'operation {number[id(q.descr)]}'
             if m != n and any(sub.tensor is held for sub in q.operands):
-                why = why or f'operation {m} reads it too'
+                why = why or f'{this} reads it too'
             if m > n and q.dest.tensor is held:
-                why = why or f'operation {m} adds into it behind the copy'
+                why = why or f'{this} adds into it behind the copy'
             if first <= m < n and (q.dest.tensor is dest or any(
                     sub.tensor is dest for sub in q.operands)):
-                why = why or (f'operation {m} touches {dest.alias} before '
-                              f'the copy')
+                why = why or f'{this} touches {dest.alias} before the copy'
         if not why and not all(
                 _covers(window[axis], _range(products[m].dest, axis))
                 for m in members for axis in (0, 1)):
@@ -477,7 +483,7 @@ def _gathered(products: Sequence[Product]
                 == _range(copy.dest, axis) for axis in (0, 1)):
             why = f'its first product leaves cells of {dest.alias}'
         if why:
-            return [], [], refused + why
+            return [], refused + why
         taken = {m: dataclasses.replace(
             products[m], dest=SubTensor(dest, products[m].dest.bbox),
             add=copy.add or m != first) for m in members}
@@ -487,9 +493,9 @@ def _gathered(products: Sequence[Product]
         steps = [s for s in _steps([p for _, p in out])
                  if any(p is q for p in s.products for q in taken.values())]
         if len(steps) > 1:
-            return [], [], (f'{refused}its products read an intermediate '
-                            f'written anew between them')
-    return [p for _, p in out], [m for m, _ in out], ''
+            return [], (f'{refused}its products read an intermediate '
+                        f'written anew between them')
+    return [p for _, p in out], ''
 
 
 def _read_later(products: Sequence[Product]) -> List[int]:
