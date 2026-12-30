@@ -51,10 +51,15 @@ def use_fusedgemm_cost():
 #:     on the GPUs whose kernels run several elements by default, sm_90 and
 #:     sm_100; elsewhere such a kernel is built an element a block, which
 #:     nobody has compared with the one from matrices.
+#:   'chosen_operands' -- an operand that each element chooses out of a
+#:     family by a number of its own, the member which that names along the
+#:     family's last axes (`offset_from` in the description, which a
+#:     TensorForge without it refuses).  Checked under CUDA, HIP and oneAPI.
 FEATURES = {'row_blocks': frozenset({'cuda'}),
             'staged_writes': frozenset({'cuda', 'hip', 'oneapi'}),
             'optional_outputs': frozenset({'cuda', 'hip', 'oneapi'}),
-            'row_lanes': frozenset({'cuda'})}
+            'row_lanes': frozenset({'cuda'}),
+            'chosen_operands': frozenset({'cuda', 'hip', 'oneapi'})}
 
 def supports(feature, backend):
     """Whether this TensorForge does `feature` (a name of FEATURES) for the
