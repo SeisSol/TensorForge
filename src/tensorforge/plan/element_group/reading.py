@@ -6,10 +6,12 @@ sorts operands and products, or says what the layout has no form for."""
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from tensorforge.common.basic_types import Addressing, Datatype
+from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor
 from tensorforge.plan.element_group.engines import _staged
 from tensorforge.plan.element_group.model import (
@@ -27,6 +29,32 @@ def _operations(descrs: Sequence) -> list:
     for descr in descrs:
         ops = getattr(descr, 'operations', None)
         out.extend(ops() if ops is not None else [descr])
+    return [_over_common_steps(op) for op in out]
+
+
+def _over_common_steps(op):
+    """The operation; a product of which one operand has steps of the sum that
+    the other leaves out, with both cut to what they have in common: the
+    others are zero."""
+    if [list(t) for t in getattr(op, 'target', None) or ()][:2] != [
+            [0, -1], [-1, 1]]:
+        return op
+    spans = _range(op.ops[0], 1), _range(op.ops[1], 0)
+    both = max(first for first, _ in spans), min(end for _, end in spans)
+    if spans[0] == spans[1] or both[0] >= both[1]:
+        return op
+    out = copy.copy(op)
+    out.ops = [_cut(op.ops[0], 1, both), _cut(op.ops[1], 0, both),
+               *op.ops[2:]]
+    return out
+
+
+def _cut(sub, axis: int, span: Range):
+    """The view with `span` of its `axis` alone."""
+    lower, upper = list(sub.bbox.lower()), list(sub.bbox.upper())
+    lower[axis], upper[axis] = span
+    out = copy.copy(sub)
+    out.bbox = BoundingBox(lower, upper)
     return out
 
 

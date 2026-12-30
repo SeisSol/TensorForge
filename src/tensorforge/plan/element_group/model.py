@@ -1179,6 +1179,15 @@ def mixed_projections(section: GroupSection) -> int:
                if step is not None and step.kind is Kind.OPERATOR)
 
 
+def separate_results(section: GroupSection) -> bool:
+    """Whether `section` writes several of the element's tensors that it does
+    not read again: SeisSol's `projectFaultLoad`, what a face of a fault is
+    under at each point in time.  A chain has one, its last order."""
+    read = {id(t) for step in section.steps for t in step.reads()}
+    return len({id(step.dest) for step in section.steps
+                if not step.dest.is_tmp and id(step.dest) not in read}) > 1
+
+
 def output_columns(section: GroupSection) -> int:
     """The columns of the output the section's steps span (`Cones.cols`):
     an element's quantities, nine elastic and four acoustic."""

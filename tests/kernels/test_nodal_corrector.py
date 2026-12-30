@@ -696,14 +696,25 @@ ROUNDS = {
     ('rows', 'sm_90a', 'd'): ('-000000', '-------'),
     ('results', 'sm_90a', 's'): ('--00000', '-------'),
     ('results', 'sm_90a', 'd'): ('-0000--', '-------'),
+    ('evaluated', 'sm_90a', 's'): ('-001---', '-------'),
+    ('evaluated', 'sm_90a', 'd'): ('-0-----', '-------'),
     **{(kind, 'sm_86', precision): NONE
-       for kind in ('joined', 'rows', 'results') for precision in 'sd'},
+       for kind in ('joined', 'rows', 'results', 'evaluated')
+       for precision in 'sd'},
     **{(kind, 'sm_86', precision): (rounds, rounds)
        for kind in ('added', 'copied')
        for precision, rounds in (('s', '000----'), ('d', '00-----'))}}
 
 #: The rows of a cell's basis by order.
 CELL_ROWS = {2: 4, 3: 10, 4: 20, 5: 35, 6: 56, 7: 84, 8: 120}
+
+#: The points at a face of a fault, which are the rows of `evaluated`.
+FAULT_ROWS = {3: 12, 4: 16, 5: 25, 6: 33, 7: 42}
+
+
+def _rows(kind):
+    """The rows of a section of `kind` by order."""
+    return FAULT_ROWS if kind == 'evaluated' else CELL_ROWS
 
 
 def _stated(kind, arch, precision):
@@ -731,8 +742,8 @@ def test_the_rounds_by_kind_order_and_target(kind, arch):
     for precision, dtype in (('s', Datatype.F32), ('d', Datatype.F64)):
         want = _stated(kind, arch, precision)
         for columns, rounds in zip((9, 4), want):
-            rows = [_row(kind, arch, dtype, n, columns)
-                    for n in CELL_ROWS.values()]
+            rows = [_row(kind, arch, dtype, _rows(kind).get(order, 0),
+                         columns) for order in CELL_ROWS]
             assert ''.join('-' if row is None else str(row.rounds)
                            for row in rows) == rounds, (precision, columns)
 
@@ -777,7 +788,7 @@ def test_no_row_hides_behind_the_earlier_ones():
              for kind in eg.LANES_ONLY_KINDS
              for arch in ('sm_100a', 'sm_90a', 'sm_86')
              for dtype in (Datatype.F32, Datatype.F64)
-             for rows in CELL_ROWS.values() for columns in (4, 9, 15, 27)
+             for rows in _rows(kind).values() for columns in (4, 9, 15, 27)
              for numbers in (2000, 6840)}
     assert first - {None} == set(eg.LANES_ONLY_CHOICES)
 

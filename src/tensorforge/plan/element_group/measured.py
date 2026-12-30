@@ -106,7 +106,13 @@ FEW, MANY, MORE, NINE = (1, 4), (5, 32), (10, 32), (5, 9)
 #: lanes take a part by rows ahead of their columns (`Options.row_lanes`), a
 #: corrector whose flux is written with the normal and the impedances of a
 #: face, alone or with the next predictor; `results`, one of which they take
-#: a part by rows behind them, the waves that go out through a face.
+#: a part by rows behind them, the waves that go out through a face;
+#: `evaluated`, one of `rows` with several results that do not hang together
+#: (`separate_results`), the loads of a fault at the points in time -- no
+#: row at o6 and beyond: the results do not fit the shared memory, and sums
+#: that go to the element's memory in parts took 2.3 to 7.0 times the
+#: per-element kernel's time on GH200 (Vista 1291699), and with room for
+#: them 0.94 to 5.6 times (Vista 1291952).
 LANES_ONLY_KINDS = {
     'mixed': 'mixes an intermediate',
     'projected': 'mixes what an operator step computes',
@@ -117,7 +123,8 @@ LANES_ONLY_KINDS = {
     'copied': 'mixes no intermediate',
     'applied': 'applies operators alone',
     'rows': 'takes a part by rows',
-    'results': 'makes a result by rows'}
+    'results': 'makes a result by rows',
+    'evaluated': 'takes a part by rows and several results from it'}
 
 
 #: How many rows the output has at most where the slot form reads the small
@@ -475,6 +482,19 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'o6 in F64: the form at every batch leaves 1.00, a round '
                     'of the per-element kernel 1.04-1.34, that kernel alone '
                     '1.23-3.22', NINE, lines=True),
+    LanesOnlyChoice('evaluated', 'sm_90', (Datatype.F32,), (10, 20), 0,
+                    'the loads of a fault at o3 and o4 in F32: the form at '
+                    'every batch leaves 1.00, a round of the per-element '
+                    'kernel 1.03-1.08, that kernel alone 1.25-1.28', NINE,
+                    lines=True),
+    LanesOnlyChoice('evaluated', 'sm_90', (Datatype.F64,), (10, 15), 0,
+                    'the loads of a fault at o3 in F64: the form at every '
+                    'batch leaves 1.00, a round of the per-element kernel '
+                    '1.03, that kernel alone 1.20', NINE, lines=True),
+    LanesOnlyChoice('evaluated', 'sm_90', (Datatype.F32,), (21, 30), 1,
+                    'the loads of a fault at o5 in F32: leaves 1.00, the '
+                    'form alone 1.10, the per-element kernel alone 1.14',
+                    NINE, lines=True),
 )
 
 

@@ -27,7 +27,8 @@ from tensorforge.plan.element_group.model import (
     ASYNC_LOWERINGS, BF16X6_2, BF16X6_BLOCK, HALVES, MATRIX_LOWERINGS,
     MIN_ELEMENTS, SHARED_RESERVE, TARGETS, WARP_LANES, Cones, GroupSection,
     accuracy_asked, mixed_projections, mixes_intermediate, operator_numbers,
-    operator_work, output_columns, read_then_added, slot_signature, unstored,
+    operator_work, output_columns, read_then_added, separate_results,
+    slot_signature, unstored,
     why_unread)
 from tensorforge.plan.element_group.reading import classify
 from tensorforge.plan.element_group.slots import (
@@ -435,7 +436,9 @@ def lanes_only_nvidia(section: GroupSection, context) -> bool:
 def lanes_only_kind(section: GroupSection) -> str:
     """Which of `LANES_ONLY_KINDS` a section only the lanes forms take is."""
     if section.by_rows:
-        return 'rows' if section.tail is None else 'results'
+        if section.tail is not None:
+            return 'results'
+        return 'evaluated' if separate_results(section) else 'rows'
     if mixes_intermediate(section):
         if not mixed_projections(section):
             return 'mixed'

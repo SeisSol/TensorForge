@@ -294,6 +294,53 @@ def test_rows_of_a_window_of_the_element_s(window, views, taken, held):
     assert ops.wrong('sm_90', **SLOTS) == {}
 
 
+def _of_lower_degrees(*degrees, made=10, again=True):
+    """`T = A M`, `U = T L` where `again`, and of it a lift `C += D U` for
+    each of `degrees`: an operator with numbers for so many of the ten modes
+    alone, as one that evaluates a derivative has.  The intermediates have
+    `made` rows."""
+    lifts, last = 'DEF'[:len(degrees)], 'U' if again else 'T'
+    numbers = np.arange(1.0, 201).reshape(20, 10) % 7 - 3
+    ops = Operations(
+        temporaries='T U', constants=' '.join(lifts), datatype=Datatype.F64,
+        numbers={n: numbers * (np.arange(10) < d)
+                 for n, d in zip(lifts, degrees)},
+        stored={'T': ([0, 0], [made, 9]), 'U': ([0, 0], [made, 9]),
+                **{n: ([0, 0], [20, d]) for n, d in zip(lifts, degrees)}},
+        shapes={**{x: (10, 9) for x in 'ATU'}, 'M': (9, 9), 'L': (9, 9),
+                'C': (20, 9), **{n: (20, 10) for n in lifts}})
+    ops.product('T', 'A', 'M')
+    if again:
+        ops.product('U', 'T', 'L')
+    for n in lifts:
+        ops.product('C', n, last, add=True)
+    return ops
+
+
+@pytest.mark.oracle
+@pytest.mark.parametrize('degrees,made', [
+    ((6,), 10), ((1,), 10), ((6, 10), 10), ((10, 3, 1), 10), ((10, 3), 6)])
+def test_operators_of_fewer_modes_than_the_rows_have(degrees, made):
+    """The lanes take the rows that the flux makes, and each lift those that
+    it has numbers for."""
+    ops = _of_lower_degrees(*degrees, made=made)
+    gen = ops.build('sm_90', **SLOTS)
+    part = gen.built._element_group.section.rows
+    assert part.rows == made and _names(t for t, _ in part.handed) == ['U']
+    assert ops.wrong_in(gen) == {}
+
+
+@pytest.mark.oracle
+@pytest.mark.parametrize('form', ['slots', 'lanes', 'warp'])
+def test_operators_of_fewer_modes_than_the_columns_have(form):
+    ops = _of_lower_degrees(10, 6, 1, again=False)
+    gen = ops.build('sm_90', **{**SLOTS, 'multi_element_fma': form,
+                                'row_lanes': 'off'})
+    assert eg.plan_form(gen.built._element_group) == {
+        'warp': 'group'}.get(form, form)
+    assert ops.wrong_in(gen) == {}
+
+
 def _with_an_order(**more):
     """The flux and its lift, an order `X = E C` that the kernel stores, and
     of it the next one, `Y = F (X N)`: over as many rows as the face has."""
@@ -472,16 +519,16 @@ def test_results_of_another_height_stay():
 
 
 @pytest.mark.parametrize('entries,taken', [
-    ({(0, 1): 1.0, (1, 0): 1.0}, ((1, 0), 2, None)),
-    ({(0, 1): 1.0, (1, 0): -1.0}, ((1, 0), 2, (1.0, -1.0))),
-    ({(0, 0): 0.5, (1, 0): 0.5}, ((0, 0), 2, (0.5, 0.5))),
-    ({(0, 0): 1.0, (0, 1): 1.0, (1, 0): 1.0}, None), ({(0, 0): 1.0}, None)],
+    ({(0, 1): 1.0, (1, 0): 1.0}, ((1, 0), 3, None)),
+    ({(0, 1): 1.0, (1, 0): -1.0}, ((1, 0), 3, (1.0, -1.0))),
+    ({(0, 0): 0.5, (1, 0): 0.5}, None),
+    ({(0, 0): 1.0, (0, 1): 1.0, (1, 2): 1.0}, None), ({(0, 0): 1.0}, None)],
     ids=['order', 'signs', 'one-row-twice', 'two-entries', 'an-empty-row'])
 def test_which_constant_takes_one_row_for_each(entries, taken):
-    numbers = np.zeros((2, 2))
+    numbers = np.zeros((2, 3))
     for at, x in entries.items():
         numbers[at] = x
-    ops = Operations(constants='P', shapes={'P': (2, 2)},
+    ops = Operations(constants='P', shapes={'P': (2, 3)},
                      numbers={'P': numbers})
     assert eg.taken_rows(ops._view('P').tensor) == (
         None if taken is None else eg.Taken(*taken))
@@ -665,6 +712,46 @@ def test_auto_takes_a_flux_by_rows_where_that_was_measured(arch):
     assert eg.lanes_only_kind(group.section) == 'rows'
     group, why = eg.planned(_flux(columns=15).descriptions, context)
     assert group is None and why
+
+
+def _of_two_results(rows, precision='s', again=False):
+    """`V = D (A M L)`, `C += V` and `E += V`; or `E += C` where `again`."""
+    height = 2 * rows
+    ops = Operations(
+        temporaries='T U V', constants='D', datatype=TYPES[precision],
+        numbers={'D': np.arange(1.0, height * rows + 1).reshape(
+            height, rows) % 7 - 3},
+        shapes={**{x: (rows, 9) for x in 'ATU'}, 'M': (9, 9), 'L': (9, 9),
+                **{x: (height, 9) for x in 'VCE'}, 'D': (height, rows)})
+    ops.product('T', 'A', 'M')
+    ops.product('U', 'T', 'L')
+    ops.product('V', 'D', 'U')
+    ops.scaled('C', 'V', add=True)
+    ops.scaled('E', 'C' if again else 'V', add=True)
+    return ops
+
+
+@pytest.mark.parametrize('arch,rows,precision,rounds', [
+    ('sm_90a', 5, 's', 0), ('sm_90a', 10, 's', 0), ('sm_90a', 12, 's', 1),
+    ('sm_90a', 18, 's', None), ('sm_90a', 5, 'd', 0),
+    ('sm_90a', 10, 'd', None), ('sm_100a', 10, 's', None)])
+def test_auto_takes_several_results_where_that_was_measured(
+        arch, rows, precision, rounds):
+    """Another kind than a flux into one: it pays for few points only."""
+    ops = _of_two_results(rows, precision)
+    group, why = eg.planned(ops.descriptions, me._context(
+        arch, precision, multi_element='auto'))
+    section, _ = eg.classify(ops.descriptions, rows=True)
+    assert eg.lanes_only_kind(section) == 'evaluated'
+    assert (group is None) == (rounds is None) and bool(why) == (group is None)
+    assert group is None or eg.lanes_only_choice(
+        group.section, me._context(arch, precision)).rounds == rounds
+
+
+def test_results_that_hang_together_are_no_such_kind():
+    section, _ = eg.classify(_of_two_results(10, again=True).descriptions,
+                             rows=True)
+    assert eg.lanes_only_kind(section) == 'rows'
 
 
 def test_auto_takes_rows_behind_every_other_form(monkeypatch):

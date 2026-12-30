@@ -123,10 +123,11 @@ class RowPart:
 
 
 def taken_rows(tensor) -> Optional[Taken]:
-    """What `tensor`, a constant matrix with one entry in each row -- or one
-    of a family of such that each element chooses --, takes of what it
-    multiplies, its numbers as the kernel's type has them; None for any
-    other."""
+    """What `tensor`, a constant matrix with one entry in each row and at
+    most one in a column -- or one of a family of such that each element
+    chooses --, takes of what it multiplies, its numbers as the kernel's type
+    has them; None for any other.  One column of numbers is no such: it
+    spreads a row over many, as any operator does."""
     if (tensor.is_tmp or len(tensor.bbox.lower()) != 2
             or any(int(x) for x in tensor.bbox.lower())):
         return None
@@ -141,6 +142,8 @@ def taken_rows(tensor) -> Optional[Taken]:
     numbers = numbers[:height, :width].astype(
         np.float32 if tensor.datatype is Datatype.F32 else np.float64)
     if ((numbers != 0).sum(axis=1) != 1).any():
+        return None
+    if ((numbers != 0).sum(axis=0) > 1).any():
         return None
     rows = (numbers != 0).argmax(axis=1).T.reshape(-1)
     factors = numbers.sum(axis=1).T.reshape(-1)
@@ -176,6 +179,12 @@ class _Rows:
         self.found: Dict[tuple, Optional[_Made]] = {}
         #: The operations that mix the quantities of a row.
         self.mixing: Set[int] = set()
+
+    def height(self, tensor) -> int:
+        """The rows that the operations give `tensor`, an intermediate: what
+        reads it may read fewer."""
+        return max((_range(self.ops[n].dest, 0)[1]
+                    for n in self.writers.get(id(tensor), ())), default=0)
 
     def makes(self, tensor, rows: Optional[int]) -> Optional[_Made]:
         """What makes `tensor`, an intermediate, where its first axis is a
@@ -346,7 +355,7 @@ def split_rows(ops: Sequence) -> Tuple[Optional[RowPart], List, str]:
                 or [list(t) for t in op.target][:2] != [[0, -1], [-1, 1]]
                 or taken_rows(operator.tensor) is not None):
             continue
-        height = _range(sub, 0)[1]
+        height = analysis.height(sub.tensor)
         made = analysis.makes(sub.tensor, height)
         if (made is None or not made.places & analysis.mixing
                 or rows not in (None, height)):
