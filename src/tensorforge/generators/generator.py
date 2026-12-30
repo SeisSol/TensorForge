@@ -559,7 +559,7 @@ def sections_reading(sections) -> Dict[int, tuple]:
   for n, section in enumerate(sections):
     for descr in section:
       for op in descr.operations():
-        for view in list(op.reads()) + list(op.condition_reads()):
+        for view in list(op.reads()) + list(op.side_reads()):
           tensor = getattr(view, 'tensor', view)
           for t in (tensor,) + tuple(getattr(tensor, 'variant_members', ())):
             out.setdefault(id(t), (t, set()))[1].add(n)
@@ -591,7 +591,7 @@ def read_by_names(descrs) -> Dict[int, set]:
     operations = (descr.decompose()[0] if isinstance(descr, ForDescr)
                   else descr.operations())
     for op in operations:
-      for view in list(op.reads()) + list(op.condition_reads()):
+      for view in list(op.reads()) + list(op.side_reads()):
         name = getattr(view, 'tensor', view)
         for tensor in getattr(name, 'variant_members', ()) or (name,):
           out.setdefault(id(tensor), set()).add(id(name))
@@ -611,7 +611,7 @@ def fission_cuts(descrs) -> List[int]:
       if op.writes() is not None:
         out.append((op.writes(), True))
       out.extend((view, False)
-                 for view in (*op.reads(), *op.condition_reads()))
+                 for view in (*op.reads(), *op.side_reads()))
     return out
 
   written = {}
@@ -646,7 +646,7 @@ def reread_keys(descr, window: bool) -> set:
   being no member's own."""
   keys = set()
   for op in descr.operations():
-    for view in list(op.reads()) + list(op.condition_reads()):
+    for view in list(op.reads()) + list(op.side_reads()):
       tensor = getattr(view, 'tensor', view)
       for t in (tensor,) + tuple(getattr(tensor, 'variant_members', ())):
         if (getattr(t, 'addressing', None) != Addressing.NONE
@@ -709,7 +709,7 @@ def operators_read(descr) -> Dict[int, int]:
   over."""
   out: Dict[int, int] = {}
   for op in descr.operations():
-    for view in list(op.reads()) + list(op.condition_reads()):
+    for view in list(op.reads()) + list(op.side_reads()):
       tensor = getattr(view, 'tensor', view)
       for t in (tensor,) + tuple(getattr(tensor, 'variant_members', ())):
         if (getattr(t, 'addressing', None) == Addressing.NONE
@@ -771,7 +771,7 @@ def crossing_elements(descrs, cut: int) -> int:
         if dest is not None:
           yield getattr(dest, 'tensor', dest)
       else:
-        for view in list(op.reads()) + list(op.condition_reads()):
+        for view in list(op.reads()) + list(op.side_reads()):
           yield getattr(view, 'tensor', view)
 
   def own(t):
@@ -1884,14 +1884,15 @@ class Generator:
       return
     for descr in self._descr_list:
       views = list(getattr(descr, 'matrix_list', lambda: [])())
-      views += list(getattr(descr, 'condition_reads', lambda: [])())
+      views += list(getattr(descr, 'side_reads', lambda: [])())
       for view in views:
         tensor = getattr(view, 'tensor', view)
         addressing = getattr(tensor, 'addressing', None)
         if addressing is None:
           continue
-        if addressing.kind.indexed() or not isinstance(addressing,
-                                                       Addressing):
+        if (addressing.kind.indexed()
+            or addressing.kind is Addressing.SELECTED
+            or not isinstance(addressing, Addressing)):
           raise GenerationError(
               f'{tensor.alias or tensor.name}: {addressing} addressing on '
               f'{self._context.target.backend}, whose lowering has no index '
@@ -2375,7 +2376,7 @@ class Generator:
     stored = {}
     for descrs in lists:
       for descr in descrs or ():
-        views = list(descr.matrix_list()) + list(descr.condition_reads())
+        views = list(descr.matrix_list()) + list(descr.side_reads())
         for view in views:
           matrix = getattr(view, 'tensor', view)
           for tensor in ((matrix,)
@@ -5753,6 +5754,11 @@ class Generator:
       # held one multiplication at 225 kB and ran 5.4 times as long on GH200
       # (507 against 94 ns an element); at order 6 in double, 33 against 29.
       return False
+    if id(symbol.obj) in self._chosen_from(alone=True):
+      # A family that elements choose an operand out of, or the number they do
+      # it by: no product reads it, only the operand's address is computed
+      # from it, and that names the parameter.
+      return False
     roles = self._context.get_user_options().preload_roles
     if roles == 'all':
       return True
@@ -5792,6 +5798,20 @@ class Generator:
         if len(getattr(tensor, 'shape', ())) > 0:
           lead.add(id(tensor))
     return seen - lead
+
+  def _chosen_from(self, alone: bool = False):
+    """What an operand's address is computed from where each element chooses
+    it (`Tensor.selection`): the families, and the numbers that choose.  With
+    `alone`, those that no operation reads besides.  `id`s of the tensors."""
+    beside, read = set(), set()
+    for op in (o for d in self._descr_list for o in d.operations()):
+      for view in op.matrix_list():
+        tensor = getattr(view, 'tensor', view)
+        read.add(id(tensor))
+        selection = getattr(tensor, 'selection', None)
+        if selection is not None:
+          beside |= {id(each.tensor) for each in selection.reads()}
+    return beside - read if alone else beside
 
   @staticmethod
   def _numbers_view(tensor) -> DataView:
@@ -5854,7 +5874,9 @@ class Generator:
     merged = {id(member) for symbol in scope
               if getattr(symbol.obj, 'is_variant', False)
               for member in getattr(symbol.obj, 'variant_members', ())}
-    broadcast = self._broadcast_operands()
+    # A number in the code has no address, and one passed by value another
+    # than its parameter's, which a chosen operand's is computed from.
+    broadcast = self._broadcast_operands() - self._chosen_from()
     unrolled = self._unrolled_operands(options)
     size = lambda obj: (int(obj.storage_volume())
                         * (obj.datatype or context.fp_type).size())
@@ -6883,15 +6905,21 @@ class Generator:
       # resolves them, and `matrix_list` deliberately does not name them --
       # but the kernel still reads them, so they are parameters like any
       # other and need a name and a symbol.
-      for view in gemm.condition_reads():
+      for view in gemm.side_reads():
         pre_matrix_list[view.tensor] = None
 
     self._matrix_list = list(pre_matrix_list.keys())
 
     variant_counter = 0
     copy_counter = 0
+    member_counter = 0
     for matrix in self._matrix_list:
-      if getattr(matrix, 'residence', None) is Residence.MODULE:
+      if getattr(matrix, 'selection', None) is not None:
+        # Nor is one that each element chooses of a family: the family is a
+        # parameter, and the number it is chosen by.
+        matrix.name = f'c{member_counter}'
+        member_counter += 1
+      elif getattr(matrix, 'residence', None) is Residence.MODULE:
         # Not a parameter either: an `m` number would move the parameters
         # after it along.  Named after its numbers once they are ordered,
         # which is after the bodies spell this (`_name_module_operands`).
@@ -7320,6 +7348,13 @@ class Generator:
       # matrix.
       if getattr(obj, 'row_blocks', None) is not None:
         row['row_blocks'] = [int(v) for v in obj.row_blocks]
+      # Where each element chooses it (`Tensor.selection`): of which operand,
+      # by the entries of which, and how far apart the members lie.
+      if getattr(obj, 'selection', None) is not None:
+        from tensorforge.common.matrix.selection import cell
+        row['family'] = obj.selection.family.name
+        row['by'] = [[choice.number.tensor.name, list(cell(choice.number)),
+                      choice.apart] for choice in obj.selection.by]
       # The kernel takes the description's numbers for it, and the pointer
       # the caller still passes is not read (`argument_constants`).
       if getattr(symbol, 'embedded', None) is not None:
@@ -7438,6 +7473,9 @@ class Generator:
     emitted_tables = set()
     for symbol in symbol_list:
       if getattr(symbol.obj, 'is_variant', False):
+        continue
+      if getattr(symbol.obj, 'selection', None) is not None:
+        # The family is passed, and the number that chooses of it.
         continue
       if getattr(symbol.obj, 'residence', None) is Residence.MODULE:
         # A table the file defines: nobody passes it.

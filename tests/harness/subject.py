@@ -31,7 +31,7 @@ import hashlib
 import io
 import warnings
 from dataclasses import dataclass, field
-from typing import Dict, List, Mapping, Optional
+from typing import Dict, List, Mapping, Optional, Union
 
 import numpy as np
 
@@ -40,6 +40,7 @@ from tensorforge.common.context import Context
 from tensorforge.common.options import Options
 from tensorforge.frontend.yateto import DescriptionReader
 from tensorforge.generators.generator import Generator
+from tensorforge.generators.legalize import legalize
 from tensorforge.plan.descriptions import BarrierDescription
 from tensorforge.reference import kernel_eval
 
@@ -131,10 +132,11 @@ class Verdict:
 
 
 class Subject:
-    """One description over `batch` elements."""
+    """One description over `batch` elements: a frontend's, or the list of
+    operations read from one (`small_lists.Operations.descriptions`)."""
 
-    def __init__(self, description: dict, datatype: Datatype, batch: int = 3,
-                 functions: Mapping = evaluate.TOTAL):
+    def __init__(self, description: Union[dict, list], datatype: Datatype,
+                 batch: int = 3, functions: Mapping = evaluate.TOTAL):
         self._description = description
         self.datatype = datatype
         self.batch = batch
@@ -145,13 +147,23 @@ class Subject:
         #: Alias -> tensor, every one that is not a temporary.
         self.tensors = {}
         self.written = set()
+        #: How far the numbers go that choose the member of a family, by
+        #: alias.
+        self.choices: Dict[str, int] = {}
         views = {}
         for d in descrs:
             for op in d.operations():
                 if isinstance(op, BarrierDescription):
                     continue
-                for view in (*op.matrix_list(), *op.condition_reads()):
-                    if not view.tensor.is_tmp:
+                for view in (*op.matrix_list(), *op.side_reads()):
+                    selection = view.tensor.selection
+                    for choice in () if selection is None else selection.by:
+                        number = choice.number.tensor.alias
+                        self.choices[number] = min(
+                            choice.members - choice.first,
+                            self.choices.get(number, choice.members))
+                    # A member has no memory of its own but its family's.
+                    if not view.tensor.is_tmp and selection is None:
                         self.tensors.setdefault(view.tensor.alias, view.tensor)
                         views.setdefault(view.tensor.alias, []).append(view)
                 if not op.writes().tensor.is_tmp:
@@ -188,8 +200,9 @@ class Subject:
 
     def descrs(self) -> list:
         """A fresh list each time: a build writes into what it is handed."""
-        return DescriptionReader(None, {}).read(
-            copy.deepcopy(self._description))[0]
+        fresh = copy.deepcopy(self._description)
+        return (DescriptionReader(None, {}).read(fresh)[0]
+                if isinstance(fresh, dict) else legalize(fresh))
 
     @staticmethod
     def _box(tensor) -> tuple:
@@ -213,6 +226,9 @@ class Subject:
             return values[self._box(tensor)].reshape(1, *shape)
         draw = _rng(alias, shape)
         count = (1 if shared else self.batch, *shape)
+        if alias in self.choices:
+            return (draw.permutation(int(np.prod(count))).reshape(count)
+                    % self.choices[alias]).astype(np.float64)
         # A condition holds for every other element, in an order of its own.
         out = (draw.permutation(int(np.prod(count))).reshape(count) % 2
                if tensor.datatype is Datatype.BOOL

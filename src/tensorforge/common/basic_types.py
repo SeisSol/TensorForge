@@ -62,6 +62,13 @@ class Addressing(enum.Enum):
   written through two entries that name one cell is undefined -- two elements
   write the same memory at once, and an accumulation adds up neither sum
   completely -- which the generator cannot see and does not check.
+
+  `SELECTED` is `family + which * apart + offset`, `which` a number of the
+  element's own: one member of a family of tensors, the matrix for the side of
+  its neighbor that an element's face lies on.  The tensor says where the
+  family and the number are (`Tensor.selection`).  No caller states the kind:
+  he gives the axis along which the members lie the number for an index
+  (`SubTensor.selectors`).
   """
   NONE = 0
   STRIDED = 1
@@ -69,6 +76,7 @@ class Addressing(enum.Enum):
   SCALAR = 3
   INDEXED = 4
   INDEXED_POINTER = 5
+  SELECTED = 6
 
   @classmethod
   def addr2ptr_type(cls, addr_type):
@@ -77,7 +85,8 @@ class Addressing(enum.Enum):
            Addressing.PTR_BASED: '**',
            Addressing.SCALAR: '',
            Addressing.INDEXED: '*',
-           Addressing.INDEXED_POINTER: '**'}
+           Addressing.INDEXED_POINTER: '**',
+           Addressing.SELECTED: '*'}
     return map[addr_type.kind]
 
   @classmethod
@@ -87,7 +96,8 @@ class Addressing(enum.Enum):
            Addressing.PTR_BASED: 'pointer_based',
            Addressing.SCALAR: 'scalar',
            Addressing.INDEXED: 'indexed',
-           Addressing.INDEXED_POINTER: 'indexed_pointer'}
+           Addressing.INDEXED_POINTER: 'indexed_pointer',
+           Addressing.SELECTED: 'selected'}
     return map[addr]
 
   def __str__(self):
@@ -107,7 +117,8 @@ class Addressing(enum.Enum):
     """Whether every element of the batch has data of its own: the kinds
     that take the element index.  `NONE` is the batch's, `SCALAR` a value."""
     return self in (Addressing.STRIDED, Addressing.PTR_BASED,
-                    Addressing.INDEXED, Addressing.INDEXED_POINTER)
+                    Addressing.INDEXED, Addressing.INDEXED_POINTER,
+                    Addressing.SELECTED)
 
   def indexed(self) -> bool:
     """Whether an element is reached through the launch's index list."""
@@ -116,9 +127,10 @@ class Addressing(enum.Enum):
   def follows_pointer(self) -> bool:
     """Whether computing an element's address reads memory the element
     names: its pointer (`PTR_BASED`), its entry of the index list
-    (`INDEXED`), or both (`INDEXED_POINTER`)."""
+    (`INDEXED`), both (`INDEXED_POINTER`), or the number that says which
+    member of a family is its own (`SELECTED`)."""
     return self in (Addressing.PTR_BASED, Addressing.INDEXED,
-                    Addressing.INDEXED_POINTER)
+                    Addressing.INDEXED_POINTER, Addressing.SELECTED)
 
 
 class _Runtime(enum.Enum):
@@ -186,10 +198,10 @@ class ElementAddressing:
   refuses, where matching would address another element's data.  A site that
   understands the parameters asks `kind` and reads them.
 
-  Made by `strided`, `indexed`, `indexed_pointer` and `pointer_based`, which
-  hand back the bare kind where every parameter is its default -- so that a
-  description stating the defaults is the one that states nothing, down to
-  the byte.
+  Made by `strided`, `indexed`, `indexed_pointer`, `pointer_based` and, for
+  a member of a family (`Tensor.selection`), `selected`, which hand back the
+  bare kind where every parameter is its default -- so that a description
+  stating the defaults is the one that states nothing, down to the byte.
 
   The alignment a tensor promises (`Tensor.alignment`) is a promise about
   every element's address; a stride or an offset has to keep it, and where
@@ -208,7 +220,7 @@ class ElementAddressing:
       raise ValueError(
           f'{kind} takes no address parameters: only the kinds that reach an '
           f'element of the batch do (strided, pointer_based, indexed, '
-          f'indexed_pointer)')
+          f'indexed_pointer, selected)')
     stride = self.stride
     if stride is not None:
       if kind not in (Addressing.STRIDED, Addressing.INDEXED):
@@ -288,6 +300,12 @@ def indexed_pointer(slots=1, slot=0, offset=0):
   the bare kind where every parameter is the default."""
   return ElementAddressing(Addressing.INDEXED_POINTER, slots=slots, slot=slot,
                            offset=offset).normalized()
+
+
+def selected(offset=0):
+  """`SELECTED` with the first member at `offset` in the family's storage;
+  the bare kind where it is 0."""
+  return ElementAddressing(Addressing.SELECTED, offset=offset).normalized()
 
 
 def pointer_based(offset=0):

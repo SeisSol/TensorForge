@@ -72,7 +72,7 @@ DENSE_CELLS = 120 * 120
 def _views(descr):
     """Every view `descr` reads, its guard's included."""
     out = []
-    for name in ('reads', 'condition_reads'):
+    for name in ('reads', 'side_reads'):
         reader = getattr(descr, name, None)
         if reader is not None:
             out.extend(reader())

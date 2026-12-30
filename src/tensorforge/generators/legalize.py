@@ -54,6 +54,7 @@ import numpy as np
 
 from tensorforge.common.basic_types import Addressing, Datatype, work_type
 from tensorforge.common.matrix.boundingbox import BoundingBox
+from tensorforge.common.matrix.selection import member
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import Operation
 from tensorforge.plan.descriptions import (ElementwiseDescr,
@@ -123,6 +124,8 @@ def _adds_zero(d) -> bool:
 
 class _Legalizer:
   def __init__(self):
+    #: The members of families that operands of the list are (`_chosen`).
+    self._members = {}
     #: Numbers the scratch tensors, so that two in one list do not share a
     #: name.
     self._scratch = 0
@@ -131,6 +134,7 @@ class _Legalizer:
     self._hoisted = 0
 
   def run(self, descr_list):
+    descr_list = [_chosen(descr, self._members) for descr in descr_list]
     uses = _uses(descr_list)
     out = []
     for descr in descr_list:
@@ -436,7 +440,7 @@ def _uses(descr_list) -> dict:
   for descr in descr_list:
     named = set()
     for op in descr.operations():
-      views = list(op.matrix_list()) + list(op.condition_reads())
+      views = list(op.matrix_list()) + list(op.side_reads())
       named.update(id(view.tensor) for view in views
                    if getattr(view, 'tensor', None) is not None)
     for key in named:
@@ -495,7 +499,7 @@ def _row_stack(d, uses):
   if any(uses.get(id(t)) != 1 for t in mine):
     return None
   if any(getattr(view, 'tensor', None) is t for t in mine
-         for view in list(d.ops[1:]) + list(d.condition_reads())):
+         for view in list(d.ops[1:]) + list(d.side_reads())):
     return None
   rows, blocks, _ = (int(x) for x in a.tensor.shape)
   if ((int(c.tensor.shape[0]), int(c.tensor.shape[2])) != (rows, blocks)
@@ -555,6 +559,51 @@ def _stacked_rows(d, a, c):
 # --------------------------------------------------------------------------- #
 # Numbers
 # --------------------------------------------------------------------------- #
+
+def _chosen(d, members):
+  """`d` over members of the families that its operands choose from
+  (`selection.member`): each without the axes that have a number of the
+  element's own for an index.
+
+  An index of extent one that no other operand has is what is left of such an
+  axis, and it goes with it."""
+  views = d.matrix_list()
+  if not any(getattr(view, 'selectors', None) for view in views):
+    return d
+  if d.dest.selectors:
+    raise NotImplementedError(
+        f'{d.dest}: a result that each element puts elsewhere; an operand can '
+        f'be chosen so')
+  if not isinstance(d, MultilinearDescr):
+    raise NotImplementedError(
+        f'{d}: an operand that each element chooses is one of a product or a '
+        f'sum; copy it first')
+  ops, target, permute = [], [], []
+  for view, axes, order in zip(d.ops, d.target, d.permute):
+    if not view.selectors:
+      ops.append(view)
+      target.append(axes)
+      permute.append(order)
+      continue
+    gone = [n for n, by in enumerate(view.selectors) if by is not None]
+    if any(axes[n] >= 0 or sum(list(t).count(axes[n]) for t in d.target) != 1
+           for n in gone):
+      raise NotImplementedError(
+          f'{d}: the axis {view.tensor} is chosen along is an index of the '
+          f'result or of another operand')
+    ops.append(member(view, members))
+    target.append([axis for n, axis in enumerate(axes) if n not in gone])
+    left = [p for p in order if p not in gone]
+    permute.append([sorted(left).index(p) for p in left])
+  left = sorted({axis for t in target for axis in t if axis < 0},
+                reverse=True)
+  names = {axis: -1 - n for n, axis in enumerate(left)}
+  out = MultilinearDescr(
+      d.dest, ops, [[names.get(axis, axis) for axis in t] for t in target],
+      permute, add=d.add_dims if d.add_dims is not None else d.add)
+  out.condition = d.condition
+  return out
+
 
 def _typed(d):
   """`d` with the numbers it names, operands and factor, in the type its

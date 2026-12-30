@@ -298,7 +298,8 @@ class GetElementPtr(AbstractInstruction):
     dereference; an element whose *index* is merely multiplied by a stride
     carries no such promise to break.  An index list's entry for a masked
     element is held to nothing either, so an indexed address is followed
-    under the same guard.
+    under the same guard; and so is a member of a family, which the element
+    says by a number of its own.
     """
     addressing = getattr(self._src.obj, 'addressing', None)
     return addressing is not None and addressing.follows_pointer()
@@ -308,6 +309,9 @@ class GetElementPtr(AbstractInstruction):
     launch's array of them, or a table of the kernel's own -- and not one
     made from an argument, which the compiler knows to be global."""
     addressing = getattr(self._src.obj, 'addressing', None)
+    selection = getattr(self._src.obj, 'selection', None)
+    if selection is not None:
+      addressing = selection.family.addressing
     return self.dereferences_the_batch() and (
         self._table is not None or addressing.to_pointer() == '**')
 
@@ -367,6 +371,8 @@ class GetElementPtr(AbstractInstruction):
     obj = self._src.obj
     params = element_addressing(obj.addressing)
     kind = params.kind
+    if kind is Addressing.SELECTED:
+      return self._member_address(element, params.offset)
     sub = obj.get_offset_to_first_element()
     offset = f' + {params.offset}' if params.offset else ''
     if index is None and kind.indexed():
@@ -400,6 +406,50 @@ class GetElementPtr(AbstractInstruction):
       return self._element_pointer(f'({coherent} + ({sub}{offset}{extra}))')
     return self._element_pointer(
         f'&{source}[{entry}][{sub}{offset}{extra}]')
+
+  def _member_address(self, element: str, offset: int) -> str:
+    """The address of the member that element `element` chooses
+    (`selection.Selection`): that of the family, the element's own where each
+    has one, and from there as many members on as the element's number says.
+
+    All of it one expression of the element's index, as an address read from
+    the batch's pointers is: a pass that computes the binding again for
+    another element computes the number again with it.  Two members chosen by
+    one number read it twice, and the compiler once: nothing the kernel
+    writes is between the two."""
+    selection = self._src.obj.selection
+    steps = [f'{number_of(self._context, choice.number, element)} * '
+             f'{choice.apart}' for choice in selection.by]
+    steps += [str(offset)] if offset else []
+    family = _beside(self._context, selection.family)
+    if selection.family.addressing.per_element():
+      return family._element_address(
+          element, ' + '.join(['', get_extra_offset_name(family._src),
+                               *steps]),
+          selection.family.storage_volume())
+    at = selection.family.get_offset_to_first_element()
+    return f'&{family.source_name()}[{" + ".join([*steps, at])}]'
+
+  def _number(self, view, element: str) -> str:
+    """The number that `view`, one entry of this operand, has for element
+    `element`, widened before anything multiplies it (`list_entry`)."""
+    from tensorforge.common.matrix.selection import cell
+    tensor = view.tensor
+    box, at, apart = tensor.get_bbox(), 0, 1
+    for entry, lower, size in zip(cell(view), box.lower(), box.sizes()):
+      at += (entry - int(lower)) * apart
+      apart *= int(size)
+    if tensor.addressing == Addressing.SCALAR:
+      value = self.source_name()
+    elif tensor.addressing == Addressing.NONE:
+      value = f'{self.source_name()}[{at}]'
+    else:
+      address = self._element_address(
+          element, f' + {get_extra_offset_name(self._src)}'
+          + (f' + {at}' if at else ''), tensor.storage_volume())
+      # what `&m[...]` is the address of, or behind any other expression
+      value = (address[1:] if address.startswith('&') else f'*{address}')
+    return f'static_cast<size_t>({value})'
 
   def _coherent_entry(self, entry: str):
     """`entry`, the element's pointer in its table, read through the
@@ -1682,3 +1732,34 @@ class VariantLoop(AbstractInstruction):
   def __str__(self):
     return (f'for {self._counter} in [0,{self._count}): '
             f'{len(self._region)} instruction(s)')
+
+
+def _beside(context, tensor) -> GetElementPtr:
+  """The binding of `tensor`, a parameter that something is computed from,
+  for its address alone."""
+  from types import SimpleNamespace
+  return GetElementPtr(context, SimpleNamespace(name=tensor.name, obj=tensor),
+                       None)
+
+
+def number_of(context, view, element: str) -> str:
+  """The number that `view`, one entry of a parameter, has for the element
+  whose index in the batch is the text `element`."""
+  return _beside(context, view.tensor)._number(view, element)
+
+
+def member_of(builder, context, selection, element):
+  """Which of the members that `selection.values` lists is that of `element`,
+  a value, the element's index in the batch: by the numbers it is chosen by,
+  read where they are used, as the operand's address reads them."""
+  from tensorforge.backend.pir.core import INDEX
+  place = None
+  for number, apart in selection.places():
+    term = builder.rawexpr(number_of(context, number, '{0}'), element,
+                           type_=INDEX, pure=True, movable=False,
+                           hint='which')
+    if apart != 1:
+      term = builder.op('mul', INDEX, term, apart, hint='which')
+    place = (term if place is None
+             else builder.op('add', INDEX, place, term, hint='which'))
+  return place

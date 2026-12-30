@@ -213,6 +213,10 @@ def collect_operands(generator, scalars=None) -> List[DriverOperand]:
         if getattr(t, 'residence', None) is Residence.MODULE:
             # A copy the file defines (`operator_copies`): no parameter.
             continue
+        if getattr(t, 'selection', None) is not None:
+            # A member of a family, whose address the kernel computes: the
+            # family and the number that chooses are the parameters.
+            continue
         if sym.stype == SymbolType.Scalar:
             # A scalar literal (alpha) passes its value.  A runtime scalar --
             # SeisSol's `power(k)` in the time derivative -- has none: the

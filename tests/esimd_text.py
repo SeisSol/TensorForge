@@ -566,8 +566,8 @@ def deviations(descrs, gen, holds=None) -> dict:
             tensors.setdefault(_key(m.tensor), m.tensor)
     for d in gen.descr_list:
         for op in d.operations():
-            for m in [*op.matrix_list(), *op.condition_reads()]:
-                if not m.tensor.is_tmp:
+            for m in [*op.matrix_list(), *op.side_reads()]:
+                if not m.tensor.is_tmp and m.tensor.selection is None:
                     operands.setdefault(_key(m.tensor), m.tensor)
     rng = np.random.default_rng(11)
     arrays = {key: np.zeros(tuple(int(n) for n in t.shape) or (1,))

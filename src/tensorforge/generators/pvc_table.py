@@ -304,8 +304,8 @@ def _operands(descrs: Sequence) -> List:
         for op in descr.operations():
             dest = op.writes()
             views = ([dest] if dest is not None else []) + list(op.reads())
-            if hasattr(op, 'condition_reads'):
-                views += list(op.condition_reads())
+            if hasattr(op, 'side_reads'):
+                views += list(op.side_reads())
             for view in views:
                 tensor = getattr(view, 'tensor', view)
                 if tensor is not None and id(tensor) not in seen:

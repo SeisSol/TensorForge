@@ -116,6 +116,11 @@ class Kernel:
         for d in listing:
             for m in d.matrix_list():
                 t = getattr(m, 'tensor', m)
+                if getattr(t, 'selection', None) is not None:
+                    raise NotImplementedError(
+                        f'{t.alias} is chosen by each element, and the memory '
+                        f'this starts from has no numbers to choose by; '
+                        f'tests/harness/subject.py draws some')
                 self.tensors.setdefault(t.alias, t)
         self.written = {d.writes().tensor.alias for d in listing}
         others = [type(d).__name__ for d in listing

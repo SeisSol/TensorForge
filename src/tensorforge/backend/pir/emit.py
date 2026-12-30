@@ -21,7 +21,8 @@ import contextlib
 import re
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
-from tensorforge.common.basic_types import Addressing, Datatype
+from tensorforge.common.basic_types import Datatype
+from tensorforge.common.matrix.tensor import Tensor
 
 from tensorforge.common.operation import Operation
 from . import block_reads, engines
@@ -530,9 +531,9 @@ class Emitter:
                 if getattr(value, 'uniformity', None) not in (None,
                                                               Uniformity.LANE):
                     key += '.bcast'
-                elif (level == 'global' and getattr(getattr(
-                        s.args[0], 'obj', None), 'addressing', None)
-                      == Addressing.NONE):
+                elif (level == 'global' and isinstance(getattr(
+                        s.args[0], 'obj', None), Tensor)
+                      and s.args[0].obj.of_the_batch()):
                     key += '.const'
                 return f'{level}.load', [(key, nbytes)]
             return f'{level}.store', [(f'{level}.write', nbytes)]

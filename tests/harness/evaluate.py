@@ -18,6 +18,7 @@ from typing import Callable, Dict, Mapping
 
 import numpy as np
 
+from tensorforge.common.matrix.selection import cell
 from tensorforge.common.operation import Operation
 from tensorforge.plan.descriptions import (BarrierDescription,
                                            ElementwiseDescr,
@@ -171,8 +172,31 @@ def _guarded(d, step):
     return run
 
 
+def _member(tensor, arrays) -> np.ndarray:
+    """The member of a family that the element's numbers name
+    (`selection.Selection`), out of the element's arrays."""
+    by = tensor.selection.by
+    at = [choice.first + int(arrays[choice.number.tensor.alias][
+        cell(choice.number) or (0,)]) for choice in by]
+    if not all(0 <= n < choice.members for n, choice in zip(at, by)):
+        raise Unevaluable(f'{tensor.alias} at {at}, which its family has not')
+    return arrays[tensor.selection.family.alias][(..., *at)].reshape(
+        extent(tensor))
+
+
+def _choosing(d, step):
+    """`step` with every member of a family that the operation reads, as it is
+    when the operation's turn comes."""
+    members = {view.tensor.alias: view.tensor for view in d.reads()
+               if view.tensor.selection is not None}
+    if not members:
+        return step
+    return lambda arrays: step({**arrays, **{
+        alias: _member(tensor, arrays) for alias, tensor in members.items()}})
+
+
 def _operation(d, functions):
-    step = _unguarded(d, functions)
+    step = _choosing(d, _unguarded(d, functions))
     return _guarded(d, step) if d.guarded() else step
 
 

@@ -129,7 +129,7 @@ GROUPS['benchexpected'] = ('tests/bench/test_bench_expected.py '
      subs(BENCH_DRIVER, ('if ctype == "bool"\n', 'if ctype == ""\n'),
           ('if np.dtype(dtype) == bool else', 'if False else'))),
     ('a condition only a guard names not known',
-     sub(SUBJECT, '(*op.matrix_list(), *op.condition_reads())',
+     sub(SUBJECT, '(*op.matrix_list(), *op.side_reads())',
          'op.matrix_list()', 1)),
     ('numbers that do not repeat',
      sub(BENCH_DRIVER, 'f"          const size_t once = std::min(n, '

@@ -159,6 +159,9 @@ class _Stacker:
       # every other operand holds all of them in each lane.
       raise self.refuse(f'{name} is one number per element; stacked it would '
                         f'spread the stack over the lanes')
+    if t.selection is not None:
+      raise self.refuse(f'{name} is chosen out of a family, by each element '
+                        f'for itself')
     if not t.is_dense():
       raise self.refuse(f'{name} is sparse, and an element owns it')
     if t.storage_order is not None or t.storage_parts != 1:

@@ -1,0 +1,135 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""An operand that each batch element chooses out of a family
+(`tests/kernels/test_chosen_operands.py`): which member an element reads,
+what the kernel may know of all of them, and what it is not built for."""
+
+from .edits import sub
+from .files import (DESCRIPTIONS, EVALUATE, GEN, LEGALIZE, MLB, MULTILINEAR,
+                    PTR, SELECTION, SUBJECT, SYM, YATETO)
+
+GROUPS = {
+    # The member: a tensor of its own to the generator, whose address the
+    # element's numbers and the family's give.
+    'chosen': ('tests/kernels/test_chosen_operands.py tests/frontend/test_offset_from.py -n 4', [
+        ('the first member taken for the one the count begins at',
+         sub(SELECTION, '      addressing=selected(sum(choice.first * choice.apart for choice in by)),\n',
+             '      addressing=selected(0),\n', 1)),
+        ('members of two entries of a number under one name',
+         sub(SELECTION, "      + (str(list(cell(choice.number))) if cell(choice.number) else '')\n", '', 1)),
+        ('members counted from two places under one name',
+         sub(SELECTION, "      + (f' + {choice.first}' if choice.first else '') for choice in by)\n",
+             '      for choice in by)\n', 1)),
+        ('a member by another entry of the number taken for one there is',
+         sub(SELECTION, '      (id(number.tensor), cell(number)) for number in numbers))\n',
+             '      id(number.tensor) for number in numbers))\n', 1)),
+        ('every occurrence a tensor of its own',
+         sub(SELECTION, '  tensor = known.get(key)\n', '  tensor = None\n', 1)),
+        ('the steps between members counted without the first axes',
+         sub(SELECTION, '  apart = [int(np.prod([int(s) for s in sizes[:axis]], dtype=np.int64))\n',
+             '  apart = [int(np.prod([int(s) for s in sizes[1:axis]], dtype=np.int64))\n', 1)),
+        ("a family's slice still one of the member read whole",
+         sub(SELECTION, '                   sliced=partly)\n', '                   sliced=view.sliced)\n', 1)),
+        ('a slice of the member taken for the whole',
+         sub(SELECTION, '                   sliced=partly)\n', '                   sliced=False)\n', 1)),
+        ('members along the first axis',
+         sub(SELECTION, '  if axes != list(range(kept, kept + len(axes))):\n', '  if False:\n', 1)),
+        ('an index over several members',
+         sub(SELECTION, '  if any(int(view.bbox.sizes()[axis]) != 1 for axis in axes):\n', '  if False:\n', 1)),
+        ('members that memory does not hold',
+         sub(SELECTION, '  if any(int(box.lower()[axis]) != 0\n'
+                        '         or int(box.upper()[axis]) != int(family.shape[axis])\n'
+                        '         for axis in axes):\n', '  if False:\n', 1)),
+        ('a family the kernel keeps to itself',
+         sub(SELECTION, '  if family.is_tmp:\n', '  if False:\n', 1)),
+        ('a number that is no integer',
+         sub(SELECTION, '    if tensor.datatype not in NUMBERS:\n', '    if False:\n', 1)),
+        ('several numbers for one',
+         sub(SELECTION, '        or len(cell(number)) != len(tensor.shape)\n'
+                        '        or any(int(size) != 1 for size in number.bbox.sizes())):\n', '        ):\n', 1)),
+        ("the number's entry not counted",
+         sub(PTR, "      value = f'{self.source_name()}[{at}]'\n", "      value = f'{self.source_name()}[0]'\n", 1)),
+        ("an element's entry of the number not counted",
+         sub(PTR, "          + (f' + {at}' if at else ''), tensor.storage_volume())\n",
+             '          , tensor.storage_volume())\n', 1)),
+        ("a family of the element's own read at the first element's",
+         sub(PTR, '    if selection.family.addressing.per_element():\n      return family._element_address(\n'
+                  '          element, ', '    if selection.family.addressing.per_element():\n'
+                                       "      return family._element_address(\n          '0', ", 1)),
+        ('the promise of the family kept for the member',
+         sub(SYM, "  steps = [choice.apart for choice in getattr(selection, 'by', ())]\n", '  steps = []\n', 1)),
+        ("an axis of the family's left in the product",
+         sub(LEGALIZE, '    target.append([axis for n, axis in enumerate(axes) if n not in gone])\n',
+             '    target.append(axes)\n', 1)),
+        ('the sums left with the numbers they had',
+         sub(LEGALIZE, '      d.dest, ops, [[names.get(axis, axis) for axis in t] for t in target],\n',
+             '      d.dest, ops, target,\n', 1)),
+        ('the condition of the operation lost',
+         sub(LEGALIZE, '  out.condition = d.condition\n  return out\n', '  return out\n', 1, within='_chosen')),
+        ('a result that each element puts elsewhere taken',
+         sub(LEGALIZE, '  if d.dest.selectors:\n', '  if False:\n', 1)),
+        ('the member a parameter of the kernel',
+         sub(GEN, "      if getattr(symbol.obj, 'selection', None) is not None:\n"
+                  '        # The family is passed, and the number that chooses of it.\n        continue\n',
+             '', 1)),
+        ('the family and the number no parameters',
+         sub(DESCRIPTIONS, '        out += selection.reads()\n', '        pass\n', 1)),
+        ('a backend without an address of the element taken',
+         sub(GEN, '            or addressing.kind is Addressing.SELECTED\n', '', 1)),
+        ('the number a description names dropped',
+         sub(YATETO, '                     selectors=selectors)\n', '                     selectors=None)\n', 1)),
+        ('a number the description has no tensor for dropped',
+         sub(YATETO, '    if number is None:\n      raise NotImplementedError(\n'
+                     "        f'tensor {name} is offset by {by}, which the description has no '\n"
+                     "        f'tensor for.')\n", '    if number is None:\n      return None\n', 1)),
+        ('the number looked for without the prefix of the kernel',
+         sub(YATETO, "    number = self._cache.get(f'{self._prefix}{by}')\n",
+             '    number = self._cache.get(by)\n', 1)),
+        ('the first member read by the reference',
+         sub(EVALUATE, '    at = [choice.first + int(arrays[choice.number.tensor.alias][\n'
+                       '        cell(choice.number) or (0,)]) for choice in by]\n',
+             '    at = [choice.first for choice in by]\n', 1)),
+        ('one member for all the elements a test has',
+         sub(SUBJECT, '                    % self.choices[alias]).astype(np.float64)\n',
+             '                    * 0).astype(np.float64)\n', 1)),
+    ]),
+    # What is known of all members: the zeros they share, and each one's
+    # numbers, which the lanes gather from tables.
+    'chosengather': ('tests/kernels/test_chosen_operands.py tests/frontend/test_offset_from.py -n 4', [
+        ("the zeros of one member taken for everyone's",
+         sub(MULTILINEAR, '            values = np.moveaxis(values, -1, 0)\n',
+             '            values = np.moveaxis(values, -1, 0)[:1]\n', 1)),
+        ('the zeros that all members share not known',
+         sub(MULTILINEAR, '        if obj.addressing.kind not in (Addressing.NONE, Addressing.SELECTED):\n',
+             '        if obj.addressing.kind is not Addressing.NONE:\n', 1)),
+        ("the family's pattern that of its first member",
+         sub(SELECTION, '        np.asarray(held.any(axis=tuple(range(kept, held.ndim)))))\n',
+             '        np.asarray(held.reshape((*held.shape[:kept], -1))[..., 0]))\n', 1)),
+        ('the numbers of the members that the count leaves out',
+         sub(SELECTION, '        (..., *(slice(choice.first, None) for choice in self.by))]\n    kept',
+             '        (..., *(slice(None) for choice in self.by))]\n    kept', 1)),
+        ('the members in the order of the last number',
+         sub(SELECTION, "    return numbers.reshape((*numbers.shape[:kept], -1), order='F')\n",
+             '    return numbers.reshape((*numbers.shape[:kept], -1))\n', 1)),
+        ('the second number counted like the first',
+         sub(SELECTION, '      apart *= choice.members - choice.first\n', '', 1)),
+        ('the members left out counted among the others',
+         sub(SELECTION, '      apart *= choice.members - choice.first\n', '      apart *= choice.members\n', 1)),
+        ("every element's numbers those of the first member",
+         sub(MULTILINEAR, '            if plan.apart is not None:\n', '            if False:\n', 1)),
+        ('the places a slot apart from member to member',
+         sub(MULTILINEAR, '                apart[name] = len(table[0])\n', '                apart[name] = block\n', 1)),
+        ('a number that some members have taken for all',
+         sub(MULTILINEAR, '                    if len(held) == len(mine) and len(ws) == 1:\n',
+             '                    if len(ws) == 1:\n', 1)),
+        ('a member of the batch copied for every element',
+         sub(MLB, '    return isinstance(symbol.obj, Tensor) and symbol.obj.of_the_batch()\n',
+             '    return isinstance(symbol.obj, Tensor) and symbol.obj.addressing == Addressing.NONE\n', 1)),
+        ('the family copied into shared memory',
+         sub(GEN, '    if id(symbol.obj) in self._chosen_from(alone=True):\n', '    if False:\n', 1)),
+        ('a family passed by value',
+         sub(GEN, '    broadcast = self._broadcast_operands() - self._chosen_from()\n',
+             '    broadcast = self._broadcast_operands()\n', 1)),
+    ]),
+}

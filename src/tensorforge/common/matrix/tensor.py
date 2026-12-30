@@ -46,6 +46,11 @@ class Tensor:
         #: written.  It resolves inside the loop to whichever member the
         #: counter names, so the signature leaves it out and the body binds it.
         self.is_variant = False
+        #: Where the tensor is found that is one of a family, another for
+        #: every element (`selection.Selection`), or None for one that has a
+        #: storage of its own.  Not a parameter either: the family is, and the
+        #: number that chooses.
+        self.selection = None
         #: Scalars one *logical* element occupies in memory.
         #:
         #: One for every tensor the frontend describes, and that is the whole
@@ -704,6 +709,10 @@ class Tensor:
         parts += f' {self.packing.kind}-packed' if self.packing is not None else ''
         parts += (' blocks of {}x{}'.format(*self.row_blocks)
                   if self.row_blocks is not None else '')
+        if self.selection is not None:
+            by = ', '.join(str(number.tensor.name)
+                           for number in self.selection.reads()[1:])
+            parts += f' of {self.selection.family.name} by {by}'
         return f'{self.name} {"×".join(str(d) for d in self.shape)}({"×".join(str(d) for d in self.bbox.sizes())}) {self.bbox} {self.addressing}{parts}'
 
     @property
@@ -751,6 +760,17 @@ class Tensor:
     def is_dense(self):
         return self.spp.count_nz() == self.get_real_volume()
 
+    def of_the_batch(self):
+        """Whether the memory a kernel reads the tensor from is the batch's:
+        one tensor for all of its elements, or one of a family they share
+        (`selection.Selection`), few either way and in a cache once the
+        first elements have read them."""
+        if self.selection is not None:
+            return self.selection.family.of_the_batch()
+        if self.is_variant and self.addressing.kind is Addressing.SELECTED:
+            return all(m.of_the_batch() for m in self.variant_members)
+        return self.addressing.kind is Addressing.NONE
+
     def __str__(self):
         return self.gen_descr()
 
@@ -785,7 +805,8 @@ class SubTensor(TensorWrapper):
         tensor: Tensor,
         bbox: Union[BoundingBox, None] = None,
         offset: Union[list[int], None] = None,
-        sliced: bool = False):
+        sliced: bool = False,
+        selectors: Union[list, None] = None):
         self.tensor = tensor
         self.bbox = bbox
         if bbox is None:
@@ -801,6 +822,18 @@ class SubTensor(TensorWrapper):
         # index 0 has none, so the frontend states it instead of leaving the
         # backend to guess.
         self.sliced = sliced or any(o != 0 for o in self.offset)
+        #: For each axis the number that its index is offset by besides, a
+        #: view of one integer of the element's own, or None where the box and
+        #: the offset say all; None where that is every axis.  So stated by a
+        #: caller; the generator reads the member it chooses
+        #: (`selection.member`).
+        self.selectors = (list(selectors) if selectors is not None
+                          and any(s is not None for s in selectors) else None)
+        if (self.selectors is not None
+                and len(self.selectors) != self.bbox.rank()):
+            raise GenerationError(
+                f'{self.tensor}: {len(self.selectors)} numbers to choose by '
+                f'for {self.bbox.rank()} axes')
 
     def storage_box(self) -> BoundingBox:
         """This view's box in the *tensor's* coordinates.

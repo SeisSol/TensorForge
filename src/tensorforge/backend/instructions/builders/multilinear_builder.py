@@ -258,7 +258,7 @@ class MultilinearBuilder(OperationBuilder):
         len(symbol.obj.shape) == 0 or self._ops[i].bbox.rank() == 0)
     addressable = not (
         symbol.stype in (SymbolType.Scalar, SymbolType.Data) or number
-        or getattr(symbol.obj, 'addressing', None) == Addressing.NONE)
+        or self._of_the_batch(symbol))
     image_bytes, budget = (self._register_image_cost(i, lead_pos)
                            if addressable else (None, None))
     window = 1
@@ -370,13 +370,14 @@ class MultilinearBuilder(OperationBuilder):
     else:
 
       if self._ops[i].symbol.stype == SymbolType.Global:
-        if placement is Placement.SHARED and self._ops[i].symbol.obj.addressing != Addressing.NONE:
+        own = not self._of_the_batch(self._ops[i].symbol)
+        if placement is Placement.SHARED and own:
           shift = self._stage_shift(i, absorb_lead=False)
           staged, load_op = self._make_loader_and_symbol(self._stage_view(i, shift), is_transpose=self._descr.permute[i])
           self._mem_regions[i] = self._staged_region(i, staged, shift)
           self._instructions.append(load_op)
         else:
-          if placement is Placement.REGISTER and self._ops[i].symbol.obj.addressing != Addressing.NONE:
+          if placement is Placement.REGISTER and own:
             # only register-preload dense matrices for now
             shift = self._stage_shift(i, absorb_lead=not lane_axis_needs_moving)
             staged, load_op = self._make_loader_and_symbol_reg(
@@ -390,7 +391,7 @@ class MultilinearBuilder(OperationBuilder):
                 self._mem_regions[i].symbol.data_view.get_bbox(), list(shift),
                 flat=linearize)
             self._instructions.append(load_op)
-          elif placement is Placement.SHARED and self._ops[i].symbol.obj.addressing != Addressing.NONE:
+          elif placement is Placement.SHARED and own:
             # only register-preload dense matrices for now
             shift = self._stage_shift(i, absorb_lead=False)
             staged, load_op = self._make_loader_and_symbol(self._stage_view(i, shift), None)
@@ -424,6 +425,12 @@ class MultilinearBuilder(OperationBuilder):
         self._mem_regions[i] = self._ops[i]
       else:
         raise InternalError(f'gemm-builder: op{i} ({self._ops[i].symbol.name}) must be either in shr or glb mem, given: {self._ops[i].symbol.stype}')
+
+  @staticmethod
+  def _of_the_batch(symbol) -> bool:
+    """Whether an operand is read where it lies because the batch shares it
+    (`Tensor.of_the_batch`)."""
+    return isinstance(symbol.obj, Tensor) and symbol.obj.of_the_batch()
 
   def _union_of(self, i):
     view = self._ops[i]

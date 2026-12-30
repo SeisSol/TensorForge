@@ -702,12 +702,12 @@ GROUPS['mergedruns'] = (
 #: operands alone.
 GROUPS['fissioncuts'] = ('tests/generators/test_fission.py -n 4', [
     ('the condition an operation runs under not counted',
-     sub(GEN, '                 for view in (*op.reads(), *op.condition_reads()))\n',
+     sub(GEN, '                 for view in (*op.reads(), *op.side_reads()))\n',
          '                 for view in op.reads())\n', 1)),
     ("a product's operands alone counted",
-     sub(GEN, '                 for view in (*op.reads(), *op.condition_reads()))\n',
+     sub(GEN, '                 for view in (*op.reads(), *op.side_reads()))\n',
          "                 for view in (*(getattr(op, 'ops', None) or ()),\n"
-         '                              *op.condition_reads()))\n', 1)),
+         '                              *op.side_reads()))\n', 1)),
 ])
 
 #: The temporaries a merged run turns through shared buffers: what the

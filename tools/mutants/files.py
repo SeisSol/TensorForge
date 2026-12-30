@@ -19,6 +19,7 @@ HARNESS = Path('tests/harness')
 
 BOX = SRC / 'common/matrix/boundingbox.py'
 PACKING = SRC / 'common/matrix/packing.py'
+SELECTION = SRC / 'common/matrix/selection.py'
 SPP = SRC / 'common/matrix/spp.py'
 TENSOR = SRC / 'common/matrix/tensor.py'
 OPTIONS = SRC / 'common/options.py'

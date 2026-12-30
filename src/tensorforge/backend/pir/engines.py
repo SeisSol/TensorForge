@@ -1228,6 +1228,9 @@ def tensor_map_refusal(addressing: Any, *, stride_bytes: Optional[int],
     if kind in (Addressing.PTR_BASED, Addressing.INDEXED_POINTER):
         return ("an element's data is reached through a pointer of its "
                 'own, at no stride from the last the launcher knows')
+    if kind is Addressing.SELECTED:
+        return ('each element chooses its own of a family, at no stride '
+                'from the last the launcher knows')
     if kind not in (Addressing.NONE, Addressing.STRIDED, Addressing.INDEXED):
         return f'an operand addressed as {kind} is no tensor in memory'
     if getattr(addressing, 'stride', None) is RUNTIME:

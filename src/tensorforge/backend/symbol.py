@@ -37,16 +37,23 @@ def _held_by_address(obj, promised: int, elem: int) -> int:
   both: a member twelve bytes into a struct is four-byte aligned whatever
   the struct is.  A stride bound at run time is the caller's to keep, as the
   extra offset always was.  The bare kinds are left as they were.
+
+  And so do the steps from one member of a family to the next, where the
+  operand is the one each element chooses (`Tensor.selection`), on top of
+  what the family's own address takes.
   """
-  addressing = getattr(obj, 'addressing', None)
-  if not isinstance(addressing, ElementAddressing):
-    return promised
+  selection = getattr(obj, 'selection', None)
+  steps = [choice.apart for choice in getattr(selection, 'by', ())]
+  for each in (obj, getattr(selection, 'family', None)):
+    addressing = getattr(each, 'addressing', None)
+    if isinstance(addressing, ElementAddressing):
+      steps += [addressing.stride, addressing.offset]
   held = promised
-  for number in (addressing.stride, addressing.offset):
+  for number in steps:
     if isinstance(number, int) and number:
       size = number * elem
       held = min(held, size & -size)
-  return max(elem, held)
+  return max(elem, held) if steps else promised
 
 
 #: How the rows a packed operand stores are read (`Options.pack_reads`).
@@ -2227,7 +2234,7 @@ class Symbol:
     if (lead is None or lead[0].valid is None
             or pack_reads(context) == 'held'
             or self.stype not in (SymbolType.Global, SymbolType.Batch)
-            or self.obj.addressing is not Addressing.NONE
+            or not self.obj.of_the_batch()
             or not self.obj.is_dense()
             or any(m.storage_order is not None for m in self._stored_as())
             or self.data_view.get_dim_strides()[0] != 1):

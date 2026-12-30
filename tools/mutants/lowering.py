@@ -572,8 +572,8 @@ GROUPS = {
          sub(MULTILINEAR, "    if str(hw.vendor).lower() != 'nvidia':\n        return None\n",
              "    if str(hw.vendor).lower() != 'nvidia':\n        return 40\n", 1)),
         ("a lane's entries counted from the columns alone",
-         sub(MULTILINEAR, "        entries = (len(cols) + len(weights)) // block\n",
-             "        entries = len(cols) // block\n", 1)),
+         sub(MULTILINEAR, "        entries = (len(cols[0]) + len(weights[0])) // block\n",
+             "        entries = len(cols[0]) // block\n", 1)),
         ("a read movable whatever the plan",
          sub(MULTILINEAR, "                                  pure=True, movable=plan.held, hint=hint)\n",
              "                                  pure=True, movable=True, hint=hint)\n", 1)),
@@ -610,14 +610,16 @@ GROUPS = {
          sub(ABSTR, "    context.ell_tables_where_used = where_used\n",
              "    context.ell_tables_where_used = context.ell_tables_where_used\n", 1)),
         ("a read where used indexed by the lane alone",
-         sub(MULTILINEAR, "                if not plan.held:\n                    anchor = _ell_anchor(writer)\n",
+         sub(MULTILINEAR, "                if not plan.held and plan.apart is None:\n"
+                          "                    anchor = _ell_anchor(writer)\n",
              "                if False:\n                    anchor = _ell_anchor(writer)\n", 1)),
         ("a held read indexed by the loop too",
-         sub(MULTILINEAR, "                if not plan.held:\n                    anchor = _ell_anchor(writer)\n",
+         sub(MULTILINEAR, "                if not plan.held and plan.apart is None:\n"
+                          "                    anchor = _ell_anchor(writer)\n",
              "                if True:\n                    anchor = _ell_anchor(writer)\n", 1)),
         ("the loop's zero not a zero",
-         sub(MULTILINEAR, "    return writer.op('shr', INDEX, batch, 63, hint='ellz')\n",
-             "    return writer.op('shr', INDEX, batch, 0, hint='ellz')\n", 1)),
+         sub(MULTILINEAR, "    return writer.op('shr', INDEX, _batch_index(writer), 63, hint='ellz')\n",
+             "    return writer.op('shr', INDEX, _batch_index(writer), 0, hint='ellz')\n", 1)),
     ]),
 
     # A `Data` symbol -- its numbers in the code -- made with its view (R8): a section that stages its batch-constant
@@ -649,8 +651,9 @@ GROUPS = {
                           "        if list(symbol.lead_dims) != [kpos] or symbol.lead_width != 1:\n",
              "        if list(symbol.lead_dims) != [kpos] or symbol.lead_width != 1:\n", 1)),
         ("the diagonal reading a flat image",
-         sub(MULTILINEAR, "        if value is None or self._second_operand_flat():\n",
-             "        if value is None:\n", 1)),
+         sub(MULTILINEAR, "        if (values is None or self._chosen_first() is not None\n"
+                          "                or self._second_operand_flat()):\n",
+             "        if values is None or self._chosen_first() is not None:\n", 1)),
         ("every register image taken for a flat one",
          sub(MULTILINEAR, "        return (self._ops[1].symbol.stype == SymbolType.Register\n"
                           "                and self._second_operand_is_sparse())\n",

@@ -85,6 +85,22 @@ class OperationDescription:
     """
     return [literal.tensor for literal in (self.condition or ())]
 
+  def side_reads(self) -> List:
+    """The views the kernel reads for this operation beside its operands:
+    the guard's (`condition_reads`), and what the address of an operand is
+    computed from that each element chooses for itself -- the number, and the
+    family (`Tensor.selection`; before `legalize` the family is the operand,
+    and the number one of the view's `selectors`).  Parameters like the
+    operands, which no builder resolves."""
+    out = self.condition_reads()
+    for view in self.reads():
+      selection = getattr(getattr(view, 'tensor', None), 'selection', None)
+      if selection is not None:
+        out += selection.reads()
+      out += [number for number in getattr(view, 'selectors', None) or ()
+              if number is not None]
+    return out
+
   def barrier(self):
     return False
 

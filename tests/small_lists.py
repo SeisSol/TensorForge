@@ -29,6 +29,7 @@ import itertools
 
 import numpy as np
 
+import sycl_oracle
 from harness import oracle
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
@@ -54,16 +55,19 @@ class Operations:
     memory holds, as (lower, upper), and `cells` the entries of it that
     memory holds, in the order it holds them: the rest is zero.  `numbers`
     are those of a constant that the generator is told, and `alignment` the
-    bytes it is told the buffers' addresses are multiples of."""
+    bytes it is told the buffers' addresses are multiples of.  `choices` are
+    integers, each with the number that all of its entries are below."""
 
     def __init__(self, flags='', temporaries='', shapes=None, stored=None,
                  cells=None, datatype=Datatype.F64, constants='',
-                 numbers=None, alignment=0):
+                 numbers=None, alignment=0, choices=None):
         self.flags = flags.split()
+        self.choices = choices or {}
         self.temporaries = temporaries.split()
         self.constants = constants.split()
         self.numbers = numbers or {}
-        self.shapes = {**{f: () for f in self.flags}, **(shapes or {})}
+        self.shapes = {**{f: () for f in (*self.flags, *self.choices)},
+                       **(shapes or {})}
         self.stored = stored or {}
         self.cells = cells or {}
         self.datatype = datatype
@@ -112,6 +116,59 @@ class Operations:
             if factor is not None:
                 product = product * now[factor[0]][factor[1]]
             self._put(now, dest, product, add, at)
+        self.computed.append((compute, self._literals(when)))
+        self._written(dest)
+
+    def chosen(self, dest, *operands, add=False, when=''):
+        """`dest (+)=` the product of `operands`, a matrix each, or a number
+        that scales it: its name, or (name, number, ...) for the member of a
+        family that each element chooses, by the last axes of `name`.  Such a
+        number is one of `choices`, or (choice, entry) for one of several, or
+        (choice, entry, member) counted from that member on; or it is the
+        member's, the same for every element."""
+        operands = [operand if isinstance(operand, tuple) else (operand,)
+                    for operand in operands]
+        operands = [(name, *((*n, ()) if len(n) == 1 else n for n in (
+            number if isinstance(number, tuple) else (number,)
+            for number in numbers))) for name, *numbers in operands]
+        axes = [len(self._shape(name)) - len(numbers)
+                for name, *numbers in operands]
+        matrices, links = axes.count(2), iter(range(len(operands)))
+        views, places, free = [], [], -matrices
+        for (name, *numbers), kept in zip(operands, axes):
+            place = []
+            if kept:
+                n = next(links)
+                place = [-n, 1 if n == matrices - 1 else -n - 1]
+            place += [free - n for n in range(len(numbers))]
+            free -= len(numbers)
+            places.append(place)
+            self._view(name)
+            lower, upper = self._box(name)
+            at = [n[0] if isinstance(n[0], int) else 0 for n in numbers]
+            views.append(SubTensor(
+                self.tensors[name], BoundingBox(
+                    [*lower[:kept]] + at,
+                    [*upper[:kept]] + [n + 1 for n in at]),
+                [0] * kept + [sum(number[2:]) for number in numbers],
+                selectors=[None] * kept + [
+                    None if isinstance(number[0], int)
+                    else self._entry(*number[:2]) for number in numbers]))
+        self._note(MultilinearDescr(
+            self._view(dest), views, places,
+            [list(range(len(p))) for p in places], add=add), when)
+
+        def value(now, operand):
+            name, *numbers = operand
+            return now[name][(..., *(
+                n[0] if isinstance(n[0], int)
+                else int(now[n[0]][n[1]]) + sum(n[2:]) for n in numbers))]
+
+        def compute(now):
+            product = functools.reduce(
+                lambda a, b: a @ b if np.ndim(a) and np.ndim(b) else a * b,
+                [value(now, operand) for operand in operands])
+            self._put(now, dest, product, add, None)
         self.computed.append((compute, self._literals(when)))
         self._written(dest)
 
@@ -238,6 +295,7 @@ class Operations:
                 is_tmp=name in self.temporaries, **pattern,
                 data=self.numbers.get(name), alignment=self.alignment,
                 datatype=(Datatype.BOOL if name in self.flags
+                          else Datatype.I32 if name in self.choices
                           else self.datatype))
         if at is not None:
             row, column, rows, columns = at
@@ -322,15 +380,26 @@ class Operations:
         return self.wrong_in(self.build(arch, **options), races, batch,
                              masked)
 
-    def wrong_in(self, generator, races=None, batch=2, masked=()):
-        """`wrong` of a kernel that `build` has built."""
+    def wrong_in(self, generator, races=None, batch=2, masked=(),
+                 within=1e-10):
+        """`wrong` of a kernel that `build` has built, over `within` of the
+        tensor's largest number: a kernel that splits its factors for the
+        tensor cores rounds to its own type (`plan.element_group`)."""
         given = [f for f in self.flags
                  if f in self.tensors and f not in self.temporaries]
         taken = list(itertools.product([1, 0], repeat=len(given)))
         elements = max(batch, len(taken))
         flags = {f: [taken[e % len(taken)][k] for e in range(elements)]
                  for k, f in enumerate(given)}
+        # Neighbors choose differently, and two choices not alike.
+        draw = np.random.default_rng(SEED)
+        flags.update({name: [int(x) for x in draw.integers(
+            0, below, elements * max(1, int(np.prod(self._shape(name)))))]
+            for name, below in self.choices.items() if name in self.tensors})
         lanes, mults = kernel_eval.launch_geometry(generator.get_launcher())
+        text = generator.get_kernel()
+        if 'sycl::queue' in text:
+            text = sycl_oracle.restated(text, lanes)
         names = {name: t.name for name, t in self.tensors.items()
                  if name not in self.temporaries}
         start = kernel_eval.Slot(SEED)
@@ -344,21 +413,21 @@ class Operations:
                     for slot, cell in enumerate(_stored_cells(tensor))]
         strays = []
         memory = kernel_eval.evaluate_wave(
-            generator.get_kernel(), lanes, seed=SEED, mults=mults, block=True,
+            text, lanes, seed=SEED, mults=mults, block=True,
             elements=elements, globals_only=True, races=races, strays=strays,
             shared=kernel_eval.launch_shared(generator.get_launcher()),
             wave=generator._context.target.hw.vec_unit_length,
             starts=dict.fromkeys(names.values(), max(
                 1, self.alignment // self.datatype.size())),
             preset={'flags0': [e not in masked for e in range(elements)],
-                    **{names[f]: flags[f] for f in given},
+                    **{names[f]: flags[f] for f in flags},
                     # Nothing of an operator the kernel does not take but
                     # reads from a copy in its file (`Residence.MODULE`).
                     **{names[c]: constant(c) for c in self.constants
-                       if names.get(c)}})
+                       if names.get(c) and c not in flags}})
 
         def read(name, element, behind):
-            if name in flags and not behind:
+            if name in self.flags and name in flags and not behind:
                 return np.array(float(flags[name][element]))
             tensor, whole = self.tensors[name], np.zeros(self._shape(name))
             if name in self.numbers:
@@ -369,7 +438,7 @@ class Operations:
                 if cell is None:
                     continue
                 at = (names[name], first + slot)
-                before = (flags[name][element] if name in flags
+                before = (flags[name][first + slot] if name in flags
                           else start.read(*at))
                 whole[cell] = memory.get(at, before) if behind else before
             return whole
@@ -382,7 +451,7 @@ class Operations:
             for name in names:
                 largest = max(np.abs(want[name]).max(), 1e-30)
                 off = np.abs(read(name, element, True) - want[name]).max()
-                if not off <= 1e-10 * largest:
+                if not off <= within * largest:
                     out.setdefault(name, []).append(element)
         return out
 

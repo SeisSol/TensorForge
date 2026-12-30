@@ -42,6 +42,7 @@ def _keeps_chains(module, context) -> bool:
 
 
 import dataclasses
+import functools
 import itertools
 
 import numpy as np
@@ -74,7 +75,9 @@ class _EllPlan:
     them across the batch loop or reads each where it is used
     (`Options.ell_tables`).  `past` is whether a step has a number for its
     weight on the lanes past the rows as well: the rows share it, so it is an
-    immediate."""
+    immediate.  `apart` is for an operand that each element chooses out of a
+    family (`Tensor.selection`): the entries from one member to the next, by
+    table."""
     source: _EllSource
     steps: dict
     cols: str = None
@@ -83,6 +86,7 @@ class _EllPlan:
     entries: int = 0
     held: bool = True
     past: bool = False
+    apart: dict = None
 
 
 #: What `Options.ell_tables` takes.
@@ -126,13 +130,17 @@ def _ell_anchor(writer):
     one shift an element, and an add the reads share."""
     if not hasattr(writer, 'batch_id'):
         return None
+    return writer.op('shr', INDEX, _batch_index(writer), 63, hint='ellz')
+
+
+def _batch_index(writer):
+    """The index of the element that `writer`'s body computes."""
     from tensorforge.backend.instructions.batch_loop import BatchLoop
     from tensorforge.common.basic_types import GeneralLexicon
     name = f'{GeneralLexicon.BATCH_ID_NAME}0'
     bound = BatchLoop.indices_in(writer)
-    batch = (bound.get(name) if bound is not None and name in bound
-             else writer.batch_id('0'))
-    return writer.op('shr', INDEX, batch, 63, hint='ellz')
+    return (bound.get(name) if bound is not None and name in bound
+            else writer.batch_id('0'))
 
 
 def _table_registers(context):
@@ -718,10 +726,9 @@ class MultilinearInstruction(ComputeInstruction):
         # in its own window, shifted, and is left alone rather than
         # translated back.
         if (not self._indexed_as_tensor(symbol) or not isinstance(obj, Tensor)
-                or obj.addressing is not Addressing.NONE
-                or self._zero_pattern(obj) is None):
+                or self._shared_zeros(obj) is None):
             return False
-        data = self._zero_pattern(obj)
+        data = self._shared_zeros(obj)
         axes = []
         for j, x in enumerate(idx):
             if isinstance(x, Immediate):
@@ -780,9 +787,11 @@ class MultilinearInstruction(ComputeInstruction):
         """
         if not self._context.get_user_options().identity_reduction:
             return None
-        value = self._lane_side_values()
-        if value is None or self._second_operand_flat():
+        values = self._lane_side_values()
+        if (values is None or self._chosen_first() is not None
+                or self._second_operand_flat()):
             return None
+        value, = values
         (lo, hi), (klo, khi) = self._ns[0], self._ks[0]
         if hi <= lo or not (klo <= lo and hi <= khi):
             return None
@@ -798,6 +807,12 @@ class MultilinearInstruction(ComputeInstruction):
                     return None
         return diagonal
 
+    def _chosen_first(self):
+        """How each element chooses the first operand out of a family
+        (`Tensor.selection`), or None for an operand of its own."""
+        return getattr(getattr(self._ops[0].symbol, 'obj', None),
+                       'selection', None)
+
     def _lane_side_values(self):
         """The first operand's numbers by row and reduction step, where the
         lanes run along its rows and the description gives them.
@@ -810,8 +825,9 @@ class MultilinearInstruction(ComputeInstruction):
         instruction may carry.
 
         Returns `value(r, k)` in the contraction's coordinates -- the number,
-        or None for a cell outside the operand's box -- or None.
-        `skip_known_zeros` turns it off.
+        or None for a cell outside the operand's box -- for each member that
+        an element may choose, of an operand it does not choose for the one
+        there is; or None.  `skip_known_zeros` turns it off.
         """
         if (not self._context.get_user_options().skip_known_zeros
                 or self._split_lead() is not None):
@@ -828,25 +844,28 @@ class MultilinearInstruction(ComputeInstruction):
         symbol = self._ops[0].symbol
         obj = getattr(symbol, 'obj', None)
         if (not self._indexed_as_tensor(symbol) or not isinstance(obj, Tensor)
-                or obj.addressing is not Addressing.NONE
-                or not obj.has_values()):
+                or self._lead_width != 1):
             return None
-        if self._lead_width != 1:
+        if obj.selection is not None:
+            members = obj.selection.values()
+        elif obj.addressing is Addressing.NONE and obj.has_values():
+            members = np.asarray(obj.get_values())[..., None]
+        else:
             return None
-        data = obj.get_values()
-        if data.ndim != 2:
+        if members is None or members.ndim != 3:
             return None
         nks = self._opdim_to_nks[0]
         lead, red = nks.index('n0'), nks.index('k0')
         o_lead, o_red = self._eff_offset(0, lead), self._eff_offset(0, red)
 
-        def value(r, k):
+        def value(member, r, k):
             cell = [0, 0]
             cell[lead], cell[red] = r + o_lead, k + o_red
-            if not all(0 <= cell[d] < data.shape[d] for d in (0, 1)):
+            if not all(0 <= cell[d] < members.shape[d] for d in (0, 1)):
                 return None
-            return float(data[tuple(cell)])
-        return value
+            return float(members[(*cell, member)])
+        return [functools.partial(value, member)
+                for member in range(members.shape[2])]
 
     def _ell_plan(self):
         """The first operand's nonzeros lane by lane, where gathering them is
@@ -897,6 +916,13 @@ class MultilinearInstruction(ComputeInstruction):
         identity takes precedence (`_identity_reduction`): it needs neither
         a table nor a read across the lanes.
 
+        An operand that each element chooses out of a family
+        (`Tensor.selection`) is gathered alike, by the entries of the
+        element's member: a step serves every member, one with fewer nonzeros
+        padded with zero weights, and is an immediate only where all of them
+        agree.  The tables hold the members one behind the other, and are read
+        where they are used, being another element's in the next trip.
+
         Returns an `_EllPlan`, or None.
         """
         most = self._context.get_user_options().ell_gather
@@ -904,8 +930,8 @@ class MultilinearInstruction(ComputeInstruction):
         if (not most or not block or _explicit_simd(self._context)
                 or self._split_lead() is not None):
             return None
-        value = self._lane_side_values()
-        if value is None:
+        values = self._lane_side_values()
+        if values is None:
             return None
         (lo, hi), (klo, khi) = self._ns[0], self._ks[0]
         if hi <= lo or khi <= klo:
@@ -913,10 +939,11 @@ class MultilinearInstruction(ComputeInstruction):
         source = self._ell_source(klo, khi)
         if source is None:
             return None
-        rows = {}
-        for r in range(lo, hi):
-            rows[r] = [(k, v) for k in range(klo, khi)
-                       if (v := value(r, k))]
+        # By member and row.
+        members = range(len(values))
+        rows = {(m, r): [(k, v) for k in range(klo, khi)
+                         if (v := value(r, k))]
+                for m, value in enumerate(values) for r in range(lo, hi)}
         # The register image's slot each nonzero is read from; memory has
         # one group for everything.
         group = ((lambda k: None) if source.kind == 'memory'
@@ -937,23 +964,26 @@ class MultilinearInstruction(ComputeInstruction):
             live = [r for r in range(s * block, (s + 1) * block)
                     if lo <= r < hi]
             slots[s] = live
+            here = [rows[m, r] for m in members for r in live]
             dense += (-(-(khi - klo) // step) if rolled
-                      else len({k for r in live for k, _ in rows[r]}))
-            sparse += sum(max(sum(1 for k, _ in rows[r] if group(k) == g)
-                              for r in live) for g in groups)
+                      else len({k for row in here for k, _ in row}))
+            sparse += sum(max(sum(1 for k, _ in row if group(k) == g)
+                              for row in here) for g in groups)
         widest = max(len(entries) for entries in rows.values())
         if not widest or widest > most or 2 * sparse > dense:
             return None
 
-        cols, weights, steps, past = [], [], {}, False
+        # The tables, a list of runs for each member: an entry a lane.
+        cols, weights = [[] for _ in members], [[] for _ in members]
+        steps, past = {}, False
         for s, live in slots.items():
             lanes = range(s * block, (s + 1) * block)
             plan = []
             for g in groups:
-                mine = {r: [e for e in rows[r] if group(e[0]) == g]
-                        for r in live}
+                mine = {(m, r): [e for e in rows[m, r] if group(e[0]) == g]
+                        for m in members for r in live}
                 for t in range(max(len(e) for e in mine.values())):
-                    held = {r: mine[r][t] for r in live if t < len(mine[r])}
+                    held = {at: e[t] for at, e in mine.items() if t < len(e)}
                     ks = sorted({k for k, _ in held.values()})
                     if len(ks) == 1:
                         col = ('k', ks[0])
@@ -962,33 +992,36 @@ class MultilinearInstruction(ComputeInstruction):
                         # rows, reads any column the step reads -- its
                         # weight is zero, or the lane is past the rows and
                         # the plan says so (`past`).
-                        col = ('table', len(cols))
-                        for r in lanes:
-                            k = held[r][0] if r in held else ks[0]
-                            cols.append(k if source.kind == 'memory'
-                                        else source.lanes[k])
+                        col = ('table', len(cols[0]))
+                        for m, r in itertools.product(members, lanes):
+                            k = held[m, r][0] if (m, r) in held else ks[0]
+                            cols[m].append(k if source.kind == 'memory'
+                                           else source.lanes[k])
                     ws = {w for _, w in held.values()}
-                    if len(held) == len(live) and len(ws) == 1:
+                    if len(held) == len(mine) and len(ws) == 1:
                         w = ws.pop()
                         weight = ('one', None) if w == 1.0 else ('k', w)
                         past |= live[-1] + 1 < (s + 1) * block
                     else:
-                        weight = ('table', len(weights))
-                        weights.extend(held[r][1] if r in held else 0.0
-                                       for r in lanes)
+                        weight = ('table', len(weights[0]))
+                        for m, r in itertools.product(members, lanes):
+                            weights[m].append(
+                                held[m, r][1] if (m, r) in held else 0.0)
                     plan.append((col, weight, g))
             steps[s] = plan
-        tables, names = {}, {}
+        tables, names, apart = {}, {}, {}
         fptype = self._ops[0].symbol.get_fptype()
-        for key, datatype, values in (('cols', Datatype.I32, cols),
-                                      ('weights', fptype, weights)):
-            if values:
-                name = module_table_name(f'ell{key[0]}', datatype, values)
-                tables[name] = (datatype, tuple(values))
+        for key, datatype, table in (('cols', Datatype.I32, cols),
+                                     ('weights', fptype, weights)):
+            if table[0]:
+                numbers = list(itertools.chain.from_iterable(table))
+                name = module_table_name(f'ell{key[0]}', datatype, numbers)
+                tables[name] = (datatype, tuple(numbers))
                 names[key] = name
+                apart[name] = len(table[0])
         # A table holds one entry per lane of a slot for each of its steps,
         # and a lane takes every slot's steps in turn.
-        entries = (len(cols) + len(weights)) // block
+        entries = (len(cols[0]) + len(weights[0])) // block
         budget = _table_registers(self._context)
         held = ell_tables_held(
             options.ell_tables, entries, budget,
@@ -999,7 +1032,8 @@ class MultilinearInstruction(ComputeInstruction):
             self._context.held_ell_tables = True
         return _EllPlan(source, steps, names.get('cols'),
                         names.get('weights'), tables, entries=entries,
-                        held=held, past=past)
+                        held=held, past=past,
+                        apart=apart if self._chosen_first() else None)
 
     def _ell_source(self, klo, khi):
         """Where a gathered step reads the second operand, or None.
@@ -1056,6 +1090,7 @@ class MultilinearInstruction(ComputeInstruction):
     def _ell_term(self, writer, plan, lead, step, varlist, loopmap):
         """One step of a gathered product: `B` at each lane's column, times
         the lane's weight -- or as it is, where every lane's weight is one."""
+        from tensorforge.backend.instructions.ptr_manip import member_of
         from tensorforge.backend.pir.core import ScalarType
         (ckind, col), (wkind, weight), slot = step
         fp = ScalarType(self._ops[0].symbol.get_fptype())
@@ -1067,13 +1102,21 @@ class MultilinearInstruction(ComputeInstruction):
             if not lane:
                 lane.append(writer.lane_offset(lead._block, lead._stride,
                                                hint='lane'))
-                if not plan.held:
+                if not plan.held and plan.apart is None:
                     anchor = _ell_anchor(writer)
                     if anchor is not None:
                         lane[0] = writer.op('add', INDEX, lane[0], anchor,
                                             hint='ella')
-            index = (writer.op('add', INDEX, lane[0], at, hint='ell')
-                     if at else lane[0])
+            index = lane[0]
+            if plan.apart is not None:
+                # From the entries of the member that is the element's.
+                index = writer.op('add', INDEX, index, writer.op(
+                    'mul', INDEX, member_of(
+                        writer, self._context, self._chosen_first(),
+                        _batch_index(writer)), plan.apart[table],
+                    hint='which'), hint='ell')
+            if at:
+                index = writer.op('add', INDEX, index, at, hint='ell')
             # Held, the read is free to move, and the loop-invariant motion
             # takes it ahead of the batch loop (`pir.passes.licm`): one
             # register a lane for the whole loop.  Read where used, it is
@@ -1224,26 +1267,47 @@ class MultilinearInstruction(ComputeInstruction):
         multiplied over its whole box -- for SeisSol's `localFluxAll` at order
         8, twice the terms of the union.
 
+        An operand that each element chooses out of a family
+        (`Tensor.selection`) is the same case: zero where every member is.
+
         Only for the question of what is zero.  What a cell *is* differs from
         member to member, so a reader that wants the numbers themselves -- a
         gather's weights -- still finds none.
         """
         if obj.has_values():
             return obj.get_values()
-        if not getattr(obj, 'is_variant', False):
+        selection = getattr(obj, 'selection', None)
+        if not getattr(obj, 'is_variant', False) and selection is None:
             return None
         union = getattr(obj, '_union_pattern', None)
         if union is not None:
             return union
-        members = tuple(getattr(obj, 'variant_members', ()))
-        if not members or any(not m.has_values() for m in members):
-            return None
-        values = [np.asarray(m.get_values()) for m in members]
+        if selection is not None:
+            values = selection.values()
+            if values is None:
+                return None
+            values = np.moveaxis(values, -1, 0)
+        else:
+            members = tuple(getattr(obj, 'variant_members', ()))
+            values = [MultilinearInstruction._zero_pattern(m)
+                      for m in members]
+            if not members or any(v is None for v in values):
+                return None
+            values = [np.asarray(v) for v in values]
         if any(v.shape != values[0].shape for v in values):
             return None
         union = np.any(np.stack([v != 0 for v in values]), axis=0).astype(float)
         obj._union_pattern = union
         return union
+
+    @classmethod
+    def _shared_zeros(cls, obj):
+        """`_zero_pattern` where the numbers are the batch's: of an operand
+        it shares, and of one that each element chooses out of a family it
+        shares."""
+        if obj.addressing.kind not in (Addressing.NONE, Addressing.SELECTED):
+            return None
+        return cls._zero_pattern(obj)
 
     def _zero_block(self, e_lo, e_hi, k_lo, k_hi, span) -> bool:
         """`_known_zero` for a matrix path: is `A` zero over a block?
@@ -1260,8 +1324,7 @@ class MultilinearInstruction(ComputeInstruction):
         symbol = self._ops[0].symbol
         obj = getattr(symbol, 'obj', None)
         if (not self._indexed_as_tensor(symbol) or not isinstance(obj, Tensor)
-                or obj.addressing is not Addressing.NONE
-                or self._zero_pattern(obj) is None
+                or self._shared_zeros(obj) is None
                 or len(self._ks) != 1
                 or sorted(self._opdim_to_nks[0]) != ['k0', 'n0']):
             return False
@@ -1276,7 +1339,7 @@ class MultilinearInstruction(ComputeInstruction):
               for k in range(k_lo, k_hi) if k < klast - kfirst]
         if not rows or not ks:
             return True
-        data = self._zero_pattern(obj)
+        data = self._shared_zeros(obj)
         if (min(rows) < 0 or max(rows) >= data.shape[lead]
                 or min(ks) < 0 or max(ks) >= data.shape[red]):
             return False
@@ -1420,8 +1483,7 @@ class MultilinearInstruction(ComputeInstruction):
         symbol = self._ops[0].symbol
         obj = getattr(symbol, 'obj', None)
         if (not self._indexed_as_tensor(symbol) or not isinstance(obj, Tensor)
-                or obj.addressing is not Addressing.NONE
-                or self._zero_pattern(obj) is None
+                or self._shared_zeros(obj) is None
                 or len(self._ks) != 1
                 or sorted(self._opdim_to_nks[0]) != ['k0', 'n0']):
             return False
@@ -1429,7 +1491,7 @@ class MultilinearInstruction(ComputeInstruction):
         lead, red = nks.index('n0'), nks.index('k0')
         rows = [r + self._eff_offset(0, lead) for r in rows]
         ks = [k + self._eff_offset(0, red) for k in range(*self._ks[0])]
-        data = self._zero_pattern(obj)
+        data = self._shared_zeros(obj)
         if (min(rows) < 0 or max(rows) >= data.shape[lead]
                 or min(ks) < 0 or max(ks) >= data.shape[red]):
             return False
@@ -2071,14 +2133,13 @@ class MultilinearInstruction(ComputeInstruction):
         symbol = self._ops[0].symbol
         obj = getattr(symbol, 'obj', None)
         if (not self._indexed_as_tensor(symbol) or not isinstance(obj, Tensor)
-                or obj.addressing is not Addressing.NONE
-                or self._zero_pattern(obj) is None
+                or self._shared_zeros(obj) is None
                 or sorted(self._opdim_to_nks[0]) != ['k0', 'n0']
                 or not self._ns or 0 not in self._lead_dims):
             return None
         nks = self._opdim_to_nks[0]
         lead, red = nks.index('n0'), nks.index('k0')
-        data = self._zero_pattern(obj)
+        data = self._shared_zeros(obj)
         if lead != 0:
             data = data.T
         klo, khi = loop.start, loop.end

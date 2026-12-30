@@ -254,8 +254,9 @@ def deviations(descrs, gen, races=None, holds=None) -> dict:
             tensors.setdefault(m.tensor.alias, m.tensor)
     for d in gen.descr_list:
         for op in d.operations():
-            for m in [*op.matrix_list(), *op.condition_reads()]:
-                slots.setdefault(m.tensor.alias, m.tensor)
+            for m in [*op.matrix_list(), *op.side_reads()]:
+                if m.tensor.selection is None:
+                    slots.setdefault(m.tensor.alias, m.tensor)
     pointers = (Addressing.PTR_BASED, Addressing.INDEXED_POINTER)
     memory = {alias: f'{t.name}@0' if t.addressing.kind in pointers else t.name
               for alias, t in slots.items()}
