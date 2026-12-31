@@ -135,7 +135,7 @@ def test_the_rows_are_those_of_the_element_s_member():
     (table, number, _, row), = {(*read[:2], '', read[3]) for read in reads}
     assert text.count(f'{number}[') == 2 and text.count(f'{table}[') == 3
     assert [at.replace(' + 0', '') for _, _, at, _ in reads] == [
-        f'{element} * 4 + {number}_extraOffset{face}' for face in ('', ' + 1')]
+        f'{element} * 4{face}' for face in ('', ' + 1')]
     assert re.search(rf'\b{row} = ', text)
 
 

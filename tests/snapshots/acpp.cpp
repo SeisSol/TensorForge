@@ -95,7 +95,10 @@ void launcher_kernel(
     throw std::invalid_argument("stream may not be null!");
   }
   sycl::queue *stream = static_cast<sycl::queue *>(streamPtr);
-  kernel_kernel(stream, grid, block, m0, m0_extraOffset, m1, m1_extraOffset, m2, m2_extraOffset, numElements0, flags0);
+  float * m0Arg = (float *)(m0 + m0_extraOffset);
+  const float * m1Arg = (const float *)(m1 + m1_extraOffset);
+  const float * m2Arg = (const float *)(m2 + m2_extraOffset);
+  kernel_kernel(stream, grid, block, m0Arg, m1Arg, m2Arg, numElements0, flags0);
   CHECK_ERR;
 }
 
@@ -104,11 +107,8 @@ inline void kernel_kernel(
     sycl::range<3> group_count,
     sycl::range<3> group_size,
     float * m0,
-    size_t m0_extraOffset,
     const float * m1,
-    size_t m1_extraOffset,
     const float * m2,
-    size_t m2_extraOffset,
     size_t numElements0,
     unsigned * flags0) {
   stream->submit([&](sycl::handler &cgh) {
@@ -129,7 +129,7 @@ inline void kernel_kernel(
           const uint32_t flagWordFirst = flags0 == nullptr ? 1 : flags0[batchId1];
           size_t flagSecondAhead = batchId1 + (item.get_group_range(2) * item.get_group().get_local_range(1));
           const uint32_t flagWordSecond = flags0 == nullptr ? 1 : flags0[((flagSecondAhead < numElements0) ? flagSecondAhead : batchId1)];
-          const float *const __restrict__ peel_glb_m1 = &m1[batchId1 * 256 + 0 + m1_extraOffset];
+          const float *const __restrict__ peel_glb_m1 = &m1[batchId1 * 256 + 0];
           int32_t lead = item.get_local_id(2) % 16;
           // r0 = load{g>r}(peel_glb_m1);
           #pragma unroll
@@ -146,13 +146,13 @@ inline void kernel_kernel(
           for (size_t batchId0 = (item.get_local_id(1) + item.get_group().get_local_range(1) * (item.get_group().get_group_id(2))); batchId0 < numElements0; batchId0 += (item.get_group_range(2) * item.get_group().get_local_range(1))) {
             size_t ahead1 = batchId0 + (item.get_group_range(2) * item.get_group().get_local_range(1));
             size_t batchId1 = (ahead1 < numElements0) ? ahead1 : batchId0;
-            const float *const __restrict__ wrap_glb_m1 = &m1[batchId1 * 256 + 0 + m1_extraOffset];
+            const float *const __restrict__ wrap_glb_m1 = &m1[batchId1 * 256 + 0];
             size_t flagAheadAhead = batchId1 + (item.get_group_range(2) * item.get_group().get_local_range(1));
             const uint32_t flagWordAhead = flags0 == nullptr ? 1 : flags0[((flagAheadAhead < numElements0) ? flagAheadAhead : batchId1)];
             const bool allowed = static_cast<bool>(flagWord);
             if (allowed) {
-              float *const __restrict__ glb_m0 = &m0[batchId0 * 256 + 0 + m0_extraOffset];
-              const float *const __restrict__ glb_m2 = &m2[batchId0 * 256 + 0 + m2_extraOffset];
+              float *const __restrict__ glb_m0 = &m0[batchId0 * 256 + 0];
+              const float *const __restrict__ glb_m2 = &m2[batchId0 * 256 + 0];
               float r1[16]{};
               // r1 = load{g>r}(glb_m2);
               #pragma unroll

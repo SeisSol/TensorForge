@@ -6,10 +6,8 @@ inline void kernel_kernel(
     sycl::range<3> group_count,
     sycl::range<3> group_size,
     float * m0,
-    size_t m0_extraOffset,
     const float * m1,
     const float * m2,
-    size_t m2_extraOffset,
     size_t numElements0,
     unsigned * flags0) {
   stream->submit([&](sycl::handler &cgh) {
@@ -36,7 +34,7 @@ inline void kernel_kernel(
           float r0[9]{};
           size_t row = batchIdGroup0First + batchIdLane0;
           const bool peel_batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
-          const float *const __restrict__ peel_glb_m2 = &m2[(peel_batchIdActive0 ? row : batchIdGroup0First) * 36 + 0 + m2_extraOffset];
+          const float *const __restrict__ peel_glb_m2 = &m2[(peel_batchIdActive0 ? row : batchIdGroup0First) * 36 + 0];
           // r0 = load{g>r}(peel_glb_m2);
           #pragma unroll
           for (int32_t i1 = 0; i1 < 9; ++i1) {
@@ -51,11 +49,11 @@ inline void kernel_kernel(
             size_t groupNext = (groupNextAhead < numElements0) ? groupNextAhead : batchIdGroup0;
             size_t row = groupNext + batchIdLane0;
             const bool wrap_batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
-            const float *const __restrict__ wrap_glb_m2 = &m2[(wrap_batchIdActive0 ? row : groupNext) * 36 + 0 + m2_extraOffset];
+            const float *const __restrict__ wrap_glb_m2 = &m2[(wrap_batchIdActive0 ? row : groupNext) * 36 + 0];
             size_t row = batchIdGroup0 + batchIdLane0;
             const bool batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
             size_t batchId0 = batchIdActive0 ? row : batchIdGroup0;
-            float *const __restrict__ glb_m0 = &m0[batchId0 * 72 + 0 + m0_extraOffset];
+            float *const __restrict__ glb_m0 = &m0[batchId0 * 72 + 0];
             // ir1 = +(glb_m1 * r0)
             // [(0, 8), (0, 9)] [(9, 13)]
             float ir1[9]{};

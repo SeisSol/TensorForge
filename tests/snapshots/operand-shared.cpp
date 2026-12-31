@@ -5,10 +5,8 @@ __global__ void
 __launch_bounds__(256)
  kernel_kernel(
      tensorforge::SpacePtr<float, tensorforge::GlobalMemspace> m0,
-     size_t m0_extraOffset,
      tensorforge::SpacePtr<const float, tensorforge::ConstantMemspace> m1,
      tensorforge::SpacePtr<const float, tensorforge::GlobalMemspace> m2,
-     size_t m2_extraOffset,
      size_t numElements0,
      tensorforge::SpacePtrRestrict<const unsigned, tensorforge::GlobalMemspace> flags0) {
   extern __shared__ char totalShrMemPtr[];
@@ -37,7 +35,7 @@ __launch_bounds__(256)
       float r0[16]{};
       size_t row = batchIdGroup0First + batchIdLane0;
       const bool peel_batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
-      tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace> const peel_glb_m2 = (tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace>)&m2[(peel_batchIdActive0 ? row : batchIdGroup0First) * 256 + 0 + m2_extraOffset];
+      tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace> const peel_glb_m2 = (tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace>)&m2[(peel_batchIdActive0 ? row : batchIdGroup0First) * 256 + 0];
       // r0 = load{g>r}(peel_glb_m2);
       #pragma unroll
       for (int32_t i0 = 0; i0 < 1; ++i0) {
@@ -53,12 +51,12 @@ __launch_bounds__(256)
         size_t groupNext = (groupNextAhead < numElements0) ? groupNextAhead : batchIdGroup0;
         size_t row = groupNext + batchIdLane0;
         const bool wrap_batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
-        tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace> const wrap_glb_m2 = (tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace>)&m2[(wrap_batchIdActive0 ? row : groupNext) * 256 + 0 + m2_extraOffset];
+        tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace> const wrap_glb_m2 = (tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace>)&m2[(wrap_batchIdActive0 ? row : groupNext) * 256 + 0];
         size_t row = batchIdGroup0 + batchIdLane0;
         const bool batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
         size_t batchId0 = batchIdActive0 ? row : batchIdGroup0;
         __builtin_amdgcn_sched_barrier(0);
-        tensorforge::SpacePtrRestrict<float, tensorforge::GlobalMemspace> const glb_m0 = (tensorforge::SpacePtrRestrict<float, tensorforge::GlobalMemspace>)&m0[batchId0 * 256 + 0 + m0_extraOffset];
+        tensorforge::SpacePtrRestrict<float, tensorforge::GlobalMemspace> const glb_m0 = (tensorforge::SpacePtrRestrict<float, tensorforge::GlobalMemspace>)&m0[batchId0 * 256 + 0];
         // ir1 = +(glb_m1 * r0)
         // [(0, 16), (0, 16)] [(0, 16)]
         float ir1[16]{};

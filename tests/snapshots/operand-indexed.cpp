@@ -5,7 +5,6 @@ __global__ void
 __launch_bounds__(128, 1)
  kernel_kernel(
      float * m0,
-     size_t m0_extraOffset,
      const float * m1,
      const float *const * __restrict__ m2,
      size_t m2_extraOffset,
@@ -80,8 +79,8 @@ __launch_bounds__(128, 1)
         if (allowed) {
           const size_t elementIndex_s0 = static_cast<size_t>(elementIndices[(batchIdStack0_0 ? 2 * batchId0 + 0 : (batchIdStack0_0 ? 2 * batchId0 + 0 : batchIdStack0_1 ? 2 * batchId0 + 1 : 2 * batchId0))]);
           const size_t elementIndex_s1 = static_cast<size_t>(elementIndices[(batchIdStack0_1 ? 2 * batchId0 + 1 : (batchIdStack0_0 ? 2 * batchId0 + 0 : batchIdStack0_1 ? 2 * batchId0 + 1 : 2 * batchId0))]);
-          float *const glb_m0_s0 = &m0[elementIndex_s0 * 136 + 0 + 4 + m0_extraOffset];
-          float *const glb_m0_s1 = &m0[elementIndex_s1 * 136 + 0 + 4 + m0_extraOffset];
+          float *const glb_m0_s0 = &m0[elementIndex_s0 * 136 + 0 + 4];
+          float *const glb_m0_s1 = &m0[elementIndex_s1 * 136 + 0 + 4];
           // wait(s0 = load{g>s}(glb_m2[0, 1, 2]));
           __pipeline_wait_prior(0);
           // ir0 = +(glb_m1 * s0)

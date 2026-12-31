@@ -162,9 +162,14 @@ void launcher_kernel(
         shmemsizeset = true;
       }
   cudaStream_t stream = (streamPtr != nullptr) ? static_cast<cudaStream_t>(streamPtr) : 0;
+  float * m0Arg = (float *)(m0 + m0_extraOffset);
+  const float * m1Arg = (const float *)(m1 + m1_extraOffset);
+  const float * m2Arg = (const float *)(m2 + m2_extraOffset);
+  float * m3Arg = (float *)(m3 + m3_extraOffset);
+  const float * m4Arg = (const float *)(m4 + m4_extraOffset);
   const unsigned * flags0Arg = (const unsigned *)flags0;
   const unsigned * flags1Arg = (const unsigned *)flags1;
-  kernel_kernel<<<grid,block,config.sharedMemBytes,stream>>>(m0, m0_extraOffset, m1, m1_extraOffset, m2, m2_extraOffset, m3, m3_extraOffset, m4, m4_extraOffset, numElements0, numElements1, flags0Arg, flags1Arg);
+  kernel_kernel<<<grid,block,config.sharedMemBytes,stream>>>(m0Arg, m1Arg, m2Arg, m3Arg, m4Arg, numElements0, numElements1, flags0Arg, flags1Arg);
   CHECK_ERR;
   {
     const tensorforge::LaunchConfig config1 = launch_config_kernel_launch1(numElements0, numElements1, streamPtr);
@@ -179,7 +184,7 @@ void launcher_kernel(
           CHECK_ERR;
           shmemsizeset = true;
         }
-    kernel_kernel_launch1<<<grid1,block1,config1.sharedMemBytes,stream>>>(m0, m0_extraOffset, m1, m1_extraOffset, m2, m2_extraOffset, m3, m3_extraOffset, m4, m4_extraOffset, numElements0, numElements1, flags0Arg, flags1Arg);
+    kernel_kernel_launch1<<<grid1,block1,config1.sharedMemBytes,stream>>>(m0Arg, m1Arg, m2Arg, m3Arg, m4Arg, numElements0, numElements1, flags0Arg, flags1Arg);
     CHECK_ERR;
   }
 }
@@ -188,15 +193,10 @@ __global__ void
 __launch_bounds__(128, 1)
  kernel_kernel(
      float * m0,
-     size_t m0_extraOffset,
      const float * m1,
-     size_t m1_extraOffset,
      const float * m2,
-     size_t m2_extraOffset,
      float * m3,
-     size_t m3_extraOffset,
      const float * m4,
-     size_t m4_extraOffset,
      size_t numElements0,
      size_t numElements1,
      const unsigned * __restrict__ flags0,
@@ -226,7 +226,7 @@ __launch_bounds__(128, 1)
       const uint32_t flagWordFirst = flags0 == nullptr ? 1 : flags0[batchId1];
       size_t flagSecondAhead = batchId1 + (gridDim.x * blockDim.y);
       const uint32_t flagWordSecond = flags0 == nullptr ? 1 : flags0[((flagSecondAhead < numElements0) ? flagSecondAhead : batchId1)];
-      const float *const __restrict__ peel_glb_m1 = &m1[batchId1 * 256 + 0 + m1_extraOffset];
+      const float *const __restrict__ peel_glb_m1 = &m1[batchId1 * 256 + 0];
       int32_t lead = threadIdx.x % 32;
       bool g = lead < 16;
       // r0 = load{g>r}(peel_glb_m1);
@@ -237,7 +237,7 @@ __launch_bounds__(128, 1)
           r0[i1] = data;
         }
       }
-      const float *const __restrict__ peel_glb_m2 = &m2[batchId1 * 256 + 0 + m2_extraOffset];
+      const float *const __restrict__ peel_glb_m2 = &m2[batchId1 * 256 + 0];
       // s0 = load{g>s}(peel_glb_m2[0, 1])
       #pragma unroll
       for (int32_t i = 0; i < 8; ++i) {
@@ -250,13 +250,13 @@ __launch_bounds__(128, 1)
       for (size_t batchId0 = (threadIdx.y + blockDim.y * (blockIdx.x)); batchId0 < numElements0; batchId0 += (gridDim.x * blockDim.y)) {
         size_t ahead1 = batchId0 + (gridDim.x * blockDim.y);
         size_t batchId1 = (ahead1 < numElements0) ? ahead1 : batchId0;
-        const float *const __restrict__ wrap_glb_m1 = &m1[batchId1 * 256 + 0 + m1_extraOffset];
-        const float *const __restrict__ wrap_glb_m2 = &m2[batchId1 * 256 + 0 + m2_extraOffset];
+        const float *const __restrict__ wrap_glb_m1 = &m1[batchId1 * 256 + 0];
+        const float *const __restrict__ wrap_glb_m2 = &m2[batchId1 * 256 + 0];
         size_t flagAheadAhead = batchId1 + (gridDim.x * blockDim.y);
         const uint32_t flagWordAhead = flags0 == nullptr ? 1 : flags0[((flagAheadAhead < numElements0) ? flagAheadAhead : batchId1)];
         const bool allowed = static_cast<bool>(flagWord);
         if (allowed) {
-          float *const __restrict__ glb_m0 = &m0[batchId0 * 256 + 0 + m0_extraOffset];
+          float *const __restrict__ glb_m0 = &m0[batchId0 * 256 + 0];
           // wait(s0 = load{g>s}(glb_m2[0, 1]));
           __pipeline_wait_prior(0);
           // ir1 = +(r0 * s0)
@@ -323,15 +323,10 @@ __global__ void
 __launch_bounds__(128, 1)
  kernel_kernel_launch1(
      float * m0,
-     size_t m0_extraOffset,
      const float * m1,
-     size_t m1_extraOffset,
      const float * m2,
-     size_t m2_extraOffset,
      float * m3,
-     size_t m3_extraOffset,
      const float * m4,
-     size_t m4_extraOffset,
      size_t numElements0,
      size_t numElements1,
      const unsigned * __restrict__ flags0,
@@ -349,7 +344,7 @@ __launch_bounds__(128, 1)
       const uint32_t flagWordFirst = flags1 == nullptr ? 1 : flags1[batchId1];
       size_t flagSecondAhead = batchId1 + (gridDim.x * blockDim.y);
       const uint32_t flagWordSecond = flags1 == nullptr ? 1 : flags1[((flagSecondAhead < numElements1) ? flagSecondAhead : batchId1)];
-      float *const __restrict__ peel_glb_m0 = &m0[batchId1 * 256 + 0 + m0_extraOffset];
+      float *const __restrict__ peel_glb_m0 = &m0[batchId1 * 256 + 0];
       int32_t lead = threadIdx.x % 32;
       bool g = lead < 16;
       // r0 = load{g>r}(peel_glb_m0);
@@ -360,7 +355,7 @@ __launch_bounds__(128, 1)
           r0[i1] = data;
         }
       }
-      const float *const __restrict__ peel_glb_m4 = &m4[batchId1 * 256 + 0 + m4_extraOffset];
+      const float *const __restrict__ peel_glb_m4 = &m4[batchId1 * 256 + 0];
       // s0 = load{g>s}(peel_glb_m4[0, 1])
       #pragma unroll
       for (int32_t i = 0; i < 8; ++i) {
@@ -373,13 +368,13 @@ __launch_bounds__(128, 1)
       for (size_t batchId0 = (threadIdx.y + blockDim.y * (blockIdx.x)); batchId0 < numElements1; batchId0 += (gridDim.x * blockDim.y)) {
         size_t ahead1 = batchId0 + (gridDim.x * blockDim.y);
         size_t batchId1 = (ahead1 < numElements1) ? ahead1 : batchId0;
-        float *const __restrict__ wrap_glb_m0 = &m0[batchId1 * 256 + 0 + m0_extraOffset];
-        const float *const __restrict__ wrap_glb_m4 = &m4[batchId1 * 256 + 0 + m4_extraOffset];
+        float *const __restrict__ wrap_glb_m0 = &m0[batchId1 * 256 + 0];
+        const float *const __restrict__ wrap_glb_m4 = &m4[batchId1 * 256 + 0];
         size_t flagAheadAhead = batchId1 + (gridDim.x * blockDim.y);
         const uint32_t flagWordAhead = flags1 == nullptr ? 1 : flags1[((flagAheadAhead < numElements1) ? flagAheadAhead : batchId1)];
         const bool allowed = static_cast<bool>(flagWord);
         if (allowed) {
-          float *const __restrict__ glb_m3 = &m3[batchId0 * 256 + 0 + m3_extraOffset];
+          float *const __restrict__ glb_m3 = &m3[batchId0 * 256 + 0];
           // wait(s0 = load{g>s}(glb_m4[0, 1]));
           __pipeline_wait_prior(0);
           // ir1 = +(r0 * s0)

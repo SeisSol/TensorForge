@@ -218,15 +218,33 @@ def test_every_target_spells_the_addresses(backend, arch):
     # The entry of the list, widened before a stride multiplies it.
     assert re.search(r"const size_t \w*elementIndex = static_cast<size_t>"
                      r"\(elementIndices\[[^\]]+\]\);", kernel)
-    # A: the entry times the stride, then the offset.
-    assert re.search(r"&m1\[\w*elementIndex \* m1_stride \+ 0 \+ "
-                     r"m1_extraOffset\]", kernel)
+    # A: the entry times the stride.
+    assert re.search(r"&m1\[\w*elementIndex \* m1_stride \+ 0\]", kernel)
     # B: the cell's pointer, its slot, then the offset into what it reaches.
     assert re.search(r"&m2\[\w*elementIndex \* 4 \+ m2_slot\]\[0 \+ 4 \+ "
                      r"m2_extraOffset\]", kernel)
     # C: a stride and an offset of its own, numbers in the code.
-    assert re.search(r"&m0\[[^\]]* \* 300 \+ 0 \+ 8 \+ m0_extraOffset\]",
-                     kernel)
+    assert re.search(r"&m0\[[^\]]* \* 300 \+ 0 \+ 8\]", kernel)
+
+
+@pytest.mark.parametrize("backend,arch", TARGETS,
+                         ids=[f"{b}-{a}" for b, a in TARGETS])
+def test_the_launcher_adds_the_offset_to_the_one_pointer_of_all_elements(
+        backend, arch):
+    """A and C lie behind one pointer, by a list and by the element: the
+    launcher adds their extra offsets, and the kernel takes neither.  B's
+    pointers are the elements' own, which the kernel reads."""
+    names = ("m0", "m1", "m2")
+    gen = _generate(_gemm(MIXED), backend, arch)
+    kernel, launcher = gen.get_kernel(), gen.get_launcher()
+    proto, body = launcher[launcher.index("void launcher_"):].split("{", 1)
+    assert all(f"size_t {name}_extraOffset" in proto for name in names)
+    assert [name for name in names if re.search(
+        rf" {name}Arg = \([^()]+\)\({name} \+ {name}_extraOffset\);",
+        body)] == ["m0", "m1"]
+    assert "m0Arg, m1Arg, m1_stride, m2" in body
+    assert [name for name in names
+            if f"{name}_extraOffset" in kernel] == ["m2"]
 
 
 @pytest.mark.parametrize("backend,arch", TARGETS,

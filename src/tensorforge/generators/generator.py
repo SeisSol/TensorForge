@@ -5987,9 +5987,12 @@ class Generator:
           f'{", ".join(p.name for p in passed)}: passed by value, which the '
           f'explicit-SIMD backend does not read yet')
     hw = self._context.target.hw
-    # Every other parameter is a pointer or a size: eight bytes each.
+    # Whatever else the kernel takes of an operand is a pointer or a size:
+    # eight bytes each.
+    lexic = self._context.target.lexic
     total = (sum(p.byte_size() for p in passed)
-             + 8 * (len(params) - len(passed)))
+             + 8 * sum(p.declaration(lexic) is not None
+                       for p in params if not isinstance(p, ValueParam)))
     if total > hw.max_argument_size:
       raise GenerationError(
           f'{", ".join(p.name for p in passed)}: passed by value, the kernel '
@@ -7579,16 +7582,22 @@ class Generator:
                                          Addressing.INDEXED_POINTER)
               and self._promise_arrays()):
         param = dataclasses.replace(param, promise=True)
-      params.append(param)
-      if symbol.obj.addressing not in (Addressing.SCALAR, Addressing.NONE):
-        params.append(KernelParam.size(get_extra_offset_name(symbol)))
-        # The address parameters bound at run time, beside the extra offset
-        # they add to (`ElementAddressing`).
-        element = symbol.obj.element_addressing()
-        if element is not None and element.runtime('stride'):
-          params.append(KernelParam.size(get_stride_name(symbol)))
-        if element is not None and element.runtime('slot'):
-          params.append(KernelParam.size(get_slot_name(symbol)))
+      if symbol.obj.addressing in (Addressing.SCALAR, Addressing.NONE):
+        params.append(param)
+        continue
+      offset = get_extra_offset_name(symbol)
+      if symbol.obj.addressing.one_pointer():
+        params += [dataclasses.replace(param, offset=offset),
+                   KernelParam.added(offset)]
+      else:
+        params += [param, KernelParam.size(offset)]
+      # The address parameters bound at run time, beside the extra offset
+      # they add to (`ElementAddressing`).
+      element = symbol.obj.element_addressing()
+      if element is not None and element.runtime('stride'):
+        params.append(KernelParam.size(get_stride_name(symbol)))
+      if element is not None and element.runtime('slot'):
+        params.append(KernelParam.size(get_slot_name(symbol)))
     self._check_arguments(params)
 
     # The per-column numbers of a packing read at a column the kernel

@@ -53,6 +53,9 @@ class KernelParam:
     #: level and `restrict` (`restrict_batch_arrays`).  The launcher keeps the
     #: interface's spelling and binds a local of the kernel's (`binding`).
     promise: bool = False
+    #: The parameter of the launcher that it adds to this pointer for the
+    #: kernel (`Addressing.one_pointer`, `AddedParam`).
+    offset: Optional[str] = None
 
     # -- the surfaces ----------------------------------------------------- #
 
@@ -120,7 +123,8 @@ class KernelParam:
         return None if kernel == host else kernel
 
     def binding(self, lexic) -> Optional[str]:
-        """The launcher's local of the kernel's type, where the two differ.
+        """The launcher's local of the kernel's type, where the two differ,
+        and of what it adds an offset to.
 
         A named local rather than a cast in the argument list: a cooperative
         launch hands the arguments over by address (`argsPtrs(Args &...)`),
@@ -133,10 +137,16 @@ class KernelParam:
         of the kernel's type, which is why dropping it here costs nothing --
         the prototype still carries it, and that is where it is read.
         """
-        if self._kernel_type(lexic) is None:
+        if self._as_passed(lexic):
             return None
         local = self._kernel_pointer(lexic, restrict=False)
-        return f'{local} {self.name}Arg = ({local}){self.name};'
+        value = (self.name if self.offset is None
+                 else f'({self.name} + {self.offset})')
+        return f'{local} {self.name}Arg = ({local}){value};'
+
+    def _as_passed(self, lexic) -> bool:
+        """Whether the kernel gets what the caller passes the launcher."""
+        return self.offset is None and self._kernel_type(lexic) is None
 
     def argument(self, lexic=None) -> str:
         """Without types, for a call.
@@ -144,7 +154,7 @@ class KernelParam:
         With `lexic`, for the launcher's call into the kernel, which names
         the local `binding` declares where there is one.
         """
-        return (self.name if self._kernel_type(lexic) is None
+        return (self.name if lexic is None or self._as_passed(lexic)
                 else f'{self.name}Arg')
 
     # -- construction ----------------------------------------------------- #
@@ -216,6 +226,12 @@ class KernelParam:
         What a narrower type caps is what the signature can carry.
         """
         return cls(name, Datatype.SIZE, MemSpace.NONE, depth=0)
+
+    @classmethod
+    def added(cls, name: str) -> 'AddedParam':
+        """A `size` that the launcher adds to a pointer of the kernel's
+        (`offset`)."""
+        return AddedParam(name, Datatype.SIZE, MemSpace.NONE, depth=0)
 
     @classmethod
     def indices(cls, name: str) -> 'KernelParam':
@@ -357,6 +373,24 @@ class HostOnlyParam(KernelParam):
 
     def binding(self, lexic) -> Optional[str]:
         return f'(void){self.name};'
+
+    def argument(self, lexic=None) -> Optional[str]:
+        return self.name if lexic is None else None
+
+
+@dataclass(frozen=True)
+class AddedParam(KernelParam):
+    """An offset that the launcher takes and the kernel does not: it is in
+    the pointer that the kernel gets (`KernelParam.offset`).
+
+    An argument fewer for each such operand, and one addition fewer for the
+    address of each element.  A launch of SeisSol's elastic corrector at o6 in
+    F32 over one cell took 38 us on a Max 1550 with the additions in the
+    kernel and 16 without them."""
+
+    def declaration(self, lexic, with_default: bool = False,
+                    host: bool = False) -> Optional[str]:
+        return super().declaration(lexic, with_default, host) if host else None
 
     def argument(self, lexic=None) -> Optional[str]:
         return self.name if lexic is None else None

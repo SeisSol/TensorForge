@@ -188,6 +188,14 @@ def test_more_than_the_arguments_hold_is_refused():
         product(False, size=32)
 
 
+def test_the_bytes_named_are_those_of_what_the_kernel_takes_of_an_operand():
+    """The numbers of `A` and a pointer each to `B` and `C`: the launcher
+    adds their extra offsets, which are none of the kernel's."""
+    with pytest.raises(GenerationError,
+                       match=f'takes {4 * 32 * 32 + 2 * 8} bytes'):
+        product(False, size=32)
+
+
 def test_the_limit_is_the_targets():
     """16 kB of numbers: CUDA 12.1 took the limit to 32 kB from Volta on, and
     sm_120 needs a toolchain that new; sm_86 is held to the older 4 kB."""

@@ -5,9 +5,7 @@ __global__ void
 __launch_bounds__(256)
  kernel_kernel(
      tensorforge::SpacePtr<const float, tensorforge::GlobalMemspace> m0,
-     size_t m0_extraOffset,
      tensorforge::SpacePtr<double, tensorforge::GlobalMemspace> m1,
-     size_t m1_extraOffset,
      tensorforge::SpacePtr<const double, tensorforge::ConstantMemspace> m2,
      size_t numElements0,
      tensorforge::SpacePtrRestrict<const unsigned, tensorforge::GlobalMemspace> flags0) {
@@ -37,8 +35,8 @@ __launch_bounds__(256)
       for (size_t batchId0 = (tfMult + blockDim.y * (blockIdx.x)); batchId0 < numElements0; batchId0 += (gridDim.x * blockDim.y)) {
         const bool allowed = flags0 == nullptr ? true : static_cast<bool>(flags0[batchId0]);
         if (allowed) {
-          tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace> const glb_m0 = (tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace>)&m0[batchId0 * 90 + 0 + m0_extraOffset];
-          tensorforge::SpacePtrRestrict<double, tensorforge::GlobalMemspace> const glb_m1 = (tensorforge::SpacePtrRestrict<double, tensorforge::GlobalMemspace>)&m1[batchId0 * 180 + 0 + m1_extraOffset];
+          tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace> const glb_m0 = (tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace>)&m0[batchId0 * 90 + 0];
+          tensorforge::SpacePtrRestrict<double, tensorforge::GlobalMemspace> const glb_m1 = (tensorforge::SpacePtrRestrict<double, tensorforge::GlobalMemspace>)&m1[batchId0 * 180 + 0];
           double r0[9]{};
           // r0 = copy(glb_m0)
           int32_t lead = threadIdx.x % 32;

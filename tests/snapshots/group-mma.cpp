@@ -41,10 +41,8 @@ __global__ void
 __launch_bounds__(512, 1)
  kernel_kernel(
      float * m0,
-     size_t m0_extraOffset,
      const float * m1,
      const float * m2,
-     size_t m2_extraOffset,
      size_t numElements0,
      const unsigned * __restrict__ flags0) {
   extern __shared__ char totalShrMemPtr[];
@@ -105,7 +103,7 @@ __launch_bounds__(512, 1)
       float * gB = &totalShrMem[512];
       size_t row = batchIdGroup0First + batchIdLane0;
       const bool peel_batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
-      const float *const __restrict__ peel_glb_m2 = &m2[(peel_batchIdActive0 ? row : batchIdGroup0First) * 48 + 0 + m2_extraOffset];
+      const float *const __restrict__ peel_glb_m2 = &m2[(peel_batchIdActive0 ? row : batchIdGroup0First) * 48 + 0];
       __pipeline_memcpy_async(&gB[a], &peel_glb_m2[a], 4);
       __pipeline_memcpy_async(&gB[a], &peel_glb_m2[a], 4);
       if (in) {
@@ -119,11 +117,11 @@ __launch_bounds__(512, 1)
         size_t groupNext = (groupNextAhead < numElements0) ? groupNextAhead : batchIdGroup0;
         size_t row = groupNext + batchIdLane0;
         const bool wrap_batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
-        const float *const __restrict__ wrap_glb_m2 = &m2[(wrap_batchIdActive0 ? row : groupNext) * 48 + 0 + m2_extraOffset];
+        const float *const __restrict__ wrap_glb_m2 = &m2[(wrap_batchIdActive0 ? row : groupNext) * 48 + 0];
         size_t row = batchIdGroup0 + batchIdLane0;
         const bool batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
         size_t batchId0 = batchIdActive0 ? row : batchIdGroup0;
-        float *const __restrict__ glb_m0 = &m0[batchId0 * 240 + 0 + m0_extraOffset];
+        float *const __restrict__ glb_m0 = &m0[batchId0 * 240 + 0];
         int64_t * pC = reinterpret_cast<int64_t*>(&totalShrMem[1664]);
         __pipeline_wait_prior(0);
         if (in) {

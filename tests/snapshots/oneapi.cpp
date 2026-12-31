@@ -95,7 +95,10 @@ void launcher_kernel(
     throw std::invalid_argument("stream may not be null!");
   }
   sycl::queue *stream = static_cast<sycl::queue *>(streamPtr);
-  kernel_kernel(stream, grid, block, m0, m0_extraOffset, m1, m1_extraOffset, m2, m2_extraOffset, numElements0, flags0);
+  float * m0Arg = (float *)(m0 + m0_extraOffset);
+  const float * m1Arg = (const float *)(m1 + m1_extraOffset);
+  const float * m2Arg = (const float *)(m2 + m2_extraOffset);
+  kernel_kernel(stream, grid, block, m0Arg, m1Arg, m2Arg, numElements0, flags0);
   CHECK_ERR;
 }
 
@@ -105,11 +108,8 @@ inline void kernel_kernel(
     sycl::range<3> group_count,
     sycl::range<3> group_size,
     float * m0,
-    size_t m0_extraOffset,
     const float * m1,
-    size_t m1_extraOffset,
     const float * m2,
-    size_t m2_extraOffset,
     size_t numElements0,
     unsigned * flags0) {
   stream->submit([&](sycl::handler &cgh) {
@@ -128,9 +128,9 @@ inline void kernel_kernel(
           for (size_t batchId0 = (item.get_local_id(1) + item.get_group().get_local_range(1) * (item.get_group().get_group_id(2))); batchId0 < numElements0; batchId0 += (item.get_group_range(2) * item.get_group().get_local_range(1))) {
             const bool allowed = flags0 == nullptr ? true : static_cast<bool>(flags0[batchId0]);
             if (allowed) {
-              float *const __restrict__ glb_m0 = &m0[batchId0 * 256 + 0 + m0_extraOffset];
-              const float *const __restrict__ glb_m1 = &m1[batchId0 * 256 + 0 + m1_extraOffset];
-              const float *const __restrict__ glb_m2 = &m2[batchId0 * 256 + 0 + m2_extraOffset];
+              float *const __restrict__ glb_m0 = &m0[batchId0 * 256 + 0];
+              const float *const __restrict__ glb_m1 = &m1[batchId0 * 256 + 0];
+              const float *const __restrict__ glb_m2 = &m2[batchId0 * 256 + 0];
               float r0[16]{};
               // r0 = load{g>r}(glb_m1);
               int32_t lead = item.get_local_id(2) % 16;

@@ -5,11 +5,8 @@ __global__ void
 __launch_bounds__(256)
  kernel_kernel(
      tensorforge::SpacePtr<float, tensorforge::GlobalMemspace> m0,
-     size_t m0_extraOffset,
      tensorforge::SpacePtr<const float, tensorforge::GlobalMemspace> m1,
-     size_t m1_extraOffset,
      tensorforge::SpacePtr<const float, tensorforge::GlobalMemspace> m2,
-     size_t m2_extraOffset,
      size_t numElements0,
      tensorforge::SpacePtrRestrict<const unsigned, tensorforge::GlobalMemspace> flags0) {
   extern __shared__ char totalShrMemPtr[];
@@ -30,7 +27,7 @@ __launch_bounds__(256)
       const uint32_t flagWordFirst = flags0 == nullptr ? 1 : flags0[batchId1];
       size_t flagSecondAhead = batchId1 + (gridDim.x * blockDim.y);
       const uint32_t flagWordSecond = flags0 == nullptr ? 1 : flags0[((flagSecondAhead < numElements0) ? flagSecondAhead : batchId1)];
-      tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace> const peel_glb_m1 = (tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace>)&m1[batchId1 * 576 + 0 + m1_extraOffset];
+      tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace> const peel_glb_m1 = (tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace>)&m1[batchId1 * 576 + 0];
       int32_t lead = threadIdx.x % 32;
       bool g = lead < 24;
       // r0 = load{g>r}(peel_glb_m1);
@@ -44,13 +41,13 @@ __launch_bounds__(256)
       for (size_t batchId0 = (tfMult + blockDim.y * (blockIdx.x)); batchId0 < numElements0; batchId0 += (gridDim.x * blockDim.y)) {
         size_t ahead1 = batchId0 + (gridDim.x * blockDim.y);
         size_t batchId1 = (ahead1 < numElements0) ? ahead1 : batchId0;
-        tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace> const wrap_glb_m1 = (tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace>)&m1[batchId1 * 576 + 0 + m1_extraOffset];
+        tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace> const wrap_glb_m1 = (tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace>)&m1[batchId1 * 576 + 0];
         size_t flagAheadAhead = batchId1 + (gridDim.x * blockDim.y);
         const uint32_t flagWordAhead = flags0 == nullptr ? 1 : flags0[((flagAheadAhead < numElements0) ? flagAheadAhead : batchId1)];
         const bool allowed = static_cast<bool>(flagWord);
         if (allowed) {
-          tensorforge::SpacePtrRestrict<float, tensorforge::GlobalMemspace> const glb_m0 = (tensorforge::SpacePtrRestrict<float, tensorforge::GlobalMemspace>)&m0[batchId0 * 216 + 0 + m0_extraOffset];
-          tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace> const glb_m2 = (tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace>)&m2[batchId0 * 216 + 0 + m2_extraOffset];
+          tensorforge::SpacePtrRestrict<float, tensorforge::GlobalMemspace> const glb_m0 = (tensorforge::SpacePtrRestrict<float, tensorforge::GlobalMemspace>)&m0[batchId0 * 216 + 0];
+          tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace> const glb_m2 = (tensorforge::SpacePtrRestrict<const float, tensorforge::GlobalMemspace>)&m2[batchId0 * 216 + 0];
           float r1[9]{};
           // r1 = load{g>r}(glb_m2);
           #pragma unroll

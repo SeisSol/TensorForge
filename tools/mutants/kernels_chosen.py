@@ -51,8 +51,8 @@ GROUPS = {
         ("the number's entry not counted",
          sub(PTR, "      value = f'{self.source_name()}[{at}]'\n", "      value = f'{self.source_name()}[0]'\n", 1)),
         ("an element's entry of the number not counted",
-         sub(PTR, "          + (f' + {at}' if at else ''), tensor.storage_volume())\n",
-             '          , tensor.storage_volume())\n', 1)),
+         sub(PTR, "          element, self.extra_offset() + (f' + {at}' if at else ''),\n",
+             '          element, self.extra_offset(),\n', 1)),
         ("a family of the element's own read at the first element's",
          sub(PTR, '    if selection.family.addressing.per_element():\n      return family._element_address(\n'
                   '          element, ', '    if selection.family.addressing.per_element():\n'

@@ -6,8 +6,8 @@
 from pathlib import Path
 
 from .edits import sub
-from .files import (BENCH_BUILD, GEN, KEYS, LOAD, MLB, OPTIONS, ROLLING, SEISSOL_FUSED, SUBJECT, TARGET, TENSOR,
-                    YATETO)
+from .files import (BASIC_TYPES, BENCH_BUILD, GEN, KEYS, KPARAMS, LOAD, MLB, OPTIONS, PTR, ROLLING, SEISSOL_FUSED,
+                    SUBJECT, TARGET, TENSOR, YATETO)
 
 GROUPS = {}
 
@@ -199,6 +199,36 @@ GROUPS['asread'] = (
     ('the headers of the generator asked rather than of the one that built',
      sub(GEN, '  @_of_the_build\n  def get_target_headers',
          '  def get_target_headers', 1)),
+])
+
+#: An operand's extra offset: the launcher's to add where one pointer reaches
+#: every element, the kernel's where each has one (`Addressing.one_pointer`).
+GROUPS['addedoffset'] = (
+    'tests/frontend/test_indexed_addressing.py '
+    'tests/lowering/test_argument_residence.py -n 6', [
+    ('an offset that nothing adds',
+     sub(KPARAMS, '        value = (self.name if self.offset is None\n'
+                  "                 else f'({self.name} + {self.offset})')\n",
+         '        value = self.name\n', 1)),
+    ('an offset that the kernel adds as well',
+     sub(PTR, '    if self._src.obj.addressing.one_pointer():\n'
+              "      return ''\n", '', 1)),
+    ('the pointer handed on as it came',
+     sub(KPARAMS, '        return self.offset is None and self._kernel_type(lexic) is None\n',
+         '        return self._kernel_type(lexic) is None\n', 1)),
+    ('an array of pointers taken for one pointer',
+     sub(BASIC_TYPES, '    return self in (Addressing.STRIDED, Addressing.INDEXED)\n',
+         '    return self not in (Addressing.SCALAR, Addressing.NONE)\n', 1)),
+    ("a list's operand left to the kernel",
+     sub(BASIC_TYPES, '    return self in (Addressing.STRIDED, Addressing.INDEXED)\n',
+         '    return self == Addressing.STRIDED\n', 1)),
+    ('the offset a parameter of the kernel still',
+     sub(KPARAMS, '        return super().declaration(lexic, with_default, host) if host else None\n',
+         '        return super().declaration(lexic, with_default, host)\n', 1)),
+    ('its bytes counted with those of the kernel',
+     sub(GEN, '             + 8 * sum(p.declaration(lexic) is not None\n'
+              '                       for p in params if not isinstance(p, ValueParam)))\n',
+         '             + 8 * (len(params) - len(passed)))\n', 1)),
 ])
 
 #: A result for a tensor that is not stored as the cells of its box, refused

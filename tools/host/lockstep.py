@@ -65,11 +65,12 @@ def flatten_batching(src):
 
     A pointer-based operand is indexed by the element first, and the loop
     variable carries a prefix (`&m0[v5_batchId0][0 + m0_extraOffset]`); the
-    offset within the element stays, the extra offset is bound to zero.
+    offset within the element stays, the extra offset is bound to zero.  Of
+    an operand that one pointer reaches the launcher has added it.
     """
     src = re.sub(r"&(m\d+)\[batchId0\]\[[^\]]*\]", r"&\1[0]", src)
     src = re.sub(r"&(m\d+)\[\w*batchId\d+\]\[([^\]]*)\]", r"&\1[\2]", src)
-    src = re.sub(r"&(m\d+)\[batchId0 \* \d+ \+ 0 \+ \w+\]", r"&\1[0]", src)
+    src = re.sub(r"&(m\d+)\[batchId0 \* \d+ \+ 0\]", r"&\1[0]", src)
     src = re.sub(r"&(m\d+)\[0 \+ \w+_extraOffset\]", r"&\1[0]", src)
     return src
 

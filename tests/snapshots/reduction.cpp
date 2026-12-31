@@ -3,13 +3,7 @@
 
 __global__ void
 __launch_bounds__(128, 1)
- kernel_kernel(
-     const float * m0,
-     size_t m0_extraOffset,
-     float * m1,
-     size_t m1_extraOffset,
-     size_t numElements0,
-     const unsigned * __restrict__ flags0) {
+ kernel_kernel(const float * m0, float * m1, size_t numElements0, const unsigned * __restrict__ flags0) {
   extern __shared__ char totalShrMemPtr[];
    {
     using namespace tensorforge::literals;
@@ -26,8 +20,8 @@ __launch_bounds__(128, 1)
         const bool allowed = flags0 == nullptr ? true : static_cast<bool>(flags0[batchId0]);
         if (allowed) {
           float own_s0[1]{};
-          const float *const __restrict__ glb_m0 = &m0[batchId0 * 144 + 0 + m0_extraOffset];
-          float *const __restrict__ glb_m1 = &m1[batchId0 * 6 + 0 + m1_extraOffset];
+          const float *const __restrict__ glb_m0 = &m0[batchId0 * 144 + 0];
+          float *const __restrict__ glb_m1 = &m1[batchId0 * 6 + 0];
           float r0[1]{};
           // r0 = +(glb_m0, dims=[0])
           int32_t lead = threadIdx.x % 32;

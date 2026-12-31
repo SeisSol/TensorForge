@@ -5,10 +5,8 @@ __global__ void
 __launch_bounds__(128, 1)
  kernel_kernel(
      double * m0,
-     size_t m0_extraOffset,
      const double * m1,
      const double * m2,
-     size_t m2_extraOffset,
      size_t numElements0,
      const unsigned * __restrict__ flags0) {
   extern __shared__ char totalShrMemPtr[];
@@ -70,7 +68,7 @@ __launch_bounds__(128, 1)
       ... 7 more like it
       size_t row = batchIdGroup0First + batchIdLane0;
       const bool peel_batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
-      const double *const __restrict__ peel_glb_m2 = &m2[(peel_batchIdActive0 ? row : batchIdGroup0First) * 256 + 0 + m2_extraOffset];
+      const double *const __restrict__ peel_glb_m2 = &m2[(peel_batchIdActive0 ? row : batchIdGroup0First) * 256 + 0];
       // s0 = load{g>s}(peel_glb_m2[0, 1])
       #pragma unroll
       for (int32_t i = 0; i < 16; ++i) {
@@ -83,11 +81,11 @@ __launch_bounds__(128, 1)
         size_t groupNext = (groupNextAhead < numElements0) ? groupNextAhead : batchIdGroup0;
         size_t row = groupNext + batchIdLane0;
         const bool wrap_batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
-        const double *const __restrict__ wrap_glb_m2 = &m2[(wrap_batchIdActive0 ? row : groupNext) * 256 + 0 + m2_extraOffset];
+        const double *const __restrict__ wrap_glb_m2 = &m2[(wrap_batchIdActive0 ? row : groupNext) * 256 + 0];
         size_t row = batchIdGroup0 + batchIdLane0;
         const bool batchIdActive0 = row < numElements0 && (flags0 == nullptr || static_cast<bool>(flags0[row]));
         size_t batchId0 = batchIdActive0 ? row : batchIdGroup0;
-        double *const __restrict__ glb_m0 = &m0[batchId0 * 256 + 0 + m0_extraOffset];
+        double *const __restrict__ glb_m0 = &m0[batchId0 * 256 + 0];
         // wait(s0 = load{g>s}(glb_m2[0, 1]));
         __pipeline_wait_prior(0);
         // ir0 = +(glb_m1 * s0)

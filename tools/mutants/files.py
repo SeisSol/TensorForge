@@ -17,6 +17,7 @@ GENERATORS = SRC / 'generators'
 HEADERS = SRC / 'include/tensorforge_device'
 HARNESS = Path('tests/harness')
 
+BASIC_TYPES = SRC / 'common/basic_types.py'
 BOX = SRC / 'common/matrix/boundingbox.py'
 PACKING = SRC / 'common/matrix/packing.py'
 SELECTION = SRC / 'common/matrix/selection.py'

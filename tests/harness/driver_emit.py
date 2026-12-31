@@ -138,6 +138,11 @@ def _up(count: int, unit: int) -> int:
 #: alignment the element's storage had, up to 32 bytes of floats.
 RUNTIME_STRIDE_PAD = 8
 
+#: How many numbers ahead of an operand's data the launcher gets the pointer
+#: that reaches every element, and the extra offset that leads back to it:
+#: what adds it nowhere, or twice, reads other data.
+AHEAD = 3
+
 
 def _address_fields(t, storage: int) -> dict:
     """`DriverOperand`'s address fields for tensor `t`, one element of which
@@ -398,11 +403,15 @@ def launcher_call_expr(generator, ops: List[DriverOperand], *,
                     f"static_cast<const {op.ctype}*>(h_{op.kernel_name})")
             else:
                 call_args.append(f"d_{op.kernel_name}")
-            # The launcher only takes an ``extraOffset`` for STRIDED
-            # operands; NONE-addressed bindings drop it (see the
-            # launcher signature in generator output).
-            if op.addressing != "none":
+            # The launcher only takes an ``extraOffset`` for operands of an
+            # element; NONE-addressed bindings drop it (see the launcher
+            # signature in generator output).
+            if op.addressing in ("strided", "indexed"):
+                call_args[-1] = f"{call_args[-1]} - {AHEAD}"
+                call_args.append(f"{AHEAD}u")
+            elif op.addressing != "none":
                 call_args.append("0u")
+            if op.addressing != "none":
                 if op.runtime_stride:
                     call_args.append(f"(size_t){op.stride}u")
                 if op.runtime_slot:

@@ -255,9 +255,8 @@ GROUPS = {
         ('the launcher declaring the kernel\'s types',
          sub(KPARAMS, '        elif host:\n', '        elif False:\n', 1)),
         ('the kernel called with the caller\'s pointers',
-         sub(KPARAMS, "        return (self.name if self._kernel_type(lexic) is None\n"
-             "                else f'{self.name}Arg')",
-             '        return self.name', 1)),
+         sub(KPARAMS, "        return self.offset is None and self._kernel_type(lexic) is None\n",
+             '        return self.offset is None\n', 1)),
         ('the levels between left writable',
          sub(LEXIC, "    stars = ('*const ' * (depth - 1) + '*') if inner_const else '*' * depth",
              "    stars = '*' * depth", 1)),

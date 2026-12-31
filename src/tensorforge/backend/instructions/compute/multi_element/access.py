@@ -141,7 +141,6 @@ def _element_pointer(builder, context, symbol, element, dtype,
     told that it is one into global memory (`Lexic.global_hint`)."""
     import types
     from tensorforge.backend.instructions.ptr_manip import GetElementPtr
-    from tensorforge.common.helper import get_extra_offset_name
     bound = _bound(builder, symbol)
     if not isinstance(getattr(bound, 'type', None), BufferType):
         raise InternalError(f'{symbol.name}: no pointer bound in the body to '
@@ -149,9 +148,9 @@ def _element_pointer(builder, context, symbol, element, dtype,
     # The kernel's parameter, whose name is the operand's: the symbol in
     # scope here is the warp's binding of it.
     param = types.SimpleNamespace(name=symbol.obj.name, obj=symbol.obj)
-    address = GetElementPtr(context, param, None)._element_address(
-        '{0}', f' + {get_extra_offset_name(param)}',
-        symbol.obj.storage_volume())
+    pointer = GetElementPtr(context, param, None)
+    address = pointer._element_address('{0}', pointer.extra_offset(),
+                                       symbol.obj.storage_volume())
     ctype = dtype.ctype()
     name = f'{_hint("e", symbol.obj)}_{builder.next_index()}'
     if writes:

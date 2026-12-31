@@ -129,6 +129,13 @@ class Addressing(enum.Enum):
     may say that there is none."""
     return self in (Addressing.PTR_BASED, Addressing.INDEXED_POINTER)
 
+  def one_pointer(self) -> bool:
+    """Whether one pointer reaches the data of every element, each at its
+    place behind it.  The launcher adds the operand's extra offset to that
+    one (`KernelParam.offset`); an array of pointers holds one for each
+    element, and the kernel adds the offset to the one it has read."""
+    return self in (Addressing.STRIDED, Addressing.INDEXED)
+
   def follows_pointer(self) -> bool:
     """Whether computing an element's address reads memory the element
     names: its pointer (`PTR_BASED`), its entry of the index list
@@ -281,6 +288,9 @@ class ElementAddressing:
 
   def indexed(self) -> bool:
     return self.kind.indexed()
+
+  def one_pointer(self) -> bool:
+    return self.kind.one_pointer()
 
   def follows_pointer(self) -> bool:
     return self.kind.follows_pointer()

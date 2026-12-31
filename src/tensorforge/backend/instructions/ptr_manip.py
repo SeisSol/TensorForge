@@ -366,8 +366,8 @@ class GetElementPtr(AbstractInstruction):
   def _element_address(self, element: str, extra: str, volume,
                        index: str = None) -> str:
     """The address of the data of element `element` (text), for every kind
-    that reaches an element of the batch, with the operand's extra offset
-    `extra` (` + mN_extraOffset` or empty).
+    that reaches an element of the batch, `extra` behind it: the operand's
+    extra offset (`extra_offset`) or empty.
 
     `volume` is the default stride, one element's storage.  Where the
     parameters are the defaults this is the text each kind always had, down
@@ -438,8 +438,7 @@ class GetElementPtr(AbstractInstruction):
     family = _beside(self._context, selection.family)
     if selection.family.addressing.per_element():
       return family._element_address(
-          element, ' + '.join(['', get_extra_offset_name(family._src),
-                               *steps]),
+          element, family.extra_offset() + ' + '.join(['', *steps]),
           selection.family.storage_volume())
     at = selection.family.get_offset_to_first_element()
     return f'&{family.source_name()}[{" + ".join([*steps, at])}]'
@@ -463,8 +462,8 @@ class GetElementPtr(AbstractInstruction):
       value = f'{self.source_name()}[{at}]'
     else:
       address = self._element_address(
-          element, f' + {get_extra_offset_name(self._src)}'
-          + (f' + {at}' if at else ''), tensor.storage_volume())
+          element, self.extra_offset() + (f' + {at}' if at else ''),
+          tensor.storage_volume())
       # what `&m[...]` is the address of, or behind any other expression
       value = (address[1:] if address.startswith('&') else f'*{address}')
     return f'static_cast<size_t>({value})'
@@ -536,6 +535,14 @@ class GetElementPtr(AbstractInstruction):
     """What the right-hand side reads a parameter out of that comes with the
     base pointer, `name` its name's spelling (`get_extra_offset_name`)."""
     return name(self._src)
+
+  def extra_offset(self) -> str:
+    """What an element's address ends in for the operand's extra offset:
+    ` + mN_extraOffset`, or nothing where the launcher has added it to the
+    pointer that it hands the kernel (`Addressing.one_pointer`)."""
+    if self._src.obj.addressing.one_pointer():
+      return ''
+    return f' + {self.parameter(get_extra_offset_name)}'
 
   def source_name(self) -> str:
     """What the right-hand side reads the base pointer out of."""
@@ -674,10 +681,7 @@ class GetElementPtr(AbstractInstruction):
       self._gen_stacked(writer)
       return
 
-    if self._include_extra_offset:
-      extra_offset = f' + {self.parameter(get_extra_offset_name)}'
-    else:
-      extra_offset = ''
+    extra_offset = self.extra_offset() if self._include_extra_offset else ''
 
     datatype = self._fp_as_str if self._src.obj.datatype is None else self._src.obj.datatype
 
@@ -770,8 +774,7 @@ class GetElementPtr(AbstractInstruction):
       raise InternalError(f'{self._dest.name}: a stack of elements is bound '
                           f'where its loop binds no masks for it')
     datatype = self._fp_as_str if obj.datatype is None else obj.datatype
-    extra = (f' + {get_extra_offset_name(self._src)}'
-             if self._include_extra_offset else '')
+    extra = self.extra_offset() if self._include_extra_offset else ''
     volume = obj.storage_volume() // k
     from tensorforge.backend.pir.core import BufferType
     values = []

@@ -269,7 +269,7 @@ def test_off_every_address_reads_the_list(backend, arch):
                        carry_element_index="never").get_kernel()
     assert "elementIndex " not in kernel and "elementIndex;" not in kernel
     assert re.search(r"&m1\[static_cast<size_t>\(elementIndices\[[^\]]+\]\)"
-                     r" \* m1_stride \+ 0 \+ m1_extraOffset\]", kernel)
+                     r" \* m1_stride \+ 0\]", kernel)
     assert re.search(r"&m2\[static_cast<size_t>\(elementIndices\[[^\]]+\]\)"
                      r" \* 4 \+ m2_slot\]\[0 \+ 4 \+ m2_extraOffset\]", kernel)
     assert not re.search(r"\w*elementIndex\b", kernel)
