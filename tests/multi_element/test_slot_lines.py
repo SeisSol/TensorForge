@@ -518,7 +518,9 @@ ORACLE = ([(*case, 'sm_90a', {}, 7) for case in CASES]
              ('derivative', 4, 's', 'sm_90a', {}, 2),
              ('derivative', 4, 's', 'sm_100a', {}, 7),
              ('derivative', 4, 's', 'sm_100a', {'slot_lines': 'on'}, 7),
-             ('derivative', 6, 'd', 'sm_100a', {'slot_lines': 'on'}, 7)])
+             ('derivative', 6, 'd', 'sm_100a', {'slot_lines': 'on'}, 7),
+             # 35 rows of 16 bytes for two, where halves are not stored.
+             ('derivative', 6, 'd', 'sm_86', {'slot_lines': 'on'}, 7)])
 
 
 @pytest.mark.oracle

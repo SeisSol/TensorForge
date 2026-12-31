@@ -579,8 +579,8 @@ def _slot_column(trip) -> None:
     writes in part read and written whole, its other rows as they were
     read, one access each way (the lanes prototype's read-modify-write of a
     column), but for one the lane holds or assigns by halves
-    (`_SlotTrip.halves`), and one of an output that some elements leave out,
-    which none reads.
+    (`_SlotTrip.halves`) or into shared memory, and one of an output that
+    some elements leave out, which none reads.
     The tiles are read ahead of the walk, or behind it in one
     block with the adds and the stores under the lane's mask
     (`Options.slot_output_read`).
@@ -605,12 +605,14 @@ def _slot_column(trip) -> None:
         [i for i in range(*trip.rows) if lo <= i < hi])
     carried = trip.carried
     staged = _staged(trip, tensor)
+    # Out of shared memory it goes with zeros in its other rows (`_Areas`).
+    lined = trip.areas is not None and trip.areas.holds(tensor)
     kept = set()
     for i in write:
         first, width, claim = trip.tile(tensor, i, write)
         mine = range(first, first + width)
         if (claim is None or tensor.optional
-                or (steps[0].assigns and trip.halves)
+                or (steps[0].assigns and (trip.halves or lined))
                 or (carried is not None and not steps[0].assigns
                     and all(carried.get(tensor, r) is not None
                             for r in mine if r in write))):
