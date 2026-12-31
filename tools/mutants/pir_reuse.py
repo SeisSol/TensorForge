@@ -717,12 +717,14 @@ GROUPS['keptrereads'] = ('tests/pir/test_kept_rereads.py', [
                '                     if self._converged else None)\n',
          "            lanes = getattr(self.context, 'mult_lanes', None)\n", 1)),
     ('half a warp waiting for the whole of it',
-     sub(CUDA_LEXIC, '      if num_threads < wave:\n'
-                     '        return self.sync_mult(num_threads, hw)\n'
-                     "    return 'asm",
+     sub(CUDA_LEXIC, '        # there, which no mask of a warp tells.\n'
+                     '        return self.sync_mult(num_threads, hw)\n',
+         '        return self.sync_simd()\n', 1)),
+    ('a mask of a warp for lanes that lie in two',
+     sub(CUDA_LEXIC, '      if wave % num_threads == 0:\n'
+                     '        # Twelve',
          '      if num_threads < wave:\n'
-         '        return self.sync_simd()\n'
-         "    return 'asm", 1)),
+         '        # Twelve', 1)),
 ])
 
 #: What a flow does once for all the trips of a loop, and for all the

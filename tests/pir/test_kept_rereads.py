@@ -125,11 +125,12 @@ def test_a_fence_that_may_not_have_run_counts_for_nothing():
 
 
 @pytest.mark.parametrize('lanes, between', [
-    (32, 'syncwarp'), (64, 'syncwarp'), (16, 'syncwarp'), (48, 'fence')])
+    (32, 'syncwarp'), (64, 'syncwarp'), (16, 'syncwarp'), (48, 'fence'),
+    (24, 'fence'), (12, 'fence')])
 def test_where_all_lanes_are_here_the_fence_is_a_rendezvous(lanes, between):
     """Of the warp, or of the part of it that is the multiplication's; one
-    over a warp and a half has no such rendezvous, and is told as a lane
-    under a condition is."""
+    over a warp and a half has no such rendezvous, nor one whose lanes lie in
+    two warps, and is told as a lane under a condition is."""
     def body(b, one, other, few):
         _products(b, [one], [one])
         b.begin_operation()

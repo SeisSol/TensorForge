@@ -208,7 +208,9 @@ class CudaLexic(Lexic):
       wave = hw.vec_unit_length
       if num_threads % wave == 0:
         return self.sync_simd()
-      if num_threads < wave:
+      if wave % num_threads == 0:
+        # Twelve lanes, or twenty-four, lie in two warps here and in one
+        # there, which no mask of a warp tells.
         return self.sync_mult(num_threads, hw)
     return 'asm volatile("" ::: "memory");'
 
