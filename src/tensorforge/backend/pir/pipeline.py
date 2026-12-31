@@ -681,7 +681,8 @@ def standard_pipeline(debug: str = '',
                       numbers: Optional[ScaleSums] = None,
                       pin_crosslane: str = '',
                       explicit_simd: bool = False,
-                      handed_on: Optional[List[Stmt]] = None) -> PassManager:
+                      handed_on: Optional[List[Stmt]] = None,
+                      picks: Optional[Callable] = None) -> PassManager:
     """The passes every body goes through, in their order.
 
     ``fold`` runs first: it turns expressions into constants and removes
@@ -699,6 +700,10 @@ def standard_pipeline(debug: str = '',
     only legal path rather than a trade of one shared brace for several.  It
     runs before ``fold``, so that the predicates it attaches take part in the
     same simplification as everything else.
+
+    ``picks``, where asked for, runs right behind ``flatten``: a loop whose
+    index picks what a trip does is written out (`picks.write_out_picks`).
+    Ahead of ``if_convert``, which leaves a guard around a branch as it is.
 
     ``load_cse`` runs after ``cse`` and before ``licm``: it removes the loads
     that would otherwise be hoisting candidates, so ``licm`` sees fewer
@@ -862,6 +867,8 @@ def standard_pipeline(debug: str = '',
     if move is not None:
         pm.add(move)
     pm.add(Rewrite('flatten', flatten_scopes, provides=('flat',)))
+    if picks is not None:
+        pm.add(Rewrite('picks', picks, preserves=('flat',)))
     if prefetch is not None:
         pm.add(prefetch)
     pm.add(Rewrite('if_convert',
@@ -970,6 +977,7 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
              own: Optional[KeepOwn] = None,
              numbers: Optional[ScaleSums] = None,
              handed_on: Optional[List[Stmt]] = None,
+             picks: Optional[Callable] = None,
              where: str = '') -> Tuple[Stmt, ...]:
     """`body` through the standard pipeline (`standard_pipeline`).
 
@@ -1005,7 +1013,8 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
     stores into registers no read needs guarded are found over
     (`RegisterBlocks.unguard`);
     ``handed_on`` takes the loads one operation of the body takes over from
-    another (`load_cse`);
+    another (`load_cse`); ``picks`` writes out the loops whose index picks
+    what a trip does (`Options.write_out_picks`);
     ``where`` names what built the body in the findings `debug` reports.
     """
     if register_spill != 'off' and register_budget is None:
@@ -1033,7 +1042,7 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
     standard_pipeline(debug, wrap, place, barriers, move, prefetch,
                       shards, rows, carry, atomics, forward,
                       early_forward, own, blocks, numbers,
-                      pin_crosslane, explicit_simd, handed_on).run(pc)
+                      pin_crosslane, explicit_simd, handed_on, picks).run(pc)
     if diagnostics is not None:
         diagnostics.extend(pc.diagnostics)
     return pc.body

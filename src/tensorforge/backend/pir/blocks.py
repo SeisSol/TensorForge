@@ -44,7 +44,8 @@ from __future__ import annotations
 import itertools
 import math
 import re
-from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import (Callable, Dict, FrozenSet, List, Optional, Sequence, Set,
+                    Tuple)
 
 from tensorforge.common.basic_types import Datatype
 
@@ -52,7 +53,7 @@ from .ahead import Clone
 from .engines import FenceKind, fence_stmt
 from .core import (Access, BufferType, MemSpace, Op, ScalarType, Stmt,
                    TokenType, Value, replace, walk_stmts)
-from .passes import substitute
+from .passes import FOLDABLE, substitute
 
 #: The most trips written out around one access: the trips of the loops its
 #: offset reads, multiplied, and of the loops written out around one another.
@@ -62,6 +63,9 @@ UNROLL_MAX = 64
 
 #: The index arithmetic an offset is followed through.
 _ARITH = frozenset({'add', 'sub', 'mul'})
+
+#: And what else a condition on an index is formed by (`_arms_taken`).
+_DECIDES = frozenset({'eq', 'ne', 'lt', 'le', 'gt', 'ge', 'and', 'or'})
 
 _IDENTIFIER = re.compile(r'\b[A-Za-z_]\w*\b')
 
@@ -157,10 +161,13 @@ class _Image:
 class _Body:
     """What both passes ask of a body: what an index is computed from, which
     loop an induction counts and whether it can be written out, and the
-    register images with everything that touches them."""
+    register images with everything that touches them.  `carried`: also a
+    loop that carries values."""
 
-    def __init__(self, body: Tuple[Stmt, ...], explicit_simd: bool):
+    def __init__(self, body: Tuple[Stmt, ...], explicit_simd: bool,
+                 carried: bool = False):
         self.explicit_simd = explicit_simd
+        self.carried = carried
         self.walked = walk_stmts(body)
         self.defs: Dict[int, Stmt] = {}
         self.consts: Dict[int, int] = {}
@@ -266,7 +273,8 @@ class _Body:
         """A loop is written out as copies of its body, one a trip, with the
         induction a constant in each: that takes bounds that are constants,
         nothing carried but tokens -- whose last values the results become --
-        and a body every copy of which stands on its own.
+        unless values may be as well (`carried`), and a body every copy of
+        which stands on its own.
 
         Not a merged run (`rolled`), which is a loop because the generator
         decided the code written out would not fit (`merge_variants`).  Not
@@ -283,7 +291,8 @@ class _Body:
         if not step or not all(isinstance(x, int) and not isinstance(x, bool)
                                for x in (lo, hi, step)):
             return None, 'its bounds are not constants'
-        if any(not isinstance(a.type, TokenType) for a in loop.iter_args):
+        if not self.carried and any(not isinstance(a.type, TokenType)
+                                    for a in loop.iter_args):
             return None, 'it carries a value'
         if loop.attr('rolled'):
             return None, 'it is a merged run'
@@ -501,15 +510,8 @@ def unroll_register_loops(body: Tuple[Stmt, ...], scratch, *,
     """`body` with every loop written out that an image is addressed through
     which is blocks once it is (`split_register_images`).
 
-    A loop goes whole, as one copy of its body a trip -- inner loops first,
-    so that a copy of the outer body is a copy of the written-out inner one
-    -- each with a constant for the induction, and the tokens it carries
-    handed from one copy to the next; what used its results uses the last
-    copy's.  A loop written out for no image stays: a copy of it is code and
-    nothing else.
-
-    What a copy computes from its constant -- its offsets -- is a constant
-    too, and is written as one (`_fold_offsets`).
+    A loop goes whole (`write_out`).  One written out for no image stays: a
+    copy of it is code and nothing else.
 
     `scratch` makes the builder the copies' values are numbered by; `fence`,
     under the explicit vector (`explicit_simd`), is the mask of a fence
@@ -528,15 +530,39 @@ def unroll_register_loops(body: Tuple[Stmt, ...], scratch, *,
             trips = len(seen.trips(induction)[0])
             report.append(f'blocks: wrote out the {trips} trips of '
                           f'%{loop.induction} for {", ".join(names)}')
+    return write_out(body, plan, scratch, dict(seen.consts),
+                     fence=int(fence) if explicit_simd and fence else None)
+
+
+def write_out(body: Tuple[Stmt, ...], plan: Set[int], scratch,
+              known: Dict[int, int], *, fence: Optional[int] = None,
+              arms: bool = False) -> Tuple[Stmt, ...]:
+    """`body` with the loops written out whose inductions `plan` names, by
+    id.
+
+    A loop goes whole, as one copy of its body a trip -- inner loops first,
+    so that a copy of the outer body is a copy of the written-out inner one
+    -- each with a constant for the induction, and the tokens it carries
+    handed from one copy to the next; what used its results uses the last
+    copy's.
+
+    What a copy computes from its constant -- its offsets -- is a constant
+    too, and is written as one (`_fold_offsets`): `known` is every integer
+    constant of the body, by value id, and what this adds to them.  With
+    `arms` a branch that such numbers decide leaves the arm it takes
+    (`_arms_taken`).
+
+    `scratch` makes the builder the copies' values are numbered by, and
+    `fence` is the mask of a fence between the copies.
+    """
     b = scratch()
 
     def fresh(v: Value) -> Value:
         return b.value(v.type, hint=v.hint, uniform=v.uniformity,
                        layout=v.layout, quals=v.quals)
 
-    taken = {str(s.attr('extern')) for s in seen.walked if s.attr('extern')}
-    mask = int(fence) if explicit_simd and fence else None
-    known = dict(seen.consts)
+    taken = {str(s.attr('extern')) for s in walk_stmts(body)
+             if s.attr('extern')}
 
     def holds(s: Stmt) -> bool:
         return any(x.op == Op.FOR and x.regions and x.induction.id in plan
@@ -558,8 +584,8 @@ def unroll_register_loops(body: Tuple[Stmt, ...], scratch, *,
             s = replace(s, regions=tuple(replace(r, body=rewrite(r.body))
                                          for r in s.regions))
             if s.op == Op.FOR and s.induction.id in plan:
-                copies, last = _write_out(s, fresh, taken, scratch, mask,
-                                          known)
+                copies, last = _write_out(s, fresh, taken, scratch, fence,
+                                          known, arms)
                 out.extend(copies)
                 results.update(last)
             else:
@@ -570,12 +596,10 @@ def unroll_register_loops(body: Tuple[Stmt, ...], scratch, *,
 
 
 def _write_out(loop: Stmt, fresh: Callable[[Value], Value], taken: set,
-               scratch, fence: Optional[int], known: Dict[int, int]
-               ) -> Tuple[List[Stmt], Dict[int, Value]]:
-    """The copies `loop` is written out as, and its results by what the last
-    copy yields -- what it starts from where it has no trip.  `known` is
-    every integer constant of the body, by value id, which the copies'
-    offsets are folded with."""
+               scratch, fence: Optional[int], known: Dict[int, int],
+               arms: bool) -> Tuple[List[Stmt], Dict[int, Value]]:
+    """The copies `loop` is written out as (`write_out`), and its results by
+    what the last copy yields -- what it starts from where it has no trip."""
     lo, hi, step = loop.loop_bounds
     induction = loop.induction
     region = loop.regions[0]
@@ -596,13 +620,58 @@ def _write_out(loop: Stmt, fresh: Callable[[Value], Value], taken: set,
         clone.given(induction, c.const(k, induction.type))
         for arg, value in zip(region.args[1:], carried):
             clone.given(arg, value)
-        out.extend(_fold_offsets(c.finish() + tuple(
-            clone.stmts(trip_body, named=True)), known))
+        copy = _fold_offsets(c.finish() + tuple(
+            clone.stmts(trip_body, named=True)), known)
+        chosen: Dict[int, Value] = {}
+        if arms:
+            copy, chosen = _arms_taken(copy, known)
+        out.extend(copy)
         if last is not None:
             carried = [clone.mapping.get(y.id, y) if isinstance(y, Value) else y
                        for y in last.args]
+            carried = [chosen.get(y.id, y) if isinstance(y, Value) else y
+                       for y in carried]
     return out, {r.id: v for r, v in zip(loop.target, carried)
                  if isinstance(v, Value)}
+
+
+def _arms_taken(stmts: Tuple[Stmt, ...], known: Dict[int, int]
+                ) -> Tuple[Tuple[Stmt, ...], Dict[int, Value]]:
+    """`stmts` with the arm it takes for every branch whose condition is
+    formed of the numbers `known`, by value id, and what each result of such
+    a branch is then.  The statements that form the condition stay, for `dce`
+    to take."""
+    out: List[Stmt] = []
+    chosen: Dict[int, Value] = {}
+    for s in stmts:
+        if chosen:
+            s = substitute((s,), chosen)[0]
+        if s.op == Op.IF and not s.attrs:
+            asked = _number(s.cond, known)
+            if asked is not None:
+                arm = s.regions[0 if asked else 1:][:1]
+                body = list(_arms_taken(arm[0].body, known)[0]) if arm else []
+                last = body.pop().args if s.target else ()
+                if all(isinstance(y, Value) for y in last):
+                    chosen.update((r.id, y) for r, y in zip(s.target, last))
+                    out.extend(body)
+                    continue
+        if s.regions:
+            s = replace(s, regions=tuple(
+                replace(r, body=_arms_taken(r.body, known)[0])
+                for r in s.regions))
+        elif s.op in _DECIDES and s.predicate is None:
+            asked = [_number(x, known) for x in s.args]
+            if None not in asked:
+                known[s.target[0].id] = int(FOLDABLE[s.op](*asked))
+        out.append(s)
+    return tuple(out), chosen
+
+
+def _number(x, known: Dict[int, int]) -> Optional[int]:
+    """The integer an operand is, by itself or by `known`, or None."""
+    return (known.get(x.id) if isinstance(x, Value)
+            else x if isinstance(x, int) else None)
 
 
 def _integer(t) -> bool:

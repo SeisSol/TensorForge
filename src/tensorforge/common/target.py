@@ -191,6 +191,7 @@ class Preferences:
     split_member_copies: bool = False
     split_predicated_load: bool = False
     convert_lane_guards: bool = False
+    write_out_picks: bool = False
     inline_constants: int = 64
     argument_constants: bool = False
     short_literals: bool = False
@@ -418,11 +419,15 @@ PREFERENCES = {
         # faster.  The explicit vector and AdaptiveCpp are not measured and
         # keep the deduction (`_explicit_simd`, `ONEAPI_ONLY`).
         lanes_per_mult=16,
-        # Both for IGC's optimizer and not for the hardware: a lane guard it
-        # carries backwards into the lanes a broadcast reads
-        # (`Options.split_predicated_load`, `Options.convert_lane_guards`).
+        # All three for IGC's optimizer and not for the hardware: a lane
+        # guard it carries backwards into the lanes a broadcast reads
+        # (`Options.split_predicated_load`, `Options.convert_lane_guards`),
+        # and one in a loop it leaves as it is, past which it sends the
+        # lanes the guard leaves out (`Options.write_out_picks`; under the
+        # explicit vector the lanes are one).
         split_predicated_load=True,
         convert_lane_guards=True,
+        write_out_picks=True,
         # The nest's accumulation in the order the nest writes it: IGC keeps
         # the order of the text, and inlined into one expression an
         # accumulator's FMAs ran back to back, each waiting for the one
@@ -492,7 +497,8 @@ def _explicit_simd(prefs: Preferences) -> Preferences:
                    lanes_down_to_wave=False,
                    move_loads=True, wrap_loads=True, lanes_per_mult=0,
                    fma_interleave=False, fma_interleave_group=0,
-                   spmd_block_runs=False, pack_reads='held')
+                   spmd_block_runs=False, pack_reads='held',
+                   write_out_picks=False)
 
 
 class Target:

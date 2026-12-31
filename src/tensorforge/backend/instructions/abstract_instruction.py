@@ -9,6 +9,7 @@ from tensorforge.backend.writer import Writer
 from tensorforge.common.exceptions import InternalError
 import warnings
 from contextlib import contextmanager
+from functools import partial
 
 from tensorforge.backend import pir
 from tensorforge.backend.pir import banks
@@ -84,6 +85,13 @@ def _explicit_simd(context) -> bool:
     return bool(context.target.explicit_simd)
   except AttributeError:
     return False
+
+
+def _picks(options, builder, report=None):
+  """The pass that writes out the loops whose index picks what a trip does,
+  or None where it is not asked for (`Options.write_out_picks`)."""
+  return (partial(pir.write_out_picks, scratch=builder.scratch, report=report)
+          if options.write_out_picks else None)
 
 
 def _predicated_values(context) -> bool:
@@ -1527,7 +1535,9 @@ class AbstractInstruction(ABC):
                         shards=held, rows=rows, carry=carried,
                         atomics=added, forward=forwarded,
                         early_forward=early, own=own, numbers=numbers,
-                        handed_on=handed_on, where='shared body')
+                        handed_on=handed_on,
+                        picks=_picks(options, builder, carries),
+                        where='shared body')
     setprio = getattr(options, 'amd_setprio', '') or ''
     if setprio and context.target.backend == 'hip':
       # Behind every pass that moves a statement (`pir.priority`).
@@ -1661,6 +1671,7 @@ class AbstractInstruction(ABC):
             pin_crosslane=_pin_crosslane(self._context),
             scratch=builder.scratch,
             unroll_fence=options.esimd_unroll_fence, debug=debug,
+            picks=_picks(options, builder),
             where=type(self).__name__))
 
     self._check_register_budget(body, simd)

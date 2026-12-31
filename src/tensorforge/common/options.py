@@ -1691,6 +1691,26 @@ declare('inline_pir_values',
             'default, so what the compiler minds is a *predicated* load and '
             'not how deeply an expression nests.')
 
+declare('write_out_picks',
+        rule=lambda target: target.prefs.write_out_picks,
+        parse=parse_bool,
+        doc='Write out a loop whose index picks what a trip does, each trip '
+            'with the arm it takes (the PIR pass `picks`): what a read of an '
+            'operand stored by its nonzeros comes to where no address '
+            'reaches all that the loop goes through (`Symbol.encode_values`).\n'
+            'For a miscompilation and not for the program, which a compiler '
+            'that unrolls the loop finds by itself.  Intel\'s does not where '
+            'the loop comes out long.  With fewer rows than lanes the lanes '
+            'past the last row then count the loop to its end and go on, into '
+            'the broadcasts behind it, while those that fill the image have '
+            'yet to load: SeisSol\'s tractions of a fault face at order 4, '
+            'whose rotation is stored as two blocks, were wrong on the Max '
+            '1550 in every column the rotation reaches, with the driver\'s '
+            'compiler and with IGC 2.42.6.  And the image is an array in '
+            'memory, since no offset into it is known.\n'
+            'Under DPC++ and AdaptiveCpp on Intel; under the explicit vector '
+            'the lanes are one, and elsewhere the compilers unroll the loop.')
+
 declare('register_blocks',
         default=False,
         env='TF_REGISTER_BLOCKS',

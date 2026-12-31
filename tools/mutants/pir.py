@@ -9,8 +9,9 @@ from pathlib import Path
 
 from .edits import sub
 from .files import (ABSTR, BLOCKS, BUILD, CORE, DEMAND, EMIT, ENGINES, FLOW,
-                    FORWARD, GEN, IMMEDIATES, LEXIC, MLB, PASSES, PIPE,
-                    PROMISE, SINK, SYCL_LEXIC, TARGET, TUNING, WRITER)
+                    FORWARD, GEN, IMMEDIATES, LEXIC, MLB, PASSES, PICKS, PIPE,
+                    PROMISE, REGISTER_BLOCKS, SINK, SYCL_LEXIC, TARGET,
+                    TUNING, WRITER)
 
 GROUPS = {
     # The passes over a body, as a pipeline the pass manager runs.
@@ -838,4 +839,57 @@ GROUPS['bindlate'] = ('tests/pir/test_bind_late.py', [
     ('statements built apart that know of none',
      sub(BUILD, '        out._bound, out._late = self._bound, self._late\n',
          '        out._bound = self._bound\n', 1)),
+])
+
+#: A loop whose index picks what a trip does, written out.
+GROUPS['picks'] = ('tests/pir/test_picks.py -n 4', [
+    ('every loop of counted trips written out',
+     sub(PICKS, '                if _picks(loop, seen.consts) and '
+                'seen.trips(n)[0] is not None}\n',
+         '                if seen.trips(n)[0] is not None}\n', 1)),
+    ('a loop that has no trip left',
+     sub(PICKS, 'and seen.trips(n)[0] is not None}\n',
+         'and seen.trips(n)[0]}\n', 1)),
+    ('what the lanes decide too taken for the index\'s alone',
+     sub(PICKS, '              and all(x.id in follows or x.id in known\n'
+                '                      if isinstance(x, Value) else '
+                'isinstance(x, int)\n'
+                '                      for x in s.args)\n', '', 1)),
+    ('a loop inside that picks once the outer one is written out left',
+     sub(PICKS, '        body = write_out(body, plan, scratch, '
+                'dict(seen.consts), arms=True)\n',
+         '        return write_out(body, plan, scratch, '
+         'dict(seen.consts), arms=True)\n', 1)),
+    ('a loop that carries a value left',
+     sub(PICKS, 'explicit_simd=False, carried=True)',
+         'explicit_simd=False, carried=False)', 1)),
+    ('both arms left in a trip',
+     sub(PICKS, 'dict(seen.consts), arms=True)', 'dict(seen.consts), '
+                'arms=False)', 1)),
+    ('the other arm taken',
+     sub(REGISTER_BLOCKS, 'arm = s.regions[0 if asked else 1:][:1]',
+         'arm = s.regions[1 if asked else 0:][:1]', 1)),
+    ('a branch gone with what it says of itself',
+     sub(REGISTER_BLOCKS, '        if s.op == Op.IF and not s.attrs:\n',
+         '        if s.op == Op.IF:\n', 1)),
+    ('what a branch gave not handed on behind it',
+     sub(REGISTER_BLOCKS, '        if chosen:\n'
+                          '            s = substitute((s,), chosen)[0]\n',
+         '', 1)),
+    ('what a branch gave not handed on to the next trip',
+     sub(REGISTER_BLOCKS,
+         '            carried = [chosen.get(y.id, y) if isinstance(y, Value) '
+         'else y\n                       for y in carried]\n', '', 1)),
+    ('the arms inside of a branch of the lanes left',
+     sub(REGISTER_BLOCKS, '        if s.regions:\n'
+                          '            s = replace(s, regions=tuple(\n',
+         '        if False:\n'
+         '            s = replace(s, regions=tuple(\n', 1)),
+    ('a condition formed of two left',
+     sub(REGISTER_BLOCKS, "'ge', 'and', 'or'})\n", "'ge'})\n", 1)),
+    ('not equal taken for equal',
+     sub(PASSES, "    'ne': lambda a, b: a != b,\n",
+         "    'ne': lambda a, b: a == b,\n", 1)),
+    ('the report without the loops',
+     sub(PICKS, '        if report is not None:\n', '        if False:\n', 1)),
 ])

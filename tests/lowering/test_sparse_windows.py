@@ -7,10 +7,13 @@ Its rows are the lanes' and its columns a loop's, or several loops'.  Where
 one address reaches all the entries of that window, by a step for every loop
 (`SparsityPattern.runs_in`), they are read at it: a block of a rotation, by
 its columns or by its rows.  Where none does, each trip picks the entry it is
-at, by a branch for every one of them.
+at, by a branch for every one of them -- which on Intel is written out trip
+by trip (`Options.write_out_picks`).  IGC keeps such a loop, and sends the
+lanes past the last row on ahead of the others into the broadcasts behind it:
+SeisSol's tractions of a fault face were wrong by that on the Max 1550.
 
-Held against NumPy on the host oracle, where either way gives the numbers: so
-the text is looked at as well.
+Held against NumPy on the host oracle, with every lane in lockstep: which it
+computes right either way, so the text is looked at as well.
 """
 from __future__ import annotations
 
@@ -137,10 +140,21 @@ def test_an_entry_is_picked_only_where_no_address_reaches_it(name, arch,
                                                              backend):
     make, reached = LISTS[name]
     picks, reads = _picks(_built(make(), arch, backend))
-    assert bool(picks) is not reached
+    assert bool(picks) is not (reached or arch == 'pvc')
     if reached and backend == 'cuda' and 'sum' not in name:
         # one for all of a run of rows
         assert reads == (2 if 'gap' in name else 1)
+
+
+@every_target
+def test_the_option_writes_out_what_picks(arch, backend):
+    """On any target and on none: the numbers are the same."""
+    make, _ = LISTS['both blocks']
+    for asked in (True, False):
+        ops = make()
+        gen = _built(ops, arch, backend, write_out_picks=asked)
+        assert bool(_picks(gen)[0]) is not asked
+        _right(ops, gen)
 
 
 @every_list

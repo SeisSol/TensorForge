@@ -10,9 +10,9 @@ from .edits import sub
 from .files import (ABSTR, AMD_PATHS, ANTIUNIFY, CONDITIONAL, DESCRIPTIONS,
                     EPILOGUE, FORWARD, GEN, KPARAMS, LEGALIZE, LEXIC, LOAD,
                     MLB, MULTILINEAR, OPB, OPTIONS, ORACLE, PACKING, PASSES,
-                    PKG, PLAN, POINTERS, POINTWISE, PROMISE, PTR, PVC_TABLE,
-                    REDUCTION, SCOPES, SHARDS, STACKING, STORE, SYM, TARGET,
-                    WRAP, YATETO)
+                    PIPE, PKG, PLAN, POINTERS, POINTWISE, PROMISE, PTR,
+                    PVC_TABLE, REDUCTION, SCOPES, SHARDS, STACKING, STORE,
+                    SYM, TARGET, WRAP, YATETO)
 
 GROUPS = {
     'leadwidth': ('tests/lowering/test_compute_strategy.py tests/lowering/test_staging.py '
@@ -747,7 +747,7 @@ GROUPS = {
          sub(TARGET, "        if self.hw.vendor == 'intel' and self.backend != 'oneapi':\n",
              "        if self.backend != 'oneapi':\n", 1)),
         ("in blocks under the explicit vector as well",
-         sub(TARGET, "spmd_block_runs=False, pack_reads='held')\n", "spmd_block_runs=False)\n", 1)),
+         sub(TARGET, "spmd_block_runs=False, pack_reads='held',\n", "spmd_block_runs=False,\n", 1)),
         ("what the caller asked passed over",
          sub(SYM, "  if reads == 'auto':\n", "  if True:\n", 1)),
         ("a way to read that does not exist taken for one",
@@ -1383,4 +1383,8 @@ GROUPS['sparsewindows'] = ('tests/lowering/test_sparse_windows.py -n 6', [
     ('the reads of the first lanes not held against the storage\'s begin',
      sub(SYM, '        if volume is not None and 0 <= lo and hi < volume:\n',
          '        if volume is not None and hi < volume:\n', 1)),
+    ('a loop whose index picks an arm left to Intel\'s compiler',
+     sub(TARGET, '        write_out_picks=True,\n', '', 1)),
+    ('the pass that writes it out not run',
+     sub(PIPE, '    if picks is not None:\n', '    if False:\n', 1)),
 ])

@@ -1550,7 +1550,7 @@ def _load_cse_body(body: Tuple[Stmt, ...], available: '_Avail',
 # Arithmetic that can be evaluated when every operand is a known constant.
 # Deliberately a table rather than `eval`: an op name pir does not know stays
 # untouched, which is what keeps the op set extensible.
-_FOLDABLE: Dict[str, Any] = {
+FOLDABLE: Dict[str, Any] = {
     'neg': lambda a: -a,
     'abs': lambda a: abs(a),
     'popcount': lambda a: int(a).bit_count(),
@@ -1560,7 +1560,7 @@ _FOLDABLE: Dict[str, Any] = {
     'max': lambda a, b: max(a, b),
     'min': lambda a, b: min(a, b),
     'eq': lambda a, b: a == b,
-    'neq': lambda a, b: a != b,
+    'ne': lambda a, b: a != b,
     'lt': lambda a, b: a < b,
     'le': lambda a, b: a <= b,
     'gt': lambda a, b: a > b,
@@ -1582,8 +1582,8 @@ def _fold_rem(a, b):
     return a % b
 
 
-_FOLDABLE['div'] = _fold_div
-_FOLDABLE['rem'] = _fold_rem
+FOLDABLE['div'] = _fold_div
+FOLDABLE['rem'] = _fold_rem
 
 
 def fold(body: Tuple[Stmt, ...], vector: bool = False) -> Tuple[Stmt, ...]:
@@ -1618,7 +1618,7 @@ def fold(body: Tuple[Stmt, ...], vector: bool = False) -> Tuple[Stmt, ...]:
 
     Conservative by construction: only ``pure`` region-free single-target
     statements are touched, division by a constant zero is left alone rather
-    than folded into a trap, and an op name absent from ``_FOLDABLE`` with no
+    than folded into a trap, and an op name absent from ``FOLDABLE`` with no
     matching identity passes through untouched.  The zero tracking is the
     same: registers only -- a shared buffer is zeroed by one lane and written
     by the others -- constant indices only, nothing carried into a region,
@@ -1883,7 +1883,7 @@ def _fold_body(body: Tuple[Stmt, ...], consts: Dict[int, Any], vector: bool):
         nums = [_as_number(a, consts) for a in s.args]
 
         # 1. every operand known -> evaluate
-        fn = _FOLDABLE.get(s.op)
+        fn = FOLDABLE.get(s.op)
         if fn is not None and s.args and all(n is not None for n in nums):
             try:
                 value = fn(*nums)

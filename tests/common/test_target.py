@@ -323,6 +323,11 @@ def test_the_explicit_vector_changes_what_it_cannot_express():
     ('pvc', 'oneapi', 'convert_lane_guards', True),
     ('sm_86', 'cuda', 'convert_lane_guards', False),
     ('gfx942', 'hip', 'convert_lane_guards', False),
+    ('pvc', 'oneapi', 'write_out_picks', True),
+    ('pvc', 'acpp', 'write_out_picks', True),
+    ('pvc', 'esimd', 'write_out_picks', False),
+    ('sm_86', 'cuda', 'write_out_picks', False),
+    ('gfx942', 'hip', 'write_out_picks', False),
 ])
 def test_an_option_nobody_set_takes_the_preference(arch, backend, option,
                                                    expected):
