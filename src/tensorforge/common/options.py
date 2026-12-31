@@ -5302,6 +5302,18 @@ declare('lanes_per_mult',
             'and the SeisSol kernels spilled half as much and ran 0.76x '
             '(`Preferences.lanes_per_mult`).')
 
+declare('lane_a_point',
+        default=True,
+        parse=parse_bool,
+        doc='Give each row of a kernel of pointwise operations a lane of its '
+            'own, and a wave the lanes of whatever elements come next '
+            '(`lanes.a_lane_a_point`; CUDA and HIP).  At the vector unit\'s '
+            'width the lanes past the last row of an element are idle, and '
+            'where some hold a row more than others these wait.  Where one '
+            'of them is a loop or a function of a dozen instructions, a '
+            'division or an exponential; not where a lane reads what another '
+            'one computes, nor where `lanes_per_mult` is given.')
+
 declare('wave_uniform_rows',
         default=True,
         parse=parse_bool,

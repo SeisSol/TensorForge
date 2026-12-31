@@ -76,6 +76,11 @@ from tensorforge.generators.tails import closing
 
 from tensorforge.version import get_version
 
+class LanesMeet(GenerationError):
+  """Lanes that were to hand each other nothing (`lanes.a_lane_a_point`)
+  would have to wait for each other."""
+
+
 class AbstractThreadBlockPolicy:
   def __init__(self, context: Context, global_mem: int, mem_per_mult: int, num_threads: int):
     self._context: Context = context
@@ -90,6 +95,9 @@ class AbstractThreadBlockPolicy:
     #: Whether the block holds a copy of operator data its multiplications
     #: share, whatever `global_mem` says (`set_stages`).
     self._stages: bool = False
+    #: Whether the lanes of a multiplication never meet, wherever the waves
+    #: end (`set_apart`).
+    self._apart: bool = False
 
     hw = self._context.target.hw
     self._max_blocks = hw.max_block_per_sm
@@ -116,7 +124,7 @@ class AbstractThreadBlockPolicy:
 
     `None` is no cap, which is different from a cap of one.
     """
-    if not self._has_barrier:
+    if not self._has_barrier or self._apart:
       return None
     if self._barrier_group:
       return self._barrier_group
@@ -133,6 +141,31 @@ class AbstractThreadBlockPolicy:
 
   def set_barrier_group(self, group) -> None:
     self._barrier_group = group
+
+  def set_apart(self) -> None:
+    """Size the block for multiplications whose lanes never meet
+    (`lanes.a_lane_a_point`): what counts is how full its waves are."""
+    self._apart = True
+
+  def _filling(self) -> int:
+    """The fewest multiplications, of two waves at least, that leave no more
+    than one lane in 32 of their waves without a thread; where there are
+    none, those of a block that leave the fewest.
+
+    Larger blocks serve large batches better, of which fewer are started, and
+    small ones worse, whose elements lie on fewer multiprocessors then: in
+    blocks of sixteen waves or more the slip rate of a fault takes .91 to 1.0
+    of the time on GH200 from 16,384 faces on, and up to 1.35 below (Vista
+    1292681)."""
+    wave = self._context.target.hw.vec_unit_length
+
+    def idle(mults):
+      threads = mults * self._num_threads
+      return 1 - threads / (-(-threads // wave) * wave)
+    blocks = range(1, self._max_threads // self._num_threads + 1)
+    return next((mults for mults in blocks
+                 if mults * self._num_threads >= 2 * wave
+                 and idle(mults) <= 1 / 32), None) or min(blocks, key=idle)
 
   def set_stages(self) -> None:
     """Size the block as one that holds a copy of operator data, before
@@ -312,6 +345,8 @@ class RegmaxBlockPolicy(AbstractThreadBlockPolicy):
                if self._global_mem == 0 and not self._stages
                else self._context.get_user_options().staged_block_threads)
     max_thread_mults = threads // lanes or 256 // lanes
+    if self._apart:
+      max_thread_mults = self._filling()
     # Under the explicit-vector lowering one work-item *is* a thread and
     # holds the whole vector, so `threads // lanes` counts lanes where it
     # means work-items and caps the block at eight multiplications.  That
@@ -1242,6 +1277,8 @@ class Generator:
     self._num_threads: int = 0
     self._num_active_threads: int = 0
     self._lead_width: int = 1
+    #: Whether no lane reads what another one computes (`LaneConfig.apart`).
+    self._lanes_apart: bool = False
     #: The hardware's spelling of the row, while `_lane_mapping` binds the
     #: lexic's to the multiplication read as the wave's.
     self._row_source: Optional[str] = None
@@ -1688,9 +1725,7 @@ class Generator:
 
         self._deduce_num_threads()
 
-        with self._lane_mapping():
-          built = self._generate_bound()
-        self._storage = self._stored_operands()
+        built = self._generate_on_lanes()
       if self._merge_to_hold_less():
         # built, with its repeated runs merged
         built = None
@@ -1702,6 +1737,22 @@ class Generator:
       self._defer_announce = deferred
     if self._checks_outputs:
       self._announce()
+    return built
+
+  def _generate_on_lanes(self):
+    """Build the kernel on the lanes it is to have.  Where these were to hand
+    each other nothing and one would wait for another all the same, a sibling
+    on lanes that can is the kernel."""
+    try:
+      with self._lane_mapping():
+        built = self._generate_bound()
+    except LanesMeet:
+      other = self._sibling(context=_with_options(self._context,
+                                                  lane_a_point=False))
+      other.generate()
+      self._take_over(other)
+      return None
+    self._storage = self._stored_operands()
     return built
 
   def _may_merge_to_hold_less(self) -> bool:
@@ -2707,7 +2758,7 @@ class Generator:
         # size guard between one element's body and the next.  Appending a second
         # one puts it *inside* that guard, where the rows of a block decide the
         # predicate differently and a barrier is reached by some of them only.
-        if self._persistent_threading:
+        if self._persistent_threading and not self._lanes_apart:
           loop.append(SyncThreads(self._context, self._num_threads))
 
         self._declare_buffers(self._section)
@@ -3324,7 +3375,9 @@ class Generator:
       if start != self._get_2d_block_id():
         return 1
       return self._stage_group()
-    split = MultLayout(self._num_threads, wave)
+    if self._lanes_apart:
+      return 1
+    split = self._mult_layout()
     if not (split.contiguous or split.whole_waves):
       # The lanes of one multiplication sit in several waves, so its barrier
       # reaches the whole group (`Lexic.sync_mult`) and every multiplication in
@@ -3616,8 +3669,7 @@ class Generator:
     by it: a multiplication's window starts at the row times its share.
     """
     lexic = self._context.target.lexic
-    layout = MultLayout(self._num_threads,
-                        self._context.target.hw.vec_unit_length)
+    layout = self._mult_layout()
     if not self._wave_uniform_row(layout):
       return
     row = lexic.first_lane(self._row_source, self._num_threads, 'unsigned')
@@ -3633,8 +3685,7 @@ class Generator:
     (`MultLayout`).
     """
     lexic = self._context.target.lexic
-    wave = self._context.target.hw.vec_unit_length
-    layout = MultLayout(self._num_threads, wave)
+    layout = self._mult_layout()
     if layout.contiguous or layout.whole_waves:
       return
     tid_x = getattr(lexic, 'raw_thread_idx_x', lexic.thread_idx_x)
@@ -3821,7 +3872,7 @@ class Generator:
     if not self._asks_for_shards():
       return 0
     hw = self._context.target.hw
-    layout = MultLayout(self._num_threads, hw.vec_unit_length)
+    layout = self._mult_layout()
     if not (layout.contiguous or layout.whole_waves):
       return 0
     obj = self._section.shr_mem_obj
@@ -4180,7 +4231,7 @@ class Generator:
         barriers=self._barriers(section, unfenced),
         metrics=self._metrics, shards=self._shard_spec(section),
         trips=self._trip_spec(), carry=self._carry_spec(section),
-        lanes=self._num_threads,
+        apart=self._lanes_apart, lanes=self._num_threads,
         block_threads=self._num_threads * (obj.get_mults_per_block() or 1),
         unsharded=None if built is None else built.bodies)
     if built is not None:
@@ -4190,8 +4241,11 @@ class Generator:
       # no barrier may enter: emitted anyway, the kernel races.  A
       # multiplication over two 32-wide sub-groups on PVC did, its stagings
       # read before the other sub-group wrote them (SeisSol order 5 F64).
-      raise GenerationError(f'section {index} cannot be emitted: '
-                            + '; '.join(unfenced))
+      raise (LanesMeet if self._lanes_apart else GenerationError)(
+          f'section {index} cannot be emitted: ' + '; '.join(unfenced))
+    if self._lanes_apart and any(
+        s.attr('crosslane') for s in pir.core.walk_stmts(body)):
+      raise LanesMeet(f'section {index}: a lane reads what another one holds')
     return body, place.layout
 
   def _trip_spec(self) -> Optional[dict]:
@@ -4211,7 +4265,7 @@ class Generator:
       return None
     if self._context.fp_type.size() not in target.copy_async_sizes():
       return None
-    split = MultLayout(self._num_threads, target.hw.vec_unit_length)
+    split = self._mult_layout()
     if not (split.contiguous or split.whole_waves):
       return None
     return dict(threads=self._num_threads)
@@ -4223,8 +4277,7 @@ class Generator:
     the multiplications of a group does not give, and every lane would not
     be asked about -- and the multiplication's own arena, which no lane of
     another multiplication reaches."""
-    split = MultLayout(self._num_threads,
-                       self._context.target.hw.vec_unit_length)
+    split = self._mult_layout()
     if not (split.contiguous or split.whole_waves):
       return None
     return dict(threads=self._num_threads, arena=section.shr_mem_obj.name)
@@ -4361,6 +4414,8 @@ class Generator:
     def make(block):
       if block:
         return barrier_stmt(Participants.BLOCK, wave)
+      if self._lanes_apart:
+        raise LanesMeet('a barrier of lanes that lie in several waves')
       return barrier_stmt(who, wave, self._num_threads)
 
     return pir.PlaceBarriers(arena, make, sync.barrier_scope(),
@@ -4440,6 +4495,12 @@ class Generator:
                 f'{name}2': second})
     return out
 
+  def _mult_layout(self) -> MultLayout:
+    """Where the lanes of a multiplication sit in the block's waves."""
+    return MultLayout(self._num_threads,
+                      self._context.target.hw.vec_unit_length,
+                      self._lanes_apart)
+
   def _wave_uniform_row(self, layout: MultLayout) -> bool:
     """Whether this build reads the row of the block as the wave's
     (`wave_uniform_rows`).
@@ -4484,8 +4545,7 @@ class Generator:
     not the `y` extent.
     """
     lexic = self._context.target.lexic
-    wave = self._context.target.hw.vec_unit_length
-    layout = MultLayout(self._num_threads, wave)
+    layout = self._mult_layout()
     # The hardware spellings, kept aside for the few places that mean the
     # thread and not the lane: a block-wide loader numbering its threads
     # (`AbstractShrMemLoader._linear_idx`) asks for a unique index over the
@@ -4606,7 +4666,8 @@ class Generator:
     self._kernel = self._name_module_operands(writer.get_src())
     self._warn_icache()
     self._lane_config = LaneConfig(self._num_threads,
-                                   self._num_active_threads, self._lead_width)
+                                   self._num_active_threads, self._lead_width,
+                                   self._lanes_apart)
 
   def _write_again(self) -> None:
     """The kernel written a second time, after what its first writing decided
@@ -4751,8 +4812,7 @@ class Generator:
           f'multiplications per block, and one launch serves them all')
     mults_per_block = mults.pop()
     shared = max(s.shared_elements for s in sections)
-    wave = self._context.target.hw.vec_unit_length
-    layout = MultLayout(self._num_threads, wave)
+    layout = self._mult_layout()
     plain = layout.contiguous or layout.whole_waves
     block_x = self._num_threads if plain else layout.unit
     block_y = (mults_per_block if plain
@@ -5042,9 +5102,11 @@ class Generator:
     (`Options.ceiling_dispatch`), the narrow one where it gains there
     (`narrow.second`): this one's is then not written.  Elsewhere this one's
     runs the batches short of the narrow kernel's (`narrow.least`), and all of
-    them where the compiler spilled for that one (`_generate_past`)."""
+    them where the compiler spilled for that one (`_generate_past`).  None
+    beside a kernel with a lane a point, which holds little a lane as it is
+    and leaves none idle (`lanes.a_lane_a_point`)."""
     holder = self._narrow_twin
-    if holder is None:
+    if holder is None or self._lanes_apart:
       return False
     twin, why = self._narrow_build(holder)
     if why is None:
@@ -5759,6 +5821,7 @@ class Generator:
       warp = self._element_group.threads
       self._num_threads = self._num_active_threads = warp
       self._lead_width = 1
+      self._lanes_apart = False
       # The layout stages its operators itself, in the form its steps read
       # them (`MultiElementOperators`), or reads them where they are stored
       # -- the lanes form -- and a copy into shared memory ahead of that
@@ -5766,11 +5829,21 @@ class Generator:
       # one nothing reads.
       self._preload_globals = False
       return
-    config = (self._lanes or lane_config.requested(flat, self._context)
+    config = (self._lanes or self._point_lanes()
+              or lane_config.requested(flat, self._context)
               or lane_config.deduce(flat, self._context))
     self._num_threads = config.num_threads
     self._num_active_threads = config.num_active_threads
     self._lead_width = config.lead_width
+    self._lanes_apart = config.apart
+
+  def _point_lanes(self) -> Optional[LaneConfig]:
+    """A lane for every row, where that is how the kernel runs
+    (`lanes.a_lane_a_point`): nobody asked for a count of lanes."""
+    if ('lanes_per_mult' in self._context.get_asked_options().asked()
+        or self._stack > 1):
+      return None
+    return lane_config.a_lane_a_point(self._descr_list, self._context)
 
   def _preload_admits(self, symbol) -> bool:
     """Whether `preload_globals` may stage this batch-constant operand."""
@@ -6854,8 +6927,7 @@ class Generator:
     the head of a trip of that loop (`pir.shards`), which decide what of it
     and how much."""
     obj = stand_in.obj
-    split = MultLayout(self._num_threads,
-                       self._context.target.hw.vec_unit_length)
+    split = self._mult_layout()
     return bool(self._context.get_user_options().stage_members
                 and self._streams_ok
                 and self._persistent_threading
@@ -6903,6 +6975,8 @@ class Generator:
       policy.set_barrier_group(self._stage_group())
     if stages:
       policy.set_stages()
+    if self._lanes_apart:
+      policy.set_apart()
     num_mults_per_block = policy.get_num_mults_per_block()
     if self._mults_cap is not None:
       # The fewest any section of the kernel planned (`_generate_bound`).

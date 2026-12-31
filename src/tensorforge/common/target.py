@@ -643,6 +643,12 @@ class Target:
         """
         return self.hw.vendor == 'amd' and self.backend == 'hip'
 
+    def fills_waves_in_order(self) -> bool:
+        """Whether a wave takes the threads of a block by their number, the
+        next row of the block behind the last thread of one.  A sub-group of
+        SYCL may end with the row."""
+        return self.backend in ('cuda', 'hip')
+
     def sync_mult(self, num_threads: int) -> bool:
         """Whether a rendezvous of exactly the `num_threads` threads of one
         multiplication exists, narrower than the whole block.

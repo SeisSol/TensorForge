@@ -555,7 +555,8 @@ def test_what_the_trips_hand_on_stays_in_registers(stated, loops, arch,
 @pytest.mark.parametrize('arch,backend', TARGETS)
 def test_a_lane_waits_for_no_row_but_its_own(arch, backend):
     """The last rows are of some lanes alone, where these are the wave's."""
-    body, *_ = _bodies(_a_root().build(arch, backend=backend).get_kernel())
+    body, *_ = _bodies(_a_root().build(arch, backend=backend,
+                                       lane_a_point=False).get_kernel())
     assert re.search(r'else \{\s*(v\w+) = true;\s*\}\s*if \(.*\b\1\b', body)
 
 

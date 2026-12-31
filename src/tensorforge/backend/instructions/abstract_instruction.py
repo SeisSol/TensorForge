@@ -1329,7 +1329,7 @@ class AbstractInstruction(ABC):
   @classmethod
   def optimized_body(cls, context, names, fill, arena=None, place=None,
                      barriers=None, metrics=None, shards=None, trips=None,
-                     carry=None, lanes=None, block_threads=None,
+                     carry=None, apart=False, lanes=None, block_threads=None,
                      unsharded: Optional[List] = None):
     """`fill(builder)` as one body, through the pipeline, ready to emit.
 
@@ -1358,7 +1358,9 @@ class AbstractInstruction(ABC):
     registers (`Options.carry_trips`), and what `atomics` takes, where an
     accumulation is added atomically (`Options.atomic_accumulation`), and
     `forward`, where a load reads what its own lane stored from where the
-    store took it (`Options.forward_memory`).  `lanes` is how many lanes one
+    store took it (`Options.forward_memory`).  `apart` says that the lanes
+    of a multiplication never meet (`MultLayout.apart`): what they hand on is
+    kept in registers or not at all.  `lanes` is how many lanes one
     multiplication spans, which the permutation of its windows is decided
     over (`_deciding_swizzles`), and `block_threads` how many threads a block
     has, which an accumulated output's read is priced by (`output_price`).
@@ -1378,7 +1380,7 @@ class AbstractInstruction(ABC):
             context, _deciding_swizzles(context, attempt, lanes),
             lambda builder, body: cls._optimize_shared_body(
                 context, builder, body, place, barriers, metrics, shards,
-                trips, carry, lanes=lanes, block_threads=block_threads,
+                trips, carry, apart, lanes=lanes, block_threads=block_threads,
                 handed_on=latest.handed_on, unsharded=unsharded),
             lanes, block_threads, metrics)),
         lanes=lanes, operations=latest)
@@ -1392,7 +1394,7 @@ class AbstractInstruction(ABC):
   @staticmethod
   def _optimize_shared_body(context, builder, body, place=None, barriers=None,
                             metrics=None, shards=None, trips=None, carry=None,
-                            lanes=None, block_threads=None,
+                            apart=False, lanes=None, block_threads=None,
                             handed_on: Optional[List] = None,
                             unsharded: Optional[List] = None):
     """A shared body through the pipeline, with the transfers issued ahead
@@ -1511,7 +1513,7 @@ class AbstractInstruction(ABC):
     leaving = any(s.each_lane() for s in walk_stmts(body))
     if carry is not None and (options.keep_own or leaving):
       own = pir.KeepOwn(builder.scratch, report=carries,
-                        leaving=not options.keep_own, **carry)
+                        leaving=not options.keep_own, apart=apart, **carry)
     if (options.wave_uniform_group_rows
         and context.target.reads_first_lane()):
       # A no-op on a body whose batch loop reads no group's rows so

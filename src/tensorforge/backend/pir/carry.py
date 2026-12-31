@@ -141,13 +141,16 @@ def carry_trips(body: Tuple[Stmt, ...], scratch, *, threads: int,
 def keep_own(body: Tuple[Stmt, ...], scratch, *, threads: int,
              arena: Optional[str] = None,
              report: Optional[List[str]] = None,
-             leaving: bool = False) -> Tuple[Stmt, ...]:
+             leaving: bool = False,
+             apart: bool = False) -> Tuple[Stmt, ...]:
     """`body` with each buffer of `arena`, the multiplication's own, that
     every lane reads only what it wrote itself kept in a register image of
     every lane's own instead (see the module); the arguments are those of
     `carry_trips`, and `report` collects what was kept and why the rest was
     not.  `leaving`: only what a loop reaches that each lane leaves for
-    itself, in which the lanes cannot meet."""
+    itself, in which the lanes cannot meet.  `apart`: nor can they anywhere
+    else (`MultLayout.apart`), and what they reach under a condition nobody
+    knows ahead is kept as it is in such a loop."""
     if arena is None:
         return body
     # What every buffer asks of the body, asked once.  Keeping one changes
@@ -177,7 +180,7 @@ def keep_own(body: Tuple[Stmt, ...], scratch, *, threads: int,
                           constants, addresses, owned, body,
                           touched=touched)
         try:
-            plan = keeper._kept(body, alloc, unsure=looped)
+            plan = keeper._kept(body, alloc, unsure=looped or apart)
         except _Refused as why:
             keeper._say(f'own: {name} stays in shared memory: {why}')
             continue

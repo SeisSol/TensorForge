@@ -55,6 +55,10 @@ class MultLayout:
 
     threads: int
     wave: int
+    #: Whether no lane reads what another one computes
+    #: (`lanes.a_lane_a_point`).  They never meet then: a multiplication is a
+    #: run of threads wherever the waves end, and a group of its own.
+    apart: bool = False
 
     def __post_init__(self):
         if self.threads <= 0 or self.wave <= 0:
@@ -64,7 +68,7 @@ class MultLayout:
     @property
     def unit(self) -> int:
         """Lanes that always stay together, in one wave and one mult."""
-        return gcd(self.threads, self.wave)
+        return self.threads if self.apart else gcd(self.threads, self.wave)
 
     @property
     def units_per_mult(self) -> int:
@@ -77,7 +81,8 @@ class MultLayout:
     @property
     def group_threads(self) -> int:
         """The smallest whole number of waves holding whole multiplications."""
-        return self.threads * self.wave // self.unit
+        return (self.threads if self.apart
+                else self.threads * self.wave // self.unit)
 
     @property
     def mults_per_group(self) -> int:
@@ -97,9 +102,11 @@ class MultLayout:
 
         Then the unit is the multiplication itself or the wave, the group is
         one wave, and the layout is the plain one: `threadIdx.x` is the lane
-        and `threadIdx.y` the multiplication.
+        and `threadIdx.y` the multiplication.  So it is where the lanes never
+        meet (`apart`), whatever wave they are in.
         """
-        return self.threads <= self.wave and self.wave % self.threads == 0
+        return self.apart or (self.threads <= self.wave
+                              and self.wave % self.threads == 0)
 
     @property
     def whole_waves(self) -> bool:

@@ -547,7 +547,7 @@ class KeepOwn(Pass):
     more; ahead of the allocator, which then lays out the arena without it.
     Not under the explicit vector, whose register images are vectors a
     slot does not hold.  The arguments are those of `CarryTrips`, and
-    `leaving` that of `carry.keep_own`.
+    `leaving` and `apart` those of `carry.keep_own`.
     """
 
     name = 'own'
@@ -556,19 +556,21 @@ class KeepOwn(Pass):
     is_transform = True
 
     def __init__(self, scratch, threads: int, arena: Optional[str] = None,
-                 report: Optional[List[str]] = None, leaving: bool = False):
+                 report: Optional[List[str]] = None, leaving: bool = False,
+                 apart: bool = False):
         self._scratch = scratch
         self._threads = threads
         self._arena = arena
         self._report = report
         self._leaving = leaving
+        self._apart = apart
 
     def run(self, pc: BodyContext) -> None:
         if pc.explicit_simd:
             return
         pc.body = keep_own(pc.body, self._scratch, threads=self._threads,
                            arena=self._arena, report=self._report,
-                           leaving=self._leaving)
+                           leaving=self._leaving, apart=self._apart)
 
 
 class BranchArms(Pass):

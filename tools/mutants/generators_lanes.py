@@ -1,0 +1,104 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""Defects of the kernels that have a lane for each point
+(`lanes.a_lane_a_point`)."""
+
+from .edits import sub
+from .files import CARRY, GEN, LANES, TARGET, THREADS
+
+GROUPS = {}
+
+GROUPS['pointlanes'] = ('tests/generators/test_point_lanes.py -n 4', [
+    # -- which kernels
+    ('a product taken for a sum of points',
+     sub(LANES, '    if (isinstance(op, MultilinearDescr) and op.target\n'
+                '            and all(axis >= 0 for axes in op.target for axis '
+                'in axes)\n',
+         '    if (isinstance(op, MultilinearDescr) and op.target\n', 1)),
+    ('no product taken for a scaling',
+     sub(LANES, '    if (isinstance(op, MultilinearDescr) and op.target\n',
+         '    if (False and op.target\n', 1)),
+    ('what the kernel computes read along another axis',
+     sub(LANES, '            if not axes or axes[0] != 0 or 0 in axes[1:]:\n',
+         '            if False:\n', 1)),
+    ('what the kernel computes read by the next lane',
+     sub(LANES, '            if begins.setdefault(id(tensor), begin) != '
+                'begin:\n',
+         '            if False:\n', 1)),
+    ('what the caller gives asked for its rows',
+     sub(LANES, '            if id(tensor) not in written:\n',
+         '            if False:\n', 1)),
+    ('more points than a block has threads',
+     sub(LANES, '            or not 0 < rows <= '
+                'context.target.hw.max_threads_per_block\n',
+         '            or not 0 < rows\n', 1)),
+    ('sub-groups that end with the row of their group',
+     sub(TARGET, "        return self.backend in ('cuda', 'hip')\n\n"
+                 '    def sync_mult(',
+         '        return True\n\n    def sync_mult(', 1)),
+    ('a count of lanes that was asked for overruled',
+     sub(GEN, "    if ('lanes_per_mult' in "
+              'self._context.get_asked_options().asked()\n'
+              '        or self._stack > 1):\n'
+              '      return None\n    return lane_config.a_lane_a_point(',
+         '    if self._stack > 1:\n'
+         '      return None\n    return lane_config.a_lane_a_point(', 1)),
+    ('barriers of the builders between lanes of several waves',
+     sub(LANES, ' or not options.enable_sync_block_opt\n', '\n', 1)),
+    ('sums and products a lane a point',
+     sub(LANES, '            or not _dear(descr_list) or not _of_their_own(',
+         '            or not _of_their_own(', 1)),
+    ('a loop no reason for a lane a point',
+     sub(LANES, '    return any(isinstance(descr, RepeatDescr) or any(\n',
+         '    return any(any(\n', 1)),
+    ('a function no reason for a lane a point',
+     sub(LANES, '        isinstance(op, ElementwiseDescr) and op.op in WEIGHTS'
+                '\n', '        False\n', 1)),
+    # -- how many of them in a block
+    ('blocks of one wave',
+     sub(GEN, '                 if mults * self._num_threads >= 2 * wave\n',
+         '                 if mults * self._num_threads >= wave\n', 1)),
+    ('waves that have to be full',
+     sub(GEN, '                 and idle(mults) <= 1 / 32), None)',
+         '                 and idle(mults) <= 0), None)', 1)),
+    ('one element where no block is full enough',
+     sub(GEN, ' or min(blocks, key=idle)\n', ' or 1\n', 1)),
+    ('a block sized for lanes that meet',
+     sub(GEN, '    if self._lanes_apart:\n      policy.set_apart()\n', '', 1)),
+    ('a group of waves for multiplications of their own',
+     sub(THREADS, '        return (self.threads if self.apart\n'
+                  '                else self.threads * self.wave // '
+                  'self.unit)\n',
+         '        return self.threads * self.wave // self.unit\n', 1)),
+    ('the lanes dealt out over the waves',
+     sub(THREADS, '        return self.threads if self.apart else '
+                  'gcd(self.threads, self.wave)\n',
+         '        return gcd(self.threads, self.wave)\n', 1)),
+    ('a multiplication of their own in several waves',
+     sub(THREADS, '        return self.apart or (self.threads <= self.wave\n',
+         '        return (self.threads <= self.wave\n', 1)),
+    # -- what only the body says
+    ('lanes that wait for each other at the end of an element',
+     sub(GEN, '        if self._persistent_threading and not '
+              'self._lanes_apart:\n',
+         '        if self._persistent_threading:\n', 1)),
+    ('a barrier of a part of the waves',
+     sub(GEN, '      if self._lanes_apart:\n'
+              "        raise LanesMeet('a barrier",
+         "      if False:\n        raise LanesMeet('a barrier", 1)),
+    ('what one lane hands to others taken for its own',
+     sub(GEN, '    if self._lanes_apart and any(\n', '    if False and any(\n',
+         1)),
+    ('no kernel where lanes would have to meet',
+     sub(GEN, '      raise (LanesMeet if self._lanes_apart else '
+              'GenerationError)(\n',
+         '      raise GenerationError(\n', 1)),
+    ('what is held under a condition nobody knows in memory',
+     sub(CARRY, '            plan = keeper._kept(body, alloc, '
+                'unsure=looped or apart)\n',
+         '            plan = keeper._kept(body, alloc, unsure=looped)\n', 1)),
+    ('a second kernel on fewer lanes than points',
+     sub(GEN, '    if holder is None or self._lanes_apart:\n',
+         '    if holder is None:\n', 1)),
+])

@@ -27,6 +27,7 @@ from typing import List, Optional, Tuple
 
 from tensorforge.backend.instructions.memory import vectorize
 from tensorforge.backend.pir.allocate import SHARED_ALIGN_BYTES
+from tensorforge.backend.pir.arms import WEIGHTS
 from tensorforge.common.context import Context
 from tensorforge.common.exceptions import InternalError
 from tensorforge.common.threads import MultLayout
@@ -35,7 +36,7 @@ from tensorforge.plan.descriptions import (BarrierDescription,
                                            MultilinearDescr,
                                            OperationDescription,
                                            ReductionDescr,
-                                           RegionDescription)
+                                           RegionDescription, RepeatDescr)
 
 #: The default ceiling on lanes per multiplication, and *not* a hardware fact:
 #: it bites only where the wave is wider, which today is AMD alone (NVIDIA and
@@ -59,6 +60,10 @@ class LaneConfig:
     #: Lead-dimension elements one lane covers, where an unvectorized lane
     #: covers one.
     lead_width: int
+    #: Whether no lane reads what another one computes (`a_lane_a_point`):
+    #: a multiplication's lanes are a run of the block's threads then,
+    #: wherever the waves end (`MultLayout.apart`).
+    apart: bool = False
 
 
 def asked(descr: OperationDescription,
@@ -234,6 +239,88 @@ def deduce(descr_list: List[OperationDescription],
     return LaneConfig(num_threads=num_threads,
                       num_active_threads=num_active,
                       lead_width=min(widths) if widths else 1)
+
+
+def a_lane_a_point(descr_list: List[OperationDescription],
+                   context: Context) -> Optional[LaneConfig]:
+    """A lane for each of the rows a section computes
+    (`Options.lane_a_point`), or None where lanes hand each other values, or
+    the target fills its waves another way.
+
+    Pointwise operations run at the vector unit's width (`asked`): of 32
+    lanes 20 hold none of 12 rows, and ten hold two of 42, for which the
+    others wait -- in a loop that each lane leaves for itself
+    (`RepeatDescr`) as often as the last of them goes round.  Where every
+    lane computes its rows from rows of its own, nothing asks for a wave: it
+    takes the lanes of whatever multiplications come next.  On GH200 the slip
+    rate of a rate-and-state fault takes .48 to .56 of the time of whole
+    waves so in single precision and .37 to .57 in double (12, 25, 33 and 42
+    points; the same with 16), .97 to 1.08 of that of a kernel written by hand
+    (Vista 1292681).
+
+    Not of operations that memory takes longer for than a lane does
+    (`_dear`): whole waves read several rows at once.  And not where the
+    builders place the barriers themselves (`Options.enable_sync_block_opt`),
+    in what is a loop to one lane and none to its neighbor."""
+    ops = [op for descr in descr_list for op in descr.operations()]
+    options = context.get_user_options()
+    rows = max((int(op.writes().bbox.size(0)) for op in ops
+                if op.writes() is not None and op.writes().bbox.rank()),
+               default=0)
+    if (not options.lane_a_point or not options.enable_sync_block_opt
+            or not context.target.fills_waves_in_order()
+            or not 0 < rows <= context.target.hw.max_threads_per_block
+            or not _dear(descr_list) or not _of_their_own(ops)):
+        return None
+    return LaneConfig(num_threads=rows, num_active_threads=rows,
+                      lead_width=1, apart=True)
+
+
+def _dear(descr_list: List[OperationDescription]) -> bool:
+    """Whether a lane has much to do for a row: a loop that it leaves for
+    itself, or a function that is a dozen instructions (`arms.WEIGHTS`)."""
+    return any(isinstance(descr, RepeatDescr) or any(
+        isinstance(op, ElementwiseDescr) and op.op in WEIGHTS
+        for op in descr.operations()) for descr in descr_list)
+
+
+def _pointwise(op: OperationDescription) -> Optional[list]:
+    """The operands of `op`, each with the axes of the result that it is read
+    along, or None where a cell of the result is made of several of one."""
+    if isinstance(op, ElementwiseDescr):
+        return [*((view, op.target_of(n)) for n, view in enumerate(op.srcs)),
+                (op.alpha, ())]
+    if (isinstance(op, MultilinearDescr) and op.target
+            and all(axis >= 0 for axes in op.target for axis in axes)
+            and all(list(p) == sorted(p) for p in op.permute or ())):
+        return list(zip(op.ops, op.target))
+    return None
+
+
+def _of_their_own(descr_list: List[OperationDescription]) -> bool:
+    """Whether the operations are pointwise, and a row that one of them writes
+    is the same lane's wherever one reads or writes it."""
+    written = {id(op.writes().tensor) for op in descr_list
+               if op.writes() is not None}
+    begins = {}
+    for op in descr_list:
+        views = _pointwise(op)
+        if views is None:
+            return False
+        views += [(op.dest, range(op.dest.bbox.rank())),
+                  *((view, ()) for view in op.condition_reads())]
+        for view, axes in views:
+            tensor = getattr(view, 'tensor', None)
+            if id(tensor) not in written:
+                continue
+            axes = list(axes)
+            if not axes or axes[0] != 0 or 0 in axes[1:]:
+                return False
+            begin = (int(view.storage_box().lower()[0])
+                     - int(op.dest.bbox.lower()[0]))
+            if begins.setdefault(id(tensor), begin) != begin:
+                return False
+    return True
 
 
 def candidates(descr_list: List[OperationDescription],

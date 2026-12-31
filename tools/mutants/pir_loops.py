@@ -41,8 +41,9 @@ GROUPS['ownloops'] = (
              '        if False:\n', 1)),
         ('a condition nobody knows that ends the question',
          sub(CARRY, '            plan = keeper._kept(body, alloc, '
-                    'unsure=looped)\n',
-             '            plan = keeper._kept(body, alloc)\n', 1)),
+                    'unsure=looped or apart)\n',
+             '            plan = keeper._kept(body, alloc, unsure=apart)\n',
+             1)),
         ('what may be written counted on',
          sub(CARRY, '                    (node, x.op is Op.STORE and (runs '
                     'or None), element))\n',
