@@ -9,7 +9,7 @@ block meets both (`Target.sync_mult`), so the block holds that one
 multiplication and its barrier is the block's.  The batch traversal then
 runs alike for the whole block (`BatchLoop.uniform_scope`), and so do the
 size and flag guards on the element index -- which the index has to say
-(`BatchLoop._index_uniformity`): stated as the multiplication's own, the
+(`BatchLoop.index_uniformity`): stated as the multiplication's own, the
 guarded body was a region `pir.barriers` may put no block barrier into, it
 reported the accesses it could not fence, and SeisSol's order-5 F64
 `neighboringFlux` and `volume` raced on the Max 1550 (the lanes rule's
@@ -79,8 +79,8 @@ def test_the_index_is_the_blocks_at_one_multiplication_a_block():
         def _grouped(self):
             return self._grouped_flag
 
-    assert One(1)._index_uniformity() is Uniformity.BLOCK
-    assert One(4)._index_uniformity() is Uniformity.MULT
+    assert One(1).index_uniformity() is Uniformity.BLOCK
+    assert One(4).index_uniformity() is Uniformity.MULT
 
 
 def test_an_unfenced_exchange_is_refused_rather_than_emitted(monkeypatch):
@@ -94,7 +94,7 @@ def test_an_unfenced_exchange_is_refused_rather_than_emitted(monkeypatch):
     from tensorforge.backend.instructions.batch_loop import BatchLoop
     from tensorforge.backend.pir.core import Uniformity
     from tensorforge.common.exceptions import GenerationError
-    monkeypatch.setattr(BatchLoop, '_index_uniformity',
+    monkeypatch.setattr(BatchLoop, 'index_uniformity',
                         lambda self: Uniformity.MULT)
     monkeypatch.setenv('TF_IR_VERIFY', 'off')
     with pytest.raises(GenerationError, match='fences'):

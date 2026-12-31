@@ -515,8 +515,8 @@ GROUPS = {
          sub(CROSSLANE, '        if width >= self._num_threads and not writer._explicit_simd():',
              '        if not writer._explicit_simd():', 1)),
         ('a fold over every lane as lane-varying as what it folds',
-         sub(BUILD, '                       uniform=max(Uniformity.MULT, _join((value,))),\n',
-             '                       uniform=_join((value,)),\n', 1)),
+         sub(BUILD, '                            uniform=max(Uniformity.MULT, _join((value,))))\n',
+             '                            uniform=_join((value,)))\n', 1)),
     ]),
 
     # Groups that change places across a loop's back edge are no steady

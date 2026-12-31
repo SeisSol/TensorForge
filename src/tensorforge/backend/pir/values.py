@@ -52,7 +52,8 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from .blocks import _JUMPS, _Body, _comment, _flat, _is_buffer, _width
 from .core import (BOOL, SCALAR_LAYOUT, Effect, IRError, LaneAxis, MemSpace,
                    Op, Operand, Region, RegisterLayout, ScalarType, Stmt,
-                   Uniformity, Value, deep_uses, replace, walk, walk_stmts)
+                   Uniformity, Value, deep_uses, lanes_agree, replace, walk,
+                   walk_stmts, written_in_place)
 
 
 class _Block:
@@ -584,15 +585,6 @@ PIN = 'tensorforge::pin({0});'
 _CONDITIONAL = re.compile(r'\?|&&|\|\||\bif\b')
 
 
-def _asked(s: Stmt) -> Tuple[Operand, ...]:
-    """What says whether a lane enters the regions of `s`."""
-    if s.op == Op.IF:
-        return s.cond,
-    if s.op == Op.WHILE:
-        return tuple(e.exit_cond for e in s.exits)
-    return tuple(s.loop_bounds) if s.op == Op.FOR else ()
-
-
 def _reads_lanes(s: Stmt) -> bool:
     """Does `s` read the registers of other lanes?"""
     return bool(s.attr('crosslane')) or s.op == Op.RELAYOUT
@@ -699,15 +691,13 @@ class _Fact:
                  'takes', 'written', 'reads', 'gives', 'truth', 'guarded',
                  'inside', 'last')
 
-    def __init__(self, s: Stmt, registers: _Registers, alike,
-                 entry_uniformity):
+    def __init__(self, s: Stmt, registers: _Registers, entry_uniformity):
         #: Whether some lanes skip its regions.  An element's mask splits no
         #: multiplication, and a lane reads no other multiplication's lanes.
         self.splits = (bool(s.regions) and s.attr('guard') != 'element'
-                       and (entry_uniformity(s) <= Uniformity.LANE
-                            or not all(map(alike, _asked(s)))))
+                       and entry_uniformity(s) <= Uniformity.LANE)
         #: Whether its predicate holds in some lanes only.
-        self.masked = not alike(s.predicate)
+        self.masked = not lanes_agree(s.predicate)
         #: Whether some lanes only read its operands.
         self.under = bool(
             (s.op != Op.YIELD and self.masked)
@@ -716,17 +706,13 @@ class _Fact:
                 and _CONDITIONAL.search(s.text)))
         #: Whether some lanes only read all but the first of them.
         self.arms = (s.op in ('select', 'and', 'or')
-                     and not alike(s.args[0]))
+                     and not lanes_agree(s.args[0]))
         self.crosses = _reads_lanes(s)
         #: What it stores into register buffers and what it loads from them,
         #: and the declared values it assigns to or adds into.
         self.fills = registers.fills.get(id(s), 0)
         self.takes = registers.takes.get(id(s), 0)
-        self.written = [
-            a.base.id for a in s.accesses
-            if a.space is MemSpace.REGISTER and a.writes
-            and isinstance(a.base, Value)
-            and isinstance(a.base.type, ScalarType)]
+        self.written = [v.id for v in written_in_place(s)]
         #: The values it reads and those it defines, by id, and whether one of
         #: these is a condition.
         self.reads = tuple(v.id for v in s.operands())
@@ -747,19 +733,15 @@ class PinFacts:
     its pins in it (`_with_pins`)."""
 
     def __init__(self, body: Tuple[Stmt, ...]):
-        from .flow import _Alike
         from .passes import _entry_uniformity
         self.body = body
         order = walk_stmts(body)
         own = {s.target[0].id for s in order
                if s.op == Op.ALLOC and s.target and s.attr('own')}
         registers = _Registers(body, order, own)
-        defs = {v.id: s for s in order
-                for v in itertools.chain(s.target, *(r.args for r in s.regions))}
-        alike = _Alike(defs)
         #: By a statement's `id`; a pin has none.
         self.of: Dict[int, _Fact] = {
-            id(s): _Fact(s, registers, alike, _entry_uniformity)
+            id(s): _Fact(s, registers, _entry_uniformity)
             for s in order if _pinned(s) is None}
         #: The values that are written in place, by id.
         self.mutable = {t.id for s in order if s.op == Op.DECLARE
@@ -893,9 +875,8 @@ class _Loose:
     compiler has taken the condition out of, it is what either arm hands on,
     and what nothing but the select reads is computed in the arm.
 
-    The lanes agree on a condition where its value says so and nothing it is
-    computed from was read out of registers, which are each lane's own
-    (`flow._Alike`)."""
+    The lanes agree on a condition where its value says so
+    (`core.lanes_agree`)."""
 
     def __init__(self, facts: PinFacts, meet=None):
         self.facts = facts

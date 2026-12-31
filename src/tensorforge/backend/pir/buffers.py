@@ -41,9 +41,8 @@ The accesses it takes:
   multiplication of the wave (`wave_level`): a batch-constant operator, and
   an element's binding where a multiplication is a whole number of waves.
 
-A binding's level is joined over what its definition reads (`_Levels`): its
-declaration states none (`IRBuilder.decl_expr`), and an element's pointer is
-as uniform as the element index it is computed from.
+A binding is agreed on as far as what it is computed from
+(`IRBuilder.decl_expr`): an element's pointer as far as the element's index.
 
 The resource stands right behind the binding, in the same statement list,
 so that it is in scope wherever the binding is; an access names it
@@ -84,7 +83,7 @@ from typing import (Callable, Dict, FrozenSet, Iterable, List, Mapping,
 from tensorforge.common.basic_types import Datatype
 
 from .core import (BufferType, Effect, MemSpace, Op, Stmt, Uniformity, Value,
-                   def_use, replace)
+                   replace)
 from .engines import ResourceType
 
 #: Bytes a lane moves through the engine at once: `buffer_load_dword`,
@@ -106,10 +105,6 @@ ADDS = {Datatype.F32: 'atomic-fadd-rtn-insts',
 #: own where the predicate is false -- an access past the resource reads
 #: zero -- the lane limits of a full-lane tail, and a spill's `volatile`.
 REFUSED = ('other', 'valid', 'head', 'volatile')
-
-#: How deep a binding's definition is followed before its level is taken as
-#: the lane's: an element's binding is a few statements from its loop.
-_DEPTH = 64
 
 
 def wave_level(threads: Optional[int], wave: int) -> Uniformity:
@@ -283,52 +278,6 @@ def verify_buffer(s: Stmt) -> List[str]:
     return diag
 
 
-class _Levels:
-    """How uniform a value is: the level it states, joined over what its
-    definition reads.  A pointer binding states the grid's whatever it is
-    computed from (`IRBuilder.decl_expr`), where it is as uniform as its
-    element index; a region's argument reads what its loop starts it at and
-    hands it on."""
-
-    def __init__(self, body: Tuple[Stmt, ...]):
-        self._defs, _ = def_use(body)
-        self._memo: Dict[int, Uniformity] = {}
-
-    def __call__(self, x, depth: int = 0) -> Uniformity:
-        if not isinstance(x, Value):
-            return Uniformity.GRID
-        got = self._memo.get(x.id)
-        if got is not None:
-            return got
-        if depth > _DEPTH:
-            return Uniformity.LANE
-        # What a loop hands its carried value reads that value again: on the
-        # way round, it is what it states.
-        self._memo[x.id] = x.uniformity
-        level = x.uniformity
-        for y in self._reads(x):
-            level = min(level, self(y, depth + 1))
-        self._memo[x.id] = level
-        return level
-
-    def _reads(self, x: Value) -> Iterable:
-        s = self._defs.get(x.id)
-        if s is None:
-            return ()
-        if any(t.id == x.id for t in s.target):
-            # Of a construct, what any of its regions hands out as well.
-            return tuple(s.operands()) + tuple(
-                y for r in s.regions for y in r.yielded)
-        if s.op == Op.FOR:
-            if x.id == s.induction.id:
-                return s.loop_bounds
-            k = [a.id for a in s.iter_args].index(x.id)
-            return (s.loop_inits[k],) + tuple(s.regions[0].yielded[k:k + 1])
-        if s.op == Op.WHILE:
-            return (s.loop_init,) + tuple(s.regions[0].yielded)
-        return ()
-
-
 def buffer_transfers(body: Tuple[Stmt, ...],
                      scratch: Callable[[], object],
                      threads: Optional[int] = None,
@@ -342,7 +291,6 @@ def buffer_transfers(body: Tuple[Stmt, ...],
     the body's, for the target whose instructions they are (`_adds`)."""
     b = scratch()
     adds = _adds(getattr(b, 'context', None))
-    levels = _Levels(body)
     least = wave_level(threads, wave)
     bindings: Dict[int, Value] = {}
     counts: Dict[int, int] = {}
@@ -352,7 +300,7 @@ def buffer_transfers(body: Tuple[Stmt, ...],
         if base is None:
             return None
         nbytes = base.type.volume * base.type.elem.size()
-        if not 0 < nbytes < 1 << 31 or levels(base) < least:
+        if not 0 < nbytes < 1 << 31 or base.uniformity < least:
             return None
         return base
 
@@ -374,7 +322,7 @@ def buffer_transfers(body: Tuple[Stmt, ...],
     made: Dict[int, Stmt] = {}
     for vid, base in bindings.items():
         r = b.value(ResourceType(base.type.elem), hint='rsrc',
-                    uniform=levels(base))
+                    uniform=base.uniformity)
         made[vid] = Stmt(op=Op.RESOURCE, target=(r,),
                          args=(base, base.type.volume * base.type.elem.size()),
                          pure=True, movable=True, effect=Effect.NONE)

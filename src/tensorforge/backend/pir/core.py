@@ -1034,9 +1034,9 @@ class Value:
 
     def __repr__(self):
         marks = {Uniformity.LANE: '~', Uniformity.MULT: '^',
-                 Uniformity.BLOCK: '', Uniformity.GRID: ''}
+                 Uniformity.MULTGROUP: '^'}
         lay = '' if self.layout is None else f'/{self.layout!r}'
-        return f'%{marks[self.uniformity]}{self}:{self.type!r}{lay}'
+        return f'%{marks.get(self.uniformity, "")}{self}:{self.type!r}{lay}'
 
 
 # An operand is either an SSA value or an inline literal.  Literals are allowed
@@ -1070,6 +1070,12 @@ class StackedAddress:
 
 def value_operands(xs) -> Tuple[Value, ...]:
     return tuple(x for x in xs if isinstance(x, Value))
+
+
+def lanes_agree(x: 'Operand') -> bool:
+    """Does every lane of a multiplication hold the same in `x`: a number, or
+    a value that says so (`Value.uniformity`)?"""
+    return not isinstance(x, Value) or x.uniformity >= Uniformity.MULT
 
 
 # --------------------------------------------------------------------------- #
@@ -1574,6 +1580,15 @@ def retires(s: Stmt) -> bool:
 # --------------------------------------------------------------------------- #
 # Traversal & def-use
 # --------------------------------------------------------------------------- #
+
+def written_in_place(s: Stmt) -> List[Value]:
+    """The values that `s` writes to where they stand: declared ones
+    (`IRBuilder.declare`), as every other value is what its statement makes."""
+    return [a.base for a in s.accesses
+            if a.writes and a.space is MemSpace.REGISTER
+            and isinstance(a.base, Value)
+            and isinstance(a.base.type, ScalarType)]
+
 
 def walk(body: Tuple[Stmt, ...],
          parents: Tuple[Stmt, ...] = ()) -> Iterator[Tuple[Stmt, Tuple[Stmt, ...]]]:

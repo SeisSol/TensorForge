@@ -803,8 +803,7 @@ def _bfrag(writer, ops, nbase, kbase, ktile, ntile, N, depth, atom,
                                                    hint='g')
     # Declared outside the guard: a value defined inside one is not visible to
     # the instruction that follows, and a slot nothing writes reads zero.
-    # Lane by lane, as every value the guard assigns it (`_PER_LANE`).
-    value = writer.declare(ScalarType(atom.d), hint='bs', uniform=_PER_LANE)
+    value = writer.declare(ScalarType(atom.d), hint='bs')
     with writer.if_(cond):
         writer.assign(value, ops.B_frag(writer, nbase, kbase, ktile, ntile))
     return value
@@ -917,20 +916,6 @@ CHAINS_MIN = 2
 #: one tile, one 8-byte access each -- which the XOR-8 swizzle cannot serve
 #: conflict-free, since rows two apart then share their banks.
 BSPLIT_STAGED = False
-
-
-#: The uniformity of a register `matmul` declares and then writes lane by
-#: lane -- an accumulator `mma.sync` writes through its `"+f"` operand, a
-#: register an epilogue read assigns under a lane guard.  A declaration is
-#: taken to be the same everywhere unless it says otherwise
-#: (`IRBuilder.declare`), and the zero it starts as is; what is written into
-#: it afterwards is not, and a pass that believes the declaration takes a
-#: load of another lane's store of it for one of its own.  `pir.forward` did
-#: exactly that with the epilogue tile of `m8n8k4`: each lane stores two
-#: accumulators and reads eight cells its neighbors stored, and every read
-#: came back as one of the lane's own two -- SeisSol's FP64 volume on sm_80
-#: and sm_86 wrong in every column the instruction computed.
-_PER_LANE = Uniformity.LANE
 
 
 def _as_float(writer: Writer, value):
@@ -1308,8 +1293,7 @@ def _open_chain(writer, chain, atom, jstops, tail_of, N, wave):
             for ii in tiles:
                 for slot, (row0, col0) in cells.items():
                     for a in range(naccs):
-                        accs[j, i, ii, a, slot] = writer.declare(
-                            fp, hint='c', uniform=_PER_LANE)
+                        accs[j, i, ii, a, slot] = writer.declare(fp, hint='c')
                     rows = _rows_where(writer, i + ii + row0, lo, hi)
                     cols = _columns_where(writer, j + col0, N)
                     if rows is None or cols is None or not start:
@@ -1319,8 +1303,7 @@ def _open_chain(writer, chain, atom, jstops, tail_of, N, wave):
                                              _both(writer, rows[1], cols[1])))
                 for ci in range(tail_of(j)):
                     for iii in range(atom.m // 8):
-                        tails[j, i, ii, ci, iii] = writer.declare(
-                            fp, hint='t', uniform=_PER_LANE)
+                        tails[j, i, ii, ci, iii] = writer.declare(fp, hint='t')
                         rows = _rows_where(writer, i + ii + 8 * iii, lo, hi)
                         if rows is None or not start:
                             continue
@@ -1837,8 +1820,7 @@ def matmul(writer, ops, ctx, span):
                     else:
                         plan = atom.plan_for(len(tiles) * mults)
                         naccs = plan.count if plan is not None else 1
-                        accs = [[[[writer.declare(ScalarType(atom.d), hint='c',
-                                                  uniform=_PER_LANE)
+                        accs = [[[[writer.declare(ScalarType(atom.d), hint='c')
                                    for _ in range(wave // atom.m)]
                                   for _ in range(cregs)]
                                  for _ in range(mults)]
@@ -2233,9 +2215,9 @@ def matmul(writer, ops, ctx, span):
                     # here and written through `assign` rather than being the
                     # result of the load: a value defined inside the guard
                     # would not be visible to the store that follows.
-                    Cout = {(q, jj): writer.declare(ScalarType(atom.d), hint='c',
-                                                    uniform=_PER_LANE)
-                            for q in range(mults) for jj in range(ncols)}
+                    Cout = {
+                        (q, jj): writer.declare(ScalarType(atom.d), hint='c')
+                        for q in range(mults) for jj in range(ncols)}
 
                     # The first block of the epilogue stores where the steps
                     # read their tiles, wherever the allocator put `C` over

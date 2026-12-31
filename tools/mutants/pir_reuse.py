@@ -7,9 +7,9 @@ next one or in another nest (`tests/pir`)."""
 from pathlib import Path
 
 from .edits import sub, subs
-from .files import (ABSTR, BUILD, CARRY, CUDA_LEXIC, EMIT, FLOW, FORWARD,
-                    HIP_LEXIC, MULTILINEAR, OPTIONS, PASSES, PIPE, REPEATS,
-                    SHARDS, SYM, TARGET)
+from .files import (ABSTR, BUILD, CARRY, CORE, CUDA_LEXIC, EMIT, FLOW,
+                    FORWARD, HIP_LEXIC, MULTILINEAR, OPTIONS, PASSES, PIPE,
+                    REPEATS, SHARDS, SYM, TARGET)
 
 GROUPS = {
     'carry': ('tests/pir/test_carry.py '
@@ -243,14 +243,14 @@ GROUPS = {
     'forward': ('tests/pir/test_forward.py', [
         ('a register read as a truth value taken for the same in every lane',
          sub(FORWARD, '                       uniform=s.target[0].uniformity)\n',
-             '                       uniform=None)\n', 1)),
+             '                       uniform=True)\n', 1)),
         ('the register one lane hands on taken for the same in every lane',
-         sub(FORWARD, "            v = b.load(image, slot, type_=s.target[0].type, hint='fwd',\n"
-                      '                       uniform=Uniformity.LANE)\n',
-             "            v = b.load(image, slot, type_=s.target[0].type, hint='fwd')\n", 1)),
+         sub(FORWARD, "            v = b.load(image, slot, type_=s.target[0].type, hint='fwd')\n",
+             "            v = b.load(image, slot, type_=s.target[0].type, hint='fwd',\n"
+             '                       uniform=True)\n', 1)),
         ('the register some lanes read taken for the same in every lane',
-         sub(FORWARD, "type_=t, hint='fwd', uniform=Uniformity.LANE)\n",
-             "type_=t, hint='fwd')\n", 1)),
+         sub(FORWARD, "        v = b.load(image, slot, type_=t, hint='fwd')\n",
+             "        v = b.load(image, slot, type_=t, hint='fwd', uniform=True)\n", 1)),
         ('an operand every product loads, loaded again behind the wrap',
          sub(ABSTR, '                          registers=False, fetches=True,\n',
              '                          registers=False, fetches=False,\n', 1)),
@@ -264,18 +264,16 @@ GROUPS = {
          sub(FLOW, '                if not r.own and not self._same_on_every_lane(o):\n'
                    '                    continue\n', '', 1)),
         ('a value that differs between the lanes taken for one the same on all',
-         sub(FLOW, '        if v.uniformity < Uniformity.MULT:\n'
-                   '            return False\n', '', 1)),
+         sub(CORE, '    return not isinstance(x, Value) or x.uniformity >= Uniformity.MULT\n',
+             '    return True\n', 1)),
         ('a read of registers spread nobody knows how taken for the same on all',
-         sub(FLOW, '            elif v.layout is None and any(\n',
-             '            elif False and any(\n', 1)),
+         sub(BUILD, '        return (min(level, _own(layout)) if space is MemSpace.REGISTER\n'
+                    '                else level)\n', '        return level\n', 1)),
         ('what a loop carries taken for the same on all whatever a trip hands on',
-         sub(FLOW, '        out = (all(self(x) for x in d.operands())\n'
-                   '               and all(self(y) for y in d.regions[0].yielded))\n',
-             '        out = all(self(x) for x in d.operands())\n', 1)),
+         sub(BUILD, '            settle(loop)\n', '            pass\n', 1)),
         ('what a loop carries never taken for the same on all',
-         sub(FLOW, '            if d.op == Op.FOR:\n                out = self._loop(d)\n',
-             '            if False:\n                out = self._loop(d)\n', 1)),
+         sub(BUILD, '        self._carried = (Uniformity.GRID if carried is None\n',
+             '        self._carried = (Uniformity.LANE if carried is None\n', 1)),
         ('a number read as a truth value taken for the number',
          sub(FORWARD, "            v = b.op('ne', BOOL, v, b.const(_zero_like(v.type), v.type),\n"
                       "                     hint='fwd')\n",
@@ -284,8 +282,8 @@ GROUPS = {
          sub(FORWARD, '        truth = v.type != s.target[0].type and _truth_of(s, v.type)\n',
              '        truth = False\n', 1)),
         ('a fold every lane holds alike asked of what it folds',
-         sub(FLOW, "            elif d.attr('alike'):\n",
-             '            elif False:\n', 1)),
+         sub(BUILD, '                            uniform=max(Uniformity.MULT, _join((value,))))\n',
+             '                            uniform=_join((value,)))\n', 1)),
         ('a register of numbers never read as truth values',
          sub(FORWARD, '        read = self._register_read(s, base, points, truth=True)\n',
              '        read = self._register_read(s, base, points)\n', 1)),
@@ -398,10 +396,10 @@ GROUPS = {
                       '                        and not threads & (threads - 1), simd=simd)',
              '                        and threads <= exchange, simd=simd)', 1)),
         ('a load under a branch the lanes take apart read across',
-         sub(FORWARD, '                if not flow.alike(p.cond):\n'
+         sub(FORWARD, '                if not lanes_agree(p.cond):\n'
                       '                    return False\n', '                pass\n', 1)),
         ('a load in a loop of a count the lanes may not share read across',
-         sub(FORWARD, '                if not all(flow.alike(x) for x in p.loop_bounds):\n'
+         sub(FORWARD, '                if not all(map(lanes_agree, p.loop_bounds)):\n'
                       '                    return False\n', '                pass\n', 1)),
         ('a block whose head is text taken for one every lane runs',
          sub(FORWARD, '            elif p.op != Op.RAWBLOCK or p.text:',
@@ -431,7 +429,7 @@ GROUPS = {
              "        if all(o[0] == 'reg' for _, o in origins) and self._converged(s):\n"
                       "            held = self._held_alike(origins)\n", 1)),
         ('a register of a lane\'s own taken for one every lane holds alike',
-         sub(FORWARD, "                if (o[0] != 'value' or not flow.alike(o[1])\n",
+         sub(FORWARD, "                if (o[0] != 'value' or not lanes_agree(o[1])\n",
              "                if (o[0] != 'value'\n", 1)),
         ('a register a trip before wrote taken for this trip\'s value',
          sub(FORWARD, '                        or not flow._one_trip(o[1], writer, n)):\n',

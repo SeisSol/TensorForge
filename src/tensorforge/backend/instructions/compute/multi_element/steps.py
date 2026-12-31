@@ -824,8 +824,7 @@ def _matrix(trip, step) -> None:
                 'lt', BOOL, _index(b, 'add', g, q, 'g'), hi, hint='in'),
                 _index(b, 'add', g, q, 'g'), last, hint='g')
                 for q in range(1, together)]
-            accs = {(q, s): [b.declare(fp, hint='c', uniform=Uniformity.LANE)
-                             for _ in d_cells]
+            accs = {(q, s): [b.declare(fp, hint='c') for _ in d_cells]
                     for q in range(together) for s in range(slots)}
             for p, product in enumerate(step.products):
                 buffer = section.buffer(product.second.tensor)

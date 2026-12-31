@@ -136,7 +136,8 @@ class ShrMemAlloc(AbstractInstruction):
     address = (f'{shrmem_obj.get_size_per_mult()} * {lexic.thread_idx_y} '
                f'+ {shrmem_obj.get_global_size()}')
 
-    from tensorforge.backend.pir.core import BufferType, MemSpace as _MemSpace
+    from tensorforge.backend.pir.core import (BufferType, Uniformity,
+                                              MemSpace as _MemSpace)
 
     # Asked, not spelled.  A window into shared memory is a pointer on four
     # of the five backends and an offset on the fifth, and the declaration
@@ -152,22 +153,22 @@ class ShrMemAlloc(AbstractInstruction):
              f'{lexic.shared_window_expr(common_shrmem, address)};')
       return
 
-    def window(name, decl, text, size):
+    def window(name, decl, text, size, uniform):
       return writer.decl_expr(
           decl, text.replace('{', '{{').replace('}', '}}'),
           BufferType(self._context.fp_type, (size,), _MemSpace.SHARED),
           self._dest, kind=Effect.READ, hint=name, extern=name,
-          alias_root=self._dest)
+          alias_root=self._dest, uniform=uniform)
 
     if shr_mem_decl:
       # The arena itself: a reinterpret of the launch's pointer, so its
       # declarator carries the cast and there is no type to render it from.
       decl, _, rhs = shr_mem_decl.partition(' = ')
-      window(common_shrmem, decl, rhs, common_shrmem_size)
+      window(common_shrmem, decl, rhs, common_shrmem_size, Uniformity.BLOCK)
 
     window(shrmem_obj.name, declarator(shrmem_obj.name),
            lexic.shared_window_expr(common_shrmem, address),
-           shrmem_obj.get_size_per_mult())
+           shrmem_obj.get_size_per_mult(), Uniformity.MULT)
 
   def is_ready(self):
     # Declared once the launch is decided, which is after the body is built

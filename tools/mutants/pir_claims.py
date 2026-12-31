@@ -4,7 +4,7 @@
 """Defects of what a body says of itself, and of the check that asks."""
 
 from .edits import sub
-from .files import (ABSTR, BUILD, CORE, ENGINES, OPTIONS, PASSES,
+from .files import (ABSTR, BUILD, CORE, ENGINES, GEN, OPTIONS, PASSES,
                     PASS_MANAGER, PIPE, SYM, WRAP)
 
 GROUPS = {}
@@ -85,6 +85,114 @@ GROUPS['waitedbehind'] = ('tests/pir/test_claims.py', [
     ('a window of the loop named behind it',
      sub(WRAP, '            accesses = tuple(replace(a, base=window)\n',
          '            accesses = tuple(a\n', 1)),
+])
+
+#: How far the threads are said to agree on a value, where it is made, where a
+#: loop closes and where the verifier asks.
+GROUPS['agreement'] = ('tests/pir/test_agreement.py', [
+    ('a branch that decides nothing',
+     sub(BUILD, '                       _join([self.cond] + [r.yielded[i]\n'
+                '                                            for r in (self._then, self._else)\n'
+                '                                            if i < len(r.yielded)]),\n',
+         '                       _join([r.yielded[i]\n'
+         '                                            for r in (self._then, self._else)\n'
+         '                                            if i < len(r.yielded)]),\n', 1)),
+    ('a branch that hands on what everybody has',
+     sub(BUILD, '                       _join([self.cond] + [r.yielded[i]\n'
+                '                                            for r in (self._then, self._else)\n'
+                '                                            if i < len(r.yielded)]),\n',
+         '                       _join([self.cond]),\n', 1)),
+    ("an element's address everybody's",
+     sub(BUILD, '                       uniform=_stated(uniform, _join(args), hint))\n',
+         '                       uniform=_stated(uniform, Uniformity.GRID, hint))\n', 1)),
+    ("an element's number everybody's",
+     sub(BUILD, '        level = _join((bound, *at))\n', '        level = _join(at)\n', 1)),
+    ('a declaration that says nothing of what is known',
+     sub(BUILD, '                       uniform=_own(layout) if uniform is None else uniform)\n',
+         '                       uniform=Uniformity.LANE if uniform is None else uniform)\n', 1)),
+    ("what a text reads of registers everybody's",
+     sub(BUILD, '                       uniform=min(self._read_alike(base, space, args, layout),\n'
+                '                                   _own(layout)))\n',
+         '                       uniform=_join(args))\n', 1)),
+    ('the block\'s memory a multiplication\'s',
+     sub(BUILD, '                     if arena == GeneralLexicon.TOTAL_SHR_MEM\n',
+         '                     if False\n', 1)),
+    ("a multiplication's memory the block's",
+     sub(BUILD, '                     if arena == GeneralLexicon.TOTAL_SHR_MEM\n',
+         '                     if True\n', 1)),
+    ('what a lane has instead asked of nobody',
+     sub(BUILD, '            beside = ((predicate, other)\n'
+                '                      if other is not None or unstored else ())\n',
+         '            beside = ()\n', 1)),
+    ('a lane that has nothing asked what',
+     sub(BUILD, '                      if other is not None or unstored else ())\n',
+         '                      if predicate is not None else ())\n', 1)),
+    ("half of a number everybody's",
+     sub(BUILD, '        vs = tuple(self.value(t, hint=h, uniform=_join(args))\n',
+         '        vs = tuple(self.value(t, hint=h)\n', 1)),
+    ('what a loop carries as it started',
+     sub(BUILD, '            settle(loop)\n', '            pass\n', 1)),
+    ('what goes round a loop the same for all lanes',
+     sub(BUILD, '                          uniform=min(self._carried, _join((init,))),\n',
+         '                          uniform=_join((init,)),\n', 1)),
+    ('what a loop leaves the same for all lanes',
+     sub(BUILD, "            self.builder.value(t, hint=f'res{i}', "
+                'uniform=self._carried,\n',
+         "            self.builder.value(t, hint=f'res{i}',\n", 1)),
+    ('what a branch leaves the same for all lanes',
+     sub(BUILD, "            self.builder.value(t, hint=f'sel{i}', "
+                'uniform=self._agreed(i),\n',
+         "            self.builder.value(t, hint=f'sel{i}',\n", 1)),
+    ('settled in one walk',
+     sub(PASSES, '                changed.add(v.id)\n                moved = True\n',
+         '                changed.add(v.id)\n', 1)),
+    ('what is made of it left as it was',
+     sub(PASSES, '    while moved:\n        moved = False\n        for s in walk_stmts((loop,)):\n',
+         '    while moved:\n        moved = False\n        for s in (loop,):\n', 1)),
+    ('a sum that goes apart a number for all lanes',
+     sub(PASSES, "                    object.__setattr__(v, 'layout', join_layout(of))\n",
+         '                    pass\n', 1)),
+    ('the number that a trip hands on for that of every lane',
+     sub(BUILD, '                    layout.is_distributed or lanes_agree(arg)):\n',
+         '                    True):\n', 1)),
+    ('lanes that leave when they like with one sum',
+     sub(PASSES, "        made += [('result', t, at + (lo, hi, step))\n",
+         "        made += [('result', t, at)\n", 1)),
+    ('nobody asked for the claims',
+     sub(PASSES, '        if v.uniformity > held:\n', '        if False:\n', 1)),
+    ('one step too much is none',
+     sub(PASSES, '        if v.uniformity > held:\n', '        if v.uniformity > held + 1:\n', 1)),
+    ('the counter not asked',
+     sub(PASSES, "        made.append(('counter', counter, (lo, step)))\n", '', 1)),
+    ('nor what is written in place',
+     sub(PASSES, '            for v in written_in_place(s):\n', '            for v in ():\n', 1)),
+    ('a call that leaves the same with all asked what it is handed',
+     sub(PASSES, "                of = () if s.attr('alike') else s.args\n",
+         "                of = s.args\n", 1)),
+    ('and who comes to it not asked',
+     sub(PASSES, "                of = () if s.attr('alike') else s.args\n",
+         "                if s.attr('alike'):\n"
+         "                    continue\n"
+         "                of = s.args\n", 1)),
+    ('nor who comes there',
+     sub(PASSES, '                if reached < declared.get(v.id, Uniformity.GRID):\n',
+         '                if False:\n', 1)),
+    ('who comes there held against who is all',
+     sub(PASSES, '                if reached < declared.get(v.id, Uniformity.GRID):\n',
+         '                if True:\n', 1)),
+    ('a fold taken for what it folds',
+     sub(PASSES, "            s.op in (Op.RELAYOUT, Op.ALLOC) or s.attr('alike')\n",
+         "            s.op in (Op.RELAYOUT, Op.ALLOC)\n", 1)),
+    ('what stands in registers read off its index',
+     sub(PASSES, "            or _broadcasts(s) or _of_the_lane(s)):\n",
+         "            or _broadcasts(s)):\n", 1)),
+    ('the lanes agree where the block has to',
+     sub(CORE, '    return not isinstance(x, Value) or x.uniformity >= Uniformity.MULT\n',
+         '    return not isinstance(x, Value) or x.uniformity >= Uniformity.BLOCK\n', 1)),
+    ("the first element the multiplication's, in a block of one",
+     sub(GEN, '                                uniform=(Uniformity.MULT if loop is None\n'
+              '                                         else loop.index_uniformity()),\n',
+         '                                uniform=Uniformity.MULT,\n', 1)),
 ])
 
 #: Where a finding is an error.

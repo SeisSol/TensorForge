@@ -4480,8 +4480,10 @@ class Generator:
       # The launch geometry's spelling, bound where it is read and declared
       # nowhere.  `threadIdx.y` is in it: every thread of one multiplication
       # starts at the same element, and the multiplications of a block do
-      # not.
-      start = body.extern_value(start_text, SIZE, uniform=Uniformity.MULT,
+      # not, where it holds more than one (`BatchLoop.index_uniformity`).
+      start = body.extern_value(start_text, SIZE,
+                                uniform=(Uniformity.MULT if loop is None
+                                         else loop.index_uniformity()),
                                 hint=f'{name}_start')
       end = count
     else:

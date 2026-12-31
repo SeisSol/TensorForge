@@ -7,7 +7,7 @@ broadcasts, guards (`tests/pir`)."""
 from pathlib import Path
 
 from .edits import sub
-from .files import (ABSTR, BATCHLOOP, BUILD, CUDA_LEXIC, EMIT, FLOW, HIP_LEXIC,
+from .files import (ABSTR, BATCHLOOP, BUILD, CORE, CUDA_LEXIC, EMIT, HIP_LEXIC,
                     IGC_LISTING, LOAD, MLB, OPTIONS, ORACLE, PASSES, PIPE,
                     SPMD_H, SYCL_LEXIC, SYM, TARGET, VALUES, WRITER)
 
@@ -195,18 +195,16 @@ GROUPS = {
          sub(VALUES, "(bool(s.regions) and s.attr('guard') != 'element'\n",
              '(bool(s.regions)\n')),
         ('a condition the multiplication agrees on taken for a guard',
-         sub(FLOW, '        if v.uniformity < Uniformity.MULT:\n            return False\n',
-             '        if v.uniformity <= Uniformity.MULT:\n            return False\n')),
+         sub(CORE, '    return not isinstance(x, Value) or x.uniformity >= Uniformity.MULT\n',
+             '    return not isinstance(x, Value) or x.uniformity > Uniformity.MULT\n', 1)),
         ('a condition out of registers taken for one the lanes agree on',
-         sub(VALUES, '        alike = _Alike(defs)\n',
-             '        alike = (lambda v: not isinstance(v, Value)\n'
-             '                 or v.uniformity > Uniformity.LANE)\n', 1)),
+         sub(BUILD, '        return (min(level, _own(layout)) if space is MemSpace.REGISTER\n'
+                    '                else level)\n', '        return level\n', 1)),
         ('a branch on such a condition taken for one all lanes take',
-         sub(VALUES, '                            or not all(map(alike, _asked(s)))))\n',
-             '                            ))\n', 1)),
+         sub(VALUES, '                       and entry_uniformity(s) <= Uniformity.LANE)\n',
+             '                       and False)\n', 1)),
         ('what a loop carries taken for the same in every lane',
-         sub(VALUES, 'itertools.chain(s.target, *(r.args for r in s.regions))',
-             's.target', 1)),
+         sub(BUILD, '            settle(loop)\n', '            pass\n', 1)),
         ('a register stored to ahead of the guard that loads it',
          sub(VALUES, '        under = max(under, *(held for held, taken in self._loaded.items()\n'
                      '                             if taken & fact.fills), 0)\n', '')),
@@ -363,18 +361,17 @@ GROUPS = {
              '        return sum(1 << lane for lane in self.lanes) >> 1')),
     ]),
 
-    # A declaration (`IRBuilder.declare`) not the same on every lane, whatever
-    # its uniformity: written through a reference -- AMD's DPP chain adds each
-    # lane's products into its accumulator so -- and taken for the same,
+    # A declaration (`IRBuilder.declare`) not the same on every lane unless
+    # its caller says so: written through a reference -- AMD's DPP chain adds
+    # each lane's products into its accumulator so -- and taken for the same,
     # `pir.forward` read another lane's store of it as the lane's own (R8c):
     # SeisSol's nodal face corrector on gfx942 and gfx90a at the defaults, on
     # every AMD target written out, read lane 0's accumulator for twelve
     # lanes' rows.  The tests that catch the mutant need no oracle.
     'declaredalike': ('tests/pir/test_declared_accumulators.py -n 4', [
-        ("a declaration the same on every lane as its uniformity says",
-         sub(FLOW, '            elif d.op == Op.DECLARE:\n'
-                   '                # Written through a reference: by every lane, its own.\n'
-                   '                out = False\n', '', 1)),
+        ('a declaration the same on every lane',
+         sub(BUILD, '                       uniform=_own(layout) if uniform is None else uniform)\n',
+             '                       uniform=Uniformity.GRID if uniform is None else uniform)\n', 1)),
     ]),
 
     # The lane as a value of the batch loop (`Options.sycl_lane_anchor`):

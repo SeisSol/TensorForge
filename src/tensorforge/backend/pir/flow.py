@@ -95,8 +95,8 @@ from dataclasses import dataclass
 from operator import itemgetter
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
-from .core import (BufferType, Effect, MemSpace, Op, Stmt, Uniformity, Value,
-                   walk_stmts, retires)
+from .core import (Effect, MemSpace, Op, Stmt, Value, lanes_agree, retires,
+                   walk_stmts)
 from .shards import _Indices
 
 #: What a cell held before the body wrote it.
@@ -601,8 +601,6 @@ class Flow:
         #: that has the region.
         self.defs: Dict[int, Stmt] = {}
         self._uses: Optional[Dict[int, List[Stmt]]] = None
-        #: Which values are the same on every lane (`_Alike`), once asked.
-        self._alike: Optional[_Alike] = None
         #: Per statement, the ones around it, the counted loops among them,
         #: and their inductions, by id: what `_index` makes once a list.
         self._around: Dict[int, Tuple[Tuple[Stmt, ...], Tuple[Stmt, ...],
@@ -1372,19 +1370,9 @@ class Flow:
 
     def _same_on_every_lane(self, origin: Tuple) -> bool:
         """Is what a store took its value from, in `origin`'s form, the same
-        on every lane of the multiplication: a number, or a value
-        `_Alike` says is?"""
-        if origin[0] == 'const':
-            return True
-        if origin[0] != 'value':
-            return False
-        return self.alike(origin[1])
-
-    def alike(self, v) -> bool:
-        """Is `v` the same on every lane of the multiplication (`_Alike`)?"""
-        if self._alike is None:
-            self._alike = _Alike(self.defs)
-        return self._alike(v)
+        on every lane of the multiplication?"""
+        return origin[0] == 'const' or (origin[0] == 'value'
+                                        and lanes_agree(origin[1]))
 
     def _fetches(self, n: int, conds, taken: int) -> List[Tuple[int, Tuple, Tuple[Reach, ...]]]:
         """What the load's execution `n` of memory reads for certain because
@@ -2271,87 +2259,6 @@ def _element_free(x: Stmt, written: Set[int], defs: Dict[int, Stmt]) -> bool:
     return (d.op == Op.LOAD and len(d.accesses) == 1
             and d.accesses[0].space is MemSpace.GLOBAL
             and id(d.accesses[0].base) not in written)
-
-
-class _Alike:
-    """Whether a value is the same on every lane of the multiplication: as
-    its uniformity says (`Value.uniformity`), where nothing it is computed
-    from was read out of registers spread over the lanes in a way nobody
-    stated.
-
-    A read's uniformity is joined from its index, and the index of a read
-    of registers is the same in every lane whatever each lane holds there:
-    the answer is the address's, written on the value.  A read whose layout
-    is known has the value's answer (`Value.__post_init__`); one whose
-    layout is not, has none.  What a loop carries is the same on every lane
-    where what it starts from is and what each trip hands the next is,
-    given that what the trip started from was; what any other region yields
-    is not asked here.
-
-    A declaration (`IRBuilder.declare`) is not the same on every lane,
-    whatever its uniformity: what it holds is written through a reference,
-    by statements its definition does not name -- AMD's DPP chain adds each
-    lane's products into its accumulator so (`fmacdpp`) -- and the
-    uniformity is the declaration's default unless the caller stated one.
-    Taken for the same, a load of what another lane stored of it reads the
-    lane's own (`pir.forward`): SeisSol's nodal face corrector gathered
-    twelve lanes' rows that way on AMD and read lane 0's twelve times."""
-
-    def __init__(self, defs: Dict[int, Stmt]):
-        self._defs = defs
-        self._memo: Dict[int, bool] = {}
-
-    def __call__(self, v) -> bool:
-        if not isinstance(v, Value):
-            return True
-        if v.uniformity < Uniformity.MULT:
-            return False
-        hit = self._memo.get(v.id)
-        if hit is not None:
-            return hit
-        # A cycle that does not go through what a loop carries proves
-        # nothing.
-        self._memo[v.id] = False
-        d = self._defs.get(v.id)
-        out = True
-        if d is not None:
-            if d.op == Op.FOR:
-                out = self._loop(d)
-            elif d.op == Op.DECLARE:
-                # Written through a reference: by every lane, its own.
-                out = False
-            elif d.regions:
-                out = False
-            elif d.attr('alike'):
-                # The fold of what every lane of the multiplication held,
-                # which each of them holds alike (`IRBuilder.all_reduce`).
-                out = True
-            elif v.layout is None and any(
-                    a.space in (MemSpace.REGISTER, MemSpace.UNKNOWN)
-                    for a in d.accesses):
-                out = False
-            else:
-                out = all(self(x) for x in d.operands()
-                          if not isinstance(x.type, BufferType))
-        self._memo[v.id] = out
-        return out
-
-    def _loop(self, d: Stmt) -> bool:
-        """The induction, what the loop carries and what it leaves: taken to
-        be the same on every lane while what a trip hands the next is asked,
-        and what was concluded from that dropped where it is not."""
-        carried = (d.induction,) + tuple(d.iter_args) + tuple(d.target)
-        before = set(self._memo)
-        for c in carried:
-            self._memo[c.id] = True
-        out = (all(self(x) for x in d.operands())
-               and all(self(y) for y in d.regions[0].yielded))
-        if not out:
-            for k in set(self._memo) - before:
-                del self._memo[k]
-            for c in carried:
-                self._memo[c.id] = False
-        return out
 
 
 class _MemoryReads:

@@ -331,11 +331,10 @@ class _LaneTrip:
         moves them back."""
         if self.chain is None or self.last is None or self.anchor is None:
             return
-        # The zero is the same in every lane; the IR sees it as varying as
-        # the value it is formed after, which is what its addresses are.
+        # A zero, whatever each lane holds in the value it is formed after.
         self.anchor = self.builder.rawexpr(
             self.chain, self.last, type_=INDEX, hint='anc', pure=False,
-            movable=False)
+            movable=False, alike=True)
 
     def reanchor(self) -> None:
         """A new anchor for what follows (`element_group.lane_anchors`): a
@@ -354,7 +353,7 @@ class _LaneTrip:
         self.anchor = b.rawexpr(
             spelled, *(() if '{0}' not in spelled else (seed,)),
             type_=INDEX, hint='anc', pure=False, movable=False,
-            crosslane='{0}' in spelled, uniform=Uniformity.MULT)
+            crosslane='{0}' in spelled, alike=True)
 
     def number(self, product, row, k, value):
         """The operator's nonzero `(row, k)` of `product` (`values`):
@@ -375,8 +374,7 @@ class _LaneTrip:
             at = (_address(b, tensor, row, k) if tensor.is_dense()
                   else int(tensor.linear_index((row, k))))
             return b.load(_bound(b, self.symbols[id(tensor)]),
-                          self.anchored(at),
-                          type_=self.fp, uniform=Uniformity.GRID, hint='k')
+                          self.anchored(at), type_=self.fp, hint='k')
         lanes = self.group.elements
         at = len(self.sequence)
         self.sequence.append(value)

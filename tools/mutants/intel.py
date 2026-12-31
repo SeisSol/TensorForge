@@ -7,11 +7,20 @@ from pathlib import Path
 
 from .edits import sub
 from .files import (ABSTR, BATCHLOOP, BLOCKS, BUILD, EBLOCKS, EMIT, FLOW, GEN,
-                    INTEL_SPMD, LOAD, ME_SECTION, MLB, MULTILINEAR, OPTIONS,
-                    PASSES, PIPE, PVC_TABLE, REDUCTION, SCRATCH, SPMD_H, STORE,
-                    SYCL_LEXIC, SYM)
+                    INTEL, INTEL_SPMD, LOAD, ME_SECTION, MLB, MULTILINEAR,
+                    OPTIONS, PASSES, PIPE, PVC_TABLE, REDUCTION, SCRATCH,
+                    SPMD_H, STORE, SYCL_LEXIC, SYM)
 
 GROUPS = {
+    # A fragment is the work-item's, and it is filled out of the lanes.
+    'fragments': ('tests/intel/test_intel_gate.py -n 4', [
+        ('a fragment that a whole vector fills said to be of its lanes',
+         sub(INTEL, "                            v, writes=(bhi, blo), alike=True)\n",
+             "                            v, writes=(bhi, blo))\n", 1)),
+        ('and so the halves that are stored apart',
+         sub(INTEL, "                                v, writes=(frag,), alike=True)\n",
+             "                                v, writes=(frag,))\n", 1)),
+    ]),
     # Under the explicit vector, what depends on the row is compared with the
     # row each lane is at, and a run of rows is read as far as it goes.
     'esimdrows': ('tests/intel/test_esimd_rows.py -n 4', [

@@ -29,8 +29,7 @@ from tensorforge.backend.pir import emit, optimize, verify, walk
 from tensorforge.backend.pir.asyncmem import schedule_async
 from tensorforge.backend.pir.build import IRBuilder
 from tensorforge.backend.pir.core import (BOOL, TOKEN, BufferType, Effect,
-                                          IRError, MemSpace, Op, ScalarType,
-                                          Uniformity)
+                                          IRError, MemSpace, Op, ScalarType)
 from tensorforge.backend.writer import Writer
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
@@ -91,24 +90,6 @@ def test_a_loop_hands_on_the_values_of_the_trip_that_ends():
         for _ in range(3):
             now = now[1], now[0] + now[1]
         assert (mem[('m0', i)], mem[('m1', i)]) == pytest.approx(now), i
-
-
-@pytest.mark.parametrize('uniform', [Uniformity.LANE, Uniformity.GRID])
-def test_what_a_loop_and_a_branch_hand_on_agrees_as_far_as_is_said(uniform):
-    b = IRBuilder(fptype=Datatype.F32)
-    f32 = ScalarType(Datatype.F32)
-    zero = b.const(0.0, f32)
-    with b.for_(0, 8, 1, inits=(zero,), types=(f32,), carried=uniform) as f:
-        arms = b.if_else(b.op('lt', BOOL, f.induction, 4), (f32,),
-                         uniform=uniform)
-        with arms.then():
-            arms.yield_(f.iter_args[0])
-        with arms.otherwise():
-            arms.yield_(zero)
-        f.yield_(arms.result)
-    b.finish()
-    assert [v.uniformity for v in (*f.iter_args, *f.results, *arms.results)
-            ] == [uniform] * 3
 
 
 @pytest.mark.parametrize('active,flops', [(None, 24), ((2, 8), 12),

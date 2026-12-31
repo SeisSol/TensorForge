@@ -106,8 +106,7 @@ def _wgmma(trip, step) -> None:
         if padded:
             lm = b.op('select', INDEX, b.op('lt', BOOL, lm, M, hint='in'),
                       lm, 0, hint='m')
-        accs = [b.declare(fp, hint='c', uniform=Uniformity.LANE)
-                for _ in range(n // 2)]
+        accs = [b.declare(fp, hint='c') for _ in range(n // 2)]
         ring = trip.rings.get(id(step))
         star = folded(section, step)
         pieces, copy = (([], None) if ring is not None or star
@@ -417,10 +416,8 @@ class _WgmmaBig:
     pass's end the partials meet (`meet`)."""
 
     def __init__(self, b, fp, count: int, restart: int):
-        self.bigs = [b.declare(fp, hint='cb', uniform=Uniformity.LANE)
-                     for _ in range(count)]
-        self.totals = [b.declare(fp, hint='ct', uniform=Uniformity.LANE)
-                       for _ in range(count)]
+        self.bigs = [b.declare(fp, hint='cb') for _ in range(count)]
+        self.totals = [b.declare(fp, hint='ct') for _ in range(count)]
         self.restart = restart
 
     def period(self, block):
@@ -569,8 +566,7 @@ def _wgmma_tile(trip, step, t, area, done) -> None:
                                                 tile_pass_chunks)
     bounds = tile_pass_bounds(section, step)
     widest = _round_up(max(hi - lo for lo, hi in bounds), n_)
-    accs = [b.declare(fp, hint='c', uniform=Uniformity.LANE)
-            for _ in range(widest // 2)]
+    accs = [b.declare(fp, hint='c') for _ in range(widest // 2)]
     # `6xbf16/2` (`_wgmma_big`): D big and its total, each as many.
     big = _wgmma_big(b, fp, stages[0], len(accs))
     base = ring.base(trip, 0)

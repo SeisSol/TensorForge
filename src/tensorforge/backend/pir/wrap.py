@@ -1051,10 +1051,11 @@ class _Rewrite:
             before += stmts
             stmts, second_word = self.l.word(second, 'flagWordSecond')
             before += stmts
+            alike = min(first_word.uniformity, second_word.uniformity)
             own = self.b.value(first_word.type, hint='flagWord',
-                               layout=first_word.layout)
+                               layout=first_word.layout, uniform=alike)
             nxt = self.b.value(second_word.type, hint='flagWordNext',
-                               layout=second_word.layout)
+                               layout=second_word.layout, uniform=alike)
 
         # The conditions a pointer of the element's own is followed under.
         peel_flag = tail_flag = None

@@ -32,8 +32,8 @@ from .core import (BOOL, INDEX, RELAXED, SCALAR_LAYOUT, Access, BufferType,
                    CellLanes, Participants, Effect, IRError, LaneAxis,
                    MemSpace, Op, Operand, Region, RegisterLayout, ScalarType,
                    Stmt, TokenType, Value, XorSwizzle, dump, walk_stmts,
-                   join_layout, base_elem, base_space, Uniformity, SIZE,
-                   StackedAddress, collect_accesses)
+                   join_layout, lanes_agree, base_elem, base_space,
+                   Uniformity, SIZE, StackedAddress, collect_accesses)
 from . import engines
 from .repeats import Repeats
 from .roles import Role, RoleSplit, SplitHandle
@@ -207,6 +207,13 @@ def _joined_layout(args: Sequence[Operand],
             and uniform <= Uniformity.LANE < _join(args)):
         return None
     return layout
+
+
+def _own(layout: Optional[RegisterLayout]) -> Uniformity:
+    """How far the threads agree on what stands in registers of each lane's
+    own, of which no more is known than its `layout`."""
+    return (Uniformity.MULT if layout is not None
+            and not layout.is_distributed else Uniformity.LANE)
 
 
 def _stated(uniform, joined: Uniformity, what: str) -> Uniformity:
@@ -835,7 +842,7 @@ class IRBuilder:
         return v
 
     def declare(self, type_=None, *, hint: str = '', init: str = '{}',
-                uniform: Union[bool, Uniformity] = Uniformity.GRID,
+                uniform: Union[bool, Uniformity, None] = None,
                 layout: Optional[RegisterLayout] = None) -> Value:
         """A definition with no computed initializer: ``Ty name{};``.
 
@@ -854,9 +861,15 @@ class IRBuilder:
 
         `escapes` is set: the value is written through a reference elsewhere,
         so it must keep its own name and must not be folded into a consumer.
+
+        What is written to it is not known here, so nothing is promised of how
+        far the threads agree on it unless `uniform` says (`_own`).  A pass
+        takes another lane's store of what every lane holds alike for the
+        lane's own, and an accumulator is what each lane added into its own.
         """
         type_ = type_ or ScalarType(self._fptype)
-        v = self.value(type_, hint=hint, uniform=uniform, layout=layout)
+        v = self.value(type_, hint=hint, layout=layout,
+                       uniform=_own(layout) if uniform is None else uniform)
         self._emit_op(Op.DECLARE, (v,), (), pure=False, movable=False,
                       effect=Effect.NONE,
                       attrs=(('init', init), ('escapes', True)))
@@ -889,7 +902,8 @@ class IRBuilder:
                   writes: Sequence[Operand] = (),
                   effect: Optional[Effect] = None,
                   movable: bool = False,
-                  accesses: Sequence[Access] = ()) -> Stmt:
+                  accesses: Sequence[Access] = (),
+                  alike: bool = False) -> Stmt:
         """A vendor intrinsic invoked for its effect, not for a result.
 
         ``fmacdpp16<0>(c, a, b)`` and ``transpose4x4b32(...)`` return nothing
@@ -905,6 +919,9 @@ class IRBuilder:
         be folded into its consumer, or the assignment would land nowhere.
         ``accesses`` are what the call does to memory besides, as declared
         `Access` es: a buffer it writes through a pointer it is handed.
+        ``alike`` says that the call leaves the same for every lane, however
+        its arguments are spread over them (`rawexpr`): a vector of the lanes
+        put into a register that the work-item has for all of them.
         """
         for w in writes:
             self._require_addressable(w, callee)
@@ -920,7 +937,9 @@ class IRBuilder:
         accesses += memory
         return self._emit_op(Op.CALL, (), tuple(args), pure=False,
                              movable=movable, effect=effect,
-                             accesses=accesses, attrs=(('callee', callee),))
+                             accesses=accesses,
+                             attrs=(('callee', callee),)
+                             + ((('alike', True),) if alike else ()))
 
     def relayout(self, strategy: str, params: Mapping, *args: Operand,
                  type_, hint: str = '',
@@ -1020,7 +1039,7 @@ class IRBuilder:
         these: ldmatrix, which once was one, is a transfer of its own
         (`matrix_load`).
         """
-        vs = tuple(self.value(t, hint=h)
+        vs = tuple(self.value(t, hint=h, uniform=_join(args))
                    for t, h in zip(types, list(hints) + [''] * len(types)))
         self._emit_op(Op.SPLIT, vs, tuple(args), pure=True,
                       attrs=(('callee', name),) + tuple(attrs))
@@ -1412,7 +1431,8 @@ class IRBuilder:
                           hint=f'{hint}Slot', arena=arena)
         tmem = self.value(BufferType(Datatype.F32,
                                      (engines.TMEM_LANES, int(columns)),
-                                     MemSpace.TMEM), hint=hint)
+                                     MemSpace.TMEM), hint=hint,
+                          uniform=slot.uniformity)
         self.emit(engines.tmem_alloc(tmem, slot, columns))
         return tmem
 
@@ -1771,22 +1791,17 @@ class IRBuilder:
         that hands each of them the result (`Lexic.reduction`): the same on
         every lane, whatever `value` is on each.
 
-        The one value whose uniformity is wider than its operand's join, and
-        stated here rather than by a caller (`_stated`): what differs between
-        the lanes is what is folded, and the fold does not.  A fold over a
-        run that leaves lanes of the multiplication out -- the first stage
-        of one wider than a wave, or the lanes that hold data alone -- is
-        not this, nor is an explicitly vectorized one, whose fold is an
-        operation on the vector, kept in its type; those are a `rawexpr`.
+        Its uniformity is wider than its operand's join (`rawexpr`'s
+        ``alike``): what differs between the lanes is what is folded, and the
+        fold does not.  A fold over a run that leaves lanes of the
+        multiplication out -- the first stage of one wider than a wave, or
+        the lanes that hold data alone -- is not this, nor is an explicitly
+        vectorized one, whose fold is an operation on the vector, kept in its
+        type; those are a `rawexpr` without it.
         """
-        type_ = type_ or ScalarType(self._fptype)
-        v = self.value(type_, hint=hint,
-                       uniform=max(Uniformity.MULT, _join((value,))),
-                       layout=SCALAR_LAYOUT)
-        self._emit_op(Op.RAWEXPR, (v,), (value,), pure=True, movable=False,
-                      effect=Effect.NONE, text=text,
-                      attrs=(('alike', True),))
-        return v
+        return self.rawexpr(text, value, type_=type_, hint=hint, pure=True,
+                            alike=True,
+                            uniform=max(Uniformity.MULT, _join((value,))))
 
     def lane_offset(self, block: int, stride: int = 1,
                     hint: str = 'lane') -> Operand:
@@ -1941,8 +1956,15 @@ class IRBuilder:
         trip ahead (`wrap.wrap_loads`).  None leaves both to the pass's
         settings (`move_distance`, `enable_multibuffer`).
         """
+        # A block's threads agree on where its own arena is; the others are
+        # a multiplication's each.
+        level = Uniformity.GRID
+        if space == MemSpace.SHARED:
+            level = (Uniformity.BLOCK
+                     if arena == GeneralLexicon.TOTAL_SHR_MEM
+                     else Uniformity.MULT)
         v = self.value(BufferType(elem, tuple(shape), space, swizzle),
-                       hint=hint, quals=quals)
+                       hint=hint, quals=quals, uniform=level)
         attrs: Tuple = ()
         if space == MemSpace.SHARED:
             if arena is None:
@@ -2204,6 +2226,9 @@ class IRBuilder:
         ``cells`` is the other end of the same access: which lane reads which
         cell of the buffer (`Access.cells`), where the caller can say.  The
         layout is of the value, and says nothing of where it was read.
+
+        ``uniform`` is how far the threads agree on what they read, where the
+        caller knows better than the address does (`_read_alike`).
         """
         base, indices = self._unstacked(base, indices)
         if len(indices) == 1:
@@ -2220,7 +2245,12 @@ class IRBuilder:
         indices = self._shifted(tuple(self._swizzled(base, i) for i in indices),
                                 shift)
         if uniform is None:
-            uniform = _join(indices)
+            # What the lanes have that `predicate` holds off counts only
+            # where it is stated.
+            beside = ((predicate, other)
+                      if other is not None or unstored else ())
+            uniform = self._read_alike(base, space, (*indices, *beside),
+                                       layout)
         v = self.value(type_, hint=hint or 'ld', uniform=uniform, layout=layout)
 
         attrs = []
@@ -3511,7 +3541,7 @@ class IRBuilder:
              rolled: bool = False,
              flag_word: Optional[str] = None,
              lane_anchor: bool = False,
-             carried=Uniformity.GRID) -> '_ForHandle':
+             carried=None) -> '_ForHandle':
         """A loop.  ``extern`` is for loops the macro layer owns.
 
         An inner loop is the IR's own and picks its induction variable's name.
@@ -3532,7 +3562,10 @@ class IRBuilder:
         `threadIdx.y + blockDim.y * blockIdx.x` and the rows of a block hold
         different elements.  Entering the body is agreed no further than the
         variable that decides it, so this is what bounds the barriers legal
-        inside.  `carried` is the same of the values the loop carries.
+        inside.  The threads agree on what the loop carries as far as on
+        what it starts at and on what a trip hands to the next, which is
+        settled where the loop closes (`passes.settle`); `carried` narrows
+        that.
 
         `rolled` says the loop stands for repeated code that could have been
         written out instead -- a merged run -- so a count of the code it would
@@ -3583,13 +3616,14 @@ class IRBuilder:
 
     def if_else(self, cond: Operand, types: Sequence[Any],
                 layouts: Optional[Sequence[Optional[RegisterLayout]]] = None,
-                attrs: Tuple = (), uniform=Uniformity.GRID) -> '_IfHandle':
+                attrs: Tuple = (), uniform=None) -> '_IfHandle':
         """``layouts``, one per result, is how each is spread over the lanes,
         where the caller knows: the arms produce it, and nothing downstream
-        can derive it from the branch; ``uniform`` how far each agrees across
-        threads.  ``attrs`` are the statement's, as `if_` takes them:
-        `lanes_active` for a guard of the lanes, `trips_active` for one that
-        some of a loop's trips pass."""
+        can derive it from the branch.  The threads agree on a result as far
+        as they do on the condition and on what the arms yield; ``uniform``
+        narrows that (`_stated`).  ``attrs`` are the statement's, as `if_`
+        takes them: `lanes_active` for a guard of the lanes, `trips_active`
+        for one that some of a loop's trips pass."""
         return _IfHandle(self, cond, tuple(types), attrs, layouts=layouts,
                          uniform=uniform)
 
@@ -3846,7 +3880,7 @@ class IRBuilder:
     def rawexpr(self, text: str, *args: Operand, type_=None, hint: str = '',
                 pure: bool = False, movable: bool = False,
                 layout: Optional[RegisterLayout] = None,
-                crosslane: bool = False, uniform=None,
+                crosslane: bool = False, uniform=None, alike: bool = False,
                 attrs: Tuple = ()) -> Value:
         """One escape hatch with a *single* convention: ``{0}`` is ``args[0]``.
 
@@ -3863,11 +3897,21 @@ class IRBuilder:
         operands the join answers `GRID`, which is true of a kernel parameter
         and false of `threadIdx.y + blockDim.y * blockIdx.x`.
 
+        ``alike`` says that the text makes the same for everybody, or as far
+        as ``uniform``, whatever its operands are for each: a fold of what
+        every lane holds, a zero that is formed after a value.
+
         ``attrs`` are facts about the value the text does not let a pass see
         -- that it is the lanes' own index, say (`lane_index`).
         """
         type_ = type_ or ScalarType(self._fptype)
-        uniform = _stated(uniform, _join(args), 'rawexpr')
+        if alike:
+            uniform = (Uniformity.GRID if uniform is None
+                       else _as_uniformity(uniform))
+            layout = layout or SCALAR_LAYOUT
+            attrs = (('alike', True),) + tuple(attrs)
+        else:
+            uniform = _stated(uniform, _join(args), 'rawexpr')
         # Same join as `op()`, and for the same reason: an expression over
         # operands that are spread across the lanes produces a value spread the
         # same way.  Left off, every elementwise result would be untracked --
@@ -3968,7 +4012,8 @@ class IRBuilder:
                   quals: Tuple = (),
                   layout: Optional[RegisterLayout] = None,
                   attrs: Tuple = (),
-                  also: Sequence[Tuple[Effect, Any]] = ()) -> Value:
+                  also: Sequence[Tuple[Effect, Any]] = (),
+                  uniform=None) -> Value:
         """A declaration whose declarator is text too, not only its right side.
 
         `load_expr` renders `{ctype} {name} = {text};`, which is enough while
@@ -3999,13 +4044,18 @@ class IRBuilder:
         `attrs` are facts about the declaration a pass may need and the text
         does not say -- that a pointer binding reads its element's pointer
         out of an array, say (`ptr_manip.GetElementPtr`).
+
+        The threads agree on the value as far as they do on `args`.  Where
+        the text itself reads what differs between them, `uniform` says how
+        far they do (`_stated`).
         """
         # `layout` where the caller knows how the value is spread over the
         # lanes.  A declaration that stays a declaration does not need one,
         # its text says it; a value the loop carries does -- the loop declares
         # its iteration arguments from type and layout, and the ESIMD lowering
         # has no type for a value without one.
-        v = self.value(type_, hint=hint, quals=quals, layout=layout)
+        v = self.value(type_, hint=hint, quals=quals, layout=layout,
+                       uniform=_stated(uniform, _join(args), hint))
         if base is None:
             # Pure text with no memory behind it: the lookahead bindings are
             # index arithmetic over the induction variable and the grid shape,
@@ -4076,6 +4126,17 @@ class IRBuilder:
         at = indices[0]
         return base.stacked_binding(self, at.element), (at.address,)
 
+    def _read_alike(self, base: Any, space: MemSpace, at: Sequence[Operand],
+                    layout: Optional[RegisterLayout]) -> Uniformity:
+        """How far the threads agree on what they read at `at` of `base`: as
+        far as on the address, which is each element's own where the operand
+        is; and of registers, which every lane has for itself, no further than
+        `layout` says, whatever the address."""
+        bound = base.pir_buffer(self) if hasattr(base, 'pir_buffer') else base
+        level = _join((bound, *at))
+        return (min(level, _own(layout)) if space is MemSpace.REGISTER
+                else level)
+
     def _global_binding(self, base: Any) -> Any:
         """The pointer this body bound for `base`, where `base` is an operand
         in global memory and the binding is a value of this body; `base`
@@ -4139,12 +4200,15 @@ class IRBuilder:
         every later layout is derived from one of these or from an explicit
         relayout, so leaving them untracked leaves the whole chain untracked.
         """
-        v = self.value(type_, hint=hint, layout=layout)
+        # Which element a lane reads stands in the text, so that nothing but
+        # the layout tells.
+        space = self._space_of(base) if space is None else space
+        v = self.value(type_, hint=hint, layout=layout,
+                       uniform=min(self._read_alike(base, space, args, layout),
+                                   _own(layout)))
         self._emit_op(Op.RAWEXPR, (v,), tuple(args), pure=False, movable=True,
                       effect=kind,
-                      accesses=(Access(kind,
-                                       self._space_of(base) if space is None
-                                       else space, self.alias_root(base)),),
+                      accesses=(Access(kind, space, self.alias_root(base)),),
                       text=text)
         return v
 
@@ -4400,7 +4464,7 @@ class _ForHandle:
     def __init__(self, builder, lo, hi, step, inits, types, unroll, hint,
                  extern=None, next_index=None, peel_index=None,
                  uniform=Uniformity.GRID, index_type=None, rolled=False,
-                 flag_word=None, lane_anchor=False, carried=Uniformity.GRID):
+                 flag_word=None, lane_anchor=False, carried=None):
         if len(inits) != len(types):
             raise IRError('for_: one result type per init value required')
         self._extern = extern
@@ -4425,7 +4489,8 @@ class _ForHandle:
         self._args = (lo, hi, step) + inits
         self._types = types
         self._unroll = unroll
-        self._carried = carried
+        self._carried = (Uniformity.GRID if carried is None
+                         else _as_uniformity(carried))
         if _as_uniformity(uniform) <= Uniformity.LANE:
             # The lanes count from starts of their own, so the induction is
             # no more known than the lane's index it starts at -- not the
@@ -4443,10 +4508,10 @@ class _ForHandle:
         if all(isinstance(x, Integral) for x in (lo, hi, step)):
             builder.counted[self.induction.id] = range(lo, hi, step)
         self.iter_args = tuple(
-            builder.value(t, hint=f'acc{i}', uniform=carried,
-                          layout=(self._layout(inits[i])
-                                  if i < len(inits) else None))
-            for i, t in enumerate(types))
+            builder.value(t, hint=f'acc{i}',
+                          uniform=min(self._carried, _join((init,))),
+                          layout=self._layout(init))
+            for i, (t, init) in enumerate(zip(types, inits)))
         self.results: Tuple[Value, ...] = ()
         # a token carried through the loop keeps the accesses of its copy
         for arg, init in zip(self.iter_args, inits):
@@ -4463,7 +4528,7 @@ class _ForHandle:
         where that is the same in every lane and what is carried is not."""
         layout = value.layout if isinstance(value, Value) else None
         if (layout is not None and not layout.is_distributed
-                and _as_uniformity(self._carried) <= Uniformity.LANE):
+                and self._carried <= Uniformity.LANE):
             return None
         return layout
 
@@ -4509,9 +4574,12 @@ class _ForHandle:
             attrs = attrs + (('flag_word', self._flag_word),)
         if self._lane_anchor:
             attrs = attrs + (('lane_anchor', True),)
-        self.builder.emit(Stmt(op=Op.FOR, target=self.results, args=self._args,
-                               regions=(region,), pure=False, movable=False,
-                               attrs=attrs))
+        loop = Stmt(op=Op.FOR, target=self.results, args=self._args,
+                    regions=(region,), pure=False, movable=False, attrs=attrs)
+        if self.results:
+            from .passes import settle
+            settle(loop)
+        self.builder.emit(loop)
         return False
 
     def yield_(self, *values: Operand):
@@ -4527,15 +4595,18 @@ class _ForHandle:
         own.  The two are the same distribution by construction -- an
         `iter_arg` and what is yielded back into it are one value seen at the
         two ends of the back edge, and a loop whose carried value changed
-        distribution between them would not be expressible at all.
+        distribution between them would not be expressible at all.  Not that
+        of a value that is the same in every lane where the init is not.
 
         Patched rather than passed in, because the yield is the first moment
         it is known: the body has to be built to find out what the
         accumulation produces, and the arg is what the body was built against.
         """
         for arg, val in zip(self.iter_args, values):
-            if arg.layout is None and self._layout(val) is not None:
-                object.__setattr__(arg, 'layout', val.layout)
+            layout = self._layout(val)
+            if arg.layout is None and layout is not None and (
+                    layout.is_distributed or lanes_agree(arg)):
+                object.__setattr__(arg, 'layout', layout)
                 if val.uniformity < arg.uniformity:
                     object.__setattr__(arg, 'uniformity', val.uniformity)
         return self.builder.yield_(*values)
@@ -4655,7 +4726,7 @@ class _RolesHandle:
 
 class _IfHandle:
     def __init__(self, builder, cond, types, attrs=(), layouts=None,
-                 uniform=Uniformity.GRID):
+                 uniform=None):
         self.builder = builder
         self.cond = cond
         self._types = types
@@ -4697,9 +4768,17 @@ class _IfHandle:
     def yield_(self, *values: Operand):
         return self.builder.yield_(*values)
 
+    def _agreed(self, i: int) -> Uniformity:
+        """How far the threads agree on result `i`."""
+        return _stated(self._uniform,
+                       _join([self.cond] + [r.yielded[i]
+                                            for r in (self._then, self._else)
+                                            if i < len(r.yielded)]),
+                       f'result {i} of a branch')
+
     def _finish(self):
         self.results = tuple(
-            self.builder.value(t, hint=f'sel{i}', uniform=self._uniform,
+            self.builder.value(t, hint=f'sel{i}', uniform=self._agreed(i),
                                layout=(self._layouts[i] if self._layouts
                                        else None))
             for i, t in enumerate(self._types))

@@ -523,7 +523,7 @@ class BatchLoop(AbstractInstruction):
             return Uniformity.MULTGROUP
         return Uniformity.MULT
 
-    def _index_uniformity(self):
+    def index_uniformity(self):
         """How uniform the element index is, and with it every guard on it.
 
         The multiplication's own, except where `uniform_scope` finds the
@@ -1384,7 +1384,7 @@ class BatchLoop(AbstractInstruction):
                 with writer.for_(start, self._count(writer),
                                  stride, hint=self._batch(0),
                                  index_type=SIZE, peel_index=peel,
-                                 uniform=self._index_uniformity(),
+                                 uniform=self.index_uniformity(),
                                  flag_word=self._flag_word(),
                                  lane_anchor=self._lane_anchor()) as loop:
                     # The induction *value*, not just its name.  Anything
@@ -1463,7 +1463,7 @@ class BatchLoop(AbstractInstruction):
             index = writer.rawexpr(self._block_id(), type_=SIZE,
                                    hint=self._batch(0), pure=True,
                                    movable=True,
-                                   uniform=self._index_uniformity())
+                                   uniform=self.index_uniformity())
             inside = writer.op('lt', BOOL, index, self._count(writer),
                                hint='inbatch0')
             with BatchLoop.batch_indices(writer) as bound:

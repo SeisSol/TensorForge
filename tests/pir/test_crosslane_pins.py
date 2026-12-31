@@ -226,11 +226,11 @@ def _an_expression_with_a_condition(t):
 
 def _put_away(t, value, elem=Datatype.F32):
     """`value` out of a register it was put into.  Every lane reads the same
-    slot, and nothing says of what is read there that it is the lane's own."""
+    slot, and each of them of a register of its own."""
     r = t.b.alloc(elem, (1,), MemSpace.REGISTER, hint='m', init='{}')
     t.b.store(r, value, 0)
     back = t.b.load(r, 0, hint='held')
-    assert back.uniformity is Uniformity.GRID and back.layout is None
+    assert back.uniformity is Uniformity.LANE and back.layout is None
     return back
 
 

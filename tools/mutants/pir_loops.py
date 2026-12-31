@@ -35,17 +35,6 @@ GROUPS['handedon'] = ('tests/pir/test_loop_carried.py', [
     ('a value made of what the trip has handed on already',
      sub(EMIT, '            if not written.isdisjoint(_NAMES.findall(src)):\n',
          '            if False:\n', 1)),
-    ('what goes round a loop the same for all lanes',
-     sub(BUILD, "            builder.value(t, hint=f'acc{i}', uniform=carried,\n",
-         "            builder.value(t, hint=f'acc{i}',\n", 1)),
-    ('what a loop leaves the same for all lanes',
-     sub(BUILD, "            self.builder.value(t, hint=f'res{i}', "
-                'uniform=self._carried,\n',
-         "            self.builder.value(t, hint=f'res{i}',\n", 1)),
-    ('what a branch leaves the same for all lanes',
-     sub(BUILD, "            self.builder.value(t, hint=f'sel{i}', "
-                'uniform=self._uniform,\n',
-         "            self.builder.value(t, hint=f'sel{i}',\n", 1)),
     ('an arm that some trips take counted for all',
      sub(EMIT, '            self._work_scale = scale * trips[0] // '
                'trips[1]\n', '', 1)),

@@ -569,7 +569,7 @@ def dpas_matmul(writer, C, A, B, M, N, K, kx, threads, dtype, ctx,
                             f'tensorforge::splitFloatTF32<{atom.n}>',
                             _run(writer, bhi, off, atom.n, 'bh'),
                             _run(writer, blo, off, atom.n, 'bl'),
-                            v, writes=(bhi, blo))
+                            v, writes=(bhi, blo), alike=True)
                 else:
                     # Stored split: each half is a plane of its own, so the
                     # halves are read one plane after the other and each is
@@ -584,7 +584,7 @@ def dpas_matmul(writer, C, A, B, M, N, K, kx, threads, dtype, ctx,
                                 f'tensorforge::castTF32<{atom.n}>',
                                 _run(writer, frag, b_offset(atom, k, 0),
                                      atom.n, hint),
-                                v, writes=(frag,))
+                                v, writes=(frag,), alike=True)
 
                 bterms, aterms = (bhi, blo), (ahi, alo)
                 for q, p in TF32_PLAN.products:

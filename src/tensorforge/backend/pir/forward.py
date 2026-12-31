@@ -75,7 +75,7 @@ from functools import cached_property
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .core import (BOOL, Access, BufferType, Effect, IRError, MemSpace, Op,
-                   ScalarType, Stmt, Uniformity, Value, replace, walk_stmts)
+                   ScalarType, Stmt, Value, lanes_agree, replace, walk_stmts)
 from .demand import Demand
 from .engines import kept_facts
 from .flow import Flow, TooLarge
@@ -715,7 +715,7 @@ class _Forward:
             if not found:
                 return None
             for _, o in found:
-                if (o[0] != 'value' or not flow.alike(o[1])
+                if (o[0] != 'value' or not lanes_agree(o[1])
                         or not flow._one_trip(o[1], writer, n)):
                     return None
                 held[o[1].id] = o[1]
@@ -730,10 +730,10 @@ class _Forward:
         flow = self.flow
         for p in flow.parents(s):
             if p.op == Op.IF:
-                if not flow.alike(p.cond):
+                if not lanes_agree(p.cond):
                     return False
             elif p.op == Op.FOR:
-                if not all(flow.alike(x) for x in p.loop_bounds):
+                if not all(map(lanes_agree, p.loop_bounds)):
                     return False
             elif p.op != Op.RAWBLOCK or p.text:
                 return False
@@ -760,8 +760,7 @@ class _Forward:
             if read is None:
                 return False
             lead, slot, image = read
-            v = b.load(image, slot, type_=s.target[0].type, hint='fwd',
-                       uniform=Uniformity.LANE)
+            v = b.load(image, slot, type_=s.target[0].type, hint='fwd')
         threads = self.flow.threads
         out = b.lane_broadcast(v, lane,
                                None if threads == self.exchange else threads,
@@ -856,7 +855,7 @@ class _Forward:
         lead, slot, image = read
         t = s.target[0].type
         b = self.scratch()
-        v = b.load(image, slot, type_=t, hint='fwd', uniform=Uniformity.LANE)
+        v = b.load(image, slot, type_=t, hint='fwd')
         number = b.const(c, t)
         picked = (b.op('select', t, g, v, number, hint='fwd') if register_lanes
                   else b.op('select', t, g, number, v, hint='fwd'))

@@ -195,11 +195,10 @@ def test_a_binding_the_wave_does_not_hold_alike_stays_global():
 
 
 def test_a_binding_is_as_uniform_as_what_it_is_computed_from():
-    """The declaration states the grid's level; the lane index it reads
-    makes it the lane's."""
+    """An address made of the lane's index is one address a lane."""
     b = IRBuilder(fptype=F32, context=_context())
     src = _binding(b, 'm1', b.thread_id('x'))
-    assert src.uniformity is Uniformity.GRID
+    assert src.uniformity is Uniformity.LANE
     b.load(src, 0)
     body = b.finish()
     assert pir.buffer_transfers(body, b.scratch, threads=64, wave=64) is body

@@ -3,15 +3,15 @@
 # SPDX-License-Identifier: MIT
 """A value `IRBuilder.declare` makes is not the same on every lane.
 
-`pir.flow._Alike` answers whether a value is the same on every lane of the
-multiplication, and `pir.forward` acts on the answer: a load of what another
-lane stored reads what its own lane stored where that is such a value
-(`Flow._same_on_every_lane`), and with `Options.forward_across` -- AMD's
-default -- every lane reads its own register where the registers the stores
-read hold one (`_Forward._held_alike`).  A declaration has no operands and,
-unless its caller says otherwise, the uniformity `GRID`, so it was taken for
-one.  But what it holds is written through a reference: AMD's DPP chain
-declares its accumulators and adds each lane's products into them with
+`pir.forward` asks of a value whether every lane of the multiplication holds
+the same (`core.lanes_agree`): a load of what another lane stored reads what
+its own lane stored where that is such a value (`Flow._same_on_every_lane`),
+and with `Options.forward_across` -- AMD's default -- every lane reads its own
+register where the registers the stores read hold one
+(`_Forward._held_alike`).  A declaration has no operands and, unless its
+caller said otherwise, claimed to be the same for the whole launch, so it was
+taken for one.  But what it holds is written through a reference: AMD's DPP
+chain declares its accumulators and adds each lane's products into them with
 `fmacdpp` (`primitives.amd.codegen._scalar_chain`), and so do the matrix
 paths, the exchange and Intel's SPMD DPAS.
 
@@ -23,8 +23,8 @@ the lanes dropped the store and read lane 0's own accumulator for all twelve
 rows: 180 of the 288 cells of `Q` wrong (gfx942 and gfx90a at the defaults,
 every AMD target written out).  The two operations alone (`ACROSS`) do the
 same: eleven of twelve cells of `Y` wrong, all but the one row lane 0 holds.
-NVIDIA declares its accumulators per lane (`primitives.nvidia._PER_LANE`)
-since its own `m8n8k4` epilogue went the same way.
+NVIDIA's `m8n8k4` epilogue had gone the same way before.  A declaration
+promises nothing any more (`IRBuilder.declare`).
 
 The host oracle runs a HIP build's DPP chain where it models one (R6's
 `kernel_eval`); without it those tests are skipped and the text says the
@@ -51,8 +51,7 @@ from harness.compare import apart
 from tensorforge.backend.pir import IRBuilder, verify
 from tensorforge.backend.pir.core import (INDEX, SIZE, BufferType, Effect,
                                           MemSpace, Op, ScalarType,
-                                          Uniformity, walk_stmts)
-from tensorforge.backend.pir.flow import Flow
+                                          Uniformity, lanes_agree, walk_stmts)
 from tensorforge.backend.pir.forward import forward_memory
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
@@ -123,9 +122,9 @@ def _shared_loads(body):
 
 
 def test_a_declaration_is_not_the_same_on_every_lane():
-    """Declared with the default uniformity, which says `GRID`, and added
-    into lane by lane: not the same on every lane, nor what is computed
-    from it -- while a value of numbers every lane holds alike is."""
+    """Declared without a word on that and added into lane by lane: not the
+    same on every lane, nor what is computed from it -- while a value of
+    numbers every lane holds alike is."""
     t = _Body()
     b = t.b
     acc = t.accumulator()
@@ -134,11 +133,10 @@ def test_a_declaration_is_not_the_same_on_every_lane():
     alike = b.op('mul', REAL, alpha, 2.0, hint='u')
     scaled = b.op('mul', REAL, acc, alike, hint='v')
     b.store(t.p, scaled, t.lane)
-    flow = Flow(t.finish(), LANES, 'shrMem', values=True, before=False)
-    assert acc.uniformity is Uniformity.GRID
-    assert not flow.alike(acc)
-    assert not flow.alike(scaled)
-    assert flow.alike(alike)
+    t.finish()
+    assert not lanes_agree(acc)
+    assert not lanes_agree(scaled)
+    assert lanes_agree(alike)
 
 
 @pytest.mark.parametrize('exchange', [None, LANES],

@@ -812,7 +812,7 @@ def test_d_declared_the_same_in_every_lane_is_refused():
     b = IRBuilder(fptype=Datatype.F32, context=_ctx())
     sa = b.alloc(Datatype.F32, (512,), MemSpace.SHARED, hint='sa',
                  extern='sa', arena='blk', offset=0)
-    d = [b.declare(hint='d') for _ in range(4)]
+    d = [b.declare(hint='d', uniform=Uniformity.GRID) for _ in range(4)]
     desc = b.matrix_desc(sa, 0, desc=PLAIN)
     with pytest.raises(IRError, match='register of D'):
         b.wgmma(8, [desc], desc, d)

@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import re
 from enum import Enum
-from typing import (Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set,
-                    Tuple)
+from typing import (Any, Dict, FrozenSet, Iterator, List, Mapping, Optional,
+                    Sequence, Set, Tuple)
 
 from tensorforge.common.basic_types import Datatype
 
@@ -23,8 +23,9 @@ from .schedule import can_reorder
 from .core import (RELAXED, Access, BufferType, Effect, IRError, MemSpace, Op,
                    Operand, Region, ScalarType, Stmt, TokenType, Value,
                    accesses_conflict, base_elem, collect_accesses,
-                   collect_effect, deep_uses, def_use, replace,
-                   value_operands, walk_stmts, Uniformity, Participants)
+                   collect_effect, deep_uses, def_use, join_layout, replace,
+                   value_operands, walk_stmts, written_in_place, Uniformity,
+                   Participants)
 from .asyncmem import check_commits, check_tokens
 from .block_reads import is_comment
 from . import engines
@@ -65,6 +66,7 @@ def verify(body: Tuple[Stmt, ...], strict: bool = True,
         diag.append(str(e))
 
     _check_scope(body, set(), diag, reachable_at=Uniformity.GRID, lanes=lanes)
+    diag.extend(_check_agreement(body))
     diag.extend(_check_dangling_names(body))
     diag.extend(_check_buffer_bounds(body))
 
@@ -261,6 +263,136 @@ def _brought_together(s: Stmt) -> bool:
     own = [v for v in s.operands() if v.uniformity <= Uniformity.LANE]
     return bool(own) and all(v.layout is not None
                              and not v.layout.is_distributed for v in own)
+
+
+def _agreed(x: Operand) -> Uniformity:
+    """How far the threads agree on `x` by all that is said of it: a value
+    whose layout has every lane hold the same is one that the multiplication
+    agrees on, whatever its uniformity claims (`_brought_together`)."""
+    if not isinstance(x, Value):
+        return Uniformity.GRID
+    if x.layout is not None and not x.layout.is_distributed:
+        return max(x.uniformity, Uniformity.MULT)
+    return x.uniformity
+
+
+def _made_of(s: Stmt) -> Iterator[Tuple[str, Value, Tuple[Operand, ...]]]:
+    """The numbers and addresses that `s` makes, by the name of their part in
+    it, each with all that it is made of.  None that one lane hands to the
+    others or that a lane reads out of registers of its own.  A lane that a
+    predicate holds off has nothing, and is not asked, unless the statement
+    says what it has (`other`, `unstored`)."""
+    made: List[Tuple[str, Value, Tuple[Operand, ...]]] = []
+    if s.op == Op.IF and len(s.regions) == 2:
+        for t, a, b in zip(s.target, *(r.yielded for r in s.regions)):
+            made.append(('result', t,
+                         (a,) if a is b else (s.args[0], a, b)))
+    elif s.op == Op.FOR:
+        counter, *carried = s.regions[0].args
+        lo, hi, step = s.args[:3]
+        ends = tuple(zip(s.loop_inits, s.regions[0].yielded))
+        made.append(('counter', counter, (lo, step)))
+        made += [('carried value', v, at) for v, at in zip(carried, ends)]
+        made += [('result', t, at + (lo, hi, step))
+                 for t, at in zip(s.target, ends)]
+    elif s.op == Op.WHILE:
+        made.append(('counter', s.induction,
+                     (s.loop_init, *s.regions[0].yielded)))
+    elif not s.regions and not (
+            s.op in (Op.RELAYOUT, Op.ALLOC) or s.attr('alike')
+            or _broadcasts(s) or _of_the_lane(s)):
+        beside = ((s.predicate, s.attr('other'))
+                  if s.attr('other') is not None or s.attr('unstored') else ())
+        made += [('value', t, (*s.args, *beside)) for t in s.target]
+    for part, v, of in made:
+        if isinstance(v.type, (ScalarType, BufferType)):
+            yield part, v, of
+
+
+def _broadcasts(s: Stmt) -> bool:
+    """Whether `s` reads one lane's element of a value spread over the lanes
+    into one that every lane holds (`IRBuilder.lane_broadcast`)."""
+    return (s.op == Op.EXTRACT and isinstance(s.args[0], Value)
+            and s.args[0].distributed and s.target[0].layout is not None
+            and not s.target[0].distributed)
+
+
+def _of_the_lane(s: Stmt) -> bool:
+    """Whether `s` reads registers: every lane has an array of its own, and
+    an index that all of them agree on says nothing of what stands there."""
+    return s.op == Op.LOAD and any(a.space is MemSpace.REGISTER
+                                   for a in s.accesses)
+
+
+def _check_agreement(body: Tuple[Stmt, ...]) -> List[str]:
+    """No value is said to be the same for more threads than what it is made
+    of (`Value.uniformity`).
+
+    How far a region is entered by all is read off its condition
+    (`_entry_uniformity`), and with it which barriers may stand in it: a flag
+    that differs between the elements of a block and claims the whole launch
+    lets a barrier of the block through, which some of its threads never
+    reach.
+
+    A value that is written in place (`IRBuilder.declare`) is made of all
+    that is written to it, by the threads that come there."""
+    diag = []
+    declared: Dict[int, Uniformity] = {}
+
+    def ask(s: Stmt, part: str, v: Value, held: Uniformity) -> None:
+        if v.uniformity > held:
+            diag.append(f'{s.op}: {part} {v!r} is said to be the same '
+                        f'{v.uniformity.name.lower()}-wide, and what it '
+                        f'is made of is so {held.name.lower()}-wide')
+
+    def walk(stmts: Tuple[Stmt, ...], reached: Uniformity) -> None:
+        for s in stmts:
+            for part, v, of in _made_of(s):
+                ask(s, part, v, min(map(_agreed, of), default=Uniformity.GRID))
+            if s.op == Op.DECLARE:
+                declared.update((t.id, reached) for t in s.target)
+            for v in written_in_place(s):
+                of = () if s.attr('alike') else s.args
+                held = min((_agreed(x) for x in (*of, s.predicate)
+                            if x is not v), default=Uniformity.GRID)
+                if reached < declared.get(v.id, Uniformity.GRID):
+                    held = min(held, reached)
+                ask(s, 'declared value', v, held)
+            if s.regions:
+                inside = min(reached, _entry_uniformity(s))
+                for r in s.regions:
+                    walk(r.body, inside)
+
+    walk(body, Uniformity.GRID)
+    return diag
+
+
+def settle(loop: Stmt) -> None:
+    """Say of what `loop` carries, and of all that is made of it, how far the
+    threads agree on it: in place, for the builder that is about to close the
+    loop.
+
+    That takes what a trip hands to the next, which the body has to be built
+    for.  Until then a carried value is taken to be what it starts at
+    (`IRBuilder.for_`), and a sum that starts at a number would be one number
+    for the whole launch, with whatever the body computes from it."""
+    changed: Set[int] = set()
+    moved = True
+    while moved:
+        moved = False
+        for s in walk_stmts((loop,)):
+            if s is not loop and changed.isdisjoint(deep_uses(s)):
+                continue
+            for _, v, of in _made_of(s):
+                held = min(map(_agreed, of), default=Uniformity.GRID)
+                if v.uniformity <= held or v is loop.induction:
+                    continue
+                object.__setattr__(v, 'uniformity', held)
+                if (held <= Uniformity.LANE and v.layout is not None
+                        and not v.layout.is_distributed):
+                    object.__setattr__(v, 'layout', join_layout(of))
+                changed.add(v.id)
+                moved = True
 
 
 def _risen(s: Stmt) -> set:

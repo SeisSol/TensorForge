@@ -328,9 +328,8 @@ GROUPS = {
         ('a binding the wave does not hold alike taken',
          sub(BUFFERS, '    if threads is not None and threads >= wave and threads % wave == 0:\n',
              '    if True:\n', 1)),
-        ('a binding taken at the level its declaration states',
-         sub(BUFFERS, '        for y in self._reads(x):\n',
-             '        for y in ():\n', 1)),
+        ("a lane's own binding taken",
+         sub(BUFFERS, ' or base.uniformity < least:\n', ':\n', 1)),
         ('a hint dropped from an access through the engine',
          sub(EMIT, '        nontemporal = (not atomic\n'
                    '                       and bool(self._cache_policy(s, datatype, length)))\n',
