@@ -5634,6 +5634,9 @@ class Lockstep:
                         it.budget -= 1
                         if it.budget < 0:
                             raise Abort('budget exhausted')
+            elif kind == 'while' and looped and any(
+                    _leaves(n) for n in node[2]):
+                yield from self._each_leaves(node, lanes, outside)
             elif kind == 'while':
                 # Left by a `break` every lane takes at once: the loops that
                 # break here -- the launch-control traversal -- leave on a
@@ -5662,6 +5665,36 @@ class Lockstep:
                 raise _Break(lanes)
             elif kind == 'block':
                 yield from self._exec(node[1], lanes, outside, looped)
+
+    def _each_leaves(self, node, lanes: List['Interp'],
+                     outside: FrozenSet[int]):
+        """A `while` inside of the traversal, which each lane leaves for
+        itself: where its `if (...) { break; }` holds for some, the others go
+        on behind it, and the lanes that have left wait behind the loop."""
+        inside = list(lanes)
+        while inside:
+            self._at(inside, outside)
+            inside = [it for it in inside if it.ev(node[1])]
+            for part in node[2]:
+                left = outside.union({it.lane for it in lanes}
+                                     - {it.lane for it in inside})
+                if not inside:
+                    break
+                if not _leaves(part):
+                    yield from self._exec([part], inside, left, True)
+                    continue
+                self._at(inside, left)
+                inside = [it for it in inside if not it.ev(part[1])]
+            for it in inside:
+                it.budget -= 1
+                if it.budget < 0:
+                    raise Abort('budget exhausted')
+
+
+def _leaves(node) -> bool:
+    """Whether `node` is `if (...) { break; }`."""
+    return (node[0] == 'if' and node[3] is None
+            and [n[0] for n in node[2]] == ['break'])
 
 
 #: `dim3 block(threads, mults, 1)` in the generated launcher.  The lane count

@@ -80,6 +80,32 @@ def test_an_opaque_zero_behind_an_expression():
     assert ('m0', 3) in plain and others == [plain, plain]
 
 
+def test_lanes_leave_a_loop_one_after_another():
+    """Lane `l` makes `l + 1` trips of the loop, and what it holds behind it
+    is what its own last one left: the others go on without it.  The loop
+    around them takes every lane twice."""
+    text = '''void kernel(float* m0) {
+      for (int e = 0; e < 2; ++e) {
+        float a = 1.0f;
+        int32_t trip = 0;
+        while (true) {
+          float b = (a * 2.0f);
+          a = b;
+          int32_t trips = (trip + 1);
+          bool leave = (trips > threadIdx.x);
+          if (leave) {
+            break;
+          }
+          a = (a + 1.0f);
+          trip = trips;
+        }
+        m0[((e * 4) + threadIdx.x)] = a;
+      }
+    }'''
+    left = ke.evaluate_wave(text, 4, seed=17, globals_only=True)
+    assert [left['m0', slot] for slot in range(8)] == [2, 6, 14, 30] * 2
+
+
 def test_a_copy_the_block_shares_is_whole_with_every_multiplication():
     """`preload_globals` copies its operator with every thread of the block
     -- a sixteenth of it by each multiplication on sm_86 -- so the kernel

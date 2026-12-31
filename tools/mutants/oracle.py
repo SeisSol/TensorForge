@@ -374,6 +374,17 @@ GROUPS['globalraces'] = (' '.join(
          'wave=gen._context.target.hw.vec_unit_length', 'wave=64', 1)),
 ])
 
+GROUPS['loopleft'] = (
+    'tests/oracle/test_oracle_block.py::'
+    'test_lanes_leave_a_loop_one_after_another', [
+        ('a loop left by all of its lanes at once',
+         sub(ORACLE, "            elif kind == 'while' and looped and any(\n",
+             "            elif kind == 'while' and False and any(\n", 1)),
+        ('a loop that a lane goes on in behind its exit',
+         sub(ORACLE, '                inside = [it for it in inside if not '
+                     'it.ev(part[1])]\n', '                continue\n', 1)),
+    ])
+
 GROUPS['reread'] = ('tests/oracle/test_races.py -k read_again', [
     ('an operand read again ahead of the stores of it',
      sub(ORACLE, '                or not all(self._ordered(0, other, when)\n'
