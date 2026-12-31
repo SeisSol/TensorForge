@@ -372,10 +372,8 @@ GROUPS = {
         ('two rounds where a chain of copies takes more',
          sub(FORWARD, 'ROUNDS = 4\n', 'ROUNDS = 2\n', 1)),
         ('the last load of an element asked before the first',
-         sub(FLOW, '                    self._fetched[(cells.key, cells.lead, block)].append(\n'
-                   '                        (load, r, lanes))\n',
-             '                    self._fetched[(cells.key, cells.lead, block)].insert(\n'
-             '                        0, (load, r, lanes))\n', 1)),
+         sub(FLOW, '        first = self._places.setdefault(load, len(self._places))\n',
+             '        first = -self._places.setdefault(load, len(self._places))\n', 1)),
         ('a load taken from a load the same round takes read as that one\'s value',
          sub(FORWARD, '            while v.id in mapped:\n'
                       '                v = mapped[v.id]\n', '', 1)),
@@ -564,6 +562,23 @@ GROUPS = {
                      '                out = self.evaluate_lanes(a if c else b, env, lanes, memo,\n',
              '            if True:\n'
              '                out = self.evaluate_lanes(a if c else b, env, lanes, memo,\n', 1)),
+    ]),
+
+    # The loads that a read may find a register of, by the condition the
+    # register was written under.
+    'earlierloads': ('tests/pir/test_flow.py', [
+        ('the loads under every other condition looked at',
+         sub(FLOW, '                 if under <= conds\n', '', 1)),
+        ('the loads under no condition left out under one',
+         sub(FLOW, '                 if under <= conds\n',
+             '                 if under == conds\n', 1)),
+        ('those under the condition of the read ahead of those before it',
+         sub(FLOW, '        return heapq.merge(*found, key=itemgetter(0))\n',
+             '        return [x for loads in reversed(found) for x in loads]\n', 1)),
+        ('a load where its value last went into a register, not where it first did',
+         sub(FLOW, '                loads.insert(bisect_left(loads, place, key=itemgetter(0)),\n'
+                   '                             (place, load, r, lanes))\n',
+             '                loads.append((place, load, r, lanes))\n', 1)),
     ]),
 
     # Memory kept in blocks, an access's lanes as one (`flow._Cells`).

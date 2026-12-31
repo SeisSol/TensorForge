@@ -88,8 +88,11 @@ with the answer.
 
 from __future__ import annotations
 
+import heapq
+from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass
+from operator import itemgetter
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from .core import (BufferType, Effect, MemSpace, Op, Stmt, Uniformity, Value,
@@ -692,10 +695,17 @@ class Flow:
         self.masks: FrozenSet = self._masks() if masks else frozenset()
         self._forwarded: Dict[int, List[Tuple[int, Tuple, Tuple[Reach, ...]]]] = {}
         #: Per block of memory, as in `_mem`: the loads whose value went into
-        #: a register, the first first, what each found there, and the lanes
-        #: whose element is in the block (`_fetches`).
-        self._fetched: Dict[Tuple, List[Tuple[int, Reach, int]]] = \
-            defaultdict(list)
+        #: a register, `(place, load, reach, lanes)`: what each found there,
+        #: and the lanes whose element is in the block (`_fetches`).  By the
+        #: conditions of the store into the register and by what the lanes
+        #: reach, the first first (`_places`): a kernel that does the same
+        #: under one condition after another reads an operator's element as
+        #: often as it has conditions, and finds it under its own alone.
+        self._fetched: Dict[Tuple, Dict[FrozenSet, Dict[
+            Tuple[_Reached, int], List[Tuple]]]] = {}
+        #: The loads whose value went into a register, by the order in which
+        #: they first did.
+        self._places: Dict[int, int] = {}
         #: Per execution of a load of memory: the registers its value went
         #: into, `(mask, cell, store)`.
         self._held: Dict[int, List[Tuple[int, Tuple, int]]] = defaultdict(list)
@@ -1404,8 +1414,8 @@ class Flow:
             reaches: Dict[Tuple, Reach] = {}
             for block, lanes in cells.at.spread(r.past):
                 lanes &= left
-                for earlier, found, held in self._fetched.get(
-                        (cells.key, cells.lead, block), ()):
+                for _, earlier, found, held in self._earlier(
+                        cells, r.past, block, conds):
                     if not lanes:
                         break
                     if found.writer != r.writer:
@@ -1430,6 +1440,21 @@ class Flow:
                                      key=lambda item: item[1] & -item[1]):
                 out.append((lanes, ('reg',) + key[0], (r, reaches[key])))
         return out
+
+    def _earlier(self, cells: _Cells, past: int, block: int, conds):
+        """Of the loads of `block` whose value went into a register
+        (`_fetched`) those that may hold what a lane reaches `past` its start
+        by `cells`, for a read under `conds`, the first first: where the read
+        does not stand under all conditions of the store into the register,
+        that holds it for certain for none."""
+        found = [loads for under, reached in self._fetched.get(
+                     (cells.key, cells.lead, block), {}).items()
+                 if under <= conds
+                 for (at, k), loads in reached.items()
+                 if self._same_elements(cells.at, past, at, k)]
+        if len(found) < 2:
+            return found[0] if found else ()
+        return heapq.merge(*found, key=itemgetter(0))
 
     def _same_elements(self, a: _Reached, j: int, b: _Reached, k: int) -> int:
         """The lanes that reach the same `j` past their start in `a` as `k`
@@ -1465,15 +1490,22 @@ class Flow:
         if not held:
             return
         self._held[load].extend(held)
-        for r in self.reach.get(load, ()):
+        conds = self.insts[n].conds
+        first = self._places.setdefault(load, len(self._places))
+        for i, r in enumerate(self.reach.get(load, ())):
             cells = r.cell
             if not isinstance(cells, _Cells):
                 continue
             for block, lanes in cells.at.spread(r.past):
                 lanes &= r.mask
-                if lanes:
-                    self._fetched[(cells.key, cells.lead, block)].append(
-                        (load, r, lanes))
+                if not lanes:
+                    continue
+                loads = self._fetched.setdefault(
+                    (cells.key, cells.lead, block), {}).setdefault(
+                        conds, {}).setdefault((cells.at, r.past), [])
+                place = first, i
+                loads.insert(bisect_left(loads, place, key=itemgetter(0)),
+                             (place, load, r, lanes))
 
     def _numbers(self, cell, lanes: int, conds) -> Dict[Any, int]:
         """The numbers `cell`, a register, holds for certain for the lanes of

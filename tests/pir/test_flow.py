@@ -219,6 +219,78 @@ def test_a_read_takes_what_some_of_its_lanes_loaded_before():
     assert [(m, o[0]) for m, o in found] == [(0xFF, 'reg')]
 
 
+def _condition(t, name):
+    return t.b.extern_value(name, BOOL, uniform=Uniformity.MULT, hint=name)
+
+
+def _found_in(flow, registers):
+    """Per load of memory, in order, which of `registers` hold what it
+    reads."""
+    return [{k for k, r in enumerate(registers)
+             for n in flow.executions(load)
+             for _, o in flow.forward.get(n, ())
+             if o[0] == 'reg' and o[1][0][1] == id(r)}
+            for load in _stmts(flow, Op.LOAD, MemSpace.GLOBAL)]
+
+
+def _in_turn(conditions):
+    """The same under one condition after another: each lane loads its
+    element of `q` into a register of the condition's own, and again."""
+    t = Body()
+    b = t.b
+    registers = [t.registers(f'r{k}', 1) for k in range(conditions)]
+    for k, r in enumerate(registers):
+        with b.if_(_condition(t, f'c{k}')):
+            b.store(r, b.load(t.q, t.lane), 0)
+            b.store(t.p, b.load(t.q, t.lane), t.lane)
+    return b.finish(), registers
+
+
+def test_a_read_looks_at_the_loads_it_may_find_a_register_of(monkeypatch):
+    """Not at those under another condition: a kernel with one after another
+    asks as much for each, however many went ahead."""
+    asked = []
+    compare = Flow._same_elements
+    monkeypatch.setattr(Flow, '_same_elements', lambda *a: (
+        asked.append(1), compare(*a))[1])
+    counts = []
+    for conditions in (4, 8, 16):
+        body, registers = _in_turn(conditions)
+        verify(body)
+        del asked[:]
+        f = Flow(body, LANES, arena='shrMem', values=True, before=False)
+        counts.append(len(asked))
+        assert _found_in(f, registers)[1::2] == [
+            {k} for k in range(conditions)]
+    assert counts == [counts[0], 2 * counts[0], 4 * counts[0]]
+
+
+def test_the_first_load_of_an_element_is_taken():
+    """Ahead of the one under the condition the read stands under, too; and
+    a value that went into a register under one condition, and into another
+    under the next, was loaded where it first did."""
+    t = Body()
+    b = t.b
+    registers = first, second, third = [
+        t.registers(f'r{k}', 1) for k in range(3)]
+    b.store(first, b.load(t.q, t.lane), 0)
+    with b.if_(_condition(t, 'c')):
+        b.store(second, b.load(t.q, t.lane), 0)
+        b.store(t.p, b.load(t.q, t.lane), t.lane)
+    ahead = b.load(t.q, t.element(1))
+    with b.if_(_condition(t, 'd')):
+        b.store(first, ahead, 0)
+    with b.if_(_condition(t, 'e')):
+        b.store(second, b.load(t.q, t.element(1)), 0)
+        b.store(third, ahead, 0)
+        b.store(t.p, b.load(t.q, t.element(1)), t.lane)
+    body = b.finish()
+    verify(body)
+    f = Flow(body, LANES, arena='shrMem', values=True, before=False)
+    found = _found_in(f, registers)
+    assert (found[2], found[-1]) == ({0}, {2})
+
+
 def test_an_index_that_picks_by_lane_is_asked_lane_by_lane():
     """Lanes below 16 store their own element of `q`, the others the one 32
     past theirs.  Each then reads the element 32 past its own: a lane above
