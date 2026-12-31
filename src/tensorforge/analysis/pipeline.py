@@ -373,8 +373,10 @@ def executed_flops(generator) -> Optional[int]:
         # The multi-element layout's lanes form: a lane is an element, and
         # the warps of the block share the group's elements, each with its
         # share of the work -- so an element's threads are the warps, and
-        # the count is the average warp's (`element_group.Lanes`).
-        lanes = group.warps
+        # the count is the average warp's (`element_group.Lanes`).  In the
+        # slot form a lane is a column of an element, each warp has elements
+        # of its own, and the lanes without a column compute like the others.
+        lanes = group.threads * group.warps / group.elements
     # A build that stacks elements counts the whole stack, as everything
     # else here does (`of`), and is divided by it for the same reason.
     stack = max(1, int(getattr(built, '_stack', 1) or 1))

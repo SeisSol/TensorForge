@@ -734,10 +734,11 @@ def test_the_terms_take_less_room_than_the_operators(precision, sparse,
     assert sum(st.volume for st in dense_section.stages) * size == dense
 
 
-def _executed(shape='volume', order=6, precision='s', **options):
+def _executed(shape='volume', order=6, precision='s', arch='sm_90',
+              **options):
     from tensorforge.analysis import pipeline
     gen = _generate(_descrs(shape, order, precision),
-                    _context('sm_90', precision, multi_element='force',
+                    _context(arch, precision, multi_element='force',
                              tensor_cores=False, **options))
     return pipeline.executed_flops(gen)
 
@@ -2500,6 +2501,17 @@ def test_the_lanes_forms_flops_are_its_cones(shape, order, precision):
     assert _executed(shape, order, precision, multi_element_fma='lanes',
                      short_literals=False) \
         == _lanes_flops(shape, order, precision)
+
+
+@pytest.mark.parametrize('shape', ['volume', 'derivative'])
+def test_the_slot_forms_flops_are_its_lanes(shape):
+    """Those of the lanes form, which computes the same, but on 32 lanes for
+    three elements of nine columns; however many warps are a block, each with
+    elements of its own."""
+    lanes = _executed(shape, 4, 's', multi_element_fma='lanes')
+    for arch in ('sm_90', 'sm_86'):
+        assert _executed(shape, 4, 's', arch=arch, multi_element_fma='slots'
+                         ) == pytest.approx(lanes * 32 / 27, rel=0.01)
 
 
 @pytest.mark.parametrize('shape,order,precision', [
