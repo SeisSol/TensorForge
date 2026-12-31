@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""Defects of the program's loops that each lane leaves for itself."""
+"""Defects of the program's loops: those that each lane leaves for itself, and
+what goes from one trip to the next."""
 
 from .edits import sub
-from .files import CARRY, CORE, EMIT, ORACLE, PASSES
+from .files import BUILD, CARRY, CORE, EMIT, ORACLE, PASSES
 
 GROUPS = {}
 
@@ -27,6 +28,29 @@ GROUPS['laneloops'] = ('tests/pir/test_lane_loops.py', [
          '        if t.op == Op.FOR or t.op == Op.WHILE:\n', 1)),
     ('a read taken ahead of the exit it stands behind',
      sub(PASSES, '        left = left or s.op == Op.EXIT\n', '', 1)),
+])
+
+#: What goes from trip to trip, and arms that some of the trips take.
+GROUPS['handedon'] = ('tests/pir/test_loop_carried.py', [
+    ('a value made of what the trip has handed on already',
+     sub(EMIT, '            if not written.isdisjoint(_NAMES.findall(src)):\n',
+         '            if False:\n', 1)),
+    ('what goes round a loop the same for all lanes',
+     sub(BUILD, "            builder.value(t, hint=f'acc{i}', uniform=carried,\n",
+         "            builder.value(t, hint=f'acc{i}',\n", 1)),
+    ('what a loop leaves the same for all lanes',
+     sub(BUILD, "            self.builder.value(t, hint=f'res{i}', "
+                'uniform=self._carried,\n',
+         "            self.builder.value(t, hint=f'res{i}',\n", 1)),
+    ('what a branch leaves the same for all lanes',
+     sub(BUILD, "            self.builder.value(t, hint=f'sel{i}', "
+                'uniform=self._uniform,\n',
+         "            self.builder.value(t, hint=f'sel{i}',\n", 1)),
+    ('an arm that some trips take counted for all',
+     sub(EMIT, '            self._work_scale = scale * trips[0] // '
+               'trips[1]\n', '', 1)),
+    ('what stands behind such an arm counted as the arm',
+     sub(EMIT, '                self._work_scale = scale\n', '', 1)),
 ])
 
 #: The registers of a loop that each lane leaves for itself, asked of a body

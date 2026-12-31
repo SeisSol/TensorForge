@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import re
 
 import pytest
 
@@ -27,11 +28,13 @@ from harness import places
 from tensorforge.backend.pir import emit, optimize, verify, walk
 from tensorforge.backend.pir.asyncmem import schedule_async
 from tensorforge.backend.pir.build import IRBuilder
-from tensorforge.backend.pir.core import (TOKEN, BufferType, Effect, IRError,
-                                          MemSpace, Op, ScalarType)
+from tensorforge.backend.pir.core import (BOOL, TOKEN, BufferType, Effect,
+                                          IRError, MemSpace, Op, ScalarType,
+                                          Uniformity)
 from tensorforge.backend.writer import Writer
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
+from tensorforge.common.metrics import BuildMetrics
 from tensorforge.common.options import Options
 from tensorforge.common.target import Target
 from tensorforge.generators.generator import Generator
@@ -62,6 +65,74 @@ def test_a_loop_carries_a_scalar():
     assert src.count('for (') == 1, src
     assert 'float v3_acc0 = 0.0f;' in src, src
     assert 'v3_acc0 = (v3_acc0 + ' in src, src
+
+
+def test_a_loop_hands_on_the_values_of_the_trip_that_ends():
+    """Two that change places, the second with the first added to it: neither
+    is made of what the other's variable has got already."""
+    b = IRBuilder(fptype=Datatype.F32)
+    f32 = ScalarType(Datatype.F32)
+    x, y = (b.alloc(Datatype.F32, (32,), MemSpace.GLOBAL, hint=name,
+                    extern=name) for name in ('m0', 'm1'))
+    lane = b.thread_id('x')
+    with b.for_(0, 3, 1, inits=(b.load(x, lane), b.load(y, lane)),
+                types=(f32, f32)) as f:
+        f.yield_(f.iter_args[1], b.op('add', f32, *f.iter_args))
+    b.store(x, f.results[0], lane)
+    b.store(y, f.results[1], lane)
+    body = b.finish()
+    verify(body)
+    text = re.sub(r'^float m\d\[.*$', '', _emit(body), flags=re.M)
+    mem = kernel_eval.evaluate_wave('void k() {\n' + text + '\n}', 32,
+                                    seed=5, globals_only=True)
+    slot = kernel_eval.Slot(5)
+    for i in range(32):
+        now = slot.read('m0', i), slot.read('m1', i)
+        for _ in range(3):
+            now = now[1], now[0] + now[1]
+        assert (mem[('m0', i)], mem[('m1', i)]) == pytest.approx(now), i
+
+
+@pytest.mark.parametrize('uniform', [Uniformity.LANE, Uniformity.GRID])
+def test_what_a_loop_and_a_branch_hand_on_agrees_as_far_as_is_said(uniform):
+    b = IRBuilder(fptype=Datatype.F32)
+    f32 = ScalarType(Datatype.F32)
+    zero = b.const(0.0, f32)
+    with b.for_(0, 8, 1, inits=(zero,), types=(f32,), carried=uniform) as f:
+        arms = b.if_else(b.op('lt', BOOL, f.induction, 4), (f32,),
+                         uniform=uniform)
+        with arms.then():
+            arms.yield_(f.iter_args[0])
+        with arms.otherwise():
+            arms.yield_(zero)
+        f.yield_(arms.result)
+    b.finish()
+    assert [v.uniformity for v in (*f.iter_args, *f.results, *arms.results)
+            ] == [uniform] * 3
+
+
+@pytest.mark.parametrize('active,flops', [(None, 24), ((2, 8), 12),
+                                          ((1, 8), 10)])
+def test_what_some_of_the_trips_compute_counts_for_those(active, flops):
+    """`trips_active` of a condition, for the emitter's count of the work:
+    of the arm alone, not of the sum behind it."""
+    b = IRBuilder(fptype=Datatype.F32)
+    f32 = ScalarType(Datatype.F32)
+    g = b.alloc(Datatype.F32, (32,), MemSpace.GLOBAL, hint='g', extern='g')
+    lane = b.thread_id('x')
+    with b.for_(0, 8, 1, inits=(b.load(g, lane),), types=(f32,)) as f:
+        arms = b.if_else(b.op('lt', BOOL, f.induction, 2), (f32,), attrs=(
+            () if active is None else (('trips_active', active),)))
+        with arms.then():
+            arms.yield_(b.op('fma', f32, *f.iter_args, 2.0, 1.0))
+        with arms.otherwise():
+            arms.yield_(f.iter_args[0])
+        f.yield_(b.op('add', f32, arms.result, 1.0))
+    b.store(g, f.results[0], lane)
+    metrics = BuildMetrics()
+    emit(placed(b.finish()), Writer(), Target('sm_90', 'cuda'),
+         metrics=metrics)
+    assert metrics.emitted_flops == flops
 
 
 def test_a_loop_carries_an_async_token():

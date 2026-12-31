@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import contextlib
 import re
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import (Any, Dict, FrozenSet, List, Optional, Sequence, Set,
+                    Tuple)
 
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.matrix.tensor import Tensor
@@ -164,6 +165,9 @@ _LOOP_OVERHEAD = 3
 _MIX_SPACES = {MemSpace.GLOBAL: 'global', MemSpace.PARAM: 'global',
                MemSpace.CONSTANT: 'constant', MemSpace.SHARED: 'shared',
                MemSpace.SCRATCH: 'local'}
+
+#: The names in a piece of text.
+_NAMES = re.compile(r'\b[A-Za-z_]\w*')
 
 #: Calls that go to the transcendental unit (MUFU, `v_exp`, ...), as a whole
 #: name: `sin` is not `single`.
@@ -1981,12 +1985,7 @@ class Emitter:
             return
 
         if op == Op.YIELD:
-            for target, val in zip(yield_to, s.args):
-                if target is None:      # token: lives only in the IR
-                    continue
-                src = self.operand(val)
-                if src != target:
-                    w(f'{target} = {src};')
+            self._emit_yield(s, yield_to)
             return
 
         if op == Op.RAWSTMT:
@@ -2690,6 +2689,28 @@ class Emitter:
 
     # -- control flow ------------------------------------------------------ #
 
+    def _emit_yield(self, s: Stmt, yield_to: Sequence[Optional[str]]) -> None:
+        """What a region hands on, each value into its variable: all of them
+        as they are ahead of the first assignment.  One that reads a variable
+        assigned ahead of it here goes through a name of its own."""
+        w = self.writer
+        moves = [(target, self.operand(val), val)
+                 for target, val in zip(yield_to, s.args)
+                 if target is not None]     # token: lives only in the IR
+        written: Set[str] = set()
+        held = {}
+        for target, src, val in moves:
+            if src == target:
+                continue
+            if not written.isdisjoint(_NAMES.findall(src)):
+                held[target] = f'{target}_next'
+                w(f'const {self.ctype(val.type, val)} {held[target]} = '
+                  f'{src};')
+            written.add(target)
+        for target, src, _ in moves:
+            if src != target:
+                w(f'{target} = {held.get(target, src)};')
+
     def _emit_for(self, s: Stmt) -> None:
         w = self.writer
         lo, hi, step = s.loop_bounds
@@ -2832,6 +2853,10 @@ class Emitter:
         converged = self._converged
         diverges = share is not None or getattr(
             s.cond, 'uniformity', Uniformity.LANE) < Uniformity.MULT
+        # And one that some of the trips of the loop around it pass, how many
+        # of how many: what those compute counts for as often.
+        scale = self._work_scale
+        trips = s.attr('trips_active') or (1, 1)
         cond = _unwrap(self.operand(s.cond))
         # The element blocks' two bodies (`BatchLoop._emit_versions`): an
         # element runs one of them, so the code an element's run fetches is
@@ -2844,11 +2869,13 @@ class Emitter:
         with then:
             if share is not None:
                 self._lane_scale = outer * share
+            self._work_scale = scale * trips[0] // trips[1]
             self._converged = converged and not diverges
             try:
                 self._emit_body(s.regions[0].body, tuple(targets))
             finally:
                 self._lane_scale = outer
+                self._work_scale = scale
                 self._converged = converged
         if marks is not None:
             marks.append(self._code_mark())

@@ -3484,7 +3484,8 @@ class IRBuilder:
              uniform=Uniformity.GRID, index_type=None,
              rolled: bool = False,
              flag_word: Optional[str] = None,
-             lane_anchor: bool = False) -> '_ForHandle':
+             lane_anchor: bool = False,
+             carried=Uniformity.GRID) -> '_ForHandle':
         """A loop.  ``extern`` is for loops the macro layer owns.
 
         An inner loop is the IR's own and picks its induction variable's name.
@@ -3505,7 +3506,7 @@ class IRBuilder:
         `threadIdx.y + blockDim.y * blockIdx.x` and the rows of a block hold
         different elements.  Entering the body is agreed no further than the
         variable that decides it, so this is what bounds the barriers legal
-        inside.
+        inside.  `carried` is the same of the values the loop carries.
 
         `rolled` says the loop stands for repeated code that could have been
         written out instead -- a merged run -- so a count of the code it would
@@ -3527,7 +3528,7 @@ class IRBuilder:
         return _ForHandle(self, lo, hi, step, tuple(inits), tuple(types),
                           unroll, hint, extern, next_index, peel_index,
                           uniform, index_type, rolled, flag_word,
-                          lane_anchor)
+                          lane_anchor, carried)
 
     def while_(self, init: Operand, hint: str = 'i', extern: str = None,
                uniform=Uniformity.GRID, index_type=None,
@@ -3556,12 +3557,15 @@ class IRBuilder:
 
     def if_else(self, cond: Operand, types: Sequence[Any],
                 layouts: Optional[Sequence[Optional[RegisterLayout]]] = None,
-                attrs: Tuple = ()) -> '_IfHandle':
+                attrs: Tuple = (), uniform=Uniformity.GRID) -> '_IfHandle':
         """``layouts``, one per result, is how each is spread over the lanes,
         where the caller knows: the arms produce it, and nothing downstream
-        can derive it from the branch.  ``attrs`` are the statement's, as
-        `if_` takes them: `lanes_active` for a guard of the lanes."""
-        return _IfHandle(self, cond, tuple(types), attrs, layouts=layouts)
+        can derive it from the branch; ``uniform`` how far each agrees across
+        threads.  ``attrs`` are the statement's, as `if_` takes them:
+        `lanes_active` for a guard of the lanes, `trips_active` for one that
+        some of a loop's trips pass."""
+        return _IfHandle(self, cond, tuple(types), attrs, layouts=layouts,
+                         uniform=uniform)
 
     # -- transfers --------------------------------------------------------- #
 
@@ -4369,7 +4373,7 @@ class _ForHandle:
     def __init__(self, builder, lo, hi, step, inits, types, unroll, hint,
                  extern=None, next_index=None, peel_index=None,
                  uniform=Uniformity.GRID, index_type=None, rolled=False,
-                 flag_word=None, lane_anchor=False):
+                 flag_word=None, lane_anchor=False, carried=Uniformity.GRID):
         if len(inits) != len(types):
             raise IRError('for_: one result type per init value required')
         self._extern = extern
@@ -4394,6 +4398,7 @@ class _ForHandle:
         self._args = (lo, hi, step) + inits
         self._types = types
         self._unroll = unroll
+        self._carried = carried
         if _as_uniformity(uniform) <= Uniformity.LANE:
             # The lanes count from starts of their own, so the induction is
             # no more known than the lane's index it starts at -- not the
@@ -4411,7 +4416,7 @@ class _ForHandle:
         if all(isinstance(x, Integral) for x in (lo, hi, step)):
             builder.counted[self.induction.id] = range(lo, hi, step)
         self.iter_args = tuple(
-            builder.value(t, hint=f'acc{i}',
+            builder.value(t, hint=f'acc{i}', uniform=carried,
                           layout=(inits[i].layout
                                   if i < len(inits) and isinstance(inits[i], Value)
                                   else None))
@@ -4438,7 +4443,7 @@ class _ForHandle:
         # Same argument on the way out: a result is the last value the body
         # yielded, and yielding does not redistribute.
         self.results = tuple(
-            self.builder.value(t, hint=f'res{i}',
+            self.builder.value(t, hint=f'res{i}', uniform=self._carried,
                                layout=(region.yielded[i].layout
                                        if i < len(region.yielded)
                                        and isinstance(region.yielded[i], Value)
@@ -4616,11 +4621,13 @@ class _RolesHandle:
 
 
 class _IfHandle:
-    def __init__(self, builder, cond, types, attrs=(), layouts=None):
+    def __init__(self, builder, cond, types, attrs=(), layouts=None,
+                 uniform=Uniformity.GRID):
         self.builder = builder
         self.cond = cond
         self._types = types
         self._attrs = tuple(attrs)
+        self._uniform = uniform
         self._layouts = tuple(layouts) if layouts is not None else None
         self._then: Optional[Region] = None
         self._else: Optional[Region] = None
@@ -4659,7 +4666,7 @@ class _IfHandle:
 
     def _finish(self):
         self.results = tuple(
-            self.builder.value(t, hint=f'sel{i}',
+            self.builder.value(t, hint=f'sel{i}', uniform=self._uniform,
                                layout=(self._layouts[i] if self._layouts
                                        else None))
             for i, t in enumerate(self._types))
