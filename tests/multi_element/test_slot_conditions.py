@@ -363,6 +363,25 @@ def test_what_an_assignment_leaves_is_zero(part, copied):
     assert verdict.right, verdict
 
 
+@pytest.mark.oracle
+@pytest.mark.parametrize('first,between,last', [
+    ('', '', ''), ('p', '', 'p'), ('', '', 'p'), ('', 'p', ''),
+    ('p', 'q', 'p'), ('p', 'p', 'p')])
+def test_a_trace_of_what_is_added_to_before_it_is_read(first, between, last):
+    """`W = K A; A += L B; C = K W`: the phase of `C` computes `W`, and `A` is
+    another by then.  Said of the caller's order: in the phases' own every
+    step stands where it runs."""
+    ops = _of()
+    ops.product('W', 'K', 'A', when=first)
+    ops.product('A', 'L', 'B', add=True, when=between)
+    ops.product('C', 'K', 'W', when=last)
+    gen = ops.build('sm_90a', **carry.SLOTS)
+    assert gen.built._element_group is None
+    assert gen.built._group_refusal == (
+        'A is read as it was by a step that runs behind one that writes it')
+    assert ops.wrong_in(gen) == {}
+
+
 # -- the text --------------------------------------------------------------- #
 
 def test_operations_of_one_condition_are_asked_for_once():

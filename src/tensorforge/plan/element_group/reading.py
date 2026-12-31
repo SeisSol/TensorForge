@@ -582,12 +582,13 @@ def classify(descrs: Sequence, rows: bool = False
     if updated:
         products = _raised_first(products)
     section = _section(_steps(products), dtype)
-    if section.flags:
-        section = _section(in_order(section), dtype)
+    # By the caller's order: in that of the phases a step comes where it runs.
     late = _overwritten(section)
     if late is not None:
         return None, (f'{late.alias} is read as it was by a step that runs '
                       f'behind one that writes it')
+    if section.flags:
+        section = _section(in_order(section), dtype)
     if gathered:
         section = dataclasses.replace(section, gathered=True)
     if part is not None or tail is not None:

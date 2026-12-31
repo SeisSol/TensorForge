@@ -76,6 +76,9 @@ GROUPS = {
          sub(ME_GROUP, "    return (first != int(box.lower()[0])\n            or columns", "    return (columns", 1)),
         ("columns beside a window left as memory had them",
          sub(ME_GROUP, "            or columns != (int(box.lower()[1]), int(box.upper()[1]))\n", "", 1)),
+        ("a trace of what has been added to since",
+         sub(ME_GROUP, "    late = _overwritten(section)\n",
+             "    late = _overwritten(_section(in_order(section), dtype) if section.flags else section)\n", 1)),
         # The bits of one number.
         ("two bits of a number one condition",
          sub(ME_GROUP, "                      flag.negated, flag.bit) for flag in when)\n",
