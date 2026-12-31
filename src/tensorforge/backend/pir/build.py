@@ -36,7 +36,7 @@ from .core import (BOOL, INDEX, RELAXED, SCALAR_LAYOUT, Access, BufferType,
                    Uniformity, SIZE, StackedAddress, collect_accesses)
 from . import engines
 from .repeats import Repeats
-from .roles import Role, RoleSplit, SplitHandle
+from .roles import Role, RoleSplit, SplitHandle, split_into
 from .transfers import tagged
 
 
@@ -134,7 +134,8 @@ def _cons_key(name: str, type_, args: Tuple[Operand, ...], extra=None):
 class _Scope:
     """One entry of the builder's block stack."""
 
-    __slots__ = ('body', 'args', 'kind', 'avail', 'loop', 'carried', 'late')
+    __slots__ = ('body', 'args', 'kind', 'avail', 'loop', 'carried', 'late',
+                 'waiting')
 
     def __init__(self, args: Tuple[Value, ...] = (), kind: str = 'root',
                  loop: bool = False):
@@ -157,6 +158,9 @@ class _Scope:
         #: The buffers bound here because something here asked for them
         #: (`IRBuilder.bind_late`), with the body index of each.
         self.late: Dict[str, Tuple[Value, int]] = {}
+        #: What joins the body here once all of it is built, with the part it
+        #: waits for (`IRBuilder.waits`).
+        self.waiting: Dict[Any, str] = {}
 
 
 _BARRIER_ALIASES = {'wave': Participants.WAVE, 'warp': Participants.WAVE,
@@ -3518,6 +3522,7 @@ class IRBuilder:
         if not self._stack:
             raise IRError('popped the root scope')
         if check:
+            self._check_whole(scope)
             for _, vid, then, key, value in scope.carried:
                 if self._version.get(vid, 0) != then:
                     raise IRError(
@@ -3530,6 +3535,21 @@ class IRBuilder:
                         f'write the result in place (`accumulate`, '
                         f'`assign`)')
         return Region(args=scope.args, body=tuple(scope.body))
+
+    def waits(self, what, part: Optional[str]) -> None:
+        """`what` joins the body where its `part` is built as well, or, with
+        None, has all of its parts: a branch with two arms, a block that is
+        split into roles."""
+        if part is None:
+            self._stack[-1].waiting.pop(what, None)
+        else:
+            self._stack[-1].waiting[what] = part
+
+    @staticmethod
+    def _check_whole(scope: _Scope) -> None:
+        for what, part in scope.waiting.items():
+            raise IRError(f'{what} waits for {part}, which was not built: '
+                          f'nothing of it would be in the body')
 
     # -- structured control flow ------------------------------------------- #
 
@@ -3678,22 +3698,24 @@ class IRBuilder:
         depth = len(self._stack)
         undo_mark = len(self._undo)
         writes = (dict(self._version), self._carry_seq)
+        waiting = dict(scope.waiting)
         spec = _Speculation()
         try:
             yield spec
         except Exception:
             self._rollback(scope, mark, counter, names, depth, undo_mark,
-                           objects, writes)
+                           objects, writes, waiting)
             raise
         if spec.discarded:
             self._rollback(scope, mark, counter, names, depth, undo_mark,
-                           objects, writes)
+                           objects, writes, waiting)
         elif len(self._stack) != depth:
             raise IRError('speculative block left the scope stack unbalanced')
 
-    def _rollback(self, scope, mark, counter, names, depth, undo_mark=0,
-                  objects=(0, None), writes=None):
+    def _rollback(self, scope, mark, counter, names, depth, undo_mark,
+                  objects, writes, waiting):
         del scope.body[mark:]
+        scope.waiting = waiting
         self._epoch += 1
         # Whatever the attempt shared points into the part of the body that
         # just went away, so it may not be handed to the next caller.
@@ -3708,18 +3730,16 @@ class IRBuilder:
         if objects[1] is not None:
             self._alloc.objects = objects[1]
         del self._stack[depth:]
-        if writes is not None:
-            # ... nor writes in place (`_wrote`), which would move the keys
-            # of every later read of what the attempt wrote -- and with them
-            # what is shared, the text, which
-            # `test_generation_is_deterministic` checks -- nor the reads it
-            # recorded in the loops around it (`_carry`), for a loop to
-            # refuse a share the body never made.
-            self._version, seq = writes
-            self._carry_seq = seq
-            for open_ in self._stack:
-                if open_.carried:
-                    open_.carried = [r for r in open_.carried if r[0] <= seq]
+        # ... nor writes in place (`_wrote`), which would move the keys of
+        # every later read of what the attempt wrote -- and with them what is
+        # shared, the text, which `test_generation_is_deterministic` checks --
+        # nor the reads it recorded in the loops around it (`_carry`), for a
+        # loop to refuse a share the body never made.
+        self._version, seq = writes
+        self._carry_seq = seq
+        for open_ in self._stack:
+            if open_.carried:
+                open_.carried = [r for r in open_.carried if r[0] <= seq]
         # State the attempt wrote *outside* the body, newest first.
         #
         # Everything above is bookkeeping this builder owns; this is not.  A
@@ -4340,6 +4360,7 @@ class IRBuilder:
     def finish(self) -> Tuple[Stmt, ...]:
         if len(self._stack) != 1:
             raise IRError(f'{len(self._stack) - 1} scope(s) left open')
+        self._check_whole(self._stack[0])
         body = tuple(self._prologue) + tuple(self._stack[0].body)
         if self._named:
             # The named barriers the roles and rings took (PVC, ESIMD),
@@ -4699,6 +4720,9 @@ class _RolesHandle:
         self.roles = tuple(roles)
         self._regions: List[Optional[Region]] = [None, None]
 
+    def __str__(self) -> str:
+        return split_into(self.roles)
+
     @contextmanager
     def _region(self, i):
         self.builder.push(kind='if')
@@ -4709,17 +4733,21 @@ class _RolesHandle:
             self.builder._roles.pop()
         self._regions[i] = self.builder.pop()
 
+    @contextmanager
     def then(self):
-        return self._region(0)
+        with self._region(0):
+            yield self
+        self.builder.waits(self, f'the role {self.roles[1].name}')
 
     @contextmanager
     def otherwise(self):
+        if self._regions[0] is None:
+            raise IRError(f'{self}: the second one built ahead of the first')
         with self._region(1):
             yield self
-        regions = tuple(r for r in self._regions if r is not None)
-        if len(regions) != 2:
-            raise IRError('the roles of a block are two regions')
-        self.builder.emit(Stmt(op=Op.IF, args=(self.cond,), regions=regions,
+        self.builder.waits(self, None)
+        self.builder.emit(Stmt(op=Op.IF, args=(self.cond,),
+                               regions=tuple(self._regions),
                                pure=False, movable=False,
                                attrs=(('roles', self.roles),)))
 
@@ -4737,6 +4765,9 @@ class _IfHandle:
         self._else: Optional[Region] = None
         self.results: Tuple[Value, ...] = ()
 
+    def __str__(self) -> str:
+        return f'a branch on {self.cond!r}'
+
     # `with builder.if_(cond):` -- guard, no results
     def __enter__(self) -> '_IfHandle':
         if self._types:
@@ -4745,7 +4776,7 @@ class _IfHandle:
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        region = self.builder.pop()
+        region = self.builder.pop(check=exc_type is None)
         if exc_type is not None:
             return False
         self.builder.emit(Stmt(op=Op.IF, args=(self.cond,), regions=(region,),
@@ -4757,12 +4788,16 @@ class _IfHandle:
         self.builder.push(kind='if')
         yield self
         self._then = self.builder.pop()
+        self.builder.waits(self, 'its second arm')
 
     @contextmanager
     def otherwise(self):
+        if self._then is None:
+            raise IRError(f'{self}: the second arm built ahead of the first')
         self.builder.push(kind='if')
         yield self
         self._else = self.builder.pop()
+        self.builder.waits(self, None)
         self._finish()
 
     def yield_(self, *values: Operand):
@@ -4782,10 +4817,9 @@ class _IfHandle:
                                layout=(self._layouts[i] if self._layouts
                                        else None))
             for i, t in enumerate(self._types))
-        regions = tuple(r for r in (self._then, self._else) if r is not None)
         self.builder.emit(Stmt(op=Op.IF, target=self.results, args=(self.cond,),
-                               regions=regions, pure=False, movable=False,
-                               attrs=self._attrs))
+                               regions=(self._then, self._else), pure=False,
+                               movable=False, attrs=self._attrs))
 
     @property
     def result(self) -> Value:

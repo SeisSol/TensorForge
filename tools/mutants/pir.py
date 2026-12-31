@@ -585,10 +585,10 @@ GROUPS = {
                     "            self.text.lstrip()) is not None)\n",
              "        self.builder.push(kind='rawblock')\n", 1)),
         ("a discarded attempt's writes kept",
-         sub(BUILD, "            self._version, seq = writes\n", "            _, seq = writes\n", 1)),
+         sub(BUILD, "        self._version, seq = writes\n", "        _, seq = writes\n", 1)),
         ("a discarded attempt's reads held against the loop around it",
-         sub(BUILD, "                    open_.carried = [r for r in open_.carried if r[0] <= seq]\n",
-             "                    pass\n", 1)),
+         sub(BUILD, "                open_.carried = [r for r in open_.carried if r[0] <= seq]\n",
+             "                pass\n", 1)),
         ("a loop's close checked while an exception is on its way out",
          sub(BUILD, "        region = self.builder.pop(check=exc_type is None)\n        if exc_type is not None:\n"
                     "            return False\n        # Same argument on the way out",

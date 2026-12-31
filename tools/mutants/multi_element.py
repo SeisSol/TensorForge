@@ -421,9 +421,10 @@ GROUPS = {
          sub(ME_SECTION, '    (_sparse if step.terms is not None else _per_output)(trip, step)\n',
              '    _per_output(trip, step)\n', 1)),
         ('an if with results losing its statement\'s attributes',
-         sub(BUILD, '                               regions=regions, pure=False, movable=False,\n'
-                    '                               attrs=self._attrs))\n',
-             '                               regions=regions, pure=False, movable=False))\n', 1)),
+         sub(BUILD, '                               regions=(self._then, self._else), pure=False,\n'
+                    '                               movable=False, attrs=self._attrs))\n',
+             '                               regions=(self._then, self._else), pure=False,\n'
+             '                               movable=False))\n', 1)),
         # The lanes form (`element_group.Lanes`, `multi_element._lanes`,
         # `Trip.LANE_GROUP`): its plan and cones, the walk, the row tiles,
         # the column's write-back, the traversal and the count.

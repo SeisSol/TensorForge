@@ -1273,6 +1273,9 @@ class Emitter:
     def base_name(self, base: Operand) -> str:
         if isinstance(base, Value):
             return self.name(base)
+        if base is None:
+            raise IRError('an access to no buffer: what built it has no '
+                          'binding of the operand it names')
         return getattr(base, 'name', str(base))
 
     def _splits(self, s: Stmt) -> bool:

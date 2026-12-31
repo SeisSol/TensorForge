@@ -4,8 +4,8 @@
 """Defects of what a body says of itself, and of the check that asks."""
 
 from .edits import sub
-from .files import (ABSTR, BUILD, CORE, ENGINES, GEN, OPTIONS, PASSES,
-                    PASS_MANAGER, PIPE, SYM, WRAP)
+from .files import (ABSTR, BUILD, CORE, EMIT, ENGINES, GEN, OPTIONS, PASSES,
+                    PASS_MANAGER, PIPE, ROLES, SYM, WRAP)
 
 GROUPS = {}
 
@@ -222,4 +222,50 @@ GROUPS['irverify'] = ('tests/pir/test_claims.py', [
          "        env='TF_IR_VERIFY',\n        parse=parse_ir_verify,\n", 1)),
     ('any word taken',
      sub(OPTIONS, "  if value not in ('off', 'ends', 'passes'):\n", "  if False:\n", 1)),
+])
+
+#: What joins the body only once all of it is built.
+GROUPS['unfinished'] = ('tests/pir/test_unfinished_branches.py', [
+    ('half a branch forgotten where its scope ends',
+     sub(BUILD, '            self._check_whole(scope)\n', '            pass\n',
+         1)),
+    ('forgotten where the body ends',
+     sub(BUILD, '        self._check_whole(self._stack[0])\n', '', 1)),
+    ('no second arm waited for',
+     sub(BUILD, "        self.builder.waits(self, 'its second arm')\n", '',
+         1)),
+    ('nor a second role',
+     sub(BUILD, "        self.builder.waits(self, f'the role {self.roles[1]."
+                "name}')\n", '', 1)),
+    ('nor the last of several',
+     sub(ROLES, "f'the role {missing[0].name}' if missing else None", 'None',
+         1)),
+    ('a whole branch waited for',
+     sub(BUILD, '        self.builder.waits(self, None)\n        self._finish'
+                '()\n', '        self._finish()\n', 1)),
+    ('a second arm ahead of the first',
+     sub(BUILD, '        if self._then is None:\n', '        if False:\n',
+         1)),
+    ('a second role ahead of the first',
+     sub(BUILD, '        if self._regions[0] is None:\n', '        if False:'
+                '\n', 1)),
+    ('half a branch left by an attempt that is given up',
+     sub(BUILD, '        scope.waiting = waiting\n', '', 1)),
+    ('one that waits around the attempt gone with it',
+     sub(BUILD, '        waiting = dict(scope.waiting)\n',
+         '        waiting = {}\n', 1)),
+    ('told in place of the error that was on its way',
+     sub(BUILD, '        region = self.builder.pop(check=exc_type is None)\n'
+                '        if exc_type is not None:\n            return False\n'
+                '        self.builder.emit(Stmt(op=Op.IF, args=(self.cond,), '
+                'regions=(region,),\n',
+         '        region = self.builder.pop()\n'
+         '        if exc_type is not None:\n            return False\n'
+         '        self.builder.emit(Stmt(op=Op.IF, args=(self.cond,), '
+         'regions=(region,),\n', 1)),
+    ('an access to no buffer written as one',
+     sub(EMIT, '        if base is None:\n            raise IRError(\'an acces'
+               's to no buffer',
+         '        if False:\n            raise IRError(\'an access to no '
+         'buffer', 1)),
 ])

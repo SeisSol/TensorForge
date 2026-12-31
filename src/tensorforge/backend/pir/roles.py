@@ -358,6 +358,11 @@ def roles_of(s: Stmt) -> Tuple[Optional[Role], ...]:
     return (roles[0], roles[1] if len(roles) == 2 else None)
 
 
+def split_into(roles: Sequence[Role]) -> str:
+    """A block with these roles, as a message names it."""
+    return f'the block split into the roles {", ".join(r.name for r in roles)}'
+
+
 class SplitHandle:
     """The regions of a split being built (`IRBuilder.split_roles`): one
     `with handle.role(name):` a role, in the split's order, each with its
@@ -369,6 +374,9 @@ class SplitHandle:
         self.split = split
         self.conds = tuple(conds)
         self._regions: List[Region] = []
+
+    def __str__(self) -> str:
+        return split_into(self.split.roles)
 
     @contextmanager
     def role(self, name: str):
@@ -386,7 +394,9 @@ class SplitHandle:
         finally:
             b._roles.pop()
         self._regions.append(b.pop())
-        if len(self._regions) == len(split.roles):
+        missing = split.roles[len(self._regions):]
+        b.waits(self, f'the role {missing[0].name}' if missing else None)
+        if not missing:
             b.emit(chain(self.conds, split.roles, self._regions))
 
 
