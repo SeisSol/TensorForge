@@ -44,6 +44,13 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.plan.descriptions import OperationDescription
 
 
+def _within(inner: BoundingBox, outer: BoundingBox) -> bool:
+    """Whether `outer`, of the same axes, holds every cell of `inner`."""
+    return inner.rank() == outer.rank() and all(
+        ol <= il and iu <= ou for il, iu, ol, ou in zip(
+            inner.lower(), inner.upper(), outer.lower(), outer.upper()))
+
+
 class OperationBuilder(AbstractBuilder):
     def __init__(self,
                  context: Context,
@@ -222,7 +229,8 @@ class OperationBuilder(AbstractBuilder):
         * a tensor of the caller's that an earlier operation staged goes into
           that copy, where what reads it next in the section looks, and into
           the caller's memory, as a contraction's result does
-          (`MultilinearBuilder._make_store`);
+          (`MultilinearBuilder._make_store`), but for the room behind its
+          numbers (`Tensor.padded`), which is in memory alone;
         * an output owed zeros goes out through `StoreRegToGlb`, which zero-
           fills the promise; one that is not is written in place.
         """
@@ -235,6 +243,10 @@ class OperationBuilder(AbstractBuilder):
                 return self.materialize_dest(descr, lead_pos)
             symbol = self._temporaries.shared_symbol(tensor)
             first = True
+        elif (symbol.stype == SymbolType.SharedMem
+              and not _within(dest.storage_box(), tensor.bbox)):
+            return SymbolView(self._home_symbol(tensor, symbol), dest.bbox,
+                              dest.offset)
         elif symbol.stype == SymbolType.SharedMem:
             first = False
         elif symbol.stype == SymbolType.Global and owed is not None:
@@ -282,12 +294,7 @@ class OperationBuilder(AbstractBuilder):
         if view is None:
             return union
         box = view.get_bbox()
-        own = dest.storage_box()
-        if box.rank() != own.rank() or any(
-                ol < bl or bu < ou for ol, ou, bl, bu in zip(
-                    own.lower(), own.upper(), box.lower(), box.upper())):
-            return union
-        return box
+        return box if _within(dest.storage_box(), box) else union
 
     def _register_image(self, dest, lead_pos):
         """A fresh register array for `dest`'s box, the view to compute into

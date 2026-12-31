@@ -7,11 +7,11 @@
 from pathlib import Path
 
 from .edits import sub, subs
-from .files import (ABSTR, ALLOC, ATOMICS, BOUND, CEILING, CONDITIONAL,
-                    CORE, COST, CUDA_LEXIC, GEN, LEGALIZE, MULTILINEAR,
-                    OPERATOR_COPIES, OPTIONAL_OUTPUTS, OPTIONS, ORACLE,
-                    PASSES, PTR, REASSOCIATE, ROLLING, ROTATION, SINK, TAILS,
-                    TENSOR, TILING, TUNING, YATETO)
+from .files import (ABSTR, ALLOC, ATOMICS, BOUND, CEILING, CONDITIONAL, CORE,
+                    COST, CUDA_LEXIC, GEN, LEGALIZE, MULTILINEAR, OPB,
+                    OPERATOR_COPIES, OPTIONAL_OUTPUTS, OPTIONS, ORACLE, PASSES,
+                    PTR, REASSOCIATE, ROLLING, ROTATION, SINK, TAILS, TENSOR,
+                    TILING, TUNING, YATETO)
 
 GROUPS = {
     # A generator that hands its build to another answers from it.
@@ -1128,4 +1128,7 @@ GROUPS['closedtails'] = ('tests/generators/test_tails.py -n 4', [
     ('the kernel without them',
      sub(GEN, "        for zeros in zeros_behind.get(id(descr), ()):\n",
          "        for zeros in ():\n", 1)),
+    ('the room behind an output is one behind its copy as well',
+     sub(OPB, "              and not _within(dest.storage_box(), tensor.bbox)):\n",
+         "              and False):\n", 1)),
 ])

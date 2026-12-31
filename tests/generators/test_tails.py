@@ -172,3 +172,24 @@ def test_zeros_fill_the_room_of_a_vector(arch, backend):
     assert ops.wrong_in(ops.build(arch, backend=backend)) == {}
     assert ops.room_behind('y', 0) == ops.room_behind('y', 1) == [0.0] * 3
     assert ops.room_behind('x', 0) == [None] * 3
+
+
+@pytest.mark.oracle
+@each_target
+def test_a_copy_has_no_room_behind_its_numbers(arch, backend):
+    """`C` is read and added to in a copy in shared memory, with a row more
+    than the operations write: the zeros go past it, and it keeps its rows
+    where they are."""
+    held = {name: ((0, 0), (4, 5)) for name in 'AC'}
+    ops = Operations(
+        temporaries='T', constants='K O', stored=held, padded={'C': 64},
+        shapes={**{x: (10, 5) for x in 'ABCET'}, 'K': (10, 10),
+                'O': (10, 10)})
+    ops.windowed('T', 'A')
+    ops.windowed('C', 'O', 'T', rows=(0, 3), inner=(0, 4))
+    ops.windowed('E', 'O', 'C', rows=(0, 3), inner=(0, 3), add=True)
+    ops.windowed('T', 'B')
+    ops.windowed('C', 'K', 'T', rows=(0, 3), inner=(0, 7), add=True)
+    gen = ops.build(arch, backend=backend, multi_element='off')
+    assert ops.wrong_in(gen) == {}
+    assert ops.room_behind('C', 0) == ops.room_behind('C', 1) == [0.0] * 4
