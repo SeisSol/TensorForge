@@ -686,6 +686,10 @@ class MultilinearBuilder(OperationBuilder):
                 or 1)
     if split != 2 or not self._num_threads or self._lead_width != 1:
       return None
+    if self.lanes_part:
+      # Two lanes would hold the rows of an operand without axis 1, and only
+      # one of them has what the trip has made of them.
+      return None
     if self._context.target.lexic.exchange_xor('{0}', 1) is None:
       return None
     group = self._context.target.sub_group_width(self._num_threads)

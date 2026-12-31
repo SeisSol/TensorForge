@@ -233,6 +233,74 @@ def test_a_loop_that_does_not_touch_it_is_not_asked():
     assert not _shared(out, s)
 
 
+def _leaving(behind=None, within=None):
+    """A lane doubles its element of `s` until it is past its own of global
+    memory, and stores it: `(b, s, t)`, with `t` a buffer that no loop
+    reaches.  `behind` and `within` are the condition, given the builder,
+    under which it reads `s` behind the loop, and writes it there."""
+    b, p, lane, s, _ = _lane_body()
+    real = ScalarType(Datatype.F32)
+    t = b.alloc(Datatype.F32, (LANES,), MemSpace.SHARED, hint='t',
+                extern='t0')
+    b.store(t, b.load(p, lane), lane)
+    if within is None:
+        b.store(s, 1.0, lane)
+    end = b.load(p, lane)
+
+    def under(condition, stored):
+        if condition is None:
+            stored()
+            return
+        with b.if_(condition(b)):
+            stored()
+    with b.while_(0, hint='trip', index_type=INDEX,
+                  uniform=Uniformity.LANE) as loop:
+        under(within, lambda: b.store(s, end, lane))
+        twice = b.op('mul', real, b.load(s, lane), 2.0)
+        if within is None:
+            b.store(s, twice, lane)
+        loop.exit_when(b.op('gt', BOOL, twice, end, hint='past'))
+        loop.yield_(b.op('add', INDEX, loop.induction, 1, hint='trips'))
+    under(behind, lambda: b.store(p, b.load(s, lane), lane))
+    b.store(p, b.load(t, lane), lane)
+    return b, s, t
+
+
+def _nobody_knows(b):
+    return b.extern_value('place', BOOL, uniform=Uniformity.MULT,
+                          hint='place')
+
+
+@pytest.mark.parametrize('leaving', [True, False])
+@pytest.mark.parametrize('behind', [None, _nobody_knows])
+def test_what_a_loop_hands_on_that_each_lane_leaves_for_itself(leaving,
+                                                               behind):
+    """No lane may wait for another in it, so what its trips leave is kept
+    even where the vendor says that nothing is, and where a condition stands
+    behind it that only a run decides."""
+    b, s, t = _leaving(behind)
+    body = b.finish()
+    verify(body)
+    report = []
+    out = keep_own(body, b.scratch, threads=LANES, arena='shrMem',
+                   report=report, leaving=leaving)
+    verify(out)
+    assert not _shared(out, s) and bool(_shared(out, t)) == leaving
+    assert any('own: s0 in 1 registers' in line for line in report)
+
+
+def test_what_a_loop_may_have_written_is_not_counted_on():
+    """Under a condition that only a run decides, the read behind the store
+    may be of what nobody wrote."""
+    b, s, _ = _leaving(within=_nobody_knows)
+    body = b.finish()
+    report = []
+    out = keep_own(body, b.scratch, threads=LANES, arena='shrMem',
+                   report=report)
+    assert _shared(out, s)
+    assert any('did not write there before' in line for line in report)
+
+
 @pytest.mark.parametrize('arch,backend,kept', [
     ('gfx942', 'hip', True), ('gfx1250', 'hip', True),
     ('sm_86', 'cuda', True), ('pvc', 'oneapi', False)])

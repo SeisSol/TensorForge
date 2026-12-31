@@ -23,7 +23,7 @@ from tensorforge.common.operation import Operation
 from tensorforge.plan.descriptions import (BarrierDescription,
                                            ElementwiseDescr,
                                            MultilinearDescr,
-                                           ReductionDescr)
+                                           ReductionDescr, RepeatDescr)
 from tensorforge.reference import descriptors
 
 
@@ -216,6 +216,39 @@ def _unguarded(d, functions):
     raise Unevaluable(f'a {type(d).__name__}')
 
 
+def _repeated(d: RepeatDescr, functions):
+    """A loop as the builder takes it (`generators.repeated`): a trip more
+    leaves every cell that is done as it is, so all run until the last one
+    is."""
+    if not d.legal():
+        raise Unevaluable('a loop whose cells do not keep what they have')
+    trip, done = _steps(d.body, functions), _row(d.done)
+
+    def run(arrays):
+        most = (arrays[d.limit.tensor.alias].flat[0]
+                if hasattr(d.limit, 'tensor') else d.limit)
+        trips = 0
+        while True:
+            for step in trip:
+                step(arrays)
+            trips += 1
+            if trips >= most or arrays[done['name']][_cells(done)].all():
+                break
+    return run
+
+
+def _steps(descrs, functions) -> list:
+    """What `descrs` do to an element's arrays, one after another."""
+    out = []
+    for d in descrs:
+        if isinstance(d, RepeatDescr):
+            out.append(_repeated(d, functions))
+        else:
+            out += [_operation(op, functions) for op in d.operations()
+                    if not isinstance(op, BarrierDescription)]
+    return out
+
+
 def _refuse_stale(ops) -> None:
     """Refuse a guard on a value its condition no longer holds.
 
@@ -267,11 +300,11 @@ def evaluate(descrs, arrays: Dict[str, np.ndarray],
     for one the batch shares.  Raises `Unevaluable` before anything ran where
     the list holds an operation without a meaning here.
     """
-    steps = [(op, _operation(op, functions)) for d in descrs
-             for op in d.operations()
-             if not isinstance(op, BarrierDescription)]
-    _refuse_stale(op for op, _ in steps)
-    temporaries = _temporaries(op for op, _ in steps)
+    steps = _steps(descrs, functions)
+    ops = [op for d in descrs for op in d.operations()
+           if not isinstance(op, BarrierDescription)]
+    _refuse_stale(ops)
+    temporaries = _temporaries(ops)
     batch = max((len(a) for a in arrays.values()), default=0)
     for e in range(batch):
         element = {alias: a[e if len(a) > 1 else 0]
@@ -281,5 +314,5 @@ def evaluate(descrs, arrays: Dict[str, np.ndarray],
         # A selection has both of its sides computed, and the one it leaves
         # out may be beyond every number.
         with np.errstate(all='ignore'):
-            for _, step in steps:
+            for step in steps:
                 step(element)

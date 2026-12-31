@@ -1376,6 +1376,12 @@ class Stmt:
         assert self.op == Op.WHILE
         return tuple(s for s in self.regions[0].body if s.op == Op.EXIT)
 
+    def each_lane(self) -> bool:
+        """Whether this is a loop that each lane leaves for itself."""
+        return self.op == Op.WHILE and any(
+            isinstance(s.exit_cond, Value)
+            and s.exit_cond.uniformity is Uniformity.LANE for s in self.exits)
+
     @property
     def exit_cond(self) -> Operand:
         assert self.op == Op.EXIT

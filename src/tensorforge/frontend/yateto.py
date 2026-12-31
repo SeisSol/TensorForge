@@ -12,7 +12,7 @@ from tensorforge.common.matrix.tensor import Tensor, SubTensor
 from tensorforge.common.matrix.spp import FullSPP, ListSPP
 from tensorforge.common.matrix.boundingbox import BoundingBox as BBox
 from tensorforge.generators.generator import Generator as TensorForgeGenerator
-from tensorforge.plan.descriptions import MultilinearDescr, ElementwiseDescr, ReductionDescr, GuardLiteral
+from tensorforge.plan.descriptions import MultilinearDescr, ElementwiseDescr, ReductionDescr, RepeatDescr, GuardLiteral
 from tensorforge.generators.legalize import legalize
 from tensorforge.common.operation import Operation
 from tensorforge.common.operation import AddOperator, MulOperator, MinOperator, MaxOperator, AndOperator, OrOperator, XorOperator
@@ -233,8 +233,32 @@ class DescriptionReader(Reader):
         extents[0] = upper[0]
     return any(lower[axis] > 0 or upper[axis] < extents[axis] for axis in dims)
 
+  def _add_loop(self, d):
+    """A loop that each cell leaves for itself (`RepeatDescr`): its
+    operations read as the kernel's own are, into a list of their own."""
+    if self._version < 12:
+      raise NotImplementedError(
+        f'interface version {self._version} has no loop among its operations, '
+        f'and this description states one.')
+    condition = self.convert_condition(d['condition'])
+    if condition is None:
+      return
+    around, self._descr_list = self._descr_list, []
+    for operation in d['body']:
+      self.add_operation_new(operation)
+    body, self._descr_list = self._descr_list, around
+    limit, unless = d['limit'], d['unless']
+    loop = RepeatDescr(
+      body, self.tensor_ref(d['until']),
+      self.tensor_ref(limit) if isinstance(limit, dict) else limit,
+      None if unless is None else self.tensor_ref(unless))
+    loop.condition = condition
+    self._descr_list.append(loop)
+
   def add_operation_new(self, d):
     kind = d['type']
+    if kind == 'repeat':
+      return self._add_loop(d)
     result = self.tensor_ref(d['result'])
     args = [self.tensor_ref(arg) for arg in d['args']]
     condition = self.convert_condition(d['condition'])
@@ -1044,7 +1068,13 @@ class YatetoFrontend:
   #:    (`GuardLiteral.bit`).  And what does not say anything may be left out:
   #:    that a tensor is not `optional`, and that a kernel asks for no
   #:    `options`.
-  INTERFACE_VERSION = 11
+  #: 12: an operation of type `repeat`, a loop that each cell leaves for
+  #:    itself (`plan.descriptions.RepeatDescr`): the operations of a trip,
+  #:    `body`; the condition, a number a cell, that they compute and that
+  #:    ends it, `until`; how often it runs at most, `limit`, a number or an
+  #:    integer without axes that the kernel is given; and the condition
+  #:    under which a cell runs none, `unless`, or null.
+  INTERFACE_VERSION = 12
 
   #: The versions a description may state.  7 as well as 8: a version 7
   #: description has no binding because it could state none, and every
@@ -1052,9 +1082,10 @@ class YatetoFrontend:
   #: read as (`DescriptionReader._bound`) -- so the recordings made against
   #: it read as they always did.  So do those of version 8, in which every
   #: element has every output, of version 9, in which no kernel asks for
-  #: options of its own, and of version 10, in which every condition is a
-  #: number of its own.  Anything else is refused.
-  READABLE_VERSIONS = (7, 8, 9, 10, 11)
+  #: options of its own, of version 10, in which every condition is a number
+  #: of its own, and of version 11, which has no loops.  Anything else is
+  #: refused.
+  READABLE_VERSIONS = (7, 8, 9, 10, 11, 12)
 
   #: The kernels built here read their operands as the device holds them.
   #:

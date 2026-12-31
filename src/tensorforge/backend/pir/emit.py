@@ -2771,14 +2771,18 @@ class Emitter:
         self.writer(f'{ind_ctype} {name} = '
                     f'{self.operand(s.loop_init, ind.type)};')
         # What it computes is counted for as often as it runs at most
-        # (`IRBuilder.while_`), as what stands under a condition is.
-        scale = self._work_scale
+        # (`IRBuilder.while_`), as what stands under a condition is.  And in
+        # one that each lane leaves for itself a fence that waits for the
+        # others (`_pin_load`, `_keep_reread`) waits for lanes that are behind
+        # the loop by then.
+        scale, converged = self._work_scale, self._converged
         self._work_scale = scale * (s.attr('most') or 1)
+        self._converged = converged and not s.each_lane()
         try:
             with self.writer.While('true'):
                 self._emit_body(s.regions[0].body, (name,))
         finally:
-            self._work_scale = scale
+            self._work_scale, self._converged = scale, converged
 
     def _emit_if(self, s: Stmt) -> None:
         w = self.writer

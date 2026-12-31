@@ -1506,8 +1506,12 @@ class AbstractInstruction(ABC):
                           registers=False, fetches=True,
                           sub_group=sub_group, **carry)
     own = None
-    if carry is not None and options.keep_own:
-      own = pir.KeepOwn(builder.scratch, report=carries, **carry)
+    # In a loop that each lane leaves for itself no barrier can stand: what
+    # its trips hand on is kept whatever the option says.
+    leaving = any(s.each_lane() for s in walk_stmts(body))
+    if carry is not None and (options.keep_own or leaving):
+      own = pir.KeepOwn(builder.scratch, report=carries,
+                        leaving=not options.keep_own, **carry)
     if (options.wave_uniform_group_rows
         and context.target.reads_first_lane()):
       # A no-op on a body whose batch loop reads no group's rows so

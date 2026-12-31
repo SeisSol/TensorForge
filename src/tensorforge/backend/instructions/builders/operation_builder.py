@@ -76,6 +76,10 @@ class OperationBuilder(AbstractBuilder):
         #: that.
         self._home_store = None
         self._memory_store = None
+        #: Whether the lanes that run what is built part in it, each at a
+        #: trip of its own (`RepeatDescr`): a lane then reads no rows but
+        #: those it holds in every operation.
+        self.lanes_part = False
 
     def build(self, descr: OperationDescription) -> None:
         self._reset()

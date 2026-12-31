@@ -705,7 +705,7 @@ GROUPS = {
          sub(OPERATOR_COPIES, "            found += _runs(held)\n            columns += ",
              "            found = _runs(held)\n            columns = ", 1)),
         ("a multi-element kernel that reads copies",
-         sub(GEN, "      if dense and self._group_plan(flat, context)[0] is None:\n", "      if dense:\n", 1)),
+         sub(GEN, "      if dense and self._group_plan(self._descr_list, context)[0] is None:\n", "      if dense:\n", 1)),
         ("a table that is not written",
          sub(GEN, "        self._module_operands += dense\n", "", 1)),
         ("no zeros ahead of a copy that begins at a later row",
@@ -725,8 +725,9 @@ GROUPS = {
              "                    < int(window.lower()[0])):\n", 1)),
         ("a multi-element kernel planned over the copies",
          sub(GEN, "    self._element_group, why = ((None, None) if self._spread\n"
-                  "                                else self._group_plan(flat, self._context))\n",
-             "    self._element_group, why = self._group_plan(flat, self._context)\n", 1)),
+                  "                                else self._group_plan(self._descr_list,\n"
+                  "                                                      self._context))\n",
+             "    self._element_group, why = self._group_plan(self._descr_list, self._context)\n", 1)),
         ("a number taken for a word",
          sub(OPTIONS, "  if value not in DENSE_COPIES:\n", "  if not value:\n", 1)),
     ]),
@@ -947,10 +948,10 @@ GROUPS['generationwork'] = (
      sub(GEN, '  if not 0 < after < COLLECT_AFTER:\n',
          '  if not after:\n', 1)),
     ('the arithmetic asked for alone read off the whole cost',
-     sub(COST, '    total = 0\n    for descr in descr_list:\n'
+     sub(COST, '    total = 0\n    for descr in _one_trip(descr_list):\n'
                '        counts = _arithmetic(',
          '    return list_cost(descr_list).flops\n'
-         '    total = 0\n    for descr in descr_list:\n'
+         '    total = 0\n    for descr in _one_trip(descr_list):\n'
          '        counts = _arithmetic(', 1)),
     ('the runs to merge weighed by the whole cost',
      sub(GEN, '      return size * list_flops(list(descrs)) / whole\n',

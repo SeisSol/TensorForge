@@ -9,7 +9,10 @@ import gc
 import hashlib
 import re
 from tensorforge.analysis import rotation
-from tensorforge.plan.descriptions import OperationDescription, MultilinearDescr, ElementwiseDescr, RegionDescription, ReductionDescr
+from tensorforge.plan.descriptions import (
+    ElementwiseDescr, MultilinearDescr, OperationDescription, ReductionDescr,
+    RegionDescription, RepeatDescr)
+from tensorforge.backend.symbol import SymbolView
 from tensorforge.generators.rolling import ForDescr, roll
 from tensorforge.common.context import Context
 from tensorforge.common.metrics import BuildMetrics
@@ -48,6 +51,7 @@ from tensorforge.backend.instructions.builders.ptr_manip_builder import GetEleme
 from tensorforge.backend.instructions.builders.allocator_builder import ShrMemAllocBuilder
 from tensorforge.backend.instructions.control.conditional import (
     GuardedRegion, ReadConditions)
+from tensorforge.backend.instructions.control.repeat import RepeatedRegion
 from tensorforge.backend.instructions.sync_block import SyncThreads, SyncBlock, SyncGrid
 from tensorforge.backend.instructions.batch_loop import BatchLoop, LoopMode, Trip
 from tensorforge.backend.writer import Block, VarAlloc, Writer
@@ -1371,8 +1375,7 @@ class Generator:
                                    len(self._module_operands),
                                    (options.ell_gather or 0) if gathers else 0,
                                    runs, part)
-      flat = [op for descr in self._descr_list for op in descr.operations()]
-      if dense and self._group_plan(flat, context)[0] is None:
+      if dense and self._group_plan(self._descr_list, context)[0] is None:
         self._descr_list, self._spread = descrs, True
         self._module_operands += dense
     from .operator_copies import read_ahead
@@ -2908,8 +2911,7 @@ class Generator:
       # The multi-element layout plans the kernel's one section whole
       # (`element_group.plan`), and a piece would be a section of its own --
       # the high-order tile's, asked for, under `off` too.
-      flat = [op for descr in self._descr_list for op in descr.operations()]
-      if self._group_plan(flat, self._context)[0] is not None:
+      if self._group_plan(self._descr_list, self._context)[0] is not None:
         return False
     if str(hw.vendor).lower() == 'nvidia':
       return self._decide_by_fetch(hw)
@@ -3506,7 +3508,7 @@ class Generator:
       """
       from tensorforge.backend.instructions.batch_loop import BatchLoop
       from tensorforge.backend.instructions.ptr_manip import VariantLoop
-      return isinstance(instr, (BatchLoop, VariantLoop))
+      return isinstance(instr, (BatchLoop, VariantLoop, RepeatedRegion))
 
     def carried_in(instr) -> set:
       """Buffers this repeating body reads before it writes them.
@@ -5678,12 +5680,15 @@ class Generator:
         f'{self._launch_config_proto(with_defaults=True)};\n'
         f'{self._generate_launcher_proto(with_defaults=True)};\n')
 
-  def _group_plan(self, flat, context):
-    """The multi-element layout's plan of the operations, or None and why
-    there is none (`element_group.planned`), told whether the launch takes a
-    mask of its elements that its caller has to give."""
-    return element_group.planned(flat, context,
-                                 masked=self._flags is FlagMode.REQUIRED)
+  def _group_plan(self, descrs, context):
+    """The multi-element layout's plan of the operations of `descrs`, or None
+    and why there is none (`element_group.planned`), told whether the launch
+    takes a mask of its elements that its caller has to give."""
+    if any(isinstance(descr, RepeatDescr) for descr in descrs):
+      return None, 'a loop that each cell leaves for itself'
+    return element_group.planned(
+        [op for descr in descrs for op in descr.operations()], context,
+        masked=self._flags is FlagMode.REQUIRED)
 
   def _ask_refusal(self) -> None:
     """Why the multi-element layout declines the caller's list, for the
@@ -5692,16 +5697,15 @@ class Generator:
     behind it would name that.  Not again where a build beside this one
     asked (`_sibling`)."""
     if self._group_refusal is None:
-      flat = [op for descr in self._given for op in descr.operations()]
-      plan, self._group_refusal = self._group_plan(flat, self._context)
+      plan, self._group_refusal = self._group_plan(self._given,
+                                                   self._context)
       self._grouped = plan is not None
 
   def _slot_shuffles(self, descrs, context) -> Optional[int]:
     """How many shuffles the slot form makes for `descrs`, or None where the
     kernel is not of that form, or a chained section's
     (`element_group.slot_shuffles`)."""
-    flat = [op for descr in descrs for op in descr.operations()]
-    group, _ = self._group_plan(flat, context)
+    group, _ = self._group_plan(descrs, context)
     if (group is None or group.lanes is None or group.lanes.mapping is None
         or group.section.chained):
       return None
@@ -5723,8 +5727,7 @@ class Generator:
     elif (options.multi_element != 'auto'
           and element_group.tile_asked(context) != 'high'):
       return False
-    flat = [op for descr in self._descr_list for op in descr.operations()]
-    group, _ = self._group_plan(flat, context)
+    group, _ = self._group_plan(self._descr_list, context)
     if group is None:
       return False
     return group.lanes is not None or options.multi_element != 'force'
@@ -5749,7 +5752,8 @@ class Generator:
     # Not of a list read from dense copies (`Options.dense_copies`): the layout
     # declined it as it was given, and would compute with every zero of a copy.
     self._element_group, why = ((None, None) if self._spread
-                                else self._group_plan(flat, self._context))
+                                else self._group_plan(self._descr_list,
+                                                      self._context))
     self._group_refusal = self._group_refusal or why
     if self._element_group is not None:
       warp = self._element_group.threads
@@ -6341,6 +6345,10 @@ class Generator:
         guard.flush()
         self._emit_closed_loop(outer, builders)
         continue
+      if isinstance(outer, RepeatDescr):
+        guard.begin(outer)
+        guard.add(outer, [self._repeated(outer, builders)])
+        continue
       for descr in outer.operations():
         guard.begin(descr)
         dest = descr.writes()
@@ -6585,6 +6593,33 @@ class Generator:
             f'no builder for {descr.__class__.__name__}: {descr}')
     self._section.ir.append(
         VariantLoop(self._context, counter, loop.iterations, region, tables))
+
+  def _repeated(self, loop: RepeatDescr, builders) -> RepeatedRegion:
+    """A loop that a lane leaves when its cells are done: the operations of
+    one trip, each of which stores what it computes, where the next trip and
+    what is behind the loop find it."""
+    if _explicit_simd_lowering(self._context):
+      raise NotImplementedError(
+          f'{loop}: no loop that each cell leaves for itself under the '
+          f'explicit vector, whose rows run together')
+    region = []
+    for descr in loop.body:
+      if isinstance(descr, RepeatDescr):
+        region.append(self._repeated(descr, builders))
+        continue
+      builder = next(builder for kind, builder in builders
+                     if (isinstance(descr, kind) if isinstance(kind, type)
+                         else kind(descr)))
+      builder.lanes_part = True
+      builder.build(descr)
+      builder.lanes_part = False
+      region.extend(builder.get_instructions())
+    done = SymbolView(self._scopes.get_symbol(loop.done.tensor),
+                      loop.done.bbox, loop.done.offset)
+    limit = (self._scopes.get_symbol(loop.limit.tensor)
+             if hasattr(loop.limit, 'tensor') else int(loop.limit))
+    return RepeatedRegion(self._context, done, limit, region,
+                          self._num_threads)
 
   def _bind_holes(self, variants, written, counter: str, read=None):
     """The tables a merged run reaches its varying operands through, and the
@@ -7453,8 +7488,9 @@ class Generator:
 
     def compact(row):
       row = dict(row)
-      if 'dest' in row:
-        row['dest'] = ref(row['dest'])
+      for name in ('dest', 'until', 'unless', 'limit'):
+        if isinstance(row.get(name), dict):
+          row[name] = ref(row[name])
       if 'ops' in row:
         row['ops'] = [ref(o) for o in row['ops']]
       if 'body' in row:
@@ -7463,7 +7499,7 @@ class Generator:
 
     operations, loops = [], []
     for descr in self._descr_list:
-      if hasattr(descr, 'decompose') and hasattr(descr, 'to_dict'):
+      if isinstance(descr, (ForDescr, RepeatDescr)):
         loops.append(compact(descr.to_dict()))
       for op in descr.operations():
         operations.append(compact(op.to_dict()) if hasattr(op, 'to_dict')

@@ -82,21 +82,21 @@ def _is_matmul(d) -> bool:
 
 def _touches(d, tensor) -> bool:
     reads = getattr(d, 'reads', None)
-    writes = getattr(d, 'writes', None)
-    if reads is None or writes is None:
+    if reads is None:
         # Something that does not say what it touches touches everything.
         return True
-    w = writes()
     return (any(getattr(r, 'tensor', r) is tensor for r in (reads() or ()))
-            or (w is not None and getattr(w, 'tensor', w) is tensor))
+            or _writes(d, tensor))
 
 
 def _writes(d, tensor) -> bool:
-    writes = getattr(d, 'writes', None)
-    if writes is None:
+    """Whether `d` writes `tensor`, or an operation in it does."""
+    operations = getattr(d, 'operations', None)
+    if operations is None:
         return True
-    w = writes()
-    return w is not None and getattr(w, 'tensor', w) is tensor
+    written = [op.writes() for op in operations()]
+    return any(getattr(w, 'tensor', w) is tensor for w in written
+               if w is not None)
 
 
 def _same_view(a: SubTensor, b: SubTensor) -> bool:

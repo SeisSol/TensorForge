@@ -23,7 +23,7 @@ from small_lists import Operations
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import Tensor
-from tensorforge.common.operation import MaxOperator
+from tensorforge.common.operation import MaxOperator, Operation as Fn
 from tensorforge.generators import tails
 from tensorforge.generators.rolling import ForDescr, roll
 
@@ -91,6 +91,23 @@ def test_a_loop_has_another_output_in_each_round():
     loop, = roll(ops.descriptions, min_count=3)
     assert isinstance(loop, ForDescr)
     assert tails.closing([loop], lambda tensor: 128) == {}
+
+
+@pytest.mark.oracle
+@pytest.mark.parametrize('arch,backend', [('sm_90', 'cuda'),
+                                          ('gfx942', 'hip')])
+def test_what_a_loop_computes_is_closed_behind_it(arch, backend):
+    """A loop that each cell leaves for itself writes what is the kernel's
+    own, and an output is assigned behind it (`repeated`)."""
+    ops = Operations(by_cells='done', shapes={x: (3, 11) for x in (
+        'A', 'C', 'D', 'done')}, padded={'C': 32, 'D': 32})
+    ops.cellwise('C', Fn.ABS, 'A')
+    with ops.repeated('done', 3):
+        ops.cellwise('C', Fn.ADD, 'C', 0.5)
+        ops.cellwise('D', Fn.MUL, 'C', 2.0)
+        ops.cellwise('done', Fn.GT, 'C', 1.0)
+    assert ops.wrong_in(ops.build(arch, backend=backend)) == {}
+    assert ops.room_behind('C', 0) == ops.room_behind('D', 0) == [0.0] * 3
 
 
 @pytest.mark.parametrize('stored', ['some of its cells', 'by blocks of rows'])

@@ -49,7 +49,7 @@ from tensorforge.plan.descriptions import (BarrierDescription,
                                            MultilinearDescr,
                                            OperationDescription,
                                            ReductionDescr,
-                                           RegionDescription)
+                                           RegionDescription, RepeatDescr)
 
 
 # ---------------------------------------------------------------------------
@@ -116,6 +116,9 @@ def _attrs(descr) -> Tuple:
         return ('barrier', bool(descr.trueBarrier()))
     if isinstance(descr, RegionDescription):
         return ('region', descr.name)
+    if isinstance(descr, RepeatDescr):
+        # A body of its own that no slot reaches: like no other.
+        return ('repeat', id(descr))
     return ('opaque', type(descr).__name__)
 
 

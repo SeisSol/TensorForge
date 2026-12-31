@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: 2026 SeisSol Group
+#
+# SPDX-License-Identifier: MIT
+"""Defects of the program's loops that each lane leaves for itself."""
+
+from .edits import sub
+from .files import CARRY, CORE, EMIT, ORACLE, PASSES
+
+GROUPS = {}
+
+#: What such a loop reads on every trip, and what may wait in it.
+GROUPS['laneloops'] = ('tests/pir/test_lane_loops.py', [
+    ('a fence in a loop that the lanes leave one by one',
+     sub(EMIT, '        self._converged = converged and not s.each_lane()\n',
+         '        self._converged = converged\n', 1)),
+    ('the lanes never together again behind it',
+     sub(EMIT, '                self._emit_body(s.regions[0].body, (name,))\n'
+               '        finally:\n            self._work_scale, self._conve'
+               'rged = scale, converged\n',
+         '                self._emit_body(s.regions[0].body, (name,))\n'
+         '        finally:\n            self._work_scale = scale\n', 1)),
+    ('what no trip changes read on every trip',
+     sub(PASSES, '        if t.op == Op.FOR or t.each_lane():\n',
+         '        if t.op == Op.FOR:\n', 1)),
+    ('the reads of an element taken ahead of all elements',
+     sub(PASSES, '        if t.op == Op.FOR or t.each_lane():\n',
+         '        if t.op == Op.FOR or t.op == Op.WHILE:\n', 1)),
+    ('a read taken ahead of the exit it stands behind',
+     sub(PASSES, '        left = left or s.op == Op.EXIT\n', '', 1)),
+])
+
+#: The registers of a loop that each lane leaves for itself, asked of a body
+#: that is built by hand; and the oracle that runs its lanes.
+GROUPS['ownloops'] = (
+    'tests/pir/test_keep_own.py tests/oracle/test_oracle_block.py -n 4', [
+        ('only what the vendor keeps',
+         sub(CARRY, '        if leaving and not looped:\n',
+             '        if leaving:\n', 1)),
+        ('all of it where only the loop asks',
+         sub(CARRY, '        if leaving and not looped:\n',
+             '        if False:\n', 1)),
+        ('a condition nobody knows that ends the question',
+         sub(CARRY, '            plan = keeper._kept(body, alloc, '
+                    'unsure=looped)\n',
+             '            plan = keeper._kept(body, alloc)\n', 1)),
+        ('what may be written counted on',
+         sub(CARRY, '                    (node, x.op is Op.STORE and (runs '
+                    'or None), element))\n',
+             '                    (node, x.op is Op.STORE, element))\n', 1)),
+        ('no loop that each lane leaves',
+         sub(CORE, '        return self.op == Op.WHILE and any(\n',
+             '        return False and any(\n', 1)),
+        ('lanes that leave a loop together',
+         sub(ORACLE, "            elif kind == 'while' and looped and any(\n",
+             "            elif kind == 'while' and False and any(\n", 1)),
+        ('a condition that holds any number',
+         sub(ORACLE, "            elif init and _BOOL_DECL.match(stmt):\n",
+             '            elif False:\n', 1)),
+    ])

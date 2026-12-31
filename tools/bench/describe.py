@@ -66,7 +66,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from capture import (Capture, capture_name, captures_in,  # noqa: E402
-                     read_capture)
+                     operations_of, read_capture)
 
 # ----------------------------------------------------------------------
 # What only a person can say
@@ -263,7 +263,7 @@ def statements(description: dict) -> List[Statement]:
     """The export's operations, in order, as statements."""
     tensors = {t['name']: t for t in description.get('tensors', [])}
     out: List[Statement] = []
-    for op in description.get('operations', []):
+    for op in operations_of(description):
         linear = op.get('linear') or {}
         # `add` is a mask over the destination's axes, or False: the empty
         # mask still accumulates (`frontend/yateto.py`).
@@ -315,7 +315,7 @@ def extents(description: dict) -> Dict[str, Extent]:
     with the reach of its bounding boxes over all of them."""
     tensors = {t['name']: t for t in description.get('tensors', [])}
     reach: Dict[str, List[int]] = {}
-    for op in description.get('operations', []):
+    for op in operations_of(description):
         for ref in [op.get('result')] + list(op.get('args') or []):
             if not ref or not ref.get('bbox'):
                 continue

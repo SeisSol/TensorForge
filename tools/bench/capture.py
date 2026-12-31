@@ -28,7 +28,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Sequence
+from typing import Dict, Iterator, List, Mapping, Optional, Sequence
 
 #: `<equation>-<order>-<precision>-s<simulations>`, what `evaluate.py` writes.
 _TAG = re.compile(r'^(?P<equation>[A-Za-z][A-Za-z0-9]*)-(?P<order>\d+)-'
@@ -161,6 +161,16 @@ def read_capture(path: Path) -> Dict:
         except lzma.LZMAError as e:
             raise ValueError(f'{path}: {e}') from e
     return json.loads(raw)
+
+
+def operations_of(description: Mapping) -> Iterator[Dict]:
+    """The operations of an exported kernel, in order, those that a loop
+    repeats in its place and once."""
+    for op in description.get('operations') or ():
+        if op.get('type') == 'repeat':
+            yield from operations_of({'operations': op['body']})
+        else:
+            yield op
 
 
 def captures_in(directory: Path) -> List[Path]:

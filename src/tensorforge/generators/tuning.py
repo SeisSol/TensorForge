@@ -2332,7 +2332,7 @@ def _estimated_need(result: Build) -> Optional[float]:
 
 def _rolled(result: Build) -> bool:
     """Whether `result` keeps a loop of its operations: a merged run, a
-    rolled chain (what `Generator.kernel_info` lists as `loops`)."""
+    rolled chain (`rolling.ForDescr`)."""
     return any(hasattr(d, 'decompose') and hasattr(d, 'to_dict')
                for d in getattr(result.generator, '_descr_list', ()))
 

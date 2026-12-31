@@ -560,6 +560,12 @@ GROUPS['numbersharness'] = ('tests/tooling/test_numbers_harness.py -n 4', [
      sub(EVALUATE, '        element.update((alias, np.zeros(shape))\n',
          "        element.update((alias, evaluate.__dict__.setdefault(\n"
          "            f'{alias}{shape}', np.zeros(shape)))\n", 1)),
+    ('a loop that runs once more than its limit',
+     sub(EVALUATE, '            if trips >= most or arrays[done',
+         '            if trips > most or arrays[done', 1)),
+    ('a loop left by the first cell that is done',
+     sub(EVALUATE, "arrays[done['name']][_cells(done)].all():",
+         "arrays[done['name']][_cells(done)].any():", 1)),
     ('a condition that holds for every element',
      sub(SUBJECT, 'draw.permutation(int(np.prod(count))).reshape(count) % 2',
          'np.ones(count)', 1)),

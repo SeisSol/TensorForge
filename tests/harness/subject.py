@@ -45,7 +45,8 @@ from tensorforge.frontend.yateto import DescriptionReader
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.legalize import legalize
 from tensorforge.generators.optional_outputs import places_asked
-from tensorforge.plan.descriptions import BarrierDescription, PlaceLiteral
+from tensorforge.plan.descriptions import (BarrierDescription, PlaceLiteral,
+                                           RepeatDescr)
 from tensorforge.reference import kernel_eval
 
 from . import driver_emit, evaluate, layout, oracle, runner
@@ -64,6 +65,9 @@ HOST_ROUNDING = 1e-13
 #: 1.25 million.
 HOST_LIMIT = 2500000
 
+#: An integer that says how often a loop runs at most is below this.
+TRIPS = 9
+
 #: What `Subject.judged` says of a kernel the oracle has no words for, ahead
 #: of what it stopped at.
 NOT_READ = 'the oracle does not read it: '
@@ -77,6 +81,14 @@ def _rng(*parts) -> np.random.Generator:
     """Numbers that depend on what they are for and on nothing else."""
     digest = hashlib.sha256('\0'.join(map(str, parts)).encode()).digest()
     return np.random.default_rng(int.from_bytes(digest[:8], 'little'))
+
+
+def _limits(descrs) -> list:
+    """The integers that say how often the loops of a list run at most, as
+    many of them as the kernel is given."""
+    return [view for d in descrs if isinstance(d, RepeatDescr)
+            for view in ([d.limit] if hasattr(d.limit, 'tensor') else [])
+            + _limits(d.body)]
 
 
 def _largest(numbers: np.ndarray) -> float:
@@ -185,6 +197,11 @@ class Subject:
                                if literal.bit is not None}
                 if not op.writes().tensor.is_tmp:
                     self.written.add(op.writes().tensor.alias)
+        for limit in _limits(descrs):
+            alias = limit.tensor.alias
+            self.tensors.setdefault(alias, limit.tensor)
+            views.setdefault(alias, []).append(limit)
+            self.choices[alias] = TRIPS
         #: A scalar's value, by alias: the description's, or one of its own.
         self.scalars: Dict[str, float] = {}
         #: Alias -> `(batch, *box)`, or `(1, *box)` for what the batch shares.

@@ -1916,7 +1916,10 @@ def _fold_body(body: Tuple[Stmt, ...], consts: Dict[int, Any], vector: bool):
 # --------------------------------------------------------------------------- #
 
 def licm(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
-    """Hoist loop-invariant statements out of ``for`` loops, innermost first.
+    """Hoist loop-invariant statements out of ``for`` loops, innermost first,
+    and out of the loops that each lane leaves for itself (`Stmt.each_lane`).
+    One that the lanes leave together goes from element to element, and what
+    its body reads belongs to the trip.
 
     A value the loop writes in place (`_written`) is not invariant, though
     no statement of the loop defines it: a read of it stays in the loop, and
@@ -1926,7 +1929,7 @@ def licm(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
     changed = False
     for s in body:
         t = _map_regions(s, licm)
-        if t.op == Op.FOR:
+        if t.op == Op.FOR or t.each_lane():
             hoisted, rest = _split_invariant(t)
             if hoisted:
                 out.extend(hoisted)
@@ -1937,6 +1940,8 @@ def licm(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
 
 
 def _loop_runs_at_least_once(s: Stmt) -> bool:
+    if s.op == Op.WHILE:
+        return True                     # up to where it is left
     lo, hi, _ = s.loop_bounds
     return isinstance(lo, int) and isinstance(hi, int) and lo < hi
 
@@ -1956,8 +1961,10 @@ def _split_invariant(loop: Stmt) -> Tuple[List[Stmt], Tuple[Stmt, ...]]:
     hoisted: List[Stmt] = []
     kept: List[Stmt] = []
     defined_inside = set(bound) | written
+    left = False
 
     for s in inner:
+        left = left or s.op == Op.EXIT
         invariant = (s.movable and s.target and not s.regions
                      and not int(s.effect) & _M_FIXED
                      and s.op != Op.YIELD
@@ -1973,9 +1980,10 @@ def _split_invariant(loop: Stmt) -> Tuple[List[Stmt], Tuple[Stmt, ...]]:
 
         if invariant and s.accesses:
             # a read may only leave the loop if nothing in it writes the same
-            # base *and* the loop is known to execute at least once (otherwise
-            # we would introduce a load that never happened before).
-            if not _loop_runs_at_least_once(loop):
+            # base *and* the loop is known to get to it at least once
+            # (otherwise we would introduce a load that never happened
+            # before).
+            if left or not _loop_runs_at_least_once(loop):
                 invariant = False
             elif body_effect & _M_UNKNOWN:
                 invariant = False

@@ -42,11 +42,22 @@ from tensorforge.generators.generator import Generator
 from tensorforge.plan.descriptions import (ElementwiseDescr,
                                            GuardLiteral,
                                            MultilinearDescr,
-                                           ReductionDescr)
+                                           ReductionDescr, RepeatDescr)
 from tensorforge.reference import kernel_eval
 
 N = 8
 SEED = 3
+
+#: What NumPy computes for an operation by cells.
+CELLWISE = {
+    Operation.COPY: lambda a: a, Operation.ADD: np.add,
+    Operation.SUB: np.subtract, Operation.MUL: np.multiply,
+    Operation.DIV: np.divide, Operation.MAX: np.maximum,
+    Operation.MIN: np.minimum, Operation.ABS: np.abs,
+    Operation.EXP: np.exp, Operation.LOG: np.log, Operation.SQRT: np.sqrt,
+    Operation.LT: np.less, Operation.GT: np.greater,
+    Operation.OR: np.logical_or, Operation.AND: np.logical_and,
+    Operation.SELECT: lambda yes, no, where: np.where(where, yes, no)}
 
 
 class Operations:
@@ -64,20 +75,21 @@ class Operations:
     that each element of a tensor starts on a multiple of, the room up to the
     next one its own (`Tensor.padded`).  `residence` says of a constant that
     the caller passes its numbers, or that they are in the code
-    (`Residence`)."""
+    (`Residence`).  `by_cells` are conditions of the kernel's own with a
+    number a cell, which say where a loop ends (`repeated`)."""
 
     def __init__(self, flags='', temporaries='', shapes=None, stored=None,
                  cells=None, datatype=Datatype.F64, constants='',
                  numbers=None, alignment=0, choices=None, optional='',
-                 bits=None, padded=None, residence=None):
-        self.flags = flags.split()
+                 bits=None, padded=None, residence=None, by_cells=''):
+        self.flags = flags.split() + by_cells.split()
         self.bits = bits or {}
         self.words = sorted({word for word, _ in self.bits.values()})
         self.optional = optional.split()
         self.padded = padded or {}
         self.residence = residence or {}
         self.choices = choices or {}
-        self.temporaries = temporaries.split()
+        self.temporaries = temporaries.split() + by_cells.split()
         self.constants = constants.split()
         self.numbers = numbers or {}
         self.shapes = {**{f: () for f in (*self.flags, *self.words,
@@ -91,6 +103,7 @@ class Operations:
         self.versions = dict.fromkeys(self.flags, 0)
         self.descriptions = []
         self.computed = []           # (what NumPy does, under which literals)
+        self.trips = 0               # of the longest loop that NumPy ran
 
     # -- the operations --------------------------------------------------- #
 
@@ -296,6 +309,66 @@ class Operations:
                                   operator, add=add), when)
         self._compute(dest, lambda now: fold(now[a], axis=axis) + (
             now[dest] if add else 0), when)
+
+    def cellwise(self, dest, operation, *sources, add=False):
+        """`dest (+)= operation(*sources)` cell by cell, of numbers and of
+        tensors: a name, whose axes are the first of `dest`, or (name, axes)
+        with those of `dest` that it has."""
+        sources = [(s, tuple(range(len(self._shape(s)))))
+                   if isinstance(s, str) else s for s in sources]
+        self._note(ElementwiseDescr(
+            operation, self._view(dest),
+            [self._view(s[0]) if isinstance(s, tuple) else s for s in sources],
+            target=[list(s[1]) if isinstance(s, tuple) else []
+                    for s in sources], add=add), '')
+
+        def along(value, axes):
+            missing = [a for a in range(len(self._shape(dest)))
+                       if a not in axes]
+            return np.expand_dims(value.transpose(np.argsort(axes)), missing)
+
+        def value(now):
+            given = [along(now[s[0]], s[1]) if isinstance(s, tuple) else s
+                     for s in sources]
+            out = np.broadcast_to(np.asarray(CELLWISE[operation](*given),
+                                             dtype=float), self._shape(dest))
+            return out + now[dest] if add else out.copy()
+        self._compute(dest, value, '')
+
+    @contextlib.contextmanager
+    def repeated(self, until, limit, unless=None, when=''):
+        """What is stated within runs again for every cell of `until`, a
+        condition by cells, until that holds or it has run `limit` times: the
+        cell then stays as it is, and where `unless` holds from the start.
+        `limit` is a number or one of `choices`."""
+        around = self.descriptions, self.computed
+        self.descriptions, self.computed = [], []
+        yield
+        body, trip = self.descriptions, self.computed
+        self.descriptions, self.computed = around
+        self._note(RepeatDescr(
+            body, self._view(until),
+            self._view(limit) if isinstance(limit, str) else limit,
+            None if unless is None else self._view(unless)), when)
+
+        def compute(now):
+            done = (np.zeros(self._shape(until), bool) if unless is None
+                    else now[unless] != 0)
+            most = int(now[limit]) if isinstance(limit, str) else limit
+            for trips in range(1, max(1, most) + 1):
+                before = dict(now)
+                for step, _ in trip:
+                    step(now)
+                for name, value in now.items():
+                    if value is not before[name]:
+                        kept = done.reshape(done.shape + (1,) * (
+                            value.ndim - done.ndim))
+                        now[name] = np.where(kept, before[name], value)
+                done = done | (now[until] != 0)
+                if done.all():
+                    break
+            self.trips = max(self.trips, trips)
+        self.computed.append((compute, self._literals(when)))
 
     def decide(self, flag, a, b, when=''):
         """`flag = a > b`, of two numbers."""

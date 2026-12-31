@@ -72,6 +72,7 @@ from tensorforge.frontend.yateto import DescriptionReader       # noqa: E402
 from tensorforge.generators.generator import Generator          # noqa: E402
 
 import suite                                                    # noqa: E402
+from capture import operations_of                               # noqa: E402
 from suite import BuildUnit, Config, Workload                   # noqa: E402
 
 INCLUDE = ROOT / 'src' / 'tensorforge' / 'include'
@@ -228,7 +229,7 @@ def regions_of(description: Optional[Dict]
     tensors = {t['name']: t for t in description['tensors']}
     boxes: Dict[str, List] = {}
     windowed = set()
-    for op in description['operations']:
+    for op in operations_of(description):
         result = op['result']
         tensor = tensors[result['name']]
         if (tensor.get('flags', {}).get('temporary')

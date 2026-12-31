@@ -58,6 +58,11 @@ GROUPS['benchcheck'] = ('tests/bench/test_bench_partition.py -k checksum', [
      sub(Path('tools/bench/run.py'), '            except json.JSONDecodeError:\n',
          '            except KeyError:\n', 1)),
 ])
+GROUPS['benchoutputs'] = ('tests/bench/test_bench_partition.py -k outputs', [
+    ('what a loop writes left out of the checksum',
+     sub(BENCH_CAPTURE, "            yield from operations_of({'operations': op['body']})\n",
+         '            pass\n', 1)),
+])
 
 #: Launches that walk through more elements than one takes: the addresses of
 #: a launch that starts elsewhere, and which elements a run's launches take.

@@ -36,6 +36,8 @@ Per descriptor, in list order:
   destination stored in blocks of them (`_stacked_rows`);
 * what is stored to an output that an element may leave out is stored under
   the condition that it does not (`optional_outputs`);
+* the operations of a loop leave a cell that is done as it is
+  (`repeated`);
 
 and an operation with a number for an operand drops it where an identity
 makes it the same function of the others (`_simplify`).
@@ -59,11 +61,12 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.selection import member
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import Operation
-from tensorforge.generators import optional_outputs
+from tensorforge.generators import optional_outputs, repeated
 from tensorforge.plan.descriptions import (ElementwiseDescr,
                                            GuardLiteral,
                                            MultilinearDescr,
-                                           ReductionDescr)
+                                           ReductionDescr,
+                                           RepeatDescr)
 
 
 def legalize(descr_list: List) -> List:
@@ -136,11 +139,16 @@ class _Legalizer:
     #: of its own (`_hoist`).
     self._hoisted = 0
 
-  def run(self, descr_list):
+  def run(self, descr_list, repeated_body=False):
+    """`descr_list` as the builders take it; `repeated_body`: these are the
+    operations of a loop, of which none runs under a condition of its own."""
     descr_list = [_chosen(descr, self._members) for descr in descr_list]
     uses = _uses(descr_list)
     out = []
-    for descr in descr_list:
+    for at, descr in enumerate(descr_list):
+      if isinstance(descr, RepeatDescr):
+        out += repeated.kept(descr, self, out, descr_list[at + 1:])
+        continue
       descr = _typed(descr)
       if isinstance(descr, ElementwiseDescr):
         descr = _simplify(descr)
@@ -148,7 +156,8 @@ class _Legalizer:
         continue
       stack = (_row_stack(descr, uses)
                if isinstance(descr, MultilinearDescr) else None)
-      if isinstance(descr, ElementwiseDescr) and self._hoistable(descr):
+      if (isinstance(descr, ElementwiseDescr) and not repeated_body
+          and self._hoistable(descr)):
         out += self._hoist(descr)
       elif isinstance(descr, ElementwiseDescr) and not descr.legal():
         out += self._under(descr, self._elementwise(descr))
@@ -573,7 +582,8 @@ def _chosen(d, members):
   An index of extent one that no other operand has is what is left of such an
   axis, and it goes with it."""
   views = d.matrix_list()
-  if not any(getattr(view, 'selectors', None) for view in views):
+  if isinstance(d, RepeatDescr) or not any(
+      getattr(view, 'selectors', None) for view in views):
     return d
   if d.dest.selectors:
     raise NotImplementedError(

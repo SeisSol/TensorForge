@@ -94,8 +94,8 @@ GROUPS = {
         ("a kernel its launch masks in the group auto takes",
          sub(ME_GROUP, "        if masked:\n            return None, (", "        if False:\n            return None, (", 1)),
         ("a kernel of a frontend that says nothing of a mask taken for a masked one",
-         sub(GEN, "                              masked=self._flags is FlagMode.REQUIRED)\n",
-             "                              masked=self._flags is not FlagMode.ABSENT)\n", 1)),
+         sub(GEN, "        masked=self._flags is FlagMode.REQUIRED)\n",
+             "        masked=self._flags is not FlagMode.ABSENT)\n", 1)),
     ]),
 
     # FORM_CHOICES' twins: the derivative at o8 with its stars dense in the slot form on GB200 alone, and per element on

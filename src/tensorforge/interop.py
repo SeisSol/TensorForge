@@ -64,13 +64,19 @@ def use_fusedgemm_cost():
 #:     without it leaves the attribute unread, and the room as it was.
 #:     Checked under CUDA, HIP and oneAPI; measured under CUDA alone, where a
 #:     sector of L2 that is written in part is filled from memory first.
+#:   'repeat' -- a loop that each cell leaves for itself, once a condition
+#:     that its operations compute holds there or it has run so often: an
+#:     operation of type `repeat`, from version 12 of the description on.
+#:     Checked under CUDA, HIP, oneAPI and AdaptiveCpp; the explicit-SIMD
+#:     backend refuses it.
 FEATURES = {'condition_bits': frozenset({'cuda', 'hip', 'oneapi'}),
             'padded': frozenset({'cuda', 'hip', 'oneapi'}),
             'row_blocks': frozenset({'cuda'}),
             'staged_writes': frozenset({'cuda', 'hip', 'oneapi'}),
             'optional_outputs': frozenset({'cuda', 'hip', 'oneapi'}),
             'row_lanes': frozenset({'cuda'}),
-            'chosen_operands': frozenset({'cuda', 'hip', 'oneapi'})}
+            'chosen_operands': frozenset({'cuda', 'hip', 'oneapi'}),
+            'repeat': frozenset({'cuda', 'hip', 'oneapi', 'acpp'})}
 
 def supports(feature, backend):
     """Whether this TensorForge does `feature` (a name of FEATURES) for the

@@ -545,7 +545,8 @@ class KeepOwn(Pass):
     the loads that read another lane's store and what no register holds any
     more; ahead of the allocator, which then lays out the arena without it.
     Not under the explicit vector, whose register images are vectors a
-    slot does not hold.  The arguments are those of `CarryTrips`.
+    slot does not hold.  The arguments are those of `CarryTrips`, and
+    `leaving` that of `carry.keep_own`.
     """
 
     name = 'own'
@@ -554,17 +555,19 @@ class KeepOwn(Pass):
     is_transform = True
 
     def __init__(self, scratch, threads: int, arena: Optional[str] = None,
-                 report: Optional[List[str]] = None):
+                 report: Optional[List[str]] = None, leaving: bool = False):
         self._scratch = scratch
         self._threads = threads
         self._arena = arena
         self._report = report
+        self._leaving = leaving
 
     def run(self, pc: BodyContext) -> None:
         if pc.explicit_simd:
             return
         pc.body = keep_own(pc.body, self._scratch, threads=self._threads,
-                           arena=self._arena, report=self._report)
+                           arena=self._arena, report=self._report,
+                           leaving=self._leaving)
 
 
 class ScaleSums(Pass):

@@ -155,6 +155,30 @@ def test_the_outputs_and_the_boxes_written():
     assert bench_build.regions_of(None) is None
 
 
+def test_what_a_loop_writes_is_among_the_outputs():
+    """`x = x y until s`, of five numbers an element."""
+    def tensor(name, **flags):
+        return {'name': name, 'flags': flags, 'storage': {
+            'type': 'bbox', 'shape': [5], 'start': [0], 'sizes': [5]}}
+
+    def view(name):
+        return {'name': name, 'indices': ['p'], 'bbox': [[0], [5]],
+                'offset': [0], 'offset_from': None, 'sliced': False}
+
+    def stated(kind, dest, *args):
+        return {'type': 'elementwise', 'optype': kind, 'result': view(dest),
+                'args': [view(name) for name in args]}
+
+    loop = {'type': 'repeat', 'until': view('s'), 'limit': 9, 'unless': None,
+            'body': [stated('Mul', 'x', 'x', 'y'),
+                     stated('CmpLt', 's', 'x', 'y')]}
+    regions = bench_build.regions_of({
+        'tensors': [tensor('x'), tensor('y'), tensor('s', temporary=True)],
+        'operations': [stated('Sqrt', 'y', 'x'), loop]})
+    assert sorted(regions) == ['x', 'y']
+    assert (regions['x'].lo, regions['x'].hi) == ((0,), (5,))
+
+
 # ----------------------------------------------------------------------
 # A sequence of TensorForge launches
 # ----------------------------------------------------------------------

@@ -544,9 +544,19 @@ def list_cost(descr_list: List, batch: int = 1,
     each descriptor touches, not from adding their separate answers.
     """
     total = Cost(batch=batch)
-    for descr in descr_list:
+    for descr in _one_trip(descr_list):
         total = total.merged(descr_cost(descr, batch=batch, datatype=datatype))
     return total
+
+
+def _one_trip(descr_list: List) -> List:
+    """`descr_list` with the operations of a loop that each cell leaves for
+    itself in its place: of how many trips it makes one is all that is
+    known."""
+    from tensorforge.plan.descriptions import RepeatDescr
+
+    return [op for descr in descr_list for op in (
+        descr.operations() if isinstance(descr, RepeatDescr) else [descr])]
 
 
 def list_flops(descr_list: List) -> int:
@@ -562,7 +572,7 @@ def list_flops(descr_list: List) -> int:
     from tensorforge.plan.descriptions import MultilinearDescr
 
     total = 0
-    for descr in descr_list:
+    for descr in _one_trip(descr_list):
         counts = _arithmetic(descr, _multilinear_ranges(descr) if isinstance(
             descr, MultilinearDescr) else None)
         total += counts.get('mults', 0) + counts.get('adds', 0)
@@ -679,7 +689,7 @@ def list_element_bytes(descr_list: List,
         ElementwiseDescr, MultilinearDescr, ReductionDescr)
 
     moved: List[TensorTraffic] = []
-    for descr in descr_list:
+    for descr in _one_trip(descr_list):
         # What `descr_cost` has a model for.
         if isinstance(descr, (ElementwiseDescr, MultilinearDescr,
                               ReductionDescr)):

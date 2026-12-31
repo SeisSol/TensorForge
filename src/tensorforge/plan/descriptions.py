@@ -720,6 +720,122 @@ class ReductionDescr(OperationDescription):
                 add=False,
                 **({'zeros': True} if self.zeros else {}))
 
+class RepeatDescr(OperationDescription):
+  """Operations that each cell runs again until it is done:
+  ``if (!unless) do { body } while (!until && ++trips < limit)``.
+
+  The cells are those of `until`, a boolean that the body computes on every
+  trip, and each has a loop of its own: what one is left with depends neither
+  on the cells beside it nor on how many of them a target runs together.  So
+  the body is pointwise, and the first axes of whatever it writes are those of
+  `until`.  What it reads ahead of writing it is the value of the trip
+  before; on the first trip, what the tensor held ahead of the loop.  It may
+  hold a loop over the same cells.  `limit` is a number, or an integer
+  without axes that the kernel is given.
+
+  That is what a frontend states.  `generators.legalize` makes it the form
+  the builder takes (`legal`): `done` holds which cells are, and the body
+  leaves those as they are.  A trip more then changes nothing, and when the
+  loop is left is a question of time alone.
+  """
+
+  def __init__(self, body: List[OperationDescription], until, limit,
+               unless=None, done=None):
+    self.body = list(body)
+    self.until = until
+    self.limit = limit
+    self.unless = unless
+    self.done = done
+    if not hasattr(limit, 'tensor') and int(limit) < 1:
+      raise InternalError(f'a loop runs at least once, given {limit}')
+    # A condition that is the same on every trip goes ahead of the loop where
+    # that is made legal.
+    if done is None and not any(view.tensor is until.tensor
+                                for view in self._written()):
+      raise InternalError(
+          f'a loop that nothing ends: its operations do not write '
+          f'{operand_name(until)}, which says when a cell is done')
+    for view in self._head():
+      # Read, and by the loop alone: the launcher takes a pointer to constants.
+      view.tensor.set_data_flow_direction(DataFlowDirection.SOURCE)
+
+  def _written(self) -> List:
+    return [view for op in self.body for view in (
+        op._written() if isinstance(op, RepeatDescr)
+        else [op.writes()] if op.writes() is not None else [])]
+
+  def _head(self) -> List:
+    """What is read ahead of the first trip."""
+    return [view for view in (self.limit, self.unless)
+            if hasattr(view, 'tensor')]
+
+  def legal(self) -> bool:
+    """Whether the builder takes this as it is: a cell that is done stays as
+    it is however often the body runs."""
+    return self.done is not None
+
+  def barrier(self):
+    return any(op.barrier() for op in self.body)
+
+  def operations(self) -> List:
+    """Those of one trip."""
+    return [one for op in self.body for one in op.operations()]
+
+  def matrix_list(self) -> List:
+    return self._head() + [view for op in self.body
+                           for view in op.matrix_list()]
+
+  def reads(self) -> List:
+    return self._head() + [view for op in self.body for view in op.reads()]
+
+  def side_reads(self) -> List:
+    return self.condition_reads() + [view for op in self.body
+                                     for view in op.side_reads()]
+
+  def under(self, condition: Optional[List]) -> 'RepeatDescr':
+    """The loop under `condition`, and with it all that it runs: whoever asks
+    for the operations is told."""
+    out = super().under(condition)
+    out.body = [op.under(condition) for op in self.body]
+    return out
+
+  def renamed(self, old, new) -> 'RepeatDescr':
+    out = super().renamed(old, new)
+    if out is self:
+      return self
+    out.body = [op.renamed(old, new) for op in self.body]
+    for name in ('until', 'unless', 'limit', 'done'):
+      view = getattr(out, name)
+      if getattr(view, 'tensor', None) is old:
+        view = copy.copy(view)
+        view.tensor = new
+        setattr(out, name, view)
+    return out
+
+  def __str__(self):
+    return (f'until {operand_name(self.until)}, at most {self._most()} '
+            f'times: {len(self.body)} op(s)')
+
+  def _most(self) -> str:
+    return (operand_name(self.limit) if hasattr(self.limit, 'tensor')
+            else str(self.limit))
+
+  def to_dict(self, data=False, pack=False) -> dict:
+    def stated(view):
+      return view_dict(view, data, pack) if hasattr(view, 'tensor') else view
+    return dict(kind='repeat',
+                until=stated(self.until),
+                limit=stated(self.limit),
+                unless=stated(self.unless),
+                body=[op.to_dict(data, pack) for op in self.body])
+
+  def summary(self) -> str:
+    return '\n'.join([f'until {operand_name(self.until)}, at most '
+                      f'{self._most()} times:']
+                     + [f'  {line}' for op in self.body
+                        for line in op.summary().splitlines()])
+
+
 class GemmDescr(MultilinearDescr):
   def __init__(self,
                trans_a,

@@ -140,12 +140,14 @@ def carry_trips(body: Tuple[Stmt, ...], scratch, *, threads: int,
 
 def keep_own(body: Tuple[Stmt, ...], scratch, *, threads: int,
              arena: Optional[str] = None,
-             report: Optional[List[str]] = None) -> Tuple[Stmt, ...]:
+             report: Optional[List[str]] = None,
+             leaving: bool = False) -> Tuple[Stmt, ...]:
     """`body` with each buffer of `arena`, the multiplication's own, that
     every lane reads only what it wrote itself kept in a register image of
     every lane's own instead (see the module); the arguments are those of
     `carry_trips`, and `report` collects what was kept and why the rest was
-    not."""
+    not.  `leaving`: only what a loop reaches that each lane leaves for
+    itself, in which the lanes cannot meet."""
     if arena is None:
         return body
     # What every buffer asks of the body, asked once.  Keeping one changes
@@ -160,18 +162,22 @@ def keep_own(body: Tuple[Stmt, ...], scratch, *, threads: int,
     indices = _Indices(body, {'x': threads})
     addresses = _addresses(body)
     touched = _Touched(set(owned))
+    loops = [s for s in walk_stmts(body) if s.each_lane()]
     # Whether a buffer is kept, and the registers its accesses take, is
     # asked of the body as it came: keeping another changes no access of
     # it, no loop or branch around one, and nothing a statement around them
     # says of what it touches.  The body is rewritten once, for all of them.
     plans: List[Tuple['_Carrier', '_Kept']] = []
-    for alloc in list(owned.values()):
+    for key, alloc in owned.items():
+        looped = any(key in touched.accessed(s) for s in loops)
+        if leaving and not looped:
+            continue
         name = str(alloc.attr('extern') or alloc.target[0])
         keeper = _Carrier(scratch, indices, threads, report, taken,
                           constants, addresses, owned, body,
                           touched=touched)
         try:
-            plan = keeper._kept(body, alloc)
+            plan = keeper._kept(body, alloc, unsure=looped)
         except _Refused as why:
             keeper._say(f'own: {name} stays in shared memory: {why}')
             continue
@@ -1611,15 +1617,17 @@ class _Carrier:
                       f'behind it reads it')
         return declare + seed, body, behind, None
 
-    def _kept(self, body: Tuple[Stmt, ...], alloc: Stmt) -> _Kept:
+    def _kept(self, body: Tuple[Stmt, ...], alloc: Stmt,
+              unsure: bool = False) -> _Kept:
         """How `body` keeps the buffer `alloc` declares in a register image
         of every lane's own, over the innermost list around every statement
         that touches it -- or the loop around that list, where its trips
         hand the buffer on -- and without the buffer (`_keep`).
         Refused where a statement other than a load or a store of one
         element, through the buffer's own binding, touches it; where a lane
-        reaches an element another lane writes (`_reach`); and where a lane
-        reads an element there that it did not write there before."""
+        reaches an element another lane writes (`_reach`, with `unsure`);
+        and where a lane reads an element there that it did not write there
+        before."""
         base = alloc.target[0]
         key = _key(base)
         if base.id in self._addresses:
@@ -1690,7 +1698,7 @@ class _Carrier:
                 trace: List[Tuple[Stmt, Dict]] = []
                 _trace_of(stmts, {}, events, _around(stmts, events, where),
                           trace, where)
-                steps, register = self._reach(trace, events)
+                steps, register = self._reach(trace, events, unsure)
                 exposed, _, _ = _uses(steps, register)
                 if exposed:
                     raise _Refused('a lane reads what it did not write there '
@@ -1712,14 +1720,18 @@ class _Carrier:
                      marks | {id(alloc)})
 
     def _reach(self, trace: List[Tuple[Stmt, Dict]],
-               events: Dict[int, _Event]):
+               events: Dict[int, _Event], unsure: bool = False):
         """What the accesses of `trace` reach, lane by lane: `(steps,
         register)`, with `steps` per lane the list of `(node, writes,
         element)` in the order the lane makes them -- a node an access at
         the hops of the loops around it -- and `register` a node's register:
         one per element of a lane, the same for every lane.  Refused where
         an element a lane writes another lane reaches, or where a node
-        reaches two elements of a lane that two others reach apart."""
+        reaches two elements of a lane that two others reach apart.
+
+        `unsure`: an access under a condition that nothing here knows is one
+        that the lane may make or not.  It reaches its element, and what it
+        writes there, `writes` None, nobody can count on."""
         parent: Dict = {}
 
         def find(n):
@@ -1735,10 +1747,12 @@ class _Carrier:
                 e = events[id(x)]
                 full = {**env, 'x': lane}
                 index = x.args[1] if x.op is Op.LOAD else x.args[2]
-                self._known((index, x.predicate, *(c for c, _ in e.conds)),
-                            full)
+                asked = [] if unsure else [x.predicate,
+                                           *(c for c, _ in e.conds)]
+                self._known((index, *asked), full)
                 memo: Dict = {}
-                if not self._active(e, full, memo):
+                runs = self._active(e, full, memo, unsure=unsure)
+                if runs is False:
                     continue
                 element = self._indices.evaluate(index, full, memo)
                 node = (id(x), tuple(sorted(env.items())))
@@ -1750,7 +1764,7 @@ class _Carrier:
                 else:
                     first[element] = node
                 steps.setdefault(lane, []).append(
-                    (node, x.op is Op.STORE, element))
+                    (node, x.op is Op.STORE and (runs or None), element))
         touched: Dict[int, Set[int]] = {}
         written: Set[int] = set()
         for lane, seq in steps.items():
@@ -1760,7 +1774,7 @@ class _Carrier:
                     raise _Refused("a register would hold two of a lane's "
                                    "elements")
                 touched.setdefault(element, set()).add(lane)
-                if writes:
+                if writes is not False:
                     written.add(element)
         if any(len(touched[e]) > 1 for e in written):
             raise _Refused('a lane reaches an element another lane writes')
@@ -2069,22 +2083,29 @@ class _Carrier:
                 env['x'] = lane
                 yield lane, env, {}
 
-    def _active(self, e: _Event, env, memo, text: bool = False) -> bool:
+    def _active(self, e: _Event, env, memo, text: bool = False,
+                unsure: bool = False) -> Optional[bool]:
         """Whether `e` runs for the lane and the hops of `env`.  A guard
         spelled in text is not known per lane: with `text`, the caller has
         answered for it and it is taken to hold (`_guarded`), and else it is
-        refused."""
-        for cond, side in e.conds:
-            if isinstance(cond, str):
-                if text:
-                    continue
-                raise _NotStatic(cond)
+        refused.  With `unsure` nothing is: None, where no condition that is
+        known rules it out and one is not."""
+        runs: Optional[bool] = True
+        conds = e.conds if e.stmt.predicate is None else (
+            *e.conds, (e.stmt.predicate, True))
+        for cond, side in conds:
+            if isinstance(cond, str) and text:
+                continue
+            try:
+                self._known((cond,), env)
+            except _NotStatic:
+                if not unsure:
+                    raise
+                runs = None
+                continue
             if bool(self._indices.evaluate(cond, env, memo)) != side:
                 return False
-        if e.stmt.predicate is not None and not self._indices.evaluate(
-                e.stmt.predicate, env, memo):
-            return False
-        return True
+        return runs
 
     def _reread(self, stmts: Sequence[Stmt], was, operand,
                 image) -> List[Stmt]:
@@ -2202,7 +2223,8 @@ def _uses(steps, register):
     """Per lane, from the `steps` of `_Carrier._reach`: `(exposed, written,
     own)` -- the registers the trip reads before it writes them, with the
     element each holds; those it writes, likewise; and every element it
-    reaches, with its register."""
+    reaches, with its register.  One that it may write is none it has
+    written."""
     exposed: Dict[int, Dict[int, int]] = {}
     written: Dict[int, Dict[int, int]] = {}
     own: Dict[int, Dict[int, int]] = {}
@@ -2214,7 +2236,7 @@ def _uses(steps, register):
             if writes:
                 done.add(r)
                 written.setdefault(lane, {})[r] = element
-            elif r not in done:
+            elif writes is False and r not in done:
                 exposed.setdefault(lane, {}).setdefault(r, element)
     return exposed, written, own
 
@@ -2422,6 +2444,8 @@ def _events_of(stmts: Sequence[Stmt], key, where=None) -> List[_Event]:
                     lo, hi, step = x.loop_bounds
                     visit(x.regions[0].body, conds,
                           {**loops, x.induction.id: range(lo, hi, step)})
+                elif x.each_lane():
+                    visit(x.regions[0].body, conds, loops)
                 elif x.op is Op.IF:
                     visit(x.regions[0].body, conds + ((x.cond, True),), loops)
                     if len(x.regions) > 1:
@@ -2475,6 +2499,11 @@ def _trace_of(xs: Sequence[Stmt], env: Dict, events: Dict[int, _Event],
                 _trace_of(x.regions[0].body, {**env, x.induction.id: trip},
                           events, around, out, where)
         elif x.regions:
+            # Of a loop that a lane leaves when it likes the first trip stands
+            # for all: where an access is does not depend on which it is, or
+            # its index names a value that nothing here knows (`_NotStatic`),
+            # and what a lane has written ahead of it, it has ahead of the
+            # next.
             for r in x.regions:
                 _trace_of(r.body, env, events, around, out, where)
         elif id(x) in events:

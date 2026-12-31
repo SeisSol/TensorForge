@@ -35,7 +35,7 @@ from tensorforge.common.operation import Operation
 from tensorforge.plan import element_group
 from tensorforge.plan.descriptions import (ElementwiseDescr,
                                            GuardLiteral,
-                                           MultilinearDescr)
+                                           MultilinearDescr, RepeatDescr)
 from tensorforge.reference import kernel_eval
 
 #: Kernels over one element a multiplication, whatever a target's default is.
@@ -136,6 +136,27 @@ def test_an_operation_cell_by_cell_reads_before_it_writes():
                        ElementwiseDescr(Operation.COPY, X, [X])], arrays)
     assert np.array_equal(arrays['x'], want)
     assert 0 < (want != before).sum() < want.size
+
+
+@pytest.mark.parametrize('most,left', [
+    (3, [1.0, 0.25, 0.75, 12.5]), (9, [0.5, 0.25, 0.75, 0.78125]),
+    (0, [4.0, 0.25, 1.5, 50.0])])
+def test_a_loop_ends_where_every_cell_is_done(most, left):
+    """`do x = x / 2 while (x >= 1)`, as often as the element says at most
+    and at least once; a cell that is done keeps what it has."""
+    X, D, T, N = (SubTensor(_tensor(name, 4, tmp=name != 'x'))
+                  for name in 'xdtn')
+    M = SubTensor(_tensor('m'))
+    trip = [ElementwiseDescr(Operation.MUL, N, [X, 0.5]),
+            ElementwiseDescr(Operation.SELECT, X, [X, N, D]),
+            ElementwiseDescr(Operation.LT, T, [X, 1.0]),
+            ElementwiseDescr(Operation.OR, D, [D, T])]
+    arrays = {'x': np.array([[8.0, 0.5, 3.0, 100.0]]),
+              'm': np.array([[float(most)]])}
+    evaluate.evaluate([RepeatDescr(trip, T, M, done=D)], arrays)
+    assert arrays['x'].tolist() == [left]
+    with pytest.raises(evaluate.Unevaluable, match='keep what they have'):
+        evaluate.evaluate([RepeatDescr(trip, T, M)], arrays)
 
 
 def test_what_has_no_meaning_is_refused_before_anything_ran():

@@ -39,7 +39,7 @@ from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from tensorforge.analysis.antiunify import _slots, _tensor_of
 from tensorforge.plan.descriptions import (MultilinearDescr,
-                                           OperationDescription)
+                                           OperationDescription, RepeatDescr)
 
 
 class Carried(Enum):
@@ -102,6 +102,10 @@ def accesses(descr: OperationDescription) -> Tuple[List, List]:
     """
     reads: List = []
     writes: List = []
+    if isinstance(descr, RepeatDescr):
+        # What it holds is no slot of its own.
+        return ([view.tensor for view in descr.reads()],
+                [op.writes().tensor for op in descr.operations()])
     for role, view in _slots(descr):
         tensor = _tensor_of(view)
         if role == 'dest':

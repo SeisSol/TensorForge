@@ -6,8 +6,8 @@
 from pathlib import Path
 
 from .edits import sub
-from .files import (BASIC_TYPES, BENCH_BUILD, GEN, KEYS, KPARAMS, LOAD, MLB, OPTIONS, PTR, ROLLING, SEISSOL_FUSED,
-                    SUBJECT, TARGET, TENSOR, YATETO)
+from .files import (BASIC_TYPES, BENCH_BUILD, DESCRIPTIONS, GEN, KEYS, KPARAMS, LOAD, MLB, OPTIONS, PTR, REPEATED,
+                    ROLLING, SEISSOL_FUSED, SUBJECT, TARGET, TENSOR, YATETO)
 
 GROUPS = {}
 
@@ -26,6 +26,40 @@ GROUPS['termstorage'] = ('tests/frontend/test_term_interface.py', [
     ("the caller's options dropped on the way to the build",
      sub(YATETO, '                      options=self._options)\n',
          '                      options=None)\n', 1)),
+])
+
+#: A loop that each cell leaves for itself, from interface version 12 on.
+GROUPS['repeatstated'] = ('tests/frontend/test_repeat.py -n 4', [
+    ('a loop read whatever version states it',
+     sub(YATETO, '    if self._version < 12:\n', '    if False:\n', 1)),
+    ('a loop whose guard never holds run by every element',
+     sub(YATETO, "    condition = self.convert_condition(d['condition'])\n"
+                 '    if condition is None:\n      return\n    around',
+         "    condition = self.convert_condition(d['condition']) or []\n"
+         '    around', 1)),
+    ('the guard of a loop dropped',
+     sub(YATETO, '    loop.condition = condition\n', '', 1)),
+    ('the operations of a loop not told its condition',
+     sub(DESCRIPTIONS,
+         '    out.body = [op.under(condition) for op in self.body]\n',
+         '', 1)),
+    ('the operations of a trip left among the kernel\'s',
+     sub(YATETO, 'self._descr_list = self._descr_list, []\n',
+         'self._descr_list = self._descr_list, self._descr_list\n', 1)),
+    ('the cells that run no trip not told',
+     sub(YATETO, '      None if unless is None else self.tensor_ref(unless))\n',
+         '      None)\n', 1)),
+    ('how often it runs taken from a number of any type',
+     sub(REPEATED, 'most.is_tmp or most.datatype not in NUMBERS\n',
+         'most.is_tmp\n', 1)),
+    ('how often it runs taken from a number a point',
+     sub(REPEATED, '\n                             or one.limit.bbox.rank()):\n',
+         '):\n', 1)),
+    ('how often it runs computed by the kernel itself',
+     sub(REPEATED, '(most.is_tmp or most.datatype', '(most.datatype', 1)),
+    ('a loop that the kernel says nothing of',
+     sub(GEN, '      if isinstance(descr, (ForDescr, RepeatDescr)):\n',
+         '      if isinstance(descr, ForDescr):\n', 1)),
 ])
 
 #: What a kernel asks for in its build and no other one does: read off its
