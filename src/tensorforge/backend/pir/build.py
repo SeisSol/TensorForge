@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 from contextlib import contextmanager
+from numbers import Integral
 from typing import (Any, Dict, List, Mapping, NamedTuple, Optional,
                     Sequence, Tuple, Union)
 
@@ -337,6 +338,9 @@ class IRBuilder:
         # this, so the lookup has to be by name rather than a scan over all
         # values -- there are thousands of both.
         self._by_name: Dict[str, Value] = {}
+        #: What the loops built so far count, by the id of their induction,
+        #: where that is known: which entries an access in their bodies is at.
+        self.counted: Dict[int, range] = {}
         self._counter = -1
         #: The objects' numbers (`next_object_index`), apart from the values'.
         self._objects = 0
@@ -4384,6 +4388,8 @@ class _ForHandle:
         # from -- the back edge cannot change how a value is spread across the
         # lanes, only what it holds.  Left untracked, an accumulator would be
         # a hole in the middle of an otherwise fully tracked body.
+        if all(isinstance(x, Integral) for x in (lo, hi, step)):
+            builder.counted[self.induction.id] = range(lo, hi, step)
         self.iter_args = tuple(
             builder.value(t, hint=f'acc{i}',
                           layout=(inits[i].layout

@@ -33,21 +33,21 @@ GROUPS = {
          sub(SYM, "    at = writer.op('sub', INDEX, lead.row(writer, context), offset,\n",
              "    at = writer.op('sub', INDEX, lead.build(writer, context), offset,\n", 1)),
         ('a run read from the first lane of the vector',
-         sub(SYM, '                                          head=max(rngS - bndS, 0),\n',
-             '                                          head=0,\n', 1)),
+         sub(SYM, '                                   head=max(rngS - bndS, 0),\n',
+             '                                   head=0,\n', 1)),
         ('a run read to the last lane of the vector',
-         sub(SYM, '                                          valid=min(rngE - bndS, lead._block),\n',
-             '                                          valid=lead._block,\n', 1)),
+         sub(SYM, '                                   valid=min(rngE - bndS, lead._block),\n',
+             '                                   valid=lead._block,\n', 1)),
         ('a run that leaves out what an earlier one read',
-         sub(SYM, '                  if wrote is not None:\n'
-                  '                    cond = self._lanes_in_rows(',
-             '                  if False:\n'
-             '                    cond = self._lanes_in_rows(', 1)),
+         sub(SYM, '          if wrote is not None:\n'
+                  '            cond = self._lanes_in_rows(',
+             '          if False:\n'
+             '            cond = self._lanes_in_rows(', 1)),
         ('a run read past its end in a loop over the vectors',
-         sub(SYM, '                  if held is None:\n'
-                  '                    raise GenerationError(\n',
-             '                  if False:\n'
-             '                    raise GenerationError(\n', 1)),
+         sub(SYM, '          if held is None:\n'
+                  '            raise GenerationError(\n',
+             '          if False:\n'
+             '            raise GenerationError(\n', 1)),
         ('a weight of its own for every column of the other factor',
          sub(BUILD, '        self._share(key, v)\n        return v\n\n'
                     '    def _simd_spelling(',
@@ -775,19 +775,19 @@ GROUPS = {
 
 GROUPS['lanechoices'] = ('tests/intel/test_lane_choices.py -n 4', [
     ('a run of rows chosen by a branch',
-     sub(SYM, '                elif context.get_user_options()'
+     sub(SYM, '        elif context.get_user_options()'
               '.split_predicated_load:\n',
-         '                elif False:\n', 1)),
+         '        elif False:\n', 1)),
     ('a lane without an entry that reads where it would be',
-     sub(SYM, '                                          predicate=cond, '
-              'unstored=True)\n',
-         '                                          )\n', 1)),
+     sub(SYM, '                                   layout=layout, predicate=cond,\n'
+              '                                   unstored=True)\n',
+         '                                   layout=layout)\n', 1)),
     ('a second run that forgets the first',
-     sub(SYM, '                  wrote = (local_load if wrote is None\n'
-              "                           else writer.op('select', fp, cond, "
+     sub(SYM, '          wrote = (local_load if wrote is None\n'
+              "                   else writer.op('select', fp, cond, "
               'local_load, wrote,\n'
-              "                                          hint='masked'))\n",
-         '                  wrote = local_load\n', 1)),
+              "                                  hint='masked'))\n",
+         '          wrote = local_load\n', 1)),
     ('the column of a lane chosen by a branch',
      sub(SYM, '            if (isinstance(index[pos], LeadIndex)\n'
               '                and not _explicit_simd_writer(writer)\n',

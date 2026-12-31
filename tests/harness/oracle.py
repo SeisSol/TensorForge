@@ -90,6 +90,20 @@ def _outside(ops, buffers, parts, memory, batch, indices) -> List[Outside]:
             for name, cells in found.items()]
 
 
+def watched(monkeypatch, unwritten: bool = False) -> Dict[str, set]:
+    """What the lanes read from here on: the cells of each buffer, by name,
+    or those of them that nothing had been written to.  The memory has no
+    end, so no number shows a read past one."""
+    read, seen = kernel_eval.Slot.read, {}
+
+    def watching(self, base, idx):
+        if not unwritten or (base, int(idx)) not in self.data:
+            seen.setdefault(base, set()).add(int(idx))
+        return read(self, base, idx)
+    monkeypatch.setattr(kernel_eval.Slot, 'read', watching)
+    return seen
+
+
 def refused(gen) -> List[str]:
     """What the device refuses of the launch that `gen` asks for: more shared
     memory than a block of it can have, or more threads.  A block has here

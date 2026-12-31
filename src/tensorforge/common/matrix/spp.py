@@ -3,7 +3,22 @@
 # SPDX-License-Identifier: MIT
 from functools import reduce
 from itertools import product
+from typing import NamedTuple, Tuple
+
 import numpy as np
+
+
+class Run(NamedTuple):
+    """Rows of a box of a sparse pattern whose entries lie at places that are
+    a sum of steps (`SparsityPattern.runs_in`): from `first` up to `end`.
+    The first of them lies at `place`, at the box's lower corner along the
+    other axes, and an entry that is one further along an axis its `steps`
+    further in memory."""
+    first: int
+    end: int
+    place: int
+    steps: Tuple[int, ...]
+
 
 class SparsityPattern:
     """Which entries of a tensor are stored: `is_nz`, `count_nz`, and the
@@ -24,6 +39,54 @@ class SparsityPattern:
         """How many `entries_in` the box there are."""
         return len(self.entries_in(lower, upper))
 
+    def places_in(self, lower, upper):
+        """The `linear_index` of every entry of the box from `lower` up to
+        `upper` as an array of the box's shape, -1 where none is stored."""
+        places = np.full([max(u - l, 0) for l, u in zip(lower, upper)], -1,
+                         dtype=np.int64)
+        for at in np.ndindex(places.shape):
+            index = tuple(l + i for l, i in zip(lower, at))
+            place = self.linear_index(index) if self.is_nz(index) else None
+            places[at] = -1 if place is None else place
+        return places
+
+    def runs_in(self, lower, upper, axis, apart=True):
+        """The rows of the box from `lower` up to `upper` that are stored,
+        counted along `axis`, as few `Run`s as they go into: one address
+        reads each of them, wherever it is along the other axes.  Rows that
+        do not lie side by side are in one run if they may be `apart`.
+
+        None where that is not so: a row has entries at some of the box's
+        places along the others alone, or at some that are no sum of steps."""
+        places = np.moveaxis(self.places_in(lower, upper), axis, 0)
+        if not places.size:
+            return []
+        flat = places.reshape(len(places), -1)
+        full = (flat >= 0).all(1)
+        if ((flat >= 0).any(1) != full).any():
+            return None
+        ways = np.indices(places.shape[1:]).reshape(places.ndim - 1,
+                                                    flat.shape[1])
+        runs = []
+        for row in np.flatnonzero(full).tolist():
+            place = int(flat[row, 0])
+            steps = [int(np.take(places[row], 1, way).flat[0]) - place
+                     if extent > 1 else 0
+                     for way, extent in enumerate(places.shape[1:])]
+            if (flat[row] != place + np.array(steps, dtype=np.int64) @ ways
+                    ).any():
+                return None
+            steps.insert(axis, 1)
+            row += lower[axis]
+            last = runs[-1] if runs else None
+            if (last is not None and last.end == row
+                    and last.steps == tuple(steps)
+                    and place == last.place + row - last.first):
+                runs[-1] = last._replace(end=row + 1)
+            else:
+                runs.append(Run(row, row + 1, place, tuple(steps)))
+        return _joined(runs, axis) if apart else runs
+
 
 def _entries(mask, lower, upper):
     """`SparsityPattern.entries_in` of a pattern that is an array, zero
@@ -31,6 +94,38 @@ def _entries(mask, lower, upper):
     found = np.argwhere(mask[tuple(map(slice, lower, upper))])
     return [tuple(index) for index in
             (found + np.array(lower, dtype=found.dtype)).tolist()]
+
+
+def _joined(runs, axis):
+    """`runs`, those of a single row put together that follow one another at
+    any other distance than one, the same throughout: rows of a matrix that
+    is stored by its rows."""
+    out = []
+    for run in runs:
+        last = out[-1] if out else None
+        if last is not None and last.end == run.first == run.end - 1:
+            single = last.first == last.end - 1
+            step = run.place - last.place if single else last.steps[axis]
+            steps = tuple(step if a == axis else s
+                          for a, s in enumerate(run.steps))
+            if ((single and last.steps == run.steps
+                 or not single and step != 1 and last.steps == steps)
+                    and run.place
+                    == last.place + step * (run.first - last.first)):
+                out[-1] = last._replace(end=run.end, steps=steps)
+                continue
+        out.append(run)
+    return out
+
+
+def _places(indexmask, lower, upper):
+    """`SparsityPattern.places_in` of a pattern that numbers its entries in
+    an array, from one on: without asking for one at a time."""
+    places = np.full([max(u - l, 0) for l, u in zip(lower, upper)], -1,
+                     dtype=np.int64)
+    part = indexmask[tuple(map(slice, lower, upper))]
+    places[tuple(map(slice, part.shape))] = part - 1
+    return places
 
 
 class FullSPP(SparsityPattern):
@@ -91,6 +186,9 @@ class MaskSPP(SparsityPattern):
         #print(self.mask)
         #print(self.indexmask)
 
+    def places_in(self, lower, upper):
+        return _places(self.indexmask, lower, upper)
+
     def is_nz(self, index):
         return bool(all(i < s for i, s in zip(index, self.mask.shape))
                     and self.mask[tuple(index)])
@@ -126,6 +224,9 @@ class ListSPP(SparsityPattern):
 
     def entries_in(self, lower, upper):
         return _entries(self.indexmask, lower, upper)
+
+    def places_in(self, lower, upper):
+        return _places(self.indexmask, lower, upper)
 
     def count_nz(self):
         return int(np.count_nonzero(self.indexmask))

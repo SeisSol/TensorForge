@@ -3116,8 +3116,194 @@ class Symbol:
     cond2 = writer.op('lt', BOOL, at, end)
     return writer.op('and', BOOL, cond1, cond2, hint='cond')
 
+  @staticmethod
+  def _trips(x, writer) -> Optional[range]:
+    """The entries of its dimension that the index `x` is at, one trip of its
+    loop after the other; None where nothing says what the loop counts."""
+    if isinstance(x, Immediate):
+      x = x._value
+    if isinstance(x, (int, np.integer)):
+      return range(int(x), int(x) + 1)
+    if isinstance(x, VarOffset):
+      trips = Symbol._trips(x.variable, writer)
+      return trips and range(trips.start + x.offset, trips.stop + x.offset,
+                             trips.step)
+    if isinstance(x, Variable) and x._value is not None:
+      return writer.counted.get(x._value.id)
+    return None
+
+  def _window(self, index, leadidx, writer, rows: range):
+    """The box that a read at `index` goes through, `rows` of the dimension
+    on the lanes, as its corners; None where that is not known, or reaches
+    past what this symbol holds of the tensor."""
+    window = [rows if d == leadidx else self._trips(x, writer)
+              for d, x in enumerate(index)]
+    box = self.data_view.get_bbox()
+    if any(not w or w.step < 1 or w[0] < l or w[-1] >= u
+           for w, l, u in zip(window, box.lower(), box.upper())):
+      return None
+    return [w[0] for w in window], [w[-1] + 1 for w in window]
+
+  def _data_rows(self, lead, leadidx) -> range:
+    """The rows that a read at the lead index `lead` finds data in, of the
+    dimension `leadidx`, by the tensor's own count (`_data_end`)."""
+    first = self.data_view.get_dim_offsets()[leadidx]
+    return range(first, self._data_end(
+        lead, first + self.data_view.get_dim_size(leadidx)))
+
+  def _runs(self, writer, lead, leadidx, lower, upper):
+    """The runs of rows that a sparse tensor stores of a box
+    (`SparsityPattern.runs_in`).  Where a lane, or the vector that all of
+    them are, takes several rows by one read, they lie side by side."""
+    return self.obj.spp.runs_in(
+        lower, upper, leadidx,
+        apart=lead.width == 1 and not _explicit_simd_writer(writer))
+
+  def _read_runs(self, writer, context: Context, index, leadidx, box, runs):
+    """What a sparse tensor holds at `index`, whose entry `leadidx` lies on
+    the lanes: a load for each of the `runs` of rows that are stored of the
+    `box` the index goes through, its lower and its upper corner.  None where
+    it stores none."""
+    # The pattern is asked in the tensor's own rows, which is what the
+    # index counts as well.  The runs, and the bounds they are held
+    # against, count from the box's first row, `offset`.
+    lead = index[leadidx]
+    rows = self._data_rows(lead, leadidx)
+    offset = rows.start
+    # The lead dimension's own index, not an address: what follows
+    # compares it against plain dimension bounds -- the run's `rngS`
+    # and `rngE`, and the lane block's `bndS` and `bndE` -- so it has
+    # to be counted in elements of that dimension.  `build_address`
+    # answers a different question, over the whole index tuple and
+    # with each term already scaled by its stride.
+    strindex = lead.build(writer, context)
+    if not runs:
+      return None
+    # The layout of what these loads produce is the layout of the
+    # lead index, so it is asked of the index tuple.  The address is
+    # derived from it and carries no layout of its own.
+    idxvar = writer.op('sub', INDEX, strindex, offset, hint='idx')
+
+    # What follows sorts the runs into those that cover the lane
+    # block, those that clip it and those that miss it, against the
+    # block's bounds.  A slot that is a loop induction variable has
+    # none until the loop runs, so the bounds are those of every
+    # slot at once: a run then clips, and is chosen per lane by its
+    # condition at run time, which is exact for any slot.
+    held = lead.elements()
+    lanes = self._lead_rows(lead, rows.stop)
+    bndS, bndE = lanes.start - offset, lanes.stop - offset
+    fp = ScalarType(self.get_fptype())
+    layout = layout_of(index, self.num_threads)
+    wrote = None
+    for run in runs:
+      rngS, rngE = run.first - offset, run.end - offset
+      # The entry of row `offset` in the run's own terms, and from there one
+      # sum for each row and each trip of the loops.
+      step = run.steps[leadidx]
+      others = [(x, s, l, u - 1) for d, (x, s, l, u)
+                in enumerate(zip(index, run.steps, *box)) if d != leadidx and s]
+      start = run.place - rngS * step
+      at = idxvar if step == 1 else writer.op('mul', INDEX, idxvar, step,
+                                              hint='a')
+      validx = writer.op('add', INDEX,
+                         start - sum(s * l for _, s, l, _ in others), at)
+      for x, s, _, _ in others:
+        x = x.build(writer, context)
+        validx = writer.op('add', INDEX, validx, x if s == 1 else
+                           writer.op('mul', INDEX, x, s, hint='a'), hint='a')
+
+      if rngS <= bndS and rngE >= bndE:
+        assert wrote is None
+        wrote = writer.load(self, validx, type_=fp, hint='data',
+                            layout=layout)
+      elif rngE > bndS and rngS < bndE:
+        # A run that only clips the lane block is a choice per lane,
+        # and how it is spelled decides what it costs.  An if/else
+        # branches, and on a band operand that comes to 144 more
+        # branches than the dense build of the same shape, all inside
+        # the inner loop.  A select is a ternary, which predicates.
+        #
+        # The price is that the load is issued on every lane, so it
+        # has to be in bounds even where its value is discarded.
+        # Where it is runs over `idx` across the whole block and over
+        # the trips of the loops, and the ends of that are known here:
+        # when they stay inside the stored region nothing more is
+        # needed, and when they do not the branch is what keeps the
+        # read legal.
+        ends = [(step * bndS, step * (bndE - 1))] + [
+            (0, s * (u - l)) for _, s, l, u in others]
+        lo, hi = (start + sum(f(e) for e in ends) for f in (min, max))
+        # a register image has a size and no storage; one of neither
+        # takes the branch
+        volume = (self.obj.storage_volume()
+                  if hasattr(self.obj, 'storage_volume')
+                  else getattr(self.obj, 'size', None))
+        if volume is not None and 0 <= lo and hi < volume:
+          cond = self._lanes_in_rows(writer, context, lead, offset,
+                                     rngS, rngE)
+          local_load = writer.load(self, validx, type_=fp, hint='data',
+                                   layout=layout)
+          other = wrote if wrote is not None else writer.const(0.0, fp)
+          wrote = writer.op('select', fp, cond, local_load, other,
+                            hint='masked')
+        elif getattr(writer, '_explicit_simd', lambda: False)():
+          # The lanes are one vector there and the condition is a mask,
+          # on which nothing branches.  The vector is read as far as the
+          # run goes, zeros elsewhere, as at the ends of a window
+          # (`_valid_access`): the lanes of the run are known here.
+          if held is None:
+            raise GenerationError(
+                f'{self.name}: rows {rngS} to {rngE - 1} are stored in '
+                f'one run and would be read a block at a time, in a '
+                f'loop over the blocks, past the end of what is '
+                f'stored. The explicit vector has no read for that.')
+          local_load = writer.load(self, validx, type_=fp, hint='data',
+                                   head=max(rngS - bndS, 0),
+                                   valid=min(rngE - bndS, lead._block),
+                                   layout=layout)
+          if wrote is not None:
+            cond = self._lanes_in_rows(writer, context, lead, offset,
+                                       rngS, rngE)
+            local_load = writer.op('select', fp, cond, local_load, wrote,
+                                   hint='masked')
+          wrote = local_load
+        elif context.get_user_options().split_predicated_load:
+          # No branch where the target's compiler breaks one
+          # (`Options.split_predicated_load`).  Every lane reads, the
+          # ones outside the run the first number of the storage, and
+          # what they take instead counts: the zero the operand has in
+          # their row, or what an earlier run gave them.
+          cond = self._lanes_in_rows(writer, context, lead, offset,
+                                     rngS, rngE)
+          local_load = writer.load(self, validx, type_=fp, hint='data',
+                                   layout=layout, predicate=cond,
+                                   unstored=True)
+          wrote = (local_load if wrote is None
+                   else writer.op('select', fp, cond, local_load, wrote,
+                                  hint='masked'))
+        else:
+          cond = self._lanes_in_rows(writer, context, lead, offset,
+                                     rngS, rngE)
+          sel = writer.if_else(cond, (fp,))
+          with sel.then():
+            sel.yield_(writer.load(self, validx, type_=fp, hint='data',
+                                   layout=layout))
+          with sel.otherwise():
+            sel.yield_(writer.const(0.0, fp) if wrote is None else wrote)
+          wrote = sel.result
+    return wrote
+
   def encode_values(self, pos, runIdx, writer, context: Context, index: List[Union[str, int, Immediate, Variable, LeadIndex]], nontemp, leadidx):
     wrote = None
+    if pos == 0 and leadidx is not None and self.stype != SymbolType.Data:
+      # Where all that the loops around this read go through is stored at
+      # places one address reaches, that is read and no entry is picked.
+      box = self._window(index, leadidx, writer,
+                         self._data_rows(index[leadidx], leadidx))
+      runs = box and self._runs(writer, index[leadidx], leadidx, *box)
+      if runs is not None:
+        return self._read_runs(writer, context, index, leadidx, box, runs)
     if pos == len(index):
       if self.stype == SymbolType.Data and leadidx is not None:
         wrote = self._encode_lead_values(runIdx, writer, context, index,
@@ -3146,157 +3332,12 @@ class Symbol:
             # writer.access_stmt(f'{variable} = {self.name}[{value}];', self, Effect.READ)
         else:
           # SIMD block-aligned sparsity
-
-          # The pattern is asked in the tensor's own rows, which is what the
-          # index counts as well.  The runs, and the bounds they are held
-          # against, count from the box's first row, `offset`.
-          offset = self.data_view.get_dim_offsets()[leadidx]
-          size = self._data_end(
-              index[leadidx],
-              offset + self.data_view.get_dim_size(leadidx)) - offset
-          # The lead dimension's own index, not an address: what follows
-          # compares it against plain dimension bounds -- the run's `rngS`
-          # and `rngE`, and the lane block's `bndS` and `bndE` -- so it has
-          # to be counted in elements of that dimension.  `build_address`
-          # answers a different question, over the whole index tuple and
-          # with each term already scaled by its stride.
-          strindex = index[leadidx].build(writer, context)
-          rngs = []
-          rng = None
-          startValue = None
-          for i in range(size):
-            runIdx[leadidx] = offset + i
-            value = self.obj.linear_index(runIdx)
-            if value is not None:
-              if rng is None:
-                rng = i
-                startValue = value
-              # A run steps one stored element a row: the read below adds the
-              # row to the run's base.  Not the lead index's `_stride`, which
-              # says how far apart its *lanes* are -- one for the lead axis,
-              # the lead rows for the second axis of a two-level lead
-              # (`Options.lead_split`), where it cut the runs at the wrong
-              # rows and read the wrong entries of a sparse operand.
-              elif rng is not None and (value - startValue) != (i - rng):
-                rngs += [(rng, i)]
-                rng = i
-                startValue = value
-            elif value is None and rng is not None:
-              rngs += [(rng, i)]
-              rng = None
-              startValue = None
-          if rng is not None:
-            rngs += [(rng, size)]
-
-          if len(rngs) > 0:
-            # The layout of what these loads produce is the layout of the
-            # lead index, so it is asked of the index tuple.  The address is
-            # derived from it and carries no layout of its own.
-            idxvar = writer.op('sub', INDEX, strindex, offset, hint='idx')
-
-            # What follows sorts the runs into those that cover the lane
-            # block, those that clip it and those that miss it, against the
-            # block's bounds.  A slot that is a loop induction variable has
-            # none until the loop runs, so the bounds are those of every
-            # slot at once: a run then clips, and is chosen per lane by its
-            # condition at run time, which is exact for any slot.
-            lead = index[leadidx]
-            held = lead.elements()
-            lanes = self._lead_rows(lead, offset + size)
-            bndS, bndE = lanes.start - offset, lanes.stop - offset
-
-            for rngS, rngE in rngs:
-              runIdx[leadidx] = offset + rngS
-              value = self.obj.linear_index(runIdx)
-
-              validx = writer.op('add', INDEX, (value - rngS), idxvar)
-
-              if rngS <= bndS and rngE >= bndE:
-                assert wrote is None
-                wrote = writer.load(self, validx, type_=ScalarType(self.get_fptype()), hint='data',
-                                          layout=layout_of(index, self.num_threads))
-                # writer.access_stmt(f'{variable} = {self.name}[{validx}];', self, Effect.READ)
-              elif rngE > bndS and rngS < bndE:
-                # A run that only clips the lane block is a choice per lane,
-                # and how it is spelled decides what it costs.  An if/else
-                # branches, and on a band operand that comes to 144 more
-                # branches than the dense build of the same shape, all inside
-                # the inner loop.  A select is a ternary, which predicates.
-                #
-                # The price is that the load is issued on every lane, so it
-                # has to be in bounds even where its value is discarded.
-                # `validx` runs over `value - rngS + idx` for `idx` across the
-                # whole block, and the ends of that are known here: when they
-                # stay inside the stored region nothing more is needed, and
-                # when they do not the branch is what keeps the read legal.
-                lo = (value - rngS) + bndS
-                hi = (value - rngS) + bndE - 1
-                # a register image has a size and no storage; one of neither
-                # takes the branch
-                volume = (self.obj.storage_volume()
-                          if hasattr(self.obj, 'storage_volume')
-                          else getattr(self.obj, 'size', None))
-                if volume is not None and 0 <= lo and hi < volume:
-                  cond = self._lanes_in_rows(writer, context, lead, offset,
-                                             rngS, rngE)
-                  local_load = writer.load(self, validx, type_=ScalarType(self.get_fptype()), hint='data',
-                                          layout=layout_of(index, self.num_threads))
-                  other = (wrote if wrote is not None
-                           else writer.const(0.0, ScalarType(self.get_fptype())))
-                  wrote = writer.op('select', ScalarType(self.get_fptype()),
-                                    cond, local_load, other, hint='masked')
-                elif getattr(writer, '_explicit_simd', lambda: False)():
-                  # The lanes are one vector there and the condition is a mask,
-                  # on which nothing branches.  The vector is read as far as the
-                  # run goes, zeros elsewhere, as at the ends of a window
-                  # (`_valid_access`): the lanes of the run are known here.
-                  if held is None:
-                    raise GenerationError(
-                        f'{self.name}: rows {rngS} to {rngE - 1} are stored in '
-                        f'one run and would be read a block at a time, in a '
-                        f'loop over the blocks, past the end of what is '
-                        f'stored. The explicit vector has no read for that.')
-                  local_load = writer.load(self, validx, type_=ScalarType(self.get_fptype()), hint='data',
-                                          head=max(rngS - bndS, 0),
-                                          valid=min(rngE - bndS, lead._block),
-                                          layout=layout_of(index, self.num_threads))
-                  if wrote is not None:
-                    cond = self._lanes_in_rows(writer, context, lead, offset,
-                                               rngS, rngE)
-                    local_load = writer.op('select', ScalarType(self.get_fptype()),
-                                           cond, local_load, wrote, hint='masked')
-                  wrote = local_load
-                elif context.get_user_options().split_predicated_load:
-                  # No branch where the target's compiler breaks one
-                  # (`Options.split_predicated_load`).  Every lane reads, the
-                  # ones outside the run the first number of the storage, and
-                  # what they take instead counts: the zero the operand has in
-                  # their row, or what an earlier run gave them.
-                  fp = ScalarType(self.get_fptype())
-                  cond = self._lanes_in_rows(writer, context, lead, offset,
-                                             rngS, rngE)
-                  local_load = writer.load(self, validx, type_=fp, hint='data',
-                                          layout=layout_of(index, self.num_threads),
-                                          predicate=cond, unstored=True)
-                  wrote = (local_load if wrote is None
-                           else writer.op('select', fp, cond, local_load, wrote,
-                                          hint='masked'))
-                else:
-                  cond = self._lanes_in_rows(writer, context, lead, offset,
-                                             rngS, rngE)
-                  sel = writer.if_else(cond, (ScalarType(self.get_fptype()),))
-
-                  with sel.then():
-                    local_load = writer.load(self, validx, type_=ScalarType(self.get_fptype()), hint='data',
-                                            layout=layout_of(index, self.num_threads))
-                    sel.yield_(local_load)
-                  with sel.otherwise():
-                    if wrote is None:
-                      sel.yield_(writer.const(0.0, ScalarType(self.get_fptype())))
-                    else:
-                      sel.yield_(wrote)
-
-                  wrote = sel.result
+          lower, rows = list(runIdx), self._data_rows(index[leadidx], leadidx)
+          upper = [x + 1 for x in runIdx]
+          lower[leadidx], upper[leadidx] = rows.start, rows.stop
+          wrote = self._read_runs(
+              writer, context, index, leadidx, (lower, upper),
+              self._runs(writer, index[leadidx], leadidx, lower, upper))
     else:
       if isinstance(index[pos], (int, np.int32, np.int64)):
         runIdx[pos] = index[pos]

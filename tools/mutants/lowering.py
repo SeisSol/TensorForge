@@ -776,11 +776,11 @@ GROUPS['zeroproduct'] = ('tests/lowering/test_zero_product.py -n 4', [
 #: from the box.
 GROUPS['sparsebox'] = ('tests/lowering/test_sparse_box.py -n 4', [
     ('the pattern asked in the rows of the box',
-     sub(SYM, '            runIdx[leadidx] = offset + i\n',
-         '            runIdx[leadidx] = i\n', 1)),
+     sub(SYM, '          lower[leadidx], upper[leadidx] = rows.start, rows.stop\n',
+         '          lower[leadidx], upper[leadidx] = 0, len(rows)\n', 1)),
     ('the entry of a run\'s first row looked up in the rows of the box',
-     sub(SYM, '              runIdx[leadidx] = offset + rngS\n',
-         '              runIdx[leadidx] = rngS\n', 1)),
+     sub(SYM, '      start = run.place - rngS * step\n',
+         '      start = run.place - run.first * step\n', 1)),
     ('the pattern asked in the columns of the box',
      sub(SYM, '          runIdx[pos] = offset + i\n',
          '          runIdx[pos] = i\n', 1)),
@@ -1170,10 +1170,9 @@ GROUPS['pastrows'] = (
              '        first[axis] = self._end_of_rows(0, axis)\n',
              '        first[axis] = end[axis]\n', 1)),
         ('the cells an operand has past the product\'s rows read',
-         sub(SYM, '          size = self._data_end(\n'
-                  '              index[leadidx],\n'
-                  '              offset + self.data_view.get_dim_size(leadidx)) - offset\n',
-             '          size = self.data_view.get_dim_size(leadidx)\n', 1)),
+         sub(SYM, '    return range(first, self._data_end(\n'
+                  '        lead, first + self.data_view.get_dim_size(leadidx)))\n',
+             '    return range(first, first + self.data_view.get_dim_size(leadidx))\n', 1)),
         ('a read held to the rows not said to be',
          sub(SYM, '    if read and (valid is not None or lead.unstored):\n',
              '    if read and lead.unstored:\n', 1)),
@@ -1346,4 +1345,42 @@ GROUPS['closingzeros'] = (
                   "        env='TF_CLOSING_ZEROS'",
          "        rule=lambda target: True,\n        env='TF_CLOSING_ZEROS'",
          1)),
+])
+
+#: A sparse operand that the lanes read in a loop: at one address where that
+#: reaches all the loop goes through, and else the entry a trip is at.
+GROUPS['sparsewindows'] = ('tests/lowering/test_sparse_windows.py -n 6', [
+    ('no window read at one address',
+     sub(SYM, '      if runs is not None:\n'
+              '        return self._read_runs(writer, context, index, '
+              'leadidx, box, runs)\n', '', 1)),
+    ('the window of a loop taken to begin at its dimension\'s first entry',
+     sub(SYM, '    return [w[0] for w in window], [w[-1] + 1 for w in window]'
+              '\n',
+         '    return [0 for w in window], [w[-1] + 1 for w in window]\n', 1)),
+    ('the address counted from the first trip\'s number twice',
+     sub(SYM, '                         start - sum(s * l for _, s, l, _ in '
+              'others), at)\n',
+         '                         start, at)\n', 1)),
+    ('the step along a loop left out',
+     sub(SYM, '        validx = writer.op(\'add\', INDEX, validx, x if s == 1 '
+              'else\n'
+              '                           writer.op(\'mul\', INDEX, x, s, '
+              'hint=\'a\'), hint=\'a\')\n',
+         '        validx = writer.op(\'add\', INDEX, validx, x, hint=\'a\')\n',
+         1)),
+    ('rows apart read side by side',
+     sub(SYM, '      at = idxvar if step == 1 else writer.op(\'mul\', INDEX, '
+              'idxvar, step,\n'
+              '                                              hint=\'a\')\n',
+         '      at = idxvar\n', 1)),
+    ('rows apart in one read of the explicit vector',
+     sub(SYM, '        apart=lead.width == 1 and not '
+              '_explicit_simd_writer(writer))\n', '        apart=True)\n', 1)),
+    ('the reads of a loop\'s last trips not held against the storage\'s end',
+     sub(SYM, '            (0, s * (u - l)) for _, s, l, u in others]\n',
+         '            (0, 0) for _, s, l, u in others]\n', 1)),
+    ('the reads of the first lanes not held against the storage\'s begin',
+     sub(SYM, '        if volume is not None and 0 <= lo and hi < volume:\n',
+         '        if volume is not None and hi < volume:\n', 1)),
 ])

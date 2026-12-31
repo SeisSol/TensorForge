@@ -259,3 +259,46 @@ GROUPS['plainints'] = ('tests/common/test_plain_integers.py -n 4', [
     ("the offset of a part in the caller's integers",
      sub(TENSOR, 'list(map(index, offset))', 'list(offset)', 1)),
 ])
+
+#: The rows of a sparse pattern that one address reads.
+GROUPS['spruns'] = ('tests/common/test_sparsity_runs.py', [
+    ('a row with entries at some of the places alone taken for one of none',
+     sub(SPP, '        if ((flat >= 0).any(1) != full).any():\n'
+              '            return None\n', '', 1)),
+    ('places that are no sum of steps taken for one',
+     sub(SPP, '            if (flat[row] != place + np.array(steps, '
+              'dtype=np.int64) @ ways\n'
+              '                    ).any():\n'
+              '                return None\n', '', 1)),
+    ('the step along the rows put behind the others',
+     sub(SPP, '            steps.insert(axis, 1)\n',
+         '            steps.append(1)\n', 1)),
+    ('the rows counted from the box',
+     sub(SPP, '            row += lower[axis]\n', '', 1)),
+    ('a run of its own for every row',
+     sub(SPP, '            if (last is not None and last.end == row\n',
+         '            if (False and last.end == row\n', 1)),
+    ('rows with other steps in one run',
+     sub(SPP, '                    and last.steps == tuple(steps)\n', '', 1)),
+    ('rows at any distance in one run',
+     sub(SPP, '                    and place == last.place + row - last.first'
+              '):\n', '                    ):\n', 1)),
+    ('rows apart in one run that have to lie side by side',
+     sub(SPP, '        return _joined(runs, axis) if apart else runs\n',
+         '        return _joined(runs, axis)\n', 1)),
+    ('rows apart never in one run',
+     sub(SPP, '        return _joined(runs, axis) if apart else runs\n',
+         '        return runs\n', 1)),
+    ('a third row at another distance taken along',
+     sub(SPP, '            step = run.place - last.place if single else '
+              'last.steps[axis]\n',
+         '            step = run.place - last.place\n', 1)),
+    ('rows side by side taken for rows apart',
+     sub(SPP, '            if ((single and last.steps == run.steps\n'
+              '                 or not single and step != 1 and last.steps == '
+              'steps)\n',
+         '            if ((single or step != 1)\n', 1)),
+    ('the entries of an array counted from one',
+     sub(SPP, '    places[tuple(map(slice, part.shape))] = part - 1\n',
+         '    places[tuple(map(slice, part.shape))] = part\n', 1)),
+])

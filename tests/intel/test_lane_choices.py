@@ -28,6 +28,7 @@ import pytest
 import sycl_oracle
 import test_multi_element as groups
 from crosslane_text import chosen
+from harness import oracle
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.matrix.boundingbox import BoundingBox
@@ -112,25 +113,12 @@ def _built(descrs, backend='oneapi', arch='pvc', **options):
     return gen
 
 
-def _watched(monkeypatch, unwritten=False):
-    """What the oracle's lanes read from here on: the cells of each buffer,
-    or those of them that nothing had been written to."""
-    read, seen = kernel_eval.Slot.read, {}
-
-    def watching(self, base, idx):
-        if not unwritten or (base, int(idx)) not in self.data:
-            seen.setdefault(base, set()).add(int(idx))
-        return read(self, base, idx)
-    monkeypatch.setattr(kernel_eval.Slot, 'read', watching)
-    return seen
-
-
 def _checked(make, gen, monkeypatch):
     """The numbers of `gen`, and which cells of `S` its lanes read: all that
     are stored, and no others."""
     operator, = {op.tensor for d in gen.descr_list for op in d.ops
                  if op is not None and op.tensor.alias == 'S'}
-    seen = _watched(monkeypatch)
+    seen = oracle.watched(monkeypatch)
     races = []
     worst = sycl_oracle.deviations(make(), gen, races=races)
     assert max(worst.values()) < 1e-13, worst
@@ -170,7 +158,7 @@ def test_the_last_round_of_a_reduction_is_chosen(rows, monkeypatch):
     gen = _built([ReductionDescr(SubTensor(c), SubTensor(a), [0],
                                  AddOperator())])
     assert chosen(gen.get_kernel()) == []
-    seen = _watched(monkeypatch)
+    seen = oracle.watched(monkeypatch)
     after, before = _run(gen)
     want = [sum(before(a.name, i + rows * j) for i in range(rows))
             for j in range(5)]
@@ -210,8 +198,8 @@ def test_the_products_of_several_elements_a_group(shape, order, options,
     monkeypatch.setattr(kernel_eval, 'evaluate_wave',
                         lambda src, lanes, **kw: evaluate(
                             sycl_oracle.restated(src, lanes), lanes, **kw))
-    seen = _watched(monkeypatch)
-    stale = _watched(monkeypatch, unwritten=True)
+    seen = oracle.watched(monkeypatch)
+    stale = oracle.watched(monkeypatch, unwritten=True)
     tensors, inputs, _, after = groups._on_the_oracle(gen, 2)
     # The operators are read from the group's memory, a copy behind another:
     # past the end of one lies what no lane wrote.
