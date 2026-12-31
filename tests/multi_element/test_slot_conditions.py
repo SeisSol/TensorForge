@@ -11,11 +11,12 @@ where that holds for one of them, and stores for those that it holds for
 (`_SlotTrip.under`); a copy each lane does for itself or leaves.
 
 Checked: what the section has of a condition and of the columns that an
-operation moves; what it does not take, and that it says why; that operations
-of one condition are asked for once; that nothing is reached through a
-pointer of an element that need not have the tensor; and every output against
-NumPy, over elements that all, some or none of the conditions hold for -- on
-a device as well."""
+operation moves; what it does not take, and that it says why -- a list whose
+outputs would be others' among them, which the element's own form has right;
+that operations of one condition are asked for once; that nothing is reached
+through a pointer of an element that need not have the tensor; and every
+output against NumPy, over elements that all, some or none of the conditions
+hold for -- on a device as well."""
 
 from __future__ import annotations
 
@@ -327,6 +328,39 @@ def test_the_lanes_form_takes_neither(when, why):
     assert gen.built._element_group is None
     assert gen.built._group_refusal == why
     assert ops.wrong_in(gen) == {}
+
+
+#: The rows and columns that `C` is assigned at, sixteen rows by nine columns
+#: that begin at 64 bytes each, and whether the rest is no more than what a
+#: column is padded with.
+PARTS = {'all of it': ((0, 16), (0, 9), True),
+         'seven rows less': ((0, 9), (0, 9), True),
+         'as many less as 64 bytes hold': ((0, 8), (0, 9), False),
+         'not the first row': ((1, 16), (0, 9), False),
+         'not the last column': ((0, 16), (0, 8), False)}
+
+
+@pytest.mark.oracle
+@pytest.mark.parametrize('copied', [False, True], ids=['product', 'copy'])
+@pytest.mark.parametrize('part', PARTS)
+def test_what_an_assignment_leaves_is_zero(part, copied):
+    """Where memory held another number.  The slot form writes no zeros there,
+    and takes the list if they are what nobody reads."""
+    rows, columns, taken = PARTS[part]
+    ops = Operations(
+        flags='p', constants='K', numbers=_numbers(K=(16, 16)), alignment=64,
+        datatype=Datatype.F64, shapes={
+            'K': (16, 16), **{name: (16, COLUMNS) for name in 'ABCD'}})
+    ops.product('D', 'K', 'B')
+    ops.windowed('C', *(('A',) if copied else ('K', 'A')), rows=rows,
+                 columns=columns, when='p')
+    subject = Subject(ops.descriptions, ops.datatype, 5)
+    gen = subject.build('sm_90a', 'cuda', **carry.SLOTS)
+    assert (gen.built._element_group is not None) is taken
+    assert taken or gen.built._group_refusal == (
+        'operation 1 assigns a window of C, whose rest it would have to zero')
+    verdict = subject.on_host(gen, padding_kept=True)
+    assert verdict.right, verdict
 
 
 # -- the text --------------------------------------------------------------- #

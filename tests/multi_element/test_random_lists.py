@@ -284,8 +284,9 @@ def _nothing_that_leaves_the_kernel():
 
 
 def _more_rows_than_assigned():
-    """`C = K A [:3]; C += B`: the rows past the third are `B` alone."""
-    ops = _operations()
+    """`C = K A [:3]; C += B`: the rows past the third are `B` alone, where
+    the assignment leaves what a column is padded with."""
+    ops = _operations(alignment=64)
     ops.product('C', 'K', 'A', rows=3)
     ops.scaled('C', 'B', add=True)
     return ops
@@ -293,7 +294,7 @@ def _more_rows_than_assigned():
 
 def _more_rows_than_copied():
     """`C = A [:3]; C += B`."""
-    ops = _operations()
+    ops = _operations(alignment=64)
     ops.scaled('C', 'A', rows=3)
     ops.scaled('C', 'B', add=True)
     return ops

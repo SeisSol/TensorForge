@@ -66,6 +66,16 @@ GROUPS = {
         ("a lane past the output's columns that reads what another writes",
          sub(ME_SECTION, "        span = self.span(tensor) if id(tensor) in self.written else None\n",
              "        span = None\n", 1)),
+        # What a list has of tensors that hold something before it.
+        ("the rest of a window left as memory had it",
+         sub(ME_GROUP, "        if not chained or _owes_zeros(dest):\n", "        if not chained:\n", 1)),
+        ("a row more than a column can be padded with",
+         sub(ME_GROUP, "            or behind * tensor.datatype.size() >= tensor.alignment)\n",
+             "            or behind * tensor.datatype.size() > tensor.alignment)\n", 1)),
+        ("rows ahead of a window left as memory had them",
+         sub(ME_GROUP, "    return (first != int(box.lower()[0])\n            or columns", "    return (columns", 1)),
+        ("columns beside a window left as memory had them",
+         sub(ME_GROUP, "            or columns != (int(box.lower()[1]), int(box.upper()[1]))\n", "", 1)),
         # The bits of one number.
         ("two bits of a number one condition",
          sub(ME_GROUP, "                      flag.negated, flag.bit) for flag in when)\n",

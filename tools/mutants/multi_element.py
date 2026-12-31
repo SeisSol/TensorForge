@@ -863,7 +863,7 @@ GROUPS = {
         ('an output read where nothing wrote it taken',
          sub(ME_GROUP, '            if not _within(spans_of[id(t)], _window(sub)):\n', '            if False:\n', 1)),
         ('a window assigned outside a chain taken',
-         sub(ME_GROUP, '    if windows and not chained:\n', '    if False:\n', 1)),
+         sub(ME_GROUP, '        if not chained or _owes_zeros(dest):\n', '        if _owes_zeros(dest):\n', 1)),
         ('a chained section in the warp form',
          sub(ME_GROUP, '    if section.chained:\n        # The warp form stages',
              '    if False:\n        # The warp form stages', 1)),

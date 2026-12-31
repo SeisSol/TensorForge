@@ -163,6 +163,23 @@ def description(system: str, name: str, kernel: str) -> dict:
     return desc
 
 
+def padded_to(description: dict, multiple: int) -> dict:
+    """`description`, changed: the columns of what the kernel writes as long
+    as the rows it writes, padded to a multiple of so many numbers instead of
+    the recorded one."""
+    rows: Dict[str, int] = {}
+    for op in description['operations']:
+        view = op['result']
+        rows[view['name']] = max(rows.get(view['name'], 0),
+                                 view['bbox'][1][0])
+    for tensor in description['tensors']:
+        storage = tensor['storage']
+        if tensor['name'] in rows and storage['type'] == 'bbox':
+            storage['sizes'][0] = -(-(rows[tensor['name']] - storage['start'][
+                0]) // multiple) * multiple
+    return description
+
+
 def digest(system: str, name: str, kernel: str) -> str:
     """The same for two kernels exactly where their descriptions are the
     same, constants included: of the 19,824 kernels the two stores hold for

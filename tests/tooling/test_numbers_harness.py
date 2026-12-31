@@ -27,6 +27,7 @@ import seissol_suite as suite
 from harness import driver_emit, evaluate, places, runner
 from harness.ledger import Ledger, digest_of_files
 from harness.subject import NOT_READ, Subject, Verdict
+from small_lists import Operations
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
@@ -474,6 +475,22 @@ def test_a_group_leaves_nothing_but_the_padding():
     assert subject.on_host(gen, padding_kept=True).right
     gen.get_kernel = lambda: text
     assert subject.on_host(gen, padding_kept=True).tensors == ['Q']
+
+
+@pytest.mark.parametrize('rows,columns,padding', [
+    ((0, 9), (0, 5), 7), ((0, 9), (0, 4), 7), ((0, 8), (0, 5), 0),
+    ((1, 16), (0, 5), 0), ((0, 16), (0, 4), 0)])
+def test_the_padding_is_what_a_column_ends_with(rows, columns, padding):
+    """The rows behind the last that is named, if they are fewer than those
+    of 64 bytes, which the columns begin at.  In any other cell that no
+    operation names somebody may read the zero that the list has there."""
+    ops = Operations(alignment=64, datatype=Datatype.F64,
+                     shapes={'A': (16, 5), 'C': (16, 5)})
+    ops.windowed('C', 'A', rows=rows, columns=columns)
+    want = np.zeros((16, 5), bool)
+    want[16 - padding:] = True
+    subject = Subject(ops.descriptions, ops.datatype, 2)
+    assert (subject.padding['C'] == want).all()
 
 
 def test_a_kernel_wrong_on_a_part_of_its_block_runs_on_all_of_it():

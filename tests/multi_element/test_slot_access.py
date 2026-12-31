@@ -63,7 +63,7 @@ def _unpadded(order, precision, kernel):
             storage['shape'][0] = storage['sizes'][0] = ROWS[order]
         if tensor['alignment']:
             tensor['alignment'] = 16
-    return out
+    return seissol_suite.padded_to(out, 2 if precision == 'd' else 4)
 
 
 def _by_index(description):

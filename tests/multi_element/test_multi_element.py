@@ -37,6 +37,7 @@ from harness import machine, places
 from harness.accesses import access
 from harness.compare import furthest, normwise
 from harness.element_group import every
+from small_lists import Operations
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 from tensorforge.common.options import Options
@@ -424,6 +425,20 @@ def test_an_elements_small_operand_may_be_stored_sparse():
         'order', 'transposed', 'scaled', 'guarded', 'reads-its-output'])
 def test_what_the_layout_does_not_take_says_why(change, why):
     assert why in _changed(change)
+
+
+@pytest.mark.parametrize('when', ['', 'p'], ids=['plain', 'conditional'])
+def test_a_window_is_assigned_in_a_chained_section_alone(when):
+    """One that leaves no more of its output than the columns are padded
+    with, seven of sixteen rows of eight bytes: a section whose steps run in
+    an order of their own takes it, here for a condition, and no other."""
+    ops = Operations(flags='p', constants='K', alignment=64, shapes={
+        'K': (16, 16), 'A': (16, 9), 'C': (16, 9)})
+    ops.windowed('C', 'K', 'A', rows=(0, 9), columns=(0, 9), when=when)
+    section, why = eg.classify(ops.descriptions)
+    assert why == ('' if when else 'operation 0 assigns a window of C, whose '
+                                   'rest it would have to zero')
+    assert (section is not None) is bool(when)
 
 
 # -- the fill rule ----------------------------------------------------------- #

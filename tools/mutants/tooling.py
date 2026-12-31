@@ -606,6 +606,13 @@ GROUPS['numbersharness'] = ('tests/tooling/test_numbers_harness.py -n 4', [
     ('what a group may leave as it was allowed to every kernel',
      sub(SUBJECT, '            if padding_kept:\n',
          '            if True:\n', 1)),
+    ('cells that nobody names anywhere taken for padding',
+     sub(SUBJECT, '            self.padding[alias] = ~named[box] & self._behind_'
+                  'columns(\n                self.tensors[alias], named[box])\n',
+         '            self.padding[alias] = ~named[box]\n', 1)),
+    ('a column padded with as many rows as its alignment has',
+     sub(SUBJECT, '                    < tensor.alignment):\n',
+         '                    <= tensor.alignment):\n', 1)),
     ('a group allowed to leave any cell as it was',
      sub(SUBJECT, 'kept = self.padding[alias] & (got == self.before[alias])',
          'kept = got == self.before[alias]', 1)),

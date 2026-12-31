@@ -26,12 +26,15 @@ from __future__ import annotations
 import copy
 import json
 
+import numpy as np
 import pytest
 
 import test_form_choices as tfc
 import test_multi_element as me
 import test_slot_mapping as ts
 from harness.element_group import every
+from small_lists import Operations
+from tensorforge.common.basic_types import Datatype
 from tensorforge.plan import element_group as eg
 
 
@@ -132,11 +135,30 @@ def test_a_tensor_is_read_only_ahead_of_its_writes(change):
     assert section is None and 'Q is written and read in the section' in why
 
 
+def _assigned(add=False, datatype=Datatype.F64):
+    """Two orders of a state, `D = Q M; E = D N`, and that the sum of both:
+    the first one assigned, or with `add` added like the second."""
+    ops = Operations(
+        constants='C', numbers={'C': np.array([[0.5, 2.0]])},
+        datatype=datatype, shapes={
+            **dict.fromkeys('QDE', (20, 9)), **dict.fromkeys('MN', (9, 9)),
+            'C': (1, 2)})
+    ops.product('D', 'Q', 'M')
+    ops.product('E', 'D', 'N')
+    ops.scaled('Q', 'D', 'C', (0, 0), add=add)
+    ops.scaled('Q', 'E', 'C', (0, 1), add=True)
+    return ops
+
+
 def test_the_first_of_the_writes_may_assign_it():
     """The section's phases are those of the adds, `Q` an input and an
-    output of it still."""
-    assigned, added = (eg.classify(descrs)[0] for descrs in (
-        _changed('assigned'), _descrs()))
+    output of it still.  Not half of its rows: an assignment leaves the others
+    zero, and no lane has them."""
+    section, why = eg.classify(_changed('assigned'))
+    assert section is None and why.endswith(
+        'assigns a window of Q, whose rest it would have to zero')
+    assigned, added = (eg.classify(_assigned(add).descriptions)[0]
+                       for add in (False, True))
     for section in (assigned, added):
         assert any(b.tensor.alias == 'Q' for b in section.inputs)
         assert any(t.alias == 'Q' for t in section.outputs)
@@ -231,37 +253,45 @@ def test_auto_declines_it_where_the_switch_is_off(monkeypatch):
                              context)) == 'slots'
 
 
-#: (arch, order, precision, form, how `Q` is written): the slot form and the
-#: lanes form on CUDA and on CDNA's wave of 64.
-ORACLE = [('sm_90', 4, 's', 'slots', 'added'),
-          ('sm_90', 4, 'd', 'slots', 'added'),
-          ('sm_90', 6, 's', 'slots', 'added'),
-          ('gfx942', 4, 'd', 'slots', 'added'),
-          ('sm_90', 4, 's', 'lanes', 'added'),
-          ('sm_90', 6, 's', 'lanes', 'added'),
-          ('gfx942', 4, 'd', 'lanes', 'added'),
-          ('sm_90', 4, 's', 'slots', 'assigned'),
-          ('sm_90', 4, 's', 'lanes', 'assigned'),
-          ('gfx942', 4, 'd', 'slots', 'assigned'),
-          ('gfx942', 4, 'd', 'lanes', 'assigned')]
+#: (arch, order, precision, form): the slot form and the lanes form on CUDA
+#: and on CDNA's wave of 64.
+ORACLE = [('sm_90', 4, 's', 'slots'), ('sm_90', 4, 'd', 'slots'),
+          ('sm_90', 6, 's', 'slots'), ('gfx942', 4, 'd', 'slots'),
+          ('sm_90', 4, 's', 'lanes'), ('sm_90', 6, 's', 'lanes'),
+          ('gfx942', 4, 'd', 'lanes')]
 
 
 @pytest.mark.oracle
-@pytest.mark.parametrize('arch,order,precision,form,how', ORACLE, ids=[
-    f'{a}-o{o}{p}-{f}-{h}' for a, o, p, f, h in ORACLE])
-def test_the_predictor_on_the_oracle(arch, order, precision, form, how):
+@pytest.mark.parametrize('form', ['slots', 'lanes'])
+@pytest.mark.parametrize('arch,datatype', [
+    ('sm_90', Datatype.F32), ('gfx942', Datatype.F64)],
+    ids=['sm_90-s', 'gfx942-d'])
+def test_the_first_of_its_terms_assigned(arch, datatype, form):
+    ops = _assigned(datatype=datatype)
+    gen = ops.build(arch, 'cuda' if arch == 'sm_90' else 'hip', **(
+        ts.SLOTS if form == 'slots' else me.LANES))
+    group = gen.built._element_group
+    assert group is not None and group.lanes.phases
+    assert (group.lanes.mapping is not None) == (form == 'slots')
+    races = []
+    assert not ops.wrong_in(gen, races, batch=group.elements + 7, within=(
+        1e-10 if datatype is Datatype.F64 else 2e-5)) and not races
+
+
+@pytest.mark.oracle
+@pytest.mark.parametrize('arch,order,precision,form', ORACLE, ids=[
+    f'{a}-o{o}{p}-{f}' for a, o, p, f in ORACLE])
+def test_the_predictor_on_the_oracle(arch, order, precision, form):
     """The predictor's phases on the host oracle over a group and seven
     elements more, every output against NumPy: the time integral, each
     order's derivative and `Q` -- read as the oracle filled it and added
-    into, or the first of its terms assigned, each order from the column the
-    lane holds; and no access to shared memory that no barrier orders."""
-    import numpy as np
+    into, each order from the column the lane holds; and no access to shared
+    memory that no barrier orders."""
     backend = 'cuda' if arch.startswith('sm_') else 'hip'
     options = ts.SLOTS if form == 'slots' else me.LANES
 
     def given():
-        return (_descrs(order, precision) if how == 'added'
-                else _changed('assigned', order, precision))
+        return _descrs(order, precision)
     gen = me._generate(given(), me._context(arch, precision, backend=backend,
                                             **options))
     group = gen.built._element_group

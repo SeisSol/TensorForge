@@ -121,14 +121,15 @@ def _kept(then, order=4):
     whole = corrector._tensor(d, 'I')
     for view in _views(d):
         view['name'] = 'integral' if view['name'] == 'I' else view['name']
-    d['tensors'] += [{**whole, 'name': 'integral', 'addressing': 'n*N+o&',
-                      'flags': {**whole['flags'], 'temporary': True}},
-                     {**whole, 'name': 'J'}]
     plain = d['operations'][-1]                     # Q += dQ(0)
     assert [view['name'] for view in plain['args']] == ['dQ(0)']
     again = plain if then == 'copy' else next(
         op for op in d['operations']
         if op['args'][0]['name'].startswith('kDivMTDegree('))
+    d['tensors'] += [{**whole, 'name': 'integral', 'addressing': 'n*N+o&',
+                      'flags': {**whole['flags'], 'temporary': True}},
+                     {**whole, 'name': 'J', 'storage': corrector._tensor(
+                         d, again['result']['name'])['storage']}]
     for name, op in (('I', plain), ('J', again)):
         op = copy.deepcopy(op)
         op['result']['name'], op['args'][-1]['name'] = name, 'integral'

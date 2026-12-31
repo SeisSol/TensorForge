@@ -55,16 +55,19 @@ def _diagonal_star_description(order=4, precision='s'):
 
 def _copied_description(order=4, precision='s'):
     """The volume, then its output copied, `P = Q` over the rows it adds
-    into: a chained section of one phase, whose copy reads an output that
-    accumulated from the column the lane holds -- what the output holds
-    after the phase, not the phase's sums alone."""
+    into, all that `P` has: a chained section of one phase, whose copy reads
+    an output that accumulated from the column the lane holds -- what the
+    output holds after the phase, not the phase's sums alone."""
     import copy
     import json
     d = json.loads(json.dumps(me._volume_description(order, precision)))
     q = next(t for t in d['tensors'] if t['name'] == 'Q')
-    d['tensors'].append({**copy.deepcopy(q), 'name': 'P'})
     last = d['operations'][-1]
     box = [list(last['result']['bbox'][0]), list(last['result']['bbox'][1])]
+    d['tensors'].append({
+        **copy.deepcopy(q), 'name': 'P', 'alignment': 0, 'storage': {
+            **q['storage'], 'start': box[0],
+            'sizes': [end - start for start, end in zip(*box)]}})
 
     def view(name):
         return {'name': name, 'indices': ['a', 'b'], 'bbox': box,

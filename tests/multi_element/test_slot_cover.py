@@ -228,8 +228,9 @@ def test_a_place_that_is_known_in_part_is_not_asked_for_whole():
 def _chain():
     """The recorded predictor, of whose columns nothing is said to start on
     an access, its derivatives read back from memory."""
-    description = copy.deepcopy(seissol_suite.description(
-        'seissol63/cuda', 'elastic-4-s-s1', 'gpu_derivative'))
+    description = seissol_suite.padded_to(copy.deepcopy(
+        seissol_suite.description('seissol63/cuda', 'elastic-4-s-s1',
+                                  'gpu_derivative')), 1)
     for tensor in description['tensors']:
         tensor['alignment'] = 0
     subject = Subject(description, Datatype.F32)

@@ -124,6 +124,21 @@ def _whole(sub) -> bool:
             == tuple(int(x) for x in box.upper()))
 
 
+def _owes_zeros(sub) -> bool:
+    """Whether of what an assignment to a view leaves of its tensor's box,
+    zero as the list states it (`SubTensor.owed_zeros`), somebody may read
+    anything: all but the rows that the columns are padded with, at their end
+    and fewer than their alignment has (`Tensor.alignment`)."""
+    tensor, box = sub.tensor, sub.owed_zeros()
+    if box is None:
+        return False
+    (first, last), columns = _window(sub)
+    behind = int(box.upper()[0]) - last
+    return (first != int(box.lower()[0])
+            or columns != (int(box.lower()[1]), int(box.upper()[1]))
+            or behind * tensor.datatype.size() >= tensor.alignment)
+
+
 def own_number(view) -> bool:
     """Whether a factor -- a view over no axis -- is one number of a matrix
     each element has of its own, at the view's offset: the geometry the
@@ -276,9 +291,10 @@ def classify(descrs: Sequence, rows: bool = False
 
     products: List[Product] = []
     # Assignments of a window of an element's tensor: a chained section's
-    # (SeisSol's derivatives, an order's rows of its buffer) -- what the
-    # rest holds nothing reads -- and refused in any other.
-    windows: List[str] = []
+    # (SeisSol's derivatives, an order's rows of its buffer) where the rest
+    # is what the columns are padded with (`_owes_zeros`), which nothing
+    # reads -- and refused in any other.
+    windows: List[Tuple[object, str]] = []
     written = {id(view.tensor) for view in (op.writes() for op in ops)
                if view is not None}
     for n, op in enumerate(ops):
@@ -341,9 +357,10 @@ def classify(descrs: Sequence, rows: bool = False
                 return None, why
             if (not op.add and not op.dest.tensor.is_tmp
                     and not _whole(op.dest)):
-                windows.append(f'operation {n} assigns a window of '
-                               f'{op.dest.tensor.alias}, whose rest it would '
-                               f'have to zero')
+                windows.append((op.dest, (
+                    f'operation {n} assigns a window of '
+                    f'{op.dest.tensor.alias}, whose rest it would have to '
+                    f'zero')))
             products.append(Product(op, Kind.SCALE, first, scalar, dest,
                                     op.add, when=when, shift=shift))
             continue
@@ -442,9 +459,9 @@ def classify(descrs: Sequence, rows: bool = False
             if why:
                 return None, why
             if not op.add and not _whole(op.dest):
-                windows.append(f'operation {n} assigns a window of '
-                               f'{dest.alias}, whose rest it would have to '
-                               f'zero')
+                windows.append((op.dest, (
+                    f'operation {n} assigns a window of {dest.alias}, whose '
+                    f'rest it would have to zero')))
         products.append(Product(op, kind, first, second, into, op.add,
                                 scalar=factor, when=when, shift=shift))
 
@@ -530,8 +547,9 @@ def classify(descrs: Sequence, rows: bool = False
     chained = rereads or tail is not None or any(
         p.when or p.shift or p.kind is Kind.SCALE and not p.dest.tensor.is_tmp
         for p in products)
-    if windows and not chained:
-        return None, windows[0]
+    for dest, why in windows:
+        if not chained or _owes_zeros(dest):
+            return None, why
     if beyond:
         return None, beyond[0]
     # Intermediates: assigned before anything reads or adds to them, and

@@ -216,7 +216,8 @@ class Subject:
         #: The outputs' boxes as NumPy leaves them.
         self.expected = {}
         #: The cells of an output that no operation names in the box it gives
-        #: the tensor: the rows a matrix is padded with.
+        #: the tensor and that somebody has no reason to read: the rows a
+        #: matrix is padded with.
         self.padding = {}
         for alias in self.written:
             box = self._box(self.tensors[alias])
@@ -227,7 +228,8 @@ class Subject:
                             for lo, hi, o in zip(view.bbox.lower(),
                                                  view.bbox.upper(),
                                                  view.offset))] = True
-            self.padding[alias] = ~named[box]
+            self.padding[alias] = ~named[box] & self._behind_columns(
+                self.tensors[alias], named[box])
 
     def _unneeded(self, descrs) -> Dict[str, np.ndarray]:
         needed: Dict[str, np.ndarray] = {}
@@ -270,6 +272,20 @@ class Subject:
     def _box(tensor) -> tuple:
         return tuple(slice(int(lo), int(hi)) for lo, hi in
                      zip(tensor.bbox.lower(), tensor.bbox.upper()))
+
+    @staticmethod
+    def _behind_columns(tensor, named: np.ndarray) -> np.ndarray:
+        """The rows behind the last one that `named` has any cell of, by
+        cell, where they are fewer than the columns' alignment has
+        (`Tensor.alignment`)."""
+        out = np.zeros_like(named)
+        if named.ndim and named.any():
+            end = 1 + np.flatnonzero(
+                named.reshape(len(named), -1).any(axis=1))[-1]
+            if ((len(named) - end) * tensor.datatype.size()
+                    < tensor.alignment):
+                out[end:] = True
+        return out
 
     @staticmethod
     def _scalar(alias, tensor) -> float:
