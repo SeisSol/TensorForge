@@ -11,10 +11,13 @@ layout is asked for, merging decides as before.  CPU only.
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 import test_form_choices as fc
 import test_multi_element as me
+from small_lists import Operations
+from tensorforge.common.basic_types import Datatype
 from tensorforge.generators import tuning
 from tensorforge.generators.generator import Generator
 from tensorforge.generators.rolling import ForDescr, roll
@@ -88,6 +91,65 @@ def test_where_the_merged_list_keeps_the_form_merging_decides_as_before():
     assert any(isinstance(d, ForDescr) for d in built._descr_list)
     assert '// merge_variants=auto' not in gen.get_kernel()
     assert tuning._mergeable(descrs, context)
+
+
+def _summed_faces(own=True, rows=28, columns=9):
+    """Four faces of a cell: the neighbor's modes `B` turned round, the own
+    ones `A` with them, times the face's matrix, lifted into a sum `V` that
+    the cell takes once.  Each face's values in tensors of its `own`, as
+    yateto names them, or in those of the face before."""
+    faces, height = range(4), 3 * rows
+    ops = Operations(
+        temporaries=' '.join(['V', *(f'{x}{f}' for x in 'STU'
+                                     for f in faces)]),
+        constants=' '.join(['P', *(f'D{f}' for f in faces)]),
+        datatype=Datatype.F32,
+        numbers={'P': np.eye(rows)[::-1],
+                 **{f'D{f}': np.arange(1.0, height * rows + 1).reshape(
+                     height, rows) % (7 + f) - 3 for f in faces}},
+        shapes={'P': (rows, rows), 'C': (height, columns),
+                'V': (height, columns),
+                **{f'{x}{f}': (rows, columns) for x in 'ABSTU'
+                   for f in faces},
+                **{f'M{f}': (columns, columns) for f in faces},
+                **{f'D{f}': (height, rows) for f in faces}})
+    for f in faces:
+        s, t, u = (f'{x}{f if own else 0}' for x in 'STU')
+        ops.product(s, 'P', f'B{f}')
+        ops.scaled(t, f'A{f}')
+        ops.scaled(t, s, add=True)
+        ops.product(u, t, f'M{f}')
+        ops.product('V', f'D{f}', u, add=f > 0)
+    ops.scaled('C', 'V', add=True)
+    return ops
+
+
+@pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
+def test_the_columns_of_a_list_do_not_become_rows_of_the_merged_one(arch):
+    """A run of the faces computes them in one tensor, whose sum no columns
+    take, but rows do: the list stays as it is, by columns alone.  Where it
+    takes rows itself, merging decides as before."""
+    context = me._context(arch, 's', **fc.AUTO)
+    for own in (True, False):
+        descrs = _summed_faces(own).descriptions
+        given, merged = _flat(descrs), _flat(_merged(descrs, context))
+        plans = [eg.plan(ops, context) for ops in (given, merged)]
+        assert [eg.plan_form(p) for p in plans] == ['slots'] * 2
+        assert [bool(p.section.by_rows) for p in plans] == [not own, True]
+        assert eg.merge_refusal(given, merged, context) == (
+            'the runs kept written out: the plan takes the list in the slot '
+            'form, merged in the slot form with a part by rows' if own
+            else None)
+        assert tuning._mergeable(descrs, context) != own
+
+
+def test_rows_become_columns_where_merging_decides():
+    """The other way round nothing is lost: the columns go ahead."""
+    context = me._context('sm_90a', 's', **fc.AUTO)
+    lists = [_summed_faces(own).descriptions for own in (True, False)]
+    columns, rows = lists
+    assert eg.merge_refusal(rows, columns, context) is None
+    assert eg.merge_refusal(columns, rows, context) is not None
 
 
 def test_without_the_layout_merging_decides_as_before():

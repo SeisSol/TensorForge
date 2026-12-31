@@ -855,22 +855,35 @@ def merge_refusal(given: Sequence, merged: Sequence,
     whose faces the tile takes written out, a merged run's stand-ins
     carrying no numbers for its prepared B.  Where the merged list keeps
     the form -- L9's localFluxAll at o6 in the slot form -- merging decides
-    as before."""
+    as before.  A part by rows (`GroupSection.by_rows`) is a form of its own
+    here: `planned` takes one behind the columns alone, and so it goes
+    between the two lists -- of the correctors whose faces' updates are
+    summed ahead of the cell, a sum that the columns take of the list as it
+    is, but not of the merged one."""
     mode = context.get_user_options().multi_element
     if mode not in ('force', 'auto') and tile_asked(context) != 'high':
         return None
-    mine = plan_form(plan(given, context))
+    mine = _form_or_rows(plan(given, context))
     if mine == 'element':
         return None
-    theirs = plan_form(plan(merged, context))
-    if theirs == mine:
+    theirs = _form_or_rows(plan(merged, context))
+    if theirs == mine or (mine, theirs) == ('rows', 'slots'):
         return None
     return (f'the runs kept written out: the plan takes the list in the '
             f'{FORM_WORDS[mine]}, merged in the {FORM_WORDS[theirs]}')
 
 
+def _form_or_rows(group: Optional[ElementGroup]) -> str:
+    """`plan_form`, or `rows` where the lanes take a part of the section by
+    rows."""
+    if group is not None and group.section.by_rows:
+        return 'rows'
+    return plan_form(group)
+
+
 #: How the kernel's comment names a plan's form (`merge_refusal`).
 FORM_WORDS = {'tile': 'high-order tile', 'slots': 'slot form',
+              'rows': 'slot form with a part by rows',
               'lanes': 'lanes form', 'group': 'warp form or a tiling',
               'element': 'per-element kernel'}
 

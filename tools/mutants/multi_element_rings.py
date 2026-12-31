@@ -1971,14 +1971,23 @@ GROUPS = {
          sub(GEN, "      self._merge_note = refused\n      return False\n",
              "      self._merge_note = refused\n", 1)),
         ("every form the same",
-         sub(ME_GROUP, "    if theirs == mine:\n        return None\n", "    if True:\n        return None\n", 1)),
+         sub(ME_GROUP, "    if theirs == mine or (mine, theirs) == ('rows', 'slots'):\n        return None\n",
+             "    if True:\n        return None\n", 1)),
         ("deferred for auto alone",
          sub(ME_GROUP, "    mode = context.get_user_options().multi_element\n"
                        "    if mode not in ('force', 'auto') and tile_asked(context) != 'high':\n        return None\n"
-                       "    mine = plan_form(plan(given, context))\n",
+                       "    mine = _form_or_rows(plan(given, context))\n",
              "    mode = context.get_user_options().multi_element\n"
              "    if mode != 'auto':\n        return None\n"
-             "    mine = plan_form(plan(given, context))\n", 1)),
+             "    mine = _form_or_rows(plan(given, context))\n", 1)),
+        ("rows a form like the columns",
+         sub(ME_GROUP, "    if group is not None and group.section.by_rows:\n        return 'rows'\n    return plan_form(group)\n",
+             "    return plan_form(group)\n", 1)),
+        ("columns of a merged list a form of its own",
+         sub(ME_GROUP, "    if theirs == mine or (mine, theirs) == ('rows', 'slots'):\n",
+             "    if theirs == mine:\n", 1)),
+        ("rows of a merged list as good as columns",
+         sub(ME_GROUP, "(mine, theirs) == ('rows', 'slots')", "{mine, theirs} == {'rows', 'slots'}", 1)),
         ("the merge's line not written",
          sub(GEN, "    if self._merge_note is not None:\n      writer(f'// merge_variants=auto: {self._merge_note}')\n",
              "    if False:\n      writer(f'// merge_variants=auto: {self._merge_note}')\n", 1)),
