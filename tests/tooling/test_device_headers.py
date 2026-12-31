@@ -42,7 +42,7 @@ pytestmark = pytest.mark.skipif(
 #: that a file added without being wired up is a missing test rather than a
 #: silently skipped one.
 PROGRAMS = ("reduction_ops.cpp", "esimd_reduction.cpp", "sycl_shim.cpp",
-            "core_grid.cpp", "launch_reduction.cpp")
+            "core_grid.cpp", "block_mults.cpp", "launch_reduction.cpp")
 
 
 def _build_and_run(tmp_path, name):

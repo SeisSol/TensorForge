@@ -206,5 +206,23 @@ constexpr std::size_t coreGrid(std::size_t cores, std::size_t threads,
   return perPart * p;
 }
 
+/// How many multiplications, `most` at most, a block takes of a batch of
+/// `count` where the kernel leaves that to the launch: as few as give every
+/// processor as many blocks as the fullest one needs.  Blocks of `most` serve
+/// a large batch best and leave processors idle at a small one: 256 elements
+/// in blocks of sixteen are on 16 of GH200's 132.  A batch past the `held`
+/// blocks that the device runs at once goes round in blocks of `most`.
+constexpr std::size_t blockMults(std::size_t count, std::size_t most,
+                                 std::size_t processors, std::size_t held) {
+  if (count == 0 || most == 0 || processors == 0) {
+    return most;
+  }
+  const std::size_t each = (count - 1) / (most * processors) + 1;
+  if (each * processors > held) {
+    return most;
+  }
+  return (count - 1) / (each * processors) + 1;
+}
+
 } // namespace tensorforge
 #endif // SEISSOL_TENSORFORGE_INCLUDE_TENSORFORGE_DEVICE_BASE_H_

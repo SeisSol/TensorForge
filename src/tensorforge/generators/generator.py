@@ -159,7 +159,8 @@ class AbstractThreadBlockPolicy:
     small ones worse, whose elements lie on fewer multiprocessors then: in
     blocks of sixteen waves or more the slip rate of a fault takes .91 to 1.0
     of the time on GH200 from 16,384 faces on, and up to 1.35 below (Vista
-    1292681)."""
+    1292681).  So the launcher takes less of a block for a small batch
+    (`Generator._block_at_launch`)."""
     wave = self._context.target.hw.vec_unit_length
 
     def idle(mults):
@@ -5486,6 +5487,24 @@ class Generator:
             f'{Generator.LARGE_SUFFIX if large else ""}'
             f'{self._launch_suffix(launch)}({str_params})')
 
+  def _block_at_launch(self) -> bool:
+    """Whether the launcher decides how many multiplications a block takes, up
+    to the planned ones, by the size of the batch (`tensorforge::blockMults`):
+    those of a lane a point (`lanes.a_lane_a_point`), which never meet, on a
+    target whose runtime says how many processors the device has.
+
+    On an RTX A5000 the slip rate of a fault at order 6, whose block has 33
+    lanes for each of sixteen faces, takes .17 of the time for 64 faces and
+    .31 for 256 in double precision, .84 in single, and from 1,024 on what it
+    took.  The other kernels' blocks have a wave for each of an SM's
+    schedulers, and smaller ones took .99 to 1.03 of their time (Vista
+    1270699)."""
+    return (self._lanes_apart and self._launch.mults_per_block > 1
+            and self._context.target.lexic.multiprocessor_count('n')
+            is not None
+            and all(self._launch_read(section)[0] is None
+                    for section in self._sections))
+
   def _generate_launch_config(self, writer, lexic, kernel_name, shmemsize,
                               launch_index: int = 0, large: bool = False):
     """The body of `launch_config_<kernel>`: the block and the shared memory
@@ -5609,6 +5628,15 @@ class Generator:
           held = (f'std::max<std::size_t>(1, static_cast<std::size_t>('
                   f'{float(resident)!r} * gridsize))')
           num_blocks = f'std::min<std::size_t>({held}, {blocks})'
+        elif bounded and self._block_at_launch():
+          with Block(writer, 'static const std::size_t processors = []',
+                     '();'):
+            writer(lexic.multiprocessor_count('smCount'))
+            writer('return static_cast<std::size_t>(smCount);')
+          writer(f'const std::size_t mults = tensorforge::blockMults('
+                 f'{stacks}, {mults_per_block}, processors, gridsize);')
+          num_blocks = f'std::min(gridsize, ({stacks} + mults - 1) / mults)'
+          block_y = 'mults'
         elif bounded:
           num_blocks = f'std::min(gridsize, {blocks})'
         else:

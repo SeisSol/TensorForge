@@ -78,6 +78,27 @@ GROUPS['pointlanes'] = ('tests/generators/test_point_lanes.py -n 4', [
     ('a multiplication of their own in several waves',
      sub(THREADS, '        return self.apart or (self.threads <= self.wave\n',
          '        return (self.threads <= self.wave\n', 1)),
+    # -- and how many at a launch
+    ('a small batch in the largest blocks',
+     sub(GEN, '        elif bounded and self._block_at_launch():\n',
+         '        elif False:\n', 1)),
+    ('lanes that meet in a block that the launch sizes',
+     sub(GEN, '    return (self._lanes_apart and self._launch.mults_per_block > 1\n',
+         '    return (self._launch.mults_per_block > 1\n', 1)),
+    ('one element a block for the launch to divide',
+     sub(GEN, '    return (self._lanes_apart and self._launch.mults_per_block > 1\n',
+         '    return (self._lanes_apart\n', 1)),
+    ('processors that nobody counts',
+     sub(GEN, "            and self._context.target.lexic.multiprocessor_count('n')\n"
+              '            is not None\n', '', 1)),
+    ('a body that knows its block in another',
+     sub(GEN, '            and all(self._launch_read(section)[0] is None\n'
+              '                    for section in self._sections))\n', '            )\n', 1)),
+    ('as many blocks as full ones',
+     sub(GEN, "          num_blocks = f'std::min(gridsize, ({stacks} + mults - 1) / mults)'\n",
+         "          num_blocks = f'std::min(gridsize, {blocks})'\n", 1)),
+    ('the block that was planned under the grid of smaller ones',
+     sub(GEN, "          block_y = 'mults'\n", '', 1)),
     # -- what only the body says
     ('lanes that wait for each other at the end of an element',
      sub(GEN, '        if self._persistent_threading and not '

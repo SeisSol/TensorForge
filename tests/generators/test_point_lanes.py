@@ -23,7 +23,9 @@ from small_lists import Operations
 from tensorforge.common.context import Context, Options
 from tensorforge.common.operation import MaxOperator, Operation as Op
 from tensorforge.common.threads import MultLayout
+from tensorforge.common.vm.lexic import CudaLexic
 from tensorforge.generators import lanes
+from tensorforge.generators.generator import Generator
 from tensorforge.generators.lanes import LaneConfig
 from tensorforge.plan.descriptions import ElementwiseDescr
 from tensorforge.reference import kernel_eval
@@ -80,6 +82,60 @@ def test_an_element_has_as_many_lanes_as_points(arch, points, columns, mults):
     assert kernel_eval.launch_geometry(gen.get_launcher()) == (points, mults)
     assert not re.search(r'__sync|barrier', _text(gen))
     assert _right(ops, gen, batch=2 * mults + 1, masked=(1,))
+
+
+@pytest.mark.parametrize('arch', ['sm_90', 'gfx942'])
+def test_a_small_batch_has_less_in_a_block(arch):
+    """As many elements a block as the batch needs to be on all processors
+    (`tests/cpp/block_mults.cpp`), and as many blocks as they fill."""
+    gen = _pointwise(33, 1).build(arch, _backend(arch))
+    most, said = gen.launch_config().mults_per_block, gen.get_launcher()
+    assert most > 4
+    assert (f'const std::size_t mults = tensorforge::blockMults(numElements0, '
+            f'{most}, processors, gridsize);') in said
+    assert ('config.grid[0] = std::min(gridsize, '
+            '(numElements0 + mults - 1) / mults);') in said
+    assert 'config.block[1] = mults;' in said
+    # What the device holds at once is asked of the largest block.
+    assert re.search(rf'\bblock ?\(33, {most}, 1\)', said)
+
+
+@pytest.mark.parametrize('mults', [1, 2, 5])
+def test_a_kernel_in_a_smaller_block(mults, monkeypatch):
+    """The kernel reads the size of its block as it runs."""
+    ops = _pointwise(33, 1)
+    gen = ops.build('sm_90')
+    lanes, most = kernel_eval.launch_geometry(gen.get_launcher())
+    assert mults < most
+    monkeypatch.setattr(kernel_eval, 'launch_geometry',
+                        lambda launcher: (lanes, mults))
+    assert _right(ops, gen, batch=7)
+
+
+def test_who_has_the_block_that_was_planned(monkeypatch):
+    """Lanes that meet, one element a block, and a target whose runtime does
+    not say how many processors a device has."""
+    def planned(ops):
+        gen = ops.build('sm_90')
+        said = gen.get_launcher()
+        return 'blockMults' not in said and (
+            f'config.block[1] = {gen.launch_config().block[1]};' in said)
+    meet = _list()
+    meet.product('C', 'K', 'T')
+    assert planned(meet) and planned(_pointwise(700, 1))
+    assert not planned(_pointwise(33, 1))
+    monkeypatch.setattr(CudaLexic, 'multiprocessor_count',
+                        lambda self, var: None)
+    assert planned(_pointwise(33, 1))
+
+
+def test_a_body_that_knows_its_block_keeps_it(monkeypatch):
+    """What a body was told of the launch is a number in its text."""
+    read = Generator._launch_read
+    monkeypatch.setattr(Generator, '_launch_read', lambda gen, section: (
+        16, *read(gen, section)[1:]))
+    said = _pointwise(33, 1).build('sm_90').get_launcher()
+    assert 'config.block[1] = ' in said and 'blockMults' not in said
 
 
 @pytest.mark.parametrize('arch', ['sm_90', 'gfx942'])

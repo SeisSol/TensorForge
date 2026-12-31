@@ -135,6 +135,7 @@ PROMISE = COMPUTE / 'promise.py'
 REDUCTION = COMPUTE / 'reduction.py'
 
 ACPP_H = HEADERS / 'acpp.h'
+BASE_H = HEADERS / 'base.h'
 CUDA_H = HEADERS / 'cuda.h'
 CUDA_MMA_H = HEADERS / 'cuda_mma.h'
 HIP = HEADERS / 'hip.h'

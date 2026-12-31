@@ -7,11 +7,10 @@
 from pathlib import Path
 
 from .edits import sub, subs, written_otherwise
-from .files import (BENCH_BUILD, COMPARE, CONFTEST, CORPUS_CHECK, EDITS, EQUIV,
-                    EVALUATE, GPU_DETECT, HARNESS_BUILD, HOST_RUN,
-                    LAUNCH_REDUCTION_H, LEDGER,
-                    MACHINE, NUMBERS, RUNNER, SUBJECT, TERM_CHECKS, TOOLCHAIN,
-                    WHOLE_FILES)
+from .files import (BASE_H, BENCH_BUILD, COMPARE, CONFTEST, CORPUS_CHECK,
+                    EDITS, EQUIV, EVALUATE, GPU_DETECT, HARNESS_BUILD,
+                    HOST_RUN, LAUNCH_REDUCTION_H, LEDGER, MACHINE, NUMBERS,
+                    RUNNER, SUBJECT, TERM_CHECKS, TOOLCHAIN, WHOLE_FILES)
 
 GROUPS = {
     # Asked of a table that has such an anchor: with every one in its place
@@ -256,8 +255,6 @@ GROUPS = {
     ]),
 }
 
-#: What a test is told of the machine.  Wrong, it is skipped where it could
-#: run, or launches where it must not, and either way the run is green.
 #: `launch_reduction.h`, a lane at a time.
 GROUPS['launchheader'] = ('tests/tooling/test_device_headers.py', [
     ('a lane that another got ahead of gives up',
@@ -277,6 +274,28 @@ GROUPS['launchheader'] = ('tests/tooling/test_device_headers.py', [
          'threadIdx.x + 0 * (threadIdx.y', 1)),
 ])
 
+#: How many multiplications a block takes of a batch (`blockMults`).
+GROUPS['blockmults'] = ('tests/tooling/test_device_headers.py', [
+    ('a full block on some processors for a batch that has less',
+     sub(BASE_H, '  return (count - 1) / (each * processors) + 1;\n',
+         '  return most;\n', 1)),
+    ('the multiplications left over in no block',
+     sub(BASE_H, '  return (count - 1) / (each * processors) + 1;\n',
+         '  return count < each * processors ? 1 : count / (each * processors);\n', 1)),
+    ('one block on a processor, however many there are to be',
+     sub(BASE_H, '  const std::size_t each = (count - 1) / (most * processors) + 1;\n',
+         '  const std::size_t each = 1;\n', 1)),
+    ('a processor more than its full blocks',
+     sub(BASE_H, '(count - 1) / (most * processors) + 1;', 'count / (most * processors) + 1;', 1)),
+    ('smaller blocks than the device holds at once',
+     sub(BASE_H, '  if (each * processors > held) {\n', '  if (false) {\n', 1)),
+    ('a batch of none in blocks of one',
+     sub(BASE_H, '  if (count == 0 || most == 0 || processors == 0) {\n',
+         '  if (most == 0 || processors == 0) {\n', 1)),
+])
+
+#: What a test is told of the machine.  Wrong, it is skipped where it could
+#: run, or launches where it must not, and either way the run is green.
 GROUPS['machine'] = ('tests/tooling/test_machine.py tests/tooling/test_gpu_detect.py', [
     ('a test that asks without its marker served',
      sub(MACHINE, '    if asking is None or any(', '    if True or any(', 1)),
