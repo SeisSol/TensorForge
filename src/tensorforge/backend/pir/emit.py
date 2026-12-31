@@ -96,6 +96,11 @@ def _atomic(expr: str) -> bool:
     return bool(_ATOM.match(expr))
 
 
+#: How many expressions are written one inside the other at most, each with
+#: brackets of its own: clang reads 256 pairs (`-fbracket-depth`).
+MOST_LEVELS = 64
+
+
 # generic pure ops -> infix C++ operators
 _INFIX = {
     'add': '+', 'sub': '-', 'mul': '*', 'div': '/',
@@ -1421,7 +1426,10 @@ class Emitter:
         computation into a nested loop would change how often it runs.  And
         what reads other lanes is not written where a lane may pass it by
         (`_passes_by`): a shuffle is an instruction of the whole warp, which
-        the lanes that take the other arm of a `?:` do not run.
+        the lanes that take the other arm of a `?:` do not run.  Nor one that
+        has as many expressions inside it as a compiler reads
+        (`MOST_LEVELS`): a sum of hundreds of numbers gets a name here and
+        there.
         """
         _, uses = def_use(body)
         inline: set = set()
@@ -1439,14 +1447,19 @@ class Emitter:
             pending: set = set()
             # Those of them whose text reads other lanes.
             moved: set = set()
+            # How many expressions their text has, one inside the other.
+            levels: Dict[int, int] = {}
             for s in stmts:
-                moves = _reads_lanes(s)
+                moves, level = _reads_lanes(s), 1
                 for v in s.operands():
                     if v.id in pending:
                         pending.discard(v.id)
                         if v.id in moved and _passes_by(s, v):
                             continue
+                        if levels[v.id] >= MOST_LEVELS:
+                            continue
                         inline.add(v.id)
+                        level = max(level, levels[v.id] + 1)
                         moves = moves or v.id in moved
                 if s.has_side_effects or s.regions:
                     # Everything still pending has to materialize here.  The
@@ -1468,6 +1481,7 @@ class Emitter:
                     t = s.target[0]
                     if len(uses.get(t.id, ())) == 1 and here.get(t.id, 0) == 1:
                         pending.add(t.id)
+                        levels[t.id] = level
                         if moves:
                             moved.add(t.id)
                 for r in s.regions:

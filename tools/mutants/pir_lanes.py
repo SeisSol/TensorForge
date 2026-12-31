@@ -578,6 +578,19 @@ GROUPS['lanefirst'] = (
          r'''(?:(?<!\w)(?:{array}))''', 1)),
 ])
 
+# How many expressions the emitter writes one inside the other.
+GROUPS['textlevels'] = ('tests/pir/test_text_levels.py', [
+    ('a sum written as one, however long it is',
+     sub(EMIT, '                        if levels[v.id] >= MOST_LEVELS:\n',
+         '                        if False:\n', 1)),
+    ('one more than there may be',
+     sub(EMIT, '                        if levels[v.id] >= MOST_LEVELS:\n',
+         '                        if levels[v.id] > MOST_LEVELS:\n', 1)),
+    ('the last operand taken for the deepest',
+     sub(EMIT, '                        level = max(level, levels[v.id] + 1)\n',
+         '                        level = levels[v.id] + 1\n', 1)),
+])
+
 # A read of other lanes named ahead of what a lane may pass by
 # (`emit._passes_by`), and refused there by the oracle.
 GROUPS['crosslanearms'] = ('tests/pir/test_crosslane_arms.py -n 4', [
