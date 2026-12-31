@@ -1216,6 +1216,26 @@ class Emitter:
             return
         self.writer(f'{self.ctype(v.type, v)} {name or self.name(v)} = {expr};')
 
+    def _emit_function(self, s: Stmt) -> None:
+        """A function that somebody writes: the call, and what is read of the
+        object it gives back."""
+        values = iter(s.args)
+        args = []
+        for rows in s.attr('rows'):
+            some = [next(values) for _ in range(rows or 1)]
+            text = ', '.join(self.operand(x) for x in some)
+            args.append(text if not rows else
+                        f'tensorforge::Numbers<{self.ctype(some[0].type)}, '
+                        f'{rows}>{{{{{text}}}}}')
+        call = f'{s.attr("callee")}({", ".join(args)})'
+        reads = s.attr('reads')
+        if any(reads):
+            result = f'{self.name(s.target[0])}_of'
+            self.writer(f'const auto {result} = {call};')
+            call = result
+        for v, read in zip(s.target, reads):
+            self.declare(v, f'{call}{read}', s)
+
     def splat(self, v: Value, literal: str, value) -> str:
         """The constant `v` holds, `literal` in every element.
 
@@ -1457,6 +1477,10 @@ class Emitter:
                         if v.id in moved and _passes_by(s, v):
                             continue
                         if levels[v.id] >= MOST_LEVELS:
+                            continue
+                        if s.op == Op.FUNCTION:
+                            # What somebody's function is given has the type
+                            # of the value: a comparison is a `bool`.
                             continue
                         inline.add(v.id)
                         level = max(level, levels[v.id] + 1)
@@ -2617,6 +2641,10 @@ class Emitter:
             outs = ', '.join(self.name(t) for t in s.target)
             args = ', '.join(self.operand(a) for a in s.args)
             w(f'{callee}({outs}, {args});')
+            return
+
+        if op == Op.FUNCTION:
+            self._emit_function(s)
             return
 
         # generic pure op

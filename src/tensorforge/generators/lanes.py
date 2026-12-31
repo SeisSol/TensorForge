@@ -30,6 +30,7 @@ from tensorforge.backend.pir.allocate import SHARED_ALIGN_BYTES
 from tensorforge.backend.pir.arms import WEIGHTS
 from tensorforge.common.context import Context
 from tensorforge.common.exceptions import InternalError
+from tensorforge.common.operation import Function
 from tensorforge.common.threads import MultLayout
 from tensorforge.plan.descriptions import (BarrierDescription,
                                            BatchReductionDescr,
@@ -284,9 +285,11 @@ def a_lane_a_point(descr_list: List[OperationDescription],
 
 def _dear(descr_list: List[OperationDescription]) -> bool:
     """Whether a lane has much to do for a row: a loop that it leaves for
-    itself, or a function that is a dozen instructions (`arms.WEIGHTS`)."""
+    itself, or a function that is a dozen instructions (`arms.WEIGHTS`), as
+    one of somebody's own is taken to be."""
     return any(isinstance(descr, RepeatDescr) or any(
-        isinstance(op, ElementwiseDescr) and op.op in WEIGHTS
+        isinstance(op, ElementwiseDescr) and (
+            op.op in WEIGHTS or isinstance(op.op, Function))
         for op in descr.operations()) for descr in descr_list)
 
 

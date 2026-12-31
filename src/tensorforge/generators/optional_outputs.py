@@ -15,7 +15,8 @@ stated here, behind all that `legalize` rewrites:
 * what writes an output that nothing in the list reads runs under it, and so
   does what computes a temporary for that alone: an element without a place
   for the result does not compute it, and reads nothing for it.  An input
-  that only such outputs are made of may be missing there as well;
+  that only such outputs are made of may be missing there as well.  A
+  function that gives several of them (`CallDescr`) runs for every element;
 * an output that an operation reads is one that every element computes.  A
   temporary takes its place in the list, and behind the last write it is
   copied to the output, under the condition.
@@ -31,7 +32,8 @@ from typing import Dict, List
 from tensorforge.common.basic_types import Addressing
 from tensorforge.common.exceptions import GenerationError
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
-from tensorforge.plan.descriptions import MultilinearDescr, PlaceLiteral
+from tensorforge.plan.descriptions import (MultilinearDescr, OneCall,
+                                           PlaceLiteral, called_once)
 
 def placed(descr_list: List) -> List:
   """`descr_list` with every store to an optional output under the condition
@@ -92,23 +94,28 @@ def _placed(descrs: List, output, number: int) -> List:
 
 def _with_their_temporaries(descrs: List) -> List:
   """`descrs` with what computes a temporary under the conditions of outputs
-  that everything which reads it shares."""
+  that everything which reads it shares; a function that somebody writes under
+  those that all of its results do, or it was called for each."""
   asked: Dict[int, List] = {}
   out = []
-  for descr in reversed(descrs):
-    written = id(getattr(descr.writes(), 'tensor', None))
-    for output in asked.get(written, ()):
-      descr = _under(descr, output)
-    places = places_asked(descr)
-    if _whole(descr) and len(places) == len(descr.condition or ()):
-      # What stands before it reads and writes another value.
-      asked.pop(written, None)
-    for views, under in ((descr.reads(), places), (descr.side_reads(), ())):
-      for tensor in (view.tensor for view in views if view.tensor.is_tmp):
-        asked[id(tensor)] = [
-            output for output in asked.get(id(tensor), under)
-            if any(output is one for one in under)]
-    out.append(descr)
+  for descr in reversed(called_once(descrs)):
+    parts = descr.parts if isinstance(descr, OneCall) else [descr]
+    written = [id(getattr(part.writes(), 'tensor', None)) for part in parts]
+    for output in asked.get(written[0], ()):
+      if all(any(output is other for other in asked.get(key, ()))
+             for key in written):
+        parts = [_under(part, output) for part in parts]
+    for part, key in zip(parts[::-1], written[::-1]):
+      places = places_asked(part)
+      if _whole(part) and len(places) == len(part.condition or ()):
+        # What stands before it reads and writes another value.
+        asked.pop(key, None)
+      for views, under in ((part.reads(), places), (part.side_reads(), ())):
+        for tensor in (view.tensor for view in views if view.tensor.is_tmp):
+          asked[id(tensor)] = [
+              output for output in asked.get(id(tensor), under)
+              if any(output is one for one in under)]
+      out.append(part)
   return out[::-1]
 
 

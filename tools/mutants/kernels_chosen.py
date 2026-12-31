@@ -68,7 +68,8 @@ GROUPS = {
         ('the condition of the operation lost',
          sub(LEGALIZE, '  out.condition = d.condition\n  return out\n', '  return out\n', 1, within='_chosen')),
         ('a result that each element puts elsewhere taken',
-         sub(LEGALIZE, '  if d.dest.selectors:\n', '  if False:\n', 1)),
+         sub(LEGALIZE, "  if any(getattr(view, 'selectors', None) for view in d.written()):\n",
+             '  if False:\n', 1)),
         ('the member a parameter of the kernel',
          sub(GEN, "      if getattr(symbol.obj, 'selection', None) is not None:\n"
                   '        # The family is passed, and the number that chooses of it.\n        continue\n',

@@ -62,6 +62,9 @@ GROUPS['benchoutputs'] = ('tests/bench/test_bench_partition.py -k outputs', [
     ('what a loop writes left out of the checksum',
      sub(BENCH_CAPTURE, "            yield from operations_of({'operations': op['body']})\n",
          '            pass\n', 1)),
+    ('one result of a function alone in the checksum',
+     sub(BENCH_CAPTURE, "            for one in op['results']:\n",
+         "            for one in op['results'][:1]:\n", 1)),
 ])
 
 #: Launches that walk through more elements than one takes: the addresses of

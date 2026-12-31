@@ -49,6 +49,13 @@ constexpr std::int64_t operator""_i64(unsigned long long value) {
 }
 } // namespace literals
 
+/// What a function that somebody writes takes and gives of a cell's rows.
+template <typename T, std::size_t N> struct Numbers {
+  T number[N];
+  constexpr const T &operator[](std::size_t row) const { return number[row]; }
+  constexpr T &operator[](std::size_t row) { return number[row]; }
+};
+
 /// The struct an operand or a table passed by value is a parameter of
 /// (`KernelParam.numbers`, `ValueParam`).  A struct and not an array so
 /// that it stays a value; here it only has to index.

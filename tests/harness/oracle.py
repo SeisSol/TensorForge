@@ -14,7 +14,8 @@ GPU, and a test that fails here and not on the device names the oracle.
 from __future__ import annotations
 
 import re
-from typing import Dict, List, Mapping, NamedTuple, Optional, Tuple
+from typing import (Callable, Dict, List, Mapping, NamedTuple, Optional,
+                    Tuple)
 
 import numpy as np
 
@@ -123,7 +124,8 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
         limit: int = kernel_eval.LIMIT,
         strays: Optional[List] = None,
         absent: Optional[Mapping[str, np.ndarray]] = None,
-        unneeded: Optional[Mapping[str, np.ndarray]] = None
+        unneeded: Optional[Mapping[str, np.ndarray]] = None,
+        functions: Optional[Mapping[str, Callable]] = None
         ) -> Dict[str, np.ndarray]:
     """The kernel of `gen` over `batch` elements, on one block of its
     launcher's shape: what it leaves in every operand's buffer, by kernel
@@ -137,6 +139,8 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
     operands' elements (`Outside`).
     `absent` says of an output, by alias, which elements leave it out, and
     `unneeded` of any operand which need it for nothing.
+    `functions` are those that the kernel calls and that somebody writes, of
+    Python by their names in C++.
     `mults` gives the block another number of multiplications than the
     launcher, for a kernel that takes the number from the block it runs in:
     fewer lanes to interpret, over the same elements.  Raises
@@ -145,7 +149,9 @@ def run(gen, ops, buffers: Dict[str, np.ndarray], batch: int,
     kernel cannot be put into its words (`sycl_oracle.restated`).
     """
     kernel = gen.get_kernel()
-    preset, scalars, parts = {}, {}, []
+    preset, parts = {}, []
+    scalars = {kernel_eval.python_name(name): function
+               for name, function in (functions or {}).items()}
     for op in ops:
         if op.is_scalar:
             preset[op.kernel_name] = [op.scalar_value]

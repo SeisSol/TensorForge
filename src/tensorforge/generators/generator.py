@@ -10,8 +10,9 @@ import hashlib
 import re
 from tensorforge.analysis import rotation
 from tensorforge.plan.descriptions import (
-    BatchReductionDescr, ElementwiseDescr, MultilinearDescr,
-    OperationDescription, ReductionDescr, RegionDescription, RepeatDescr)
+    BatchReductionDescr, CallPart, ElementwiseDescr, MultilinearDescr, OneCall,
+    OperationDescription, ReductionDescr, RegionDescription, RepeatDescr,
+    called_once)
 from tensorforge.backend.symbol import SymbolView
 from tensorforge.generators.rolling import ForDescr, roll
 from tensorforge.common.context import Context
@@ -47,7 +48,7 @@ from tensorforge.backend.instructions.abstract_instruction import (
 from tensorforge.backend.instructions.builders.loader_builder import GlobalLoaderBuilder
 from tensorforge.backend.instructions.builders.multilinear_builder import MultilinearBuilder
 from tensorforge.backend.instructions.builders.pointwise_builders import (
-    BatchReductionBuilder, ElementwiseBuilder, ReductionBuilder,
+    BatchReductionBuilder, CallBuilder, ElementwiseBuilder, ReductionBuilder,
     ScalarBuilder, ZeroBuilder, zeros_over)
 from tensorforge.backend.instructions.builders.ptr_manip_builder import GetElementPtrBuilder
 from tensorforge.backend.instructions.builders.allocator_builder import ShrMemAllocBuilder
@@ -5752,6 +5753,9 @@ class Generator:
       return None, 'a loop that each cell leaves for itself'
     if any(isinstance(descr, BatchReductionDescr) for descr in descrs):
       return None, 'a result that all the elements have a part in'
+    if any(isinstance(op, CallPart) for descr in descrs
+           for op in descr.operations()):
+      return None, 'a function of C++ that is called for every cell'
     return element_group.planned(
         [op for descr in descrs for op in descr.operations()], context,
         masked=self._flags is FlagMode.REQUIRED)
@@ -6393,6 +6397,7 @@ class Generator:
         (ZeroBuilder.accepts, ZeroBuilder(*common)),
         (ScalarBuilder.accepts, ScalarBuilder(*common)),
         (MultilinearDescr, MultilinearBuilder(*common)),
+        (OneCall, CallBuilder(*common)),
         (ElementwiseDescr, ElementwiseBuilder(*common)),
         (ReductionDescr, ReductionBuilder(*common)),
         (BatchReductionDescr, of_the_launch),
@@ -6422,7 +6427,7 @@ class Generator:
           return builder.get_instructions()
       raise InternalError(f'{type(descr)} has no registered builder.')
 
-    for outer in descr_list:
+    for outer in called_once(descr_list):
       if isinstance(outer, ForDescr) and self._emit_loops:
         guard.flush()
         self._emit_closed_loop(outer, builders)
@@ -6431,19 +6436,20 @@ class Generator:
         guard.begin(outer)
         guard.add(outer, [self._repeated(outer, builders)])
         continue
-      for descr in outer.operations():
+      for descr in called_once(outer.operations()):
         guard.begin(descr)
-        dest = descr.writes()
-        if (dest is not None and plan.zero_ahead(dest.tensor)
-            and self._scopes.get_symbol(dest.tensor) is None):
-          # The first write of a temporary which not every element runs, and
-          # an element that does not reads cells nothing it runs defines.
-          guard.ahead(built(zeros_over(dest.tensor,
-                                       plan.dest_union(dest.tensor))))
+        for dest in descr.written():
+          if (plan.zero_ahead(dest.tensor)
+              and self._scopes.get_symbol(dest.tensor) is None):
+            # The first write of a temporary which not every element runs, and
+            # an element that does not reads cells nothing it runs defines.
+            guard.ahead(built(zeros_over(dest.tensor,
+                                         plan.dest_union(dest.tensor))))
         guard.add(descr, built(descr))
-        for zeros in zeros_behind.get(id(descr), ()):
-          guard.begin(zeros)
-          guard.add(zeros, built(zeros))
+        for one in descr.operations():
+          for zeros in zeros_behind.get(id(one), ()):
+            guard.begin(zeros)
+            guard.add(zeros, built(zeros))
 
     guard.flush()
     self._section.global_ir += of_the_launch.ahead
@@ -6665,7 +6671,7 @@ class Generator:
          if id(obj) not in targets})
     counter = f'{GeneralLexicon.BATCH_ID_NAME}v{len(self._section.ir)}'
     tables, region = self._bind_holes(variants, written, counter, read)
-    for descr in body:
+    for descr in called_once(body):
       for kind, builder in builders:
         if (isinstance(descr, kind) if isinstance(kind, type)
                 else kind(descr)):
@@ -6687,7 +6693,7 @@ class Generator:
           f'{loop}: no loop that each cell leaves for itself under the '
           f'explicit vector, whose rows run together')
     region = []
-    for descr in loop.body:
+    for descr in called_once(loop.body):
       if isinstance(descr, RepeatDescr):
         region.append(self._repeated(descr, builders))
         continue

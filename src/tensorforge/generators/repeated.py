@@ -46,6 +46,7 @@ from tensorforge.common.matrix.selection import NUMBERS
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import Operation
 from tensorforge.plan.descriptions import (BatchReductionDescr,
+                                           CallDescr,
                                            ElementwiseDescr,
                                            MultilinearDescr,
                                            OperationDescription,
@@ -61,6 +62,7 @@ def kept(loop: RepeatDescr, legalizer, ahead: List,
   names the temporaries."""
   if loop.legal():
     return [loop]
+  loop = _in_parts(loop, legalizer)
   _check(loop)
   written = {id(view.tensor) for view in _written(ahead)}
   read = _read_behind(behind, _written(loop.body))
@@ -123,6 +125,21 @@ def _kept(loop: RepeatDescr, legalizer, defined: Set[int], seen: Set[int],
   trip.append(ElementwiseDescr(Operation.OR, done, [done, until]))
   same, trip = _the_same_on_all(legalizer.run(trip, repeated_body=True))
   return [*before, *same, RepeatDescr(trip, until, loop.limit, done=done)]
+
+
+def _in_parts(loop: RepeatDescr, legalizer) -> RepeatDescr:
+  """`loop` with a function that somebody writes as an operation for each of
+  its results, which go through temporaries: what a cell that is done keeps
+  is decided behind all of them, and they are built as one call."""
+  out = copy.copy(loop)
+  out.body = []
+  for op in loop.body:
+    if isinstance(op, CallDescr):
+      out.body += legalizer.parts(op, apart=True)
+    else:
+      out.body.append(_in_parts(op, legalizer)
+                      if isinstance(op, RepeatDescr) else op)
+  return out
 
 
 def _check(loop: RepeatDescr) -> None:
@@ -224,8 +241,7 @@ def _given(loop: RepeatDescr) -> List:
 
 def _written(ops) -> List:
   """The views that `ops` write, those of a loop's body with them."""
-  return [op.writes() for outer in ops for op in outer.operations()
-          if op.writes() is not None]
+  return [view for op in ops for view in op.written()]
 
 
 def _boxes(views) -> List[Tuple]:
@@ -353,8 +369,9 @@ def _read_first(ops, tensor, until=None, written=None) -> bool:
     if asked(op.reads() + op.side_reads()
              + ([op.writes()] if getattr(op, 'add', False) else [])):
       return True
-    if op.writes().tensor is tensor and not op.guarded():
-      written.append(op.writes().storage_box())
+    if not op.guarded():
+      written += [view.storage_box() for view in op.written()
+                  if view.tensor is tensor]
   return until is not None and asked([until])
 
 

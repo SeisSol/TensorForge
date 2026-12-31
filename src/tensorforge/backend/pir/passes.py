@@ -2745,6 +2745,11 @@ def _convertible(s: Stmt) -> bool:
         # completion counter would no longer match.
         if inner.effect & (Effect.BARRIER | Effect.ASYNC):
             return False
+        # Somebody's function takes nobody knows how long, and of numbers that
+        # are no cell's it may never have been thought: the lanes without a
+        # cell pass it over.
+        if inner.op == Op.FUNCTION:
+            return False
         # Raw text that declares a C++ name must keep the shared brace: giving
         # it its own `if` would scope the declaration inside it.
         if inner.text and _CDECL.search(inner.text):

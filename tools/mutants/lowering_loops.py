@@ -43,8 +43,8 @@ GROUPS['repeated'] = ('tests/lowering/test_repeated.py -n 4', [
          '          if any(view.tensor is tensor for op in ops\n'
          '                 for view in op.reads())}\n', 1)),
     ('a write under a condition counted on',
-     sub(REPEATED, '    if op.writes().tensor is tensor and not op.guarded():\n',
-         '    if op.writes().tensor is tensor:\n', 1)),
+     sub(REPEATED, '    if not op.guarded():\n      written += ',
+         '    if True:\n      written += ', 1)),
     ('a loop under a condition counted on',
      sub(REPEATED, 'if op.guarded() or op.unless is not None else written',
          'if op.unless is not None else written', 1)),

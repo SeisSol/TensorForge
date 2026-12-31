@@ -1177,6 +1177,12 @@ class Op:
     SLICE = 'slice'         # `v.select<w, 1>(o)`, `{v[o], ...}`
     INSERT = 'insert'       # `u = v; u.select<w, 1>(o) = p;`
     SPLIT = 'split'         # one argument, several results; `callee` names it
+    # A function that somebody writes (`plan.descriptions.CallDescr`), pure:
+    # `callee` names it, `rows` says how many of the arguments go in as one
+    # `tensorforge::Numbers`, 0 for one that goes in alone, and `reads` what
+    # each target is of the object it gives back (`.rate`, `.slip[1]`, or
+    # nothing: that object).
+    FUNCTION = 'function'
     # Emits nothing, and tells a later pass something about the buffers it
     # names: `mark` says what (`'cleared'`: a clearing store wrote them, and a
     # store from other lanes must wait for a barrier -- `barriers`).  Ordered

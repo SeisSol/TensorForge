@@ -165,10 +165,18 @@ def read_capture(path: Path) -> Dict:
 
 def operations_of(description: Mapping) -> Iterator[Dict]:
     """The operations of an exported kernel, in order, those that a loop
-    repeats in its place and once."""
+    repeats in its place and once, and a function that somebody writes as an
+    operation for each of its results, of the tensors that it is given."""
     for op in description.get('operations') or ():
         if op.get('type') == 'repeat':
             yield from operations_of({'operations': op['body']})
+        elif op.get('type') == 'call':
+            for one in op['results']:
+                yield {**op, 'result': one['tensor'],
+                       'args': [arg for arg in op['args']
+                                if isinstance(arg, Mapping)],
+                       'optype': '.'.join(filter(
+                           None, (op['function'], one['member'])))}
         else:
             yield op
 

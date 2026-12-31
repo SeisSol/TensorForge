@@ -14,14 +14,14 @@ in one kernel do.
 
 from __future__ import annotations
 
-from typing import Callable, Dict, Mapping
+from typing import Callable, Dict, Mapping, Union
 
 import numpy as np
 
 from tensorforge.common.matrix.selection import cell
 from tensorforge.common.operation import Operation
 from tensorforge.plan.descriptions import (BarrierDescription,
-                                           BatchReductionDescr,
+                                           BatchReductionDescr, CallPart,
                                            ElementwiseDescr,
                                            MultilinearDescr,
                                            ReductionDescr, RepeatDescr)
@@ -140,6 +140,38 @@ def _elementwise(d: ElementwiseDescr, functions):
     return run
 
 
+def _call(d: CallPart, functions):
+    """One result of a function that somebody writes, cell by cell: of Python
+    in `functions`, by the name that it has in C++.  It takes and gives a
+    number, or a list of a cell's rows, the first axis fastest."""
+    function = functions.get(d.op.callee)
+    if function is None:
+        raise Unevaluable(f'the function {d.op.callee}')
+    dest = _row(d.dest)
+    sources = [_row(s) if hasattr(s, 'tensor') else float(s) for s in d.srcs]
+
+    def of(x, cell):
+        if isinstance(x, float):
+            return x
+        rows = x[cell]
+        return ([float(v) for v in np.ravel(rows, order='F')]
+                if np.ndim(rows) else float(rows))
+
+    def run(arrays):
+        # One number for every cell stands in an array of its own (`extent`).
+        given = [s if isinstance(s, float)
+                 else arrays[s['name']][_cells(s)] if s['offset']
+                 else float(arrays[s['name']].flat[0]) for s in sources]
+        value = np.zeros([hi - lo for lo, hi in zip(*dest['bbox'])])
+        for cell in np.ndindex(*value.shape[:d.cells]):
+            got = function(*(of(x, cell) for x in given))
+            value[cell] = np.reshape(
+                got if d.op.member is None else getattr(got, d.op.member),
+                np.shape(value[cell]), order='F')
+        _assign(dest, value, arrays)
+    return run
+
+
 def _reduction(d: ReductionDescr):
     if not d.legal():
         raise Unevaluable('a reduction with a factor or a sum of its own')
@@ -225,6 +257,8 @@ def _operation(d, functions):
 def _unguarded(d, functions):
     if isinstance(d, MultilinearDescr):
         return _product(d)
+    if isinstance(d, CallPart):
+        return _call(d, functions)
     if isinstance(d, ElementwiseDescr):
         return _elementwise(d, functions)
     if isinstance(d, ReductionDescr):
@@ -310,13 +344,16 @@ def _temporaries(ops) -> Dict[str, tuple]:
 
 
 def evaluate(descrs, arrays: Dict[str, np.ndarray],
-             functions: Mapping[Operation, Callable] = FUNCTIONS) -> None:
+             functions: Mapping[Union[Operation, str], Callable] = FUNCTIONS
+             ) -> None:
     """Run the operations of `descrs` on `arrays`, in place.
 
     `arrays` holds every tensor that is not a temporary by alias, over its
     whole index space, the elements first: `(batch, *shape)`, or `(1, *shape)`
-    for one the batch shares.  Raises `Unevaluable` before anything ran where
-    the list holds an operation without a meaning here.
+    for one the batch shares.  `functions` says what an operation computes,
+    and by its name what a function does that somebody writes (`_call`).
+    Raises `Unevaluable` before anything ran where the list holds an operation
+    without a meaning here.
     """
     steps = _steps(descrs, functions)
     ops = [op for d in descrs for op in d.operations()

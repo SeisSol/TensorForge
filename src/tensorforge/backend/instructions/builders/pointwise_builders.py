@@ -18,6 +18,7 @@ from tensorforge.backend.instructions.builders.operation_builder import (
 from tensorforge.backend.instructions.compute import ComputeInstruction
 from tensorforge.backend.instructions.compute.batch_reduction import (
     BatchReductionInstruction, BatchReductionMeeting, Held)
+from tensorforge.backend.instructions.compute.call import CallInstruction
 from tensorforge.backend.symbol import SymbolView
 from tensorforge.backend.instructions.compute.elementwise import (
     ElementwiseInstruction, ScalarLike)
@@ -54,6 +55,37 @@ class ElementwiseBuilder(OperationBuilder):
         self._instructions.append(ElementwiseInstruction(
             self._context, descr.op, dest, operands,
             descr.prefer_align, self._num_threads))
+
+
+class CallBuilder(ElementwiseBuilder):
+    """A function that somebody writes, called once a cell for all its results
+    that stand side by side (`plan.descriptions.OneCall`), each of which goes
+    where that of a pointwise operation does."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._stores: List = []
+
+    def resolve_operands(self, descr) -> List:
+        return super().resolve_operands(descr.parts[0])
+
+    def alloc_destination(self, descr, operands):
+        dests, self._stores = [], []
+        for part in descr.parts:
+            self._home_store = self._memory_store = None
+            dests.append(super().alloc_destination(part, operands))
+            self._stores += [self._home_store, self._memory_store]
+        return dests
+
+    def emit_compute(self, descr, operands, dest) -> None:
+        first = descr.parts[0]
+        self._instructions.append(CallInstruction(
+            self._context, first.op, [part.op.member for part in descr.parts],
+            dest, operands, first.cells, self._num_threads))
+
+    def record_result(self, descr, dest) -> None:
+        self._instructions.extend(make() for make in self._stores
+                                  if make is not None)
 
 
 def zeros_over(tensor, box) -> ElementwiseDescr:

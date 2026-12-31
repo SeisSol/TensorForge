@@ -2,12 +2,14 @@
 #
 # SPDX-License-Identifier: MIT
 import copy
+import re
 
 import numpy as np
 
 from tensorforge.common.exceptions import GenerationError, InternalError
 from tensorforge.common.basic_types import DataFlowDirection
-from tensorforge.common.operation import Operation, ReductionOperator
+from tensorforge.common.operation import (Function, Operation,
+                                          ReductionOperator)
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import Tensor, SubTensor
 from tensorforge.common.basic_types import Addressing
@@ -203,6 +205,12 @@ class OperationDescription:
   def writes(self):
     """The view this operation writes, or None if it writes nothing."""
     return None
+
+  def written(self) -> List:
+    """The views this operation writes, however many: those of a loop's body,
+    or one for each result of a call."""
+    view = self.writes()
+    return [] if view is None else [view]
 
   def effective_boxes(self):
     """`(reads, write)` after any range narrowing, in tensor coordinates.
@@ -511,7 +519,8 @@ class ElementwiseDescr(OperationDescription):
     self.add = bool(add) if not isinstance(add, (list, tuple)) else True
     self.alpha = alpha
 
-    expected = (1 if op in self.UNARY else 2 if op in self.BINARY
+    expected = (len(self.srcs) if isinstance(op, Function)
+                else 1 if op in self.UNARY else 2 if op in self.BINARY
                 else 3 if op in self.TERNARY else None)
     if expected is None:
       raise InternalError(f'elementwise: unknown arity for {op}')
@@ -543,11 +552,20 @@ class ElementwiseDescr(OperationDescription):
     for src in self.tensor_srcs():
       # An operand without axes is a broadcast: read with an empty index at
       # every point, like a constant source but from memory.
-      if src.bbox.rank() and list(src.bbox.sizes()) != list(dest.bbox.sizes()):
+      if src.bbox.rank() and not self._fits(src):
         raise InternalError(
             f'elementwise: operand shape {list(src.bbox.sizes())} does not '
             f'match destination {list(dest.bbox.sizes())}; a shape-changing '
             f'operation is not elementwise')
+
+  def _fits(self, src) -> bool:
+    """Whether the operand `src` has a number for each cell."""
+    return list(src.bbox.sizes()) == list(self.dest.bbox.sizes())
+
+  def over(self, dest, srcs: List) -> 'ElementwiseDescr':
+    """The same operation, legal as it is, on other operands."""
+    return ElementwiseDescr(self.op, dest, srcs, self.strict_match,
+                            self.prefer_align)
 
   def legal(self) -> bool:
     """Whether the builder takes this as it is: operands in the
@@ -611,6 +629,268 @@ class ElementwiseDescr(OperationDescription):
                 permute=[list(axes) if o.bbox.rank() else [] for o in srcs],
                 scalars=[float(v) for v in self.scalar_srcs()],
                 add=False)
+
+
+def _cells_first(rank: int, cells: int) -> List[int]:
+  """The axes of a view as a call takes them: those of the cells, and behind
+  them the rows, of which -1 is the first."""
+  return [axis if axis < cells else cells - axis - 1 for axis in range(rank)]
+
+
+class CallDescr(OperationDescription):
+  """A function of C++ that somebody writes, called for every cell:
+  ``r = function(*args)``, and ``dest[cell] = r.member`` for each ``(member,
+  dest)`` of `results`; without a member (None) what it gives back is the
+  result.
+
+  `function` is how it is called, with its namespace -- one function, one of
+  several for the types they take, or a template that finds them -- and
+  `header` declares it for the device.  It gives back a result and has no
+  other effect, and the result depends on its arguments alone: a call may be
+  moved, left out, made again, or made for a cell that another operation then
+  passes over.  Only of a cell's numbers is it asked: a lane without a cell
+  makes no call.
+
+  `cells` is how many axes a cell has.  What an argument or a result has
+  beside them are rows, all of them the function's: it takes an argument's as
+  one `tensorforge::Numbers`, the first axis fastest, and gives a result's by
+  a member with ``[i]``.  `target` and `into` say for each argument and each
+  result which axis of the cells an axis of its own is, as
+  `MultilinearDescr.target` does; a negative number is one of the rows, -1
+  the first.  None: the cells' in their order, and the rows behind them.  An
+  argument may lack axes of the cells, and is the same for all of these.  What
+  the box of one leaves out is zero, and `extents` says for each how far its
+  axes go, where they go further than the shape of its tensor says (None).  A
+  number among the arguments goes in as one of the type that the tensors have.
+
+  That is what a frontend states.  `generators.legalize` makes a `CallPart` of
+  each result.
+  """
+
+  #: How a function is named: behind its namespace, and ahead of what a
+  #: template is told.
+  _NAME = re.compile(r'\w+(::\w+)*(<[\w:, ]+>)?')
+
+  def __init__(self, function: str, header: str, results: List, args: List,
+               cells: int, target: Optional[List] = None,
+               into: Optional[List] = None, extents: Optional[List] = None):
+    if not (self._NAME.fullmatch(function) and header):
+      raise InternalError(
+          f'a call of {function!r} in {header!r}: a function has a name, with '
+          f'its namespace, and a header that declares it')
+    self.function = Function(function, header)
+    self.results = [(member, view) for member, view in results]
+    self.args = list(args)
+    self.cells = int(cells)
+    self.target = ([self.own(arg) for arg in self.args] if target is None
+                   else [list(axes or ()) for axes in target])
+    self.into = ([self.own(view) for _, view in self.results] if into is None
+                 else [list(axes) for axes in into])
+    if not self.results:
+      raise InternalError(f'{function}: a call that gives back nothing')
+    for views, stated in ((self._views(self.args), self.target),
+                          ([view for _, view in self.results], self.into)):
+      if len(views) != len(stated):
+        raise InternalError(
+            f'{function}: {len(stated)} axis lists for {len(views)} operands')
+      for view, axes in zip(views, stated):
+        if view is not None:
+          self._check(view, axes)
+    for (_, view), axes in zip(self.results, self.into):
+      if sorted(axis for axis in axes if axis >= 0) != list(range(self.cells)):
+        raise InternalError(
+            f'{function}: {operand_name(view)} is on the axes {axes}, and a '
+            f'result has a number for every cell')
+    boxes = [self.along(view, axes) for (_, view), axes in zip(
+        self.results, self.into)]
+    if any(box != boxes[0] for box in boxes):
+      raise InternalError(
+          f'{function}: its results are for different cells, {boxes}')
+    extents = extents or [None] * len(self.args)
+    #: How many rows each argument has along each of their axes.
+    self.rows = [None if view is None else self._rows(view, axes, far)
+                 for view, axes, far in zip(self._views(self.args),
+                                            self.target, extents)]
+
+  @staticmethod
+  def _views(args) -> List:
+    return [arg if hasattr(arg, 'bbox') else None for arg in args]
+
+  def own(self, view) -> List[int]:
+    return (_cells_first(view.bbox.rank(), self.cells)
+            if hasattr(view, 'bbox') else [])
+
+  @staticmethod
+  def _rows(view, axes, far) -> List[int]:
+    if far is None:
+      # The first axis of a tensor may end in the padding of a column, and a
+      # slice has axes of its own.
+      far = _ints(view.tensor.shape if not view.sliced
+                  else view.bbox.upper())
+      if far and view.tensor.bbox.upper()[0] >= far[0]:
+        far[0] = int(view.bbox.upper()[0])
+    return [int(far[axes.index(-1 - n)])
+            for n in range(sum(axis < 0 for axis in axes))]
+
+  def _check(self, view, axes) -> None:
+    rows = sorted(-1 - axis for axis in axes if axis < 0)
+    if (len(axes) != view.bbox.rank() or len(set(axes)) != len(axes)
+        or rows != list(range(len(rows)))
+        or max(axes, default=-1) >= self.cells):
+      raise InternalError(
+          f'{self.function.callee}: {operand_name(view)}, of rank '
+          f'{view.bbox.rank()}, is stated on the axes {axes} of a cell with '
+          f'{self.cells}')
+
+  def along(self, view, axes) -> List[tuple]:
+    """The box of `view` along those of its `axes` that the cells have too:
+    `(from, to)` for each axis of the cells, None where it lacks one."""
+    box = list(zip(_ints(view.bbox.lower()), _ints(view.bbox.upper())))
+    return [box[axes.index(cell)] if cell in axes else None
+            for cell in range(self.cells)]
+
+  def where(self) -> List[tuple]:
+    """The cells: from where to where along each of their axes."""
+    return self.along(self.results[0][1], self.into[0])
+
+  def fits(self, view, axes, rows) -> bool:
+    """Whether `view` has a number for each cell, in the order that a call
+    reads or writes them, and all of its `rows` behind it."""
+    box = list(zip(_ints(view.bbox.lower()), _ints(view.bbox.upper())))
+    return (axes == self.own(view)
+            and box == [*self.where(), *((0, int(n)) for n in rows)])
+
+  def written(self) -> List:
+    return [view for _, view in self.results]
+
+  def reads(self) -> List:
+    return [view for view in self._views(self.args) if view is not None]
+
+  def matrix_list(self) -> List:
+    return self.reads() + self.written()
+
+  def renamed(self, old, new) -> 'CallDescr':
+    out = super().renamed(old, new)
+    if out is self:
+      return self
+
+    def view(x):
+      if getattr(x, 'tensor', None) is not old:
+        return x
+      x = copy.copy(x)
+      x.tensor = new
+      return x
+
+    out.args = [view(x) for x in out.args]
+    out.results = [(member, view(x)) for member, x in out.results]
+    return out
+
+  def __str__(self):
+    results = ', '.join(
+        operand_name(view) + ('' if member is None else f' = .{member}')
+        for member, view in self.results)
+    args = ', '.join(map(operand_name, self.args))
+    return f'{results} of {self.function.callee}({args})'
+
+
+class CallPart(ElementwiseDescr):
+  """One result of a function that somebody writes, for every cell:
+  ``dest[cell] = function(*srcs).member``, `op` saying which (`CallDescr`).
+
+  A pointwise operation, but that an operand or the result may have rows
+  behind the first `cells` axes, which are the function's all at once.  The
+  results of a call are a part each, side by side.  Each is right by itself,
+  since of the same arguments the function makes the same; side by side they
+  are built as one call (`called_once`).
+  """
+
+  def __init__(self, op: Function, dest, srcs: List, cells: int):
+    self.cells = cells
+    super().__init__(op, dest, srcs)
+
+  def _fits(self, src) -> bool:
+    return (list(src.bbox.sizes())[:self.cells]
+            == list(self.dest.bbox.sizes())[:self.cells])
+
+  def target_of(self, position: int) -> List[int]:
+    src = self.srcs[position]
+    return (_cells_first(src.bbox.rank(), self.cells)
+            if hasattr(src, 'bbox') else [])
+
+  def over(self, dest, srcs: List) -> 'CallPart':
+    return CallPart(self.op, dest, srcs, self.cells)
+
+  def __str__(self):
+    args = ', '.join(self._name(s) for s in self.srcs)
+    member = '' if self.op.member is None else f'.{self.op.member}'
+    return f'{self._name(self.dest)} = {self.op.callee}({args}){member}'
+
+  def to_dict(self, data=False, pack=False) -> dict:
+    srcs = self.tensor_srcs()
+    axes = [_cells_first(o.bbox.rank(), self.cells) for o in srcs]
+    return {**super().to_dict(data, pack), 'kind': 'call',
+            'op': self.op.callee, 'header': self.op.header,
+            'member': self.op.member, 'cells': self.cells, 'target': axes}
+
+
+class OneCall(OperationDescription):
+  """The `parts` of one call (`CallPart`) that stand side by side in a list,
+  as the builder takes them (`called_once`)."""
+
+  def __init__(self, part: CallPart):
+    self.parts = [part]
+    self.condition = part.condition
+
+  def takes(self, part: CallPart) -> bool:
+    """Whether `part`, the operation behind these, is one of them: another
+    result of the same function of the same numbers, none of which these
+    write, under the same condition."""
+    first = self.parts[0]
+    return (first.op[:2] == part.op[:2] and first.cells == part.cells
+            and len(first.srcs) == len(part.srcs)
+            and all(_same_operand(a, b)
+                    for a, b in zip(first.srcs, part.srcs))
+            and not any(src.tensor is one.dest.tensor
+                        for src in part.tensor_srcs() for one in self.parts)
+            and {literal.key() for literal in self.condition or ()}
+            == {literal.key() for literal in part.condition or ()})
+
+  def operations(self) -> List:
+    return self.parts
+
+  def reads(self) -> List:
+    return self.parts[0].reads()
+
+  def written(self) -> List:
+    return [part.dest for part in self.parts]
+
+  def __str__(self):
+    return '; '.join(map(str, self.parts))
+
+
+def _same_operand(a, b) -> bool:
+  """Whether two operands are the same numbers."""
+  if not (hasattr(a, 'tensor') and hasattr(b, 'tensor')):
+    return type(a) is type(b) and repr(a) == repr(b)
+  return (a.tensor is b.tensor
+          and _ints(a.bbox.lower()) == _ints(b.bbox.lower())
+          and _ints(a.bbox.upper()) == _ints(b.bbox.upper())
+          and _ints(a.offset) == _ints(b.offset))
+
+
+def called_once(operations: List) -> List:
+  """`operations` with the parts of a call that stand side by side as one
+  (`OneCall`)."""
+  out = []
+  for op in operations:
+    if isinstance(op, CallPart):
+      if out and isinstance(out[-1], OneCall) and out[-1].takes(op):
+        out[-1].parts.append(op)
+        continue
+      op = OneCall(op)
+    out.append(op)
+  return out
+
 
 class ReductionDescr(OperationDescription):
   """``dest = reduce(op, var, dims)`` -- deliberately *not* an ElementwiseDescr.
@@ -840,7 +1120,7 @@ class RepeatDescr(OperationDescription):
     # A condition that is the same on every trip goes ahead of the loop where
     # that is made legal.
     if done is None and not any(view.tensor is until.tensor
-                                for view in self._written()):
+                                for view in self.written()):
       raise InternalError(
           f'a loop that nothing ends: its operations do not write '
           f'{operand_name(until)}, which says when a cell is done')
@@ -848,10 +1128,8 @@ class RepeatDescr(OperationDescription):
       # Read, and by the loop alone: the launcher takes a pointer to constants.
       view.tensor.set_data_flow_direction(DataFlowDirection.SOURCE)
 
-  def _written(self) -> List:
-    return [view for op in self.body for view in (
-        op._written() if isinstance(op, RepeatDescr)
-        else [op.writes()] if op.writes() is not None else [])]
+  def written(self) -> List:
+    return [view for op in self.body for view in op.written()]
 
   def _head(self) -> List:
     """What is read ahead of the first trip."""

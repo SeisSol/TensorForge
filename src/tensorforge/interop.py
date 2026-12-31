@@ -78,6 +78,11 @@ def use_fusedgemm_cost():
 #:     drop what they add to numbers with a point elsewhere.  Checked under
 #:     CUDA, HIP, oneAPI and AdaptiveCpp; the explicit-SIMD backend refuses
 #:     it.
+#:   'call' -- a function of C++ that somebody writes, called for every cell:
+#:     an operation of type `call`, from version 14 of the description on.
+#:     The header it is in goes among those a kernel's file includes
+#:     (`Generator.get_helper_headers`).  Checked under CUDA, HIP, oneAPI and
+#:     AdaptiveCpp; the explicit-SIMD backend refuses it.
 FEATURES = {'condition_bits': frozenset({'cuda', 'hip', 'oneapi'}),
             'padded': frozenset({'cuda', 'hip', 'oneapi'}),
             'row_blocks': frozenset({'cuda'}),
@@ -86,7 +91,8 @@ FEATURES = {'condition_bits': frozenset({'cuda', 'hip', 'oneapi'}),
             'row_lanes': frozenset({'cuda'}),
             'chosen_operands': frozenset({'cuda', 'hip', 'oneapi'}),
             'repeat': frozenset({'cuda', 'hip', 'oneapi', 'acpp'}),
-            'batch_reduction': frozenset({'cuda', 'hip', 'oneapi', 'acpp'})}
+            'batch_reduction': frozenset({'cuda', 'hip', 'oneapi', 'acpp'}),
+            'call': frozenset({'cuda', 'hip', 'oneapi', 'acpp'})}
 
 def supports(feature, backend):
     """Whether this TensorForge does `feature` (a name of FEATURES) for the

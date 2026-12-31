@@ -6,8 +6,8 @@
 from pathlib import Path
 
 from .edits import sub
-from .files import (BASIC_TYPES, BENCH_BUILD, DESCRIPTIONS, EVALUATE, GEN, KEYS, KPARAMS, LOAD, MLB, OPTIONS, PTR,
-                    REPEATED, ROLLING, SEISSOL_FUSED, SUBJECT, TARGET, TENSOR, YATETO)
+from .files import (BASIC_TYPES, BENCH_BUILD, DESCRIPTIONS, EVALUATE, GEN, KEYS, KPARAMS, LEGALIZE, LOAD, MLB,
+                    OPTIONS, PTR, REPEATED, ROLLING, SEISSOL_FUSED, SUBJECT, TARGET, TENSOR, YATETO)
 
 GROUPS = {}
 
@@ -109,6 +109,36 @@ GROUPS['kerneloptions'] = (
      sub(SEISSOL_FUSED, "        if n and d.get('options') != options:\n", '        if False:\n', 1)),
     ("the bench's build of a kernel without the options it states",
      sub(BENCH_BUILD, "(workload.description or {}).get('options', {})", '{}', 1)),
+])
+
+#: A function of C++ that somebody writes, as a description states its call.
+GROUPS['callstated'] = ('tests/frontend/test_call.py -n 4', [
+    ('one in a description of before',
+     sub(YATETO, '    if self._version < 14:\n', '    if False:\n', 1)),
+    ('one under a condition that never holds',
+     sub(YATETO, "    condition = self.convert_condition(d['condition'])\n"
+                 '    if condition is None:\n      return\n'
+                 "    cells = list(d['cells'])\n",
+         "    condition = self.convert_condition(d['condition']) or []\n"
+         "    cells = list(d['cells'])\n", 1)),
+    ('the condition of one left out',
+     sub(YATETO, '    call.condition = condition\n    self._descr_list.append(call)\n',
+         '    self._descr_list.append(call)\n', 1)),
+    ('how far the axes of an argument go left out',
+     sub(YATETO, "      extents=d.get('extents'))\n", '      )\n', 1)),
+    ('the rows that memory leaves out nobody\'s',
+     sub(DESCRIPTIONS, '    if far is None:\n', '    if True:\n', 1)),
+    ('a function without a name',
+     sub(DESCRIPTIONS, '    if not (self._NAME.fullmatch(function) and header):\n',
+         '    if not header:\n', 1)),
+    ('a function that no header declares',
+     sub(DESCRIPTIONS, '    if not (self._NAME.fullmatch(function) and header):\n',
+         '    if not self._NAME.fullmatch(function):\n', 1)),
+    ('a number in the type that it came in',
+     sub(LEGALIZE, "              else 'args' if isinstance(d, CallDescr) else 'srcs')\n",
+         "              else 'srcs')\n", 1)),
+    ('one that gives back nothing',
+     sub(DESCRIPTIONS, '    if not self.results:\n', '    if False:\n', 1)),
 ])
 
 #: What the tests of staged operands and of the loop around them read off the

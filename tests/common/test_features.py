@@ -22,15 +22,15 @@ each is answered
 yes under the backends its kernels were checked under (`CHECKED`) and no
 under every other -- ESIMD refuses `row_blocks` and `repeat` and nobody has
 compared the numbers of its staged writes, HIP is not checked for
-`row_blocks` yet and AdaptiveCpp for `repeat` and `batch_reduction` alone;
-that a name this TensorForge does not know is answered no; and that under
-every backend answered yes the feature is there: SeisSol's statement of the
-traces generates with its output in blocks, a tensor read and written later
-is NumPy's, an output that some elements leave out is so in the others, a
-flux that no lane computes by columns is taken by rows, an element's member
+`row_blocks` yet and AdaptiveCpp for `repeat`, `batch_reduction` and `call`
+alone; that a name this TensorForge does not know is answered no; and that
+under every backend answered yes the feature is there: SeisSol's statement of
+the traces generates with its output in blocks, a tensor read and written
+later is NumPy's, an output that some elements leave out is so in the others,
+a flux that no lane computes by columns is taken by rows, an element's member
 of a family is its own, what a bit says holds for its element, what is behind
-an output is zero, a cell runs a loop as often as it takes, and a launch has
-one number of all its elements.
+an output is zero, a cell runs a loop as often as it takes, a launch has one
+number of all its elements, and a cell has what somebody's function gives.
 """
 
 from __future__ import annotations
@@ -64,7 +64,8 @@ CHECKED = {'row_blocks': {'cuda'},
            'condition_bits': {'cuda', 'hip', 'oneapi'},
            'padded': {'cuda', 'hip', 'oneapi'},
            'repeat': {'cuda', 'hip', 'oneapi', 'acpp'},
-           'batch_reduction': {'cuda', 'hip', 'oneapi', 'acpp'}}
+           'batch_reduction': {'cuda', 'hip', 'oneapi', 'acpp'},
+           'call': {'cuda', 'hip', 'oneapi', 'acpp'}}
 
 #: An architecture of each backend a feature is answered yes for.
 ARCHS = {'cuda': 'sm_90a', 'hip': 'gfx942', 'oneapi': 'pvc',
@@ -171,6 +172,17 @@ def test_where_batch_reduction_is_answered_yes_a_launch_has_one(backend):
     ops.over_all('e', 'A', MinOperator())
     assert not ops.wrong(ARCHS[backend], batch=5, masked=(2,),
                          backend=backend)
+
+
+def halved(x):
+    return x / 2
+
+
+@pytest.mark.parametrize('backend', sorted(tensorforge.FEATURES['call']))
+def test_where_call_is_answered_yes_a_cell_has_what_it_gives(backend):
+    ops = Operations(shapes={'a': (N,), 'c': (N,)})
+    ops.called(halved, 'c', ['a'])
+    assert not ops.wrong(ARCHS[backend], backend=backend)
 
 
 @pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])

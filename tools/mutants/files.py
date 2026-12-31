@@ -119,6 +119,7 @@ STORE = INSTR / 'memory/store.py'
 PTR = INSTR / 'ptr_manip.py'
 
 BATCH_REDUCTION = COMPUTE / 'batch_reduction.py'
+CALL = COMPUTE / 'call.py'
 CROSSLANE = COMPUTE / 'crosslane.py'
 EPILOGUE = COMPUTE / 'epilogue.py'
 ME_SECTION = COMPUTE / 'multi_element'

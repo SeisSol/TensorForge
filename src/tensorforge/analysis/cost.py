@@ -54,7 +54,7 @@ import numpy as np
 
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.matrix.boundingbox import BoundingBox
-from tensorforge.common.operation import Operation
+from tensorforge.common.operation import Function, Operation
 
 #: Operations whose cost is a target property rather than a count.  Reported,
 #: never summed into `flops`.
@@ -485,6 +485,8 @@ def _arithmetic(descr, ranges: Optional[Dict[int, tuple]]) -> Dict[str, int]:
             'adds': points if descr.add else max(0, points - out_points),
         }
     if isinstance(descr, ElementwiseDescr):
+        if isinstance(descr.op, Function):
+            return {}
         return _bucket(descr.op, prod(descr.dest.bbox.sizes()))
     if isinstance(descr, ReductionDescr):
         points = prod(descr.var.bbox.sizes())
@@ -533,8 +535,12 @@ def descr_cost(descr, batch: int = 1,
 
     if isinstance(descr, (BatchReductionDescr, ElementwiseDescr,
                           ReductionDescr)):
+        # What somebody writes in C++ is nobody's to count.
+        op = getattr(descr, 'op', None)
         return _finish(_arithmetic(descr, None),
-                       _traffic(descr, datatype), batch, [])
+                       _traffic(descr, datatype), batch,
+                       [f'{op.callee}: a function of C++']
+                       if isinstance(op, Function) else [])
 
     return Cost(batch=batch, unmodeled=[
         f'{type(descr).__name__}: no cost model'])

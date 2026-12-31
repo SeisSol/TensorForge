@@ -2503,6 +2503,18 @@ def _same(a, b) -> bool:
     return a == b
 
 
+#: A function with its namespace, which is not that of TensorForge's own, and
+#: the types that a template is given, ahead of what it is called with.
+_CALLED = re.compile(r'(?<![\w:])(?!tensorforge::)\w+(?:::\w+)+(?:<[^<>()]*>)?'
+                     r'(?=\s*\()')
+
+
+def python_name(function: str) -> str:
+    """The name in a lane's environment of a function that somebody writes and
+    the kernel calls (`Op.FUNCTION`)."""
+    return function.split('<')[0].replace('::', '__')
+
+
 def _py(expr: str) -> str:
     """Translate a C expression into a Python one."""
     e = expr
@@ -2600,6 +2612,9 @@ def _py(expr: str) -> str:
     # holds a TF32 half as the float it stands for (`Interp._mma`), so both
     # are the value itself.
     e = re.sub(r'\b__(?:float_as_uint|uint_as_float)\s*\(', '(', e)
+    # A function in a namespace of its own is one that somebody writes: in the
+    # environment by its name with `__` for `::`.
+    e = _CALLED.sub(lambda m: python_name(m.group()), e)
     e = e.replace('&&', ' and ').replace('||', ' or ')
     e = re.sub(r'(?<![=!<>&|])!(?!=)', ' not ', e)
     # `*(SomeVecType*)&p[i]` -> `VLOAD(ADDR(p, i), N)`.  Done before the
@@ -2643,6 +2658,10 @@ def _py(expr: str) -> str:
                e)
     # `{a, b}` in an expression is a vector literal.  A bare `{}` is
     # zero-initialization and is handled by `_DECL`, so it never reaches here.
+    # What a function takes of a cell's rows (`base.h`) is one within a second
+    # pair of braces.
+    e = re.sub(r'\btensorforge::Numbers\s*<[^<>]*>\s*\{\s*(\{[^{}]*\})\s*\}',
+               r'\1', e)
     e = re.sub(r'\{\s*([^{}]+?)\s*\}', r'VEC(\1)', e)
 
     def _subscript(at):
@@ -5101,7 +5120,10 @@ class Interp:
                 # way.  Swallowed here, the accumulation it performs would
                 # simply not happen on the host: the oracle reported no
                 # write to the destination at all rather than a wrong one.
-                and not _ATOMIC_ADD_ASM.match(stmt)):
+                and not _ATOMIC_ADD_ASM.match(stmt)
+                # Nor is a function that the run was given.
+                and not any(python_name(name) in self.env
+                            for name in _CALLED.findall(stmt))):
             # The commit and the wait of the pipeline primitives, the grid
             # barrier: statements with no effect on the values compared here.
             # A declaration whose *type* is namespaced is not one of those --
@@ -5875,8 +5897,11 @@ def evaluate_wave(src: str, lanes: int, seed: int = 0,
     other's work, so in turn is as good an order as any.
 
     `scalars` are kernel parameters passed by value, by name -- an operand's
-    stride or slot bound at run time (`m3_stride`), its extra offset.  A
-    preset `elementIndices` is the launch's index list, read as memory; the
+    stride or slot bound at run time (`m3_stride`), its extra offset.  And
+    the functions that somebody writes and the kernel calls, by
+    `python_name`: of Python, each takes numbers and tuples of them and gives
+    back a number, or an object with the members that the kernel reads.
+    A preset `elementIndices` is the launch's index list, read as memory; the
     identity without one (`Indices`).
 
     `wave` is how many lanes a wave of the target has, which nothing in the

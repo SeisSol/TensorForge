@@ -12,11 +12,14 @@ from tensorforge.common.matrix.tensor import Tensor, SubTensor
 from tensorforge.common.matrix.spp import FullSPP, ListSPP
 from tensorforge.common.matrix.boundingbox import BoundingBox as BBox
 from tensorforge.generators.generator import Generator as TensorForgeGenerator
-from tensorforge.plan.descriptions import BatchReductionDescr, MultilinearDescr, ElementwiseDescr, ReductionDescr, RepeatDescr, GuardLiteral
+from tensorforge.plan.descriptions import (
+  BatchReductionDescr, CallDescr, ElementwiseDescr, GuardLiteral,
+  MultilinearDescr, ReductionDescr, RepeatDescr)
 from tensorforge.generators.legalize import legalize
 from tensorforge.common.operation import Operation
 from tensorforge.common.operation import AddOperator, MulOperator, MinOperator, MaxOperator, AndOperator, OrOperator, XorOperator
 
+import itertools
 import numpy as np
 import re
 
@@ -255,6 +258,39 @@ class DescriptionReader(Reader):
     loop.condition = condition
     self._descr_list.append(loop)
 
+  def _add_call(self, d):
+    """A function of C++ that somebody writes, called for every cell
+    (`CallDescr`): the cells are the indices `cells`, in this order, and what
+    else indexes an argument or a result are its rows, in the tensor's."""
+    if self._version < 14:
+      raise NotImplementedError(
+        f'interface version {self._version} has no function of C++ among its '
+        f'operations, and this description calls one.')
+    condition = self.convert_condition(d['condition'])
+    if condition is None:
+      return
+    cells = list(d['cells'])
+
+    def axes(ref):
+      rows = itertools.count(1)
+      return [cells.index(index) if index in cells else -next(rows)
+              for index in ref['indices']]
+
+    given = [isinstance(arg, dict) for arg in d['args']]
+    call = CallDescr(
+      d['function'], d['header'],
+      [(result['member'], self.tensor_ref(result['tensor']))
+       for result in d['results']],
+      [self.tensor_ref(arg) if tensor else arg
+       for arg, tensor in zip(d['args'], given)],
+      len(cells),
+      target=[axes(arg) if tensor else []
+              for arg, tensor in zip(d['args'], given)],
+      into=[axes(result['tensor']) for result in d['results']],
+      extents=d.get('extents'))
+    call.condition = condition
+    self._descr_list.append(call)
+
   def _result_of_all(self, d, result, args) -> BatchReductionDescr:
     """A result that all the elements of a launch have a part in: stated as a
     reduction is, of a tensor that the elements share."""
@@ -275,6 +311,8 @@ class DescriptionReader(Reader):
     kind = d['type']
     if kind == 'repeat':
       return self._add_loop(d)
+    if kind == 'call':
+      return self._add_call(d)
     result = self.tensor_ref(d['result'])
     args = [self.tensor_ref(arg) for arg in d['args']]
     condition = self.convert_condition(d['condition'])
@@ -1096,7 +1134,16 @@ class YatetoFrontend:
   #:    elements of a launch (`plan.descriptions.BatchReductionDescr`):
   #:    stated as a reduction is, into a tensor that the elements share, and
   #:    onto what is there.
-  INTERFACE_VERSION = 13
+  #: 14: an operation of type `call`, a function of C++ that somebody writes,
+  #:    called for every cell (`plan.descriptions.CallDescr`): its name with
+  #:    the namespace, `function`; the `header` that declares it for the
+  #:    device; the indices that are the `cells`; its arguments, `args`, each
+  #:    a tensor or a number; and its `results`, each a `tensor` and the
+  #:    `member` of what the function gives back, or null for that itself.
+  #:    What indexes a tensor besides is given and taken as a whole.
+  #:    `extents`, where it is stated, says of each argument how far its
+  #:    axes go.
+  INTERFACE_VERSION = 14
 
   #: The versions a description may state.  7 as well as 8: a version 7
   #: description has no binding because it could state none, and every
@@ -1105,9 +1152,10 @@ class YatetoFrontend:
   #: it read as they always did.  So do those of version 8, in which every
   #: element has every output, of version 9, in which no kernel asks for
   #: options of its own, of version 10, in which every condition is a number
-  #: of its own, of version 11, which has no loops, and of version 12, in
-  #: which each element has results of its own.  Anything else is refused.
-  READABLE_VERSIONS = (7, 8, 9, 10, 11, 12, 13)
+  #: of its own, of version 11, which has no loops, of version 12, in which
+  #: each element has results of its own, and of version 13, which calls
+  #: nobody's functions.  Anything else is refused.
+  READABLE_VERSIONS = (7, 8, 9, 10, 11, 12, 13, 14)
 
   #: The kernels built here read their operands as the device holds them.
   #:

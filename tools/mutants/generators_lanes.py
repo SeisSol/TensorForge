@@ -53,8 +53,8 @@ GROUPS['pointlanes'] = ('tests/generators/test_point_lanes.py -n 4', [
      sub(LANES, '    return any(isinstance(descr, RepeatDescr) or any(\n',
          '    return any(any(\n', 1)),
     ('a function no reason for a lane a point',
-     sub(LANES, '        isinstance(op, ElementwiseDescr) and op.op in WEIGHTS'
-                '\n', '        False\n', 1)),
+     sub(LANES, '            op.op in WEIGHTS or isinstance(op.op, Function))\n',
+         '            isinstance(op.op, Function))\n', 1)),
     # -- how many of them in a block
     ('blocks of one wave',
      sub(GEN, '                 if mults * self._num_threads >= 2 * wave\n',

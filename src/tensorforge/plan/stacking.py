@@ -50,7 +50,7 @@ from tensorforge.common.exceptions import GenerationError
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 
-from .descriptions import (BarrierDescription, ElementwiseDescr,
+from .descriptions import (BarrierDescription, CallPart, ElementwiseDescr,
                            MultilinearDescr, OperationDescription,
                            ReductionDescr, RegionDescription)
 
@@ -203,8 +203,8 @@ class _Stacker:
   def descr(self, d: OperationDescription) -> OperationDescription:
     if isinstance(d, (BarrierDescription, RegionDescription)):
       return d
-    if not isinstance(d, (MultilinearDescr, ElementwiseDescr,
-                          ReductionDescr)):
+    if isinstance(d, CallPart) or not isinstance(
+        d, (MultilinearDescr, ElementwiseDescr, ReductionDescr)):
       raise self.refuse(f'{type(d).__name__} `{d}` is no operation a stack '
                         f'takes')
     if d.guarded():

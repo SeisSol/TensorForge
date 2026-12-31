@@ -52,6 +52,28 @@ constexpr std::uint64_t operator""_u64(unsigned long long value) {
 
 } // namespace literals
 
+#if defined(__CUDACC__) || defined(__HIP__)
+#define TENSORFORGE_EVERYWHERE __host__ __device__
+#else
+#define TENSORFORGE_EVERYWHERE
+#endif
+
+/// What a cell has along its rows, all of it handed to a function that
+/// somebody writes and a kernel calls for every cell: the first axis runs
+/// fastest.
+template <typename T, std::size_t N> struct Numbers {
+  T number[N];
+
+  TENSORFORGE_EVERYWHERE constexpr const T &operator[](std::size_t row) const {
+    return number[row];
+  }
+  TENSORFORGE_EVERYWHERE constexpr T &operator[](std::size_t row) {
+    return number[row];
+  }
+};
+
+#undef TENSORFORGE_EVERYWHERE
+
 enum class Operation { Add, Mul, And, Or, Xor, Min, Max };
 
 template <typename T, Operation OpT> struct ReductionOperation {

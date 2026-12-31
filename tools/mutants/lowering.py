@@ -973,22 +973,21 @@ GROUPS['guardedtemporaries'] = (
      sub(PLAN, "            if getattr(getattr(flag, 'tensor', None), "
                "'is_tmp', False):\n", '            if False:\n', 1)),
     ('the zeros ahead over what the first store writes alone',
-     sub(GEN, 'zeros_over(dest.tensor,\n                                       '
+     sub(GEN, 'zeros_over(dest.tensor,\n                                         '
               'plan.dest_union(dest.tensor))',
          'zeros_over(dest.tensor, dest.storage_box())', 1)),
     ('the zeros ahead not written',
-     sub(GEN, '          guard.ahead(built(zeros_over(dest.tensor,\n'
-              '                                       '
-              'plan.dest_union(dest.tensor))))\n', '          pass\n', 1)),
+     sub(GEN, '            guard.ahead(built(zeros_over(dest.tensor,\n'
+              '                                         '
+              'plan.dest_union(dest.tensor))))\n', '            pass\n', 1)),
     ('the zeros put under the condition',
      sub(GEN, '    self._out.extend(instrs)\n',
          '    self._pending.extend(instrs)\n', 1)),
     ('a run that the zeros end',
-     sub(GEN, '        guard.begin(descr)\n        dest = descr.writes()\n',
-         '        dest = descr.writes()\n'
-         '        if dest is not None and plan.zero_ahead(dest.tensor):\n'
+     sub(GEN, '        guard.begin(descr)\n        for dest in descr.written():\n',
+         '        if any(plan.zero_ahead(dest.tensor) for dest in descr.written()):\n'
          '          guard.flush()\n'
-         '        guard.begin(descr)\n', 1)),
+         '        guard.begin(descr)\n        for dest in descr.written():\n', 1)),
     ('the buffer of zeros laid out for the store behind them',
      sub(PLAN, '        if key in self._zero_first or key in self._zero_ahead:\n',
          '        if key in self._zero_first:\n', 1)),

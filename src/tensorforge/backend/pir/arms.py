@@ -71,9 +71,9 @@ LEAST = 16
 _IDENTIFIER = re.compile(r'\b[A-Za-z_]\w*\b')
 
 #: What computes on values and on the lane's registers.
-_COMPUTES = Op.ARITH | {Op.CONST, Op.MATH, Op.PACK, Op.EXTRACT, Op.SLICE,
-                        Op.INSERT, Op.LOAD, Op.STORE, Op.ALLOC, Op.FOR,
-                        Op.YIELD}
+_COMPUTES = Op.ARITH | {Op.CONST, Op.MATH, Op.FUNCTION, Op.PACK, Op.EXTRACT,
+                        Op.SLICE, Op.INSERT, Op.LOAD, Op.STORE, Op.ALLOC,
+                        Op.FOR, Op.YIELD}
 
 
 def branch_arms(body: Tuple[Stmt, ...], *, least: int = LEAST,
@@ -92,6 +92,9 @@ def weight(s: Stmt) -> int:
     lane, or zero; nothing of what is in its regions (`_weight`)."""
     if not s.target:
         return 0
+    if s.op == Op.FUNCTION:
+        # Somebody's own, and as dear as one of those for all that is known.
+        return LEAST
     base = getattr(s.target[0].type, 'base', None)
     fn = s.attr('fn') if s.op == Op.MATH else (
         Operation.DIV if s.op in ('div', 'rem') and base in (

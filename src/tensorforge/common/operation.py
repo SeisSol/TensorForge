@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 from enum import Enum
-from typing import Union, List
+from typing import List, NamedTuple, Optional, Union
 import math
 from abc import ABCMeta, abstractmethod
 
@@ -75,6 +75,21 @@ class OperationType(Enum):
   SINT = 1
   UINT = 2
   BOOLEAN = 3
+
+
+class Function(NamedTuple):
+  """A function of C++ that somebody writes, where the operation of a cell
+  stands (`plan.descriptions.CallDescr`): how it is called, the header that
+  declares it, and which member of what it gives back is the result, or None
+  where that is the result."""
+  callee: str
+  header: str
+  member: Optional[str] = None
+
+  @property
+  def name(self) -> str:
+    return self.callee + ('' if self.member is None else f'.{self.member}')
+
 
 _FLOATS = (Datatype.F16, Datatype.BF16, Datatype.F32, Datatype.F64,
            Datatype.F128)

@@ -39,7 +39,7 @@ from tensorforge.common.matrix.spp import ListSPP
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import MaxOperator, Operation
 from tensorforge.generators.generator import Generator
-from tensorforge.plan.descriptions import (BatchReductionDescr,
+from tensorforge.plan.descriptions import (BatchReductionDescr, CallDescr,
                                            ElementwiseDescr,
                                            GuardLiteral,
                                            MultilinearDescr,
@@ -109,6 +109,7 @@ class Operations:
         self.versions = dict.fromkeys(self.flags, 0)
         self.descriptions = []
         self.computed = []           # (what NumPy does, under which literals)
+        self.functions = {}          # what is called, by its C++ name
         self.trips = 0               # of the longest loop that NumPy ran
 
     # -- the operations --------------------------------------------------- #
@@ -352,6 +353,61 @@ class Operations:
                                              dtype=float), self._shape(dest))
             return out + now[dest] if add else out.copy()
         self._compute(dest, value, '')
+
+    def called(self, function, results, args, cells=1, when='', target=None,
+               into=None, extents=None):
+        """`function` for every cell: of Python here, and for the kernel one
+        of that name in the namespace `law` that somebody writes in C++.
+        `results` is where the number goes that it gives back, or by member
+        of what it gives back where each does; `args` are names and numbers.
+        What has axes behind the `cells` of a cell is a list for it, the first
+        of them fastest, and `target` and `into` say which axis is which where
+        that is not their order (`CallDescr`)."""
+        results = ([(None, results)] if isinstance(results, str)
+                   else list(results.items()))
+        call = CallDescr(
+            f'law::{function.__name__}', 'law.h',
+            [(member, self._view(name)) for member, name in results],
+            [self._view(x) if isinstance(x, str) else x for x in args], cells,
+            target=target, into=into, extents=extents)
+        self._note(call, when)
+        self.functions[call.function.callee] = function
+
+        def of(axes, cell):
+            return tuple(cell[axis] if axis >= 0 else slice(None)
+                         for axis in axes)
+
+        def rows(axes):
+            """The tensor's axes that are no cell's, as the function's."""
+            return np.argsort([-axis for axis in axes if axis < 0])
+
+        def compute(now):
+            left = {name: np.zeros(self._shape(name)) for _, name in results}
+            shape, axes = self._shape(results[0][1]), call.into[0]
+            for cell in np.ndindex(*(shape[axes.index(axis)]
+                                     for axis in range(cells))):
+                given = []
+                for x, axes in zip(args, call.target):
+                    if isinstance(x, str):
+                        x = np.asarray(now[x][of(axes, cell)], dtype=float)
+                        x = ([float(v) for v in np.ravel(
+                            x.transpose(rows(axes)), order='F')]
+                             if x.ndim else float(x))
+                    given.append(x)
+                got = function(*given)
+                for (member, name), axes in zip(results, call.into):
+                    value = got if member is None else getattr(got, member)
+                    order, here = rows(axes), of(axes, cell)
+                    if len(order):
+                        value = np.reshape(
+                            value, np.take(left[name][here].shape, order),
+                            order='F').transpose(np.argsort(order))
+                    left[name][here] = value
+            now.update({name: self._held(name, value)
+                        for name, value in left.items()})
+        self.computed.append((compute, self._literals(when)))
+        for _, name in results:
+            self._written(name)
 
     @contextlib.contextmanager
     def repeated(self, until, limit, unless=None, when=''):
@@ -624,6 +680,8 @@ class Operations:
                 1, self.alignment // self.datatype.size())),
             nulls={names[name]: left_out
                    for name, left_out in absent.items()},
+            scalars={kernel_eval.python_name(name): function
+                     for name, function in self.functions.items()},
             preset={'flags0': [e not in masked for e in range(elements)],
                     **{names[f]: flags[f] for f in flags if f in names},
                     # Nothing of an operator the kernel does not take but

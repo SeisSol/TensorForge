@@ -108,6 +108,7 @@ def _attrs(descr) -> Tuple:
     if isinstance(descr, ElementwiseDescr):
         scalars = tuple(descr.scalar_srcs())
         return ('elementwise', _op_key(descr.op), scalars,
+                getattr(descr, 'cells', None),
                 bool(getattr(descr, 'strict_match', False)),
                 bool(getattr(descr, 'prefer_align', False)))
     if isinstance(descr, ReductionDescr):
@@ -442,9 +443,7 @@ def rebuild(descr: OperationDescription,
         rest = list(views[1:])
         srcs = [rest.pop(0) if any(s is t for t in tensors) else s
                 for s in descr.srcs]
-        return ElementwiseDescr(descr.op, views[0], srcs,
-                                getattr(descr, 'strict_match', False),
-                                getattr(descr, 'prefer_align', False))
+        return descr.over(views[0], srcs)
 
     if isinstance(descr, ReductionDescr):
         return ReductionDescr(views[0], views[1], descr.dims, descr.op,

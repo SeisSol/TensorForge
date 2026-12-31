@@ -32,6 +32,7 @@ if str(BENCH) not in sys.path:
     sys.path.insert(0, str(BENCH))
 
 import build as bench_build  # noqa: E402
+import describe as bench_describe  # noqa: E402
 import run as bench_run  # noqa: E402
 import suite  # noqa: E402
 from capture import read_capture  # noqa: E402
@@ -177,6 +178,27 @@ def test_what_a_loop_writes_is_among_the_outputs():
         'operations': [stated('Sqrt', 'y', 'x'), loop]})
     assert sorted(regions) == ['x', 'y']
     assert (regions['x'].lo, regions['x'].hi) == ((0,), (5,))
+
+
+def test_each_result_of_a_function_is_among_the_outputs():
+    """`x, y = law::slip(y, 0.5)`: read as two statements of the operand."""
+    def view(name):
+        return {'name': name, 'indices': ['p'], 'bbox': [[0], [5]],
+                'offset': [0], 'offset_from': None, 'sliced': False}
+
+    description = {
+        'tensors': [{'name': name, 'flags': {}, 'storage': {
+            'type': 'bbox', 'shape': [5], 'start': [0], 'sizes': [5]}}
+                    for name in 'xy'],
+        'operations': [{
+            'type': 'call', 'condition': [], 'function': 'law::slip',
+            'header': 'law.h', 'cells': ['p'], 'args': [view('y'), 0.5],
+            'results': [{'member': 'now', 'tensor': view('x')},
+                        {'member': None, 'tensor': view('y')}]}]}
+    assert sorted(bench_build.regions_of(description)) == ['x', 'y']
+    assert [(one.dest.name, one.op, [ref.name for ref in one.factors])
+            for one in bench_describe.statements(description)] == [
+                ('x', 'law::slip.now', ['y']), ('y', 'law::slip', ['y'])]
 
 
 # ----------------------------------------------------------------------

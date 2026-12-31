@@ -1698,7 +1698,10 @@ class AbstractInstruction(ABC):
     _check_register_budget(body, simd, self._context, type(self).__name__)
 
   def get_headers(self) -> List[str]:
-    return []
+    """The headers that the text needs beside the target's own: what is under
+    a guard or in a loop may be what needs one."""
+    return [header for region in self.regions() for instr in region
+            for header in instr.get_headers()]
 
   def is_ready(self) -> bool:
     return self._is_ready

@@ -152,8 +152,15 @@ class Subject:
     operations read from one (`small_lists.Operations.descriptions`)."""
 
     def __init__(self, description: Union[dict, list], datatype: Datatype,
-                 batch: int = 3, functions: Mapping = evaluate.TOTAL):
+                 batch: int = 3, functions: Mapping = evaluate.TOTAL,
+                 files: Optional[Mapping[str, str]] = None):
         self._description = description
+        #: The functions that somebody writes: of Python, by their names in
+        #: C++, and by the names of the files that a device's compiler finds
+        #: them in, what these hold.
+        self.called = {name: function for name, function in functions.items()
+                       if isinstance(name, str)}
+        self.files = files or {}
         self.datatype = datatype
         self.batch = batch
         #: The launch's index list, the cell of every element: read by a kernel
@@ -369,7 +376,7 @@ class Subject:
         memory = oracle.run(gen, operands, buffers, self.batch, self.cells,
                             races=races, mults=mults, limit=HOST_LIMIT,
                             strays=strays, absent=self.absent,
-                            unneeded=self.unneeded)
+                            unneeded=self.unneeded, functions=self.called)
         verdict = Verdict(races=[str(r) for r in races],
                           strays=[str(s) for s in strays])
         for op in ops:
@@ -438,7 +445,7 @@ class Subject:
                         self.batch, self.before, indices=self.cells,
                         scalars=self.scalars,
                         absent={**self.absent, **self.unneeded},
-                        runtime_timeout=timeout),
+                        runtime_timeout=timeout, files=self.files),
                     lambda want: DEVICE_TOLERANCE[self.datatype]
                     * _largest(want),
                     padding_kept)

@@ -289,10 +289,11 @@ def _verdict(prepared: Prepared, got: np.ndarray) -> RunResult:
 # ----------------------------------------------------------------------
 
 def _program(gen, target: Target, cache_root: Path, tensorforge_include: Path,
-             batch: int, scalars=None, absent=None) -> Path:
+             batch: int, scalars=None, absent=None, files=None) -> Path:
     """`gen`'s kernel with the correctness driver around it, built or taken
     from the cache.  `scalars` names values of scalars passed at run time,
-    and `absent` the outputs that some elements leave out."""
+    `absent` the outputs that some elements leave out, and `files` what is to
+    lie beside the kernel, by name."""
     # The generator's target headers: the PVC table may build it with options
     # of its own (`pvc_table`), whose headers the context does not name.
     headers = [*gen.get_target_headers(), *gen.get_helper_headers()]
@@ -306,6 +307,7 @@ def _program(gen, target: Target, cache_root: Path, tensorforge_include: Path,
                                     scalars=scalars, absent=absent),
         target=target,
         tensorforge_include=tensorforge_include,
+        files=files or {},
     ), cache_root)
 
 
@@ -433,7 +435,8 @@ def execute(gen, target: Target, cache_root: Path, tensorforge_include: Path,
             batch: int, inputs: Dict[str, np.ndarray], indices=None,
             runtime_timeout: float = 60.0,
             scalars: Optional[Dict[str, float]] = None,
-            absent: Optional[Dict[str, np.ndarray]] = None
+            absent: Optional[Dict[str, np.ndarray]] = None,
+            files: Optional[Dict[str, str]] = None
             ) -> Dict[str, np.ndarray]:
     """Build `gen`'s kernel with the correctness driver, run it once over
     `batch` elements, and return what it wrote: every sink's `(batch,
@@ -449,9 +452,11 @@ def execute(gen, target: Target, cache_root: Path, tensorforge_include: Path,
     have to be given the same numbers.  `scalars` are the values of scalars
     passed at run time, by alias, and `absent` says of an output, by alias,
     which elements leave it out, and of an input which need it for nothing.
+    `files` are the headers of the functions that the kernel calls and that
+    somebody writes, by name.
     """
     exe = _program(gen, target, cache_root, tensorforge_include, batch,
-                   scalars, absent)
+                   scalars, absent, files)
     ops = driver_emit.collect_operands(gen, scalars)
     if driver_emit.reads_index_list(ops) and indices is None:
         raise ValueError("the kernel reads an index list and none is given")

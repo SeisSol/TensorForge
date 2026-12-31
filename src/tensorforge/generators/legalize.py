@@ -64,6 +64,8 @@ from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import Operation
 from tensorforge.generators import optional_outputs, repeated
 from tensorforge.plan.descriptions import (BatchReductionDescr,
+                                           CallDescr,
+                                           CallPart,
                                            ElementwiseDescr,
                                            GuardLiteral,
                                            MultilinearDescr,
@@ -154,6 +156,9 @@ class _Legalizer:
       if isinstance(descr, BatchReductionDescr):
         _check_result_of_all(descr, uses)
         out.append(descr)
+        continue
+      if isinstance(descr, CallDescr):
+        out += self.parts(descr)
         continue
       descr = _typed(descr)
       if isinstance(descr, ElementwiseDescr):
@@ -365,6 +370,59 @@ class _Legalizer:
       return dest, cells, lambda: []
     scratch, assign = self._through_scratch(result, dest, 'pieces', add=False)
     return scratch, _cells(scratch, args), lambda: [assign()]
+
+  # -- a function that somebody writes ------------------------------------ #
+
+  def parts(self, d, apart=False):
+    """The call `d` (`CallDescr`) as one operation a result, side by side
+    (`CallPart`), with what goes ahead of them and behind them.
+
+    An argument that is not there for every cell, or in another order of the
+    axes than the cells and their rows behind them, is copied into a scratch
+    that is; what its box leaves out is zero.  A result goes through one where
+    it is in another order; where an argument is read from its tensor, since
+    the other results are of what was there; where an element may leave it
+    out, which would put the call under a condition for each; and with
+    `apart` in any case, for whoever keeps some cells as they were."""
+    d = _typed(d)
+    if not d.cells and any(view.bbox.rank() for view in d.matrix_list()):
+      raise NotImplementedError(f'{d}: a cell without axes that has rows')
+    ahead, behind, calls = [], [], []
+    args = [arg if _is_num(arg) else self._argument(d, arg, axes, rows, ahead)
+            for arg, axes, rows in zip(d.args, d.target, d.rows)]
+    read = {id(arg.tensor) for arg in args if not _is_num(arg)}
+    for (member, view), axes in zip(d.results, d.into):
+      rows = [int(view.bbox.upper()[axes.index(-1 - n)])
+              for n in range(len(axes) - d.cells)]
+      if (apart or id(view.tensor) in read or not d.fits(view, axes, rows)
+          or view.tensor.optional and len(d.results) > 1):
+        whole = view
+        view = self._over_cells(d, rows, 'result', whole)
+        behind.append(_multilinear(whole, [view], [
+            [axes.index(axis) for axis in d.own(view)]]))
+      calls.append(CallPart(d.function._replace(member=member), view, args,
+                            d.cells))
+    return self._under(d, ahead + calls + behind)
+
+  def _argument(self, d, arg, axes, rows, ahead):
+    """The argument `arg` of the call `d` with a number for every cell, and
+    for each of its `rows` where it has some."""
+    if not axes and (getattr(arg.tensor, 'rank0', False)
+                     or arg.tensor.addressing is Addressing.SCALAR):
+      return arg
+    if d.fits(arg, axes, rows) and arg.tensor.is_dense():
+      return arg
+    fresh = self._over_cells(d, rows, 'argument', arg)
+    ahead.append(_multilinear(fresh, [arg], [
+        [axis if axis >= 0 else d.cells - axis - 1 for axis in axes]]))
+    return fresh
+
+  def _over_cells(self, d, rows, kind, like):
+    """A scratch over the cells of the call `d` and `rows` behind them, for
+    the numbers of the view `like`."""
+    lower, upper = zip(*d.where(), *((0, n) for n in rows))
+    return self._scratch_over(BoundingBox(list(lower), list(upper)), kind,
+                              getattr(like.tensor, 'datatype', None))
 
   # -- a reduction -------------------------------------------------------- #
 
@@ -611,10 +669,10 @@ def _chosen(d, members):
   if isinstance(d, RepeatDescr) or not any(
       getattr(view, 'selectors', None) for view in views):
     return d
-  if d.dest.selectors:
+  if any(getattr(view, 'selectors', None) for view in d.written()):
     raise NotImplementedError(
-        f'{d.dest}: a result that each element puts elsewhere; an operand can '
-        f'be chosen so')
+        f'{d}: a result that each element puts elsewhere; an operand can be '
+        f'chosen so')
   if not isinstance(d, MultilinearDescr):
     raise NotImplementedError(
         f'{d}: an operand that each element chooses is one of a product or a '
@@ -676,7 +734,8 @@ def _typed(d):
     view.tensor.restates = x.tensor
     return view
 
-  operands = 'ops' if isinstance(d, MultilinearDescr) else 'srcs'
+  operands = ('ops' if isinstance(d, MultilinearDescr)
+              else 'args' if isinstance(d, CallDescr) else 'srcs')
   before = getattr(d, operands, [])
   after = [typed(x) for x in before]
   scaled = typed(factor)

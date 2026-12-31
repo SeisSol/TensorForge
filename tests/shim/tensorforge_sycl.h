@@ -38,6 +38,13 @@ constexpr std::int64_t operator""_i64(unsigned long long value) {
   return static_cast<std::int64_t>(value);
 }
 } // namespace literals
+
+/// What a function that somebody writes takes and gives of a cell's rows.
+template <typename T, std::size_t N> struct Numbers {
+  T number[N];
+  constexpr const T &operator[](std::size_t row) const { return number[row]; }
+  constexpr T &operator[](std::size_t row) { return number[row]; }
+};
 } // namespace tensorforge
 
 namespace sycl {

@@ -1013,6 +1013,26 @@ class IRBuilder:
                       attrs=(('callee', name),) + tuple(attrs))
         return vs
 
+    def function(self, name: str, args: Sequence[Operand],
+                 rows: Sequence[int], types: Sequence, reads: Sequence[str],
+                 hint: str = '') -> Tuple[Value, ...]:
+        """The function `name`, which somebody writes, of the values `args`:
+        what `reads` names of the object that it gives back, each a value of
+        its type (`Op.FUNCTION`).
+
+        Pure, like `split_op`, and as uniform as its arguments.  `rows` says
+        how the arguments go in: n of them as one `tensorforge::Numbers`, or
+        for a 0 one alone."""
+        if sum(n or 1 for n in rows) != len(args) or len(types) != len(reads):
+            raise IRError(f'{name}: {len(args)} values for arguments of '
+                          f'{list(rows)}, {len(types)} types for '
+                          f'{len(reads)} results')
+        targets = tuple(self.value(t, hint=hint, uniform=_join(args),
+                                   layout=join_layout(args)) for t in types)
+        self._emit_op(Op.FUNCTION, targets, args, attrs=(
+            ('callee', name), ('rows', tuple(rows)), ('reads', tuple(reads))))
+        return targets
+
     def asm_stmt(self, template: str, operands: Sequence[Tuple[str, Operand]],
                  *, movable: bool = False) -> Stmt:
         """Inline assembly whose operands are values, not baked-in names.

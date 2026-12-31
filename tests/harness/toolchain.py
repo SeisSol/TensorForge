@@ -18,9 +18,9 @@ import os
 import shutil
 import subprocess
 import textwrap
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 
 from tensorforge import toolchain
 
@@ -193,6 +193,8 @@ class BuildInputs:
     driver_src: str             # from driver_emit
     target: Target
     tensorforge_include: Path   # path to tensorforge/include/
+    #: What lies beside the kernel, by name: headers that it includes.
+    files: Mapping[str, str] = field(default_factory=dict)
 
 
 def _cache_hash(b: BuildInputs) -> str:
@@ -216,6 +218,8 @@ def _cache_hash(b: BuildInputs) -> str:
             h.update(" ".join(checks).encode())
     for part in (b.includes_src, b.kernel_src, b.header_src, b.launcher_src, b.driver_src):
         h.update(part.encode())
+    for name, text in sorted(b.files.items()):
+        h.update(f"{name}\0{text}\0".encode())
     # and the runtime those sources include, which they name and do not hold
     h.update(toolchain.runtime_digest(str(b.tensorforge_include)).encode())
     return h.hexdigest()[:16]
@@ -241,6 +245,8 @@ def build(b: BuildInputs, cache_root: Path) -> Path:
     # driver + launcher each as its own TU. Keeping the driver separate
     # makes retargeting to hipcc/acpp a one-file change.
     whole_files.put(out_dir / "kernels.h", b.header_src)
+    for name, text in b.files.items():
+        whole_files.put(out_dir / name, text)
     whole_files.put(out_dir / ("main.cu" if b.target.backend == "cuda"
                                else "main.cpp"), b.driver_src)
 
