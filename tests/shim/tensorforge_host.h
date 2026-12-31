@@ -158,6 +158,11 @@ inline int __popc(unsigned) { return 0; }
 inline float __uint_as_float(unsigned) { return 0.f; }
 inline unsigned __float_as_uint(float) { return 0u; }
 template <typename T> T atomicAdd(T *, T);
+// clang's own for HIP (`HipLexic.atomic_store`).
+enum { __HIP_MEMORY_SCOPE_AGENT = 4 };
+template <typename P, typename T> T __hip_atomic_fetch_add(P, T, int, int);
+// The global address that `red.global.add` takes (`CudaLexic.atomic_store`).
+const void *__cvta_generic_to_global(const void *);
 
 struct float2 {
   float x, y;
@@ -288,6 +293,11 @@ template <typename T, Operation OpT> struct ReductionOperation {
 
 template <typename Op, std::size_t Block, std::size_t Subblock, typename T>
 T reduction(const T &value);
+
+// One result for all the elements of a launch (`launch_reduction.h`).
+template <typename Op, typename T> T reduceWave(const T &value);
+bool leadsWave();
+template <typename Op, typename P, typename T> void atomicUpdate(P to, T value);
 
 // One template, as in the header: `movdpp16` moves any trivially copyable
 // value, in 64-bit units where the target can -- a float, a `VectorT<float,

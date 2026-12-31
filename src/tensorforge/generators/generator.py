@@ -10,8 +10,8 @@ import hashlib
 import re
 from tensorforge.analysis import rotation
 from tensorforge.plan.descriptions import (
-    ElementwiseDescr, MultilinearDescr, OperationDescription, ReductionDescr,
-    RegionDescription, RepeatDescr)
+    BatchReductionDescr, ElementwiseDescr, MultilinearDescr,
+    OperationDescription, ReductionDescr, RegionDescription, RepeatDescr)
 from tensorforge.backend.symbol import SymbolView
 from tensorforge.generators.rolling import ForDescr, roll
 from tensorforge.common.context import Context
@@ -19,7 +19,9 @@ from tensorforge.common.metrics import BuildMetrics
 from tensorforge.common.matrix.keys import STORAGE_FIELDS
 from tensorforge.common.matrix.packing import (FIT_LEVELS, fit_kinds,
                                                pack as pack_operand)
-from tensorforge.common.basic_types import Addressing, Datatype, FlagMode, GeneralLexicon, Residence
+from tensorforge.common.basic_types import (Addressing, DataFlowDirection,
+                                            Datatype, FlagMode,
+                                            GeneralLexicon, Residence)
 from tensorforge.common.helper import (get_extra_offset_name, get_slot_name,
                                        get_stride_name)
 from tensorforge.generators.kernel_params import KernelParam
@@ -45,8 +47,8 @@ from tensorforge.backend.instructions.abstract_instruction import (
 from tensorforge.backend.instructions.builders.loader_builder import GlobalLoaderBuilder
 from tensorforge.backend.instructions.builders.multilinear_builder import MultilinearBuilder
 from tensorforge.backend.instructions.builders.pointwise_builders import (
-    ElementwiseBuilder, ReductionBuilder, ScalarBuilder, ZeroBuilder,
-    zeros_over)
+    BatchReductionBuilder, ElementwiseBuilder, ReductionBuilder,
+    ScalarBuilder, ZeroBuilder, zeros_over)
 from tensorforge.backend.instructions.builders.ptr_manip_builder import GetElementPtrBuilder
 from tensorforge.backend.instructions.builders.allocator_builder import ShrMemAllocBuilder
 from tensorforge.backend.instructions.control.conditional import (
@@ -5748,6 +5750,8 @@ class Generator:
     takes a mask of its elements that its caller has to give."""
     if any(isinstance(descr, RepeatDescr) for descr in descrs):
       return None, 'a loop that each cell leaves for itself'
+    if any(isinstance(descr, BatchReductionDescr) for descr in descrs):
+      return None, 'a result that all the elements have a part in'
     return element_group.planned(
         [op for descr in descrs for op in descr.operations()], context,
         masked=self._flags is FlagMode.REQUIRED)
@@ -5848,6 +5852,10 @@ class Generator:
   def _preload_admits(self, symbol) -> bool:
     """Whether `preload_globals` may stage this batch-constant operand."""
     if passed_by_value(symbol):
+      return False
+    if symbol.obj.direction is not DataFlowDirection.SOURCE:
+      # A result of the whole launch (`BatchReductionDescr`), which no
+      # element reads.
       return False
     if getattr(symbol.obj, 'residence', None) is Residence.MODULE:
       # An operator copy (`operator_copies`) is read by one product, a
@@ -6377,6 +6385,7 @@ class Generator:
               self._scopes.get_symbol(self._section.shr_mem_obj),
               self._num_threads, plan, temporaries,
               self._lead_width)
+    of_the_launch = BatchReductionBuilder(*common)
     builders = [
         # a type, or a test: a contraction that sums nothing is zeros and no
         # multiplication, and one without destination axes is a
@@ -6386,8 +6395,8 @@ class Generator:
         (MultilinearDescr, MultilinearBuilder(*common)),
         (ElementwiseDescr, ElementwiseBuilder(*common)),
         (ReductionDescr, ReductionBuilder(*common)),
+        (BatchReductionDescr, of_the_launch),
     ]
-
 
     # Expanded, like the section's plan above: a descriptor that stands for
     # several operations is built as those operations.  While that is all a
@@ -6437,6 +6446,8 @@ class Generator:
           guard.add(zeros, built(zeros))
 
     guard.flush()
+    self._section.global_ir += of_the_launch.ahead
+    self._section.post_ir += of_the_launch.behind
     self._check_rotation(descr_list)
 
   def _conditions_ahead(self, descr_list) -> Optional[ReadConditions]:
@@ -7886,7 +7897,7 @@ class Generator:
       for irinst in section.global_ir:
         for header in irinst.get_headers():
           headerset.add(header)
-      for irinst in section.ir:
+      for irinst in section.ir + section.post_ir:
         for header in irinst.get_headers():
           headerset.add(header)
     for kernel in self._beside():

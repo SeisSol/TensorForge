@@ -17,7 +17,8 @@ compute.
 The rest of `cuda.h` and `hip.h` is not covered here and cannot be by this
 route: a shuffle butterfly needs lanes. `-fsyntax-only` against the shim (see
 `test_syntax.py`) answers for well-formedness, and the arithmetic waits for a
-machine.
+machine. Of `launch_reduction.h` the update of a number in memory is, by a
+lane that another gets ahead of, and which lanes of a block make one.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ pytestmark = pytest.mark.skipif(
 #: that a file added without being wired up is a missing test rather than a
 #: silently skipped one.
 PROGRAMS = ("reduction_ops.cpp", "esimd_reduction.cpp", "sycl_shim.cpp",
-            "core_grid.cpp")
+            "core_grid.cpp", "launch_reduction.cpp")
 
 
 def _build_and_run(tmp_path, name):

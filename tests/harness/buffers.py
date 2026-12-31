@@ -94,8 +94,10 @@ def device_buffer(op, view: np.ndarray, dt, batch: int,
 
 
 def host_array(op, buffer: np.ndarray, batch: int, indices=None) -> np.ndarray:
-    """The inverse for an output: `(batch, *shape)`, zero where the operand
-    stores nothing."""
+    """The inverse for an output: `(batch, *shape)`, or `(1, *shape)` of one
+    that the batch shares, zero where the operand stores nothing."""
+    if op.addressing == "none":
+        batch = 1
     if _placed(op):
         buffer = _gather(buffer, op, batch, indices)
     if op.pack_index is not None:

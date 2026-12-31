@@ -21,6 +21,7 @@ import numpy as np
 from tensorforge.common.matrix.selection import cell
 from tensorforge.common.operation import Operation
 from tensorforge.plan.descriptions import (BarrierDescription,
+                                           BatchReductionDescr,
                                            ElementwiseDescr,
                                            MultilinearDescr,
                                            ReductionDescr, RepeatDescr)
@@ -157,6 +158,21 @@ def _reduction(d: ReductionDescr):
     return run
 
 
+def _batch_reduction(d: BatchReductionDescr):
+    """One result for all the elements, which `evaluate` takes to it one after
+    the other."""
+    fold = _FOLDS[d.op.operation()]
+    dest, source, axes = _row(d.dest), _row(d.var), tuple(d.dims)
+
+    def run(arrays):
+        value = fold.reduce(arrays[source['name']][_cells(source)], axis=axes)
+        if d.zeros:
+            value = fold(value, 0)
+        so_far = arrays[dest['name']][_cells(dest)]
+        so_far[...] = fold(so_far, np.reshape(value, so_far.shape))
+    return run
+
+
 def _guarded(d, step):
     """`step` where every condition of the operation's guard holds, and where
     one does not nothing: what it would have written stays, the zeros of an
@@ -213,6 +229,8 @@ def _unguarded(d, functions):
         return _elementwise(d, functions)
     if isinstance(d, ReductionDescr):
         return _reduction(d)
+    if isinstance(d, BatchReductionDescr):
+        return _batch_reduction(d)
     raise Unevaluable(f'a {type(d).__name__}')
 
 

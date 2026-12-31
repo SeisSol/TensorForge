@@ -32,6 +32,10 @@ What is *not* modeled here, and why:
   targets again (`atomic-fmin-fmax-global-f32` reaches RDNA1, which has no
   add at all), so the parameter is threaded through to keep the question
   askable, and answered only for addition.
+* **Results of a whole launch** (`compute.batch_reduction`).  They are atomic
+  because many lanes come to one number and there is no other way to it, not
+  for speed: where the hardware has no instruction for it a loop is right
+  (`Lexic.atomic_update`), and one lane a wave makes it once a launch.
 
 **Width** is modeled.  There are two ways a widened lead can defeat an atomic
 write -- a peeled tail element no lane owns, and a wide value handed to a

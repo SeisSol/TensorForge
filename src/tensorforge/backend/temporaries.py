@@ -158,7 +158,8 @@ class Temporaries:
     def register_array(self, bbox: BoundingBox, lead,
                        shift: int = 0,
                        spp=None,
-                       datatype=None) -> Tuple[Symbol, RegisterAlloc]:
+                       datatype=None,
+                       begin=None) -> Tuple[Symbol, RegisterAlloc]:
         """An array holding `bbox`, with the named axes spread over the lanes.
 
         `lead` is a dimension index for the one-axis image everything asks for
@@ -193,6 +194,10 @@ class Temporaries:
         `toCanonical` in single precision accumulated its double product in
         float, and a wide copy into or out of such an image moved the bytes
         of the one type into the other.
+
+        `begin` is what every element holds first, and else a zero.  With it
+        the array is no image of a tensor: its elements are `datatype`,
+        whatever that is.
         """
         # A box without axes is one value, the same on every lane: nothing is
         # spread, whatever the caller named as its lead.
@@ -220,7 +225,8 @@ class Temporaries:
                 None, _explicit_simd(self._context), self._num_threads)
 
         name = self.next_register_name()
-        elem = work_type((datatype,), self._context.fp_type)
+        elem = (work_type((datatype,), self._context.fp_type) if begin is None
+                else datatype)
         registers = Symbol(name=name, stype=SymbolType.Register,
                            obj=RegMemObject(name, regsize, datatype=elem,
                                             spp=spp))
@@ -233,4 +239,5 @@ class Temporaries:
         registers.lead_width = getattr(self, '_lead_width', 1)
         registers.datatype = elem
         self._scopes.add_symbol(registers)
-        return registers, RegisterAlloc(self._context, registers, regsize, 0.0)
+        return registers, RegisterAlloc(self._context, registers, regsize,
+                                        0.0 if begin is None else begin)

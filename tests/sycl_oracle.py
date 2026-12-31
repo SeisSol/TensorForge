@@ -54,6 +54,14 @@ _PINNED = re.compile(r'tensorforge::pin\((\w+)\);')
 _HOST_PASS = re.compile(r' *#else\n(?: *static_cast<void>\(\w+\);\n)*'
                         r' *tensorforge::noHostKernel\("\w+"\);\n *#endif\n')
 
+#: An atomic operation on memory, up to what it is on.
+_ATOMIC = re.compile(r'\bsycl::atomic_ref<([\w:]+),[^<>]*>\(')
+_FETCH = re.compile(r'\.fetch_(add|min|max)\(')
+
+#: What a collective reduction folds by, in the words of `base.h`.
+_FOLD = re.compile(r'sycl::(plus|minimum|maximum)<([\w:]+)>\(\)')
+_FOLDS = {'plus': 'Add', 'minimum': 'Min', 'maximum': 'Max'}
+
 #: Lane `L` of the reader's own run of `B` lanes, as `SyclLexic.broadcast`
 #: writes it where the sub-group's size is not stated.
 _OWN_RUN = re.compile(r'\(' + re.escape(_GROUP)
@@ -97,6 +105,29 @@ def _each_call(text: str, name: str, say) -> str:
         out.append(say([int(t) for t in _arguments(m.group(1))]
                        if m.group(1) else [], _arguments(inside)))
         at = end + 1
+
+
+def _operation(datatype: str, name: str) -> str:
+    return (f'tensorforge::ReductionOperation<{datatype}, '
+            f'tensorforge::Operation::{name}>')
+
+
+def _atomics(text: str) -> str:
+    """`text` with every `sycl::atomic_ref<T, ...>(to).fetch_min(value)` as
+    `launch_reduction.h` says it."""
+    out, at = [], 0
+    while (m := _ATOMIC.search(text, at)) is not None:
+        end = _closing(text, m.end() - 1)
+        fetch = _FETCH.match(text, end + 1)
+        if fetch is None:
+            raise Abort(f'not translated: {text[m.start():end + 30]!r}')
+        stop = _closing(text, fetch.end() - 1)
+        operation = _operation(m.group(1), fetch.group(1).capitalize())
+        out.append(f'{text[at:m.start()]}tensorforge::atomicUpdate<'
+                   f'{operation}>(&{text[m.end():end]}, '
+                   f'{text[fetch.end():stop]})')
+        at = stop + 1
+    return ''.join(out) + text[at:]
 
 
 def _grouped(text: str) -> str:
@@ -173,6 +204,14 @@ def restated(src: str, lanes: int) -> str:
             raise Abort(f'an exchange past the lanes: {args}')
         return f'tensorforge::gather<{span}>({value}, threadIdx.x ^ {mask})'
 
+    def reduced(_template, args):
+        own_group(args)
+        fold = _FOLD.fullmatch(args[2])
+        if fold is None:
+            raise Abort(f'a reduction by {args[2]!r}')
+        operation = _operation(fold.group(2), _FOLDS[fold.group(1)])
+        return f'tensorforge::reduceWave<{operation}>({args[1]})'
+
     def run(template, args):
         """`tensorforge::subGroupRun`: every `group`-th element from the
         lane's own one on."""
@@ -189,8 +228,11 @@ def restated(src: str, lanes: int) -> str:
                       ('tensorforge::split_broadcast', split_broadcast),
                       ('tensorforge::subGroupRun', run),
                       ('sycl::select_from_group', select),
+                      ('sycl::reduce_over_group', reduced),
                       ('sycl::permute_group_by_xor', exchange)):
         body = _each_call(body, name, say)
+    body = _atomics(body).replace(f'{_GROUP}.leader()',
+                                  'tensorforge::leadsWave()')
     body = body.replace(f'sycl::group_barrier({_GROUP})',
                         _barrier(group, lanes))
     for said, words in _WORDS:

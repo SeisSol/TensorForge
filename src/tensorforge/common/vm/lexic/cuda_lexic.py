@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
+from typing import List
+
 from .lexic import STD_MATH, Lexic, Operation
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.basic_types import GeneralLexicon
@@ -376,13 +378,36 @@ class CudaLexic(Lexic):
     intrinsics directly would be a second copy of it -- and `HipLexic`
     inherits this method, so an intrinsic spelled here would reach HIP too.
     """
+    op = self._reduction_operation(optype, fptype)
+    return (f'tensorforge::reduction<{op}, {block}, {subblock}, '
+            f'{fptype.ctype()}>({variable})')
+
+  def _reduction_operation(self, optype, datatype) -> str:
+    """The type by which the headers know an operator over a type."""
     if optype not in self.REDUCTION_OPS:
       raise NotImplementedError(f'reduction over {optype}')
-    ctype = fptype.ctype()
-    op = (f'tensorforge::ReductionOperation<{ctype}, '
-          f'tensorforge::Operation::{self.REDUCTION_OPS[optype]}>')
-    return (f'tensorforge::reduction<{op}, {block}, {subblock}, {ctype}>'
-            f'({variable})')
+    return (f'tensorforge::ReductionOperation<{datatype.ctype()}, '
+            f'tensorforge::Operation::{self.REDUCTION_OPS[optype]}>')
+
+  def launch_reduction_headers(self) -> List[str]:
+    return ['tensorforge_device/launch_reduction.h']
+
+  def wave_reduction(self, value, op, datatype):
+    operation = self._reduction_operation(op, datatype)
+    return f'tensorforge::reduceWave<{operation}>({value})'
+
+  def wave_leader(self):
+    return 'tensorforge::leadsWave()'
+
+  def atomic_update(self, ctx, access, variable, op, datatype):
+    """The add that an accumulation takes too (`atomic_store`).  For all else
+    `atomicUpdate` of the header: no device of NVIDIA has a minimum of
+    numbers with a point in memory, and of AMD's some have."""
+    if op is Operation.ADD and datatype in (Datatype.F32, Datatype.F64):
+      return self.atomic_store(ctx, access, variable, op, datatype)
+    return (f'tensorforge::atomicUpdate<'
+            f'{self._reduction_operation(op, datatype)}>'
+            f'(&{access}, {variable});')
 
   #: `__ldcg` and `__stcg` are inline asm in CUDA's headers
   #: (`ld.global.cg.f32 %0, [%1];`), as `tensorforge::ldL2` is in `cuda.h`.

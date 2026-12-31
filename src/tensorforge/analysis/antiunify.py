@@ -45,6 +45,7 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.keys import OperandKey, box_key, operand_key
 from tensorforge.common.operation import Operator
 from tensorforge.plan.descriptions import (BarrierDescription,
+                                           BatchReductionDescr,
                                            ElementwiseDescr,
                                            MultilinearDescr,
                                            OperationDescription,
@@ -119,6 +120,9 @@ def _attrs(descr) -> Tuple:
     if isinstance(descr, RepeatDescr):
         # A body of its own that no slot reaches: like no other.
         return ('repeat', id(descr))
+    if isinstance(descr, BatchReductionDescr):
+        # A part of it stands ahead of the batch loop and one behind it.
+        return ('batch_reduction', id(descr))
     return ('opaque', type(descr).__name__)
 
 

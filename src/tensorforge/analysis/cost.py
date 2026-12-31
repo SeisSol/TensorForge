@@ -469,7 +469,8 @@ def _arithmetic(descr, ranges: Optional[Dict[int, tuple]]) -> Dict[str, int]:
     a multilinear one (`_multilinear_ranges`); without it, and for what has
     no model, nothing is counted."""
     from tensorforge.plan.descriptions import (
-        ElementwiseDescr, MultilinearDescr, ReductionDescr)
+        BatchReductionDescr, ElementwiseDescr, MultilinearDescr,
+        ReductionDescr)
 
     if isinstance(descr, MultilinearDescr) and ranges is not None:
         points = _points(ranges)
@@ -489,6 +490,9 @@ def _arithmetic(descr, ranges: Optional[Dict[int, tuple]]) -> Dict[str, int]:
         points = prod(descr.var.bbox.sizes())
         kept = prod(descr.dest.bbox.sizes())
         return _bucket(descr.op.operation(), max(0, points - kept))
+    if isinstance(descr, BatchReductionDescr):
+        # onto what the elements ahead of it left
+        return _bucket(descr.op.operation(), prod(descr.var.bbox.sizes()))
     return {}
 
 
@@ -500,7 +504,8 @@ def descr_cost(descr, batch: int = 1,
     frontend leaves when the kernel's floating-point type is the context's.
     """
     from tensorforge.plan.descriptions import (
-        BarrierDescription, ElementwiseDescr, MultilinearDescr, ReductionDescr)
+        BarrierDescription, BatchReductionDescr, ElementwiseDescr,
+        MultilinearDescr, ReductionDescr)
 
     if isinstance(descr, BarrierDescription):
         return Cost(batch=batch)
@@ -526,7 +531,8 @@ def descr_cost(descr, batch: int = 1,
                                       else max(0, live - out_live))
         return _finish(counts, _traffic(descr, datatype), batch, [])
 
-    if isinstance(descr, (ElementwiseDescr, ReductionDescr)):
+    if isinstance(descr, (BatchReductionDescr, ElementwiseDescr,
+                          ReductionDescr)):
         return _finish(_arithmetic(descr, None),
                        _traffic(descr, datatype), batch, [])
 
@@ -686,13 +692,14 @@ def list_element_bytes(descr_list: List,
     kernel.
     """
     from tensorforge.plan.descriptions import (
-        ElementwiseDescr, MultilinearDescr, ReductionDescr)
+        BatchReductionDescr, ElementwiseDescr, MultilinearDescr,
+        ReductionDescr)
 
     moved: List[TensorTraffic] = []
     for descr in _one_trip(descr_list):
         # What `descr_cost` has a model for.
-        if isinstance(descr, (ElementwiseDescr, MultilinearDescr,
-                              ReductionDescr)):
+        if isinstance(descr, (BatchReductionDescr, ElementwiseDescr,
+                              MultilinearDescr, ReductionDescr)):
             moved = _united(moved, _traffic(descr, datatype))
     return sum(t.read + t.write for t in moved if t.per_batch)
 

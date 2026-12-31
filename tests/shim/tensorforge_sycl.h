@@ -82,6 +82,7 @@ class sub_group {
 public:
   id<1> get_local_id() const { return {}; }
   std::size_t get_local_linear_id() const { return 0; }
+  bool leader() const { return true; }
 };
 
 template <int Dim> class nd_item {
@@ -242,6 +243,38 @@ template <typename G, typename T> T shift_group_right(G, T x, std::size_t = 1) {
 }
 
 template <typename G> void group_barrier(G) {}
+
+// What a result of all the elements is made of: one number of a sub-group's,
+// and memory that takes it.
+template <typename T> struct plus {
+  T operator()(const T &x, const T &y) const { return x + y; }
+};
+template <typename T> struct minimum {
+  T operator()(const T &x, const T &y) const { return y < x ? y : x; }
+};
+template <typename T> struct maximum {
+  T operator()(const T &x, const T &y) const { return x < y ? y : x; }
+};
+template <typename G, typename T, typename Op>
+T reduce_over_group(G, T x, Op op) {
+  return op(x, x);
+}
+
+enum class memory_order { relaxed, acquire, release, acq_rel, seq_cst };
+enum class memory_scope { work_item, sub_group, work_group, device, system };
+
+template <typename T, memory_order Order, memory_scope Scope,
+          access::address_space Space>
+class atomic_ref {
+public:
+  explicit atomic_ref(T &to) : _to(to) {}
+  T fetch_add(T x) const { return _to += x; }
+  T fetch_min(T x) const { return _to = minimum<T>()(_to, x); }
+  T fetch_max(T x) const { return _to = maximum<T>()(_to, x); }
+
+private:
+  T &_to;
+};
 
 // -- math ------------------------------------------------------------------
 //

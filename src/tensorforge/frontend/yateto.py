@@ -12,7 +12,7 @@ from tensorforge.common.matrix.tensor import Tensor, SubTensor
 from tensorforge.common.matrix.spp import FullSPP, ListSPP
 from tensorforge.common.matrix.boundingbox import BoundingBox as BBox
 from tensorforge.generators.generator import Generator as TensorForgeGenerator
-from tensorforge.plan.descriptions import MultilinearDescr, ElementwiseDescr, ReductionDescr, RepeatDescr, GuardLiteral
+from tensorforge.plan.descriptions import BatchReductionDescr, MultilinearDescr, ElementwiseDescr, ReductionDescr, RepeatDescr, GuardLiteral
 from tensorforge.generators.legalize import legalize
 from tensorforge.common.operation import Operation
 from tensorforge.common.operation import AddOperator, MulOperator, MinOperator, MaxOperator, AndOperator, OrOperator, XorOperator
@@ -255,6 +255,22 @@ class DescriptionReader(Reader):
     loop.condition = condition
     self._descr_list.append(loop)
 
+  def _result_of_all(self, d, result, args) -> BatchReductionDescr:
+    """A result that all the elements of a launch have a part in: stated as a
+    reduction is, of a tensor that the elements share."""
+    if self._version < 13:
+      raise NotImplementedError(
+        f'interface version {self._version} has no result of all the '
+        f'elements among its operations, and this description states one.')
+    if (d.get('linear') or {}).get('alpha') is not None:
+      raise NotImplementedError(
+        'a result of all the elements with a factor of its own: a factor is '
+        'the operand\'s')
+    dims = self._reduction_dims(d['result'], d['args'][0])
+    return BatchReductionDescr(
+      result, args[0], dims, self.convert_reduction_op(d['optype']),
+      zeros=self._leaves_out(args[0], dims, d.get('extents')))
+
   def add_operation_new(self, d):
     kind = d['type']
     if kind == 'repeat':
@@ -341,6 +357,8 @@ class DescriptionReader(Reader):
                                              add=add,
                                              alpha=self._factor(linear),
                                              zeros=self._leaves_out(args[0], dims, d.get('extents'))))
+    elif kind == 'batch_reduction':
+      self._descr_list.append(self._result_of_all(d, result, args))
     else:
       raise NotImplementedError(f'yateto exported an operation of type {kind!r}')
 
@@ -1074,7 +1092,11 @@ class YatetoFrontend:
   #:    ends it, `until`; how often it runs at most, `limit`, a number or an
   #:    integer without axes that the kernel is given; and the condition
   #:    under which a cell runs none, `unless`, or null.
-  INTERFACE_VERSION = 12
+  #: 13: an operation of type `batch_reduction`, one result for all the
+  #:    elements of a launch (`plan.descriptions.BatchReductionDescr`):
+  #:    stated as a reduction is, into a tensor that the elements share, and
+  #:    onto what is there.
+  INTERFACE_VERSION = 13
 
   #: The versions a description may state.  7 as well as 8: a version 7
   #: description has no binding because it could state none, and every
@@ -1083,9 +1105,9 @@ class YatetoFrontend:
   #: it read as they always did.  So do those of version 8, in which every
   #: element has every output, of version 9, in which no kernel asks for
   #: options of its own, of version 10, in which every condition is a number
-  #: of its own, and of version 11, which has no loops.  Anything else is
-  #: refused.
-  READABLE_VERSIONS = (7, 8, 9, 10, 11, 12)
+  #: of its own, of version 11, which has no loops, and of version 12, in
+  #: which each element has results of its own.  Anything else is refused.
+  READABLE_VERSIONS = (7, 8, 9, 10, 11, 12, 13)
 
   #: The kernels built here read their operands as the device holds them.
   #:

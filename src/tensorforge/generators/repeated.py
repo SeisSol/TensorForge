@@ -45,7 +45,8 @@ from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.selection import NUMBERS
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import Operation
-from tensorforge.plan.descriptions import (ElementwiseDescr,
+from tensorforge.plan.descriptions import (BatchReductionDescr,
+                                           ElementwiseDescr,
                                            MultilinearDescr,
                                            OperationDescription,
                                            ReductionDescr, RepeatDescr,
@@ -146,6 +147,10 @@ def _check(loop: RepeatDescr) -> None:
           f'{one}: a loop in a loop over {cells} is over other cells')
   written = {id(op.writes().tensor) for op in loop.operations()}
   for op in loop.operations():
+    if isinstance(op, BatchReductionDescr):
+      raise NotImplementedError(
+          f'{op}: a result of all the elements in a loop, which each cell '
+          f'leaves for itself')
     for view, axes in _sources(op):
       if id(view.tensor) in written and not (
           axes[:rank] == list(range(rank))

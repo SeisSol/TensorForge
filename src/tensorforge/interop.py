@@ -69,6 +69,15 @@ def use_fusedgemm_cost():
 #:     operation of type `repeat`, from version 12 of the description on.
 #:     Checked under CUDA, HIP, oneAPI and AdaptiveCpp; the explicit-SIMD
 #:     backend refuses it.
+#:   'batch_reduction' -- one result for all the elements of a launch, the
+#:     smallest time step or an energy: an operation of type
+#:     `batch_reduction`, from version 13 of the description on, by a sum, a
+#:     minimum or a maximum, into a tensor that the elements share.  It goes
+#:     on from what is there, so the caller sets it ahead of the first
+#:     launch, and it has to be in memory of the device's own: AMD's GPUs
+#:     drop what they add to numbers with a point elsewhere.  Checked under
+#:     CUDA, HIP, oneAPI and AdaptiveCpp; the explicit-SIMD backend refuses
+#:     it.
 FEATURES = {'condition_bits': frozenset({'cuda', 'hip', 'oneapi'}),
             'padded': frozenset({'cuda', 'hip', 'oneapi'}),
             'row_blocks': frozenset({'cuda'}),
@@ -76,7 +85,8 @@ FEATURES = {'condition_bits': frozenset({'cuda', 'hip', 'oneapi'}),
             'optional_outputs': frozenset({'cuda', 'hip', 'oneapi'}),
             'row_lanes': frozenset({'cuda'}),
             'chosen_operands': frozenset({'cuda', 'hip', 'oneapi'}),
-            'repeat': frozenset({'cuda', 'hip', 'oneapi', 'acpp'})}
+            'repeat': frozenset({'cuda', 'hip', 'oneapi', 'acpp'}),
+            'batch_reduction': frozenset({'cuda', 'hip', 'oneapi', 'acpp'})}
 
 def supports(feature, backend):
     """Whether this TensorForge does `feature` (a name of FEATURES) for the

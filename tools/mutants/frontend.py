@@ -6,8 +6,8 @@
 from pathlib import Path
 
 from .edits import sub
-from .files import (BASIC_TYPES, BENCH_BUILD, DESCRIPTIONS, GEN, KEYS, KPARAMS, LOAD, MLB, OPTIONS, PTR, REPEATED,
-                    ROLLING, SEISSOL_FUSED, SUBJECT, TARGET, TENSOR, YATETO)
+from .files import (BASIC_TYPES, BENCH_BUILD, DESCRIPTIONS, EVALUATE, GEN, KEYS, KPARAMS, LOAD, MLB, OPTIONS, PTR,
+                    REPEATED, ROLLING, SEISSOL_FUSED, SUBJECT, TARGET, TENSOR, YATETO)
 
 GROUPS = {}
 
@@ -61,6 +61,24 @@ GROUPS['repeatstated'] = ('tests/frontend/test_repeat.py -n 4', [
      sub(GEN, '      if isinstance(descr, (ForDescr, RepeatDescr)):\n',
          '      if isinstance(descr, ForDescr):\n', 1)),
 ])
+
+#: One result for all the elements of a launch, as a description states it.
+GROUPS['launchresultstated'] = (
+    'tests/frontend/test_result_of_all.py -n 4', [
+        ('one read whatever version states it',
+         sub(YATETO, '    if self._version < 13:\n', '    if False:\n', 1)),
+        ('its factor dropped',
+         sub(YATETO, "    if (d.get('linear') or {}).get('alpha') is not "
+                     "None:\n", '    if False:\n', 1)),
+        ('the zeros of the operand not among its numbers',
+         sub(YATETO,
+             "      zeros=self._leaves_out(args[0], dims, "
+             "d.get('extents')))\n", '      zeros=False)\n', 1)),
+        ('the reference without what memory held',
+         sub(EVALUATE, '        so_far[...] = fold(so_far, np.reshape(value, '
+                       'so_far.shape))\n',
+             '        so_far[...] = np.reshape(value, so_far.shape)\n', 1)),
+    ])
 
 #: What a kernel asks for in its build and no other one does: read off its
 #: description, below what is set for the run, and never dropped unsaid.

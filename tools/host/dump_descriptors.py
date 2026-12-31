@@ -34,7 +34,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
 
 from tensorforge.frontend.yateto import YatetoFrontend
-from tensorforge.plan.descriptions import (ElementwiseDescr,
+from tensorforge.plan.descriptions import (BatchReductionDescr,
+                                           ElementwiseDescr,
                                            MultilinearDescr,
                                            ReductionDescr)
 
@@ -43,7 +44,8 @@ def _row(d):
     """One descriptor, as data (`to_dict`, with the values and the storage
     order).  `None` for a kind nothing here reads yet -- a barrier, a region
     marker, a merged run -- so that positions still line up."""
-    if isinstance(d, (MultilinearDescr, ElementwiseDescr, ReductionDescr)):
+    if isinstance(d, (MultilinearDescr, ElementwiseDescr, ReductionDescr,
+                      BatchReductionDescr)):
         return d.to_dict(data=True, pack=True)
     return None
 

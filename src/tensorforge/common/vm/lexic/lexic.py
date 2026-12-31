@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 from abc import ABC, abstractmethod
-from typing import Dict
+from typing import Dict, List
 
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.operation import Operation
@@ -692,6 +692,36 @@ class Lexic(ABC):
     """
     raise NotImplementedError(
         f'{type(self).__name__} has no atomic store; see Lexic.atomic_store')
+
+  # --- one result for all the elements of a launch ------------------------
+  # Behind the batch loop, where every lane of the block comes by
+  # (`backend.instructions.compute.batch_reduction`).
+
+  def launch_reduction_headers(self) -> List[str]:
+    """The headers the three below take beside `get_headers`."""
+    return []
+
+  def wave_reduction(self, value, op, datatype):
+    """`op` over what the lanes of a wave hold, on each of them.  A lane of a
+    wave that is not whole may keep its own (`wave_leader`)."""
+    raise NotImplementedError(
+        f'{type(self).__name__} has no result for all the elements of a '
+        f'launch; see Lexic.wave_reduction')
+
+  def wave_leader(self):
+    """Whether this lane is one of those that take what `wave_reduction` gave
+    them to memory: one for each number that it made."""
+    raise NotImplementedError(
+        f'{type(self).__name__} has no result for all the elements of a '
+        f'launch; see Lexic.wave_leader')
+
+  def atomic_update(self, ctx, access, variable, op, datatype):
+    """`access = op(access, variable)` in global memory as a statement,
+    whoever else is at it.  An instruction or a loop: unlike `atomic_store`
+    it is no question of speed, but the one way to the number."""
+    raise NotImplementedError(
+        f'{type(self).__name__} has no result for all the elements of a '
+        f'launch; see Lexic.atomic_update')
 
   # --- asynchronous global -> shared copies --------------------------------
   # A backend without a hardware path returns None; the caller then emits a

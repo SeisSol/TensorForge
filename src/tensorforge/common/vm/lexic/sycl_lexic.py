@@ -498,10 +498,34 @@ class SyclLexic(Lexic):
     native instruction may be used, and a CAS loop is correct -- it just
     undoes the entire reason for choosing an atomic.
     """
+    return self.atomic_update(ctx, access, variable, Operation.ADD, datatype)
+
+  #: What a result of all the elements is made by: the function of a group's
+  #: reduction, and the member of `atomic_ref`.
+  _OF_THE_LAUNCH = {Operation.ADD: ('plus', 'fetch_add'),
+                    Operation.MIN: ('minimum', 'fetch_min'),
+                    Operation.MAX: ('maximum', 'fetch_max')}
+
+  def wave_reduction(self, value, op, datatype):
+    self._no_vector_of_lanes()
+    return (f'sycl::reduce_over_group(item.get_sub_group(), {value}, '
+            f'sycl::{self._OF_THE_LAUNCH[op][0]}<{datatype}>())')
+
+  def wave_leader(self):
+    self._no_vector_of_lanes()
+    return 'item.get_sub_group().leader()'
+
+  def atomic_update(self, ctx, access, variable, op, datatype):
     return (f'sycl::atomic_ref<{datatype}, sycl::memory_order::relaxed, '
             f'sycl::memory_scope::device, '
             f'sycl::access::address_space::global_space>'
-            f'({access}).fetch_add({variable});')
+            f'({access}).{self._OF_THE_LAUNCH[op][1]}({variable});')
+
+  def _no_vector_of_lanes(self) -> None:
+    if self._explicit_simd:
+      raise NotImplementedError(
+          'a result for all the elements of a launch under the explicit '
+          'vector, whose lanes are no sub-group')
 
   def prefetch_runs(self, addresses, byte_counts, level='l2'):
     # A gather with a lane per line of each run (`prefetchRunsHinted` in

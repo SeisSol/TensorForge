@@ -56,13 +56,15 @@ from typing import List
 
 import numpy as np
 
-from tensorforge.common.basic_types import Addressing, Datatype, work_type
+from tensorforge.common.basic_types import (Addressing, Datatype, is_floating,
+                                            work_type)
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.selection import member
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import Operation
 from tensorforge.generators import optional_outputs, repeated
-from tensorforge.plan.descriptions import (ElementwiseDescr,
+from tensorforge.plan.descriptions import (BatchReductionDescr,
+                                           ElementwiseDescr,
                                            GuardLiteral,
                                            MultilinearDescr,
                                            ReductionDescr,
@@ -148,6 +150,10 @@ class _Legalizer:
     for at, descr in enumerate(descr_list):
       if isinstance(descr, RepeatDescr):
         out += repeated.kept(descr, self, out, descr_list[at + 1:])
+        continue
+      if isinstance(descr, BatchReductionDescr):
+        _check_result_of_all(descr, uses)
+        out.append(descr)
         continue
       descr = _typed(descr)
       if isinstance(descr, ElementwiseDescr):
@@ -458,6 +464,26 @@ def _uses(descr_list) -> dict:
     for key in named:
       uses[key] = uses.get(key, 0) + 1
   return uses
+
+
+def _check_result_of_all(d, uses) -> None:
+  """Refuses, by name, a result of all the elements that an operation of the
+  kernel names -- it is there once the launch is done -- and one that is no
+  number of the kind it is made of."""
+  result, operand = d.dest.tensor, d.var.tensor
+  if uses[id(result)] > 1 or any(view.tensor is result for view in
+                                 (*d.reads(), *d.side_reads())):
+    raise NotImplementedError(
+        f'{d}: an operation of the kernel names the result, which is there '
+        f'once the launch is done')
+  if None in (result.datatype, operand.datatype):
+    return
+  if (is_floating(result.datatype) != is_floating(operand.datatype)
+      or not is_floating(result.datatype)
+      and result.datatype not in (Datatype.I32, Datatype.I64)):
+    raise NotImplementedError(
+        f'{d}: {operand.datatype} into {result.datatype}; it is a number with '
+        f'a point of such, or a 32- or 64-bit integer of integers')
 
 
 def _whole(view, rank: int) -> bool:

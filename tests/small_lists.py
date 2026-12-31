@@ -39,7 +39,8 @@ from tensorforge.common.matrix.spp import ListSPP
 from tensorforge.common.matrix.tensor import SubTensor, Tensor
 from tensorforge.common.operation import MaxOperator, Operation
 from tensorforge.generators.generator import Generator
-from tensorforge.plan.descriptions import (ElementwiseDescr,
+from tensorforge.plan.descriptions import (BatchReductionDescr,
+                                           ElementwiseDescr,
                                            GuardLiteral,
                                            MultilinearDescr,
                                            ReductionDescr, RepeatDescr)
@@ -76,16 +77,21 @@ class Operations:
     next one its own (`Tensor.padded`).  `residence` says of a constant that
     the caller passes its numbers, or that they are in the code
     (`Residence`).  `by_cells` are conditions of the kernel's own with a
-    number a cell, which say where a loop ends (`repeated`)."""
+    number a cell, which say where a loop ends (`repeated`).  `shared` are
+    results that all the elements have a part in (`over_all`), and `types`
+    gives a tensor another type."""
 
     def __init__(self, flags='', temporaries='', shapes=None, stored=None,
                  cells=None, datatype=Datatype.F64, constants='',
                  numbers=None, alignment=0, choices=None, optional='',
-                 bits=None, padded=None, residence=None, by_cells=''):
+                 bits=None, padded=None, residence=None, by_cells='',
+                 shared='', types=None):
         self.flags = flags.split() + by_cells.split()
         self.bits = bits or {}
         self.words = sorted({word for word, _ in self.bits.values()})
         self.optional = optional.split()
+        self.shared = shared.split()
+        self.types = types or {}
         self.padded = padded or {}
         self.residence = residence or {}
         self.choices = choices or {}
@@ -310,6 +316,18 @@ class Operations:
         self._compute(dest, lambda now: fold(now[a], axis=axis) + (
             now[dest] if add else 0), when)
 
+    def over_all(self, dest, a, operator, kept=(), when=''):
+        """`dest = operator(dest, a)` over the elements and all axes of `a`
+        but the `kept` ones."""
+        fold, meet = {'add': (np.sum, np.add), 'max': (np.max, np.maximum),
+                      'min': (np.min, np.minimum)}[operator.irop()]
+        axes = [axis for axis in range(len(self._shape(a)))
+                if axis not in kept]
+        self._note(BatchReductionDescr(self._view(dest), self._view(a), axes,
+                                       operator), when)
+        self._compute(dest, lambda now: meet(
+            now[dest], fold(now[a], axis=tuple(axes))), when)
+
     def cellwise(self, dest, operation, *sources, add=False):
         """`dest (+)= operation(*sources)` cell by cell, of numbers and of
         tensors: a name, whose axes are the first of `dest`, or (name, axes)
@@ -419,7 +437,8 @@ class Operations:
             residence = self.residence.get(name, Residence.MEMORY)
             addressing = (Addressing.SCALAR if not shape
                           and residence is Residence.ARGUMENT
-                          else Addressing.NONE if name in self.constants
+                          else Addressing.NONE
+                          if name in self.constants or name in self.shared
                           else Addressing.PTR_BASED if name in self.optional
                           else Addressing.STRIDED)
             if name in self.padded and name not in self.optional:
@@ -436,7 +455,7 @@ class Operations:
                 datatype=(Datatype.BOOL if name in self.flags
                           else Datatype.I32
                           if name in self.choices or name in self.words
-                          else self.datatype))
+                          else self.types.get(name, self.datatype)))
             self.tensors[name].optional = name in self.optional
         if at is not None:
             row, column, rows, columns = at
@@ -526,7 +545,7 @@ class Operations:
             generator.generate()
         return generator
 
-    def wrong(self, arch='sm_90', races=None, batch=2, masked=(),
+    def wrong(self, arch='sm_90', races=None, batch=2, masked=(), blocks=1,
               **options):
         """name -> the elements of the batch in which the kernel leaves
         something else in that tensor than NumPy does; and under `shared
@@ -535,14 +554,15 @@ class Operations:
         many as the conditions have combinations -- three times as many where
         an output may be left out, which the first of these do not, the
         second all do and the third do at random -- all but the `masked`
-        ones, which are to stay as they are."""
+        ones, which are to stay as they are.  Of a tensor that all have a part
+        in, `['all']`.  One block takes them, or as many as `blocks` says."""
         options.setdefault('backend',
                            'hip' if arch.startswith('gfx') else 'cuda')
         return self.wrong_in(self.build(arch, **options), races, batch,
-                             masked)
+                             masked, blocks=blocks)
 
     def wrong_in(self, generator, races=None, batch=2, masked=(),
-                 within=1e-10):
+                 within=1e-10, blocks=1):
         """`wrong` of a kernel that `build` has built, over `within` of the
         tensor's largest number: a kernel that splits its factors for the
         tensor cores rounds to its own type (`plan.element_group`)."""
@@ -596,7 +616,7 @@ class Operations:
                     for slot, cell in enumerate(_stored_cells(tensor))]
         strays = []
         memory = kernel_eval.evaluate_wave(
-            text, lanes, seed=SEED, mults=mults, block=True,
+            text, lanes, seed=SEED, mults=mults, block=True, grid=blocks,
             elements=elements, globals_only=True, races=races, strays=strays,
             shared=kernel_eval.launch_shared(generator.get_launcher()),
             wave=generator._context.target.hw.vec_unit_length,
@@ -619,7 +639,7 @@ class Operations:
             if name in self.numbers:
                 return self._held(name, np.asarray(self.numbers[name]))
             own = name in self.optional
-            first = (0 if own or name in self.constants
+            first = (0 if own or name in self.constants or name in self.shared
                      else element * (self._apart(name) if name in self.padded
                                      else int(tensor.storage_volume())))
             for slot, cell in enumerate(_stored_cells(tensor)):
@@ -642,18 +662,29 @@ class Operations:
                       and at[1] >= room]
             if behind:
                 out[f'behind {name}'] = sorted(behind)
+        so_far = {name: read(name, 0, False) for name in names
+                  if name in self.shared}
+
+        def compare(name, element, want):
+            largest = max(np.abs(want).max(), 1e-30)
+            off = np.abs(read(name, 0 if element == 'all' else element, True)
+                         - want).max()
+            if not off <= within * largest:
+                out.setdefault(name, []).append(element)
         for element in range(elements):
             want = {name: read(name, element, False) for name in names}
+            want.update(so_far)
             want.update({f: flags[f][element] for f in self.bits
                          if f in flags})
             if element not in masked:
                 want = {name: want[name] if element in absent.get(name, ())
                         else now for name, now in self.expected(want).items()}
+            so_far = {name: want[name] for name in so_far}
             for name in names:
-                largest = max(np.abs(want[name]).max(), 1e-30)
-                off = np.abs(read(name, element, True) - want[name]).max()
-                if not off <= within * largest:
-                    out.setdefault(name, []).append(element)
+                if name not in so_far:
+                    compare(name, element, want[name])
+        for name, total in so_far.items():
+            compare(name, 'all', total)
         return out
 
 

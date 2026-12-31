@@ -38,7 +38,8 @@ from enum import Enum
 from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from tensorforge.analysis.antiunify import _slots, _tensor_of
-from tensorforge.plan.descriptions import (MultilinearDescr,
+from tensorforge.plan.descriptions import (BatchReductionDescr,
+                                           MultilinearDescr,
                                            OperationDescription, RepeatDescr)
 
 
@@ -102,6 +103,9 @@ def accesses(descr: OperationDescription) -> Tuple[List, List]:
     """
     reads: List = []
     writes: List = []
+    if isinstance(descr, BatchReductionDescr):
+        result = descr.dest.tensor
+        return [descr.var.tensor, result], [result]
     if isinstance(descr, RepeatDescr):
         # What it holds is no slot of its own.
         return ([view.tensor for view in descr.reads()],

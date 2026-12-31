@@ -98,6 +98,13 @@ _ATOMIC_ADD_ASM = re.compile(
     r'::\s*"l"\s*\(\s*__cvta_generic_to_global\s*\(\s*&\s*(?P<base>\w+)\s*'
     r'\[(?P<idx>.*?)\]\s*\)\s*\)\s*,\s*"[df]"\s*\(\s*(?P<val>.*?)\s*\)'
     r'\s*:\s*"memory"\s*\)$')
+#: The one that `launch_reduction.h` has for any operation,
+#: `atomicUpdate<ReductionOperation<T, Op>>(&dest[i], value)`: an instruction
+#: or a loop, and one access of the lane either way.
+_ATOMIC_UPDATE = re.compile(
+    r'^tensorforge::atomicUpdate\s*<\s*tensorforge::ReductionOperation\s*<'
+    r'[^<>]*,\s*tensorforge::Operation::(?P<op>\w+)\s*>\s*>\s*\(\s*'
+    r'&(?P<base>\w+)\s*\[(?P<idx>.*)\]\s*,\s*(?P<val>.*?)\s*\)$')
 #: `*(SomeVecType*)&name[expr] = value`, captured for the interpreter
 _VEC_STORE = re.compile(
     r'^\*\s*\(([^()]*?)\s*\*\)\s*&\s*(\w+)\s*\[(.+?)\]\s*=\s*(.+?);?$')
@@ -2376,15 +2383,18 @@ def _merge_call(which: str, masks: str, text: str) -> _Merge:
 
 
 _REDUCTION = re.compile(
-    r'\btensorforge::reduction\s*<\s*tensorforge::ReductionOperation\s*<'
-    r'[^<>]*,\s*tensorforge::Operation::(\w+)\s*>\s*,\s*(\d+)\s*,\s*(\d+)'
-    r'\s*(?:,[^<>()]*)?>\s*\(')
+    r'\btensorforge::(?:reduction|reduceWave)\s*<'
+    r'\s*tensorforge::ReductionOperation\s*<'
+    r'[^<>]*,\s*tensorforge::Operation::(\w+)\s*>'
+    r'\s*(?:,\s*(\d+)\s*,\s*(\d+)\s*(?:,[^<>()]*)?)?>\s*\(')
 
 
 def _fold_reads(e: str) -> str:
     """Every `tensorforge::reduction<ReductionOperation<T, Op>, Block,
     Subblock, T>(v)` of `e` as `REDUCE("Op", Block, Subblock, key)`, with
-    `key` naming the text of `v` as `_wave_reads` does."""
+    `key` naming the text of `v` as `_wave_reads` does, and every
+    `tensorforge::reduceWave<ReductionOperation<T, Op>>(v)` as
+    `REDUCEWAVE("Op", key)`."""
     out, at = [], 0
     while True:
         m = _REDUCTION.search(e, at)
@@ -2393,8 +2403,9 @@ def _fold_reads(e: str) -> str:
             return ''.join(out)
         j = _call_end(e, m.end())
         key = _text_key(e[m.end():j - 1])
-        out.append(f'{e[at:m.start()]}REDUCE("{m.group(1)}", {m.group(2)}, '
-                   f'{m.group(3)}, {key})')
+        run = f', {m.group(2)}, {m.group(3)}' if m.group(2) else ''
+        out.append(f'{e[at:m.start()]}REDUCE{"" if run else "WAVE"}'
+                   f'("{m.group(1)}"{run}, {key})')
         at = j
 
 
@@ -2527,6 +2538,9 @@ def _py(expr: str) -> str:
     # `reduction<..., Block, Subblock, T>(v)`, the all-reduce over the lanes
     # of a block (`Interp._reduce`): its text by key, as above.
     e = _fold_reads(e)
+    # The lane that takes to memory what `reduceWave` made
+    # (`launch_reduction.h`).
+    e = re.sub(r'\btensorforge::leadsWave\s*\(\s*\)', 'LEADSWAVE()', e)
     # `pick<G>(m, a, b, ...)`: multiplication `m`'s value among `G`.
     e = re.sub(r'\btensorforge::pick\s*<\s*(\d+)\s*>\s*\(', r'PICK(\1, ', e)
     # `opaqueZero()`, the zero an `asm volatile` hands over so that an
@@ -2744,7 +2758,7 @@ def _cmod(a, b):
 #: What reads the registers of other lanes in a translated expression
 #: (`_lane_reads`), and what the lanes do together (`_wave_reads`).
 _TOGETHER = frozenset(('READLANE', 'GATHER', 'BROADCAST', 'ROWSHARE', 'SWAP',
-                       'MERGE', 'REDUCE'))
+                       'MERGE', 'REDUCE', 'REDUCEWAVE'))
 
 
 class _CArithmetic(ast.NodeTransformer):
@@ -2890,6 +2904,9 @@ class Interp:
         self.env['WAVE_UNIFORM'] = self._wave_uniform
         self.env['ELECT'] = self._elect
         self.env['REDUCE'] = self._reduce
+        self.env['REDUCEWAVE'] = self._reduce_wave
+        self.env['LEADSWAVE'] = lambda: (not self._whole_wave()
+                                         or self.lane % self.wave == 0)
         self.env['PICK'] = _pick
         self.env['BUFLOAD'] = _buffer_load
         self.env['VEC'] = lambda *xs: Vec(xs)
@@ -3007,6 +3024,33 @@ class Interp:
                     step //= 2
             run.wave_cache[('reduce', group, block, subblock, key)] = cached
         return cached[me.x]
+
+    def _whole_wave(self) -> bool:
+        """`tensorforge::wholeWave()`: whether the block has all the lanes of
+        this one's wave."""
+        block = self.env['blockDim']
+        return (self.lane | self.wave - 1) < block.x * block.y * block.z
+
+    def _reduce_wave(self, op: str, key: int):
+        """`tensorforge::reduceWave<ReductionOperation<T, op>>(text)`, the
+        text `key` names: `op` over the lanes of this one's wave, all of which
+        have to take part, or what the lane holds itself where the block does
+        not have them all (`launch_reduction.h`)."""
+        run, text = self.lockstep, _WAVE_TEXTS[int(key)]
+        if not self._whole_wave():
+            return self.ev(text)
+        if run is None:
+            raise Abort(f'reduceWave<{op}> outside a lockstep run')
+        wave = self.lane // self.wave
+        if ('all', wave, key) not in run.wave_cache:
+            values = [it.ev(text) for it in run.current
+                      if it.lane // self.wave == wave]
+            if len(values) != self.wave:
+                raise Abort(f'reduceWave<{op}> over {len(values)} lanes of '
+                            f'{self.wave}')
+            run.wave_cache[('all', wave, key)] = functools.reduce(
+                _FOLDS[op], values)
+        return run.wave_cache[('all', wave, key)]
 
     def _wave_uniform(self, lanes: int, key: int):
         """`tensorforge::wave_uniform<lanes>(text)`, the text `key` names:
@@ -4538,14 +4582,15 @@ class Interp:
         tracker.unread = False
         return Vec(loaded)
 
-    def _add(self, dst: Ptr, at: int, value) -> None:
-        """An atomic addition into `dst[at]`: one access, that needs no order
-        with another of its kind (`Races.adding`)."""
+    def _add(self, dst: Ptr, at: int, value, op: str = 'Add') -> None:
+        """An atomic addition into `dst[at]`, or another operation of
+        `_FOLDS`: one access, that needs no order with another of its kind
+        (`Races.adding`)."""
         tracker = self.mem.tracker
         if tracker is not None:
             tracker.adding = True
         try:
-            dst[at] = (dst[at] or 0.0) + value
+            dst[at] = _FOLDS[op](dst[at] or 0.0, value)
         finally:
             if tracker is not None:
                 tracker.adding = False
@@ -5076,8 +5121,12 @@ class Interp:
                 return
             if m.group('arr'):
                 self.env[name] = Ptr(self.mem, f'{name}#{id(self.env)}')
+                # What a list leaves out is zero.
+                begin = (_top_level(m.group('init').strip()[1:-1], ',')
+                         if m.group('init') else [])
                 for i in range(int(m.group('dim'))):
-                    self.env[name][i] = 0.0
+                    self.env[name][i] = (self.ev(begin[i]) if i < len(begin)
+                                         else 0.0)
                 return
             init = m.group('init')
             zero = _VEC_ZERO.match(stmt)
@@ -5142,6 +5191,11 @@ class Interp:
             # precisely the case that is never in doubt.
             base, index, value = am.group('base'), am.group('idx'), am.group('val')
             self._add(self.env[base], self.ev(index), self.ev(value))
+            return
+        am = _ATOMIC_UPDATE.match(stmt)
+        if am:
+            self._add(self.env[am.group('base')], self.ev(am.group('idx')),
+                      self.ev(am.group('val')), am.group('op'))
             return
         if stmt.startswith('extern ') or stmt.startswith('__shared__'):
             return                      # the shared arena, modeled as a base

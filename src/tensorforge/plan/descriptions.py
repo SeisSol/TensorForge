@@ -720,6 +720,95 @@ class ReductionDescr(OperationDescription):
                 add=False,
                 **({'zeros': True} if self.zeros else {}))
 
+class BatchReductionDescr(OperationDescription):
+  """``dest = op(dest, op over the elements and dims of var)``: one result
+  that all the elements of a launch have a part in -- the smallest time step,
+  an energy.
+
+  `dest` is a tensor that the elements share (`Addressing.NONE`), and nothing
+  else in the kernel names it.  The launch goes on from what memory holds, so
+  that the caller sets it ahead of the first one, to a number of its own or to
+  the operator's neutral one, and one result may be that of several launches.
+  An element that the launch masks, or for which the condition of the
+  operation does not hold, has no part in it; a launch without elements leaves
+  it as it is.
+
+  The elements come to it in any order: a sum of numbers with a point is not
+  the same to its last bit when it is formed again.
+  """
+
+  #: What memory takes from many threads at a time.
+  OPERATORS = (Operation.ADD, Operation.MIN, Operation.MAX)
+
+  #: It goes on from what is there.
+  add = True
+
+  def __init__(self, dest, var, dims: List[int], op: ReductionOperator,
+               zeros: Optional[bool] = None):
+    self.dest = dest
+    self.var = var
+    self.dims = sorted(dims)
+    self.op = op
+    if op.operation() not in self.OPERATORS:
+      raise NotImplementedError(
+          f'{self}: elements are reduced to a sum, a minimum or a maximum')
+    rank = var.bbox.rank()
+    if (len(set(self.dims)) != len(self.dims)
+        or not all(0 <= axis < rank for axis in self.dims)):
+      raise InternalError(f'{self}: axes {self.dims} of {rank}')
+    #: As `ReductionDescr.zeros`: whether a zero of the operand's takes part
+    #: that its box leaves out.
+    self.zeros = (ReductionDescr._leaves_out(var, self.dims) if zeros is None
+                  else bool(zeros))
+    kept = [var.bbox.size(axis) for axis in self.kept()]
+    if list(dest.bbox.sizes()) not in ([kept] if kept else [[], [1]]):
+      raise InternalError(
+          f'{self}: a result of {list(dest.bbox.sizes())} from an operand of '
+          f'{list(var.bbox.sizes())} without the axes {self.dims}')
+    if (dest.tensor.is_tmp or dest.tensor.addressing.kind
+        is not Addressing.NONE or dest.tensor.has_values()):
+      raise NotImplementedError(
+          f'{self}: the result is one for all elements, a tensor that the '
+          f'caller gives the launch and that they share')
+    var.tensor.set_data_flow_direction(DataFlowDirection.SOURCE)
+    # Read as well: the launch goes on from what is there.
+    dest.tensor.set_data_flow_direction(DataFlowDirection.SOURCESINK)
+    _note_write(dest.tensor, True)
+
+  def kept(self) -> List[int]:
+    """The axes of the operand that the result has."""
+    return [axis for axis in range(self.var.bbox.rank())
+            if axis not in self.dims]
+
+  def reads(self):
+    return [self.var]
+
+  def writes(self):
+    return self.dest
+
+  def matrix_list(self):
+    return [self.var, self.dest]
+
+  def __str__(self):
+    return (f'{operand_name(self.dest)} = {self.op}({operand_name(self.dest)},'
+            f' {operand_name(self.var)} over dims={self.dims} and all '
+            f'elements)')
+
+  def summary(self) -> str:
+    return str(self)
+
+  def to_dict(self, data=False, pack=False) -> dict:
+    kept = self.kept()
+    return dict(kind='batch_reduction',
+                op=str(self.op),
+                dest=view_dict(self.dest, data, pack),
+                ops=[view_dict(self.var, data, pack)],
+                target=[[kept.index(axis) if axis in kept
+                         else -1 - self.dims.index(axis)
+                         for axis in range(self.var.bbox.rank())]],
+                **({'zeros': True} if self.zeros else {}))
+
+
 class RepeatDescr(OperationDescription):
   """Operations that each cell runs again until it is done:
   ``if (!unless) do { body } while (!until && ++trips < limit)``.

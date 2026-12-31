@@ -32,6 +32,7 @@ from tensorforge.common.context import Context
 from tensorforge.common.exceptions import InternalError
 from tensorforge.common.threads import MultLayout
 from tensorforge.plan.descriptions import (BarrierDescription,
+                                           BatchReductionDescr,
                                            ElementwiseDescr,
                                            MultilinearDescr,
                                            OperationDescription,
@@ -88,6 +89,9 @@ def asked(descr: OperationDescription,
         return vul, vul, 1
     if isinstance(descr, ReductionDescr):
         return vul, vul, 1
+    if isinstance(descr, BatchReductionDescr):
+        # The exchange is behind the batch loop, over whole waves.
+        return (vul, vul, 1) if descr.var.bbox.rank() else (1, 1, 1)
     if isinstance(descr, (BarrierDescription, RegionDescription)):
         return 32, 32, 1
     raise InternalError(f'{type(descr)} asks for no lane geometry.')
@@ -191,7 +195,9 @@ def deduce(descr_list: List[OperationDescription],
     runs at whatever count it is given -- its loop strides by it, and the
     layout is the lead axis spread cyclically either way -- so letting it raise
     the section's count, or waive the ceiling, would buy nothing and hand the
-    contraction beside it more lanes than a wave.
+    contraction beside it more lanes than a wave.  Nor does what an element
+    adds to a result of the launch: a number of it is one lane's, however
+    many there are.
     """
     num_threads = 0
     num_active = 0
@@ -200,7 +206,7 @@ def deduce(descr_list: List[OperationDescription],
     for descr in descr_list:
         threads, active, width = asked(descr, context)
         widths.append(width)
-        if isinstance(descr, ElementwiseDescr):
+        if isinstance(descr, (ElementwiseDescr, BatchReductionDescr)):
             pointwise = (max(threads, pointwise[0]), max(active, pointwise[1]))
             continue
         num_threads = max(threads, num_threads)

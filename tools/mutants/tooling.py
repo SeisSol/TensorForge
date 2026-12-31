@@ -8,7 +8,8 @@ from pathlib import Path
 
 from .edits import sub, subs, written_otherwise
 from .files import (BENCH_BUILD, COMPARE, CONFTEST, CORPUS_CHECK, EDITS, EQUIV,
-                    EVALUATE, GPU_DETECT, HARNESS_BUILD, HOST_RUN, LEDGER,
+                    EVALUATE, GPU_DETECT, HARNESS_BUILD, HOST_RUN,
+                    LAUNCH_REDUCTION_H, LEDGER,
                     MACHINE, NUMBERS, RUNNER, SUBJECT, TERM_CHECKS, TOOLCHAIN,
                     WHOLE_FILES)
 
@@ -257,6 +258,25 @@ GROUPS = {
 
 #: What a test is told of the machine.  Wrong, it is skipped where it could
 #: run, or launches where it must not, and either way the run is green.
+#: `launch_reduction.h`, a lane at a time.
+GROUPS['launchheader'] = ('tests/tooling/test_device_headers.py', [
+    ('a lane that another got ahead of gives up',
+     sub(LAUNCH_REDUCTION_H, '      if (seen == held) {\n',
+         '      if (true) {\n', 1)),
+    ('a number written that changes nothing',
+     sub(LAUNCH_REDUCTION_H, '      if (next == held) {\n',
+         '      if (false) {\n', 1)),
+    ('a wave taken for whole that is not',
+     sub(LAUNCH_REDUCTION_H, '(laneOfBlock() | (ReducedLanes - 1))',
+         '(laneOfBlock() & ~(ReducedLanes - 1))', 1)),
+    ('the lanes of a wave that is not whole left out',
+     sub(LAUNCH_REDUCTION_H, '  return !wholeWave() || laneOfBlock()',
+         '  return laneOfBlock()', 1)),
+    ('waves counted along the rows alone',
+     sub(LAUNCH_REDUCTION_H, 'threadIdx.x + blockDim.x * (threadIdx.y',
+         'threadIdx.x + 0 * (threadIdx.y', 1)),
+])
+
 GROUPS['machine'] = ('tests/tooling/test_machine.py tests/tooling/test_gpu_detect.py', [
     ('a test that asks without its marker served',
      sub(MACHINE, '    if asking is None or any(', '    if True or any(', 1)),

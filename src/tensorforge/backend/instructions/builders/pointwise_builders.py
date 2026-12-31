@@ -1,20 +1,23 @@
 # SPDX-FileCopyrightText: 2026 SeisSol Group
 #
 # SPDX-License-Identifier: MIT
-"""Builders for the two operations that iterate exactly what they declare.
+"""Builders for the operations that iterate exactly what they declare.
 
-Both are short, and the reason they are short is the point of the base class:
+They are short, and the reason they are short is the point of the base class:
 resolving operands and recording the result are the same for them as for a
 contraction, so all they have to say is what their destination looks like and
 which instruction to emit.  They read their operands where their symbols
 say, and lay their own loop over the lanes without being asked how.
 """
 
+from math import prod
 from typing import List
 
 from tensorforge.backend.instructions.builders.operation_builder import (
     OperationBuilder)
 from tensorforge.backend.instructions.compute import ComputeInstruction
+from tensorforge.backend.instructions.compute.batch_reduction import (
+    BatchReductionInstruction, BatchReductionMeeting, Held)
 from tensorforge.backend.symbol import SymbolView
 from tensorforge.backend.instructions.compute.elementwise import (
     ElementwiseInstruction, ScalarLike)
@@ -22,7 +25,8 @@ from tensorforge.backend.instructions.compute.reduction import (
     ReductionInstruction)
 from tensorforge.backend.instructions.compute.scalar import (
     ScalarContractionInstruction)
-from tensorforge.common.basic_types import work_type
+from tensorforge.common.basic_types import is_floating, work_type
+from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor
 from tensorforge.common.operation import Operation
 from tensorforge.plan.descriptions import (ElementwiseDescr,
@@ -146,7 +150,6 @@ class ScalarBuilder(OperationBuilder):
         return lo, hi
 
     def _product_and_fold(self, descr, operands, box) -> List:
-        from tensorforge.common.matrix.boundingbox import BoundingBox
         from tensorforge.common.operation import AddOperator, Operation
 
         lo, hi = box
@@ -203,3 +206,43 @@ class ReductionBuilder(OperationBuilder):
         self._instructions.append(ReductionInstruction(
             self._context, dest, var, descr.dims, descr.op,
             descr.prefer_align, self._num_threads, zeros=descr.zeros))
+
+
+class BatchReductionBuilder(OperationBuilder):
+    """One result for all the elements of a launch
+    (`compute.batch_reduction`).
+
+    What an element does for it stands in the batch loop like any operation.
+    What the lanes hold of it is declared ahead of that loop, `ahead`, and
+    taken to memory behind it, `behind`: the section puts them there."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.ahead: List = []
+        self.behind: List = []
+
+    def alloc_destination(self, descr, operands):
+        return self.view_of(descr.dest)
+
+    def emit_compute(self, descr, operands, dest) -> None:
+        var, = operands
+        kept = descr.kept()
+        extents = tuple(int(var.bbox.size(axis)) for axis in kept)
+        on_lanes = (ComputeInstruction.lead_dim(var)
+                    if var.bbox.rank() else None)
+        lead = kept.index(on_lanes) if on_lanes in kept else None
+        datatype = descr.dest.tensor.datatype or self._context.fp_type
+        if is_floating(datatype):
+            datatype = work_type((datatype, descr.var.tensor.datatype),
+                                 datatype)
+        registers, alloc = self._temporaries.register_array(
+            BoundingBox([0], [prod(Held.slots(extents, lead,
+                                              self._num_threads))]), (),
+            datatype=datatype, begin=descr.op.neutral(datatype))
+        held = Held(registers, extents, lead, self._num_threads)
+        self.ahead.append(alloc)
+        self._instructions.append(BatchReductionInstruction(
+            self._context, held, var, descr.dims, descr.op, self._num_threads,
+            zeros=descr.zeros))
+        self.behind.append(BatchReductionMeeting(self._context, dest, held,
+                                                 descr.op))

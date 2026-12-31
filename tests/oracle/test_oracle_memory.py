@@ -75,6 +75,21 @@ def test_a_declaration_without_a_value_is_read_once_and_zero_in_every_trip():
     assert ke._PLAIN['float unset'] == ('unset', None, None, False)
 
 
+def test_an_array_begins_with_the_numbers_of_its_list():
+    """What the list leaves out is a zero, and an empty one is all zeros."""
+    mem = ke.evaluate_wave('\n'.join([
+        '__global__ void kernel(const float * m0, float * m1) {',
+        'float r0[4] = {-INFINITY, 2.0f, (1.0f - 3.0f)};',
+        'float r1[2]{};',
+        'for (int32_t k = 0; k < 4; ++k) {',
+        'm1[4 * threadIdx.x + k] = r0[k];',
+        '}',
+        'm1[8 + threadIdx.x] = r1[threadIdx.x];',
+        '}']), 2, globals_only=True)
+    assert [mem['m1', slot] for slot in range(10)] == [
+        float('-inf'), 2.0, -2.0, 0.0] * 2 + [0.0] * 2
+
+
 def test_a_run_leaves_no_lane_behind():
     """What a lane names holds the lane, and the lane its names.  Nobody asks
     for them any more behind the run, but only the collector would find that
