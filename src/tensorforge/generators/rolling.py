@@ -42,10 +42,10 @@ from dataclasses import dataclass
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from tensorforge.analysis import rotation
-from tensorforge.analysis.antiunify import (STORAGE_FIELDS, instantiate,
-                                            substitute)
+from tensorforge.analysis.antiunify import instantiate, substitute
 from tensorforge.analysis.dependence import (Carried, binding_period,
                                              carried, escapes, shifts)
+from tensorforge.common.matrix.keys import STORAGE_FIELDS
 from tensorforge.analysis.families import find_repeats
 from tensorforge.backend.scopes import Scopes
 from tensorforge.backend.section_plan import SectionPlan

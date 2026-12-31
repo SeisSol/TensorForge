@@ -9,7 +9,7 @@ the forms have files of their own beside this one)."""
 from pathlib import Path
 
 from .edits import sub
-from .files import (ANTIUNIFY, BATCHLOOP, BOUND, BUILD, EBLOCKS, EMIT, GEN,
+from .files import (BATCHLOOP, BOUND, BUILD, EBLOCKS, EMIT, GEN, KEYS,
                     HIP_LEXIC, LANES, LEGALIZE, ME_GROUP, ME_SECTION, OPTIONS,
                     ORACLE, STACKING, SYM, TENSOR, WRAP, YATETO)
 
@@ -65,8 +65,8 @@ GROUPS = {
          sub(TENSOR, '        is_similar &= self.row_blocks == getattr(other, \'row_blocks\', None)\n',
              '', 1)),
         ('the blocks not stated again behind a build',
-         sub(ANTIUNIFY, "'packing', 'packing_table', 'packing_table_param',\n"
-                        "                  'row_blocks')",
+         sub(KEYS, "'packing', 'packing_table', 'packing_table_param',\n"
+                   "                  'row_blocks')",
              "'packing', 'packing_table', 'packing_table_param')", 1)),
         ('the per-element kernel addressing the blocks column-major',
          sub(SYM, '      blocks = self._row_blocks(index, writer)\n      if blocks is None:\n',

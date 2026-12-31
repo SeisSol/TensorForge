@@ -6,7 +6,7 @@
 from pathlib import Path
 
 from .edits import sub
-from .files import (ANTIUNIFY, BENCH_BUILD, GEN, LOAD, MLB, OPTIONS, ROLLING, SEISSOL_FUSED, SUBJECT, TARGET, TENSOR,
+from .files import (BENCH_BUILD, GEN, KEYS, LOAD, MLB, OPTIONS, ROLLING, SEISSOL_FUSED, SUBJECT, TARGET, TENSOR,
                     YATETO)
 
 GROUPS = {}
@@ -185,16 +185,16 @@ GROUPS['asread'] = (
          '        setattr(clone, field, getattr(source, field))\n'
          '    clone.is_variant = True\n', 1)),
     ('members of a run stored over boxes of their own',
-     sub(ANTIUNIFY, '        stored=(held, *(getattr(tensor, field, None)\n'
+     sub(KEYS, '        stored=(held, *(getattr(tensor, field, None)\n'
                     '                        for field in STORAGE_FIELDS)),\n',
          '        stored=tuple(getattr(tensor, field, None)\n'
          '                     for field in STORAGE_FIELDS),\n', 1)),
     ('members of a run stored each in a way of its own',
-     sub(ANTIUNIFY, '        stored=(held, *(getattr(tensor, field, None)\n'
+     sub(KEYS, '        stored=(held, *(getattr(tensor, field, None)\n'
                     '                        for field in STORAGE_FIELDS)),\n',
          '        stored=(held,),\n', 1)),
     ('how the members are stored not compared',
-     sub(ANTIUNIFY, "'box', 'offset', 'sliced', 'stored')",
+     sub(KEYS, "'box', 'offset', 'sliced', 'stored')",
          "'box', 'offset', 'sliced')", 1)),
     ('the headers of the generator asked rather than of the one that built',
      sub(GEN, '  @_of_the_build\n  def get_target_headers',

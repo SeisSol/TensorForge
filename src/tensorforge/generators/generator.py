@@ -9,11 +9,11 @@ import gc
 import hashlib
 import re
 from tensorforge.analysis import rotation
-from tensorforge.analysis.antiunify import STORAGE_FIELDS
 from tensorforge.plan.descriptions import OperationDescription, MultilinearDescr, ElementwiseDescr, RegionDescription, ReductionDescr
 from tensorforge.generators.rolling import ForDescr, roll
 from tensorforge.common.context import Context
 from tensorforge.common.metrics import BuildMetrics
+from tensorforge.common.matrix.keys import STORAGE_FIELDS
 from tensorforge.common.matrix.packing import (FIT_LEVELS, fit_kinds,
                                                pack as pack_operand)
 from tensorforge.common.basic_types import Addressing, Datatype, FlagMode, GeneralLexicon, Residence

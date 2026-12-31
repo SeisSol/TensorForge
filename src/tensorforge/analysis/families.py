@@ -30,8 +30,8 @@ from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 from tensorforge.analysis.antiunify import (Generalization, Skeleton,
                                             _attrs, _identity,
                                             _scratch_origins, _slots,
-                                            anti_unify, operand_key,
-                                            skeleton)
+                                            anti_unify, skeleton)
+from tensorforge.common.matrix.keys import operand_key
 from tensorforge.plan.descriptions import OperationDescription
 
 

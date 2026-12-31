@@ -43,6 +43,7 @@ from tensorforge.backend.instructions import abstract_instruction
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.exceptions import GenerationError, InternalError
+from tensorforge.common.matrix import keys
 from tensorforge.common.matrix.packing import Packing
 from tensorforge.common.matrix.spp import BoundingBoxSPP
 from tensorforge.frontend.yateto import DescriptionReader
@@ -570,7 +571,7 @@ STATED = {
     'row_blocks': (6, INNER)}
 
 
-@pytest.mark.parametrize('field', antiunify.STORAGE_FIELDS)
+@pytest.mark.parametrize('field', keys.STORAGE_FIELDS)
 def test_a_stand_in_is_stored_as_every_member_or_there_is_none(field):
     def products(stated):
         """Six of them, the operators of `stated` stored so."""
@@ -620,7 +621,7 @@ def _refused(kernel, options, what):
 
 
 @pytest.mark.parametrize('merge', [True, False])
-@pytest.mark.parametrize('field', antiunify.STORAGE_FIELDS)
+@pytest.mark.parametrize('field', keys.STORAGE_FIELDS)
 def test_an_operand_stored_anew_behind_the_build_is_refused(field, merge):
     """Read by its own name and as a member of a run, whose stand-in goes on
     saying what the body reads."""
@@ -651,7 +652,7 @@ def test_a_build_on_what_another_stored_is_refused(monkeypatch):
     fraction = _fraction('one_run_merged', 'apart')
     monkeypatch.setattr(Generator, '_build_beside',
                         lambda self, other: other.generate())
-    monkeypatch.setattr(antiunify, 'STORAGE_FIELDS', ())
+    monkeypatch.setattr(keys, 'STORAGE_FIELDS', ())
     monkeypatch.setattr(rolling, 'STORAGE_FIELDS', ())
     with pytest.warns(generator_mod.MergeFallbackWarning,
                       match='stored otherwise than the host'):

@@ -31,6 +31,7 @@ LEXIC = LEXICS / 'lexic.py'
 SYCL_LEXIC = LEXICS / 'sycl_lexic.py'
 
 ANTIUNIFY = SRC / 'analysis/antiunify.py'
+KEYS = SRC / 'common/matrix/keys.py'
 COST = SRC / 'analysis/cost.py'
 BOUND = SRC / 'analysis/pipeline.py'
 ROTATION = SRC / 'analysis/rotation.py'
