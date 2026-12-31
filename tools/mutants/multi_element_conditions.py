@@ -79,6 +79,11 @@ GROUPS = {
         ("a trace of what has been added to since",
          sub(ME_GROUP, "    late = _overwritten(section)\n",
              "    late = _overwritten(_section(in_order(section), dtype) if section.flags else section)\n", 1)),
+        # `_Areas`: the warp's shared memory, which one after the other has.
+        ("a place that was written free for others",
+         sub(ME_SECTION, "        self.used.add(id(tensor))\n        # Of no use", "        # Of no use", 1)),
+        ("the warp taken to have met where it ran no pass",
+         sub(ME_SECTION, "                self.areas.used |= used\n", "                pass\n", 1)),
         # The bits of one number.
         ("two bits of a number one condition",
          sub(ME_GROUP, "                      flag.negated, flag.bit) for flag in when)\n",

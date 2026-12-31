@@ -626,6 +626,40 @@ def test_a_list_of_a_few_operations(listed, holds, arch, writes):
     _right(ops, _built(ops, arch, writes, slot_carry=holds), batch=7)
 
 
+def _places(gen):
+    """What the warp holds in shared memory, by where that begins."""
+    group = gen.built._element_group
+    return {area.tensor.alias: area.place for area in eg.slot_areas(
+        group.section, group.lanes, gen.built._context,
+        lambda tensor: tensor.datatype.size())}
+
+
+@pytest.mark.oracle
+@pytest.mark.parametrize('read', ['p q', ''], ids=['written', 'read'])
+def test_the_warp_meets_before_another_has_a_place(read):
+    """`G` goes where the order `D` was, of half its rows, so that other lanes
+    write there.  Where `p q` holds for none of its elements, as for the last
+    two of eight, a warp has written `D` without reading it -- or read it for
+    `E`, which all get --, and does not meet for `F`."""
+    size, half = (20, COLUMNS), (10, COLUMNS)
+    operators = dict.fromkeys('KLO', (20, 20))
+    ops = Operations(
+        flags='p q', temporaries='W D', constants='K L O',
+        numbers=_numbers(**operators), stored={'D': ([0, 0], half)},
+        datatype=Datatype.F32, shapes={
+            **operators, 'M': (COLUMNS, COLUMNS),
+            **dict.fromkeys('QWDBEFG', size)})
+    ops.product('W', 'Q', 'M')
+    ops.windowed('D', 'K', 'W', rows=(0, 10))
+    ops.windowed('E', 'L', 'D', when=read)
+    ops.windowed('F', 'O', 'D', when='p q')
+    ops.product('G', 'O', 'B', when='q')
+    gen = _built(ops, 'sm_90a', 'by lines', slot_carry='off')
+    places = _places(gen)
+    assert places['D'] == places['G']
+    _right(ops, gen, batch=8)
+
+
 # -- what an element need not have ------------------------------------------ #
 
 def _subject(batch, faces=2, datatype=Datatype.F32):

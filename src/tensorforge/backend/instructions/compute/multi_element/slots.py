@@ -225,13 +225,12 @@ class _SlotTrip(_LaneTrip):
             if self.areas is not None:
                 # Declared for the passes behind this one as well.
                 self.areas.memory(self)
-                read = set(self.areas.read)
+                used = set(self.areas.used)
             with self.region(self.some(when)):
                 yield
             if self.areas is not None:
-                # Where none ran, what the lanes read ahead of it they may
-                # still be at.
-                self.areas.read |= read
+                # Where none ran, the warp has not met in it.
+                self.areas.used |= used
         self.live = None
 
     @contextlib.contextmanager
@@ -905,9 +904,9 @@ class _Areas:
         #: that have been written there.
         self.buffer = None
         self.begun: Set[int] = set()
-        #: The pass that runs, and the places the lanes have read since the
-        #: warp last met: another output's may be the same bytes.
-        self.at, self.read = 0, set()
+        #: The pass that runs, and the places the lanes have written or read
+        #: since the warp last met: another output's may be the same bytes.
+        self.at, self.used = 0, set()
 
     def holds(self, tensor) -> bool:
         return id(tensor) in self.areas
@@ -943,7 +942,7 @@ class _Areas:
         for area in done:
             self.flush(trip, area)
         trip.builder.barrier(Participants.WAVE)
-        self.read = set()
+        self.used = set()
 
     def memory(self, trip):
         """The warp's shared memory, all areas' places in it."""
@@ -971,13 +970,14 @@ class _Areas:
             self.begun.add(id(tensor))
             if any(each.place < area.place + area.room
                    and area.place < each.place + each.room
-                   for each in map(self.areas.get, self.read)):
+                   for each in map(self.areas.get, self.used)):
                 b.barrier(Participants.WAVE)
-                self.read = set()
+                self.used = set()
             rest = {i for i in range(lower, lower + area.height)
                     if i not in area.rows}
             write = sorted(rest.union(write))
             values = {**values, **{(i, 0): None for i in rest}}
+        self.used.add(id(tensor))
         # Of no use where the element has no place for it and none reads it.
         live = trip.takes() if area.read else trip.stores(tensor)
         done: Set[int] = set()
@@ -1025,7 +1025,7 @@ class _Areas:
             width, first = width // 2, row
         key = (id(tensor), 'area', first)
         if key not in trip.tiles:
-            self.read.add(id(tensor))
+            self.used.add(id(tensor))
             dtype = trip.section.dtype
             trip.tiles[key] = b.load(
                 self.buffer, self.column(trip, area, first),
