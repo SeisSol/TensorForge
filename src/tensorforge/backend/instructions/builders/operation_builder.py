@@ -72,12 +72,15 @@ class OperationBuilder(AbstractBuilder):
         self._temporaries = temporaries
         #: The store that takes a pointwise result from its register image to
         #: its home, once the compute has shaped the image -- see
-        #: `pointwise_dest`.
+        #: `pointwise_dest` -- and the one that takes it to the caller's
+        #: memory as well, where the home is a copy of that.
         self._home_store = None
+        self._memory_store = None
 
     def build(self, descr: OperationDescription) -> None:
         self._reset()
         self._home_store = None
+        self._memory_store = None
         operands = self.resolve_operands(descr)
         dest = self.alloc_destination(descr, operands)
         self.emit_compute(descr, operands, dest)
@@ -233,9 +236,10 @@ class OperationBuilder(AbstractBuilder):
         store `pointwise_dest` decided on: it reads the register image's shape,
         which the compute instruction gives it, so it is built only now.
         """
-        make, self._home_store = self._home_store, None
-        if make is not None:
-            self._instructions.append(make())
+        for make in (self._home_store, self._memory_store):
+            if make is not None:
+                self._instructions.append(make())
+        self._home_store = self._memory_store = None
 
     # -- shared machinery ------------------------------------------------- #
 
@@ -243,6 +247,32 @@ class OperationBuilder(AbstractBuilder):
         """A descriptor's view of a tensor, against that tensor's symbol."""
         symbol = self._scopes.get_symbol(subtensor.tensor)
         return SymbolView(symbol, subtensor.bbox, subtensor.offset)
+
+    def _home_symbol(self, tensor, copy) -> Optional[Symbol]:
+        """The binding of `tensor` in global memory that `copy`, a shared
+        copy the scope holds over it, stands for; None for a temporary, whose
+        buffer is all it has, and for a tensor bound nowhere else."""
+        if tensor.is_tmp:
+            return None
+        for table in reversed(self._scopes.all()):
+            symbol = table.get(tensor)
+            if (symbol is not None and symbol is not copy
+                    and symbol.stype == SymbolType.Global):
+                return symbol
+        return None
+
+    def _image_to_memory(self, registers, symbol, shift, owed):
+        """The store of a register image (`_register_image`) into the
+        caller's memory, with zeros over what the assignment owes past it."""
+        return StoreRegToGlb(
+            context=self._context, src=registers, dest=symbol,
+            num_threads=self._num_threads, lead_width=self._lead_width,
+            atomic=None, dest_offset=shift,
+            # the promise in the image's coordinates, as `src` is
+            dest_bbox=None if owed is None else BoundingBox(
+                [l - s for l, s in zip(owed.lower(), shift)],
+                [u - s for u, s in zip(owed.upper(), shift)]),
+            zero_fill=owed is not None)
 
     def materialize_dest(self, descr, lead_pos: int) -> Optional[SymbolView]:
         """A destination this section produces itself, and where it goes.
@@ -311,6 +341,10 @@ class OperationBuilder(AbstractBuilder):
           it (`partial_defs`), and the barrier pass fences shared writes that
           are stores -- a compute instruction writing a buffer in place is
           neither;
+        * a tensor of the caller's that an earlier operation staged goes into
+          that copy, where what reads it next in the section looks, and into
+          the caller's memory, as a contraction's result does
+          (`MultilinearBuilder._store_over_copy`);
         * an output owed zeros goes out through `StoreRegToGlb`, which zero-
           fills the promise; one that is not is written in place.
         """
@@ -327,15 +361,8 @@ class OperationBuilder(AbstractBuilder):
             first = False
         elif symbol.stype == SymbolType.Global and owed is not None:
             registers, view, shift = self._register_image(dest, lead_pos)
-            self._home_store = lambda: StoreRegToGlb(
-                context=self._context, src=registers, dest=symbol,
-                num_threads=self._num_threads, lead_width=self._lead_width,
-                atomic=None, dest_offset=shift,
-                # the promise in the image's coordinates, as `src` is
-                dest_bbox=BoundingBox(
-                    [l - s for l, s in zip(owed.lower(), shift)],
-                    [u - s for u, s in zip(owed.upper(), shift)]),
-                zero_fill=True)
+            self._home_store = lambda: self._image_to_memory(
+                registers, symbol, shift, owed)
             return view
         else:
             return self.view_of(dest)
@@ -354,6 +381,10 @@ class OperationBuilder(AbstractBuilder):
             dest_offset=shift,
             clear=zero_first or owed is not None,
             clear_within=None if zero_first else owed)
+        memory = self._home_symbol(tensor, symbol)
+        if memory is not None:
+            self._memory_store = lambda: self._image_to_memory(
+                registers, memory, shift, owed)
         return view
 
     def _buffer_box(self, symbol, dest, first):

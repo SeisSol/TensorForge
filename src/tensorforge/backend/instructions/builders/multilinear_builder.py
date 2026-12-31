@@ -984,10 +984,56 @@ class MultilinearBuilder(OperationBuilder):
         mine.lower(), mine.upper(),
         entry.covered.lower(), entry.covered.upper()))
 
+  def _store_over_copy(self, copy, home):
+    """The result over `copy`, the shared copy of a tensor of the caller's,
+    and into the caller's memory, `home`.
+
+    An operation ahead in the section read the tensor as an operand without
+    the destination's lead index, which NVIDIA and the explicit vector read
+    staged only (`legal_operand_placements`), and the copy stands for the
+    tensor from then on (`_make_loader_and_symbol`).  So the result goes
+    there, where what reads the tensor next in the section looks for it: to
+    its place in the copy as that is laid out (`_buffer_box`), and with the
+    zeros an assignment owes past what it computed.  Forgetting the copy
+    instead would send those reads to global memory behind the stores of
+    other lanes, which nothing within a section orders.
+
+    And it goes to the caller's memory, which nothing else would do.  Both at
+    once, and none of it left pending in registers: a result pending for a
+    copy is dropped with the copy where the section ends
+    (`Residency.flush_all`), and the kernel would hand back the tensor as it
+    was given -- `X += B T` behind a `T = A X` did.
+    """
+    zero_box = self._assignment_zero_box()
+    self._instructions.append(StoreRegToShr(context=self._context,
+                                            src=self._temp_regs,
+                                            dest=copy,
+                                            shr_mem=self._shr_mem,
+                                            num_threads=self._num_threads,
+                                            lead_width=self._lead_width,
+                                            dest_bbox=self._buffer_box(
+                                                copy, self._dest_obj, False),
+                                            dest_offset=self._store_offset(),
+                                            clear=zero_box is not None,
+                                            clear_within=zero_box))
+    self._instructions.append(StoreRegToGlb(context=self._context,
+                                            src=self._temp_regs,
+                                            dest=home,
+                                            num_threads=self._num_threads,
+                                            lead_width=self._lead_width,
+                                            atomic=None,
+                                            dest_offset=self._store_offset(),
+                                            dest_bbox=self._promised_box(),
+                                            zero_fill=not self._add))
+
   def _make_store(self):
     if self._dest_obj.tensor in self._scopes:
       dest_symbol = self._scopes.get_symbol(self._dest_obj.tensor)
       if dest_symbol.stype == SymbolType.SharedMem:
+        home = self._home_symbol(self._dest_obj.tensor, dest_symbol)
+        if home is not None:
+          self._store_over_copy(dest_symbol, home)
+          return
         if (self._plan.written_in_slices(self._dest_obj.tensor)
             or self._narrows_pending(dest_symbol.name)):
           self._invalidate_residency(dest_symbol.name)
