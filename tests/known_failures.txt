@@ -15,6 +15,9 @@ quadruple precision ("`__float128` is a 128-bit floating-point, which is not
 supported in device code").
     kernels/test_kernels.py::test_kernel[gemm_square_16_f128-cuda-sm_86]
 
+The architecture and not TensorForge: `__float128` begins with sm_100.
+    kernels/test_kernels.py::test_kernel[gemm_square_16_f128-cuda-sm_90]
+
 The toolkit and not TensorForge: clang, which AdaptiveCpp compiles with, has
 no quadruple precision for an NVIDIA device ("__float128 is not supported on
 this target").

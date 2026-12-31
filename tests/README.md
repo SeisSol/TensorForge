@@ -347,6 +347,7 @@ Optional module-level knobs the harness recognizes:
 | `descr_list()`    | `-> List[Descr]`   | required; the description sequence the generator consumes                                           |
 | `reference(...)`  | `-> np.ndarray`    | optional; per-case NumPy oracle, otherwise auto-derived for single-MultilinearDescr cases           |
 | `INPUT_TRANSFORM` | `Dict[str, fn]`    | optional; per-input domain shaping, applied before both kernel and reference see the values         |
+| `LEAVES`          | `fn(gen, array)`   | optional; the expected array where the kernel `gen` leaves something else in cells no operation names |
 | `XFAIL`           | `bool`             | optional; when true, conftest attaches `pytest.mark.xfail(strict=True, run=True)`                   |
 | `XFAIL_REASON`    | `str`              | optional but required-with-XFAIL; what's broken upstream and what fix turns the marker into xpass  |
 | `ATTRS`           | `dict`             | optional; the kernel attributes a frontend would pass. Omitting it is *not* `{}`: no `ATTRS` means the flag mask is generated with a null check (what a frontend without attributes gets), `{}` means no mask at all, `{"flags": True}` means a mask the launcher requires |

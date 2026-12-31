@@ -362,7 +362,8 @@ def _derivative_case(order, precision, output, by_value):
               f'{"values" if by_value else "numbers"}'),
         DTYPE=me._dtype(precision), BATCH=4099, OUTPUT=output, TOL=tolerance,
         OPTIONS=dict(SLOTS), INPUT_TRANSFORM=me._described(descrs),
-        SCALARS=values,
+        SCALARS=values, LEAVES=lambda gen, want: me._owed_zeros(
+            gen, {output: want})[output],
         descr_list=lambda: _descrs('derivative', order, precision, by_value),
         reference=reference)
 

@@ -257,6 +257,9 @@ def _prepare(case, gen: Generator, arch: str, batch: int) -> Prepared:
         flats[op.kernel_name] = device_buffer(op, view, odt, batch, indices)
 
     expected = _reference_for_case(case, inputs_by_alias, dest_in_view)
+    leaves = getattr(case, "LEAVES", None)
+    if leaves is not None:
+        expected = leaves(gen, expected)
     # A case whose output's size is not known ahead -- a chain of products
     # whose rows grow by orders of magnitude -- states its tolerance as a
     # function of the expected array; `atol` may be an array then, which

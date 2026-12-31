@@ -2927,7 +2927,7 @@ def _owed_zeros(gen, want):
     outputs: the assignment owes them, and a lane that stores its own column
     leaves there what it finds."""
     unused = _padding_cells(gen)
-    for alias in _by_the_line(gen):
+    for alias in want.keys() & _by_the_line(gen).keys():
         want[alias][:, unused[alias]] = 0.0
     return want
 
@@ -3384,10 +3384,11 @@ def _derivative_case(order, precision, output, options, batch=4099,
     time integral or an order's derivative: the factors the driver's numbers
     (`driver_emit.runtime_scalar`), and the rows of the output past its
     order's window as the kernel found them, as the forms with several
-    elements to a multiplication leave them (`element_group.classify`).  The
-    rows grow by orders of magnitude from an order to the next, up to 1e9 at
-    o6, and a row's rounding with them: each row is held to its size over the
-    batch, 1e-5 of it in F32 and 1e-13 in F64 -- the GPUs' worst is 2e-7 and
+    elements to a multiplication leave them (`element_group.classify`), or
+    zeros where they are written by the line (`_owed_zeros`).  The rows grow
+    by orders of magnitude from an order to the next, up to 1e9 at o6, and a
+    row's rounding with them: each row is held to its size over the batch,
+    1e-5 of it in F32 and 1e-13 in F64 -- the GPUs' worst is 2e-7 and
     6e-16."""
     import numpy as np
 
@@ -3423,6 +3424,7 @@ def _derivative_case(order, precision, output, options, batch=4099,
         NAME=f'{name}_derivative_o{order}{precision}', DTYPE=_dtype(precision),
         BATCH=batch, OUTPUT=output, TOL=tolerance,
         OPTIONS=dict(options), INPUT_TRANSFORM=_described(descrs),
+        LEAVES=lambda gen, want: _owed_zeros(gen, {output: want})[output],
         descr_list=lambda: _descrs('derivative', order, precision),
         reference=reference)
 
