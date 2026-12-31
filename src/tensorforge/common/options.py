@@ -835,17 +835,20 @@ class Opt:
   def take(self, value: Any) -> Any:
     """`value` as the option holds it, passed by a caller.
 
-    A switch passed as a number is the switch, as the same text is in
-    `TF_OPTIONS`.  Left a number it would equal it, and so name the same
-    configuration, and not be it where the value is asked for by identity:
-    `merge_variants=1` was neither `'auto'` nor `True`, merged nothing and
-    said nothing.
+    A text is read as the same text in `TF_OPTIONS`: `slot_alike='off'` left
+    as it came was a text that is not empty, and so the switch was on.  A
+    switch passed as a number is the switch.  Left a number it would equal
+    it, and so name the same configuration, and not be it where the value is
+    asked for by identity: `merge_variants=1` was neither `'auto'` nor
+    `True`, merged nothing and said nothing.
     """
     if value is UNSET:
       raise ValueError(f'option {self.name!r}: pass a value or omit the option')
     if value is None and self.default is not None:
       raise ValueError(
           f'option {self.name!r} has no value None; omit it to take the default')
+    if isinstance(value, str) and self.parse is not None:
+      return self.read(value, self.name)
     if type(value) is int and self.is_switch():
       return self.read(str(value), self.name)
     return value

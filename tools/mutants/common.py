@@ -125,9 +125,15 @@ GROUPS['features'] = ('tests/common/test_features.py', [
          '    return feature in FEATURES\n', 1)),
 ])
 
-#: What an option holds of a value the caller passed: a switch passed as a
-#: number, and a number where the option counts.
+#: What an option holds of a value the caller passed: a text, a switch passed
+#: as a number, and a number where the option counts.
 GROUPS['optionvalues'] = ('tests/common/test_options.py', [
+    ('a text left as it came',
+     sub(OPTIONS, '    if isinstance(value, str) and self.parse is not None:\n',
+         '    if False:\n', 1)),
+    ('a text read where the option is a switch alone',
+     sub(OPTIONS, '    if isinstance(value, str) and self.parse is not None:\n',
+         '    if isinstance(value, str) and self.is_switch():\n', 1)),
     ('a switch passed as a number left one',
      sub(OPTIONS, '    if type(value) is int and self.is_switch():\n',
          '    if False:\n', 1)),

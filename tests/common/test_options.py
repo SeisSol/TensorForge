@@ -110,6 +110,34 @@ def test_a_number_that_is_neither_on_nor_off_is_refused_by_name():
     Options(merge_variants=2)
 
 
+#: Texts of which an option reads some and refuses the others.
+TEXTS = ('0', '1', '3', 'on', 'off', 'true', 'auto', 'no such value')
+
+
+def _read(entry, text):
+  """What `entry` reads out of `text` in a variable; `ValueError` where it
+  refuses it."""
+  try:
+    return entry.parse(text)
+  except ValueError:
+    return ValueError
+
+
+@pytest.mark.parametrize('name', [
+    name for name, entry in opt.registry().items() if entry.parse is not None])
+def test_a_text_is_what_it_is_in_a_variable(name):
+  """`slot_alike='off'` was a text that is not empty, and so on."""
+  entry = opt.registry()[name]
+  for text in TEXTS:
+    read = _read(entry, text)
+    if read is ValueError:
+      with pytest.raises(ValueError, match=name):
+        Options(**{name: text})
+    else:
+      held = Options(**{name: text}).asked()[name]
+      assert (type(held), held) == (type(read), read)
+
+
 def test_a_number_stays_one_where_the_option_counts():
   value = _resolved(move_distance=1).move_distance
   assert value == 1 and value is not True
