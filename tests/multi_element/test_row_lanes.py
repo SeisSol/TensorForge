@@ -708,7 +708,12 @@ def test_rows_where_the_columns_take_no_such_section(ops, options, form,
     ('sm_90a', 15, 4, 's', None),
     ('sm_90a', 4, 5, 's', 0), ('sm_90a', 4, 5, 'd', 0),
     ('sm_90a', 4, 28, 's', 0), ('sm_90a', 4, 28, 'd', 1),
-    ('sm_90a', 4, 42, 's', 1), ('sm_90a', 4, 4, 's', None)])
+    ('sm_90a', 4, 42, 's', 1), ('sm_90a', 4, 4, 's', None),
+    ('sm_100a', 15, 5, 's', 0), ('sm_100a', 15, 42, 'd', 0),
+    ('sm_100a', 15, 4, 's', None),
+    ('sm_100a', 4, 28, 's', 0), ('sm_100a', 4, 10, 'd', 0),
+    ('sm_100a', 4, 28, 'd', 1), ('sm_100a', 4, 42, 's', 1),
+    ('sm_100a', 4, 4, 'd', None)])
 def test_auto_takes_a_flux_by_rows_where_that_was_measured(
         arch, columns, rows, precision, rounds):
     """The kind has rows of its own in `LANES_ONLY_CHOICES`, by the columns of
@@ -744,7 +749,9 @@ def _of_two_results(rows, precision='s', again=False):
 @pytest.mark.parametrize('arch,rows,precision,rounds', [
     ('sm_90a', 5, 's', 0), ('sm_90a', 10, 's', 0), ('sm_90a', 12, 's', 1),
     ('sm_90a', 18, 's', None), ('sm_90a', 5, 'd', 0),
-    ('sm_90a', 10, 'd', None), ('sm_100a', 10, 's', None)])
+    ('sm_90a', 10, 'd', None), ('sm_100a', 5, 's', 0),
+    ('sm_100a', 10, 's', 0), ('sm_100a', 12, 's', None),
+    ('sm_100a', 5, 'd', 0), ('sm_100a', 10, 'd', None)])
 def test_auto_takes_several_results_where_that_was_measured(
         arch, rows, precision, rounds):
     """Another kind than a flux into one: it pays for few points only."""

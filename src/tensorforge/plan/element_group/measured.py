@@ -112,7 +112,8 @@ FEW, MANY, MORE, NINE = (1, 4), (5, 32), (10, 32), (5, 9)
 #: row at o6 and beyond: the results do not fit the shared memory, and sums
 #: that go to the element's memory in parts took 2.3 to 7.0 times the
 #: per-element kernel's time on GH200 (Vista 1291699), and with room for
-#: them 0.94 to 5.6 times (Vista 1291952);
+#: them 0.94 to 5.6 times (Vista 1291952), on GB200 1.9 to 5.5 times in the
+#: mean of the batches (Vista 1291613);
 #: `guarded`, one that runs steps for the elements alone that a condition
 #: holds for, all that a cell hands over its faces in one kernel; `moved`,
 #: one that writes its results at other columns than the lanes hold; `turned`,
@@ -235,7 +236,10 @@ _F32_F64 = (Datatype.F32, Datatype.F64)
 #: the Taylor expansion at o7 in F64 were measured again there once the form
 #: wrote whole lines on GB200 too (`SLOT_LINES`; 1290835).  The rows that hold
 #: up to so many `numbers` are of correctors that no run uses yet, whose flux
-#: is lifted degree by degree (1289395, 1290835).
+#: is lifted degree by degree (1289395, 1290835).  Those of the correctors that
+#: read what their neighbors hold themselves, acoustic and viscoelastic, and of
+#: the loads of a fault are of the same nodes and batches (1291613), those of
+#: GH200 of Vista 1291649, 1291699 and 1291952.
 #:
 #: The corrector whose fluxes are made of a face's normal and impedances
 #: (`rows`), alone and with the next predictor in one kernel, that kernel with
@@ -457,6 +461,25 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'o8, alone or with the next predictor: the form at every '
                     'batch leaves 1.00, a round of the per-element kernel '
                     '1.03-1.58, that kernel alone 1.28-5.80', NINE),
+    LanesOnlyChoice('rows', 'sm_100', _F32_F64, (10, 84), 0,
+                    'the viscoelastic corrector that reads what its neighbors '
+                    'hold itself, at o3 to o7: the form at every batch leaves '
+                    '1.00, a round of the per-element kernel 1.41-1.55, that '
+                    'kernel alone 2.98-6.14', MORE, lines=True),
+    LanesOnlyChoice('rows', 'sm_100', (Datatype.F32,), (10, 56), 0,
+                    'the acoustic one at o3 to o6 in F32: the form at every '
+                    'batch leaves 1.00, a round of the per-element kernel '
+                    '1.03-1.27, that kernel alone 1.91-3.46', FEW,
+                    lines=True),
+    LanesOnlyChoice('rows', 'sm_100', (Datatype.F64,), (10, 20), 0,
+                    'the acoustic one at o3 and o4 in F64: the form at every '
+                    'batch leaves 1.00, a round of the per-element kernel '
+                    '1.07-1.15, that kernel alone 1.90-1.97', FEW,
+                    lines=True),
+    LanesOnlyChoice('rows', 'sm_100', _F32_F64, (35, 84), 1,
+                    'the acoustic one at o5 to o7 in F64 and at o7 in F32: '
+                    'leaves 1.00, the form alone 1.04-1.13, the per-element '
+                    'kernel alone 1.59-1.92', FEW, lines=True),
     LanesOnlyChoice('results', 'sm_100', (Datatype.F32,), (10, 120), 0,
                     'that joined kernel with the waves that go out, at o3 to '
                     'o8 in F32: the form at every batch leaves 1.00, a round '
@@ -467,6 +490,15 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'o6 in F64: the form at every batch leaves 1.00, a round '
                     'of the per-element kernel 1.09-1.48, that kernel alone '
                     '1.52-4.30', NINE),
+    LanesOnlyChoice('evaluated', 'sm_100', (Datatype.F32,), (10, 20), 0,
+                    'the loads of a fault at o3 and o4 in F32: the form at '
+                    'every batch leaves 1.00-1.01, a round of the '
+                    'per-element kernel 1.00-1.24, that kernel alone '
+                    '1.23-2.02', NINE, lines=True),
+    LanesOnlyChoice('evaluated', 'sm_100', (Datatype.F64,), (10, 15), 0,
+                    'the loads of a fault at o3 in F64: the form at every '
+                    'batch leaves 1.00, a round of the per-element kernel '
+                    '1.11, that kernel alone 1.44', NINE, lines=True),
     LanesOnlyChoice('joined', 'sm_90', _F32_F64, (10, 84), 0,
                     'the elastic corrector and the next predictor in one '
                     'kernel at o3 to o7, storing its orders or none: the '
