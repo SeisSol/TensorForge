@@ -121,6 +121,12 @@ def _read_and_then_written_whole(ops):
     ops.product('V', 'A', 'T')
 
 
+def _behind_another_under_the_condition(ops):
+    ops.product('Z', 'A', 'X', when='c')
+    ops.product('T', 'B', 'Y', when='c')
+    ops.product('V', 'A', 'T')
+
+
 # -- a condition the kernel decides under another ---------------------------- #
 
 def _a_condition_decided_under_one(ops):
@@ -137,6 +143,7 @@ CLEARED_AHEAD = [_written_under_a_condition, _a_part_under_a_condition,
                  _reduced_under_a_condition, _a_number_under_a_condition,
                  _under_two_conditions, _added_onto_what_some_wrote,
                  _added_onto_what_nobody_wrote, _read_and_then_written_whole,
+                 _behind_another_under_the_condition,
                  _a_condition_decided_under_one]
 
 
@@ -236,6 +243,16 @@ def test_who_writes_the_zeros(stated, monkeypatch):
     ahead = [plan.zero_ahead(t) for t in written]
     assert any(first) == (stated in CLEARED)
     assert any(ahead) == (stated in CLEARED_AHEAD)
+
+
+def test_the_zeros_go_ahead_of_the_whole_run():
+    """They are no end of it: the condition is asked for once."""
+    from tensorforge.backend.instructions.control.conditional import \
+        GuardedRegion
+    built = _operations(_behind_another_under_the_condition).build(
+        lanes_dispatch='off')
+    assert 1 == sum(isinstance(instr, GuardedRegion)
+                    for instr in built._sections[0].ir)
 
 
 @pytest.mark.parametrize('stated', CLEARED + CLEARED_AHEAD + KEPT,

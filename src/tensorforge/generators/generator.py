@@ -931,6 +931,19 @@ class _GuardGrouping:
         'the run this operation belongs to was not opened for it'
     self._pending.extend(instrs)
 
+  def ahead(self, instrs) -> None:
+    """Put `instrs`, which every element runs, ahead of the open run.
+
+    They define what the run is about to write for the first time
+    (`SectionPlan.zero_ahead`), so nothing in it so far has touched that.
+    Behind what the run holds already they would end it, and the operations
+    under one condition would stand in two regions: a buffer that a lane
+    fills in the first and reads in the second is none that a lane keeps for
+    itself (`pir.carry.keep_own`)."""
+    assert self._key is not None, \
+        'what every element runs clears the buffer it writes itself'
+    self._out.extend(instrs)
+
   def flush(self) -> None:
     if self._pending:
       if self._key is None:
@@ -6316,13 +6329,11 @@ class Generator:
     zeros_behind = closing(descr_list, lambda tensor: self._scopes.get_symbol(
         tensor).start_align_bytes())
 
-    def build(descr):
-      guard.begin(descr)
+    def built(descr):
       for kind, builder in builders:
         if (isinstance(descr, kind) if isinstance(kind, type) else kind(descr)):
           builder.build(descr)
-          guard.add(descr, builder.get_instructions())
-          return
+          return builder.get_instructions()
       raise InternalError(f'{type(descr)} has no registered builder.')
 
     for outer in descr_list:
@@ -6331,15 +6342,18 @@ class Generator:
         self._emit_closed_loop(outer, builders)
         continue
       for descr in outer.operations():
+        guard.begin(descr)
         dest = descr.writes()
         if (dest is not None and plan.zero_ahead(dest.tensor)
             and self._scopes.get_symbol(dest.tensor) is None):
           # The first write of a temporary which not every element runs, and
           # an element that does not reads cells nothing it runs defines.
-          build(zeros_over(dest.tensor, plan.dest_union(dest.tensor)))
-        build(descr)
+          guard.ahead(built(zeros_over(dest.tensor,
+                                       plan.dest_union(dest.tensor))))
+        guard.add(descr, built(descr))
         for zeros in zeros_behind.get(id(descr), ()):
-          build(zeros)
+          guard.begin(zeros)
+          guard.add(zeros, built(zeros))
 
     guard.flush()
     self._check_rotation(descr_list)
