@@ -54,6 +54,32 @@ def test_a_lane_that_is_held_off_reads_nothing():
         0.0, 1.0, 2.0, 3.0]
 
 
+@pytest.mark.parametrize('declared,right', [
+    ('', False), ('const float * const m1 = tf_op_x;', True),
+    ('// const float * const m1 = tf_op_x;', False),
+    ('if (m1 == nullptr) {}', False)])
+def test_no_numbers_of_an_operand_that_is_not_declared(declared, right):
+    """No compiler takes such a text, whatever the operand would hold."""
+    text = '\n'.join([
+        '__device__ const float tf_op_x[2] = {1.0f, 2.0f};',
+        '__global__ void kernel(float * m0) {', declared,
+        'm0[threadIdx.x] = m1[threadIdx.x];', '}'])
+    if right:
+        memory = ke.evaluate_wave(text, 2, globals_only=True)
+        assert [memory['m0', lane] for lane in range(2)] == [1.0, 2.0]
+        return
+    with pytest.raises(ke.Abort, match='m1: the kernel neither takes nor'):
+        ke.evaluate_wave(text, 2, globals_only=True)
+
+
+def test_a_body_without_a_head_names_its_operands_itself():
+    """As the tests of a pass write one."""
+    memory = ke.evaluate_wave('void k() {\n  m0[threadIdx.x] = m1[3];\n}', 2,
+                              seed=5, globals_only=True)
+    assert ([memory['m0', lane] for lane in range(2)]
+            == [ke.Slot(5).read('m1', 3)] * 2)
+
+
 def test_an_address_is_one_of_the_table_s_or_the_one_behind_it():
     assert _run('at[threadIdx.x - 4]', 8) == [5.0, 6.0, 7.0, 8.0]
     with pytest.raises(ke.Abort, match='address 9 of a table'):

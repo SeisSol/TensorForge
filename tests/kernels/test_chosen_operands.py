@@ -9,12 +9,14 @@ family's last axes.
 import numpy as np
 import pytest
 
+from harness import syntax
 from small_lists import N, Operations
 from tensorforge.backend.symbol import Symbol, SymbolType
-from tensorforge.common.basic_types import Addressing, Datatype
+from tensorforge.common.basic_types import Addressing, Datatype, Residence
 from tensorforge.common.exceptions import GenerationError
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.tensor import SubTensor
+from tensorforge.generators.generator import Generator
 from tensorforge.plan import element_group as eg
 
 SLOTS = {'multi_element': 'force', 'multi_element_fma': 'slots',
@@ -171,6 +173,111 @@ def test_members_whose_numbers_are_known(arch, options):
     member = built._descr_list[0].ops[0].tensor
     assert member.nonzero_pattern.mask.tolist() == (
         numbers != 0).any(axis=2).tolist()
+
+
+# -- numbers in the code --------------------------------------------------- #
+
+
+def _members(kind):
+    """A family without a zero, one of few numbers, and one whose members
+    begin at the fourth row."""
+    draw = np.random.default_rng(1)
+    numbers = draw.random(SHAPES['F'])
+    if kind == 'few':
+        for member in range(4):
+            numbers[draw.permutation(N)[:5], :, member] = 0
+    if kind == 'late':
+        numbers[:3] = 0
+    return numbers
+
+
+@pytest.mark.parametrize('datatype', [Datatype.F32, Datatype.F64])
+@targets
+@pytest.mark.parametrize('kind', ['dense', 'few', 'late'])
+@pytest.mark.parametrize('product', ['on the left', 'on the right',
+                                     'from the second on', 'copied'])
+def test_a_family_in_the_code(product, kind, arch, options, datatype):
+    """Nobody passes it, and a member has an address: in a table of the
+    generated file, under the name a parameter would have."""
+    ops = _operations(numbers={'F': _members(kind)}, datatype=datatype,
+                      residence={'F': Residence.CODE})
+    PRODUCTS[product](ops)
+    if options is SLOTS and product in PER_ELEMENT:
+        options = {}
+    built = _right(ops, arch, options)
+    name, text = ops.tensors['F'].name, built.get_kernel()
+    assert f'{name} = tf_op_' in text
+    signature = built.get_launcher().split('{')[0]
+    assert f' {name}' not in signature.replace('*', ' ')
+
+
+@pytest.mark.parametrize('arch,options', TARGETS[:4], ids=IDS[:4])
+def test_a_lane_ahead_of_the_first_member_s_rows_reads_zeros(arch, options):
+    """Of a result and a member that are both stored from their third row on:
+    the table begins with zeros for the two lanes ahead of it."""
+    numbers = _members('dense')
+    numbers[:2] = 0
+    ops = _operations(numbers={'F': numbers},
+                      stored={'F': ([2, 0, 0], [N, N, 4]),
+                              'C': ([2, 0], [N, N])},
+                      residence={'F': Residence.CODE})
+    ops.chosen('C', ('F', 'side'), 'B')
+    built = _right(ops, arch, options)
+    head = Generator.COPY_HEAD
+    assert f'{ops.tensors["F"].name} = &tf_op_' in built.get_kernel()
+    [table] = [t for t in built.module_table_definitions() if ' tf_op_' in t]
+    assert table.split('{')[1].split(', ')[:head] == ['0.0'] * head
+
+
+def test_no_table_of_a_family_that_is_gathered():
+    """Its numbers are in the tables of the gather already."""
+    ops = Operations(
+        shapes={'F': (ROWS, ROWS, 4), 'B': (ROWS, 5), 'C': (ROWS, 5)},
+        choices=CHOICES, constants='F', numbers={'F': _few('weights')},
+        residence={'F': Residence.CODE})
+    ops.chosen('C', ('F', 'side'), 'B')
+    built = _right(ops, 'sm_86', {})
+    assert 'tf_op_' not in built.get_kernel()
+
+
+@targets
+@pytest.mark.parametrize('residence,known', [
+    (Residence.CODE, True), (Residence.ARGUMENT, False),
+    (Residence.ARGUMENT, True), (Residence.MEMORY, True)])
+def test_one_number_wherever_it_is(residence, known, arch, options):
+    """The one that chooses, the same for every element: in the code, passed
+    as it is, or read from its address."""
+    ops = _operations(constants='F side', residence={'side': residence},
+                      numbers={'side': np.array(2)} if known else {})
+    ops.chosen('C', ('F', 'side'), 'B')
+    built = _right(ops, arch, options)
+    read = f'{ops.tensors["side"].name}[' in built.get_kernel()
+    assert read == (residence is Residence.MEMORY)
+
+
+def test_a_family_in_the_code_is_copied_ahead():
+    """By a warp that fetches its operands before it needs them."""
+    ops = _operations(numbers={'F': _members('dense')},
+                      residence={'F': Residence.CODE})
+    ops.chosen('C', ('F', 'side'), 'B')
+    built = _right(ops, 'sm_90a', {**SLOTS, 'multi_element_fma': 'warp'})
+    assert built.built._element_group is not None
+    assert '__pipeline_memcpy_async' in built.get_kernel()
+
+
+@pytest.mark.skipif(syntax.compiler() is None, reason='no C++ compiler')
+@pytest.mark.parametrize('kind', ['dense', 'few'])
+@pytest.mark.parametrize('arch,backend', [
+    ('sm_90a', 'cuda'), ('gfx942', 'hip'), ('pvc', 'oneapi'),
+    ('pvc', 'esimd')])
+def test_the_text_of_a_family_in_the_code_compiles(arch, backend, kind):
+    ops = _operations(numbers={'F': _members(kind)},
+                      residence={'F': Residence.CODE})
+    for product in PRODUCTS.values():
+        product(ops)
+    built = ops.build(arch, backend=backend)
+    result = syntax.check_kernel(built.get_kernel(), backend, 'chosen')
+    assert result.ok, '\n'.join(result.errors())
 
 
 # -- members with few numbers ---------------------------------------------- #
@@ -358,6 +465,9 @@ REFUSED = {
                                    ops._entry('x', (0,))), 'no integer'),
     'several numbers': (lambda: _choose(ops := _operations(), 'F', 2,
                                         ops._view('sides')), 'not one number'),
+    'members passed by value': (
+        lambda: _choose(_operations(residence={
+            'F': Residence.ARGUMENT}), 'F', 2), 'passed by value'),
     'members that are not stored': (
         lambda: _choose(_operations(stored={
             'F': ([0, 0, 0], [N, N, 3])}), 'F', 2), 'leaves out members'),

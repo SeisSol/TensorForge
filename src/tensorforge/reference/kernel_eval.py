@@ -4258,7 +4258,7 @@ class Interp:
         reads nothing of its source, wherever it points."""
         dst = self.env.get(cp.group('dst'))
         src = self.env.get(cp.group('src'))
-        if not isinstance(dst, Ptr) or not isinstance(src, Ptr):
+        if not isinstance(dst, Ptr) or not isinstance(src, (Ptr, Table)):
             raise Abort(f'async copy between unknown buffers: {stmt!r}')
         width = self.widths.get(cp.group('dst'))
         nbytes = int(cp.group('bytes'))
@@ -5267,6 +5267,8 @@ def _first_kernel(src: str) -> str:
     return src[:behind]
 
 
+_COMMENT = re.compile(r'//[^\n]*|/\*.*?\*/', re.S)
+
 #: A table of numbers at namespace scope, as `Lexic.module_constant` spells
 #: one on CUDA and HIP, for an NVIDIA device under AdaptiveCpp, or anywhere
 #: else.
@@ -5315,13 +5317,21 @@ def _names(src: str) -> _Names:
     def found(pattern, text=src):
         return tuple(dict.fromkeys(re.findall(pattern, text)))
     head = src[:_kernel_start(src)] if '{' in src else ''
+    body = _COMMENT.sub('', src[len(head):])
+    # A text that no compiler takes has no numbers.  One without parameters
+    # is no kernel but a body, which names what it reads itself.
+    taken = head and not re.search(r'\(\s*\)\s*$', head)
+    for name in found(r'\b(m\d+)\b', body) if taken else ():
+        if not (re.search(rf'\b{name}\b', head)
+                or re.search(rf'\b{name}\s*=[^=]', body)):
+            raise Abort(f'{name}: the kernel neither takes nor declares it')
     return _Names(
         # An operand declared a pointer to pointers is a table of them, one
         # per element.
         tables=found(r'\*\s*(?:const\s*)?\*\s*(?:__restrict__\s*)?(m\d+)\b'),
         # An operand passed by value: a scalar the whole batch shares.
-        values=found(r'[(,]\s*(?:const\s+)?(?:float|double|__float128)'
-                     r'\s+(m\d+)\s*(?=[,)])', head),
+        values=found(r'[(,]\s*(?:const\s+)?(?:float|double|__float128|'
+                     r'u?int\d+_t)\s+(m\d+)\s*(?=[,)])', head),
         # Numbers the file defines ahead of the kernel, at namespace scope
         # (`Generator.module_table_definitions`).
         constants={m.group('name'): [_number(v) for v in

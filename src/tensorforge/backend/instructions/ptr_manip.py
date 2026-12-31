@@ -10,7 +10,8 @@ from tensorforge.common.context import Context
 from tensorforge.common.helper import (get_extra_offset_name, get_slot_name,
                                        get_stride_name, Addressing)
 from tensorforge.common.basic_types import (GeneralLexicon, DataFlowDirection,
-                                            RUNTIME, element_addressing)
+                                            RUNTIME, Residence,
+                                            element_addressing)
 from tensorforge.common.exceptions import (GenerationError,
                                            InternalError)
 from tensorforge.backend.pir.core import Access, Effect, Qual
@@ -452,7 +453,11 @@ class GetElementPtr(AbstractInstruction):
     for entry, lower, size in zip(cell(view), box.lower(), box.sizes()):
       at += (entry - int(lower)) * apart
       apart *= int(size)
-    if tensor.addressing == Addressing.SCALAR:
+    if tensor.has_values() and (tensor.residence is Residence.CODE
+                                or tensor.addressing == Addressing.SCALAR):
+      # In the code itself: nothing is passed to read it from.
+      value = str(int(tensor.get_values()[cell(view)]))
+    elif tensor.addressing == Addressing.SCALAR:
       value = self.source_name()
     elif tensor.addressing == Addressing.NONE:
       value = f'{self.source_name()}[{at}]'

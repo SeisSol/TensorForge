@@ -2274,6 +2274,10 @@ class Generator:
     """Where the kernel owns its operators (`_owns_operators`), a table of the
     generated file for each batch-constant operand it only reads and has the
     numbers of, in the order the build laid it out (`Tensor.storage_values`).
+    And in every kernel, one for a family whose numbers are in the code
+    (`Residence.CODE`): which member an element reads it says by a number of
+    its own, so that the member has an address (`Tensor.selection`), and
+    nobody passes the family's.
 
     The build is the one an operand in memory gets, to the letter: the kernel
     binds the operand's name to the table where it otherwise takes the
@@ -2285,18 +2289,23 @@ class Generator:
     row (`_table_head`)."""
     self._own_tables, self._own_names = {}, {}
     self._own_unread = set()
-    if not self._owns_operators:
-      return
     copies = frozenset(self._module_tables)
     from tensorforge.common.basic_types import DataFlowDirection
-    for symbol in self._scopes.get_global_scope().values():
+    families = {id(tensor.selection.family) for tensor in self._matrix_list
+                if getattr(tensor, 'selection', None) is not None}
+
+    def owned(symbol) -> bool:
       tensor = symbol.obj
-      if (symbol.stype != SymbolType.Batch or passed_by_value(symbol)
-          or not _tabled(tensor)
-          or getattr(tensor, 'residence', None) is not Residence.MEMORY
-          or tensor.addressing != Addressing.NONE
-          or tensor.direction != DataFlowDirection.SOURCE):
-        continue
+      if getattr(tensor, 'residence', None) is Residence.CODE:
+        return id(tensor) in families
+      return (self._owns_operators and symbol.stype == SymbolType.Batch
+              and not passed_by_value(symbol) and _tabled(tensor)
+              and getattr(tensor, 'residence', None) is Residence.MEMORY
+              and tensor.addressing == Addressing.NONE
+              and tensor.direction == DataFlowDirection.SOURCE)
+
+    for symbol in filter(owned, self._scopes.get_global_scope().values()):
+      tensor = symbol.obj
       values = tensor.storage_values()
       if values is None:
         continue

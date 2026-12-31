@@ -7,7 +7,7 @@ what the kernel may know of all of them, and what it is not built for."""
 
 from .edits import sub
 from .files import (DESCRIPTIONS, EVALUATE, GEN, LEGALIZE, MLB, MULTILINEAR,
-                    PTR, SELECTION, SUBJECT, SYM, YATETO)
+                    ORACLE, PTR, SELECTION, SUBJECT, SYM, YATETO)
 
 GROUPS = {
     # The member: a tensor of its own to the generator, whose address the
@@ -93,6 +93,29 @@ GROUPS = {
         ('one member for all the elements a test has',
          sub(SUBJECT, '                    % self.choices[alias]).astype(np.float64)\n',
              '                    * 0).astype(np.float64)\n', 1)),
+    ]),
+    # Numbers without an address, of the family and of what chooses.
+    'chosencode': ('tests/kernels/test_chosen_operands.py tests/lowering/test_code_residence.py -n 4', [
+        ('a family in the code without a table to address',
+         sub(GEN, '        return id(tensor) in families\n', '        return False\n', 1)),
+        ('a table told of for every operand in the code',
+         sub(GEN, '        return id(tensor) in families\n', '        return True\n', 1)),
+        ('a number in the code read at an address',
+         sub(PTR, '    if tensor.has_values() and (tensor.residence is Residence.CODE\n'
+                  '                                or tensor.addressing == Addressing.SCALAR):\n',
+             '    if tensor.has_values() and (\n        tensor.addressing == Addressing.SCALAR):\n', 1)),
+        ('a known scalar read by its name',
+         sub(PTR, '    if tensor.has_values() and (tensor.residence is Residence.CODE\n'
+                  '                                or tensor.addressing == Addressing.SCALAR):\n',
+             '    if tensor.has_values() and tensor.residence is Residence.CODE:\n', 1)),
+        ('a family that is passed by value taken',
+         sub(SELECTION, '  if family.passed_by_value:\n', '  if False:\n', 1)),
+        ('a copy ahead out of a table of the file refused by the oracle',
+         sub(ORACLE, '        if not isinstance(dst, Ptr) or not isinstance(src, (Ptr, Table)):\n',
+             '        if not isinstance(dst, Ptr) or not isinstance(src, Ptr):\n', 1)),
+        ('an integer passed by value taken for an address by the oracle',
+         sub(ORACLE, "                     r'u?int\\d+_t)\\s+(m\\d+)\\s*(?=[,)])', head),\n",
+             "                     r'__int128)\\s+(m\\d+)\\s*(?=[,)])', head),\n", 1)),
     ]),
     # What is known of all members: the zeros they share, and each one's
     # numbers, which the lanes gather from tables.

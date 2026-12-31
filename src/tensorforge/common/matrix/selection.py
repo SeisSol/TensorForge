@@ -122,6 +122,11 @@ def _check(view, axes, numbers) -> None:
       family.addressing != Addressing.NONE):
     raise GenerationError(f'{name}: chosen from a family with '
                           f'{family.addressing} addressing')
+  if family.passed_by_value:
+    raise GenerationError(
+        f'{name}: chosen from a family that is passed by value: no member '
+        f'has an address, and the members have to be in memory or their '
+        f'numbers in the code')
   if family.selection is not None or family.stored_otherwise() is not None:
     raise GenerationError(
         f'{name}: its members do not lie one behind the other: it is stored '

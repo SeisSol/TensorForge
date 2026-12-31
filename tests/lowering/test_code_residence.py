@@ -97,6 +97,13 @@ class TestGeneratedKernel:
         inMemory = signature(generated(Residence.MEMORY))
         assert inCode.count('float') == inMemory.count('float') - 1
 
+    def test_no_table_is_told_of_it(self):
+        """As of a family's numbers, out of which each element reads a member
+        of its own (`Tensor.selection`)."""
+        rows = {row['alias']: row for row in
+                generated(Residence.CODE).kernel_info()['operands']}
+        assert 'residence' not in rows['A']
+
     def test_the_same_operator_in_memory_is_a_parameter_and_not_a_literal(self):
         """Read as the dense product reads it.  One nonzero per row against
         a longer reduction is a product the nest gathers (`ell_gather`), and

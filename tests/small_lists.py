@@ -32,7 +32,7 @@ import numpy as np
 import sycl_oracle
 from harness import oracle
 from tensorforge.common.basic_types import (Addressing, Datatype,
-                                             ElementAddressing)
+                                             ElementAddressing, Residence)
 from tensorforge.common.context import Context, Options
 from tensorforge.common.matrix.boundingbox import BoundingBox
 from tensorforge.common.matrix.spp import ListSPP
@@ -62,17 +62,20 @@ class Operations:
     states a flag as a bit of an integer: (its name, the bit), or as the
     integer's not being zero where the bit is None.  `padded` gives the bytes
     that each element of a tensor starts on a multiple of, the room up to the
-    next one its own (`Tensor.padded`)."""
+    next one its own (`Tensor.padded`).  `residence` says of a constant that
+    the caller passes its numbers, or that they are in the code
+    (`Residence`)."""
 
     def __init__(self, flags='', temporaries='', shapes=None, stored=None,
                  cells=None, datatype=Datatype.F64, constants='',
                  numbers=None, alignment=0, choices=None, optional='',
-                 bits=None, padded=None):
+                 bits=None, padded=None, residence=None):
         self.flags = flags.split()
         self.bits = bits or {}
         self.words = sorted({word for word, _ in self.bits.values()})
         self.optional = optional.split()
         self.padded = padded or {}
+        self.residence = residence or {}
         self.choices = choices or {}
         self.temporaries = temporaries.split()
         self.constants = constants.split()
@@ -340,7 +343,10 @@ class Operations:
         if name not in self.tensors:
             pattern = ({'spp': ListSPP(self.cells[name], list(shape))}
                        if name in self.cells else {})
-            addressing = (Addressing.NONE if name in self.constants
+            residence = self.residence.get(name, Residence.MEMORY)
+            addressing = (Addressing.SCALAR if not shape
+                          and residence is Residence.ARGUMENT
+                          else Addressing.NONE if name in self.constants
                           else Addressing.PTR_BASED if name in self.optional
                           else Addressing.STRIDED)
             if name in self.padded and name not in self.optional:
@@ -353,6 +359,7 @@ class Operations:
                 data=self.numbers.get(name), alignment=self.alignment,
                 attrs=({'padded': self.padded[name]}
                        if name in self.padded else None),
+                residence=residence,
                 datatype=(Datatype.BOOL if name in self.flags
                           else Datatype.I32
                           if name in self.choices or name in self.words
@@ -479,6 +486,9 @@ class Operations:
         flags.update({name: [int(x) for x in draw.integers(
             0, below, elements * max(1, int(np.prod(self._shape(name)))))]
             for name, below in self.choices.items() if name in self.tensors})
+        flags.update({name: [int(x) for x in np.ravel(
+            self.numbers[name], order='F')]
+            for name in self.choices if name in self.numbers})
         absent = {name: {e for e in range(elements)
                          if (e // len(taken) == 1 or e // len(taken) > 1
                              and draw.integers(0, 2))}
