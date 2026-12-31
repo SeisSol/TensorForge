@@ -359,8 +359,14 @@ GROUPS = {
          sub(MLB, '            and self._in_loop_lanes(i, copy.shift))\n',
              '            and True)\n', 1)),
         ('a bias staged in other lanes added onto',
-         sub(MLB, '    return (offset - shift - theta) % span == 0\n',
-             '    return True\n', 1)),
+         sub(MLB, '    return list(copy.shift) == list(self._dest_preload_view('
+                  'None).offset)\n', '    return True\n', 1)),
+        ('a bias staged in another round of the lanes added onto',
+         sub(MLB, '    return list(copy.shift) == list(self._dest_preload_view('
+                  'None).offset)\n',
+             '    here = self._dest_preload_view(None).offset\n'
+             '    return all((a - b) % (self._lane_span() or 1) == 0\n'
+             '               for a, b in zip(copy.shift, here))\n', 1)),
         ('a transposed image of other rows staged into registers',
          sub(MLB, '    if (placement is Placement.REGISTER and has_lead_dim and transpose\n'
                   '            and not self._in_loop_lanes(i, [])):\n'

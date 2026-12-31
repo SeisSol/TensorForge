@@ -72,8 +72,8 @@ GROUPS['stagedtext'] = (
              "        if True:\n"
              "            read = f'{flags} == nullptr ? 1 : {read}'\n", 1)),
         ('the image a destination was staged in not found again',
-         sub(MLB, '    return (offset - shift - theta) % span == 0\n',
-             '    return False\n', 1)),
+         sub(MLB, '    return list(copy.shift) == list(self._dest_preload_view('
+                  'None).offset)\n', '    return False\n', 1)),
         ("the operators' copies not waited for ahead of the barrier",
          sub(GEN, '        load_ir += [LoadWait(instr) for instr in load_ir\n'
                   '                    if isinstance(instr, GlbToShrLoader)]\n',

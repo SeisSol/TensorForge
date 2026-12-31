@@ -117,8 +117,8 @@ GROUPS = {
                   '                   or image.register_layout().block_span()'
                   ' <= group))\n', '              )\n')),
         ('a sum begun from an image with its rows on all lanes',
-         sub(MLB, '        or self._split_axes() is not None):\n',
-             '        or False):\n')),
+         sub(MLB, '             or self._split_axes() is not None)):\n',
+             '             or False)):\n')),
         ('a window staged with its columns on the blocks of the tensor',
          sub(MLB, '    if second is not None and '
                   'self._ops[i].offset[second] % blocks:\n',

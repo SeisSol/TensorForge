@@ -930,10 +930,14 @@ class MultilinearBuilder(OperationBuilder):
     And a register image has to hold the box the way the accumulation adds
     over it: spread along the destination's axis 0, over the whole wave.  An
     image `_dest_preload_view` left is; an operand's staging of the same box
-    need not be.  Where the build has an origin, its rows have to sit in the
-    lanes the origin computes them in, as well (`_lead_origin_shift`).
-    Under a two-level lead no image over the whole wave holds them so, the
-    accumulator's rows being on the low lanes (`_split_axes`).
+    need not be.  Under a two-level lead no image over the whole wave holds
+    them so, the accumulator's rows being on the low lanes (`_split_axes`).
+
+    Last, any copy has to have each row where the accumulation looks for it,
+    in the lanes of the loop's origin (`_lead_origin_shift`) and in the round
+    of them: an operand's window is staged from its first round on, whichever
+    that is in the tensor (`_stage_shift`), and `C[4:8] += C[4:8]` over four
+    lanes read zeros behind the end of that copy.
     """
     copy = self._staged.get(name)
     if copy is None or copy.covered is None \
@@ -943,19 +947,13 @@ class MultilinearBuilder(OperationBuilder):
     if copy.region() != (list(want.lower()), list(want.upper())):
       return False
     image = copy.image
-    span = self._lane_span()
-    if (image.stype not in (SymbolType.Register, SymbolType.Scratch)
-        or not image.lead_dims or not span):
-      return True
-    if (image.lead_dims != [0] or getattr(image, 'lead_axes', None) is not None
-        or self._split_axes() is not None):
+    if (image.stype in (SymbolType.Register, SymbolType.Scratch)
+        and image.lead_dims and self._lane_span()
+        and (image.lead_dims != [0]
+             or getattr(image, 'lead_axes', None) is not None
+             or self._split_axes() is not None)):
       return False
-    theta = getattr(self, '_theta', None)
-    if theta is None:
-      return True
-    offset = self._dest_obj.offset[0] if self._dest_obj.offset else 0
-    shift = copy.shift[0] if copy.shift else 0
-    return (offset - shift - theta) % span == 0
+    return list(copy.shift) == list(self._dest_preload_view(None).offset)
 
   def _dest_preload_view(self, dest_symbol):
     """The destination, staged in the tensor's own lead coordinates.

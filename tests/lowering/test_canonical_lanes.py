@@ -244,9 +244,19 @@ def bias_an_operand_staged_in_other_lanes():
     ]
 
 
+def a_window_added_onto_itself():
+    """`D += D` over rows 32..51 alone: as an operand they are staged from
+    the first round of the lanes that holds one of them, and the bias is read
+    in the rounds that they have in `D`."""
+    d, rows = _t([64, N], 'D'), BoundingBox([32, 0], [52, N])
+    return [MultilinearDescr(dest=SubTensor(d, rows), ops=[SubTensor(d, rows)],
+                             target=[[0, 1]], permute=[[0, 1]], add=True)]
+
+
 SHAPES = [window_from_row_one, image_read_for_other_rows,
           bias_staged_for_other_rows, slice_of_a_temporary, transposed_rows,
-          one_tensor_in_two_row_ranges, bias_an_operand_staged_in_other_lanes]
+          one_tensor_in_two_row_ranges, bias_an_operand_staged_in_other_lanes,
+          a_window_added_onto_itself]
 
 
 @pytest.mark.parametrize('shape', SHAPES, ids=lambda f: f.__name__)
