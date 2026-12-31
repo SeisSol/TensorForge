@@ -390,7 +390,7 @@ class GetElementPtr(AbstractInstruction):
       if params.stride is None:
         stride = f'{volume}'
       elif params.stride is RUNTIME:
-        stride = get_stride_name(self._src)
+        stride = self.parameter(get_stride_name)
       else:
         stride = f'{params.stride}'
       at = element if kind is Addressing.STRIDED else index
@@ -403,7 +403,7 @@ class GetElementPtr(AbstractInstruction):
       if params.slots != 1:
         entry = f'{entry} * {params.slots}'
       if params.slot is RUNTIME:
-        entry = f'{entry} + {get_slot_name(self._src)}'
+        entry = f'{entry} + {self.parameter(get_slot_name)}'
       elif params.slot:
         entry = f'{entry} + {params.slot}'
     else:
@@ -526,6 +526,11 @@ class GetElementPtr(AbstractInstruction):
     if not lanes:
       return address
     return lexic.first_lane(address, lanes)
+
+  def parameter(self, name) -> str:
+    """What the right-hand side reads a parameter out of that comes with the
+    base pointer, `name` its name's spelling (`get_extra_offset_name`)."""
+    return name(self._src)
 
   def source_name(self) -> str:
     """What the right-hand side reads the base pointer out of."""
@@ -665,7 +670,7 @@ class GetElementPtr(AbstractInstruction):
       return
 
     if self._include_extra_offset:
-      extra_offset = f' + {get_extra_offset_name(self._src)}'
+      extra_offset = f' + {self.parameter(get_extra_offset_name)}'
     else:
       extra_offset = ''
 
@@ -1750,6 +1755,66 @@ class VariantLoop(AbstractInstruction):
   def __str__(self):
     return (f'for {self._counter} in [0,{self._count}): '
             f'{len(self._region)} instruction(s)')
+
+
+class GetChosenPtr(GetElementPtr):
+  """The pointer to an element's data of one of several operands that are
+  laid out alike, bound where something first asks for it: of what a cell
+  hands to its faces, that for the face a lane is at.
+
+  `members` are the operands' own bindings, which nothing emits;
+  `spelled(texts)` gives the expression for the one of `texts` that belongs
+  to the one at hand, and the values it takes.  What is chosen is the
+  parameters, so that a pointer read from the batch's array is one read and
+  not one an operand."""
+
+  #: Stands in for a parameter of the chosen operand: the spelling of its
+  #: name goes between two of them.
+  _HOLE = '\x00'
+
+  def __init__(self, context, members, dest, spelled):
+    first = members[0]
+    super().__init__(context, first._src, dest,
+                     include_extra_offset=first._include_extra_offset,
+                     hinted=first._hinted)
+    if any(m._table is not None or m._include_extra_offset
+           != first._include_extra_offset or passed_by_value(m._src)
+           or stacking.factor(m._src.obj) > 1 for m in members):
+      raise InternalError(f'{first._src.name}: no choice of operands that the '
+                          f'kernel does not reach through a parameter each')
+    self._sources = [m._src for m in members]
+    self._spelled = spelled
+    self._names = {'source': lambda symbol: symbol.name}
+    self.late = True
+
+  def parameter(self, name) -> str:
+    self._names[name.__name__] = name
+    return f'{self._HOLE}{name.__name__}{self._HOLE}'
+
+  def source_name(self) -> str:
+    return f'{self._HOLE}source{self._HOLE}'
+
+  def _splice_index(self, writer, text: str):
+    text, args = super()._splice_index(writer, text)
+    for kind, name in self._names.items():
+      hole = f'{self._HOLE}{kind}{self._HOLE}'
+      if hole in text:
+        text = text.replace(hole, f'{{{len(args)}}}')
+        args += (self._chosen(writer, kind, name),)
+    return text, args
+
+  def _chosen(self, writer, kind: str, name):
+    """The parameter of the operand at hand, declared: an address is formed
+    of a name."""
+    from tensorforge.backend.pir.core import SIZE, BufferType
+    text, args = self._spelled([name(symbol) for symbol in self._sources])
+    pointer = kind == 'source'
+    variable = f'{self._dest.name}_{"of" if pointer else kind.split("_")[1]}'
+    return writer.decl_expr(
+        f'{"auto" if pointer else "const size_t"} {variable}', text,
+        BufferType(self._dest.get_fptype(), (self._extent(),),
+                   MemSpace.GLOBAL, readonly=self._readonly())
+        if pointer else SIZE, None, args=args, hint=variable, extern=variable)
 
 
 def _beside(context, tensor) -> GetElementPtr:

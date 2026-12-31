@@ -100,12 +100,14 @@ computes; `engines`, the matrix engines' tiles; `rowpart`, what the slot
 form's lanes take of it by rows; `turned`, results stored the other way
 round; `order`, which phase runs when; `sums`, the terms of a sum in the
 order the forms take; `reading`, from a kernel's descriptions to its section;
+`alike`, what that does for each member of a family, written once;
 `lanes`, the lanes form; `measured`, the tables of what was measured;
 `slots`, the slot form; `tile`, the high-order tile; `planning`, which of
 them a kernel takes.  A constant is read where it is imported: to set one for
 a test, set it in every part (`harness.element_group.every`).
 """
 
+from tensorforge.plan.element_group.alike import written_once
 from tensorforge.plan.element_group.engines import (
     ASYNC_N, BF16X6_BLOCK_PLAN, BF16X6_PLAN, DRAINED_SPLITS, HALF_READERS,
     MMA_WARPS, OPERATOR_WARPS, PART_UNITS, PRODUCER_SLOTS, PRODUCER_WARPS,
@@ -131,19 +133,19 @@ from tensorforge.plan.element_group.measured import (
 from tensorforge.plan.element_group.model import (
     ASYNC_LOWERINGS, BF16X6_2, BF16X6_BLOCK, DEFAULT_ELEMENTS, ELEMENTS,
     HALVES, MATRIX, MATRIX_LOWERINGS, MIN_ELEMENTS, POINTER_BYTES,
-    SHARED_RESERVE, SMALL_EXTENT, SPLIT_BYTES, SPLIT_PARTS, TARGETS, Buffer,
-    Cones, Flag, GroupSection, Kind, Product, Role, Stage, Step, Terms,
+    SHARED_RESERVE, SMALL_EXTENT, SPLIT_BYTES, SPLIT_PARTS, TARGETS, Alike,
+    Buffer, Cones, Flag, GroupSection, Kind, Product, Role, Stage, Step, Terms,
     accuracy_asked, condition, mixed_projections, mixes_intermediate,
     operator_nonzeros, operator_numbers, operator_work, output_columns,
     read_then_added, separate_results, slot_signature, taken_up, unread,
     unstored, why_unread)
 from tensorforge.plan.element_group.order import under_conditions
 from tensorforge.plan.element_group.planning import (
-    FORM_WORDS, SPLIT_NAMES, auto_plan, auto_takes, dispatch_choice,
-    dispatch_rows, fill, form_accuracy, form_choice, held_off_sum,
-    lanes_only_choice, lanes_only_decline, lanes_only_kind, lanes_only_nvidia,
-    lanes_only_row, merge_refusal, plan, plan_form, planned, roles_notes,
-    row_notes, slot_decline, split_plan, table_rows)
+    FORM_WORDS, SPLIT_NAMES, alike_notes, auto_plan, auto_takes,
+    dispatch_choice, dispatch_rows, fill, form_accuracy, form_choice,
+    held_off_sum, lanes_only_choice, lanes_only_decline, lanes_only_kind,
+    lanes_only_nvidia, lanes_only_row, merge_refusal, plan, plan_form, planned,
+    roles_notes, row_notes, slot_decline, split_plan, table_rows)
 from tensorforge.plan.element_group.reading import (
     LOWERING, classify, known_number, own_number)
 from tensorforge.plan.element_group.rowpart import (
@@ -210,14 +212,14 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'AUTO_READ_THEN_ADDED',
            'TILE_OUTPUT_KEEP', 'TILE_PRODUCER_WARPS', 'TILE_REGISTERS',
            'TILE_SLOTS', 'TILE_SPLIT', 'TILE_TCGEN05', 'TILE_UNIT',
            'TILE_UNROLLED_ROWS', 'TMEM_BUDGET', 'WARPGROUP_WARPS', 'WORK_SPAN',
-           'Buffer', 'Carry', 'Cones', 'DispatchChoice', 'ElementGroup',
-           'Exchange', 'Flag', 'FormChoice', 'GroupSection', 'Kind', 'Lanes',
-           'LanesOnlyChoice', 'Product', 'Role', 'RowEntry', 'RowFactor',
-           'RowNumbers', 'RowPart', 'RowSum', 'SlotArea', 'SlotAsk',
-           'SlotMapping', 'SlotPass', 'SplitChoice', 'Stage', 'Step', 'Taken',
-           'Terms', 'TileRows', 'TileUnits', 'accuracy_asked',
-           'accuracy_split', 'async_plan', 'async_staging', 'async_terms',
-           'asynchronous', 'at_once', 'auto_plan', 'auto_takes',
+           'Alike', 'Buffer', 'Carry', 'Cones', 'DispatchChoice',
+           'ElementGroup', 'Exchange', 'Flag', 'FormChoice', 'GroupSection',
+           'Kind', 'Lanes', 'LanesOnlyChoice', 'Product', 'Role', 'RowEntry',
+           'RowFactor', 'RowNumbers', 'RowPart', 'RowSum', 'SlotArea',
+           'SlotAsk', 'SlotMapping', 'SlotPass', 'SplitChoice', 'Stage',
+           'Step', 'Taken', 'Terms', 'TileRows', 'TileUnits', 'accuracy_asked',
+           'accuracy_split', 'alike_notes', 'async_plan', 'async_staging',
+           'async_terms', 'asynchronous', 'at_once', 'auto_plan', 'auto_takes',
            'bf16x6_2_fits', 'bf16x6_2_plan', 'block_rows', 'blocked_output',
            'bulk_input', 'bulk_rows', 'chunk_floats', 'chunk_volume',
            'chunked_input', 'classify', 'condition', 'copied_columns',
@@ -267,4 +269,5 @@ __all__ = ['ASYNC_LOWERINGS', 'ASYNC_N', 'AUTO_LANES', 'AUTO_READ_THEN_ADDED',
            'tile_schedule', 'tile_slots', 'tile_split', 'tile_tables',
            'tile_tmem', 'tile_units', 'tile_wait', 'tile_warps', 'tiled',
            'under_conditions', 'unread', 'unstored', 'wait_asked',
-           'wgmma_bulk_geometry', 'why_unread', 'wrapped_mapping']
+           'wgmma_bulk_geometry', 'why_unread', 'wrapped_mapping',
+           'written_once']

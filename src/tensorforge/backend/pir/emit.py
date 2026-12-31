@@ -2756,8 +2756,15 @@ class Emitter:
         ind_ctype = self.ctype(ind.type, ind)
         self.writer(f'{ind_ctype} {name} = '
                     f'{self.operand(s.loop_init, ind.type)};')
-        with self.writer.While('true'):
-            self._emit_body(s.regions[0].body, (name,))
+        # What it computes is counted for as often as it runs at most
+        # (`IRBuilder.while_`), as what stands under a condition is.
+        scale = self._work_scale
+        self._work_scale = scale * (s.attr('most') or 1)
+        try:
+            with self.writer.While('true'):
+                self._emit_body(s.regions[0].body, (name,))
+        finally:
+            self._work_scale = scale
 
     def _emit_if(self, s: Stmt) -> None:
         w = self.writer

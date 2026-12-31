@@ -243,7 +243,8 @@ class _LaneTrip:
     def own(self, tensor, row, col):
         """`(row, col)` of the lane's element's own `tensor`, from its
         memory -- a lane's own value: `width` rows of the column at a time
-        where they are one aligned access (`claim`), an element where not.
+        where they are one aligned access (`claim`), an element where not, or
+        where `row` is a value of the lane's as well.
         Of an intermediate the slot form mixes, the column the lane holds
         of it (`hold`), zero at a row it does not reach."""
         b = self.builder
@@ -257,10 +258,12 @@ class _LaneTrip:
                                 tensor, self.anchored(
                                     _address(b, tensor, row, col)),
                                 self.fp, uniform=Uniformity.LANE, hint='e')
-        first, width, claim = self.tile(tensor, row, self.reading)
+        first, width, claim = (self.tile(tensor, row, self.reading)
+                               if isinstance(row, int) else (row, 1, None))
         there = self.there(tensor)
         if claim is None:
-            value = self.covered(tensor, row, col)
+            value = (self.covered(tensor, row, col) if isinstance(row, int)
+                     else None)
             if value is not None:
                 return value
             return b.load(source, self.anchored(_address(b, tensor, row, col)),

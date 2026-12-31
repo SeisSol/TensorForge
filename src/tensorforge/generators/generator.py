@@ -6418,6 +6418,10 @@ class Generator:
     classified = section
     if section is not None:
       planned = self._element_group.section
+      if planned.alike:
+        section = next(
+            once for once in element_group.written_once(section, self._context)
+            if len(once.alike) == len(planned.alike))
       # The engine the plan's tiling is on: mma_sync's where the fill rule
       # held a tiling of the target's asynchronous engine to it.
       engine = (None if element_group.asynchronous(planned)
@@ -6467,12 +6471,21 @@ class Generator:
                             for t in (*part.inputs(), *part.results)]
                          + [t for t in section.scalars
                             if not t.has_values()]
-                         + section.flags)}
+                         + section.flags + section.others)}
+    # What each member of a family has for itself is reached through a pointer
+    # that a loop over them chooses, not through these.
+    chosen = {id(symbols[id(t)]): id(t) for each in section.alike
+              for members in each.own.values() for t in members}
+    pointers = {}
     conditional = element_group.under_conditions(section)
     late = {id(symbols[t]) for t in conditional}
     for instruction in self._section.ir:
-      if (isinstance(instruction, GetElementPtr)
-          and id(instruction.dest) in late):
+      if not isinstance(instruction, GetElementPtr):
+        continue
+      binds = id(instruction.dest)
+      if binds in chosen:
+        pointers[chosen[binds]] = instruction
+      if binds in late or binds in chosen:
         instruction.late = True
     operators = None
     if group.lanes is None:
@@ -6485,7 +6498,8 @@ class Generator:
         self._section.post_ir.append(MultiElementRelease(self._context,
                                                          operators))
     self._section.ir.append(
-        MultiElementSection(self._context, group, symbols, operators))
+        MultiElementSection(self._context, group, symbols, operators,
+                            pointers))
 
   def _emit_closed_loop(self, loop, builders) -> None:
     """A merged run whose trips hand each other nothing but memory.
@@ -7313,6 +7327,8 @@ class Generator:
         writer(f'// roles: {note}')
       for note in element_group.row_notes(self._element_group):
         writer(f'// rows: {note}')
+      for note in element_group.alike_notes(self._element_group):
+        writer(f'// alike: {note}')
       for note in element_group.tile_notes(self._element_group,
                                            self._context):
         writer(f'// tile: {note}')

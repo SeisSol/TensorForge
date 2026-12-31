@@ -436,7 +436,9 @@ def test_a_copy_that_reads_again_does_so_behind_a_fence():
     ops.product('C', 'K', 'A')
     ops.scaled('D', 'A', when='p')
     ops.scaled('E', 'A', when='q')
-    text = _built(ops, 'sm_90a', slot_carry='off').get_kernel()
+    # Each by itself, not one after the other in a loop (`Alike`).
+    text = _built(ops, 'sm_90a', slot_carry='off',
+                  slot_alike=False).get_kernel()
     a, d = (f'glb_{ops.tensors[x].name}[' for x in 'AD')
     behind = text[text.rindex(d):text.index(f'glb_{ops.tensors["E"].name}[')]
     fence = re.search(r'\}\s*__syncwarp\(\);\s*if \([^\n]*\) \{', behind)

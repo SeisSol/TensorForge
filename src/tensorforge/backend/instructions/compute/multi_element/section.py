@@ -60,10 +60,14 @@ class MultiElementSection(AbstractInstruction):
     are stored (`element_group.lane_literals`), through their symbols."""
 
     def __init__(self, context: Context, group, symbols: Dict[int, object],
-                 operators: Optional[MultiElementOperators]):
+                 operators: Optional[MultiElementOperators],
+                 pointers: Optional[Dict[int, object]] = None):
         super().__init__(context)
         self._group = group
         self._symbols = dict(symbols)
+        #: The bindings of the tensors that a family's members have each for
+        #: itself (`element_group.Alike.own`), by the tensor's `id`.
+        self._pointers = {} if pointers is None else dict(pointers)
         self._operators = operators
         #: The tables of numbers the section reads, by name: (dtype,
         #: numbers) (`module_tables`).
@@ -91,6 +95,14 @@ class MultiElementSection(AbstractInstruction):
         self._outputs = tuple(self._symbols[id(t)] for t in (
             *section.outputs, *(t for part in section.by_rows
                                 for t in part.results)))
+        written = {id(t) for t in section.outputs}
+        for each in section.alike:
+            for tensor, members in each.own.items():
+                mine = tuple(self._symbols[id(t)] for t in members[1:])
+                if tensor in written:
+                    self._outputs += mine
+                else:
+                    self._inputs += mine
         #: The generated file's tables a trip reads, by name: the matrix
         #: tiling's walk (`_matrix`).
         self._module_tables: Dict[str, tuple] = {}
@@ -123,7 +135,8 @@ class MultiElementSection(AbstractInstruction):
             if self._group.lanes.mapping is not None:
                 if self._group.lanes.phases:
                     trips = _slot_chained(builder, self._context,
-                                          self._group, self._symbols)
+                                          self._group, self._symbols,
+                                          self._pointers)
                 else:
                     trips = [_SlotTrip(builder, self._context, self._group,
                                        self._symbols)]

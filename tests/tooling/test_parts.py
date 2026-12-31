@@ -24,10 +24,10 @@ from tensorforge.plan.element_group import (engines, model, planning,
 PACKAGES = {
     'tensorforge.plan.element_group': (
         'model', 'engines', 'rowpart', 'turned', 'order', 'sums', 'reading',
-        'lanes', 'measured', 'slots', 'tile', 'planning'),
+        'alike', 'lanes', 'measured', 'slots', 'tile', 'planning'),
     'tensorforge.backend.instructions.compute.multi_element': (
         'access', 'roles', 'rings', 'operators', 'steps', 'star', 'wgmma',
-        'tcgen05', 'lanes', 'rowpart', 'slots', 'section'),
+        'tcgen05', 'lanes', 'rowpart', 'turns', 'slots', 'section'),
 }
 
 

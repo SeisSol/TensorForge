@@ -4098,6 +4098,18 @@ declare('slot_lines',
             'of to be filled.  '
             'Under CUDA alone.')
 
+declare('slot_alike',
+        default=True,
+        env='TF_SLOT_ALIKE',
+        parse=parse_bool,
+        doc='Write the phases of a section that differ in the member of a '
+            'family alone, each under a condition of its own -- what a cell '
+            'hands to each of its four faces --, once in the slot form '
+            '(`multi_element_fma` `slots`): in a loop over the members that '
+            'an element takes part in, where the registers hold what they '
+            'read of the tensors they share (`element_group.written_once`).  '
+            'Off, each member\'s are there, one behind the other.')
+
 declare('row_lanes',
         default='auto',
         env='TF_ROW_LANES',

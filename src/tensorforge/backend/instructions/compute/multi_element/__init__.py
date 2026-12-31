@@ -73,8 +73,9 @@ streamed; `operators`, what is staged ahead of the loop; `steps`, a trip and
 its lowerings on the FMA units and the synchronous engine; `star`, the star
 step folded into a tile; `wgmma` and `tcgen05`, the asynchronous engines;
 `lanes`, the first form of the FMA units that stages nothing; `rowpart`, what
-the second takes by rows ahead of its columns, and `slots`, that form;
-`section`, the loop's body.
+the second takes by rows ahead of its columns; `turns`, what it does for one
+member of a family after the other, and `slots`, that form; `section`, the
+loop's body.
 """
 
 from tensorforge.backend.instructions.compute.multi_element.access import (

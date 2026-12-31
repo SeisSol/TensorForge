@@ -11,11 +11,12 @@ one of its traces.
 Fifty results of operators that the degrees of freedom and the derivatives go
 through: what the slot form computes one behind the other, each for the
 elements of a warp that want it (`test_slot_conditions`, `test_slot_turned`,
-`test_slot_tails`).
+`test_slot_tails`), and what differs in the face alone once for all of them
+(`test_slot_alike`).
 
-Checked: that the slot form takes the kernels, and in which order; and every
-output against NumPy, of cells that ask for one thing or another, in the slot
-form and per element."""
+Checked: that the slot form takes the kernels, in which order, and what it has
+a loop over the faces for; and every output against NumPy, of cells that ask
+for one thing or another, in the slot form and per element."""
 
 from __future__ import annotations
 
@@ -56,18 +57,22 @@ def _subject(descriptions, kernel, batch):
 
 @pytest.fixture(scope='module')
 def order_4(descriptions):
-    built = _subject(descriptions, 'elastic-o4-s', 1).build(
-        'sm_90a', 'cuda', **FORMS['slots']).built
-    assert built._element_group is not None, built._group_refusal
-    assert eg.plan_form(built._element_group) == 'slots'
-    return built._element_group
+    """The plan, with phases of its own for each face and without."""
+    out = {}
+    for once in (False, True):
+        built = _subject(descriptions, 'elastic-o4-s', 1).build(
+            'sm_90a', 'cuda', **FORMS['slots'], slot_alike=once).built
+        assert built._element_group is not None, built._group_refusal
+        assert eg.plan_form(built._element_group) == 'slots'
+        out[once] = built._element_group
+    return out
 
 
 def test_the_order_that_what_a_face_gets_is_computed_in(order_4):
     """A trace of the integral lies in registers to the displacements of its
     face, which come behind all four in the caller's list; what one bit asks
     for stands together; and the state is added to when all have read it."""
-    phases = order_4.section.phases()
+    phases = order_4[False].section.phases()
     place = {step.dest.alias: n for n, phase in enumerate(phases)
              for step in (*phase.main, *phase.scales)}
     for face in range(4):
@@ -79,11 +84,24 @@ def test_the_order_that_what_a_face_gets_is_computed_in(order_4):
     assert place['Q'] == len(phases) - 1
 
 
-def test_a_register_file_for_as_many_warps_as_by_hand(order_4):
+def test_what_the_faces_get_is_there_once(order_4):
+    """A loop over the faces for each of the six things one gets by a bit of
+    its own, and one for the traces, whose bits come behind all of those."""
+    section = order_4[True].section
+    assert sorted([flag.bit for flag, in family.whens]
+                  for family in section.alike) == [
+        *([kind + 6 * face for face in range(4)] for kind in range(6)),
+        [25, 26, 27, 28]]
+    assert len(section.phases()) < 0.4 * len(order_4[False].section.phases())
+
+
+@pytest.mark.parametrize('once', [False, True])
+def test_a_register_file_for_as_many_warps_as_by_hand(order_4, once):
     """128 registers a lane, half of the most a kernel may have: what is held
     from one pass to the next, by the plan's count."""
-    assert max(order_4.lanes.registers, *(
-        plan.registers for plan in order_4.lanes.phases if plan)) < 100
+    lanes = order_4[once].lanes
+    assert max(lanes.registers, *(
+        plan.registers for plan in lanes.phases if plan)) < 100
 
 
 @pytest.mark.oracle

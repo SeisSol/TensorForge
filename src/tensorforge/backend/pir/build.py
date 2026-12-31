@@ -3506,8 +3506,8 @@ class IRBuilder:
                           lane_anchor)
 
     def while_(self, init: Operand, hint: str = 'i', extern: str = None,
-               uniform=Uniformity.GRID,
-               index_type=None) -> '_WhileHandle':
+               uniform=Uniformity.GRID, index_type=None,
+               most: int = 1) -> '_WhileHandle':
         """A loop whose successor is queried, not counted.
 
         `for_` hands the body an induction value because it derives one from
@@ -3520,9 +3520,11 @@ class IRBuilder:
         value.
 
         `extern`, `index_type` and `uniform` mean what they mean on `for_`.
+        `most`: the times the body runs at most, where that is more than once
+        and known, for the count of what the kernel computes.
         """
         return _WhileHandle(self, init, hint, extern, uniform,
-                            index_type)
+                            index_type, most)
 
     def if_(self, cond: Operand, attrs: Tuple = ()) -> '_IfHandle':
         """Guard without results --- the common case (bounds checks)."""
@@ -4492,12 +4494,17 @@ class _WhileHandle:
     """
 
     def __init__(self, builder, init, hint, extern=None,
-                 uniform=Uniformity.GRID, index_type=None):
+                 uniform=Uniformity.GRID, index_type=None, most=1):
         self.builder = builder
         self._init = init
         self._extern = extern
-        self.induction = builder.index(hint=hint, uniform=uniform,
-                                       type_=index_type)
+        self._most = most
+        # A loop that each lane leaves for itself leaves it with a number of
+        # its own.
+        self.induction = builder.value(
+            INDEX if index_type is None else index_type, hint=hint,
+            uniform=uniform,
+            layout=None if uniform is Uniformity.LANE else SCALAR_LAYOUT)
         # What a pass that issues work for the next element reads off the
         # loop, as off `_ForHandle`: the element after this one, set by the
         # traversal where its body knows it (`next`); the first element,
@@ -4518,6 +4525,8 @@ class _WhileHandle:
         attrs = ()
         if self._extern is not None:
             attrs = attrs + (('extern', self._extern),)
+        if self._most > 1:
+            attrs = attrs + (('most', self._most),)
         if self._next_index is not None:
             attrs = attrs + (('next', self._next_index),)
         if self._peel_index is not None:

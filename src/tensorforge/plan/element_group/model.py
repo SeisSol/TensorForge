@@ -16,7 +16,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import enum
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import (TYPE_CHECKING, Dict, FrozenSet, List, NamedTuple, Optional,
                     Sequence, Set, Tuple)
 
@@ -514,6 +514,53 @@ class Phase:
     scales: Tuple['Step', ...]
 
 
+@dataclass(frozen=True)
+class Alike:
+    """Phases of a chained section that do for every member of a family what
+    they do for its first, and are there for that one alone
+    (`alike.written_once`): what SeisSol's cells hand to their first face,
+    say, for all four.  An element goes through them for each member that it
+    takes part in, one after the other, whichever another element of the warp
+    is at (`multi_element.turns`)."""
+
+    #: Its steps are `GroupSection.steps` from `first` up to `end`.
+    first: int
+    end: int
+    #: By member, the condition that an element takes part in it under.
+    whens: Tuple[Tuple[Flag, ...], ...]
+    #: For a tensor of the first member's own, by its `id`, those of all.
+    own: Dict[int, Tuple[object, ...]] = field(compare=False)
+    #: For a row that the first member reads of a tensor that all of them
+    #: read, by the tensor's `id`, the rows that they do.
+    rows: Dict[int, Dict[int, Tuple[int, ...]]] = field(compare=False)
+
+    def united(self, tensor: int) -> Set[int]:
+        """The rows any member reads of the tensor of that `id`."""
+        return {row for rows in self.rows[tensor].values() for row in rows}
+
+    def held(self, tensor: int) -> int:
+        """The numbers that a lane has in registers of the tensor of that `id`
+        where it holds what any member reads: every such row, and those that
+        stand for the first's."""
+        return len(self.united(tensor)) + sum(
+            len(set(rows)) > 1 for rows in self.rows[tensor].values())
+
+    def shape(self) -> Tuple:
+        """What of it a section's lowering depends on
+        (`GroupSection.shape`)."""
+        return (self.first, self.end,
+                tuple(tuple(map(_said, when)) for when in self.whens),
+                tuple(tuple(t.alias for t in members)
+                      for members in self.own.values()),
+                tuple(tuple(sorted(each.items()))
+                      for each in self.rows.values()))
+
+
+def _said(flag: Flag) -> Tuple:
+    return (flag.view.tensor.alias, tuple(flag.view.offset), flag.negated,
+            flag.bit)
+
+
 def _feeding(run: Sequence['Step']) -> Set[int]:
     """The `id`s of the steps of `run` whose values its last step reads,
     directly or through other steps of `run`: a product reads the value the
@@ -607,6 +654,8 @@ class GroupSection:
     rows: Optional[object] = None
     #: And behind them, of what they leave in shared memory for it.
     tail: Optional[object] = None
+    #: The phases that stand for those of every member of a family.
+    alike: Tuple[Alike, ...] = ()
 
     @property
     def chained(self) -> bool:
@@ -677,7 +726,23 @@ class GroupSection:
         """The section of one phase's mixing and operator steps, into its
         one output."""
         return dataclasses.replace(self, steps=phase.main,
-                                   outputs=(phase.main[-1].dest,))
+                                   outputs=(phase.main[-1].dest,), alike=())
+
+    def in_turn(self, phase: 'Phase') -> Optional[Alike]:
+        """The family whose members the phase is there for, or None."""
+        one = (phase.main or phase.scales)[0]
+        return next((each for each in self.alike if any(
+            step is one for step in self.steps[each.first:each.end])), None)
+
+    @property
+    def others(self) -> List[object]:
+        """The tensors of the families' members that no step names."""
+        out: List[object] = []
+        for each in self.alike:
+            for members in each.own.values():
+                out += [t for t in members[1:]
+                        if not any(o is t for o in out)]
+        return out
 
     @property
     def products(self) -> List[Product]:
@@ -687,8 +752,9 @@ class GroupSection:
     def flags(self) -> List[object]:
         """The tensors that say whether an element's steps run."""
         out: List[object] = []
-        for p in self.products:
-            for flag in p.when:
+        for when in (*(p.when for p in self.products),
+                     *(when for each in self.alike for when in each.whens)):
+            for flag in when:
                 if not any(t is flag.view.tensor for t in out):
                     out.append(flag.view.tensor)
         return out
@@ -740,13 +806,12 @@ class GroupSection:
                              None if p.second is None
                              else p.second.tensor.alias,
                              p.rows, p.cols, p.depth) for p in s.products),
-                      s.terms, s.output, tuple(
-                          (f.view.tensor.alias, tuple(f.view.offset),
-                           f.negated) for f in s.when), s.shift)
+                      s.terms, s.output, tuple(map(_said, s.when)), s.shift)
                      for s in self.steps) + tuple(
                          (n, *part.shape())
                          for n, part in enumerate((self.rows, self.tail))
-                         if part is not None)
+                         if part is not None) + tuple(
+                             each.shape() for each in self.alike)
 
     @property
     def by_rows(self) -> List[object]:

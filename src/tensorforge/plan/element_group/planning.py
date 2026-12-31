@@ -11,6 +11,7 @@ import dataclasses
 from typing import List, Optional, Sequence, Tuple
 
 from tensorforge.common.basic_types import Datatype
+from tensorforge.plan.element_group.alike import written_once
 from tensorforge.plan.element_group.engines import (
     BF16X6_BLOCK_PLAN, BF16X6_PLAN, MMA_WARPS, OPERATOR_WARPS, PRODUCER_SLOTS,
     PRODUCER_WARPS, WARPGROUP_WARPS, bf16x6_2_plan, engine_elements, halvable,
@@ -32,7 +33,7 @@ from tensorforge.plan.element_group.model import (
     why_unread)
 from tensorforge.plan.element_group.reading import classify
 from tensorforge.plan.element_group.slots import (
-    row_lanes, slot_lines, slots_plan)
+    row_lanes, slot_lines, slot_passes, slots_plan)
 from tensorforge.plan.element_group.tile import (
     ElementGroup, asynchronous, ffma_split, lower, output_asked, _output_twins,
     prepared, ring_asked, roles_refusal, scaled_product, shared_bytes, split,
@@ -96,6 +97,31 @@ def row_notes(group: 'ElementGroup') -> List[str]:
             if section.rows else []) + (
         [said(section.tail, 'behind', section.tail.given, 'find in')]
         if section.tail else [])
+
+
+def alike_notes(group: 'ElementGroup') -> List[str]:
+    """What the kernel's comment says of the phases that are there once for
+    all members of a family (`GroupSection.alike`): under which conditions an
+    element goes through them, and of what a lane reads the rows of the member
+    that is at hand (`SlotPass.sought`)."""
+    section = group.section
+    if not section.alike:
+        return []
+    names = {id(t): t.alias for step in section.steps for t in step.reads()}
+    sought = {each.turn: ', '.join(sorted(names[t] for t in each.sought))
+              for each in slot_passes(section, group.lanes.phases)}
+
+    def said(when):
+        return ' '.join(
+            f'{"!" if flag.negated else ""}{flag.view.tensor.alias}'
+            + ('' if flag.bit is None else f'[{flag.bit}]') for flag in when)
+    return [f'{each.end - each.first} operations once for '
+            f'{len(each.whens)} members of a family, which an element goes '
+            f'through one after the other: ' + ' | '.join(map(
+                said, each.whens)) + (
+                    f'; {sought[n]} by the rows of the one at hand'
+                    if sought[n] else '')
+            for n, each in enumerate(section.alike)]
 
 
 def roles_notes(group: 'ElementGroup', context) -> List[str]:
@@ -165,11 +191,12 @@ def fill(section: GroupSection, context,
     # for refuses it, its own reason.
     local = lanes_only(section)
     if (form or fma_form(context)) == 'slots':
-        slots, why = slots_plan(section, context)
-        if slots is not None:
-            return ElementGroup(slots.mapping.elements * slots.units,
-                                lower(section, context, lanes=True), 0,
-                                slots), ''
+        for each in written_once(section, context):
+            slots, why = slots_plan(each, context)
+            if slots is not None:
+                return ElementGroup(slots.mapping.elements * slots.units,
+                                    lower(each, context, lanes=True), 0,
+                                    slots), ''
         if section.chained:
             return None, why
         if local is not None:

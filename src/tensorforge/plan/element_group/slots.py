@@ -12,8 +12,9 @@ from __future__ import annotations
 import dataclasses
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import (TYPE_CHECKING, Dict, FrozenSet, List, NamedTuple, Optional,
-                    Sequence, Set, Tuple)
+from types import MappingProxyType
+from typing import (TYPE_CHECKING, Container, Dict, FrozenSet, List, Mapping,
+                    NamedTuple, Optional, Sequence, Set, Tuple)
 
 from tensorforge.common.basic_types import Datatype
 from tensorforge.plan.element_group.lanes import (
@@ -21,9 +22,9 @@ from tensorforge.plan.element_group.lanes import (
     lane_literal_cap, lane_literals, lane_values, lanes_only, phase_refusal)
 from tensorforge.plan.element_group.measured import FEW, MANY, SLOT_AHEAD
 from tensorforge.plan.element_group.model import (
-    Cones, GroupSection, Kind, Product, Range, condition, mixed_projections,
-    output_columns, _range, _union, slot_signature, unread, unstored,
-    why_unread)
+    Alike, Cones, GroupSection, Kind, Product, Range, condition,
+    mixed_projections, output_columns, _range, _union, slot_signature, unread,
+    unstored, why_unread)
 
 if TYPE_CHECKING:
     from tensorforge.plan.element_group.tile import ElementGroup
@@ -620,6 +621,9 @@ def _chained_slots(section: GroupSection,
         return None, ('phases of other columns, which no one lead lays '
                       'out')
     first = taken[0]
+    why = _crowded(section, plans)
+    if why is not None:
+        return None, why
     carry = slot_carry(section, plans, context)
     if slot_handed(section, plans, context) is None:
         return None, _NO_ROOM
@@ -629,12 +633,31 @@ def _chained_slots(section: GroupSection,
                       f'may hold across the phases (`Options.slot_carry`) '
                       f'nor the warp\'s shared memory take it '
                       f'(`slot_orders`)')
-    registers = (max(p.registers for p in taken) if carry is None
-                 else carry.registers)
+    registers = (max(p.registers for p in (
+        slot_passes(section, plans) if section.alike else taken))
+        if carry is None else carry.registers)
     warps = (1 if lost or section.by_rows else
              slot_warps(context, first.mapping.elements, registers))
     return Lanes(1, first.ranges, registers, 1, tuple(plans),
                  first.mapping, first.exchange, warps, carry), ''
+
+
+def _crowded(section: GroupSection, plans: Sequence[Optional[Lanes]]
+             ) -> Optional[str]:
+    """Why the lanes cannot go through the members of a family one after the
+    other (`GroupSection.alike`), or None: what its phases read of the tensors
+    that all members do is one column of a lane's, and in registers for as
+    long as they take it (`_take_turns`)."""
+    for turn, _ in enumerate(section.alike):
+        mine = [each for each in slot_passes(section, plans)
+                if each.turn == turn]
+        if len({each.first for each in mine}) > 1:
+            return 'the phases of a family hold different columns'
+        most = max(each.registers for each in mine)
+        if most > SLOT_UNSTORED:
+            return (f'the members of a family read more of what they share '
+                    f'than registers hold ({most})')
+    return None
 
 
 def _lead(section: GroupSection) -> Optional[Range]:
@@ -1006,7 +1029,8 @@ def _read_back(passes: Sequence['SlotPass'], carry: Optional['Carry'],
             if t in each.reads or t in each.adds or t in each.assigns]
     return [n for n in uses[1:] if {
         *passes[n].reads.get(t, ()), *passes[n].adds.get(t, ())}
-        - (set() if carry is None else carry.found(n, tensor))]
+        - (set() if carry is None or t in passes[n].sought
+           else carry.found(n, tensor))]
 
 
 def _placed(found: Sequence[Tuple[SlotArea, int, int]],
@@ -1115,13 +1139,15 @@ def slot_orders(section: GroupSection, plans: Sequence[Optional[Lanes]],
         read = _read_back(passes, carry, tensor)
         if not read:
             continue
+        # The next member reads it behind all that the passes write for one.
+        end = max(read) + (t in passes[max(read)].sought)
         area = SlotArea(
             tensor, first, frozenset(passes[uses[0]].assigns[t]), -1,
             -(-int(tensor.bbox.sizes()[0]) // width) * width, width)
         # A lane past the elements' reads one column behind theirs.
         found.append((area._replace(room=area.pitch * min(
             mapping.elements * mapping.lanes + 1, mapping.width)),
-            uses[0], max(read)))
+            uses[0], end))
     placed = _placed(found, handed, context.target.hw.local_mem_size_per_sm
                      // SLOT_ORDER_BLOCKS // size)
     return placed if len(placed) == len(handed) + len(found) else None
@@ -1285,7 +1311,15 @@ class SlotPass(NamedTuple):
     where it computes its intermediates a few rows at a time (`whole`,
     `slot_part`) --, the condition it runs under (`model.condition`),
     whether it computes for some of the lanes alone (`few`), and whether it
-    is a scaled copy (`copy`)."""
+    is a scaled copy (`copy`).
+
+    A pass that is there for every member of a family (`GroupSection.alike`,
+    the number of it `turn`) has in `held` the rows that some of them reads of
+    what they all do: read ahead of the first such pass, they are in registers
+    until the last, which counts them among its reads and the others do not.
+    Of the tensors `sought` the passes read a member's rows when it is at
+    hand, wherever they are: any that some member reads, and until the last of
+    them."""
 
     reads: Dict[int, Set[int]]
     adds: Dict[int, Set[int]]
@@ -1296,6 +1330,9 @@ class SlotPass(NamedTuple):
     when: FrozenSet = frozenset()
     few: bool = False
     copy: bool = False
+    turn: Optional[int] = None
+    held: Mapping[int, Set[int]] = MappingProxyType({})
+    sought: FrozenSet[int] = frozenset()
 
     @property
     def loose(self) -> Set[int]:
@@ -1347,7 +1384,9 @@ def slot_passes(section: GroupSection, plans: Sequence[Optional[Lanes]]
     up, and it is not named."""
     size = 2 if section.dtype is Datatype.F64 else 1
     passes = []
+    families: Dict[int, List[int]] = {}
     for phase, plan in zip(section.phases(), plans):
+        begun, family = len(passes), section.in_turn(phase)
         # The rows of the output that a pass finds, those that one under the
         # condition of the last finds, and that condition.
         output, held, mine = None, 0, set()
@@ -1400,7 +1439,63 @@ def slot_passes(section: GroupSection, plans: Sequence[Optional[Lanes]]
             passes.append(SlotPass(reads, adds, assigns, first,
                                    8 + (held if later else 0), when=when,
                                    few=few, copy=True))
+        if family is not None:
+            families.setdefault(section.alike.index(family), []).extend(
+                range(begun, len(passes)))
+    read = {id(t): t for step in section.steps for t in step.reads()}
+    for turn, mine in families.items():
+        # What a lane finds in memory, or in its place in shared memory, for
+        # each member that is at hand.
+        written = {t for each in passes[:mine[-1] + 1]
+                   for t in (*each.adds, *each.assigns)}
+        lasting = {t for t, tensor in read.items()
+                   if tensor.is_dense() and tensor.row_blocks is None
+                   and (unstored(tensor) or t not in written)}
+        _take_turns(passes, mine, turn, section.alike[turn], size, lasting)
     return passes
+
+
+def _take_turns(passes: List[SlotPass], mine: Sequence[int], turn: int,
+                alike: Alike, size: int, lasting: Container[int]) -> None:
+    """The passes `mine` of `passes`, those of the phases of `alike`, as they
+    run for one member after the other.
+
+    What any member reads of the tensors that all of them do is in registers
+    from the first to the last, and with it what the one at hand does.  Where
+    that is more than registers hold, not of all of them (`SlotPass.sought`),
+    the tensor first that takes the most: a lane reads the rows of the member
+    at hand then, 56 of the 121 that SeisSol's four faces read at order 6, for
+    each once more.  Only of what is there for all of them (`lasting`)."""
+    united = {t: alike.united(t) for t in alike.rows}
+    uses = {t: [n for n in mine if t in passes[n].reads] for t in united}
+    sought: Set[int] = set()
+
+    def registers(n: int) -> int:
+        each = passes[n]
+        # What a pass that works a few rows at a time holds of them it has
+        # counted itself (`slot_registers`).
+        counted = sum(len(rows) for t, rows in each.reads.items()
+                      if t in united) if each.whole else 0
+        return each.registers + size * (sum(
+            alike.held(t) if t not in sought else len(alike.rows[t])
+            if uses[t] and uses[t][0] <= n <= uses[t][-1] else 0
+            for t in united) - counted)
+    while max(map(registers, mine)) > SLOT_UNSTORED:
+        left = {t: alike.held(t) - len(alike.rows[t]) for t in united
+                if t in lasting and t not in sought}
+        if not any(left.values()):
+            break
+        sought.add(max(left, key=left.get))
+    load = {n: registers(n) for n in mine}
+    for n in mine:
+        each = passes[n]
+        reads = {t: rows for t, rows in each.reads.items() if t not in united}
+        reads.update({t: rows for t, rows in united.items() if n == mine[-1]
+                      or t in sought and n in uses[t]})
+        passes[n] = each._replace(
+            reads=reads, registers=load[n], whole=False, turn=turn,
+            held={t: rows for t, rows in united.items() if t not in sought},
+            sought=frozenset(sought))
 
 
 def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
@@ -1427,6 +1522,9 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
     size = 2 if section.dtype is Datatype.F64 else 1
     width = slot_widths(section, context)[0]
     passes = slot_passes(section, plans)
+    # A lane has the registers that the passes of a family take in others.
+    budget = max(budget, *(each.registers for each in passes
+                           if each.turn is not None), 0)
     tensors: Dict[int, object] = {}
     for step in section.steps:
         for tensor in (*(p.first.tensor for p in step.products),
@@ -1458,7 +1556,8 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
     for z, each in enumerate(passes):
         adds = cells(each.adds)
         tiles.append({tile(cell) for cell in adds})
-        mine = cells(each.reads) | adds | {
+        mine = cells({t: rows for t, rows in each.reads.items()
+                      if t not in each.sought}) | adds | {
             cell for cell in last if tile(cell) in tiles[z]}
         for cell in mine:
             if cell in last:
@@ -1467,12 +1566,13 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
             last.update((cell, z) for cell in mine | cells(each.assigns))
     load = [each.registers for each in passes]
     # By pass, what ways accepted so far bring it: a cell that one under a
-    # condition reads goes on from where that found it.
-    there: List[Set[Tuple[int, int]]] = [set() for _ in passes]
+    # condition reads goes on from where that found it.  What the members of
+    # a family read is in the registers of their passes anyway.
+    there: List[Set[Tuple[int, int]]] = [cells(each.held) for each in passes]
     keep: List[Set[Tuple[int, int]]] = [set() for _ in passes]
     late: List[Set[Tuple[int, int]]] = [set() for _ in passes]
-    lost = {t for t, tensor in tensors.items()
-            if unread(tensor) and t not in number}
+    lost = {t for t, tensor in tensors.items() if unread(tensor) and (
+        t not in number or any(t in each.sought for each in passes))}
     kept_alone = False
     for (a, z, n), way in sorted(ways.items(), key=lambda item: (
             not unread(tensors[held[item[0][2]]]),
@@ -1487,7 +1587,8 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
         kept_alone = kept_alone or alone
         most = (slot_budget(context, True) if alone
                 else max(budget, *load) if kept_alone else budget)
-        if any(load[p] + cost[p] > most for p in within):
+        if any(load[p] + cost[p] > most for p in within
+               if cost[p] or passes[p].turn is None):
             if alone:
                 lost.add(held[n])
             continue
@@ -1509,7 +1610,9 @@ def read_again(section: GroupSection, plans: Sequence[Optional[Lanes]],
     seen: Dict[int, Set[int]] = {}
     again = []
     for at, each in enumerate(slot_passes(section, plans)):
-        rows = {t: set(mine) for t, mine in each.reads.items()}
+        # A row that the lane chooses the compiler takes for no other one.
+        rows = {t: set(mine) for t, mine in each.reads.items()
+                if t not in each.sought}
         for t, mine in each.adds.items():
             rows.setdefault(t, set()).update(mine)
         held: Dict[int, Set[int]] = {}

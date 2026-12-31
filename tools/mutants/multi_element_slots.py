@@ -85,8 +85,8 @@ GROUPS = {
          sub(ME_GROUP, '    if section.chained:\n        return _chained_slots(section, context)\n',
              '    if False:\n        return _chained_slots(section, context)\n', 1)),
         ("a phase's copies left out",
-         sub(ME_SECTION, '        trip.fused = tuple(phase.scales)\n        _slots(trip)\n',
-             '        trip.fused = ()\n        _slots(trip)\n', 1)),
+         sub(ME_SECTION, '        trip.fused = tuple(phase.scales)\n        if not trips:\n',
+             '        trip.fused = ()\n        if not trips:\n', 1)),
         ("a held output's copy reading the phase's sums alone",
          sub(ME_SECTION, '    trip.acc = values\n', '    pass\n', 1)),
         ('copies alone computed as a column',
@@ -412,8 +412,8 @@ GROUPS = {
     # tiles it stores by halves and the sectors it asks L2 for ahead of them (`element_group.slot_asks`).
     'slotcarry': ('tests/multi_element/test_slot_carry.py -n 8', [
         ("a pass that comes to more registers than it may",
-         sub(ME_GROUP, "        if any(load[p] + cost[p] > most for p in within):\n",
-             "        if any(load[p] + cost[p] > most for p in within[1:]):\n", 1)),
+         sub(ME_GROUP, "        if any(load[p] + cost[p] > most for p in within\n",
+             "        if any(load[p] + cost[p] > most for p in within[1:]\n", 1)),
         ("a double held in one register",
          sub(ME_GROUP, "        cost = {p: len(way - there[p]) * size for p in within}\n",
              "        cost = {p: len(way - there[p]) for p in within}\n", 1)),
@@ -791,19 +791,20 @@ GROUPS['unstored'] = (
                    "mapping.elements < 2:\n",
          "    if context.target.backend != 'cuda':\n", 1)),
     ('what registers hold in shared memory as well',
-     sub(ME_GROUP, '        - (set() if carry is None else '
-                   'carry.found(n, tensor))]\n', ']\n', 1)),
+     sub(ME_GROUP, '        - (set() if carry is None or t in '
+                   'passes[n].sought\n           else carry.found(n, tensor)'
+                   ')]\n', ']\n', 1)),
     ('no column behind the last one',
      sub(ME_GROUP, '            mapping.elements * mapping.lanes + 1, '
                    'mapping.width)),\n',
          '            mapping.elements * mapping.lanes, mapping.width)),\n',
          1, within='slot_orders')),
     ('a place until the pass that computes them',
-     sub(ME_GROUP, '            uses[0], max(read)))\n',
+     sub(ME_GROUP, '            uses[0], end))\n',
          '            uses[0], uses[0]))\n', 1)),
     ('a place from the pass that reads them',
-     sub(ME_GROUP, '            uses[0], max(read)))\n',
-         '            min(read), max(read)))\n', 1)),
+     sub(ME_GROUP, '            uses[0], end))\n',
+         '            min(read), end))\n', 1)),
     ('some of them without a place',
      sub(ME_GROUP, '    return placed if len(placed) == len(handed) + '
                    'len(found) else None\n', '    return placed\n', 1)),
@@ -853,8 +854,9 @@ GROUPS['unstored'] = (
                    'budget)\n', '                else max(budget, *load))\n',
          1)),
     ('an order whose lanes change not missed',
-     sub(ME_GROUP, '    lost = {t for t, tensor in tensors.items()\n'
-                   '            if unread(tensor) and t not in number}\n',
+     sub(ME_GROUP, '    lost = {t for t, tensor in tensors.items() if '
+                   'unread(tensor) and (\n        t not in number or any('
+                   't in each.sought for each in passes))}\n',
          '    lost = set()\n', 1)),
     ('an order written to memory',
      sub(ME_SECTION, '    if unstored(tensor):\n        return\n', '', 1)),

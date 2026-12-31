@@ -20,6 +20,9 @@ from tensorforge.backend.instructions.compute.multi_element.lanes import (
     _LaneTrip, _lane, _scaled, _write)
 from tensorforge.backend.instructions.compute.multi_element.rowpart import (
     _by_rows)
+from tensorforge.backend.instructions.compute.multi_element.turns import (
+    _Turns)
+from tensorforge.backend.instructions.ptr_manip import GetChosenPtr
 from tensorforge.backend.pir.core import (BOOL, INDEX, MemSpace, Participants,
                                           ScalarType, Uniformity)
 from tensorforge.common.basic_types import (Addressing, Datatype,
@@ -126,6 +129,9 @@ class _SlotTrip(_LaneTrip):
         #: has read (`element_group.read_again`): a fence goes ahead of it;
         #: and the outputs whose elements it closes (`close`).
         self.again, self.tails = iter(()), iter(())
+        #: Which member of a family each lane's element is at, where the pass
+        #: is there for all of them (`_each_in_turn`), or None.
+        self.turns = None
         #: Each shuffle's source lane, read from its table (`source`).
         self.sources: Dict[int, object] = {}
         #: Each mixing product's terms (`element_group.slot_terms`).
@@ -214,12 +220,13 @@ class _SlotTrip(_LaneTrip):
         """What is written in it is for the elements that `when` holds for:
         it runs where that is one of the warp's -- or, `single`, wherever it
         says that the lane does something for itself (`alone`) --, and stores
-        for those."""
+        for those.  In a loop over a family's members one of the warp's is at
+        one of them anyway."""
         if not when:
             yield
             return
         self.live = self.asked(when)
-        if single:
+        if single or self.turns is not None:
             yield
         else:
             if self.areas is not None:
@@ -288,6 +295,8 @@ class _SlotTrip(_LaneTrip):
         """As `_LaneTrip.own`, or the value the lane holds (`_Carried`)."""
         if tensor.is_tmp:
             return super().own(tensor, row, col)
+        if self.turns is not None and self.turns.has(tensor):
+            return self.turns.take(self, tensor, row)
         if id(tensor) in self.moved:
             return super().own(tensor, row, col)
         col = self.narrowed(tensor, col)
@@ -930,6 +939,8 @@ class _Areas:
                 'mul', INDEX, b.op('div', INDEX, lane, columns, hint='g'),
                 area.tail, hint='g'), hint='c')
         lower = int(area.tensor.bbox.lower()[0])
+        if not isinstance(row, int):
+            first, row = _index(b, 'add', first, row, 'a'), 0
         return _index(b, 'add', first, area.place + row - lower, 'a')
 
     def advance(self, trip) -> None:
@@ -1016,6 +1027,11 @@ class _Areas:
         """The number at `row` of the lane's column, out of its place."""
         b = trip.builder
         area = self.areas[id(tensor)]
+        if not isinstance(row, int):
+            # One that the lane chooses.
+            self.used.add(id(tensor))
+            return b.load(self.buffer, self.column(trip, area, row),
+                          type_=trip.fp, uniform=Uniformity.LANE, hint='e')
         lower = int(tensor.bbox.lower()[0])
         width, first = area.unit, row
         while width > 1:
@@ -1134,7 +1150,66 @@ def _slot_tails(group, symbols, areas):
         () if areas is None else areas.all))
 
 
-def _slot_chained(builder, context, group, symbols) -> list:
+def _each_in_turn(trips, turns) -> None:
+    """The phases of a family (`_Turns`), `trips` of the loop's body: where an
+    element of the warp takes part in one of its members, each goes through
+    them for one of its own after the other, until none has any left."""
+    head, b, areas = trips[0], turns.builder, trips[0].areas
+    left = turns.wanted(head)
+    some = b.op('ne', BOOL, left, 0, hint='some')
+    again = [next(head.again, False) for trip in trips
+             for _ in range(trip.computes + len(trip.fused))]
+    used: Set[int] = set()
+    if areas is not None:
+        # Declared for the passes behind the loop as well, and the warp may
+        # have met in none of its trips (`under`).
+        areas.memory(head)
+        used = set(areas.used)
+    carried = head.carried
+    shared = None if carried is None else carried.shared
+    with head.region(head.any(some)):
+        if any(again):
+            head.reread()
+        head.live = some
+        turns.read(head)
+        head.live, head.lent = None, {}
+        if carried is not None:
+            carried.shared = {key: tuple(map(dict, both))
+                              for key, both in shared.items()}
+        loop = b.while_(left, hint='left', uniform=Uniformity.LANE,
+                        most=len(turns.alike.whens))
+        with loop:
+            turns.begin(loop.induction)
+            here = b.op('ne', BOOL, loop.induction, 0, hint='in')
+            for trip in trips:
+                trip.turns, trip.again = turns, iter(())
+                trip.votes = {trip.condition(turns.alike.whens[0]): here}
+                _slots(trip)
+            rest = b.op('bitxor', INDEX, loop.induction, turns.at,
+                        hint='left')
+            loop.exit_when(b.op('eq', BOOL, head.any(b.op(
+                'ne', BOOL, rest, 0, hint='some')), 0, hint='done'))
+            loop.yield_(rest)
+    if carried is not None:
+        carried.shared = shared
+    if areas is not None:
+        areas.used |= used
+
+
+def _of_the_member(builder, context, symbols, pointers, turns) -> dict:
+    """The symbols of the family's tensors, by the `id` of the first member's,
+    for the one that each lane is at: `pointers` are the bindings of all."""
+    out = {}
+    for tensor, members in turns.alike.own.items():
+        symbol = symbols[tensor].clone()
+        symbol.name = f'{symbol.name}_{builder.next_index()}'
+        GetChosenPtr(context, [pointers[id(member)] for member in members],
+                     symbol, turns.spelled).gen_ir(builder)
+        out[tensor] = symbol
+    return out
+
+
+def _slot_chained(builder, context, group, symbols, pointers) -> list:
     """A trip of a chained section in the slot form
     (`element_group.Lanes.phases`): its phases one after another in each
     warp, a lane its column of each -- reading back its column of the order
@@ -1143,7 +1218,9 @@ def _slot_chained(builder, context, group, symbols) -> list:
     shuffles of
     theirs -- the scaled copies of a phase's output from the column the
     lane holds, and a phase of copies alone each lane its columns of them.
-    The phases' trips, for their tables."""
+    Those that are there for each member of a family in a loop over them
+    (`_each_in_turn`), which chooses among the `pointers` of its tensors.  The
+    phases' trips, for their tables."""
     from tensorforge.plan import element_group
     section = group.section
     trips = []
@@ -1160,7 +1237,9 @@ def _slot_chained(builder, context, group, symbols) -> list:
               for t in (step.dest, *(() if step.when else step.reads()))}
     common.update(id(t) for part in section.by_rows
                   for t in (*part.inputs(), *part.results))
-    for phase, plan in zip(section.phases(), group.lanes.phases):
+
+    def made(phase, plan, symbols):
+        """The trip of a phase."""
         if phase.main:
             sub = dataclasses.replace(
                 group, section=section.phase_section(phase), lanes=plan)
@@ -1181,12 +1260,27 @@ def _slot_chained(builder, context, group, symbols) -> list:
                       for step in section.steps if step.shift}
         trip.areas, trip.common = areas, common
         trip.again, trip.tails = again, tails
+        trip.fused = tuple(phase.scales)
         if not trips:
             trip.hear(section)
             trip.ask(section, group.lanes.phases)
             _by_rows(trip, section.rows)
-        trip.fused = tuple(phase.scales)
-        _slots(trip)
         trips.append(trip)
+        return trip
+    read = [t for step in section.steps for t in step.reads()]
+    sought = {each.turn: each.sought for each in element_group.slot_passes(
+        section, group.lanes.phases)} if section.alike else {}
+    for alike, run in itertools.groupby(
+            zip(section.phases(), group.lanes.phases),
+            key=lambda each: section.in_turn(each[0])):
+        if alike is None:
+            for phase, plan in run:
+                _slots(made(phase, plan, symbols))
+            continue
+        turns = _Turns(builder, alike, read,
+                       sought[section.alike.index(alike)])
+        here = {**symbols, **_of_the_member(builder, context, symbols,
+                                            pointers, turns)}
+        _each_in_turn([made(phase, plan, here) for phase, plan in run], turns)
     _by_rows(trips[-1], section.tail)
     return trips
