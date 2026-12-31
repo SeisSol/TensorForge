@@ -594,11 +594,17 @@ class Operations:
             int(self.tensors[name].storage_volume()), apart)]
 
     def build(self, arch='sm_90', backend='cuda', **options):
+        """The generator that built the kernel.  What `ir_debug` finds between
+        the passes is an error."""
         generator = Generator(self.descriptions, Context(
             arch=arch, backend=backend, fp_type=self.datatype,
             options=Options(**options)))
-        with contextlib.redirect_stdout(io.StringIO()):
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
             generator.generate()
+        found = [line for line in said.getvalue().splitlines()
+                 if line.startswith('pir: ')]
+        assert found == [], '\n'.join(found)
         return generator
 
     def wrong(self, arch='sm_90', races=None, batch=2, masked=(), blocks=1,

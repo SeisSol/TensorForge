@@ -72,6 +72,31 @@ def test_no_numbers_of_an_operand_that_is_not_declared(declared, right):
         ke.evaluate_wave(text, 2, globals_only=True)
 
 
+_USED = 'm0[threadIdx.x] = v1_a;'
+_DECLARED = 'float v1_a = 2.0f;'
+
+
+@pytest.mark.parametrize('lines,right', [
+    ([_DECLARED, '{', _USED, '}'], True),
+    (['{', _DECLARED, _USED, '}'], True),
+    (['{', _DECLARED, '}', _USED], False),
+    (['{', _DECLARED, '}', '{', _USED, '}'], False),
+    (['if (threadIdx.x < 2) {', _DECLARED, _USED, '}', 'else {', _USED, '}'],
+     False),
+    (['for (int v1_a = 2; v1_a < 3; ++v1_a) {', _USED, '}'], True),
+    (['for (int v1_a = 2; v1_a < 3; ++v1_a) {', '}', _USED], False)])
+def test_a_value_is_used_inside_the_braces_that_declare_it(lines, right):
+    """A lane keeps every name that it has met, so that the numbers do not
+    show it: no compiler takes such a text."""
+    text = '\n'.join(['__global__ void kernel(float * m0) {', *lines, '}'])
+    if right:
+        memory = ke.evaluate_wave(text, 2, globals_only=True)
+        assert [memory['m0', lane] for lane in range(2)] == [2.0, 2.0]
+        return
+    with pytest.raises(ke.Abort, match='v1_a: used outside of the braces'):
+        ke.evaluate_wave(text, 2, globals_only=True)
+
+
 def test_a_body_without_a_head_names_its_operands_itself():
     """As the tests of a pass write one."""
     memory = ke.evaluate_wave('void k() {\n  m0[threadIdx.x] = m1[3];\n}', 2,

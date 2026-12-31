@@ -34,6 +34,7 @@ from __future__ import annotations
 import ast
 import functools
 import hashlib
+import itertools
 import math
 import re
 import struct
@@ -5250,6 +5251,39 @@ def _parenthesized(text: str) -> bool:
     return depth <= 0
 
 
+#: A name that the emitter numbers: that of one value, in the whole text.
+_NUMBERED = re.compile(r'\bv\d+(?:_\w+)?\b')
+
+
+def _in_scope(body: List) -> List:
+    """`body`, whose values are named inside the braces that declare them.
+
+    The run itself would not notice, since a lane keeps every name that it
+    has met.  Where a name stands first, there it is declared."""
+    homes: Dict[str, int] = {}
+    scopes = itertools.count()
+
+    def names(text: str, within: Tuple[int, ...]) -> None:
+        for name in _NUMBERED.findall(text):
+            if homes.setdefault(name, within[-1]) not in within:
+                raise Abort(f'{name}: used outside of the braces that declare '
+                            f'it: {text!r}')
+
+    def walk(block: List, within: Tuple[int, ...]) -> None:
+        within = (*within, next(scopes))
+        for kind, *parts in block:
+            # What a loop's head declares belongs to the loop.
+            inner = (*within, next(scopes)) if kind == 'for' else within
+            for part in parts:
+                if isinstance(part, str):
+                    names(part, inner)
+                elif part:
+                    walk(part, inner)
+
+    walk(body, ())
+    return body
+
+
 def parse(src: str) -> List:
     """Line-based parse into nested statement nodes."""
     lines = []
@@ -5330,7 +5364,7 @@ def parse(src: str) -> List:
             out.append(('expr', t.rstrip(';')))
         return out
 
-    return block()
+    return _in_scope(block())
 
 
 def _kernel_start(src: str) -> int:
