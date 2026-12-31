@@ -2522,6 +2522,16 @@ declare('keep_own',
             'The vendor table decides by default -- AMD and NVIDIA yes, '
             'Intel no.')
 
+declare('branch_arms',
+        default=True,
+        parse=parse_bool,
+        doc='Compute what one arm of a selection alone needs under the '
+            'selection\'s condition, where that is dear: an exponential, two '
+            'roots (`pir.arms`).  A wave none of whose lanes takes the arm '
+            'passes it over, as in most trips of an iteration that few '
+            'points have to bound; one whose lanes take both computes what '
+            'it did, and a branch.')
+
 declare('short_literals',
         rule=lambda target: target.prefs.short_literals,
         parse=parse_bool,

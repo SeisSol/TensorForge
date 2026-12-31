@@ -42,17 +42,18 @@ from .tensors import tensor_descriptors
 from .block_reads import spmd_run_lanes
 from .lane_bases import element_accesses, lane_addresses, lane_bases
 from .picks import write_out_picks
-from .pipeline import (Atomics, BodyContext, CarryTrips, Forward, GroupRows,
-                       KeepOwn, KeepUnsharded, MoveLoads, PlaceBarriers,
-                       PlaceBuffers, Prefetch, ScaleSums, ShardLoads,
-                       WrapLoads, optimize, standard_pipeline)
+from .pipeline import (Atomics, BodyContext, BranchArms, CarryTrips, Forward,
+                       GroupRows, KeepOwn, KeepUnsharded, MoveLoads,
+                       PlaceBarriers, PlaceBuffers, Prefetch, ScaleSums,
+                       ShardLoads, WrapLoads, optimize, standard_pipeline)
 from .shards import holds_shards
 from .emit import Emitter, emit
 from . import engines
 
 __all__ = [
     'ANY_EFFECT', 'BOOL', 'INDEX', 'SIZE', 'TOKEN', 'Access', 'AliasClass',
-    'Arena', 'Atomics', 'BodyContext', 'BufferType', 'CarryTrips', 'Effect',
+    'Arena', 'Atomics', 'BodyContext', 'BranchArms', 'BufferType',
+    'CarryTrips', 'Effect',
     'Emitter', 'Forward', 'IRBuilder', 'IRError', 'MemSpace', 'Op', 'Operand',
     'Region', 'engines',
     'ScalarType', 'Stmt', 'TokenType', 'Value', 'access_of',

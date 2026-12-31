@@ -1517,6 +1517,11 @@ class AbstractInstruction(ABC):
       # A no-op on a body whose batch loop reads no group's rows so
       # (`BatchLoop._gen_grouped_ir`).
       rows = pir.GroupRows(builder.scratch, context.target.lexic.pick)
+    arms = None
+    if options.branch_arms and not _explicit_simd(context):
+      # A thread of an explicit vector holds all the lanes: their conditions
+      # are a mask, and no branch asks one.
+      arms = pir.BranchArms(report=carries)
     numbers = None
     if options.short_literals:
       numbers = pir.ScaleSums(builder.scratch, context.target.holds_number,
@@ -1538,8 +1543,8 @@ class AbstractInstruction(ABC):
                         place=place, barriers=barriers, prefetch=prefetch,
                         shards=held, rows=rows, carry=carried,
                         atomics=added, forward=forwarded,
-                        early_forward=early, own=own, numbers=numbers,
-                        handed_on=handed_on,
+                        early_forward=early, own=own, arms=arms,
+                        numbers=numbers, handed_on=handed_on,
                         picks=_picks(options, builder, carries),
                         where='shared body')
     setprio = getattr(options, 'amd_setprio', '') or ''

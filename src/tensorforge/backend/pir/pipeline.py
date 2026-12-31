@@ -40,6 +40,7 @@ from .allocate import allocate
 from .atomics import accumulate_atomically
 from .forward import drop_promises, forward_memory
 from .immediates import scale_sums
+from .arms import branch_arms
 from .sink import sink_numbers
 from .barriers import place_barriers
 from .blocks import RegisterBlocks
@@ -570,6 +571,29 @@ class KeepOwn(Pass):
                            leaving=self._leaving)
 
 
+class BranchArms(Pass):
+    """Form what one arm of a selection alone needs under its condition,
+    where that is dear (`arms.branch_arms`).
+
+    Behind everything that merges computations or takes a load from where a
+    lane stored it, the register images and their values among them: who
+    reads what an arm is formed of is settled there.  Under the explicit
+    vector a condition of the lanes' own is a mask, which has no branch.
+    `report` collects what was branched.
+    """
+
+    name = 'arms'
+    requires = ('flat',)
+    preserves = ('flat',)
+    is_transform = True
+
+    def __init__(self, report: Optional[List[str]] = None):
+        self._report = report
+
+    def run(self, pc: BodyContext) -> None:
+        pc.body = branch_arms(pc.body, report=self._report)
+
+
 class ScaleSums(Pass):
     """Make a sum's numbers ones its instructions hold
     (`immediates.scale_sums`).
@@ -685,7 +709,8 @@ def standard_pipeline(debug: str = '',
                       pin_crosslane: str = '',
                       explicit_simd: bool = False,
                       handed_on: Optional[List[Stmt]] = None,
-                      picks: Optional[Callable] = None) -> PassManager:
+                      picks: Optional[Callable] = None,
+                      arms: Optional[BranchArms] = None) -> PassManager:
     """The passes every body goes through, in their order.
 
     ``fold`` runs first: it turns expressions into constants and removes
@@ -846,7 +871,12 @@ def standard_pipeline(debug: str = '',
     (`RegisterBlocks.remat`).  Ahead of the allocator and the barriers,
     which the loads it adds read nothing of, and of the scheduler.
 
-    ``numbers``, where asked for, runs behind all of these: a sum whose
+    ``arms``, where asked for, runs behind all of these: what one arm of a
+    selection alone needs is formed under its condition (`BranchArms`).
+    Ahead of the barriers and the scheduler: it moves statements, though none
+    that touches more than a lane's registers.
+
+    ``numbers``, where asked for, runs behind them: a sum whose
     numbers the instruction does not hold is formed with integers and one
     factor (`ScaleSums`).  Ahead of the allocator, the barriers and the
     scheduler, which it does not concern: it touches no memory and moves no
@@ -942,6 +972,8 @@ def standard_pipeline(debug: str = '',
         pm.add(Rewrite('remat', blocks.remat, preserves=('flat',),
                        when=lambda pc: pc.register_spill in ('remat',
                                                              'shared')))
+    if arms is not None:
+        pm.add(arms)
     if numbers is not None:
         pm.add(numbers)
     if place is not None:
@@ -978,6 +1010,7 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
              forward: Optional[Forward] = None,
              early_forward: Optional[Forward] = None,
              own: Optional[KeepOwn] = None,
+             arms: Optional[BranchArms] = None,
              numbers: Optional[ScaleSums] = None,
              handed_on: Optional[List[Stmt]] = None,
              picks: Optional[Callable] = None,
@@ -994,8 +1027,9 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
     sum, and ``forward`` takes a load from where its own lane's store took
     the value -- ``early_forward`` a load of memory, ahead of the atomics
     and of the cover's count; ``own`` keeps a buffer every lane reads only
-    what it wrote itself in registers; ``numbers`` makes a sum's numbers ones
-    the instruction holds;
+    what it wrote itself in registers; ``arms`` forms what one arm of a
+    selection alone needs under its condition; ``numbers`` makes a sum's
+    numbers ones the instruction holds;
     ``convert_guards`` lowers a lane guard to selects under SPMD as well
     (`Options.convert_lane_guards`);
     ``register_blocks`` declares a register image as blocks
@@ -1045,7 +1079,8 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
     standard_pipeline(debug, wrap, place, barriers, move, prefetch,
                       shards, rows, carry, atomics, forward,
                       early_forward, own, blocks, numbers,
-                      pin_crosslane, explicit_simd, handed_on, picks).run(pc)
+                      pin_crosslane, explicit_simd, handed_on, picks,
+                      arms).run(pc)
     if diagnostics is not None:
         diagnostics.extend(pc.diagnostics)
     return pc.body

@@ -66,6 +66,7 @@ WRITER = SRC / 'backend/writer.py'
 
 AHEAD = PIR / 'ahead.py'
 ALLOC = PIR / 'allocate.py'
+ARMS = PIR / 'arms.py'
 ASYNCMEM = PIR / 'asyncmem.py'
 ATOMICS = PIR / 'atomics.py'
 BANKS = PIR / 'banks.py'

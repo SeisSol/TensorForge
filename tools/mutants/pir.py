@@ -561,7 +561,8 @@ GROUPS = {
         ("the pass left out of the pipeline",
          sub(PIPE, "    if numbers is not None:\n        pm.add(numbers)\n", "", 1)),
         ("the pass not handed to the batch loop's body",
-         sub(ABSTR, "early_forward=early, own=own, numbers=numbers,\n", "early_forward=early, own=own,\n", 1)),
+         sub(ABSTR, "                        numbers=numbers, handed_on=handed_on,\n",
+             "                        handed_on=handed_on,\n", 1)),
     ]),
 
     # Reads of a register written in place are never shared, merged or hoisted across the write: the builder's keys
