@@ -208,8 +208,8 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from .ahead import Clone, ElementLoop, Refusal, behind_defs, counted
 from .asyncmem import strip_commits
-from .core import (BOOL, INDEX, Effect, MemSpace, Op, Region, Stmt, Value,
-                   replace, retires, walk_stmts)
+from .core import (BOOL, INDEX, Effect, MemSpace, Op, Region, Stmt, TokenType,
+                   Value, replace, retires, walk_stmts)
 from .entries import Pressure, cheap_to_hold, is_entry
 from .passes import substitute
 from .transfers import (Transfer, executed, memory_path, neutral, opaque,
@@ -851,6 +851,45 @@ def _closure(s: Stmt, deps: Sequence[Stmt]) -> List[Stmt]:
     return out
 
 
+@dataclass
+class _Retired:
+    """A wait of the loop, and what of the transfers it retires the loop
+    carries: several may share one."""
+    wait: Stmt
+    #: A copy's token, by the id of the one the loop had -> the one a trip
+    #: comes in with, and the one the last trip leaves.
+    held: Dict[int, Value] = field(default_factory=dict)
+    left: Dict[int, Value] = field(default_factory=dict)
+    #: The buffers with a stage for each of two trips, and the window of each
+    #: that the transfer ahead of the loop fills.
+    windows: List[Tuple[Value, Value]] = field(default_factory=list)
+
+    def inside(self) -> Stmt:
+        """The wait in the loop, for what the trip came in with."""
+        return replace(self.wait, args=tuple(
+            self.held.get(a.id, a) if isinstance(a, Value) else a
+            for a in self.wait.args))
+
+    def behind(self) -> Stmt:
+        """The wait behind the loop, for what the last trip leaves in flight:
+        what the loop carries and nothing else, since a trip has waited for
+        the copies that it made for itself.  Behind the loop a buffer with
+        two stages is the window that was filled ahead of it: the one the
+        loop read is a window of the loop.  With the wait's attributes: a
+        bulk copy's is the wait on its barrier, which it names."""
+        accesses = self.wait.accesses
+        for buffer, window in self.windows:
+            accesses = tuple(replace(a, base=window)
+                             if same(a.base, buffer) else a for a in accesses)
+        return Stmt(op=self.wait.op, args=tuple(
+            self.left[a.id] if isinstance(a, Value) and a.id in self.left
+            else a for a in self.wait.args
+            if not (isinstance(a, Value) and isinstance(a.type, TokenType)
+                    and a.id not in self.left)),
+            pure=False, movable=True, effect=self.wait.effect,
+            accesses=accesses, attrs=self.wait.attrs)
+
+
 class _Rewrite:
     """A loop with its plans carried out: `(before, loop, after)`."""
 
@@ -1081,12 +1120,12 @@ class _Rewrite:
         # other arm (`_early`).
         early_rest: List[Tuple[_Plan, List[Stmt]]] = []
         early_guard: List[Tuple[_Plan, List[Stmt], List[Stmt]]] = []
-        waits: Dict[int, Stmt] = {}
+        #: By a wait's `id`, in the order of the first transfer of each.
+        retired: Dict[int, _Retired] = {}
         inits: List[Value] = []
         carried: List[Value] = []
         yields: List[Value] = []
         results: List[Value] = []
-        after: List[Stmt] = []
         for p in self.plans:
             # The dependencies, once each: two transfers out of one pointer
             # share its copies.
@@ -1146,31 +1185,19 @@ class _Rewrite:
                 raise Refusal('the peel and the tail issue different copies')
             args = [self._fresh(t) for t in originals]
             ends = [self._fresh(t) for t in originals]
-            in_loop = {t.id: a for t, a in zip(originals, args)}
-            past = {t.id: e for t, e in zip(originals, ends)}
-            waits[id(p.wait)] = replace(p.wait, args=tuple(
-                in_loop.get(a.id, a) if isinstance(a, Value) else a
-                for a in p.wait.args))
-            accesses = p.wait.accesses
+            wait = retired.setdefault(id(p.wait), _Retired(p.wait))
+            wait.held.update((t.id, a) for t, a in zip(originals, args))
+            wait.left.update((t.id, e) for t, e in zip(originals, ends))
             if p.rotate:
-                # Behind the loop the buffer is the peel's window: the stage
-                # the loop read is a window of the loop.
-                peel_win = peel_copy.mapping[p.transfer.dest.id]
-                accesses = tuple(replace(a, base=peel_win)
-                                 if same(a.base, p.transfer.dest) else a
-                                 for a in accesses)
-            # The wait it was, with its attributes: a bulk copy's is the
-            # wait on its barrier, which it names.
-            after.append(Stmt(op=p.wait.op, args=tuple(
-                past.get(a.id, a) if isinstance(a, Value) else a
-                for a in p.wait.args), pure=False, movable=True,
-                effect=p.wait.effect, accesses=accesses,
-                attrs=p.wait.attrs))
+                wait.windows.append((p.transfer.dest,
+                                     peel_copy.mapping[p.transfer.dest.id]))
             inits += peel_tokens
             carried += args
             yields += tail_tokens
             results += ends
 
+        waits = {key: r.inside() for key, r in retired.items()}
+        after = [r.behind() for r in retired.values()]
         if carry:
             inits += [first_word, second_word]
             carried += [own, nxt]

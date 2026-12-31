@@ -23,7 +23,7 @@ has no offset until the allocator gives it one.
 """
 
 from .core import (ANY_EFFECT, BOOL, INDEX, SIZE, TOKEN, Access, AliasClass,
-                   BufferType, Effect,
+                   BrokenRule, BufferType, Effect,
                    IRError, MemSpace, Op, Operand, Region, ScalarType, Stmt,
                    TokenType, Value, accesses_conflict, collect_accesses,
                    collect_effect, def_use, defined_within, dump, free_values,
@@ -45,22 +45,24 @@ from .picks import write_out_picks
 from .pipeline import (Atomics, BodyContext, BranchArms, CarryTrips, Forward,
                        GroupRows, KeepOwn, KeepUnsharded, MoveLoads,
                        PlaceBarriers, PlaceBuffers, Prefetch, ScaleSums,
-                       ShardLoads, WrapLoads, optimize, standard_pipeline)
+                       ShardLoads, WrapLoads, insist, optimize,
+                       standard_pipeline)
 from .shards import holds_shards
 from .emit import Emitter, emit
 from . import engines
 
 __all__ = [
     'ANY_EFFECT', 'BOOL', 'INDEX', 'SIZE', 'TOKEN', 'Access', 'AliasClass',
-    'Arena', 'Atomics', 'BodyContext', 'BranchArms', 'BufferType',
-    'CarryTrips', 'Effect',
+    'Arena', 'Atomics', 'BodyContext', 'BranchArms', 'BrokenRule',
+    'BufferType', 'CarryTrips', 'Effect',
     'Emitter', 'Forward', 'IRBuilder', 'IRError', 'MemSpace', 'Op', 'Operand',
     'Region', 'engines',
     'ScalarType', 'Stmt', 'TokenType', 'Value', 'access_of',
     'accesses_conflict', 'check_barrier_budget', 'check_tokens',
     'collect_accesses', 'collect_effect',
     'cse', 'dce', 'cluster_loads', 'flatten_scopes', 'if_convert', 'pressure', 'def_use', 'defined_within', 'dump', 'emit', 'fold',
-    'free_values', 'licm', 'load_cse', 'may_alias', 'optimize', 'place_commits',
+    'free_values', 'insist', 'licm', 'load_cse', 'may_alias', 'optimize',
+    'place_commits',
     'schedule_async', 'standard_pipeline', 'strip_commits',
     'substitute', 'verify', 'GroupRows', 'KeepOwn', 'KeepUnsharded',
     'MoveLoads', 'holds_shards',

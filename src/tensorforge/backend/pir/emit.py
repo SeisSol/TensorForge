@@ -27,7 +27,7 @@ from tensorforge.common.matrix.tensor import Tensor
 
 from tensorforge.common.operation import Operation
 from . import block_reads, engines
-from .core import (BufferType, Effect, IRError, MemSpace, Op, Operand,
+from .core import (RELAXED, BufferType, Effect, IRError, MemSpace, Op, Operand,
                    Participants, Qual, ScalarType, Stmt, TokenType, Uniformity,
                    Value, base_elem, def_use, retires, walk_stmts)
 from .passes import unread
@@ -2192,7 +2192,7 @@ class Emitter:
                 nontemporal = self._cache_policy(s, dt, width)
             pointer, addr = self._placed(s, addr)
             access = self.elem_access(s.args[0], addr, v.type,
-                                      s.attr('align') == 'relaxed',
+                                      s.attr('align') == RELAXED,
                                       bool(s.attr('volatile')), pointer)
             # `extern` is the name the macro layer already gave this value.
             # Emitting under it is what lets a named load take the structured
@@ -2235,7 +2235,7 @@ class Emitter:
                 return
             pointer, addr = self._placed(s, addr)
             access = self.elem_access(s.args[0], addr, vt,
-                                      s.attr('align') == 'relaxed',
+                                      s.attr('align') == RELAXED,
                                       bool(s.attr('volatile')), pointer)
             # A store to global memory goes through the lexic, the same way
             # `Op.LOAD` above goes through `glb_load`: the nontemporal hint is

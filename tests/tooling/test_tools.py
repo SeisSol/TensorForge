@@ -35,10 +35,12 @@ import re
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from harness import places
+from tensorforge.backend.pir import BrokenRule
 
 #: These generate a few hundred kernels between them, so the file costs some
 #: minutes.  Marked slow so a working run is one deselect away, and left in
@@ -178,6 +180,16 @@ def test_two_trees_are_compared_by_what_they_generate(tmp_path):
     theirs = _render(other, tmp_path / "theirs")
     assert {name for name in here if "// theirs" not in theirs[name]} == {
         name for name in here if here[name].startswith("FAILED: ")}
+
+
+def test_a_finding_of_the_verifier_is_a_kernel_that_was_not_generated():
+    """The pool of `tools/render_corpus.py` waits for good for the answer of a
+    worker that ends on an error which is no `Exception`."""
+    def descr_list():
+        raise BrokenRule('what it was')
+    assert _tool('render_corpus').render(
+        SimpleNamespace(descr_list=descr_list),
+        'cuda') == 'FAILED: BrokenRule: what it was\n'
 
 
 def test_the_runner_agrees_with_the_suite(tmp_path, monkeypatch, capsys):

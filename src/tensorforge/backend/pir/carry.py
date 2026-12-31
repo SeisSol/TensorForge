@@ -1930,8 +1930,7 @@ class _Carrier:
             out.append(replace(
                 s, args=(image, slot),
                 accesses=(Access(Effect.READ, MemSpace.REGISTER, image),),
-                attrs=tuple((k, v) for k, v in s.attrs
-                            if k in ('extern', 'other', 'width'))))
+                attrs=kept_facts(s, 'extern', 'other')))
         else:
             out.append(replace(
                 s, args=(image, s.args[1], slot),

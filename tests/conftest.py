@@ -55,6 +55,10 @@ _CACHE_ROOT = Path(os.environ.get(
     str(Path.home() / ".cache" / "tensorforge-tests"),
 ))
 
+# What the verifier finds in a body that a test builds is an error, wherever
+# the text would have come out right all the same (`Options.ir_verify`).
+os.environ.setdefault("TF_IR_VERIFY", "ends")
+
 # tensorforge_aux.{cu,cpp} sit here; the build needs the include dir.
 TENSORFORGE_INCLUDE = HERE.parent / "src" / "tensorforge" / "include"
 

@@ -44,6 +44,15 @@ class IRError(Exception):
     """Raised by the verifier and by malformed IR construction."""
 
 
+class BrokenRule(BaseException):
+    """A body breaks a rule of the verifier where that is an error
+    (`Options.ir_verify`).
+
+    No `Exception`: a generator tries builds and drops the ones that fail
+    -- a run of operations merged, a tuner's candidate -- and the kernel it
+    then builds another way would say nothing of the finding."""
+
+
 # --------------------------------------------------------------------------- #
 # Types
 # --------------------------------------------------------------------------- #
@@ -525,6 +534,13 @@ def base_space(base) -> Optional[MemSpace]:
         return None
     space = MemSpace.from_symbol_type(stype)
     return None if space is MemSpace.UNKNOWN else space
+
+
+#: The claim of a wide access that proves no alignment and needs none: it is
+#: spelled with a type that declares an element's alone.  Legal at any base;
+#: the compiler splits it rather than emitting a transfer the hardware needs
+#: aligned.
+RELAXED = 'relaxed'
 
 
 def base_elem(base) -> Optional[Datatype]:

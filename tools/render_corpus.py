@@ -66,7 +66,9 @@ def render(case, backend):
                                 options=Options(**getattr(case, 'OPTIONS', {}))),
                         attrs=getattr(case, 'ATTRS', None))
         gen.generate()
-    except Exception as raised:
+    except BaseException as raised:  # noqa: BLE001
+        # `pir.BrokenRule` as well: the pool waits for the answer of a worker
+        # that ends on one.
         return f'FAILED: {type(raised).__name__}: {raised}\n'
     return '\n'.join(f'// === {name} ===\n{getattr(gen, get)() or ""}\n'
                      for name, get in SECTIONS.items())

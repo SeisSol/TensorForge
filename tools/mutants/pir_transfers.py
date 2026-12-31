@@ -186,8 +186,8 @@ GROUPS = {
          sub(PASSES, "_NO_KEY = frozenset(('transfer', 'unstored', 'asked_by')",
              "_NO_KEY = frozenset(('unstored', 'asked_by')", 1)),
         ('a scope a transfer opened kept by flatten',
-         sub(PASSES, "                and all(k == 'transfer' for k, _ in s.attrs)\n",
-             '                and not s.attrs\n', 1)),
+         sub(PASSES, "            and all(k == 'transfer' for k, _ in s.attrs)\n",
+             '            and not s.attrs\n', 1)),
         ('the tag of a scope flatten takes away dropped',
          sub(PASSES, '            out.extend(s.regions[0].body if tag is None\n'
                      '                       else (tagged(x, tag) for x in s.regions[0].body))\n',

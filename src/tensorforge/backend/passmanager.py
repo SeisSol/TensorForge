@@ -73,6 +73,10 @@ class PassContext:
         """Check the IR after `stage` -- `'build'` before the first pass -- and
         dump it where `debug` asks for that.  Called only under `ir_debug`."""
 
+    def must_hold(self, stage: str) -> None:
+        """Raise where the IR as `stage` left it breaks a rule.  Called only
+        under `ir_verify`."""
+
 class Pass:
     """Base class.
 
@@ -98,12 +102,15 @@ class Pass:
 
 class PassManager:
     def __init__(self, debug: str = '', given: Sequence[str] = (),
-                 delivers: Sequence[str] = ()):
+                 delivers: Sequence[str] = (), verify: str = 'off'):
         self._passes: List[Pass] = []
         #: What the `ir_debug` option said, passed in rather than read here:
         #: a pipeline is built per generation and the options belong to the
         #: context that asked for it.
         self._debug = debug
+        #: What the `ir_verify` option said: the IR is looked at ahead of the
+        #: first pass unless `off`, and behind each of them under `passes`.
+        self._verify = verify
         #: Facts the IR has on entry, which the passes may require without an
         #: earlier pass providing them -- the output of another pipeline.
         self._given = tuple(given)
@@ -137,6 +144,8 @@ class PassManager:
                 f'does not have it')
         if self._debug:
             pc.check('build', self._debug)
+        if self._verify != 'off':
+            pc.must_hold('build')
         for p in self._passes:
             if not p.enabled(pc):
                 continue
@@ -150,6 +159,8 @@ class PassManager:
                 pc.invalidate(keep=tuple(p.preserves) + tuple(p.provides))
             if self._debug:
                 pc.check(p.name, self._debug)
+            if self._verify == 'passes':
+                pc.must_hold(p.name)
         missing = [r for r in self._delivers if not pc.has(r)]
         if missing:
             raise GenerationError(

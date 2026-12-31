@@ -55,6 +55,7 @@ from .banks import _TABLE_READ, _window_access
 from .blocks import _rebuild
 from .core import (INDEX, BufferType, Effect, MemSpace, Op, ScalarType, Stmt,
                    Value)
+from .engines import width_of
 from .shards import _BIN, _Indices, _NotStatic
 
 
@@ -247,14 +248,19 @@ def stop_at_end(body: Tuple[Stmt, ...], extents: Mapping[str, int],
         if reached is None or reached[1] + width <= end:
             continue
         b, value, each = scratch(), s.target[0], []
+        elem, attrs = ScalarType(value.type.base), s.attrs
+        if width > 1:
+            # Each number's read is as wide as a number, and claims nothing.
+            attrs = tuple((k, width_of(elem, base) if k == 'width' else v)
+                          for k, v in attrs if k != 'align')
         for n in range(width):
             at = b.op('add', INDEX, index, n, hint='a') if n else index
             at = b.op('min', INDEX, at, end - 1, hint='a')
             each.append(value if width == 1 else b.value(
-                ScalarType(value.type.base), hint='data',
-                uniform=value.uniformity, layout=value.layout))
-            b.emit(replace(s, target=(each[n],), args=(base, at), attrs=tuple(
-                (k, v) for k, v in s.attrs if width == 1 or k != 'align')))
+                elem, hint='data', uniform=value.uniformity,
+                layout=value.layout))
+            b.emit(replace(s, target=(each[n],), args=(base, at),
+                           attrs=attrs))
         if width > 1:
             b.emit(Stmt(Op.PACK, (value,), tuple(each)))
         stopped[id(s)] = b.finish()

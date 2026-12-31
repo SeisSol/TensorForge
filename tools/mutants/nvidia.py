@@ -45,9 +45,8 @@ GROUPS = {
                    '               for x in walk_stmts(tuple(t.pieces))):\n',
              '        if False:\n', 1)),
         ('the wait behind the loop without its cursor',
-         sub(WRAP, '                effect=p.wait.effect, accesses=accesses,\n'
-                   '                attrs=p.wait.attrs))',
-             '                effect=p.wait.effect, accesses=accesses))', 1)),
+         sub(WRAP, '            accesses=accesses, attrs=self.wait.attrs)\n',
+             '            accesses=accesses)\n', 1)),
         ('a wait for a bulk copy without its cursor',
          sub(BUILD, '        if barrier is not None:\n'
                     '            return self.emit(engines.wait_phase(barrier, tokens, accesses))\n',

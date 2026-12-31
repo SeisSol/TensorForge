@@ -54,15 +54,15 @@ __launch_bounds__(128, 1)
           int32_t a = lead * 2;
           float trip[2]{};
           tensorforge::VectorT<float, 2> tripRead = *(tensorforge::VectorT<float, 2>*)&glb_m1[a];
-          *(tensorforge::VectorT<float, 2>*)&trip[0_i32] = tripRead;
+          *(tensorforge::VectorRelaxedT<float, 2>*)&trip[0_i32] = tripRead;
           __syncwarp();
           #pragma unroll 2
           for (int32_t k0 = 0; k0 < 16; ++k0) {
             int32_t tripAhead = k0 + 1;
             int32_t a = (((tripAhead < 16) ? tripAhead : k0) * 64) + a;
-            tensorforge::VectorT<float, 2> data = *(tensorforge::VectorT<float, 2>*)&trip[0_i32];
+            tensorforge::VectorT<float, 2> data = *(tensorforge::VectorRelaxedT<float, 2>*)&trip[0_i32];
             tensorforge::VectorT<float, 2> tripRead = *(tensorforge::VectorT<float, 2>*)&glb_m1[a];
-            *(tensorforge::VectorT<float, 2>*)&trip[0_i32] = tripRead;
+            *(tensorforge::VectorRelaxedT<float, 2>*)&trip[0_i32] = tripRead;
             float p = data[0];
             float data = s0[k0];
             float data = ir0[0];

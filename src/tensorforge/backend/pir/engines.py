@@ -111,9 +111,9 @@ from typing import (Any, Callable, Dict, Iterator, List, Mapping, NamedTuple,
 from tensorforge.common.basic_types import RUNTIME, Addressing, Datatype
 from tensorforge.plan.terms import TermPlan
 
-from .core import (Access, BufferType, Effect, IRError, MemSpace, Op,
+from .core import (RELAXED, Access, BufferType, Effect, IRError, MemSpace, Op,
                    Operand, Participants, Stmt, Uniformity, Value,
-                   XorSwizzle, walk_stmts)
+                   XorSwizzle, base_elem, walk_stmts)
 
 
 # --------------------------------------------------------------------------- #
@@ -1688,14 +1688,17 @@ def relayout_refusal(s: Stmt) -> Optional[str]:
 
 
 def element_of(type_: Any, base: Any) -> Any:
-    """The element a transfer moves a lane of: the value's, or where the
-    value has no type of its own -- a literal stored -- the buffer's."""
+    """The element a transfer moves a lane of.
+
+    A vector's is the value's, whose bytes a wide access takes as they are.
+    A scalar converts as an assignment does, and what goes to and from the
+    buffer is the buffer's element: a truth value stored among floats is four
+    bytes.  And a value may have no type of its own, a literal stored."""
     elem = getattr(type_, 'base', None)
-    if elem is not None:
+    if elem is not None and getattr(type_, 'length', None) is not None:
         return elem
-    if isinstance(base, Value) and hasattr(base.type, 'elem'):
-        return base.type.elem
-    return getattr(base, 'datatype', None)
+    held = base_elem(base)
+    return elem if held is None else held
 
 
 def width_of(type_: Any, base: Any) -> Optional[int]:
@@ -1888,10 +1891,12 @@ GLOBAL_POLICY = ('nontemporal', 'cache')
 DERIVED = ('width', 'cache')
 
 
-def kept_facts(s: Stmt) -> Tuple:
-    """The attributes an access keeps where a pass points it elsewhere and
-    drops the rest -- at a register, which takes no hint and no alignment:
-    what a lane moves, which is still its value's.
+def kept_facts(s: Stmt, *more: str) -> Tuple:
+    """The attributes a load or a store keeps where a pass points it elsewhere
+    and drops the rest -- at a register, which takes no hint: what a lane
+    moves, which is still its value's, and those named in `more`.  A wide one
+    asks for an element's alignment, whatever memory proved of its address:
+    an array of registers has no more.
 
     Not the buffer engine's (`engine`, `resource`): a register is no buffer.
     Nor do the passes that point a read at shared memory (`trips`, `shards`)
@@ -1899,7 +1904,11 @@ def kept_facts(s: Stmt) -> Tuple:
     to drop, since the engine is taken behind all of them (`pir.buffers`) --
     a read moved to the next element and still naming this element's
     resource would read this element."""
-    return tuple((k, v) for k, v in s.attrs if k == 'width')
+    kept = tuple((k, v) for k, v in s.attrs if k == 'width' or k in more)
+    value = s.target[0] if s.op is Op.LOAD else s.args[1]
+    if getattr(getattr(value, 'type', None), 'length', None) is not None:
+        kept += (('align', RELAXED),)
+    return kept
 
 
 @dataclass(frozen=True)

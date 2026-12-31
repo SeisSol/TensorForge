@@ -1042,6 +1042,8 @@ GROUPS['onecopy'] = ('tests/amd/test_amd_stacked.py -k the_wave_reads -n 4', [
          '                    if True:\n', 1)),
     ('the distance behind the permutation left out of the read',
      sub(SYM,
-         '                              nontemporal=nontemp, cells=cells, shift=away,\n',
-         '                              nontemporal=nontemp, cells=cells,\n', 1)),
+         '                              layout=layout, nontemporal=nontemp, cells=cells,\n'
+         '                              shift=away,\n',
+         '                              layout=layout, nontemporal=nontemp, cells=cells,\n',
+         1)),
 ])

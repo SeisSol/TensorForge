@@ -28,12 +28,12 @@ from tensorforge.common.basic_types import Datatype
 from tensorforge.common.exceptions import GenerationError
 
 from tensorforge.common.basic_types import GeneralLexicon
-from .core import (BOOL, INDEX, SCALAR_LAYOUT, Access, BufferType, CellLanes,
-                   Participants, Effect, IRError, LaneAxis, MemSpace, Op,
-                   Operand, Region, RegisterLayout, ScalarType, Stmt,
-                   TokenType, Value, XorSwizzle, dump, walk_stmts, join_layout,
-                   base_elem, base_space, Uniformity, SIZE, StackedAddress,
-                   collect_accesses)
+from .core import (BOOL, INDEX, RELAXED, SCALAR_LAYOUT, Access, BufferType,
+                   CellLanes, Participants, Effect, IRError, LaneAxis,
+                   MemSpace, Op, Operand, Region, RegisterLayout, ScalarType,
+                   Stmt, TokenType, Value, XorSwizzle, dump, walk_stmts,
+                   join_layout, base_elem, base_space, Uniformity, SIZE,
+                   StackedAddress, collect_accesses)
 from . import engines
 from .repeats import Repeats
 from .roles import Role, RoleSplit, SplitHandle
@@ -194,6 +194,19 @@ def _join(operands) -> Uniformity:
     """A result is only as uniform as its least uniform operand."""
     levels = [a.uniformity for a in operands if isinstance(a, Value)]
     return min(levels) if levels else Uniformity.GRID
+
+
+def _joined_layout(args: Sequence[Operand],
+                   uniform: Uniformity) -> Optional[RegisterLayout]:
+    """The layout of what `args` make elementwise (`join_layout`).  Unknown
+    where every lane holds the same of them and the caller says that what
+    comes of them differs between the lanes (`uniform`): there is something in
+    the text that none of the operands shows."""
+    layout = join_layout(args)
+    if (layout is not None and not layout.is_distributed
+            and uniform <= Uniformity.LANE < _join(args)):
+        return None
+    return layout
 
 
 def _stated(uniform, joined: Uniformity, what: str) -> Uniformity:
@@ -797,7 +810,7 @@ class IRBuilder:
         """
         uniform = _stated(uniform, _join(args), callee)
         if layout is None and keep_layout:
-            layout = join_layout(args)
+            layout = _joined_layout(args, uniform)
         # Shareable on the same terms as `op`, with two properties `op`
         # derives and this one is told: the stated `layout` and the stated
         # `uniform` both go in the key, since two calls that agree on callee
@@ -1844,8 +1857,9 @@ class IRBuilder:
         """
         hint = name if hint is None else hint
         type_ = SIZE if type_ is None else type_
-        layout = SCALAR_LAYOUT if layout is None else layout
         uni = _as_uniformity(uniform)
+        if layout is None and uni > Uniformity.LANE:
+            layout = SCALAR_LAYOUT
         key = _cons_key(Op.CALL, type_, (), extra=(f'extern_{name}', layout, uni))
         shared = self._shared(key)
         if shared is not None:
@@ -2214,17 +2228,17 @@ class IRBuilder:
             attrs += [('other', other)]
         if nontemporal:
             attrs += [('nontemporal', nontemporal)]
+        align = self._claim(align, type_, space)
         if align is not None:
-            # Either a byte count -- what the caller proved about this
-            # address -- or the string `'relaxed'`, meaning the access is
-            # spelled with a type that declares element alignment and so
-            # needs no proof.  What the*caller* proved about this address, in bytes.  A wide
-            # access is spelled as a reinterpret cast, and the cast's legality
-            # is not recoverable from the IR: the address is an expression,
-            # often a string.  So it is carried rather than derived, and
-            # `verify` rejects a wide access that carries nothing -- which
-            # makes "nobody checked" a state the IR cannot be in, without the
-            # IR having to understand the arithmetic.
+            # Either a byte count, what the caller proved about this address,
+            # or `RELAXED`, an access spelled with a type that declares an
+            # element's alignment and so needs no proof.  A wide access is
+            # spelled as a reinterpret cast, and the cast's legality is not
+            # recoverable from the IR: the address is an expression, often a
+            # string.  So it is carried rather than derived, and `verify`
+            # rejects a wide access that carries nothing -- which makes
+            # "nobody checked" a state the IR cannot be in, without the IR
+            # having to understand the arithmetic.
             attrs += [('align', align)]
         if extern:
             # The name the macro layer already handed out.  Without it a load
@@ -2325,6 +2339,7 @@ class IRBuilder:
         attrs = []
         if nontemporal:
             attrs += [('nontemporal', nontemporal)]
+        align = self._claim(align, getattr(value, 'type', None), space)
         if align is not None:
             # See `load`: the alignment a wide access needs is proved by the
             # caller and carried, because the address is an expression the IR
@@ -2341,6 +2356,17 @@ class IRBuilder:
                              effect=kind, attrs=attrs,
                              accesses=(Access(kind, space,
                                               self.alias_root(base), cells),))
+
+    @staticmethod
+    def _claim(align, type_, space) -> Union[int, str, None]:
+        """`align`, what a caller claims of an access of `type_`: where it
+        claims nothing of a wide access to registers, that it asks for an
+        element's alignment alone.  An array of registers has no more, and
+        nobody could prove more of it."""
+        if (align is None and space is MemSpace.REGISTER
+                and getattr(type_, 'length', None) is not None):
+            return RELAXED
+        return align
 
     def _transfer(self, type_, base: Any, nontemporal) -> Tuple:
         """What a `load` or `store` of a value of `type_` through `base`
@@ -3852,7 +3878,8 @@ class IRBuilder:
         # index built out of nothing -- can say so, and there is no other way
         # for it to, since the IR cannot read the text.
         v = self.value(type_, hint=hint, uniform=uniform,
-                       layout=layout if layout is not None else join_layout(args))
+                       layout=(layout if layout is not None
+                               else _joined_layout(args, uniform)))
         self._emit_op(Op.RAWEXPR, (v,), args, pure=pure, movable=movable,
                       effect=Effect.NONE if pure else Effect.UNKNOWN, text=text,
                       attrs=((('crosslane', True),) if crosslane else ())
@@ -4417,9 +4444,8 @@ class _ForHandle:
             builder.counted[self.induction.id] = range(lo, hi, step)
         self.iter_args = tuple(
             builder.value(t, hint=f'acc{i}', uniform=carried,
-                          layout=(inits[i].layout
-                                  if i < len(inits) and isinstance(inits[i], Value)
-                                  else None))
+                          layout=(self._layout(inits[i])
+                                  if i < len(inits) else None))
             for i, t in enumerate(types))
         self.results: Tuple[Value, ...] = ()
         # a token carried through the loop keeps the accesses of its copy
@@ -4430,6 +4456,16 @@ class _ForHandle:
                     builder._token_accesses[arg.id] = acc
                 builder._token_results[arg.id] = builder._token_results.get(init.id, ())
                 builder._token_uniform[arg.id] = builder._token_uniform.get(init.id, True)
+
+    def _layout(self, value: Operand) -> Optional[RegisterLayout]:
+        """How what the loop carries is spread over the lanes, going by
+        `value`: what it starts at, or what a trip yields.  Nothing is known
+        where that is the same in every lane and what is carried is not."""
+        layout = value.layout if isinstance(value, Value) else None
+        if (layout is not None and not layout.is_distributed
+                and _as_uniformity(self._carried) <= Uniformity.LANE):
+            return None
+        return layout
 
     def __enter__(self) -> '_ForHandle':
         self.builder.push((self.induction,) + self.iter_args, kind='for',
@@ -4444,10 +4480,8 @@ class _ForHandle:
         # yielded, and yielding does not redistribute.
         self.results = tuple(
             self.builder.value(t, hint=f'res{i}', uniform=self._carried,
-                               layout=(region.yielded[i].layout
-                                       if i < len(region.yielded)
-                                       and isinstance(region.yielded[i], Value)
-                                       else None))
+                               layout=(self._layout(region.yielded[i])
+                                       if i < len(region.yielded) else None))
             for i, t in enumerate(self._types))
         for res, y in zip(self.results, region.yielded):
             if isinstance(res.type, TokenType) and isinstance(y, Value):
@@ -4500,8 +4534,7 @@ class _ForHandle:
         accumulation produces, and the arg is what the body was built against.
         """
         for arg, val in zip(self.iter_args, values):
-            if (arg.layout is None and isinstance(val, Value)
-                    and val.layout is not None):
+            if arg.layout is None and self._layout(val) is not None:
                 object.__setattr__(arg, 'layout', val.layout)
                 if val.uniformity < arg.uniformity:
                     object.__setattr__(arg, 'uniformity', val.uniformity)

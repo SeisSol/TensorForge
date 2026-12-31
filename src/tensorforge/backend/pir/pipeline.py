@@ -45,7 +45,7 @@ from .sink import sink_numbers
 from .barriers import place_barriers
 from .blocks import RegisterBlocks
 from .carry import carry_trips, keep_own
-from .core import IRError, Stmt, dump
+from .core import BrokenRule, IRError, Stmt, dump
 from .move import cap_cover, move_loads
 from .transfers import memory_path
 from .prefetch import prefetch_hints
@@ -64,11 +64,14 @@ class BodyContext(PassContext):
     def __init__(self, body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
                  convert_guards: bool = False, register_blocks: bool = False,
                  register_values: bool = False, register_spill: str = 'off',
-                 where: str = ''):
+                 where: str = '', lanes: Optional[int] = None):
         super().__init__()
         self.body = body
         #: What built the body, for the findings reported about it.
         self.where = where
+        #: How many lanes a multiplication has, where the caller said
+        #: (`passes.verify`).
+        self.lanes = lanes
         #: Whether the lane is in the type, where a guard over a lane-varying
         #: condition is a mask with no branch to lower it to.
         self.explicit_simd = explicit_simd
@@ -88,8 +91,12 @@ class BodyContext(PassContext):
         self.diagnostics: List[str] = []
         self._reported: frozenset = frozenset()
 
+    def must_hold(self, stage: str) -> None:
+        insist(self.body, self.where if stage == 'build'
+               else f'{self.where} after {stage}', self.lanes)
+
     def check(self, stage: str, debug: str) -> None:
-        found = verify(self.body, strict=False)
+        found = verify(self.body, strict=False, lanes=self.lanes)
         prefix = f'pir: {self.where}: ' if self.where else 'pir: '
         for finding in found:
             if finding not in self._reported:
@@ -98,6 +105,15 @@ class BodyContext(PassContext):
         self._reported = frozenset(found)
         if 'dump' in debug:
             print(f'// pir after {stage}\n{dump(self.body)}')
+
+
+def insist(body: Tuple[Stmt, ...], where: str,
+           lanes: Optional[int] = None) -> None:
+    """Raise `BrokenRule` where `body` breaks a rule of the verifier
+    (`passes.verify`): `where` says which body it is."""
+    found = verify(body, strict=False, lanes=lanes)
+    if found:
+        raise BrokenRule(f'{where}: ' + '\n  '.join(found))
 
 
 class Rewrite(Pass):
@@ -712,7 +728,8 @@ def standard_pipeline(debug: str = '',
                       explicit_simd: bool = False,
                       handed_on: Optional[List[Stmt]] = None,
                       picks: Optional[Callable] = None,
-                      arms: Optional[BranchArms] = None) -> PassManager:
+                      arms: Optional[BranchArms] = None,
+                      check: str = 'off') -> PassManager:
     """The passes every body goes through, in their order.
 
     ``fold`` runs first: it turns expressions into constants and removes
@@ -895,7 +912,7 @@ def standard_pipeline(debug: str = '',
     that adds one has to run ahead of it.  ``pinned`` is delivered like
     ``scheduled``, and ``check-pins`` refuses a body with a value left out.
     """
-    pm = PassManager(debug=debug, delivers=(
+    pm = PassManager(debug=debug, verify=check, delivers=(
         ('scheduled', 'pinned') if pin_crosslane else ('scheduled',)))
     folded = partial(fold, vector=explicit_simd)
     loads = partial(load_cse, handed_on=handed_on)
@@ -1016,7 +1033,8 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
              numbers: Optional[ScaleSums] = None,
              handed_on: Optional[List[Stmt]] = None,
              picks: Optional[Callable] = None,
-             where: str = '') -> Tuple[Stmt, ...]:
+             where: str = '', lanes: Optional[int] = None,
+             check: str = 'off') -> Tuple[Stmt, ...]:
     """`body` through the standard pipeline (`standard_pipeline`).
 
     ``diagnostics`` collects what the scheduler could not determine;
@@ -1055,6 +1073,8 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
     another (`load_cse`); ``picks`` writes out the loops whose index picks
     what a trip does (`Options.write_out_picks`);
     ``where`` names what built the body in the findings `debug` reports.
+    ``check`` is where a finding is an error (`Options.ir_verify`), and
+    ``lanes`` how many lanes a multiplication has, for the verifier.
     """
     if register_spill != 'off' and register_budget is None:
         register_spill = 'off'
@@ -1066,7 +1086,7 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
                      convert_guards=convert_guards,
                      register_blocks=register_blocks,
                      register_values=register_values,
-                     register_spill=register_spill, where=where)
+                     register_spill=register_spill, where=where, lanes=lanes)
     blocks = (RegisterBlocks(scratch, explicit_simd=explicit_simd,
                              fence=unroll_fence,
                              values=pc.register_values,
@@ -1082,7 +1102,7 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
                       shards, rows, carry, atomics, forward,
                       early_forward, own, blocks, numbers,
                       pin_crosslane, explicit_simd, handed_on, picks,
-                      arms).run(pc)
+                      arms, check).run(pc)
     if diagnostics is not None:
         diagnostics.extend(pc.diagnostics)
     return pc.body

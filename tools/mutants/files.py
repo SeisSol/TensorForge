@@ -60,6 +60,7 @@ SCRATCH = GENERATORS / 'scratch.py'
 TAILS = GENERATORS / 'tails.py'
 TUNING = GENERATORS / 'tuning.py'
 
+PASS_MANAGER = SRC / 'backend/passmanager.py'
 SCOPES = SRC / 'backend/scopes.py'
 PLAN = SRC / 'backend/section_plan.py'
 SYM = SRC / 'backend/symbol.py'

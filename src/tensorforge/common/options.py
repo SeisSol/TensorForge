@@ -133,6 +133,14 @@ def parse_emulate_tile(text: str):
   raise ValueError(f'expected auto or one of {EMULATE_TILES}, got {text!r}')
 
 
+def parse_ir_verify(text: str) -> str:
+  """`off`, `ends` or `passes` (`Options.ir_verify`)."""
+  value = text.strip().lower()
+  if value not in ('off', 'ends', 'passes'):
+    raise ValueError(f'expected off, ends or passes, got {text!r}')
+  return value
+
+
 def parse_ell_tables(text: str) -> str:
   """`auto`, `registers` or `memory` (`Options.ell_tables`)."""
   value = text.strip().lower()
@@ -5543,6 +5551,20 @@ declare('ir_debug',
         doc='Diagnostics from the pseudo-IR.  Any non-empty value reports verifier '
             'findings and declined prefetches; a value containing `dump` also dumps '
             'each pass in the pipeline.')
+
+declare('ir_verify',
+        default='off',
+        env='TF_IR_VERIFY',
+        parse=parse_ir_verify,
+        codegen=False,
+        doc='Where a finding of the verifier (`pir.verify`) ends the '
+            'generation: a barrier that some of its threads never reach, a '
+            'copy that nobody waits for, a value outside of the braces that '
+            'declare it, a claim about a value or an address that does not '
+            'hold.  `ends` looks at every body as it is built and as it is '
+            'emitted.  `passes` looks behind every pass as well, which names '
+            'the one that broke the rule.  A build that is only tried is no '
+            'exception (`pir.BrokenRule`).  The test suite runs under `ends`.')
 
 declare('ir_stats',
         default=False,

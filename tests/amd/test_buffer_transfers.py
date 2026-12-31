@@ -29,7 +29,7 @@ from tensorforge.backend import atomics, pir
 from tensorforge.backend.pir import (BOOL, INDEX, SIZE, BufferType, IRBuilder,
                                      MemSpace, Op, ScalarType)
 from tensorforge.backend.pir.buffers import buffer_base, wave_level
-from tensorforge.backend.pir.core import Uniformity, walk_stmts
+from tensorforge.backend.pir.core import RELAXED, Uniformity, walk_stmts
 from tensorforge.backend.pir.engines import (TRANSFER_ENGINES, Completion,
                                              ResourceType, kept_facts)
 from tensorforge.backend.writer import Writer
@@ -329,8 +329,9 @@ def test_a_resource_is_no_register_and_keeps_no_fact_of_a_redirect():
     out = pir.buffer_transfers(body, b.scratch, threads=64, wave=64)
     assert pir.pressure(out) == pir.pressure(body)
     for s in _through(out):
-        assert kept_facts(s) == tuple((k, v) for k, v in s.attrs
-                                      if k == 'width')
+        kept = dict(kept_facts(s))
+        assert kept.pop('width') == s.attr('width')
+        assert kept in ({}, {'align': RELAXED})
 
 
 # -- generated kernels ------------------------------------------------------- #

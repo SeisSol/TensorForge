@@ -455,7 +455,8 @@ def _run(writer, frag, start, size, hint, each=False):
         type_ = ScalarType(frag.type.base)
         layout = RegisterLayout((LaneAxis(size),))
     return writer.rawexpr(f'{{0}}.template select<{size}, 1>({start})', frag,
-                          type_=type_, hint=hint, pure=True, layout=layout)
+                          type_=type_, hint=hint, pure=True, layout=layout,
+                          attrs=() if each else (('alike', True),))
 
 
 #: Which of this generator's operands is which of the instruction's.

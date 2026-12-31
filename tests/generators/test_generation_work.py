@@ -442,7 +442,8 @@ def test_a_placement_tells_what_the_next_one_holds(monkeypatch, build, tells):
         _section=section, _names=names, _num_threads=32,
         _context=SimpleNamespace(
             swizzle_decisions=build.get('decided', {}),
-            get_user_options=lambda: SimpleNamespace(ir_debug='')),
+            get_user_options=lambda: SimpleNamespace(ir_debug='',
+                                                     ir_verify='off')),
         _shard_spec=lambda section: {'budget': section.shards})
     assert Generator._holds_no_shard(this, 512) == tells
     assert names.mark() == ((130, -1) if tells else (100, 0))

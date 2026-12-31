@@ -20,8 +20,8 @@ from typing import (Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set
 from tensorforge.common.basic_types import Datatype
 
 from .schedule import can_reorder
-from .core import (Access, BufferType, Effect, IRError, MemSpace, Op, Operand,
-                   Region, ScalarType, Stmt, TokenType, Value,
+from .core import (RELAXED, Access, BufferType, Effect, IRError, MemSpace, Op,
+                   Operand, Region, ScalarType, Stmt, TokenType, Value,
                    accesses_conflict, base_elem, collect_accesses,
                    collect_effect, deep_uses, def_use, replace,
                    value_operands, walk_stmts, Uniformity, Participants)
@@ -44,14 +44,16 @@ _INTEGER_ONLY = frozenset({'bitand', 'bitor', 'bitxor', 'shl', 'shr', 'rem',
 _FLOAT_TYPES = frozenset({Datatype.F16, Datatype.F32, Datatype.F64})
 
 
-def verify(body: Tuple[Stmt, ...], strict: bool = True) -> List[str]:
+def verify(body: Tuple[Stmt, ...], strict: bool = True,
+           lanes: Optional[int] = None) -> List[str]:
     """Structural, SSA, uniformity and buffer-bounds checks.
 
     Returns a list of diagnostics.  With ``strict`` it raises on the first
     batch instead, which is what ``gen_ir`` should do in debug builds.
     Raw statements (``raw*``) are checked more loosely on purpose --- they are
     opaque by construction, and a hard error there would reject every body
-    that uses one.
+    that uses one.  ``lanes`` is how many lanes a multiplication has, where
+    the caller knows: a single one has none to differ from.
     """
     diag: List[str] = []
 
@@ -62,7 +64,7 @@ def verify(body: Tuple[Stmt, ...], strict: bool = True) -> List[str]:
     except IRError as e:
         diag.append(str(e))
 
-    _check_scope(body, set(), diag, reachable_at=Uniformity.GRID)
+    _check_scope(body, set(), diag, reachable_at=Uniformity.GRID, lanes=lanes)
     diag.extend(_check_dangling_names(body))
     diag.extend(_check_buffer_bounds(body))
 
@@ -230,14 +232,35 @@ def _typeof(x: Operand):
     return x.type if isinstance(x, Value) else None
 
 
+def _holds(result, type_) -> bool:
+    """Whether a result of type `result` takes a value of `type_` as it is:
+    its own type, or for a number a truth value, which the assignment that
+    hands it over makes 0 or 1."""
+    if type_ is None or type_ == result:
+        return True
+    return (all(isinstance(t, ScalarType) and t.length is None
+                for t in (result, type_)) and type_.base == Datatype.BOOL)
+
+
 def _same_types(a: Sequence[Operand], b: Sequence[Value]) -> bool:
-    if len(a) != len(b):
-        return False
-    for x, y in zip(a, b):
-        tx = _typeof(x)
-        if tx is not None and tx != y.type:
-            return False
-    return True
+    return len(a) == len(b) and all(_holds(y.type, _typeof(x))
+                                    for x, y in zip(a, b))
+
+
+def _brought_together(s: Stmt) -> bool:
+    """Whether the lanes hold the same in what `s` makes, though its
+    uniformity does not say so.
+
+    What one lane hands to all of them -- a relayout, a text that reads other
+    lanes -- has the uniformity its operand had: a caller may narrow that and
+    never widen it (`build._stated`).  And so does what is computed from such
+    values alone.  Where the claim is wrong it is wrong at the first of them,
+    which is reported."""
+    if s.op == Op.RELAYOUT or s.attr('crosslane') or s.attr('alike'):
+        return True
+    own = [v for v in s.operands() if v.uniformity <= Uniformity.LANE]
+    return bool(own) and all(v.layout is not None
+                             and not v.layout.is_distributed for v in own)
 
 
 def _risen(s: Stmt) -> set:
@@ -257,14 +280,17 @@ def _risen(s: Stmt) -> set:
 def _check_scope(body: Tuple[Stmt, ...], live: set, diag: List[str],
                  reachable_at: Uniformity, in_while: bool = False,
                  role_level: Optional[Uniformity] = None,
-                 role: Optional[Any] = None) -> None:
-    """``live`` is the set of value ids visible from enclosing scopes.
+                 role: Optional[Any] = None,
+                 lanes: Optional[int] = None) -> set:
+    """``live`` is the set of value ids visible from enclosing scopes; the
+    answer is the set at the end of this one.
 
     ``in_while`` says whether this body is a queried loop's region, which is
     the only place an ``Op.EXIT`` may sit.  ``role_level`` is how uniformly
     the innermost role of a block in roles enters this body, and ``role``
     which role that is (`pir.roles`): None in a link's second region that
-    goes on to the next link, which is no role of its own.
+    goes on to the next link, which is no role of its own.  ``lanes`` is how
+    many lanes a multiplication has (`verify`).
     """
     live = set(live)
 
@@ -305,7 +331,12 @@ def _check_scope(body: Tuple[Stmt, ...], live: set, diag: List[str],
                 need = (moved if moved is not None
                         else wide[0].type.length * wide[0].type.base.size())
                 claim = s.attr('align')
-                if claim == 'relaxed':
+                if s.attr('engine') is not None:
+                    # A message, which no cast spells: what it asks of its
+                    # address is its engine's to say
+                    # (`engines.transfer_engine_refusal`).
+                    pass
+                elif claim == RELAXED:
                     # Spelled with an element-aligned type, so there is no
                     # alignment to prove: the compiler splits the access
                     # rather than emitting one the hardware needs aligned.
@@ -351,10 +382,13 @@ def _check_scope(body: Tuple[Stmt, ...], live: set, diag: List[str],
         # not decidable from here -- so it is reported rather than repaired.
         #
         # An untracked layout is not checked.  `None` means unknown, and
-        # unknown disagrees with nothing.
+        # unknown disagrees with nothing.  Nor is what one lane handed to all
+        # of them, whose uniformity is the operand's (`_brought_together`).
         for t in s.target:
-            if (t.layout is not None and not t.layout.is_distributed
-                    and t.uniformity <= Uniformity.LANE):
+            if (lanes != 1 and t.layout is not None
+                    and not t.layout.is_distributed
+                    and t.uniformity <= Uniformity.LANE
+                    and not _brought_together(s)):
                 diag.append(
                     f'{s.op}: {t!r} is lane-varying but its layout says every '
                     f'lane holds the same element; one of the two is wrong')
@@ -686,14 +720,18 @@ def _check_scope(body: Tuple[Stmt, ...], live: set, diag: List[str],
             else:
                 inner_role = None
             for k, r in enumerate(s.regions):
-                _check_scope(r.body, live | {a.id for a in r.args}, diag, inner,
-                             in_while=(s.op == Op.WHILE),
-                             role_level=inner_role,
-                             role=roles[k] if roles is not None else role)
+                within = _check_scope(
+                    r.body, live | {a.id for a in r.args}, diag, inner,
+                    in_while=(s.op == Op.WHILE), role_level=inner_role,
+                    role=roles[k] if roles is not None else role, lanes=lanes)
+                if _braces(s):
+                    # What stands in them stands here (`flatten_scopes`).
+                    live |= within
             live.update(_risen(s))
 
         for t in s.target:
             live.add(t.id)
+    return live
 
 
 def _operand_uniformity(x) -> Uniformity:
@@ -736,9 +774,14 @@ def _entry_uniformity(s: Stmt) -> Uniformity:
         # function cannot read.  `GRID` is the permissive answer and it would
         # be given silently, so a construct added later would license a grid
         # barrier inside itself by saying nothing.  A raw block whose builder
-        # knew the answer states it (`IRBuilder.For`, `uniform`).
+        # knew the answer states it (`IRBuilder.For`, `uniform`), and one
+        # without a head is a pair of braces, which whoever comes to it
+        # enters.
         stated = s.attr('uniform') if s.op == Op.RAWBLOCK else None
-        return stated if isinstance(stated, Uniformity) else Uniformity.LANE
+        if isinstance(stated, Uniformity):
+            return stated
+        if s.op != Op.RAWBLOCK or s.text:
+            return Uniformity.LANE
     return Uniformity.GRID
 
 
@@ -2674,6 +2717,16 @@ def _declares(body: Tuple[Stmt, ...]) -> bool:
     return False
 
 
+def _braces(s: Stmt) -> bool:
+    """Whether `s` is a pair of braces that nothing needs: no head, nothing
+    said of it but the transfer it was written in, and no name declared in it
+    that the scope around it could have as well (`_declares`)."""
+    return (s.op == Op.RAWBLOCK and not s.text and not s.target
+            and all(k == 'transfer' for k, _ in s.attrs)
+            and len(s.regions) == 1 and not s.regions[0].args
+            and not _declares(s.regions[0].body))
+
+
 def flatten_scopes(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
     """Splice away anonymous `{ }` regions that cannot cause a redeclaration.
 
@@ -2690,11 +2743,7 @@ def flatten_scopes(body: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
     out: List[Stmt] = []
     for s in body:
         s = _map_regions(s, lambda __b: flatten_scopes(__b))
-        if (s.op == Op.RAWBLOCK and not s.text and not s.target
-                and all(k == 'transfer' for k, _ in s.attrs)
-                and len(s.regions) == 1
-                and not s.regions[0].args
-                and not _declares(s.regions[0].body)):
+        if _braces(s):
             tag = s.attr('transfer')
             out.extend(s.regions[0].body if tag is None
                        else (tagged(x, tag) for x in s.regions[0].body))

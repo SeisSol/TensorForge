@@ -87,11 +87,15 @@ def test_an_unfenced_exchange_is_refused_rather_than_emitted(monkeypatch):
     """Where `pir.barriers` meets shared accesses it cannot fence, the
     section is not emitted: the old, multiplication-wide index makes the
     guarded body a region no block barrier may enter, and the kernel it
-    would have produced raced."""
+    would have produced raced.
+
+    The check of every body (`Options.ir_verify`) is off: it refuses the
+    section earlier, for a barrier that the section is built with."""
     from tensorforge.backend.instructions.batch_loop import BatchLoop
     from tensorforge.backend.pir.core import Uniformity
     from tensorforge.common.exceptions import GenerationError
     monkeypatch.setattr(BatchLoop, '_index_uniformity',
                         lambda self: Uniformity.MULT)
+    monkeypatch.setenv('TF_IR_VERIFY', 'off')
     with pytest.raises(GenerationError, match='fences'):
         _source('gpu_neighboringFlux[0]', 64)

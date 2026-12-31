@@ -77,6 +77,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from .core import (BOOL, Access, BufferType, Effect, IRError, MemSpace, Op,
                    ScalarType, Stmt, Uniformity, Value, replace, walk_stmts)
 from .demand import Demand
+from .engines import kept_facts
 from .flow import Flow, TooLarge
 from .passes import _map_regions, _strip, _zero_like, dce, substitute
 
@@ -615,9 +616,8 @@ class _Forward:
         lead, slot, image = read
         # Under the explicit vector a full-lane tail's lanes past `valid`
         # are zeros, and the register read gives them zeros as well.
-        attrs = tuple((k, v) for k, v in s.attrs
-                      if k in ('other', 'extern', 'width')
-                      or (k == 'valid' and self.flow.simd))
+        attrs = kept_facts(s, 'other', 'extern',
+                           *(('valid',) if self.flow.simd else ()))
         predicate = s.predicate
         if predicate is not None and self._idle(s, taken):
             # Where the predicate leaves a lane out, the register holds what

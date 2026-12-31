@@ -129,8 +129,8 @@ GROUPS = {
              r"\w+_t)\s+(\w+)\s*[=;\[{]')", 1)),
         ('every region spliced regardless',
          sub(Path('src/tensorforge/backend/pir/passes.py'),
-             '                and not _declares(s.regions[0].body)):',
-             '                and True):', 1)),
+             '            and not _declares(s.regions[0].body))\n',
+             '            and True)\n', 1)),
     ]),
 
     # An elementwise operation as one typed statement, spelled per target.

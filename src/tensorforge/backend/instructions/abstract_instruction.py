@@ -1548,7 +1548,8 @@ class AbstractInstruction(ABC):
                         early_forward=early, own=own, arms=arms,
                         numbers=numbers, handed_on=handed_on,
                         picks=_picks(options, builder, carries),
-                        where='shared body')
+                        where='shared body', lanes=lanes,
+                        check=options.ir_verify)
     setprio = getattr(options, 'amd_setprio', '') or ''
     if setprio and context.target.backend == 'hip':
       # Behind every pass that moves a statement (`pir.priority`).
@@ -1614,6 +1615,10 @@ class AbstractInstruction(ABC):
     of elements (`Options.multi_element`), `whole` whether it is a scope of
     its own in the text, whose names from around it are the answer
     (`pir.emit`)."""
+    if context.get_user_options().ir_verify != 'off':
+      # Behind the passes, and behind what follows them: the resources, the
+      # descriptors, the bases of the lanes.
+      pir.insist(body, 'shared body as emitted', num_threads)
     _check_register_budget(body, _explicit_simd(context), context,
                            'shared body')
     if metrics is not None and metrics.pressure:
@@ -1683,8 +1688,10 @@ class AbstractInstruction(ABC):
             scratch=builder.scratch,
             unroll_fence=options.esimd_unroll_fence, debug=debug,
             picks=_picks(options, builder),
-            where=type(self).__name__))
+            where=type(self).__name__, check=options.ir_verify))
 
+    if options.ir_verify != 'off':
+      pir.insist(body, f'{type(self).__name__} as emitted')
     self._check_register_budget(body, simd)
     if self._context.get_user_options().ir_stats:
       print(f'{type(self).__name__}: {sum(1 for _ in pir.walk(body))} nodes, '

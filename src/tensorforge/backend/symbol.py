@@ -13,18 +13,14 @@ from tensorforge.common.basic_types import (Addressing, Datatype,
 from tensorforge.common.exceptions import GenerationError, InternalError
 from .writer import Writer
 from . import elementmask
-from tensorforge.backend.pir.core import (BOOL, INDEX, SCALAR_LAYOUT, Effect,
-                                          StackedAddress,
-                                          LaneAxis, RegisterLayout, ScalarType)
+from tensorforge.backend.pir.core import (BOOL, INDEX, RELAXED, SCALAR_LAYOUT,
+                                          Effect, StackedAddress, LaneAxis,
+                                          RegisterLayout, ScalarType,
+                                          Uniformity, Value)
 
 from tensorforge.common.matrix.spp import BoundingBoxSPP
 
 import numpy as np
-
-#: A wide access that does not prove an alignment but is spelled with a type
-#: that declares only element alignment.  Legal at any base; the compiler
-#: splits it rather than emitting a transfer the hardware needs aligned.
-RELAXED = 'relaxed'
 
 
 def _held_by_address(obj, promised: int, elem: int) -> int:
@@ -4219,6 +4215,18 @@ class Symbol:
         return lead[0]
     return None
 
+  def _read_layout(self, index, *moved):
+    """How what is read at `index` is spread over the lanes.  The index says
+    it (`layout_of`), but for a lane that adds something of its own to the
+    address (`moved`): the same place in every lane is then none, and where
+    each of them reads nobody has said."""
+    layout = layout_of(index, self.num_threads)
+    if (layout is not None and not layout.is_distributed
+        and any(isinstance(x, Value) and x.uniformity <= Uniformity.LANE
+                for x in moved)):
+      return None
+    return layout
+
   def load(self, writer, context: Context, variable, index: List[Union[str, int, Immediate, Variable, LeadIndex]], nontemp, broadcast: bool = True, part: int = 0, parts: int = 1, shift=None, away=None):
     # `shift` is a run-time addend on the element address -- a value, where
     # `part` is a constant one.  Only a memory read has an address to add it
@@ -4560,6 +4568,7 @@ class Symbol:
           # claim below are the same questions as for any read.
           read_index = self._slot_major_index(writer, context, read_index)
         cells = self.cell_lanes(index, shift)
+        layout = self._read_layout(read_index, shift, away)
         spacing = self._lane_spacing(writer, read_index)
         if spacing != 1:
           if parts > 1 or w > 1:
@@ -4586,8 +4595,7 @@ class Symbol:
                             type_=ltype, hint='data',
                             align=(None if w == 1
                                    else self._wide_claim(read_index, w, p * plane)),
-                            layout=layout_of(read_index, self.num_threads),
-                            nontemporal=nontemp, cells=cells)
+                            layout=layout, nontemporal=nontemp, cells=cells)
                 for p in range(parts))
         if parts > 1:
             # Every part of one element in a single access.  They are
@@ -4629,8 +4637,7 @@ class Symbol:
             wide = writer.load(self, addr,
                                type_=ScalarType(self.get_fptype(), parts),
                                hint='data', align=None if based else RELAXED,
-                               layout=layout_of(read_index, self.num_threads),
-                               nontemporal=nontemp, cells=cells)
+                               layout=layout, nontemporal=nontemp, cells=cells)
             return tuple(writer.extract(wide, i, hint='p')
                          for i in range(parts))
         apart = self._lead_stride(read_index) if w > 1 else None
@@ -4643,7 +4650,6 @@ class Symbol:
           # the product wrong at width two).  One read each, packed.
           from tensorforge.backend.pir.core import ScalarType
           one = ScalarType(self.get_fptype())
-          layout = layout_of(read_index, self.num_threads)
           comps = [writer.load(self, addr if c == 0 else writer.op(
                                    'add', INDEX, addr, c * apart, hint='a'),
                                type_=one, hint='data', layout=layout,
@@ -4660,8 +4666,8 @@ class Symbol:
                                      else self._wide_claim(read_index, w,
                                                            part * plane if plane
                                                            else part)),
-                              layout=layout_of(read_index, self.num_threads),
-                              nontemporal=nontemp, cells=cells, shift=away,
+                              layout=layout, nontemporal=nontemp, cells=cells,
+                              shift=away,
                               spacing=spacing,
                               **self._valid_access(writer, read_index, valid, ltype,
                                                    first, read=True))
