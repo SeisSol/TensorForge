@@ -494,14 +494,16 @@ def test_what_a_face_gets_by_the_bits_of_a_number(arch, datatype, writes):
 
 
 @pytest.mark.oracle
+@pytest.mark.parametrize('first', ['p', 'q'])
 @each_way
-def test_a_bit_and_the_number_as_a_whole(arch, datatype, writes):
+def test_a_bit_and_the_number_as_a_whole(arch, datatype, writes, first):
     """`p` a bit of the number, `q` that it is not zero: read once for each,
-    since the one is a number and the other whether there is any."""
+    since the one is a number and the other whether there is any, whichever
+    the kernel asks for first."""
     ops = Operations(flags='p q', bits={'p': ('w', 3), 'q': ('w', None)},
                      constants='K L', numbers=_numbers(K=(8, 8), L=(8, 8)),
                      datatype=datatype)
-    ops.product('C', 'K', 'A', when='p')
+    ops.product('C', 'K', 'A', when=first)
     ops.product('D', 'L', 'A', when='!p q')
     ops.product('E', 'L', 'B', when='!q')
     _right(ops, _built(ops, arch, writes), batch=4)

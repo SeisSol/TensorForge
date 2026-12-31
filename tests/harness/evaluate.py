@@ -72,7 +72,7 @@ FUNCTIONS: Mapping[Operation, Callable] = {
 TOTAL: Mapping[Operation, Callable] = {
     **FUNCTIONS,
     Operation.SQRT: lambda x: np.sqrt(np.abs(x)),
-    Operation.LOG: lambda x: np.log(np.abs(x) + 1e-9),
+    Operation.LOG: lambda x: np.log(np.where(x > 0, x, np.abs(x) + 1e-9)),
     Operation.POW: lambda a, b: np.power(np.abs(a), b),
 }
 

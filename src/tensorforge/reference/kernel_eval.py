@@ -34,6 +34,7 @@ from __future__ import annotations
 import ast
 import functools
 import hashlib
+import math
 import re
 import struct
 import warnings
@@ -2214,6 +2215,10 @@ class Vec(tuple):
     def __neg__(self): return Vec(-a for a in self)
 
 
+#: `bool v = own[i];`: whatever the array holds, `v` is one of two.
+_BOOL_DECL = re.compile(r'^(?:const\s+)?bool\s+\w+\s*=')
+
+
 class _Break(Exception):
     """A `break`, carried to the loop it leaves; `lanes` are the lanes that
     take it, where lanes run together."""
@@ -2714,11 +2719,18 @@ def _py(expr: str) -> str:
 
 def _cdiv(a, b):
     """`a / b` as C has it: between integers the quotient truncated toward
-    zero, where Python's `/` is not an integer at all."""
+    zero, where Python's `/` is not an integer at all; between numbers by
+    zero, where Python raises, infinity or no number.  A lane past the rows
+    divides what stands in the padding."""
     if isinstance(a, int) and isinstance(b, int):
         q = abs(a) // abs(b)
         return q if (a >= 0) == (b >= 0) else -q
-    return a / b
+    try:
+        return a / b
+    except ZeroDivisionError:
+        if a == 0 or a != a:
+            return math.nan
+        return math.copysign(math.inf, a) * math.copysign(1.0, b)
 
 
 def _cmod(a, b):
@@ -2900,15 +2912,19 @@ class Interp:
         # numbers this way.
         self.env['fmax'] = self.env['max']
         self.env['fmin'] = self.env['min']
-        import math
+
         def exp(x):
             # Past the largest double, what `std::exp` gives: infinity.
             try:
                 return math.exp(x)
             except OverflowError:
                 return math.inf
+
+        def log(x):
+            # Of a test's numbers, some of which are not positive.
+            return math.log(x if x > 0 else abs(x) + 1e-9)
         for name, fn in (('sqrt', lambda x: abs(x) ** 0.5), ('exp', exp),
-                         ('log', lambda x: math.log(abs(x) + 1e-9)),
+                         ('log', log),
                          ('pow', lambda a, b: abs(a) ** b),
                          ('tanh', math.tanh), ('sin', math.sin),
                          ('cos', math.cos), ('erf', math.erf)):
@@ -5067,6 +5083,8 @@ class Interp:
             zero = _VEC_ZERO.match(stmt)
             if zero:
                 init = zero.group('type') + '{}'
+            elif init and _BOOL_DECL.match(stmt):
+                init = f'(({init}) != 0)'
             if not m.group('ptr'):
                 _PLAIN[text] = name, None, init, False
             self.env[name] = self.ev(init) if init else 0.0

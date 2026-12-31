@@ -106,6 +106,15 @@ def test_lanes_leave_a_loop_one_after_another():
     assert [left['m0', slot] for slot in range(8)] == [2, 6, 14, 30] * 2
 
 
+def test_a_number_declared_a_condition_is_one_of_two():
+    text = '''void kernel(float* m0) {
+      bool held = (threadIdx.x * 3.0f);
+      m0[threadIdx.x] = (held + 1.0f);
+    }'''
+    left = ke.evaluate_wave(text, 3, seed=17, globals_only=True)
+    assert [left['m0', slot] for slot in range(3)] == [1, 2, 2]
+
+
 def test_a_copy_the_block_shares_is_whole_with_every_multiplication():
     """`preload_globals` copies its operator with every thread of the block
     -- a sixteenth of it by each multiplication on sm_86 -- so the kernel
@@ -146,3 +155,13 @@ def test_the_oracle_divides_as_c_does(expr, value):
     the dividend."""
     lane = ke.Interp(ke.Slot(), {'a': 11, 'b': 4, 'x': 2.5})
     assert lane.ev(expr) == value
+
+
+def test_the_oracle_divides_by_zero_as_a_device_does():
+    """Numbers, and not integers."""
+    lane = ke.Interp(ke.Slot(), {'a': 11, 'n': 0, 'x': 2.5, 'z': 0.0})
+    assert lane.ev('x / z') == lane.ev('-x / -z') == float('inf')
+    assert lane.ev('-x / z') == lane.ev('x / -z') == -float('inf')
+    assert lane.ev('z / z') != lane.ev('z / z')
+    with pytest.raises(ke.Abort):
+        lane.ev('a / n')
