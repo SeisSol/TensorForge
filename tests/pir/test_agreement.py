@@ -29,8 +29,9 @@ from tensorforge.backend.pir.core import (BOOL, INDEX, SCALAR_LAYOUT, SIZE,
                                           BufferType, IRError, LaneAxis,
                                           MemSpace, Op, Participants,
                                           RegisterLayout, ScalarType,
-                                          Uniformity, lanes_agree, walk_stmts)
-from tensorforge.backend.pir.passes import verify
+                                          Uniformity, lanes_agree, replace,
+                                          walk_stmts)
+from tensorforge.backend.pir.passes import lower_claims, verify
 from tensorforge.common.basic_types import Datatype
 from tensorforge.common.context import Context
 
@@ -205,6 +206,31 @@ def test_lanes_that_leave_at_trips_of_their_own_have_sums_of_their_own(b):
         f.yield_(b.op('add', ONE, *f.iter_args, 1.0))
     assert _uniform(*f.iter_args, *f.results) == [GRID, LANE]
     assert verify(b.finish(), strict=False) == []
+
+
+def test_what_is_made_of_a_number_that_says_less_says_less(b):
+    """`lower_claims`, for a pass that puts another number there: an address,
+    a flag, what is read there under it, and the sum of that over a loop.
+    The body that was there before says what it said."""
+    n = _known(b, MULT, SIZE)
+    at, few = _pointer(b, n), b.op('lt', BOOL, n, 3)
+    beside = b.op('add', ONE, _known(b, BLOCK), 1.0)
+    with b.for_(0, 4, 1, inits=(b.const(0.0, ONE),), types=(ONE,)) as f:
+        read = b.load(at, f.induction, predicate=few, other=0.0)
+        f.yield_(b.op('add', ONE, *f.iter_args, read))
+    twice = b.op('mul', ONE, *f.results, 2.0)
+    body = b.finish()
+    less = lower_claims(
+        body, {n.id: replace(n, uniformity=LANE, layout=None)})
+    assert verify(less, strict=False) == verify(body, strict=False) == []
+    now = {v.id: v for s in walk_stmts(less)
+           for v in (*s.target, *(a for r in s.regions for a in r.args))}
+    made = (n, at, few, read, *f.iter_args, *f.results, twice)
+    assert _uniform(*made) == [MULT] * 7
+    assert _uniform(*(now[v.id] for v in made)) == [LANE] * 7
+    assert now[beside.id] is beside
+    load, = [s for s in walk_stmts(less) if s.op == Op.LOAD]
+    assert load.args[0] is now[at.id] and load.predicate is now[few.id]
 
 
 def test_who_builds_a_loop_or_a_branch_may_say_less_of_it(b):

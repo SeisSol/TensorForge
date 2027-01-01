@@ -26,7 +26,7 @@ from tensorforge.backend.pir.core import (BOOL, INDEX, SCALAR_LAYOUT, SIZE,
                                           Access, BufferType, Effect, IRError,
                                           LaneAxis, MemSpace, Op,
                                           RegisterLayout, ScalarType,
-                                          Uniformity, walk_stmts)
+                                          Uniformity, lanes_agree, walk_stmts)
 from tensorforge.backend.pir.flow import Flow
 from tensorforge.backend.pir.forward import drop_dead_stores, forward_memory
 from tensorforge.backend.symbol import Symbol, SymbolType
@@ -780,6 +780,84 @@ def test_a_fold_every_lane_holds_alike_is_read_from_its_register(fold):
     s = _across(t, value, 'next')
     out = t.run()
     assert bool(_loads(out, MemSpace.SHARED, s)) is not fold
+
+
+def _first_lanes(t, fill):
+    """Every lane stores its own element of `s` and reads element zero, and
+    lane zero alone stores what is made of it, `3 s[0]`: that product.  What
+    the lanes store is a value (`fill` a function of the body that gives it)
+    or what `fill` leaves in register zero of `r0`."""
+    b = t.b
+    s = b.alloc(F32, (LANES,), MemSpace.SHARED, hint='s', extern='s0',
+                arena='shrMem')
+    b.store(s, fill(t), t.lane)
+    made = b.op('mul', REAL, b.load(s, 0), 3.0, hint='y')
+    assert lanes_agree(made)
+    with b.if_(b.op('eq', BOOL, t.lane, 0, hint='w')):
+        b.store(t.p, made, t.lane)
+    out = t.run()
+    assert not _loads(out, MemSpace.SHARED, s)
+    read, = [x for x in walk_stmts(out) if made.id in [v.id for v in x.target]]
+    return read
+
+
+def _trips(t, number, lanes=None):
+    """`number` times two, and then times four, in register zero: no value
+    of the body stands for it behind the loop.  In the `lanes` given alone,
+    and zero in the others."""
+    b = t.b
+    r = t.registers('r0', 1)
+    with b.for_(0, 2, 1, unroll=True) as hop:
+        factor = b.op('mul', INDEX, b.op('add', INDEX, hop.induction, 1), 2)
+        value = b.op('mul', REAL, number, factor, hint='v')
+        with (b.if_(lanes) if lanes else contextlib.nullcontext()):
+            b.store(r, value, 0)
+    return b.load(r, 0)
+
+
+@pytest.mark.parametrize('place', ['value', 'register', 'some', 'copied'])
+def test_what_is_made_of_a_lanes_own_is_each_lanes_own(place):
+    """Lane zero takes element zero from where it took it itself, and so do
+    the others, whose number nothing reads.  In memory it was one number for
+    all of them, and so it was said to be, with all that is made of it
+    (`passes.lower_claims`)."""
+    def fill(t):
+        b = t.b
+        if place == 'value':
+            return b.op('mul', REAL, b.load(t.p, t.lane), 2.0, hint='v')
+        if place == 'some':
+            # The same in every lane that the store runs in, and zero in the
+            # others.
+            alpha = b.extern_value('alpha', REAL, uniform=Uniformity.MULT,
+                                   hint='alpha')
+            return _trips(t, alpha, t.valid)
+        own = _trips(t, b.load(t.p, t.lane))
+        if place == 'copied':
+            r = t.registers('r1', 1)
+            with b.for_(0, 2, 1, unroll=True):
+                b.store(r, own, 0)
+            own = b.load(r, 0)
+        return own
+    read = _first_lanes(Body(), fill)
+    assert not lanes_agree(read.args[0])
+    assert not lanes_agree(read.target[0])
+
+
+@pytest.mark.parametrize('copied', [False, True])
+def test_a_register_that_all_filled_alike_is_one_number_still(copied):
+    def fill(t):
+        b = t.b
+        held = _trips(t, b.extern_value('alpha', REAL, hint='alpha',
+                                        uniform=Uniformity.MULT))
+        if copied:
+            r = t.registers('r1', 1)
+            with b.for_(0, 2, 1, unroll=True):
+                b.store(r, held, 0)
+            held = b.load(r, 0)
+        return held
+    read = _first_lanes(Body(), fill)
+    assert lanes_agree(read.args[0])
+    assert lanes_agree(read.target[0])
 
 
 def test_a_number_read_as_a_truth_value_is_whether_it_is_zero():

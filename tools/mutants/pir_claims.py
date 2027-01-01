@@ -4,8 +4,8 @@
 """Defects of what a body says of itself, and of the check that asks."""
 
 from .edits import sub
-from .files import (ABSTR, BUILD, CORE, EMIT, ENGINES, GEN, OPTIONS, PASSES,
-                    PASS_MANAGER, PIPE, ROLES, SYM, WRAP)
+from .files import (ABSTR, BUILD, CORE, EMIT, ENGINES, FORWARD, GEN, OPTIONS,
+                    PASSES, PASS_MANAGER, PIPE, ROLES, SYM, WRAP)
 
 GROUPS = {}
 
@@ -150,8 +150,7 @@ GROUPS['agreement'] = ('tests/pir/test_agreement.py', [
      sub(PASSES, '    while moved:\n        moved = False\n        for s in walk_stmts((loop,)):\n',
          '    while moved:\n        moved = False\n        for s in (loop,):\n', 1)),
     ('a sum that goes apart a number for all lanes',
-     sub(PASSES, "                    object.__setattr__(v, 'layout', join_layout(of))\n",
-         '                    pass\n', 1)),
+     sub(PASSES, "                object.__setattr__(v, 'layout', less[1])\n", '', 1)),
     ('the number that a trip hands on for that of every lane',
      sub(BUILD, '                    layout.is_distributed or lanes_agree(arg)):\n',
          '                    True):\n', 1)),
@@ -193,6 +192,38 @@ GROUPS['agreement'] = ('tests/pir/test_agreement.py', [
      sub(GEN, '                                uniform=(Uniformity.MULT if loop is None\n'
               '                                         else loop.index_uniformity()),\n',
          '                                uniform=Uniformity.MULT,\n', 1)),
+])
+
+#: A load that becomes what the lane holds itself, and what was said of it.
+GROUPS['ownreads'] = ('tests/pir/test_forward.py tests/pir/test_agreement.py', [
+    ('a register said to be what stood in memory',
+     sub(FORWARD, '        if lanes_agree(said) and not self._alike(s):\n', '        if False:\n', 1)),
+    ('one that all filled alike as well each lane its own',
+     sub(FORWARD, '        if lanes_agree(said) and not self._alike(s):\n', '        if lanes_agree(said):\n', 1)),
+    ('a value said to be what stood in memory',
+     sub(FORWARD, '        return lower_claims(body, self.own, less) if less or self.own else body\n',
+         '        return lower_claims(body, self.own) if self.own else body\n', 1)),
+    ('alike where some of the lanes were left out',
+     sub(FORWARD, '            return not lanes & ~flow.insts[store].mask and bool(put) and (\n',
+         '            return bool(put) and (\n', 1)),
+    ('a copy of registers each lane its own',
+     sub(FORWARD, '                or filled(lanes, put))\n', '                or False)\n', 1)),
+    ('a copy of registers alike',
+     sub(FORWARD, '                or filled(lanes, put))\n', '                or True)\n', 1)),
+    ('what is made of it in one walk',
+     sub(PASSES, '                    moved.add(v.id)\n                    again = True\n',
+         '                    moved.add(v.id)\n', 1)),
+    ('what is made of it left as it was said to be',
+     sub(PASSES, '                    moved.add(v.id)\n                    again = True\n',
+         '                    again = True\n', 1)),
+    ('what a loop carries read under its old name',
+     sub(PASSES, '                    regions=tuple(replace(r, args=tuple(map(named, r.args)),\n',
+         '                    regions=tuple(replace(r, args=r.args,\n', 1)),
+    ('the flag read under its old name',
+     sub(PASSES, '                    predicate=named(s.predicate),\n',
+         '                    predicate=s.predicate,\n', 1)),
+    ('the address read under its old name',
+     sub(PASSES, '                    args=tuple(map(named, s.args)),\n', '', 1)),
 ])
 
 #: Where a finding is an error.

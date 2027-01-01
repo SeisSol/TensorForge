@@ -75,11 +75,13 @@ from functools import cached_property
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .core import (BOOL, Access, BufferType, Effect, IRError, MemSpace, Op,
-                   ScalarType, Stmt, Value, lanes_agree, replace, walk_stmts)
+                   ScalarType, Stmt, Uniformity, Value, lanes_agree, replace,
+                   walk_stmts)
 from .demand import Demand
 from .engines import kept_facts
 from .flow import Flow, TooLarge
-from .passes import _map_regions, _strip, _zero_like, dce, substitute
+from .passes import (_map_regions, _strip, _zero_like, dce, lower_claims,
+                     substitute)
 
 _SPACES = (MemSpace.GLOBAL, MemSpace.SHARED, MemSpace.REGISTER)
 
@@ -338,6 +340,9 @@ class _Forward:
         self.rebuilt: Dict[int, List[Stmt]] = {}
         #: Loads whose value is another, by the id of their target.
         self.mapped: Dict[int, Value] = {}
+        #: Loads of memory that become one of the lanes' own registers and
+        #: are said to be less alike for it, by the id of their target.
+        self.own: Dict[int, Value] = {}
         #: The stores whose registers a load reads from now on.
         self.kept: Set[int] = set()
         #: Which lanes of a load's value anything reads; under the explicit
@@ -377,6 +382,7 @@ class _Forward:
                 for _, _, store in found}
 
     def run(self) -> Tuple[Stmt, ...]:
+        said: List[Value] = []
         for s in walk_stmts(self.flow.body):
             if self._candidate(s) and (
                     self.registers
@@ -385,6 +391,7 @@ class _Forward:
                 if self._clashes(loose, sources):
                     continue
                 if self._take(s):
+                    said.append(s.target[0])
                     self.loose.update(loose)
                     for store, lanes in sources:
                         self.relied[store] = self.relied.get(store, 0) | lanes
@@ -410,7 +417,10 @@ class _Forward:
             while v.id in mapped:
                 v = mapped[v.id]
             mapped[k] = v
-        return substitute(body, mapped) if mapped else body
+        less = {mapped[t.id].id for t in said if t.id in mapped
+                and mapped[t.id].uniformity < t.uniformity}
+        body = substitute(body, mapped) if mapped else body
+        return lower_claims(body, self.own, less) if less or self.own else body
 
     @staticmethod
     def _candidate(s: Stmt) -> bool:
@@ -625,7 +635,12 @@ class _Forward:
             predicate = None
             attrs = tuple((k, v) for k, v in attrs if k != 'other')
         held = ScalarType(image.type.elem)
-        if held != s.target[0].type:
+        said = s.target[0]
+        if lanes_agree(said) and not self._alike(s):
+            # Every lane read one element, and reads a register of its own
+            # now: in a lane that nothing reads the load in, another number.
+            said = replace(said, uniformity=Uniformity.LANE, layout=None)
+        if held != said.type:
             # A number the store made a truth value: the register read as
             # the number it holds, and whether that is not zero -- but for a
             # vector, whose truth values are a mask.
@@ -633,8 +648,8 @@ class _Forward:
                 return False
             b = self.scratch()
             v = b.load(image, slot, type_=held, hint='fwd',
-                       uniform=s.target[0].uniformity)
-            self.mapped[s.target[0].id] = b.op(
+                       uniform=said.uniformity)
+            self.mapped[said.id] = b.op(
                 'ne', BOOL, v, b.const(_zero_like(held), held), hint='fwd')
             self.rebuilt[id(s)] = lead + list(b.finish())
             return True
@@ -642,7 +657,30 @@ class _Forward:
             s, args=(image, slot),
             accesses=(Access(Effect.READ, MemSpace.REGISTER, image),),
             attrs=attrs, predicate=predicate)]
+        if said is not s.target[0]:
+            self.own[said.id] = said
         return True
+
+    def _alike(self, s: Stmt) -> bool:
+        """Do the registers that the load `s` is taken from hold the same in
+        every lane that runs it: one store filled them in all of these lanes,
+        with a number or a value that they agree on?  Under the explicit
+        vector the load is the same vector as before."""
+        flow = self.flow
+
+        def filled(lanes: int, found) -> bool:
+            stores = {o[2] for _, o in found if o[0] == 'reg'}
+            if len(stores) != 1 or any(o[0] != 'reg' for _, o in found):
+                return False
+            store, = stores
+            put = flow.origin.get(store, ())
+            return not lanes & ~flow.insts[store].mask and bool(put) and (
+                all(flow._same_on_every_lane(o) for _, o in put)
+                or filled(lanes, put))
+
+        return flow.simd or all(
+            filled(flow.insts[n].mask, flow.forward.get(n, ()))
+            for n in flow.executions(s))
 
     def _take_across(self, s: Stmt) -> bool:
         """`s` where its lanes read what another lane stored

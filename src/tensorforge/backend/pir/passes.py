@@ -21,11 +21,11 @@ from tensorforge.common.basic_types import Datatype
 
 from .schedule import can_reorder
 from .core import (RELAXED, Access, BufferType, Effect, IRError, MemSpace, Op,
-                   Operand, Region, ScalarType, Stmt, TokenType, Value,
-                   accesses_conflict, base_elem, collect_accesses,
-                   collect_effect, deep_uses, def_use, join_layout, replace,
-                   value_operands, walk_stmts, written_in_place, Uniformity,
-                   Participants)
+                   Operand, Region, RegisterLayout, ScalarType, Stmt,
+                   TokenType, Value, accesses_conflict, base_elem,
+                   collect_accesses, collect_effect, deep_uses, def_use,
+                   join_layout, replace, value_operands, walk_stmts,
+                   written_in_place, Uniformity, Participants)
 from .asyncmem import check_commits, check_tokens
 from .block_reads import is_comment
 from . import engines
@@ -367,6 +367,19 @@ def _check_agreement(body: Tuple[Stmt, ...]) -> List[str]:
     return diag
 
 
+def _less(v: Value, of: Tuple[Operand, ...]
+          ) -> Optional[Tuple[Uniformity, Optional[RegisterLayout]]]:
+    """What may be said of `v`, which is made of `of`, where more is said of
+    it: how far the threads agree on it, and how it is spread."""
+    held = min(map(_agreed, of), default=Uniformity.GRID)
+    if v.uniformity <= held:
+        return None
+    if (held <= Uniformity.LANE and v.layout is not None
+            and not v.layout.is_distributed):
+        return held, join_layout(of)
+    return held, v.layout
+
+
 def settle(loop: Stmt) -> None:
     """Say of what `loop` carries, and of all that is made of it, how far the
     threads agree on it: in place, for the builder that is about to close the
@@ -384,15 +397,61 @@ def settle(loop: Stmt) -> None:
             if s is not loop and changed.isdisjoint(deep_uses(s)):
                 continue
             for _, v, of in _made_of(s):
-                held = min(map(_agreed, of), default=Uniformity.GRID)
-                if v.uniformity <= held or v is loop.induction:
+                less = _less(v, of)
+                if less is None or v is loop.induction:
                     continue
-                object.__setattr__(v, 'uniformity', held)
-                if (held <= Uniformity.LANE and v.layout is not None
-                        and not v.layout.is_distributed):
-                    object.__setattr__(v, 'layout', join_layout(of))
+                object.__setattr__(v, 'uniformity', less[0])
+                object.__setattr__(v, 'layout', less[1])
                 changed.add(v.id)
                 moved = True
+
+
+def lower_claims(body: Tuple[Stmt, ...], told: Mapping[int, Value],
+                 changed: FrozenSet[int] = frozenset()) -> Tuple[Stmt, ...]:
+    """`body` with the values of `told`, each by the id it has in `body` as
+    well, and with nothing that is made of them, or of the values that
+    `changed` names, said to be the same for more threads than they are.
+
+    For a pass that has a statement read another value than it did, one that
+    the lanes agree less far on (`forward`).  What is made of it was said to
+    be as alike as what stood there before."""
+    now = dict(told)
+    moved = set(changed) | now.keys()
+
+    def named(x: Operand) -> Operand:
+        return now.get(x.id, x) if isinstance(x, Value) else x
+
+    again = True
+    while again:
+        again = False
+        for s in walk_stmts(body):
+            if moved.isdisjoint(deep_uses(s)):
+                continue
+            for _, v, of in _made_of(s):
+                v = named(v)
+                less = _less(v, tuple(map(named, of)))
+                if less is not None:
+                    now[v.id] = replace(v, uniformity=less[0],
+                                        layout=less[1])
+                    moved.add(v.id)
+                    again = True
+
+    def renamed(stmts: Tuple[Stmt, ...]) -> Tuple[Stmt, ...]:
+        out = []
+        for s in stmts:
+            if not (now.keys().isdisjoint(deep_uses(s))
+                    and now.keys().isdisjoint([t.id for t in s.target])):
+                s = replace(
+                    s, target=tuple(map(named, s.target)),
+                    args=tuple(map(named, s.args)),
+                    predicate=named(s.predicate),
+                    regions=tuple(replace(r, args=tuple(map(named, r.args)),
+                                          body=renamed(r.body))
+                                  for r in s.regions))
+            out.append(s)
+        return tuple(out)
+
+    return renamed(body) if now else body
 
 
 def _risen(s: Stmt) -> set:

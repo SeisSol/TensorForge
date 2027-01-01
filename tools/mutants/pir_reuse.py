@@ -242,7 +242,7 @@ GROUPS = {
     # nothing reads dropped, and the masks taken to hold for it.
     'forward': ('tests/pir/test_forward.py', [
         ('a register read as a truth value taken for the same in every lane',
-         sub(FORWARD, '                       uniform=s.target[0].uniformity)\n',
+         sub(FORWARD, '                       uniform=said.uniformity)\n',
              '                       uniform=True)\n', 1)),
         ('the register one lane hands on taken for the same in every lane',
          sub(FORWARD, "            v = b.load(image, slot, type_=s.target[0].type, hint='fwd')\n",
