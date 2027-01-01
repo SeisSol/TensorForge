@@ -81,10 +81,15 @@ class Context:
     self.measured: deque = deque(maxlen=4)
     #: The registers a thread may need for the kernel to be taken at all,
     #: None where it is whatever it needs (`Generator._narrow_build`), and
-    #: whether a body that comes past them for certain was left as it was
-    #: first built (`abstract_instruction._refused_anyway`).
+    #: whether a body that comes past them for certain was built no further
+    #: than that (`abstract_instruction._past_help`).
     self.refused_past: Optional[float] = None
     self.cut_short: bool = False
+    #: Whether a build is made for its size alone, and whether a body that
+    #: would have been built again for its registers then was not
+    #: (`abstract_instruction._reread_if_over_budget`).
+    self.size_alone: bool = False
+    self.left_over: bool = False
     #: Whether `Options.lane_bases` `auto` is to leave every loop of the kernel
     #: being built as it is (`Generator._generate_bound`).
     self.no_lane_bases: bool = False

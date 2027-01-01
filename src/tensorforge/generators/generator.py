@@ -1132,6 +1132,14 @@ class Generator:
   #: `_auto_merge` probes with.
   EVERY_RUN = ()
 
+  #: What a list written out takes at least of the code that its build with
+  #: every run merged would with each trip of its loops written out
+  #: (`BuildMetrics.written_code_units`).  Of SeisSol's kernels, elastic and
+  #: viscoelastic at orders 3 to 8 on sm_90 and sm_100, whose merged build
+  #: does not say what becomes of them, .76 to .98.  Only how much is built
+  #: goes by it (`_merge_by_written_out`).
+  WRITTEN_OUT_LEAST = 0.75
+
   def __init__(self,
                gemm_list: List[OperationDescription],
                context: Context,
@@ -2221,7 +2229,7 @@ class Generator:
       # The kernel need not be this probe, and the size of a body left as it
       # was first built does not say which one it is.  From the start, in
       # full.
-      context.refused_past, context.cut_short = None, False
+      self._build_in_full()
       context.swizzle_decisions = decided
       _store_as(given)
       self._merge_decided = False
@@ -2538,6 +2546,29 @@ class Generator:
     return roll(list(self._given), min_count=opts.merge_min_count,
                 max_arity=opts.merge_max_arity, fit_within=budget, size=share)
 
+  def _build_in_full(self) -> None:
+    """From here on a body is built to its end, whether or not it needs more
+    registers than a kernel may to be taken (`Context.refused_past`)."""
+    self._context.refused_past, self._context.cut_short = None, False
+
+  def _written_out(self, size_alone: bool = False
+                   ) -> Tuple['Generator', Optional[float]]:
+    """The list written out, built beside this generator, and how long its
+    code is, in bytes.
+
+    With `size_alone`, where nothing but that is asked of it, a body over its
+    registers is not built again: it would read more and be no shorter
+    (`_reread_if_over_budget`).  `Context.left_over` says whether one was."""
+    from tensorforge.analysis.icache import code_bytes
+    context = self._context
+    context.size_alone, context.left_over = size_alone, False
+    probe = self._sibling()
+    try:
+      self._build_beside(probe)
+    finally:
+      context.size_alone = False
+    return probe, code_bytes(probe.metrics.code_units, context.target.hw)
+
   def _merge_by_written_out(self, given: Dict[int, tuple],
                             merged: Optional['Generator'] = None) -> bool:
     """The merge decision from the list written out.
@@ -2558,25 +2589,35 @@ class Generator:
     opts = self._context.get_user_options()
     hw = self._context.target.hw
     # The size asked for is that of a build in full.
-    self._context.refused_past = None
-    probe = self._sibling()
+    self._build_in_full()
+    budget = opts.merge_icache_fraction * hw.icache_size
+    whole = list_flops(list(self._given))
+
+    def takes_every_run(size) -> bool:
+      if size is None or size <= budget or not whole:
+        return False
+      everything = roll(list(self._given), min_count=opts.merge_min_count,
+                        max_arity=opts.merge_max_arity)
+      return len(self._runs_to_merge(budget, size)) == len(everything)
+
+    # Nothing but its size where that is likely to have every run merged:
+    # elsewhere the list may be the kernel, and is built once.
+    likely = merged is not None and takes_every_run(
+        Generator.WRITTEN_OUT_LEAST
+        * code_bytes(merged.metrics.written_code_units, hw))
     try:
-      self._build_beside(probe)
+      probe, size = self._written_out(size_alone=likely)
+      if self._context.left_over and not takes_every_run(size):
+        probe, size = self._written_out()
     except Exception:
       _store_as(given)
       return self._keep_written_out()
-    size = code_bytes(probe.metrics.code_units, hw)
-    budget = opts.merge_icache_fraction * hw.icache_size
-    whole = list_flops(list(self._given))
     if size is None or size <= budget or not whole:
       if self._emit_loops != probe._emit_loops or self._param_tables:
         return self._keep_written_out()
       return self._take_over(probe)
-    if merged is not None:
-      everything = roll(list(self._given), min_count=opts.merge_min_count,
-                        max_arity=opts.merge_max_arity)
-      if len(self._runs_to_merge(budget, size)) == len(everything):
-        return self._take_over(merged)
+    if merged is not None and takes_every_run(size):
+      return self._take_over(merged)
 
     def share(descrs):
       return size * list_flops(list(descrs)) / whole
@@ -3036,7 +3077,7 @@ class Generator:
     if not cuts:
       return False
     # By the code of builds in full, and a cut one may need fewer registers.
-    self._context.refused_past = None
+    self._build_in_full()
     probe = self._sibling(merge_within=self._merge_within)
     probe._fission_pieces = 0
     try:

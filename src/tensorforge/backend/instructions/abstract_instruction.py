@@ -444,6 +444,9 @@ def _reread_if_over_budget(context, attempt, finish, builder, body,
   with 32 simulations, whose tiles alone are over on gfx906, that is nearly
   every one, and the second builds were half the time of their generation.
 
+  Nor where the build is made for its size alone (`Context.size_alone`): the
+  second one reads more, and is no shorter.
+
   The flag stays set where the second build is kept, so that a build after
   it (`_fused_if_over_budget`'s) is built the same way; the caller clears it.
   """
@@ -454,6 +457,9 @@ def _reread_if_over_budget(context, attempt, finish, builder, body,
     return builder, body
   if latest is not None and latest.repeats(body):
     latest.leave_out()
+    return builder, body
+  if context.size_alone:
+    context.left_over = True
     return builder, body
   materialized = getattr(context, 'materialized_broadcast', False)
   context.reread_per_operation = True
@@ -978,27 +984,17 @@ def _names_values(context, body, num_threads, need: Optional[float] = None,
   return need >= budget / 4 - NAMES_MARGIN
 
 
-def _refused_anyway(context, body, lanes: Optional[int] = None) -> bool:
-  """Whether the kernel `body` belongs to is refused for its registers
-  (`Context.refused_past`) whatever a build of the body again would save,
-  which `Context.cut_short` then says: where its register arrays alone need
-  more by the estimate (`PTXAS_NEED`).
+def _past_help(context, body, lanes: Optional[int] = None) -> bool:
+  """Whether `body`, as its loads are issued (`pir.move_loads`), needs more
+  registers than a kernel may to be taken (`Context.refused_past`), which
+  `Context.cut_short` then says.
 
-  A build again (`_ell_tables_if_over_budget`, `_reread_if_over_budget`)
-  reads where they are used the numbers this one holds, and computes what
-  this one does, in the same arrays.  Of the bodies of SeisSol's nodal branch
-  on sm_100, 50 are built again, on 32 lanes or on eight: none holds less in
-  its arrays at their peak than the first build of it, and none needs fewer
-  registers in all than those arrays do.  On eight lanes three need more than
-  `narrow.NEED` for them, among them elastic order-8 `faceCorrectors` in
-  single precision, 477, whose every build takes 10 s."""
-  limit = getattr(context, 'refused_past', None)
-  if (limit is None or _explicit_simd(context)
-      or registers_needed(context, body, lanes) <= limit):
-    return False
-  held: List[int] = []
-  pir.pressure(body, in_bytes=True, explicit_simd=False, arrays=held)
-  if PTXAS_NEED[0] + PTXAS_NEED[1] * held[0] / 4 <= limit:
+  The passes behind that add more than they take.  Of 510 builds on eight
+  lanes of SeisSol's kernels (elastic at orders 4, 6 and 8 and viscoelastic at
+  5, for sm_90 and sm_100) 94 need more than `narrow.NEED` at this point,
+  338 at least, and 366 at least in the end; the others need 286 at most here,
+  and none of them passes the limit later."""
+  if registers_needed(context, body, lanes) <= context.refused_past:
     return False
   context.cut_short = True
   return True
@@ -1034,7 +1030,8 @@ def _fused_if_over_budget(context, attempt, finish,
   many lanes a multiplication spans.  Ahead of both, a build that reads the
   gathered products' tables where used, where the body spills with them
   held (`_ell_tables_if_over_budget`).  And none of them where the kernel is
-  not taken, whatever they would save (`_refused_anyway`).
+  refused for the registers of the first, whatever they would save
+  (`_past_help`).
   """
   context.materialized_broadcast = False
   reread = getattr(context, 'reread_per_operation', False)
@@ -1043,7 +1040,7 @@ def _fused_if_over_budget(context, attempt, finish,
   try:
     builder, body = attempt()
     body = finish(builder, body)
-    if _refused_anyway(context, body, lanes):
+    if getattr(context, 'cut_short', False):
       return builder, body
     builder, body = _ell_tables_if_over_budget(context, attempt, finish,
                                                builder, body, lanes)
@@ -1528,6 +1525,10 @@ class AbstractInstruction(ABC):
     if options.short_literals:
       numbers = pir.ScaleSums(builder.scratch, context.target.holds_number,
                               report=carries)
+    past_help = None
+    if (context.refused_past is not None and not leaving
+        and not _explicit_simd(context)):
+      past_help = pir.PastHelp(lambda body: _past_help(context, body, lanes))
     body = pir.optimize(body, explicit_simd=_explicit_simd(context),
                         convert_guards=options.convert_lane_guards,
                         register_blocks=options.register_blocks,
@@ -1549,7 +1550,8 @@ class AbstractInstruction(ABC):
                         numbers=numbers, handed_on=handed_on,
                         picks=_picks(options, builder, carries),
                         where='shared body', lanes=lanes,
-                        check=options.ir_verify)
+                        check=options.ir_verify,
+                        past_help=past_help)
     setprio = getattr(options, 'amd_setprio', '') or ''
     if setprio and context.target.backend == 'hip':
       # Behind every pass that moves a statement (`pir.priority`).

@@ -291,7 +291,11 @@ def no_use(gen, wide: Cost) -> Optional[str]:
 
 def refusal(gen, wide: Cost) -> Optional[str]:
     """Why the narrow build `gen` does not get the large batches of a kernel
-    that costs `wide`, or None where it does."""
+    that costs `wide`, or None where it does.  One that was cut short is not
+    the kernel that it would be, and needs more than `NEED` in full
+    (`Context.cut_short`)."""
+    if gen._context.cut_short:
+        return f'over {NEED} registers a thread'
     need, own = _need(gen), cost(gen, wide.stream)
     if own is None or own.total > wide.total:
         return 'the cost'

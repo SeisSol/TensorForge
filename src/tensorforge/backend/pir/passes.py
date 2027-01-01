@@ -2315,8 +2315,7 @@ def pressure(body: Tuple[Stmt, ...], in_bytes: bool = False,
              profile: Optional[List[Tuple[Stmt, int]]] = None,
              by_file: Optional[List[int]] = None,
              wave_uniform: Uniformity = Uniformity.MULT,
-             folded_crosslane: bool = False,
-             arrays: Optional[List[int]] = None) -> int:
+             folded_crosslane: bool = False) -> int:
     """Peak simultaneously live SSA values, or the bytes they occupy.
 
     `in_bytes` is what a caller comparing against a register budget has to
@@ -2363,9 +2362,7 @@ def pressure(body: Tuple[Stmt, ...], in_bytes: bool = False,
     program points and do not add up to the total.
 
     Register arrays count as lane-varying whatever their uniformity: they are
-    the distributed image of a tensor, one slot per lane.  `arrays` takes the
-    bytes they hold on their own at their peak, which is at most the peak of
-    the whole.
+    the distributed image of a tensor, one slot per lane.
 
     `folded_crosslane` leaves out what the target spells as an operand rather
     than as a value.  A broadcast of one lane's element is a *region* on Intel
@@ -2513,8 +2510,6 @@ def pressure(body: Tuple[Stmt, ...], in_bytes: bool = False,
 
     if by_file is not None:
         by_file[:] = [sweep(split[0]), sweep(split[1])]
-    if arrays is not None:
-        arrays[:] = [sweep(slots)]
     return sweep(events)
 
 

@@ -44,8 +44,8 @@ from .lane_bases import element_accesses, lane_addresses, lane_bases
 from .picks import write_out_picks
 from .pipeline import (Atomics, BodyContext, BranchArms, CarryTrips, Forward,
                        GroupRows, KeepOwn, KeepUnsharded, MoveLoads,
-                       PlaceBarriers, PlaceBuffers, Prefetch, ScaleSums,
-                       ShardLoads, WrapLoads, insist, optimize,
+                       PastHelp, PlaceBarriers, PlaceBuffers, Prefetch,
+                       ScaleSums, ShardLoads, WrapLoads, insist, optimize,
                        standard_pipeline)
 from .shards import holds_shards
 from .emit import Emitter, emit
@@ -65,7 +65,7 @@ __all__ = [
     'place_commits',
     'schedule_async', 'standard_pipeline', 'strip_commits',
     'substitute', 'verify', 'GroupRows', 'KeepOwn', 'KeepUnsharded',
-    'MoveLoads', 'holds_shards',
+    'MoveLoads', 'PastHelp', 'holds_shards',
     'PlaceBarriers',
     'PlaceBuffers',
     'Prefetch', 'RegisterBlocks', 'ScaleSums', 'ShardLoads', 'WrapLoads',

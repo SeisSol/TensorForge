@@ -32,8 +32,8 @@ from harness import launcher, syntax
 from harness.subject import Subject
 from tensorforge.analysis import pipeline
 from tensorforge.analysis.icache import code_bytes
-from tensorforge.backend import pir
 from tensorforge.backend.instructions import abstract_instruction as ai
+from tensorforge.backend.pir import pipeline as passes
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.generators import generator as generators
@@ -73,7 +73,7 @@ KERNELS = {
     ('gpu_plConvertToModal', 6, 'd'): r'\d+ blocks an SM',
     ('gpu_projectToDR[0]', 3, 's'): 'the narrow kernel: the cost',
     ('gpu_localFluxNodal[1]', 6, 'd'):
-        r'the narrow kernel: \d+ registers a thread',
+        'the narrow kernel: over 310 registers a thread',
 }
 #: GH200's, where the instructions need but 0.30 of the cost, a store counts
 #: ten times what it does on GB200 and a read nothing.
@@ -810,63 +810,86 @@ def twice(monkeypatch):
 
 
 def test_a_narrow_build_past_help_is_built_once(twice, monkeypatch):
-    """Where its register arrays alone need more than a narrow kernel may:
-    a build again would hold the same arrays, and be refused as this one is.
-    SeisSol's order-8 `faceCorrectors` took 19 s for two of them."""
+    """Where it needs more registers than a narrow kernel may: a build again
+    would be refused as this one is.  SeisSol's order-8 `faceCorrectors` took
+    19 s for two of them."""
     gen = _subject(*VOLUME).build('sm_100a', 'cuda')
     assert twice == [32, 32, 8, 8] and gen.built._narrow is not None
     del twice[:]
     monkeypatch.setattr(narrow, 'NEED', 80)
     refused = _subject(*VOLUME).build('sm_100a', 'cuda')
     assert twice == [32, 32, 8]
-    assert re.fullmatch(r'the narrow kernel: \d+ registers a thread',
-                        refused.built._narrow_refused)
+    assert (refused.built._narrow_refused
+            == 'the narrow kernel: over 80 registers a thread')
     alone = _subject(*VOLUME).build('sm_100a', 'cuda', lanes_dispatch='off')
     assert _file(refused) == _file(alone)
 
 
-def test_a_narrow_build_whose_values_are_too_many_is_built_again(
+def test_a_body_past_help_as_its_loads_are_issued_is_forwarded_no_further(
         twice, monkeypatch):
-    """Those a build again may not hold: only what its register arrays need
-    is certain."""
-    gen = _subject(*VOLUME).build('sm_100a', 'cuda')
-    slim = gen.built._narrow
-    body, held = slim._sections[0].body, []
-    pir.pressure(body, in_bytes=True, explicit_simd=False, arrays=held)
-    least = ai.PTXAS_NEED[0] + ai.PTXAS_NEED[1] * held[0] / 4
-    need = ai.registers_needed(slim._context, body, 8)
-    assert 66 < least < need - 2
-    for most, builds in ((least - 1, 1), (least + 1, 2)):
-        del twice[:]
+    """Nor built again.  What the passes behind make of it needs no fewer
+    registers, and they took most of the time of a build that was refused:
+    SeisSol's order-6 `projectToDR`.  The first kernel is taken whatever it
+    needs."""
+    asked, ran = [], []
+    past_help, forward = ai._past_help, passes.forward_memory
+    monkeypatch.setattr(ai, '_past_help', lambda context, body, lanes: (
+        asked.append(ai.registers_needed(context, body, lanes)),
+        past_help(context, body, lanes))[1])
+    monkeypatch.setattr(passes, 'forward_memory', lambda *args, **options: (
+        ran.append(options['threads']), forward(*args, **options))[1])
+    gen = _subject(*GRAVITY).build('sm_100a', 'cuda')
+    moved, need = asked[0], narrow._need(gen.built._narrow)
+    assert len(asked) == 2 and need > moved
+    for most, builds, reason in (
+            (moved, 2, f'{need:.0f}'), (moved - 1, 1, f'over {moved - 1}')):
+        del ran[:], twice[:]
         monkeypatch.setattr(narrow, 'NEED', most)
-        gen = _subject(*VOLUME).build('sm_100a', 'cuda')
-        assert twice.count(8) == builds and gen.built._narrow is None
+        gen = _subject(*GRAVITY).build('sm_100a', 'cuda')
+        assert twice == [16] * 2 + [8] * builds
+        # of memory and of registers, in each build
+        assert ran == [16] * 4 + [8] * (4 if builds == 2 else 0)
+        assert (gen.built._narrow_refused
+                == f'the narrow kernel: {reason} registers a thread')
 
 
-def _contributions(count=8):
-    """`C += A_i B`, which merge into one loop."""
+@pytest.mark.oracle
+@pytest.mark.parametrize('kernel', (GRAVITY, VOLUME), ids=_ids((GRAVITY,
+                                                                VOLUME)))
+def test_a_build_cut_short_is_a_whole_one(any_kernel, monkeypatch, kernel):
+    """Left without the passes that save most, not without one it needs: how
+    long it is may be asked of it."""
+    monkeypatch.setattr(narrow, 'NEED', 0)
+    subject = _subject(*kernel)
+    gen = subject.build('sm_100a', 'cuda')
+    assert gen.built._narrow._context.cut_short
+    assert subject.judged(gen) == 'right'
+
+
+def _contributions(count=8, others=0):
+    """`C += A_i B`, which merge into one loop, and ahead of them as many
+    `E += F_i B` as `others` says, which merge into another."""
     make.pool = {}
-    return [gemm(make(f'A{i}', [16, 7]), make('B', [7, 5]),
-                 make('C', [16, 5]), add=True) for i in range(count)]
+    runs = (('E', 'F', 9, others), ('C', 'A', 16, count))
+    return [gemm(make(f'{name}{i}', [rows, 7]), make('B', [7, 5]),
+                 make(into, [rows, 5]), add=True)
+            for into, name, rows, trips in runs for i in range(trips)]
 
 
-def _sized(**options):
-    gen = Generator(_contributions(), _context(**options))
+def _sized(others=0, **options):
+    gen = Generator(_contributions(others=others), _context(**options))
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         gen.generate()
     return gen
 
 
-@pytest.mark.parametrize('side,builds,past_help', [
-    # of the list with its run merged: it is the kernel, and refused
-    ('merged', 2, 1),
-    # that one says nothing, and is built in full, and the list written out
-    ('over', 4, 5), ('fits', 4, 5)])
-def test_a_probe_past_help_decides_nothing_else(any_kernel, twice, monkeypatch,
-                                                side, builds, past_help):
-    """Which runs are merged goes by the code of a build in full.  A narrow
-    build past help, taken here all the same, is what it would have been."""
+def _fractions():
+    """What the code of `_contributions` is held to, as a share of the
+    instruction cache (`Options.merge_icache_fraction`): where its run is
+    merged by the code it has then (`merged`), and, where that does not say,
+    where the list is too long written out (`over`) and where it is not
+    (`fits`)."""
     whole, merged = (_sized(lanes_per_mult=8, merge_variants=merge).built
                      for merge in (False, True))
     hw = whole._context.target.hw
@@ -875,33 +898,92 @@ def test_a_probe_past_help_decides_nothing_else(any_kernel, twice, monkeypatch,
         whole._least_written_out(merged),
         merged.metrics.written_code_units))
     assert max(below, least) < size < above < hw.icache_size
-    fraction = {'merged': 1e-6, 'fits': (size + above) / 2 / hw.icache_size,
-                'over': (max(below, least) + size) / 2 / hw.icache_size}[side]
-    files = []
-    for need, expected in ((narrow.NEED, builds), (0, past_help)):
+    return {'merged': 1e-6, 'fits': (size + above) / 2 / hw.icache_size,
+            'over': (max(below, least) + size) / 2 / hw.icache_size}
+
+
+#: How long a list is expected to be written out, over what its merged build
+#: says (`Generator.WRITTEN_OUT_LEAST`): past any cache, and not at all.
+LONG, SHORT = 10, 0
+
+
+@pytest.mark.parametrize('side,expected,builds,past_help', [
+    # of the list with its run merged: it is the kernel, and refused
+    ('merged', LONG, 2, 1),
+    # that one says nothing, and is built in full; the list written out once
+    # where it is too long as it is, and where it may fit in full as well
+    ('over', LONG, 3, 4), ('fits', LONG, 5, 6),
+    # and in full at once where it is not expected to be too long
+    ('over', SHORT, 4, 5), ('fits', SHORT, 4, 5), ('fits', None, 4, 5)])
+def test_a_probe_past_help_decides_nothing_else(
+        any_kernel, twice, monkeypatch, side, expected, builds, past_help):
+    """Which runs are merged goes by the code of a build in full.  A narrow
+    build past help, taken here all the same, is what it would have been."""
+    if expected is not None:
+        monkeypatch.setattr(Generator, 'WRITTEN_OUT_LEAST', expected)
+    fraction, files = _fractions()[side], []
+    for need, count in ((narrow.NEED, builds), (0, past_help)):
         del twice[:]
         monkeypatch.setattr(narrow, 'NEED', need)
         gen = _sized(merge_icache_fraction=fraction)
-        assert twice.count(8) == expected
+        assert twice.count(8) == count
         assert (len(gen.built._narrow._descr_list) == 1) is (side != 'fits')
         files.append(_file(gen))
-    assert files[0] == files[1]
+    # Taken, a build past help is not the one in full.
+    assert files[0] == files[1] or side == 'merged'
 
 
-def test_a_list_whose_size_is_asked_for_is_built_in_full(any_kernel, twice,
-                                                         monkeypatch):
+@pytest.mark.parametrize('expected,builds', [
+    # every run merged; written out, and that in full; the longer run merged
+    (LONG, 2 + 1 + 2 + 2), (SHORT, 2 + 2 + 2)])
+def test_a_list_merged_in_part_is_built_in_full(any_kernel, twice, monkeypatch,
+                                                expected, builds):
+    """Which of its runs are merged goes by the list written out in full, and
+    so does the build of that."""
+    monkeypatch.setattr(Generator, 'WRITTEN_OUT_LEAST', expected)
+    whole = _sized(others=3, lanes_per_mult=8, merge_variants=False).built
+    hw = whole._context.target.hw
+    size = code_bytes(whole.metrics.code_units, hw)
+    budget = next(most for most in range(int(size), 0, -64)
+                  if len(whole._runs_to_merge(most, size)) == 4)
+    del twice[:]
+    gen = _sized(others=3, merge_icache_fraction=budget / hw.icache_size)
+    assert len(gen.built._narrow._descr_list) == 4
+    assert twice.count(8) == builds
+
+
+@pytest.mark.parametrize('fails,builds', [
+    # ahead of a build, and behind one that was cut short
+    ('merging', 2), ('merged', 1 + 2),
+    # the run merged, cut short and then in full, and the kernel
+    ('written out', 1 + 2 + 2)])
+def test_a_list_whose_size_is_asked_for_is_built_in_full(
+        any_kernel, twice, monkeypatch, fails, builds):
     """Where merging its runs fails, the list written out alone says what it
-    comes to."""
-    bound = Generator._generate_bound
+    comes to; where that cannot be had, it is the kernel."""
+    monkeypatch.setattr(Generator, 'WRITTEN_OUT_LEAST', LONG)
+    fraction = _fractions()['over']
+    bound, beside = Generator._generate_bound, Generator._build_beside
 
-    def failing(self):
-        if self._merge_within == Generator.EVERY_RUN:
+    def merging(self):
+        every = self._merge_within == Generator.EVERY_RUN
+        built = None if every and fails == 'merging' else bound(self)
+        if every and fails != 'written out':
             raise ValueError('no way to merge it')
-        return bound(self)
-    monkeypatch.setattr(Generator, '_generate_bound', failing)
+        return built
+
+    def written_out(self, probe):
+        if self._context.size_alone:
+            raise ValueError('no way to say how long it is')
+        return beside(self, probe)
+    monkeypatch.setattr(Generator, '_generate_bound', merging)
+    monkeypatch.setattr(Generator, '_build_beside', written_out)
     monkeypatch.setattr(narrow, 'NEED', 0)
-    gen = _sized()
-    assert gen.built._narrow is not None and twice.count(8) == 2
+    del twice[:]
+    gen = _sized(**(dict(merge_icache_fraction=fraction)
+                    if fails == 'written out' else {}))
+    assert twice.count(8) == builds
+    assert not gen.built._narrow._context.cut_short
 
 
 def test_a_kernel_that_may_be_cut_is_built_in_full(any_kernel, twice,

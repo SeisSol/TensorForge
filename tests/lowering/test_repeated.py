@@ -19,6 +19,7 @@ import re
 import pytest
 
 from tensorforge.analysis.cost import list_flops
+from tensorforge.common.context import Context
 from tensorforge.common.operation import MaxOperator, Operation as Op
 from tensorforge.generators.legalize import legalize
 from tensorforge.generators.reassociate import reassociate
@@ -550,6 +551,19 @@ def test_what_the_trips_hand_on_stays_in_registers(stated, loops, arch,
         assert not re.search(
             r'sync|barrier|shrMem|localmem|glb_|\bm\d+\b|\bv\d+\b',
             re.sub(r'//.*', '', body))
+
+
+def test_a_refused_kernel_keeps_what_the_trips_hand_on(monkeypatch):
+    """It goes without the passes that cost most (`Context.refused_past`),
+    and not without those that leave the loop no barrier to need."""
+    whole = Context.__init__
+
+    def refused(self, *args, **options):
+        whole(self, *args, **options)
+        self.refused_past = 0
+    monkeypatch.setattr(Context, '__init__', refused)
+    ops = _a_root()
+    assert not ops.wrong_in(ops.build('sm_90', multi_element='off'))
 
 
 @pytest.mark.parametrize('arch,backend', TARGETS)

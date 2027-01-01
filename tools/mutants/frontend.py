@@ -186,10 +186,10 @@ GROUPS['asread'] = (
      sub(GEN, '    finally:\n      _store_as(before)\n',
          '    finally:\n      pass\n', 1)),
     ('some runs merged on what the list written out had stored',
-     sub(GEN, '      self._build_beside(probe)\n    except Exception:\n'
-              '      _store_as(given)\n',
-         '      probe.generate()\n    except Exception:\n'
-         '      _store_as(given)\n', 1)),
+     sub(GEN, '      self._build_beside(probe)\n    finally:\n'
+              '      context.size_alone = False\n',
+         '      probe.generate()\n    finally:\n'
+         '      context.size_alone = False\n', 1)),
     ('the list written out without the orders of the runs',
      sub(GEN, '      probe.generate()\n    except Exception:\n'
               '      return self._merge_by_written_out(given)\n',

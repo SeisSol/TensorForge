@@ -87,6 +87,9 @@ class BodyContext(PassContext):
         #: What is done where more is live than the register budget
         #: (`Options.register_spill`).
         self.register_spill = register_spill
+        #: Whether the kernel is refused whatever becomes of its body
+        #: (`PastHelp`).
+        self.past_help = False
         #: What `schedule_async` could not determine statically.
         self.diagnostics: List[str] = []
         self._reported: frozenset = frozenset()
@@ -281,6 +284,24 @@ class MoveLoads(Pass):
     def run(self, pc: BodyContext) -> None:
         pc.body = move_loads(pc.body, distance=self._distance,
                              pipeline=self._pipeline)
+
+
+class PastHelp(Pass):
+    """Ask of the body as the moves leave it whether the kernel is refused
+    whatever becomes of it (`asked`), for the passes that are left out then:
+    the forwards and what goes by them, which take more than half of the
+    pipeline's time.  The body they leave alone is a whole one: how long it is
+    may still be asked (`Generator._auto_merge`).  Not of a body with a loop
+    that each lane leaves for itself: no barrier can stand there, and the
+    forwards are what it needs none for."""
+
+    name = 'past-help'
+
+    def __init__(self, asked: Callable[[Tuple[Stmt, ...]], bool]):
+        self._asked = asked
+
+    def run(self, pc: BodyContext) -> None:
+        pc.past_help = self._asked(pc.body)
 
 
 class WrapLoads(Pass):
@@ -516,6 +537,9 @@ class Forward(Pass):
         over, and what its broadcasts read (`RegisterBlocks.unguard`)."""
         return self._threads, self._arena, self._sub_group
 
+    def enabled(self, pc: BodyContext) -> bool:
+        return not pc.past_help
+
     def run(self, pc: BodyContext) -> None:
         pc.body = forward_memory(pc.body, self._scratch,
                                  threads=self._threads, arena=self._arena,
@@ -546,6 +570,9 @@ class SinkNumbers(Pass):
         self._threads = threads
         self._arena = arena
         self._report = report
+
+    def enabled(self, pc: BodyContext) -> bool:
+        return not pc.past_help
 
     def run(self, pc: BodyContext) -> None:
         pc.body = sink_numbers(pc.body, threads=self._threads,
@@ -580,6 +607,9 @@ class KeepOwn(Pass):
         self._report = report
         self._leaving = leaving
         self._apart = apart
+
+    def enabled(self, pc: BodyContext) -> bool:
+        return not pc.past_help
 
     def run(self, pc: BodyContext) -> None:
         if pc.explicit_simd:
@@ -729,7 +759,8 @@ def standard_pipeline(debug: str = '',
                       handed_on: Optional[List[Stmt]] = None,
                       picks: Optional[Callable] = None,
                       arms: Optional[BranchArms] = None,
-                      check: str = 'off') -> PassManager:
+                      check: str = 'off',
+                      past_help: Optional[PastHelp] = None) -> PassManager:
     """The passes every body goes through, in their order.
 
     ``fold`` runs first: it turns expressions into constants and removes
@@ -800,6 +831,10 @@ def standard_pipeline(debug: str = '',
     Right behind ``flatten`` it would count every such round trip, and the
     operations of a list hand their results through memory: there is one
     behind every operation.
+
+    ``past_help``, where asked for, runs right behind ``move``: where the
+    kernel is refused for what its body holds by then, the forwards, ``sink``
+    and ``own`` are left out (`PastHelp`).
 
     ``prefetch``, where asked for, runs right behind ``flatten``: the hints
     for the next element are statements of the body like any other, and go
@@ -918,6 +953,8 @@ def standard_pipeline(debug: str = '',
     loads = partial(load_cse, handed_on=handed_on)
     if move is not None:
         pm.add(move)
+    if past_help is not None:
+        pm.add(past_help)
     pm.add(Rewrite('flatten', flatten_scopes, provides=('flat',)))
     if picks is not None:
         pm.add(Rewrite('picks', picks, preserves=('flat',)))
@@ -1034,7 +1071,8 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
              handed_on: Optional[List[Stmt]] = None,
              picks: Optional[Callable] = None,
              where: str = '', lanes: Optional[int] = None,
-             check: str = 'off') -> Tuple[Stmt, ...]:
+             check: str = 'off',
+             past_help: Optional[PastHelp] = None) -> Tuple[Stmt, ...]:
     """`body` through the standard pipeline (`standard_pipeline`).
 
     ``diagnostics`` collects what the scheduler could not determine;
@@ -1071,7 +1109,8 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
     (`RegisterBlocks.unguard`);
     ``handed_on`` takes the loads one operation of the body takes over from
     another (`load_cse`); ``picks`` writes out the loops whose index picks
-    what a trip does (`Options.write_out_picks`);
+    what a trip does (`Options.write_out_picks`); ``past_help`` asks whether
+    the kernel is refused already (`PastHelp`);
     ``where`` names what built the body in the findings `debug` reports.
     ``check`` is where a finding is an error (`Options.ir_verify`), and
     ``lanes`` how many lanes a multiplication has, for the verifier.
@@ -1102,7 +1141,7 @@ def optimize(body: Tuple[Stmt, ...], *, explicit_simd: bool = False,
                       shards, rows, carry, atomics, forward,
                       early_forward, own, blocks, numbers,
                       pin_crosslane, explicit_simd, handed_on, picks,
-                      arms, check).run(pc)
+                      arms, check, past_help).run(pc)
     if diagnostics is not None:
         diagnostics.extend(pc.diagnostics)
     return pc.body

@@ -5,7 +5,7 @@
 launch decides by the number of its elements (`tests/multi_element`)."""
 
 from .edits import sub, subs
-from .files import (ABSTR, GEN, ME_GROUP, NARROW, OPTIONS, PASSES)
+from .files import ABSTR, GEN, ME_GROUP, NARROW, OPTIONS, PIPE
 
 GROUPS = {
     # `multi_element=auto`'s table (H10-3): the forms its rows name, the
@@ -854,22 +854,49 @@ GROUPS = {
 GROUPS['pasthelp'] = (' '.join(
     'tests/multi_element/test_lanes_dispatch.py::' + test for test in (
         'test_a_narrow_build_past_help_is_built_once',
-        'test_a_narrow_build_whose_values_are_too_many_is_built_again',
+        'test_a_body_past_help_as_its_loads_are_issued_is_forwarded_no_'
+        'further',
         'test_a_probe_past_help_decides_nothing_else',
+        'test_a_list_merged_in_part_is_built_in_full',
         'test_a_list_whose_size_is_asked_for_is_built_in_full',
         'test_a_kernel_that_may_be_cut_is_built_in_full'))
-    + ' tests/pir/test_pressure_units.py -n 4', [
+    + ' tests/lowering/test_repeated.py::test_a_refused_kernel_keeps_what_'
+    'the_trips_hand_on -n 4', [
     ('a narrow build past help built again',
-     sub(ABSTR, '    if _refused_anyway(context, body, lanes):\n'
+     sub(ABSTR, "    if getattr(context, 'cut_short', False):\n"
                 '      return builder, body\n', '', 1)),
-    ("the registers of the body taken for those of its arrays",
-     sub(ABSTR, '  if PTXAS_NEED[0] + PTXAS_NEED[1] * held[0] / 4 <= limit:\n'
-                '    return False\n', '', 1)),
-    ('the registers of the arrays without what ptxas needs beside them',
-     sub(ABSTR, '  if PTXAS_NEED[0] + PTXAS_NEED[1] * held[0] / 4 <= limit:\n',
-         '  if held[0] / 4 <= limit:\n', 1)),
-    ('a build left as it is without a word',
+    ('a build cut short without a word',
      sub(ABSTR, '  context.cut_short = True\n', '', 1)),
+    ('a body at the limit past help',
+     sub(ABSTR, '  if registers_needed(context, body, lanes) <= '
+                'context.refused_past:\n',
+         '  if registers_needed(context, body, lanes) < '
+         'context.refused_past:\n', 1)),
+    ('a body past help forwarded all the same',
+     sub(PIPE, '        return not pc.past_help\n', '        return True\n',
+         1, within='Forward.enabled')),
+    ('a build cut short without what the trips of a loop hand on',
+     sub(ABSTR, '    if (context.refused_past is not None and not leaving\n',
+         '    if (context.refused_past is not None\n', 1)),
+    ('a build cut short judged as if it were whole',
+     sub(NARROW, '    if gen._context.cut_short:\n', '    if False:\n', 1)),
+    ('a list built again where its size is asked for',
+     sub(GEN, '(size_alone=likely)\n', '()\n', 1)),
+    ('a list built for its size however long it is expected to be',
+     sub(GEN, '    likely = merged is not None and takes_every_run(\n',
+         '    likely = merged is not None or takes_every_run(\n', 1)),
+    ('a list expected to be as long as its loops written out',
+     sub(GEN, '  WRITTEN_OUT_LEAST = 0.75\n', '  WRITTEN_OUT_LEAST = 1.0\n',
+         1)),
+    ('a list built again that is too long as it was first built',
+     sub(GEN, '      if self._context.left_over and not takes_every_run(size)'
+              ':\n', '      if self._context.left_over:\n', 1)),
+    ('the size of a list not built in full taken for that in full',
+     sub(GEN, '      if self._context.left_over and not takes_every_run(size)'
+              ':\n', '      if False:\n', 1)),
+    ('a list built in full without its second build',
+     sub(GEN, '    finally:\n      context.size_alone = False\n',
+         '    finally:\n      pass\n', 1)),
     ('no build told how many registers it may need',
      sub(GEN, '      twin._context.refused_past = narrow.NEED\n', '', 1)),
     ('a build that may still be taken held to the registers of a dearer one',
@@ -883,12 +910,13 @@ GROUPS['pasthelp'] = (' '.join(
          '    if context.cut_short:\n', 1)),
     ('the size of the list written out asked of a build past help',
      sub(GEN, '    # The size asked for is that of a build in full.\n'
-              '    self._context.refused_past = None\n', '', 1)),
+              '    self._build_in_full()\n', '', 1)),
     ('a kernel cut by the size of a build past help',
      sub(GEN, '    # By the code of builds in full, and a cut one may need '
-              'fewer registers.\n    self._context.refused_past = None\n',
+              'fewer registers.\n    self._build_in_full()\n',
          '', 1)),
-    ('the values beside the arrays counted among them',
-     sub(PASSES, '        arrays[:] = [sweep(slots)]\n',
-         '        arrays[:] = [sweep(events)]\n', 1)),
+    ('a build in full taken for the one that was cut short ahead of it',
+     sub(GEN, '    self._context.refused_past, self._context.cut_short = '
+              'None, False\n',
+         '    self._context.refused_past = None\n', 1)),
 ])
