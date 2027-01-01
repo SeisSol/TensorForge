@@ -36,8 +36,8 @@ GROUPS = {
         ("rows held of what some elements wrote",
          sub(ME_GROUP, "            and t not in loose]\n", "            ]\n", 1)),
         ("rows held of what some elements read",
-         sub(ME_GROUP, "        if not each.single:\n            last.update(",
-             "        if True:\n            last.update(", 1)),
+         sub(ME_GROUP, "        elif not each.single:\n            last.update(",
+             "        else:\n            last.update(", 1)),
         # `multi_element._slots`: who runs a pass and who writes.
         ("a region for each pass of a condition",
          sub(ME_SECTION, "            passes, key=lambda each: element_group.condition(each[0])):\n",

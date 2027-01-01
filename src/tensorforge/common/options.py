@@ -270,6 +270,18 @@ def parse_slot_carry(text: str):
   return int(value)
 
 
+#: What `Options.slot_series` takes.
+SLOT_SERIES = ('auto', 'off', 'on')
+
+
+def parse_slot_series(text: str) -> str:
+  """`auto`, `off` or `on` (`Options.slot_series`)."""
+  value = str(text).strip().lower()
+  if value not in SLOT_SERIES:
+    raise ValueError(f'slot_series is one of {SLOT_SERIES}, got {text!r}')
+  return value
+
+
 def parse_slot_part(text: str):
   """`auto`, `off`, or how many rows (`Options.slot_part`)."""
   value = str(text).strip().lower()
@@ -4076,6 +4088,20 @@ declare('slot_carry',
             'elements on GB200 and 0.77 from 16384 on, 1.08 the worst '
             '(Horizon 156409); on GH200 0.79 in F32 and 0.89 in F64 at 65536 '
             'elements, 1.17 the worst (Vista 1269748).')
+
+declare('slot_series',
+        default='auto',
+        env='TF_SLOT_SERIES',
+        parse=parse_slot_series,
+        doc='Whether the slot form (`multi_element_fma` `slots`) has phases '
+            'of a chained section once, in a loop, where each computes from '
+            'the one ahead what that does from its own operand, over fewer '
+            'rows (`element_group.Series`): the orders of SeisSol\'s '
+            'predictor, whose code is otherwise written out for each.  A '
+            'trip leaves the loop\'s sums where its operand ends, and what it '
+            'stores and adds to other tensors is its own.  `auto`: where the '
+            'code is longer without than `element_group.SLOT_SERIES` of the '
+            'architecture.')
 
 declare('slot_part',
         default='auto',

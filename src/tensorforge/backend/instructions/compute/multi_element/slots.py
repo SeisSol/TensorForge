@@ -132,6 +132,11 @@ class _SlotTrip(_LaneTrip):
         #: Which member of a family each lane's element is at, where the pass
         #: is there for all of them (`_each_in_turn`), or None.
         self.turns = None
+        #: In a loop over a series (`_in_series`): the rows that the trip has
+        #: in registers of what it reads, `(tensor, {row: value})`; and what
+        #: it has computed of the pass's output, by row.  None elsewhere.
+        self.order = None
+        self.formed: Optional[Dict[int, object]] = None
         #: Each shuffle's source lane, read from its table (`source`).
         self.sources: Dict[int, object] = {}
         #: Each mixing product's terms (`element_group.slot_terms`).
@@ -201,19 +206,24 @@ class _SlotTrip(_LaneTrip):
             live, type_=BOOL, hint='some')
 
     @contextlib.contextmanager
-    def region(self, runs):
-        """What is written in it runs where `runs`; the values it reads and
-        computes are not there behind it (`HELD`)."""
+    def apart(self):
+        """The values read and computed in it are not there behind it
+        (`HELD`)."""
         held = {name: getattr(self, name) for name in self.HELD}
         for name, value in held.items():
             if isinstance(value, dict):
                 setattr(self, name, {
                     key: dict(each) if isinstance(each, dict) else each
                     for key, each in value.items()})
-        with self.builder.if_(runs):
-            yield
+        yield
         for name, value in held.items():
             setattr(self, name, value)
+
+    @contextlib.contextmanager
+    def region(self, runs):
+        """What is written in it runs where `runs`, `apart`."""
+        with self.apart(), self.builder.if_(runs):
+            yield
 
     @contextlib.contextmanager
     def under(self, when, single=False):
@@ -292,9 +302,13 @@ class _SlotTrip(_LaneTrip):
             'and', BOOL, inside, place, hint='in')
 
     def own(self, tensor, row, col):
-        """As `_LaneTrip.own`, or the value the lane holds (`_Carried`)."""
+        """As `_LaneTrip.own`, or the value the lane holds (`_Carried`, and
+        in a loop over a series `order`)."""
         if tensor.is_tmp:
             return super().own(tensor, row, col)
+        if (self.order is not None and tensor is self.order[0]
+                and row in self.order[1]):
+            return self.order[1][row]
         if self.turns is not None and self.turns.has(tensor):
             return self.turns.take(self, tensor, row)
         if id(tensor) in self.moved:
@@ -524,16 +538,20 @@ class _SlotTrip(_LaneTrip):
             self.small[key] = value
         return self.small[key]
 
-    def ahead(self) -> None:
-        """Every coefficient of the trip read now (`element_group.
-        slot_ahead`), behind them a fence: ptxas moves a read down to what
-        takes it first, but not across one."""
-        from tensorforge.backend.pir.engines import FenceKind
+    def coefficients(self) -> None:
+        """Every coefficient of the trip read now."""
         for p in self.section.products:
             if p.kind is self.kinds.MIXING:
                 for term in self.slot_terms(self.group.lanes, p,
                                             self.origin):
                     self.coefficient(p, term)
+
+    def ahead(self) -> None:
+        """Every coefficient of the trip read now (`element_group.
+        slot_ahead`), behind them a fence: ptxas moves a read down to what
+        takes it first, but not across one."""
+        from tensorforge.backend.pir.engines import FenceKind
+        self.coefficients()
         self.builder.fence(FenceKind.SCHEDULE)
 
     def mixed(self, step, row):
@@ -663,6 +681,9 @@ def _slot_column(trip) -> None:
     rowwise = (trip.group.lanes.part > 0 and at_once(trip.section)
                and not (reads or staged or trip.fused)
                and not (carried is not None and carried.holds(tensor)))
+    if trip.formed is not None:
+        steps = ()
+        trip.acc = {(i, 0): trip.formed.get(i) for i in write}
     for _ in _parts(trip):
         for step in steps:
             _lane(trip, step)
@@ -718,6 +739,17 @@ def _parts(trip):
     trip.rows, trip.need, trip.kept, trip.whole = rows, need, kept, None
 
 
+def _begun(trip) -> None:
+    """The trip at the head of its passes: the rows of its output, the column
+    its lanes hold, and what it has of the small operands."""
+    trip.rows = trip.group.lanes.ranges[0]
+    trip.need = trip.cones.need(range(*trip.rows))
+    trip.cols, trip.slot = [trip.column], 0
+    trip.small, trip.kept = {}, {}
+    if trip.carried is not None:
+        trip.small, trip.sources = trip.carried.columns(trip)
+
+
 def _slots(trip) -> None:
     """A trip of the slot form: each lane its element's column of the
     output at the plan's one range of rows (`element_group.slots_plan`),
@@ -726,21 +758,15 @@ def _slots(trip) -> None:
     copies after it (`_slot_chained`).  Passes under one condition, one right
     behind the other, ask for it once (`_SlotTrip.under`)."""
     from tensorforge.plan import element_group
-    plan = trip.group.lanes
-    trip.rows = plan.ranges[0]
-    trip.need = trip.cones.need(range(*trip.rows))
-    trip.cols, trip.slot = [trip.column], 0
-    trip.small, trip.kept = {}, {}
+    _begun(trip)
     passes = [(step.when, step, functools.partial(_copied, trip, step))
               for step in trip.fused]
     if trip.computes:
         last = trip.cones.outputs[0]
         passes.insert(0, (last.when, last, functools.partial(
             _slot_column, trip)))
-    if trip.carried is not None:
-        trip.small, trip.sources = trip.carried.columns(trip)
-    elif (element_group.slot_ahead(trip.section, trip.context)
-          and not trip.section.flags):
+    if (trip.carried is None and not trip.section.flags
+            and element_group.slot_ahead(trip.section, trip.context)):
         trip.ahead()
     for _, run in itertools.groupby(
             passes, key=lambda each: element_group.condition(each[0])):
@@ -899,6 +925,15 @@ class _Carried:
         the trips whose shuffles are the same."""
         return self.shared.setdefault((trip.exchange, trip.origin),
                                       ({}, {}))
+
+    @contextlib.contextmanager
+    def apart(self):
+        """What is read in it of the small operands is not there behind it."""
+        shared = self.shared
+        self.shared = {key: tuple(map(dict, both))
+                       for key, both in shared.items()}
+        yield
+        self.shared = shared
 
 
 class _Areas:
@@ -1168,19 +1203,16 @@ def _each_in_turn(trips, turns) -> None:
         areas.memory(head)
         used = set(areas.used)
     carried = head.carried
-    shared = None if carried is None else carried.shared
     with head.region(head.any(some)):
         if any(again):
             head.reread()
         head.live = some
         turns.read(head)
         head.live, head.lent = None, {}
-        if carried is not None:
-            carried.shared = {key: tuple(map(dict, both))
-                              for key, both in shared.items()}
         loop = b.while_(left, hint='left', uniform=Uniformity.LANE,
                         most=len(turns.alike.whens))
-        with loop:
+        with (contextlib.nullcontext() if carried is None
+              else carried.apart()), loop:
             turns.begin(loop.induction)
             here = b.op('ne', BOOL, loop.induction, 0, hint='in')
             for trip in trips:
@@ -1192,10 +1224,133 @@ def _each_in_turn(trips, turns) -> None:
             loop.exit_when(b.op('eq', BOOL, head.any(b.op(
                 'ne', BOOL, rest, 0, hint='some')), 0, hint='done'))
             loop.yield_(rest)
-    if carried is not None:
-        carried.shared = shared
     if areas is not None:
         areas.used |= used
+
+
+def _in_series(trips, series, again: bool) -> None:
+    """The phases of a series (`element_group.Series`), a trip of `trips`
+    each, as the trips of one loop: the walk of the first (`_walked`), and
+    behind it what each does with its sums, under a condition that says
+    which it is and that goes for all lanes.
+
+    From one trip to the next go in registers the rows of its output that the
+    next one reads, and what the trips add to of other tensors
+    (`element_group.Carry.round`): the first finds those that the passes ahead
+    left, or reads them ahead of the loop.  `again`: it reads rows that a
+    pass ahead of it has read or written, and no trip but it: held from there
+    on they would be so for all of them (`_SlotTrip.reread`)."""
+    head = trips[0]
+    b, fp, carried = head.builder, head.fp, head.carried
+    for trip in trips:
+        for step in trip.fused:
+            if step.when:
+                trip.asked(step.when)
+    if head.areas is not None:
+        # Declared for the passes behind the loop as well.
+        head.areas.memory(head)
+    _begun(head)
+    head.coefficients()
+    head.tiles, head.reading = {}, set(series.rows)
+    first = [head.own(series.operand, k, head.column) for k in series.rows]
+    head.tiles, head.reading = {}, None
+    if again:
+        head.reread()
+    cells = sorted(carried.plan.round)
+    outside, count = dict(carried.values), len(series.rows)
+    inits = [*first, *(outside[cell] for cell in cells)]
+    loop = b.for_(0, series.trips, 1, inits, (fp,) * len(inits),
+                  hint='order', rolled=True, unroll=1)
+    with carried.apart(), head.apart(), loop:
+        carried.values.update(zip(cells, loop.iter_args[count:]))
+        head.order = series.operand, dict(zip(series.rows, loop.iter_args))
+        sums = _walked(trips, series, loop.induction)
+        head.order = None
+        latest = dict(zip(cells, loop.iter_args[count:]))
+        for n, trip in enumerate(trips):
+            trip.formed = {i: value for (i, _), value in sums.items()}
+            latest.update(_leaves(trip, b.op(
+                'eq', BOOL, loop.induction, n, hint='in'), series.trips))
+            trip.formed = None
+        zero = b.const(0.0, fp)
+        loop.yield_(*(zero if sums.get((k, 0)) is None else sums[(k, 0)]
+                      for k in series.rows),
+                    *(latest[cell] for cell in cells))
+    found = dict(zip(cells, loop.results[count:]))
+    carried.values = {cell: found.get(cell, outside.get(cell))
+                      for cell in carried.values}
+
+
+def _walked(trips, series, at) -> Dict[tuple, object]:
+    """The sums of a trip of the loop over a `series`, the trip number `at`:
+    the first one's walk, each part of it for the trips whose operand has its
+    rows (`element_group.Part`).  A trip that leaves one out has zero at the
+    rows it adds to and none ahead of it does, where the trip writes them;
+    what no trip takes from there is the register that is free by then."""
+    head = trips[0]
+    b, fp, step = head.builder, head.fp, head.cones.outputs[0]
+    zero = b.const(0.0, fp)
+    rows = [i for i in range(*head.rows) if step.rows[0] <= i < step.rows[1]]
+    sums = {(i, 0): None for i in rows}
+    for part in series.parts:
+        within, cells = range(part.low, part.high), [(i, 0) for i in part.rows]
+        if part.trips == series.trips:
+            sums = head.walk(step, rows, sums, within)
+            continue
+        written = {i for trip in trips[part.trips:]
+                   for i in range(*trip.group.lanes.ranges[0])}
+        arms = b.if_else(b.op('lt', BOOL, at, part.trips, hint='in'),
+                         (fp,) * len(cells),
+                         attrs=_trips_active(part.trips, series.trips))
+        with arms.then(), head.apart():
+            taken = head.walk(step, rows, dict(sums), within)
+            arms.yield_(*(zero if taken[cell] is None else taken[cell]
+                          for cell in cells))
+        with arms.otherwise():
+            arms.yield_(*(
+                sums[(i, 0)] if sums[(i, 0)] is not None
+                else zero if i in written else head.order[1].get(i, zero)
+                for i in part.rows))
+        sums.update(zip(cells, arms.results))
+    return sums
+
+
+def _trips_active(active: int, of: int) -> tuple:
+    """The attribute of a condition that `active` of a loop's `of` trips
+    pass, which the emitter's count of the work reads."""
+    return (('trips_active', (active, of)),)
+
+
+def _leaves(trip, runs, trips: int) -> Dict[tuple, object]:
+    """The passes of a phase of a series behind its walk, where the lanes are
+    at it (`runs`), one of the loop's `trips`: what of the values that go
+    round the loop it leaves changed, by cell.  What it computes besides is
+    not there behind it."""
+    b, fp, carried = trip.builder, trip.fp, trip.carried
+    outside, votes = dict(carried.values), trip.votes
+    last = carried.at + trip.computes + len(trip.fused) - 1
+    kept = carried.plan.keep[last]
+    cells = sorted({(carried.number.get(id(step.dest)), i)
+                    for step in trip.fused for i in range(*step.rows)}
+                   & carried.plan.round & kept)
+    trip.votes, left = dict(votes), {}
+    if cells:
+        arms = b.if_else(runs, (fp,) * len(cells),
+                         attrs=_trips_active(1, trips))
+        with arms.then(), carried.apart(), trip.apart():
+            _slots(trip)
+            arms.yield_(*(carried.values[cell] for cell in cells))
+        with arms.otherwise():
+            arms.yield_(*(outside[cell] for cell in cells))
+        left = dict(zip(cells, arms.results))
+    else:
+        with (b.if_(runs, attrs=_trips_active(1, trips)), carried.apart(),
+              trip.apart()):
+            _slots(trip)
+    trip.votes, trip.acc = votes, {}
+    carried.values = {cell: left.get(cell, value)
+                      for cell, value in outside.items() if cell in kept}
+    return left
 
 
 def _of_the_member(builder, context, symbols, pointers, turns) -> dict:
@@ -1226,14 +1381,15 @@ def _slot_chained(builder, context, group, symbols, pointers) -> list:
     from tensorforge.plan import element_group
     section = group.section
     trips = []
-    carry = group.lanes.carry
+    carry, series = group.lanes.carry, group.lanes.series
     carried = None if carry is None else _Carried(carry)
     areas = _slot_areas(context, group, symbols)
     votes: Dict[object, tuple] = {}
     # A pass that some elements alone have is worth no register of the others:
     # what it reads again it does read again.
-    again = map(bool, element_group.read_again(
-        section, group.lanes.phases, carry) if section.flags else ())
+    reread = [] if series is None and not section.flags else [*map(
+        bool, element_group.read_again(section, group.lanes.phases, carry))]
+    again = iter(reread if section.flags else ())
     tails = _slot_tails(group, symbols, areas)
     common = {id(t) for step in section.steps
               for t in (step.dest, *(() if step.when else step.reads()))}
@@ -1272,15 +1428,25 @@ def _slot_chained(builder, context, group, symbols, pointers) -> list:
     read = [t for step in section.steps for t in step.reads()]
     sought = {each.turn: each.sought for each in element_group.slot_passes(
         section, group.lanes.phases)} if section.alike else {}
-    for alike, run in itertools.groupby(
-            zip(section.phases(), group.lanes.phases),
-            key=lambda each: section.in_turn(each[0])):
-        if alike is None:
+    phases = section.phases()
+    looped = [] if series is None else [phases[n] for n in series.phases]
+
+    def loop(each):
+        """The loop that a phase is a trip of, or None."""
+        return (series if any(each[0] is phase for phase in looped)
+                else section.in_turn(each[0]))
+    for over, run in itertools.groupby(zip(phases, group.lanes.phases),
+                                       key=loop):
+        if over is None:
             for phase, plan in run:
                 _slots(made(phase, plan, symbols))
             continue
-        turns = _Turns(builder, alike, read,
-                       sought[section.alike.index(alike)])
+        if over is series:
+            _in_series([made(phase, plan, symbols) for phase, plan in run],
+                       series, reread[carried.at])
+            continue
+        turns = _Turns(builder, over, read,
+                       sought[section.alike.index(over)])
         here = {**symbols, **_of_the_member(builder, context, symbols,
                                             pointers, turns)}
         _each_in_turn([made(phase, plan, here) for phase, plan in run], turns)

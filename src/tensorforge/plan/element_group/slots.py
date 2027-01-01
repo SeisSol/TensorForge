@@ -23,8 +23,9 @@ from tensorforge.plan.element_group.lanes import (
 from tensorforge.plan.element_group.measured import FEW, MANY, SLOT_AHEAD
 from tensorforge.plan.element_group.model import (
     Alike, Cones, GroupSection, Kind, Product, Range, condition,
-    mixed_projections, output_columns, _range, _union, slot_signature, unread,
-    unstored, why_unread)
+    mixed_projections, operator_numbers, output_columns, _range, _union,
+    slot_signature, unread, unstored, why_unread)
+from tensorforge.plan.element_group.series import Series, series_of
 
 if TYPE_CHECKING:
     from tensorforge.plan.element_group.tile import ElementGroup
@@ -440,21 +441,20 @@ def slot_leaves(plan: 'Lanes', product: Product, first: int,
                >= product.depth[1] for lane, q in enumerate(brought))
 
 
-def slot_shuffles(section: GroupSection, plan: 'Lanes') -> int:
-    """The shuffles a trip of the slot form makes: at each row a mixing
-    product reads of its operand one for every other column it takes
-    (`slot_terms`), once for all the products that a walk over the rows
-    computes together -- a volume's three stars, two fluxes of one projected
-    face."""
+def _mixing(section: GroupSection, plan: 'Lanes') -> Set[tuple]:
+    """What a trip of the slot form multiplies where it mixes columns: at each
+    row a mixing product reads of its operand each term of it (`slot_terms`),
+    `(walk, operand, row, term, product)`, for every walk over the rows that
+    computes it."""
     cones = Cones(section)
     first, need = cones.cols[0], cones.need(range(*cones.rows))
-    shuffles = set()
+    found = set()
 
     def mixes(step, rows, walk):
         for p in step.products:
-            mixed = id(walk), id(p.first.tensor)
-            brought = [t for t in slot_terms(plan, p, first) if t >= 0]
-            shuffles.update((*mixed, k, t) for k in rows for t in brought)
+            of = id(walk), id(p.first.tensor)
+            terms = slot_terms(plan, p, first)
+            found.update((*of, k, t, id(p)) for k in rows for t in terms)
 
     for step in section.steps:
         rows = need.get(id(step), ())
@@ -468,7 +468,38 @@ def slot_shuffles(section: GroupSection, plan: 'Lanes') -> int:
             mixes(source, {k for i in rows if p.rows[0] <= i < p.rows[1]
                            for k, _ in cones.nonzeros[id(p)].get(i, ())},
                   step)
-    return len(shuffles)
+    return found
+
+
+def _shuffled(mixed: Set[tuple]) -> int:
+    """The shuffles among what `_mixing` finds: one brings a column to all
+    the products that read it at a row."""
+    return len({each[:4] for each in mixed if each[3] >= 0})
+
+
+def slot_shuffles(section: GroupSection, plan: 'Lanes') -> int:
+    """The shuffles a trip of the slot form makes: at each row a mixing
+    product reads of its operand one for every other column it takes
+    (`slot_terms`), once for all the products that a walk over the rows
+    computes together -- a volume's three stars, two fluxes of one projected
+    face."""
+    return _shuffled(_mixing(section, plan))
+
+
+def slot_code(section: GroupSection, plans: Sequence[Optional['Lanes']]
+              ) -> int:
+    """How long the code of a chained section is with each of its phases
+    written out, `plans` one for each (`Lanes.phases`): the multiply-adds by
+    the operators' numbers and of the mixing, and a shuffle for each register
+    of a number that another lane has."""
+    count = 0
+    for phase, plan in zip(section.phases(), plans):
+        if plan is not None:
+            part = section.phase_section(phase)
+            mixed = _mixing(part, plan)
+            count += (operator_numbers(part) + len(mixed)
+                      + part.dtype.size() // 4 * _shuffled(mixed))
+    return count
 
 
 def slot_registers(section: GroupSection, plan: 'Lanes',
@@ -624,7 +655,8 @@ def _chained_slots(section: GroupSection,
     why = _crowded(section, plans)
     if why is not None:
         return None, why
-    carry = slot_carry(section, plans, context)
+    series = slot_series(section, plans, context)
+    carry = slot_carry(section, plans, context, series)
     if slot_handed(section, plans, context) is None:
         return None, _NO_ROOM
     lost = _lost_orders(section, plans, carry)
@@ -639,7 +671,8 @@ def _chained_slots(section: GroupSection,
     warps = (1 if lost or section.by_rows else
              slot_warps(context, first.mapping.elements, registers))
     return Lanes(1, first.ranges, registers, 1, tuple(plans),
-                 first.mapping, first.exchange, warps, carry), ''
+                 first.mapping, first.exchange, warps, carry,
+                 series=series), ''
 
 
 def _crowded(section: GroupSection, plans: Sequence[Optional[Lanes]]
@@ -694,6 +727,17 @@ SLOT_CARRY = {'sm_100': {4: 170, 8: 250}, 'sm_90': {4: 170, 8: 250}}
 #: and 1.10, 1.24 and 1.26 where registers hold nothing of another pass
 #: (Vista 1274454).
 SLOT_UNSTORED = 250
+
+#: From how much code on, its phases written out (`slot_code`), the slot form
+#: has the series of a chained section in a loop where `Options.slot_series`
+#: is `auto`: by architecture, by prefix.  What a loop spares is the wait for
+#: code that the instruction cache does not hold: 8,192 instructions, and a
+#: predictor has some 1,000 besides those that `slot_code` counts.  On GH200
+#: SeisSol's thirteen with more, all of orders 7 and 8 and one of order 6
+#: whose star matrices are dense, took 0.83, 0.68, 0.62 and 0.57 of the time
+#: at 256, 4096, 16384 and 131072 elements, 1.12 the worst; nineteen with less
+#: 1.01, 0.96, 1.04 and 1.00, 1.29 the worst (Vista 1294744).
+SLOT_SERIES: Dict[str, int] = {'sm_90': 7000}
 
 #: How many blocks of one warp an SM is to have shared memory for at least
 #: where that holds what nothing else does (`slot_orders`).
@@ -1295,6 +1339,9 @@ class Carry:
     #: The `id`s of the tensors no memory holds (`unread`) of which some rows
     #: found no room.
     lost: FrozenSet[int] = field(default=frozenset(), compare=False)
+    #: The cells that the trips of a series (`Lanes.series`) hand each other,
+    #: but for the orders themselves: what they add to of other tensors.
+    round: FrozenSet[Tuple[int, int]] = frozenset()
 
     def found(self, at: int, tensor) -> Set[int]:
         """The rows of a lane's column of `tensor` that pass `at` finds in
@@ -1498,8 +1545,69 @@ def _take_turns(passes: List[SlotPass], mine: Sequence[int], turn: int,
             sought=frozenset(sought))
 
 
+def slot_series(section: GroupSection, plans: Sequence[Optional[Lanes]],
+                context) -> Optional[Series]:
+    """The phases of a chained section that the slot form has once, the trips
+    of a loop (`Options.slot_series`), or None.  Not where a lane needs more
+    registers for it than it can name, but for a phase that does as well."""
+    asked = context.get_user_options().slot_series
+    least = 0 if asked == 'on' else _measured(SLOT_SERIES, context, None)
+    if (asked == 'off' or least is None
+            or least and slot_code(section, plans) < least):
+        return None
+    series = series_of(section, plans)
+    if series is None:
+        return None
+    passes = slot_passes(section, plans)
+    most = max(SLOT_UNSTORED, *(each.registers for each in passes)) + 4
+    one = _as_one(section, plans, passes, series)
+    return series if one.registers <= most else None
+
+
+def _in_series(section: GroupSection, series: Series) -> range:
+    """The passes (`slot_passes`) of the phases of a `series`."""
+    counts = [bool(phase.main) + len(phase.scales)
+              for phase in section.phases()]
+    first = sum(counts[:series.first])
+    return range(first, first + sum(counts[n] for n in series.phases))
+
+
+def _orders(section: GroupSection, series: Series) -> Set[int]:
+    """The `id`s of what the phases of a `series` compute."""
+    phases = section.phases()
+    return {id(phases[n].main[-1].dest) for n in series.phases}
+
+
+def _as_one(section: GroupSection, plans: Sequence[Optional[Lanes]],
+            passes: Sequence[SlotPass], series: Series) -> SlotPass:
+    """The loop over a `series` as the one pass that it is to all others,
+    those of its phases among `passes`: in the registers of the first of them
+    with the rows that go round (`Series.held`) and what counts the trips.
+    What a trip reads of the one ahead is not named, and of what the first
+    one reads the rows that go round -- where no memory has the others, those
+    as well."""
+    loop = _in_series(section, series)
+    size = 2 if section.dtype is Datatype.F64 else 1
+    head, operand = passes[loop.start], id(series.operand)
+    orders = _orders(section, series)
+    adds: Dict[int, Set[int]] = {}
+    assigns: Dict[int, Set[int]] = {}
+    for n in loop:
+        for into, rows in ((adds, passes[n].adds), (assigns,
+                                                    passes[n].assigns)):
+            for t, mine in rows.items():
+                if t not in orders:
+                    into.setdefault(t, set()).update(mine)
+    low, high = plans[series.first].ranges[0]
+    return SlotPass(
+        {operand: (set(head.reads[operand]) if unread(series.operand)
+                   else set(series.rows))}, adds, assigns, head.first,
+        head.registers + (series.held - (high - low)) * size + 2,
+        held={operand: set(series.rows)})
+
+
 def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
-               context) -> Optional[Carry]:
+               context, series: Optional[Series] = None) -> Optional[Carry]:
     """What the lanes of a chained section's slot form hold of one pass for a
     later one (`Options.slot_carry`), or None where each reads the element's
     memory: the rows of a column from the pass that reads or writes them to
@@ -1515,16 +1623,28 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
     is another in each.  Nor one that a pass writes for some of the elements
     or lanes (`SlotPass.loose`), and nothing from a pass on that runs for
     some of them alone (`SlotPass.single`): what that reads or computes is
-    there where it ran."""
+    there where it ran.
+
+    The trips of a `series` are one pass (`_as_one`): what a lane finds in
+    registers there it has for all of them, the rows first that the most of
+    them add to, and what only they touch is read and written in each.  Of
+    the orders each has what the one ahead computed."""
     budget = slot_budget(context)
-    if not budget:
+    if not budget and series is None:
         return None
     size = 2 if section.dtype is Datatype.F64 else 1
     width = slot_widths(section, context)[0]
-    passes = slot_passes(section, plans)
+    every = passes = slot_passes(section, plans)
+    loop = None if series is None else _in_series(section, series)
+    at, orders = None, set()
+    if loop is not None:
+        at = loop.start
+        orders = {id(series.operand), *_orders(section, series)}
+        passes = [*every[:at], _as_one(section, plans, every, series),
+                  *every[loop.stop:]]
     # A lane has the registers that the passes of a family take in others.
-    budget = max(budget, *(each.registers for each in passes
-                           if each.turn is not None), 0)
+    budget = budget and max(budget, *(each.registers for each in passes
+                                      if each.turn is not None), 0)
     tensors: Dict[int, object] = {}
     for step in section.steps:
         for tensor in (*(p.first.tensor for p in step.products),
@@ -1532,10 +1652,10 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
                          if p.second is not None), step.dest):
             tensors.setdefault(id(tensor), tensor)
     first: Dict[int, Set[int]] = {}
-    for each in passes:
+    for each in every:
         for t in {*each.reads, *each.adds, *each.assigns}:
             first.setdefault(t, set()).add(each.first)
-    loose = set().union(*(each.loose for each in passes))
+    loose = set().union(*(each.loose for each in every))
     held = [t for t in tensors if len(first.get(t, ())) == 1
             and t not in loose]
     number = {t: n for n, t in enumerate(held)}
@@ -1548,9 +1668,13 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
         lower = int(tensors[held[cell[0]]].bbox.lower()[0])
         return cell[0], (cell[1] - lower) // width
 
+    # How many of a series' trips add to a tile.
+    often = Counter(t for n in loop or ()
+                    for t in {tile(cell) for cell in cells(every[n].adds)})
     # The way of each cell from one pass to the next that reads it, together
-    # with those of its tensor that go the same.
-    ways: Dict[Tuple[int, int, int], Set[Tuple[int, int]]] = {}
+    # with those of its tensor that go the same -- into a series' trips, that
+    # as many of them add to.
+    ways: Dict[Tuple[int, int, int, int], Set[Tuple[int, int]]] = {}
     last: Dict[Tuple[int, int], int] = {}
     tiles: List[Set[tuple]] = []
     for z, each in enumerate(passes):
@@ -1561,8 +1685,16 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
             cell for cell in last if tile(cell) in tiles[z]}
         for cell in mine:
             if cell in last:
-                ways.setdefault((last[cell], z, cell[0]), set()).add(cell)
-        if not each.single:
+                ways.setdefault((last[cell], z, cell[0], -often[tile(cell)]
+                                 if z == at else 0), set()).add(cell)
+        if z == at:
+            # What the trips compute of the orders, and of what else nothing
+            # held ahead of them, is there in the trip.
+            gone = cells(each.assigns) - mine | {
+                cell for cell in last if held[cell[0]] in orders}
+            last = {cell: z if cell in mine else a
+                    for cell, a in last.items() if cell not in gone}
+        elif not each.single:
             last.update((cell, z) for cell in mine | cells(each.assigns))
     load = [each.registers for each in passes]
     # By pass, what ways accepted so far bring it: a cell that one under a
@@ -1574,9 +1706,12 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
     lost = {t for t, tensor in tensors.items() if unread(tensor) and (
         t not in number or any(t in each.sought for each in passes))}
     kept_alone = False
-    for (a, z, n), way in sorted(ways.items(), key=lambda item: (
-            not unread(tensors[held[item[0][2]]]),
-            item[0][1] - item[0][0], len(item[1]), item[0])):
+    for (a, z, n, _), way in sorted(ways.items(), key=lambda item: (
+            item[0][0] == at, not unread(tensors[held[item[0][2]]]),
+            item[0][1] - item[0][0], item[0][3], len(item[1]), item[0])):
+        if a == at:
+            # Behind a series only what the trips had in registers.
+            way = way & there[at]
         # A pass that holds the rows it reads by itself has them in its own.
         within = range(a + 1, z if passes[z].whole and all(
             i in passes[z].reads.get(held[n], ()) for _, i in way) else z + 1)
@@ -1598,8 +1733,32 @@ def slot_carry(section: GroupSection, plans: Sequence[Optional[Lanes]],
         for p in range(a, z):
             keep[p] |= way
             late[p] |= {cell for cell in way if tile(cell) in tiles[z]}
+    around: Set[Tuple[int, int]] = set()
+    if loop is not None:
+        # The passes of the trips one by one, from the last to the first: what
+        # a later one takes stays, and of an order what the next trip does.
+        into = {cell for cell in keep[at - 1] if held[cell[0]] not in orders
+                } if at else set()
+        needed, waiting = keep[at], late[at]
+        inner = []
+        handed: Set[Tuple[int, int]] = set()
+        for n in reversed(loop):
+            each = every[n]
+            inner.append((needed | handed, waiting))
+            around |= needed & (cells(each.adds) | cells(each.assigns))
+            added = {tile(cell) for cell in cells(each.adds)}
+            behind = {cell for cell in into if tile(cell) in added}
+            needed = needed | behind | into & cells(each.reads)
+            waiting = waiting | behind
+            if not each.copy:
+                handed = cells({t: rows for t, rows in each.reads.items()
+                                if t in orders})
+        keep[at:at + 1] = [kept for kept, _ in reversed(inner)]
+        late[at:at + 1] = [left for _, left in reversed(inner)]
+        lost = {t for t, tensor in tensors.items() if unread(tensor)}
     return Carry(tuple(map(frozenset, keep)), tuple(map(frozenset, late)),
-                 max(load), tuple(tensors[t] for t in held), frozenset(lost))
+                 max(load), tuple(tensors[t] for t in held), frozenset(lost),
+                 frozenset(around))
 
 
 def read_again(section: GroupSection, plans: Sequence[Optional[Lanes]],

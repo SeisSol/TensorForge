@@ -646,10 +646,12 @@ class _LaneTrip:
         for key in held:
             del self.holding[key]
 
-    def walk(self, step, rows, acc):
+    def walk(self, step, rows, acc, within=None):
         """`acc` -- (row, slot) -> value, None for zero -- plus an operator
         step's products at `rows` of the pass's columns, by the operators'
         nonzeros (`number`): each number taken once for all the columns.
+        `within`: at those contraction indices of the products that run
+        together alone.
 
         A product whose operand an operator step or a scaled copy computes
         runs alone: the operand's needed rows into registers (`value`), the
@@ -740,7 +742,8 @@ class _LaneTrip:
                 continue
             for i in rows:
                 for k, value in nonzeros[id(p)].get(i, ()):
-                    together.setdefault(k, []).append((p, i, value))
+                    if within is None or k in within:
+                        together.setdefault(k, []).append((p, i, value))
         tile, self.reading = None, set(together)
         for k in sorted(together):
             self.here = {}

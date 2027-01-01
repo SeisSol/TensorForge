@@ -300,6 +300,9 @@ class Lanes:
     #: computes fewer than the lanes are laid out for; None for the output's
     #: first.
     first: Optional[int] = None
+    #: The phases of a chained section that the slot form has once, the trips
+    #: of a loop (`slot_series`), or None.
+    series: Optional['Series'] = None
 
     @property
     def warps(self) -> int:
