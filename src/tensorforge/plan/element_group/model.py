@@ -1316,6 +1316,15 @@ def accuracy_asked(context) -> str:
     return getattr(context.get_user_options(), 'accuracy', 'ffma')
 
 
+def raises_orders(section: GroupSection) -> bool:
+    """Whether the steps that every element runs read back what one of them
+    wrote, the orders of a predictor, whatever the kernel computes besides
+    for some of the elements alone."""
+    steps = [step for step in section.steps if not step.when]
+    written = {id(step.dest) for step in steps if not step.dest.is_tmp}
+    return any(id(t) in written for step in steps for t in step.reads())
+
+
 def read_then_added(section: GroupSection):
     """The first of the element's tensors `section` reads and then adds into
     (`classify`'s `updated`): a step writes it that an earlier step read

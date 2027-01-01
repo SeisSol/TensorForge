@@ -115,7 +115,9 @@ FEW, MANY, MORE, NINE = (1, 4), (5, 32), (10, 32), (5, 9)
 #: them 0.94 to 5.6 times (Vista 1291952), on GB200 1.9 to 5.5 times in the
 #: mean of the batches (Vista 1291613);
 #: `guarded`, one that runs steps for the elements alone that a condition
-#: holds for, all that a cell hands over its faces in one kernel; `moved`,
+#: holds for, all that a cell hands over its faces in one kernel; `foreseen`,
+#: one of those that raises the orders it reads, that kernel and the
+#: predictor in one (`raises_orders`); `moved`,
 #: one that writes its results at other columns than the lanes hold; `turned`,
 #: one that stores a result a row behind the other.
 LANES_ONLY_KINDS = {
@@ -131,6 +133,7 @@ LANES_ONLY_KINDS = {
     'results': 'makes a result by rows',
     'evaluated': 'takes a part by rows and several results from it',
     'guarded': 'runs steps for some of the elements alone',
+    'foreseen': 'raises orders and runs steps for some of the elements alone',
     'moved': 'writes other columns than the lanes hold',
     'turned': 'stores a result by rows'}
 
@@ -252,6 +255,17 @@ _F32_F64 = (Datatype.F32, Datatype.F64)
 #: the form 1.06 and 1.43); on both, the kinds with rows do in F64 where the
 #: shared memory has no room for what the rows leave there (`slot_handed`): at
 #: o8 the joined kernel, from o7 on the one with the waves.
+#:
+#: What a cell hands over its faces (`guarded`) was measured with what they
+#: ask for besides its traces in four ways -- nothing, one output a cell, a
+#: copy on one face of each cell, two outputs on every face --, elastic at o3
+#: to o7 and acoustic at o3, o4 and o6, from 256 to 131072 elements on GH200
+#: (Vista 1294974).  A kernel's times are the means over the four, and a row
+#: states the rows of a face.  That kernel and the predictor in one
+#: (`foreseen`), elastic at o3 to o7, acoustic at o3 and o4 and anisotropic at
+#: o4, was with the first, the second and the last of them (Vista 1295972):
+#: 0.58 to 0.87 of the per-element kernel's time at 256 elements and 0.19 to
+#: 0.51 at 131072.  Its rows state those of a cell.
 LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
     LanesOnlyChoice('mixed', 'sm_100', (Datatype.F32,), (1, 35), 0,
                     'the corrector at o2 to o5 in F32: the form at every '
@@ -553,6 +567,48 @@ LANES_ONLY_CHOICES: Tuple[LanesOnlyChoice, ...] = (
                     'the loads of a fault at o5 in F32: leaves 1.00, the '
                     'form alone 1.10, the per-element kernel alone 1.14',
                     NINE, lines=True),
+    LanesOnlyChoice('guarded', 'sm_90', (Datatype.F32,), (6, 15), 0,
+                    'what an elastic cell hands over its faces, at o3 to o5 '
+                    'in F32: the form at every batch leaves 1.01-1.02, a '
+                    'round of the per-element kernel 1.03-1.08, that kernel '
+                    'alone 1.21-1.38', NINE, lines=True),
+    LanesOnlyChoice('guarded', 'sm_90', (Datatype.F32,), (21, 28), 1,
+                    'what an elastic cell hands over its faces, at o6 and o7 '
+                    'in F32: leaves 1.01, the form alone 1.03-1.05, the '
+                    'per-element kernel alone 1.15-1.16', NINE, lines=True),
+    LanesOnlyChoice('guarded', 'sm_90', (Datatype.F64,), (10, 10), 0,
+                    'what an elastic cell hands over its faces, at o4 in '
+                    'F64: the form at every batch leaves 1.02, a round of '
+                    'the per-element kernel 1.03, that kernel alone 1.13',
+                    NINE, lines=True),
+    LanesOnlyChoice('guarded', 'sm_90', (Datatype.F64,), (15, 21), 4,
+                    'what an elastic cell hands over its faces, at o5 and o6 '
+                    'in F64: leaves 1.01-1.02, the form alone 1.06-1.08, '
+                    'the per-element kernel alone 1.03-1.05', NINE,
+                    lines=True),
+    LanesOnlyChoice('guarded', 'sm_90', (Datatype.F32,), (6, 21), 1,
+                    'what an acoustic cell hands over its faces, at o3 to o6 '
+                    'in F32: leaves 1.00-1.01, the form alone 1.08-1.18, the '
+                    'per-element kernel alone 1.28-1.47', FEW, lines=True),
+    LanesOnlyChoice('foreseen', 'sm_90', (Datatype.F32,), (10, 84), 0,
+                    'the elastic predictor at o3 to o7 and the anisotropic '
+                    'one at o4, in one with what a cell hands over its '
+                    'faces, in F32: the form is the faster one at every '
+                    'batch, a round of the per-element kernel leaves '
+                    '1.10-1.25, that kernel alone 2.13-3.24', NINE,
+                    lines=True),
+    LanesOnlyChoice('foreseen', 'sm_90', (Datatype.F64,), (20, 84), 0,
+                    'the elastic predictor in one with what a cell hands '
+                    'over its faces, at o4 to o7 in F64: the form is the '
+                    'faster one at every batch, a round of the per-element '
+                    'kernel leaves 1.16-1.23, that kernel alone 1.87-2.67',
+                    NINE, lines=True),
+    LanesOnlyChoice('foreseen', 'sm_90', (Datatype.F32,), (10, 20), 0,
+                    'the acoustic predictor in one with what a cell hands '
+                    'over its faces, at o3 and o4 in F32: the form is the '
+                    'faster one at every batch, a round of the per-element '
+                    'kernel leaves 1.07-1.08, that kernel alone 1.55-2.48',
+                    FEW, lines=True),
 )
 
 

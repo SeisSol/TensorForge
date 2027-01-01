@@ -700,8 +700,13 @@ ROUNDS = {
     ('results', 'sm_90a', 'd'): ('-0000--', '-------'),
     ('evaluated', 'sm_90a', 's'): ('-001---', '-------'),
     ('evaluated', 'sm_90a', 'd'): ('-0-----', '-------'),
+    ('guarded', 'sm_90a', 's'): ('-00011-', '-1111--'),
+    ('guarded', 'sm_90a', 'd'): ('--044--', '-------'),
+    ('foreseen', 'sm_90a', 's'): ('-00000-', '-00----'),
+    ('foreseen', 'sm_90a', 'd'): ('--0000-', '-------'),
     **{(kind, 'sm_86', precision): NONE
-       for kind in ('joined', 'rows', 'results', 'evaluated')
+       for kind in ('joined', 'rows', 'results', 'evaluated', 'guarded',
+                    'foreseen')
        for precision in 'sd'},
     **{(kind, 'sm_86', precision): (rounds, rounds)
        for kind in ('added', 'copied')
@@ -710,13 +715,17 @@ ROUNDS = {
 #: The rows of a cell's basis by order.
 CELL_ROWS = {2: 4, 3: 10, 4: 20, 5: 35, 6: 56, 7: 84, 8: 120}
 
+#: The rows of a face's basis by order, which are those of `guarded`.
+FACE_ROWS = {2: 3, 3: 6, 4: 10, 5: 15, 6: 21, 7: 28, 8: 36}
+
 #: The points at a face of a fault, which are the rows of `evaluated`.
 FAULT_ROWS = {3: 12, 4: 16, 5: 25, 6: 33, 7: 42}
 
 
 def _rows(kind):
     """The rows of a section of `kind` by order."""
-    return FAULT_ROWS if kind == 'evaluated' else CELL_ROWS
+    return {'evaluated': FAULT_ROWS, 'guarded': FACE_ROWS}.get(kind,
+                                                               CELL_ROWS)
 
 
 def _stated(kind, arch, precision):

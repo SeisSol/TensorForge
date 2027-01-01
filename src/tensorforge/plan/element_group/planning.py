@@ -28,9 +28,8 @@ from tensorforge.plan.element_group.model import (
     ASYNC_LOWERINGS, BF16X6_2, BF16X6_BLOCK, HALVES, MATRIX_LOWERINGS,
     MIN_ELEMENTS, SHARED_RESERVE, TARGETS, WARP_LANES, Cones, GroupSection,
     accuracy_asked, mixed_projections, mixes_intermediate, operator_numbers,
-    operator_work, output_columns, read_then_added, separate_results,
-    slot_signature, unstored,
-    why_unread)
+    operator_work, output_columns, raises_orders, read_then_added,
+    separate_results, slot_signature, unstored, why_unread)
 from tensorforge.plan.element_group.reading import classify
 from tensorforge.plan.element_group.slots import (
     row_lanes, slot_lines, slot_passes, slots_plan)
@@ -464,7 +463,7 @@ def lanes_only_nvidia(section: GroupSection, context) -> bool:
 def lanes_only_kind(section: GroupSection) -> str:
     """Which of `LANES_ONLY_KINDS` a section only the lanes forms take is."""
     if section.flags:
-        return 'guarded'
+        return 'foreseen' if raises_orders(section) else 'guarded'
     if any(step.shift for step in section.steps):
         return 'moved'
     if any(stored_as(tensor) is not tensor for tensor in section.outputs):
@@ -502,13 +501,23 @@ def lanes_only_row(kind: str, arch: str, dtype: Datatype, rows: int,
                       or row.columns[0] <= columns <= row.columns[1])), None)
 
 
+def _rows_asked(section: GroupSection) -> int:
+    """The rows of `section` that `LANES_ONLY_CHOICES` goes by: of what it
+    writes last, and of a predictor in one with what a cell hands over its
+    faces (`foreseen`) the orders', whatever comes last."""
+    if lanes_only_kind(section) == 'foreseen':
+        return max(step.rows[1] for step in section.steps
+                   if not step.dest.is_tmp)
+    return Cones(section).rows[1]
+
+
 def lanes_only_choice(section: GroupSection,
                       context) -> Optional[LanesOnlyChoice]:
     """The row of `LANES_ONLY_CHOICES` for `section`, one only the lanes
     forms take, on the context's target, or None."""
     return lanes_only_row(lanes_only_kind(section),
                           str(getattr(context.target.hw, 'model', '')),
-                          section.dtype, Cones(section).rows[1],
+                          section.dtype, _rows_asked(section),
                           output_columns(section), slot_lines(context),
                           operator_numbers(section))
 
@@ -523,7 +532,7 @@ def lanes_only_decline(section: GroupSection, context) -> Optional[str]:
         return None
     return (f'a section only the lanes forms take that '
             f'{LANES_ONLY_KINDS[lanes_only_kind(section)]}, in '
-            f'{section.dtype.name} over {Cones(section).rows[1]} rows and '
+            f'{section.dtype.name} over {_rows_asked(section)} rows and '
             f'{output_columns(section)} columns on '
             f'{getattr(context.target.hw, "model", "")}: `auto` takes its '
             f'slot form where it was measured to win alone '

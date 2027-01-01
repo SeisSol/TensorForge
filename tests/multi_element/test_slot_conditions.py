@@ -25,8 +25,10 @@ import re
 import numpy as np
 import pytest
 
+import test_multi_element as me
 import test_nodal_corrector as corrector
 import test_slot_carry as carry
+from harness.element_group import every
 from harness.subject import Subject
 from small_lists import Operations
 from tensorforge.common.basic_types import Addressing, Datatype
@@ -134,8 +136,114 @@ def test_auto_knows_such_sections_apart():
     ops = _of(C=(8, 12))
     ops.windowed('C', 'K', 'A', columns=(0, 8), to=3)
     assert eg.lanes_only_kind(_section(ops)) == 'moved'
+    assert eg.lanes_only(_section(ops)) is None
     ops.product('D', 'L', 'B', when='p')
     assert eg.lanes_only_kind(_section(ops)) == 'guarded'
+    assert eg.lanes_only(_section(ops)).startswith('p, which says for which')
+
+
+@pytest.mark.parametrize('arch', ['sm_90a', 'sm_100a'])
+@pytest.mark.parametrize('precision', ['s', 'd'])
+def test_auto_writes_every_element_elsewhere_by_the_rule_for_all(
+        arch, precision):
+    """What adds the velocities of a cell into the first columns of a face's
+    displacement: a sum like any other, for which no row was measured."""
+    ops = Operations(constants='K', datatype=me._dtype(precision),
+                     shapes={'K': (10, 20), 'A': (20, 9), 'C': (10, 3)},
+                     numbers=_numbers(K=(10, 20)))
+    ops.windowed('C', 'K', 'A', columns=(6, 9), to=0, add=True)
+    group, why = eg.planned(
+        ops.descriptions, me._context(arch, precision, multi_element='auto'))
+    assert group is not None, why
+    assert eg.plan_form(group) == 'slots'
+    assert all(step.shift for step in group.section.steps)
+
+
+def test_an_intermediate_is_no_order():
+    """What a trace goes by on its way to the face, in registers: a kernel
+    that raises an order reads one of its outputs."""
+    ops = _of()
+    ops.product('W', 'A', 'M')
+    ops.product('C', 'K', 'W')
+    ops.product('D', 'L', 'B', when='p')
+    section = _section(ops)
+    assert any(step.dest.is_tmp for step in section.steps)
+    assert eg.lanes_only_kind(section) == 'guarded'
+
+
+def _handed(rows, columns, datatype=Datatype.F32, orders=0, when='d'):
+    """What a cell hands over one of its faces, of `rows` rows: the trace of
+    its state and, where `when` says so, that of the last of `orders` which
+    the kernel raises ahead of it and sums up -- or of another state."""
+    states = [f'D{n}' for n in range(1 + orders)]
+    operators = {'O': (rows, 2 * rows), 'K': (2 * rows, 2 * rows)}
+    ops = Operations(
+        flags='d', constants=' '.join(operators), datatype=datatype,
+        numbers=_numbers(**operators), shapes={
+            **operators, **{x: (2 * rows, columns) for x in (*states, *'IR')},
+            **{x: (rows, columns) for x in 'TE'}})
+    for last, order in zip(states, states[1:]):
+        ops.product(order, 'K', last)
+        ops.scaled('I', order, add=order != 'D1')
+    ops.product('T', 'O', 'D0')
+    ops.product('E', 'O', states[-1] if orders else 'R', when=when)
+    return ops
+
+
+@pytest.mark.parametrize('orders,when,kind', [
+    (0, 'd', 'guarded'), (2, 'd', 'foreseen'), (3, 'd', 'foreseen'),
+    (3, '', 'copied')])
+def test_auto_knows_the_outputs_with_their_predictor_apart(
+        orders, when, kind):
+    """By the orders that every element raises: what is read back under a
+    condition alone, an output of the trace just written, is none."""
+    assert eg.lanes_only_kind(
+        _section(_handed(6, 9, orders=orders, when=when))) == kind
+
+
+@pytest.mark.parametrize('arch,columns,rows,precision,rounds', [
+    ('sm_90a', 9, 6, 's', 0), ('sm_90a', 9, 15, 's', 0),
+    ('sm_90a', 9, 21, 's', 1), ('sm_90a', 9, 28, 's', 1),
+    ('sm_90a', 9, 36, 's', None), ('sm_90a', 9, 6, 'd', None),
+    ('sm_90a', 9, 10, 'd', 0), ('sm_90a', 9, 15, 'd', 4),
+    ('sm_90a', 9, 21, 'd', 4), ('sm_90a', 9, 28, 'd', None),
+    ('sm_90a', 4, 6, 's', 1), ('sm_90a', 4, 21, 's', 1),
+    ('sm_90a', 4, 28, 's', None), ('sm_90a', 4, 10, 'd', None),
+    ('sm_86', 9, 15, 's', None)])
+def test_auto_takes_what_a_cell_hands_over_where_that_was_measured(
+        arch, columns, rows, precision, rounds):
+    """By the rows of a face and the columns of an element; where nothing was
+    measured the per-element kernel is taken."""
+    group, why = eg.planned(
+        _handed(rows, columns, me._dtype(precision)).descriptions,
+        me._context(arch, precision, multi_element='auto'))
+    assert (group is None) == (rounds is None) and bool(why) == (group is None)
+    if group is not None:
+        assert eg.plan_form(group) == 'slots'
+        assert eg.lanes_only_choice(
+            group.section, me._context(arch, precision)).rounds == rounds
+
+
+@pytest.mark.parametrize('arch,columns,rows,precision,taken', [
+    ('sm_90a', 9, 8, 's', False), ('sm_90a', 9, 10, 's', True),
+    ('sm_90a', 9, 84, 's', True), ('sm_90a', 9, 86, 's', False),
+    ('sm_90a', 9, 10, 'd', False), ('sm_90a', 9, 20, 'd', True),
+    ('sm_90a', 4, 10, 's', True), ('sm_90a', 4, 20, 's', True),
+    ('sm_90a', 4, 36, 's', False), ('sm_90a', 4, 20, 'd', False),
+    ('sm_86', 9, 20, 's', False)])
+def test_auto_takes_the_predictor_with_them_where_that_was_measured(
+        arch, columns, rows, precision, taken):
+    """By the rows of a cell, though a face's come last, and at every
+    batch."""
+    group, why = eg.planned(
+        _handed(rows // 2, columns, me._dtype(precision),
+                orders=2).descriptions,
+        me._context(arch, precision, multi_element='auto'))
+    assert (group is not None) == taken == (not why)
+    if taken:
+        assert eg.plan_form(group) == 'slots'
+        assert eg.lanes_only_choice(
+            group.section, me._context(arch, precision)).rounds == 0
 
 
 def test_sums_of_one_condition_are_one_step():
@@ -491,6 +599,23 @@ def test_what_a_face_gets(arch, datatype, writes, alignment):
 def test_what_a_face_gets_by_the_bits_of_a_number(arch, datatype, writes):
     ops = _faces(1, datatype, bits=True)
     _right(ops, _built(ops, arch, writes))
+
+
+@pytest.mark.oracle
+@pytest.mark.parametrize('orders', [0, 2], ids=['outputs', 'predictor'])
+def test_both_kernels_of_a_launcher_under_a_condition(orders, monkeypatch):
+    """The per-element one that runs up to its rounds, and the slot form."""
+    ops = _handed(21, 9, orders=orders)
+    row = eg.LanesOnlyChoice('foreseen', 'sm_90', (Datatype.F32,), (42, 42),
+                             1, 'for the test')
+    monkeypatch.setattr(every, 'LANES_ONLY_CHOICES',
+                        (row, *eg.LANES_ONLY_CHOICES))
+    built = ops.build('sm_90a', multi_element='auto').built
+    assert built._element_group is not None, built._group_refusal
+    assert built._small is not None, built._small_refused
+    _right(ops, built._small)
+    _right(ops, ops.build('sm_90a', multi_element='auto',
+                          form_dispatch='off'))
 
 
 @pytest.mark.oracle

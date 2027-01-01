@@ -403,9 +403,14 @@ def lanes_only(section: GroupSection) -> Optional[str]:
     theirs writes it (the nodal branch's corrector, its jump of a face's
     two traces); an operator stored sparse, which they read as a box (the
     reflection that brings the neighbour's trace into the cell's
-    parametrisation of the face, stored by its entries)."""
+    parametrisation of the face, stored by its entries).  And what of them
+    the slot form takes alone: a part by rows, a step that some of the
+    elements run."""
     if section.by_rows:
         return 'what its lanes take by rows is the slot form\'s alone'
+    if section.flags:
+        return (f'{section.flags[0].alias}, which says for which elements a '
+                f'step runs, is the slot form\'s alone')
     other = next((t for t in section.outputs if stored_as(t) is not t), None)
     if other is not None:
         return (f'{other.alias}, stored a row of what is computed behind the '
