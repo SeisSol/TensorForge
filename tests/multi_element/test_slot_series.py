@@ -246,20 +246,23 @@ def test_a_phase_of_shifted_columns_or_a_few_rows_at_a_time_is_none(changed):
     assert found.series_of(section, plans) is None
 
 
-@pytest.mark.parametrize('order,what,has', [
-    (4, {'slot_series': 'on'}, True), (4, {'slot_series': 'off'}, False),
-    (4, {'arch': 'sm_86', 'slot_series': 'on'}, True),
-    (4, {'arch': 'gfx942', 'backend': 'hip', 'slot_series': 'on'}, True),
-    (4, {'arch': 'sm_90a', 'slot_series': 'on'}, True),
-    (6, {'arch': 'sm_90a'}, False), (7, {'arch': 'sm_90a'}, True),
-    (7, {'arch': 'sm_90a', 'slot_series': 'off'}, False),
-    (7, {'arch': 'sm_86'}, False)],
+@pytest.mark.parametrize('kernel,what,has', [
+    ('4s', {'slot_series': 'on'}, True), ('4s', {'slot_series': 'off'}, False),
+    ('4s', {'arch': 'sm_86', 'slot_series': 'on'}, True),
+    ('4s', {'arch': 'gfx942', 'backend': 'hip', 'slot_series': 'on'}, True),
+    ('4s', {'arch': 'sm_90a', 'slot_series': 'on'}, True),
+    ('6s', {'arch': 'sm_90a'}, False), ('7s', {'arch': 'sm_90a'}, True),
+    ('7s', {'arch': 'sm_90a', 'slot_series': 'off'}, False),
+    ('7s', {'arch': 'sm_86'}, False),
+    ('6d', {'arch': 'sm_90a'}, True), ('6d', {'arch': 'sm_100a'}, False),
+    ('7s', {'arch': 'sm_100a'}, True)],
     ids=['on', 'off', 'sm_86', 'gfx942', 'sm_90a', 'short', 'long',
-         'long-off', 'not-measured'])
-def test_who_has_the_loop(order, what, has):
+         'long-off', 'not-measured', 'sm_90a-between', 'sm_100a-between',
+         'sm_100a-long'])
+def test_who_has_the_loop(kernel, what, has):
     """Who asks for it; by itself what has more code without than the
     instruction cache holds, where that was measured."""
-    plan, _, _ = carry._plan('derivative', order, 's', **what)
+    plan, _, _ = carry._plan('derivative', int(kernel[0]), kernel[1], **what)
     assert (plan.series is not None) == has
 
 

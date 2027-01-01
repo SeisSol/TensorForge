@@ -736,8 +736,12 @@ SLOT_UNSTORED = 250
 #: SeisSol's thirteen with more, all of orders 7 and 8 and one of order 6
 #: whose star matrices are dense, took 0.83, 0.68, 0.62 and 0.57 of the time
 #: at 256, 4096, 16384 and 131072 elements, 1.12 the worst; nineteen with less
-#: 1.01, 0.96, 1.04 and 1.00, 1.29 the worst (Vista 1294744).
-SLOT_SERIES: Dict[str, int] = {'sm_90': 7000}
+#: 1.01, 0.96, 1.04 and 1.00, 1.29 the worst (Vista 1294744).  On GB200 the
+#: twelve of orders 7 and 8, whose code is 8,671 long at least, took 0.90,
+#: 0.88, 0.74 and 0.69 of the time at 512, 4096, 16384 and 262144 elements,
+#: 1.22 the worst; that of order 6, 7,424 long, 1.03 to 1.14, and the eleven
+#: with less 1.00, 1.04, 1.04 and 1.06 (Vista 1294741).
+SLOT_SERIES: Dict[str, int] = {'sm_100': 8000, 'sm_90': 7000}
 
 #: How many blocks of one warp an SM is to have shared memory for at least
 #: where that holds what nothing else does (`slot_orders`).
