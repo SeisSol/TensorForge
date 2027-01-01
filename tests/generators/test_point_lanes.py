@@ -68,14 +68,15 @@ def _text(gen):
 # -- how many ---------------------------------------------------------------- #
 
 @pytest.mark.parametrize('arch,points,columns,mults', [
-    ('sm_90', 12, 3, 8), ('sm_90', 16, 3, 4), ('sm_90', 25, 3, 5),
-    ('sm_90', 32, 3, 2), ('sm_90', 33, 1, 16), ('sm_90', 42, 3, 3),
-    ('sm_90', 354, 1, 2), ('sm_90', 700, 1, 1), ('gfx1100', 12, 3, 8),
-    ('gfx942', 12, 3, 16), ('gfx942', 42, 3, 6)])
+    ('sm_90', 12, 3, 21), ('sm_90', 16, 3, 16), ('sm_90', 20, 1, 11),
+    ('sm_90', 25, 3, 10), ('sm_90', 33, 1, 7), ('sm_90', 42, 3, 6),
+    ('sm_90', 100, 1, 2), ('sm_90', 354, 1, 1), ('sm_90', 700, 1, 1),
+    ('gfx1100', 12, 3, 8), ('gfx942', 12, 3, 16), ('gfx942', 42, 3, 6),
+    ('gfx942', 65, 1, 15)])
 def test_an_element_has_as_many_lanes_as_points(arch, points, columns, mults):
     """And a block as many elements as leave no more than one lane in 32 of
-    its waves without a point, of which it has two at least; or the fewest a
-    block can."""
+    its waves without a point: under CUDA the most of eight waves, under HIP
+    the fewest of two at least; or the ones that leave the fewest."""
     ops = _pointwise(points, columns)
     gen = ops.build(arch, backend=_backend(arch))
     assert gen.lanes == LaneConfig(points, points, 1, apart=True)
@@ -84,23 +85,49 @@ def test_an_element_has_as_many_lanes_as_points(arch, points, columns, mults):
     assert _right(ops, gen, batch=2 * mults + 1, masked=(1,))
 
 
-@pytest.mark.parametrize('arch', ['sm_90', 'gfx942'])
-def test_a_small_batch_has_less_in_a_block(arch):
+@pytest.mark.parametrize('points,asked,bounds', [
+    (12, {}, '252, 2'), (20, {}, '220, 2'), (100, {}, '200, 2'),
+    (160, {}, '160, 3'), (354, {}, '354, 1'), (700, {}, '700, 1'),
+    (33, {'one_round_grid': False}, '231, 2'),
+    (33, {'min_blocks_per_sm': 1}, '231, 1'),
+    (33, {'min_blocks_per_sm': 0}, '231'),
+    (33, {'lane_a_point': False}, '128, 1')])
+def test_a_processor_holds_sixteen_waves_of_them(points, asked, bounds):
+    """For which `ptxas` sizes the registers, unless it was told otherwise."""
+    gen = _pointwise(points, 1).build('sm_90', multi_element='off', **asked)
+    assert f'__launch_bounds__({bounds})' in gen.get_kernel()
+
+
+def test_lanes_that_meet_have_the_registers_of_a_block():
+    ops = _list()
+    ops.product('C', 'K', 'T')
+    gen = ops.build('sm_90', multi_element='off')
+    assert re.search(r'__launch_bounds__\(\d+, 1\)', gen.get_kernel())
+
+
+@pytest.mark.parametrize('arch,asked,blocks', [
+    ('sm_90', {}, '(numElements0 + mults - 1) / mults'),
+    ('sm_90', {'one_round_grid': False},
+     'std::min(gridsize, (numElements0 + mults - 1) / mults)'),
+    ('gfx942', {},
+     'std::min(gridsize, (numElements0 + mults - 1) / mults)')])
+def test_a_small_batch_has_less_in_a_block(arch, asked, blocks):
     """As many elements a block as the batch needs to be on all processors
-    (`tests/cpp/block_mults.cpp`), and as many blocks as they fill."""
-    gen = _pointwise(33, 1).build(arch, _backend(arch))
+    (`tests/cpp/block_mults.cpp`), and as many blocks as they fill: under
+    CUDA at once, however many the device holds."""
+    gen = _pointwise(33, 1).build(arch, _backend(arch), **asked)
     most, said = gen.launch_config().mults_per_block, gen.get_launcher()
     assert most > 4
     assert (f'const std::size_t mults = tensorforge::blockMults(numElements0, '
             f'{most}, processors, gridsize);') in said
-    assert ('config.grid[0] = std::min(gridsize, '
-            '(numElements0 + mults - 1) / mults);') in said
+    assert f'config.grid[0] = {blocks};' in said
+    assert 'gridsize' in said[:said.index('blockMults')]
     assert 'config.block[1] = mults;' in said
     # What the device holds at once is asked of the largest block.
     assert re.search(rf'\bblock ?\(33, {most}, 1\)', said)
 
 
-@pytest.mark.parametrize('mults', [1, 2, 5])
+@pytest.mark.parametrize('mults', [1, 2, 6])
 def test_a_kernel_in_a_smaller_block(mults, monkeypatch):
     """The kernel reads the size of its block as it runs."""
     ops = _pointwise(33, 1)
@@ -303,13 +330,16 @@ def test_more_points_than_a_block_has_threads():
 
 
 def test_a_kernel_of_points_has_no_twin_of_fewer_lanes():
-    """`Options.lanes_dispatch`: its registers are few already.  At the width
-    of a warp the same operations have one."""
+    """`Options.lanes_dispatch`: its registers are few already, and none is
+    built to find that out.  At the width of a warp the same operations have
+    one."""
     def twin(on):
         ops = _list(32, 1)
         ops.cellwise('T', Op.EXP, 'T')
         ops.cellwise('T', Op.LOG, 'T')
         ops.cellwise('C', Op.MUL, 'T', 'T')
-        return 'narrow' in ops.build('sm_100a', lane_a_point=on).kernel_info()
+        gen = ops.build('sm_100a', lane_a_point=on)
+        return 'narrow' in gen.kernel_info(), gen.built._narrow_refused
 
-    assert [twin(on) for on in (True, False)] == [False, True]
+    assert twin(True) == (False, None)
+    assert twin(False) == (True, None)

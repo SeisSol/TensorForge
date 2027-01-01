@@ -248,6 +248,44 @@ def deduce(descr_list: List[OperationDescription],
                       lead_width=min(widths) if widths else 1)
 
 
+#: The waves of a block that gives each point a lane (`a_lane_a_point`), at
+#: most, and those that an SM is to hold of such blocks at once, for which
+#: `ptxas` sizes the registers (`Options.min_blocks_per_sm`): 128 a thread,
+#: where a block that has the SM to itself takes up to 255.  Each lane waits
+#: for what it has computed itself, and what fills that time is threads.
+#:
+#: The slip rate of a rate-and-state fault and a longer law behind a function
+#: of somebody's own, orders 4 to 7, in such blocks and the batch in one
+#: round (`in_small_blocks`), over the time in blocks of three to seventeen
+#: waves that loop over it, geometric means on GH200 (Vista 1295597):
+#:
+#:     faces                 1,024   4,096  16,384  65,536
+#:     rate and state  F32    1.01    1.04     .91     .86
+#:                     F64    1.00     .99     .85     .83
+#:     the longer one  F32    1.00     .99     .99    1.00
+#:                     F64     .92     .84     .72     .64
+#:
+#: At 65,536 the round alone gives .88, .90, 1.02 and .80, blocks of four
+#: waves, four an SM, .88, .86, 1.01 and .80, and such of sixteen, one an SM,
+#: .87, .83, 1.34 and .62.  An RTX A5000 takes .91 to .93 of the time for the
+#: first law from 16,384 faces on, .99 for the second, both in F32, and with
+#: fewer faces .99 to 1.02.
+#:
+#: Two such blocks an SM hold 1,848 faces of order 6 on GH200, one of
+#: seventeen waves 2,112: at 2,048 faces the first round is over and the two
+#: laws take 1.23 and 1.41 of the time in F64, at 3,072 .81 and .90 (Vista
+#: 1296009, twelve batches from 512 to 32,768 faces).
+APART_WAVES = 8
+APART_HELD = 16
+
+
+def in_small_blocks(target) -> bool:
+    """Whether the blocks that give each point a lane are of `APART_WAVES`
+    waves at most, of which an SM holds `APART_HELD`, and the grid has one for
+    all that the batch fills: where that was measured."""
+    return target.backend == 'cuda'
+
+
 def a_lane_a_point(descr_list: List[OperationDescription],
                    context: Context) -> Optional[LaneConfig]:
     """A lane for each of the rows a section computes

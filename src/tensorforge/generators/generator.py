@@ -151,25 +151,28 @@ class AbstractThreadBlockPolicy:
     self._apart = True
 
   def _filling(self) -> int:
-    """The fewest multiplications, of two waves at least, that leave no more
-    than one lane in 32 of their waves without a thread; where there are
-    none, those of a block that leave the fewest.
-
-    Larger blocks serve large batches better, of which fewer are started, and
-    small ones worse, whose elements lie on fewer multiprocessors then: in
-    blocks of sixteen waves or more the slip rate of a fault takes .91 to 1.0
-    of the time on GH200 from 16,384 faces on, and up to 1.35 below (Vista
-    1292681).  So the launcher takes less of a block for a small batch
+    """The multiplications of a block that leave no more than one lane in 32
+    of its waves without a thread: the most of `lane_config.APART_WAVES`
+    waves where such blocks are small (`lane_config.in_small_blocks`), the
+    fewest of two waves at least elsewhere.  Where there are none, those that
+    leave the fewest.  For a small batch the launcher takes less of a block
     (`Generator._block_at_launch`)."""
-    wave = self._context.target.hw.vec_unit_length
+    target = self._context.target
+    wave = target.hw.vec_unit_length
+    small = lane_config.in_small_blocks(target)
+    threads = (min(self._max_threads, lane_config.APART_WAVES * wave)
+               if small else self._max_threads)
 
     def idle(mults):
-      threads = mults * self._num_threads
-      return 1 - threads / (-(-threads // wave) * wave)
-    blocks = range(1, self._max_threads // self._num_threads + 1)
-    return next((mults for mults in blocks
-                 if mults * self._num_threads >= 2 * wave
-                 and idle(mults) <= 1 / 32), None) or min(blocks, key=idle)
+      taken = mults * self._num_threads
+      return 1 - taken / (-(-taken // wave) * wave)
+    blocks = range(1, max(1, threads // self._num_threads) + 1)
+    full = [mults for mults in blocks
+            if mults * self._num_threads >= 2 * wave
+            and idle(mults) <= 1 / 32]
+    if not full:
+      return min(blocks, key=idle)
+    return full[-1 if small else 0]
 
   def set_stages(self) -> None:
     """Size the block as one that holds a copy of operator data, before
@@ -3273,8 +3276,9 @@ class Generator:
   def _grid_one_round(self) -> bool:
     """Whether the grid is asked to cover the batch in one round
     (`one_round_grid`): as asked, and under `auto` where the kernel takes
-    the slot form (`element_group.slot_one_round`) and the Xe-cores do not
-    size the grid (`sycl_core_threads`)."""
+    the slot form (`element_group.slot_one_round`) or gives each point a lane
+    (`lane_config.in_small_blocks`), and the Xe-cores do not size the grid
+    (`sycl_core_threads`)."""
     options = self._context.get_user_options()
     asked = options.one_round_grid
     if asked == 'auto':
@@ -3282,8 +3286,10 @@ class Generator:
       # whose work-groups loop over their share of the batch.
       if int(options.sycl_core_threads) > 0:
         return False
-      return element_group.slot_one_round(self._element_group,
-                                          self._context)
+      return (element_group.slot_one_round(self._element_group,
+                                           self._context)
+              or self._lanes_apart
+              and lane_config.in_small_blocks(self._context.target))
     return bool(asked)
 
   def _core_threads(self, cooperative: bool) -> int:
@@ -5260,8 +5266,8 @@ class Generator:
     if (options.ceiling_dispatch == 'auto'
         and not str(target.hw.model).startswith(ceiling.ARCHS)):
       return f'not measured to gain on {target.hw.model}'
-    if options.min_blocks_per_sm != 1:
-      return f'min_blocks_per_sm={options.min_blocks_per_sm}'
+    if self._least_blocks() != 1:
+      return f'min_blocks_per_sm={self._least_blocks()}'
     slots = self._element_group is not None
     if slots and element_group.plan_form(self._element_group) != 'slots':
       return 'a multi-element form'
@@ -5534,8 +5540,8 @@ class Generator:
     those of a lane a point (`lanes.a_lane_a_point`), which never meet, on a
     target whose runtime says how many processors the device has.
 
-    On an RTX A5000 the slip rate of a fault at order 6, whose block has 33
-    lanes for each of sixteen faces, takes .17 of the time for 64 faces and
+    On an RTX A5000 the slip rate of a fault at order 6, with 33 lanes for
+    each of sixteen faces in a block, took .17 of the time for 64 faces and
     .31 for 256 in double precision, .84 in single, and from 1,024 on what it
     took.  The other kernels' blocks have a wave for each of an SM's
     schedulers, and smaller ones took .99 to 1.03 of their time (Vista
@@ -5659,7 +5665,7 @@ class Generator:
           parts = max(1, int(self._context.get_user_options().batch_parts))
           writer(lexic.core_launch_size(core, per_group, mults_per_block,
                                         parts=parts, block=1))
-        elif bounded:
+        elif bounded or self._block_at_launch():
           writer(f'{lexic.get_launch_size(kernel_name, "block", shmemsize, resident=coop)}')
         if coop:
           num_blocks = 'gridsize'
@@ -5669,14 +5675,16 @@ class Generator:
           held = (f'std::max<std::size_t>(1, static_cast<std::size_t>('
                   f'{float(resident)!r} * gridsize))')
           num_blocks = f'std::min<std::size_t>({held}, {blocks})'
-        elif bounded and self._block_at_launch():
+        elif self._block_at_launch():
           with Block(writer, 'static const std::size_t processors = []',
                      '();'):
             writer(lexic.multiprocessor_count('smCount'))
             writer('return static_cast<std::size_t>(smCount);')
           writer(f'const std::size_t mults = tensorforge::blockMults('
                  f'{stacks}, {mults_per_block}, processors, gridsize);')
-          num_blocks = f'std::min(gridsize, ({stacks} + mults - 1) / mults)'
+          num_blocks = f'({stacks} + mults - 1) / mults'
+          if bounded:
+            num_blocks = f'std::min(gridsize, {num_blocks})'
           block_y = 'mults'
         elif bounded:
           num_blocks = f'std::min(gridsize, {blocks})'
@@ -7892,6 +7900,21 @@ class Generator:
     kernel's name: nothing for the first (`_launch_groups`)."""
     return f'_launch{launch}' if launch else ''
 
+  def _least_blocks(self) -> int:
+    """How many blocks an SM has to be able to hold at once, for which
+    `ptxas` sizes the registers (`Options.min_blocks_per_sm`): under `auto`
+    one, and as many as have `lane_config.APART_HELD` waves together where
+    each point has a lane (`lane_config.in_small_blocks`)."""
+    asked = self._context.get_user_options().min_blocks_per_sm
+    if asked != 'auto':
+      return asked
+    target = self._context.target
+    if not self._lanes_apart or not lane_config.in_small_blocks(target):
+      return 1
+    threads = self._num_threads * self._launch.mults_per_block
+    waves = -(-threads // target.hw.vec_unit_length)
+    return max(1, lane_config.APART_HELD // waves)
+
   def _generate_kernel_proto(self, writer, launch: int = 0,
                              large: bool = False):
     global_symbols = self._scopes.get_global_scope().values()
@@ -7909,7 +7932,7 @@ class Generator:
     launch_bounds = (total_num_threads_per_block,)
     # A block the SM can always hold, so that ptxas sizes the registers for
     # that and not for an occupancy it guesses (`min_blocks_per_sm`).
-    min_blocks = self._context.get_user_options().min_blocks_per_sm
+    min_blocks = self._least_blocks()
     if large:
       # What the function for large batches is: more blocks an SM, and so
       # fewer registers a thread (`Options.ceiling_dispatch`).

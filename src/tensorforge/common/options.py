@@ -75,6 +75,11 @@ def parse_int(text: str) -> int:
   return int(text.strip())
 
 
+def parse_int_or_auto(text: str):
+  """`auto`, or a number."""
+  return 'auto' if text.strip().lower() == 'auto' else parse_int(text)
+
+
 def parse_optional_int(text: str) -> Optional[int]:
   low = text.strip().lower()
   if low in ('', 'none'):
@@ -3157,8 +3162,9 @@ declare('one_round_grid',
             'each running its loop once -- where the target would size it by '
             'occupancy (`Target.bounds_grid`; SYCL does so already).  `auto`: '
             'where the kernel takes the multi-element layout\'s slot form '
-            '(`element_group.slot_one_round`), and not where a resident grid '
-            'or a grid by the Xe-cores (`sycl_core_threads`) is asked for.  '
+            '(`element_group.slot_one_round`) or has a lane for each point '
+            '(`lanes.in_small_blocks`), and not where a resident grid or a '
+            'grid by the Xe-cores (`sycl_core_threads`) is asked for.  '
             'Asked for, not together with `resident_grid`; '
             'never for a cooperative launch, whose grid has to be resident.  '
             'The slot form\'s volume at o4 in F32 on GH200 (Vista 1161114): '
@@ -3465,10 +3471,13 @@ declare('preload_by_section',
             'staging, for comparison.')
 
 declare('min_blocks_per_sm',
-        default=1,
+        default='auto',
         env='TF_MIN_BLOCKS_PER_SM',
+        parse=parse_int_or_auto,
         doc='NVIDIA only: the second argument of `__launch_bounds__`, the '
-            'blocks an SM must be able to hold at once; 0 leaves it out.  One '
+            'blocks an SM must be able to hold at once; 0 leaves it out.  '
+            '`auto`: one, and where each point has a lane (`lane_a_point`) as '
+            'many as have sixteen warps together (`lanes.APART_HELD`).  One '
             'rather than none: with only the thread count, ptxas -O3 gave '
             'SeisSol\'s viscoelastic time derivative (order 6, single '
             'precision) 40 registers and 58 KB of spill stores, and it ran at '
@@ -3476,7 +3485,7 @@ declare('min_blocks_per_sm',
             'at 1.3 us.  HIP reads the second argument as warps per execution '
             'unit, so it is not passed there.  A number of its own here is '
             'the one function\'s; a second one for large batches '
-            '(`ceiling_dispatch`) is written beside the default alone.')
+            '(`ceiling_dispatch`) is written beside one alone.')
 
 declare('staged_block_threads',
         default=256,

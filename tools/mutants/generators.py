@@ -467,7 +467,7 @@ GROUPS = {
          sub(GEN, "    if any(ceiling.rolled(section.body) for section in self._sections):\n",
              "    if False:\n", 1)),
         ("a bound the caller asked for passed over",
-         sub(GEN, "    if options.min_blocks_per_sm != 1:\n", "    if False:\n", 1)),
+         sub(GEN, "    if self._least_blocks() != 1:\n", "    if False:\n", 1)),
         ("a second function where it was measured to lose",
          sub(GEN, "        and not str(target.hw.model).startswith(ceiling.ARCHS)):\n",
              "        and False):\n", 1)),
