@@ -1142,6 +1142,10 @@ GROUPS['lanebases'] = ('tests/pir/test_lane_bases.py -n 4', [
                      '            inside = loops\n',
          '                out[key] = times + out.get(key, 0)\n'
          '            inside = loops\n', 1)),
+    ('the zero as alike as the number it is made of',
+     sub(LANE_BASES, "text=f'({{0}} >> {SHIFT})',\n"
+                     "                         attrs=(('alike', True),))\n",
+         "text=f'({{0}} >> {SHIFT})')\n", 1)),
     ('the trips of a loop counted as one',
      sub(LANE_BASES, '                        times *= trips\n',
          '                        pass\n', 1)),

@@ -43,8 +43,9 @@ from tensorforge.backend import pir
 from tensorforge.backend.instructions import abstract_instruction
 from tensorforge.backend.pir import (BOOL, INDEX, BufferType, IRBuilder,
                                      MemSpace, Op, ScalarType, block_reads)
-from tensorforge.backend.pir.core import Stmt, walk_stmts
-from tensorforge.backend.pir.lane_bases import FAR
+from tensorforge.backend.pir.core import SIZE, Stmt, Uniformity, walk_stmts
+from tensorforge.backend.pir.lane_bases import FAR, zero
+from tensorforge.backend.pir.passes import verify
 from tensorforge.common.basic_types import Addressing, Datatype
 from tensorforge.common.context import Context, Options
 from tensorforge.common.matrix.boundingbox import BoundingBox
@@ -244,6 +245,17 @@ def test_the_pointer_is_another_one_for_every_element(tag, kernel):
         assert found == set(range(of_batch, of_batch + len(found)))
     if kernel == 'gpu_derivative':
         assert any(of_batch for *_, of_batch in zeros)
+
+
+@pytest.mark.parametrize('agreed', [Uniformity.BLOCK, Uniformity.GRID])
+def test_the_zero_is_one_for_all_whoever_counts(agreed):
+    """A block may count the elements of a part of the batch that is its own
+    (`sycl_core_threads`): the upper bits are zero in every block."""
+    b = IRBuilder()
+    count = b.extern_value('n', SIZE, uniform=agreed)
+    nothing, made = zero(b, count)
+    assert nothing.uniformity == Uniformity.GRID
+    assert verify((*b.finish(), made), strict=False) == []
 
 
 def test_a_kernel_without_such_a_pointer_has_no_zero():

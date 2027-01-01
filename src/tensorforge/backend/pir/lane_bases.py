@@ -81,10 +81,14 @@ def zero(b, count: Operand) -> Tuple[Value, Stmt]:
     counter's top bit (`intel_spmd._Product._anchor`).  A compiler knows that
     one to be 0 or 1, and IGC 2.42.6 forms the address of every access from
     two sums then, a scalar one and a narrow offset: 4 to 9 % more
-    instructions in SeisSol's order-5 and order-6 kernels."""
+    instructions in SeisSol's order-5 and order-6 kernels.
+
+    The same for everybody, also where a block counts the elements of its
+    own part of the batch (`Options.sycl_core_threads`)."""
     nothing = b.value(SIZE, hint='nothing', uniform=Uniformity.GRID)
     return nothing, Stmt(op=Op.RAWEXPR, target=(nothing,), args=(count,),
-                         text=f'({{0}} >> {SHIFT})')
+                         text=f'({{0}} >> {SHIFT})',
+                         attrs=(('alike', True),))
 
 
 def written_out(loop: Stmt) -> bool:

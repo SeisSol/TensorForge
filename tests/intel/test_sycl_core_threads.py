@@ -60,6 +60,14 @@ def test_the_default_launcher_is_unchanged(backend):
     assert 'coreGrid' not in plain.get_launcher()
 
 
+def test_the_lanes_places_are_of_the_part_as_well():
+    """Each lane's own pointers need a zero that no compiler knows
+    (`lane_bases.zero`): here it is made of the number of elements in the
+    block's own part of the batch."""
+    assert '>> 62' in _generate('oneapi', sycl_core_threads=32,
+                                lane_bases=True).get_kernel()
+
+
 def test_spmd_counts_a_sub_group_a_thread():
     gen = _generate('oneapi', sycl_core_threads=32)
     launcher = gen.get_launcher()
