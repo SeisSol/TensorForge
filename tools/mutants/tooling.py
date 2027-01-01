@@ -22,6 +22,14 @@ GROUPS = {
              "                pass", 1)),
     ]),
 
+    # A line that only a newer Python reads than the oldest one asked for.
+    'oldpython': ('tests/tooling/test_oldest_python.py', [
+        ('a star in an index, which Python 3.10 cannot read',
+         sub(Path('src/tensorforge/backend/instructions/compute/multi_element/lanes.py'),
+             "self.narrow[('in', *key)] = inside",
+             "self.narrow['in', *key] = inside", 1)),
+    ]),
+
     # The bank model.  A mistake in it that over-reports is the kind that gets
     # a check ignored.
     'banks': ('tests/tooling/test_bank_conflicts.py', [

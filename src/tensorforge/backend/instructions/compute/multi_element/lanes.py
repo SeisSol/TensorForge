@@ -307,7 +307,7 @@ class _LaneTrip:
             if first > self.across[0]:
                 inside = b.op('and', BOOL, inside, b.op(
                     'ge', BOOL, col, first, hint='n'), hint='n')
-            self.narrow['in', *key] = inside
+            self.narrow[('in', *key)] = inside
             self.narrow[key] = b.op('select', INDEX, inside, col, first,
                                     hint='p')
         return self.narrow[key]
