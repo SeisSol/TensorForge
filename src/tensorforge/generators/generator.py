@@ -2650,6 +2650,16 @@ class Generator:
       for view in variant.members:
         member = self._member_symbol(view)
         self._section.ir.extend(self._residency.flush(member.name))
+    # The tables take their members as the scope has them.  What the run
+    # writes through one goes where the table says, and by the name of the
+    # hole: a copy that an operation ahead of the run staged of the tensor
+    # would take the result, and nothing would say that the caller's memory is
+    # owed it as well (`OperationBuilder._home_symbol`).  So these are read
+    # and written in memory, by the run and by what is behind it.
+    self._scopes.forget_copies(
+        [view.tensor for variant in variants
+         if id(variant.stand_in.tensor) in written
+         for view in variant.members])
     counter = f'{GeneralLexicon.BATCH_ID_NAME}v{len(self._section.ir)}'
 
     tables, region = [], []

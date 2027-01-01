@@ -71,6 +71,9 @@ HW_DESCR = Path('src/tensorforge/common/vm/hw_descr.py')
 PTR = Path('src/tensorforge/backend/instructions/ptr_manip.py')
 ASYNCMEM = Path('src/tensorforge/backend/pir/asyncmem.py')
 MLB = Path('src/tensorforge/backend/instructions/builders/multilinear_builder.py')
+OPERATION = Path('src/tensorforge/backend/instructions/builders/operation_builder.py')
+POINTERS = Path('src/tensorforge/backend/instructions/builders/ptr_manip_builder.py')
+STORE = Path('src/tensorforge/backend/instructions/memory/store.py')
 PLAN = Path('src/tensorforge/backend/section_plan.py')
 TRIPS = Path('src/tensorforge/backend/pir/trips.py')
 ASYNCMEM = Path('src/tensorforge/backend/pir/asyncmem.py')
@@ -2636,6 +2639,58 @@ GROUPS = {
          sub(PLAN, '        return any(key in self._read_behind_write\n'
                    '                   for key in self._keys(tensor))\n',
              '        return id(tensor) in self._read_behind_write\n', 1)),
+    ]),
+
+    # A tensor of the caller's that an operation read staged in shared memory
+    # and a later one of the section writes: the result goes to the tensor's
+    # storage, and into the copy, which the scope hands every read behind it.
+    'stagedcopy': ('tests/test_staged_operand_written.py -n 4', [
+        ('a result left pending for a copy, which the section drops',
+         sub(MLB, '        if home is not None:\n'
+                  '          self._store_over_copy(dest_symbol, home)\n'
+                  '          return\n', '', 1)),
+        ('a result written into the copy alone',
+         sub(MLB, '    self._instructions.append(StoreRegToGlb(context=self._context,\n'
+                  '                                            src=self._temp_regs,\n'
+                  '                                            dest=home,\n',
+             '    id(StoreRegToGlb(context=self._context,\n'
+             '                                            src=self._temp_regs,\n'
+             '                                            dest=home,\n', 1)),
+        ('the copy left as it was behind a write into the tensor',
+         sub(MLB, '    self._instructions.append(StoreRegToShr(context=self._context,\n'
+                  '                                            src=self._temp_regs,\n'
+                  '                                            dest=copy,\n',
+             '    id(StoreRegToShr(context=self._context,\n'
+             '                                            src=self._temp_regs,\n'
+             '                                            dest=copy,\n', 1)),
+        ('a copy laid out anew over what the section writes of the tensor',
+         sub(MLB, 'dest_bbox=self._buffer_box(\n'
+                  '                                                copy, self._dest_obj, False),\n',
+             'dest_bbox=self._plan.dest_union(\n'
+             '                                                self._dest_obj.tensor),\n', 1)),
+        ('the zeros an assignment owes kept out of the copy',
+         sub(MLB, '    zero_box = self._assignment_zero_box()\n'
+                  '    self._instructions.append(StoreRegToShr(',
+             '    zero_box = None\n'
+             '    self._instructions.append(StoreRegToShr(', 1)),
+        ('a pointwise result left in the copy',
+         sub(OPERATION, '        if memory is not None:\n', '        if False:\n', 1)),
+        ('a copy in the table of what a merged run writes',
+         sub(GEN, '    self._scopes.forget_copies(\n'
+                  '        [view.tensor for variant in variants\n'
+                  '         if id(variant.stand_in.tensor) in written\n'
+                  '         for view in variant.members])\n', '', 1)),
+        ('a copy that a merged run only reads given up with those it writes',
+         sub(GEN, '        [view.tensor for variant in variants\n'
+                  '         if id(variant.stand_in.tensor) in written\n',
+             '        [view.tensor for variant in variants\n', 1)),
+        ("a merged run's pointer bound where a trip binds its copy",
+         sub(POINTERS, '    self._scopes.add_symbol(dest, out=int(table is not None\n'
+                       '                                          and dstype == SymbolType.Global))\n',
+             '    self._scopes.add_symbol(dest)\n', 1)),
+        ("a store's own padding given to the rows of a copy",
+         sub(STORE, '    if dest.data_view is None or dest.data_view.get_bbox() != buffer_bbox:\n',
+             '    if True:\n', 1)),
     ]),
 
     # What `hip.h` moves between the lanes of a wave.

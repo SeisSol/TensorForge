@@ -50,9 +50,24 @@ class Scopes:
       # It is ok to not react on the exceotion
       pass
 
-  def add_symbol(self, symbol: Symbol):
+  def add_symbol(self, symbol: Symbol, out: int = 0):
+    """Bind `symbol` in the innermost scope, or in one `out` further out."""
     self._does_name_exist(self._inv_tables, symbol.name)
-    self._inv_tables[-1][symbol.obj] = symbol
+    self._inv_tables[-1 - out][symbol.obj] = symbol
+
+  def forget_copies(self, objs) -> None:
+    """Take back what the innermost scope binds `objs` to over a binding
+    further out.
+
+    A copy of a caller's tensor is bound over the binding of its storage in
+    memory and stands for the tensor from there on, until the tensor is
+    written by another name than its own.  So a merged run forgets those of
+    the tensors it writes: the run and what follows it find them in memory.
+    A temporary has its buffer and no other binding; it stays."""
+    inner, outer = self._inv_tables[-1], self._inv_tables[:-1]
+    for obj in objs:
+      if any(obj in table for table in outer):
+        inner.pop(obj)
 
   def get_symbol(self, obj):
     for table in reversed(self._inv_tables):
